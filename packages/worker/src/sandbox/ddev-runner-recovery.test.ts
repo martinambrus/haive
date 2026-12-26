@@ -134,7 +134,7 @@ beforeEach(() => {
     let stdout = '';
     if (args[0] === 'ps') {
       probe = 'presence';
-      stdout = presence;
+      stdout = presence && `${presence}|runner-id|${task}`;
     } else if (args[0] === 'inspect') {
       if (args.at(-2) === '{{.Id}}') return reply('runner-id');
       if (args.at(-2)?.includes(RUNNER_SUBPATH_LABEL)) {
@@ -280,7 +280,7 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
 
   it('keeps the runner when both describe and the dockerd exec fail', async () => {
     h.exec.mockImplementation(async (_bin: string, args: string[]) => {
-      if (args[0] === 'ps') return reply('running');
+      if (args[0] === 'ps') return reply(`running|runner-id|${task}`);
       if (args[0] === 'inspect')
         return reply(args.at(-2)?.includes('haive.checkout.identity') ? '' : subpath);
       if (args[0] === 'exec') throw Object.assign(new Error('exec failed'), { code: 1 });
@@ -354,7 +354,10 @@ it('records the snapshot a new database is owed before it starts DDEV', async ()
   h.snapshots = [{ name: `haive-import-${task}-postgres_17.zst` }];
   const real = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {
-    if (args[0] === 'run') return reply('container-id');
+    if (args[0] === 'run') {
+      presence = 'running';
+      return reply('container-id');
+    }
     const command = args.at(-1) ?? '';
     if (args[0] === 'exec' && command.endsWith('ddev start'))
       throw Object.assign(new Error('failed'), { code: 1, stdout: '', stderr: 'boot failed' });

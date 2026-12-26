@@ -7,12 +7,17 @@ import { installBrowserVncWebSocket } from '../src/routes/browser-vnc.js';
 
 const TASK = '11111111-2222-3333-4444-555555555555';
 const REPO = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
-const mocks = vi.hoisted(() => ({ wait: vi.fn(), epoch: null as string | null }));
+const mocks = vi.hoisted(() => ({
+  wait: vi.fn(),
+  tasks: vi.fn(),
+  probe: vi.fn(),
+  epoch: null as string | null,
+}));
 
 vi.mock('../src/db.js', () => ({
   getDb: () => ({
     query: {
-      tasks: { findFirst: async () => ({ id: TASK, repositoryId: REPO }) },
+      tasks: { findMany: mocks.tasks, findFirst: async () => ({ id: TASK, repositoryId: REPO }) },
       repositories: { findFirst: async () => ({ status: 'ready' }) },
     },
   }),
@@ -33,6 +38,7 @@ vi.mock('../src/lib/upgrade-auth.js', async (original) => ({
 vi.mock('node:net', () => ({
   default: {
     connect: () => {
+      mocks.probe();
       const socket = Object.assign(new EventEmitter(), { setTimeout() {}, destroy() {} });
       queueMicrotask(() => socket.emit('error', new Error('desktop offline')));
       return socket;
@@ -44,6 +50,8 @@ let server: Server;
 
 beforeEach(async () => {
   mocks.wait.mockReset();
+  mocks.tasks.mockReset().mockResolvedValue([{ id: TASK }]);
+  mocks.probe.mockClear();
   mocks.epoch = null;
   server = createServer();
   installBrowserVncWebSocket(server);
@@ -101,4 +109,26 @@ it('refuses a failed boot of a checkout replaced during the wait', async () => {
     return failedBoot('web exited');
   });
   expect(await connect()).toEqual({ status: 409 });
+});
+
+it('refuses a runner name collision before even probing VNC', async () => {
+  mocks.tasks.mockResolvedValue([{ id: TASK }, { id: '11111111-0000-4000-8000-000000000000' }]);
+  expect(await connect()).toMatchObject({
+    code: 4430,
+    reason: expect.stringMatching(/runner name collision/i),
+  });
+  expect(mocks.probe).not.toHaveBeenCalled();
+  expect(mocks.wait).not.toHaveBeenCalled();
+});
+
+it('rechecks the prefix after a cold boot before probing again', async () => {
+  mocks.wait.mockImplementation(async () => {
+    mocks.tasks.mockResolvedValue([{ id: TASK }, { id: '11111111-0000-4000-8000-000000000000' }]);
+    return { ok: true };
+  });
+  expect(await connect()).toMatchObject({
+    code: 4430,
+    reason: expect.stringMatching(/runner name collision/i),
+  });
+  expect(mocks.probe).toHaveBeenCalledTimes(2);
 });

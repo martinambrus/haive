@@ -164,7 +164,7 @@ import {
   restoreExistingDdevDatabase,
   withDdevRestoreFence,
 } from '../../sandbox/ddev-runner.js';
-import { requireRunnerPresence } from '../../sandbox/runner-probe.js';
+import { findTaskRunner } from '../../sandbox/runner-probe.js';
 import { resolveRepoPath } from './app-reach.js';
 import { pollTaskCancellation } from '../../step-engine/task-cancellation.js';
 import {
@@ -427,9 +427,9 @@ async function restoreBeforeCli(
       throwIfCancelled();
       // A previous pickup or ensure may have settled it while we waited for the boot turn.
       if ((await owedDatabaseRestore(db, taskId)) === undefined) return true;
-      const presence = await requireRunnerPresence(ddevRunnerName(taskId));
+      const presence = await findTaskRunner(ddevRunnerName(taskId), taskId);
       // Nothing is reachable. The agent can fix a broken config and its first ensure restores.
-      if (presence.state === 'absent' || !presence.running) return true;
+      if (!presence?.running) return true;
 
       const repoPath = await resolveRepoPath(db, taskId);
       if (!repoPath) throw new Error('Task repository is unavailable for database recovery');

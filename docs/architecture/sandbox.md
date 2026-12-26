@@ -769,6 +769,11 @@ read-only git-data boundary as task editors (`repoGitDataBoundary`), since code-
 and workspace tasks execute repository code; the repository Terminal remains the surface for git
 commits and pushes.
 
+**Runner names.** DDEV, app and task editor names keep only the first 8 characters of the task id.
+The worker checks the full `haive.task.id` label and acts by container ID. The api fails closed
+when two task rows share that prefix. Both tasks lose VNC and editor access while both rows exist,
+even across users and even if one task has ended.
+
 **Editor lifecycle.** Every editor carries `haive.ide.spec`, its image plus the code-server flags
 from one list (`IDE_SERVER_ARGS`, `sandbox/ide-runner.ts`). An ensure that finds a running editor
 launched with another spec, or with none, keeps it while the session registry shows it in use and

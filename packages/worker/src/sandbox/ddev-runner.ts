@@ -1,10 +1,19 @@
+import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
   checkoutIdentity,
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { requireRunnerPresence, RunnerProbeError } from './runner-probe.js';
+import {
+  probeRunner,
+  requireRunnerPresence,
+  RunnerProbeError,
+  findTaskRunner,
+  runnerIdForAccessUrls,
+  taskRunnerId,
+  RunnerCollisionError,
+} from './runner-probe.js';
 import { execFile, spawn } from 'node:child_process';
 import { readFile, type FileHandle } from 'node:fs/promises';
 import { createGunzip } from 'node:zlib';
@@ -282,6 +291,9 @@ function runnerName(taskId: string): string {
 }
 
 export interface DdevRunnerHandle {
+  taskId: string;
+  /** Only cleanup, which already selected an immutable ID by label, bypasses name resolution. */
+  pinnedId?: string;
   /** The DinD container name. */
   container: string;
   /** Project dir inside the runner (a real path on the runner's fs). */
@@ -292,7 +304,7 @@ export interface DdevRunnerHandle {
  *  so later steps (e.g. 06a-db-migrate) can `ddev exec` into the same env. The
  *  runner lives for the task; if it's gone, ddevExec surfaces a clear failure. */
 export function runnerHandleForTask(taskId: string, repoSubpath: string): DdevRunnerHandle {
-  return { container: runnerName(taskId), projectDir: `/repos/${repoSubpath}` };
+  return { taskId, container: runnerName(taskId), projectDir: `/repos/${repoSubpath}` };
 }
 
 /** True when this task's runner container is already up, WITHOUT booting one.
@@ -302,7 +314,7 @@ export function runnerHandleForTask(taskId: string, repoSubpath: string): DdevRu
  *  never do. False here means "not available right now", never "this repo has no runner". */
 export async function ddevRunnerRunning(handle: DdevRunnerHandle): Promise<boolean> {
   try {
-    return await containerRunning(handle.container);
+    return (await findTaskRunner(handle.container, handle.taskId))?.running ?? false;
   } catch (err) {
     // Opportunistic reads (detect preflight and save availability) boot and delete nothing.
     log.warn({ err, container: handle.container }, 'DDEV runner availability could not be read');
@@ -522,8 +534,9 @@ export async function startDdevRunner(params: {
   // Check the actual occupant again on a name conflict. Never let a late removal
   // follow the name to a different runner than the one whose database we checked.
   async function removeStaleRunner(): Promise<void> {
-    if ((await requireRunnerPresence(name)).state === 'absent') return;
-    const id = await runnerId(name);
+    const runner = await findTaskRunner(name, params.taskId);
+    if (!runner) return;
+    const { id } = runner;
     await assertDdevRemovalSafe(id, params.taskId);
     params.bootScope?.throwIfAborted();
     await exec('docker', ['rm', '-f', '-v', id], { timeout: 90_000 }).catch(() => {});
@@ -578,24 +591,15 @@ export async function startDdevRunner(params: {
   // join), so the api's VNC bridge and sandboxed CLIs reach the runner by DNS
   // name. The default bridge stays primary — the runner needs internet for
   // nested-daemon image pulls and the sandbox network is internal-only.
-  const sandboxNetwork = process.env.SANDBOX_NETWORK;
-  if (sandboxNetwork) {
-    await exec('docker', ['network', 'connect', sandboxNetwork, name], { timeout: 15_000 }).catch(
-      (err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!/already exists in network/.test(msg)) {
-          log.warn({ err: msg, name, sandboxNetwork }, 'ddev runner network connect failed');
-        }
-      },
-    );
-  }
+  await connectNewRunner('ddev', params.taskId, createdId);
 
+  const runnerId = createdId;
   let up = false;
   for (let i = 0; i < 60; i++) {
     params.bootScope?.throwIfAborted();
     try {
       await whileRunnerBusy(name, () =>
-        exec('docker', ['exec', name, 'docker', 'info'], { timeout: 10_000 }),
+        exec('docker', ['exec', runnerId, 'docker', 'info'], { timeout: 10_000 }),
       );
       up = true;
       break;
@@ -645,7 +649,7 @@ export async function startDdevRunner(params: {
         'exec',
         '-u',
         'ddev',
-        name,
+        runnerId,
         'bash',
         '-lc',
         `ddev config global --router-bind-all-interfaces=true${routerPortFlags}${mailpitPortFlags}`,
@@ -659,7 +663,7 @@ export async function startDdevRunner(params: {
     );
   });
   log.info({ taskId: params.taskId, container: name }, 'ddev runner started');
-  return { container: name, projectDir: `/repos/${params.repoSubpath}` };
+  return runnerHandleForTask(params.taskId, params.repoSubpath);
 }
 
 // --- Direct browser access (DDEV) ---------------------------------------------
@@ -928,15 +932,11 @@ export type RunnerLife = { state: 'gone' } | { state: 'up' | 'stopped'; startedA
 
 export async function ddevRunnerLife(handle: DdevRunnerHandle): Promise<RunnerLife> {
   try {
-    const { stdout: ids } = await exec(
-      'docker',
-      ['ps', '-aq', '--no-trunc', '--filter', `name=^/${handle.container}$`],
-      { timeout: 10_000 },
-    );
-    if (ids.trim() === '') return { state: 'gone' };
+    const runner = await findTaskRunner(handle.container, handle.taskId);
+    if (!runner) return { state: 'gone' };
     const { stdout } = await exec(
       'docker',
-      ['inspect', '-f', '{{.State.Running}} {{.State.StartedAt}}', handle.container],
+      ['inspect', '-f', '{{.State.Running}} {{.State.StartedAt}}', runner.id],
       { timeout: 10_000 },
     );
     const [running, startedAt = ''] = stdout.trim().split(' ');
@@ -1077,7 +1077,8 @@ export async function ddevAccessUrls(
   handle: DdevRunnerHandle,
   taskId: string,
 ): Promise<TaskAccessEndpoint[]> {
-  const runner = ddevRunnerName(taskId);
+  const runner = await runnerIdForAccessUrls(ddevRunnerName(taskId), taskId);
+  if (!runner) return [];
   const ports = await readDdevPublishedPorts(runner);
   if (!ports) return [];
   // ONE `describe -j` for both answers: this runs on every access-urls/db-access poll, and
@@ -1201,7 +1202,9 @@ export function ddevDbInternalPort(engine: string): number {
  *  fields + a ready connection URI. Empty when the port wasn't reserved (db access off
  *  at runner start). The CALLER gates on the per-task opt-in + the global flag. */
 export async function ddevDbAccess(taskId: string, engine: string): Promise<TaskAccessEndpoint[]> {
-  const port = await readDdevDbPort(ddevRunnerName(taskId));
+  const runner = await findTaskRunner(ddevRunnerName(taskId), taskId);
+  if (!runner) return [];
+  const port = await readDdevDbPort(runner.id);
   if (!port) return [];
   const isPostgres = engine === 'postgres';
   const host = '127.0.0.1';
@@ -1249,10 +1252,11 @@ async function ddevExecOnce(
       : { ...res, output: `${res.output}${await staleHandleNote(handle)}` };
   }
   const command = buildDdevCommand(handle.projectDir, ddevArgs, opts.timeoutMs ?? 600_000);
+  const id = await taskRunnerId(handle);
   try {
     const { stdout, stderr } = await exec(
       'docker',
-      ['exec', '-u', 'ddev', handle.container, 'bash', '-lc', command.shell],
+      ['exec', '-u', 'ddev', id, 'bash', '-lc', command.shell],
       { signal: opts.signal, timeout: command.hostTimeoutMs, maxBuffer: 10 * 1024 * 1024 },
     );
     opts.signal?.throwIfAborted();
@@ -1597,8 +1601,8 @@ export async function ddevContainerFailureLogs(handle: DdevRunnerHandle): Promis
   try {
     // Root inside the runner (no `-u ddev`), mirroring runnerDockerdUp: the nested docker
     // socket belongs to root.
-    const { stdout, stderr } = await whileRunnerBusy(handle.container, () =>
-      exec('docker', ['exec', handle.container, 'sh', '-c', script], {
+    const { stdout, stderr } = await whileRunnerBusy(handle.container, async () =>
+      exec('docker', ['exec', await taskRunnerId(handle), 'sh', '-c', script], {
         timeout: 30_000,
         maxBuffer: 4 * 1024 * 1024,
       }),
@@ -2180,10 +2184,10 @@ esac`;
 
 /** Root inside the runner, since its nested Docker socket belongs to root.
  * Unknown fails every coalesced waiter without touching the existing runner. */
-async function runnerDockerdUp(name: string): Promise<boolean> {
+async function runnerDockerdUp(name: string, id: string): Promise<boolean> {
   try {
     const { stdout } = await whileRunnerBusy(name, () =>
-      exec('docker', ['exec', name, 'sh', '-c', DDEV_DOCKERD_PROBE], { timeout: 10_000 }),
+      exec('docker', ['exec', id, 'sh', '-c', DDEV_DOCKERD_PROBE], { timeout: 10_000 }),
     );
     if (stdout.trim() === 'up') return true;
     if (stdout.trim() === 'down') return false;
@@ -2201,12 +2205,12 @@ export async function probeDdevRecovery(
   existing: DdevRunnerHandle,
   repoSubpath: string,
 ): Promise<DdevRecovery> {
-  const presence = await requireRunnerPresence(existing.container);
-  if (presence.state === 'absent') return 'cold-boot';
+  const presence = await findTaskRunner(existing.container, existing.taskId);
+  if (!presence) return 'cold-boot';
 
   // Inspect failure is unknown, not another workspace. A definite mismatch still
   // requires new mounts, but defer removal to startDdevRunner after admission.
-  const subpath = await runnerSubpathVerdict(existing.container, repoSubpath);
+  const subpath = await runnerSubpathVerdict(presence.id, repoSubpath);
   if (subpath === 'absent') {
     throw new RunnerProbeError(existing.container, new Error('Cannot read runner workspace label'));
   }
@@ -2220,7 +2224,7 @@ export async function probeDdevRecovery(
   const describe = await ddevExec(existing, 'describe -j', { timeoutMs: 15_000 });
   const describeOk = describe.exitCode === 0;
   const serving = describeOk && parseDdevProjectStatus(describe.output) === DDEV_STATUS_RUNNING;
-  const dockerdUp = serving ? true : await runnerDockerdUp(existing.container);
+  const dockerdUp = serving ? true : await runnerDockerdUp(existing.container, presence.id);
   return decideDdevRecovery({ describeOk, serving, dockerdUp });
 }
 
@@ -2288,6 +2292,13 @@ export async function rebuildDdevRunner(
           if (!info?.Id || !info.Config?.Labels) throw new Error('Invalid runner inspection');
         } catch (cause) {
           throw new RunnerProbeError(handle.container, cause);
+        }
+        if (info.Config.Labels['haive.task.id'] !== taskId) {
+          throw new DdevRebuildRefusedError({
+            reason: 'foreign-runner',
+            message: new RunnerCollisionError(handle.container).message,
+            retryable: false,
+          });
         }
         if (!(await ownsTaskRunner(info.Id, info.Config.Labels[INSTALL_LABEL], taskId, db))) {
           throw new DdevRebuildRefusedError({
@@ -2429,18 +2440,18 @@ async function ensureDdevStartedInner(
   }
 
   const existing = runnerHandleForTask(taskId, repoSubpath);
-  const presence = await requireRunnerPresence(existing.container);
+  const presence = await findTaskRunner(existing.container, existing.taskId);
   if (
-    presence.state === 'present' &&
-    !(await runnerCheckoutMatches(existing.container, repoSubpath, { onUnknown: 'retry' }))
+    presence &&
+    !(await runnerCheckoutMatches(presence.id, repoSubpath, { onUnknown: 'retry' }))
   ) {
     beginRunnerReplacement(taskId);
-    const id = await runnerId(existing.container);
+    const { id } = presence;
     await assertDdevRemovalSafe(id, taskId);
     scope.throwIfAborted();
     if (presence.running) await exec('docker', ['stop', '--time', '10', id], { timeout: 30_000 });
     await exec('docker', ['rm', '-v', id], { timeout: 90_000 });
-    if ((await requireRunnerPresence(existing.container)).state !== 'absent')
+    if (await findTaskRunner(existing.container, taskId))
       throw new RunnerProbeError(existing.container, new Error('Old DDEV runner remains'));
   }
   const recovery = await probeDdevRecovery(existing, repoSubpath);
@@ -2658,7 +2669,7 @@ async function removeDdevRunner(
   scope: DdevBootScope,
   removalGuard?: RemovalGuard,
 ): Promise<boolean> {
-  const id = await runnerId(handle.container);
+  const id = await taskRunnerId(handle);
   await assertDdevRemovalSafe(id, taskId);
   scope.throwIfAborted();
   const remove = async () => {
@@ -2691,7 +2702,7 @@ export async function retireDdevRunner(
           const existing = runnerHandleForTask(taskId, repoSubpath);
           // An unusable runner cannot take a snapshot. Removal still checks what it may hold.
           if (
-            !(await runnerCheckoutMatches(existing.container, repoSubpath, {
+            !(await runnerCheckoutMatches(await taskRunnerId(existing), repoSubpath, {
               onUnknown: 'retry',
             })) ||
             (await probeDdevRecovery(existing, repoSubpath)) === 'cold-boot'
@@ -2732,9 +2743,10 @@ async function reconcileDdevAccess(
 ): Promise<DdevRunnerHandle> {
   const onPhase = opts.onPhase ?? opts.onProgress;
   const directAccess = await resolveTaskDirectAccess(taskId);
-  const ports = await readDdevPublishedPorts(handle.container, { strict: true });
+  const id = await taskRunnerId(handle);
+  const ports = await readDdevPublishedPorts(id, { strict: true });
   scope.throwIfAborted();
-  const mounts = await readRunnerMountsVersion(handle.container);
+  const mounts = await readRunnerMountsVersion(id);
   if (mounts === null) {
     throw new RunnerProbeError(handle.container, new Error('runner mounts label unreadable'));
   }
@@ -3064,15 +3076,6 @@ async function restoreDatabaseSnapshot(
 const KEEP_DDEV_DATABASE =
   'The DDEV database is still owed a restore and may hold later work, so its runner was kept. Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.';
 
-async function runnerId(container: string): Promise<string> {
-  const { stdout } = await exec('docker', ['inspect', '-f', '{{.Id}}', container], {
-    timeout: 8000,
-  });
-  const id = stdout.trim();
-  if (!id) throw new RunnerProbeError(container, new Error('Missing container ID'));
-  return id;
-}
-
 async function assertDdevRemovalSafe(id: string, taskId: string): Promise<void> {
   if (await ddevHoldsUnrestoredWork(id, taskId)) throw new Error(KEEP_DDEV_DATABASE);
 }
@@ -3105,7 +3108,12 @@ export async function ddevHoldsUnrestoredWork(
     // a never-started one proves no project could have written to its volume.
     if (status === 'created' && startedAt === '0001-01-01T00:00:00Z') return false;
     if (status !== 'running' || !subpath || subpath === '<no value>') return true;
-    handle = { container: runner, projectDir: shellQuote(`/repos/${subpath}`) };
+    handle = {
+      taskId,
+      pinnedId: runner,
+      container: runner,
+      projectDir: shellQuote(`/repos/${subpath}`),
+    };
   } else handle = runner;
   if (pending.started) {
     // A teardown by ID may be looking at a different checkout. Only a
@@ -3152,11 +3160,12 @@ export function restoreExistingDdevDatabase(
 ): Promise<'workspace-mismatch' | 'checked'> {
   return withSubpathInteractiveCheckout(repoSubpath, async () => {
     const handle = runnerHandleForTask(taskId, repoSubpath);
-    const workspace = await runnerSubpathVerdict(handle.container, repoSubpath);
+    const id = await taskRunnerId(handle);
+    const workspace = await runnerSubpathVerdict(id, repoSubpath);
     if (workspace === 'absent')
       throw new RunnerProbeError(handle.container, new Error('Cannot read runner workspace label'));
     if (workspace === 'other') return 'workspace-mismatch';
-    if (!(await runnerCheckoutMatches(handle.container, repoSubpath, { onUnknown: 'retry' })))
+    if (!(await runnerCheckoutMatches(id, repoSubpath, { onUnknown: 'retry' })))
       throw new Error('DDEV runner checkout is out of date');
     // Only lifecycle recovery can waive an obligation for an omitted DB. Admission
     // needs a settled event even when the configuration changed after the interruption.
@@ -3171,14 +3180,14 @@ export function restoreExistingDdevDatabase(
 async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal): Promise<boolean> {
   signal?.throwIfAborted();
   try {
-    await whileRunnerBusy(handle.container, () =>
+    await whileRunnerBusy(handle.container, async () =>
       exec(
         'docker',
         [
           'exec',
           '-u',
           'ddev',
-          handle.container,
+          await taskRunnerId(handle),
           'flock',
           '-n',
           '--conflict-exit-code',
@@ -3192,6 +3201,7 @@ async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal)
     return true;
   } catch (err) {
     signal?.throwIfAborted();
+    if (err instanceof RunnerCollisionError) throw err;
     // Docker itself exits 1 for an unavailable runner. Only flock can report contention.
     if (err instanceof Error && 'code' in err && err.code === 75) throw ddevLifecycleBusyError();
     return false;
@@ -3345,11 +3355,13 @@ function runnerShellStreaming(
   signal?: AbortSignal,
 ): Promise<{ exitCode: number; output: string }> {
   return whileRunnerBusy(handle.container, () =>
-    runnerShellStreamingOnce(handle, cmd, onLine, timeoutMs, stdin, signal),
+    runnerShellStreamingOnce(handle, cmd, onLine, timeoutMs, stdin, signal).catch(
+      runnerWaitFailure,
+    ),
   );
 }
 
-function runnerShellStreamingOnce(
+async function runnerShellStreamingOnce(
   handle: DdevRunnerHandle,
   cmd: string,
   onLine: ((line: string) => void) | undefined,
@@ -3357,10 +3369,12 @@ function runnerShellStreamingOnce(
   stdin: FileHandle | undefined,
   signal: AbortSignal | undefined,
 ): Promise<{ exitCode: number; output: string }> {
+  const id = await taskRunnerId(handle);
+  signal?.throwIfAborted();
   return new Promise((resolve) => {
     const child = spawn(
       'docker',
-      ['exec', ...(stdin ? ['-i'] : []), '-u', 'ddev', handle.container, 'bash', '-lc', cmd],
+      ['exec', ...(stdin ? ['-i'] : []), '-u', 'ddev', id, 'bash', '-lc', cmd],
       {
         stdio: [stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
         ...(signal ? { signal, killSignal: 'SIGKILL' as const } : {}),
@@ -3439,10 +3453,11 @@ async function runnerExecOnce(
   envArgs: string[],
   opts: { timeoutMs?: number },
 ): Promise<{ exitCode: number; output: string }> {
+  const id = await taskRunnerId(handle);
   try {
     const { stdout, stderr } = await exec(
       'docker',
-      ['exec', '-u', 'ddev', ...envArgs, handle.container, 'bash', '-lc', command],
+      ['exec', '-u', 'ddev', ...envArgs, id, 'bash', '-lc', command],
       { timeout: opts.timeoutMs ?? 120_000, maxBuffer: 10 * 1024 * 1024 },
     );
     return { exitCode: 0, output: `${stdout}${stderr}` };
@@ -3482,14 +3497,14 @@ const BROWSER_DESKTOP_STOP_CMD =
 export async function stopBrowserDesktop(taskId: string): Promise<void> {
   const container = ddevRunnerName(taskId);
   // An unknown read must not clear the surcharge for a desktop that may still be up.
-  const running = await containerRunning(container);
-  if (!running) {
+  const runner = await findTaskRunner(container, taskId);
+  if (!runner?.running) {
     await markBrowserDesktopDown(container);
     return;
   }
   try {
     await whileRunnerBusy(container, () =>
-      exec('docker', ['exec', '-u', 'ddev', container, 'bash', '-lc', BROWSER_DESKTOP_STOP_CMD], {
+      exec('docker', ['exec', '-u', 'ddev', runner.id, 'bash', '-lc', BROWSER_DESKTOP_STOP_CMD], {
         timeout: 20_000,
       }),
     );
@@ -3505,7 +3520,7 @@ export async function stopBrowserDesktop(taskId: string): Promise<void> {
  *  name — Chrome's DevTools HTTP handler 500s on a non-localhost/non-IP Host header.
  *  See browserCdpUrlForRunner. Only called when chrome-devtools is enabled. */
 export async function runnerBrowserCdpUrl(taskId: string): Promise<string | null> {
-  return browserCdpUrlForRunner(ddevRunnerName(taskId));
+  return browserCdpUrlForRunner(ddevRunnerName(taskId), taskId);
 }
 
 /** Close the tabs this task's agents left behind in the runner's headed browser, keeping
@@ -3513,14 +3528,14 @@ export async function runnerBrowserCdpUrl(taskId: string): Promise<string | null
  *  close. The image bakes the script at /opt, next to the puppeteer-core install it
  *  resolves. */
 export async function closeRunnerExtraTabs(taskId: string): Promise<number | null> {
-  return closeExtraBrowserTabs(ddevRunnerName(taskId), '/opt/browser-close-extra-tabs.js');
+  return closeExtraBrowserTabs(ddevRunnerName(taskId), taskId, '/opt/browser-close-extra-tabs.js');
 }
 
 /** Put the runner's headed browser window back to the full desktop after an agent shrank
  *  it for deterministic screenshots. Best-effort; null when there was nothing to do. See
  *  docker/ddev-runner/browser-restore-window.js for why the agents cannot undo it. */
 export async function restoreRunnerBrowserWindow(taskId: string): Promise<number | null> {
-  return restoreBrowserWindow(ddevRunnerName(taskId), '/opt/browser-restore-window.js');
+  return restoreBrowserWindow(ddevRunnerName(taskId), taskId, '/opt/browser-restore-window.js');
 }
 
 // --- On-demand step-debugging (Xdebug) ---------------------------------------
@@ -3706,7 +3721,12 @@ export async function ensureDdevXdebug(
   // IDE by name on the sandbox network (re-resolved per connection, so it survives an
   // IDE recreate); the IDE need not be up yet — fork binds 9003 now and resolves the
   // target when PHP first connects.
-  await startRunnerForward(handle.container, XDEBUG_PORT, `${opts.ideContainer}:${XDEBUG_PORT}`);
+  await findTaskRunner(opts.ideContainer, handle.taskId);
+  await startRunnerForward(
+    await taskRunnerId(handle),
+    XDEBUG_PORT,
+    `${opts.ideContainer}:${XDEBUG_PORT}`,
+  );
 
   // A freshly-written .ddev/php ini is only copied into the web container's php
   // conf.d at a (re)start, so restart when it changed. Unchanged (warm-recover)
@@ -3759,14 +3779,14 @@ async function ensureDdevNodeForward(handle: DdevRunnerHandle): Promise<void> {
   // pkill runs as its own exec (process is `pkill`, which excludes its own pid) so it
   // never matches itself. After it, port 9229 is free, so startRunnerForward's port
   // guard proceeds to start the fresh forwarder to the current IP.
-  await whileRunnerBusy(handle.container, () =>
+  await whileRunnerBusy(handle.container, async () =>
     exec(
       'docker',
       [
         'exec',
         '-u',
         'ddev',
-        handle.container,
+        await taskRunnerId(handle),
         'pkill',
         '-f',
         `socat.*TCP-LISTEN:${XDEBUG_NODE_PORT}`,
@@ -3774,7 +3794,11 @@ async function ensureDdevNodeForward(handle: DdevRunnerHandle): Promise<void> {
       { timeout: 10_000 },
     ),
   ).catch(() => {});
-  await startRunnerForward(handle.container, XDEBUG_NODE_PORT, `${webIp}:${XDEBUG_NODE_PORT}`);
+  await startRunnerForward(
+    await taskRunnerId(handle),
+    XDEBUG_NODE_PORT,
+    `${webIp}:${XDEBUG_NODE_PORT}`,
+  );
 }
 
 /** Expose the task's DDEV database on the runner's reserved loopback host port: a socat
@@ -3790,7 +3814,7 @@ export async function ensureDdevDbForward(
   taskId: string,
   engine: string,
 ): Promise<void> {
-  const dbPort = await readDdevDbPort(handle.container);
+  const dbPort = await readDdevDbPort(await taskRunnerId(handle));
   if (!dbPort) return; // db access was off at runner start — nothing reserved to serve
   // The DDEV web container resolves `db` to the db container on the project network; the
   // runner (the db container's docker host) reaches that IP directly, same as the
@@ -3808,14 +3832,22 @@ export async function ensureDdevDbForward(
   // pkill runs as its own exec (process `pkill`, excludes its own pid) so it never matches
   // itself; after it port `dbPort` is free, so startRunnerForward's port guard starts the
   // fresh forwarder to the current IP.
-  await whileRunnerBusy(handle.container, () =>
+  await whileRunnerBusy(handle.container, async () =>
     exec(
       'docker',
-      ['exec', '-u', 'ddev', handle.container, 'pkill', '-f', `socat.*TCP-LISTEN:${dbPort}`],
+      [
+        'exec',
+        '-u',
+        'ddev',
+        await taskRunnerId(handle),
+        'pkill',
+        '-f',
+        `socat.*TCP-LISTEN:${dbPort}`,
+      ],
       { timeout: 10_000 },
     ),
   ).catch(() => {});
-  await startRunnerForward(handle.container, dbPort, `${dbIp}:${internalPort}`);
+  await startRunnerForward(await taskRunnerId(handle), dbPort, `${dbIp}:${internalPort}`);
   log.info(
     { taskId, container: handle.container, dbPort, engine },
     'ddev db port exposed on host loopback',
@@ -3836,7 +3868,9 @@ export async function killTaskDdevRunners(taskId: string): Promise<number> {
       failure = err;
     });
   }
-  await removeRunnerMaskFiles(ddevRunnerName(taskId));
+  const name = ddevRunnerName(taskId);
+  // A successor may already own the name. Leave uncertain masks for the sweep.
+  if ((await probeRunner(name)).state === 'absent') await removeRunnerMaskFiles(name);
   if (failure) throw failure;
   return ids.length;
 }

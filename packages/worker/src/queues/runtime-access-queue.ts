@@ -35,7 +35,7 @@ import {
   withRunnersFenced,
   type RemovalGuard,
 } from '../sandbox/runner-activity.js';
-import { requireRunnerPresence } from '../sandbox/runner-probe.js';
+import { discoverTaskRunner, findTaskRunner, taskRunnerId } from '../sandbox/runner-probe.js';
 import { runnerSettled, type RunnerContainer } from '../sandbox/runtime-runner-reaper.js';
 import {
   ensureDdevWithProgress,
@@ -86,33 +86,20 @@ async function enqueueReconcile(taskId: string): Promise<void> {
   );
 }
 
-async function isRunning(name: string): Promise<boolean> {
-  const presence = await requireRunnerPresence(name);
-  return presence.state === 'present' && presence.running;
-}
-
 interface TaskRunners {
   app: boolean;
   ddev: boolean;
-}
-
-async function runningRunners(taskId: string): Promise<TaskRunners> {
-  return {
-    app: await isRunning(appRunnerName(taskId)),
-    ddev: await isRunning(ddevRunnerName(taskId)),
-  };
 }
 
 /** Which of the task's running runners publish a port for the user's own browser. A DDEV runner
  *  records its router ports as labels; the database port it may also publish belongs to the
  *  database access switch. */
 async function publishingRunners(taskId: string): Promise<TaskRunners> {
-  const running = await runningRunners(taskId);
+  const app = await discoverTaskRunner(appRunnerName(taskId), taskId);
+  const ddev = await discoverTaskRunner(ddevRunnerName(taskId), taskId);
   return {
-    app: running.app && (await publishedContainerPorts(appRunnerName(taskId))).length > 0,
-    ddev:
-      running.ddev &&
-      (await readDdevPublishedPorts(ddevRunnerName(taskId), { strict: true })) !== null,
+    app: !!app?.running && (await publishedContainerPorts(app.id)).length > 0,
+    ddev: !!ddev?.running && (await readDdevPublishedPorts(ddev.id, { strict: true })) !== null,
   };
 }
 
@@ -292,9 +279,10 @@ async function appRunnerSpec(
   taskId: string,
 ): Promise<NonNullable<RunnerReplacement['app']>> {
   const name = appRunnerName(taskId);
-  const { repoSubpath, imageTag } = await readRunnerSpec(name);
+  const id = await taskRunnerId({ container: name, taskId });
+  const { repoSubpath, imageTag } = await readRunnerSpec(id);
   if (!repoSubpath) throw new Error(`App runner ${name} records no workspace`);
-  const published = (await publishedContainerPorts(name))[0]?.split('/')[0];
+  const published = (await publishedContainerPorts(id))[0]?.split('/')[0];
   const port = (await bootedApp(db, taskId))?.port ?? (Number(published) || undefined);
   return { repoSubpath, imageTag, port };
 }
@@ -302,12 +290,13 @@ async function appRunnerSpec(
 /** A runner that exists is booted by its own labels, since a step may have booted it again since the
  *  record was written; the record is for one that is gone. */
 async function specFor<T>(
+  taskId: string,
   name: string,
   recorded: T | undefined,
   fromLabels: () => Promise<T>,
 ): Promise<T> {
-  const presence = await requireRunnerPresence(name);
-  return recorded && presence.state === 'absent' ? recorded : fromLabels();
+  const presence = await findTaskRunner(name, taskId);
+  return recorded && !presence ? recorded : fromLabels();
 }
 
 /** The same image on the same workspace, then the app 01a booted started again. */
@@ -341,15 +330,15 @@ async function replaceAppRunner(
 /** The workspace a task's DDEV runner records it serves. */
 async function ddevWorkspace(taskId: string): Promise<string> {
   const name = ddevRunnerName(taskId);
-  const { repoSubpath } = await readRunnerSpec(name);
+  const { repoSubpath } = await readRunnerSpec(await taskRunnerId({ container: name, taskId }));
   if (!repoSubpath) throw new Error(`DDEV runner ${name} records no workspace`);
   return repoSubpath;
 }
 
 /** A DDEV runner that is gone holds nothing. */
 async function holdsUnrestoredWork(taskId: string): Promise<boolean> {
-  const presence = await requireRunnerPresence(ddevRunnerName(taskId));
-  if (presence.state === 'absent') return false;
+  const presence = await findTaskRunner(ddevRunnerName(taskId), taskId);
+  if (!presence) return false;
   return ddevHoldsUnrestoredWork(runnerHandleForTask(taskId, await ddevWorkspace(taskId)), taskId);
 }
 
@@ -406,11 +395,13 @@ export async function reconcileRunnerAccess(
     const plan: RunnerReplacement = {
       app:
         todo.app && advancing
-          ? await specFor(appRunnerName(taskId), resume.app, () => appRunnerSpec(db, taskId))
+          ? await specFor(taskId, appRunnerName(taskId), resume.app, () =>
+              appRunnerSpec(db, taskId),
+            )
           : undefined,
       ddev:
         todo.ddev && ddevWanted
-          ? await specFor(ddevRunnerName(taskId), resume.ddev, async () => ({
+          ? await specFor(taskId, ddevRunnerName(taskId), resume.ddev, async () => ({
               repoSubpath: await ddevWorkspace(taskId),
             }))
           : undefined,

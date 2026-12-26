@@ -16,7 +16,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../src/db.js', () => ({
   getDb: () => ({
     query: {
-      tasks: { findFirst: async () => ({ id: TASK, repositoryId: REPO }) },
+      tasks: {
+        findMany: async () => [{ id: TASK }],
+        findFirst: async () => ({ id: TASK, repositoryId: REPO }),
+      },
       repositories: { findFirst: async () => ({ status: 'ready' }) },
     },
   }),

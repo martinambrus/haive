@@ -49,15 +49,23 @@ beforeEach(() => {
 // A migration, a lint slot or a Playwright run is an exec into the runner with no CLI run live.
 describe('a runner with an exec in flight', () => {
   it.each([
-    ['app runner', () => appRunnerExec({ container: appRunnerName(TASK), projectDir: '/p' }, 'x')],
-    ['DDEV runner', () => runnerExec({ container: ddevRunnerName(TASK), projectDir: '/p' }, 'x')],
+    [
+      'app runner',
+      () => appRunnerExec({ taskId: TASK, container: appRunnerName(TASK), projectDir: '/p' }, 'x'),
+    ],
+    [
+      'DDEV runner',
+      () => runnerExec({ taskId: TASK, container: ddevRunnerName(TASK), projectDir: '/p' }, 'x'),
+    ],
   ])('is not settled while the %s exec runs, and is once it ends', async (_n, run) => {
     let finish!: () => void;
-    m.exec.mockImplementation(
-      () => new Promise((resolve) => (finish = () => resolve({ stdout: '', stderr: '' }))),
-    );
+    m.exec
+      .mockResolvedValueOnce({ stdout: `running|runner-id|${TASK}` })
+      .mockImplementation(
+        () => new Promise((resolve) => (finish = () => resolve({ stdout: '', stderr: '' }))),
+      );
     const pending = run();
-    await vi.waitFor(() => expect(m.exec).toHaveBeenCalled());
+    await vi.waitFor(() => expect(m.exec).toHaveBeenCalledTimes(2));
     expect(await runnerSettled({} as never, TASK)).toBe(false);
     finish();
     await pending;

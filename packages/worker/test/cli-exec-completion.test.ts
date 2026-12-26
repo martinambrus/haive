@@ -34,7 +34,7 @@ vi.mock('../src/step-engine/steps/workflow/_app-runtime.js', async (original) =>
 
 vi.mock('../src/sandbox/runner-probe.js', async (original) => ({
   ...(await original<object>()),
-  requireRunnerPresence: stubs.presence,
+  findTaskRunner: stubs.presence,
 }));
 vi.mock('../src/sandbox/ddev-runner.js', async (original) => ({
   ...(await original<object>()),
@@ -279,7 +279,7 @@ const miningWrites = (writes: Write[]) =>
 beforeEach(() => {
   stubs.boundaryError = null;
   stubs.ensure.mockReset();
-  stubs.presence.mockReset().mockResolvedValue({ state: 'present', running: true });
+  stubs.presence.mockReset().mockResolvedValue({ id: 'runner-id', running: true });
   stubs.classify.mockReset().mockResolvedValue({ mode: 'ddev', repoSubpath: 'user/repo' });
   stubs.restore.mockReset();
   stubs.executeByKind.mockReset();
@@ -1008,9 +1008,7 @@ describe('runner replacement before CLI execution', () => {
     async (_why, noRepo, mode, stopped) => {
       const { db } = fakeDb({ owed: 'saved', noRepo });
       stubs.classify.mockResolvedValue({ mode, repoSubpath: 'user/repo' });
-      stubs.presence.mockResolvedValue(
-        stopped ? { state: 'present', running: false } : { state: 'absent' },
-      );
+      stubs.presence.mockResolvedValue(stopped ? { id: 'runner-id', running: false } : null);
       stubs.executeByKind.mockResolvedValue(ok);
       await handleCliExecJob(db, base);
       expect(stubs.executeByKind).toHaveBeenCalledOnce();

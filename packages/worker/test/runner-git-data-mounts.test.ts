@@ -48,7 +48,7 @@ vi.mock('node:child_process', async (original) => {
         return reply([...h.containers.keys()].join('\n'));
       }
       const name = rest[rest.indexOf('--filter') + 1]!.slice('name=^/'.length, -1);
-      return reply(h.containers.has(name) ? 'running\n' : '');
+      return reply(h.containers.has(name) ? `running|${name}|${TASK}` : '');
     }
     if (verb === 'inspect') {
       const name = rest.at(-1)!;
