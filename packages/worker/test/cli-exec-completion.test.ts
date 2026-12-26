@@ -138,6 +138,7 @@ function fakeDb(opts: {
   summaryLands?: { stepId: string; round: number };
   /** A Retry or a Stop superseded the run between the job's read and its start. */
   supersededBeforeStart?: boolean;
+  lateLoss?: 'ended_at' | 'superseded_at' | 'started_at';
   /** Budget latch refuses the first CAS, then Resume clears it before the task re-read. */
   budgetRefusedBeforeStart?: boolean;
   wonDuringWait?: 'started_at' | 'ended_at' | 'superseded_at';
@@ -207,6 +208,16 @@ function fakeDb(opts: {
           if (start && opts.supersededBeforeStart) superseded = true;
           const budgetRefusal = start && opts.budgetRefusedBeforeStart && !budgetRefused;
           if (budgetRefusal) budgetRefused = true;
+          if (start && set.startedAt === null && opts.lateLoss) {
+            const query = new PgDialect().sqlToQuery(where as never);
+            const first = writes.find((w) => w.table === 'cli_invocations' && w.set.startedAt);
+            const guarded =
+              opts.lateLoss === 'started_at'
+                ? query.sql.includes('"started_at" =') &&
+                  query.params.includes((first!.set.startedAt as Date).toISOString())
+                : query.sql.includes('"' + opts.lateLoss + '" is null');
+            return { returning: async () => (guarded ? [] : [{ id: RUN }]) };
+          }
           const lostWait =
             opts.wonDuringWait &&
             tableNameOf(table) === 'cli_invocations' &&
@@ -1515,3 +1526,17 @@ it('a late Codex admission loss requeues the same mining run without failing it'
   expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
   expect(stubs.markCliParkBegin).toHaveBeenCalledOnce();
 });
+
+it.each(['ended_at', 'superseded_at', 'started_at'] as const)(
+  'never defers after losing the late pickup guard on %s',
+  async (lateLoss) => {
+    const { CodexLoginBusyError } = await import('../src/sandbox/codex-credentials.js');
+    const { db, writes } = fakeDb({ lateLoss });
+    const job = { id: 'late', moveToDelayed: vi.fn(async () => {}) };
+    stubs.executeByKind.mockRejectedValue(new CodexLoginBusyError());
+    await handleCliExecJob(db, base, undefined, { job, token: 'tok' });
+    expect(job.moveToDelayed).not.toHaveBeenCalled();
+    expect(stubs.markCliParkBegin).not.toHaveBeenCalled();
+    expect(miningWrites(writes).some((w) => w.set.status === 'pending')).toBe(false);
+  },
+);

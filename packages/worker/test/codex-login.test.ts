@@ -278,3 +278,21 @@ it.each(['ended', 'superseded', 'gone', 'unknown'] as const)(
     expect(f.markers()).toHaveLength(active.length);
   },
 );
+it.each(['refused', 'threw'])('D7 drops the actual claim when create was %s', async (mode) => {
+  const f = fixture(),
+    a = f.task();
+  const seen: string[] = [];
+  const run = a.docker.run;
+  vi.spyOn(a.docker, 'run').mockImplementation(async (o) => {
+    if (o.user === 'node') throw Error('agent creation failed');
+    return run(o);
+  });
+  const result = a.dispatch(async () => {
+    seen.push(...f.markers());
+    return mode === 'threw';
+  });
+  if (mode === 'threw') await expect(result).rejects.toThrow('agent creation failed');
+  else await result;
+  expect(seen).toHaveLength(1);
+  expect(f.markers()).toEqual([]);
+});
