@@ -272,6 +272,11 @@ export async function fixture() {
               .prepare(
                 q.sql
                   .replace(" ? 'landingMove'", " -> 'landingMove' is not null")
+                  // SQLite's -> yields JSON text, which sorts 100 before 99; ->> yields the number.
+                  .replace(
+                    " -> 'landingMove' -> 'lastAttemptAt'",
+                    " -> 'landingMove' ->> 'lastAttemptAt'",
+                  )
                   .replace(/\$\d+/g, '?'),
               )
               .all(...q.params.map(String))

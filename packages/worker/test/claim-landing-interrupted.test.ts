@@ -100,3 +100,28 @@ it.each(['locked', 'dirty', 'killed', 'unreadable'] as const)(
     expect((await readFileNoFollow(f.repoPath, 'file'))?.data.toString()).toBe('landed');
   },
 );
+
+it('keeps a lock hint found by the recovery status check through the cooldown', async () => {
+  const f = await fixture();
+  vi.spyOn(merge, 'handBackAfterMove');
+  const run = gitExec.gitRun;
+  let lockOnStatus = false;
+  vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+    if (lockOnStatus && args[1].includes('status')) {
+      lockOnStatus = false;
+      await writeFileNoFollow(f.repoPath, '.git/index.lock', 'pending');
+      return run(...args);
+    }
+    if (!args[1].includes('--ff-only')) return run(...args);
+    await writeFileNoFollow(f.repoPath, 'file', 'landed');
+    throw new Error('interrupted before updating the index');
+  });
+  expect((await f.poll()).status).toBe('held');
+  vi.mocked(configService.getBoolean).mockResolvedValue(false);
+  lockOnStatus = true;
+  const held = { status: 'held', reason: expect.stringContaining('index.lock') };
+  expect(await f.poll()).toMatchObject(held);
+  expect(lockOnStatus).toBe(false);
+  // The next poll falls inside the recovery cooldown.
+  expect(await f.poll()).toMatchObject(held);
+});

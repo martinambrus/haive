@@ -101,6 +101,31 @@ it('rotates a failing park behind untried pins of the same repository', async ()
   expect(remaining[0]?.resumeState).toMatchObject({ landingMove: { lastAttemptAt: 100 } });
 });
 
+it('orders attempted pins by their attempt time as numbers', async () => {
+  const f = await superseded('failed');
+  const [park] = f.fake.rows(schema.taskClaimParks);
+  const move = (park!.resumeState as { landingMove: object }).landingMove;
+  f.fake.patch(schema.taskClaimParks, String(park!.id), {
+    resumeState: {
+      ...(park!.resumeState as object),
+      landingMove: { ...move, lastAttemptAt: 9_000 },
+    },
+  });
+  f.fake.insert(schema.taskClaimParks, {
+    ...park,
+    id: 'ffffffff-ffff-ffff-ffff-ffffffffffff',
+    taskStepId: crypto.randomUUID(),
+    resumeState: {
+      ...(park!.resumeState as object),
+      landingMove: { base: 'main', before: f.landed, tip: f.tip, lastAttemptAt: 10_000 },
+    },
+  });
+  f.handBack.mockClear().mockRejectedValue(new Error('hand-back failed'));
+  await recoverSupersededLandings(f.db, { now: () => 200_000 });
+  expect(f.handBack).toHaveBeenCalledOnce();
+  expect(f.handBack.mock.calls[0]?.[1]).toBe(f.base);
+});
+
 it('bounds each sweep and skips journals without pins before taking the batch', async () => {
   const f = await superseded('failed');
   const [park] = f.fake.rows(schema.taskClaimParks);

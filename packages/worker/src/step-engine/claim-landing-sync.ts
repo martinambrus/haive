@@ -325,7 +325,7 @@ export async function recoverClaimLanding(
     const hold = await recoveryHold(ctx.db);
     if (hold) return rememberHold(repositoryId, hold);
     ctx.throwIfCancelled();
-    return await withCheckoutMutation(ctx.db, repositoryId, ctx.userId, (owner) =>
+    const result = await withCheckoutMutation(ctx.db, repositoryId, ctx.userId, (owner) =>
       withPlanCheckoutAccess({ mode: 'mutation', owner }, async () => {
         const db = planCheckoutDatabase(ctx.db);
         const claim = await claimMergeDir(db, { ...dir, taskId: ctx.taskId, epoch: ctx.epoch });
@@ -339,6 +339,7 @@ export async function recoverClaimLanding(
         }
       }),
     );
+    return result ? rememberHold(repositoryId, result) : null;
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
     ctx.logger.warn(
@@ -536,7 +537,7 @@ export async function recoverSupersededLandings(
             )
               return RECOVERY_HELD;
             const blocked = await landingOperationHold(repoPath, RECOVERY_HELD);
-            if (blocked) return rememberHold(repositoryId, blocked);
+            if (blocked) return blocked;
             const pending = await finishLandingRecovery(
               { db, repoPath, logger },
               repositoryId,
@@ -553,7 +554,7 @@ export async function recoverSupersededLandings(
           }),
         ),
       );
-      if (reason) hold = reason;
+      if (reason) hold = rememberHold(repositoryId, reason);
     } catch (err) {
       hold ??= RECOVERY_HELD;
       logger.warn(
