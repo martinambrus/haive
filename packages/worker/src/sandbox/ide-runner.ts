@@ -1,10 +1,11 @@
+import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
   checkoutIdentity,
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { requireRunnerPresence, RunnerProbeError } from './runner-probe.js';
+import { findTaskRunner, RunnerProbeError } from './runner-probe.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
@@ -98,15 +99,6 @@ const IDE_LAUNCH_SPEC = [CODE_SERVER_IMAGE, ...IDE_SERVER_ARGS].join(' ');
 export interface IdeRunnerHandle {
   /** The IDE container name. */
   container: string;
-}
-
-async function containerExists(name: string): Promise<boolean> {
-  return (await requireRunnerPresence(name)).state === 'present';
-}
-
-async function isRunning(name: string): Promise<boolean> {
-  const presence = await requireRunnerPresence(name);
-  return presence.state === 'present' && presence.running;
 }
 
 // A container from before the label existed reads as empty, and so as stale; one docker cannot
@@ -260,11 +252,13 @@ export async function startIdeRunner(params: {
   gitDataMounts: DockerVolumeMount[];
   extVolume: string;
   udataVolume: string;
-}): Promise<IdeRunnerHandle> {
+}): Promise<IdeRunnerHandle & { id: string }> {
   const name = ideRunnerName(params.taskId);
-  await exec('docker', ['rm', '-f', '-v', name], { timeout: 30_000 }).catch(() => {});
+  const stale = await findTaskRunner(name, params.taskId);
+  if (stale)
+    await exec('docker', ['rm', '-f', '-v', stale.id], { timeout: 30_000 }).catch(() => {});
 
-  await exec(
+  const { stdout } = await exec(
     'docker',
     [
       'run',
@@ -307,20 +301,11 @@ export async function startIdeRunner(params: {
     { timeout: 120_000 },
   );
 
-  const sandboxNetwork = process.env.SANDBOX_NETWORK;
-  if (sandboxNetwork) {
-    await exec('docker', ['network', 'connect', sandboxNetwork, name], { timeout: 15_000 }).catch(
-      (err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!/already exists in network/.test(msg)) {
-          log.warn({ err: msg, name, sandboxNetwork }, 'ide runner network connect failed');
-        }
-      },
-    );
-  }
+  const id = stdout.trim();
+  await connectNewRunner('ide', params.taskId, id);
 
   log.info({ taskId: params.taskId, container: name }, 'ide runner started');
-  return { container: name };
+  return { container: name, id };
 }
 
 /** Best-effort wait until code-server answers its /healthz endpoint, so the api's
@@ -460,12 +445,15 @@ async function ensureIdeRunnerStartedInner(
   // An editor replaced for its launch is removed by startIdeRunner, right before the new one is
   // launched: a failure while the volumes and mounts are prepared then leaves it running.
   let replacingStale = false;
-  if (await isRunning(name)) {
+  const runner = await findTaskRunner(name, taskId);
+  if (runner?.running) {
     // The editor mounts ONE workspace, and the resolved subpath can change under it (a Retry that
     // clears 01-worktree-setup's output re-resolves to the repository root). Reuse only while the
     // running container is the one for this workspace and was created with these mounts.
-    const checkoutMatches = await runnerCheckoutMatches(name, workspaceSubpath, { identity });
-    const verdict = checkoutMatches ? await runnerSubpathVerdict(name, workspaceSubpath) : 'other';
+    const checkoutMatches = await runnerCheckoutMatches(runner.id, workspaceSubpath, { identity });
+    const verdict = checkoutMatches
+      ? await runnerSubpathVerdict(runner.id, workspaceSubpath)
+      : 'other';
     if (verdict === 'absent') {
       // What docker cannot be asked is neither another workspace nor stale, as `launchIsStale`
       // treats an unreadable spec: the editor is kept, not replaced on a guess.
@@ -476,10 +464,11 @@ async function ensureIdeRunnerStartedInner(
       return { container: name };
     }
     // An editor whose mounts label cannot be read is judged by the rest alone.
-    const label = verdict === 'match' ? await readMountsLabel(name, IDE_MOUNTS_LABEL) : null;
+    const label = verdict === 'match' ? await readMountsLabel(runner.id, IDE_MOUNTS_LABEL) : null;
     const otherMounts = label !== null && label !== mountsLabel;
     if (verdict === 'match' && !otherMounts) {
-      if (!(await launchIsStale(name)) || (await editorHeld(taskId))) return { container: name };
+      if (!(await launchIsStale(runner.id)) || (await editorHeld(taskId)))
+        return { container: name };
       // Replacing removes this editor before the new one is launched, so make sure the image is
       // there first: a host that cannot pull (offline after a CODE_SERVER_IMAGE bump) keeps the
       // editor it has. Only this path may keep it: one holding another workspace is recreated
@@ -513,8 +502,10 @@ async function ensureIdeRunnerStartedInner(
       );
     }
   }
-  if (!replacingStale && (await containerExists(name))) {
-    await exec('docker', ['rm', '-f', '-v', name], { timeout: 30_000 }).catch(() => {});
+  if (!replacingStale) {
+    const stale = await findTaskRunner(name, taskId);
+    if (stale)
+      await exec('docker', ['rm', '-f', '-v', stale.id], { timeout: 30_000 }).catch(() => {});
   }
 
   const { extVolume, udataVolume } = await ensureIdeVolumes(taskId, userId, settingsJson);
@@ -524,7 +515,7 @@ async function ensureIdeRunnerStartedInner(
   // idle reaper stop this one while it boots, and a boot that fails part way would leave a container
   // the reaper never hears of.
   await getRedis().hset(ideSessionKey(taskId), 'lastSeenAt', String(Date.now()));
-  const handle = await startIdeRunner({
+  const { id } = await startIdeRunner({
     taskId,
     repositoryId,
     workspaceSubpath,
@@ -534,9 +525,9 @@ async function ensureIdeRunnerStartedInner(
     extVolume,
     udataVolume,
   });
-  await waitForIdeReady(name, 15_000);
-  if (!repositoryId) await setupIdeDebugging(db, taskId, name);
-  return handle;
+  await waitForIdeReady(id, 15_000);
+  if (!repositoryId) await setupIdeDebugging(db, taskId, id);
+  return { container: name };
 }
 
 // code-server bundles its own Node (not on PATH); used to run the in-container TCP
@@ -610,9 +601,9 @@ async function installXdebugExtension(taskId: string, name: string): Promise<voi
 async function setupIdeDebugForwards(taskId: string, name: string): Promise<void> {
   const ddevRunner = ddevRunnerName(taskId);
   const appRunner = appRunnerName(taskId);
-  const target = (await containerExists(ddevRunner))
+  const target = (await findTaskRunner(ddevRunner, taskId))
     ? ddevRunner
-    : (await containerExists(appRunner))
+    : (await findTaskRunner(appRunner, taskId))
       ? appRunner
       : null;
   if (!target) {
@@ -658,11 +649,12 @@ async function startIdeForward(
  *  be read, so a caller keeps the session and its volumes for a later retry. */
 export async function stopIdeRunner(taskId: string, strict = false): Promise<boolean> {
   const name = ideRunnerName(taskId);
-  if (!(await containerExists(name))) return false;
+  const runner = await findTaskRunner(name, taskId);
+  if (!runner) return false;
   try {
     const { stdout } = await exec(
       'docker',
-      ['inspect', '-f', `{{index .Config.Labels "${INSTALL_LABEL}"}}`, name],
+      ['inspect', '-f', `{{index .Config.Labels "${INSTALL_LABEL}"}}`, runner.id],
       { timeout: 15_000 },
     );
     if (!(await ownsNamedIdeRunner(name, stdout.trim()))) {
@@ -675,16 +667,15 @@ export async function stopIdeRunner(taskId: string, strict = false): Promise<boo
     throw new RunnerProbeError(name, cause);
   }
   if (strict) {
-    const presence = await requireRunnerPresence(name);
-    if (presence.state === 'present' && presence.running)
-      await exec('docker', ['stop', '--time', '10', name], { timeout: 30_000 });
-    await exec('docker', ['rm', '-v', name], { timeout: 30_000 });
-    if ((await requireRunnerPresence(name)).state !== 'absent')
+    if (runner.running)
+      await exec('docker', ['stop', '--time', '10', runner.id], { timeout: 30_000 });
+    await exec('docker', ['rm', '-v', runner.id], { timeout: 30_000 });
+    if (await findTaskRunner(name, taskId))
       throw new RunnerProbeError(name, new Error('Editor remains'));
     return true;
   }
-  await exec('docker', ['stop', '--time', '10', name], { timeout: 30_000 }).catch(() => {});
-  await exec('docker', ['rm', '-f', '-v', name], { timeout: 30_000 }).catch(() => {});
+  await exec('docker', ['stop', '--time', '10', runner.id], { timeout: 30_000 }).catch(() => {});
+  await exec('docker', ['rm', '-f', '-v', runner.id], { timeout: 30_000 }).catch(() => {});
   log.info({ taskId, container: name }, 'ide runner stopped (idle grace)');
   return true;
 }

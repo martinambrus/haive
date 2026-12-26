@@ -81,7 +81,7 @@ describe.each(['app', 'ddev'] as const)('%s browser desktop accounting', (kind) 
 
   it('retains the surcharge when stopping a live desktop fails', async () => {
     h.exec
-      .mockResolvedValueOnce({ stdout: 'running', stderr: '' })
+      .mockResolvedValueOnce({ stdout: 'running|runner-id|fixture-task', stderr: '' })
       .mockRejectedValue(new Error('exec failed'));
     await stop();
     expect(h.down).not.toHaveBeenCalled();
@@ -90,10 +90,12 @@ describe.each(['app', 'ddev'] as const)('%s browser desktop accounting', (kind) 
   it.each(['running', 'exited'])(
     'clears the surcharge after a confirmed %s running state',
     async (running) => {
-      h.exec.mockResolvedValueOnce({ stdout: running, stderr: '' }).mockImplementation(async () => {
-        expect(h.down).not.toHaveBeenCalled();
-        return { stdout: '', stderr: '' };
-      });
+      h.exec
+        .mockResolvedValueOnce({ stdout: `${running}|runner-id|fixture-task`, stderr: '' })
+        .mockImplementation(async () => {
+          expect(h.down).not.toHaveBeenCalled();
+          return { stdout: '', stderr: '' };
+        });
       await stop();
       expect(h.down).toHaveBeenCalledTimes(1);
       expect(mutations()).toHaveLength(running === 'running' ? 1 : 0);

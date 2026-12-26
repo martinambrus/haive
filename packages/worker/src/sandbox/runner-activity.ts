@@ -1,3 +1,4 @@
+import { findTaskRunner, RunnerAbsentError, RunnerCollisionError } from './runner-probe.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -65,7 +66,7 @@ export function beginRunnerReplacement(taskId: string): void {
 
 /** Preserve the command result contract when the command never reached Docker. */
 export function runnerWaitFailure(err: unknown): { exitCode: number; output: string } {
-  if (!(err instanceof RunnerWaitError)) throw err;
+  if (!(err instanceof RunnerWaitError || err instanceof RunnerAbsentError)) throw err;
   return { exitCode: 1, output: err.message };
 }
 
@@ -204,11 +205,13 @@ export async function runnerSessionOpen(taskId: string): Promise<boolean> {
   const exec = promisify(execFile);
   for (const name of runnerNames(taskId)) {
     try {
+      const runner = await findTaskRunner(name, taskId);
+      if (!runner?.running) continue;
       const { stdout } = await exec(
         'docker',
         [
           'exec',
-          name,
+          runner.id,
           'sh',
           '-c',
           'cat /proc/net/tcp && { cat /proc/net/tcp6 2>/dev/null || true; }',
@@ -217,6 +220,7 @@ export async function runnerSessionOpen(taskId: string): Promise<boolean> {
       );
       if (holdsSession(stdout)) return true;
     } catch (err) {
+      if (err instanceof RunnerCollisionError) throw err;
       const stderr = String((err as { stderr?: unknown }).stderr ?? '');
       if (!/No such container|is not running/.test(stderr)) return true;
     }

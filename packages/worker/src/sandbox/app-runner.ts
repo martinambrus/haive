@@ -1,10 +1,11 @@
+import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
   checkoutIdentity,
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { requireRunnerPresence, RunnerProbeError } from './runner-probe.js';
+import { findTaskRunner, taskRunnerId, RunnerProbeError } from './runner-probe.js';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,6 +68,7 @@ const exec = promisify(execFile);
 const log = logger.child({ module: 'app-runner' });
 
 export interface AppRunnerHandle {
+  taskId: string;
   /** The app-runner container name. */
   container: string;
   /** Project dir inside the runner (the worktree under the mounted repo volume). */
@@ -75,7 +77,7 @@ export interface AppRunnerHandle {
 
 /** Handle for the (already-running) per-task app-runner. */
 export function appRunnerHandleForTask(taskId: string, repoSubpath: string): AppRunnerHandle {
-  return { container: appRunnerName(taskId), projectDir: `/repos/${repoSubpath}` };
+  return { taskId, container: appRunnerName(taskId), projectDir: `/repos/${repoSubpath}` };
 }
 
 /** Directory holding the browser-desktop assets (launcher + probe scripts). They
@@ -88,15 +90,6 @@ function browserAssetsDir(): string {
   if (process.env.DDEV_RUNNER_CONTEXT) return process.env.DDEV_RUNNER_CONTEXT;
   const here = path.dirname(fileURLToPath(import.meta.url)); // src/sandbox or dist/sandbox
   return path.resolve(here, '..', '..', 'docker', 'ddev-runner');
-}
-
-async function containerExists(name: string): Promise<boolean> {
-  return (await requireRunnerPresence(name)).state === 'present';
-}
-
-async function isRunning(name: string): Promise<boolean> {
-  const presence = await requireRunnerPresence(name);
-  return presence.state === 'present' && presence.running;
 }
 
 /** The container ports this runner was created to publish on the host, e.g. `3000/tcp`. */
@@ -145,9 +138,9 @@ async function publishesForOtherAccess(
  *  x11vnc, socat) + puppeteer-core under /opt/browser; this just delivers the
  *  scripts the env-image build couldn't COPY. Best-effort — a failure leaves the
  *  app running but without the browser desktop. */
-async function injectBrowserAssets(container: string): Promise<void> {
+async function injectBrowserAssets(name: string, container: string): Promise<void> {
   const dir = browserAssetsDir();
-  await whileRunnerBusy(container, () =>
+  await whileRunnerBusy(name, () =>
     exec('docker', ['exec', container, 'mkdir', '-p', '/opt/browser'], { timeout: 15_000 }),
   );
   for (const f of [
@@ -171,7 +164,7 @@ async function injectBrowserAssets(container: string): Promise<void> {
     ],
     { timeout: 30_000 },
   );
-  await whileRunnerBusy(container, () =>
+  await whileRunnerBusy(name, () =>
     exec('docker', ['exec', container, 'chmod', '+x', '/usr/local/bin/start-browser-desktop.sh'], {
       timeout: 15_000,
     }),
@@ -199,7 +192,9 @@ export async function startAppRunner(params: {
 }): Promise<AppRunnerHandle> {
   const identity = await checkoutIdentity(params.repoSubpath);
   const name = appRunnerName(params.taskId);
-  await exec('docker', ['rm', '-f', '-v', name], { timeout: 30_000 }).catch(() => {});
+  const stale = await findTaskRunner(name, params.taskId);
+  if (stale)
+    await exec('docker', ['rm', '-f', '-v', stale.id], { timeout: 30_000 }).catch(() => {});
 
   // Direct browser access (per-task, global kill-switch): publish the app port to an
   // ephemeral loopback host port so the user can hit http://localhost:<H> directly.
@@ -229,7 +224,7 @@ export async function startAppRunner(params: {
     : [];
   const repoMounts = await buildRunnerRepoMounts(name, params.repoSubpath);
 
-  await exec(
+  const { stdout } = await exec(
     'docker',
     [
       'run',
@@ -271,19 +266,10 @@ export async function startAppRunner(params: {
     { timeout: 60_000 },
   );
 
-  const sandboxNetwork = process.env.SANDBOX_NETWORK;
-  if (sandboxNetwork) {
-    await exec('docker', ['network', 'connect', sandboxNetwork, name], { timeout: 15_000 }).catch(
-      (err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!/already exists in network/.test(msg)) {
-          log.warn({ err: msg, name, sandboxNetwork }, 'app runner network connect failed');
-        }
-      },
-    );
-  }
+  const createdId = stdout.trim();
+  await connectNewRunner('app', params.taskId, createdId);
 
-  await injectBrowserAssets(name).catch((err) => {
+  await injectBrowserAssets(name, createdId).catch((err) => {
     log.warn(
       { err: err instanceof Error ? err.message : String(err), name },
       'browser asset injection failed (app runs, but no live browser desktop)',
@@ -291,7 +277,7 @@ export async function startAppRunner(params: {
   });
 
   log.info({ taskId: params.taskId, container: name }, 'app runner started');
-  return { container: name, projectDir: `/repos/${params.repoSubpath}` };
+  return appRunnerHandleForTask(params.taskId, params.repoSubpath);
 }
 
 /** Ensure the task's app-runner is up, launching it if not. Idempotent: returns
@@ -393,11 +379,12 @@ async function ensureAppRunnerStartedInner(
   removalGuard?: RemovalGuard,
 ): Promise<AppRunnerHandle> {
   const name = appRunnerName(taskId);
-  if (await isRunning(name)) {
+  const runner = await findTaskRunner(name, taskId);
+  if (runner?.running) {
     // A runner mounts one subpath, so reuse is only safe while that is the subpath asked for. A
     // label docker could not be asked for is not another one: recreating would stop a running app.
-    const verdict = (await runnerCheckoutMatches(name, repoSubpath))
-      ? await runnerSubpathVerdict(name, repoSubpath)
+    const verdict = (await runnerCheckoutMatches(runner.id, repoSubpath))
+      ? await runnerSubpathVerdict(runner.id, repoSubpath)
       : 'other';
     if (verdict === 'absent') {
       log.warn(
@@ -406,12 +393,12 @@ async function ensureAppRunnerStartedInner(
       );
     }
     // Like the subpath label, a mounts label docker could not be asked for keeps the runner.
-    const mounts = verdict === 'other' ? null : await readRunnerMountsVersion(name);
+    const mounts = verdict === 'other' ? null : await readRunnerMountsVersion(runner.id);
     const outdated = mounts !== null && mounts !== RUNNER_MOUNTS_VERSION;
     const mountsFit = verdict !== 'other' && !outdated;
-    const otherAccess = mountsFit && (await publishesForOtherAccess(taskId, name, appPort));
+    const otherAccess = mountsFit && (await publishesForOtherAccess(taskId, runner.id, appPort));
     if (mountsFit && !otherAccess) {
-      return { container: name, projectDir: `/repos/${repoSubpath}` };
+      return appRunnerHandleForTask(taskId, repoSubpath);
     }
     log.info(
       { taskId, container: name, repoSubpath },
@@ -422,8 +409,8 @@ async function ensureAppRunnerStartedInner(
           : 'app runner mounts another subpath; recreating',
     );
   }
-  if ((await containerExists(name)) && !(await removeAppRunner(name, removalGuard))) {
-    return { container: name, projectDir: `/repos/${repoSubpath}` };
+  if (runner && !(await removeAppRunner(name, taskId, removalGuard))) {
+    return appRunnerHandleForTask(taskId, repoSubpath);
   }
   // Recovery of a missing runner has no removal guard call.
   beginRunnerReplacement(taskId);
@@ -443,11 +430,17 @@ async function ensureAppRunnerStartedInner(
 }
 
 /** Stops and removes an existing runner, through the guard where there is one. False when kept. */
-async function removeAppRunner(name: string, removalGuard?: RemovalGuard): Promise<boolean> {
+async function removeAppRunner(
+  name: string,
+  taskId: string,
+  removalGuard?: RemovalGuard,
+): Promise<boolean> {
   const remove = async () => {
-    await exec('docker', ['stop', '--time', '10', name], { timeout: 30_000 });
-    await exec('docker', ['rm', '-v', name], { timeout: 30_000 });
-    if (await containerExists(name)) throw new Error('Old app runner remains');
+    const runner = await findTaskRunner(name, taskId);
+    if (!runner) return;
+    await exec('docker', ['stop', '--time', '10', runner.id], { timeout: 30_000 });
+    await exec('docker', ['rm', '-v', runner.id], { timeout: 30_000 });
+    if (await findTaskRunner(name, taskId)) throw new Error('Old app runner remains');
   };
   if (removalGuard) {
     if (!(await removalGuard(remove))) return false;
@@ -466,7 +459,7 @@ export function retireAppRunner(taskId: string, removalGuard: RemovalGuard): Pro
   // Whoever holds the turn is preparing the runner for someone, so it is left to a later pass. The
   // removal then holds it: an install, a launch or an ensure that arrives waits, and finds it gone.
   if (runnerTurns.has(name)) return Promise.resolve(false);
-  return withAppRunnerTurn(name, () => removeAppRunner(name, removalGuard));
+  return withAppRunnerTurn(name, () => removeAppRunner(name, taskId, removalGuard));
 }
 
 /** Which subpath a runner was created for, read from the label it stamped at boot.
@@ -503,7 +496,7 @@ async function isTaskDebugMode(taskId: string): Promise<boolean> {
 
 /** Run a command inside the app-runner (as the image's default user, in the
  *  project dir unless the caller cd's elsewhere). Returns combined output + exit
- *  code; never throws (mirrors ddev-runner's runnerExec). */
+ *  code. An unverified owner rejects before the command can run. */
 export async function appRunnerExec(
   handle: AppRunnerHandle,
   command: string,
@@ -513,10 +506,11 @@ export async function appRunnerExec(
 ): Promise<{ exitCode: number; output: string }> {
   const envArgs = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
   return whileRunnerBusy(handle.container, async () => {
+    const id = await taskRunnerId(handle);
     try {
       const { stdout, stderr } = await exec(
         'docker',
-        ['exec', ...envArgs, handle.container, 'bash', '-lc', command],
+        ['exec', ...envArgs, id, 'bash', '-lc', command],
         { timeout: opts.timeoutMs ?? 120_000, maxBuffer: 10 * 1024 * 1024 },
       );
       return { exitCode: 0, output: `${stdout}${stderr}` };
@@ -626,14 +620,14 @@ const BROWSER_DESKTOP_STOP_CMD =
 export async function stopBrowserDesktop(taskId: string): Promise<void> {
   const container = appRunnerName(taskId);
   // An unknown read must not clear the surcharge for a desktop that may still be up.
-  const running = await isRunning(container);
-  if (!running) {
+  const runner = await findTaskRunner(container, taskId);
+  if (!runner?.running) {
     await markBrowserDesktopDown(container);
     return;
   }
   try {
     await whileRunnerBusy(container, () =>
-      exec('docker', ['exec', container, 'bash', '-lc', BROWSER_DESKTOP_STOP_CMD], {
+      exec('docker', ['exec', runner.id, 'bash', '-lc', BROWSER_DESKTOP_STOP_CMD], {
         timeout: 20_000,
       }),
     );
@@ -648,7 +642,7 @@ export async function stopBrowserDesktop(taskId: string): Promise<void> {
  *  watches; else null. IP not DNS name (see browserCdpUrlForRunner). Mirrors
  *  runnerBrowserCdpUrl (ddev-runner) for the non-DDEV app-runner. */
 export async function appRunnerBrowserCdpUrl(taskId: string): Promise<string | null> {
-  return browserCdpUrlForRunner(appRunnerName(taskId));
+  return browserCdpUrlForRunner(appRunnerName(taskId), taskId);
 }
 
 /** Close the tabs this task's agents left behind in the app-runner's headed browser,
@@ -656,14 +650,22 @@ export async function appRunnerBrowserCdpUrl(taskId: string): Promise<string | n
  *  (ddev-runner); the script path differs because injectBrowserAssets drops it beside the
  *  env image's puppeteer-core under /opt/browser. */
 export async function closeAppRunnerExtraTabs(taskId: string): Promise<number | null> {
-  return closeExtraBrowserTabs(appRunnerName(taskId), '/opt/browser/browser-close-extra-tabs.js');
+  return closeExtraBrowserTabs(
+    appRunnerName(taskId),
+    taskId,
+    '/opt/browser/browser-close-extra-tabs.js',
+  );
 }
 
 /** Put the app-runner's headed browser window back to the full desktop after an agent
  *  shrank it. Mirrors restoreRunnerBrowserWindow (ddev-runner); the script path differs
  *  for the same reason closeAppRunnerExtraTabs's does. */
 export async function restoreAppRunnerBrowserWindow(taskId: string): Promise<number | null> {
-  return restoreBrowserWindow(appRunnerName(taskId), '/opt/browser/browser-restore-window.js');
+  return restoreBrowserWindow(
+    appRunnerName(taskId),
+    taskId,
+    '/opt/browser/browser-restore-window.js',
+  );
 }
 
 /** The user-facing URL(s) for opening this task's app in their OWN browser: the
@@ -676,8 +678,10 @@ export async function appRunnerAccessUrls(
   appPort: number | null,
 ): Promise<TaskAccessEndpoint[]> {
   if (!appPort) return [];
+  const runner = await findTaskRunner(appRunnerName(taskId), taskId);
+  if (!runner) return [];
   try {
-    const { stdout } = await exec('docker', ['port', appRunnerName(taskId), `${appPort}/tcp`], {
+    const { stdout } = await exec('docker', ['port', runner.id, `${appPort}/tcp`], {
       timeout: 10_000,
     });
     const hostPort = parsePublishedPort(stdout);
@@ -712,6 +716,7 @@ export async function killTaskAppRunners(taskId: string): Promise<number> {
   if (ids.length > 0) {
     await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
   }
-  await removeRunnerMaskFiles(appRunnerName(taskId));
+  const name = appRunnerName(taskId);
+  if (!(await findTaskRunner(name, taskId))) await removeRunnerMaskFiles(name);
   return ids.length;
 }

@@ -6,6 +6,7 @@ const h = vi.hoisted(() => {
   const docker = async (_file: string, args: string[]) => {
     const command = args.at(-1)!;
     const out = (stdout: string) => ({ stdout, stderr: '' });
+    if (args[0] === 'ps') return out('running|app-id|task-1');
     if (command.startsWith('curl')) return out(state.up ? 'HAIVE_UP\n' : '');
     if (command.startsWith('test -f')) return out(state.installed ? 'HAIVE_INSTALLED\n' : '');
     if (command.startsWith('touch ')) {
@@ -36,7 +37,11 @@ vi.mock('node:child_process', async (original) => {
 });
 vi.mock('../../../sandbox/app-runner.js', async (original) => ({
   ...(await original<typeof import('../../../sandbox/app-runner.js')>()),
-  ensureAppRunnerStarted: async () => ({ container: 'haive-app-task', projectDir: '/repos/u/r' }),
+  ensureAppRunnerStarted: async () => ({
+    taskId: 'task-1',
+    container: 'haive-app-task',
+    projectDir: '/repos/u/r',
+  }),
 }));
 vi.mock('./_task-meta.js', async (original) => ({
   ...(await original<typeof import('./_task-meta.js')>()),

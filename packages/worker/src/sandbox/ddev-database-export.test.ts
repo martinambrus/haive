@@ -8,6 +8,10 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mock = vi.hoisted(() => ({ spawn: vi.fn() }));
+vi.mock('./runner-probe.js', async (original) => ({
+  ...(await original<typeof import('./runner-probe.js')>()),
+  taskRunnerId: async ({ container }: { container: string }) => container,
+}));
 vi.mock('node:child_process', () => ({ spawn: mock.spawn }));
 vi.mock('./ddev-runner.js', () => ({
   buildDdevCommand: () => ({ shell: 'locked export-db', hostTimeoutMs: 30_000 }),
@@ -17,7 +21,7 @@ import { openFileNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 
 describe('DDEV database export files', () => {
   let root: string;
-  const handle = { container: 'test-runner', projectDir: '/repos/test' };
+  const handle = { taskId: 'task', container: 'test-runner', projectDir: '/repos/test' };
   beforeEach(async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'haive-database-export-test-'));
     mock.spawn.mockReset();

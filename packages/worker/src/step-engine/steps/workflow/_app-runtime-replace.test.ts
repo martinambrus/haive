@@ -55,7 +55,9 @@ const h = vi.hoisted(() => {
     const last = rest[rest.length - 1]!;
     if (verb === 'ps') {
       const name = rest[rest.indexOf('--filter') + 1]!.slice('name=^/'.length, -1);
-      return out(state.boxes.has(name) ? 'running\n' : '');
+      return out(
+        state.boxes.has(name) ? `running|${name}|${box(name).labels['haive.task.id']}` : '',
+      );
     }
     if (verb === 'inspect') {
       const format = rest[1]!;
@@ -74,7 +76,7 @@ const h = vi.hoisted(() => {
       });
       const name = rest[rest.indexOf('--name') + 1]!;
       state.boxes.set(name, { labels, published, installed: false, up: false, ran: [] });
-      return out();
+      return out(name);
     }
     if (verb === 'rm') {
       for (const name of rest.filter((arg) => !arg.startsWith('-'))) state.boxes.delete(name);
@@ -183,7 +185,11 @@ afterEach(() => vi.useRealTimers());
  *  `installing` settles as the first one starts. */
 function runnerWithHeldInstalls() {
   const before = {
-    labels: { [RUNNER_SUBPATH_LABEL]: 'u/r', [RUNNER_MOUNTS_LABEL]: RUNNER_MOUNTS_VERSION },
+    labels: {
+      'haive.task.id': TASK,
+      [RUNNER_SUBPATH_LABEL]: 'u/r',
+      [RUNNER_MOUNTS_LABEL]: RUNNER_MOUNTS_VERSION,
+    },
     published: [],
     installed: false,
     up: false,

@@ -36,7 +36,9 @@ const h = vi.hoisted(() => {
       if (state.probeFailure && (!state.failExistenceOnly || ++state.probeReads > 1))
         throw state.probeFailure;
       return out(
-        state.containers.has(name) ? (state.failExistenceOnly ? 'exited\n' : 'running\n') : '',
+        state.containers.has(name)
+          ? `${state.failExistenceOnly ? 'exited' : 'running'}|${name}|${TASK}`
+          : '',
       );
     }
     if (verb === 'inspect') {
@@ -152,7 +154,11 @@ describe('ensureAppRunnerStarted with a runner already running', () => {
   it('reuses the runner that mounts this workspace', async () => {
     h.state.containers.set(NAME, { ...CURRENT, [RUNNER_SUBPATH_LABEL]: SUBPATH });
 
-    await expect(ensure()).resolves.toEqual({ container: NAME, projectDir: `/repos/${SUBPATH}` });
+    await expect(ensure()).resolves.toEqual({
+      taskId: TASK,
+      container: NAME,
+      projectDir: `/repos/${SUBPATH}`,
+    });
 
     expect(h.state.calls).toEqual([]);
   });
@@ -161,7 +167,11 @@ describe('ensureAppRunnerStarted with a runner already running', () => {
     h.state.containers.set(NAME, { ...CURRENT, [RUNNER_SUBPATH_LABEL]: SUBPATH });
     h.state.unreadableLabel = RUNNER_SUBPATH_LABEL;
 
-    await expect(ensure()).resolves.toEqual({ container: NAME, projectDir: `/repos/${SUBPATH}` });
+    await expect(ensure()).resolves.toEqual({
+      taskId: TASK,
+      container: NAME,
+      projectDir: `/repos/${SUBPATH}`,
+    });
 
     expect(h.state.calls).toEqual([]);
   });
@@ -210,7 +220,11 @@ describe('app runner inspect failures', () => {
     h.state.probeFailure = null;
     h.state.failExistenceOnly = false;
     h.state.probeReads = 0;
-    await expect(ensure()).resolves.toEqual({ container: NAME, projectDir: `/repos/${SUBPATH}` });
+    await expect(ensure()).resolves.toEqual({
+      taskId: TASK,
+      container: NAME,
+      projectDir: `/repos/${SUBPATH}`,
+    });
   });
 
   it('creates a genuinely absent runner', async () => {
@@ -237,7 +251,11 @@ it('keeps a running app when its checkout identity label is unreadable', async (
   h.state.held = true;
   h.state.containers.set(NAME, { ...CURRENT, [RUNNER_SUBPATH_LABEL]: SUBPATH });
   h.state.unreadableLabel = 'haive.checkout.identity';
-  await expect(ensure()).resolves.toEqual({ container: NAME, projectDir: `/repos/${SUBPATH}` });
+  await expect(ensure()).resolves.toEqual({
+    taskId: TASK,
+    container: NAME,
+    projectDir: `/repos/${SUBPATH}`,
+  });
   expect(h.state.calls).toEqual([]);
 });
 
@@ -288,6 +306,7 @@ describe('a running app runner against the browser-access setting', () => {
     running(bindings);
 
     await expect(ensurePort(port)).resolves.toEqual({
+      taskId: TASK,
       container: NAME,
       projectDir: `/repos/${SUBPATH}`,
     });
@@ -302,7 +321,7 @@ describe('a running app runner against the browser-access setting', () => {
 
     await expect(
       ensureAppRunnerStarted(TASK, SUBPATH, 'image:tag', 3000, { removalGuard }),
-    ).resolves.toEqual({ container: NAME, projectDir: `/repos/${SUBPATH}` });
+    ).resolves.toEqual({ taskId: TASK, container: NAME, projectDir: `/repos/${SUBPATH}` });
 
     expect(removalGuard).toHaveBeenCalledTimes(1);
     expect(h.state.calls).toEqual([]);
@@ -451,14 +470,19 @@ describe('retiring an app runner', () => {
     retiring.release();
 
     await expect(retired).rejects.toThrow('daemon busy');
-    await expect(ensuring).resolves.toEqual({ container: NAME, projectDir: `/repos/${SUBPATH}` });
+    await expect(ensuring).resolves.toEqual({
+      taskId: TASK,
+      container: NAME,
+      projectDir: `/repos/${SUBPATH}`,
+    });
   });
 });
 
 describe('probing the app in the runner', () => {
   // A dev server that answers 401 or 404 still holds the port: only a silent port needs a launch.
   it('takes any HTTP status as an answer only when asked to', async () => {
-    const handle = { container: NAME, projectDir: `/repos/${SUBPATH}` };
+    h.state.containers.set(NAME, CURRENT);
+    const handle = { taskId: TASK, container: NAME, projectDir: `/repos/${SUBPATH}` };
 
     await waitForPortInRunner(handle, 3000, 0);
     await waitForPortInRunner(handle, 3000, 0, { anyStatus: true });

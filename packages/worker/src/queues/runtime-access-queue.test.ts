@@ -83,7 +83,7 @@ const h = vi.hoisted(() => {
     if (verb === 'ps') {
       const name = rest[rest.indexOf('--filter') + 1]!.slice('name=^/'.length, -1);
       if (!state.runners.has(name)) return out('');
-      return out(state.stopped.has(name) ? 'exited\n' : 'running\n');
+      return out(`${state.stopped.has(name) ? 'exited' : 'running'}|${name}|${TASK}`);
     }
     if (verb === 'inspect') {
       state.inspects += 1;
@@ -985,7 +985,7 @@ describe('commands during a background replacement', () => {
     const removal = pause(h.state.removing);
     const job = runRunnerAccessJob(TASK);
     await removal.entered;
-    const command = appRunnerExec({ container: APP, projectDir: '/p' }, 'pwd');
+    const command = appRunnerExec({ taskId: TASK, container: APP, projectDir: '/p' }, 'pwd');
     removal.resume();
 
     await expect(job).resolves.toBe('replaced');
@@ -998,7 +998,7 @@ describe('commands during a background replacement', () => {
     const job = runRunnerAccessJob(TASK);
     await restore.entered;
     h.state.sockets.set(DDEV, 'empty');
-    const command = runnerExec({ container: DDEV, projectDir: '/p' }, 'write');
+    const command = runnerExec({ taskId: TASK, container: DDEV, projectDir: '/p' }, 'write');
     await new Promise<void>((resolve) => setImmediate(resolve));
     h.state.sockets.set(DDEV, 'restored');
     restore.resume();
@@ -1013,7 +1013,7 @@ describe('commands during a background replacement', () => {
     h.state.dies = new Error('boot failed');
     const job = runRunnerAccessJob(TASK);
     await removal.entered;
-    const handle = { container: APP, projectDir: '/p' };
+    const handle = { taskId: TASK, container: APP, projectDir: '/p' };
     const command = appRunnerExec(handle, 'pwd');
     removal.resume();
 
@@ -1113,7 +1113,7 @@ describe('the worker side of the queue', () => {
     const original = h.state.runners.get(APP);
     let command: ReturnType<typeof appRunnerExec> | undefined;
     h.state.duringRecord.mockImplementationOnce(() => {
-      command = appRunnerExec({ container: APP, projectDir: '/repos/u1/r1' }, 'pwd');
+      command = appRunnerExec({ taskId: TASK, container: APP, projectDir: '/repos/u1/r1' }, 'pwd');
     });
 
     const outcome = await runRunnerAccessJob(TASK);
@@ -1135,7 +1135,7 @@ describe('the worker side of the queue', () => {
 
     const job = runRunnerAccessJob(TASK);
     await checked.promise;
-    const command = appRunnerExec({ container: APP, projectDir: '/p' }, 'pwd');
+    const command = appRunnerExec({ taskId: TASK, container: APP, projectDir: '/p' }, 'pwd');
 
     await expect(job).resolves.toBe('deferred');
     await expect(command).resolves.toMatchObject({ exitCode: 0 });

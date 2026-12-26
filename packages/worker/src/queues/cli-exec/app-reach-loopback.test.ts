@@ -13,6 +13,9 @@ vi.mock('../../step-engine/steps/workflow/_task-meta.js', () => ({
   loadAppBootOutput: stubs.loadAppBootOutput,
   resolveDdevWorkspace: stubs.resolveDdevWorkspace,
 }));
+vi.mock('../../sandbox/runner-probe.js', () => ({
+  findTaskRunner: async () => ({ id: 'runner-id', running: true }),
+}));
 vi.mock('../../sandbox/runner-browser-cdp.js', () => ({
   containerIpOnNetwork: stubs.containerIpOnNetwork,
 }));
@@ -62,6 +65,7 @@ describe('loopbackForward', () => {
       port: 3000,
       host: reach.url?.replace(/^http:\/\//, '').replace(/:3000$/, ''),
     });
+    expect(reach.addHosts).toEqual([`${reach.loopbackForward?.host}:172.20.0.5`]);
     expect(reach.loopbackForward?.host).toMatch(/^haive-.*app/);
   });
 

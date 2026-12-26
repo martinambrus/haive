@@ -1,3 +1,8 @@
+vi.mock('../repo/worktree-permissions.js', () => ({ ensureSandboxWritableTree: async () => {} }));
+vi.mock('@haive/shared/fs-safe', async (original) => ({
+  ...(await original<typeof import('@haive/shared/fs-safe')>()),
+  lstatNoFollow: async () => null,
+}));
 // Fixture subpaths name no tree on disk; the mounts have their own tests.
 vi.mock('./runner-mounts.js', async (original) => ({
   ...(await original<typeof import('./runner-mounts.js')>()),
@@ -14,6 +19,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import {
   APP_RUNNER_LABEL,
+  appRunnerName,
+  ddevRunnerName,
   IDE_RUNNER_LABEL,
   INSTALL_LABEL,
   RUNNER_SUBPATH_LABEL,
@@ -81,6 +88,7 @@ vi.mock('node:child_process', async (importOriginal) => {
       const c = h.containers.get(args.at(-1)!);
       if (!c) throw new Error('No such container');
       if (args[1] !== '-f') return out('[{}]');
+      if (args[2] === '{{json .HostConfig.PortBindings}}') return out('{}');
       return out(
         args[2]!
           .replaceAll('{{.State.Status}}', c.running ? 'running' : 'exited')
@@ -106,6 +114,10 @@ vi.mock('node:child_process', async (importOriginal) => {
       h.containers.set(args[args.indexOf('--name') + 1]!, { running: true, labels });
       return out('created-id');
     }
+    if (args[0] === 'exec' && args.at(-1)?.includes('ddev describe'))
+      return out(
+        JSON.stringify({ raw: { status: 'running', primary_url: 'https://fixture.ddev.site' } }),
+      );
     if (['image', 'exec', 'cp', 'network', 'stop'].includes(args[0]!)) return out();
     throw new Error(`Unexpected docker call: ${args.join(' ')}`);
   };
@@ -141,7 +153,8 @@ vi.mock('./runtime-caps.js', () => ({
   resolveRunnerCaps: async () => null,
   buildResourceLimitArgs: () => [],
 }));
-vi.mock('./runner-activity.js', () => ({
+vi.mock('./runner-activity.js', async (original) => ({
+  ...(await original<typeof import('./runner-activity.js')>()),
   runnerExecLive: async () => false,
   taskRunnerBusy: () => false,
   whileRunnerBusy: async (_name: string, fn: () => Promise<unknown>) => fn(),
@@ -153,9 +166,21 @@ vi.mock('./docker-runner.js', async (importOriginal) => ({
   defaultDockerRunner: { volumeRemove: h.volumeRemove },
 }));
 
+import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 import { RuntimeRunnerReaper } from './runtime-runner-reaper.js';
-import { killTaskDdevRunners, startDdevRunner } from './ddev-runner.js';
-import { killTaskAppRunners, startAppRunner } from './app-runner.js';
+import {
+  ensureDdevStarted,
+  ddevSnapshotRestore,
+  runnerHandleForTask,
+  killTaskDdevRunners,
+  startDdevRunner,
+} from './ddev-runner.js';
+import {
+  ensureAppRunnerStarted,
+  retireAppRunner,
+  killTaskAppRunners,
+  startAppRunner,
+} from './app-runner.js';
 import {
   killTaskIdeContainers,
   killRepoIdeRunner,
@@ -432,3 +457,100 @@ it.each(['sweep', 'preempt'])('can %s a cancelled task despite an owed restore',
   else await expect(reaper().reclaimOnePreemptible()).resolves.toBe(true);
   expect(h.containers.has('ended')).toBe(false);
 });
+
+describe('runner name collision', () => {
+  const other = '00000000-1000-4000-8000-000000000002';
+  const workspace = 'owner/repo';
+  it.each([
+    ['DDEV ensure', ddevRunnerName, 'haive.ddev', () => ensureDdevStarted(other, workspace)],
+    [
+      'DDEV cold boot',
+      ddevRunnerName,
+      'haive.ddev',
+      () => startDdevRunner({ taskId: other, repoSubpath: workspace }),
+    ],
+    [
+      'snapshot restore',
+      ddevRunnerName,
+      'haive.ddev',
+      () => ddevSnapshotRestore(runnerHandleForTask(other, workspace), 'saved'),
+    ],
+    [
+      'app ensure',
+      appRunnerName,
+      APP_RUNNER_LABEL,
+      () => ensureAppRunnerStarted(other, workspace, 'image'),
+    ],
+    [
+      'app removal',
+      appRunnerName,
+      APP_RUNNER_LABEL,
+      () =>
+        retireAppRunner(other, async (remove) => {
+          await remove();
+          return true;
+        }),
+    ],
+    ['editor idle reap', ideRunnerName, IDE_RUNNER_LABEL, () => stopIdeRunner(other)],
+    [
+      'editor replacement',
+      ideRunnerName,
+      IDE_RUNNER_LABEL,
+      () =>
+        startIdeRunner({
+          taskId: other,
+          workspaceSubpath: workspace,
+          gitDataMounts: [],
+          extVolume: 'ext',
+          udataVolume: 'data',
+        }),
+    ],
+  ] as const)(
+    'refuses %s even with the same workspace and install',
+    async (_operation, name, kind, run) => {
+      expect(name(other)).toBe(name(TASK));
+      const first = container(installId(), true, kind);
+      first.labels[RUNNER_MOUNTS_LABEL] = RUNNER_MOUNTS_VERSION;
+      first.labels[RUNNER_SUBPATH_LABEL] = workspace;
+      h.containers.set(name(TASK), first);
+      await expect(run()).rejects.toThrow(/runner name collision/i);
+      expect(
+        h.calls.filter(([verb]) => ['exec', 'stop', 'rm', 'run', 'cp'].includes(verb!)),
+      ).toEqual([]);
+      expect(h.containers.get(name(TASK))).toBe(first);
+    },
+  );
+
+  it('refuses a missing task label', async () => {
+    const first = container(installId(), false, IDE_RUNNER_LABEL);
+    delete first.labels['haive.task.id'];
+    h.containers.set(ideRunnerName(TASK), first);
+    await expect(stopIdeRunner(other)).rejects.toThrow(/runner name collision/i);
+    expect(h.containers.get(ideRunnerName(TASK))).toBe(first);
+  });
+});
+
+it.each(['app', 'ddev', 'ide'] as const)(
+  'does not expose a new %s runner to a foreign debug forward',
+  async (kind) => {
+    const { connectNewRunner } = await import('./runner-network.js');
+    const other = '00000000-1000-4000-8000-000000000002';
+    const peer = kind === 'ide' ? appRunnerName(TASK) : ideRunnerName(TASK);
+    const first = container(
+      installId(),
+      true,
+      kind === 'ide' ? APP_RUNNER_LABEL : IDE_RUNNER_LABEL,
+    );
+    h.containers.set(peer, first);
+    vi.stubEnv('SANDBOX_NETWORK', 'sandbox');
+    try {
+      await expect(connectNewRunner(kind, other, 'new-id')).rejects.toThrow(
+        /runner name collision/i,
+      );
+      expect(h.calls.filter(([verb]) => verb !== 'ps')).toEqual([['rm', '-f', '-v', 'new-id']]);
+      expect(h.containers.get(peer)).toBe(first);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);

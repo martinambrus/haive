@@ -137,7 +137,7 @@ beforeEach(() => {
   h.presence = 'running';
   h.exec.mockImplementation(async (_bin: string, args: string[]) => {
     let stdout = '';
-    if (args[0] === 'ps') stdout = h.presence;
+    if (args[0] === 'ps') stdout = h.presence && `${h.presence}|runner-id|${task}`;
     else if (args[0] === 'inspect') {
       if (args.at(-2)?.includes('.State.Status'))
         stdout = [
@@ -257,7 +257,7 @@ it('serves each replacement runner on the ports it published, and none with acce
   let published: string[] = [];
   h.exec.mockImplementation(async (_bin: string, args: string[]) => {
     let stdout = '';
-    if (args[0] === 'ps') stdout = present;
+    if (args[0] === 'ps') stdout = present && `${present}|runner-id|${task}`;
     else if (args[0] === 'inspect') {
       const format = args.at(-2) ?? '';
       stdout =
@@ -477,11 +477,16 @@ it.each([
   async (_why, stdout, code, tables) => {
     h.owed = `haive-import-${task}`;
     counting(tables);
-    h.exec.mockImplementation(async () => {
+    h.exec.mockImplementation(async (_bin, args) => {
+      if (args[0] === 'ps') return { stdout: `running|runner-id|${task}` };
       if (code) throw Object.assign(new Error('config failed'), { code, stdout });
       return { stdout, stderr: '' };
     });
-    const handle = { container: ddevRunnerName(task), projectDir: `/repos/${subpath}` };
+    const handle = {
+      taskId: task,
+      container: ddevRunnerName(task),
+      projectDir: `/repos/${subpath}`,
+    };
 
     await expect(ddevHoldsUnrestoredWork(handle, task)).resolves.toBe(true);
     expect(h.settle).not.toHaveBeenCalled();
@@ -537,9 +542,13 @@ it('a run finding no runner gets its owed database before its first cold ensure 
 it('distinguishes another workspace from an unreadable label before touching the database', async () => {
   h.owed = 'saved';
   const check = () => restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
-  h.exec.mockResolvedValueOnce({ stdout: 'user/other', stderr: '' });
+  h.exec
+    .mockResolvedValueOnce({ stdout: `running|runner-id|${task}` })
+    .mockResolvedValueOnce({ stdout: 'user/other', stderr: '' });
   await expect(check()).resolves.toBe('workspace-mismatch');
-  h.exec.mockRejectedValueOnce(new Error('inspect failed'));
+  h.exec
+    .mockResolvedValueOnce({ stdout: `running|runner-id|${task}` })
+    .mockRejectedValueOnce(new Error('inspect failed'));
   await expect(check()).rejects.toThrow();
   expect(h.spawn).not.toHaveBeenCalled();
   expect(h.settle).not.toHaveBeenCalled();
@@ -732,7 +741,7 @@ it('returns a ddevExec failure without running a command after a failed replacem
     return ready.promise;
   });
   const result = ddevExec(
-    { container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
+    { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
     'status',
   );
   ready.resolve(false);

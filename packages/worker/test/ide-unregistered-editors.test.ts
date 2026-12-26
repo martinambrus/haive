@@ -44,8 +44,13 @@ const h = vi.hoisted(() => {
       }
       const nameFilter = valuesOf('--filter').find((filter) => filter.startsWith('name=^/'));
       if (nameFilter) {
-        const container = state.containers.get(nameFilter.slice('name=^/'.length, -1));
-        return out(container ? (container.running ? 'running\n' : 'exited\n') : '');
+        const name = nameFilter.slice('name=^/'.length, -1);
+        const container = state.containers.get(name);
+        return out(
+          container
+            ? `${container.running ? 'running' : 'exited'}|${name}|${container.labels['haive.repo.id'] ?? container.labels['haive.task.id']}`
+            : '',
+        );
       }
       if (state.psFails) throw new Error('docker ps timed out');
       const wanted = valuesOf('--filter').map((filter) => {
@@ -389,4 +394,15 @@ it('keeps the idle session and editor after ownership inspection fails, then ret
   expect(await reaper.sweep()).toEqual({ scanned: 1, reaped: 1 });
   expect(registryOf(TASK)).toBeUndefined();
   expect(h.state.containers.has(ideRunnerName(TASK))).toBe(false);
+});
+
+it('keeps another task’s editor when a stale idle session shares its name', async () => {
+  const other = '00000000-1000-4000-8000-0000000000c2';
+  await launchTaskEditor(TASK);
+  h.state.registry.set(ideSessionKey(other), idleEntry());
+  expect(ideRunnerName(other)).toBe(ideRunnerName(TASK));
+  expect(await reaper.sweep()).toEqual({ scanned: 1, reaped: 0 });
+  expect(h.state.calls).toEqual([]);
+  expect(h.state.containers.has(ideRunnerName(TASK))).toBe(true);
+  expect(registryOf(other)).toEqual(idleEntry());
 });

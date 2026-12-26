@@ -91,7 +91,7 @@ describe('sweepScript', () => {
 // `ddevExec` splices its argument into a `bash -lc` in the runner, and a project root is a
 // directory name the repository chose.
 describe('ensureDdevPlaywrightBrowsers', () => {
-  const handle = { container: 'haive-ddev-test', projectDir: '/repos/u/r' };
+  const handle = { taskId: 'task', container: 'haive-ddev-test', projectDir: '/repos/u/r' };
   const NUL = String.fromCharCode(0);
   const script = `echo ${Buffer.from(provisionScript(), 'utf8').toString('base64')} | base64 -d | bash`;
   afterEach(() => {

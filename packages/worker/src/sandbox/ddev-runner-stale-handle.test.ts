@@ -2,6 +2,10 @@ import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mock = vi.hoisted(() => ({ run: vi.fn(), spawn: vi.fn() }));
+vi.mock('./runner-probe.js', async (original) => ({
+  ...(await original<typeof import('./runner-probe.js')>()),
+  taskRunnerId: async ({ container }: { container: string }) => container,
+}));
 vi.mock('node:child_process', async () => {
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
   const { promisify } = await import('node:util');
@@ -12,7 +16,7 @@ vi.mock('node:child_process', async () => {
 import { ddevExec, runnerExec } from './ddev-runner.js';
 
 const NOTE = 'this runner was created for another workspace, not mine';
-const handle = { container: 'runner', projectDir: '/repos/mine' };
+const handle = { taskId: 'task', container: 'runner', projectDir: '/repos/mine' };
 
 function runnerLabel(label: string): void {
   mock.run.mockImplementation(async (_cmd: string, args: string[]) => {
