@@ -380,6 +380,33 @@ describe('renderDockerfile', () => {
     );
   });
 
+  it.each([
+    ['php', 'composer', 'COPY composer.json composer.lock* ./'],
+    ['ruby', 'bundler', 'COPY Gemfile Gemfile.lock* ./'],
+    ['go', 'gomod', 'COPY go.mod go.sum* ./'],
+    ['rust', 'cargo', 'COPY Cargo.toml Cargo.lock* ./'],
+    ['python', 'pip', 'COPY requirements.txt* ./'],
+  ] as const)(
+    'does not require a %s file its manager can do without (%s)',
+    (language, manager, copy) => {
+      const out = renderDockerfile('ubuntu:24.04', {
+        preinstallDeps: true,
+        packageManagers: { [language]: manager },
+      });
+      expect(out).toContain(`${copy}\n`);
+    },
+  );
+
+  it('installs pip requirements only when the repository has them', () => {
+    const out = renderDockerfile('ubuntu:24.04', {
+      preinstallDeps: true,
+      packageManagers: { python: 'pip' },
+    });
+    expect(out).toContain(
+      'RUN if [ -f requirements.txt ]; then pip install --break-system-packages --no-cache-dir -r requirements.txt; fi\n',
+    );
+  });
+
   it('bakes no npm dependencies for a DDEV project', () => {
     const out = renderDockerfile('ddev/ddev-webserver:v1.25.2', {
       containerTool: 'ddev',

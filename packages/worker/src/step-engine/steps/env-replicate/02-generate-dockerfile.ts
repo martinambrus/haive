@@ -1012,7 +1012,7 @@ export function dockerfileEnablesMissingCorepack(dockerfile: string): boolean {
 function renderDepInstallBlock(language: string, manager: PackageManager): string[] {
   switch (manager) {
     case 'npm':
-      // The wildcard allows a repository with no lockfile.
+      // A lockfile wildcard here and below allows a repository that has none.
       return [
         'COPY package.json package-lock.json* ./',
         'RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev; fi',
@@ -1032,13 +1032,14 @@ function renderDepInstallBlock(language: string, manager: PackageManager): strin
       ];
     case 'composer':
       return [
-        'COPY composer.json composer.lock ./',
+        'COPY composer.json composer.lock* ./',
         'RUN composer install --no-dev --prefer-dist --no-scripts --no-progress',
       ];
     case 'pip':
       return [
-        'COPY requirements.txt ./',
-        'RUN pip install --break-system-packages --no-cache-dir -r requirements.txt',
+        // pip is also the fallback for a pyproject.toml project with no requirements.txt.
+        'COPY requirements.txt* ./',
+        'RUN if [ -f requirements.txt ]; then pip install --break-system-packages --no-cache-dir -r requirements.txt; fi',
       ];
     case 'poetry':
       return [
@@ -1066,14 +1067,14 @@ function renderDepInstallBlock(language: string, manager: PackageManager): strin
       ];
     case 'bundler':
       return [
-        'COPY Gemfile Gemfile.lock ./',
+        'COPY Gemfile Gemfile.lock* ./',
         'RUN bundle config set --local without "development test" && bundle install',
       ];
     case 'gomod':
-      return ['COPY go.mod go.sum ./', 'RUN go mod download'];
+      return ['COPY go.mod go.sum* ./', 'RUN go mod download'];
     case 'cargo':
       return [
-        'COPY Cargo.toml Cargo.lock ./',
+        'COPY Cargo.toml Cargo.lock* ./',
         'RUN mkdir -p src && echo "fn main() {}" > src/main.rs && cargo fetch && rm -rf src',
       ];
     default:
