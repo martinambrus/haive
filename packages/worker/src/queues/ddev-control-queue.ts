@@ -76,8 +76,9 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
   if (!ws) return { ok: false, output: '', error: 'no DDEV workspace for task' };
   const handle = runnerHandleForTask(payload.taskId, ws.repoSubpath);
 
-  // The API gives up before the runner's one-hour wait. Refuse before dispatch so a
-  // timed-out restart cannot run later. Recheck after the restart path's async reads.
+  // The API gives up before the runner's one-hour wait. Refuse a visible fence before
+  // dispatch and recheck after the restart path's async reads. Recovery can still meet
+  // a later fence during probes or while waiting for a boot turn or admission.
   if (runnerFenced(handle.container)) return runnerBusy();
   try {
     if (payload.action === 'status') {
