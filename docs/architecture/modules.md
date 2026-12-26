@@ -18,7 +18,9 @@ so a build can read back what an image carries; and the `dev`, `build` and `type
 it first, as do the `test` scripts of the api, worker and web.
 Because Tailwind skips ignored clones under a glob, `globals.css` imports the generated
 `packages/web/src/generated/module-sources.css` with one concrete `@source` directory per
-selected external module that exports `./web` or `./dashboard`.
+selected external module that exports `./web` or `./dashboard`. That directory is
+`external-modules/<id>/src`, so a module's web sources must live there; classes elsewhere are not
+scanned.
 
 Compiled module pages receive the host's `MarkdownView` component through `ModulePageProps`
 from `@haive/web-kit/host`, alongside `api`, `moduleId` and `path`. Pass this component to
