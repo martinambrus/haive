@@ -1,6 +1,11 @@
 import { and, eq, isNull, ne } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
-import { codexAutoCompactCeiling, logger, resolveContextWindow } from '@haive/shared';
+import {
+  antigravityModelArg,
+  codexAutoCompactCeiling,
+  logger,
+  resolveContextWindow,
+} from '@haive/shared';
 
 const log = logger.child({ module: 'step-context-usage' });
 
@@ -14,8 +19,8 @@ const log = logger.child({ module: 'step-context-usage' });
  * (token_usage.contextWindow), else the static table. When that invocation recorded a
  * percentage threshold (token_usage.autoCompactPercent, grok) the window is scaled once to
  * max(1, floor(window * percent / 100)). A codex configured limit is also held under codex's
- * own cap on the recorded window. The provider/model come from the
- * peak invocation's own cliProviderId. When that invocation reported no per-request
+ * own cap on the recorded window. The peak invocation identifies the provider and,
+ * for Antigravity, the model it ran. When that invocation reported no per-request
  * figure the context columns stay null; the allowance stamps are still written.
  *
  * Best-effort: skips deterministic steps (the terminal transition already cleared the stamp)
@@ -35,6 +40,7 @@ export async function writeStepContextUsage(
     .select({
       tokenUsage: schema.cliInvocations.tokenUsage,
       cliProviderId: schema.cliInvocations.cliProviderId,
+      modelIdentity: schema.cliInvocations.modelIdentity,
     })
     .from(schema.cliInvocations)
     .where(
@@ -50,6 +56,7 @@ export async function writeStepContextUsage(
   let weight = 0;
   let peak = 0;
   let peakProviderId: string | null = null;
+  let peakModel: string | null = null;
   let peakWindow: number | null = null;
   let peakAutoCompactWindow: number | null = null;
   let peakAutoCompactPercent: number | null = null;
@@ -66,6 +73,7 @@ export async function writeStepContextUsage(
       weight = prompt;
       peak = reported;
       peakProviderId = r.cliProviderId;
+      peakModel = r.modelIdentity?.served ?? r.modelIdentity?.requested ?? null;
       peakAutoCompactPercent =
         typeof tu.autoCompactPercent === 'number' &&
         Number.isInteger(tu.autoCompactPercent) &&
@@ -97,10 +105,12 @@ export async function writeStepContextUsage(
   if (peakProviderId) {
     const p = await db.query.cliProviders.findFirst({
       where: eq(schema.cliProviders.id, peakProviderId),
-      columns: { name: true, model: true },
+      columns: { name: true, model: true, cliArgs: true },
     });
     providerName = p?.name ?? null;
     model = p?.model ?? null;
+    // agy takes --model from argv, and the stored arguments may have changed since dispatch.
+    if (p?.name === 'antigravity') model = peakModel ?? antigravityModelArg(p.cliArgs) ?? model;
     // Historical allowance stamp: freeze the provider's subscription-window USED%
     // (5h / weekly / daily) as of this step's finish, from the latest poll snapshot.
     // Null unless usage tracking is connected and the last poll succeeded.

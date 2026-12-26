@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CliTokenUsage } from '@haive/shared';
+import type { CliTokenUsage, ModelIdentity } from '@haive/shared';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { eq } from 'drizzle-orm';
@@ -11,6 +11,7 @@ const FINISHED_AT = new Date('2026-10-24T12:00:00Z');
 interface Inv {
   tokenUsage: CliTokenUsage | null;
   cliProviderId: string | null;
+  modelIdentity?: Pick<ModelIdentity, 'served' | 'requested'> | null;
 }
 
 interface Snap {
@@ -178,7 +179,7 @@ describe('writeStepContextUsage', () => {
 describe('writeStepContextUsage window order', () => {
   function fakeDbFor(
     invs: Inv[],
-    provider: { name: string; model: string | null },
+    provider: { name: string; model: string | null; cliArgs?: string[] | null },
     catalog?: { id: string; contextLength: number }[],
   ) {
     const updates: Record<string, unknown>[] = [];
@@ -228,6 +229,49 @@ describe('writeStepContextUsage window order', () => {
   it('falls back to the static table when nothing was recorded', async () => {
     const { db, updates } = fakeDbFor(
       [{ tokenUsage: recorded(383759), cliProviderId: 'p1' }],
+      claude,
+    );
+    await writeStepContextUsage(db, 's1', FINISHED_AT);
+    expect(updates[0]).toMatchObject({ contextWindowSize: 200000 });
+  });
+
+  it.each([
+    { served: 'Claude Sonnet', requested: 'gemini', cliArgs: ['--model', 'gemini'], model: null },
+    { served: null, requested: 'claude-sonnet', cliArgs: ['--model', 'gemini'], model: null },
+    { served: null, requested: null, cliArgs: ['--model=claude-sonnet'], model: 'gemini' },
+    { served: null, requested: null, cliArgs: null, model: 'claude-sonnet' },
+  ])(
+    'resolves the Antigravity window for $served / $requested / $cliArgs / $model',
+    async ({ served, requested, cliArgs, model }) => {
+      const { db, updates } = fakeDbFor(
+        [
+          {
+            tokenUsage: recorded(100000),
+            cliProviderId: 'p1',
+            modelIdentity: served || requested ? { served, requested } : null,
+          },
+          {
+            tokenUsage: recorded(50000),
+            cliProviderId: 'p1',
+            modelIdentity: { served: 'Gemini 3.7 Flash (High)', requested: null },
+          },
+        ],
+        { name: 'antigravity', model, cliArgs },
+      );
+      await writeStepContextUsage(db, 's1', FINISHED_AT);
+      expect(updates[0]).toMatchObject({ contextWindowSize: 200000, contextLeftPercent: 50 });
+    },
+  );
+
+  it('keeps the provider model for every other provider, whatever the run recorded', async () => {
+    const { db, updates } = fakeDbFor(
+      [
+        {
+          tokenUsage: recorded(100000),
+          cliProviderId: 'p1',
+          modelIdentity: { served: 'Gemini 3.7 Flash (High)', requested: 'gemini' },
+        },
+      ],
       claude,
     );
     await writeStepContextUsage(db, 's1', FINISHED_AT);
