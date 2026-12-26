@@ -203,6 +203,7 @@ const CODEX_RULES: TransportRules = {
   ]),
   sensitiveFlags: new Set([
     '--model',
+    '--effort',
     '-c',
     '--enable',
     '--disable',
@@ -376,7 +377,7 @@ function observe(
     : delivered.appServer
       ? delivered.appServer.effort
       : codex
-        ? unquote(codexConfig('model_reasoning_effort'))
+        ? (last('--effort') ?? unquote(codexConfig('model_reasoning_effort')))
         : null;
   const denied = new Set(
     groups
@@ -523,6 +524,7 @@ export function verifyDeliveredPolicy(
         continue;
       }
     }
+    if (transport === 'codex-exec' && group.flag === '--effort' && policy.effort === null) continue;
     if (codex && group.flag === '-c') {
       const key = configKey(group.values[0]);
       const value = configValue(group.values[0]);

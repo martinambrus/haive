@@ -99,6 +99,45 @@ describe('codex stored model parity', () => {
     expect(spec.codexAppServer?.effort).toBe(expected);
   });
 
+  it.each(['0.180.0', '0.181.0', '1.0.0'])(
+    'uses --effort on %s for exec and fallback',
+    (cliVersion) => {
+      const adapter = new CodexAdapter();
+      const row = provider({
+        cliVersion,
+        cliArgs: ['-c model_reasoning_effort="low"', '-c', 'other=true'],
+      });
+      for (const [effortLevel, expected] of [
+        ['stale-level', 'low'],
+        ['high', 'high'],
+      ] as const) {
+        const app = adapter.buildCliInvocation(row, 'prompt', { steeringMode: true, effortLevel });
+        const exec = adapter.buildCliInvocation(row, 'prompt', { effortLevel });
+        expect(app.codexAppServer?.effort).toBe(expected);
+        expect(app.args).not.toContain('--effort');
+        expect(
+          exec.args.slice(exec.args.indexOf('--effort'), exec.args.indexOf('--effort') + 2),
+        ).toEqual(['--effort', expected]);
+        expect([...codexExecFallbackSpec(app)!.args, 'prompt']).toEqual(exec.args);
+        for (const args of [app.args, exec.args]) {
+          expect(args.join(' ')).not.toContain('model_reasoning_effort');
+          expect(args).toContain('other=true');
+        }
+      }
+    },
+  );
+
+  it.each(['0.149.1', '0.179.0', null, 'latest'])(
+    'keeps compatible effort for %s',
+    (cliVersion) => {
+      const spec = new CodexAdapter().buildCliInvocation(provider({ cliVersion }), 'prompt', {
+        effortLevel: 'high',
+      });
+      expect(spec.args).toContain('model_reasoning_effort="high"');
+      expect(spec.args).not.toContain('--effort');
+    },
+  );
+
   it('Haive effort overrides stored effort on both transports', () => {
     const spec = new CodexAdapter().buildCliInvocation(
       provider({ cliArgs: ['-c', 'model_reasoning_effort="low"'] }),

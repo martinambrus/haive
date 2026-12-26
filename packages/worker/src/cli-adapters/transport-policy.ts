@@ -133,10 +133,10 @@ export const TRANSPORT_MECHANISMS: Readonly<Record<PolicyTransport, TransportMec
       ref: '`codex exec --help`: -m, --model <MODEL>',
     },
     effort: {
-      spelling: '-c model_reasoning_effort="<level>"',
+      spelling: '--effort <level> or legacy -c model_reasoning_effort="<level>"',
       evidence: 'shipped-schema',
-      pinned: CODEX_PINNED,
-      ref: '`codex app-server generate-json-schema`: Config.model_reasoning_effort; codex.ts execBaseArgs',
+      pinned: `${CODEX_PINNED}, codex-cli 0.180.0`,
+      ref: '`codex exec --help`: --effort <LEVEL> (0.180.0), `codex app-server generate-json-schema`: Config.model_reasoning_effort (0.167.2)',
     },
     web: {
       spelling: '-c web_search="disabled"',
@@ -343,7 +343,14 @@ export function unionDenials(
   return out;
 }
 
+export function codexEffortGroup(level: string, useFlag: boolean): ArgGroup {
+  return useFlag
+    ? { flag: '--effort', values: [level] }
+    : { flag: '-c', values: [`model_reasoning_effort=${JSON.stringify(level)}`] };
+}
+
 export interface PolicyBuildContext {
+  codexEffortFlag?: boolean;
   /** The adapter's effort scale; null when the CLI has no effort knob. */
   effortScale: EffortScale | null;
   /** Denials the dispatch already merged: step, mining and vision. */
@@ -463,7 +470,7 @@ export function resolveTransportPolicy(
     groups.push({ flag: '--model', values: [model] });
   if (codex) {
     if (effort !== null && transport === 'codex-exec')
-      groups.push({ flag: '-c', values: [`model_reasoning_effort="${effort}"`] });
+      groups.push(codexEffortGroup(effort, ctx.codexEffortFlag === true));
     if (policy.nativeWebDenied)
       groups.push({
         flag: '-c',

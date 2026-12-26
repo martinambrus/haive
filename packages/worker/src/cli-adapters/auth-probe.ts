@@ -244,10 +244,17 @@ export function isAuthProbeSupported(name: CliProviderName): boolean {
 export function buildGatewayProbeCommand(
   adapter: BaseCliAdapter,
   provider: CliProviderRecord,
+  versionDetail?: string,
 ): CliCommandSpec | null {
   if (provider.name !== 'codex') return null;
   if (codexGatewayUrl(provider, providerPlainEnv(provider)) === null) return null;
-  return adapter.buildCliInvocation(provider, AUTH_PROBE_PROMPT, { effortLevel: 'low' });
+  // The Test just ran --version, even for an unpinned or cached image.
+  const installed = versionDetail?.match(/^codex-cli (\d+\.\d+\.\d+)$/m)?.[1];
+  return adapter.buildCliInvocation(
+    installed ? { ...provider, cliVersion: installed } : provider,
+    AUTH_PROBE_PROMPT,
+    { effortLevel: 'low' },
+  );
 }
 
 export function buildAuthProbeCommand(

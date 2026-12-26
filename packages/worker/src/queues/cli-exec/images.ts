@@ -435,7 +435,7 @@ export async function probeCliPath(
       return { ok: true, detail: versionDetail, durationMs: Date.now() - startedAt };
     }
 
-    const gatewayProbe = buildGatewayProbeCommand(adapter, provider);
+    const gatewayProbe = buildGatewayProbeCommand(adapter, provider, versionDetail);
     const authSpec = gatewayProbe ?? buildAuthProbeCommand(provider, resolvedCommand);
     const authResult = await spawner(
       {

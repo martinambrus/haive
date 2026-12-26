@@ -167,6 +167,7 @@ export abstract class BaseCliAdapter {
     transport: PolicyTransport,
     opts: InvokeOpts,
     ownEnv?: Record<string, string>,
+    codexEffortFlag = false,
   ): ResolvedTransportPolicy | null {
     const policy = opts.transportPolicy;
     if (policy === undefined) return null;
@@ -187,6 +188,7 @@ export abstract class BaseCliAdapter {
       stepDisableTools: opts.disableTools,
       command: this.defaultExecutable,
       ...(ownEnv ? { ownEnv } : {}),
+      codexEffortFlag,
     });
   }
 

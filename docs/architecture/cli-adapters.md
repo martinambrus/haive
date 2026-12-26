@@ -542,8 +542,10 @@ Per transport, what each element is delivered as (everything else is refused):
   ollama-claude refuses a pinned effort when its endpoint is the thinking-disable sidecar
   (`provider.disableThinking` on a cloud model, or an explicit `ANTHROPIC_BASE_URL` naming it): the
   sidecar injects `thinking:{type:"disabled"}` behind the pinned level.
-- codex-exec: `--model`; `-c model_reasoning_effort`; `-c web_search="disabled"`. Tools-off and an
-  empty MCP inventory are refused.
+- codex-exec uses `--model`, `--effort <level>` and `-c web_search="disabled"`. Haive has no minimum
+  codex pin. Versions below 0.180.0 and unknown versions keep `-c model_reasoning_effort` for
+  compatibility. The gateway Test uses the version the binary reports. Tools-off and an empty MCP
+  inventory are refused.
 - codex-app-server: model and effort in JSON-RPC `thread/start` and `turn/start`, and
   `-c web_search="disabled"` on its argv. Tools-off and an empty MCP inventory are refused.
 - antigravity: `--model`. Effort is refused (`--effort` exists, its per-model behaviour is not
@@ -617,7 +619,8 @@ image and a `claude` shim earlier on the image PATH (the delivered env and comma
 the image); and the verifier trusts the stamp's `expected`, which only `resolveTransportPolicy`
 produces. A prompt may still advertise `rag_search` under `mcp: 'none'`: the delivery is refused.
 Only a pinned-image request recorder attests what was applied. The registry names the inspected builds (claude 2.1.347,
-codex-cli 0.167.2, gemini 0.29.5, agy 1.5.32); CLI versions are pinnable per install, so every claim is
+codex-cli 0.167.2 for legacy config and 0.180.0 for `--effort`, gemini 0.29.5, agy 1.5.32).
+CLI versions are pinnable per install, so every claim is
 VOLATILE and the mechanisms must be re-read after a bump. `S3C_POLICY_IMAGE=<present image> pnpm
 --filter @haive/worker test test/transport-policy-image.test.ts` re-reads each CLI's `--help` in an
 already-present image that carries the CLIs (the base `haive-cli-sandbox` does not) and runs the

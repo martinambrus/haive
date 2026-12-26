@@ -61,6 +61,28 @@ const delivered = (spec: CliCommandSpec) => ({
 const WEB = 'web_search="disabled"';
 
 describe('control 1: full policy on exec and app-server', () => {
+  it('verifies --effort and rejects a second effort source on modern exec', () => {
+    const row = provider({ cliVersion: '0.180.0' });
+    for (const spec of [execSpec(row), codexExecFallbackSpec(appSpec(row))!]) {
+      expect(spec.args).toContain('--effort');
+      expect(verifyDeliveredPolicy(spec.transportPolicy!, delivered(spec))).toMatchObject({
+        enforcement: 'verified',
+        effort: 'high',
+      });
+      for (const extra of [
+        ['--effort', 'low'],
+        ['-c', 'model_reasoning_effort="low"'],
+      ]) {
+        expect(() =>
+          verifyDeliveredPolicy(spec.transportPolicy!, {
+            ...delivered(spec),
+            args: [...extra, ...spec.args],
+          }),
+        ).toThrow(TransportPolicyRefusal);
+      }
+    }
+  });
+
   it('stamps and verifies the exec form', () => {
     const spec = execSpec();
     expect(spec.transportPolicy?.transport).toBe('codex-exec');
