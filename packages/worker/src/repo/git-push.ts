@@ -9,7 +9,9 @@ import {
 import { schema, type Database } from '@haive/database';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { getDecryptedCredentials } from './credentials.js';
-import { GIT_MAX_BUFFER, type GitRunResult, gitRun } from './git-exec.js';
+import { gitSubcommandIndex } from '@haive/shared/git-args';
+import { workspaceAnchor } from './worktree-paths.js';
+import { GIT_MAX_BUFFER, type GitRunResult, type GitRunIo, gitRun } from './git-exec.js';
 import { gitRemoteGuardArgs, type GitRemoteOwner } from './git-remote-guard.js';
 
 // Re-exported because the step modules and the merge core import them from here.
@@ -111,8 +113,38 @@ async function gitTransportConfigError(
   );
 }
 
-/** Origin transports always re-read the checkout immediately before git talks to the remote. */
+// A landing poll yields to any existing fetch, including 00a or a pre-push
+// fetch from a linked worktree. Only an exclusive fetch delays ordinary calls.
+const fetches = new Map<string, { count: number; exclusive?: Promise<void> }>();
+export class OriginFetchBusyError extends Error {}
+
 export async function originGitRun(
+  cwd: string,
+  args: string[],
+  owner: GitRemoteOwner,
+  env?: Parameters<typeof gitRun>[2],
+  options?: GitRunIo & { exclusiveFetch?: boolean },
+): Promise<GitRunResult> {
+  const { exclusiveFetch, ...io } = options ?? {};
+  if (args[gitSubcommandIndex(args)] !== 'fetch') return runOrigin(cwd, args, owner, env, io);
+  const { anchor } = workspaceAnchor(cwd);
+  if (exclusiveFetch && fetches.has(anchor)) throw new OriginFetchBusyError();
+  while (fetches.get(anchor)?.exclusive) await fetches.get(anchor)!.exclusive;
+  const active = fetches.get(anchor) ?? { count: 0 };
+  const gate = exclusiveFetch ? Promise.withResolvers<void>() : undefined;
+  active.count++;
+  active.exclusive = gate?.promise;
+  fetches.set(anchor, active);
+  try {
+    return await runOrigin(cwd, args, owner, env, io);
+  } finally {
+    if (--active.count === 0) fetches.delete(anchor);
+    gate?.resolve();
+  }
+}
+
+/** Origin transports always re-read the checkout immediately before git talks to the remote. */
+async function runOrigin(
   cwd: string,
   args: string[],
   owner: GitRemoteOwner,

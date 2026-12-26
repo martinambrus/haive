@@ -236,11 +236,11 @@ async function handBackPlan(dir: string): Promise<HandBack | null> {
   return { anchor, prefix, writer, owner: { uid: SANDBOX_UID, gid: SANDBOX_GID } };
 }
 
-/** The paths the worktree holds differently from commit `ref`, as git listed them. */
-async function differingFrom(dir: string, ref: string): Promise<string[]> {
+/** Paths that differ from `ref` in the worktree or a pinned target commit. */
+async function differingFrom(dir: string, ref: string, tip?: string): Promise<string[]> {
   const res = await gitRun(
     dir,
-    ['diff', '--name-only', '-z', '--no-renames', ref],
+    ['diff', '--name-only', '-z', '--no-renames', ref, ...(tip ? [tip, '--'] : [])],
     undefined,
     LISTING,
   );
@@ -337,9 +337,11 @@ export async function handBackAfterMove(
   dir: string,
   before: string,
   strict = false,
+  interruptedTip?: string,
 ): Promise<void> {
   const plan = await handBackPlan(dir);
-  if (plan) await handBackWritten(plan, dir, await differingFrom(dir, before), strict);
+  if (plan)
+    await handBackWritten(plan, dir, await differingFrom(dir, before, interruptedTip), strict);
 }
 
 /** git with `names`, as a latin1 listing holds them, in a NUL pathspec file: argv would carry a name

@@ -286,7 +286,9 @@ restore's nested import or writer. Preparation imports always run under a claim 
 checks availability again after acquisition and releases in `finally`. The API reaches it through
 `withAdmittedCheckoutMutation` (`lib/admitted-checkout-mutation.ts`): a fresh maintenance-state check,
 the claim, the shared new-work fence in its own short transaction, then the caller's locks; a refusal
-releases the claim, and the worker's plan mirror calls `withCheckoutMutation` directly. It retains no connection
+releases the claim. The worker's plan mirror and claim landing sync call `withCheckoutMutation`
+directly. Landing sync fetches and checks the base before taking the claim, then rechecks under
+the claim before moving the base. The helper retains no connection
 across an upload body or subprocess. A route that holds its own claim kind (the editor `edit`,
 mark-onboarded `verify`, the onboarding reset `reset`) takes it through `acquireAdmittedRootClaim`
 in the same file, in the same order. A claim collision answers 409 `checkout_unavailable`;

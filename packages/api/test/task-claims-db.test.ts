@@ -1119,6 +1119,20 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ code: 'claim_park_resuming' });
   });
+  it('refuses a park whose base move still owes its file hand-back', async () => {
+    const before = (await park())!.resumeState as object;
+    const sha = (c: string) => c.repeat(40);
+    await db
+      .update(schema.taskClaimParks)
+      .set({
+        resumeState: { ...before, landingMove: { base: 'main', before: sha('a'), tip: sha('b') } },
+      })
+      .where(eq(schema.taskClaimParks.id, parkId));
+    const res = await proceed();
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: 'claim_park_recovering' });
+    expect(await park()).toMatchObject({ state: 'waiting' });
+  });
   it('settles once, scopes dependencies, keeps released and holder rows, and replays without writes', async () => {
     const releasedHolder = randomUUID();
     await db.insert(schema.taskClaimDependencies).values({

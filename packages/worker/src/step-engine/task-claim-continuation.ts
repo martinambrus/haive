@@ -28,6 +28,11 @@ import {
 } from '@haive/shared/task-claims';
 import { scanFences } from '@haive/shared/markdown-fences';
 import { relUnder } from '@haive/shared/fs-safe';
+import {
+  recoverClaimLanding,
+  syncClaimLanding,
+  type LandingFetchOptions,
+} from './claim-landing-sync.js';
 import { loadTaskBaseBranch } from '../repo/task-worktree.js';
 import { currentBuildStamp } from '../build-stamp.js';
 import { buildMergeFixPrompt, isCommitAncestor, revParse } from './git-merge.js';
@@ -63,7 +68,7 @@ interface PreparedRevisit {
   spec: unknown;
   dispatchPlan?: DispatchPlan;
 }
-export interface ClaimContinuationSeams {
+export interface ClaimContinuationSeams extends LandingFetchOptions {
   revisitRetryLimit?: number;
   claimLockMs?: number;
   pinBase(base: string): Promise<string | null>;
@@ -188,16 +193,17 @@ async function publish(
   park: Park,
   source: Source,
   before: ClaimResume | null,
-  after: ClaimResume,
+  after: ClaimResume | ReturnType<typeof claimParkEnvelopeSchema.parse>,
   work?: (tx: DbTx) => Promise<void>,
   afterFence?: (tx: DbTx) => Promise<void>,
 ): Promise<void> {
-  const validated = claimResumeSchema.parse(after);
+  const validated =
+    'phase' in after ? claimParkEnvelopeSchema.parse(after) : claimResumeSchema.parse(after);
   await ctx.db.transaction(async (tx) => {
     await work?.(tx);
     await fence(ctx, tx, park, source, before ?? undefined);
     await afterFence?.(tx);
-    if (before === null)
+    if (before === null && !('phase' in validated))
       await tx
         .update(schema.taskSteps)
         .set({ mergeResolveState: null })
@@ -208,7 +214,9 @@ async function publish(
         tx
           .update(schema.taskClaimParks)
           .set({
-            state: validated.applied ? 'released' : 'resuming',
+            ...('phase' in validated
+              ? {}
+              : { state: validated.applied ? ('released' as const) : ('resuming' as const) }),
             resumeState: validated,
           })
           .where(
@@ -230,6 +238,8 @@ async function publish(
     );
     if (changed.length !== 1) throw new JournalAdvanced();
   });
+  // A later publish in this poll must compare against the committed recovery pins.
+  if ('phase' in validated) park.resumeState = validated;
 }
 
 /** Strict whole JSON or one closed JSON fence. No repair, earlier-example fallback or
@@ -424,6 +434,23 @@ export async function advanceClaimContinuation(
       const parking = await enabled();
       if (parking === undefined)
         return hold('Claim continuation configuration could not be read; retaining the hold.');
+      const envelope = parkedInput.data;
+      if (!parking && !envelope?.landingMove) return { status: 'disabled' };
+      const waiter = await ctx.db.query.tasks.findFirst({
+        where: eq(schema.tasks.id, ctx.taskId),
+        columns: { repositoryId: true },
+      });
+      if (!waiter?.repositoryId) throw new StepSupersededError(ctx.taskStepId);
+      if (envelope?.landingMove) {
+        const recovery = await recoverClaimLanding(
+          ctx,
+          waiter.repositoryId,
+          envelope.landingMove,
+          seams,
+        );
+        if (recovery) return hold(recovery);
+        await publish(ctx, park, source, null, { ...envelope, landingMove: undefined });
+      }
       if (!parking) return { status: 'disabled' };
       const units = deferred.map((unit) => claimDeferredUnitSchema.parse(unit));
       const admission = (source.output as { claimAdmission: SprintClaimAdmission }).claimAdmission;
@@ -447,14 +474,7 @@ export async function advanceClaimContinuation(
             eq(schema.taskClaimDependencies.state, 'unresolved'),
           ),
         );
-      const waiter = await ctx.db.query.tasks.findFirst({
-        where: eq(schema.tasks.id, ctx.taskId),
-        columns: { repositoryId: true },
-      });
-      if (
-        !waiter?.repositoryId ||
-        dependencies.some((dependency) => dependency.repositoryId !== waiter.repositoryId)
-      )
+      if (dependencies.some((dependency) => dependency.repositoryId !== waiter.repositoryId))
         throw new StepSupersededError(ctx.taskStepId);
       if (
         units.some((u) => !dependencies.some((d) => d.unitKey === u.key && d.unitKind === u.kind))
@@ -484,29 +504,61 @@ export async function advanceClaimContinuation(
           right = releaseSetIdentity([b]);
         return left < right ? -1 : left > right ? 1 : 0;
       });
+      const resumeSource = {
+        plannerStepId: source.id,
+        plannerGeneration: source.rerunGeneration,
+        stepGeneration: ctx.rerunGeneration,
+      };
       const landed = releases.filter((r) => r.outcome === 'landed');
       let baseBranch: string | null = null,
         baseCommit: string | null = null;
       if (landed.length) {
+        if (!envelope?.landingMove) {
+          const recovery = await recoverClaimLanding(ctx, waiter.repositoryId, undefined, seams);
+          if (recovery) return hold(recovery);
+        }
         baseBranch = await loadTaskBaseBranch(ctx.db, ctx.taskId);
         if (!baseBranch)
           return hold('The recorded base is unavailable; holder landing cannot be proven.');
-        baseCommit = await (
-          seams.pinBase ?? ((base) => revParse(ctx.repoPath, `refs/heads/${base}^{commit}`))
-        )(baseBranch);
+        const pin =
+          seams.pinBase ??
+          ((base: string) => revParse(ctx.repoPath, `refs/heads/${base}^{commit}`));
+        baseCommit = await pin(baseBranch);
         if (!baseCommit || landed.some((r) => !r.landedCommit))
           return hold('Holder landing evidence is incomplete for the recorded base.');
+        const missing = [];
         for (const release of landed)
-          if (!(await contains(release.landedCommit!, baseCommit)))
-            return hold('Holder landing does not reach the recorded base; retaining the hold.');
+          if (!(await contains(release.landedCommit!, baseCommit))) missing.push(release);
+        if (missing.length) {
+          const message = 'Holder landing does not reach the recorded base; retaining the hold.';
+          const before = baseCommit;
+          const base = baseBranch;
+          const reason = await syncClaimLanding(
+            ctx,
+            waiter.repositoryId,
+            baseBranch,
+            baseCommit,
+            missing,
+            (tip) =>
+              publish(ctx, park, source, null, {
+                version: 1,
+                phase: 'parked',
+                source: resumeSource,
+                units,
+                landingMove: tip ? { base, before, tip } : undefined,
+              }),
+            seams,
+          );
+          if (reason) return hold(`${message} ${reason}`);
+          baseCommit = await pin(baseBranch);
+          for (const release of landed)
+            if (!baseCommit || !(await contains(release.landedCommit!, baseCommit)))
+              return hold(message);
+        }
       }
       const initial: ClaimResume = {
         version: 1,
-        source: {
-          plannerStepId: source.id,
-          plannerGeneration: source.rerunGeneration,
-          stepGeneration: ctx.rerunGeneration ?? 0,
-        },
+        source: resumeSource,
         releaseSet: releases,
         releaseSetId: releaseSetIdentity(releases),
         units,
