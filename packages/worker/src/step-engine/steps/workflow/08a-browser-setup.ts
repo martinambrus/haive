@@ -19,12 +19,17 @@ interface BrowserSetupDetect extends BrowserRuntimeInfo {
   lastMode?: string;
 }
 
+// What the page field offers when the runtime address is unknown.
+const PLACEHOLDER_APP_URL = 'http://localhost';
+
 export function rememberedAppUrl(
   submitted: unknown,
   offered: unknown,
   current: string | null,
 ): string | null {
   if (typeof submitted !== 'string' || !submitted.trim()) return null;
+  // An untouched placeholder is not a page anyone chose; a runtime address known by now wins.
+  if (typeof offered !== 'string' && submitted.trim() === PLACEHOLDER_APP_URL) return null;
   if (typeof offered !== 'string' || !current) return submitted;
   const page = URL.parse(submitted);
   const runner = URL.parse(current);
@@ -107,7 +112,7 @@ export const browserSetupStep: StepDefinition<BrowserSetupDetect, BrowserSetupAp
           type: 'text' as const,
           id: 'appUrl',
           label: 'Application URL to validate',
-          default: detected.lastAppUrl ?? detected.appUrl ?? 'http://localhost',
+          default: detected.lastAppUrl ?? detected.appUrl ?? PLACEHOLDER_APP_URL,
         },
       ],
       submitLabel: 'Continue',

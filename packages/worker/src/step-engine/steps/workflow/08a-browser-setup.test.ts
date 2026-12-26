@@ -114,4 +114,9 @@ describe('rememberedAppUrl', () => {
   it('ignores blank text', () => {
     expect(rememberedAppUrl('  ', base, moved)).toBeNull();
   });
+
+  it('forgets the untouched placeholder offered when no runtime address was known', () => {
+    expect(rememberedAppUrl('http://localhost', null, moved)).toBeNull();
+    expect(rememberedAppUrl('http://localhost', base, moved)).toBe('http://localhost');
+  });
 });
