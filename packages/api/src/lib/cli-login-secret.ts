@@ -44,7 +44,12 @@ export async function loginTokenExcluded(
   db: Database,
   row: CliAuthProvider & SetMember,
 ): Promise<boolean> {
-  if (row.name !== 'claude-code' || row.isolateAuth || row.envVars?.CLAUDE_CODE_OAUTH_TOKEN?.trim())
+  if (
+    row.name !== 'claude-code' ||
+    row.authMode !== 'subscription' ||
+    row.isolateAuth ||
+    row.envVars?.CLAUDE_CODE_OAUTH_TOKEN?.trim()
+  )
     return false;
   if (!sendsSecretElsewhere(claudeDestinations({}), claudeDestinations(row.envVars))) return false;
 
@@ -68,10 +73,8 @@ export async function loginTokenExcluded(
     tokens.filter((t) => !isEmptyEnvelope(t.encryptedValue)).map((t) => t.providerId),
   );
   // The worker still reads a subscription token left in plain env by an older release.
-  if (row.authMode === 'subscription') {
-    for (const member of others) {
-      if (member.envVars?.CLAUDE_CODE_OAUTH_TOKEN?.trim()) holders.add(member.id);
-    }
+  for (const member of others) {
+    if (member.envVars?.CLAUDE_CODE_OAUTH_TOKEN?.trim()) holders.add(member.id);
   }
   if (!holders.size) return false;
   const unknown = await rowsWithEndpointSecrets(db, [row.id, ...holders]);

@@ -1023,6 +1023,26 @@ describe('T748.1 clone ignores unconfigured secrets', () => {
 });
 
 describe('shared login token exclusion on the secrets read', () => {
+  it('omits the login note on an API-key row even when a sibling keeps a token', async () => {
+    const fake = setup(true);
+    fake.patch(schema.cliProviders, PROVIDER, { authMode: 'api_key' });
+    const id = randomUUID();
+    fake.insert(schema.cliProviders, {
+      id,
+      userId: USER,
+      name: 'claude-code',
+      authMode: 'api_key',
+      isolateAuth: false,
+      envVars: {},
+    });
+    fake.insert(schema.cliProviderSecrets, {
+      providerId: id,
+      secretName: 'CLAUDE_CODE_OAUTH_TOKEN',
+      ...envelopeEncrypt(SECRET_VALUE, KEK),
+    });
+    expect(await (await app.request(`/${PROVIDER}/secrets`)).json()).toEqual({ secrets: [] });
+  });
+
   it('counts a legacy login in the set and ignores an isolated recipient', async () => {
     const fake = setup(true);
     fake.insert(schema.cliProviders, {
