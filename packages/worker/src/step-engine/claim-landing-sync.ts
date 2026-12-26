@@ -39,7 +39,9 @@ import { StepSupersededError, TaskCancelledError, type StepContext } from './ste
 import { taskWriteTarget } from './step-ownership.js';
 
 export const LANDING_FETCH_INTERVAL_MS = 60_000;
+export const LANDING_RECOVERY_BATCH = 100;
 export interface LandingFetchOptions {
+  recoveryBatchSize?: number;
   now?: () => number;
   landingFetchIntervalMs?: number;
   landingFetchTimeoutMs?: number;
@@ -393,6 +395,7 @@ export async function recoverSupersededLandings(
   taskId?: string,
 ): Promise<string | null> {
   const parks = schema.taskClaimParks;
+  const batch = options.recoveryBatchSize ?? LANDING_RECOVERY_BATCH;
   const rows = await db
     .select({
       id: parks.id,
@@ -411,8 +414,10 @@ export async function recoverSupersededLandings(
     .orderBy(
       sql`${parks.resumeState} -> 'landingMove' -> 'lastAttemptAt' asc nulls first`,
       parks.id,
-    );
-  let held = false;
+    )
+    .limit(batch);
+  // A scoped poll cannot resume until it knows there are no older pins left.
+  let held = taskId !== undefined && rows.length === batch;
   for (const park of rows) {
     const original = park.resumeState;
     if (!original?.landingMove) continue;

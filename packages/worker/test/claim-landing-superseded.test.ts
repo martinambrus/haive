@@ -6,6 +6,7 @@ import { supersedeClaimParks } from '@haive/shared/task-claims';
 import * as merge from '../src/step-engine/git-merge.js';
 import * as projections from '../src/project-state/set-aside.js';
 import {
+  LANDING_RECOVERY_BATCH,
   recoverClaimLanding,
   recoverSupersededLandings,
 } from '../src/step-engine/claim-landing-sync.js';
@@ -148,4 +149,21 @@ it('rotates a failing park behind untried pins of the same repository', async ()
     .filter((p) => (p.resumeState as Record<string, unknown>).landingMove);
   expect(remaining).toHaveLength(1);
   expect(remaining[0]?.resumeState).toMatchObject({ landingMove: { lastAttemptAt: 100 } });
+});
+
+it('bounds each sweep and skips journals without pins before taking the batch', async () => {
+  const f = await superseded('failed');
+  const [park] = f.fake.rows(schema.taskClaimParks);
+  f.fake.insert(schema.taskClaimParks, {
+    ...park,
+    id: crypto.randomUUID(),
+    taskStepId: crypto.randomUUID(),
+  });
+  f.handBack.mockClear();
+  expect(LANDING_RECOVERY_BATCH).toBe(100);
+  const options = { landingFetchIntervalMs: 0, recoveryBatchSize: 1 };
+  await recoverSupersededLandings(f.db, options);
+  expect(f.handBack).toHaveBeenCalledOnce();
+  await recoverSupersededLandings(f.db, options);
+  expect(f.handBack).toHaveBeenCalledTimes(2);
 });
