@@ -2065,20 +2065,20 @@ async function resolveAgentMiningPhase(
         ctx.throwIfCancelled();
       }
     }
+    // 08e cannot send another writer in this generation. Resume folds the failed
+    // writer as unconfirmed, even when runner admission refused the whole wave.
+    // The in-memory request survives the marker clear above.
+    const insightResume = stepDef.metadata.id === INSIGHT_STEP && userRequested.length > 0;
     const fatalRow = existing.find(
       (r) =>
         r.consumedAt == null &&
         r.status === 'failed' &&
         !(stepDef.metadata.id === INSIGHT_STEP && classifierPolicy(r.agentId)) &&
-        // The first 08e outage fails visibly and arms the allowance watch. On either Resume
-        // path, fold the failed writer through apply into the batch's unconfirmed outcome:
-        // it may have edited and cannot be retried in this generation. The in-memory request
-        // survives the marker clear above, so retained outage text cannot strand Resume.
-        (((stepDef.metadata.id !== INSIGHT_STEP || userRequested.length === 0) &&
-          isProviderOutage(r.errorMessage)) ||
+        // The first 08e outage fails visibly and arms the allowance watch.
+        ((!insightResume && isProviderOutage(r.errorMessage)) ||
           isCommittedSnapshotFailure(r.errorMessage)),
     );
-    const fatalAgent = fatalRow ?? (await refusedMiningWave(db, existing));
+    const fatalAgent = fatalRow ?? (insightResume ? null : await refusedMiningWave(db, existing));
     if (fatalAgent?.errorMessage) {
       ctx.logger.warn(
         { stepId: stepDef.metadata.id, agentId: fatalAgent.agentId },

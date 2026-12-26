@@ -4447,6 +4447,44 @@ describe('08e implementer dispatch and recovery', () => {
     });
     return state;
   }
+  it('folds an admission-refused writer as unconfirmed on 08e Resume', async () => {
+    const refusal = `${CLI_RUNNER_WAIT_HEADLINE} and did not become ready.`;
+    const writer = miningRow(`implementer-${batchId}`, 1, {
+      status: 'failed',
+      errorMessage: refusal,
+      rawOutput: null,
+    });
+    const state = stateFor([writer]);
+    state.invocationRows = [
+      {
+        id: writer.cliInvocationId!,
+        prompt: 'edit',
+        startedAt: null,
+        endedAt: new Date(),
+        supersededAt: null,
+        exitCode: -1,
+        errorMessage: refusal,
+      },
+    ];
+    const db = makeMockDb(state);
+    const enqueued: CliExecJobPayload[] = [];
+    expect(await run(db, insightsTriageStep, enqueued)).toMatchObject({
+      status: 'failed',
+      error: refusal,
+    });
+
+    Object.assign(state.taskStepRow, { status: 'running', errorMessage: null, endedAt: null });
+    writer.userRetryRequestedAt = new Date();
+    const result = await run(db, insightsTriageStep, enqueued);
+    expect(result.status).toBe('done');
+    expect(records.find((r) => r.stage === 'outcome')).toMatchObject({
+      batchId,
+      invocationId: writer.cliInvocationId,
+      items: [{ id: selected[0]!.id, outcome: 'unconfirmed' }],
+    });
+    expect(enqueued).toEqual([]);
+  });
+
   it('fails the first provider-outage pass without a Resume marker, preserving the outage text', async () => {
     const outage = `${PROVIDER_FATAL_HEADLINES.rate_limit}: 429`;
     const writer = miningRow(`implementer-${batchId}`, 1, {
