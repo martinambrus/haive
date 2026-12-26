@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { sweepReplays } from './replay-sweep.js';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { ConfigUnavailableError, configService, installId } from '@haive/shared';
@@ -10,6 +12,12 @@ import {
 } from './runtime-runner-reaper.js';
 
 // The sweep of mask files lists containers; it has its own tests with the mounts.
+vi.mock('node:child_process', async (orig) => ({
+  ...(await orig<object>()),
+  execFile: vi.fn((...args: unknown[]) => {
+    (args.at(-1) as Function)(null, { stdout: '' });
+  }),
+}));
 vi.mock('./runner-mounts.js', () => ({ sweepRunnerMaskFiles: async () => {} }));
 
 vi.mock('./runner-activity.js', async (importOriginal) => ({
@@ -620,4 +628,45 @@ it('reclaims a settled budget hold on the pause grace and keeps a running call',
   };
   expect(reapDecision(freshRunner, task, GRACE, NOW)).toBe('paused-grace');
   expect(reapDecision(freshRunner, { ...task, settled: false }, GRACE, NOW)).toBeNull();
+});
+
+it('sweeps only expired or abandoned attempts by id, including created and stopped containers', async () => {
+  const task = randomUUID();
+  const row = (
+    n: number,
+    state: string,
+    owner = installId(),
+    attempt = '12345678',
+    expires = NOW + 1,
+  ) =>
+    [
+      String(n).repeat(64),
+      state,
+      owner,
+      task,
+      attempt,
+      expires,
+      'haive-replay-' + task.replaceAll('-', '') + '-12345678',
+    ].join('|');
+  const listing = [
+    row(1, 'created'),
+    row(2, 'exited'),
+    row(3, 'running', 'other'),
+    row(4, 'running', installId(), ''),
+    row(5, 'running'),
+    row(6, 'running', installId(), '12345678', NOW - 1),
+    row(7, 'running', installId(), 'aaaaaaaa'),
+    row(8, 'running'),
+  ].join('\n');
+  const remove = vi.fn(async () => {});
+  await sweepReplays(
+    {
+      list: async () => listing,
+      owned: (id) => id.startsWith('5') || id.startsWith('6'),
+      busy: async (id) => id.startsWith('8'),
+      remove,
+    },
+    NOW,
+  );
+  expect(remove.mock.calls).toEqual(['1', '2', '6'].map((n) => [n.repeat(64)]));
 });

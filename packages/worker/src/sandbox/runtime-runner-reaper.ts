@@ -1,3 +1,4 @@
+import { sweepReplays } from './replay-sweep.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { and, eq, isNotNull, isNull } from 'drizzle-orm';
@@ -376,6 +377,7 @@ export class RuntimeRunnerReaper {
 
   /** Single sweep pass. Exposed for tests so they can drive it deterministically. */
   async sweep(): Promise<{ scanned: number; reaped: number }> {
+    await sweepReplays().catch((err) => log.warn({ err }, 'Replay sweep failed'));
     const containers = await this.listRunnerContainers();
     const failedGraceMs = await this.failedGraceMs();
     let reaped = 0;

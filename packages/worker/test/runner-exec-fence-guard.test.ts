@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 const SANDBOX = join(import.meta.dirname, '../src/sandbox');
 const RUNNER_MODULES = [
   'app-runner.ts',
+  'browser-base-runner.ts',
   'ddev-runner.ts',
   'ddev-database-export.ts',
   'runner-browser-cdp.ts',

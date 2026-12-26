@@ -71,6 +71,7 @@ import {
 } from './sandbox/login-container-reaper.js';
 import { IdeSessionReaper } from './sandbox/ide-session-reaper.js';
 import { RuntimeRunnerReaper } from './sandbox/runtime-runner-reaper.js';
+import { sweepReplays } from './sandbox/replay-sweep.js';
 import { startDatabaseSnapshotCleanup } from './repo/database-snapshots.js';
 import { startUploadReaper } from './repo/upload-reaper.js';
 import { AgentPreemptionSweeper } from './sandbox/agent-preemption.js';
@@ -146,6 +147,7 @@ async function main(): Promise<void> {
   await clearAgentLeases(getPatientRedis());
   // The reap preserves durable runners and their desktops. Drop only stale surcharges.
   await clearBrowserSurcharges(getPatientRedis());
+  await sweepReplays().catch((err) => logger.warn({ err }, 'Boot replay sweep failed'));
   // Before this process starts a worker, whose connection would read as the owner of every active job.
   await requeueOrphanedActiveJobs(getTaskQueue(), () => true);
   await requeueOrphanedActiveJobs(getCliExecQueue(), cliExecJobRequeuedAtBoot);

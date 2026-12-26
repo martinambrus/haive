@@ -161,18 +161,22 @@ export async function runnerExecLive(
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), timeoutMs);
   try {
-    return await attachedExecRunning(taskId, docker, deadline.signal);
+    return await attachedExecRunning(runnerNames(taskId), docker, deadline.signal);
   } finally {
     clearTimeout(timer);
   }
 }
 
+export function replayExecLive(id: string) {
+  return inFlight.has(id) || attachedExecRunning([id], new Docker(), AbortSignal.timeout(8000));
+}
+
 async function attachedExecRunning(
-  taskId: string,
+  names: string[],
   docker: Docker,
   abortSignal: AbortSignal,
 ): Promise<boolean> {
-  for (const name of runnerNames(taskId)) {
+  for (const name of names) {
     let execIds: string[];
     try {
       execIds = (await docker.getContainer(name).inspect({ abortSignal })).ExecIDs ?? [];
