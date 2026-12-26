@@ -31,7 +31,7 @@ import {
   type SandboxExtraFile,
 } from '../sandbox/sandbox-runner.js';
 import { usesPrivateAuthCopy } from '../sandbox/task-auth-volume.js';
-import { loginRefusal, usableLoginMounts } from '../sandbox/login-destinations.js';
+import { loginRefusal, usableLoginMounts, watchLogin } from '../sandbox/login-destinations.js';
 import {
   CONTAINER_FAMILY,
   INSTALL_LABEL,
@@ -225,6 +225,18 @@ export async function ensureShellContainer(
   if (!provider.enabled) {
     throw new TerminalProviderDisabledError();
   }
+  const storedMounts = resolveCliAuthMounts(
+    {
+      userId: provider.userId,
+      providerId: provider.id,
+      providerName: provider.name,
+      authMode: provider.authMode,
+      isolateAuth: provider.isolateAuth,
+    },
+    { writable: true },
+  );
+  // Read before the check: a login can replace a volume until a container holds it.
+  const replaced = await watchLogin(db, provider, storedMounts);
   // Before a container is reused or made: either would mount the stored login.
   const refusal = await loginRefusal(db, provider);
   if (refusal) throw new Error(refusal);
@@ -246,16 +258,6 @@ export async function ensureShellContainer(
   const containerName = buildShellContainerName(userId, scope, scopeId, providerId);
   const gitCredSecret = process.env.CONFIG_ENCRYPTION_KEY;
 
-  const storedMounts = resolveCliAuthMounts(
-    {
-      userId: provider.userId,
-      providerId: provider.id,
-      providerName: provider.name,
-      authMode: provider.authMode,
-      isolateAuth: provider.isolateAuth,
-    },
-    { writable: true },
-  );
   // An api_key row's shell is not given a login made for elsewhere.
   const authMounts = await usableLoginMounts(db, provider, storedMounts);
   const withheld = new Set(storedMounts.filter((m, i) => authMounts[i] !== m).map((m) => m.source));
@@ -474,6 +476,12 @@ export async function ensureShellContainer(
       }
     }
     throw err;
+  }
+  // The container holds its volumes now; the image build above gave a login time to replace one.
+  const late = await replaced?.(authMounts);
+  if (late) {
+    await shellContainer.remove({ force: true }).catch(() => undefined);
+    throw new Error(late);
   }
   await shellContainer.start().catch((err) => {
     if (!isAlreadyRunningError(err)) throw err;

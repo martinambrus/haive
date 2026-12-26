@@ -11,6 +11,7 @@ vi.mock('../src/queues/cli-exec-queue.js', () => ({
 // Stored logins are checked for the address they were made for: `held` names the login volumes
 // that exist, each holding an unlabelled login.
 const held = vi.hoisted(() => new Set<string>());
+const labels = vi.hoisted(() => new Map<string, string>());
 vi.mock('../src/sandbox/docker-runner.js', async (original) => {
   const real = await original<typeof import('../src/sandbox/docker-runner.js')>();
   const read = { exitCode: 0, stdout: '{}', stderr: '', durationMs: 1, timedOut: false };
@@ -19,7 +20,7 @@ vi.mock('../src/sandbox/docker-runner.js', async (original) => {
     defaultDockerRunner: {
       ...real.defaultDockerRunner,
       volumeExists: async (name: string) => held.has(name),
-      volumeLabel: async () => null,
+      volumeLabel: async (name: string) => labels.get(name) ?? null,
       run: async () => read,
     },
   };
@@ -46,7 +47,12 @@ interface ExecCall {
 function harness(
   providerName: CliProviderName,
   firstExitCode = 0,
-  opts: { authMode?: AuthMode; envVars?: Record<string, string>; mounted?: string } = {},
+  opts: {
+    authMode?: AuthMode;
+    envVars?: Record<string, string>;
+    mounted?: string;
+    onCreate?: () => void;
+  } = {},
 ) {
   vi.stubEnv('CONFIG_ENCRYPTION_KEY', '');
   const provider = {
@@ -62,10 +68,11 @@ function harness(
   const created: CreateOptions[] = [];
   const remove = vi.fn(async (_opts: unknown) => undefined);
   let running = false;
+  const start = vi.fn(async () => {
+    running = true;
+  });
   const container = {
-    start: async () => {
-      running = true;
-    },
+    start,
     stop: async () => undefined,
     remove,
     exec: async (call: ExecCall) => {
@@ -92,8 +99,9 @@ function harness(
   };
   const docker = {
     getContainer: () => container,
-    createContainer: async (opts: CreateOptions) => {
-      created.push(opts);
+    createContainer: async (options: CreateOptions) => {
+      created.push(options);
+      opts.onCreate?.();
       return container;
     },
     getNetwork: () => ({ connect: async () => undefined }),
@@ -125,7 +133,7 @@ function harness(
       repoMount: null,
       mcpServers: [],
     });
-  return { open, auth, execs, created, remove };
+  return { open, auth, execs, created, remove, start };
 }
 
 const SCOPES = ['task', 'repo'] as const;
@@ -223,5 +231,31 @@ describe('a shell for an api_key row connecting elsewhere', () => {
     await open('repo');
     expect(remove).toHaveBeenCalledOnce();
     expect(created).toHaveLength(1);
+  });
+});
+
+// A sibling row's login removes the volume and makes it again for its own address.
+describe('a terminal whose login is replaced while it is made', () => {
+  const vendor = ['https://api.openai.com', 'read https://api.openai.com'];
+  const labelled = (gateway: string) => JSON.stringify([...vendor, gateway, `read ${gateway}`]);
+  const row = { envVars: { OPENAI_BASE_URL: 'https://gw.test' } };
+  afterEach(() => {
+    held.clear();
+    labels.clear();
+  });
+
+  it.each([
+    ['is started with the login it checked', 'https://gw.test', true],
+    ['is removed unstarted with a login made since', 'https://other.test', false],
+  ] as const)('%s', async (_what, after, starts) => {
+    const volume = harness('codex', 0, row).auth[0]!.source;
+    held.add(volume);
+    labels.set(volume, labelled('https://gw.test'));
+    const onCreate = () => void labels.set(volume, labelled(after));
+    const { open, start, remove } = harness('codex', 0, { ...row, onCreate });
+    if (starts) await open('repo');
+    else await expect(open('repo')).rejects.toThrow(/replaced/);
+    expect(start).toHaveBeenCalledTimes(starts ? 1 : 0);
+    expect(remove).toHaveBeenCalledTimes(starts ? 0 : 1);
   });
 });

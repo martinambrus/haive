@@ -1145,16 +1145,20 @@ export function createSandboxSpawner(
           : firstSpeech(opts.onStderrChunk),
         signal,
         ...(superseded ? { beforeRun: async () => !(await superseded.poll()) } : {}),
-        ...(taskId && invocationId && !resources
+        ...((taskId && invocationId && !resources) || opts.startRefusal
           ? {
               createFence: async (create) => {
-                const created = await createUnlessSuperseded(
-                  getDb(),
-                  { taskId, invocationId },
-                  create,
-                );
-                if (!created) await superseded?.poll();
-                return created;
+                const created =
+                  taskId && invocationId && !resources
+                    ? await createUnlessSuperseded(getDb(), { taskId, invocationId }, create)
+                    : await create();
+                if (!created) {
+                  await superseded?.poll();
+                  return created;
+                }
+                const refused = created.exitCode === 0 ? await opts.startRefusal?.() : null;
+                // Reported as a failed create, so the runner removes the container unstarted.
+                return refused ? { ...created, exitCode: 1, stderr: refused } : created;
               },
             }
           : {}),

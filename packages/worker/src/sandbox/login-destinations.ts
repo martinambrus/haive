@@ -82,6 +82,35 @@ function loginVolumes(row: LoginRow): string[] {
 const usesVolumeLogin = (row: LoginRow): boolean =>
   row.authMode === 'subscription' && keepsVolumeLogin(row.name);
 
+/** For a row connecting where not every login reaches: reads what the login volumes of `mounts`
+ *  are labelled, before they are checked. The answer says why a container then given some of them
+ *  may not start, or null. Ask it once that container exists: from then on Docker keeps a volume
+ *  it holds from being replaced. */
+export async function watchLogin(
+  db: Database,
+  row: LoginRow,
+  mounts: readonly DockerVolumeMount[],
+  runner: DockerRunner = defaultDockerRunner,
+): Promise<((given: readonly DockerVolumeMount[]) => Promise<string | null>) | undefined> {
+  if (!keepsVolumeLogin(row.name)) return undefined;
+  if (!needsLabelCheck(row.name, await rowLoginDestinations(db, row))) return undefined;
+  const label = async (volume: string) =>
+    (await runner.volumeExists(volume, { throwOnFailure: true }))
+      ? ((await runner.volumeLabel?.(volume, LOGIN_DESTINATIONS_LABEL)) ?? null)
+      : null;
+  const before = new Map<string, string | null>();
+  for (const { source } of mounts) before.set(source, await label(source));
+  return async (given) => {
+    for (const { source, tmpfs } of given) {
+      // A failed read refuses too: a throw here would leave the unstarted container behind.
+      if (!tmpfs && (await label(source).catch(() => undefined)) !== before.get(source)) {
+        return `${row.name}: the stored login was replaced, or could not be read, while this was starting. Try again.`;
+      }
+    }
+    return null;
+  };
+}
+
 /** Why a row may not use the login stored in its volumes, or null when it may. */
 export async function loginRefusal(
   db: Database,

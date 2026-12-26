@@ -18,12 +18,21 @@ const docker = vi.hoisted(() => {
   /** Each command run, and what a `codex exec` one answers. */
   const commands: Array<{ cmd: string[]; env?: Record<string, string> }> = [];
   const answer = { exitCode: 0, stdout: '', stderr: '' };
+  /** Runs as a container is about to be made. */
+  const barrier: { beforeCreate?: () => void } = {};
+  const done = { exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false };
   const runner = {
     async run(opts?: {
       cmd: string[];
       env?: Record<string, string>;
       mounts?: Array<{ source: string; kind?: string }>;
+      guardCreate?: (create: () => Promise<typeof done>) => Promise<typeof done | null>;
     }) {
+      barrier.beforeCreate?.();
+      if (opts?.guardCreate) {
+        const made = await opts.guardCreate(async () => done);
+        if (!made || made.exitCode !== 0) return made ?? { ...done, exitCode: 1 };
+      }
       runs.push(...(opts?.mounts ?? []));
       if (opts) commands.push({ cmd: opts.cmd, env: opts.env });
       if (opts?.cmd.includes('exec')) return { ...answer, durationMs: 1, timedOut: false };
@@ -55,7 +64,7 @@ const docker = vi.hoisted(() => {
       return { ok: true, removed: [], stderr: '' };
     },
   };
-  return { volumes, inUse, removed, created, holders, runs, commands, answer, runner };
+  return { volumes, inUse, removed, created, holders, runs, commands, answer, barrier, runner };
 });
 const login = vi.hoisted(() => ({ create: vi.fn() }));
 
@@ -138,6 +147,7 @@ beforeEach(() => {
   docker.holders.clear();
   docker.runs.length = 0;
   docker.commands.length = 0;
+  docker.barrier.beforeCreate = undefined;
   Object.assign(docker.answer, { exitCode: 0, stdout: '', stderr: '' });
   login.create.mockReset().mockResolvedValue({ containerRowId: 'r', dockerContainerId: 'c' });
 });
@@ -269,6 +279,21 @@ describe('using the stored login', () => {
     };
     expect(await probeMounts(keyRow(GATEWAY))).toEqual(new Set(['']));
     expect(await probeMounts(keyRow())).toEqual(new Set([keyVolume]));
+  });
+
+  // A sibling row's login replaces the volume after the Test checked it.
+  it('starts no provider test with a login made since it checked', async () => {
+    const other = [...vendorLogin, 'https://other.test', 'read https://other.test'];
+    stored(gatewayLogin);
+    docker.barrier.beforeCreate = () => stored(other);
+    const result = await probeCliPath(
+      database(row(GATEWAY)),
+      cliAdapterRegistry.get('codex'),
+      row(GATEWAY),
+    );
+    expect(result).toMatchObject({ ok: false });
+    expect(result.error).toMatch(/replaced/);
+    expect(docker.runs.filter((m) => m.source === userVolume)).toEqual([]);
   });
 
   it('opens no terminal with it for a row it was not made for', async () => {

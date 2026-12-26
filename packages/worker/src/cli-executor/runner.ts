@@ -37,6 +37,9 @@ export interface SpawnOptions extends ExecutionControl {
   /** Receives the child's writable stdin so a caller can inject more input
    *  mid-run. Only invoked when interactive. */
   onStdinWritable?: (writable: NodeJS.WritableStream) => void;
+  /** Sandbox runs only: asked once the container exists and before it starts. A string says why
+   *  it must not, and is then the run's stderr; the container is removed unstarted. */
+  startRefusal?: () => Promise<string | null>;
 }
 
 export type CliSpawner = (spec: CliCommandSpec, opts?: SpawnOptions) => Promise<CliExecutionResult>;

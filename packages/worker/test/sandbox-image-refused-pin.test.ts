@@ -34,7 +34,11 @@ const REFUSED = '1.2.3\nRUN id\u2028\u009b';
 const payload = { providerId: ID, userId: USER, force: true };
 
 function setup(cliVersion: string | null = REFUSED) {
-  const fake = createFakeDb({ cliProviders: schema.cliProviders, tasks: schema.tasks });
+  const fake = createFakeDb({
+    cliProviders: schema.cliProviders,
+    cliProviderSecrets: schema.cliProviderSecrets,
+    tasks: schema.tasks,
+  });
   fake.insert(schema.cliProviders, {
     id: ID,
     userId: USER,

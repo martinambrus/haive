@@ -38,7 +38,7 @@ import { log } from './_shared.js';
 import { createSandboxSpawner } from './exec-core.js';
 import { handleBuildSandboxImageJob } from './handlers.js';
 import { providerPlainEnv } from '../../secrets/provider-secrets.js';
-import { loginRefusal, usableLoginMounts } from '../../sandbox/login-destinations.js';
+import { loginRefusal, usableLoginMounts, watchLogin } from '../../sandbox/login-destinations.js';
 
 /** How long a background caller waits for ANOTHER builder to finish the image it needs,
  *  and how often it re-checks. Giving up instantly instead turns a routine rebuild into a
@@ -312,7 +312,20 @@ export async function probeCliPath(
   const resolvedCommand = resolveProviderExecutable(adapter, provider);
   // The auth probe mounts the stored login and sends it where the row connects.
   let authMounts: Awaited<ReturnType<typeof resolveCliAuthMounts>> = [];
+  let replaced: Awaited<ReturnType<typeof watchLogin>>;
   try {
+    const mounts = resolveCliAuthMounts(
+      {
+        userId: provider.userId,
+        providerId: provider.id,
+        providerName: provider.name,
+        authMode: provider.authMode,
+        isolateAuth: provider.isolateAuth,
+      },
+      { writable: true },
+    );
+    // Read before the check: a login can replace a volume until a container holds it.
+    replaced = await watchLogin(db, provider, mounts);
     const refusal = await loginRefusal(db, provider);
     if (refusal) {
       return {
@@ -324,16 +337,6 @@ export async function probeCliPath(
       };
     }
     if (!candidateOnly && isAuthProbeSupported(provider.name)) {
-      const mounts = resolveCliAuthMounts(
-        {
-          userId: provider.userId,
-          providerId: provider.id,
-          providerName: provider.name,
-          authMode: provider.authMode,
-          isolateAuth: provider.isolateAuth,
-        },
-        { writable: true },
-      );
       authMounts = await usableLoginMounts(db, provider, mounts);
     }
   } catch (err) {
@@ -360,6 +363,9 @@ export async function probeCliPath(
     [],
     authMounts,
   );
+  // Asked as each sandbox is made: the image wait above gave a login time to replace a volume.
+  let loginReplaced: string | null = null;
+  const startRefusal = replaced && (async () => (loginReplaced = await replaced(authMounts)));
   try {
     const versionResult = await spawner(
       {
@@ -367,7 +373,7 @@ export async function probeCliPath(
         args: ['--version'],
         env: providerPlainEnv(provider),
       },
-      { timeoutMs: 15_000 },
+      { timeoutMs: 15_000, startRefusal },
     );
     if (versionResult.exitCode !== 0) {
       const error =
@@ -437,8 +443,16 @@ export async function probeCliPath(
         args: authSpec.args,
         env: { ...authSpec.env, ...secrets },
       },
-      { timeoutMs: 25_000 },
+      { timeoutMs: 25_000, startRefusal },
     );
+    if (loginReplaced) {
+      return {
+        ok: false,
+        detail: versionDetail,
+        error: loginReplaced,
+        durationMs: Date.now() - startedAt,
+      };
+    }
     // A model run answers in its own words, token counts included, so only its exit code says
     // that it succeeded.
     const answered = gatewayProbe !== null && authResult.exitCode === 0;
