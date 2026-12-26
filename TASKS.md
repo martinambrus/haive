@@ -1789,12 +1789,6 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T01:40Z · last: 
 
 PRE-EXISTING, next to T963, T964 and T966. In `packages/worker/src/step-engine/dag-executor.ts`: (1) a superseded pass can mark an issue a Retry reopened `failed_unrecoverable` (~:3976), so its re-run skips review; (2) a superseded pass removes worktrees without checking ownership (~:4136), losing a reopened issue's uncommitted edits. (3) Other unfenced writes to triage: ~:1638-1737, ~:1896-2088, ~:2534-2806, ~:3462, ~:3582, ~:3609, ~:3776, ~:3841, ~:3906, ~:4086. Fix (1) and (2) with the pass fence (step row first, then DAG rows, per worker-restarts.md), red first; for (3) fence each whose write a superseded pass can make with a harmful result, and park the rest with the reason. Control: a pass at an old epoch neither marks a reopened issue unrecoverable nor removes its worktree.
 
-### T971 · bug · Skill generation often fails when a repository is onboarded again
-
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-26T01:34Z · last: 2026-12-26T01:34Z · (base main) · was: open 2026-12-26 · kind: fix · found: T939 live check (TASKS_01) · P2
-
-PRE-EXISTING (cause not yet known). On zz-t942, already onboarded, `09_5-skill-generation` failed 5 times in 3 onboardings (ff6e244d once, 971b25eb three times, 6c1c373b once) with "Skill generation produced no skills after repeated empty passes" (`09_5-skill-generation.ts` ~:1624-1627: nothing written and nothing listed as not written); each run passed only after retries, writing one skill. The step cannot be skipped (409). Diagnose first (what each empty pass proposed and why nothing was accepted: skills that already exist, T942's keep rules, the plan), then fix.
-
 ### T956 · benchmark · Code-review units for the step benchmark, then the DeepPattern re-test
 
 status: open · filed: 2026-12-25T21:42Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_01@DESKTOP-IUBG9OP (benchmarks) · kind: benchmark · P2 · owner decision 2026-12-25 night: add code-review units; DeepPattern is re-tested on them once stable
@@ -4715,6 +4709,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T971 — skill generation works on a repository that already has skills: the CLI session lists the repository's skills and the 09_5 prompt never said they do not count, so the model answered `{"skills": []}` twice and the step threw; the prompt now says listed skills neither cover a capability nor count toward the limit, and a dry run whose reply is one complete empty `skills` object finishes with a note naming the kept skills when skills are on disk (other replies, or none on disk, fail as before); 09_5's skills README is rebuilt from the skills on disk the commit will hold, as 09_5b's is — PR #1748 (`7cd407835`), 2026-12-26, by TASKS_01; found by the T939 live check (5 failures in 3 re-onboardings of zz-t942, every pass an explicit empty reply); red on main per commit, Greptile P2 (an empty object before a cut-off one) fixed; CI 24/24; docs onboarding-upgrades.md. Install: worker restart. Live check owed: a re-onboarding of zz-t942 with a blank hint finishes 09_5 with no Retry.
 
 T963 — a superseded pass can no longer write its step row or record a run: after a Stop, a loop Resume, `retry_ai`, a fan-out Resume or the allowance auto-resume set the row back to `running` at a new epoch without a new rerun generation, so a pass from before could still write the row or record a run; `advanceStep` runs each pass in a fenced scope, and `updateOwnedStep` and `lockOwnedStep` take the step row, then the task FOR SHARE at the pass's epoch, in one transaction — PR #1749 (`c91a481b2`), 2026-12-26, by TASKS_02; Greptile 5/5, CI 24/24; worker, api and docs; no migration. Install: api and worker restart. [parked: diminishing returns] 2026-12-26, NEW lows: the task share lock can make a Pause wait briefly (`step-ownership.ts` ~:50); a Retry can answer 503 in one more narrow case (`api/src/routes/tasks/steps.ts` ~:567) (owner rule 2026-11-14; resume on a user report). Connected writes: T964, T966, T973.
 
