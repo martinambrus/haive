@@ -101,7 +101,7 @@ export function internalApiUrl(): string {
   return process.env.RAG_API_INTERNAL_URL || 'http://api:3001';
 }
 
-// Admission and dispatch must agree on which runner tools the template can expose.
+// Admission and dispatch share the template check for browser testing.
 // Dispatch also checks the live ddev-control switch and signing key.
 export function runtimeToolsForTemplate(
   template: { status: string; declaredDeps: unknown } | null,

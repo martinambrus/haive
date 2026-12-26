@@ -2459,6 +2459,7 @@ describe('a park or a step start that a Retry or a Stop overtakes', () => {
         (s) => s.metadata.id === id,
       )!;
       vi.spyOn(runList, 'resolveTaskStep').mockReturnValue(step as StepDefinition);
+      vi.spyOn(runList, 'requireTaskStep').mockReturnValue(step as StepDefinition);
       h.state.currentRound = round;
       await processTaskJob(job(id, { round }), 'tok');
     }
@@ -2553,17 +2554,41 @@ describe('a park or a step start that a Retry or a Stop overtakes', () => {
         parkQueued(15_000);
       });
 
-      it.each([true, false])(
-        id + ' keeps DDEV restart gated with Skip and browserTesting=%s',
-        async (enabled) => {
-          browserTask(enabled, 'skip', 'ddev');
+      it.each([
+        [false, undefined],
+        [true, 'skip'],
+      ] as const)(
+        id + ' takes no DDEV slot with browserTesting=%s and mode=%s',
+        async (enabled, mode) => {
+          browserTask(enabled, mode, 'ddev');
           h.state.runtimeMode = 'ddev';
-          await run(id);
-          expect(runtimeAdmission).toHaveBeenCalledWith('task-1', 'ddev');
-          parkQueued(15_000);
+          await run(id, 1);
+          noSlot();
         },
       );
+
+      it(id + ' still parks for a DDEV browser on a fix round', async () => {
+        browserTask(true, 'direct', 'ddev');
+        h.state.runtimeMode = 'ddev';
+        await run(id, 1);
+        expect(runtimeAdmission).toHaveBeenCalledWith('task-1', 'ddev');
+        parkQueued(15_000);
+      });
     }
+
+    it('takes no DDEV slot on the original implementation pass', async () => {
+      browserTask(true, 'direct', 'ddev');
+      h.state.runtimeMode = 'ddev';
+      await run(implement);
+      noSlot();
+    });
+
+    it('uses the runtime classification even on a ready DDEV template', async () => {
+      browserTask(true, 'direct', 'ddev');
+      h.state.runtimeMode = 'none';
+      await run(validate);
+      noSlot();
+    });
 
     it('keeps the gate when the runtime predicate throws', async () => {
       browserTask(false).mockRejectedValue(new Error('template unavailable'));

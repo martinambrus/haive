@@ -721,7 +721,7 @@ describe('phase4ValidateStep browser bring-up', () => {
     expect(prompt).toContain('=== Verify runtime-affecting fixes in the browser');
   });
 
-  it('honors Skip even when admitted for DDEV control with saved browser testing', async () => {
+  it('honors Skip after admission with saved browser testing', async () => {
     const detected = { browserTesting: true, taskBrief: 'brief' };
     const setup = vi.spyOn(previous, 'loadPreviousStepOutput').mockResolvedValue({
       output: { mode: 'skip' },

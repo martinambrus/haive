@@ -48,16 +48,12 @@ export async function browserChoice(ctx: BrowserContext) {
     setup,
     output,
     browserTesting: tools.browserTesting && !skipBrowser,
-    ddev: tools.ddev,
   };
 }
 
-/** A full-surface agent can request ddev_restart even on a pass without a browser.
- *  The switch is live at CLI pickup, so keep the gate for a DDEV-capable template. */
+/** A later ddev_restart acquires its own slot if it needs to boot a runner. */
 export async function agentRuntimeForAdmission(ctx: BrowserContext, browserPass = true) {
-  const choice = await browserChoice(ctx);
-  if (choice.ddev) return 'ddev';
-  return browserPass && choice.browserTesting ? 'if-serving' : null;
+  return browserPass && (await browserChoice(ctx)).browserTesting ? 'if-serving' : null;
 }
 
 /** Only the browser choice changes the saved prompt instruction. Admission
