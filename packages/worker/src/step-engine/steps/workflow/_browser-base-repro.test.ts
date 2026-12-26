@@ -7,6 +7,7 @@ import { populateReplay } from '../../../sandbox/browser-base-runner.js';
 import { describe, it, expect, vi } from 'vitest';
 import { TaskCancelledError, StepSupersededError } from '@haive/shared/step';
 import {
+  taskNamesFailure,
   resolveBase,
   errorIdentifier,
   errorSignature,
@@ -135,6 +136,29 @@ describe('browser base reproduction', () => {
     expect(comparisonCommand(url, "/repos/a b'c")).toContain(
       String.raw`--compare '/repos/a b'\''c'`,
     );
+  });
+  it('requires an explicit root request even in a condensed spec', () => {
+    const root = origin + '/';
+    const named = (text: string) => taskNamesFailure(text, root, failure.identifier);
+    expect(
+      named('Change src/ and / or tests. [Read `/haive/workdir/.haive/spec.md` for details.]'),
+    ).toBe(false);
+    for (const text of ['GET / returns 500', 'HEAD /', root + ' returns 500'])
+      expect(named(text)).toBe(true);
+    for (const text of ['GET /install', 'GET /.env', 'TARGET /', root + 'install'])
+      expect(named(text)).toBe(false);
+  });
+  it('requires a path boundary and ignores the Haive spec pointer', () => {
+    expect(taskNamesFailure('Edit src/install', url, failure.identifier)).toBe(false);
+    expect(
+      taskNamesFailure(
+        'Read `/haive/workdir/.haive/spec.md`',
+        origin + '/haive/workdir',
+        failure.identifier,
+      ),
+    ).toBe(false);
+    expect(taskNamesFailure('Repair `/install`', url, failure.identifier)).toBe(true);
+    expect(taskNamesFailure('Repair ' + url, url, failure.identifier)).toBe(true);
   });
   it('changes only the origin of a safe GET', () => {
     expect(replayUrl(url, origin, 'http://localhost:4000', 'GET')).toBe(

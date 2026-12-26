@@ -141,15 +141,29 @@ export function taskNamesFailure(text: string, url: string, identifier: string) 
   const page = URL.parse(url);
   if (!page) return false;
   const route = page.pathname.replace(/\/$/, '') || '/';
-  const paths = new Set([route]);
-  try {
-    paths.add(decodeURIComponent(route));
-  } catch {
-    // replayUrl independently refuses malformed encodings.
+  // The condensed spec includes a link to the full artifact on disk.
+  text = text.replace(/\/haive\/workdir\/[^\s`"'<>)]*/g, ' ');
+  const root = route === '/';
+  if (root && /\b(?:GET|HEAD)[ \t]+\/(?=\s|$)/i.test(text)) return true;
+  const paths = new Set([page.origin + route]);
+  if (!root) {
+    paths.add(route);
+    try {
+      paths.add(decodeURIComponent(route));
+    } catch {
+      // replayUrl independently refuses malformed encodings.
+    }
   }
   for (const candidate of paths) {
     for (let i = text.indexOf(candidate); i >= 0; i = text.indexOf(candidate, i + 1)) {
-      if (/^\/?(?:$|[\s?#.,;:!\x60"')\]])/.test(text.slice(i + candidate.length))) return true;
+      if (i && !/[\s(`"'\[<:=]/.test(text[i - 1]!)) continue;
+      const after = text.slice(i + candidate.length);
+      if (
+        root
+          ? /^(?:$|[\s?#,;:!`"')\]>]|\.(?:\s|$))/.test(after)
+          : /^\/?(?:$|[\s?#.,;:!`"')\]>])/.test(after)
+      )
+        return true;
     }
   }
   for (const pattern of [exception, fatalName, location]) {
