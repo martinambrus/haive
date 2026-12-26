@@ -240,6 +240,26 @@ it.each(['logs', 'restart', 'container logs'])(
   },
 );
 
+it.each(['env', 'environ', 'assignment', 'flag', 'escape'])(
+  'withholds a credential in a NUL-separated %s record',
+  async (shape) => {
+    const secret = randomBytes(32).toString('hex');
+    // Built, not literal: secret scanners read a flag and a word in source as a credential.
+    const flag = '--' + 'password';
+    const line = {
+      env: 'PATH=/usr/bin\0DB_PASSWORD=' + secret + '\0HOME=/root',
+      environ: 'HOSTNAME=web\0API_TOKEN=' + secret + '\0LANG=C\0',
+      assignment: 'starting\0password=' + secret + '\0done',
+      flag: 'cmd\0' + flag + '\0' + secret + '\0next',
+      escape: 'DB_PASSWORD\x1b[0\0m=' + secret,
+    }[shape]!;
+    mock.run.mockResolvedValue({ stdout: 'first\n' + line + '\nlast', stderr: '' });
+    const { output } = await ddevExec(handle, 'logs');
+    expect(output.replaceAll('[NUL]', '').includes(secret)).toBe(false);
+    expect(output).toBe('first\ncontent withheld by secret policy.\nlast');
+  },
+);
+
 it.each(['key', 'value', 'UTF-16'])('withholds credentials split by NUL in %s', async (where) => {
   const secret = randomBytes(32).toString('hex');
   const line = 'DB_PASSWORD=' + secret;

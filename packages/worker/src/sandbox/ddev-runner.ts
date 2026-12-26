@@ -21,7 +21,7 @@ import { createGunzip } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
 import { safeErrorMessage } from '@haive/shared/logger';
-import { redactCredentialText } from '@haive/shared/credential-scan';
+import { CREDENTIAL_WITHHELD, redactCredentialText } from '@haive/shared/credential-scan';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -1225,16 +1225,24 @@ function redactDdevOutput(output: string): string {
   if (!output.includes('\0')) return redactCredentialText(output);
   // A visible marker can split a credential. Scan the joined text as a whole
   // so a split private-key header also withholds the following lines.
-  const text = stripAnsi(output);
-  const joined = text.replaceAll('\0', '');
-  const scanned = redactCredentialText(joined);
-  const marked = redactCredentialText(text.replaceAll('\0', '[NUL]'));
-  if (joined === scanned) return marked;
+  // Remove the NULs before stripping ANSI, so a NUL cannot split an escape.
+  const joined = stripAnsi(output.replaceAll('\0', ''));
   const lines = joined.split('\n');
-  const safe = scanned.split('\n');
+  const safe = redactCredentialText(joined).split('\n');
+  const raw = output.split('\n');
+  const marked = redactCredentialText(stripAnsi(output).replaceAll('\0', '[NUL]')).split('\n');
+  // Removing the NULs glues an `env -0` dump's records together. Read each such
+  // line again with a NUL as a space and as a line break; any hit withholds it.
+  const split = (line: string) =>
+    line.includes('\0') &&
+    [' ', '\n'].some((sep) => {
+      const reading = stripAnsi(line.replaceAll('\0', sep));
+      return redactCredentialText(reading) !== reading;
+    });
   return marked
-    .split('\n')
-    .map((line, i) => (lines[i] === safe[i] ? line : safe[i]))
+    .map((line, i) =>
+      lines[i] !== safe[i] ? safe[i] : split(raw[i] ?? '') ? CREDENTIAL_WITHHELD : line,
+    )
     .join('\n');
 }
 
@@ -2242,7 +2250,13 @@ export async function ddevSafeRename(
         output: `${reason} Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${DDEV_RESTORE_RETRY}${tail ? `\n${tail}` : ''}`,
       };
     }
-    await settleRestoredSnapshot(handle, opts.taskId, snapshotName, renameTables);
+    if (!(await settleRestoredSnapshot(handle, opts.taskId, snapshotName, renameTables))) {
+      return {
+        exitCode: 1,
+        restoreFailed: true,
+        output: `The database restore finished but the database is empty, though it held ${renameTables} tables before the rename. Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${DDEV_RESTORE_RETRY}`,
+      };
+    }
   }
   return start;
 }
@@ -3483,7 +3497,11 @@ async function restoreDatabaseSnapshot(
         `DDEV database snapshot ${snapshot} could not be restored: ${scrubBootOutput(restored.output, handle.projectDir).slice(-1500)}`,
       );
     }
-    await settleRestoredSnapshot(handle, taskId, snapshot, renameTables);
+    if (!(await settleRestoredSnapshot(handle, taskId, snapshot, renameTables))) {
+      throw new DdevSnapshotRestoreError(
+        `DDEV database snapshot ${snapshot} restored into an empty database, though it held ${renameTables} tables before the rename. The restore is still owed.`,
+      );
+    }
     log.info({ taskId, snapshot }, 'restored DDEV DB snapshot after cold boot');
     return;
   }
@@ -3680,28 +3698,38 @@ async function countAfterRestore(
 
 // Only delete the unique dump named by this completed restore. No prefix
 // sweep: a concurrent or failed rename may still need a different backup.
+// False when a rename of a populated database came back definitely empty: exit
+// zero alone is not proof, so that restore stays owed.
 async function settleRestoredSnapshot(
   handle: DdevRunnerHandle,
   taskId: string,
   snapshot: string,
   renameTables?: number | null,
-): Promise<void> {
+): Promise<boolean> {
   const db = getDb();
+  const rename = isRenameBackup(taskId, snapshot);
+  const tables = rename ? await countDdevTablesUnknownEngine(handle).catch(() => null) : null;
+  if (rename && tables === 0 && (renameTables ?? 0) > 0) {
+    log.warn(
+      { taskId, snapshot, renameTables },
+      'DDEV rename restore exited 0 into an empty database',
+    );
+    return false;
+  }
   await settleDatabaseRestore(db, taskId);
-  if (!isRenameBackup(taskId, snapshot)) return;
+  if (!rename) return true;
   const suffix = snapshot.slice(`haive-pre-rename-${taskId}-`.length);
-  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(suffix)) return;
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(suffix)) return true;
   try {
     // Exit zero settled the restore. Counts only authorize deleting the backup.
-    const tables = await countDdevTablesUnknownEngine(handle);
     if (tables === null || tables === 0 || renameTables === null || tables < (renameTables ?? 0)) {
       log.warn(
         { taskId, snapshot, renameTables, tables },
         'Kept the DDEV rename snapshot after restore',
       );
-      return;
+      return true;
     }
-    if ((await owedDatabaseRestore(db, taskId)) !== undefined) return;
+    if ((await owedDatabaseRestore(db, taskId)) !== undefined) return true;
     const result = await ddevExec(
       handle,
       `snapshot --cleanup --name=${shellQuote(snapshot)} --yes`,
@@ -3717,6 +3745,7 @@ async function settleRestoredSnapshot(
   } catch (err) {
     log.warn({ taskId, snapshot, err }, 'Could not clean up the restored DDEV rename snapshot');
   }
+  return true;
 }
 
 async function settleInterruptedRestore(
@@ -3740,7 +3769,10 @@ async function recoveryTableCount(handle: DdevRunnerHandle, taskId: string, sign
   if (!pending?.started)
     return { tables: await countDdevTablesUnknownEngine(handle, signal), owed };
   const tables = await countAfterRestore(handle, signal);
-  if (tables !== null && tables > 0)
+  // A rename restore is dispatched over the tables a post-start hook created, so
+  // a positive count says nothing about it: it stays owed (Rebuild restores it).
+  const rename = pending.snapshot !== null && isRenameBackup(taskId, pending.snapshot);
+  if (tables !== null && tables > 0 && !rename)
     await settleInterruptedRestore(taskId, pending.snapshot, tables, db);
   return { tables, owed };
 }

@@ -919,6 +919,15 @@ it.each([
   },
 );
 
+it('keeps a rename restore owed when a populated database comes back empty', async () => {
+  countAfterDispatch('0');
+  counting('4');
+  await expect(renameProject()).resolves.toMatchObject({ exitCode: 1, restoreFailed: true });
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(h.owed).toBe(renameDump);
+  expect(ran('--cleanup')).toBe(false);
+});
+
 it('keeps the rename dump when another restore is owed after settlement', async () => {
   h.owed = renameDump;
   countAfterDispatch('3');
@@ -941,12 +950,13 @@ it('keeps the rename dump if restore settlement fails', async () => {
   expect(ran('--cleanup')).toBe(false);
 });
 
-it('keeps an interrupted rename dump when a post-start hook created a table', async () => {
+it('keeps an interrupted rename restore owed when a post-start hook created a table', async () => {
   h.owed = renameDump;
   h.started = true;
   counting('1');
   await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
-  expect(h.settle).toHaveBeenCalledOnce();
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(h.owed).toBe(renameDump);
   expect(ran('ddev snapshot restore')).toBe(false);
   expect(ran('--cleanup')).toBe(false);
 });
