@@ -1,7 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mirrorCodexTaskCredentials } from '../src/sandbox/mirror-codex-task-credentials.js';
 import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
-import { cliAuthTaskVolumePrefix, cliAuthTaskVolumeName } from '@haive/shared';
+import { cliAuthTaskVolumePrefix, cliAuthTaskVolumeName, logger } from '@haive/shared';
 
 vi.mock('../src/sandbox/docker-runner.js', () => ({
   defaultDockerRunner: {
@@ -38,5 +41,40 @@ describe('release rollback mirror', () => {
       failed: true,
     });
     expect(mirror).toHaveBeenCalledWith(volume);
+  });
+});
+
+describe('release rollback mirror against a failing docker', () => {
+  let bin: string | undefined;
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    if (bin) await rm(bin, { recursive: true, force: true });
+    bin = undefined;
+  });
+
+  it('fails the sweep when docker volume ls exits non-zero, rather than mirroring nothing', async () => {
+    // The real runner, not the module mock above: the line under test turns docker's exit code
+    // into a rejection, and an empty list here would let the sweep exit 0 before a revert.
+    const { defaultDockerRunner: real } = await vi.importActual<
+      typeof import('../src/sandbox/docker-runner.js')
+    >('../src/sandbox/docker-runner.js');
+    bin = await mkdtemp(join(tmpdir(), 'haive-docker-stub-'));
+    await writeFile(join(bin, 'docker'), '#!/bin/sh\necho "daemon unreachable" >&2\nexit 1\n');
+    await chmod(join(bin, 'docker'), 0o755);
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      mirrorCodexTaskCredentials(() => real.volumeList!(cliAuthTaskVolumePrefix())),
+    ).rejects.toThrow('auth volume listing failed');
+    // The operator sees docker's reason in the log; the thrown text stays fixed.
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        exitCode: 1,
+        stderr: expect.stringContaining('daemon unreachable'),
+      }),
+      'auth volume listing failed',
+    );
+    warn.mockRestore();
   });
 });
