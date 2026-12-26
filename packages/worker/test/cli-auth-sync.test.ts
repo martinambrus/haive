@@ -279,7 +279,7 @@ describe('sync-back temporary files', () => {
   it('gives overlapping settlements distinct copy destinations', async () => {
     const copies = await scripts();
     const destinations = copies.map(
-      (script) => script.match(/cp "\/src\/auth.json" "([^"]+)"/)?.[1],
+      (script) => script.match(/cp -p "\/src\/auth.json" "([^"]+)"/)?.[1],
     );
     expect(destinations).toHaveLength(2);
     expect(destinations.every(Boolean)).toBe(true);

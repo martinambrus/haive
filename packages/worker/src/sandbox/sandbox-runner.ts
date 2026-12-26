@@ -578,7 +578,7 @@ export async function runInSandbox(
   } finally {
     for (const mount of options.extraMounts ?? []) {
       if (mount.codexSharedCredentials && mount.privateCopy)
-        await mirrorCodexCredentials(mount.source, options.runner ?? defaultDockerRunner);
+        await mirrorCodexCredentials(mount.source, options.docker ?? defaultDockerRunner);
     }
     if (wrapperWorkerPath) {
       const wrapperDir = dirname(wrapperWorkerPath);

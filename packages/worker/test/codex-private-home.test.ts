@@ -1,0 +1,125 @@
+import { spawnSync } from 'node:child_process';
+import {
+  mkdtempSync,
+  writeFileSync,
+  readFileSync,
+  mkdirSync,
+  symlinkSync,
+  utimesSync,
+  lstatSync,
+  rmSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveTaskAuthMounts, usesPrivateAuthCopy } from '../src/sandbox/task-auth-volume.js';
+import { expandPrivateCopies } from '../src/sandbox/sandbox-runner.js';
+const { codexCredentialScript, mirrorCodexCredentials } =
+  await import('../src/sandbox/codex-credentials.js').catch(() => ({
+    codexCredentialScript: () => {
+      throw new Error('credential helper absent');
+    },
+    mirrorCodexCredentials: () => Promise.reject(new Error('credential helper absent')),
+  }));
+import type { DockerRunner } from '../src/sandbox/docker-runner.js';
+
+const warnings = vi.hoisted(() => vi.fn());
+vi.mock('@haive/shared', async (original) => {
+  const real = await original<typeof import('@haive/shared')>();
+  const child = real.logger.child({});
+  child.warn = warnings;
+  return { ...real, logger: Object.assign(Object.create(real.logger), { child: () => child }) };
+});
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), 't907b-'));
+  roots.push(root);
+  return root;
+}
+function script(mode: 'ensure' | 'mirror', root: string) {
+  return spawnSync('sh', ['-c', codexCredentialScript(mode, root)], { encoding: 'utf8' });
+}
+
+describe('Codex agent home', () => {
+  it('uses a private home and a writable credential subpath without changing terminal policy', () => {
+    const mounts = resolveTaskAuthMounts('codex', 'task-private');
+    expect(usesPrivateAuthCopy('codex')).toBe(false);
+    expect(mounts[0]?.privateCopy).toBe(true);
+    expect(mounts[0]?.codexSharedCredentials).toBe(true);
+    expect(mounts[1]).toMatchObject({
+      source: mounts[0]?.source,
+      subpath: '.haive-cred',
+      target: '/haive/codex-cred',
+      readOnly: false,
+    });
+    expect(resolveTaskAuthMounts('claude-code', 'task-private')[0]?.privateCopy).toBe(true);
+  });
+  it('links only the login after copying the private home', () => {
+    const { seed, mounts } = expandPrivateCopies(resolveTaskAuthMounts('codex', 'task-private'));
+    expect(seed).toContain('ln -s');
+    expect(seed).toContain('/haive/codex-cred/auth.json');
+    expect(seed).toContain('/haive/codex-cred/auth.lock');
+    expect(seed.indexOf('ln -s')).toBeGreaterThan(seed.indexOf('cp -a'));
+    expect(mounts.find((m) => m.subpath === '.haive-cred')?.readOnly).toBe(false);
+  });
+  it('seeds only once and preserves mtime', () => {
+    const root = fixture();
+    writeFileSync(join(root, 'auth.json'), 'first');
+    utimesSync(join(root, 'auth.json'), 100, 100);
+    expect(script('ensure', root).status).toBe(0);
+    const shared = join(root, '.haive-cred/auth.json');
+    expect(readFileSync(shared, 'utf8')).toBe('first');
+    expect(lstatSync(shared).mtimeMs).toBe(100000);
+    writeFileSync(join(root, 'auth.json'), 'second');
+    expect(script('ensure', root).status).toBe(0);
+    expect(readFileSync(shared, 'utf8')).toBe('first');
+    expect(lstatSync(join(root, '.haive-cred')).uid).toBe(1000);
+  });
+  it.each(['link', 'file'])('refuses a credential directory that is a %s', (kind) => {
+    const root = fixture();
+    if (kind === 'link') symlinkSync(root, join(root, '.haive-cred'));
+    else writeFileSync(join(root, '.haive-cred'), 'bad');
+    expect(script('ensure', root).status).not.toBe(0);
+  });
+  it.each([
+    ['newer', 200, 'shared'],
+    ['older', 50, 'root'],
+    ['equal', 100, 'root'],
+  ] as const)('mirror handles %s mtime', (_, time, expected) => {
+    const root = fixture();
+    mkdirSync(join(root, '.haive-cred'));
+    writeFileSync(join(root, 'auth.json'), 'root');
+    writeFileSync(join(root, '.haive-cred/auth.json'), 'shared');
+    utimesSync(join(root, 'auth.json'), 100, 100);
+    utimesSync(join(root, '.haive-cred/auth.json'), time, time);
+    expect(script('mirror', root).status).toBe(0);
+    expect(readFileSync(join(root, 'auth.json'), 'utf8')).toBe(expected);
+    expect(lstatSync(join(root, 'auth.json')).mtimeMs).toBe(
+      (expected === 'shared' ? time : 100) * 1000,
+    );
+  });
+  it.each(['root', 'shared'] as const)('refuses links and FIFOs at %s', (which) => {
+    for (const kind of ['link', 'fifo']) {
+      const root = fixture();
+      mkdirSync(join(root, '.haive-cred'));
+      const target = join(root, which === 'root' ? 'auth.json' : '.haive-cred/auth.json');
+      if (kind === 'link') symlinkSync('/dev/null', target);
+      else spawnSync('mkfifo', [target]);
+      expect(script('mirror', root).status).not.toBe(0);
+    }
+  });
+  it('mirror failures only warn', async () => {
+    const runner = {
+      run: vi.fn().mockRejectedValue(new Error('helper unavailable')),
+    } as unknown as DockerRunner;
+    warnings.mockClear();
+    await expect(mirrorCodexCredentials('fixture-volume', runner)).resolves.toBe(false);
+    expect(warnings).toHaveBeenCalledWith(
+      expect.objectContaining({ volume: 'fixture-volume' }),
+      'failed to mirror Codex credentials',
+    );
+  });
+});

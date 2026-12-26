@@ -486,7 +486,7 @@ describe('ensureTaskAuthVolumes', () => {
     const taskVol = 'haive_cli_auth_task_task222_codex_0';
     expect(runner.createCalls).toEqual([taskVol]);
     const copyCall = runner.runCalls.find((c) => c.cmd[0] === 'bash');
-    expect(copyCall?.cmd[2]).toBe(
+    expect(copyCall?.cmd[2]).toContain(
       "chown 1000:1000 /dst; printf '%s' none > /dst/.haive-source; touch /dst/.haive-ready",
     );
     expect(copyCall?.mounts?.some((m) => m.target === '/src')).toBe(false);
@@ -541,9 +541,13 @@ describe('ensureTaskAuthVolumes', () => {
     await ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-333', runner);
     expect(runner.createCalls).toEqual([]);
     expect(runner.removeCalls).toEqual([]);
-    // Only the readiness probe should run.
+    // Readiness and idempotent credential directory preparation run.
     expect(
-      runner.runCalls.every((c) => c.cmd[0] === 'sh' && c.cmd[2]?.includes('.haive-ready')),
+      runner.runCalls.every(
+        (c) =>
+          c.cmd[0] === 'sh' &&
+          (c.cmd[2]?.includes('.haive-ready') || c.cmd[2]?.includes('regular_or_absent')),
+      ),
     ).toBe(true);
   });
 
@@ -638,11 +642,13 @@ describe('ensureTaskAuthVolumes', () => {
 describe('resolveTaskAuthMounts', () => {
   it('returns writable mounts pointing at the task volume', () => {
     const mounts = resolveTaskAuthMounts('codex', 'task-abc');
-    expect(mounts).toHaveLength(1);
+    expect(mounts).toHaveLength(2);
     expect(mounts[0]).toEqual({
       source: 'haive_cli_auth_task_taskabc_codex_0',
       target: '/home/node/.codex',
       readOnly: false,
+      privateCopy: true,
+      codexSharedCredentials: true,
       // Marks it for the runInSandbox guard that keeps extra files from being bound inside it.
       kind: 'auth',
     });
@@ -671,7 +677,8 @@ describe('gemini task auth volumes', () => {
       const mounts = resolveTaskAuthMounts(name, 'task-g');
       expect(mounts.length, name).toBeGreaterThan(0);
       for (const mount of mounts) {
-        if (copied.includes(name)) expect(mount.privateCopy, name).toBe(true);
+        if (copied.includes(name) || (name === 'codex' && !mount.subpath))
+          expect(mount.privateCopy, name).toBe(true);
         else expect('privateCopy' in mount, name).toBe(false);
       }
     }

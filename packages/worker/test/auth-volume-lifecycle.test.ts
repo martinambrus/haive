@@ -458,7 +458,7 @@ it('sweeps only old credential temps inside the copy helper', async () => {
     'other.haive-tmp-old',
   ]);
   expect(f.events).toEqual(['copy']);
-  expect(run).toHaveBeenCalledTimes(5);
+  expect(run).toHaveBeenCalledTimes(6);
 });
 it('starts boot auth reaping after the task and CLI queues', () => {
   const source = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
@@ -477,13 +477,13 @@ it('a failed temp sweep logs and still carries the rotated credential', async ()
     'auth sync-back temp sweep failed; credential carry continued',
   );
 });
-it('an unchanged credential uses only the four read helpers', async () => {
+it('an unchanged credential mirrors before the four read helpers', async () => {
   const f = fixture();
   utimesSync(join(f.dirs.get(f.userVol)!, 'auth.json'), 300, 300);
   const run = vi.spyOn(f.runner, 'run');
   await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner);
   expect(f.events).toEqual([]);
-  expect(run).toHaveBeenCalledTimes(4);
+  expect(run).toHaveBeenCalledTimes(5);
 });
 it.each([
   ['task read', 'cat', true],

@@ -1,6 +1,6 @@
 import { logger } from '@haive/shared';
 import { defaultDockerRunner, type DockerRunner } from './docker-runner.js';
-import { SANDBOX_CORE_IMAGE } from './sandbox-core-image.js';
+import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { shellQuote } from './shell-quote.js';
 
 const log = logger.child({ module: 'codex-credentials' });

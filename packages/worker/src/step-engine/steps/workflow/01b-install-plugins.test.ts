@@ -517,23 +517,27 @@ describe('01b-install-plugins apply: what the step records', () => {
     }
   });
 
-  it('mounts the task auth volumes writable, so an install stays in them', async () => {
-    const { resolveTaskAuthMounts } = await import('../../../sandbox/task-auth-volume.js');
-    resolveAuthMounts.mockResolvedValue(resolveTaskAuthMounts('claude-code', 'task-1'));
-    runInSandbox.mockReset();
-    runInSandbox.mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
+  it.each(['claude-code', 'codex'] as const)(
+    'mounts %s task auth volumes writable, so an install stays in them',
+    async (name) => {
+      const { resolveTaskAuthMounts } = await import('../../../sandbox/task-auth-volume.js');
+      resolveAuthMounts.mockResolvedValue(resolveTaskAuthMounts(name, 'task-1'));
+      runInSandbox.mockReset();
+      runInSandbox.mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
 
-    await installPluginsStep.apply(ctx(), detectedWith(null));
+      await installPluginsStep.apply(ctx(), detectedWith(null));
 
-    expect(runInSandbox).toHaveBeenCalledTimes(1);
-    const extra = runInSandbox.mock.calls[0]![1].extraMounts as Record<string, unknown>[];
-    const auth = extra.filter((m) => m.kind === 'auth');
-    expect(auth).toHaveLength(2);
-    for (const mount of auth) {
-      expect(mount.readOnly).toBe(false);
-      expect('privateCopy' in mount).toBe(false);
-    }
-  });
+      expect(runInSandbox).toHaveBeenCalledTimes(1);
+      const extra = runInSandbox.mock.calls[0]![1].extraMounts as Record<string, unknown>[];
+      const auth = extra.filter((m) => m.kind === 'auth');
+      expect(auth).toHaveLength(2);
+      for (const mount of auth) {
+        expect(mount.readOnly).toBe(false);
+        expect('privateCopy' in mount).toBe(false);
+        expect('codexSharedCredentials' in mount).toBe(false);
+      }
+    },
+  );
 
   it('records nothing missing after a full install', async () => {
     runInSandbox.mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });

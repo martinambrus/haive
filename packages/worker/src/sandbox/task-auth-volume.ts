@@ -2052,6 +2052,7 @@ async function retainUnresolvedAuthCopy(
 ): Promise<boolean> {
   if (label === NO_SOURCE_SENTINEL && provider !== 'grok') return false;
   const taskVol = cliAuthTaskVolumeName(taskId, provider, idx);
+  if (provider === 'codex') await mirrorCodexCredentials(taskVol, runner);
   const relPath = credentialRelPath(provider, idx);
   if (relPath) {
     try {
