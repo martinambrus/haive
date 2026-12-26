@@ -70,8 +70,10 @@ while [ "$1" = --filter ]; do
     pkg=\${path#./}
     [ -f "$pkg/package.json" ] || continue
     echo "$pkg" >> built
+    if [ -f "$pkg/dist/.tsbuildinfo" ]; then echo "$pkg" >> incremental; fi
     mkdir -p "$pkg/dist/js"
     cp "$pkg/src/index.ts" "$pkg/dist/js/index.js"
+    : > "$pkg/dist/.tsbuildinfo"
     if [ "$pkg" = "$FAIL" ]; then exit 17; fi
   done
   shift 2
@@ -119,6 +121,21 @@ test('a host build that replaced output but left the stamp forces a rebuild', (t
   assert.deepEqual(run(root), [shared]);
   assert.equal(readFileSync(output, 'utf8'), 'original');
   assert.deepEqual(run(root), []);
+});
+
+// Incremental tsc trusts dist/.tsbuildinfo, so an output changed behind the stamp needs it gone.
+test('a dist changed behind the stamp builds without .tsbuildinfo; a source edit keeps it', (t) => {
+  const root = fixture(t);
+  const incremental = () =>
+    existsSync(join(root, 'incremental'))
+      ? readFileSync(join(root, 'incremental'), 'utf8').split('\n').filter(Boolean)
+      : [];
+  writeFileSync(join(root, shared, 'dist/js/index.js'), 'hand edit');
+  assert.deepEqual(run(root), [shared]);
+  assert.deepEqual(incremental(), []);
+  writeFileSync(join(root, local, 'src/index.ts'), 'changed');
+  assert.deepEqual(run(root), [local]);
+  assert.deepEqual(incremental(), [local]);
 });
 
 test('host run artifacts leave every dist untouched', (t) => {

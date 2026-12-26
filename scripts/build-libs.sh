@@ -54,6 +54,12 @@ for pkg do
 
   # Invalidate first. A failed build can leave partial output even if the source is reverted.
   stamp="$pkg/dist/.haive-build-inputs"
+  # Same inputs as the stamp means dist changed behind our back (a hand edit, a deleted
+  # file). Incremental tsc trusts dist/.tsbuildinfo and re-emits nothing then (MEASURED:
+  # an edited dist/index.js survived the rebuild), so drop it for a full emit.
+  if [ -n "$digest" ] && [ "$(cut -d' ' -f1 "$stamp" 2>/dev/null)" = "$digest" ]; then
+    rm -f "$pkg"/dist/.tsbuildinfo* 2>/dev/null || true
+  fi
   rm -f "$stamp" || true
   echo "dev-libs: build $pkg"
   pnpm --filter "./$pkg" build || { rc=$?; break; }
