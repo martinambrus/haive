@@ -35,6 +35,7 @@ function makeCtx(template: { name: string; declaredDeps: Record<string, unknown>
           envTemplateId: template ? 'tpl-linked' : null,
         })),
       },
+      taskSteps: { findFirst: async () => undefined },
       repositories: {
         findFirst: vi.fn(async () => ({
           onboardingEnvironment: {
@@ -138,5 +139,42 @@ describe('01-declare-deps PHP language server suggestion', () => {
       'name: site\ntype: php\nphp_version: "8.2"\n',
     );
     expectSubmittable(await declareDepsStep.detect!(lspCtx()));
+  });
+});
+
+describe('01-declare-deps database version at submit', () => {
+  it('checks the current selections and their defaults before generating DDEV config', async () => {
+    const ctx = makeCtx(null);
+    const detected = await declareDepsStep.detect!(ctx);
+    const form = declareDepsStep.form!(ctx, detected)!;
+    const validate = (databaseKind: string, databaseVersion?: string, containerTool?: string) =>
+      validateFormValues(form, { runtimes: ['php'], databaseKind, databaseVersion, containerTool });
+    for (const kind of ['mysql', 'mariadb', 'postgres']) {
+      for (const blank of ['', '  ', undefined]) {
+        expect(validate(kind, blank)).toEqual({
+          success: false,
+          issues: ['Database version is required'],
+        });
+      }
+      expect(validate(kind, '', 'docker').success).toBe(true);
+    }
+    expect(validate('none', '').success).toBe(true);
+    expect(validate('sqlite', '').success).toBe(true);
+    expect(validate('mysql', '8.0', 'ddev').success).toBe(true);
+  });
+
+  it('leaves the version optional with a project config even without a project name', async () => {
+    await mkdir(path.join(repoPath, '.ddev'));
+    await writeFile(path.join(repoPath, '.ddev/config.yaml'), 'type: php\n');
+    const ctx = makeCtx(null);
+    const form = declareDepsStep.form!(ctx, await declareDepsStep.detect!(ctx))!;
+    expect(
+      validateFormValues(form, {
+        runtimes: ['php'],
+        containerTool: 'ddev',
+        databaseKind: 'mysql',
+        databaseVersion: '',
+      }).success,
+    ).toBe(true);
   });
 });

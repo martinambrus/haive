@@ -1195,10 +1195,13 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
     (step.formSchema as FormSchema | null) ?? null,
   );
   let submittedValues = body.values;
-  if (stepId === '06-run-config' && submitSchema) {
+  // Reject invalid dependency selections while the form is still open. Keep the
+  // submitted values sparse so the worker applies defaults as for a reused answer.
+  if ((stepId === '06-run-config' || stepId === '01-declare-deps') && submitSchema) {
     const validated = validateFormValues(submitSchema, body.values);
     if (!validated.success) throw new HttpError(400, validated.issues.join('; '));
-    submittedValues = { ...body.values, autoActOnInsights: validated.data.autoActOnInsights };
+    if (stepId === '06-run-config')
+      submittedValues = { ...body.values, autoActOnInsights: validated.data.autoActOnInsights };
   }
   if (stepId === '06-run-config' && !INSIGHT_AUTO_ACTION_AVAILABLE) {
     submittedValues = { ...submittedValues, autoActOnInsights: false };

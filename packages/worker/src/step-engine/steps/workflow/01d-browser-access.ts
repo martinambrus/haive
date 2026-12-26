@@ -3,6 +3,7 @@ import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
 import { CONFIG_KEYS, configService } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { usesAppRunner } from './_app-runner-tool.js';
 import { hasDdevConfig, resolveDdevWorkspace } from './_task-meta.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 
@@ -47,7 +48,7 @@ async function hasBrowsableRuntime(ctx: StepContext): Promise<boolean> {
   if (ws && (await hasDdevConfig(ws))) return true;
   // App-runner web arm: a runnable web app in this task's per-task app-runner.
   if (
-    containerTool === 'none' &&
+    usesAppRunner(containerTool) &&
     tpl?.status === 'ready' &&
     !!tpl.imageTag &&
     !!deps?.browserTesting

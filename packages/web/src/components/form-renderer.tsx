@@ -3,6 +3,7 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { diffLines } from 'diff';
 import type { DiffDetails, FormField, FormSchema, LeafFormField } from '@haive/shared';
+import { isFieldRequired } from '@haive/shared/schemas';
 import { Button, FormError, Input, Label } from '@/components/ui';
 import { DirectoryTreeSelect } from '@/components/directory-tree-select';
 import { BundleComposer, type BundleComposerEntry } from '@/components/bundle-composer';
@@ -333,6 +334,7 @@ export function FormRenderer({
               ) : (
                 <FieldRow
                   field={field}
+                  required={isFieldRequired(field, values)}
                   value={values[field.id]}
                   onChange={(value) => update(field.id, value)}
                   disabled={disabled || submitting}
@@ -529,6 +531,7 @@ function AccordionField({ field, values, onChange, disabled }: AccordionFieldPro
                   <FieldRow
                     key={leaf.id}
                     field={leaf}
+                    required={isFieldRequired(leaf, values)}
                     value={values[leaf.id]}
                     onChange={(value) => onChange(leaf.id, value)}
                     disabled={disabled}
@@ -551,7 +554,14 @@ interface FieldRowProps {
   repositoryId?: string | null;
 }
 
-function FieldRow({ field, value, onChange, disabled, repositoryId }: FieldRowProps) {
+function FieldRow({
+  field,
+  value,
+  onChange,
+  disabled,
+  repositoryId,
+  required,
+}: FieldRowProps & { required: boolean }) {
   // Generated, since two forms on one page can hold the same field id.
   const labelId = useId();
   if (field.type === 'note') {
@@ -581,7 +591,7 @@ function FieldRow({ field, value, onChange, disabled, repositoryId }: FieldRowPr
           />
           <span>
             {field.label}
-            {field.required && <span className="ml-1 text-red-400">*</span>}
+            {required && <span className="ml-1 text-red-400">*</span>}
           </span>
         </label>
         {field.description && (
@@ -597,7 +607,7 @@ function FieldRow({ field, value, onChange, disabled, repositoryId }: FieldRowPr
         htmlFor={field.type === 'select-with-text' ? `${labelId}-control` : field.id}
       >
         {field.label}
-        {field.required && <span className="ml-1 text-red-400">*</span>}
+        {required && <span className="ml-1 text-red-400">*</span>}
       </Label>
       {field.description && (
         <InlineMarkdown body={field.description} className="text-xs text-neutral-200" />

@@ -66,3 +66,25 @@ describe('validateRequired honors visibleWhen', () => {
     ).toBeNull();
   });
 });
+
+it('requires a database version only while both select conditions match', () => {
+  const schema: FormSchema = {
+    title: 'Dependencies',
+    fields: [
+      {
+        type: 'text',
+        id: 'databaseVersion',
+        label: 'Database version',
+        requiredWhen: [
+          { field: 'containerTool', equals: 'ddev' },
+          { field: 'databaseKind', in: ['mysql', 'mariadb', 'postgres'] },
+        ],
+      },
+    ],
+  };
+  const blank = { containerTool: 'ddev', databaseKind: 'mysql', databaseVersion: '  ' };
+  expect(validateRequired(schema, blank)).toBe('Database version is required');
+  expect(validateRequired(schema, { ...blank, containerTool: 'docker' })).toBeNull();
+  expect(validateRequired(schema, { ...blank, databaseKind: 'sqlite' })).toBeNull();
+  expect(validateRequired(schema, { ...blank, databaseVersion: '8.0' })).toBeNull();
+});

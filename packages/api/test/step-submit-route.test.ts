@@ -215,6 +215,7 @@ const STALE_PARK = new Date('2026-01-02T03:00:00.000Z');
 
 function gateFixture(opts: {
   stepId: string;
+  formSchema?: unknown;
   kinds?: Array<Record<string, unknown>>;
   waitingStartedAt?: Date | null;
   round?: number;
@@ -233,6 +234,7 @@ function gateFixture(opts: {
   fake.insert(schema.taskSteps, {
     taskId: TASK,
     stepId: opts.stepId,
+    formSchema: opts.formSchema,
     status: 'waiting_form',
     round: opts.round ?? 0,
     rerunGeneration: 1,
@@ -627,3 +629,44 @@ it.each([
     await expectRefused(res, fake, before);
   },
 );
+
+it('keeps the dependency form open when the selected DDEV database needs a version', async () => {
+  const stepId = '01-declare-deps';
+  const formSchema = {
+    title: 'Dependencies',
+    fields: [
+      {
+        type: 'select',
+        id: 'containerTool',
+        label: 'Container',
+        default: 'ddev',
+        options: [{ value: 'ddev', label: 'DDEV' }],
+      },
+      {
+        type: 'select',
+        id: 'databaseKind',
+        label: 'Database',
+        options: [{ value: 'mysql', label: 'MySQL' }],
+      },
+      {
+        type: 'text',
+        id: 'databaseVersion',
+        label: 'Database version',
+        requiredWhen: [
+          { field: 'containerTool', equals: 'ddev' },
+          { field: 'databaseKind', in: ['mysql'] },
+        ],
+      },
+    ],
+  };
+  const { fake } = gateFixture({ stepId, formSchema });
+  const before = structuredClone(fake.rows(schema.taskSteps));
+  const result = await postGate(stepId, {}, { databaseKind: 'mysql', databaseVersion: '  ' });
+  expect(result.status).toBe(400);
+  expect(await result.json()).toMatchObject({ error: 'Database version is required' });
+  expect(fake.rows(schema.taskSteps)).toEqual(before);
+  expect(h.add).not.toHaveBeenCalled();
+  expect(
+    (await postGate(stepId, {}, { databaseKind: 'mysql', databaseVersion: '8.0' })).status,
+  ).toBe(200);
+});

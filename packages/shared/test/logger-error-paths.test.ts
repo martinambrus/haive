@@ -73,6 +73,14 @@ describe('path scrubbing for displayed error text', () => {
     expect(safeErrorMessage(new Error(raw))).toBe(raw);
   });
 
+  it('shows only descendants of the selected runner project as relative paths', () => {
+    const root = '/repos/u/r/.haive/worktrees/topic';
+    const raw = `"${root}/src/app.ts":7 ${root}-other/file ${root}/../private ${root}//private /host${root}/file`;
+    expect(scrubErrorPaths(raw, undefined, root)).toBe(
+      '"src/app.ts":7 [path] [path] [path] [path]',
+    );
+  });
+
   it('scrubs a 200,000-character unbroken token in under two seconds', () => {
     const raw = 'a'.repeat(200_000);
     const start = performance.now();
