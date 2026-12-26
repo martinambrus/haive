@@ -5,6 +5,7 @@ import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { StepSupersededError, updateOwnedStep } from '../../step-ownership.js';
 import { describeChanges, readUncommittedChanges } from '../../../repo/worktree-changes.js';
 import { removeWorktreeDir } from '../../../repo/worktree-remove.js';
+import { submoduleHistoryAtRisk } from '../../../repo/submodule-history.js';
 import { killTaskDdevRunners } from '../../../sandbox/ddev-runner.js';
 import { killTaskAppRunners } from '../../../sandbox/app-runner.js';
 import { killTaskIdeContainers } from '../../../sandbox/ide-runner.js';
@@ -215,6 +216,19 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
         finalized: true,
         removed: false,
         message: `finalized; worktree kept at ${d.worktreePath}: ${held === null ? 'it could not be checked for uncommitted changes' : `removing it would delete ${describeChanges(held.count)}`}`,
+      };
+    }
+    // Removal deletes each submodule's git data too, which no uncommitted-changes read covers.
+    const atRisk = await submoduleHistoryAtRisk(ctx.repoPath, d.worktreePath);
+    if (atRisk) {
+      ctx.logger.warn(
+        { worktreePath: d.worktreePath, reason: atRisk },
+        'pr-wait worktree kept: removing it could lose submodule commits',
+      );
+      return {
+        finalized: true,
+        removed: false,
+        message: `finalized; worktree kept at ${d.worktreePath}: removing it could lose submodule commits (${atRisk}). Push them to the submodule's remote, or remove the worktree by hand, then Retry.`,
       };
     }
     // Finalize: remove the worktree (keep the local branch — the merge is on the remote).

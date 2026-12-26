@@ -9,6 +9,7 @@ import {
   readFile,
   rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from 'node:fs/promises';
@@ -51,6 +52,7 @@ import { OUTPUT_TRUNCATION_HEADLINE } from '../../../queues/cli-exec/failure-cla
 import { TRUNCATION_RETRY_NOTICE } from '../../step-runner.js';
 import type { StepContext, StepApplyArgs, StepDefinition } from '../../step-definition.js';
 import { claimFake } from '../../../../test/merge-dir-claim-fake.js';
+import { addWorktreeSubmodule } from '../../../../test/support/submodule-worktree.js';
 import { syncBaseStep } from './00a-sync-base.js';
 import { onboardingPushStep } from '../onboarding/13-onboarding-push.js';
 import { syncProjectStateFromCheckout } from '../../../project-state/sync.js';
@@ -5448,4 +5450,42 @@ it('a failed conflict listing never dispatches a fixer with no paths', async () 
   } finally {
     await rm(parent, { recursive: true, force: true });
   }
+});
+
+describe('12 cleanup and submodule history (real git)', () => {
+  it.each([false, true])(
+    'keeps a worktree whose submodule holds an unpushed commit (discardUncommitted %s)',
+    async (discardUncommitted) => {
+      const { parent, wt } = await setupWorktree();
+      const sub = await addWorktreeSubmodule(wt, 'unpushed');
+      try {
+        const { applyOut } = await mergeThenApply(parent, det(wt), {
+          action: 'remove_only',
+          discardUncommitted,
+        });
+        expect(applyOut).toMatchObject({ removed: false, branchDeleted: false });
+        expect(applyOut?.message).toContain('not reachable from its remote-tracking refs');
+        expect(await sub.read()).toBe('commit');
+      } finally {
+        await sub.cleanup();
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(['tag', 'pushed'] as const)(
+    'removes a worktree whose submodule commit is retained: %s',
+    async (state) => {
+      const { parent, wt } = await setupWorktree();
+      const sub = await addWorktreeSubmodule(wt, state);
+      try {
+        const { applyOut } = await mergeThenApply(parent, det(wt), { action: 'remove_only' });
+        expect(applyOut?.removed).toBe(true);
+        await expect(stat(wt)).rejects.toThrow();
+      } finally {
+        await sub.cleanup();
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
 });

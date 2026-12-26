@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, it, expect } from 'vitest';
 import type { Database } from '@haive/database';
+import { addWorktreeSubmodule } from '../../test/support/submodule-worktree.js';
 import { WORKTREE_SUBDIR } from './worktree-paths.js';
 import { removeTaskWorktree, removeWorktreeDir } from './worktree-remove.js';
 
@@ -307,4 +308,39 @@ describe('removeTaskWorktree', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+});
+
+describe('removeTaskWorktree and submodule history', () => {
+  it('keeps the worktree and branch while a submodule holds an unpushed commit', async () => {
+    const { root, wt } = await setupRepoWithWorktree();
+    const sub = await addWorktreeSubmodule(wt, 'unpushed');
+    try {
+      // Merged, so that only the worktree check stands between a cancel and `branch -d`.
+      await git(root, ['merge', '--ff-only', 'feat']);
+      const db = mkDb({ worktreePath: wt, worktreeBranch: 'feat' }, root);
+      const res = await removeTaskWorktree(db, 'task1');
+      expect(res).toMatchObject({ removed: false, branchDeleted: false });
+      expect(await sub.read()).toBe('commit');
+      expect(await branchExists(root, 'feat')).toBe(true);
+    } finally {
+      await sub.cleanup();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['tag', 'pushed'] as const)(
+    'removes a worktree whose submodule commit is retained: %s',
+    async (state) => {
+      const { root, wt } = await setupRepoWithWorktree();
+      const sub = await addWorktreeSubmodule(wt, state);
+      try {
+        const db = mkDb({ worktreePath: wt, worktreeBranch: 'feat' }, root);
+        expect((await removeTaskWorktree(db, 'task1')).removed).toBe(true);
+        expect(await exists(wt)).toBe(false);
+      } finally {
+        await sub.cleanup();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

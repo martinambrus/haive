@@ -1,0 +1,54 @@
+import { execFile } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { describe, expect, it } from 'vitest';
+import { gitTemplate } from '../../test/support/git-template.js';
+import { addWorktreeSubmodule } from '../../test/support/submodule-worktree.js';
+import { unretainedSubmoduleHistory } from './submodule-history.js';
+
+const exec = promisify(execFile);
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 'T',
+  GIT_AUTHOR_EMAIL: 't@haive.local',
+  GIT_COMMITTER_NAME: 'T',
+  GIT_COMMITTER_EMAIL: 't@haive.local',
+};
+const git = async (dir: string, ...args: string[]) =>
+  (
+    await exec('git', ['-c', 'maintenance.auto=false', ...args], { cwd: dir, env: GIT_ENV })
+  ).stdout.toString();
+
+/** Commits `body` in the submodule and records the new gitlink in the superproject. */
+async function moveSubmodule(repo: string, body: string) {
+  const sub = path.join(repo, 'mod');
+  await writeFile(path.join(sub, 'a'), body);
+  await git(sub, 'commit', '-qam', body);
+  await git(repo, 'commit', '-qam', body);
+}
+
+const conflictedRepo = gitTemplate(async (root) => {
+  const repo = path.join(root, 'repo');
+  await git(root, 'init', '-q', '-b', 'main', repo);
+  await addWorktreeSubmodule(repo, 'unpushed');
+  const fork = (await git(path.join(repo, 'mod'), 'rev-parse', 'HEAD')).trim();
+  await git(repo, 'checkout', '-q', '-b', 'other');
+  await moveSubmodule(repo, 'theirs');
+  await git(repo, 'checkout', '-q', 'main');
+  await git(path.join(repo, 'mod'), 'checkout', '-q', '--detach', fork);
+  await moveSubmodule(repo, 'ours');
+  await expect(git(repo, 'merge', 'other')).rejects.toThrow();
+});
+
+describe('unretainedSubmoduleHistory', () => {
+  it('checks a submodule whose gitlink is conflicted', async () => {
+    const { dir } = await conflictedRepo.copy();
+    const repo = path.join(dir, 'repo');
+    const staged = await git(repo, 'ls-files', '--stage', 'mod');
+    expect(staged.match(/ [123]\tmod$/gm)).toHaveLength(3);
+    expect(await unretainedSubmoduleHistory(dir, repo, { tagsRetain: true })).toContain(
+      'not reachable from its remote-tracking refs',
+    );
+  });
+});
