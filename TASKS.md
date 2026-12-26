@@ -1670,6 +1670,12 @@ status: open · filed: 2026-12-26T15:46Z by TASKS_02@ACTIVIT21 · found: TASKS_0
 
 1. In a new fix round, the 08a browser-setup form (`packages/worker/src/step-engine/steps/workflow/08a-browser-setup.ts`) offers the app's root address again instead of the page the person typed in the round before. PRE-EXISTING, minor. Fix direction: default the field to the previous round's submitted page (T976 made 08a, gate 2 and the live tab follow the typed page within one round).
 
+### T1009 · FNF[dev-restart-scope] · `pnpm docker restart web` also restarts the worker
+
+status: open · filed: 2026-12-26T16:27Z by TASKS_02@ACTIVIT21 · found: TASKS_01 T1001 live check on main `fdb9fcbab` · kind: fix · priority: P3 · PRE-EXISTING
+
+1. Consequential: a web-only restart is not web-only. `dev-libs` rebuilds the external modules' `dist` on the bind mount, and the worker's polling tsx watcher restarted on 3 of 4 `pnpm docker restart web` runs ("change in ./../../external-modules/deep-analysis/dist/... Restarting"). `pnpm docker rebuild web` does the same (seen 2026-12-26T14:31Z). A web-only install can therefore interrupt live CLI work and in-progress steps. Fix direction: skip rewriting a `dist` file whose bytes are unchanged, or build the modules into a temporary directory and swap in only changed files, so the watchers see no change (`scripts/dev.sh`, `scripts/build-libs.sh`).
+
 ### T999 · fix · A forge-merged holder's landing does not release its waiters until the local base is synced
 
 status: review · PR 1781 opened 2026-12-26T14:35Z (four Codex rounds, three Sonnet reviews; leftovers filed as T1002) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:17Z · last: 2026-12-26T14:35Z · (driving with /codex-sonnet; split from T814's 2026-12-26 live-check item, offered by TASKS_01) · filed: 2026-12-26T13:17Z by TASKS_02@ACTIVIT21 · found: TASKS_01's T814 live check on rs_test_gl (board 5752bf94d) · kind: fix · priority: P2 · PRE-EXISTING, consequential
@@ -1709,7 +1715,7 @@ status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 afte
 6. PRE-EXISTING, minor: an API-key row's failed Test still says "please sign in" (`FRIENDLY_MESSAGES`, ~:115-124, returned by `queues/cli-exec/images.ts`).
 7. PRE-EXISTING, minor: a vendor-address row can lack the exclusion note after a custom-address paste (`packages/api/src/lib/cli-login-secret.ts` ~:54).
 8. PRE-EXISTING, minor: the exclusion check uses `some` across token holders (`cli-login-secret.ts` ~:81-85).
-9. (TASKS_01 T985 live check, 2026-12-26) REGRESSION of PR 1770, minor: the effort help said Codex gets `-c model_reasoning_effort`, but codex 0.180.0 and later get `--effort` (`packages/web/src/components/cli-provider-form.tsx` ~:1569). FIX IN REVIEW as a separate copy PR (TASKS_02), outside the parked bundle.
+9. (TASKS_01 T985 live check, 2026-12-26) REGRESSION of PR 1770, minor: the effort help said Codex gets `-c model_reasoning_effort`, but codex 0.180.0 and later get `--effort` (`packages/web/src/components/cli-provider-form.tsx` ~:1569). FIXED: merged 2026-12-26 as PR #1784 (`6a33f21ce`), a separate copy PR outside the parked bundle.
 10. (TASKS_01 T985 live check) PRE-EXISTING, minor: an API-key row offers "Log in" after a failed Test, beside Test and in the list's Actions menu (`cliLoginOffered`, `packages/web/src/lib/usage-reconnect.ts` ~:104).
 11. (TASKS_01 T985 live check) PRE-EXISTING, minor: a claude API-key row against a gateway that answers 401 reports "auth probe timed out": Claude Code sent 6 requests and ran past the 25 s limit. (TASKS_01's third item, a 401 on an API-key row that says "please sign in", is item 6 above.)
 
@@ -1809,9 +1815,9 @@ So Haive refreshes a due token before the start, under its own lock; that is bei
 
 OWNER DECISION 2026-12-26 (asked by TASKS_02): close that gap with option 2. Near expiry, a login runs one codex agent at a time: a codex run that would overlap the token's expiry waits while another codex run of the same login is active.
 
-### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+15)
+### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+16)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:30Z · last: 2026-12-26T15:41Z · (part C, items 9, 13, 14 and 15 plus the 07c snapshot check, driving on branch `fix/t986c-probe-faults` since 2026-12-26T15:41Z; items 7 and 15 wait for PR 1786, which changes the same files) · (part A, items 5, 6, 8 and 11, MERGED 2026-12-26 as PR #1775 `ccba70428`, Greptile 5/5 and CI green after a P1 fix (an unreadable DDEV config no longer admits a run onto an owed database); part B, items 1-4, 10 and 12, MERGED 2026-12-26 as PR #1779 `2f56db47d`, Greptile 5/5 and CI green; items 7 and 9 minor, still open (P3/minor, unclaimed)) · was: open · filed: 2026-12-26T08:49Z by TASKS_02@ACTIVIT21 · found: T962 driver (PR 1755), code read · kind: fix bundle · priority: P3 · PRE-EXISTING
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:30Z · last: 2026-12-26T16:27Z · (part C, items 9, 13, 14 and 15 plus the 07c backup check, IN REVIEW as PR #1788 since 2026-12-26T16:27Z: three Sonnet reviews found no HIGH; measured on DDEV 1.25.3 that `ddev snapshot` exits 0 with no file when the config changes the database type, so 07c also checks for the file; item 7 waits for PR 1786, which changes the same files) · (part A, items 5, 6, 8 and 11, MERGED 2026-12-26 as PR #1775 `ccba70428`, Greptile 5/5 and CI green after a P1 fix (an unreadable DDEV config no longer admits a run onto an owed database); part B, items 1-4, 10 and 12, MERGED 2026-12-26 as PR #1779 `2f56db47d`, Greptile 5/5 and CI green; items 7 and 9 minor, still open (P3/minor, unclaimed)) · was: open · filed: 2026-12-26T08:49Z by TASKS_02@ACTIVIT21 · found: T962 driver (PR 1755), code read · kind: fix bundle · priority: P3 · PRE-EXISTING
 
 PR 1755 keeps a DDEV runner whose database may hold work (a restore owed, and tables present or not countable) from the access sweep, its recovery and the ensure's port-mismatch replacement. These paths still remove such a runner with its database volume:
 
@@ -1839,6 +1845,7 @@ Added from the PR 1755 reviews (r5-r7), 2026-12-26. These are follow-ups to the 
 17. (same review) `utility migrate-database` is outside the lifecycle-lock regex in `buildDdevCommand` and has no in-runner deadline (`packages/worker/src/sandbox/ddev-runner.ts`). A host kill at 1800 s leaves it running in the runner with no marker, and Retry can start a second one. PRE-EXISTING, consequential.
 18. (same review) A restart's host deadline is 1815 s (`buildDdevLockedCommand`), above the api's 1200 s ddev-control wait (`packages/api/src/routes/ddev-control.ts` ~:30-34). PRE-EXISTING, minor.
 19. (T986 part C fix round, Codex) `ddevSafeRename` returns success and 07c reports "data preserved" after a FAILED snapshot restore into the renamed project (`packages/worker/src/sandbox/ddev-runner.ts` ~:2120-2128, `07c-ddev-reconcile.ts` ~:600). PRE-EXISTING, consequential (the renamed project runs on an empty database while the copy says the data was kept).
+20. (T986 part C review 3, MEASURED on DDEV 1.25.3) 07c plans and offers a `db-migrate` for a database TYPE change (MariaDB 10.11 to MySQL 8.0) that cannot succeed with the new config in place: `ddev snapshot` exits 0 with no file, and DDEV's own `utility migrate-database` fails the same snapshot and exits 1 (data untouched). PR 1788 makes 07c refuse with a reason; the form still offers it, and Skip leaves the config naming a database the volume does not hold. Fix direction: classify a type change as unsupported with that reason, or run `migrate-database` against the booted database block. PRE-EXISTING, consequential.
 
 ### T956 · benchmark · Code-review units for the step benchmark, then the DeepPattern re-test
 
@@ -4769,6 +4776,7 @@ status: open · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried ov
 
 ## Done
 
+- **T989 item 9** Codex effort help names `--effort` (codex 0.180.0 and later) instead of `-c model_reasoning_effort` — merged #1784 (6a33f21ce), 2026-12-26 by TASKS_02@ACTIVIT21. REGRESSION of PR 1770, copy only. T989 itself stays parked. Install: web restart.
 - **T1001** web dev cache survives a module-sources change and serves 500 — merged #1782 (fdd445fda), 2026-12-26 by TASKS_02@ACTIVIT21. Regression of PR 1777 (T995). The web dev script now runs `scripts/web-dev-cache.mjs` after `gen-modules.mjs`: it hashes `src/generated` and drops `.next/dev/cache/turbopack` when the digest changed, so a stale Turbopack cache no longer serves 500 for a newly generated file. The guard fails open. Install: web restart.
 - **T996** Runner admission refusals: leftovers outside the DDEV restore — merged #1783 (0a2b38ec4), 2026-12-26 by TASKS_02@ACTIVIT21. A mining fan-out whose agents were all refused at runner admission fails the step instead of finishing as an incomplete review (an 08e Resume is the exception); boot keeps the browser RAM surcharges of runners that survive a restart; the claim-revisit message names the runtime; the coder exhaustion halt states its diagnosis once. Install: worker restart.
 - **T593** consumed DB-dump upload rows expire 90 days after their task ended — merged #1778 (4dee9047a), 2026-12-26 by TASKS_02@ACTIVIT21. A consumed upload row is kept 90 days after its task completed or was cancelled; a sibling refusal acts only on positive evidence; a legacy import creates the task's missing database state row. Install: `pnpm docker libs`, then api + worker restart.
