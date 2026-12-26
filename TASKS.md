@@ -1645,6 +1645,14 @@ status: open · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T996 re
 
 1. Runner removals that never call `markBrowserDesktopDown`, so a same-named successor is charged for a desktop it has not started: `packages/worker/src/sandbox/runtime-runner-reaper.ts` ~:628 (idle reap), `sandbox/ddev-runner.ts` ~:2414 (checkout mismatch) and `killTaskDdevRunners` (~:3650), `sandbox/app-runner.ts` ~:202 and ~:713. With T996 a boot no longer wipes the set, so a reused name keeps the stale charge. PRE-EXISTING, minor (over-counts at most one browser weight per runner).
 
+### T1004 · FNF[app-boot-followups] · App boot failure summary and boot form gaps found by live batch 73 (+0)
+
+status: open · filed: 2026-12-26T14:51Z by TASKS_02@ACTIVIT21 · found: TASKS_01's live batch 73, tester A (T970/T981 checks on main 3404ad665) · kind: fnf · priority: P3
+
+1. Gap in PR 1765's claim that a boot failure summary keeps the file location and repair advice through the 200-character cut. On a DDEV boot broken by a duplicate `php_version` key in `.ddev/config.yaml`, both the VNC panel and Open Mailpit showed: "The app failed to start: ddev start failed, runner and database kept (Rebuild DDEV starts over): Failed to start project(s): [path] exists but ca…". The file name is scrubbed to `[path]`, and the YAML parser's cause is cut after the fixed prefix. REGRESSION of PR 1765 (claim not met), consequential for diagnosis. Fix direction: keep a repository-relative path (`.ddev/config.yaml`) and scrub only host paths outside the checkout; put the cause before the fixed advice, or give the cause its own budget. Evidence: a screenshot on TASKS_01's PC (kept local: it shows the owner's account).
+2. "Plain docker" skips app boot with "Build an environment template" even right after one was built (`packages/worker/src/step-engine/steps/workflow/01a-app-boot.ts` ~:282-302). PRE-EXISTING, minor.
+3. DDEV + MySQL accepts a blank database version on the form, then fails at `01-declare-deps`. PRE-EXISTING, minor. Fix direction: require the version on the form, or default it.
+
 ### T999 · fix · A forge-merged holder's landing does not release its waiters until the local base is synced
 
 status: review · PR 1781 opened 2026-12-26T14:35Z (four Codex rounds, three Sonnet reviews; leftovers filed as T1002) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:17Z · last: 2026-12-26T14:35Z · (driving with /codex-sonnet; split from T814's 2026-12-26 live-check item, offered by TASKS_01) · filed: 2026-12-26T13:17Z by TASKS_02@ACTIVIT21 · found: TASKS_01's T814 live check on rs_test_gl (board 5752bf94d) · kind: fix · priority: P2 · PRE-EXISTING, consequential
