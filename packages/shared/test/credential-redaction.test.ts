@@ -115,16 +115,35 @@ describe('common secret shapes beyond key=value', () => {
     ['github-oauth', ''],
   ])('withholds composer config %s credentials (%s)', (key, flags) => {
     const user = key === 'http-basic' ? (flags ? '"build user" ' : 'user ') : '';
-    const line =
-      'RUN composer config ' + flags + key + '.repo.test ' + user + randomBytes(8).toString('hex');
+    const line = 'RUN composer config ' + flags + key + '.repo.test ' + user + secret();
     expect(flagged(line)).toEqual([1]);
     expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
   });
 
   it.each([
+    ['http-basic', '"build user" "quoted password ', '"'],
+    ['gitlab-token', 'build ', ''],
+    ['bitbucket-oauth', 'build ', ''],
+    ['bitbucket-oauth', '', ' "$SECRET"'],
+    ['gitlab-oauth', '', ''],
+    ['forgejo-token', '', ''],
+    ['custom-headers', '"X-Api-Key: ', '"'],
+    ['custom-headers', '"X-Client: app" "X-Secret: ', '"'],
+    ['custom-headers', '"X-Client: app" "X-Site: shop" "X-Secret: ', '"'],
+  ])('withholds positional %s credentials (%s)', (key, prefix, suffix) => {
+    const line = 'composer config --global ' + key + '.repo.test ' + prefix + secret() + suffix;
+    expect(flagged(line)).toEqual([1]);
+    expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
+  });
+
+  it.each([
+    'Run composer config http-basic.repo.example.org to set the login',
+    'composer config github-oauth.github.com and then install',
     'composer config --global http-basic.repo.test',
     'composer config bearer.repo.test "$TOKEN"',
     'composer config --global github-oauth.github.com ' + '<token>',
+    'composer config custom-headers.repo.test "X-Client: app" "X-Token: $TOKEN"',
+    'composer config bitbucket-oauth.repo.test "$KEY" "$SECRET"',
     'composer config platform.php 8.3',
   ])('leaves Composer reads, placeholders and unrelated settings alone: %s', (line) => {
     expect(redactCredentialText(line)).toBe(line);

@@ -134,7 +134,7 @@ it('discards partial app log reads', async () => {
     'npm run dev',
     3000,
   );
-  expect(logTail).toBe('');
+  expect(logTail).toBe('(app log not shown: too large or unreadable)');
 });
 
 // What a runner installed outside the repository volume goes with its container, and a replaced

@@ -629,7 +629,11 @@ export async function launchAppInRunner(
   });
   // appRunnerExec bounds the read. A timeout or maxBuffer failure can leave a
   // partial credential in stdout, so never use partial output.
-  return { healthy, logTail: log.exitCode === 0 ? appLogTail(log.output) : '' };
+  return {
+    healthy,
+    logTail:
+      log.exitCode === 0 ? appLogTail(log.output) : '(app log not shown: too large or unreadable)',
+  };
 }
 
 /** Start (idempotently) the headed-browser desktop inside the app-runner. The

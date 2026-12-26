@@ -5,6 +5,7 @@ import { splitRepoSubpath, workspaceAnchor } from '../../../repo/worktree-paths.
 import { eq } from 'drizzle-orm';
 import {
   logger,
+  stripAnsi,
   ideRunnerName,
   CONFIG_KEYS,
   configService,
@@ -98,10 +99,8 @@ interface RuntimeSpec {
   workspace: string | null;
 }
 
-// ESC-built (not a literal control char) so it doesn't trip no-control-regex.
-const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
 function progressText(s: string): string {
-  return redactCredentialText(s.replace(ANSI_RE, '').trim());
+  return redactCredentialText(stripAnsi(s).trim());
 }
 
 /** The project's `.ddev/config.yaml`, split for the anchored walk. The workspace is a WORKTREE — the

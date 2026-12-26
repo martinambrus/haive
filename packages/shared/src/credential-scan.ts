@@ -33,10 +33,9 @@ const ENV_PREFIX = /(?<![^\s;&|])([A-Z][A-Z0-9_]*)=([^\s"'`]+)(?=[ \t]+\S)/g;
 // Authorization and Proxy-Authorization header values.
 const AUTH_HEADER =
   /(?<![\w-])(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?(?:bearer|basic|token)[ \t]+["']?([^\s"']+)/gi;
-// Composer takes credentials as positional arguments. HTTP basic takes a user
-// and password, GitLab also accepts a user and token, the other forms take one token.
+// Each flag has only one possible split, including long flags and the -- separator.
 const COMPOSER_AUTH =
-  /\bcomposer(?:\.phar)?[ \t]+config[ \t]+(?:-[\w-]+[ \t]+)*["']?(http-basic|bearer|gitlab-token|github-oauth)\.[^\s"']+["']?[ \t]+("[^"]*"|'[^']*'|[^\s"';&|]+)(?:[ \t]+["']?([^\s"';&|]+))?/gi;
+  /\bcomposer(?:\.phar)?[ \t]+config[ \t]+(?:-[\w-]+[ \t]+)*["']?(http-basic|bearer|gitlab-token|github-oauth|bitbucket-oauth|gitlab-oauth|forgejo-token|custom-headers)\.[^\s"']+["']?(?=[ \t])/gi;
 // A key ending in one of these names data about a credential, not a credential.
 const METADATA_SEGMENT =
   /^(?:count|counts|budget|limit|max|min|size|length|refs?|ids?|ttl|type|kind|mode|name|version|index|total|used|remaining|expiry|expires)$/i;
@@ -81,11 +80,23 @@ function hasLiteralAssignment(
 function hasComposerAuth(text: string): boolean {
   for (const match of text.matchAll(COMPOSER_AUTH)) {
     const key = match[1]!.toLowerCase();
-    const first = match[2]!.replace(/^["']|["']$/g, '');
-    const second = match[3];
-    if (key !== 'http-basic' && first && !placeholder(first)) return true;
-    if ((key === 'http-basic' || key === 'gitlab-token') && second && !placeholder(second))
-      return true;
+    // Consume only consecutive arguments. A quoted user or header may contain spaces.
+    const arg = /[ \t]+(?:"([^"]*)"|'([^']*)'|([^\s"';&|]+))/y;
+    arg.lastIndex = match.index + match[0].length;
+    const pair = key === 'http-basic' || key === 'gitlab-token' || key === 'bitbucket-oauth';
+    const headers = key === 'custom-headers';
+    const limit = headers ? Infinity : pair ? 2 : 1;
+    for (let i = 0; i < limit; i++) {
+      const next = arg.exec(text);
+      if (!next) break;
+      // HTTP basic's first argument is just a username. Bitbucket takes a key and
+      // secret, and GitLab accepts either a token alone or a user and token.
+      if (key === 'http-basic' && i === 0) continue;
+      const word = next[1] ?? next[2] ?? next[3]!;
+      const value = headers ? word.slice(word.indexOf(':') + 1).trim() : word;
+      if (!placeholder(value) && secretLooking(value)) return true;
+      if (headers && !word.includes(':')) break;
+    }
   }
   return false;
 }
