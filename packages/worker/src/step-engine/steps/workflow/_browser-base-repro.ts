@@ -159,7 +159,7 @@ export function taskNamesFailure(text: string, url: string, identifier: string, 
   if (!page) return false;
   const route = page.pathname.replace(/\/$/, '') || '/';
   // The condensed spec includes a link to the full artifact on disk.
-  text = text.replace(/\/haive\/workdir\/[^\s`"'<>)]*/g, ' ');
+  text = text.replace(/(?<![\w./-])\/haive\/workdir\/\.haive\/[^\s`"'<>)]*/g, ' ');
   const paths = new Set([route]);
   try {
     paths.add(decodeURIComponent(route));

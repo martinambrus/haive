@@ -216,6 +216,11 @@ describe('browser base reproduction', () => {
     expect(taskNamesFailure('Repair `/install`', url, failure.identifier)).toBe(true);
     expect(taskNamesFailure('Repair ' + url, url, failure.identifier)).toBe(true);
   });
+  it('keeps task source locations outside the Haive artifact directory', () => {
+    const identifier = errorIdentifier({ bodyText: 'db.js:12' })!;
+    expect(taskNamesFailure('Fix /haive/workdir/src/db.js:12', url, identifier)).toBe(true);
+    expect(taskNamesFailure('Read /haive/workdir/.haive/db.js:12', url, identifier)).toBe(false);
+  });
   it('changes only the origin of a safe GET', () => {
     expect(replayUrl(url, origin, 'http://localhost:4000', 'GET')).toBe(
       'http://localhost:4000/install?step=1#start',
