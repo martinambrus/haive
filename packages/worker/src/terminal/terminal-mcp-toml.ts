@@ -5,7 +5,7 @@ export function terminalMcpTomlScript(path: string, incoming: string, names: str
   return String.raw`
 const fs = require('fs');
 const config = ${JSON.stringify(path)};
-const managed = new Set(${JSON.stringify(names)});
+const replacing = new Set(${JSON.stringify(names)});
 function read(path) {
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
   let fd;
@@ -21,9 +21,9 @@ function read(path) {
   }
 }
 
-const path = require('path');
-const marker = path.join(path.dirname(config), '.haive-mcp-managed');
-for (const name of read(marker).split(/\r?\n/)) if (name) managed.add(name);
+function remove(name) {
+  return replacing.has(name) || name?.startsWith('haive-') || name === 'ddev-control';
+}
 
 // Recognise statement boundaries, not lines. A bracket in a string, a comment
 // or a nested array cannot start or finish a server table.
@@ -71,7 +71,7 @@ function keys(line) {
 let table = [], kept = '';
 for (const statement of statements(read(config))) {
   const line = statement.trimStart();
-  if (!line && table[0] === 'mcp_servers' && managed.has(table[1])) continue;
+  if (!line && table[0] === 'mcp_servers' && remove(table[1])) continue;
   if (!line || line.startsWith('#')) { kept += statement; continue; }
   const header = line.startsWith('[');
   if (header) table = keys(line.slice(line.startsWith('[[') ? 2 : 1));
@@ -83,13 +83,13 @@ for (const statement of statements(read(config))) {
       const match = /^[^=]+=\s*\{(.*)\}\s*(#.*)?$/s.exec(line.trimEnd());
       if (!match) throw Error('Unsupported MCP inventory');
       for (const entry of statements(match[1], ',')) {
-        if (entry.trim() && !managed.has(keys(entry)[0]))
+        if (entry.trim() && !remove(keys(entry)[0]))
           kept += 'mcp_servers.' + entry.trim() + '\n';
       }
       if (match[2]) kept += match[2] + '\n';
       continue;
     }
-    if (managed.has(path[1])) continue;
+    if (remove(path[1])) continue;
   }
   kept += statement;
 }

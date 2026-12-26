@@ -816,7 +816,7 @@ async function writeMcpConfigInto(
   cliName: CliProviderRecord['name'],
   servers: McpServerSpec[],
 ): Promise<void> {
-  // An empty terminal inventory still retires a previous shell's registrations.
+  // Even an empty inventory must clear stale Haive-specific entries.
   const reconcile = cliName === 'codex' || cliName === 'grok';
   const config = buildMcpConfigForCli(cliName, servers, SANDBOX_USER_HOME, {}, reconcile);
   if (!config) return;
@@ -833,7 +833,7 @@ async function writeMcpConfigInto(
     const script = terminalMcpTomlScript(
       config.path,
       servers.length ? config.content : '',
-      managedMcpServerNames(),
+      servers.map((server) => server.name),
     );
     const code = await execDrain(docker, containerName, ['node', '-e', script]);
     if (code !== 0) throw new Error(`Terminal MCP configuration exited ${code}`);

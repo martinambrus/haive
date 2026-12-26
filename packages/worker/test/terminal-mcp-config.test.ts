@@ -255,7 +255,27 @@ describe('MCP servers in the other terminals', () => {
   });
 });
 
-it('T994.20 reconciles only reserved and marked Codex tables', async () => {
+it.each([
+  '[mcp_servers.chrome-devtools]\ncommand = "mine"\n[mcp_servers.chrome-devtools.env]\nMODE = "local"\n',
+  '[mcp_servers."git"]\ncommand = "mine"\n[mcp_servers.git.env]\nMODE = "local"\n',
+  '[mcp_servers.legacy]\ncommand = "mine"\n',
+])('T994.20 keeps a user server when Codex offers only filesystem (%#)', async (user) => {
+  const { open, files } = harness('codex');
+  const path = '/home/node/.codex/config.toml';
+  const marker = '/home/node/.codex/.haive-mcp-managed';
+  files.set(path, user);
+  files.set(marker, 'legacy\n');
+  await open(
+    'repo',
+    SERVERS.filter((s) => s.name === 'filesystem'),
+  );
+  expect(files.get(path)).toContain(user);
+  expect(files.get(path)).toContain('[mcp_servers.filesystem]');
+  expect(files.get(marker)).toBe('legacy\n');
+  expect(logs.warn).not.toHaveBeenCalled();
+});
+
+it('T994.20 replaces incoming names and removes stale Haive entries even with no servers', async () => {
   const { open, files } = harness('codex');
   const home = '/home/node/.codex';
   const path = home + '/config.toml';
@@ -267,21 +287,18 @@ it('T994.20 reconciles only reserved and marked Codex tables', async () => {
     user +
       '[mcp_servers."git"] # stale\ncommand = "gone"\n[mcp_servers.git.env]\nOLD = "' +
       secret +
-      '"\n[mcp_servers.legacy]\ncommand = "gone"\n[mcp_servers.haive-rag]\ncommand = "gone"\n[plugins]\nactive=true\n',
+      '"\n[mcp_servers.ddev-control]\ncommand = "gone"\n[mcp_servers.haive-rag]\ncommand = "gone"\n[plugins]\nactive=true\n',
   );
-  files.set(home + '/.haive-mcp-managed', 'legacy\n');
-  await open(
-    'repo',
-    SERVERS.filter((s) => s.name === 'filesystem'),
-  );
+  await open('repo');
   const result = files.get(path)!;
   expect(result.includes(secret)).toBe(false);
   expect(result).toContain(user);
   expect(result).toContain('[plugins]\nactive=true');
-  expect(result).not.toMatch(/gone|legacy|haive-rag|git.env/);
+  expect(result).not.toMatch(/gone|ddev-control|haive-rag|git.env/);
   expect(result).toContain('[mcp_servers.filesystem]');
+  files.set(path, result + '[mcp_servers."haive-old"]\ncommand = "gone"\n');
   await open('task', []);
-  expect(files.get(path)).not.toContain('[mcp_servers.filesystem]');
+  expect(files.get(path)).toBe(result);
   expect(logs.warn).not.toHaveBeenCalled();
 });
 
