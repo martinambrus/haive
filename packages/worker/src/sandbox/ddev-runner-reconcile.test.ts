@@ -881,16 +881,37 @@ function countAfterDispatch(tables: string | null) {
   });
 }
 
-it.each(['0', null])('keeps a rename dump owed after exit zero with %s tables', async (tables) => {
-  h.owed = renameDump;
-  countAfterDispatch(tables);
-  await expect(
-    restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
-  ).rejects.toThrow(/tables/);
-  expect(h.owed).toBe(renameDump);
-  expect(h.started).toBe(false);
-  expect(ran('--cleanup')).toBe(false);
-});
+it.each(['0', null])(
+  'settles and keeps a rename dump after exit zero with %s tables',
+  async (tables) => {
+    h.owed = renameDump;
+    countAfterDispatch(tables);
+    await expect(
+      restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
+    ).resolves.toBe('checked');
+    expect(h.owed).toBeUndefined();
+    expect(h.settle).toHaveBeenCalledOnce();
+    expect(h.started).toBe(false);
+    expect(ran('--cleanup')).toBe(false);
+  },
+);
+
+it.each([
+  ['0', '0', false],
+  ['4', '2', false],
+  ['4', '4', true],
+  ['4', '5', true],
+] as const)(
+  'finishes a rename from %s to %s tables with cleanup %s',
+  async (before, after, cleanup) => {
+    countAfterDispatch(after);
+    counting(before);
+    await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+    expect(h.settle).toHaveBeenCalledOnce();
+    expect(h.owed).toBeUndefined();
+    expect(ran('--cleanup')).toBe(cleanup);
+  },
+);
 
 it('keeps the rename dump when another restore is owed after settlement', async () => {
   h.owed = renameDump;

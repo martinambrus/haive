@@ -2188,6 +2188,7 @@ export async function ddevSafeRename(
       output: 'Could not confirm a database snapshot. The old project was kept. Retry the step.',
     };
   }
+  const renameTables = hadSnapshot ? await countDdevTablesUnknownEngine(handle) : undefined;
   const stop = await ddevExec(handle, `stop --unlist ${oldName}`, { timeoutMs: 120_000 });
   if (stop.exitCode !== 0) {
     log.warn(
@@ -2196,12 +2197,13 @@ export async function ddevSafeRename(
     );
   }
   // The new name starts an empty database, which is owed the snapshot until it restores.
-  if (hadSnapshot) await oweDatabaseRestore(getDb(), opts.taskId, snapshotName);
+  if (hadSnapshot) await oweDatabaseRestore(getDb(), opts.taskId, snapshotName, renameTables);
   const start = await ddevExec(handle, 'start', { timeoutMs: 900_000, onLine: opts.onLine });
   if (start.exitCode !== 0) return start;
   if (hadSnapshot) {
     const restore = await restoreWithReceipt(handle, opts.taskId, snapshotName, {
       rename: true,
+      renameTables,
     });
     if (!restore) return start;
     if (restore.exitCode !== 0) {
@@ -2227,7 +2229,7 @@ export async function ddevSafeRename(
         output: `${reason} Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${DDEV_RESTORE_RETRY}${tail ? `\n${tail}` : ''}`,
       };
     }
-    await settleRestoredSnapshot(handle, opts.taskId, snapshotName);
+    await settleRestoredSnapshot(handle, opts.taskId, snapshotName, renameTables);
   }
   return start;
 }
@@ -2583,7 +2585,7 @@ async function resumeDdevRunner(
     const pending = await pendingDatabaseRestore(db, taskId);
     if (pending?.started && pending.snapshot !== null) {
       if (pending.probeOnly) await recordDatabaseProbeMiss(db, taskId, pending.snapshot);
-      else await oweDatabaseRestore(db, taskId, pending.snapshot);
+      else await oweDatabaseRestore(db, taskId, pending.snapshot, pending.renameTables);
     }
     scope.throwIfAborted();
     await exec('docker', ['start', id], { timeout: 60_000 });
@@ -3240,11 +3242,18 @@ async function oweNewDatabase(
 ): Promise<void> {
   if (requested === null) return;
   const db = getDb();
+  const pending = await pendingDatabaseRestore(db, taskId);
   const snapshot =
     requested ??
-    (await owedDatabaseRestore(db, taskId)) ??
+    (pending?.probeOnly ? undefined : pending?.snapshot) ??
     (await latestDurabilitySnapshot(taskId, repoSubpath));
-  if (snapshot) await oweDatabaseRestore(db, taskId, snapshot);
+  if (snapshot)
+    await oweDatabaseRestore(
+      db,
+      taskId,
+      snapshot,
+      pending?.snapshot === snapshot ? pending.renameTables : undefined,
+    );
 }
 
 // Only a failed snapshot command justifies advising a rebuild after a thrown error.
@@ -3348,13 +3357,20 @@ async function restoreWithReceipt(
     probeOnly = false,
     empty,
     rename = false,
-  }: { signal?: AbortSignal; probeOnly?: boolean; empty?: EmptyRecovery; rename?: boolean } = {},
+    renameTables,
+  }: {
+    signal?: AbortSignal;
+    probeOnly?: boolean;
+    empty?: EmptyRecovery;
+    rename?: boolean;
+    renameTables?: number | null;
+  } = {},
 ) {
   const db = getDb();
   let started = false;
   async function start() {
     signal?.throwIfAborted();
-    await startDatabaseRestore(db, taskId, snapshot, probeOnly);
+    await startDatabaseRestore(db, taskId, snapshot, probeOnly, renameTables);
     started = true;
     signal?.throwIfAborted();
   }
@@ -3365,7 +3381,7 @@ async function restoreWithReceipt(
       // Warm start can discover a snapshot without an existing obligation.
       // Keep it owed even if the runner never grants the lock.
       // A rename already recorded its obligation before starting the new project.
-      if (!probeOnly && !rename) await oweDatabaseRestore(db, taskId, snapshot);
+      if (!probeOnly && !rename) await oweDatabaseRestore(db, taskId, snapshot, renameTables);
       const expected = probeOnly ? empty?.owed : snapshot;
       result = await restoreUnderLock(handle, snapshot, async (pinned) => {
         signal?.throwIfAborted();
@@ -3390,14 +3406,6 @@ async function restoreWithReceipt(
       await start();
       result = await ddevSnapshotRestore(handle, snapshot);
     }
-    if (result.exitCode === 0 && isRenameBackup(taskId, snapshot)) {
-      const tables = await countDdevTablesUnknownEngine(handle);
-      if (tables === null || tables === 0)
-        return {
-          exitCode: 1,
-          output: `Rename restore exited successfully but found ${tables ?? 'an unknown number of'} tables. The backup was kept.`,
-        };
-    }
     success = result.exitCode === 0;
     return result;
   } finally {
@@ -3405,7 +3413,7 @@ async function restoreWithReceipt(
       // Probing a legacy name after a clean, empty listing created no prior
       // obligation. A miss must not turn a first boot into a failed restore.
       if (probeOnly) await recordDatabaseProbeMiss(db, taskId, snapshot);
-      else await oweDatabaseRestore(db, taskId, snapshot);
+      else await oweDatabaseRestore(db, taskId, snapshot, renameTables);
     }
   }
 }
@@ -3419,7 +3427,10 @@ async function restoreDatabaseSnapshot(
   const db = getDb();
   const repoSubpath = handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length);
   // An owed restore comes first: a snapshot taken since may hold the empty database it left.
-  const pending = requested == null ? await pendingDatabaseRestore(db, taskId) : undefined;
+  const pending =
+    requested == null || isRenameBackup(taskId, requested)
+      ? await pendingDatabaseRestore(db, taskId)
+      : undefined;
   if (empty && (pending?.probeOnly ? null : pending?.snapshot) !== empty.owed) {
     if (!pending) return; // It settled during the count. Never fall back to another snapshot.
     throw new DdevSnapshotRestoreError(
@@ -3436,7 +3447,12 @@ async function restoreDatabaseSnapshot(
   }
   signal?.throwIfAborted();
   if (snapshot) {
-    const restored = await restoreWithReceipt(handle, taskId, snapshot, { signal, empty });
+    const renameTables = pending?.snapshot === snapshot ? pending.renameTables : undefined;
+    const restored = await restoreWithReceipt(handle, taskId, snapshot, {
+      signal,
+      empty,
+      renameTables,
+    });
     if (!restored) return;
     // 75 is the lifecycle lock's conflict code: the restore never ran, so the snapshot has not
     // failed and a retry after the holder finishes can still restore it.
@@ -3446,7 +3462,7 @@ async function restoreDatabaseSnapshot(
         `DDEV database snapshot ${snapshot} could not be restored: ${scrubBootOutput(restored.output, handle.projectDir).slice(-1500)}`,
       );
     }
-    await settleRestoredSnapshot(handle, taskId, snapshot);
+    await settleRestoredSnapshot(handle, taskId, snapshot, renameTables);
     log.info({ taskId, snapshot }, 'restored DDEV DB snapshot after cold boot');
     return;
   }
@@ -3649,14 +3665,24 @@ async function countAfterRestore(
 async function settleRestoredSnapshot(
   handle: DdevRunnerHandle,
   taskId: string,
-  snapshot: string | null,
-  db = getDb(),
+  snapshot: string,
+  renameTables?: number | null,
 ): Promise<void> {
+  const db = getDb();
   await settleDatabaseRestore(db, taskId);
-  if (!snapshot || !isRenameBackup(taskId, snapshot)) return;
+  if (!isRenameBackup(taskId, snapshot)) return;
   const suffix = snapshot.slice(`haive-pre-rename-${taskId}-`.length);
   if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(suffix)) return;
   try {
+    // Exit zero settled the restore. Counts only authorize deleting the backup.
+    const tables = await countDdevTablesUnknownEngine(handle);
+    if (tables === null || tables === 0 || renameTables === null || tables < (renameTables ?? 0)) {
+      log.warn(
+        { taskId, snapshot, renameTables, tables },
+        'Kept the DDEV rename snapshot after restore',
+      );
+      return;
+    }
     if ((await owedDatabaseRestore(db, taskId)) !== undefined) return;
     const result = await ddevExec(
       handle,

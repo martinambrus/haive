@@ -460,7 +460,7 @@ it('records the snapshot a new database is owed before it starts DDEV', async ()
 
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow('ddev start failed');
 
-  expect(h.owe).toHaveBeenCalledWith(expect.anything(), task, `haive-import-${task}`);
+  expect(h.owe).toHaveBeenCalledWith(expect.anything(), task, `haive-import-${task}`, undefined);
 });
 
 it('removes its new runner on a nested dockerd timeout with an earlier restore owed', async () => {

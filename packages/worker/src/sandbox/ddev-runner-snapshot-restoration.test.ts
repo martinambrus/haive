@@ -198,7 +198,12 @@ describe('a restore the database is still owed', () => {
       DdevSnapshotRestoreError,
     );
 
-    expect(restore.owe).toHaveBeenCalledWith(expect.anything(), 'task', 'haive-import-task');
+    expect(restore.owe).toHaveBeenCalledWith(
+      expect.anything(),
+      'task',
+      'haive-import-task',
+      undefined,
+    );
     expect(restore.settle).not.toHaveBeenCalled();
     failing = false;
     await restoreLatestSnapshot(handle, 'task');
@@ -237,7 +242,12 @@ describe('a restore the database is still owed', () => {
 
     expect(failure).not.toBeInstanceOf(DdevSnapshotRestoreError);
     expect(failure).toMatchObject({ retryable: true });
-    expect(restore.owe).toHaveBeenCalledWith(expect.anything(), 'task', 'haive-import-task');
+    expect(restore.owe).toHaveBeenCalledWith(
+      expect.anything(),
+      'task',
+      'haive-import-task',
+      undefined,
+    );
     expect(restore.settle).not.toHaveBeenCalled();
   });
 
