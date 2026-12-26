@@ -625,7 +625,12 @@ describe('T984 pre-start refresh', () => {
     'blocks launch on %s for an expired login',
     async (behavior) => {
       const f = dispatchFixture(login(-60), behavior);
-      await expect(f.dispatch()).rejects.toThrow('Codex credential refresh failed');
+      // Neither a nonzero mcp exit nor an unchanged token distinguishes
+      // refusal from an unreachable provider. Do not prescribe a new login.
+      await expect(f.dispatch()).rejects.toMatchObject({
+        name: 'Error',
+        message: 'Codex credential refresh failed',
+      });
       expect(f.counts()).toEqual({
         starts: 0,
         checks: 1,
