@@ -37,6 +37,20 @@ export function rejectUpgrade(socket: Duplex, status: number, statusText: string
   socket.destroy();
 }
 
+/** `ws` throws on a close reason over 123 UTF-8 bytes. */
+function closeReason(reason: string): string {
+  const max = 123;
+  if (Buffer.byteLength(reason) <= max) return reason;
+  let cut = '';
+  let size = Buffer.byteLength('…');
+  for (const char of reason) {
+    size += Buffer.byteLength(char);
+    if (size > max) break;
+    cut += char;
+  }
+  return `${cut}…`;
+}
+
 /** Accept an owned-resource refusal so browsers can read its close code.
  * Origin, authentication and ownership must already have passed. */
 export function closeRefused(
@@ -46,11 +60,13 @@ export function closeRefused(
   head: Buffer,
   session: UpgradeSession,
   code: number,
+  reason?: string,
 ): void {
   if (session.revoked || socket.destroyed || socket.writableEnded) return;
   wss.handleUpgrade(req, socket, head, (ws) => {
     // Install transport errors and revocation handling without starting session work.
-    if (session.accept(ws)) ws.close(code);
-    else ws.terminate();
+    if (!session.accept(ws)) ws.terminate();
+    else if (reason === undefined) ws.close(code);
+    else ws.close(code, closeReason(reason));
   });
 }

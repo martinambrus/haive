@@ -26,7 +26,9 @@ A hung smoke or step costs its limit in place of its usual time, so each job's l
 largest hang. The former combined `smokes` job is now two independent jobs: `smokes` retains the check name
 **End-to-end smokes** (api/worker/migration smokes and Redis scripts), and `postgres-gated` adds **Postgres-gated tests**.
 The latter owns the ordered GATED list (115 rows at the split on 2026-11-01). Since T742 it is a matrix of
-`GATED_BUDGET.shards` legs (`shard: [1, 2, 3]` since T867 B1 took the list to 207 rows, fail-fast off): leg `k` of `n` runs rows `k`, `k + n`, `k + 2n`, ... in list
+`GATED_BUDGET.shards` legs (four since T987, fail-fast off). `planShards` assigns the longest rows first to the
+leg with the fewest modelled seconds. Ties use list order for rows and the lowest leg number for legs, so appending
+an ordinary row leaves earlier assignments intact. Each leg runs its assigned rows in list
 order, serially, with its own Postgres, pgvector and Redis, so every row runs exactly once. The **Postgres-gated tests**
 check name now belongs to the aggregate job `postgres-gated-result`, which runs `always()` and passes only when
 `needs.postgres-gated.result` is `success`, so a failed, cancelled or skipped leg fails it.
@@ -45,8 +47,11 @@ now models each split job with those historical numbers and explicit setup allow
 - `smokes`: 907 + 62 = 969 s modelled green. Its 32-minute limit (1920 s) leaves 951 s over that model and covers
   the largest check's entire 900 s limit plus modelled green (1869 s), so later checks still have room after a hang.
   The extra 62 s conservatively allows moving module preparation from the old gated step into this job's setup.
-- `postgres-gated`: per leg, 120 s setup/module allowance + 10 s per GATED row of that leg. MEASURED 2026-11-12 on ubuntu-latest: the
-  gated step took 1222 s for 134 rows on main and 1423 s for 143 rows, about 10 s per row, so the older 7.5 s figure
+- `postgres-gated` allows 120 s for setup and modules per leg and 10 s per ordinary row. `HEAVY_ROW_SECONDS` uses
+  the green PR #1760 times measured on 2026-12-26 for benchmark-runtime-db (300 s) and project-state-writer-postgres
+  (116 s). Round-robin put both on leg 2. Three legs hold at most 2520 s of modelled load (3 x 1260 s / 1.5) within
+  the 21-minute step, and the list models 2566 s. On 2026-11-12 on ubuntu-latest, the gated step
+  took 1222 s for 134 rows on main and 1423 s for 143 rows, about 10 s per row, so the older 7.5 s figure
   undercounted. The 120 s allowance rounds up the historical 62 s setup maximum to include module preparation.
 - Both jobs retain at least 600 s over modelled green, stay within twice that model and leave room for a check's
   whole time limit plus the rest of a green run. The gated step also retains at least 1.5 times its modelled row time,
@@ -56,17 +61,18 @@ now models each split job with those historical numbers and explicit setup allow
   (`rowHeadroom` is per leg, `shards` the matrix size). None of this document, `ci.yml` or
   `scripts/test/ci-gated-list.test.mjs` states the current number of rows, so adding a GATED row needs no edit to a
   count or a limit, until a leg outgrows the limits in `ci.yml`. The pin then fails and names the minutes to raise both limits to, which
-  hold the largest leg plus `rowHeadroom` rows, so the rows added after a raise need no edit either. When the list
-  outgrows the legs (`suggestedShards` of the list less the headroom exceeds `shards`), `ci-gated-shards.test.mjs`
-  fails and names the shard count: add matrix legs and raise `GATED_BUDGET.shards` together. Measure a green run again, then raise the two limits together. The ceiling of twice a green run bounds
-  `rowHeadroom`, and the test checks that it does.
+  hold the largest leg plus `rowHeadroom` rows, so the rows added after a raise need no edit either.
+  `suggestedShards` subtracts headroom when comparing the load to the target and uses the full load for the step
+  limit. If the list outgrows the matrix, `ci-gated-shards.test.mjs` names the required shard count. Add matrix
+  legs and raise `GATED_BUDGET.shards` together. Remeasure a green run and check both limits. The ceiling of twice
+  a green run bounds `rowHeadroom`, and the test checks that it does.
 - The five guarded-span controls added on 2026-11-18 ran in 6.4 to 18.8 s each locally including Vitest startup,
   11.5 s on average, close to the modelled 10 s; this does not remeasure the complete CI job. The historical 10 s
-  per-row model is retained; verify the next green CI run.
+  model still applies to ordinary rows. Verify it on the next green CI run.
 
-The two-leg split is a projection too until a green sharded run exists: replaying the per-row times of main run
-45119606760 (176 rows, gated step 1684 s) over the round-robin split gives legs of 944 s and 740 s, inside the 26-minute
-step and 29-minute job limits; rows are not equal (one took 182 s), so a leg can run a few minutes over its model.
+The original two-leg projection replayed the per-row times of main run 45119606760 (176 rows, gated step 1684 s)
+over the former round-robin split. That gave legs of 944 s and 740 s, inside the then 26-minute step and 29-minute
+job limits. Rows vary (one took 182 s), so a leg can run a few minutes over its model.
 
 The old model at 115 rows was 907 + 862.5 = 1769.5 s in one job. The split's expected critical path is the larger
 of 969 s and 982.5 s (about 16.4 minutes rather than 29.5), subject to runner scheduling and repeated setup. This is

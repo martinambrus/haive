@@ -209,7 +209,7 @@ describe('gate-2 live browser bring-up', () => {
   const recorded = (appUrl: string, offered: string | null | undefined) =>
     m.loadPreviousStepOutput.mockImplementation(
       async (_db: unknown, _task: unknown, id: string) => {
-        if (id === '08a-browser-verify') return { output: { appUrl } };
+        if (id === '08a-browser-verify') return { stepId: id, output: { appUrl } };
         return id === '08a-browser-setup' && offered !== undefined
           ? { detect: { appUrl: offered } }
           : null;
@@ -251,6 +251,20 @@ describe('gate-2 live browser bring-up', () => {
       'http://localhost',
       'https://app.ddev.site:60222',
       'https://app.ddev.site:60222',
+    ],
+    [
+      'the live DDEV router for http://localhost/admin even with an offered address',
+      'https://app.ddev.site',
+      'http://localhost/admin',
+      'https://app.ddev.site:60222',
+      'https://app.ddev.site:60222/admin',
+    ],
+    [
+      'the live DDEV router for https://localhost/admin even with an offered address',
+      'https://app.ddev.site',
+      'https://localhost/admin',
+      'https://app.ddev.site:60222',
+      'https://app.ddev.site:60222/admin',
     ],
     [
       'the live host, whatever the recorded path holds',
@@ -312,7 +326,8 @@ describe('gate-2 live browser bring-up', () => {
   const typed = (mode: string, appUrl: string, verified?: string) =>
     m.loadPreviousStepOutput.mockImplementation(
       async (_db: unknown, _task: unknown, id: string) => {
-        if (id === '08a-browser-verify') return verified ? { output: { appUrl: verified } } : null;
+        if (id === '08a-browser-verify')
+          return verified ? { stepId: id, output: { appUrl: verified } } : null;
         return id === '08a-browser-setup'
           ? { detect: { appUrl: 'https://app.ddev.site:51111' }, output: { mode, appUrl } }
           : null;
@@ -347,6 +362,13 @@ describe('gate-2 live browser bring-up', () => {
       'https://app.ddev.site:51111/admin',
       undefined,
       'https://app.ddev.site:60222/admin',
+    ],
+    [
+      'mcp',
+      'the live router after the port moved at both verification and Gate 2',
+      'https://app.ddev.site:51111/orders?x=1',
+      'https://app.ddev.site:52222/orders?x=1',
+      'https://app.ddev.site:60222/orders?x=1',
     ],
     [
       'mcp',
@@ -495,6 +517,56 @@ describe('gate-2 live browser on the app-runner', () => {
       expect.anything(),
     );
   });
+
+  it.each([
+    [
+      'mcp',
+      'http://localhost:3000/orders?x=1',
+      'http://localhost:3000/orders?x=1',
+      'http://localhost:3000',
+      'http://localhost:3000/orders?x=1',
+    ],
+    ['mcp', 'http://localhost:5173/admin', 'http://localhost:3000/orders?open=1#latest'],
+    ['interactive', 'http://localhost:5173/admin', 'http://localhost:5173/admin'],
+    ['interactive', 'http://localhost/admin', 'http://localhost/admin'],
+    ['interactive', 'https://localhost/admin', 'https://localhost/admin'],
+    ['direct', 'http://localhost:5173/admin', 'http://localhost:5173/admin'],
+  ])(
+    'opens the chosen page on the app runner in %s mode after %s was typed',
+    async (
+      mode,
+      appUrl,
+      expected,
+      offered = 'https://app.example:51111',
+      tested = 'https://app.example:51111/orders?open=1#latest',
+    ) => {
+      m.waitForPortInRunner.mockResolvedValue(true);
+      m.loadPreviousStepOutput.mockImplementation(
+        async (_db: unknown, _task: unknown, id: string) => {
+          if (id === '08a-browser-setup')
+            return {
+              detect: { appUrl: offered },
+              output: { mode, appUrl },
+            };
+          if (id === '08a-browser-verify')
+            return {
+              stepId: id,
+              output: { appUrl: tested },
+            };
+          return null;
+        },
+      );
+
+      const detected = await detect();
+
+      expect(detected.liveBrowser).toMatchObject({ available: true, appUrl: expected });
+      expect(m.appRunnerExec).toHaveBeenCalledWith(
+        APP,
+        `node /opt/browser/browser-probe-connect.js ${shellQuote(expected)}`,
+        expect.anything(),
+      );
+    },
+  );
 
   it('leaves an app that still answers alone', async () => {
     m.waitForPortInRunner.mockResolvedValue(true);

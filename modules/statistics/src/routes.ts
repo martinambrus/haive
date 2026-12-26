@@ -9,6 +9,7 @@ import {
   isNull,
   lt,
   notInArray,
+  notLike,
   or,
   sql,
 } from 'drizzle-orm';
@@ -79,6 +80,9 @@ import {
 } from '@haive/shared/stats-server';
 import { DEFAULT_RANGE_DAYS, MAX_RANGE_DAYS, parseStatsQuery, type StatsQuery } from './query.js';
 import { timeCostOver } from './time-cost.js';
+
+// The deep-analysis module's reviewer-id prefix (contract: docs/plans/kind-riding-dream.md).
+export const DEEP_SCAN_REVIEWER_PREFIX = 'deep-scan:';
 
 /** Task statuses that mean "this task produced nothing".
  *
@@ -1806,6 +1810,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
       ...scope,
       gte(schema.reviewFindings.createdAt, from),
       lt(schema.reviewFindings.createdAt, to),
+      notLike(schema.reviewFindings.reviewerId, `${DEEP_SCAN_REVIEWER_PREFIX}%`),
     );
 
     const [totals] = await db

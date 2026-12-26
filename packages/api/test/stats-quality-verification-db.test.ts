@@ -322,6 +322,43 @@ describe.skipIf(!url)('GET /m/statistics/quality verification on migrated Postgr
     expect(await verification()).toEqual({ stamped: 3, unstamped: 3, checks: rows(ABC) });
   });
 
+  it('counts workflow findings and excludes deep-scan findings from every quality aggregate', async () => {
+    await db.insert(schema.reviewFindings).values([
+      {
+        taskId: g2,
+        stepId: 'scan-record',
+        reviewerId: 'deep-scan:security',
+        severity: 'high',
+        issue: 'scan finding',
+        fingerprint: 'a'.repeat(64),
+        blocking: true,
+        recurrenceCount: 3,
+        disposition: 'dismissed_refuted',
+        raw: { dimension: 'security' },
+        createdAt: AT,
+      },
+      {
+        taskId: g1,
+        stepId: '08c-code-review',
+        reviewerId: 'peer-reviewer',
+        severity: 'low',
+        issue: 'workflow finding',
+        fingerprint: 'b'.repeat(64),
+        raw: { dimension: 'readability' },
+        createdAt: AT,
+      },
+    ]);
+    const res = await get();
+    expect(res.status, res.text).toBe(200);
+    expect(JSON.parse(res.text)).toMatchObject({
+      totals: { findings: 1, blocking: 0, recurring: 0, tasksWithFindings: 1 },
+      bySeverity: [{ key: 'low', count: 1 }],
+      byDisposition: [{ key: 'open', count: 1 }],
+      byReviewer: [{ reviewerId: 'peer-reviewer', count: 1, blocking: 0 }],
+      byDimension: [{ key: 'readability', count: 1 }],
+    });
+  });
+
   it('adds other users only for an admin with allUsers', async () => {
     const withU2 = Object.fromEntries(
       CHECKS.map((check) => [check, ABC[check].map((n, i) => n + (i === 1 ? 1 : 0))]),

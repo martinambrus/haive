@@ -7,6 +7,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { and, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import {
+  BROWSER_VNC_CLOSE_CODES,
   DDEV_RUNNER_VNC_PORT,
   ddevRunnerName,
   appRunnerName,
@@ -17,7 +18,7 @@ import {
 } from '@haive/shared';
 import { getDb } from '../db.js';
 import { getRuntimeEnsureQueue, getRuntimeEnsureQueueEvents } from '../queues.js';
-import { authenticateUpgrade, rejectUpgrade } from '../lib/upgrade-auth.js';
+import { authenticateUpgrade, closeRefused, rejectUpgrade } from '../lib/upgrade-auth.js';
 import { guardUpgradeSocket } from '../lib/upgrade-errors.js';
 import { isForeignOrigin, trustedOrigins } from '../lib/request-origin.js';
 import { isCanonicalUuid } from '../lib/uuid.js';
@@ -95,8 +96,22 @@ export function installBrowserVncWebSocket(server: Server, opts: BrowserVncWsOpt
           // (spawning task containers is worker-only), so enqueue a worker ensure job and await
           // it; it cold-boots the runtime AND navigates Chrome to the app on this first load. On
           // timeout/failure reject so the panel's retry reconnects once the boot finishes.
-          const ready = await ensureRuntimeUp(taskId, auth.userId);
-          if (!ready) {
+          const result = await ensureRuntimeUp(taskId, auth.userId);
+          // A failed boot is finished: a reconnect would only boot the same app again.
+          if (result?.bootFailure) {
+            await requireIdeCheckout(target, expected);
+            closeRefused(
+              wss,
+              req,
+              socket,
+              head,
+              auth.session,
+              BROWSER_VNC_CLOSE_CODES.BOOT_FAILED,
+              result.bootFailure.message,
+            );
+            return;
+          }
+          if (result?.ok !== true) {
             rejectUpgrade(socket, 503, 'Runtime starting');
             return;
           }
@@ -249,9 +264,12 @@ async function reachableDesktopHost(taskId: string, port: number): Promise<strin
 /** Ask the worker to ensure the task's app + browser desktop are up, awaiting the
  *  result with a bounded timeout. Coalesced per task (jobId = ensure-<taskId>) so
  *  repeated panel (re)connects share one ensure and never race two cold boots of
- *  the same runner. Returns false on timeout/failure — the ensure job keeps
- *  running, so a later retry connects once it completes. */
-async function ensureRuntimeUp(taskId: string, userId: string): Promise<boolean> {
+ *  the same runner. Returns the job's result, or null when the wait did not finish —
+ *  the ensure job keeps running, so a later retry connects once it completes. */
+async function ensureRuntimeUp(
+  taskId: string,
+  userId: string,
+): Promise<RuntimeEnsureResult | null> {
   try {
     const job = await boundedAdd(() =>
       getRuntimeEnsureQueue().add(
@@ -260,14 +278,13 @@ async function ensureRuntimeUp(taskId: string, userId: string): Promise<boolean>
         { jobId: `ensure-${taskId}`, removeOnComplete: true, removeOnFail: true },
       ),
     );
-    const result = (await job.waitUntilFinished(
+    return (await job.waitUntilFinished(
       getRuntimeEnsureQueueEvents(),
       VNC_ENSURE_TIMEOUT_MS,
     )) as RuntimeEnsureResult;
-    return result?.ok === true;
   } catch (err) {
     log.warn({ taskId, err }, 'runtime ensure for VNC did not complete in time');
-    return false;
+    return null;
   }
 }
 

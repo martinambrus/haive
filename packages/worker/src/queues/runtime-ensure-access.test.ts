@@ -15,7 +15,19 @@ const h = vi.hoisted(() => ({
   appUrls: vi.fn(),
   appExec: vi.fn(),
   dbAccess: vi.fn(),
+  worker: vi.fn(),
 }));
+vi.mock('bullmq', () => ({
+  Queue: class {},
+  Worker: class {
+    constructor(_queue: string, run: unknown) {
+      h.worker(run);
+    }
+    on() {}
+  },
+}));
+vi.mock('../redis.js', () => ({ getBullRedis: () => ({}) }));
+vi.mock('./safe-processor.js', () => ({ safeProcessor: (fn: unknown) => fn }));
 vi.mock('@haive/shared', async (original) => ({
   ...(await original<typeof import('@haive/shared')>()),
   logger: { child: () => ({ error: vi.fn(), info: vi.fn(), warn: h.warn, debug: vi.fn() }) },
@@ -49,6 +61,7 @@ import {
   BOOT_FAILURE_REASON_MAX,
   bootFailureReason,
   ensureRuntimeForTask,
+  startRuntimeEnsureWorker,
 } from './runtime-ensure-queue.js';
 import { RunnerProbeError } from '../sandbox/runner-probe.js';
 import { TaskCancelledError } from '../step-engine/step-definition.js';
@@ -233,5 +246,31 @@ describe('an app that fails to boot', () => {
     h.ensure.mockRejectedValue(err);
 
     await expect(ensureRuntimeForTask('task')).rejects.toBe(err);
+  });
+});
+
+describe('Open Mailpit on an app that fails to boot', () => {
+  const openMailpit = () => {
+    startRuntimeEnsureWorker();
+    const run = h.worker.mock.calls.at(-1)![0] as (job: unknown) => Promise<unknown>;
+    return run({ name: 'navigate-mailpit', data: { taskId: 'task', userId: 'owner' } });
+  };
+
+  it('is a finished result with the reason', async () => {
+    h.ensure.mockRejectedValue(new Error('the dev server exited with code 1'));
+
+    await expect(openMailpit()).resolves.toEqual({
+      ok: false,
+      url: null,
+      mode: 'none',
+      bootFailure: { message: 'the dev server exited with code 1' },
+    });
+  });
+
+  it('still rejects for a runner that cannot be probed', async () => {
+    const err = new RunnerProbeError('runner', new Error('no daemon'));
+    h.ensure.mockRejectedValue(err);
+
+    await expect(openMailpit()).rejects.toBe(err);
   });
 });

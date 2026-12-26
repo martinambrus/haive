@@ -403,6 +403,16 @@ threshold. The card does not use `StatTile` or `RankedBars`: their hint and rank
 sits below the dark-UI floor of neutral-400, and `RankedBars` truncates the END of a label, which for a
 path is the file name.
 
+## Review findings counted
+
+`GET /m/statistics/quality` counts the window's review findings (totals, severity, disposition, the top
+reviewers and dimension) and leaves out every row whose reviewer id starts with `deep-scan:`
+(`DEEP_SCAN_REVIEWER_PREFIX`): the findings the deep-analysis module's repository scans write into the same
+table. Owner decision 2026-12-26 (T957): scan findings stay out of the review-quality figures, which describe
+the workflow's review gates. `verification` and `gateObserved` below read other tables. Tests:
+`modules/statistics/test/quality.test.ts` and the mixed-source case in
+`packages/api/test/stats-quality-verification-db.test.ts` (gated).
+
 ## Commit verification
 
 `GET /m/statistics/quality` also returns `verification`, what the stored stamps of the window's commits

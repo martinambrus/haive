@@ -554,6 +554,11 @@ export const TERMINAL_CLOSE_CODES = {
   REPOSITORY_REBUILT: 4426,
 } as const;
 
+/** Browser VNC refusals sent only after origin, authentication and ownership checks. */
+export const BROWSER_VNC_CLOSE_CODES = {
+  BOOT_FAILED: 4430,
+} as const;
+
 /** Maximum time from enqueue before a sign-out must acquire its auth scope and start. */
 export const CLI_SIGN_OUT_AUTH_WAIT_MS = 30 * 60_000;
 export const CLI_SIGN_OUT_EXPIRED_MESSAGE =

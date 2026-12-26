@@ -178,6 +178,15 @@ export function bootFailureReason(err: unknown, max = BOOT_FAILURE_REASON_MAX): 
   return line.length > max ? `${line.slice(0, max - 1)}\u2026` : line;
 }
 
+/** A boot that threw is answered, not failed: BullMQ would hand the api only a message string.
+ *  Anything that is not a failed boot still fails the job. */
+function answerFailedBoot(taskId: string, err: unknown): RuntimeEnsureResult {
+  if (isNotABootFailure(err)) throw err;
+  log.warn({ taskId, err }, 'runtime-ensure: the app failed to boot');
+  const bootFailure = { message: bootFailureReason(err) };
+  return { ok: false, url: null, mode: 'none', bootFailure };
+}
+
 /** Ensure the task's app is serving and its headed-browser desktop is up. Idempotent.
  *
  *  Every caller is USER-INITIATED (the browser-vnc bridge, direct-browser-access,
@@ -196,11 +205,7 @@ export async function ensureRuntimeForTask(
   try {
     runtime = await resolveServingRuntime(taskId, emitProgress);
   } catch (err) {
-    if (isNotABootFailure(err)) throw err;
-    // Completed, not failed: BullMQ would hand the api only a message string.
-    log.warn({ taskId, err }, 'runtime-ensure: the app failed to boot');
-    const bootFailure = { message: bootFailureReason(err) };
-    return { ok: false, url: null, mode: 'none', bootFailure };
+    return answerFailedBoot(taskId, err);
   }
   if (!runtime) return { ok: false, url: null, mode: 'none' };
   // Bring up the headed-browser desktop the VNC bridge attaches to (mirrors 08a),
@@ -236,7 +241,12 @@ export async function ensureRuntimeForTask(
  *
  *  DDEV only: an app-runner task has no Mailpit, and says so rather than navigating. */
 async function navigateDesktopToMailpit(taskId: string): Promise<RuntimeEnsureResult> {
-  const runtime = await resolveServingRuntime(taskId);
+  let runtime: ServingRuntime | null;
+  try {
+    runtime = await resolveServingRuntime(taskId);
+  } catch (err) {
+    return answerFailedBoot(taskId, err);
+  }
   if (!runtime) return { ok: false, url: null, mode: 'none' };
   if (runtime.mode !== 'ddev') return { ok: false, url: null, mode: runtime.mode };
   // The desktop may not be up yet (a cold runner, or one whose Chromium was reaped after

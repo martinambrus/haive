@@ -550,6 +550,14 @@ Per transport, what each element is delivered as (everything else is refused):
   shipped), as are web, tools-off and MCP.
 - gemini: `--model`. Everything else is refused.
 
+Both codex transports request one model and one effort, resolved once by `resolveTurnSettings`
+(`cli-adapters/codex.ts`): the policy's, else the row's `model` column, else the last `--model`, `-m`
+or `--model=` in the row's stored CLI arguments; the effort falls back to a stored
+`-c model_reasoning_effort` the same way. `codex app-server` takes both only from JSON-RPC: a global
+`--model` before the subcommand is not applied. MEASURED 2026-12-26 on codex 0.180.0 (T982): a row
+pinned only by `--model gpt-5.6-sol` ran `gpt-6.3-astra` in every steerable run, and
+`model_identity.requested` recorded that model.
+
 Policy denials are UNIONED with the step, mining and vision denials, never substituted, and no
 policy removes file, shell or RAG capability. Tools off forces an empty MCP inventory.
 
