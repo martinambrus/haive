@@ -51,6 +51,16 @@ A git repository or file tree that several tests read is built once in `beforeAl
 recursive copy of a template directory), not replayed with `git init` and commits in every `beforeEach`. Each test
 still gets its own copy when it writes.
 
+A git repository is copied only with maintenance off in it (`maintenance.auto=false` or `gc.auto=0`). Git 2.47 and
+later run `git maintenance run --auto --detach` after a commit, and the detached process holds
+`.git/objects/maintenance.lock`; a copy that lists the directory while the lock is there and reaches the file after
+it went fails with ENOENT (seen on CI in `git-nested-repositories.test.ts`). MEASURED in the worker image on git
+2.56.1, CI's version: the lock was there right after the commit in 28 of 40 commits, for 0.1 to 0.6 ms, and in 0 of
+40 with either key. The window is short, so the failure is rare, and 300 local copies made straight after a commit
+did not hit it. The dev host's git 2.43 runs maintenance in the foreground, so it shows only on CI or in a
+container. CI's test jobs also
+set both keys globally (`ci.yml`, "Git fixture settings"), which covers a fixture that sets neither.
+
 ## Budget
 
 A new or changed test file runs in under 5 s locally (`pnpm --filter <pkg> exec vitest run <file>

@@ -43,6 +43,7 @@ const JOBS = [
     // all the others when it failed, so a new setup step is added here on purpose.
     setup: [
       'actions/checkout',
+      'Git fixture settings',
       'Setup pnpm',
       'Setup Node.js',
       'Install dependencies',
@@ -65,6 +66,7 @@ const JOBS = [
     budget: GATED_BUDGET,
     setup: [
       'actions/checkout',
+      'Git fixture settings',
       'Setup pnpm',
       'Setup Node.js',
       'Install dependencies',

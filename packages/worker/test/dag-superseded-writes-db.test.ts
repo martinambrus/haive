@@ -176,6 +176,8 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
     templatePath = await mkdtemp(path.join(tmpdir(), 'haive-dag-superseded-template-'));
     repoPath = templatePath;
     git(repoPath, ['init', '-b', 'main']);
+    // No detached maintenance after a commit, whose lock file a copy would fail on (testing.md).
+    git(repoPath, ['config', 'maintenance.auto', 'false']);
     git(repoPath, ['config', 'user.email', 'test@test.local']);
     git(repoPath, ['config', 'user.name', 'Test']);
     await writeFile(path.join(repoPath, 'README.md'), '# fixture\n');
