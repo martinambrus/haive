@@ -1636,7 +1636,7 @@ export async function ddevContainerFailureLogs(handle: DdevRunnerHandle): Promis
         maxBuffer: 4 * 1024 * 1024,
       }),
     );
-    return budgetContainerLogs(`${stdout}${stderr}`, CONTAINER_LOG_MAX_CHARS);
+    return budgetContainerLogs(redactCredentialText(stdout + stderr), CONTAINER_LOG_MAX_CHARS);
   } catch {
     return '';
   }

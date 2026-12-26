@@ -16,6 +16,7 @@ vi.mock('node:child_process', async () => {
 
 import {
   ddevExec,
+  ddevFailureMessage,
   ddevRegisteredProjectName,
   ddevSafeRename,
   ddevProjectServing,
@@ -209,4 +210,14 @@ describe('DDEV rename after a failed snapshot', () => {
     expect(commands()).toContain('ddev start');
     expect(commands()).not.toContain('ddev snapshot restore');
   });
+});
+
+it('redacts container logs before cutting a failure message through a credential', async () => {
+  const secret = randomBytes(32).toString('hex');
+  const stdout =
+    '@@HAIVE-DDEV-LOG@@web\npassword=' + secret + '\n' + 'z'.repeat(2960) + '\nboot failed';
+  mock.run.mockResolvedValue({ stdout, stderr: '' });
+  const message = await ddevFailureMessage(handle, 'start failed', 'error');
+  expect(message.includes(secret.slice(-16))).toBe(false);
+  expect(message).toContain('boot failed');
 });
