@@ -205,6 +205,8 @@ describe('common secret shapes beyond key=value', () => {
     'config --working-dir "build dir"',
     'config --working-dir=vendor',
     'config -d vendor',
+    'config -f auth.json',
+    'config --file auth.json',
     '-d "build dir" config',
     '-n config',
     'global config',
@@ -319,6 +321,7 @@ describe('common secret shapes beyond key=value', () => {
       for (const text of [
         'composer config ' + '--auth=true '.repeat(5000),
         'composer config --working-dir "' + long,
+        'composer config ' + '-f auth.json --file auth.json '.repeat(2000),
         'composer ' + '-d . '.repeat(10000) + 'config',
         'composer ' + '-n '.repeat(17000) + 'global config',
         'composer global config ' + ' '.repeat(50000),

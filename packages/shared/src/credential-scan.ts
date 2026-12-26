@@ -149,7 +149,7 @@ function hasComposerAuth(
   while (command.exec(text)) {
     let end = command.lastIndex;
     let config = false;
-    let directory = false;
+    let expectValue = false;
     let options = true;
     let key: string | undefined;
     let limit = Infinity;
@@ -164,7 +164,7 @@ function hasComposerAuth(
       if (continuation && start === text.length - 1) {
         // At the trailing backslash, the subcommand or key is still to come.
         continuation.prefix =
-          'composer ' + (config ? 'config ' : '') + (!options ? '-- ' : directory ? '-d ' : '');
+          'composer ' + (config ? 'config ' : '') + (!options ? '-- ' : expectValue ? '-d ' : '');
         break;
       }
       arg.lastIndex = start;
@@ -179,14 +179,15 @@ function hasComposerAuth(
         ambiguous = true;
         break;
       }
-      if (directory) {
-        directory = false;
+      if (expectValue) {
+        expectValue = false;
         continue;
       }
       if (options && word.startsWith('-')) {
         if (word === '--') options = false;
         // Attached values (--auth=true, -dpath) already belong to this word.
-        directory = word === '--working-dir' || word === '-d';
+        expectValue =
+          word === '--working-dir' || word === '-d' || word === '--file' || word === '-f';
         continue;
       }
       // A continuation can split a keyword. Keep only a prefix of one
