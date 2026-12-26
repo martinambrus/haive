@@ -37,12 +37,13 @@ const h = vi.hoisted(() => {
         throw state.probeFailure;
       return out(
         state.containers.has(name)
-          ? `${state.failExistenceOnly ? 'exited' : 'running'}|${name}|${TASK}`
+          ? `${state.failExistenceOnly ? 'exited' : 'running'}|${ID}|${TASK}`
           : '',
       );
     }
     if (verb === 'inspect') {
-      const name = rest[rest.length - 1]!;
+      if (rest.at(-1) !== ID) throw new Error('expected app container ID');
+      const name = NAME;
       const labels = state.containers.get(name);
       if (!labels) throw new Error('missing');
       if (rest[0] !== '-f') return out('[{}]');
@@ -61,8 +62,8 @@ const h = vi.hoisted(() => {
     if (verb === 'exec') return out('HAIVE_UP\n');
     if (verb === 'stop') return out('');
     if (verb === 'rm') {
-      for (const name of rest.filter((arg) => !arg.startsWith('-'))) {
-        if (state.containers.delete(name)) state.calls.push(`rm ${name}`);
+      for (const id of rest.filter((arg) => !arg.startsWith('-'))) {
+        if (id === ID && state.containers.delete(NAME)) state.calls.push(`rm ${NAME}`);
       }
       return out('');
     }
@@ -120,6 +121,7 @@ import { RunnerProbeError } from './runner-probe.js';
 const TASK = '00000000-0000-4000-8000-0000000000c1';
 const SUBPATH = '00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-0000000000b1';
 const NAME = appRunnerName(TASK);
+const ID = 'app-container-id';
 const CURRENT = { [RUNNER_MOUNTS_LABEL]: RUNNER_MOUNTS_VERSION };
 const ensure = () => ensureAppRunnerStarted(TASK, SUBPATH, 'image:tag');
 const releases: (() => void)[] = [];
@@ -237,7 +239,8 @@ it('drops anonymous volumes when repairing an idle app runner mount', async () =
   h.state.containers.set(NAME, { ...CURRENT, [RUNNER_SUBPATH_LABEL]: SUBPATH });
   h.state.staleIdentity = true;
   await expect(ensure()).rejects.toThrow('cold boot reached');
-  expect(h.state.argv).toContainEqual(['rm', '-v', NAME]);
+  expect(h.state.argv).toContainEqual(['stop', '--time', '10', ID]);
+  expect(h.state.argv).toContainEqual(['rm', '-v', ID]);
 });
 
 it('recovers a Retry-resolved workspace during a running task step', async () => {

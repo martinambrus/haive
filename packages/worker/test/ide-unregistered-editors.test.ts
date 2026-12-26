@@ -48,7 +48,7 @@ const h = vi.hoisted(() => {
         const container = state.containers.get(name);
         return out(
           container
-            ? `${container.running ? 'running' : 'exited'}|${name}|${container.labels['haive.repo.id'] ?? container.labels['haive.task.id']}`
+            ? `${container.running ? 'running' : 'exited'}|id-${name}|${container.labels['haive.repo.id'] ?? container.labels['haive.task.id']}`
             : '',
         );
       }
@@ -85,7 +85,7 @@ const h = vi.hoisted(() => {
       return out(rows.map((row) => `${row}\n`).join(''));
     }
     if (verb === 'inspect') {
-      const container = state.containers.get(last);
+      const container = state.containers.get(last.slice('id-'.length));
       if (!container) throw new Error('missing');
       if (rest[0] === '-f') {
         const key = /^\{\{index \.Config\.Labels "(.+)"\}\}$/.exec(rest[1]!)?.[1];
@@ -97,7 +97,7 @@ const h = vi.hoisted(() => {
       return out('[{}]');
     }
     if (verb === 'stop') {
-      const container = state.containers.get(last);
+      const container = state.containers.get(last.slice('id-'.length));
       if (container) {
         container.running = false;
         state.calls.push(`stop ${last}`);
@@ -105,8 +105,8 @@ const h = vi.hoisted(() => {
       return out('');
     }
     if (verb === 'rm') {
-      for (const name of rest.filter((arg) => !arg.startsWith('-'))) {
-        if (state.containers.delete(name)) state.calls.push(`rm ${name}`);
+      for (const id of rest.filter((arg) => !arg.startsWith('-'))) {
+        if (state.containers.delete(id.slice('id-'.length))) state.calls.push(`rm ${id}`);
       }
       return out('');
     }
@@ -253,7 +253,7 @@ describe('a running editor that has a session entry', () => {
 
     expect(await reaper.sweep()).toEqual({ scanned: 1, reaped: 1 });
 
-    expect(h.state.calls).toEqual([`stop ${name}`, `rm ${name}`]);
+    expect(h.state.calls).toEqual([`stop id-${name}`, `rm id-${name}`]);
     expect(h.state.containers.has(name)).toBe(false);
     expect(h.state.registry.has(ideSessionKey(TASK))).toBe(false);
   });
@@ -287,7 +287,7 @@ describe('an editor session the sweep registered', () => {
     expect(h.state.calls).toEqual([]);
 
     expect(await sweepAt(detached + GRACE + 1000)).toEqual({ scanned: 1, reaped: 1 });
-    expect(h.state.calls).toEqual([`stop ${name}`, `rm ${name}`]);
+    expect(h.state.calls).toEqual([`stop id-${name}`, `rm id-${name}`]);
     expect(h.state.containers.has(name)).toBe(false);
     expect(h.state.registry.has(ideSessionKey(TASK))).toBe(false);
   });
@@ -300,7 +300,7 @@ describe('an editor session the sweep registered', () => {
     expect(h.state.calls).toEqual([]);
 
     expect(await sweepAt(GRACE + 1000)).toEqual({ scanned: 1, reaped: 1 });
-    expect(h.state.calls).toEqual([`stop ${name}`, `rm ${name}`]);
+    expect(h.state.calls).toEqual([`stop id-${name}`, `rm id-${name}`]);
     expect(h.state.containers.has(name)).toBe(false);
     expect(h.state.registry.has(ideSessionKey(TASK))).toBe(false);
   });
