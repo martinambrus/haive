@@ -817,6 +817,19 @@ The worker checks the full `haive.task.id` label and acts by container ID. The a
 when two task rows share that prefix. Both tasks lose VNC and editor access while both rows exist,
 even across users and even if one task has ended.
 
+Terminal shell names shorten the task or repository, provider and user ids. When looking up a shell
+by name for reuse, removal or a Git token refresh, the worker checks all three full ids against the
+container labels and acts by the container ID from that same inspection. A mismatch leaves the
+shell untouched.
+
+**Task editor volumes.** New user-data volumes use the full task id. Older names kept only 12 hex
+digits, so two tasks could share settings and hot-exit backups containing unsaved file contents.
+To preserve that work on upgrade, the editor reuses a legacy volume only when the full name is
+absent and ownership is proven. Its `haive.task.id` label must match, or, if the label is absent,
+this task must be the only row with that prefix across all users and states. Teardown checks the
+legacy name even if the full name exists and removes it under the same ownership rule. If ownership
+is uncertain, the worker keeps the volume and logs a warning.
+
 **Editor lifecycle.** Every editor carries `haive.ide.spec`, its image plus the code-server flags
 from one list (`IDE_SERVER_ARGS`, `sandbox/ide-runner.ts`). An ensure that finds a running editor
 launched with another spec, or with none, keeps it while the session registry shows it in use and
