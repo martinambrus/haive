@@ -1625,12 +1625,12 @@ status: taken item 9 as T1002b (bundled with T1014) · owner: TASKS_02@ACTIVIT21
 10. FIXED in #1797. (same) A stale `index.lock` holds the waiter until someone removes it, and neither the hold text nor the Proceed refusal names it (~:287, ~:307). REGRESSION (new hold state), minor.
 11. FIXED in #1797. (same) The cooldown and the sweep interval are both 60 s (~:41, `stalled-redrive.ts` ~:1138) and the cooldown is stamped after a query, so a recovery may retry only every second minute. Minor.
 12. FIXED in #1797. (same) The superseded path does not leave the polling task out of the root holders (~:418, ~:443), unlike `baseCheckoutHolders`; such a waiter already cannot merge. Minor.
-13. (T1002 reviews) A refusal on an already dirty checkout keeps the pin and repeats the hand-back (`claim-landing-sync.ts` ~:177-185); a partial write of only ignored paths or empty directories is invisible to status, so no hand-back runs (~:344-370). Residual of item 4 / PRE-EXISTING, minor.
-14. (same) The sweep does not take `lockRepositoryTasksKey`, so a root task can start or revive between the holder check and the hand-back (~:488-520). PRE-EXISTING, minor.
-15. (same) A dead task (`dead_at` set, status not failed or cancelled) with a waiting pin is reached by neither its poll nor the sweep until revival or cancel (~:402, `queues/task-claim-park.ts` ~:120). PRE-EXISTING, minor.
-16. (same) A live pinned waiter's 15 s poll takes the repository cooldown without stamping and can delay that repository's superseded pins (~:312); a long merge-dir lock wait stalls the sequential sweep for later repositories (~:488, `merge-dir-claim.ts` ~:31). PRE-EXISTING, minor.
-17. (same) A waiting park superseded between the sweep's read and the directory lock reads as settled with its pin still owed; the next sweep or poll picks it up (~:506-507). PRE-EXISTING, minor.
-18. (T1002 fix round, Codex) The api holder-idle test writes `clock_timestamp()::timestamp` (session-local time) and reads it back as UTC, so it fails on a non-UTC Postgres (`packages/api/test/task-claims-db.test.ts` ~:1043). PRE-EXISTING, minor (test only; CI runs UTC).
+13. (T1002 reviews) A refusal on an already dirty checkout keeps the pin and repeats the hand-back (`claim-landing-sync.ts` ~:177-185); a partial write of only ignored paths or empty directories is invisible to status, so no hand-back runs (~:344-370). Residual of item 4 / PRE-EXISTING, minor. To ride with T1002b.
+14. [parked: diminishing returns; a root task starting inside that window is rare and the next sweep re-reads it] (same) The sweep does not take `lockRepositoryTasksKey`, so a root task can start or revive between the holder check and the hand-back (~:488-520). PRE-EXISTING, minor.
+15. (same) A dead task (`dead_at` set, status not failed or cancelled) with a waiting pin is reached by neither its poll nor the sweep until revival or cancel (~:402, `queues/task-claim-park.ts` ~:120). PRE-EXISTING, minor. To ride with T1002b.
+16. [parked: diminishing returns; a delay only, never a lost pin] (same) A live pinned waiter's 15 s poll takes the repository cooldown without stamping and can delay that repository's superseded pins (~:312); a long merge-dir lock wait stalls the sequential sweep for later repositories (~:488, `merge-dir-claim.ts` ~:31). PRE-EXISTING, minor.
+17. [parked: diminishing returns; the next sweep or poll settles it] (same) A waiting park superseded between the sweep's read and the directory lock reads as settled with its pin still owed; the next sweep or poll picks it up (~:506-507). PRE-EXISTING, minor.
+18. (T1002 fix round, Codex) The api holder-idle test writes `clock_timestamp()::timestamp` (session-local time) and reads it back as UTC, so it fails on a non-UTC Postgres (`packages/api/test/task-claims-db.test.ts` ~:1043). PRE-EXISTING, minor (test only; CI runs UTC). To ride with T1002b.
 
 ### T1003 · FNF[browser-surcharge-removals] · Runner removals that never clear the browser desktop surcharge (T996) (+1)
 
@@ -2128,7 +2128,9 @@ Parked 2026-12-17: the index is not widened. The one code collector every RAG wr
 
 2026-12-24 (#1616): the scope forms show `.pnpm-store` as one folder, like `node_modules`. The other empty folders stay on purpose: hiding them would drop `.claude` and `node_modules` from saved exclusions.
 
-### T846 · FNF[ECC-P1A]: refuter snippet-dedupe leftovers (+4)
+### T846 · FNF[ECC-P1A]: refuter snippet-dedupe leftovers (+4) [parked: diminishing returns]
+
+status: parked 2026-12-26 by TASKS_02@ACTIVIT21: diminishing returns. The four items are a comment nit, a harmless dead branch, a low prompt-size bound and one design item (credential classification of no-CWE snippets, already documented in review-findings.md). Resume on a measured oversized refuter prompt, a change to `08c` refuter dispatch, or an owner call on the design item.
 
 Found by the ECC P1.1 reviews (PR #1456). All in `packages/worker/src/step-engine/steps/workflow/08c-code-review.ts` refuter dispatch.
 
