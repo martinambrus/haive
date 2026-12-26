@@ -535,6 +535,34 @@ it.each([false, true])(
   },
 );
 
+it.each(['access', 'mounts'])(
+  'replaces an omitted-DB runner on a %s change but retains the rename volume and dump',
+  async (change) => {
+    h.owed = renameDump;
+    if (change === 'mounts') {
+      h.direct = false;
+      h.mounts = 'old';
+    }
+    counting(null);
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('configyaml')) return { stdout: omitted, stderr: '' };
+      if (args[0] === 'inspect' && args.at(-2)?.includes('/var/lib/docker'))
+        return { stdout: 'retained-volume', stderr: '' };
+      return docker(bin, args);
+    });
+    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+    expect(h.exec.mock.calls.find(([, args]) => args[0] === 'rm')?.[1]).toEqual([
+      'rm',
+      '-f',
+      'runner-id',
+    ]);
+    expect(h.settle).toHaveBeenCalledOnce();
+    expect(ran('--cleanup')).toBe(false);
+    expect(ran('ddev snapshot restore')).toBe(false);
+  },
+);
+
 // A new snapshot of it would be newer than the data it never got, and restore "successfully".
 it('takes no snapshot of an empty database that was never restored, and replaces it', async () => {
   h.owed = `haive-access-${task}-0`;

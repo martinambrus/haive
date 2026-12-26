@@ -2907,11 +2907,49 @@ async function removeDdevRunner(
   handle: DdevRunnerHandle,
   scope: DdevBootScope,
   removalGuard?: RemovalGuard,
+  databaseOmitted = false,
 ): Promise<boolean> {
   const id = await taskRunnerId(handle);
-  await assertDdevRemovalSafe(id, taskId);
+  const rename = databaseOmitted ? await owedDatabaseRestore(getDb(), taskId) : undefined;
+  const retain = rename && isRenameBackup(taskId, rename);
+  if (!retain) await assertDdevRemovalSafe(id, taskId);
   scope.throwIfAborted();
+  // The removal guard fences execs, so do all runner probes before entering it.
+  if (retain) {
+    const pinned = { ...handle, pinnedId: id };
+    if (!(await lifecycleLockFree(pinned)) || (await countDdevTablesUnknownEngine(pinned)) !== null)
+      throw new Error(
+        `DDEV omits the database but a database or lifecycle operation is still active. Kept ${rename} and its runner.`,
+      );
+  }
   const remove = async () => {
+    if (retain) {
+      // The old project's database is inside the runner's anonymous Docker volume.
+      // Detach it without -v and log its name so the operator can recover it.
+      const { stdout } = await exec(
+        'docker',
+        [
+          'inspect',
+          '-f',
+          '{{range .Mounts}}{{if eq .Destination "/var/lib/docker"}}{{.Name}}{{end}}{{end}}',
+          id,
+        ],
+        { timeout: 8000 },
+      );
+      if (!stdout.trim() || (await owedDatabaseRestore(getDb(), taskId)) !== rename)
+        throw new Error(
+          `Cannot confirm the old volume and restore obligation for ${rename}. The runner was kept.`,
+        );
+      scope.throwIfAborted();
+      log.warn(
+        { taskId, snapshot: rename, volume: stdout.trim() },
+        'Retaining the old DDEV volume and rename dump because the project omits db',
+      );
+      await exec('docker', ['rm', '-f', id], { timeout: 90_000 });
+      if ((await owedDatabaseRestore(getDb(), taskId)) === rename)
+        await settleDatabaseRestore(getDb(), taskId);
+      return;
+    }
     await exec('docker', ['rm', '-f', '-v', id], { timeout: 90_000 });
   };
   if (removalGuard) {
@@ -3057,7 +3095,10 @@ async function reconcileDdevAccess(
         : 'Recreating DDEV with the selected browser access…',
     );
   }
-  if (!(await removeDdevRunner(taskId, handle, scope, opts.removalGuard)) || opts.removeOnly)
+  if (
+    !(await removeDdevRunner(taskId, handle, scope, opts.removalGuard, !hasDatabase)) ||
+    opts.removeOnly
+  )
     return handle;
   scope.throwIfAborted();
   const replacement = await ensureDdevStartedInner(
