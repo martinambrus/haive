@@ -63,7 +63,6 @@ import {
   withToolingHint,
   type VerifySlotName,
 } from './08-phase-5-verify.js';
-import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 import { hasDdevConfig, resolveDdevWorkspace, loadAppBootOutput } from './_task-meta.js';
 import {
   startBrowserDesktop,
@@ -86,7 +85,7 @@ import { resolveTaskDirectAccess } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { resolveScreenshotRoot, SCREENSHOT_MANIFEST_NAME } from './_screenshots.js';
 import type { FileCoverage } from './_impl-changes.js';
-import { browserSetupUrls, liveAppUrl } from './_browser-runtime.js';
+import { browserChoice, browserSetupUrls, liveAppUrl } from './_browser-runtime.js';
 import { fenceSafe, fencedAgentBlock } from '../_untrusted-repo.js';
 import { loadTaskSimilarSites, similarSitesRow, type GateSimilarSite } from './_similar-sites.js';
 import {
@@ -598,9 +597,27 @@ function formatRejectDiagnosis(
   return parts.join('\n');
 }
 
+// Gate 2 can relaunch even an unhealthy 01a container. Share its exact boot
+// conditions with admission, since classifyRuntime requires a healthy launch.
+async function gateBrowserTarget(ctx: Pick<StepContext, 'db' | 'taskId' | 'repoPath'>) {
+  const { browserTesting, envTemplate, setup, output } = await browserChoice(ctx);
+  if (!browserTesting) return null;
+  const ws = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
+  if (!ws) return null;
+  // An implementation can add .ddev to a project with a non-DDEV template.
+  if (await hasDdevConfig(ws)) return { kind: 'ddev' as const, ws, setup, output };
+  const boot = await loadAppBootOutput(ctx.db, ctx.taskId);
+  if (!boot?.containerized || !boot.runtimeContainer || !envTemplate?.imageTag) return null;
+  return { kind: 'app' as const, ws, setup, output, boot, imageTag: envTemplate.imageTag };
+}
+
 export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGateApply> = {
   consumesRoles: CHECK_RESULT_INPUTS['09-gate-2-verify-approval'],
   needsRuntime: 'if-serving',
+  async runtimeForAdmission(ctx, hasDetection) {
+    // Re-entering with a saved detection goes straight to the form or apply.
+    return hasDetection ? null : ((await gateBrowserTarget(ctx))?.kind ?? null);
+  },
   metadata: {
     id: '09-gate-2-verify-approval',
     workflowType: 'workflow',
@@ -823,22 +840,13 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     // panel when this is set.
     let directAccess = false;
     try {
-      const envTemplate = await getTaskEnvTemplate(ctx.db, ctx.taskId);
-      const deps = (envTemplate?.declaredDeps as Record<string, unknown>) ?? {};
-      const browserTesting = envTemplate?.status === 'ready' && !!deps.browserTesting;
-      // Respect the browser-method choice: 'skip' means no browser testing at all, so
-      // don't bring the live browser up here either. 'mcp' (automated) and the manual
-      // option both want it. A missing setup row (e.g. the plan_tasklist path has no
-      // browser-method step) is treated as "show it" so manual verification stays possible.
-      const browserSetup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '08a-browser-setup');
-      const setupOut = browserSetup?.output as { mode?: string; appUrl?: string | null } | null;
-      const setupMode = setupOut?.mode;
-      const skipBrowser = setupMode === 'skip';
-      // These modes skip 08a's test step, so the typed address is only on the setup output.
-      const typedUrl =
-        setupMode === 'interactive' || setupMode === 'direct' ? setupOut?.appUrl : null;
       directAccess = await resolveTaskDirectAccess(ctx.taskId);
-      if (browserTesting && !skipBrowser) {
+      const target = ctx.runtimeAdmitted === false ? null : await gateBrowserTarget(ctx);
+      if (target) {
+        const { ws, setup, output: setupOut } = target;
+        // These modes skip 08a's test step, so the typed address is only on the setup output.
+        const typedUrl =
+          setupOut?.mode === 'interactive' || setupOut?.mode === 'direct' ? setupOut.appUrl : null;
         // The page comes from the browser session that produced it, the address from the
         // runner as it serves now. Read from 08a's own row, never through the browser role: a
         // module's result data must not steer where the runtime's browser goes.
@@ -848,14 +856,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           '08a-browser-verify',
         );
         const recorded = typedUrl || (browserRuntime?.output as Phase5aOutput | null)?.appUrl;
-        const setupUrls = browserSetupUrls(browserSetup);
-        // Select the runtime the same way 08a does — by `.ddev` presence, not
-        // the template's containerTool — so an add-DDEV task (template non-DDEV
-        // but the implementation added `.ddev`) brings up the DDEV runner here
-        // too, matching where 08a started the desktop.
-        const ws = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
-        const isDdev = await hasDdevConfig(ws);
-        if (isDdev && ws) {
+        const setupUrls = browserSetupUrls(setup);
+        if (target.kind === 'ddev') {
           const handle = await ensureDdevWithProgress(ctx, ws.repoSubpath);
           await startBrowserDesktop(handle);
           // 08a's screenshot protocol shrinks the window to 1280x800 and nothing in the
@@ -880,35 +882,32 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           if (nav.exitCode !== 0)
             ctx.logger.warn({ appUrl }, 'gate-2 browser navigate returned non-zero');
           liveBrowser = { ...liveBrowser, ...parseProbeErrors(nav.output) };
-        } else if (ws) {
-          // Non-DDEV: the app + desktop run in the per-task app-runner container.
-          const boot = await loadAppBootOutput(ctx.db, ctx.taskId);
-          if (boot?.containerized && boot.runtimeContainer && envTemplate?.imageTag) {
-            const handle = await ensureAppRunnerStarted(
-              ctx.taskId,
-              ws.repoSubpath,
-              envTemplate.imageTag,
-              boot.port ?? undefined,
-              { signal: ctx.signal },
-            );
-            // Only a silent port gets the app launched: one answering an error status still
-            // serves, and a second dev server could not bind it.
-            await relaunchAppIfDown(ctx, handle, boot, { anyStatus: true });
-            await startAppBrowserDesktop(handle);
-            // Same restore as the DDEV branch above, for the same reason.
-            await restoreAppRunnerBrowserWindow(ctx.taskId);
-            const live = boot.appUrl || `http://localhost:${boot.port ?? 3000}`;
-            const appUrl = liveAppUrl('app-runner', live, recorded, setupUrls) ?? live;
-            liveBrowser = { available: true, appUrl };
-            const nav = await appRunnerExec(
-              handle,
-              `node /opt/browser/browser-probe-connect.js ${shellQuote(appUrl)}`,
-              { timeoutMs: 30_000 },
-            );
-            if (nav.exitCode !== 0)
-              ctx.logger.warn({ appUrl }, 'gate-2 browser navigate returned non-zero');
-            liveBrowser = { ...liveBrowser, ...parseProbeErrors(nav.output) };
-          }
+        } else {
+          const { boot, imageTag } = target;
+          const handle = await ensureAppRunnerStarted(
+            ctx.taskId,
+            ws.repoSubpath,
+            imageTag,
+            boot.port ?? undefined,
+            { signal: ctx.signal },
+          );
+          // Only a silent port gets the app launched: one answering an error status still
+          // serves, and a second dev server could not bind it.
+          await relaunchAppIfDown(ctx, handle, boot, { anyStatus: true });
+          await startAppBrowserDesktop(handle);
+          // Same restore as the DDEV branch above, for the same reason.
+          await restoreAppRunnerBrowserWindow(ctx.taskId);
+          const live = boot.appUrl || `http://localhost:${boot.port ?? 3000}`;
+          const appUrl = liveAppUrl('app-runner', live, recorded, setupUrls) ?? live;
+          liveBrowser = { available: true, appUrl };
+          const nav = await appRunnerExec(
+            handle,
+            `node /opt/browser/browser-probe-connect.js ${shellQuote(appUrl)}`,
+            { timeoutMs: 30_000 },
+          );
+          if (nav.exitCode !== 0)
+            ctx.logger.warn({ appUrl }, 'gate-2 browser navigate returned non-zero');
+          liveBrowser = { ...liveBrowser, ...parseProbeErrors(nav.output) };
         }
       }
     } catch (err) {

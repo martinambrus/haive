@@ -21,6 +21,11 @@ import { stepRegistry } from '../src/step-engine/registry.js';
 import type { StepContext, StepDefinition } from '../src/step-engine/step-definition.js';
 import { finishedStepResult } from '../src/step-engine/step-runner.js';
 import { adversarialQaReviewStep } from '../src/step-engine/steps/workflow/08d2-adversarial-qa-review.js';
+import { phase2ImplementStep } from '../src/step-engine/steps/workflow/07-phase-2-implement.js';
+import { phase4ValidateStep } from '../src/step-engine/steps/workflow/07b-phase-4-validate.js';
+import * as templates from '../src/step-engine/steps/env-replicate/_shared.js';
+import * as taskMeta from '../src/step-engine/steps/workflow/_task-meta.js';
+import * as previous from '../src/step-engine/steps/onboarding/_helpers.js';
 import { gate2VerifyApprovalStep } from '../src/step-engine/steps/workflow/09-gate-2-verify-approval.js';
 import * as attemptsJournal from '../src/step-engine/steps/workflow/_fix-attempts.js';
 import { loadFixLoopDiagnosis } from '../src/step-engine/steps/workflow/_fix-loop.js';
@@ -173,6 +178,8 @@ function taskMatches(cond: unknown): { epochs: unknown[]; landed: boolean } {
 
 const db = {
   query: {
+    taskStepCliChoices: { findFirst: async () => undefined },
+    userStepCliPreferences: { findFirst: async () => undefined },
     taskClaims: { findFirst: async () => undefined },
     taskClaimReleases: { findFirst: async () => undefined },
     tasks: {
@@ -2401,7 +2408,7 @@ describe('a park or a step start that a Retry or a Stop overtakes', () => {
     });
   });
 
-  describe('on the runtime pool, for the verification gate', () => {
+  describe('on the runtime pool, for browser steps', () => {
     const full = {
       decision: 'park',
       position: 1,
@@ -2413,24 +2420,155 @@ describe('a park or a step start that a Retry or a Stop overtakes', () => {
     afterEach(() => {
       vi.mocked(runtimeAdmission).mockClear();
     });
-    const gateJob = () => job('09-gate-2-verify-approval');
+    const implement = phase2ImplementStep.metadata.id;
+    const validate = phase4ValidateStep.metadata.id;
+    const gate = gate2VerifyApprovalStep.metadata.id;
 
-    it('takes no slot for a task with no runtime to serve', async () => {
+    function browserTask(browserTesting: boolean, mode?: string, containerTool = 'none') {
       h.state.readsAnswer = true;
       h.state.admission = full;
       h.state.parkRow = unparked;
-      await processTaskJob(gateJob(), 'tok');
-      expect(vi.mocked(runtimeAdmission)).not.toHaveBeenCalled();
-      expect(vi.mocked(advanceStep)).toHaveBeenCalledTimes(1);
+      h.state.runtimeMode = 'app-runner';
+      const template = vi.spyOn(templates, 'getTaskEnvTemplate').mockResolvedValue({
+        status: 'ready',
+        imageTag: 'img',
+        declaredDeps: { browserTesting, containerTool },
+      } as unknown as templates.EnvTemplateRow);
+      vi.spyOn(previous, 'loadPreviousStepOutput').mockImplementation(async (_db, _task, id) =>
+        id === '08a-browser-setup' && mode ? ({ output: { mode } } as never) : null,
+      );
+      vi.spyOn(taskMeta, 'resolveDdevWorkspace').mockResolvedValue({
+        workspace: '/repo',
+        repoSubpath: 'u/r',
+      });
+      vi.spyOn(taskMeta, 'hasDdevConfig').mockResolvedValue(false);
+      vi.spyOn(taskMeta, 'loadAppBootOutput').mockResolvedValue({
+        booted: true,
+        skipped: false,
+        bootCommand: 'npm start',
+        healthCheckPassed: true,
+        appUrl: null,
+        containerized: true,
+        runtimeContainer: 'app',
+      });
+      return template;
+    }
+
+    async function run(id: string, round = 0) {
+      const step = [phase2ImplementStep, phase4ValidateStep, gate2VerifyApprovalStep].find(
+        (s) => s.metadata.id === id,
+      )!;
+      vi.spyOn(runList, 'resolveTaskStep').mockReturnValue(step as StepDefinition);
+      h.state.currentRound = round;
+      await processTaskJob(job(id, { round }), 'tok');
+    }
+
+    function noSlot() {
+      expect(runtimeAdmission).not.toHaveBeenCalled();
+      expect(advanceStep).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ runtimeAdmitted: false }),
+      );
+      expect(h.state.add).not.toHaveBeenCalled();
+    }
+
+    it('takes no slot for a task with no runtime to serve', async () => {
+      browserTask(true);
+      h.state.runtimeMode = 'none';
+      vi.mocked(taskMeta.loadAppBootOutput).mockResolvedValue(null);
+      await run(gate);
+      noSlot();
     });
 
     it('still parks for a task serving a ddev runtime', async () => {
-      h.state.readsAnswer = true;
-      h.state.admission = full;
-      h.state.parkRow = unparked;
+      browserTask(true, 'direct');
       h.state.runtimeMode = 'ddev';
-      await processTaskJob(gateJob(), 'tok');
-      expect(vi.mocked(runtimeAdmission)).toHaveBeenCalledWith('task-1', 'ddev');
+      vi.mocked(taskMeta.hasDdevConfig).mockResolvedValue(true);
+      await run(gate);
+      expect(runtimeAdmission).toHaveBeenCalledWith('task-1', 'ddev');
+      parkQueued(15_000);
+    });
+
+    it('reserves an app slot for Gate 2 recovery after an unhealthy launch', async () => {
+      browserTask(true, 'interactive');
+      h.state.runtimeMode = 'none';
+      vi.mocked(taskMeta.loadAppBootOutput).mockResolvedValue({
+        booted: false,
+        skipped: false,
+        bootCommand: 'npm start',
+        healthCheckPassed: false,
+        appUrl: null,
+        containerized: true,
+        runtimeContainer: 'app',
+      });
+      await run(gate);
+      expect(runtimeAdmission).toHaveBeenCalledWith('task-1', 'app');
+      parkQueued(15_000);
+    });
+
+    it('takes no slot when Gate 2 resumes after its browser detection', async () => {
+      browserTask(true);
+      h.state.runtimeMode = 'ddev';
+      vi.mocked(taskMeta.hasDdevConfig).mockResolvedValue(true);
+      h.state.existingRow = { ...unparked, detectOutput: { liveBrowser: { available: true } } };
+      await run(gate);
+      noSlot();
+    });
+
+    it('keeps the original validation browser pass', async () => {
+      browserTask(true);
+      await run(validate);
+      expect(runtimeAdmission).toHaveBeenCalledWith('task-1', 'app');
+      parkQueued(15_000);
+    });
+
+    it('takes no slot on the original implementation pass', async () => {
+      browserTask(true);
+      await run(implement);
+      noSlot();
+    });
+
+    for (const id of [implement, validate, gate]) {
+      it.each([
+        [false, undefined],
+        [true, 'skip'],
+      ] as const)(
+        id + ' takes no slot with browserTesting=%s and mode=%s',
+        async (enabled, mode) => {
+          browserTask(enabled, mode);
+          if (mode === 'skip') {
+            h.state.runtimeMode = 'ddev';
+            vi.mocked(taskMeta.hasDdevConfig).mockResolvedValue(true);
+          }
+          await run(id, 1);
+          noSlot();
+        },
+      );
+    }
+
+    for (const id of [implement, validate]) {
+      it(id + ' still parks for browser testing on a fix round', async () => {
+        browserTask(true);
+        await run(id, 1);
+        expect(runtimeAdmission).toHaveBeenCalledWith('task-1', 'app');
+        parkQueued(15_000);
+      });
+
+      it.each([true, false])(
+        id + ' keeps DDEV restart gated with Skip and browserTesting=%s',
+        async (enabled) => {
+          browserTask(enabled, 'skip', 'ddev');
+          h.state.runtimeMode = 'ddev';
+          await run(id);
+          expect(runtimeAdmission).toHaveBeenCalledWith('task-1', 'ddev');
+          parkQueued(15_000);
+        },
+      );
+    }
+
+    it('keeps the gate when the runtime predicate throws', async () => {
+      browserTask(false).mockRejectedValue(new Error('template unavailable'));
+      await run(validate);
+      expect(runtimeAdmission).toHaveBeenCalledWith('task-1', 'ddev');
       parkQueued(15_000);
     });
   });

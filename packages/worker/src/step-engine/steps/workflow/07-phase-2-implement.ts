@@ -47,7 +47,11 @@ import {
   loadSameCheckRepeat,
   type SameCheckRepeat,
 } from './_fix-loop.js';
-import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
+import {
+  agentRuntimeForAdmission,
+  browserChoice,
+  prepareAgentBrowser,
+} from './_browser-runtime.js';
 import { ensureAppServing } from './_app-runtime.js';
 import { startBrowserDesktop } from '../../../sandbox/ddev-runner.js';
 import { startBrowserDesktop as startAppBrowserDesktop } from '../../../sandbox/app-runner.js';
@@ -313,11 +317,16 @@ function stubImplement(detect: ImplementDetect): {
   };
 }
 
+function implementationBrowserPass(round: number): boolean {
+  return round > 0;
+}
+
 export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply> = {
   providesRoles: [
     { role: IMPLEMENTATION_SUMMARY_ROLE, contract: IMPLEMENTATION_SUMMARY_OUTPUT_CONTRACT },
   ],
   needsRuntime: 'if-serving',
+  runtimeForAdmission: (ctx) => agentRuntimeForAdmission(ctx, implementationBrowserPass(ctx.round)),
   editsCodeOrTests: true,
   metadata: {
     id: '07-phase-2-implement',
@@ -368,10 +377,7 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
         '07-phase-2-implement requires 01-worktree-setup to have produced sandboxWorktreePath',
       );
     }
-    const envTemplate = await getTaskEnvTemplate(ctx.db, ctx.taskId);
-    const browserTesting =
-      envTemplate?.status === 'ready' &&
-      !!(envTemplate.declaredDeps as Record<string, unknown> | null)?.browserTesting;
+    const { browserTesting } = await browserChoice(ctx);
     // Implement from the spec the user APPROVED at gate 1. `spec` stays the WHOLE document
     // — the ddev keyword scan and the form's size line both need it — while `specView` is
     // what actually goes into the prompt (the section index plus a pointer to the on-disk
@@ -498,8 +504,9 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
               ).filter((a) => a.round < ctx.round || a.issueId),
             )
           : '';
-      if (!d.browserTesting || d.round <= 0) return;
+      if (!implementationBrowserPass(d.round)) return;
       try {
+        if (!(await prepareAgentBrowser(ctx, d))) return;
         await ctx.emitProgress('Bringing up the app browser so the fix can be verified…');
         const runtime = await ensureAppServing(ctx);
         if (runtime.mode === 'ddev') await startBrowserDesktop(runtime.handle);

@@ -73,7 +73,11 @@ import {
   type ChangedFilesCoverage,
   type RuleConflict,
 } from './_gate-house-rules.js';
-import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
+import {
+  agentRuntimeForAdmission,
+  browserChoice,
+  prepareAgentBrowser,
+} from './_browser-runtime.js';
 import { ensureAppServing } from './_app-runtime.js';
 import { startBrowserDesktop } from '../../../sandbox/ddev-runner.js';
 import { startBrowserDesktop as startAppBrowserDesktop } from '../../../sandbox/app-runner.js';
@@ -672,6 +676,7 @@ function outputContract(docsOnly: boolean, dimensions: readonly ReviewDimension[
 export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> = {
   providesRoles: [{ role: CHECK_RESULT_ROLES.validation, contract: VALIDATION_OUTPUT_CONTRACT }],
   needsRuntime: 'if-serving',
+  runtimeForAdmission: (ctx) => agentRuntimeForAdmission(ctx),
   editsCodeOrTests: true,
   metadata: {
     id: '07b-phase-4-validate',
@@ -783,10 +788,7 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
       }
     }
 
-    const envTemplate = await getTaskEnvTemplate(ctx.db, ctx.taskId);
-    const browserTesting =
-      envTemplate?.status === 'ready' &&
-      !!(envTemplate.declaredDeps as Record<string, unknown> | null)?.browserTesting;
+    const { browserTesting } = await browserChoice(ctx);
 
     // Hoisted out of the literal below because docsOnly is derived from it.
     const implementationFiles = await collectImplementationFiles(ctx, wt.worktreePath);
@@ -823,8 +825,8 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
       d.dependencyPolicy ??= await loadReviewDependencyPolicy(ctx, d);
       await hydrateTaskBrief(ctx, d);
       claimChanges.set(d, await loadClaimChangesBlock(ctx.db, ctx.taskId));
-      if (!d.browserTesting) return;
       try {
+        if (!(await prepareAgentBrowser(ctx, d))) return;
         const runtime = await ensureAppServing(ctx);
         if (runtime.mode === 'ddev') await startBrowserDesktop(runtime.handle);
         else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);

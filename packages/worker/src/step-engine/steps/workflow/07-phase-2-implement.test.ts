@@ -1,3 +1,4 @@
+import { noEvents } from '../../../../test/support/empty-select.js';
 import { ATTEMPT_INSTRUCTION } from './_fix-attempts.js';
 vi.mock('./_fix-attempts.js', async (original) => ({
   ...(await original<typeof import('./_fix-attempts.js')>()),
@@ -721,8 +722,16 @@ describe('phase2ImplementStep fix-round browser bring-up', () => {
   const ctx = {
     emitProgress: vi.fn(async () => {}),
     logger: { warn },
-    db: { query: { tasks: { findFirst: async () => null } } },
-  } as never;
+    db: {
+      query: {
+        tasks: { findFirst: async () => ({ envTemplateId: 'env' }) },
+        envTemplates: {
+          findFirst: async () => ({ status: 'ready', declaredDeps: { browserTesting: true } }),
+        },
+      },
+      select: noEvents(),
+    },
+  };
   const prepare = () =>
     phase2ImplementStep.llm!.prepare!({
       ctx,
@@ -738,6 +747,17 @@ describe('phase2ImplementStep fix-round browser bring-up', () => {
   beforeEach(() => {
     m.ensureAppServing.mockReset();
     warn.mockClear();
+  });
+
+  it('cannot boot from a saved browser flag when this pass took no slot', async () => {
+    const detected = { browserTesting: true, round: 1, taskBrief: 'brief' };
+    await phase2ImplementStep.llm!.prepare!({
+      ctx: { ...ctx, runtimeAdmitted: false },
+      detected,
+      formValues: {},
+    } as never);
+    expect(m.ensureAppServing).not.toHaveBeenCalled();
+    expect(detected.browserTesting).toBe(false);
   });
 
   it('lets a cancel from the app ensure out as that same cancel, whatever its message', async () => {

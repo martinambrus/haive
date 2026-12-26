@@ -420,6 +420,8 @@ export interface AdvanceStepParams {
    *  cliProviderId unless a choice was recorded for that step within the task. */
   ignoreSavedStepClis?: boolean;
   stepDef: StepDefinition;
+  /** Whether this advance passed runtime admission. */
+  runtimeAdmitted?: boolean;
   /** Fix-loop round to materialize/run the step at (default 0 = original pass). */
   round?: number;
   /** The step's position in the task's run list (buildRunList index), stamped onto
@@ -3778,6 +3780,7 @@ export function buildStepContext(
     | 'providers'
     | 'stepDef'
     | 'round'
+    | 'runtimeAdmitted'
     | 'epoch'
   >,
   row: TaskStepRow,
@@ -3796,6 +3799,7 @@ export function buildStepContext(
     cliProviderId: resolveTaskCliProviderId(params.cliProviderId, params.providers ?? []),
     round,
     epoch: params.epoch,
+    runtimeAdmitted: params.runtimeAdmitted,
     rerunGeneration: row.rerunGeneration,
     db,
     logger: log.child({ stepId: params.stepDef.metadata.id, taskId, taskStepId: row.id }),

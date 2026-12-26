@@ -101,6 +101,20 @@ export function internalApiUrl(): string {
   return process.env.RAG_API_INTERNAL_URL || 'http://api:3001';
 }
 
+// Admission and dispatch must agree on which runner tools the template can expose.
+// Dispatch also checks the live ddev-control switch and signing key.
+export function runtimeToolsForTemplate(
+  template: { status: string; declaredDeps: unknown } | null,
+) {
+  const deps =
+    template?.status === 'ready' ? (template.declaredDeps as Record<string, unknown> | null) : null;
+  return {
+    browserTesting: !!deps?.browserTesting,
+    ddev: deps?.containerTool === 'ddev',
+    chromeVersion: (deps?.chromeDevtoolsMcpVersion as string | null | undefined) ?? null,
+  };
+}
+
 export async function resolveMcpSurface(
   db: Database,
   taskId: string,
@@ -123,12 +137,10 @@ export async function resolveMcpSurface(
       where: eq(schema.envTemplates.id, task.envTemplateId),
       columns: { declaredDeps: true, status: true },
     });
-    if (envTemplate && envTemplate.status === 'ready') {
-      const deps = envTemplate.declaredDeps as Record<string, unknown> | null;
-      chromeDevtools = !!deps?.browserTesting;
-      isDdevTask = deps?.containerTool === 'ddev';
-      chromeVersion = (deps?.chromeDevtoolsMcpVersion as string | null | undefined) ?? null;
-    }
+    const tools = runtimeToolsForTemplate(envTemplate ?? null);
+    chromeDevtools = tools.browserTesting;
+    isDdevTask = tools.ddev;
+    chromeVersion = tools.chromeVersion;
   }
 
   if (chromeDevtools && chromeVersion !== null && chromeVersion !== '') {

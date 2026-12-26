@@ -1,6 +1,8 @@
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { StepContext } from '../../step-definition.js';
+import { runtimeToolsForTemplate } from '../../../sandbox/mcp-surface.js';
+import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 import { loadAppBootOutput, resolveDdevWorkspace } from './_task-meta.js';
 import { ddevUrlFromConfigText } from '../_ddev-config.js';
@@ -27,6 +29,45 @@ export interface BrowserRuntimeInfo {
   /** DDEV worktree path (where `.ddev` lives), for collecting changed files; null
    *  on the non-DDEV path (08a falls back to ctx.workspacePath). */
   workspace: string | null;
+}
+
+type BrowserContext = Pick<StepContext, 'db' | 'taskId'>;
+
+/** Missing setup (including paths without 08a) still permits manual verification.
+ *  Only an explicit Skip rules out both the agent desktop and Gate 2's browser. */
+export async function browserChoice(ctx: BrowserContext) {
+  const envTemplate = await getTaskEnvTemplate(ctx.db, ctx.taskId);
+  const tools = runtimeToolsForTemplate(envTemplate);
+  const setup = tools.browserTesting
+    ? await loadPreviousStepOutput(ctx.db, ctx.taskId, '08a-browser-setup')
+    : null;
+  const output = setup?.output as { mode?: string; appUrl?: string | null } | null;
+  const skipBrowser = output?.mode === 'skip';
+  return {
+    envTemplate,
+    setup,
+    output,
+    browserTesting: tools.browserTesting && !skipBrowser,
+    ddev: tools.ddev,
+  };
+}
+
+/** A full-surface agent can request ddev_restart even on a pass without a browser.
+ *  The switch is live at CLI pickup, so keep the gate for a DDEV-capable template. */
+export async function agentRuntimeForAdmission(ctx: BrowserContext, browserPass = true) {
+  const choice = await browserChoice(ctx);
+  if (choice.ddev) return 'ddev';
+  return browserPass && choice.browserTesting ? 'if-serving' : null;
+}
+
+/** Refresh a saved flag before dispatch. A newer setting can turn it off, but a
+ *  pass admitted without a slot cannot turn it back on. */
+export async function prepareAgentBrowser(ctx: StepContext, detected: { browserTesting: boolean }) {
+  if (detected.browserTesting) {
+    detected.browserTesting =
+      ctx.runtimeAdmitted !== false && (await browserChoice(ctx)).browserTesting;
+  }
+  return detected.browserTesting;
 }
 
 export interface BrowserSetupUrls {

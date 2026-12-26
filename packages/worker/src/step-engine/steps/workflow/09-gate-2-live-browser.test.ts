@@ -146,6 +146,12 @@ describe('gate-2 live browser bring-up', () => {
     warn.mockClear();
   });
 
+  it('cannot start a browser enabled after admission skipped the slot', async () => {
+    await gate2VerifyApprovalStep.detect!({ ...(ctx as object), runtimeAdmitted: false } as never);
+    expect(m.ensureDdevWithProgress).not.toHaveBeenCalled();
+    expect(m.ensureAppRunnerStarted).not.toHaveBeenCalled();
+  });
+
   it('lets a cancel from the runner ensure out as that same cancel, whatever its message', async () => {
     const cancel = new TaskCancelledError('stopped from the task page');
     m.ensureDdevWithProgress.mockRejectedValueOnce(cancel);
