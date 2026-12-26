@@ -121,3 +121,31 @@ it('recovers a second repository in the same sweep when the first fails', async 
     f.fake.rows(schema.taskClaimParks).find((p) => p.id === second)?.resumeState,
   ).not.toHaveProperty('landingMove');
 });
+
+it('rotates a failing park behind untried pins of the same repository', async () => {
+  const f = await superseded('failed');
+  const [park] = f.fake.rows(schema.taskClaimParks);
+  f.fake.insert(schema.taskClaimParks, {
+    ...park,
+    id: 'ffffffff-ffff-ffff-ffff-ffffffffffff',
+    taskStepId: crypto.randomUUID(),
+    resumeState: {
+      ...(park!.resumeState as object),
+      landingMove: { base: 'main', before: f.landed, tip: f.tip },
+    },
+  });
+  f.handBack.mockClear().mockImplementation(async (_dir, before) => {
+    if (before === f.base) throw new Error('missing commit');
+  });
+  let now = 100;
+  const sweep = () => recoverSupersededLandings(f.db, { now: () => now });
+  await sweep();
+  expect(f.handBack).toHaveBeenCalledOnce();
+  now += 60_000;
+  await sweep();
+  const remaining = f.fake
+    .rows(schema.taskClaimParks)
+    .filter((p) => (p.resumeState as Record<string, unknown>).landingMove);
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0]?.resumeState).toMatchObject({ landingMove: { lastAttemptAt: 100 } });
+});

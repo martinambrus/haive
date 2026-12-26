@@ -180,7 +180,9 @@ NOTHING`), so a later write never changes the outcome.
   clears the pin on success and the waiter resumes once the base contains every landing.
   Proceed anyway is refused (`claim_park_recovering`) while the pin is set. Retry, Stop and
   cancel supersede the park and leave its pin in the journal. The worker retries these pins
-  at boot and every minute, even with claims off or the task ended. A new landing poll for
+  at boot and every minute, even with claims off or the task ended. It tries unattempted pins
+  first, then the oldest attempt, recording `landingMove.lastAttemptAt` on the park that
+  takes the repository cooldown before starting recovery. A new landing poll for
   the same task also checks them before it continues.
   A landing with no named commit keeps its waiters parked until Proceed anyway.
 - **Hooks:** every terminal transition asks for a release after its own transaction commits,

@@ -25,6 +25,8 @@ export const claimParkEnvelopeSchema = z
         base: z.string().refine(isBranchName),
         before: claimResumeSchema.shape.baseCommit.unwrap(),
         tip: claimResumeSchema.shape.baseCommit.unwrap(),
+        // Recovery orders parks by their last attempt in Unix milliseconds.
+        lastAttemptAt: z.number().int().nonnegative().optional(),
       })
       .strict()
       .optional(),

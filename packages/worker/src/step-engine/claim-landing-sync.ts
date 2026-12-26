@@ -404,8 +404,13 @@ export async function recoverSupersededLandings(
     .where(
       and(
         eq(parks.state, 'superseded'),
-        taskId ? eq(parks.waiterTaskId, taskId) : sql`${parks.resumeState} ? 'landingMove'`,
+        sql`${parks.resumeState} ? 'landingMove'`,
+        taskId ? eq(parks.waiterTaskId, taskId) : undefined,
       ),
+    )
+    .orderBy(
+      sql`${parks.resumeState} -> 'landingMove' -> 'lastAttemptAt' asc nulls first`,
+      parks.id,
     );
   let held = false;
   for (const park of rows) {
@@ -423,6 +428,24 @@ export async function recoverSupersededLandings(
         held = true;
         continue;
       }
+      // Record only the park that took the repository cooldown. Commit before
+      // recovery so even a failed hand-back moves it behind the other pins.
+      const matches = (journal: Record<string, unknown>) =>
+        and(eq(parks.id, park.id), eq(parks.state, 'superseded'), eq(parks.resumeState, journal));
+      const attempted = {
+        ...rest,
+        landingMove: { ...landingMove, lastAttemptAt: (options.now ?? Date.now)() },
+      };
+      const [stamped] = await db
+        .update(parks)
+        .set({ resumeState: attempted })
+        .where(matches(original))
+        .returning({ id: parks.id });
+      if (!stamped) {
+        held = true;
+        continue;
+      }
+      const target = matches(attempted);
       const repoPath = await loadRepositoryRoot(db, repositoryId);
       if (
         !repoPath ||
@@ -432,11 +455,6 @@ export async function recoverSupersededLandings(
         held = true;
         continue;
       }
-      const target = and(
-        eq(parks.id, park.id),
-        eq(parks.state, 'superseded'),
-        eq(parks.resumeState, original),
-      );
       const done = await withCheckoutMutation(db, repositoryId, task.userId, (owner) =>
         withPlanCheckoutAccess({ mode: 'mutation', owner }, () =>
           // A terminal task cannot claim a merge dir. Hold the dir lock through
