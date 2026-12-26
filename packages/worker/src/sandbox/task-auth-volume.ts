@@ -1,5 +1,7 @@
 import {
   CODEX_LOCK_WAIT_MS,
+  CODEX_LOGIN_BUSY,
+  CodexLoginBusyError,
   CODEX_MCP_FAILED,
   CODEX_RESEED_FAILED,
   lockedCodexMcpScript,
@@ -1871,6 +1873,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     codex &&
     (result.timedOut || (result.exitCode !== 0 && result.exitCode !== CODEX_MCP_FAILED))
   ) {
+    if (result.exitCode === CODEX_LOGIN_BUSY && !result.timedOut) throw new CodexLoginBusyError();
     if (result.exitCode === CODEX_RESEED_FAILED)
       throw new Error('Codex credential directory preparation failed after MCP');
     throw new Error('Codex credential mirror failed or MCP preparation was interrupted');

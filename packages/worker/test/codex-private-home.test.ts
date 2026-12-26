@@ -24,6 +24,7 @@ import { expandPrivateCopies, runInSandbox } from '../src/sandbox/sandbox-runner
 import {
   CODEX_RESEED_FAILED,
   codexCredentialScript,
+  codexLoginBusy,
   mirrorCodexCredentials,
   ensureCodexCredentials,
 } from '../src/sandbox/codex-credentials.js';
@@ -459,7 +460,7 @@ function login(seconds?: number) {
 
 // Run the helper exactly as sent to Docker, replacing the mount and the CLI only.
 // The stub probes the flock independently and writes through the same link as Codex.
-function dispatchFixture(initial?: string, behavior = 'rotate') {
+function dispatchFixture(initial?: string, behavior = 'rotate', taskId = 't984') {
   const root = fixture();
   const shared = join(root, '.haive-cred/auth.json');
   const mirrored = join(root, 'auth.json');
@@ -498,7 +499,7 @@ esac
   writeFileSync(
     join(root, 'clock.cjs'),
     `
-let time = ${now}000;
+let time = ${now}000 + Number(process.env.OFFSET);
 Date.now = () => time;
 global.setTimeout = (cb, ms) => {
   require('node:fs').appendFileSync(process.env.ROOT+'/calls','wait '+ms+'\\n');
@@ -510,6 +511,10 @@ global.setTimeout = (cb, ms) => {
   // Match the agent uid even in a root-run worker test container.
   if (process.getuid?.() === 0)
     expect(spawnSync('chown', ['-R', '1000:1000', root]).status).toBe(0);
+  let offset = 0;
+  let hold: (() => Promise<void>) | undefined;
+  let loseMirror = false;
+  const verdicts: string[] = [];
   let starts = 0;
   let checks = 0;
   const docker = {
@@ -518,6 +523,7 @@ global.setTimeout = (cb, ms) => {
       const ok = { exitCode: 0, timedOut: false, stdout: '', stderr: '', durationMs: 0 };
       if (opts.user === 'node') {
         starts++;
+        await hold?.();
         if (initial && behavior === 'rotate')
           atStart.push(
             readFileSync(shared, 'utf8') === fresh && readFileSync(mirrored, 'utf8') === fresh,
@@ -525,6 +531,7 @@ global.setTimeout = (cb, ms) => {
         return ok;
       }
       const target = opts.mounts![0]!.target;
+      if (loseMirror && opts.image !== 'test-image') return { ...ok, exitCode: 125 };
       if (opts.image === 'test-image' && target === '/auth') {
         checks++;
         expect(opts.timeoutMs).toBeGreaterThanOrEqual(300_000);
@@ -540,6 +547,7 @@ global.setTimeout = (cb, ms) => {
           PATH: `${root}/bin:${process.env.PATH}`,
           ROOT: root,
           BEHAVIOR: behavior,
+          OFFSET: String(offset),
           TMPDIR: root,
           NODE_OPTIONS: '--require=' + join(root, 'clock.cjs'),
         },
@@ -549,16 +557,19 @@ global.setTimeout = (cb, ms) => {
           (err) => ({ ...ok, exitCode: err.code, stdout: err.stdout, stderr: err.stderr }),
         )
         .then((result) => {
-          expect(result.stdout).toBe('');
+          if (target === '/auth' && (opts.image === 'test-image' || opts.pull === 'never')) {
+            verdicts.push(result.stdout.trim());
+            expect(result.stdout.trim()).toMatch(/^(?:(?:skip|refreshed|wait)(?: -?\d+)?)?$/);
+          } else expect(result.stdout).toBe('');
           if (target === '/auth') expect(result.stderr).toBe('');
           return result;
         });
     },
   } as unknown as DockerRunner;
-  const dispatch = (cli: 'codex' | 'gemini' = 'codex') =>
+  const dispatch = (cli: 'codex' | 'gemini' = 'codex', timeoutMs?: number) =>
     runInSandbox(
-      { command: cli, args: [] },
-      { image: 'test-image', docker, extraMounts: resolveTaskAuthMounts(cli, 't984') },
+      { command: cli, args: [], timeoutMs },
+      { image: 'test-image', docker, extraMounts: resolveTaskAuthMounts(cli, taskId) },
     );
   return {
     root,
@@ -568,6 +579,16 @@ global.setTimeout = (cb, ms) => {
     fresh,
     docker,
     dispatch,
+    verdicts,
+    advance: (ms: number) => {
+      offset += ms;
+    },
+    dropMirror: () => {
+      loseMirror = true;
+    },
+    hold: (fn?: () => Promise<void>) => {
+      hold = fn;
+    },
     counts: () => ({ starts, checks, calls: readFileSync(join(root, 'calls'), 'utf8') }),
   };
 }
@@ -665,5 +686,136 @@ exec /bin/cp "$@"
     expect(diagnostics.failedNames).toEqual(['fixture']);
     expect(f.counts().calls).toBe('mcp add\n');
     expect(readFileSync(f.shared, 'utf8') === f.fresh).toBe(true);
+  });
+});
+
+describe('T984 Codex login admission', () => {
+  async function withActive(f: ReturnType<typeof dispatchFixture>, check: () => Promise<void>) {
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    f.hold(async () => {
+      started.resolve();
+      await finish.promise;
+    });
+    const first = f.dispatch('codex', 900_000);
+    try {
+      await Promise.race([started.promise, first]);
+      f.hold();
+      await check();
+    } finally {
+      finish.resolve();
+      await first;
+    }
+  }
+
+  it('admits a lone near run, holds its sibling before renewal, then allows the next pickup', async () => {
+    const f = dispatchFixture(login(600));
+    await withActive(f, async () => {
+      await expect(f.dispatch('codex', 500_000)).rejects.toMatchObject({
+        name: 'CodexLoginBusyError',
+      });
+      expect(f.verdicts).toEqual(['skip 600', 'wait 600']);
+      f.advance(550_000);
+      await expect(f.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+      expect(f.counts()).toMatchObject({ starts: 1, calls: '' });
+    });
+    await f.dispatch();
+    expect(f.counts()).toMatchObject({ starts: 2, calls: 'mcp list\n' });
+  });
+
+  it('rechecks the exact overlap boundary at pickup and skips an unsafe wait to refresh', async () => {
+    const f = dispatchFixture(login(600));
+    const busy = (timeoutMs?: number) => codexLoginBusy('t984', timeoutMs, f.docker);
+    await withActive(f, async () => {
+      f.advance(360_000);
+      expect(await busy()).toBe(false);
+      expect(await busy(120_001)).toBe(true);
+      await f.dispatch();
+      expect(f.counts()).toMatchObject({ starts: 2, calls: '' });
+      f.advance(1);
+      expect(await busy()).toBe(true);
+    });
+    expect(await busy()).toBe(false);
+  });
+
+  it('uses the incoming timeout, permits other volumes and rechecks after in-run rotation', async () => {
+    const f = dispatchFixture(login(600));
+    const other = dispatchFixture(login(600), 'rotate', 'another-task');
+    await withActive(f, async () => {
+      await f.dispatch('codex', 300_000);
+      await other.dispatch('codex', 900_000);
+      expect(other.counts().starts).toBe(1);
+      writeFileSync(f.shared, f.fresh);
+      await f.dispatch('codex', 900_000);
+      expect(f.counts().starts).toBe(3);
+    });
+  });
+
+  it('admits exactly one simultaneous near start under the real flock', async () => {
+    const f = dispatchFixture(login(600));
+    const both = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    f.hold(async () => {
+      if (f.counts().starts === 2) both.resolve();
+      await finish.promise;
+    });
+    const pickups = [f.dispatch('codex', 900_000), f.dispatch('codex', 900_000)];
+    await Promise.race([both.promise, ...pickups]).catch(() => {});
+    finish.resolve();
+    const results = await Promise.allSettled(pickups);
+    expect(f.counts().starts).toBe(1);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results).toContainEqual(
+      expect.objectContaining({
+        status: 'rejected',
+        reason: expect.objectContaining({ name: 'CodexLoginBusyError' }),
+      }),
+    );
+  });
+
+  it('bounds a lost end mirror by the holder budget even when the next run is longer', async () => {
+    const f = dispatchFixture(login(600));
+    f.dropMirror();
+    await f.dispatch('codex', 120_000);
+    await expect(f.dispatch('codex', 900_000)).rejects.toMatchObject({
+      name: 'CodexLoginBusyError',
+    });
+    f.advance(181_000);
+    await f.dispatch('codex', 900_000);
+    expect(f.counts().starts).toBe(2);
+  });
+
+  it('stops MCP if it cannot read expiry beside a live run', async () => {
+    const f = dispatchFixture(login(600));
+    await withActive(f, async () => {
+      writeFileSync(join(f.root, 'bin/node'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      await expect(
+        mergeCliMcpIntoTaskVolume(
+          't984-mcp-check-failure',
+          'codex',
+          'test-image',
+          [{ name: 'fixture', command: 'node', args: [] }],
+          f.docker,
+        ),
+      ).rejects.toThrow('credential mirror failed');
+      expect(f.counts().calls).toBe('');
+    });
+  });
+
+  it('never spends a due token in MCP preparation beside the active run', async () => {
+    const f = dispatchFixture(login(600));
+    await withActive(f, async () => {
+      f.advance(550_000);
+      await expect(
+        mergeCliMcpIntoTaskVolume(
+          't984-busy',
+          'codex',
+          'test-image',
+          [{ name: 'fixture', command: 'node', args: [] }],
+          f.docker,
+        ),
+      ).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+      expect(f.counts().calls).toBe('');
+    });
   });
 });

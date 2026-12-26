@@ -55,8 +55,14 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   refreshed a due token. The trigger was `exp` (60 s before and after expiry, never with 600 s,
   2 hours or 10 days left). Even epoch zero for `last_refresh` did nothing. Neither `login status`
   nor `mcp remove` refreshed. An exclusive flock on `auth.lock` or `auth.json.lock` delayed only
-  the file write. Codex still sent the request. If a token expires while two runs are already
-  active, both can still spend it because Codex ignores those locks and cannot refresh early.
+  the file write. Codex still sent the request. When the token expires before a run's hard
+  timeout plus two minutes (launch overhead and the 60 s refresh window), that run waits for
+  any other Codex agent on the same task volume to finish. Near expiry this costs parallelism.
+  A task's Codex runs go one at a time. The job releases its slot and checks every 30 s, so
+  a fresh token can also end the wait. A shorter run that can finish before renewal may start
+  alongside another agent without waiting to refresh. The helper checks and records each start
+  under the volume lock. The end mirror removes its marker, which also expires after the run's
+  timeout plus one minute in case the worker dies.
 - **Root-side `codex mcp add`.** MEASURED: it refreshes an expiring token. So the MCP registration first
   mirrors a newer shared token into the root (a failed mirror fails preparation rather than send a spent
   refresh token), and ensure reseeds after it, before any agent container starts.

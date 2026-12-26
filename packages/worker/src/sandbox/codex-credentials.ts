@@ -1,5 +1,10 @@
 import { logger } from '@haive/shared';
-import { defaultDockerRunner, type DockerRunner, type DockerRunOpts } from './docker-runner.js';
+import {
+  DEFAULT_RUN_TIMEOUT_MS,
+  defaultDockerRunner,
+  type DockerRunner,
+  type DockerRunOpts,
+} from './docker-runner.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { shellQuote } from './shell-quote.js';
 
@@ -63,15 +68,30 @@ if [ ! -e "$root/auth.json" ] || [ "$tmp" -nt "$root/auth.json" ]; then
 fi
 `;
 
+// docker create, network connect and teardown have separate budgets. Codex
+// itself can rotate 60 s *before* exp, so include both in the overlap test.
+const LAUNCH_ALLOWANCE_MS = 60_000;
+export const CODEX_LOGIN_BUSY = 93;
+export class CodexLoginBusyError extends Error {
+  constructor() {
+    super('Another Codex run is using this login near renewal');
+    this.name = 'CodexLoginBusyError';
+  }
+}
+
 // Codex can exit successfully without refreshing. Check the persisted access
 // token inside the helper, keeping even parse errors and CLI diagnostics private.
-const refresh = `
+function credentialDecision(checkOnly: boolean, timeoutMs: number, claim = ''): string {
+  return `
 regular_or_absent "$cred/auth.json" || exit 91
-[ -f "$cred/auth.json" ] || exit 0
-verdict=$(node - "$cred" <<'NODE'
+verdict=skip
+if [ -f "$cred/auth.json" ]; then
+verdict=$(node - "$cred" "$root" ${shellQuote(claim)} ${shellQuote(String(timeoutMs))} <<'NODE'
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
-const cred = process.argv[2];
+const [cred, root, claim, budget] = process.argv.slice(2);
+const checkOnly = ${checkOnly};
+const lifetime = Number(budget) + ${LAUNCH_ALLOWANCE_MS};
 const file = cred + '/auth.json';
 const dueMs = 60_000;
 
@@ -87,9 +107,25 @@ function expiry() {
       const parts = token.split('.');
       if (parts.length !== 3 || !parts.every(part => /^[A-Za-z0-9_-]+$/.test(part))) return null;
       const exp = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))?.exp;
-      return Number.isFinite(exp) ? exp * 1000 : null;
+      return Number.isFinite(exp) && Number.isSafeInteger(Math.floor(exp * 1000)) ? exp * 1000 : null;
     } catch { return null; }
   } finally { fs.closeSync(fd); }
+}
+
+// The agent sees the root read-only. A worker death may lose the mirror,
+// so put the deadline in the name and never read the marker's contents.
+function hasActiveRun() {
+  let active = false;
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const name = entry.name;
+    const match = /^[.]haive-codex-run-[a-f0-9-]{36}-([0-9]+)$/.exec(name);
+    if (!match) continue;
+    const deadline = Number(match[1]);
+    if (Number.isSafeInteger(deadline) && deadline > Date.now()) active = true;
+    else fs.unlinkSync(root + '/' + name);
+  }
+  return active;
 }
 
 async function refresh() {
@@ -98,15 +134,22 @@ async function refresh() {
     process.setgid(1000);
     process.setuid(1000);
   }
+  if (!Number.isSafeInteger(lifetime) || lifetime < 0) throw Error();
   const exp = expiry();
-  if (exp === null || exp - Date.now() > 300_000) return 'skip';
+  if (exp === null) return { action: 'skip' };
+  const active = hasActiveRun();
+  const remaining = exp - Date.now();
+  const seconds = Math.floor(remaining / 1000);
+  if (active && remaining < lifetime + dueMs) return { action: 'wait', seconds };
+  // A short, safe sibling must not wait into an active agent's refresh window.
+  if (checkOnly || active || remaining > 300_000) return { action: 'skip', seconds };
   const dueAt = exp - dueMs;
   if (dueAt > Date.now()) {
     while (dueAt > Date.now()) await new Promise(resolve => setTimeout(resolve, dueAt - Date.now()));
     // An already running agent does not take our lock and may have refreshed.
     const current = expiry();
     if (current === null) process.exit(91);
-    if (current - Date.now() > dueMs) return 'refreshed';
+    if (current - Date.now() > dueMs) return { action: 'refreshed', seconds };
   }
   const home = fs.mkdtempSync(require('node:os').tmpdir() + '/codex-refresh-');
   try {
@@ -123,23 +166,74 @@ async function refresh() {
     if (result.error || result.status !== 0) throw Error();
     const next = expiry();
     if (next === null || next === exp || next - Date.now() <= dueMs) throw Error();
-    return 'refreshed';
+    return { action: 'refreshed', seconds };
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 }
-refresh().then(verdict => process.stdout.write(verdict)).catch(() => { process.exitCode = 1; });
+refresh().then(({ action, seconds }) => {
+  // Still under fd 9. Even a far run counts if a longer sibling arrives.
+  if (claim && seconds !== undefined && action !== 'wait') {
+    fs.writeFileSync(root + '/.haive-codex-run-' + claim + '-' + (Date.now() + lifetime),
+      '', { flag: 'wx' });
+  }
+  process.stdout.write(seconds === undefined ? action : action + ' ' + seconds);
+}).catch(() => { process.exitCode = 1; });
 NODE
-)
-[ "$verdict" != skip ] || exit 0
-[ "$verdict" = refreshed ] || exit 1
+) || exit 91
+fi
 `;
+}
 
 export function codexCredentialScript(
-  mode: 'ensure' | 'mirror' | 'refresh',
+  mode: 'ensure' | 'mirror' | 'refresh' | 'check',
   root = '/auth',
+  timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
+  claim = '',
 ): string {
-  const body = { ensure: seed, mirror, refresh: refresh + mirror };
-  const quiet = mode === 'refresh' ? 'exec >/dev/null 2>&1\n' : '';
-  return quiet + lockCredentials(root) + body[mode];
+  if (claim && !/^[a-f0-9-]{36}$/.test(claim)) throw new Error('Invalid Codex run id');
+  const lock = lockCredentials(root);
+  if (mode === 'ensure') return lock + seed;
+  if (mode === 'mirror') {
+    const release = claim ? `rm -f -- "$root"/.haive-codex-run-${shellQuote(claim)}-*\n` : '';
+    return lock + release + mirror;
+  }
+  const decision =
+    'exec 2>/dev/null\n' +
+    lock +
+    credentialDecision(mode === 'check', timeoutMs, claim) +
+    `printf '%s' "$verdict"\n`;
+  if (mode === 'check') return decision;
+  return (
+    decision +
+    `case "$verdict" in
+  "wait "*) exit ${CODEX_LOGIN_BUSY} ;;
+  "refreshed "*) ;;
+  skip|"skip "*) exit 0 ;;
+  *) exit 91 ;;
+esac
+` +
+    mirror
+  );
+}
+
+export async function codexLoginBusy(
+  volume: string,
+  timeoutMs: number | undefined,
+  runner: DockerRunner = defaultDockerRunner,
+): Promise<boolean> {
+  // A pickup can precede volume creation or repair. The check in the actual
+  // launch helper below remains authoritative even if this hint is unavailable.
+  if (!(await runner.volumeExists(volume))) return false;
+  const result = await runner.run({
+    image: process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
+    entrypoint: '',
+    user: 'root',
+    network: 'none',
+    pull: 'never',
+    cmd: ['sh', '-c', codexCredentialScript('check', '/auth', timeoutMs)],
+    mounts: [{ source: volume, target: '/auth', readOnly: false }],
+    timeoutMs: CODEX_LOCK_WAIT_MS,
+  });
+  return result.exitCode === 0 && result.stdout.startsWith('wait ');
 }
 
 // Reserve a distinct result for a best-effort MCP failure. Any other nonzero
@@ -159,7 +253,18 @@ export function lockedCodexMcpScript(root: string, commands: string): string {
 (
 ${mirror}
 )
+# Only an active agent can race an MCP add under this lock. The helper's
+# one-minute command budget plus the refresh window bounds this check.
+verdict=skip
+for marker in "$root"/.haive-codex-run-*; do
+  [ ! -L "$marker" ] && [ -f "$marker" ] || continue
+  {
+    ${credentialDecision(true, 0)}
+  } 2>/dev/null
+  break
+done
 trap - EXIT
+case "$verdict" in "wait "*) exit ${CODEX_LOGIN_BUSY} ;; esac
 set +e
 (
 ${commands}
@@ -180,17 +285,20 @@ export async function refreshCodexCredentials(
   volume: string,
   runner: DockerRunner,
   options: Pick<DockerRunOpts, 'image' | 'network' | 'env'>,
+  timeoutMs: number | undefined,
+  claim: string,
 ): Promise<void> {
   const result = await runner
     .run({
       ...options,
       entrypoint: '',
       user: 'root',
-      cmd: ['sh', '-c', codexCredentialScript('refresh')],
+      cmd: ['sh', '-c', codexCredentialScript('refresh', '/auth', timeoutMs, claim)],
       mounts: [{ source: volume, target: '/auth', readOnly: false }],
       timeoutMs: CODEX_LOCK_WAIT_MS,
     })
     .catch(() => null);
+  if (result?.exitCode === CODEX_LOGIN_BUSY && !result.timedOut) throw new CodexLoginBusyError();
   if (!result || result.exitCode !== 0 || result.timedOut) {
     log.warn(
       { volume, exitCode: result?.exitCode, timedOut: result?.timedOut },
@@ -226,13 +334,14 @@ export async function ensureCodexCredentials(volume: string, runner: DockerRunne
 export async function mirrorCodexCredentials(
   volume: string,
   runner: DockerRunner = defaultDockerRunner,
+  claim?: string,
 ): Promise<boolean | 'structural'> {
   try {
     const result = await runner.run({
       image: process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
       entrypoint: '',
       user: 'root',
-      cmd: ['sh', '-c', codexCredentialScript('mirror')],
+      cmd: ['sh', '-c', codexCredentialScript('mirror', '/auth', undefined, claim)],
       mounts: [{ source: volume, target: '/auth', readOnly: false }],
       timeoutMs: CODEX_LOCK_WAIT_MS + 30_000,
     });

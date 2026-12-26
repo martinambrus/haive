@@ -330,6 +330,7 @@ export async function runInSandbox(
 
   const policy = options.networkPolicy ?? null;
 
+  let codexClaim: string | undefined;
   let wrapperId: string | null = null;
   let wrapperWorkerPath: string | null = null;
   let resolvedCommand = spec.command;
@@ -494,11 +495,18 @@ export async function runInSandbox(
     // Check each actual start, after slow setup and before the final cancellation poll.
     for (const mount of options.extraMounts ?? []) {
       if (mount.codexSharedCredentials && mount.privateCopy) {
-        await refreshCodexCredentials(mount.source, runner, {
-          image,
-          network,
-          env: mergeProxyEnv(undefined, gateway, null, []),
-        });
+        codexClaim = randomUUID();
+        await refreshCodexCredentials(
+          mount.source,
+          runner,
+          {
+            image,
+            network,
+            env: mergeProxyEnv(undefined, gateway, null, []),
+          },
+          spec.timeoutMs,
+          codexClaim,
+        );
       }
     }
 
@@ -596,7 +604,7 @@ export async function runInSandbox(
         const docker = options.docker ?? defaultDockerRunner;
         try {
           if (await docker.volumeExists(mount.source, { throwOnFailure: true }))
-            await mirrorCodexCredentials(mount.source, docker);
+            await mirrorCodexCredentials(mount.source, docker, codexClaim);
         } catch (err) {
           log.warn({ err, volume: mount.source }, 'failed to inspect Codex volume before mirror');
         }

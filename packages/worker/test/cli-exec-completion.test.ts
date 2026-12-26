@@ -1495,3 +1495,23 @@ describe('a run whose secrets or git identity cannot load', () => {
     expect(stubs.resumeStepIfLinked).toHaveBeenCalledExactlyOnceWith(job, false, 'sandbox died');
   });
 });
+
+it('a late Codex admission loss requeues the same mining run without failing it', async () => {
+  const { CodexLoginBusyError } = await import('../src/sandbox/codex-credentials.js');
+  const { DelayedError } = await import('bullmq');
+  const { db, writes } = fakeDb({});
+  const job = { id: 'late', moveToDelayed: vi.fn(async () => {}) };
+  stubs.executeByKind.mockRejectedValue(new CodexLoginBusyError());
+  await expect(handleCliExecJob(db, base, undefined, { job, token: 'tok' })).rejects.toBeInstanceOf(
+    DelayedError,
+  );
+  expect(job.moveToDelayed).toHaveBeenCalledOnce();
+  expect(
+    runWrites(writes).some(({ set }) => set.startedAt === null && set.timeoutMs === null),
+  ).toBe(true);
+  expect(miningWrites(writes).at(-1)?.set).toMatchObject({ status: 'pending', startedAt: null });
+  expect(runWrites(writes).some(({ set }) => 'endedAt' in set)).toBe(false);
+  expect(stubs.publishCliExit).not.toHaveBeenCalled();
+  expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
+  expect(stubs.markCliParkBegin).toHaveBeenCalledOnce();
+});

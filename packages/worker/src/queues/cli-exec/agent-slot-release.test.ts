@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DelayedError } from 'bullmq';
-import { CLI_EXEC_JOB_NAMES } from '@haive/shared';
+import { CLI_EXEC_JOB_NAMES, cliAuthTaskVolumeName } from '@haive/shared';
 
 const pool = new Map<string, string>();
 const fakeRedis = {
@@ -24,6 +24,11 @@ let processor!: (job: unknown, token?: string) => Promise<unknown>;
 const findInvocation = vi.fn();
 const update = vi.fn();
 const holderReserve = vi.fn();
+const writes = vi.fn();
+vi.mock('../../repo/scratch-workspace.js', async (original) => ({
+  ...(await original<object>()),
+  cleanupTaskScratchWorkspace: async () => {},
+}));
 
 vi.mock('bullmq', async (importOriginal) => ({
   ...(await importOriginal<typeof import('bullmq')>()),
@@ -43,8 +48,17 @@ vi.mock('../../db.js', () => ({
   getDb: () => ({
     query: {
       cliInvocations: { findFirst: findInvocation },
+      tasks: { findFirst: async () => undefined },
     },
-    update,
+    update: (...args: unknown[]) => {
+      update(...args);
+      return {
+        set: (patch: unknown) => {
+          writes(patch);
+          return { where: () => ({ returning: async () => [] }) };
+        },
+      };
+    },
     select: () => ({ from: () => ({ where: async () => [{ n: 0 }] }) }),
   }),
 }));
@@ -258,4 +272,53 @@ it('releases the acquired lane when budget admission defers a summary', async ()
     processor({ ...invokeJob, data: { ...invokeJob.data, purpose: 'step_summary' } }, 'tok'),
   ).rejects.toBeInstanceOf(DelayedError);
   expect(invokeFields()).toEqual([]);
+});
+
+it('defers a near Codex pickup for 30 s before starting and releases the lane', async () => {
+  const { defaultDockerRunner } = await import('../../sandbox/docker-runner.js');
+  const exists = vi.spyOn(defaultDockerRunner, 'volumeExists').mockResolvedValue(true);
+  const run = vi.spyOn(defaultDockerRunner, 'run').mockResolvedValue({
+    exitCode: 0,
+    stdout: 'wait 600\n',
+    stderr: '',
+    durationMs: 1,
+    timedOut: false,
+  });
+  const taskId = '12345678-abcd-0000-0000-000000000000';
+  const data = {
+    ...invokeJob.data,
+    taskId,
+    cliProviderId: 'other-provider-row',
+    timeoutMs: 900_000,
+    spec: {},
+  };
+  const job = { ...invokeJob, data, moveToDelayed: vi.fn(async () => undefined) };
+  findInvocation.mockResolvedValue({
+    id: data.invocationId,
+    cliProvider: { name: 'codex' },
+    task: { status: 'running', budgetParkedAt: null },
+  });
+  writes.mockClear();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    await expect(processor(job, 'tok')).rejects.toBeInstanceOf(DelayedError);
+    expect(job.moveToDelayed).toHaveBeenCalledWith(Date.now() + 30_000, 'tok');
+    expect(invokeFields()).toEqual([]);
+    expect(writes.mock.calls).toEqual([
+      [
+        {
+          statusMessage: expect.stringMatching(/another Codex run.*task.*finish.*login.*renew/i),
+        },
+      ],
+    ]);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]?.[0]).toMatchObject({
+      user: 'root',
+      mounts: [{ source: cliAuthTaskVolumeName(taskId, 'codex', 0) }],
+    });
+  } finally {
+    vi.useRealTimers();
+    exists.mockRestore();
+    run.mockRestore();
+  }
 });

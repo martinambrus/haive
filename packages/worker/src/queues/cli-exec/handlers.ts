@@ -45,6 +45,7 @@ import {
   secretsService,
   createRedisConnection,
   getCliProviderMetadata,
+  cliAuthTaskVolumeName,
   resolveCliAuthUserVolumeName,
   lockLoginSet,
   type AuthMode,
@@ -118,7 +119,8 @@ import {
 import { unknownRequestUsage } from '../../cli-executor/request-usage.js';
 import { reserveAgentSlot, type AgentSlot } from './agent-lease.js';
 import { STATIC_PARALLEL_AGENTS, currentAgentCap, publishAgentCap } from './agent-pool-cap.js';
-import { enforceRuntimeHolderReserve } from './agent-reserve.js';
+import { codexLoginBusy, CodexLoginBusyError } from '../../sandbox/codex-credentials.js';
+import { enforceRuntimeHolderReserve, markWaiting } from './agent-reserve.js';
 import { deferJob, retryJobWrite } from './defer-job.js';
 import { executeByKind, interpretCliFailure } from './exec-core.js';
 import { CLI_RUNNER_WAIT_HEADLINE } from './failure-class.js';
@@ -293,6 +295,25 @@ export async function handleCliExecJob(
   }
 }
 
+const CODEX_LOGIN_RETRY_MS = 30_000;
+
+async function deferCodexLogin(
+  db: Database,
+  payload: CliExecJobPayload,
+  queue?: BudgetJob,
+): Promise<never> {
+  if (!queue?.token) throw new CodexLoginBusyError();
+  await markWaiting(
+    db,
+    payload.invocationId,
+    'Waiting for another Codex run of this task to finish because the login is about to renew.',
+  ).catch((err: unknown) => {
+    log.warn({ err, invocationId: payload.invocationId }, 'Codex wait status update failed');
+  });
+  await deferJob(queue.job, CODEX_LOGIN_RETRY_MS, queue.token);
+  throw new DelayedError();
+}
+
 async function readCliInvocation(db: Database, invocationId: string) {
   const row = await db.query.cliInvocations.findFirst({
     where: eq(schema.cliInvocations.id, invocationId),
@@ -308,7 +329,10 @@ async function readCliInvocation(db: Database, invocationId: string) {
       errorMessage: true,
       tokenUsage: true,
     },
-    with: { task: { columns: { ...taskBudgetColumns, deadAt: true, orchestrationEpoch: true } } },
+    with: {
+      task: { columns: { ...taskBudgetColumns, deadAt: true, orchestrationEpoch: true } },
+      cliProvider: { columns: { name: true } },
+    },
   });
   if (!row) {
     log.warn({ invocationId }, 'cli invocation row missing');
@@ -496,6 +520,14 @@ async function runCliExecJob(
   await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, row.task, budgetJob);
 
   if (
+    row.cliProvider?.name === 'codex' &&
+    !row.startedAt &&
+    (await codexLoginBusy(cliAuthTaskVolumeName(payload.taskId, 'codex', 0), payload.timeoutMs))
+  ) {
+    return deferCodexLogin(db, payload, budgetJob);
+  }
+
+  if (
     needsRuntime(payload, row.task.status) &&
     (await owedDatabaseRestore(db, payload.taskId)) !== undefined
   ) {
@@ -535,6 +567,7 @@ async function runCliExecJob(
   const houseRules = houseRulesOf(payload.spec);
   // Also covers jobs queued before dispatch-side assignment recording was deployed.
   const assignedAgentIds = assignedAgentIdsOf(payload.spec);
+  const preparationStartedAt = new Date();
   const [started] = await db
     .update(schema.cliInvocations)
     // Run truly begins here. Overwrite any waiting copy a gate wrote while this was held
@@ -542,7 +575,7 @@ async function runCliExecJob(
     // blue status banner shows "Waiting for AI analysis…" instead of the stale queued
     // message; the statusUpdater later refines it to the actual tool/activity.
     .set({
-      startedAt: new Date(),
+      startedAt: preparationStartedAt,
       statusMessage: STATUS_DEFAULT_MESSAGE,
       assignedAgentIds,
       ...(agentRules ? { agentRules } : {}),
@@ -720,6 +753,35 @@ async function runCliExecJob(
       requestUsage: result.requestUsage ?? unknownRequestUsage(),
     };
   } catch (err) {
+    if (err instanceof CodexLoginBusyError) {
+      // A sibling won during preparation, or the token aged into range. Undo
+      // only this pickup, never a later delivery, a Stop or a Retry.
+      const queued = await db.transaction(async (tx) => {
+        const [reset] = await tx
+          .update(schema.cliInvocations)
+          .set({ startedAt: null, timeoutMs: null })
+          .where(
+            and(
+              eq(schema.cliInvocations.id, row.id),
+              eq(schema.cliInvocations.startedAt, preparationStartedAt),
+              isNull(schema.cliInvocations.endedAt),
+              isNull(schema.cliInvocations.supersededAt),
+            ),
+          )
+          .returning({ id: schema.cliInvocations.id });
+        if (!reset) return false;
+        if (payload.agentMiningId) {
+          await tx
+            .update(schema.taskStepAgentMinings)
+            .set({ status: 'pending', startedAt: null, updatedAt: new Date() })
+            .where(ownMiningRow(payload.agentMiningId, row.id));
+        }
+        if (payload.taskStepId) await markCliParkBegin(tx, payload.taskStepId);
+        return true;
+      });
+      if (queued) return deferCodexLogin(db, payload, budgetJob);
+      return;
+    }
     // A failed load is recorded only on the job's known last attempt; else it goes back unrecorded.
     const job = budgetJob?.job as Partial<Pick<Job, 'attemptsMade' | 'opts'>> | undefined;
     const attempts = job?.opts?.attempts;
