@@ -29,7 +29,12 @@ vi.mock('../../guidance-context.js', async (importOriginal) => ({
 import { ConfigUnavailableError, CONFIG_KEYS, configService } from '@haive/shared';
 import { MiningWaveError } from '../../step-definition.js';
 import type { AgentMiningResult, StepContext } from '../../step-definition.js';
-import { adversarialQaStep } from './08d-adversarial-qa.js';
+import {
+  ADVERSARIES,
+  adversarialQaStep,
+  buildAdversaryPrompt,
+  buildVerifyPrompt,
+} from './08d-adversarial-qa.js';
 
 const ctx = {
   logger: { info: () => {}, warn: () => {}, debug: () => {} },
@@ -71,6 +76,24 @@ const apply = (detected: Record<string, unknown>, results: AgentMiningResult[]) 
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+it('tells both QA waves about the logged-out session without an app URL', async () => {
+  // Interactive DDEV skips the MCP tester and has no 01a app boot URL.
+  vi.spyOn(configService, 'getNumber').mockResolvedValue(1);
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+  const detected = await adversarialQaStep.detect!(ctx);
+  expect(detected.appUrl).toBeNull();
+  expect(detected.appLogin).toBeNull();
+
+  const group = { key: 'admin', findings: [{ ...BLOCKER, severity: 'critical' as const }] };
+  for (const prompt of [
+    buildAdversaryPrompt(ADVERSARIES[0]!, detected),
+    buildVerifyPrompt(detected, group, null),
+  ]) {
+    expect(prompt).toContain('UNAUTHENTICATED SESSION');
+    expect(prompt).toContain('LIMIT ON YOUR COVERAGE');
+  }
 });
 
 describe('08d resolves its verification settings in detect', () => {

@@ -771,6 +771,13 @@ export function verifierTitle(
   return `${head}: [${worst.severity}] ${group.findings.length} findings @ ${cause}`;
 }
 
+// Interactive DDEV has no recorded app URL. The dispatcher supplies reachability separately.
+function sessionPromptLines(d: AdversarialDetect): string[] {
+  return appAuthPromptLines(d.appLogin ?? { attempted: false, ok: false, reason: '' }).map(
+    neutralisePersonaMarkers,
+  );
+}
+
 export function buildVerifyPrompt(
   d: AdversarialDetect,
   group: FindingGroup,
@@ -817,11 +824,7 @@ export function buildVerifyPrompt(
       ])
       .map(neutralisePersonaMarkers),
     // Address and reachability come from the dispatcher's reach block; see buildAdversaryPrompt.
-    ...(d.appUrl
-      ? appAuthPromptLines(d.appLogin ?? { attempted: false, ok: false, reason: '' }).map(
-          neutralisePersonaMarkers,
-        )
-      : []),
+    ...sessionPromptLines(d),
     '',
     'Do NOT edit code and do NOT run git.',
     ...SEARCH_LADDER,
@@ -894,11 +897,7 @@ export function buildAdversaryPrompt(a: AdversaryDef, d: AdversarialDetect): str
     // dispatcher prepends to every prompt. Repeating the URL here would restate it without
     // the method, which is the shape that had agents reaching for a curl the sandbox could
     // not make. The login state is not in that block, so it stays.
-    ...(d.appUrl
-      ? appAuthPromptLines(d.appLogin ?? { attempted: false, ok: false, reason: '' }).map(
-          neutralisePersonaMarkers,
-        )
-      : []),
+    ...sessionPromptLines(d),
     d.debtBlock ? `\n${fencedDebtBlock(d.debtBlock)}` : '',
     'Do NOT edit code and do NOT run git.',
     ...SEARCH_LADDER,
