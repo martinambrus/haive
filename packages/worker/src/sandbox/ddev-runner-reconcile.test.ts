@@ -28,7 +28,13 @@ vi.mock('../repo/database-restore.js', () => ({
     h.owed = snapshot;
     h.started = true;
   },
-  recordDatabaseProbeMiss: async () => {},
+  recordDatabaseProbeMiss: async (_db: unknown, taskId: string, snapshot: string) => {
+    expect(taskId).toBe(task);
+    expect(snapshot).toBe(h.owed);
+    h.owed = undefined;
+    h.started = false;
+    h.probeOnly = false;
+  },
   pendingDatabaseRestore: async () =>
     h.owed === undefined
       ? undefined
@@ -900,7 +906,7 @@ it.each(['0', '4'])(
 );
 
 it.each([false, true])(
-  'keeps four tables owed after a restore died with the runner (probeOnly %s)',
+  'keeps only a real restore owed after the runner died with four tables (probeOnly %s)',
   async (probeOnly) => {
     exitedRunner();
     h.started = true;
@@ -913,7 +919,7 @@ it.each([false, true])(
     expect(h.settle).not.toHaveBeenCalled();
     expect(ran('ddev snapshot restore')).toBe(false);
     expect(h.started).toBe(false);
-    expect(h.owed).toBe(probeOnly ? null : 'saved');
+    expect(h.owed).toBe(probeOnly ? undefined : 'saved');
   },
 );
 

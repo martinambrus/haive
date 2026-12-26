@@ -2522,8 +2522,10 @@ async function resumeDdevRunner(
     // after restart would not prove the import finished.
     const db = getDb();
     const pending = await pendingDatabaseRestore(db, taskId);
-    if (pending?.started)
-      await oweDatabaseRestore(db, taskId, pending.probeOnly ? null : pending.snapshot);
+    if (pending?.started && pending.snapshot !== null) {
+      if (pending.probeOnly) await recordDatabaseProbeMiss(db, taskId, pending.snapshot);
+      else await oweDatabaseRestore(db, taskId, pending.snapshot);
+    }
     scope.throwIfAborted();
     await exec('docker', ['start', id], { timeout: 60_000 });
     await markBrowserDesktopDown(container);
