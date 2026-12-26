@@ -1250,6 +1250,17 @@ function ddevOutputTail(output: string): string {
   return redactDdevOutput(output).slice(-8000);
 }
 
+/** The END marker a private key opened on `line` (or before it, as `open`) still
+ *  waits for after the line, read as the redactor reads it: NULs and ANSI removed. */
+function openPrivateKeyEnd(line: string, open: string | undefined): string | undefined {
+  const text = stripAnsi(line.replaceAll('\0', ''));
+  if (open) return text.includes(open) ? undefined : open;
+  const header = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/.exec(text);
+  if (!header) return undefined;
+  const end = header[0].replace('-----BEGIN ', '-----END ');
+  return text.includes(end, header.index) ? undefined : end;
+}
+
 // A password in dbinfo can cause redaction to withhold the entire JSON
 // line. Preserve the fields the status and URL probes read in that case.
 function describeTail(output: string): string {
@@ -3923,6 +3934,16 @@ async function runnerShellStreamingOnce(
     if (input && child.stdin) input.pipe(child.stdin);
     let buf = '';
     let lineBuf = '';
+    // A cut that lands inside a private key drops its header, so the next scan
+    // could not tell the body from ordinary output. Carry the open key across it.
+    let keyEnd: string | undefined;
+    let cutInKey = false;
+    const kept = (line: string): string => {
+      const inKey = cutInKey && keyEnd !== undefined;
+      keyEnd = openPrivateKeyEnd(line, keyEnd);
+      if (keyEnd === undefined) cutInKey = false;
+      return inKey ? CREDENTIAL_WITHHELD : line;
+    };
     const onData = (chunk: Buffer): void => {
       const s = chunk.toString('utf8');
       lineBuf += s;
@@ -3930,9 +3951,12 @@ async function runnerShellStreamingOnce(
       while ((nl = lineBuf.indexOf('\n')) >= 0) {
         const line = lineBuf.slice(0, nl);
         lineBuf = lineBuf.slice(nl + 1);
-        buf += line + '\n';
+        buf += kept(line) + '\n';
         // Compact only at line boundaries. A chunk can split a credential.
-        if (buf.length > 200_000) buf = ddevOutputTail(buf);
+        if (buf.length > 200_000) {
+          buf = ddevOutputTail(buf);
+          cutInKey = keyEnd !== undefined;
+        }
         if (onLine && line.trim()) onLine(line);
       }
     };
@@ -3948,7 +3972,7 @@ async function runnerShellStreamingOnce(
     child.on('close', (code) => {
       clearTimeout(timer);
       input?.destroy();
-      buf += lineBuf;
+      if (lineBuf) buf += kept(lineBuf);
       if (onLine && lineBuf.trim()) onLine(lineBuf);
       resolve({
         exitCode: inputError ? 1 : (code ?? 1),
@@ -3958,7 +3982,7 @@ async function runnerShellStreamingOnce(
     child.on('error', () => {
       clearTimeout(timer);
       input?.destroy();
-      resolve({ exitCode: 1, output: ddevOutputTail(buf + lineBuf) });
+      resolve({ exitCode: 1, output: ddevOutputTail(buf + (lineBuf ? kept(lineBuf) : '')) });
     });
   });
 }
