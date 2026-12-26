@@ -63,7 +63,7 @@ export async function syncClaimLanding(
     landingFetchTimeoutMs,
   }: LandingFetchOptions,
 ): Promise<string | null> {
-  const keys = missing.map((r) => `${repositoryId}/${r.claimedAt}`);
+  const keys = missing.map((r) => `${repositoryId}/${base}/${r.claimedAt}`);
   const start = now();
   for (const [key, attempt] of recent) if (attempt.until <= start) recent.delete(key);
   if (fetching.has(repositoryId)) return 'A fetch is already running.';

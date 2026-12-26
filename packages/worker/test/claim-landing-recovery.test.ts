@@ -146,3 +146,18 @@ it('refreshes a tracking ref after origin force-pushed past it', async () => {
   expect(await git(f.repoPath, 'rev-parse', 'refs/remotes/origin/main')).toBe(f.tip);
   expect(await f.main()).toBe(f.tip);
 });
+
+it('keeps cooldowns separate for two bases of the same release', async () => {
+  const f = await fixture();
+  await git(f.repoPath, 'branch', 'stale');
+  await git(f.repoPath + '/../bare', 'update-ref', 'refs/heads/stale', f.base);
+  const setup = f.fake.rows(schema.taskSteps).find((row) => row.stepId === '01-worktree-setup')!;
+  const selectBase = (baseBranch: string) =>
+    f.fake.patch(schema.taskSteps, String(setup.id), { output: { baseBranch } });
+  selectBase('stale');
+  expect((await f.poll()).status).toBe('held');
+  selectBase('main');
+  expect((await f.poll()).status).toBe('merging');
+  expect(f.fetch).toHaveBeenCalledTimes(2);
+  expect(await f.main()).toBe(f.tip);
+});
