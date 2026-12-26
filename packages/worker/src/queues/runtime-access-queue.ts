@@ -35,7 +35,7 @@ import {
   withRunnersFenced,
   type RemovalGuard,
 } from '../sandbox/runner-activity.js';
-import { findTaskRunner, taskRunnerId } from '../sandbox/runner-probe.js';
+import { discoverTaskRunner, findTaskRunner, taskRunnerId } from '../sandbox/runner-probe.js';
 import { runnerSettled, type RunnerContainer } from '../sandbox/runtime-runner-reaper.js';
 import {
   ensureDdevWithProgress,
@@ -95,8 +95,8 @@ interface TaskRunners {
  *  records its router ports as labels; the database port it may also publish belongs to the
  *  database access switch. */
 async function publishingRunners(taskId: string): Promise<TaskRunners> {
-  const app = await findTaskRunner(appRunnerName(taskId), taskId);
-  const ddev = await findTaskRunner(ddevRunnerName(taskId), taskId);
+  const app = await discoverTaskRunner(appRunnerName(taskId), taskId);
+  const ddev = await discoverTaskRunner(ddevRunnerName(taskId), taskId);
   return {
     app: !!app?.running && (await publishedContainerPorts(app.id)).length > 0,
     ddev: !!ddev?.running && (await readDdevPublishedPorts(ddev.id, { strict: true })) !== null,

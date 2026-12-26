@@ -125,6 +125,19 @@ export async function findTaskRunner(
   return { id, running: presence.running };
 }
 
+/**
+ * Discovery across runner kinds only. A different task can own the app name
+ * while this task owns the DDEV name. Never use this to authorize a replacement.
+ */
+export async function discoverTaskRunner(name: string, taskId: string) {
+  try {
+    return await findTaskRunner(name, taskId);
+  } catch (err) {
+    if (err instanceof RunnerCollisionError) return null;
+    throw err;
+  }
+}
+
 export async function taskRunnerId(handle: {
   container: string;
   taskId: string;

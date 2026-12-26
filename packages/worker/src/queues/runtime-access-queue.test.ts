@@ -9,6 +9,7 @@ import { appRunnerExec } from '../sandbox/app-runner.js';
 import { runnerExec } from '../sandbox/ddev-runner.js';
 import {
   RUNNER_FENCE_WAIT_MS,
+  runnerSessionOpen,
   taskRunnerBusy,
   whileRunnerBusy,
 } from '../sandbox/runner-activity.js';
@@ -83,7 +84,8 @@ const h = vi.hoisted(() => {
     if (verb === 'ps') {
       const name = rest[rest.indexOf('--filter') + 1]!.slice('name=^/'.length, -1);
       if (!state.runners.has(name)) return out('');
-      return out(`${state.stopped.has(name) ? 'exited' : 'running'}|${name}|${TASK}`);
+      const owner = state.runners.get(name)!.labels['haive.task.id'] ?? TASK;
+      return out(`${state.stopped.has(name) ? 'exited' : 'running'}|${name}|${owner}`);
     }
     if (verb === 'inspect') {
       state.inspects += 1;
@@ -476,6 +478,26 @@ describe('reconcileRunnerAccess', () => {
     await expect(reconcileRunnerAccess(TASK)).resolves.toBe('replaced');
 
     expect(h.state.calls).toEqual([['ensureAppRunnerStarted', TASK, SUBPATH, 'env:1', 3000]]);
+  });
+
+  it('reconciles DDEV while another task with the same prefix holds the app name', async () => {
+    ddevRunner();
+    appRunner();
+    const foreign = h.state.runners.get(APP)!;
+    foreign.labels['haive.task.id'] = '00000000-ffff-4fff-8fff-ffffffffffff';
+    h.state.sockets.set(APP, socket(9223));
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('replaced');
+    expect(h.state.calls).toEqual([['ensureDdevWithProgress', TASK, SUBPATH]]);
+    expect(h.state.runners.get(APP)).toBe(foreign);
+  });
+
+  it('checks the task’s own sessions even when the other runner name collides', async () => {
+    ddevRunner();
+    appRunner();
+    h.state.runners.get(DDEV)!.labels['haive.task.id'] = '00000000-ffff-4fff-8fff-ffffffffffff';
+    h.state.sockets.set(APP, socket(9223));
+    await expect(runnerSessionOpen(TASK)).resolves.toBe(true);
   });
 
   it('replaces an idle DDEV runner through the DDEV ensure, which saves the database first', async () => {
