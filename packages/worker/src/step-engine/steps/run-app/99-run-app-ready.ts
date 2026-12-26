@@ -54,6 +54,8 @@ interface RunAppReadyDetect {
   /** Runtime mode + URL the app is serving on (resolved via ensureAppServing). */
   mode: 'ddev' | 'app-runner' | 'host' | 'none';
   appUrl: string | null;
+  /** A failed ensure also leaves mode 'none'. Older parked forms lack this distinction. */
+  runtimeFailed?: boolean;
   /** Drives the in-app VNC panel (BrowserVncPanel); offered when direct access is not in use.
    *  `mailpitUrl` is the DDEV project's mail catcher; OPTIONAL because detect_output is
    *  persisted and only rebuilt when null, so a step parked before the field existed
@@ -121,6 +123,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     // re-ensure here so a worker reload between steps can't leave the user staring
     // at a dead app. Idempotent; best-effort (a failure still renders the gate).
     let mode: RunAppReadyDetect['mode'] = 'none';
+    let runtimeFailed = false;
     let appUrl: string | null = null;
     let mailpitUrl: string | null = null;
     try {
@@ -154,6 +157,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       }
     } catch (err) {
       if (err instanceof TaskCancelledError) throw err;
+      runtimeFailed = mode === 'none';
       ctx.logger.warn(
         { err, taskId: ctx.taskId },
         'run-app-ready: runtime/browser bring-up failed',
@@ -263,8 +267,12 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     return {
       mode,
       appUrl,
+      runtimeFailed,
+      // A parked direct form can switch to VNC without another detect.
       liveBrowser:
-        !directAccess && mode !== 'none' ? { available: true, appUrl, mailpitUrl } : null,
+        mode !== 'none' && (!directAccess || mode !== 'host')
+          ? { available: true, appUrl, mailpitUrl }
+          : null,
       directAccess,
       dbAccess,
       workspacePath,
@@ -283,11 +291,11 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
   },
 
   form(_ctx, detected): FormSchema {
-    // mode 'none' = the runtime tail found nothing to boot (no DDEV config and no
+    // A successful ensure with mode 'none' found nothing to boot (no DDEV config and no
     // dev script/Dockerfile). Say so plainly + how to make it runnable, instead of
     // the misleading "starting" text that would otherwise strand the user here.
     const lines =
-      detected.mode === 'none'
+      detected.mode === 'none' && !detected.runtimeFailed
         ? [
             'No runnable runtime was detected for this project — there is nothing to browse, test, or edit here.',
             'To make it runnable: choose DDEV in the dependency step (Haive generates a .ddev config from the detected versions and boots it), or add a dev script / Dockerfile so the app-runner can start it — then Retry from the runtime step.',

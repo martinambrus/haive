@@ -70,7 +70,11 @@ vi.mock('@/lib/use-global-pause', async (original) => ({
   useBrowserDirectAccess: () => net.directAccess,
 }));
 vi.mock('@/components/terminal/BrowserVncPanel', () => ({
-  BrowserVncPanel: () => <div>VNC view</div>,
+  BrowserVncPanel: ({ appUrl, mailpitUrl }: { appUrl?: string; mailpitUrl?: string }) => (
+    <div>
+      VNC view {appUrl} {mailpitUrl}
+    </div>
+  ),
 }));
 vi.mock('@/components/terminal/BrowserDirectPanel', () => ({
   BrowserDirectPanel: () => <div>Direct view</div>,
@@ -284,25 +288,61 @@ const stepRow = () => ({
   cliInvocationCount: 0,
 });
 
-it('switches an open Run app form to VNC while direct access is off', async () => {
+const liveBrowser = {
+  available: true,
+  appUrl: 'http://app.local',
+  mailpitUrl: 'http://mail.local',
+};
+
+it.each([
+  ['run_app', '99-run-app-ready', { mode: 'ddev', liveBrowser }],
+  ['run_app', '99-run-app-ready', { mode: 'app-runner', liveBrowser: null }],
+  ['run_app', '99-run-app-ready', { mode: 'none', liveBrowser: null }],
+  ['run_app', '99-run-app-ready', { mode: 'none', runtimeFailed: true, liveBrowser: null }],
+  ['workflow', '09-gate-2-verify-approval', { liveBrowser }],
+  ['workflow', '08a-browser-verify', { liveBrowser }],
+] as const)(
+  'switches an open %s form to VNC while direct access is off (%s, %j)',
+  async (type, stepId, detected) => {
+    const view = await mount({ type, pausedAt: null, currentStepId: stepId }, [
+      {
+        ...stepRow(),
+        stepId,
+        status: 'waiting_form',
+        detectOutput: { ...detected, directAccess: true },
+        formSchema: { fields: [], sections: [] },
+      },
+    ]);
+    expect(textOf(view.tree())).toContain('Direct view');
+    expect(textOf(view.tree())).not.toContain('VNC view');
+    net.directAccess = false;
+    view.draw();
+    expect(textOf(view.tree())).toContain('VNC view');
+    expect(textOf(view.tree())).not.toContain('Direct view');
+    if (detected.liveBrowser) {
+      expect(textOf(view.tree())).toContain(liveBrowser.appUrl);
+      expect(textOf(view.tree())).toContain(liveBrowser.mailpitUrl);
+    }
+    net.directAccess = true;
+    view.draw();
+    expect(textOf(view.tree())).toContain('Direct view');
+    expect(textOf(view.tree())).not.toContain('VNC view');
+  },
+);
+
+it('does not request a desktop when detect confirmed there is no app', async () => {
   const stepId = '99-run-app-ready';
+  net.directAccess = false;
   const view = await mount({ type: 'run_app', pausedAt: null, currentStepId: stepId }, [
     {
       ...stepRow(),
       stepId,
       status: 'waiting_form',
-      detectOutput: { mode: 'ddev', directAccess: true, liveBrowser: null },
+      detectOutput: { mode: 'none', runtimeFailed: false, directAccess: true, liveBrowser: null },
       formSchema: { fields: [], sections: [] },
     },
   ]);
-  expect(textOf(view.tree())).toContain('Direct view');
-  net.directAccess = false;
-  view.draw();
-  expect(textOf(view.tree())).toContain('VNC view');
-  expect(textOf(view.tree())).not.toContain('Direct view');
-  net.directAccess = true;
-  view.draw();
-  expect(textOf(view.tree())).toContain('Direct view');
+  expect(textOf(view.tree())).toContain('No runnable runtime detected');
   expect(textOf(view.tree())).not.toContain('VNC view');
 });
 
