@@ -1676,7 +1676,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:29Z · last: 
 
 ### T1010 · FNF[08a-setup-presets] · 08a setup leftovers after T1008: presets and same-round Retry (+1)
 
-status: open · filed: 2026-12-26T16:44Z by TASKS_02@ACTIVIT21 · found: T1008 driver and review (PR 1790) · kind: fnf · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T17:47Z · last: 2026-12-26T17:47Z · (driving on branch `fix/t1010-08a-presets`) · filed: 2026-12-26T16:44Z by TASKS_02@ACTIVIT21 · found: T1008 driver and review (PR 1790) · kind: fnf · priority: P3
 
 1. A `08a-browser-setup` preset overrides the person's own later choice in every later round: `06-run-config` always writes `preAnswers['08a-browser-setup'].mode` (`packages/worker/src/step-engine/steps/workflow/06-run-config.ts` ~:620), and the runner overlays it on the form default (`step-runner.ts` ~:4438) and auto-submits it (~:4578). Someone who picks `skip` or `interactive` at 08a gets 06's `mcp` back next round, unseen under auto-continue. A task-type preset naming `appUrl` would override the remembered page the same way. Fix direction: 08a's apply writes the chosen mode back into `tasks.preAnswers['08a-browser-setup']`; do not change the runner's shared preset precedence. PRE-EXISTING, consequential.
 2. A Retry of 08a in the same round offers the previous round's page (round 0: the runtime root), not what was just typed in that round (`08a-browser-setup.ts` detect reads `round - 1`). PRE-EXISTING, minor.
@@ -4743,7 +4743,7 @@ All low unless marked.
 
 ### T994 · FNF[private-auth-copies] · Follow-ups of the private CLI homes (T907): account swap, grok/amp and terminals, agy token name, claude recopy (+17)
 
-status: open · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried over from T907 when it closed; item numbers kept) · kind: fnf · P3
+status: taken items 9-18 only (T994a) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T17:47Z · last: 2026-12-26T17:47Z · (driving on branch `fix/t994a-codex-login-lows`) · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried over from T907 when it closed; item numbers kept) · kind: fnf · P3
 
 4. Related first-party, low: a `repositoryId` change can send one tooling-consent request with the previous CLI family (`web/src/components/repository-tooling-consent.tsx` ~:44). Read, not run.
 
