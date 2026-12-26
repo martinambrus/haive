@@ -94,7 +94,7 @@ vi.mock('./_task-meta.js', async (importOriginal) => ({
 }));
 
 import { shellQuote } from '../../../sandbox/shell-quote.js';
-import { TaskCancelledError } from '../../step-definition.js';
+import { StepSupersededError, TaskCancelledError } from '../../step-definition.js';
 import { CHANGE_UNREAD_AFTER_FIX_LEAD, collectChangeSet } from './_impl-changes.js';
 import {
   appHealthFailures,
@@ -1081,6 +1081,27 @@ describe('08a automatic repair for a measured environment failure', () => {
     m.runnerExec.mockReset().mockResolvedValue(response(503));
     m.buildScreenshotManifest.mockResolvedValue({ artifactPath: '/shots.json', count: 1 });
   });
+
+  it('keeps a tester-first matching 503 actionable for a code change', async () => {
+    const d = detect(scan('bootstrap.php'));
+    await prepare(d);
+    const out = await apply(d, failed);
+    expect(out.environmentFailure).toBeUndefined();
+    expect(await local(out)).toBe(true);
+    expect(repair(out)?.diagnosis).toContain(blocked.description);
+  });
+
+  it.each(['prepare', 'health'])(
+    'propagates StepSupersededError from the %s probe',
+    async (phase) => {
+      const d = detect();
+      const superseded = new StepSupersededError('step');
+      m.runnerExec.mockRejectedValueOnce(superseded);
+      await expect(phase === 'prepare' ? prepare(d) : apply(d, { passed: true })).rejects.toBe(
+        superseded,
+      );
+    },
+  );
 
   it('clears the previous preparation measurement even on a navigation miss or Stop', async () => {
     const d = detect();

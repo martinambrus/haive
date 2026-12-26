@@ -1973,9 +1973,14 @@ describe('gate-2 verification results read from 08', () => {
     m.changeFingerprint.mockReset().mockResolvedValue(null);
   });
 
-  it.each([true, false])(
-    'keeps the failed browser evidence and Reject with a structural stop of %s',
-    async (stopped) => {
+  it.each([
+    ['08a-browser-verify', true, true],
+    ['08a-browser-verify', false, false],
+    ['module.example.browser', false, false],
+    ['module.example.browser', true, false],
+  ] as const)(
+    'keeps the failed browser evidence and Reject for %s with environmentFailure present: %s',
+    async (stepId, hasField, stopped) => {
       m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) => {
         if (selectorId(id) === '08-phase-5-verify')
           return {
@@ -1995,21 +2000,30 @@ describe('gate-2 verification results read from 08', () => {
           };
         if (selectorId(id) === '08a-browser-verify')
           return {
+            stepId,
             output: {
               ran: true,
               skipped: false,
               method: 'mcp',
               passed: false,
               failures: [{ description: 'Installer unavailable', evidence: '01-down.webp' }],
+              resultStatus: 'failed',
+              visualVerdict: null,
+              checklistMarkdown: null,
+              appUrl: 'https://app.ddev.site',
+              consoleErrors: [],
+              networkErrors: [],
               degradedNote: stopped ? undefined : 'Automatic repair stopped.',
-              environmentFailure: stopped
+              ...(hasField
                 ? {
-                    reason: 'prose_only_5xx',
-                    source: 'prepare',
-                    httpStatus: 503,
-                    failureIndices: [0],
+                    environmentFailure: {
+                      reason: 'prose_only_5xx',
+                      source: 'prepare',
+                      httpStatus: 503,
+                      failureIndices: [0],
+                    },
                   }
-                : undefined,
+                : {}),
             },
           };
         return null;
