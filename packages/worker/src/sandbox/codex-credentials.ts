@@ -36,7 +36,7 @@ export interface CodexLogin {
   apiKey?: boolean;
   taskId: string;
   invocationId: string;
-  sequence?: { timeoutMs: number; runner?: DockerRunner };
+  sequence?: { timeoutMs: number; runner?: DockerRunner; admitted?: boolean };
   withLock<T>(
     run: (scope?: CodexScope) => Promise<T>,
     mode: 'check' | 'refresh' | 'mirror',

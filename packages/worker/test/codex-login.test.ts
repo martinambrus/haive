@@ -1245,3 +1245,28 @@ exec ${JSON.stringify(process.execPath)} "$@"
   expect(f.markers()).toEqual([]);
   expect(f.rotated()).toBe(true);
 });
+
+it('D6 releases an unadmitted sequential claim and runs its release mirror', async () => {
+  const f = guarded('subscription', true),
+    a = f.task();
+  let beforeRelease = 0;
+  await credentials.withCodexSequence(a.mounts, 2, 200_000, async () => {
+    await a.dispatch();
+    await a.dispatch();
+    expect(
+      await credentials.liveCodexClaims(
+        [{ id: a.invocationId, endedAt: null, supersededAt: null }],
+        async () => [],
+      ),
+    ).toEqual([a.invocationId]);
+    beforeRelease = f.calls.length;
+  });
+  expect(
+    await credentials.liveCodexClaims(
+      [{ id: a.invocationId, endedAt: null, supersededAt: null }],
+      async () => [],
+    ),
+  ).toEqual([]);
+  expect(f.calls.length).toBeGreaterThan(beforeRelease);
+  expect(f.calls.at(-1)?.cmd[2]).toContain('.haive-codex-run-');
+});

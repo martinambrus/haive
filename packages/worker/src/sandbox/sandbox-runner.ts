@@ -504,7 +504,7 @@ export async function runInSandbox(
         const sequence = mount.codexLogin?.sequence;
         if (sequence?.runner) {
           codexClaim = claim;
-          codexAdmitted = true;
+          codexAdmitted = sequence.admitted === true;
           continue;
         }
         codexAdmitted = await refreshCodexCredentials(
@@ -526,7 +526,10 @@ export async function runInSandbox(
           claim,
           mount.codexLogin,
         );
-        if (sequence && codexAdmitted) sequence.runner = runner;
+        if (sequence) {
+          sequence.runner = runner;
+          sequence.admitted = codexAdmitted;
+        }
         codexClaim = claim;
       }
     }
