@@ -208,7 +208,9 @@ export function admissionKindFromRuntimeMode(mode: RuntimeMode): 'ddev' | 'app' 
  *  worker job. DDEV: boots the runner (ensureDdevStarted throws on failure) and
  *  resolves the live primary_url. app-runner: brings the container back AND
  *  relaunches the dev server when a cold restart killed it (the container alone
- *  does not restart the process). host: best-effort URL only (no relaunch). */
+ *  does not restart the process). A silent relaunch is a boot failure, so callers
+ *  cannot fall back to a recorded URL. An HTTP error still answers and must reach
+ *  the runtime smoke for its own verdict. host: best-effort URL only (no relaunch). */
 export async function ensureAppServing(ctx: AppRuntimeCtx): Promise<ServingRuntime> {
   try {
     const runtime = await ensureAppServingInner(ctx);
@@ -249,8 +251,7 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
       spec.port ?? undefined,
       { signal: ctx.signal },
     );
-    await relaunchAppIfDown(ctx, handle, spec);
-    ctx.throwIfCancelled?.(); // see the ddev branch: don't resurrect a Stopped step
+    await ensureAppRunnerServing(ctx, handle, spec);
     const url = spec.knownUrl ?? (spec.port ? `http://localhost:${spec.port}` : 'http://localhost');
     return { mode: 'app-runner', url, handle, port: spec.port };
   }
@@ -260,6 +261,17 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
   }
 
   return { mode: 'none', url: null };
+}
+
+/** The access panels and Gate 2 need a responding app, even for an HTTP error page. */
+export async function ensureAppRunnerServing(
+  ctx: RelaunchCtx,
+  handle: AppRunnerHandle,
+  app: RecordedApp,
+): Promise<void> {
+  const answered = await relaunchAppIfDown(ctx, handle, app, { anyStatus: true });
+  throwIfStopped(ctx);
+  if (!answered) throw new Error('The app did not answer after relaunch.');
 }
 
 /** A recreated app runner (worker reload, daemon restart, host reboot, a changed browser access)
@@ -320,7 +332,7 @@ async function relaunch(
   await ctx.emitProgress?.('Relaunching the app inside the runner…');
   if (ctx.launchStillWanted && !(await ctx.launchStillWanted())) return true;
   throwIfStopped(ctx);
-  const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port);
+  const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port, probe);
   if (!healthy) {
     ctx.logger.warn(
       { taskId: ctx.taskId, logTail: scrubAppOutput(logTail) },

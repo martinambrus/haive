@@ -36,6 +36,7 @@ import {
 } from './_reviewer-persona-edits.js';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
+import { safeErrorMessage } from '@haive/shared/logger';
 import {
   CONFIG_KEYS,
   configService,
@@ -79,7 +80,7 @@ import {
   stopBrowserDesktop as stopAppBrowserDesktop,
   restoreAppRunnerBrowserWindow,
 } from '../../../sandbox/app-runner.js';
-import { ensureDdevWithProgress, relaunchAppIfDown } from './_app-runtime.js';
+import { ensureAppRunnerServing, ensureDdevWithProgress } from './_app-runtime.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { resolveTaskBrowserView } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
@@ -890,7 +891,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           );
           // Only a silent port gets the app launched: one answering an error status still
           // serves, and a second dev server could not bind it.
-          await relaunchAppIfDown(ctx, handle, boot, { anyStatus: true });
+          await ensureAppRunnerServing(ctx, handle, boot);
           await startAppBrowserDesktop(handle);
           // Same restore as the DDEV branch above, for the same reason.
           await restoreAppRunnerBrowserWindow(ctx.taskId);
@@ -911,7 +912,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       if (err instanceof TaskCancelledError) throw err;
       if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
       ctx.logger.warn({ err }, 'gate-2 live browser bring-up failed');
-      liveBrowser = { available: false, appUrl: null, reason: (err as Error).message };
+      liveBrowser = { available: false, appUrl: null, reason: safeErrorMessage(err) };
     }
 
     const rsOut = output.runtimeSmoke ?? null;

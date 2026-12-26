@@ -471,7 +471,7 @@ describe('gate-2 live browser on the app-runner', () => {
 
     await detect();
 
-    expect(m.launchAppInRunner).toHaveBeenCalledWith(APP, 'npm run dev', 3000);
+    expect(m.launchAppInRunner).toHaveBeenCalledWith(APP, 'npm run dev', 3000, { anyStatus: true });
     expect(m.launchAppInRunner.mock.invocationCallOrder[0]!).toBeLessThan(
       m.appRunnerExec.mock.invocationCallOrder[0]!,
     );
@@ -496,6 +496,19 @@ describe('gate-2 live browser on the app-runner', () => {
     expect(m.installInRunner.mock.invocationCallOrder[0]!).toBeLessThan(
       m.launchAppInRunner.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it('does not advertise a live browser when the relaunched app never answers', async () => {
+    m.waitForPortInRunner.mockResolvedValue(false);
+    m.launchAppInRunner.mockResolvedValue({ healthy: false, logTail: '' });
+
+    expect((await detect()).liveBrowser).toEqual({
+      available: false,
+      appUrl: null,
+      reason: expect.stringContaining('did not answer'),
+    });
+    expect(m.startAppBrowserDesktop).not.toHaveBeenCalled();
+    expect(m.appRunnerExec).not.toHaveBeenCalled();
   });
 
   it('leaves an app that answers with an error status alone', async () => {

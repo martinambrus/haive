@@ -596,14 +596,14 @@ export async function launchAppInRunner(
   handle: AppRunnerHandle,
   bootCommand: string,
   port: number,
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; anyStatus?: boolean } = {},
 ): Promise<{ healthy: boolean; logTail: string }> {
   await appRunnerExec(
     handle,
     `cd ${handle.projectDir} && nohup bash -lc ${shellQuote(bootCommand)} > /tmp/haive-app.log 2>&1 & disown`,
     { timeoutMs: 30_000 },
   );
-  const healthy = await waitForPortInRunner(handle, port, opts.timeoutMs ?? 60_000);
+  const healthy = await waitForPortInRunner(handle, port, opts.timeoutMs ?? 60_000, opts);
   const tail = await appRunnerExec(handle, 'tail -c 2000 /tmp/haive-app.log 2>/dev/null || true', {
     timeoutMs: 15_000,
   });
