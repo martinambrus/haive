@@ -20,6 +20,10 @@
  * maintenance, editors, submodule recursion) were MEASURED the same way;
  * docs/architecture/sandbox-masking.md has each one.
  *
+ * Host git hardening for nested repositories: `diff.ignoreSubmodules=dirty`, `diff.submodule=short`
+ * and `status.submoduleSummary=false` keep git's description of a nested repository the same
+ * whatever the repository's own config says, so Haive's status and diff reads see one format.
+ *
  * Three keys do NOT yield to `-c`, which is what the per-subcommand flags are for:
  *
  * - `remote.<name>.uploadpack` and `remote.<name>.receivepack` — MEASURED, the repository's command
