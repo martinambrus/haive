@@ -146,6 +146,7 @@ function fakeDb(opts: {
   noRepo?: boolean;
   finalized?: boolean;
   started?: boolean;
+  codex?: boolean;
   /** The task returned with each read of the run. */
   task?: {
     status: string;
@@ -169,6 +170,7 @@ function fakeDb(opts: {
       cliInvocations: {
         findFirst: async ({ where }: { where: unknown }) => ({
           id: conditionValues(where)[0],
+          cliProvider: opts.codex ? { name: 'codex', authMode: 'subscription' } : null,
           startedAt: opts.started ? new Date() : null,
           endedAt: opts.finalized ? new Date() : null,
           ...ok,
@@ -1585,5 +1587,39 @@ it('R3.2 starts the cap on first contention and keeps it across redeliveries of 
     );
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it('T994a D3 counts login waits across a different gate but excludes its hold', async () => {
+  const { deferJob } = await import('../src/queues/cli-exec/defer-job.js');
+  const credentials = await import('../src/sandbox/codex-credentials.js');
+  const check = vi.spyOn(credentials, 'codexLoginWait').mockResolvedValue('checking');
+  const { db, writes } = fakeDb({ codex: true });
+  const job = {
+    id: 'interrupted',
+    data: base,
+    updateData: async (data: CliExecJobPayload) => {
+      job.data = data;
+    },
+    moveToDelayed: vi.fn(),
+  };
+  const deliver = () => handleCliExecJob(db, job.data, undefined, { job, token: 'tok' });
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    await expect(deliver()).rejects.toMatchObject({ name: 'DelayedError' });
+    vi.setSystemTime(Date.now() + 1_190_000);
+    await deferJob(job, 30_000, 'tok');
+    vi.setSystemTime(Date.now() + 30_000);
+    await expect(deliver()).rejects.toMatchObject({ name: 'DelayedError' });
+    expect(job.moveToDelayed).toHaveBeenLastCalledWith(Date.now() + 10_000, 'tok');
+    vi.setSystemTime(Date.now() + 10_000);
+    await expect(deliver()).rejects.toThrow('Timed out waiting for the Codex login.');
+    expect(runWrites(writes).find((w) => w.set.exitCode === -1)?.set.errorMessage).toBe(
+      'Timed out waiting for the Codex login.',
+    );
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    check.mockRestore();
   }
 });

@@ -333,7 +333,31 @@ it.each([0, 93])(
   },
 );
 
-it.each(['pause', 'admitted'])('T994.13 clears the previous Codex wait on %s', async (gate) => {
+it('T994a D3 pauses the Codex wait when the pause gate takes over', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const job = {
+      ...invokeJob,
+      data: {
+        ...invokeJob.data,
+        codexLoginDeferredAt: Date.now() - 30_000,
+        codexLoginWaitedMs: 60_000,
+      },
+      updateData: vi.fn(),
+    };
+    pauseCheck.mockResolvedValue(true);
+    await expect(processor(job, 'tok')).rejects.toBeInstanceOf(DelayedError);
+    expect(job.updateData).toHaveBeenCalledExactlyOnceWith({
+      ...invokeJob.data,
+      codexLoginWaitedMs: 90_000,
+    });
+    expect(invokeFields()).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('T994a D3 clears both parts of the Codex wait on admission', async () => {
   const { defaultDockerRunner } = await import('../../sandbox/docker-runner.js');
   const exists = vi.spyOn(defaultDockerRunner, 'volumeExists').mockResolvedValue(false);
   const run = vi.spyOn(defaultDockerRunner, 'run').mockResolvedValue({
@@ -346,7 +370,7 @@ it.each(['pause', 'admitted'])('T994.13 clears the previous Codex wait on %s', a
   const data = { ...invokeJob.data, purpose: 'step_summary', spec: {} };
   const job = {
     ...invokeJob,
-    data: { ...data, codexLoginDeferredAt: Date.now() - 1_200_000 },
+    data: { ...data, codexLoginDeferredAt: Date.now() - 600_000, codexLoginWaitedMs: 600_000 },
     updateData: vi.fn(),
   };
   const row = {
@@ -356,10 +380,7 @@ it.each(['pause', 'admitted'])('T994.13 clears the previous Codex wait on %s', a
   };
   findInvocation.mockResolvedValueOnce(row).mockResolvedValueOnce(row);
   try {
-    if (gate === 'pause') {
-      pauseCheck.mockResolvedValue(true);
-      await expect(processor(job, 'tok')).rejects.toBeInstanceOf(DelayedError);
-    } else await processor(job, 'tok');
+    await processor(job, 'tok');
     expect(job.updateData).toHaveBeenCalledExactlyOnceWith(data);
 
     // A new contention gets its own deadline, even after the old one expired.
