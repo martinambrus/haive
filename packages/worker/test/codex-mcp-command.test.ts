@@ -68,11 +68,10 @@ it('runs the configured Codex command, which a bare codex lookup would miss', ()
 });
 
 it('fails the preparation when one Codex command outlives its limit', () => {
+  // Without the limit, the 5 s command exits 0 and the run succeeds; killed, it has no status.
   const { root, command } = fixture('exec /bin/sleep 5');
-  const started = Date.now();
   const result = run(root, codexMcpPrelude(root, false, command, { commandTimeoutMs: 100 }));
   expect(result.status).toBe(98);
-  expect(Date.now() - started).toBeLessThan(4000);
   expect(result.stderr).toContain('exited null');
   expect(existsSync(join(root, 'config.toml'))).toBe(false);
 });
