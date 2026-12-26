@@ -64,6 +64,7 @@ import type { ChangedFileLines, ChangedLineMap } from './_impl-changes.js';
 import type { RunnerLife } from '../../../sandbox/ddev-runner.js';
 import { AdvisedStepError, TaskCancelledError } from '../../step-definition.js';
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
+import { rethrowRelaunchFailure } from '../../../sandbox/boot-failure.js';
 import { ddevGuardFailure } from '../../../sandbox/ddev-build-guard.js';
 import { DDEV_CONFIG_YAML_PREFIX } from '../../../sandbox/ddev-config-yaml-guard.js';
 import {
@@ -335,6 +336,18 @@ describe('runRuntimeSmoke', () => {
     await expect(runRuntimeSmoke(smokeCtx, { failOnDdevBootError: true })).rejects.toThrow(
       'DDEV environment could not start for runtime verification: ddev start failed',
     );
+  });
+
+  it('counts a thrown relaunch as a failed smoke, keeping the safe reason', async () => {
+    ensureAppServing.mockImplementationOnce(async () =>
+      rethrowRelaunchFailure(new Error('open /repos/u/r/app.js failed'), '/repos/u/r'),
+    );
+    await expect(runRuntimeSmoke(smokeCtx)).resolves.toMatchObject({
+      ran: true,
+      passed: false,
+      httpStatus: null,
+      errorExcerpt: 'open app.js failed',
+    });
   });
 
   it('keeps non-DDEV runtime boot errors as an advisory smoke result', async () => {

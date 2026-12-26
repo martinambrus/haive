@@ -48,7 +48,7 @@ import {
   SCREENSHOTS_DIR_REL,
   type ReportedScreenshot,
 } from './_screenshots.js';
-import { ensureAppServing, type ServingRuntime } from './_app-runtime.js';
+import { AppDidNotAnswerError, ensureAppServing, type ServingRuntime } from './_app-runtime.js';
 import {
   browserEnvironmentNote,
   classifyBrowserEnvFailure,
@@ -66,6 +66,7 @@ import {
 } from '../../../sandbox/ddev-runner.js';
 import {
   ACCESS_FAILURE_REASON_MAX,
+  AppRelaunchError,
   bootFailureReason,
   scrubBootOutput,
 } from '../../../sandbox/boot-failure.js';
@@ -1107,7 +1108,12 @@ export function appHealthFailures(
   // The status is NAMED, so the human at the gate can tell a dead front door from a generic
   // failure and Skip or Retry deliberately. A null probe judges nothing — "could not measure"
   // is not "measured clean".
-  if (probe?.httpStatus != null && probe.httpStatus >= 400) {
+  if (probe?.httpStatus === null || probe?.httpStatus === 0) {
+    failures.push({
+      description: 'The browser received no HTTP response from the application.',
+      evidence: `No HTTP response at ${url}`,
+    });
+  } else if (probe?.httpStatus != null && probe.httpStatus >= 400) {
     failures.push({
       description:
         `The application root (${url}) returned HTTP ${probe.httpStatus}. A visitor cannot ` +
@@ -1190,9 +1196,12 @@ async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): 
     };
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
-    // Best-effort, exactly like the screenshot manifest below it: a health probe must never be
-    // able to fail a verification by failing itself. An unreachable app is already caught by
-    // the tester, which cannot test what it cannot load.
+    if (err instanceof AppDidNotAnswerError || err instanceof AppRelaunchError) {
+      ctx.logger.warn({ err }, 'app health check failed during relaunch');
+      failures.push({ description: 'The application was unreachable.', evidence: err.message });
+      return { ok: false, failures };
+    }
+    // A probe that could not run gives us no evidence about the app.
     ctx.logger.warn({ err }, 'app health check failed; leaving the tester verdict alone');
   }
   return { ok: failures.length === 0, failures };
