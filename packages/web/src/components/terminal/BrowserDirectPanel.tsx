@@ -1,11 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { TaskAccessUnavailable } from '@haive/shared';
-import { api, API_BASE_URL } from '@/lib/api-client';
+import { API_BASE_URL } from '@/lib/api-client';
 import { useBrowserDirectAccess } from '@/lib/use-global-pause';
 import { usePersistedToggle } from '@/lib/use-persisted-toggle';
-import { useRuntimeProgress } from '@/lib/use-runtime-progress';
+import { useTaskAccess } from '@/lib/use-task-access';
 
 // The "test in your own browser" info box — the direct-mode counterpart to
 // BrowserVncPanel. Instead of streaming the in-container browser over VNC, it shows
@@ -26,15 +25,6 @@ interface AccessEndpoint {
   url: string;
   trusted?: boolean;
 }
-interface AccessUrlsResponse {
-  enabled: boolean;
-  accessUrls: AccessEndpoint[];
-  pending?: boolean;
-  unavailable?: TaskAccessUnavailable;
-}
-type State =
-  'idle' | 'loading' | 'ready' | 'pending' | 'disabled' | 'error' | TaskAccessUnavailable;
-
 interface BrowserDirectPanelProps {
   taskId: string;
   /** Header label; defaults to the direct-testing wording. */
@@ -48,115 +38,42 @@ interface BrowserDirectPanelProps {
   maxWaitMs?: number;
 }
 
-// While the runtime cold-boots the access-urls endpoint returns an empty list (202);
-// retry quietly a bounded number of times before surfacing an error, like the VNC panel.
-// Only quiet retries count: while a running ensure job reports progress the panel keeps
-// waiting, and starts no new request once `maxWaitMs` has passed.
-const MAX_RETRIES = 8;
-const RETRY_DELAY_MS = 3000;
-export const BROWSER_PANEL_MAX_WAIT_MS = 15 * 60_000;
+export { TASK_ACCESS_MAX_WAIT_MS as BROWSER_PANEL_MAX_WAIT_MS } from '@/lib/use-task-access';
+
+// Browser-only: a `database` endpoint can ride the same accessUrls payload (the
+// DatabaseAccessPanel renders that). Drop it here, and base ready/empty on the
+// browser subset — else a db-only payload would flip to 'ready' with an empty list.
+function selectBrowserUrls(endpoints: AccessEndpoint[]): AccessEndpoint[] | null {
+  const browserUrls = endpoints.filter((u) => u.kind !== 'database');
+  return browserUrls.length > 0 ? browserUrls : null;
+}
 
 export function BrowserDirectPanel({
   taskId,
   title,
   autoCollapse,
   persistId,
-  maxWaitMs = BROWSER_PANEL_MAX_WAIT_MS,
+  maxWaitMs,
 }: BrowserDirectPanelProps) {
   const [expanded, setExpanded, setExpandedAuto] = usePersistedToggle(
     persistId ? `task-ui:${taskId}:direct:${persistId}` : null,
     true,
   );
-  const [state, setState] = useState<State>('idle');
-  const [urls, setUrls] = useState<AccessEndpoint[]>([]);
-  const [message, setMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
-  const retriesRef = useRef(0);
-  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // When the current waiting episode began; null between episodes.
-  const waitingSinceRef = useRef<number | null>(null);
-  const mountedRef = useRef(true);
-  // Only the newest load may write its answer: one asked before the access switch changed is stale.
-  const loadSeqRef = useRef(0);
+  const { state, value, message, progress, answeredUnder, retry, restart } = useTaskAccess({
+    taskId,
+    route: 'access-urls',
+    expanded,
+    select: selectBrowserUrls,
+    slowMessage: 'The app environment is taking longer than expected to start.',
+    failMessage: 'Failed to load the access URLs',
+    maxWaitMs,
+  });
+  const urls = value ?? [];
   const directAccess = useBrowserDirectAccess();
   const seenAccessRef = useRef(directAccess);
-  // The setting the first answer came under, held once against the first value read.
-  const [answeredUnder, setAnsweredUnder] = useState<boolean>();
+  // The first answer is held once against the first value read of the switch.
   const reconciledRef = useRef(false);
-  // Polled while collapsed too: the retries go on, and they read it.
-  const progress = useRuntimeProgress(taskId, state === 'loading' || state === 'pending');
-  const progressRef = useRef<string | null>(null);
-  useEffect(() => {
-    progressRef.current = progress;
-  }, [progress]);
-
-  const load = useCallback(async () => {
-    const seq = ++loadSeqRef.current;
-    waitingSinceRef.current ??= Date.now();
-    setState('loading');
-    setMessage(null);
-    try {
-      const data = await api.post<AccessUrlsResponse>(`/tasks/${taskId}/access-urls`);
-      if (!mountedRef.current || seq !== loadSeqRef.current) return;
-      setAnsweredUnder((first) => first ?? data.enabled);
-      if (!data.enabled) {
-        waitingSinceRef.current = null;
-        setState('disabled');
-        return;
-      }
-      if (data.unavailable) {
-        waitingSinceRef.current = null;
-        setState(data.unavailable);
-        return;
-      }
-      // Browser-only: a `database` endpoint can ride the same accessUrls payload (the
-      // DatabaseAccessPanel renders that). Drop it here, and base ready/empty on the
-      // browser subset — else a db-only payload would flip to 'ready' with an empty list.
-      const browserUrls = data.accessUrls.filter((u) => u.kind !== 'database');
-      if (browserUrls.length > 0) {
-        setUrls(browserUrls);
-        retriesRef.current = 0;
-        waitingSinceRef.current = null;
-        setState('ready');
-        return;
-      }
-      // Empty list → the runtime is still coming up; retry quietly until it's ready.
-      setState('pending');
-      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = setTimeout(() => {
-        // Decided when the timer fires, not when the answer came: a failed job's progress
-        // line has cleared by then.
-        const quiet = !progressRef.current;
-        const waited = Date.now() - (waitingSinceRef.current ?? Date.now());
-        if ((quiet && retriesRef.current >= MAX_RETRIES) || waited >= maxWaitMs) {
-          waitingSinceRef.current = null;
-          setMessage('The app environment is taking longer than expected to start.');
-          setState('error');
-          return;
-        }
-        retriesRef.current = quiet ? retriesRef.current + 1 : 0;
-        void load();
-      }, RETRY_DELAY_MS);
-    } catch (err) {
-      if (!mountedRef.current || seq !== loadSeqRef.current) return;
-      waitingSinceRef.current = null;
-      setMessage((err as Error).message ?? 'Failed to load the access URLs');
-      setState('error');
-    }
-  }, [taskId, maxWaitMs]);
-
-  useEffect(() => {
-    if (expanded && state === 'idle') void load();
-  }, [expanded, state, load]);
-
-  useEffect(() => {
-    // Set here as well as at creation: StrictMode runs the cleanup and then this again.
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-    };
-  }, []);
 
   // An administrator switched browser access while the panel was mounted, or before the first value
   // was read: what it shows was loaded under the other setting, so it starts over.
@@ -168,12 +85,8 @@ export function BrowserDirectPanel({
       !reconciledRef.current && answeredUnder !== undefined && answeredUnder !== directAccess;
     if (answeredUnder !== undefined) reconciledRef.current = true;
     if (!switched && !stale) return;
-    loadSeqRef.current += 1;
-    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-    retriesRef.current = 0;
-    waitingSinceRef.current = null;
-    setState('idle');
-  }, [directAccess, answeredUnder]);
+    restart();
+  }, [directAccess, answeredUnder, restart]);
 
   // Collapse once the owning step finishes (false→true edge only, not on mount, so a
   // reload of an already-finished step doesn't clobber a persisted "expanded").
@@ -184,12 +97,6 @@ export function BrowserDirectPanel({
     if (autoCollapse && !prevAutoCollapse.current) setExpandedAuto(false);
     prevAutoCollapse.current = autoCollapse;
   }, [autoCollapse, setExpandedAuto]);
-
-  const retry = useCallback(() => {
-    retriesRef.current = 0;
-    waitingSinceRef.current = null;
-    void load();
-  }, [load]);
 
   const copy = useCallback((url: string) => {
     void navigator.clipboard?.writeText(url).then(
@@ -269,6 +176,15 @@ export function BrowserDirectPanel({
           ) : state === 'error' ? (
             <div className="flex flex-col items-start gap-1">
               <p className="text-sm text-amber-400">{message ?? 'Could not load the app URL.'}</p>
+              <button type="button" onClick={retry} className="text-xs text-indigo-400 underline">
+                Try again
+              </button>
+            </div>
+          ) : state === 'boot-failed' ? (
+            <div className="flex flex-col items-start gap-1">
+              <p className="max-w-full break-words text-sm text-amber-400">
+                {message ? `The app failed to start: ${message}` : 'The app failed to start.'}
+              </p>
               <button type="button" onClick={retry} className="text-xs text-indigo-400 underline">
                 Try again
               </button>

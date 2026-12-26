@@ -306,8 +306,9 @@ export interface DdevRebuildRefusal {
 }
 
 /** Why `/tasks/:id/access-urls` can never answer a URL for a task: it was not set up to
- *  publish to the user's machine, or it has no booted app. */
-export type TaskAccessUnavailable = 'not-published' | 'no-app';
+ *  publish to the user's machine, it has no booted app, or booting the app failed (which
+ *  `/tasks/:id/db-access` answers too). */
+export type TaskAccessUnavailable = 'not-published' | 'no-app' | 'boot-failed';
 
 /** Result the worker returns for a runtime-ensure job. `mode='none'` means no
  *  runtime is recorded for the task (nothing to bring up). */
@@ -321,6 +322,9 @@ export interface RuntimeEnsureResult {
    *  published. See `TaskAccessEndpoint`. */
   accessUrls?: TaskAccessEndpoint[];
   rebuildRefusal?: DdevRebuildRefusal;
+  /** The boot threw, so unlike a wait whose outcome is unknown this is finished; `mode` is
+   *  'none' then. */
+  bootFailure?: { message: string };
   /** A finished rebuild failure, distinct from a wait whose outcome is unknown. */
   rebuildFailure?: { message: string };
   /** Successful rebuilds distinguish removal from recovery of an already absent runner. */

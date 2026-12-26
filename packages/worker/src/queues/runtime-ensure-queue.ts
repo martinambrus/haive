@@ -5,10 +5,14 @@ import { safeProcessor } from './safe-processor.js';
 import { Queue, Worker, type Job } from 'bullmq';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
+import { redactCredentialText } from '@haive/shared/credential-scan';
+import { boundQueryError, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import {
+  ConfigUnavailableError,
   QUEUE_NAMES,
   RUNTIME_ENSURE_JOB_NAMES,
   logger,
+  stripAnsi,
   type DdevRebuildRefusal,
   type RuntimeEnsurePayload,
   type RuntimeEnsureResult,
@@ -37,6 +41,7 @@ import {
   appRunnerExec,
 } from '../sandbox/app-runner.js';
 import { RunnerProbeError } from '../sandbox/runner-probe.js';
+import { TaskCancelledError } from '../step-engine/step-definition.js';
 import { shellQuote } from '../sandbox/shell-quote.js';
 
 // The worker side of the VNC "ensure runtime" handshake. The api enqueues a job
@@ -88,6 +93,20 @@ function navigateDesktopToApp(runtime: ServingRuntime, taskId: string): Promise<
   return navigateDesktopTo(runtime, taskId, runtime.url);
 }
 
+/** Start the headed desktop the VNC bridge attaches to and point it at the app. The access URLs
+ *  do not depend on it, so a failed start is logged and answered as false, never thrown. */
+async function bringUpDesktop(runtime: ServingRuntime, taskId: string): Promise<boolean> {
+  try {
+    if (runtime.mode === 'ddev') await startDdevBrowserDesktop(runtime.handle);
+    else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);
+  } catch (err) {
+    log.warn({ taskId, err }, 'runtime-ensure browser desktop failed to start');
+    return false;
+  }
+  await navigateDesktopToApp(runtime, taskId);
+  return true;
+}
+
 /** Resolve the same repository context for classification and ordinary serving recovery.
  *  Merely reading this context never starts a runtime. */
 async function runtimeContext(
@@ -119,6 +138,46 @@ async function resolveServingRuntime(
   return ctx ? ensureAppServing(ctx) : null;
 }
 
+/** Errors that say "not now" instead of "the app does not boot": the job fails and the panels
+ *  keep asking. */
+function isNotABootFailure(err: unknown): boolean {
+  return (
+    err instanceof CheckoutUnavailableError ||
+    err instanceof ConfigUnavailableError ||
+    err instanceof TaskCancelledError ||
+    (err as { retryable?: unknown } | null)?.retryable === true ||
+    boundQueryError(err) !== undefined
+  );
+}
+
+/** The text a failed boot is explained with: what the thrower chose, else the stderr of an exec
+ *  error, whose message is its whole command line, else the message. */
+function bootFailureText(err: unknown): string {
+  const { bootSummary, stderr, cmd } = (err ?? {}) as Record<string, unknown>;
+  if (typeof bootSummary === 'string') return bootSummary;
+  if (typeof stderr === 'string' && stderr.trim()) return stderr;
+  if (typeof cmd === 'string') return 'A command failed or timed out without saying why.';
+  return safeErrorMessage(err);
+}
+
+/** The longest boot failure reason the access panels show, the ellipsis included. */
+export const BOOT_FAILURE_REASON_MAX = 200;
+
+/** One line for the access panels, with no credential or host path in it. */
+export function bootFailureReason(err: unknown, max = BOOT_FAILURE_REASON_MAX): string {
+  // Colour codes go first: one touching a path or a credential would hide it from both filters.
+  const redacted = redactCredentialText(stripAnsi(bootFailureText(err)));
+  // A `file://` URL and a `:` in front of a path hide it from the scrubber.
+  const exposed = redacted.replace(/file:\/\//gi, '').replace(/:(?=\/(?!\/))/g, ': ');
+  const clean = scrubErrorPaths(exposed);
+  const line = clean
+    .split('\n')
+    .map((l) => l.trim())
+    .find(Boolean);
+  if (!line) return 'The app did not start.';
+  return line.length > max ? `${line.slice(0, max - 1)}\u2026` : line;
+}
+
 /** Ensure the task's app is serving and its headed-browser desktop is up. Idempotent.
  *
  *  Every caller is USER-INITIATED (the browser-vnc bridge, direct-browser-access,
@@ -133,26 +192,36 @@ export async function ensureRuntimeForTask(
   emitProgress?: AppRuntimeCtx['emitProgress'],
 ): Promise<RuntimeEnsureResult> {
   const db = getDb();
-  const runtime = await resolveServingRuntime(taskId, emitProgress);
+  let runtime: ServingRuntime | null;
+  try {
+    runtime = await resolveServingRuntime(taskId, emitProgress);
+  } catch (err) {
+    if (isNotABootFailure(err)) throw err;
+    // Completed, not failed: BullMQ would hand the api only a message string.
+    log.warn({ taskId, err }, 'runtime-ensure: the app failed to boot');
+    const bootFailure = { message: bootFailureReason(err) };
+    return { ok: false, url: null, mode: 'none', bootFailure };
+  }
   if (!runtime) return { ok: false, url: null, mode: 'none' };
   // Bring up the headed-browser desktop the VNC bridge attaches to (mirrors 08a),
   // and collect the direct-browser-access URLs from the live runner so the user can
   // open the app in their own browser — a fast alternative to the VNC pixel stream.
   let accessUrls: TaskAccessEndpoint[] = [];
+  let desktopUp = true;
   if (runtime.mode === 'ddev') {
-    await startDdevBrowserDesktop(runtime.handle);
-    await navigateDesktopToApp(runtime, taskId);
+    desktopUp = await bringUpDesktop(runtime, taskId);
     accessUrls = await ddevAccessUrls(runtime.handle, taskId);
     // Append the database endpoint when the task opted into db access (gated inside
     // resolveDdevDbAccess on the global DB switch + the per-task flag). Independent of the
     // browser flag, so the /db-access route surfaces it even when browser access is off.
     accessUrls = accessUrls.concat(await resolveDdevDbAccess(db, taskId, runtime.handle));
   } else if (runtime.mode === 'app-runner') {
-    await startAppBrowserDesktop(runtime.handle);
-    await navigateDesktopToApp(runtime, taskId);
+    desktopUp = await bringUpDesktop(runtime, taskId);
     accessUrls = await appRunnerAccessUrls(taskId, runtime.port);
   }
-  return { ok: runtime.mode !== 'none', url: runtime.url, mode: runtime.mode, accessUrls };
+  // `ok` says there is a desktop to bridge to; the URLs are answered either way.
+  const ok = desktopUp && runtime.mode !== 'none';
+  return { ok, url: runtime.url, mode: runtime.mode, accessUrls };
 }
 
 /** Point the task's headed-browser desktop at the DDEV project's Mailpit UI, so the human

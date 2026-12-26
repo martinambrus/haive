@@ -191,10 +191,23 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
       expect((err as Error).message).toMatch(/^ddev start failed \(runner .* kept;/);
       expect((err as Error).message).toContain('web container exited');
       expect((err as Error).message).toContain('Rebuild DDEV in the task action menu');
+      // The access panels show one line: the cause DDEV printed last, not the message's first.
+      expect((err as { bootSummary?: string }).bootSummary).toMatch(
+        /Rebuild DDEV.*web container exited$/,
+      );
       expect(mutations()).toEqual([]);
       expect(taskRunnerBusy(task)).toBe(false);
     },
   );
+
+  it('says a warm start that lost the lock to an earlier DDEV operation is worth retrying', async () => {
+    status = 'stopped';
+    failAt = 'warm start';
+    failure = Object.assign(new Error('arbitrary failure wording'), { code: 75, stdout: '' });
+
+    await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({ retryable: true });
+    expect(mutations()).toEqual([]);
+  });
 
   it.each([
     ['fails', () => Object.assign(new Error('describe failed'), { code: 1 })],

@@ -146,6 +146,26 @@ describe('the direct-access panel and the access switch', () => {
     expect(text(v)).not.toContain('http://localhost:1111');
   });
 
+  it('does not hold the switch against an answer it dropped', async () => {
+    let answerFirst!: (value: unknown) => void;
+    let answerSecond!: (value: unknown) => void;
+    answers = [
+      new Promise((resolve) => (answerFirst = resolve)),
+      new Promise((resolve) => (answerSecond = resolve)),
+    ];
+    const v = await mount();
+
+    access = false;
+    await poll(v);
+    answerFirst(link('http://localhost:1111'));
+    await settle(v);
+    answerSecond({ enabled: false, accessUrls: [] });
+    await settle(v);
+
+    expect(posts).toBe(2);
+    expect(text(v)).toContain('turned off by an administrator');
+  });
+
   it('loads again when the first read of the switch disagrees with an answer given', async () => {
     let readSwitch!: () => void;
     stateGate = new Promise((resolve) => (readSwitch = resolve));
@@ -337,5 +357,31 @@ describe('the direct-access panel while it waits', () => {
     await wait(v, 60_000);
 
     expect(posts).toBe(1);
+  });
+});
+
+describe('the direct-access panel when the app failed to boot', () => {
+  it('shows the reason once, asks no more, and Try again asks again', async () => {
+    fallback = {
+      enabled: true,
+      accessUrls: [],
+      unavailable: 'boot-failed',
+      reason: 'the dev server exited with code 1',
+    };
+    const v = await mountFaked();
+
+    await wait(v, 60_000);
+
+    expect(posts).toBe(1);
+    expect(text(v).split('the dev server exited with code 1')).toHaveLength(2);
+    expect(text(v)).toContain('The app failed to start: ');
+    expect(buttons(v.tree(), 'try again')).toHaveLength(1);
+
+    fallback = link('http://localhost:1111');
+    fire.click(buttons(v.tree(), 'try again')[0]!);
+    await advance(v, 0);
+
+    expect(posts).toBe(2);
+    expect(text(v)).toContain('http://localhost:1111');
   });
 });
