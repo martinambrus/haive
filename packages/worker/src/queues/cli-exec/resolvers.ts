@@ -566,8 +566,11 @@ export async function resolveMcpExtraFiles(
   // rag-only invocations so they reach nothing but RAG.
   const userServers = surface.userServers;
 
-  if (servers.length === 0 && Object.keys(userServers).length === 0)
-    return providerName === 'codex' ? { files: [codexMcpInventory([])], extraArgs: [] } : empty;
+  if (servers.length === 0 && Object.keys(userServers).length === 0) {
+    if (providerName === 'codex') return { files: [codexMcpInventory([])], extraArgs: [] };
+    await clearVolumeBackedMcp(taskId, providerName, sandboxImage);
+    return empty;
+  }
 
   // The haive-rag proxy is a bind-mounted script run via `node`; ship it
   // whenever rag is enabled so the MCP server command resolves.

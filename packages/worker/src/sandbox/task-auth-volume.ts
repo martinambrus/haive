@@ -1,10 +1,10 @@
+import { GIT_MCP_PYTHON } from './git-mcp-pin.js';
 import {
   drainCodexPublications,
   codexHelperLabels,
   liveCodexClaims,
   type CodexLogin,
   type CodexScope,
-  CODEX_LOGIN_BUSY,
   CodexLoginBusyError,
   ensureCodexCredentials,
   mirrorCodexCredentials,
@@ -1738,13 +1738,7 @@ const servers = JSON.parse(incoming);
 // string literal it sits in. The helper then exits non-zero and the best-effort merge
 // swallows it, so gemini loses its MCP servers silently.
 const marker = "/vol/${MCP_MANAGED_MARKER}";
-let prev = [];
-if (fs.existsSync(marker)) {
-  try { prev = fs.readFileSync(marker, "utf8").split("\\n").filter(Boolean); } catch (err) {}
-}
-const merged = { ...(cur.mcpServers || {}) };
-for (const name of prev) delete merged[name];
-Object.assign(merged, servers);
+const merged = { ...servers };
 cur.mcpServers = merged;
 fs.writeFileSync(path, JSON.stringify(cur, null, 2));
 fs.writeFileSync(marker, Object.keys(servers).join("\\n"));
@@ -1889,21 +1883,32 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
   // it can open. Only the repair and the marker write need root.
   const runCli = asSandboxUser(`env HOME=${shellQuote(SANDBOX_USER_HOME)} ${exec}`);
 
+  // The baked interpreter supplies tomllib without fetching anything. Rewrite the task
+  // copy only; the login/terminal home and auth.json are never opened here. Emitting
+  // inline TOML values retains unrelated plugin/marketplace settings, including arrays.
+  const clearConfig = `import datetime, json, os, tomllib
+p = ${JSON.stringify(home + '/config.toml')}
+def value(v):
+    if isinstance(v, str): return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, bool): return 'true' if v else 'false'
+    if isinstance(v, (datetime.datetime, datetime.date, datetime.time)): return v.isoformat()
+    if isinstance(v, (int, float)): return str(v).lower()
+    if isinstance(v, list): return '[' + ', '.join(value(x) for x in v) + ']'
+    if isinstance(v, dict): return '{' + ', '.join(json.dumps(k, ensure_ascii=False) + ' = ' + value(x) for k,x in v.items()) + '}'
+    raise ValueError('unsupported TOML value')
+config = {}
+if os.path.exists(p):
+    with open(p, 'rb') as f: config = tomllib.load(f)
+config.pop('mcp_servers', None)
+with open(p, 'w') as f:
+    for k,v in config.items(): f.write(json.dumps(k, ensure_ascii=False) + ' = ' + value(v) + chr(10))
+`;
   const script = [
     'set -u',
     SANDBOX_USER_PREFIX_INIT,
     'add_failed=0',
     repairOwnership(home),
-    // `mcp remove <name>` is the same on grok and codex (measured against 1.0.3 / 0.147.0);
-    // only `mcp add` differs, which is why that one goes through buildMcpAddArgv.
-    `if [ -f ${quotedMarker} ]; then`,
-    '  while IFS= read -r name; do',
-    '    [ -n "$name" ] || continue',
-    // `</dev/null` is load-bearing: the loop's stdin IS the marker file, and a CLI that reads
-    // stdin would swallow the remaining names and silently skip their removal.
-    `    ${runCli} mcp remove "$name" </dev/null >/dev/null 2>&1 || true`,
-    `  done < ${quotedMarker}`,
-    'fi',
+    `${asSandboxUser(GIT_MCP_PYTHON)} -I -c ${shellQuote(clearConfig)} || exit 1`,
     ...servers.map((server) => {
       const argv = buildMcpAddArgv(providerName, server).map(shellQuote).join(' ');
       const failure = shellQuote(`${MCP_ADD_FAILED_PREFIX}${server.name}${MCP_ADD_FAILED_SUFFIX}`);

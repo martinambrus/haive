@@ -1,3 +1,4 @@
+import { GIT_MCP_PYTHON } from '../src/sandbox/git-mcp-pin.js';
 import { withGeminiSettingsLock } from '../src/sandbox/gemini-settings.js';
 import {
   cliAuthTaskVolumeName,
@@ -1172,12 +1173,9 @@ describe('mergeCliMcpIntoTaskVolume', () => {
     await mergeCliMcpIntoTaskVolume('taskmcp-0000', 'grok', 'img:tag', [RAG], runner);
     const script = runner.runCalls[0]!.cmd[2]!;
 
-    // Reads the marker, removes each name, then rewrites the marker with the new set.
-    expect(script).toContain(`< '/home/node/.grok/.haive-mcp-managed'`);
-    expect(script).toContain(`'grok' mcp remove "$name" </dev/null`);
+    expect(script).toContain('mcp_servers');
+    expect(script).not.toContain('mcp remove');
     expect(script).toContain(`printf '%s\\n' 'haive-rag' > '/home/node/.grok/.haive-mcp-managed'`);
-    // The remove loop must not eat its own stdin — the marker IS the loop's input.
-    expect(script).toMatch(/mcp remove "\$name" <\/dev\/null/);
   });
 
   it('truncates the marker when the surface drops to no servers', async () => {
@@ -1297,7 +1295,13 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
       runHandler: (call) => {
         const done = spawnSync(
           'sh',
-          ['-c', call.cmd[2]!.replaceAll('/home/node', join(root, 'home'))],
+          [
+            '-c',
+            call.cmd[2]!.replaceAll('/home/node', join(root, 'home')).replaceAll(
+              GIT_MCP_PYTHON,
+              '/usr/bin/python3',
+            ),
+          ],
           {
             env: { PATH: `${join(root, 'bin')}:/usr/bin:/bin`, STUB_DIR: root, STUB_FAIL: failing },
             encoding: 'utf8',
@@ -1437,15 +1441,15 @@ describe('mergeGeminiMcpIntoSettings', () => {
     expect(runner.runCalls).toHaveLength(2);
   });
 
-  it('reconciles from a marker, so only what Haive wrote is ever removed', async () => {
+  it('replaces all inherited entries, preserving other settings', async () => {
     // The user's own gemini settings are copied into the task volume, `mcpServers` included.
     // An unmarked entry must survive every merge and every clear.
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
     await mergeGeminiMcpIntoSettings('taskgem-0000', servers, runner);
     const script = runner.runCalls[0]!.cmd[2]!;
     expect(script).toContain('.haive-mcp-managed');
-    expect(script).toContain('for (const name of prev) delete merged[name];');
-    expect(script).toContain('Object.assign(merged, servers);');
+    expect(script).toContain('const merged = { ...servers };');
+    expect(script).not.toContain('cur.mcpServers ||');
     // The marker is rewritten with THIS set, so the next reconcile knows what to undo.
     expect(script).toContain('fs.writeFileSync(marker,');
 
@@ -1463,7 +1467,7 @@ describe('mergeGeminiMcpIntoSettings', () => {
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
     await mergeGeminiMcpIntoSettings('taskgem-0000', {}, runner, { clear: true });
     expect(runner.runCalls).toHaveLength(1);
-    expect(runner.runCalls[0]!.cmd[2]!).toContain('for (const name of prev) delete merged[name];');
+    expect(runner.runCalls[0]!.cmd[2]!).toContain('const merged = { ...servers };');
   });
 
   it('an empty no-op does not record an identity that skips a later clear', async () => {
