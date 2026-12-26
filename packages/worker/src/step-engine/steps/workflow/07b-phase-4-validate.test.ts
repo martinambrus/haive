@@ -713,7 +713,12 @@ describe('phase4ValidateStep browser bring-up', () => {
       formValues: {},
     } as never);
     expect(m.ensureAppServing).not.toHaveBeenCalled();
-    expect(detected.browserTesting).toBe(false);
+    const prompt = phase4ValidateStep.loop!.buildIterationPrompt!({
+      detected,
+      iteration: 1,
+      previousIterations: [{ iteration: 0, applyOutput: mkValidateApply() }],
+    } as never);
+    expect(prompt).toContain('=== Verify runtime-affecting fixes in the browser');
   });
 
   it('honors Skip even when admitted for DDEV control with saved browser testing', async () => {

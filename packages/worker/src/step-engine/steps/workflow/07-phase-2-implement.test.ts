@@ -21,6 +21,7 @@ vi.mock('./_app-runtime.js', async (importOriginal) => ({
   ensureAppServing: m.ensureAppServing,
 }));
 
+import { admissionKindFromRuntimeMode, classifyRuntime } from './_app-runtime.js';
 import { schema } from '@haive/database';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { isPinnedFixRepair } from '../../fix-consumer.js';
@@ -757,7 +758,27 @@ describe('phase2ImplementStep fix-round browser bring-up', () => {
       formValues: {},
     } as never);
     expect(m.ensureAppServing).not.toHaveBeenCalled();
-    expect(detected.browserTesting).toBe(false);
+  });
+
+  it('keeps browser verification in the fix prompt after a none classification', async () => {
+    const { mode } = await classifyRuntime(ctx as never);
+    expect(mode).toBe('none');
+    const args = {
+      ctx: { ...ctx, runtimeAdmitted: admissionKindFromRuntimeMode(mode) !== null },
+      detected: {
+        browserTesting: true,
+        round: 1,
+        taskBrief: 'brief',
+        spec: 'spec',
+        fixContext: 'Homepage reloads in a loop',
+      },
+      formValues: {},
+    };
+    await phase2ImplementStep.llm!.prepare!(args as never);
+    expect(m.ensureAppServing).not.toHaveBeenCalled();
+    expect(phase2ImplementStep.llm!.buildPrompt(args as never)).toContain(
+      '=== Verify in the browser',
+    );
   });
 
   it('lets a cancel from the app ensure out as that same cancel, whatever its message', async () => {

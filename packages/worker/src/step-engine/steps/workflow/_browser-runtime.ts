@@ -60,14 +60,11 @@ export async function agentRuntimeForAdmission(ctx: BrowserContext, browserPass 
   return browserPass && choice.browserTesting ? 'if-serving' : null;
 }
 
-/** Refresh a saved flag before dispatch. A newer setting can turn it off, but a
- *  pass admitted without a slot cannot turn it back on. */
+/** Only the browser choice changes the saved prompt instruction. Admission
+ *  controls whether this pass can bring up the browser. */
 export async function prepareAgentBrowser(ctx: StepContext, detected: { browserTesting: boolean }) {
-  if (detected.browserTesting) {
-    detected.browserTesting =
-      ctx.runtimeAdmitted !== false && (await browserChoice(ctx)).browserTesting;
-  }
-  return detected.browserTesting;
+  detected.browserTesting &&= (await browserChoice(ctx)).browserTesting;
+  return detected.browserTesting && ctx.runtimeAdmitted !== false;
 }
 
 export interface BrowserSetupUrls {
