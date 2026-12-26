@@ -3709,7 +3709,8 @@ async function handleStartTask(
 /** The runtime this step's admission must budget for, or null when it will spawn none.
  *
  *  A declared kind ('ddev'/'app') is taken as-is — the step boots that runner itself. An
- *  'if-serving' step defers to classifyRuntime, the SAME predicate ensureAppServing uses to
+ *  'if-serving' step can rule out a boot or name a recovery runner first. Otherwise it
+ *  defers to classifyRuntime, the SAME predicate ensureAppServing uses to
  *  decide whether it boots anything: 'none' (no .ddev/config.yaml, no 01a-app-boot row) and
  *  'host' (legacy on-worker boot, no container) both mean no runner will exist, so the step must
  *  not queue for a slot it will never use. Gating on the static flag instead parked plain
@@ -3721,16 +3722,18 @@ async function handleStartTask(
 async function resolveAdmissionRuntimeKind(
   db: Database,
   ctx: ResolvedTaskContext,
-  declared: NonNullable<StepDefinition['needsRuntime']>,
+  step: StepDefinition,
+  round: number,
+  hasDetection: boolean,
 ): Promise<'ddev' | 'app' | null> {
-  if (declared !== 'if-serving') return declared;
+  if (step.needsRuntime !== 'if-serving') return step.needsRuntime ?? null;
   try {
-    const spec = await classifyRuntime({
-      db,
-      taskId: ctx.taskId,
-      repoPath: ctx.repoPath,
-      logger,
-    });
+    const input = { db, taskId: ctx.taskId, repoPath: ctx.repoPath, round };
+    if (step.runtimeForAdmission) {
+      const kind = await step.runtimeForAdmission(input, hasDetection);
+      if (kind !== 'if-serving') return kind;
+    }
+    const spec = await classifyRuntime({ ...input, logger });
     return admissionKindFromRuntimeMode(spec.mode);
   } catch (err) {
     logger.warn(
@@ -4399,7 +4402,7 @@ async function handleAdvanceStep(
       : false;
   const runtimeKind =
     stepDef.needsRuntime && !moduleOff && !skipsBeforeAdmission
-      ? await resolveAdmissionRuntimeKind(db, ctx, stepDef.needsRuntime)
+      ? await resolveAdmissionRuntimeKind(db, ctx, stepDef, round, existing?.detectOutput != null)
       : null;
   if (runtimeKind) {
     const admission = await runtimeAdmission(ctx.taskId, runtimeKind);
@@ -4602,6 +4605,7 @@ async function handleAdvanceStep(
       cliProviderId: ctx.cliProviderId,
       ignoreSavedStepClis: ctx.ignoreSavedStepClis,
       stepDef,
+      runtimeAdmitted: runtimeKind !== null,
       validateResolvedForm: (values) =>
         assertInsightSelection(ctx, runList, stepDef.metadata.id, values),
       validateMiningDispatch: (dispatches) =>

@@ -193,6 +193,16 @@ describe('advanceStep park fold on resume', () => {
     expect(result.status).toBe('done');
   });
 
+  it('passes runtimeAdmitted false to apply when the advance took no runtime slot', async () => {
+    const state: MockState = { taskStepRow: stepRow('waiting_cli', true), updates: [] };
+    const params = runParams(state);
+    params.stepDef.apply = async (ctx) => ({ runtimeAdmitted: ctx.runtimeAdmitted });
+
+    const result = await advanceStep({ ...params, runtimeAdmitted: false });
+
+    expect(result).toMatchObject({ status: 'done', output: { runtimeAdmitted: false } });
+  });
+
   it('captures the explicit rerun generation in the apply context', async () => {
     const state: MockState = {
       taskStepRow: { ...stepRow('waiting_cli', true), rerunGeneration: 5 },

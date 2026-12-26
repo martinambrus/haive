@@ -148,6 +148,12 @@ describe('gate-2 live browser bring-up', () => {
     warn.mockClear();
   });
 
+  it('cannot start a browser enabled after admission skipped the slot', async () => {
+    await gate2VerifyApprovalStep.detect!({ ...(ctx as object), runtimeAdmitted: false } as never);
+    expect(m.ensureDdevWithProgress).not.toHaveBeenCalled();
+    expect(m.ensureAppRunnerStarted).not.toHaveBeenCalled();
+  });
+
   it('retains the 01d choice when direct access is off at detect', async () => {
     m.resolveTaskBrowserView.mockResolvedValueOnce({ directChosen: true, directAccess: false });
     expect(await detect()).toMatchObject({ directChosen: true, directAccess: false });

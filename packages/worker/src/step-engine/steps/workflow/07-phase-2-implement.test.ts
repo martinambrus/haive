@@ -1,3 +1,4 @@
+import { noEvents } from '../../../../test/support/empty-select.js';
 import { ATTEMPT_INSTRUCTION } from './_fix-attempts.js';
 vi.mock('./_fix-attempts.js', async (original) => ({
   ...(await original<typeof import('./_fix-attempts.js')>()),
@@ -22,6 +23,7 @@ vi.mock('./_app-runtime.js', async (importOriginal) => ({
   ensureAppServing: m.ensureAppServing,
 }));
 
+import { admissionKindFromRuntimeMode, classifyRuntime } from './_app-runtime.js';
 import { schema } from '@haive/database';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { isPinnedFixRepair } from '../../fix-consumer.js';
@@ -723,8 +725,16 @@ describe('phase2ImplementStep fix-round browser bring-up', () => {
   const ctx = {
     emitProgress: vi.fn(async () => {}),
     logger: { warn },
-    db: { query: { tasks: { findFirst: async () => null } } },
-  } as never;
+    db: {
+      query: {
+        tasks: { findFirst: async () => ({ envTemplateId: 'env' }) },
+        envTemplates: {
+          findFirst: async () => ({ status: 'ready', declaredDeps: { browserTesting: true } }),
+        },
+      },
+      select: noEvents(),
+    },
+  };
   const prepare = () =>
     phase2ImplementStep.llm!.prepare!({
       ctx,
@@ -750,6 +760,37 @@ describe('phase2ImplementStep fix-round browser bring-up', () => {
     );
     await prepare();
     expect(m.ensureAppServing).not.toHaveBeenCalled();
+  });
+
+  it('cannot boot from a saved browser flag when this pass took no slot', async () => {
+    const detected = { browserTesting: true, round: 1, taskBrief: 'brief' };
+    await phase2ImplementStep.llm!.prepare!({
+      ctx: { ...ctx, runtimeAdmitted: false },
+      detected,
+      formValues: {},
+    } as never);
+    expect(m.ensureAppServing).not.toHaveBeenCalled();
+  });
+
+  it('keeps browser verification in the fix prompt after a none classification', async () => {
+    const { mode } = await classifyRuntime(ctx as never);
+    expect(mode).toBe('none');
+    const args = {
+      ctx: { ...ctx, runtimeAdmitted: admissionKindFromRuntimeMode(mode) !== null },
+      detected: {
+        browserTesting: true,
+        round: 1,
+        taskBrief: 'brief',
+        spec: 'spec',
+        fixContext: 'Homepage reloads in a loop',
+      },
+      formValues: {},
+    };
+    await phase2ImplementStep.llm!.prepare!(args as never);
+    expect(m.ensureAppServing).not.toHaveBeenCalled();
+    expect(phase2ImplementStep.llm!.buildPrompt(args as never)).toContain(
+      '=== Verify in the browser',
+    );
   });
 
   it('lets a cancel from the app ensure out as that same cancel, whatever its message', async () => {

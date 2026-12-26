@@ -1,3 +1,5 @@
+import * as previous from '../onboarding/_helpers.js';
+import { noEvents } from '../../../../test/support/empty-select.js';
 import { preReportGate } from '../_pre-report-gate.js';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -675,7 +677,19 @@ describe('phase4ValidateStep review-dimension scope', () => {
 // runner tells it apart only by `instanceof TaskCancelledError`.
 describe('phase4ValidateStep browser bring-up', () => {
   const warn = vi.fn();
-  const ctx = { logger: { warn } } as never;
+  const ctx = {
+    emitProgress: vi.fn(async () => {}),
+    logger: { warn },
+    db: {
+      query: {
+        tasks: { findFirst: async () => ({ envTemplateId: 'env' }) },
+        envTemplates: {
+          findFirst: async () => ({ status: 'ready', declaredDeps: { browserTesting: true } }),
+        },
+      },
+      select: noEvents(),
+    },
+  };
   const prepare = () =>
     phase4ValidateStep.llm!.prepare!({
       ctx,
@@ -701,6 +715,40 @@ describe('phase4ValidateStep browser bring-up', () => {
     );
     await prepare();
     expect(m.ensureAppServing).not.toHaveBeenCalled();
+  });
+
+  it('cannot boot from a saved browser flag when this pass took no slot', async () => {
+    const detected = { browserTesting: true, round: 1, taskBrief: 'brief' };
+    await phase4ValidateStep.llm!.prepare!({
+      ctx: { ...ctx, runtimeAdmitted: false },
+      detected,
+      formValues: {},
+    } as never);
+    expect(m.ensureAppServing).not.toHaveBeenCalled();
+    const prompt = phase4ValidateStep.loop!.buildIterationPrompt!({
+      detected,
+      iteration: 1,
+      previousIterations: [{ iteration: 0, applyOutput: mkValidateApply() }],
+    } as never);
+    expect(prompt).toContain('=== Verify runtime-affecting fixes in the browser');
+  });
+
+  it('honors Skip after admission with saved browser testing', async () => {
+    const detected = { browserTesting: true, taskBrief: 'brief' };
+    const setup = vi.spyOn(previous, 'loadPreviousStepOutput').mockResolvedValue({
+      output: { mode: 'skip' },
+    } as never);
+    try {
+      await phase4ValidateStep.llm!.prepare!({
+        ctx: { ...ctx, runtimeAdmitted: true },
+        detected,
+        formValues: {},
+      } as never);
+    } finally {
+      setup.mockRestore();
+    }
+    expect(m.ensureAppServing).not.toHaveBeenCalled();
+    expect(detected.browserTesting).toBe(false);
   });
 
   it('lets a cancel from the app ensure out as that same cancel, whatever its message', async () => {

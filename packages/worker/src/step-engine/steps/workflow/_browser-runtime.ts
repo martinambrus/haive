@@ -1,6 +1,7 @@
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { StepContext } from '../../step-definition.js';
+import { runtimeToolsForTemplate } from '../../../sandbox/mcp-surface.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 import { loadAppBootOutput, resolveDdevWorkspace } from './_task-meta.js';
@@ -28,6 +29,38 @@ export interface BrowserRuntimeInfo {
   /** DDEV worktree path (where `.ddev` lives), for collecting changed files; null
    *  on the non-DDEV path (08a falls back to ctx.workspacePath). */
   workspace: string | null;
+}
+
+type BrowserContext = Pick<StepContext, 'db' | 'taskId'>;
+
+/** Missing setup (including paths without 08a) still permits manual verification.
+ *  Only an explicit Skip rules out both the agent desktop and Gate 2's browser. */
+export async function browserChoice(ctx: BrowserContext) {
+  const envTemplate = await getTaskEnvTemplate(ctx.db, ctx.taskId);
+  const tools = runtimeToolsForTemplate(envTemplate);
+  const setup = tools.browserTesting
+    ? await loadPreviousStepOutput(ctx.db, ctx.taskId, '08a-browser-setup')
+    : null;
+  const output = setup?.output as { mode?: string; appUrl?: string | null } | null;
+  const skipBrowser = output?.mode === 'skip';
+  return {
+    envTemplate,
+    setup,
+    output,
+    browserTesting: tools.browserTesting && !skipBrowser,
+  };
+}
+
+/** A later ddev_restart acquires its own slot if it needs to boot a runner. */
+export async function agentRuntimeForAdmission(ctx: BrowserContext, browserPass = true) {
+  return browserPass && (await browserChoice(ctx)).browserTesting ? 'if-serving' : null;
+}
+
+/** Only the browser choice changes the saved prompt instruction. Admission
+ *  controls whether this pass can bring up the browser. */
+export async function prepareAgentBrowser(ctx: StepContext, detected: { browserTesting: boolean }) {
+  detected.browserTesting &&= (await browserChoice(ctx)).browserTesting;
+  return detected.browserTesting && ctx.runtimeAdmitted !== false;
 }
 
 export interface BrowserSetupUrls {

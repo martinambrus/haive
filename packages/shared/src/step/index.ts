@@ -54,6 +54,9 @@ export interface StepContext {
    *  with host.loadFixLoopDiagnosis(), which is non-null only when a request is recorded
    *  for this round. */
   round: number;
+  /** False when this advance took no runtime slot. A conditional step must then skip
+   *  bring-up even if saved detection or a later read says otherwise. */
+  runtimeAdmitted?: boolean;
   /** The task epoch this pass runs under; unset where no pass is fenced on one. */
   epoch?: number | null;
   /** Explicit rerun identity, captured from the step row; recovery preserves it. */
@@ -822,9 +825,14 @@ export interface StepDefinition<TDetect = unknown, TApply = unknown> {
    *  runner — over-declaring is only safe for a task that HAS a runner; a task that will never
    *  have one would otherwise park behind a pool it does not use. A step that creates the
    *  runtime for the FIRST time cannot use this: 01a-app-boot classifies as `'none'` right up
-   *  until it writes its own boot row. 09-gate-2 uses it: it spawns only where classifyRuntime
-   *  reports a ddev or app runner. */
+   *  until it writes its own boot row. */
   readonly needsRuntime?: 'ddev' | 'app' | 'if-serving';
+  /** Refine 'if-serving' before admission. Return null for no boot, 'if-serving' for
+   *  ordinary classification, or the kind a step-specific recovery can start. */
+  runtimeForAdmission?(
+    ctx: Pick<StepContext, 'db' | 'taskId' | 'repoPath' | 'round'>,
+    hasDetection: boolean,
+  ): Promise<'ddev' | 'app' | 'if-serving' | null>;
   shouldRun?(ctx: StepContext): Promise<boolean> | boolean;
   detect?(ctx: StepContext): Promise<TDetect>;
   form?(ctx: StepContext, detected: TDetect, llmOutput?: unknown): FormSchema | null;
