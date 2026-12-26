@@ -595,20 +595,7 @@ export async function startDdevRunner(params: {
   await connectNewRunner('ddev', params.taskId, createdId);
 
   const runnerId = createdId;
-  let up = false;
-  for (let i = 0; i < 60; i++) {
-    params.bootScope?.throwIfAborted();
-    try {
-      await whileRunnerBusy(name, () =>
-        exec('docker', ['exec', runnerId, 'docker', 'info'], { timeout: 10_000 }),
-      );
-      up = true;
-      break;
-    } catch {
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-  }
-  if (!up) {
+  if (!(await waitForNestedDocker(name, runnerId, params.bootScope))) {
     // No project ran in this new container. An earlier restore is still owed on Retry.
     await exec('docker', ['rm', '-f', '-v', createdId], { timeout: 30_000 }).catch(() => {});
     throw new Error('ddev runner nested dockerd did not start');
@@ -2174,10 +2161,10 @@ export async function ddevSafeRename(
   return start;
 }
 
-// Deterministic durability-snapshot names. They live in `.ddev/.snapshots/` under
+// Deterministic durability-snapshot names. They live in `.ddev/db_snapshots/` under
 // the project (on the haive_repos NAMED VOLUME), so they survive the worker-boot
-// reaper's `docker rm` of the runner, a Docker daemon restart, and a host reboot —
-// none of which the runner's own nested-Docker DB volume survives. The cold-boot
+// reaper's `docker rm` of the runner, a Docker daemon restart, and a host reboot.
+// The nested Docker volume survives a restart but not removal with -v. The cold-boot
 // path in ensureDdevStarted restores the most recent of these so verify/browser
 // testing runs against a populated DB instead of an empty one.
 export function ddevImportSnapshotName(taskId: string): string {
@@ -2290,8 +2277,9 @@ export async function probeDdevRecovery(
  *  `reuse` (already serving), `warm-start` (runner container + nested dockerd
  *  alive but the project is not serving — restart in place: no image re-pull, and NO
  *  snapshot restore so the live nested DB is kept), or `cold-boot` (runner absent or
- *  stopped, another workspace, or no dockerd process — rebuild + restore the
- *  durability snapshot into the fresh, empty nested DB). A probe that gave no answer
+ *  stopped without an owed restore, another workspace, or no dockerd process — rebuild + restore the
+ *  durability snapshot into the fresh, empty nested DB). An exited runner owed a restore
+ *  must resume in place or stay intact. A probe that gave no answer
  *  throws `RunnerProbeError` and changes nothing. THROWS if the cold-boot or the
  *  warm `ddev start` fails; a failed warm start keeps the runner and its DB. Callers treat a throw as a step
  *  failure — e.g. a task that just implemented `.ddev` (01c skipped early), where
@@ -2448,6 +2436,74 @@ export async function ensureDdevStarted(
   });
 }
 
+async function waitForNestedDocker(
+  name: string,
+  runnerId: string,
+  scope?: DdevBootScope,
+): Promise<boolean> {
+  for (let i = 0; i < 60; i++) {
+    scope?.throwIfAborted();
+    try {
+      await whileRunnerBusy(name, () =>
+        exec('docker', ['exec', runnerId, 'docker', 'info'], { timeout: 10_000 }),
+      );
+      return true;
+    } catch {
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+  return false;
+}
+
+// An exited runner can still hold later work in its anonymous Docker volume.
+// Never register it as a new boot: even a cancelled or failed resume must keep it.
+async function resumeDdevRunner(
+  handle: DdevRunnerHandle,
+  id: string,
+  repoSubpath: string,
+  scope: DdevBootScope,
+): Promise<void> {
+  const { taskId, container } = handle;
+  try {
+    scope.throwIfAborted();
+    const { stdout } = await exec('docker', ['inspect', id], { timeout: 15_000 });
+    const [info] = JSON.parse(stdout);
+    const labels = info?.Config?.Labels;
+    const mounts: {
+      Type: string;
+      Source: string;
+      Target: string;
+      VolumeOptions?: { Subpath?: string };
+    }[] = info?.HostConfig?.Mounts ?? [];
+    if (
+      info?.Id !== id ||
+      info.State?.Status !== 'exited' ||
+      labels?.['haive.task.id'] !== taskId ||
+      !(await ownsTaskRunner(id, labels[INSTALL_LABEL], taskId)) ||
+      labels[RUNNER_SUBPATH_LABEL] !== repoSubpath ||
+      labels[RUNNER_MOUNTS_LABEL] !== RUNNER_MOUNTS_VERSION ||
+      !mounts.some(
+        (m) =>
+          m.Type === 'volume' &&
+          m.Source === REPO_VOLUME &&
+          m.Target === handle.projectDir &&
+          m.VolumeOptions?.Subpath === repoSubpath,
+      ) ||
+      !(await runnerCheckoutMatches(id, repoSubpath, { onUnknown: 'retry' }))
+    )
+      throw new Error('Cannot verify the exited runner and its workspace');
+    scope.throwIfAborted();
+    await exec('docker', ['start', id], { timeout: 60_000 });
+    if (!(await waitForNestedDocker(container, id, scope)))
+      throw new Error('Nested Docker did not become ready');
+    const current = await findTaskRunner(container, taskId);
+    if (!current?.running || current.id !== id) throw new Error('Runner changed during restart');
+  } catch (cause) {
+    scope.throwIfAborted();
+    throw new Error(`Could not resume the exited DDEV runner. ${KEEP_DDEV_DATABASE}`, { cause });
+  }
+}
+
 async function ensureDdevStartedInner(
   taskId: string,
   repoSubpath: string,
@@ -2497,7 +2553,27 @@ async function ensureDdevStartedInner(
 
   const existing = runnerHandleForTask(taskId, repoSubpath);
   const presence = await findTaskRunner(existing.container, existing.taskId);
-  if (
+  const admit = () =>
+    acquireRuntimeSlot(
+      taskId,
+      'ddev',
+      (busyMb, budgetMb) =>
+        opts.onProgress?.(
+          `waiting for a free runtime slot — ${busyMb} MB of ${budgetMb} MB in use`,
+        ),
+      opts.signal,
+    );
+  const resume =
+    presence && !presence.running && (await ddevHoldsUnrestoredWork(presence.id, taskId));
+  if (resume) {
+    beginRunnerReplacement(taskId);
+    const releaseSlot = await admit();
+    try {
+      await resumeDdevRunner(existing, presence.id, repoSubpath, scope);
+    } finally {
+      releaseSlot();
+    }
+  } else if (
     presence &&
     !(await runnerCheckoutMatches(presence.id, repoSubpath, { onUnknown: 'retry' }))
   ) {
@@ -2511,6 +2587,7 @@ async function ensureDdevStartedInner(
       throw new RunnerProbeError(existing.container, new Error('Old DDEV runner remains'));
   }
   const recovery = await probeDdevRecovery(existing, repoSubpath);
+  if (resume && recovery === 'cold-boot') throw new Error(KEEP_DDEV_DATABASE);
   scope.throwIfAborted();
 
   // Recovery can boot or restore a runner without another guarded removal.
@@ -2631,13 +2708,7 @@ async function ensureDdevStartedInner(
   // re-pulls base images into a fresh nested /var/lib/docker. Hold admission
   // across the whole heavy boot (runner create + nested image pulls + ddev start), so
   // cold boots cannot together exceed the runtime budget; release once up or failed.
-  const releaseSlot = await acquireRuntimeSlot(
-    taskId,
-    'ddev',
-    (busyMb, budgetMb) =>
-      opts.onProgress?.(`waiting for a free runtime slot — ${busyMb} MB of ${budgetMb} MB in use`),
-    opts.signal,
-  );
+  const releaseSlot = await admit();
   try {
     scope.throwIfAborted();
     const handle = await startDdevRunner({ taskId, repoSubpath, bootScope: scope });

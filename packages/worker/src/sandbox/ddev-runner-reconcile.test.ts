@@ -89,7 +89,14 @@ vi.mock('./runtime-caps.js', () => ({
 vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => h.direct }));
 vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 
-import { configService, ddevRunnerName, RUNNER_SUBPATH_LABEL, taskHostPort } from '@haive/shared';
+import {
+  configService,
+  ddevRunnerName,
+  RUNNER_SUBPATH_LABEL,
+  taskHostPort,
+  SHARED_VOLUME,
+  volumeName,
+} from '@haive/shared';
 import { DdevBootAbortedError } from './ddev-boot-cancellation.js';
 import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
 import {
@@ -795,14 +802,109 @@ it('keeps the original registration if snapshot exited zero without writing a ba
   expect(ran('ddev start')).toBe(false);
 });
 
-it('keeps a stopped runner with an owed restore without starting it to count', async () => {
+function exitedRunner(fault = '') {
+  h.acquire.mockClear();
+  h.checkout = fault !== 'checkout';
   h.presence = 'exited';
+  h.direct = false;
   h.owed = 'saved';
-  counting('0');
-  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args[0] === 'ps' && fault === 'changed' && h.presence === 'running')
+      return { stdout: `running|replacement-id|${task}` };
+    if (args[0] === 'ps' && fault === 'owner') return { stdout: 'exited|runner-id|progress-other' };
+    if (args[0] === 'inspect' && args.length === 2) {
+      expect(args[1]).toBe('runner-id');
+      return {
+        stdout: JSON.stringify([
+          {
+            Id: 'runner-id',
+            State: { Status: fault === 'dead' ? 'dead' : 'exited' },
+            Config: {
+              Labels: {
+                'haive.task.id': task,
+                [RUNNER_SUBPATH_LABEL]: fault === 'label' ? 'other' : subpath,
+                [RUNNER_MOUNTS_LABEL]: RUNNER_MOUNTS_VERSION,
+              },
+            },
+            HostConfig: {
+              Mounts: [
+                {
+                  Type: 'volume',
+                  Source: volumeName(SHARED_VOLUME.repos),
+                  Target: '/repos/' + subpath,
+                  VolumeOptions: { Subpath: fault === 'mount' ? 'other' : subpath },
+                },
+              ],
+            },
+          },
+        ]),
+      };
+    }
+    if (args[0] === 'start') {
+      if (fault === 'start') throw new Error('docker start failed');
+      h.presence = 'running';
+    }
+    if (args.at(-1) === 'info' && fault === 'timeout') throw new Error('not ready');
+    return docker(bin, args);
+  });
+}
+
+it.each(['0', '4'])(
+  'resumes an exited runner by ID before checking its %s tables',
+  async (tables) => {
+    exitedRunner();
+    counting(tables);
+    await ensureDdevStarted(task, subpath);
+    const calls = h.exec.mock.calls.map(([, args]) => args);
+    expect(calls).toContainEqual(['start', 'runner-id']);
+    expect(h.acquire).toHaveBeenCalledWith(task, 'ddev', expect.any(Function), expect.anything());
+    const ready = calls.findIndex((args) => args.at(-1) === 'info');
+    expect(calls[ready]).toEqual(['exec', 'runner-id', 'docker', 'info']);
+    expect(ready).toBeGreaterThan(verbs().indexOf('start'));
+    expect(ready).toBeLessThan(calls.findIndex((args) => args.at(-1).includes('ddev describe')));
+    expect(ran('ddev snapshot restore saved')).toBe(tables === '0');
+    expect(h.owed).toBe(tables === '0' ? undefined : 'saved');
+    expect(verbs()).not.toContain('rm');
+    expect(verbs()).not.toContain('run');
+  },
+);
+
+it.each(['owner', 'label', 'mount', 'checkout', 'dead', 'start', 'timeout', 'changed'])(
+  'keeps an exited runner on %s failure without falling back to replacement',
+  async (fault) => {
+    vi.useFakeTimers();
+    exitedRunner(fault);
+    const failed = expect(ensureDdevStarted(task, subpath)).rejects.toThrow(
+      /Rebuild DDEV|collision/,
+    );
+    await vi.runAllTimersAsync();
+    await failed;
+    expect(verbs().includes('start')).toBe(['start', 'timeout', 'changed'].includes(fault));
+    if (fault === 'timeout')
+      expect(h.exec.mock.calls.filter(([, args]) => args.at(-1) === 'info')).toHaveLength(60);
+    expect(verbs()).not.toContain('rm');
+    expect(verbs()).not.toContain('run');
+    expect(h.owed).toBe('saved');
+    expect(h.spawn).not.toHaveBeenCalled();
+  },
+);
+
+it('never gives cancellation ownership of the resumed runner', async () => {
+  exitedRunner();
+  const stop = new AbortController();
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    const reply = await docker(bin, args);
+    if (args[0] === 'start') stop.abort();
+    return reply;
+  });
+  await expect(ensureDdevStarted(task, subpath, { signal: stop.signal })).rejects.toBeInstanceOf(
+    DdevBootAbortedError,
+  );
+  expect(verbs()).toContain('start');
   expect(verbs()).not.toContain('rm');
-  expect(verbs()).not.toContain('run');
-  expect(h.spawn).not.toHaveBeenCalled();
+  expect(h.owed).toBe('saved');
 });
 
 it('can discard a never-started container left by a port collision', async () => {
