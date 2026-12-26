@@ -152,7 +152,7 @@ export async function fetchOrigin(
 }
 
 type BaseMoveTarget =
-  | { kind: 'ref' }
+  | { kind: 'ref'; currentBranch: string }
   | { kind: 'checkout'; repositoryId: string | null }
   | { kind: 'landing'; repositoryId: string; tip: string; verify: () => Promise<boolean> };
 
@@ -179,6 +179,20 @@ export async function fastForwardBase(
   const onCurrent = target.kind !== 'ref';
   const repositoryId = onCurrent ? target.repositoryId : null;
   const landing = target.kind === 'landing' ? target : null;
+  // 00a chose its target while detecting. Refuse a switch before touching
+  // projections, then check again inside the move section on every attempt.
+  const branchRefusal = async () => {
+    if (target.kind === 'landing') return null; // Has its own pinned verify().
+    const expected = target.kind === 'ref' ? target.currentBranch : base;
+    const branch = await gitRun(ctx.repoPath, ['symbolic-ref', '-q', 'HEAD']);
+    if (branch.code === 0 && branch.stdout.trim() === `refs/heads/${expected}`) return null;
+    return branch.code === 0 || branch.code === 1
+      ? `The checkout branch changed since detection. Switch back to ${expected} and retry this step.`
+      : 'The checkout branch could not be verified. Check the checkout and retry this step.';
+  };
+  const changed = await branchRefusal();
+  if (changed) return { kind: 'changed', reason: changed };
+
   // Pin the pair before the merge. A concurrent fetch can change origin/<base> even on failure.
   const tip =
     target.kind === 'checkout'
@@ -249,6 +263,8 @@ export async function fastForwardBase(
     }
 
     const runFF = async () => {
+      const refusal = await branchRefusal();
+      if (refusal) return { code: 1, stderr: refusal, stdout: '', unmoved: 'changed' as const };
       if (landing && !(await landing.verify()))
         return {
           code: 1,

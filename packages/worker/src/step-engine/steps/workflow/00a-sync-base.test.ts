@@ -2025,3 +2025,33 @@ it('recovers an interrupted checkout inside the claimed section and puts project
     restore.mockRestore();
   }
 });
+
+it.each(['form wait', 'locked recheck'])(
+  'refuses a branch switch during the %s without moving either branch',
+  async (when) => {
+    const { bare, seed } = await seedOrigin();
+    const local = await cloneLocal(bare);
+    await advanceOrigin(seed, 'incoming');
+    const ctx = mkCtx(local, 'repo-1');
+    const detected = await syncBaseStep.detect!(ctx);
+    const before = await git(local, ['rev-parse', 'main']);
+    const change = () => git(local, ['switch', '-c', 'other']);
+    projections.setAside.mockResolvedValue({ outcome: 'set-aside', kept: new Map() });
+    if (when === 'form wait') await change();
+    else
+      projections.restore.mockImplementationOnce(async () => {
+        await change();
+        return { outcome: 'clean' };
+      });
+    const result = await syncBaseStep.apply(ctx, applyArgs(detected, { base: 'main' }));
+    expect.soft(result).toMatchObject({
+      synced: false,
+      strategy: 'skipped',
+      reason: expect.stringMatching(/branch.*changed/i),
+    });
+    expect.soft(await git(local, ['rev-parse', 'main'])).toBe(before);
+    expect(await git(local, ['rev-parse', 'other'])).toBe(before);
+    if (when === 'form wait') expect(projections.setAside).not.toHaveBeenCalled();
+    else expect(projections.putBack).toHaveBeenCalledOnce();
+  },
+);
