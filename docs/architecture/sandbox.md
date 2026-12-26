@@ -83,7 +83,8 @@ and ask for a new login. An `api_key` row is not refused: a volume holding a log
 is left out of its run, Test and terminal, which get an empty directory in its place and run on the
 row's key alone (`withholdsLogin`). A volume holding only settings is still mounted. Logging in through
 a subscription row whose addresses differ from the label first removes the volume and makes a labelled
-one, and is refused while something still mounts it. A task copy carries the label too. It is recreated
+one, and is refused while something still mounts it. A task copy of a login carries its source's label,
+in `api_key` mode too, so a token the CLI rotates can go back. It is recreated
 for a row it does not cover, never reused while Docker holds it (`cli_auth_busy`), and never synced back
 into a volume whose label reaches further than its own. Before it is recreated its login is synced back
 to the volume it came from, so a token the CLI rotated is not lost: `cli_auth_busy` while that volume is

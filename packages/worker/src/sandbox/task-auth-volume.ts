@@ -1048,16 +1048,21 @@ async function makeTaskCopy(
   const userVol = userVolumeForCtx(ctx, idx);
   const taskVol = cliAuthTaskVolumeName(taskId, ctx.providerName, idx);
   const credRelPath = credentialRelPath(ctx.providerName, idx);
-  // What the copy holds a login for: its source's, else (no login of the row's own to copy, as
-  // in API-key mode) what the row itself may receive.
+  // A copy of the source reaches as far as the source does, so a token the CLI rotates can go back.
+  const source =
+    ctx.destinations !== undefined && userHasData
+      ? labelledDestinations(
+          ctx.providerName,
+          await runner.volumeLabel?.(userVol, LOGIN_DESTINATIONS_LABEL),
+        )
+      : undefined;
+  // What the copy holds a login for. An api_key row the source does not cover copied no login from
+  // it (withholdsLogin), and an empty copy is for what the row itself may receive.
   const madeFor =
     ctx.destinations === undefined
       ? undefined
-      : ctx.authMode === 'subscription' && userHasData
-        ? labelledDestinations(
-            ctx.providerName,
-            await runner.volumeLabel?.(userVol, LOGIN_DESTINATIONS_LABEL),
-          )
+      : source && (ctx.authMode === 'subscription' || coversDestinations(source, ctx.destinations))
+        ? source
         : loginDestinations(ctx.providerName, ctx.destinations);
   // A login made since admission may be for elsewhere; the retry refuses it in words.
   if (madeFor && !coversDestinations(madeFor, ctx.destinations!)) {

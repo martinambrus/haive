@@ -411,3 +411,58 @@ it('bounds teardown contention at thirty seconds without reading an unowned cred
   expect(runner.volumeExists).not.toHaveBeenCalled();
   expect(h.release).not.toHaveBeenCalled();
 });
+
+// An isolated row logged in through a gateway, then switched to an API key with no base URL.
+describe('an API-key copy of a login made through a gateway', () => {
+  const LABEL = 'haive.login-destinations';
+  const vendor = ['https://api.openai.com', 'read https://api.openai.com'];
+  const both = [...vendor, 'https://gateway.test', 'read https://gateway.test'];
+  const row = { ...provider, authMode: 'api_key' as const, isolateAuth: true };
+  const ctx = {
+    userId: row.userId,
+    providerId: row.id,
+    providerName: row.name,
+    authMode: row.authMode,
+    isolateAuth: row.isolateAuth,
+    destinations: vendor,
+  };
+
+  it('reaches as far as the login, so a rotated token goes back', async () => {
+    const taskVol = cliAuthTaskVolumeName('task-key', 'codex', 0);
+    const userVol = resolveCliAuthUserVolumeName(ctx, 0);
+    const volumes = new Map<string, Record<string, string>>([
+      [userVol, { [LABEL]: JSON.stringify(both) }],
+    ]);
+    const runner = {
+      inspect: async () => ({
+        exists: true,
+        imageId: 'sha256:x',
+        labels: { [CORE_IDENTITY_LABEL]: sandboxCoreIdentity() },
+      }),
+      volumeExists: async (name: string) => volumes.has(name),
+      volumeLabel: async (name: string, key: string) => volumes.get(name)?.[key] ?? null,
+      volumeCreate: async (name: string, labels: Record<string, string>) => {
+        volumes.set(name, labels);
+        return { ok: true, stderr: '' };
+      },
+      run: async (opts: DockerRunOpts) => {
+        const token = randomBytes(32).toString('hex');
+        const rotatedAt = opts.mounts?.[0]?.source === taskVol ? '200' : '100';
+        return {
+          exitCode: 0,
+          stdout: (opts.cmd[2] as string).startsWith('stat')
+            ? rotatedAt
+            : JSON.stringify({ tokens: { access_token: token } }),
+          stderr: '',
+        };
+      },
+    } as unknown as DockerRunner;
+    const db = {
+      selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: row.id }] }) }),
+      query: { cliProviders: { findFirst: async () => row } },
+    } as unknown as Database;
+    await ensureTaskAuthVolumes(ctx, 'task-key', runner, db);
+    expect(JSON.parse(volumes.get(taskVol)![LABEL]!)).toEqual(both);
+    expect(await syncProviderAuthBack('task-key', row, db, runner)).toBe(true);
+  });
+});
