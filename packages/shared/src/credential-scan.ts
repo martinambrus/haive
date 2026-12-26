@@ -357,15 +357,11 @@ function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
       let c = line[i]!;
       // In a double-quoted value, read the outer escapes first: `\"` is a quote of the inner
       // JSON and `\\` its backslash, so `\\\"` is an escaped quote inside an inner string.
+      // Any other backslash stays for the inner JSON, as the shell keeps it: `\u0022` is
+      // still an escaped quote there, never a string boundary.
       if (escaped) {
         if (c === '"') continue;
-        if (c === '\\') {
-          const next = line[++i];
-          if (next === 'u') {
-            c = String.fromCharCode(Number.parseInt(line.slice(i + 1, i + 5), 16) || 0);
-            i += 4;
-          } else c = next === '"' || next === '\\' || next === '/' ? next : ' ';
-        }
+        if (c === '\\' && (line[i + 1] === '"' || line[i + 1] === '\\')) c = line[++i]!;
       }
       if (innerEscape) innerEscape = false;
       else if (c === '\\') innerEscape = true;

@@ -462,6 +462,17 @@ describe('common secret shapes beyond key=value', () => {
     expect(lines.map(createCredentialLineRedactor(limits)).join('\n')).not.toContain(token);
   });
 
+  it('withholds the password after a \\u0022 quote in a shell double-quoted COMPOSER_AUTH map', () => {
+    const token = secret();
+    const value = { 'http-basic': { 'a.test': { username: 'build"}}}', password: token } } };
+    // The shell keeps `\u` as typed, so the inner JSON reads `\u0022` as an escaped quote.
+    const pretty = JSON.stringify(value, null, 2).replace('build\\"', 'build\\u0022');
+    const lines = ('COMPOSER_AUTH="' + pretty.replace(/"/g, '\\"') + '"').split('\n');
+    expect(lines.some((line) => line.includes('build\\u0022}}}'))).toBe(true);
+    expect(redactCredentialText(lines.join('\n'))).not.toContain(token);
+    expect(lines.map(createCredentialLineRedactor()).join('\n')).not.toContain(token);
+  });
+
   it('withholds the password after an escaped quote in a double-quoted COMPOSER_AUTH map', () => {
     const token = secret();
     const value = { 'http-basic': { 'a.test': { username: 'build"}}}', password: token } } };
