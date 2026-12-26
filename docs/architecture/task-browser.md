@@ -30,6 +30,13 @@ The same barrier RESTORES THE WINDOW, and Gate 2's bring-up does it again before
 
 **Which address 08a and Gate 2 open.** 08a resolves the page against the current runner for desktop navigation, both tester prompts and the health probe. Gate 2 keeps the page, query and fragment from 08a's browser check result, even if the router port changed again. `liveAppUrl` uses the DDEV runner's current `primary_url`, since that port moves with the browser access setting, or the app runner's internal address. The address `08a-browser-setup` offered moves with the runner. DDEV also treats portless `localhost` as a placeholder over HTTP and HTTPS. Other hosts and service ports stay as typed. In interactive and direct mode `08a-browser-verify` is skipped, so the address typed at `08a-browser-setup` (its output, not its detect) is the recorded one, on the DDEV runner and on the app runner alike.
 
+An app that failed to boot ends the wait for the in-app browser. The bridge's ensure job completes
+with `bootFailure`, so the api accepts the upgrade and closes it with `BROWSER_VNC_CLOSE_CODES.BOOT_FAILED`
+(4430) and the reason, cut to the 123 bytes a close frame holds. The panel stops reconnecting on that
+code, since every reconnect would boot the broken app again, and offers Try again; hiding and showing
+it, or reloading the page, is one more boot. A wait that did not finish is still a 503, which the panel
+retries.
+
 A repository checkout replacement stops the runtime and its browser transport. The panel's
 checkout-session boundary notices the replacement epoch, including a fast rebuild between polls,
 and requires explicit Reopen after ready. VNC upgrades carry the accepted epoch in their query

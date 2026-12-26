@@ -151,7 +151,8 @@ browserAccessRoutes.post('/:id/db-access', async (c) => {
  *  a running ensure job and the navigate would never happen.
  *
  *  409 means the task has no Mailpit to open (not a DDEV runtime, or the project reports
- *  none); 202 `pending` means the runtime is still coming up and the client should retry. */
+ *  none); 202 `pending` means the runtime is still coming up and the client should retry.
+ *  `boot-failed`, with a `reason`, means the boot threw. */
 browserAccessRoutes.post('/:id/open-mailpit', async (c) => {
   const userId = c.get('userId');
   const { id: taskId } = await requireOwnedTask(c.req.param('id'), userId);
@@ -169,6 +170,10 @@ browserAccessRoutes.post('/:id/open-mailpit', async (c) => {
       ACCESS_ENSURE_TIMEOUT_MS,
     )) as RuntimeEnsureResult;
     if (result?.ok) return c.json({ ok: true, url: result.url });
+    if (result?.bootFailure) {
+      const unavailable: TaskAccessUnavailable = 'boot-failed';
+      return c.json({ ok: false, unavailable, reason: result.bootFailure.message });
+    }
     return c.json({ ok: false, reason: 'unavailable' }, 409);
   } catch {
     return c.json({ ok: false, pending: true }, 202);
