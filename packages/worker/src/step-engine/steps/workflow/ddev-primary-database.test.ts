@@ -56,7 +56,11 @@ vi.mock('../../../repo/database-snapshots.js', async (original) => ({
 vi.mock('../../../repo/git-exec.js', () => ({ gitRun: async () => null }));
 
 const uploadId = randomUUID();
-const fake = createFakeDb({ dbUploads: schema.dbUploads, taskEvents: schema.taskEvents });
+const fake = createFakeDb({
+  dbUploads: schema.dbUploads,
+  taskEvents: schema.taskEvents,
+  tasks: schema.tasks,
+});
 fake.insert(schema.dbUploads, {
   id: uploadId,
   userId: randomUUID(),
@@ -67,8 +71,11 @@ fake.insert(schema.dbUploads, {
   dumpPath: '/unused',
   status: 'complete',
 });
+const taskId = randomUUID();
+// apply reads the task's orchestration epoch before an upload import (T593).
+fake.insert(schema.tasks, { id: taskId, orchestrationEpoch: 0 });
 const ctx = {
-  taskId: randomUUID(),
+  taskId,
   db: fake.db,
   throwIfCancelled: () => {},
   emitProgress: async () => {},
