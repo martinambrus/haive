@@ -242,9 +242,26 @@ if [ ! -e "$root/auth.json" ] || [ "$tmp" -nt "$root/auth.json" ]; then
 fi
 `;
 
+export type CodexAuthLimits = Pick<CodexScope, 'maxAuthBytes' | 'maxAuthDepth'>;
+
+// Keep this self-contained. The worker and the offline helper run this same
+// scanner before JSON.parse, including when a string contains braces or escapes.
+export function withinCodexAuthDepth(raw: string, limit: number): boolean {
+  let depth = 0,
+    quoted = false;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (quoted && c === '\\') i++;
+    else if (c === '"') quoted = !quoted;
+    else if (!quoted && (c === '[' || c === '{')) {
+      if (++depth > limit) return false;
+    } else if (!quoted && (c === ']' || c === '}')) depth--;
+  }
+  return true;
+}
+
 // Bound the read itself too: an agent may grow its file after the size check.
-// Count JSON containers outside strings before asking the parser to allocate them.
-function authReader(scope?: CodexScope) {
+function authReader(scope?: CodexAuthLimits) {
   return String.raw`
 function readAuth(fd, invalid = 91) {
   const bytes = Buffer.alloc(${scope?.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES} + 1);
@@ -256,15 +273,7 @@ function readAuth(fd, invalid = 91) {
   }
   if (length === bytes.length) process.exit(invalid);
   const raw = bytes.toString("utf8", 0, length);
-  let depth = 0, quoted = false;
-  for (let i = 0; i < raw.length; i++) {
-    const c = raw[i];
-    if (quoted && c === "\\") i++;
-    else if (c === "\"") quoted = !quoted;
-    else if (!quoted && (c === "[" || c === "{")) {
-      if (++depth > ${scope?.maxAuthDepth ?? CODEX_AUTH_MAX_DEPTH}) process.exit(invalid);
-    } else if (!quoted && (c === "]" || c === "}")) depth--;
-  }
+  if (!(${withinCodexAuthDepth.toString()})(raw,${scope?.maxAuthDepth ?? CODEX_AUTH_MAX_DEPTH})) process.exit(invalid);
   return raw;
 }
 `;
@@ -276,7 +285,7 @@ export const CODEX_ACCOUNT_CHANGED = 95;
 // Reading the task file earlier does not protect against a replacement before cp.
 // Only bytes we could read get a structural verdict. An unreadable destination
 // says nothing about the task copy, so keep it and retry.
-export function codexPublicationCheck(requireLogin: boolean, scope?: CodexScope): string {
+export function codexPublicationCheck(requireLogin: boolean, scope?: CodexAuthLimits): string {
   return `node -e ${shellQuote(`
     const fs = require("node:fs");
     ${authReader(scope)}

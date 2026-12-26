@@ -1,6 +1,10 @@
 import {
   drainCodexPublications,
   CODEX_ACCOUNT_CHANGED,
+  CODEX_AUTH_MAX_BYTES,
+  CODEX_AUTH_MAX_DEPTH,
+  withinCodexAuthDepth,
+  type CodexAuthLimits,
   codexPublicationCheck,
   codexHelperLabels,
   liveCodexClaims,
@@ -40,6 +44,7 @@ import {
   readVolumeFile,
   VOLUME_FILE_ABSENT_EXIT,
   NonRegularVolumeFileError,
+  VolumeFileLimitError,
 } from '../usage-window/token-source.js';
 import { shellQuote } from './shell-quote.js';
 import { waitForCliAuthLock } from './cli-auth-lock.js';
@@ -2507,6 +2512,7 @@ export async function syncProviderAuthBack(
   lockWaitMs = 30_000,
   outcome?: { retry: boolean; busy?: boolean },
   allowUnlabeled = false,
+  limits: CodexAuthLimits = {},
 ): Promise<boolean> {
   const source = CLI_CREDENTIAL_FILES[provider.name];
   if (!source) return false;
@@ -2680,7 +2686,17 @@ export async function syncProviderAuthBack(
         return false;
       }
     }
-    const taskRaw = await readVolumeFile(taskVol, source.relPath, runner, { throwOnFailure: true });
+    const codex = provider.name === 'codex' ? limits : undefined;
+    const readCredential = async (volume: string) => {
+      const raw = await readVolumeFile(volume, source.relPath, runner, {
+        throwOnFailure: true,
+        maxBytes: codex ? (codex.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES) : undefined,
+      });
+      if (codex && raw && !withinCodexAuthDepth(raw, codex.maxAuthDepth ?? CODEX_AUTH_MAX_DEPTH))
+        throw new VolumeFileLimitError(volume);
+      return raw;
+    };
+    const taskRaw = await readCredential(taskVol);
     if (!taskRaw) return false;
     if (provider.name === 'grok') {
       const fence = await readVolumeFile(userVol, GROK_REFRESH_FENCE_FILE, runner, {
@@ -2690,7 +2706,7 @@ export async function syncProviderAuthBack(
       if (credential && fence === grokRefreshFingerprint(credential.refreshToken)) return false;
     }
     const taskToken = extractToken(source.extract, taskRaw);
-    const userRaw = await readVolumeFile(userVol, source.relPath, runner, { throwOnFailure: true });
+    const userRaw = await readCredential(userVol);
     const userToken = userRaw ? extractToken(source.extract, userRaw) : null;
     const [taskMtime, userMtime] = await Promise.all([
       readVolumeFileMtimeMs(taskVol, source.relPath, runner),
@@ -2699,13 +2715,7 @@ export async function syncProviderAuthBack(
     if (!shouldSyncAuthBack(taskToken, userToken, taskMtime, userMtime)) return false;
 
     await release.assertHeld();
-    const copied = await copyAuthFileBack(
-      taskVol,
-      userVol,
-      source.relPath,
-      runner,
-      provider.name === 'codex',
-    );
+    const copied = await copyAuthFileBack(taskVol, userVol, source.relPath, runner, codex);
     if (copied === 'refused') return false;
     if (copied) {
       log.info(
@@ -2716,6 +2726,18 @@ export async function syncProviderAuthBack(
     if (!copied && outcome) outcome.retry = true;
     return copied;
   } catch (err) {
+    if (err instanceof VolumeFileLimitError) {
+      // Only a refusal of the task copy itself permits its disposal.
+      const retained = err.volume === userVol;
+      if (retained && outcome) outcome.retry = true;
+      warnAuthCopyOnce(
+        taskVol,
+        'codex_auth_limit',
+        { taskId, providerId: provider.id, volume: err.volume, retained },
+        'Codex auth sync-back exceeded size or depth limit',
+      );
+      return false;
+    }
     if (err instanceof NonRegularVolumeFileError) {
       // Structural, not transient: report the leftover and allow terminal disposal.
       // Never cat a FIFO or follow a credential symlink, and never retry it forever.
@@ -2809,7 +2831,7 @@ async function copyAuthFileBack(
   userVol: string,
   relPath: string,
   runner: DockerRunner,
-  codex: boolean,
+  codex?: CodexAuthLimits,
 ): Promise<boolean | 'refused'> {
   const safeRel = relPath.replace(/["'`$]/g, '');
   const temp = `/dst/${safeRel}.haive-tmp-${randomUUID()}`;
@@ -2825,8 +2847,14 @@ async function copyAuthFileBack(
     // Every helper owns its temp, including its exit cleanup; a concurrent sync cannot
     // overwrite, rename or remove another helper's in-progress credential.
     `trap 'rm -f -- "${temp}"' EXIT`,
+    ...(codex
+      ? [
+          `size=$(stat -c %s -- "/src/${safeRel}") || exit 92`,
+          `[ "$size" -le ${codex.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES} ] || exit 91`,
+        ]
+      : []),
     `cp -p${codex ? 'P' : ''} "/src/${safeRel}" "${temp}"`,
-    ...(codex ? [`${codexPublicationCheck(true)} "${temp}"`] : []),
+    ...(codex ? [`${codexPublicationCheck(true, codex)} "${temp}"`] : []),
     `chown 1000:1000 "${temp}"`,
     `chmod 600 "${temp}"`,
     `mv "${temp}" "/dst/${safeRel}"`,

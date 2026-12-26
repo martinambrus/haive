@@ -84,6 +84,8 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   fails once the 20-minute limit passes. Redelivery first settles its previous claim.
   The drain discards a refused task login file, including one over 256 KiB or nested more
   than 64 levels deep, unless a newer rotation has replaced it.
+  Harvest and teardown enforce the same byte and depth limits before parsing either credential
+  and again on the snapshot about to replace the permanent login (T994.27).
   Ended or superseded runs and lost containers no longer count. The worker covers the gaps
   before create and between steps. A marker expires after the run budget plus one minute
   per launch even when Docker cannot confirm removal.

@@ -489,12 +489,12 @@ it('an unchanged credential mirrors before the four read helpers', async () => {
   expect(run.mock.calls[0]![0].cmd[2]).toContain('.auth-mirror-XXXXXX');
   for (const [opts] of run.mock.calls.slice(1)) {
     expect(opts.cmd[2]).not.toContain('.auth-mirror-');
-    expect(opts.cmd[2]).toMatch(/cat |stat /);
+    expect(opts.cmd[2]).toMatch(/head -c |stat /);
   }
 });
 it.each([
-  ['task read', 'cat', true],
-  ['user read', 'cat', false],
+  ['task read', 'head -c', true],
+  ['user read', 'head -c', false],
   ['task stat', 'stat', true],
   ['user stat', 'stat', false],
 ] as const)(
@@ -504,7 +504,9 @@ it.each([
     const run = f.runner.run.bind(f.runner);
     vi.spyOn(f.runner, 'run').mockImplementation(async (opts) => {
       if (
-        (command === 'cat' ? opts.cmd[2]?.includes('cat ') : opts.cmd[2]?.startsWith(command)) &&
+        (command === 'head -c'
+          ? opts.cmd[2]?.includes(command)
+          : opts.cmd[2]?.startsWith(command)) &&
         opts.mounts?.[0]?.source === (task ? f.taskVol : f.userVol)
       )
         return { exitCode: 1, stdout: '', stderr: '', durationMs: 0, timedOut: false };
@@ -632,7 +634,7 @@ it('a timed-out read never supplies a credential even with successful exit and o
   const run = f.runner.run.bind(f.runner);
   vi.spyOn(f.runner, 'run').mockImplementation(async (opts) => {
     const result = await run(opts);
-    return opts.cmd[2]?.includes('cat ') ? { ...result, timedOut: true } : result;
+    return opts.cmd[2]?.includes('head -c ') ? { ...result, timedOut: true } : result;
   });
   expect(await f.reap()).toBe(0);
   expect(f.dirs.has(f.taskVol)).toBe(true);
@@ -1085,3 +1087,56 @@ it('T994.5 rejects a Codex account swap during teardown, even after the initial 
   expect(logs.warn).toHaveBeenCalled();
   expect(JSON.stringify(logs.warn.mock.calls).includes(f.rotated)).toBe(false);
 });
+
+it.each(['bytes', 'depth'])(
+  'T994.27 refuses a Codex task root over the %s limit at teardown',
+  async (limit) => {
+    const f = fixture();
+    const extra = limit === 'bytes' ? 'x'.repeat(512) : [[[[0]]]];
+    writeFileSync(
+      join(f.dirs.get(f.taskVol)!, 'auth.json'),
+      JSON.stringify({ tokens: { access_token: f.rotated }, extra }),
+    );
+    const result = await syncProviderAuthBack(
+      f.taskId,
+      f.provider,
+      f.db,
+      f.runner,
+      30000,
+      undefined,
+      true,
+      { maxAuthBytes: 512, maxAuthDepth: 4 },
+    );
+    expect(result).toBe(false);
+    f.unchanged();
+    expect(f.events).toEqual([]);
+  },
+);
+
+it.each(['bytes', 'depth'])(
+  'T994.27 checks %s again on a replacement at copy time',
+  async (limit) => {
+    const f = fixture();
+    const run = f.runner.run;
+    f.runner.run = async (opts) => {
+      if (opts.mounts?.length === 2) {
+        const extra = limit === 'bytes' ? 'x'.repeat(512) : [[[[0]]]];
+        writeFileSync(
+          join(f.dirs.get(f.taskVol)!, 'auth.json'),
+          JSON.stringify({ tokens: { access_token: f.rotated }, extra }),
+        );
+      }
+      return run(opts);
+    };
+    const outcome = { retry: false };
+    expect(
+      await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner, 30000, outcome, true, {
+        maxAuthBytes: 512,
+        maxAuthDepth: 4,
+      }),
+    ).toBe(false);
+    expect(f.events).toEqual(['copy']);
+    expect(outcome.retry).toBe(false);
+    f.unchanged();
+  },
+);
