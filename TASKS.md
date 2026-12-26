@@ -1776,6 +1776,12 @@ status: open · filed: 2026-12-26T04:39Z by TASKS_01@DESKTOP-IUBG9OP · found: T
 1. `packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts` ~:933: on the app runner in mcp mode gate 2 opens `boot.appUrl`, not the page 08a tested (the DDEV branch keeps the tested page). Not a one-line fix: the address 08a recorded can be a host-side port the runner's own browser cannot reach, so the page path has to be kept and the address taken from the runner.
 2. `packages/worker/src/step-engine/steps/workflow/08d-adversarial-qa.ts` ~:970: `appUrl` comes from the browser check result or the app boot output; on a DDEV task in interactive mode neither exists, so it is null and the adversary prompts leave out the "not logged in" lines.
 
+### T979 · design · The Retry with AI repair agent almost never gets the claims note, because a revived task's claim goes last
+
+status: open · waiting for an owner decision (morning questions) · filed: 2026-12-26T05:42Z by TASKS_01@DESKTOP-IUBG9OP · found: claims-note live check on the HC-P0 fixture · kind: design · P3
+
+Live check (two tasks on the HC-P0 fixture, 2026-12-25 22:00-22:26Z): the note listing files another task changed reached the holder's fix-round implement prompt once, with titles and paths only and none of the other task's text (PASS); no extra park, both tasks ended cleanly, the merged main passed its tests, no claim errors. The Retry with AI repair agent (owner decision 2026-12-24, PR 1646) got no note. That follows from the design: Retry with AI needs a failed step, a failed task releases its claim, and revival gives the task a new `claimed_at` above every claim of the repository (docs/architecture/cross-task-claims.md ~:155 and ~:175-177). From then on no task has claimed after it, so the note ("tasks that claimed work after this one") is empty, and the revived task is now younger than the tasks it used to hold priority over. Question for the owner: keep the order as it is (revived work goes last; the repair-agent note then applies only to tasks claiming after the revival; document that), or let a revival keep the task's earlier place in line so the note and its priority survive a Retry (changes the parking order, needs its own plan).
+
 ### T978 · FNF[cleanup-submodule-history] · Worktree cleanup deletes a submodule commit that exists only in the task worktree
 
 status: open · filed: 2026-12-26T05:41Z by TASKS_01@DESKTOP-IUBG9OP · found: T951 live check (verified by the session on the throwaway repository) · kind: fix · P3 · PRE-EXISTING · data loss, narrow reach
