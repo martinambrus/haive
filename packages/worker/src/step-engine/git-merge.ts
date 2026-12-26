@@ -183,7 +183,7 @@ export async function openMerge(
     }
     priorMerge = ancestor.code === 0;
   }
-  const res = await gitRun(dir, ['merge', '--no-ff', ...flags, ref], env);
+  const res = await gitRun(dir, ['merge', '--no-ff', '--no-autostash', ...flags, ref], env);
   const opened: MergeOpen =
     res.code === 0
       ? { kind: 'merged' }

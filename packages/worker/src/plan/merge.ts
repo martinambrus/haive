@@ -362,18 +362,17 @@ export async function headCommit(repoPath: string): Promise<string> {
 /**
  * Move the real branch onto the merge result.
  *
- * `--ff-only`, and that is the whole safety argument: the merge commit carries the
- * checkout's own HEAD as its first parent, so a fast-forward is always possible and
- * always non-destructive. If it ever is not — someone committed to the checkout while
- * the conversation was open — git refuses and the caller reports it, rather than this
- * quietly resetting over their work.
+ * The merge result has the checkout tip as its first parent. `--ff-only` refuses
+ * if someone has since committed on the checkout. `--no-autostash` also makes
+ * git refuse an overlapping edit before it moves the branch, even when the
+ * repository asks it to stash and reapply local changes.
  *
  * Returns the HEAD it moved from; the caller hands the written files back (`handBackAfterMove`)
  * once it has let go of the task-creation lock.
  */
 export async function landPlanMerge(repoPath: string, sha: string): Promise<string> {
   const before = await headCommit(repoPath);
-  const res = await gitRun(repoPath, ['merge', '--ff-only', sha]);
+  const res = await gitRun(repoPath, ['merge', '--ff-only', '--no-autostash', sha]);
   if (res.code !== 0) {
     const changed = await gitRun(repoPath, [
       '--no-optional-locks',

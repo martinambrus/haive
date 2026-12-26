@@ -459,6 +459,17 @@ baseShaBefore, baseShaAfter, landedAt}` in the same transaction as the step stat
   applies the same test to its own read. Without it `abortOtherMerge` refused before every merge and
   `openMerge` called a refused merge a conflict.
 
+Every host merge or pull starts with `--no-autostash`, `-c pull.twohead=ort` and, on a branch,
+`-c branch.<name>.mergeoptions=`. The shared Git planner reads the receiving branch from HEAD
+and uses the equivalent `--config-env` for names containing `=`; it adds only the two `-c`
+overrides (to `merge --abort` too, without them if the branch cannot be read), so a new merge or
+pull site passes `--no-autostash` itself. MEASURED on Git 2.43 and on the worker image's 2.56.1,
+`-c merge.autoStash=false` loses to `branch.<name>.mergeOptions=--autostash`. Git can advance
+HEAD and exit zero even when reapplying the stash leaves conflicts. The explicit flag makes Git
+refuse the overlapping edit first. Clearing the branch options also prevents a squash that leaves
+HEAD in place, an unfinished merge or unexpected signing. Pinning the strategy keeps `ours`
+from recording the incoming commit as merged while dropping its changes.
+
 Haive's own files merge before any fixer or person sees a conflict. Right after the merge opens, and
 again when a Retry reopens it, the resolver runs `resolveHaiveProjectionConflicts` (the plan merge's
 three-way merge of `.haive-data/plan.{json,md}` and of the `.haive-data/state/` record) in the merge

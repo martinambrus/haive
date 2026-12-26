@@ -886,6 +886,30 @@ async function planStatus(ctx: Context): Promise<NestedPlan> {
   return plan;
 }
 
+/** Both merge and pull take options from the receiving branch. A same-named tag can make
+ *  symbolic-ref --short return heads/<branch>, so strip the full prefix ourselves. */
+async function mergeOverrides(ctx: Context, env: Record<string, string>): Promise<string[]> {
+  const overrides = ['-c', 'pull.twohead=ort'];
+  const head = await ask(ctx, ['symbolic-ref', '-q', 'HEAD']);
+  if (head.code === 1) return overrides; // Detached HEAD.
+  if (head.code !== 0) throw new NestedQueryFailed(head);
+  const ref = decodeUtf8Strict(Buffer.from(head.stdout.replace(/\n$/, ''), 'latin1'));
+  if (!ref?.startsWith('refs/heads/')) {
+    throw new NestedQueryFailed({
+      code: 128,
+      stdout: '',
+      stderr: 'fatal: cannot identify the current branch to override its merge options\n',
+    });
+  }
+  const key = `branch.${ref.slice('refs/heads/'.length)}.mergeoptions`;
+  // -c splits at the first '='. --config-env splits at the last, even for a branch like work=A.
+  if (key.includes('=')) {
+    env.HAIVE_MERGE_OPTIONS = '';
+    overrides.push(`--config-env=${key}=HAIVE_MERGE_OPTIONS`);
+  } else overrides.push('-c', `${key}=`);
+  return overrides;
+}
+
 /** A per-name `ignore` beats both the config key and, for these subcommands, has no flag, so each
  *  name that asks for a look inside is overridden. Commands that can fetch also get the transport
  *  limits. */
@@ -918,6 +942,16 @@ async function planHistory(ctx: Context): Promise<NestedPlan> {
       env.GIT_ALLOW_PROTOCOL = `http:https:ssh${file}`;
     }
     if (envValue(ctx, 'GIT_NO_LAZY_FETCH') === undefined && !partial) env.GIT_NO_LAZY_FETCH = '1';
+  }
+  if (ctx.name === 'pull' || ctx.name === 'merge') {
+    // git also parses the branch's merge options on --abort, so an unparseable value the override
+    // let a merge open would otherwise keep it open. An abort still runs when the branch is unknown.
+    const abort = ctx.name === 'merge' && ctx.rest[0] === '--abort';
+    try {
+      overrides.push(...(await mergeOverrides(ctx, env)));
+    } catch (err) {
+      if (!abort || !(err instanceof NestedQueryFailed)) throw err;
+    }
   }
   return { args: [...overrides, ...ctx.args], env, input: ctx.input };
 }
