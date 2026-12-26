@@ -5,7 +5,7 @@ The step's abort signal used to reach only runtime admission. Task `987e2eb2` st
 `01c-ddev-env`, retried `98-choose-view` from VNC to direct access, and spent five minutes
 with a pending step while the superseded startup still built images. `withDdevBootCancellation`
 owns the immutable container ID returned by `docker run` until bring-up and wiring finish.
-Aborting removes that runner and its anonymous Docker volume; killing the host's `docker exec`
+Aborting removes that runner and its anonymous Docker volume even during a restore. Killing the host's `docker exec`
 client alone cannot stop the nested process. Creation that finishes after the abort is removed
 too. `DdevBoots` keeps the old boot held until teardown settles, then a surviving caller boots
 with the current settings. Only a caller for the same subpath joins a boot: one for another
@@ -72,7 +72,7 @@ An unreachable or empty configured database cannot waive preservation.
 Snapshot failure leaves the existing runner intact. Cold recovery
 restores that access snapshot and refuses a failed restore rather than serving an empty database.
 Failed bring-up removes the newly created runner before releasing the boot, so Retry must
-attempt the cold restore again instead of reusing a serving runner with an empty database.
+attempt the cold restore again instead of reusing an empty or partly restored database.
 A later import or migration snapshot takes precedence by modification time, retaining the
 winning name even when both ordinary snapshots exist. A known snapshot that fails to restore
 does not fall back to an older database. Subsequent cold recovery cannot undo database work
@@ -420,7 +420,9 @@ Cold boot checks the current container by ID, including on a name conflict. If a
 is owed, a stopped runner cannot prove its database empty. Haive keeps it and points to
 **Rebuild DDEV**. Docker's `created` state with a zero `StartedAt` proves that the container
 never ran, so a failed port allocation can still be cleaned up. A settled restore leaves
-no obligation. The same guard takes precedence over cleanup of a failed or aborted boot.
+no obligation. The guard covers existing runners. A failed or aborted ensure removes
+the immutable ID it just created, even if a snapshot is owed or the nested daemon
+timed out. The restore remains owed for the next cold boot if it never finished.
 
 Checkout identity repair and checkout replacement check the database before stopping the
 container, while it can still answer. A refusal keeps the mount in place and blocks the

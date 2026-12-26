@@ -16,19 +16,25 @@ const h = vi.hoisted(() => ({
   /** Whether the runner still mounts the checkout it was created on. */
   checkout: true,
   /** The snapshot the database is still owed; undefined when none is. */
-  owed: undefined as string | undefined,
+  owed: undefined as string | null | undefined,
   started: false,
   settle: vi.fn(),
   /** The mounts version the runner was created with; undefined for the current one. */
   mounts: undefined as string | undefined,
 }));
 vi.mock('../repo/database-restore.js', () => ({
-  startDatabaseRestore: async () => {},
+  startDatabaseRestore: async (_db: unknown, _task: string, snapshot: string) => {
+    h.owed = snapshot;
+    h.started = true;
+  },
   recordDatabaseProbeMiss: async () => {},
   pendingDatabaseRestore: async () =>
     h.owed === undefined ? undefined : { snapshot: h.owed, started: h.started },
   owedDatabaseRestore: async () => h.owed,
-  oweDatabaseRestore: async () => {},
+  oweDatabaseRestore: async (_db: unknown, _task: string, snapshot: string | null) => {
+    h.owed = snapshot;
+    h.started = false;
+  },
   settleDatabaseRestore: h.settle,
 }));
 vi.mock('./checkout-identity.js', async (original) => {
@@ -84,8 +90,10 @@ vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => h.
 vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 
 import { configService, ddevRunnerName, RUNNER_SUBPATH_LABEL, taskHostPort } from '@haive/shared';
+import { DdevBootAbortedError } from './ddev-boot-cancellation.js';
 import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
 import {
+  DdevSnapshotRestoreError,
   ddevExec,
   ddevAccessUrls,
   ddevHoldsUnrestoredWork,
@@ -116,6 +124,10 @@ beforeEach(() => {
   h.owed = undefined;
   h.started = false;
   h.mounts = undefined;
+  h.settle.mockImplementation(async () => {
+    h.owed = undefined;
+    h.started = false;
+  });
   h.settle.mockClear();
   h.down.mockClear();
   h.exec.mockClear();
@@ -480,6 +492,13 @@ it.each([
 it('takes no snapshot of an empty database that was never restored, and replaces it', async () => {
   h.owed = `haive-access-${task}-0`;
   counting('0');
+  // Reuse attempted the restore, but it failed and left the database empty.
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('ddev snapshot restore'))
+      throw Object.assign(new Error('restore failed'), { code: 1 });
+    return docker(bin, args);
+  });
 
   await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
 
@@ -803,5 +822,38 @@ it.each(['CLI', 'serving', 'warm'])(
     expect(h.settle).toHaveBeenCalledExactlyOnceWith(expect.anything(), task);
     expect(ran('ddev snapshot restore')).toBe(false);
     expect(verbs()).not.toContain('rm');
+  },
+);
+
+it.each(['stop during start', 'stop during restore', 'restore failure'])(
+  'removes only the new runner with a restore owed on %s',
+  async (phase) => {
+    h.presence = '';
+    h.owed = 'saved';
+    counting(phase === 'restore failure' ? '3' : null);
+    const stop = new AbortController();
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args[0] === 'run') {
+        h.presence = 'running';
+        return { stdout: 'new-id', stderr: '' };
+      }
+      const command = args.at(-1) ?? '';
+      if (args.includes('flock') && args.includes('-n'))
+        throw Object.assign(new Error('busy'), { code: 75 });
+      if (command.endsWith('ddev start') && phase === 'stop during start') stop.abort();
+      if (command.includes('ddev snapshot restore saved')) {
+        if (phase === 'stop during restore') stop.abort();
+        throw Object.assign(new Error('restore failed'), { code: 1 });
+      }
+      return docker(bin, args);
+    });
+    await expect(ensureDdevStarted(task, subpath, { signal: stop.signal })).rejects.toBeInstanceOf(
+      phase === 'restore failure' ? DdevSnapshotRestoreError : DdevBootAbortedError,
+    );
+    expect(h.owed).toBe('saved');
+    expect(
+      h.exec.mock.calls.filter(([, args]) => args[0] === 'rm').map(([, args]) => args),
+    ).toEqual([['rm', '-f', '-v', 'new-id']]);
   },
 );

@@ -606,7 +606,7 @@ export async function startDdevRunner(params: {
     }
   }
   if (!up) {
-    await assertDdevRemovalSafe(createdId, params.taskId);
+    // No project ran in this new container. An earlier restore is still owed on Retry.
     await exec('docker', ['rm', '-f', '-v', createdId], { timeout: 30_000 }).catch(() => {});
     throw new Error('ddev runner nested dockerd did not start');
   }
@@ -2347,7 +2347,7 @@ export async function ensureDdevStarted(
         withDdevBootCancellation(
           signal,
           async (id) => {
-            await assertDdevRemovalSafe(id, taskId);
+            // The boot owns this new ID until wiring completes. A failed restore can leave tables.
             (opts.onPhase ?? opts.onProgress)?.('Removing the incomplete DDEV startup…');
             await exec('docker', ['rm', '-f', '-v', id], { timeout: 90_000 });
           },
