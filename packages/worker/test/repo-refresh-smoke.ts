@@ -1994,7 +1994,7 @@ async function main(): Promise<void> {
         const gitLog = path.join(shimDir, 'git.log');
         await writeFile(
           path.join(shimDir, 'git'),
-          `#!/bin/sh\nprintf '%s\\n' "$*" >> "${gitLog}"\nexec /usr/bin/git "$@"\n`,
+          `#!/bin/sh\nprintf '%s\\n' "$(printf '%s' "$*" | tr '\\n' ' ')" >> "${gitLog}"\nexec /usr/bin/git "$@"\n`,
         );
         await chmod(path.join(shimDir, 'git'), 0o755);
         const k4 = await withPendingRender();
