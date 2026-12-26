@@ -1,23 +1,102 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import Docker from 'dockerode';
 import { DDEV_RUNNER_VNC_PORT, appRunnerName, ddevRunnerName } from '@haive/shared';
 
+const runnerNames = (taskId: string): string[] => [ddevRunnerName(taskId), appRunnerName(taskId)];
+
 /** Execs in flight in each runtime runner, by container name. The reaper and every runner exec
  *  run in the worker process, so this count is what the reaper sees. */
 const inFlight = new Map<string, number>();
-/** Runners a reap decision is being made for. A new exec waits for it, so it never starts under
- *  a removal the reaper decided before seeing it. */
-const fences = new Map<string, Set<Promise<void>>>();
+/** A new exec waits for every removal decision and replacement on its runner. A failed
+ *  replacement reports the error to waiters even when no container survived to exec into. */
+type Fence = Promise<void | Error>;
+const fences = new Map<string, Set<Fence>>();
+const replacement = new AsyncLocalStorage<{ taskId: string; fence: Fence; active: boolean }>();
 
-const runnerNames = (taskId: string): string[] => [ddevRunnerName(taskId), appRunnerName(taskId)];
+/** Allow a cold start (15 minutes) and a snapshot restore (30 minutes), plus admission. */
+export const RUNNER_FENCE_WAIT_MS = 60 * 60_000;
+class RunnerWaitError extends Error {}
+
+function hold(taskId: string, fence: Fence): void {
+  for (const name of runnerNames(taskId))
+    fences.set(name, (fences.get(name) ?? new Set()).add(fence));
+}
+
+function drop(taskId: string, fence: Fence): void {
+  for (const name of runnerNames(taskId)) {
+    const held = fences.get(name);
+    held?.delete(fence);
+    if (held?.size === 0) fences.delete(name);
+  }
+}
+
+/** Only the access job creates this scope. Its own boot and restore execs must pass their
+ *  own fence, but still wait for any independent removal decision. Returning false means
+ *  the ensure returned a handle but the replacement is still owed a restore. */
+export async function withRunnerReplacement<T>(taskId: string, boot: () => Promise<T>): Promise<T> {
+  const { promise: fence, resolve } = Promise.withResolvers<void | Error>();
+  const owner = { taskId, fence, active: true };
+  let ready = false;
+  try {
+    const result = await replacement.run(owner, boot);
+    ready = result !== false;
+    return result;
+  } finally {
+    owner.active = false;
+    drop(taskId, fence);
+    resolve(
+      ready
+        ? undefined
+        : new RunnerWaitError(
+            'Runner replacement or database restore failed. Command was not run.',
+          ),
+    );
+  }
+}
+
+/** Start only once this caller owns the boot, so joining another ensure or waiting for an
+ *  app turn cannot block the very execs it is waiting for. Safe to repeat on a cold boot. */
+export function beginRunnerReplacement(taskId: string): void {
+  const owner = replacement.getStore();
+  if (owner?.active && owner.taskId === taskId) hold(taskId, owner.fence);
+}
+
+/** Preserve the command result contract when the command never reached Docker. */
+export function runnerWaitFailure(err: unknown): { exitCode: number; output: string } {
+  if (!(err instanceof RunnerWaitError)) throw err;
+  return { exitCode: 1, output: err.message };
+}
 
 /** Runs `run` while the runner counts as busy, which keeps preemption off it. */
-export async function whileRunnerBusy<T>(container: string, run: () => Promise<T>): Promise<T> {
+export async function whileRunnerBusy<T>(
+  container: string,
+  run: () => Promise<T>,
+  waitMs = RUNNER_FENCE_WAIT_MS,
+): Promise<T> {
   inFlight.set(container, (inFlight.get(container) ?? 0) + 1);
   try {
-    for (let held = fences.get(container); held?.size; held = fences.get(container)) {
-      await Promise.all(held);
+    if (fences.has(container)) {
+      const own = replacement.getStore()?.fence;
+      const deadline = Promise.withResolvers<never>();
+      const timer = setTimeout(
+        () =>
+          deadline.reject(
+            new RunnerWaitError('Timed out waiting for the runner. Command was not run.'),
+          ),
+        waitMs,
+      );
+      try {
+        for (;;) {
+          const pending = [...(fences.get(container) ?? [])].filter((f) => f !== own);
+          if (!pending.length) break;
+          const results = await Promise.race([Promise.all(pending), deadline.promise]);
+          for (const result of results) if (result) throw result;
+        }
+      } finally {
+        clearTimeout(timer);
+      }
     }
     return await run();
   } finally {
@@ -48,18 +127,12 @@ export async function withRunnersFenced<T>(
   taskId: string,
   decide: (idle: () => boolean) => Promise<T>,
 ): Promise<T> {
-  let release!: () => void;
-  const fence = new Promise<void>((resolve) => (release = resolve));
-  const names = runnerNames(taskId);
-  for (const name of names) fences.set(name, (fences.get(name) ?? new Set()).add(fence));
+  const { promise: fence, resolve: release } = Promise.withResolvers<void>();
+  hold(taskId, fence);
   try {
     return await decide(() => !taskRunnerBusy(taskId));
   } finally {
-    for (const name of names) {
-      const held = fences.get(name);
-      held?.delete(fence);
-      if (held?.size === 0) fences.delete(name);
-    }
+    drop(taskId, fence);
     release();
   }
 }

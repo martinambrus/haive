@@ -6,6 +6,12 @@ import {
   ddevRunnerName,
 } from '@haive/shared';
 import { appRunnerExec } from '../sandbox/app-runner.js';
+import { runnerExec } from '../sandbox/ddev-runner.js';
+import {
+  RUNNER_FENCE_WAIT_MS,
+  taskRunnerBusy,
+  whileRunnerBusy,
+} from '../sandbox/runner-activity.js';
 import type { RunnerContainer } from '../sandbox/runtime-runner-reaper.js';
 
 // A stateful fake docker: the runners that exist, their labels, image and published ports. The
@@ -54,6 +60,8 @@ const h = vi.hoisted(() => {
     dies: null as Error | null,
     /** The replacements recorded as owed, by task id. */
     owed: new Map<string, string>(),
+    removing: vi.fn<() => Promise<void>>(),
+    restoring: vi.fn<() => Promise<void>>(),
     duringRecord: vi.fn<() => void>(),
     /** What was recorded when a runner was removed. */
     owedAtRemoval: undefined as string | undefined,
@@ -65,7 +73,7 @@ const h = vi.hoisted(() => {
   const docker = async (_command: string, args: string[]) => {
     const [verb, ...rest] = args;
     if (verb === 'exec') {
-      const name = rest[0]!;
+      const name = rest[0] === '-u' ? rest[2]! : rest[0]!;
       if (!state.runners.has(name)) throw failed(`Error: No such container: ${name}`);
       if (state.execError) throw failed(state.execError);
       if (state.stopped.has(name)) throw failed(`container ${name} is not running`);
@@ -192,12 +200,13 @@ vi.mock('../sandbox/app-runner.js', async (original) => ({
       await h.state.meanwhile?.();
       const removed = await opts.removalGuard!(async () => {
         h.state.owedAtRemoval = h.state.owed.get(taskId);
+        await h.state.removing();
         h.state.runners.delete(name);
         h.state.stopped.delete(name);
       });
       if (!removed) return handle;
-      // The real boot awaits admission after releasing the fence.
-      await Promise.resolve();
+      // Admission yields after removal, before the new container exists.
+      await new Promise<void>((resolve) => setImmediate(resolve));
     }
     if (h.state.dies) throw h.state.dies;
     h.state.runners.set(name, {
@@ -261,6 +270,8 @@ vi.mock('../step-engine/steps/workflow/_app-runtime.js', () => ({
       image: 'ddev:1',
       bindings: DB_ONLY,
     });
+    // The real restore itself goes through the runner exec fence.
+    await whileRunnerBusy(name, () => h.state.restoring());
     return handle;
   },
 }));
@@ -338,6 +349,8 @@ beforeEach(() => {
   h.state.saveState = undefined;
   h.state.dies = null;
   h.state.owed.clear();
+  h.state.removing.mockReset();
+  h.state.restoring.mockReset();
   h.state.duringRecord.mockReset();
   h.state.owedAtRemoval = undefined;
   h.state.unanswered = false;
@@ -946,6 +959,102 @@ describe('the step statuses that mean a task is using its runners', () => {
     ['dead', { deadAt: new Date(0) }, []],
   ])('counts a %s task by what can still run', (_kind, task, statuses) => {
     expect(busyStepStatuses(task)).toEqual(statuses);
+  });
+});
+
+describe('commands during a background replacement', () => {
+  // Start the command from outside the boot's async context.
+  function pause(at: typeof h.state.removing) {
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    at.mockImplementationOnce(() => {
+      entered.resolve();
+      return resume.promise;
+    });
+    return { entered: entered.promise, resume: resume.resolve };
+  }
+
+  it('runs an exec queued during removal on the new app runner', async () => {
+    appRunner();
+    const removal = pause(h.state.removing);
+    const job = runRunnerAccessJob(TASK);
+    await removal.entered;
+    const command = appRunnerExec({ container: APP, projectDir: '/p' }, 'pwd');
+    removal.resume();
+
+    await expect(job).resolves.toBe('replaced');
+    await expect(command).resolves.toMatchObject({ exitCode: 0 });
+  });
+
+  it('holds a command arriving during boot until the DDEV restore finishes', async () => {
+    ddevRunner();
+    const restore = pause(h.state.restoring);
+    const job = runRunnerAccessJob(TASK);
+    await restore.entered;
+    h.state.sockets.set(DDEV, 'empty');
+    const command = runnerExec({ container: DDEV, projectDir: '/p' }, 'write');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    h.state.sockets.set(DDEV, 'restored');
+    restore.resume();
+
+    await expect(job).resolves.toBe('replaced');
+    await expect(command).resolves.toEqual({ exitCode: 0, output: 'restored' });
+  });
+
+  it('fails the queued exec when the app boot throws and lets later commands through', async () => {
+    appRunner();
+    const removal = pause(h.state.removing);
+    h.state.dies = new Error('boot failed');
+    const job = runRunnerAccessJob(TASK);
+    await removal.entered;
+    const handle = { container: APP, projectDir: '/p' };
+    const command = appRunnerExec(handle, 'pwd');
+    removal.resume();
+
+    await expect(job).rejects.toThrow('boot failed');
+    await expect(command).resolves.toMatchObject({
+      exitCode: 1,
+      output: expect.stringMatching(/replacement/i),
+    });
+    appRunner('{}');
+    await expect(appRunnerExec(handle, 'pwd')).resolves.toMatchObject({ exitCode: 0 });
+  });
+
+  it('fails a waiting command when ensure returns a handle still owed a restore', async () => {
+    ddevRunner();
+    const restore = pause(h.state.restoring);
+    const job = runRunnerAccessJob(TASK);
+    await restore.entered;
+    const run = vi.fn(async () => 'ran');
+    const command = whileRunnerBusy(DDEV, run);
+    h.state.restoreOwed = 'haive-access-task-0';
+    restore.resume();
+
+    await expect(job).resolves.toBe('deferred');
+    await expect(command).rejects.toThrow(/restore/i);
+    expect(run).not.toHaveBeenCalled();
+    expect(taskRunnerBusy(TASK)).toBe(false);
+  });
+
+  it('times out without running a command even after the replacement finishes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    ddevRunner();
+    const restore = pause(h.state.restoring);
+    const job = runRunnerAccessJob(TASK);
+    await restore.entered;
+    const run = vi.fn(async () => 'ran');
+    const command = whileRunnerBusy(DDEV, run, 5).catch((err: unknown) => err);
+    await vi.advanceTimersByTimeAsync(5);
+    const result = await Promise.race([command, Promise.resolve('still waiting')]);
+    restore.resume();
+
+    await expect(job).resolves.toBe('replaced');
+    expect(result).toEqual(
+      expect.objectContaining({ message: expect.stringMatching(/timed out.*runner/i) }),
+    );
+    expect(RUNNER_FENCE_WAIT_MS).toBe(60 * 60_000);
+    expect(run).not.toHaveBeenCalled();
+    expect(taskRunnerBusy(TASK)).toBe(false);
   });
 });
 

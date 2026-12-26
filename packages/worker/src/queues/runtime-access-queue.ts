@@ -29,7 +29,9 @@ import {
   runnerHandleForTask,
 } from '../sandbox/ddev-runner.js';
 import {
+  beginRunnerReplacement,
   runnerSessionOpen,
+  withRunnerReplacement,
   withRunnersFenced,
   type RemovalGuard,
 } from '../sandbox/runner-activity.js';
@@ -243,7 +245,7 @@ async function runnersFree(db: Database, taskId: string, since?: Date): Promise<
 type UndoRecord = () => Promise<unknown>;
 
 /** Removes a runner only while it is still free: a DDEV one saves its database first, for minutes,
- *  and anything may start using it meanwhile. New runner execs wait at the fence until it is gone. */
+ *  and anything may start using it meanwhile. A replacement keeps execs waiting through boot and restore. */
 function whileFree(
   db: Database,
   taskId: string,
@@ -272,6 +274,7 @@ function whileFree(
           return false;
         }
       }
+      beginRunnerReplacement(taskId);
       await remove();
       return true;
     });
@@ -315,9 +318,9 @@ async function replaceAppRunner(
   removalGuard: RemovalGuard,
   kept: () => boolean,
 ): Promise<void> {
-  const handle = await ensureAppRunnerStarted(taskId, repoSubpath, imageTag, port, {
-    removalGuard,
-  });
+  const handle = await withRunnerReplacement(taskId, () =>
+    ensureAppRunnerStarted(taskId, repoSubpath, imageTag, port, { removalGuard }),
+  );
   const app = await bootedApp(db, taskId);
   // A kept runner still runs its app, or whatever took it is starting one.
   if (app && !kept()) {
@@ -428,12 +431,16 @@ export async function reconcileRunnerAccess(
         kept = true;
       } else if (plan.ddev) {
         // The ensure reconciles the access itself, and saves the database before it replaces.
-        await ensureDdevWithProgress({ taskId, db }, plan.ddev.repoSubpath, {
-          removalGuard: guard(mark),
+        const { repoSubpath } = plan.ddev;
+        const ready = await withRunnerReplacement(taskId, async () => {
+          await ensureDdevWithProgress({ taskId, db }, repoSubpath, {
+            removalGuard: guard(mark),
+          });
+          // Even a shared ensure can return a serving handle for an import after a failed restore.
+          // Keep the replacement recorded until its database has actually recovered.
+          return (await owedDatabaseRestore(db, taskId)) === undefined;
         });
-        // Even a shared ensure can return a serving handle for an import after a failed restore.
-        // Keep the replacement recorded until its database has actually recovered.
-        if ((await owedDatabaseRestore(db, taskId)) !== undefined) return 'deferred';
+        if (!ready) return 'deferred';
       } else await retireDdevRunner(taskId, await ddevWorkspace(taskId), guard());
     }
     if (kept) return 'deferred';

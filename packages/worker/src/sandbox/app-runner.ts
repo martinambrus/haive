@@ -47,7 +47,12 @@ import {
   markBrowserDesktopUp,
 } from './runtime-admission.js';
 import { shellQuote } from './shell-quote.js';
-import { whileRunnerBusy, type RemovalGuard } from './runner-activity.js';
+import {
+  beginRunnerReplacement,
+  runnerWaitFailure,
+  whileRunnerBusy,
+  type RemovalGuard,
+} from './runner-activity.js';
 import { listOwnedTaskRunnerIds } from './runtime-runner-ownership.js';
 
 // Per-task app-runner: a plain (non-DinD) container built from the repo's
@@ -420,6 +425,8 @@ async function ensureAppRunnerStartedInner(
   if ((await containerExists(name)) && !(await removeAppRunner(name, removalGuard))) {
     return { container: name, projectDir: `/repos/${repoSubpath}` };
   }
+  // Recovery of a missing runner has no removal guard call.
+  beginRunnerReplacement(taskId);
   // Read the task's debug flag here (single point) so the container is created with
   // the Node inspector when debug mode is on, without threading the flag through
   // every ensureAppRunnerStarted caller. Best-effort: a lookup failure just means
@@ -517,7 +524,7 @@ export async function appRunnerExec(
       const e = err as { stdout?: string; stderr?: string; code?: number };
       return { exitCode: e.code ?? 1, output: `${e.stdout ?? ''}${e.stderr ?? ''}` };
     }
-  });
+  }).catch(runnerWaitFailure);
 }
 
 /** Touched in the runner's own filesystem once the dependencies are installed, so it goes with the

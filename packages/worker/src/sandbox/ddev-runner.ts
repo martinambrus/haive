@@ -95,7 +95,9 @@ import {
 } from './ddev-access-snapshot.js';
 import { shellQuote } from './shell-quote.js';
 import {
+  beginRunnerReplacement,
   runnerExecLive,
+  runnerWaitFailure,
   taskRunnerBusy,
   whileRunnerBusy,
   withRunnersFenced,
@@ -1464,7 +1466,7 @@ export function ddevExec(
 ): Promise<{ exitCode: number; output: string }> {
   return whileRunnerBusy(handle.container, () =>
     withAptPinRepair(handle, () => ddevExecOnce(handle, ddevArgs, opts), opts.onLine),
-  );
+  ).catch(runnerWaitFailure);
 }
 
 /** How much of DDEV's own output a bring-up failure quotes. The TAIL: ddev's verdict lands
@@ -2390,6 +2392,7 @@ async function ensureDdevStartedInner(
     presence.state === 'present' &&
     !(await runnerCheckoutMatches(existing.container, repoSubpath, { onUnknown: 'retry' }))
   ) {
+    beginRunnerReplacement(taskId);
     if (presence.running)
       await exec('docker', ['stop', '--time', '10', existing.container], { timeout: 30_000 });
     await exec('docker', ['rm', '-v', existing.container], { timeout: 90_000 });
@@ -2399,11 +2402,14 @@ async function ensureDdevStartedInner(
   const recovery = await probeDdevRecovery(existing, repoSubpath);
   scope.throwIfAborted();
 
+  // Recovery can boot or restore a runner without another guarded removal.
+  if (recovery !== 'reuse') beginRunnerReplacement(taskId);
   switch (recovery) {
     case 'reuse':
       // A boot cut off before its restore leaves a serving database still owed one. Not fatal: the
       // dump import that settles it comes through here, and 11g refuses to save it meanwhile.
       if ((await owedDatabaseRestore(getDb(), taskId)) !== undefined) {
+        beginRunnerReplacement(taskId);
         await restoreEmptyDdevDatabase(existing, taskId).catch((err: unknown) =>
           log.warn({ err, taskId }, 'the DDEV database is still owed its restore'),
         );
@@ -3132,7 +3138,9 @@ export async function runnerExec(
   opts: { timeoutMs?: number; env?: Record<string, string> } = {},
 ): Promise<{ exitCode: number; output: string }> {
   const envArgs = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
-  return whileRunnerBusy(handle.container, () => runnerExecOnce(handle, command, envArgs, opts));
+  return whileRunnerBusy(handle.container, () =>
+    runnerExecOnce(handle, command, envArgs, opts),
+  ).catch(runnerWaitFailure);
 }
 
 async function runnerExecOnce(

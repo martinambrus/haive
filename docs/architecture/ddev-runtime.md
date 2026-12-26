@@ -107,7 +107,10 @@ is kept. A failed or kept runner is not queued again for ten minutes.
 
 What happens next depends on whether the runner will be used again. A task between two steps
 (`running` or `queued`, not held) gets a replacement: the app runner is recreated from its own image
-and workspace and the recorded app booted again, or the DDEV ensure runs. The DDEV runner of a task
+and workspace and the recorded app booted again, or the DDEV ensure runs. Once removal starts,
+new runner commands wait for the replacement runner and its database restore. A failed boot or
+restore, or an hour waiting at the fence, fails the waiting command without running it.
+The DDEV runner of a task
 parked at a form or a pull request is replaced too while its database save is undecided, because
 `11g-save-database` exports from the running runner and never boots one; while the save form itself
 is open, the runner is left as it is, ports and all. Any other task (failed, paused, budget-parked,
