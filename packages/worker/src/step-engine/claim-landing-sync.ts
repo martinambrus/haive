@@ -13,7 +13,6 @@ import {
   requireCheckoutAccess,
   withCheckoutMutation,
 } from '@haive/shared/checkout-access';
-import { GIT_OPERATION_STATE_ENTRIES } from '@haive/shared/git-args';
 import { logger, safeErrorMessage } from '@haive/shared/logger';
 import { claimParkEnvelopeSchema, type ClaimReleaseEvidence } from '@haive/shared/task-claims';
 import { planCheckoutDatabase, withPlanCheckoutAccess } from '../repo/checkout-access-scope.js';
@@ -21,7 +20,7 @@ import { checkoutMatches } from '../repo/checkout-head.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
 import { gitRun } from '../repo/git-exec.js';
 import { OriginFetchBusyError, scrubSecret } from '../repo/git-push.js';
-import { gitOperationMarker } from '../repo/git-operation.js';
+import { fastForwardOperationHold, fastForwardStatus } from './fast-forward.js';
 import { worktreesHoldingBranch } from '../repo/git-workspace.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { RootClaimBusyError } from '../repo/root-claim-busy.js';
@@ -182,8 +181,7 @@ export async function syncClaimLanding(
         if (
           result.kind !== 'ff' &&
           (result.kind !== 'git' ||
-            ((await landingStatus(ctx.repoPath)) === 'clean' &&
-              (await checkoutMatches(ctx.repoPath, { ref, sha: local }))))
+            (await fastForwardStatus(ctx.repoPath, RECOVERY_HELD, { ref, sha: local })) === 'clean')
         )
           await recordMove(null);
         // A waiter's hold must not expose another task's identity or raw Git output.
@@ -240,22 +238,12 @@ export async function syncClaimLanding(
 const CHECKOUT_BLOCKED = 'Another worktree or Git operation holds the base.';
 const RECOVERY_HELD = 'Waiting to restore file ownership and project files.';
 
-async function landingOperationHold(repoPath: string, reason: string): Promise<string | null> {
-  const marker = await gitOperationMarker(repoPath, repoPath, repoPath, [
-    'index.lock',
-    ...GIT_OPERATION_STATE_ENTRIES,
-  ]);
-  if (marker === 'index.lock')
-    return `${reason} If this persists, check for a stale Git index.lock.`;
-  return marker ? reason : null;
-}
-
 async function checkoutHold(
   repoPath: string,
   ref: string,
   allowedCheckout: 'root' | 'none',
 ): Promise<string | null> {
-  const operation = await landingOperationHold(repoPath, CHECKOUT_BLOCKED);
+  const operation = await fastForwardOperationHold(repoPath, CHECKOUT_BLOCKED);
   if (operation) return operation;
   const held = (await worktreesHoldingBranch(repoPath, ref, true)).some(
     (dir) => allowedCheckout === 'none' || dir !== repoPath,
@@ -319,7 +307,7 @@ export async function recoverClaimLanding(
         (await baseCheckoutHolders(db, ctx, repositoryId))
       )
         return RECOVERY_HELD;
-      return landingOperationHold(ctx.repoPath, RECOVERY_HELD);
+      return fastForwardOperationHold(ctx.repoPath, RECOVERY_HELD);
     };
     await requireCheckoutAccess(ctx.db, repositoryId, { mode: 'mutation' });
     const hold = await recoveryHold(ctx.db);
@@ -350,19 +338,6 @@ export async function recoverClaimLanding(
   }
 }
 
-async function landingStatus(repoPath: string): Promise<'clean' | 'dirty' | { hold: string }> {
-  const status = await gitRun(repoPath, [
-    '--no-optional-locks',
-    'status',
-    '--porcelain',
-    '--untracked-files=normal',
-  ]);
-  if (status.code !== 0) return { hold: RECOVERY_HELD };
-  const hold = await landingOperationHold(repoPath, RECOVERY_HELD);
-  if (hold) return { hold };
-  return status.stdout ? 'dirty' : 'clean';
-}
-
 /** Called under checkout and merge-dir exclusion. Git writes files before
  * advancing HEAD. An interrupted write can include new, still untracked paths,
  * so only the pinned commit pair bounds the files to return in that case. */
@@ -376,7 +351,7 @@ async function finishLandingRecovery(
   const { base, before, tip } = pending;
   const unchanged = (await revParse(repoPath, `refs/heads/${base}`)) === before;
   if (unchanged) {
-    const status = await landingStatus(repoPath);
+    const status = await fastForwardStatus(repoPath, RECOVERY_HELD);
     if (typeof status === 'object') return status.hold;
     if (status === 'clean' && (await revParse(repoPath, 'HEAD')) === before) return null;
   }
@@ -536,7 +511,7 @@ export async function recoverSupersededLandings(
               (await checkoutHoldingTasks(tx, repositoryId, holders))
             )
               return RECOVERY_HELD;
-            const blocked = await landingOperationHold(repoPath, RECOVERY_HELD);
+            const blocked = await fastForwardOperationHold(repoPath, RECOVERY_HELD);
             if (blocked) return blocked;
             const pending = await finishLandingRecovery(
               { db, repoPath, logger },

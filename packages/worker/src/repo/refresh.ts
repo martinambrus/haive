@@ -48,7 +48,7 @@ import {
   setAsideHaiveProjections,
   type KeptFiles,
 } from '../project-state/set-aside.js';
-import { headCommit } from '../plan/merge.js';
+import { fastForwardCheckout } from '../step-engine/fast-forward.js';
 import { lockPlanMirror, seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { lockProjectState, recoverProjectStateWrite } from '../project-state/write.js';
 import { handBackAfterMove } from '../step-engine/git-merge.js';
@@ -510,9 +510,12 @@ async function fastForwardInMove(
         if ((await checkoutHoldingTasks(tx, payload.repositoryId)) > 0) {
           return { again: check, merge: null, after: null };
         }
-        const merge = await gitRun(dest, ['merge', '--ff-only', '--no-autostash', target]);
-        // A failed process may still have moved HEAD; only this read decides recovery.
-        return { again: check, merge, after: await headCommit(dest) };
+        const merge = await fastForwardCheckout(
+          dest,
+          { ref: `refs/heads/${branch}`, sha: before },
+          target,
+        );
+        return { again: check, merge, after: merge.after };
       });
     } catch (err) {
       if (asided) await recoverAfterMoveFailure(db, payload.repositoryId, dest, kept, before, err);
@@ -557,6 +560,7 @@ async function fastForwardInMove(
     }
     if (merged === null) return 'Not refreshed: a task started using this repository meanwhile.';
     if (merged.code !== 0) {
+      if (typeof merged.recovery === 'object') return `Not refreshed: ${merged.recovery.hold}`;
       return after === before
         ? `Not refreshed: git refused the fast-forward (${firstLine(merged.stderr || merged.stdout)}).`
         : `Refresh failed: the fast-forward moved the checkout but failed (${firstLine(merged.stderr || merged.stdout)}).`;

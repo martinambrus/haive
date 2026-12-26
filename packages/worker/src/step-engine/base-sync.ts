@@ -11,7 +11,9 @@ import {
 } from '../repo/git-push.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { planCheckoutDatabase } from '../repo/checkout-access-scope.js';
-import { handBackAfterMove } from './git-merge.js';
+import { fastForwardCheckout, type CheckoutStatus } from './fast-forward.js';
+import { gitGaveNoAnswer } from '../repo/git-exec.js';
+import { handBackAfterMove, revParse } from './git-merge.js';
 import { seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { headCommit } from '../plan/merge.js';
 import {
@@ -164,20 +166,13 @@ export async function fastForwardBase(
   const onCurrent = target.kind !== 'ref';
   const repositoryId = onCurrent ? target.repositoryId : null;
   const landing = target.kind === 'landing' ? target : null;
-  const ff = (): Promise<{ code: number; stderr: string; stdout: string }> =>
-    onCurrent
-      ? gitRun(ctx.repoPath, [
-          'merge',
-          '--ff-only',
-          // A conflicting stash reapply can leave unmerged edits even when git exits zero.
-          '--no-autostash',
-          ...(landing ? ['--no-overwrite-ignore', landing.tip] : [`origin/${base}`]),
-        ])
-      : originGitRun(
-          ctx.repoPath,
-          ['fetch', '--end-of-options', 'origin', `refs/heads/${base}:refs/heads/${base}`],
-          { db, userId: ctx.userId },
-        );
+  // Pin the pair before the merge. A concurrent fetch can change origin/<base> even on failure.
+  const tip =
+    target.kind === 'checkout'
+      ? fullCommitSha(await revParse(ctx.repoPath, `refs/remotes/origin/${base}^{commit}`))
+      : undefined;
+  if (target.kind === 'checkout' && !tip)
+    return { kind: 'git', reason: `Could not read the fetched tip of origin/${base}.` };
 
   // Another task working in the checkout itself (no worktree of its own) holds the base where it is.
   const fence = (conn: DbHandle) => baseCheckoutHolders(conn, ctx, repositoryId!);
@@ -248,7 +243,21 @@ export async function fastForwardBase(
           stdout: '',
           unmoved: 'changed' as const,
         };
-      const res = await ff();
+      if (tip)
+        return fastForwardCheckout(ctx.repoPath, { ref: `refs/heads/${base}`, sha: before }, tip);
+      const res = landing
+        ? await gitRun(ctx.repoPath, [
+            'merge',
+            '--ff-only',
+            '--no-autostash',
+            '--no-overwrite-ignore',
+            landing.tip,
+          ])
+        : await originGitRun(
+            ctx.repoPath,
+            ['fetch', '--end-of-options', 'origin', `refs/heads/${base}:refs/heads/${base}`],
+            { db, userId: ctx.userId },
+          );
       return { ...res, after: onCurrent ? await headCommit(ctx.repoPath) : before };
     };
 
@@ -260,6 +269,7 @@ export async function fastForwardBase(
       stdout: string;
       unmoved?: 'held' | 'projection' | 'changed';
       after?: string;
+      recovery?: CheckoutStatus;
     }> => {
       if (!repositoryId) return runFF();
       for (let attempt = 1; ; attempt++) {
@@ -315,7 +325,14 @@ export async function fastForwardBase(
       res = await ffLocked();
       // A shallow clone may need one bounded deepen first, never --unshallow.
       // A landing already proved ancestry and spent this poll's one fetch.
-      if (!landing && res.code !== 0 && !res.unmoved && res.after === before) {
+      if (
+        !landing &&
+        res.code !== 0 &&
+        !gitGaveNoAnswer(res) &&
+        !res.unmoved &&
+        res.after === before &&
+        (!onCurrent || res.recovery === 'clean')
+      ) {
         // The deepen is a network fetch: Haive's files go back first, and the retry sets them aside again.
         if (repositoryId && asided) {
           await putBackProjections(db, repositoryId, ctx.repoPath, kept, putBackSection);
@@ -362,6 +379,7 @@ export async function fastForwardBase(
         throw new Error(
           `git fast-forward failed after moving the checkout: ${res.stderr || res.stdout}`,
         );
+      if (typeof res.recovery === 'object') return { kind: 'changed', reason: res.recovery.hold };
       if (landing && !res.unmoved)
         ctx.logger.warn(
           {
