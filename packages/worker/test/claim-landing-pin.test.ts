@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { configService } from '@haive/shared';
 import * as checkout from '@haive/shared/checkout-access';
 import { schema } from '@haive/database';
 import * as merge from '../src/step-engine/git-merge.js';
@@ -74,4 +75,21 @@ it('checks for a root task before claiming the checkout for recovery', async () 
   f.tick();
   expect((await f.poll()).status).toBe('held');
   expect(claim).not.toHaveBeenCalled();
+});
+
+it('settles a pending hand-back before disabling claim parking', async () => {
+  const f = await fixture();
+  const handBack = vi
+    .spyOn(merge, 'handBackAfterMove')
+    .mockRejectedValueOnce(new Error('ownership failed'));
+  expect((await f.poll()).status).toBe('held');
+  vi.mocked(configService.getBoolean).mockResolvedValue(false);
+  expect((await f.poll()).status).toBe('held');
+  f.tick();
+  expect((await f.poll()).status).toBe('disabled');
+  expect(handBack).toHaveBeenCalledTimes(2);
+  expect((await f.db.query.taskClaimParks.findFirst())?.resumeState).not.toHaveProperty(
+    'landingMove',
+    expect.anything(),
+  );
 });

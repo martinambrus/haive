@@ -434,6 +434,23 @@ export async function advanceClaimContinuation(
       const parking = await enabled();
       if (parking === undefined)
         return hold('Claim continuation configuration could not be read; retaining the hold.');
+      const envelope = parkedInput.data;
+      if (!parking && !envelope?.landingMove) return { status: 'disabled' };
+      const waiter = await ctx.db.query.tasks.findFirst({
+        where: eq(schema.tasks.id, ctx.taskId),
+        columns: { repositoryId: true },
+      });
+      if (!waiter?.repositoryId) throw new StepSupersededError(ctx.taskStepId);
+      if (envelope?.landingMove) {
+        const recovery = await recoverClaimLanding(
+          ctx,
+          waiter.repositoryId,
+          envelope.landingMove,
+          seams,
+        );
+        if (recovery) return hold(recovery);
+        await publish(ctx, park, source, null, { ...envelope, landingMove: undefined });
+      }
       if (!parking) return { status: 'disabled' };
       const units = deferred.map((unit) => claimDeferredUnitSchema.parse(unit));
       const admission = (source.output as { claimAdmission: SprintClaimAdmission }).claimAdmission;
@@ -457,14 +474,7 @@ export async function advanceClaimContinuation(
             eq(schema.taskClaimDependencies.state, 'unresolved'),
           ),
         );
-      const waiter = await ctx.db.query.tasks.findFirst({
-        where: eq(schema.tasks.id, ctx.taskId),
-        columns: { repositoryId: true },
-      });
-      if (
-        !waiter?.repositoryId ||
-        dependencies.some((dependency) => dependency.repositoryId !== waiter.repositoryId)
-      )
+      if (dependencies.some((dependency) => dependency.repositoryId !== waiter.repositoryId))
         throw new StepSupersededError(ctx.taskStepId);
       if (
         units.some((u) => !dependencies.some((d) => d.unitKey === u.key && d.unitKind === u.kind))
@@ -503,15 +513,10 @@ export async function advanceClaimContinuation(
       let baseBranch: string | null = null,
         baseCommit: string | null = null;
       if (landed.length) {
-        const recovery = await recoverClaimLanding(
-          ctx,
-          waiter.repositoryId,
-          parkedInput.data?.landingMove,
-          seams,
-        );
-        if (recovery) return hold(recovery);
-        if (parkedInput.data?.landingMove)
-          await publish(ctx, park, source, null, { ...parkedInput.data, landingMove: undefined });
+        if (!envelope?.landingMove) {
+          const recovery = await recoverClaimLanding(ctx, waiter.repositoryId, undefined, seams);
+          if (recovery) return hold(recovery);
+        }
         baseBranch = await loadTaskBaseBranch(ctx.db, ctx.taskId);
         if (!baseBranch)
           return hold('The recorded base is unavailable; holder landing cannot be proven.');
