@@ -46,7 +46,7 @@ vi.mock('./checkout-identity.js', async (original) => {
   return {
     ...actual,
     checkoutIdentity: async () => '1:2',
-    runnerCheckoutMatches: async () => h.checkout,
+    runnerCheckoutMatches: vi.fn(async () => h.checkout),
   };
 });
 vi.mock('node:child_process', async (importOriginal) => {
@@ -103,6 +103,8 @@ import {
   SHARED_VOLUME,
   volumeName,
 } from '@haive/shared';
+import { runnerCheckoutMatches } from './checkout-identity.js';
+import { RunnerProbeError } from './runner-probe.js';
 import { DdevBootAbortedError } from './ddev-boot-cancellation.js';
 import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
 import {
@@ -937,6 +939,23 @@ it.each(['owner', 'label', 'mount', 'checkout', 'dead', 'start', 'timeout', 'cha
     expect(h.spawn).not.toHaveBeenCalled();
   },
 );
+
+it('preserves a retryable probe error during resume', async () => {
+  exitedRunner();
+  const error = new RunnerProbeError('runner-id', new Error('inspect timed out'));
+  vi.mocked(runnerCheckoutMatches).mockRejectedValueOnce(error);
+
+  await expect(ensureDdevStarted(task, subpath)).rejects.toBe(error);
+  expect(verbs()).not.toContain('start');
+  expect(verbs()).not.toContain('rm');
+});
+
+it('explains a start failure and recommends Retry before a destructive rebuild', async () => {
+  exitedRunner('start');
+  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(
+    /docker start failed.*Retry.*Rebuild DDEV.*later changes/i,
+  );
+});
 
 it('never gives cancellation ownership of the resumed runner', async () => {
   exitedRunner();

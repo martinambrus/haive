@@ -5,7 +5,7 @@ import {
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { scrubBootOutput } from './boot-failure.js';
+import { bootFailureReason, scrubBootOutput } from './boot-failure.js';
 import {
   probeRunner,
   requireRunnerPresence,
@@ -2460,6 +2460,18 @@ async function waitForNestedDocker(
   return false;
 }
 
+function resumeFailure(cause: unknown, projectDir: string): Error {
+  const reason = bootFailureReason(cause, 800, projectDir);
+  const bootHint = 'Retry first. Rebuild DDEV discards later changes.';
+  return Object.assign(
+    new Error(
+      `Could not resume the exited DDEV runner. ${reason}. The runner was kept. ${bootHint}`,
+      { cause },
+    ),
+    { bootHint },
+  );
+}
+
 // An exited runner can still hold later work in its anonymous Docker volume.
 // Never register it as a new boot: even a cancelled or failed resume must keep it.
 async function resumeDdevRunner(
@@ -2511,7 +2523,8 @@ async function resumeDdevRunner(
     if (!current?.running || current.id !== id) throw new Error('Runner changed during restart');
   } catch (cause) {
     scope.throwIfAborted();
-    throw new Error(`Could not resume the exited DDEV runner. ${KEEP_DDEV_DATABASE}`, { cause });
+    if (cause instanceof RunnerProbeError) throw cause;
+    throw resumeFailure(cause, handle.projectDir);
   }
 }
 
@@ -2598,7 +2611,8 @@ async function ensureDdevStartedInner(
       throw new RunnerProbeError(existing.container, new Error('Old DDEV runner remains'));
   }
   const recovery = await probeDdevRecovery(existing, repoSubpath);
-  if (resume && recovery === 'cold-boot') throw new Error(KEEP_DDEV_DATABASE);
+  if (resume && recovery === 'cold-boot')
+    throw resumeFailure(new Error('The restarted runner is unavailable'), existing.projectDir);
   scope.throwIfAborted();
 
   // Recovery can boot or restore a runner without another guarded removal.
