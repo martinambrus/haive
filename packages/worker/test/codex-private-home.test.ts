@@ -353,3 +353,18 @@ it('E3 ln refuses a directory link planted at publication', () => {
   script('ensure', root);
   expect(readdirSync(victim)).toEqual([]);
 });
+it.each(['dangling', 'newer'])('E4 reseed replaces a %s link', (kind) => {
+  const root = fixture();
+  mkdirSync(join(root, '.haive-cred'));
+  writeFileSync(join(root, 'auth.json'), 'credential');
+  utimesSync(join(root, 'auth.json'), 100, 100);
+  const victim = join(root, 'victim');
+  if (kind === 'newer') {
+    writeFileSync(victim, 'unchanged');
+    utimesSync(victim, 200, 200);
+  }
+  symlinkSync(victim, join(root, '.haive-cred/auth.json'));
+  expect(script('ensure', root).status).toBe(0);
+  expect(lstatSync(join(root, '.haive-cred/auth.json')).isSymbolicLink()).toBe(false);
+  expect(readFileSync(join(root, '.haive-cred/auth.json'), 'utf8')).toBe('credential');
+});

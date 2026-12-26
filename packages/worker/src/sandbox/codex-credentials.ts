@@ -24,13 +24,13 @@ ${mode === 'ensure' ? 'regular_or_absent "$cred/auth.lock" || exit 91' : ''}
       `
 mkdir -p "$cred"
 chown -h 1000:1000 "$cred"
-if [ -f "$root/auth.json" ] && { [ ! -e "$cred/auth.json" ] || [ "$root/auth.json" -nt "$cred/auth.json" ]; }; then
+if [ -f "$root/auth.json" ] && { [ -L "$cred/auth.json" ] || [ ! -e "$cred/auth.json" ] || [ "$root/auth.json" -nt "$cred/auth.json" ]; }; then
   tmp=$(mktemp "$root/.auth-seed-XXXXXX")
   trap 'rm -f -- "$tmp"' EXIT
   cp -p "$root/auth.json" "$tmp"
   chown -h 1000:1000 "$tmp"
   if [ -e "$cred/auth.json" ] || [ -L "$cred/auth.json" ]; then
-    if [ "$tmp" -nt "$cred/auth.json" ]; then mv -fT -- "$tmp" "$cred/auth.json"; fi
+    if [ -L "$cred/auth.json" ] || [ "$tmp" -nt "$cred/auth.json" ]; then mv -fT -- "$tmp" "$cred/auth.json"; fi
   else
     ln -T "$tmp" "$cred/auth.json" 2>/dev/null || true
   fi
