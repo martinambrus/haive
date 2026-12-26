@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { claimReplay, finishReplay, type ReplayResult } from './_browser-base-claim.js';
-import { errorIdentifier, replayFailure } from './_browser-base-repro.js';
+import { errorIdentifier, replayFailure, taskNamesFailure } from './_browser-base-repro.js';
 import { stampVerificationStep } from './_verification-stamps.js';
 import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
@@ -23,7 +23,7 @@ import {
   UNTRUSTED_OPEN,
 } from '../_untrusted-repo.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
-import { hydrateNoSpecBrief, resolveSpecView } from './_spec-artifact.js';
+import { hydrateNoSpecBrief, resolveApprovedSpec, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
 import { hasAnyKey, parseAgentJson } from './_agent-json.js';
 import { PROMPT_DEFECT_INSTRUCTION } from './_prompt-defect.js';
@@ -36,7 +36,12 @@ import {
   type BrowserFileSet,
 } from './_impl-changes.js';
 import { loadClaimChangesBlock } from './_claim-changes.js';
-import { hasDdevConfig, loadAppBootOutput, resolveDdevWorkspace } from './_task-meta.js';
+import {
+  hasDdevConfig,
+  loadAppBootOutput,
+  loadTaskMeta,
+  resolveDdevWorkspace,
+} from './_task-meta.js';
 import {
   browserSetupUrls,
   ensureAgentDesktop,
@@ -1423,19 +1428,29 @@ async function applyMcp(
           (!original || original.httpStatus === status) &&
           identifier
         ) {
-          result = await replayFailure(
-            ctx,
-            {
-              url,
-              status,
-              ddevMode: false,
-              identifier,
-              isErrorPage: (probe) =>
-                errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !== null,
-            },
-            claim.attempt,
-            claim.previous,
-          );
+          // The tester may have seen only a section index. Check the complete
+          // acceptance criteria as well as the original brief before any boot.
+          const [meta, spec] = await Promise.all([
+            loadTaskMeta(ctx.db, ctx.taskId),
+            resolveApprovedSpec(ctx),
+          ]);
+          const taskText = [meta.title, meta.description, detected.spec, spec].join('\n');
+          result = taskNamesFailure(taskText, url, identifier)
+            ? { kind: 'inconclusive', reason: 'the task may be meant to fix this failure' }
+            : await replayFailure(
+                ctx,
+                {
+                  url,
+                  status,
+                  ddevMode: false,
+                  identifier,
+                  isErrorPage: (probe) =>
+                    errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !==
+                    null,
+                },
+                claim.attempt,
+                claim.previous,
+              );
         }
       }
       if (!claim.previous) await finishReplay(ctx, claim, result);

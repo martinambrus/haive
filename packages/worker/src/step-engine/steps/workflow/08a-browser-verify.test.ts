@@ -17,6 +17,8 @@ const m = vi.hoisted(() => ({
   loadPreviousStepOutput: vi.fn(),
   resolveTaskBrowserView: vi.fn(),
   isStepGuidanceEnabled: vi.fn(),
+  resolveApprovedSpec: vi.fn(async () => ''),
+  loadTaskMeta: vi.fn(async () => ({ title: '', description: '' })),
   resolveSpecView: vi.fn(),
   collectImplementationFiles: vi.fn(),
   loadPlanImpactContext: vi.fn(),
@@ -54,6 +56,7 @@ vi.mock('../../guidance-context.js', async (importOriginal) => ({
 }));
 vi.mock('./_spec-artifact.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_spec-artifact.js')>()),
+  resolveApprovedSpec: m.resolveApprovedSpec,
   resolveSpecView: m.resolveSpecView,
 }));
 vi.mock('./_impl-changes.js', async (importOriginal) => ({
@@ -97,10 +100,12 @@ vi.mock('../env-replicate/_shared.js', async (importOriginal) => ({
 }));
 vi.mock('./_task-meta.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_task-meta.js')>()),
+  loadTaskMeta: m.loadTaskMeta,
   resolveDdevWorkspace: m.resolveDdevWorkspace,
   loadAppBootOutput: m.loadAppBootOutput,
 }));
 
+import { errorIdentifier } from './_browser-base-repro.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { StepSupersededError, TaskCancelledError } from '../../step-definition.js';
 import { CHANGE_UNREAD_AFTER_FIX_LEAD, collectChangeSet } from './_impl-changes.js';
@@ -1165,6 +1170,36 @@ describe('08a automatic repair for a measured environment failure', () => {
     ...detect(scan('bootstrap.php')),
     appRunnerMode: true,
     preparation: { httpStatus: 503, identifier: 'a'.repeat(64) },
+  });
+  it.each([
+    ['Fix /install', '', ''],
+    ['', 'Handle the DatabaseException', ''],
+    ['', '', 'GET /install?step=1 must succeed'],
+    ['', '', 'Do not throw DatabaseException'],
+  ])('keeps task targets on the repair path (%s %s %s)', async (title, description, spec) => {
+    const claim = { attempt: 'deadbeef' };
+    m.claim.mockResolvedValueOnce(claim as never);
+    m.replay.mockClear().mockResolvedValue({ kind: 'healthy' });
+    m.finish.mockClear();
+    m.loadTaskMeta.mockResolvedValueOnce({ title, description });
+    m.resolveApprovedSpec.mockResolvedValueOnce(spec);
+    const out = await apply(
+      {
+        ...eligible(),
+        spec: 'Index',
+        preparation: {
+          httpStatus: 503,
+          identifier: errorIdentifier({ bodyText: 'DatabaseException: unavailable' }),
+        },
+      },
+      { ...failed, failures: [request] },
+    );
+    expect(m.replay).not.toHaveBeenCalled();
+    expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, {
+      kind: 'inconclusive',
+      reason: 'the task may be meant to fix this failure',
+    });
+    expect(repair(out)).not.toBeNull();
   });
   it('accepts the unmodified read-only navigation fixture', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);

@@ -71,6 +71,8 @@ type Probe = {
 const exception =
   /\b(?:[\w.]+(?:Exception|Error)|E(?:CONNREFUSED|CONNRESET|ACCES|NOENT|ADDRINUSE|TIMEDOUT))\b|\bSQLSTATE\[\w+\]/;
 const fatal = /\b(?:fatal|parse) error:\s+\S.{6,}/i;
+const fatalName = /\b(?:fatal|parse) error\b/i;
+const location = /\b[\w-]+\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i;
 const frame = /\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i;
 
 function diagnosticsFor(probe: Probe, projectDir?: string) {
@@ -93,8 +95,8 @@ function diagnosticsFor(probe: Probe, projectDir?: string) {
   // A generic HTTP error template or identical empty response proves nothing.
   const identifier =
     exception.exec(text)?.[0] ??
-    (fatal.test(text) ? text.match(/\b(?:fatal|parse) error/i)?.[0] : undefined) ??
-    text.match(/[\w-]+\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i)?.[0];
+    (fatal.test(text) ? text.match(fatalName)?.[0] : undefined) ??
+    text.match(location)?.[0];
   return { identifier, signature: identifier ? digest(text) : null };
 }
 
@@ -109,7 +111,32 @@ export function errorSignature(probe: Probe, projectDir?: string) {
 // Only this digest crosses from the default, scripted tab to the isolated probe.
 export function errorIdentifier(probe: Probe, projectDir?: string) {
   const { identifier } = diagnosticsFor(probe, projectDir);
-  return identifier ? digest(identifier) : null;
+  return identifier ? digest(identifier.toLowerCase()) : null;
+}
+
+// Keep the raw identifier out of detect output. Compare the same tokens in
+// the task, including when a later acceptance criterion names the failure.
+export function taskNamesFailure(text: string, url: string, identifier: string) {
+  const page = URL.parse(url);
+  if (!page) return false;
+  const route = page.pathname.replace(/\/$/, '') || '/';
+  const paths = new Set([route]);
+  try {
+    paths.add(decodeURIComponent(route));
+  } catch {
+    // replayUrl independently refuses malformed encodings.
+  }
+  for (const candidate of paths) {
+    for (let i = text.indexOf(candidate); i >= 0; i = text.indexOf(candidate, i + 1)) {
+      if (/^\/?(?:$|[\s?#.,;:!\x60"')\]])/.test(text.slice(i + candidate.length))) return true;
+    }
+  }
+  for (const pattern of [exception, fatalName, location]) {
+    for (const [token] of text.matchAll(new RegExp(pattern.source, 'gi'))) {
+      if (digest(token.toLowerCase()) === identifier) return true;
+    }
+  }
+  return false;
 }
 
 type Sample = {
@@ -275,7 +302,7 @@ export async function replayFailure(
             const { identifier, signature } = diagnosticsFor(page, handle.projectDir);
             return {
               ...page,
-              identifier: identifier ? digest(identifier) : null,
+              identifier: identifier ? digest(identifier.toLowerCase()) : null,
               signature,
               healthy: page.httpStatus < 300 && !input.isErrorPage(page),
             };
