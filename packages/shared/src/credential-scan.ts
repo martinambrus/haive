@@ -99,10 +99,27 @@ function shellPlaceholder(raw: string, word: string): boolean {
   return placeholder(word);
 }
 
+// A single pass by hand: a pattern tried at every position reads as polynomial to CodeQL.
+// A backslash keeps the next character, inside double quotes as well as outside.
 function unquoteShellWord(word: string): string {
-  return word.replace(/"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g, (_, dq, sq, esc) =>
-    dq !== undefined ? dq.replace(/\\([\s\S])/g, '$1') : (sq ?? esc),
-  );
+  let out = '';
+  let quote = '';
+  for (let i = 0; i < word.length; i++) {
+    const c = word[i]!;
+    if (quote === "'") {
+      if (c === "'") quote = '';
+      else out += c;
+    } else if (c === '\\') {
+      out += word[++i] ?? '';
+    } else if (c === quote) {
+      quote = '';
+    } else if (!quote && (c === '"' || c === "'")) {
+      quote = c;
+    } else {
+      out += c;
+    }
+  }
+  return out;
 }
 
 function hasComposerAuth(text: string): boolean {
