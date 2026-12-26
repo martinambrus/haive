@@ -486,7 +486,7 @@ it('an unchanged credential mirrors before the four read helpers', async () => {
   await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner);
   expect(f.events).toEqual([]);
   expect(run).toHaveBeenCalledTimes(5);
-  expect(run.mock.calls[0]![0].cmd[2]).toContain('.auth-mirror-');
+  expect(run.mock.calls[0]![0].cmd[2]).toContain('.auth-mirror-XXXXXX');
   for (const [opts] of run.mock.calls.slice(1)) {
     expect(opts.cmd[2]).not.toContain('.auth-mirror-');
     expect(opts.cmd[2]).toMatch(/cat |stat /);
@@ -1057,7 +1057,7 @@ it('E6 successful unresolved mirror precedes the root credential read', async ()
   expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({
     retainTaskCopy: true,
   });
-  expect(calls[0]).toContain('.auth-mirror-');
+  expect(calls[0]).toContain('.auth-mirror-XXXXXX');
   expect(calls.length).toBeGreaterThan(1);
   expect(readFileSync(join(dir, 'auth.json'), 'utf8')).toContain(f.rotated);
   f.unchanged();
