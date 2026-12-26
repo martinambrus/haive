@@ -987,3 +987,30 @@ it('T994.12 records the cause when listing markers throws', async () => {
   );
   expect(logged.warn).toHaveBeenCalledWith(expect.objectContaining({ err }), expect.any(String));
 });
+
+it.each([
+  ['node', 137],
+  ['node', 1],
+  ['node', 3],
+  ['flock', 1],
+] as const)('T994.14/15 maps %s exit %i to 92 and keeps publication owed', async (tool, status) => {
+  const f = guarded(),
+    a = f.task();
+  a.rotate();
+  writeFileSync(join(f.login, `.haive-codex-run-${randomUUID()}-owed-${a.taskId}-1`), '');
+  writeFileSync(
+    join(dirname(f.login), tool),
+    `#!/bin/sh
+if [ "$1" = -e ] || [ "\${6:-$5}" = 9 ]; then exit ${status}; fi
+exec ${tool === 'node' ? JSON.stringify(process.execPath) : '/usr/bin/flock'} "$@"
+`,
+    { mode: 0o755 },
+  );
+  const run = vi.spyOn(a.docker, 'run');
+  const mount = a.mounts[0]!;
+  const wait = await credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin);
+  expect(await run.mock.results[1]!.value).toMatchObject({ exitCode: 92 });
+  expect(wait).toBe('checking');
+  expect(f.markers()).toHaveLength(1);
+  expect(f.rotated()).toBe(false);
+});

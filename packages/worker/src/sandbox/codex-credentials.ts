@@ -148,7 +148,7 @@ flock -x ${scope?.waitMs ? '-w ' + scope.waitMs / 1000 : '-n'} -E ${CODEX_LOGIN_
   status=$?
   trap - EXIT
   [ "$status" = ${CODEX_LOGIN_BUSY} ] && exit ${CODEX_LOGIN_BUSY}
-  exit 91
+  exit 92
 }
 regular_or_absent "$${dir}/auth.json" || exit 91
 `;
@@ -241,9 +241,14 @@ carry() (
       try { raw = require("node:fs").readFileSync(process.argv[1],"utf8"); } catch { process.exit(2); }
       try {
         const token = JSON.parse(raw)?.tokens?.access_token;
-        if (typeof token !== "string" || !token) process.exit(${requireLogin ? 1 : 3});
-      } catch { process.exit(1); }
-    ' "$tmp" || { s=$?; [ "$s" = 3 ] && exit 0; [ "$s" = 1 ] && exit 91; exit 92; }
+        if (typeof token !== "string" || !token) process.exit(${requireLogin ? 91 : 3});
+      } catch (err) { process.exit(err instanceof SyntaxError ? 91 : 92); }
+    ' "$tmp" || {
+      s=$?
+      ${requireLogin ? '' : '[ "$s" = 3 ] && exit 0'}
+      [ "$s" = 91 ] || exit 92
+      exit 91
+    }
   fi
   chown -h 1000:1000 "$tmp"
   chmod 600 "$tmp"
