@@ -53,6 +53,8 @@ export interface DockerVolumeMount {
    *  copy is discarded at exit. Only runInSandbox honours it; a helper calling `run` keeps the
    *  volume as `readOnly` says. */
   privateCopy?: true;
+  /** Codex agent copy links its rotating login into the shared credential subpath. */
+  codexSharedCredentials?: true;
 }
 
 export function tmpfsExecOptions(owner: { uid: number; gid: number }, sizeBytes?: number): string {

@@ -1353,13 +1353,25 @@ export function resolveTaskAuthMounts(
   taskId: string,
 ): DockerVolumeMount[] {
   const meta = getCliProviderMetadata(providerName);
-  return meta.authConfigPaths.map((raw, idx) => ({
+  const mounts: DockerVolumeMount[] = meta.authConfigPaths.map((raw, idx) => ({
     source: cliAuthTaskVolumeName(taskId, providerName, idx),
     target: expandTildeToSandbox(raw),
     readOnly: false,
     kind: 'auth' as const,
-    ...(usesPrivateAuthCopy(providerName) ? { privateCopy: true as const } : {}),
+    ...(usesPrivateAuthCopy(providerName) || providerName === 'codex'
+      ? { privateCopy: true as const }
+      : {}),
+    ...(providerName === 'codex' ? { codexSharedCredentials: true as const } : {}),
   }));
+  if (providerName === 'codex')
+    mounts.push({
+      source: cliAuthTaskVolumeName(taskId, providerName, 0),
+      target: '/haive/codex-cred',
+      subpath: '.haive-cred',
+      readOnly: false,
+      kind: 'auth',
+    });
+  return mounts;
 }
 
 /** Whether `image`'s rtk runs `rtk hook <agent>`, which every hook the seed writes calls. The
