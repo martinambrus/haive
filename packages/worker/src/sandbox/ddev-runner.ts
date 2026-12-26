@@ -371,7 +371,7 @@ export async function startDdevRunner(params: {
   // portless, unpublished :443. Deterministic per task (stable URL across restarts); on
   // a host-port collision bump to the next candidate. The chosen ports are stamped as
   // labels (read back by ddevAccessUrls) and the runner's router is pointed at them
-  // below. resolveTaskDirectAccess => the 01b-browser-access opt-in (chosen BEFORE this
+  // below. resolveTaskDirectAccess => the 01d-browser-access opt-in (chosen BEFORE this
   // boot) AND the global flag; OFF/default => no -p and DDEV keeps its portless 80/443
   // router (VNC-only) — the robust default + the rollback.
   const directAccess = await resolveTaskDirectAccess(params.taskId);

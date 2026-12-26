@@ -20,9 +20,9 @@ import { addOrRefuse } from '../../lib/queue-bounded.js';
 
 // Direct browser access: the user opens a task's running app in their OWN browser
 // (localhost + *.ddev.site URLs) instead of the VNC pixel stream. The worker
-// publishes the runner's port + computes the URLs; these routes surface them, with
-// the SAME ensure-and-await handshake the VNC bridge uses (the api can't start a
-// runtime itself). Auth + task ownership come from the parent taskRoutes
+// publishes the runner's port + computes the URLs. These routes wait for an
+// access-only ensure job that leaves the desktop to the VNC bridge.
+// Auth + task ownership come from the parent taskRoutes
 // (requireAuth + userId), mirroring files.ts / steps.ts.
 
 export const browserAccessRoutes = new Hono<AppEnv>();

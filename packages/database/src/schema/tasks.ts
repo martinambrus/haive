@@ -288,7 +288,7 @@ export const tasks = pgTable(
     /** Per-task direct browser access: when true the per-task runtime publishes its
      *  app to a loopback host port (DDEV also reconfigures its router to those custom
      *  ports), so the user opens the app in their OWN browser via the URLs the task
-     *  surfaces. Chosen on 01b-browser-access (workflow) / 98-choose-view (run_app),
+     *  surfaces. Chosen on 01d-browser-access (workflow) / 98-choose-view (run_app),
      *  BEFORE the runner boots; default false => DDEV stays on portless 80/443 and
      *  nothing is published (VNC-only), the robust default for apps that hard-code
      *  their own host. Re-read at every runner start (survives warm-recover). Gated

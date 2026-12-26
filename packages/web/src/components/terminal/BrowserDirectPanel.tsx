@@ -9,8 +9,8 @@ import { useTaskAccess } from '@/lib/use-task-access';
 // The "test in your own browser" info box — the direct-mode counterpart to
 // BrowserVncPanel. Instead of streaming the in-container browser over VNC, it shows
 // the URL(s) the user opens in THEIR browser (localhost + *.ddev.site), fetched from
-// /tasks/:id/access-urls. That endpoint runs the same runtime-ensure handshake the
-// VNC bridge uses, so it returns once the app is serving and its port is published.
+// /tasks/:id/access-urls. Its ensure job waits for the app and published port
+// without starting the VNC desktop.
 
 interface AccessEndpoint {
   kind:

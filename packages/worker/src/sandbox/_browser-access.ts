@@ -16,7 +16,7 @@ export function decideDirectAccess(
 
 /** Single source of truth for "publish this task's runtime to the user's OWN browser"
  *  (host ports + DDEV custom router ports). It is the per-task `tasks.direct_access`
- *  column (chosen on 01b-browser-access for workflow tasks, 98-choose-view for run_app)
+ *  column (chosen on 01d-browser-access for workflow tasks, 98-choose-view for run_app)
  *  ANDed with the global BROWSER_DIRECT_ACCESS kill-switch.
  *
  *  Default false => DDEV stays on its portless 80/443 router and nothing is published

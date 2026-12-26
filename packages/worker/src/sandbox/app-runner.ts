@@ -186,7 +186,7 @@ export async function startAppRunner(params: {
   // Direct browser access (per-task, global kill-switch): publish the app port to an
   // ephemeral loopback host port so the user can hit http://localhost:<H> directly.
   // Bound to 127.0.0.1 only (no LAN exposure); Docker assigns the host port, read back
-  // later by appRunnerAccessUrls. resolveTaskDirectAccess => the 01b-browser-access
+  // later by appRunnerAccessUrls. resolveTaskDirectAccess => the 01d-browser-access
   // (workflow) / 98-choose-view (run_app) opt-in AND the global flag; default/off path
   // is byte-for-byte the old no-publish behavior (the rollback).
   const publishArgs: string[] = [];
