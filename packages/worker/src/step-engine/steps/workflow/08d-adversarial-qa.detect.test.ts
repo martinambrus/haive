@@ -36,7 +36,7 @@ vi.mock('../../guidance-context.js', async (importOriginal) => ({
 }));
 
 import { ConfigUnavailableError, CONFIG_KEYS, configService } from '@haive/shared';
-import { resolveDdevWorkspace } from './_task-meta.js';
+import { loadAppBootOutput, resolveDdevWorkspace } from './_task-meta.js';
 import { MiningWaveError } from '../../step-definition.js';
 import type { AgentMiningResult, StepContext } from '../../step-definition.js';
 import {
@@ -98,11 +98,13 @@ function sessionPrompts(detected: Parameters<typeof buildAdversaryPrompt>[1]) {
 
 it('tells both QA waves about the logged-out session on interactive DDEV', async () => {
   // Interactive DDEV skips the MCP tester and has no 01a app boot URL.
+  vi.mocked(loadAppBootOutput).mockClear();
   vi.mocked(resolveDdevWorkspace).mockResolvedValueOnce({ workspace: '/wt', repoSubpath: 'u/r' });
   vi.spyOn(configService, 'getNumber').mockResolvedValue(1);
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
   const detected = await adversarialQaStep.detect!(ctx);
-  expect(detected.appUrl).toBeNull();
+  expect(detected).not.toHaveProperty('appUrl');
+  expect(loadAppBootOutput).not.toHaveBeenCalled();
   expect(detected.hasRuntime).toBe(true);
   expect(detected.appLogin).toBeNull();
   for (const prompt of sessionPrompts(detected)) {
