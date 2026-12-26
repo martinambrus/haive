@@ -1103,3 +1103,26 @@ it('T994.17 bounds Codex login reads and ignores escaped strings at the depth li
   ).toBe(true);
   expect(readFileSync(join(f.login, 'auth.json'), 'utf8') === raw).toBe(true);
 });
+
+it('T994a D1 keeps publication owed when aborted Docker attach returns zero', async () => {
+  const f = fixture(),
+    a = f.task();
+  a.rotate();
+  const marker = `.haive-codex-run-${a.invocationId}-owed-${a.taskId}-1`;
+  writeFileSync(join(f.login, marker), '');
+  const deadline = new AbortController();
+  vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  const run = vi.spyOn(a.docker, 'run').mockImplementation(async () => {
+    deadline.abort();
+    return { exitCode: 0, timedOut: false, stdout: '', stderr: '', durationMs: 1 };
+  });
+  logged.warn.mockClear();
+  await credentials.releaseCodexClaim(a.mounts[0]!, a.docker, a.invocationId);
+  expect(run.mock.calls[0]?.[0].signal).toBe(deadline.signal);
+  expect(f.markers()).toEqual([marker]);
+  expect(f.rotated()).toBe(false);
+  expect(logged.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ claim: a.invocationId }),
+    expect.stringContaining('publication still owed'),
+  );
+});

@@ -943,6 +943,8 @@ export async function mirrorCodexCredentials(
         timeoutMs: HELPER_TIMEOUT_MS,
       });
     const result = await (login ? login.withLock(run, 'mirror', signal) : run());
+    // An aborted Docker attach can still report exit zero.
+    signal?.throwIfAborted();
     if (result.exitCode !== 0 || result.timedOut) {
       log.warn(
         {
