@@ -173,6 +173,7 @@ it.each([
           isolateAuth: false,
         }),
       },
+      cliProviderSecrets: { findMany: async () => [] },
     },
   } as unknown as Database;
   await ensureShellContainer({

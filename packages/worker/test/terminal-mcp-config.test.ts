@@ -54,6 +54,8 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
     imageId: 'sha256:x',
     labels: { [GIT_MCP_IMAGE_LABEL]: GIT_MCP_SERVER_VERSION },
   });
+  // No login volume: an amp shell looks for one before it opens.
+  vi.spyOn(defaultDockerRunner, 'volumeExists').mockResolvedValue(false);
   const files = new Map([[CLAUDE_JSON, '{"hasCompletedOnboarding":true,"theme":"dark"}']]);
   const execs: { cmd: string[]; stdin: string }[] = [];
   const container = {
@@ -97,6 +99,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
           isolateAuth: false,
         }),
       },
+      cliProviderSecrets: { findMany: async () => [] },
     },
   } as unknown as Database;
   const open = (scope: 'task' | 'repo') =>
