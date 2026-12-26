@@ -512,6 +512,13 @@ describe('gate-2 live browser on the app-runner', () => {
   });
 
   it.each([
+    [
+      'mcp',
+      'http://localhost:3000/orders?x=1',
+      'http://localhost:3000/orders?x=1',
+      'http://localhost:3000',
+      'http://localhost:3000/orders?x=1',
+    ],
     ['mcp', 'http://localhost:5173/admin', 'http://localhost:3000/orders?open=1#latest'],
     ['interactive', 'http://localhost:5173/admin', 'http://localhost:5173/admin'],
     ['interactive', 'http://localhost/admin', 'http://localhost/admin'],
@@ -519,19 +526,25 @@ describe('gate-2 live browser on the app-runner', () => {
     ['direct', 'http://localhost:5173/admin', 'http://localhost:5173/admin'],
   ])(
     'opens the chosen page on the app runner in %s mode after %s was typed',
-    async (mode, appUrl, expected) => {
+    async (
+      mode,
+      appUrl,
+      expected,
+      offered = 'https://app.example:51111',
+      tested = 'https://app.example:51111/orders?open=1#latest',
+    ) => {
       m.waitForPortInRunner.mockResolvedValue(true);
       m.loadPreviousStepOutput.mockImplementation(
         async (_db: unknown, _task: unknown, id: string) => {
           if (id === '08a-browser-setup')
             return {
-              detect: { appUrl: 'https://app.example:51111' },
+              detect: { appUrl: offered },
               output: { mode, appUrl },
             };
           if (id === '08a-browser-verify')
             return {
               stepId: id,
-              output: { appUrl: 'https://app.example:51111/orders?open=1#latest' },
+              output: { appUrl: tested },
             };
           return null;
         },
