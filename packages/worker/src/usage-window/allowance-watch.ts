@@ -1,4 +1,5 @@
 import { USAGE_SNAPSHOT_STALE_AFTER_MS } from '@haive/shared';
+import type { RateLimitRefusal } from '../queues/cli-exec/failure-class.js';
 
 /** Pure snapshot-interpretation helpers for the allowance-back watch (notify-only).
  *  Shared by the arm path (task-queue's `failed` handler captures the reset the task is
@@ -50,25 +51,90 @@ export function constrainingResetAt(
   return resets.reduce((a, b) => (a.getTime() >= b.getTime() ? a : b));
 }
 
-export type AllowanceVerdict = { back: false } | { back: true; via: 'reset' | 'usage_dropped' };
+type UsageReading = UsageWindows & { status: string; fetchedAt: Date };
 
-/** Decide whether a depleted allowance is back, given the reset captured at arm time and the
- *  current snapshot. `reset` (the vendor's stated reset having passed) is authoritative and
- *  wins; the %-recovered path covers providers that expose no reset (e.g. zai) and early
- *  recovery. `snapshotOk` gates the %-path so a stale/errored snapshot can't recover a task
- *  off old numbers — but a passed reset still fires (it doesn't depend on live %). */
+/** The window a refusal's limit name stands for; undefined when a snapshot never carries it. */
+function namedWindow(
+  w: UsageWindows,
+  limit: string | null,
+): { pct: number; resetAt: Date | null } | undefined {
+  const [pct, resetAt] =
+    limit === 'five_hour'
+      ? [w.fiveHourPct, w.fiveHourResetAt]
+      : limit === 'seven_day'
+        ? [w.sevenDayPct, w.sevenDayResetAt]
+        : [null, null];
+  return pct == null ? undefined : { pct, resetAt };
+}
+
+function latest(a: Date | null, b: Date | null): Date | null {
+  if (!a || !b) return a ?? b;
+  return a.getTime() >= b.getTime() ? a : b;
+}
+
+/** When the limit that refused lifts, or null when nothing about THAT limit says so. */
+export function refusalResetAt(args: {
+  refusal: RateLimitRefusal;
+  reading: UsageReading | null;
+  since: Date | null;
+  now?: number;
+}): Date | null {
+  const { refusal, reading, since, now = Date.now() } = args;
+  // Extra usage is lifted by its own reset only: a usage window says nothing about it.
+  if (refusal.limit === 'overage') return refusal.resetsAt;
+  // A reset at or before the refusal is not the one that refused.
+  const afterRefusal = (d: Date | null) =>
+    d && (since == null || d.getTime() > since.getTime()) ? d : null;
+  const exhausted = afterRefusal(reading ? constrainingResetAt(reading, now) : null);
+  if (!refusal.limit) {
+    // Unnamed: only a window already exhausted near the refusal can be the one that refused;
+    // a window that filled later did so on other work.
+    const near =
+      since == null ||
+      reading == null ||
+      reading.fetchedAt.getTime() - since.getTime() <= USAGE_SNAPSHOT_STALE_AFTER_MS;
+    return latest(refusal.resetsAt, near ? exhausted : null);
+  }
+  const fresh =
+    reading?.status === 'ok' && now - reading.fetchedAt.getTime() <= USAGE_SNAPSHOT_STALE_AFTER_MS;
+  const base =
+    refusal.resetsAt ??
+    afterRefusal(fresh ? (namedWindow(reading, refusal.limit)?.resetAt ?? null) : null);
+  return base && latest(base, exhausted);
+}
+
+export type AllowanceVerdict =
+  { back: false; unjudgeable?: true } | { back: true; via: 'reset' | 'usage_dropped' };
+
+/** Decide whether a depleted allowance is back. `reset` (the stated reset having passed) is
+ *  authoritative and wins. The %-recovered path counts only an ok, fresh reading taken after
+ *  the refusal (`since`) that shows the limit that refused. `unjudgeable` says no reset is known
+ *  and either such a reading lacks the limit or none has arrived when one was overdue. */
 export function allowanceVerdict(args: {
   resetAt: Date | null;
   windows: (UsageWindows & { fetchedAt: Date }) | null;
   snapshotOk: boolean;
+  since: Date | null;
+  limit: string | null;
   now: number;
 }): AllowanceVerdict {
-  const { resetAt, windows, snapshotOk, now } = args;
+  const { resetAt, windows, snapshotOk, since, limit, now } = args;
   if (resetAt != null && now >= resetAt.getTime()) return { back: true, via: 'reset' };
-  const maxPct =
-    windows && snapshotOk && now - windows.fetchedAt.getTime() <= USAGE_SNAPSHOT_STALE_AFTER_MS
-      ? maxConsumedPct(windows)
-      : null;
+  const cannotJudge: AllowanceVerdict =
+    resetAt == null ? { back: false, unjudgeable: true } : { back: false };
+  if (
+    !windows ||
+    !snapshotOk ||
+    now - windows.fetchedAt.getTime() > USAGE_SNAPSHOT_STALE_AFTER_MS ||
+    since == null ||
+    windows.fetchedAt.getTime() <= since.getTime()
+  ) {
+    // Just after a refusal a newer reading is only due; say nothing until it is overdue.
+    const overdue = since != null && now - since.getTime() > USAGE_SNAPSHOT_STALE_AFTER_MS;
+    return overdue ? cannotJudge : { back: false };
+  }
+  if (!namedWindow(windows, limit)) return cannotJudge;
+  const maxPct = maxConsumedPct(windows);
   if (maxPct != null && maxPct < RECOVERED_PCT) return { back: true, via: 'usage_dropped' };
   return { back: false };
 }

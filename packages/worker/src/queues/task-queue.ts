@@ -49,7 +49,6 @@ import { DelayedError, Queue, Worker, type Job } from 'bullmq';
 import Docker from 'dockerode';
 import {
   and,
-  desc,
   eq,
   inArray,
   isNotNull,
@@ -188,7 +187,8 @@ import {
   RagCleanupDeferredError,
   cleanupRagForRepository,
 } from '../step-engine/steps/onboarding/_rag-connection.js';
-import { fatalClassFromMessage } from './cli-exec/failure-class.js';
+import { rateLimitRefusalFromMessage } from './cli-exec/failure-class.js';
+import { latestOutageInvocation } from './_outage-invocation.js';
 import {
   buildRunList,
   parseCustomSteps,
@@ -206,7 +206,7 @@ import {
 import { fixRoundTargetDef } from '../step-engine/fix-consumer.js';
 import { enqueueUsagePollTick } from './usage-poll-queue.js';
 import { hasUsageWindow } from '@haive/shared/usage-window';
-import { constrainingResetAt, SERVER_ERROR_COOLOFF_MS } from '../usage-window/allowance-watch.js';
+import { refusalResetAt, SERVER_ERROR_COOLOFF_MS } from '../usage-window/allowance-watch.js';
 import {
   blockedByActiveStepMessage,
   failedTaskRefusesAdvance,
@@ -2088,29 +2088,8 @@ async function recordFailedStepHint(
   // lives there; the step message may be prefixed e.g. "cli invocation failed: …"),
   // so this works for the DAG, single-terminal, and merge fail paths alike. Auth is
   // left to its existing textual message + the cli_login_required hint.
-  const endedInvs = await db
-    .select({
-      errorMessage: schema.cliInvocations.errorMessage,
-      cliProviderId: schema.cliInvocations.cliProviderId,
-    })
-    .from(schema.cliInvocations)
-    .where(
-      and(
-        eq(schema.cliInvocations.taskStepId, row.id),
-        isNotNull(schema.cliInvocations.endedAt),
-        isNull(schema.cliInvocations.supersededAt),
-        isNotNull(schema.cliInvocations.errorMessage),
-      ),
-    )
-    .orderBy(desc(schema.cliInvocations.endedAt))
-    .limit(50);
-  const outage = endedInvs
-    .map((r) => ({
-      reason: fatalClassFromMessage(r.errorMessage),
-      cliProviderId: r.cliProviderId,
-    }))
-    .find((r) => r.reason === 'rate_limit' || r.reason === 'server_error');
-  if (outage?.reason) {
+  const outage = await latestOutageInvocation(db, row.id);
+  if (outage) {
     let providerName: string | undefined;
     let providerAuthMode: string | undefined;
     if (outage.cliProviderId) {
@@ -2175,7 +2154,12 @@ async function recordFailedStepHint(
           logger.warn({ err, taskId }, 'usage snapshot unreadable; arming with no reset time');
           return [];
         });
-      const resetAt = snap ? constrainingResetAt(snap) : null;
+      const resetAt = refusalResetAt({
+        refusal: rateLimitRefusalFromMessage(outage.errorMessage),
+        reading: snap ?? null,
+        // The refusal, not the arm: the task's cleanup runs between them.
+        since: outage.endedAt ?? armedAt,
+      });
       const armed = await armAllowanceWatch(db, taskId, epoch, {
         awaitingAllowanceProviderId: outage.cliProviderId,
         awaitingProviderReason: 'rate_limit',

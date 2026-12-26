@@ -13,7 +13,11 @@ import {
 } from '../../cli-executor/request-usage.js';
 import { normalizeClaudeUsage, sumTokenUsage } from '../../cli-executor/usage-extract.js';
 import { createToolUsageTally, type ToolUsageTally } from '../../cli-executor/tool-usage.js';
-import { buildOutputTruncationMessage, classifyStreamFailure } from './failure-class.js';
+import {
+  buildOutputTruncationMessage,
+  buildRateLimitRefusalMessage,
+  classifyStreamFailure,
+} from './failure-class.js';
 import { isPlaceholderModel, type StreamModelReport } from './model-identity.js';
 
 export const FAILURE_TEXT_LIMIT = 4000;
@@ -647,14 +651,13 @@ export function createStreamJsonCollector(
       // rate-limit headline, no provider-outage watch, just a bare CLI failure.
       // The message keeps a literal "rate limit" so classifyProviderFatal still matches.
       if (lastRateLimit?.status === 'rejected') {
-        const kind = lastRateLimit.rateLimitType ? `${lastRateLimit.rateLimitType}, ` : '';
-        const resets = lastRateLimit.resetsAt
-          ? `resets ${new Date(lastRateLimit.resetsAt * 1000).toISOString()}`
-          : (lastRateLimit.overageDisabledReason ?? 'no reset time reported');
-        return `LLM blocked by rate limit (${kind}${resets})`;
+        return buildRateLimitRefusalMessage(lastRateLimit);
       }
       if (lastRateLimit?.overageStatus === 'rejected' && lastRateLimit.isUsingOverage) {
-        return `LLM blocked by rate limit (${lastRateLimit.overageDisabledReason ?? 'overage rejected'})`;
+        return buildRateLimitRefusalMessage({
+          rateLimitType: 'overage',
+          overageDisabledReason: lastRateLimit.overageDisabledReason ?? 'overage rejected',
+        });
       }
       // Result event flagged is_error while carrying a "success" subtype (the
       // mid-stream API abort above). Report the binary's own error text: it is far

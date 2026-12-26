@@ -12,6 +12,8 @@ import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { RevivalBusy } from '../src/queues/_revive-check.js';
 import * as stepReset from '../src/queues/_step-reset.js';
+import { PROVIDER_FATAL_HEADLINES } from '../src/queues/cli-exec/failure-class.js';
+import { createStreamJsonCollector } from '../src/queues/cli-exec/stream.js';
 
 const h = vi.hoisted(() => ({
   queued: [] as { name: string; data: unknown }[],
@@ -769,7 +771,7 @@ describe('the provider recovery when one armed task fails on its own writes', ()
   it('goes on to the next armed task when the backfilled reset of one cannot be saved', async () => {
     config('auto', 'normal');
     const error = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
-    const t = twoTasks({ resetAt: null });
+    const t = twoTasks({ resetAt: null, since: new Date(Date.now() - 60_000) });
     t.fake.insert(schema.usageWindowSnapshots, {
       providerId: PROVIDER,
       userId: USER,
@@ -881,6 +883,7 @@ describe('allowance reset backfill from stored windows', () => {
     config('notify', 'normal');
     const t = setup();
     t.armed.resetAt = null;
+    t.armed.since = new Date(Date.now() - 60_000);
     t.fake.patch(schema.tasks, TASK, { allowanceResetAt: null });
     t.fake.insert(schema.usageWindowSnapshots, {
       providerId: PROVIDER,
@@ -889,7 +892,7 @@ describe('allowance reset backfill from stored windows', () => {
       status,
       fetchedAt: new Date(),
       fiveHourPct: 100,
-      fiveHourResetAt: new Date(0),
+      fiveHourResetAt: new Date(t.armed.since.getTime() + 1),
     });
     await checkProviderRecovery(t.db);
     expect(t.task().allowanceReplenishedAt != null).toBe(status === 'ok');
@@ -906,6 +909,7 @@ it.each([10, 100])(
     config('notify', 'normal');
     const t = setup();
     t.armed.resetAt = null;
+    t.armed.since = new Date(Date.now() - 60_000);
     t.fake.patch(schema.tasks, TASK, { allowanceResetAt: null });
     t.fake.insert(schema.usageWindowSnapshots, {
       providerId: PROVIDER,
@@ -922,3 +926,154 @@ it.each([10, 100])(
     expect(t.fake.rows(schema.taskEvents)).toEqual([]);
   },
 );
+
+describe('allowance recovery counts only evidence about the refused limit', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const ago = (ms: number) => new Date(Date.now() - ms);
+
+  function refused(refusal: string, since = ago(120_000)) {
+    config('notify', 'normal');
+    const t = setup();
+    t.armed.since = since;
+    t.armed.resetAt = null;
+    t.fake.patch(schema.tasks, TASK, { awaitingProviderSince: since, allowanceResetAt: null });
+    t.fake.insert(schema.cliInvocations, {
+      taskId: TASK,
+      taskStepId: ROW,
+      cliProviderId: PROVIDER,
+      errorMessage: `${PROVIDER_FATAL_HEADLINES.rate_limit}: (${refusal})`,
+      endedAt: since,
+      supersededAt: null,
+    });
+    const read = (windows: Record<string, unknown>, fetchedAt = new Date()) =>
+      t.fake.insert(schema.usageWindowSnapshots, {
+        providerId: PROVIDER,
+        userId: USER,
+        providerName: 'claude-code',
+        status: 'ok',
+        fetchedAt,
+        ...windows,
+      });
+    const events = () => t.fake.rows(schema.taskEvents).map((e) => e.eventType);
+    return { ...t, read, events };
+  }
+
+  it('C1 ignores a reading fetched before the refusal', async () => {
+    const t = refused('LLM blocked by rate limit (seven_day, no reset time reported)', ago(60_000));
+    t.read({ sevenDayPct: 40 }, ago(120_000));
+    await checkProviderRecovery(t.db);
+    expect(t.task().allowanceReplenishedAt).toBeNull();
+  });
+
+  it('C2 recovers on a newer reading that shows the refused limit', async () => {
+    const t = refused('LLM blocked by rate limit (seven_day, no reset time reported)');
+    t.read({ sevenDayPct: 5 });
+    await checkProviderRecovery(t.db);
+    expect(t.task().allowanceReplenishedAt).toBeInstanceOf(Date);
+    expect(t.fake.rows(schema.taskEvents)).toMatchObject([
+      { eventType: 'task.allowance_replenished', payload: { via: 'usage_dropped' } },
+    ]);
+  });
+
+  it('C3 waits, and says so once, when the refusal names no limit', async () => {
+    const t = refused("You've hit your limit");
+    t.read({ sevenDayPct: 40 });
+    await checkProviderRecovery(t.db);
+    await checkProviderRecovery(t.db);
+    expect(t.task().allowanceReplenishedAt).toBeNull();
+    expect(t.events()).toEqual(['task.allowance_waiting']);
+  });
+
+  it('C4 ignores a reading without the refused window', async () => {
+    const t = refused('LLM blocked by rate limit (five_hour, no reset time reported)');
+    t.read({ sevenDayPct: 40 });
+    await checkProviderRecovery(t.db);
+    expect(t.task().allowanceReplenishedAt).toBeNull();
+  });
+
+  it('C5 does not let another window reset stand in for the refused limit', async () => {
+    const t = refused(
+      'LLM blocked by rate limit (seven_day_opus, no reset time reported)',
+      ago(3_600_000),
+    );
+    t.read({ fiveHourPct: 100, fiveHourResetAt: ago(60_000) });
+    await checkProviderRecovery(t.db);
+    expect(t.task().allowanceReplenishedAt).toBeNull();
+  });
+
+  it('C7 judges the awaited provider refusal, not a later one of another provider', async () => {
+    const since = ago(120_000);
+    const t = refused('LLM blocked by rate limit (seven_day, no reset time reported)', since);
+    t.fake.insert(schema.cliInvocations, {
+      taskId: TASK,
+      taskStepId: ROW,
+      cliProviderId: '00000000-0000-4000-8000-0000000000b2',
+      errorMessage: `${PROVIDER_FATAL_HEADLINES.rate_limit}: (You've hit your usage limit)`,
+      endedAt: new Date(since.getTime() + 1_000),
+      supersededAt: null,
+    });
+    t.read({ sevenDayPct: 5 });
+    await checkProviderRecovery(t.db);
+    expect(t.task().allowanceReplenishedAt).toBeInstanceOf(Date);
+  });
+
+  it('C8 takes no usage window reset for an overage refusal', async () => {
+    const collector = createStreamJsonCollector();
+    collector.onChunk(
+      `${JSON.stringify({
+        type: 'rate_limit_event',
+        rate_limit_info: {
+          status: 'allowed',
+          overageStatus: 'rejected',
+          overageDisabledReason: 'org_level_disabled',
+          isUsingOverage: true,
+        },
+      })}\n`,
+    );
+    const t = refused(collector.getNoResultReason()!, ago(600_000));
+    t.read({ fiveHourPct: 100, fiveHourResetAt: ago(60_000) });
+    await checkProviderRecovery(t.db);
+    expect(t.task().allowanceReplenishedAt).toBeNull();
+  });
+
+  it('C9 counts a reading taken after the refusal ended, though before the watch armed', async () => {
+    const t = refused(
+      'LLM blocked by rate limit (five_hour, no reset time reported)',
+      ago(600_000),
+    );
+    t.armed.since = ago(60_000);
+    t.read({ fiveHourPct: 5 }, ago(300_000));
+    await checkProviderRecovery(t.db);
+    expect(t.task().allowanceReplenishedAt).toBeInstanceOf(Date);
+  });
+
+  it('C10 says once that it cannot judge when no reading ever follows the refusal', async () => {
+    const t = refused(
+      'LLM blocked by rate limit (five_hour, no reset time reported)',
+      ago(1_200_000),
+    );
+    await checkProviderRecovery(t.db);
+    await checkProviderRecovery(t.db);
+    expect(t.task().allowanceReplenishedAt).toBeNull();
+    expect(t.events()).toEqual(['task.allowance_waiting']);
+  });
+
+  it('C11 says nothing while the first reading after the refusal is still due', async () => {
+    const t = refused('LLM blocked by rate limit (five_hour, no reset time reported)', ago(60_000));
+    await checkProviderRecovery(t.db);
+    expect(t.events()).toEqual([]);
+  });
+
+  it('C6 recovers once the reset the refusal stated has passed, with no reading', async () => {
+    const t = refused(
+      `LLM blocked by rate limit (five_hour, resets ${ago(60_000).toISOString()})`,
+      ago(3_600_000),
+    );
+    await checkProviderRecovery(t.db);
+    expect(t.task().allowanceReplenishedAt).toBeInstanceOf(Date);
+    expect(t.fake.rows(schema.taskEvents)).toMatchObject([
+      { eventType: 'task.allowance_replenished', payload: { via: 'reset' } },
+    ]);
+  });
+});

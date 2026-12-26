@@ -709,7 +709,7 @@ describe("a failed step's hand-off", () => {
     async (status) => {
       outage('rate_limit');
       vi.spyOn(configService, 'get').mockResolvedValue('notify');
-      const reset = new Date(0);
+      const reset = new Date(Date.now() + 3_600_000);
       h.state.usageSnapshot = {
         status,
         fetchedAt: new Date(),
@@ -739,6 +739,53 @@ describe("a failed step's hand-off", () => {
     expect(armed()).toEqual([
       expect.objectContaining({ awaitingProviderReason: 'rate_limit', allowanceResetAt: null }),
     ]);
+  });
+
+  const refusal = (detail: string, endedAt = new Date(Date.now() - 30_000)) => {
+    outage('rate_limit');
+    h.state.endedRuns = [
+      {
+        errorMessage: `${PROVIDER_FATAL_HEADLINES.rate_limit}: (LLM blocked by rate limit (${detail}))`,
+        cliProviderId: 'prov-1',
+        endedAt,
+      },
+    ];
+    vi.spyOn(configService, 'get').mockResolvedValue('notify');
+  };
+  const exhausted = (fiveHourResetAt: Date) => ({
+    status: 'ok',
+    fetchedAt: new Date(),
+    fiveHourPct: 100,
+    fiveHourResetAt,
+  });
+
+  it('A1 arms with the reset the refusal stated when there is no reading', async () => {
+    const reset = new Date(Date.now() + 3_600_000);
+    refusal(`five_hour, resets ${reset.toISOString()}`);
+    await expect(finish()).resolves.toBe(true);
+    expect(armed()).toEqual([expect.objectContaining({ allowanceResetAt: reset })]);
+  });
+
+  it('A2 ignores an exhausted window that reset before the refusal', async () => {
+    refusal('five_hour, no reset time reported');
+    h.state.usageSnapshot = exhausted(new Date(Date.now() - 60_000));
+    await expect(finish()).resolves.toBe(true);
+    expect(armed()).toEqual([expect.objectContaining({ allowanceResetAt: null })]);
+  });
+
+  it('A4 keeps a window reset that passed between the refusal and the arm', async () => {
+    refusal('five_hour, no reset time reported', new Date(Date.now() - 600_000));
+    const reset = new Date(Date.now() - 60_000);
+    h.state.usageSnapshot = exhausted(reset);
+    await expect(finish()).resolves.toBe(true);
+    expect(armed()).toEqual([expect.objectContaining({ allowanceResetAt: reset })]);
+  });
+
+  it("A3 does not stand another window's reset in for the refused limit", async () => {
+    refusal('seven_day_opus, org_level_disabled');
+    h.state.usageSnapshot = exhausted(new Date(Date.now() + 3_600_000));
+    await expect(finish()).resolves.toBe(true);
+    expect(armed()).toEqual([expect.objectContaining({ allowanceResetAt: null })]);
   });
 
   it('arms it with no reset time when the usage snapshot cannot be read', async () => {

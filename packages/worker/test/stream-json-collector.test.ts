@@ -6,6 +6,7 @@ import {
   OUTPUT_TRUNCATION_HEADLINE,
   isTransientCliFailure,
   classifyProviderFatal,
+  rateLimitRefusalFromMessage,
 } from '../src/queues/cli-exec/failure-class.js';
 
 function feed(collector: ReturnType<typeof createStreamJsonCollector>, events: unknown[]): void {
@@ -769,6 +770,41 @@ describe('createStreamJsonCollector: structured rate-limit rejection', () => {
     expect(reason).toMatch(/rate limit/i);
     expect(reason).toMatch(/five_hour/);
     expect(classifyProviderFatal(1, reason, c.getAssistantText())).toBe('rate_limit');
+  });
+
+  it('writes a refusal the allowance watch can read back', () => {
+    const c = createStreamJsonCollector();
+    feed(c, [{ type: 'system', subtype: 'init' }, REJECTED, LIMIT_RESULT]);
+    expect(rateLimitRefusalFromMessage(`headline: (${c.getNoResultReason()})`)).toEqual({
+      limit: 'five_hour',
+      resetsAt: new Date(1786046400 * 1000),
+    });
+  });
+
+  it('names an overage-only refusal, so no usage window stands in for it', () => {
+    const c = createStreamJsonCollector();
+    feed(c, [
+      { type: 'system', subtype: 'init' },
+      {
+        type: 'rate_limit_event',
+        rate_limit_info: { status: 'allowed', overageStatus: 'rejected', isUsingOverage: true },
+      },
+    ]);
+    expect(rateLimitRefusalFromMessage(c.getNoResultReason())).toEqual({
+      limit: 'overage',
+      resetsAt: null,
+    });
+  });
+
+  it.each([
+    ['(five_hour, org_level_disabled)', 'five_hour'],
+    ['(org_level_disabled)', null],
+    ['(overage rejected)', null],
+  ])('reads no reset from %s', (detail, limit) => {
+    expect(rateLimitRefusalFromMessage(`LLM blocked by rate limit ${detail}`)).toEqual({
+      limit,
+      resetsAt: null,
+    });
   });
 
   it('wins over the generic is_error report, which would not classify', () => {
