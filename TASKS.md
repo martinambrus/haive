@@ -1619,6 +1619,15 @@ status: [parked: diminishing returns] 2026-12-25 (no automatic collector is stat
 
 Every write that changes a project-state record file creates a stage folder under `.haive-data/.state-writes/` (`worker/src/project-state/write.ts` ~:1185-1195) and nothing removes it: success, recovery, refresh and onboarding reset only null `write_intent` (`write.ts` ~:1095, ~:1457, `repo/refresh.ts` ~:676, `api/src/routes/repos.ts` ~:3611). Stated policy (`shared/src/fs-safe.ts` ~:1929-1930, `docs/architecture/onboarding-upgrades.md` ~:923-928: no automatic garbage collector), so the folder grows without bound. PRE-EXISTING. Fix direction: an age rule plus a no-pending-write check under the repository locks. Related, cosmetic: the repository page's scope editor shows the state folders ticked, and counts their files, until a RAG form save records them (`api/src/routes/repos.ts` ~:994, `web/src/app/(app)/repos/page.tsx` ~:79).
 
+### T996 · FNF[runner-admission-leftovers] · Runner admission refusals: leftovers outside the DDEV restore
+
+status: open · filed: 2026-12-26T14:10Z by TASKS_02@ACTIVIT21 · found: T986 part A driver and reviews (PR 1775) · kind: fix bundle · priority: P3 · PRE-EXISTING
+
+1. Consequential: a mining fan-out whose agents were ALL refused at runner admission can finish as an incomplete review rather than failing the step (`packages/worker/src/step-engine/step-runner.ts` ~:2031-2044). Fix direction: when no mining agent started because admission refused every one, fail the step, or park it with the admission reason, instead of finishing with zero results.
+2. Minor: boot clears browser RAM surcharges, although the durable runners they belong to survive the restart (`packages/worker/src/index.ts` ~:143-149, `sandbox/cli-container-reaper.ts` ~:74-84). The capacity accounting then under-counts until the runners are retired.
+3. Minor: when claim revisits run out after runner admission refused them, the message still advises restoring the provider (`step-engine/task-claim-continuation.ts` ~:760). It should name the runtime.
+4. Minor: the older coder infrastructure-exhaustion path repeats its diagnosis in the halt text (`step-engine/dag-executor.ts` ~:3920-3925, `step-engine/dag-failure-class.ts` ~:85). PR 1775 fixed the same doubling on the admission path.
+
 ### T991 · FNF[agy-auto-compact] · Antigravity auto-compact leftovers from PR 1772
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:05Z · last: 2026-12-26T12:40Z · (in review as PR 1774: items 1-4 fixed, review clean but for two minors, which the session fixed; left PRE-EXISTING and minor, parked by the owner rule on trivial lows: `requestedFromSpec` reads only the spaced `--model` (`model-identity.ts` ~:95-101), and stale agy stream notes at `cli-adapters.md:86` and `model-identity.ts:50`) · was: open · filed: 2026-12-26T12:10Z by TASKS_02@ACTIVIT21 · found: T824 review (PR 1772) · kind: fix bundle · priority: P4
@@ -1746,9 +1755,9 @@ So Haive refreshes a due token before the start, under its own lock; that is bei
 
 OWNER DECISION 2026-12-26 (asked by TASKS_02): close that gap with option 2. Near expiry, a login runs one codex agent at a time: a codex run that would overlap the token's expiry waits while another codex run of the same login is active.
 
-### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+7)
+### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+8)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:30Z · last: 2026-12-26T13:30Z · (part A, items 5, 6, 8 and 11, driven with /codex-sonnet on top of PR 1755's branch; part B, items 1-4 and 10, follows; items 7 and 9 to be decided) · was: open · filed: 2026-12-26T08:49Z by TASKS_02@ACTIVIT21 · found: T962 driver (PR 1755), code read · kind: fix bundle · priority: P3 · PRE-EXISTING
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:30Z · last: 2026-12-26T14:10Z · (part A, items 5, 6, 8 and 11, in review as PR 1775; part B, items 1-4, 10 and 12, follows; items 7 and 9 to be decided) · was: open · filed: 2026-12-26T08:49Z by TASKS_02@ACTIVIT21 · found: T962 driver (PR 1755), code read · kind: fix bundle · priority: P3 · PRE-EXISTING
 
 PR 1755 keeps a DDEV runner whose database may hold work (a restore owed, and tables present or not countable) from the access sweep, its recovery and the ensure's port-mismatch replacement. These paths still remove such a runner with its database volume:
 
@@ -1768,6 +1777,7 @@ Added from the PR 1755 reviews (r5-r7), 2026-12-26. These are follow-ups to the 
 9. Minor: the ddev-control API waits (60 s, 140 s, 20 min) are shorter than the one-hour replacement fence, so a call during a replacement times out while the fence holds.
 10. PRE-EXISTING, consequential: a warm start that succeeds after the version repair skips the empty-database check (`ddev-runner.ts` ~:2497).
 11. Minor, a deliberate trade-off in PR 1755: a DAG level coder or reviewer whose run never started, because the runner wait failed, ends `failed_unrecoverable` as if the agent had failed (`step-engine/dag-executor.ts` ~:1934-1941, ~:3841-3884). It is bounded and visible. Classing it transient made it re-dispatch free forever, because a never-started run is charged to no budget. Fix direction: charge such a row against the DAG infrastructure budget at those two sites only.
+12. PRE-EXISTING, consequential, found by the part A driver (PR 1775): a `ddev snapshot restore` that finishes inside a surviving runner after the worker died is never settled (`sandbox/ddev-runner.ts` ~:2960-2969). The restore stays owed over a restored database, so the next CLI pickup finds tables and refuses until Rebuild DDEV. Fix direction: record the restore as started, with its snapshot name, before the command. On recovery, if that snapshot's restore is recorded as started and the runner's lifecycle lock is free, verify that the database is non-empty, and settle it.
 
 ### T956 · benchmark · Code-review units for the step benchmark, then the DeepPattern re-test
 
