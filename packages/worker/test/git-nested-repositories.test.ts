@@ -507,6 +507,42 @@ describe('status of a nested checkout with changes of its own', () => {
   });
 });
 
+describe('status of a nested checkout holding only untracked files', () => {
+  const no = ['-c', 'status.showUntrackedFiles=no'];
+  it.each([
+    ['--untracked-files=no', [], ['--untracked-files=no']],
+    ['-uno', [], ['-uno']],
+    ['--untracked-files=normal', [], ['--untracked-files=normal']],
+    ['--untracked-files=all', [], ['--untracked-files=all']],
+    ['a later --no-untracked-files', [], ['-uno', '--no-untracked-files']],
+    ['a -c of no', no, []],
+    ['a -c of no beside -unormal', no, ['-unormal']],
+    ['-uno over a submodule set to ignore=none', [], ['-uno'], 'none'],
+    ['-uno beside --ignore-submodules=none', [], ['-uno', '--ignore-submodules=none']],
+    ['a -c of no over ignore=none', no, [], 'none'],
+  ])('is listed as plain git lists it with %s', async (_name, config, flags, ignore?: string) => {
+    build({ ignore, emb: false });
+    write(join(sup, 'sub', 'untracked.txt'), 'u\n');
+    const oracle = configureNested();
+    const args = [...config, 'status', '--porcelain', ...flags];
+    const res = await gitRun(sup, args);
+    expect(res.stdout).toBe(git(oracle, ...args));
+    expect(marked()).toBe('');
+  });
+
+  it('is listed when the repository itself turns them off and the command asks', async () => {
+    build({ emb: false });
+    git(sup, 'config', 'status.showUntrackedFiles', 'no');
+    write(join(sup, 'sub', 'untracked.txt'), 'u\n');
+    const oracle = configureNested();
+    for (const flags of [[], ['--untracked-files=normal']]) {
+      const args = ['status', '--porcelain', ...flags];
+      expect((await gitRun(sup, args)).stdout).toBe(git(oracle, ...args));
+    }
+    expect(marked()).toBe('');
+  });
+});
+
 describe('names and pathspec modes', () => {
   it('leaves a moved ignore=all gitlink with a non-ASCII path unstaged', async () => {
     build({ emb: false });

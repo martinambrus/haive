@@ -709,6 +709,34 @@ function statusRecords(stdout: string, z: boolean, encoding: BufferEncoding): St
 const compareConfig = (ctx: Context): string[] =>
   ctx.globals.filter((pair, i) => ctx.globals[i - 1] === '-c' && COMPARE_KEY.test(pair));
 
+const SWITCHED_OFF = /^(no|false|off|0)$/i;
+
+/** Where untracked files are switched off for nested checkouts. git hands `-u` or the configuration
+ *  down only where nothing states that checkout's ignore mode; a `-c` reaches it either way. */
+async function untrackedOff(
+  ctx: Context,
+  options: string[],
+): Promise<{ handedDown: boolean; always: boolean }> {
+  let mode: string | undefined;
+  for (const option of options) {
+    if (option.startsWith('--')) {
+      const [name = '', value] = option.slice(2).split('=', 2);
+      if (name === 'no-untracked-files') mode = undefined;
+      else if (name !== '' && 'untracked-files'.startsWith(name)) mode = value ?? 'all';
+    } else if (option.startsWith('-') && option.includes('u')) {
+      mode = option.slice(option.indexOf('u') + 1) || 'all';
+    }
+  }
+  const configured = await ask(ctx, ['config', '--get', 'status.showUntrackedFiles']);
+  const setting = configured.code === 0 ? configured.stdout.replace(/\n$/, '') : undefined;
+  const commandLine = ctx.globals
+    .filter((pair, i) => ctx.globals[i - 1] === '-c' && /^status\.showuntrackedfiles=/i.test(pair))
+    .at(-1)
+    ?.split('=')[1];
+  const off = (value: string | undefined) => value !== undefined && SWITCHED_OFF.test(value);
+  return { handedDown: off(mode ?? setting), always: off(commandLine) };
+}
+
 /** git compares a gitlink's commit id only, so the ones holding changes of their own are added to
  *  a porcelain listing here, where plain git would print them. */
 function listNestedChanges(ctx: Context): NonNullable<NestedPlan['after']> {
@@ -743,17 +771,22 @@ function listNestedChanges(ctx: Context): NonNullable<NestedPlan['after']> {
       fallback = await localIgnore(ctx);
     }
     const callerConfig = compareConfig(ctx);
+    const off = await untrackedOff(ctx, options);
     let added = false;
     for (const link of covered.sort()) {
-      const inside =
-        asked === undefined ? insideFor(configured.get(link) ?? fallback) : insideFor(asked);
+      const stated = asked ?? configured.get(link);
+      const inside = insideFor(stated ?? fallback);
       const file = decodeUtf8Strict(Buffer.from(link, 'latin1'));
       if (!inside || file === null) continue;
       const rel = `${prefix}${file}`;
       if (!(await lstatNoFollow(anchor, `${rel}/.git`))) continue;
       const sha = gitlinks.find((e) => e.path === link)!.sha;
       const run = ctx.run;
-      const state = await nestedCheckoutDirty(anchor, rel, sha, { ...inside, run, callerConfig });
+      const state = await nestedCheckoutDirty(anchor, rel, sha, {
+        run,
+        callerConfig,
+        untracked: inside.untracked && !off.always && (stated !== undefined || !off.handedDown),
+      });
       if (state !== true) continue;
       const after = records.findIndex(
         (r) => r.trailing || (r.paths[0] !== undefined && r.paths[0] > link),
