@@ -291,11 +291,9 @@ export async function recoverClaimLanding(
         const claim = await claimMergeDir(db, { ...dir, taskId: ctx.taskId, epoch: ctx.epoch });
         if (claim.kind === 'held') return RECOVERY_HELD;
         try {
-          if (
-            (await checkoutBlocked(ctx.repoPath, ref, 'root')) ||
-            !(await checkoutMatches(ctx.repoPath, { ref, sha: pending.tip }))
-          )
-            return RECOVERY_HELD;
+          // Recovery changes no ref. Another writer may already have advanced or
+          // switched the root, but ownership is still measured from before the move.
+          if (await gitOperationInProgress(ctx.repoPath)) return RECOVERY_HELD;
           ctx.throwIfCancelled();
           assertCheckoutMutationOwner(owner);
           // The projection outbox already holds the captured metadata.

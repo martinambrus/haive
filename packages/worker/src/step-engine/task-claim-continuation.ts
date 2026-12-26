@@ -509,6 +509,8 @@ export async function advanceClaimContinuation(
           parkedInput.data?.landingMove,
         );
         if (recovery) return hold(recovery);
+        if (parkedInput.data?.landingMove)
+          await publish(ctx, park, source, null, { ...parkedInput.data, landingMove: undefined });
         baseBranch = await loadTaskBaseBranch(ctx.db, ctx.taskId);
         if (!baseBranch)
           return hold('The recorded base is unavailable; holder landing cannot be proven.');
