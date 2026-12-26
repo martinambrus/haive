@@ -49,6 +49,7 @@ import {
   type ReportedScreenshot,
 } from './_screenshots.js';
 import { ensureAppServing, type ServingRuntime } from './_app-runtime.js';
+import type { BrowserObservation } from './_browser-env-guard.js';
 import { ROOT_CAUSE_LINES } from './_fix-loop.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 import {
@@ -428,11 +429,6 @@ interface BrowserReport {
   consoleWarnings: string[];
   networkErrors: string[];
   passed: boolean;
-}
-
-export interface BrowserObservation {
-  httpStatus: number | null;
-  referencesProse: boolean;
 }
 
 /** Only a request at the serving runner can supply evidence. The selected URL
