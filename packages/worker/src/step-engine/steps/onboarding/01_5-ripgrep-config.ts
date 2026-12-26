@@ -1,10 +1,16 @@
 import path from 'node:path';
-import { openFileNoFollow, relUnder } from '@haive/shared/fs-safe';
+import { RESOURCE_LIMITS, lstatNoFollow, openFileNoFollow, relUnder } from '@haive/shared/fs-safe';
 import type { DetectResult, FrameworkName } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { listFilesMatching, loadPreviousStepOutput } from './_helpers.js';
 import { RG_BUILTIN_TYPES, KNOWN_LANGUAGE_EXTENSIONS } from './_extension-registry.js';
-import { writeNoted } from './_stage-record.js';
+import {
+  commitBytesOf,
+  heldCommitBytes,
+  loadCommitBytes,
+  loadEarlierCommitBytes,
+  writeNoted,
+} from './_stage-record.js';
 import { NO_RECURSE_DIRS } from '@haive/shared/scope-tree';
 
 /** Extensions that might contain PHP code even though they're not *.php */
@@ -205,6 +211,35 @@ function buildRipgreprcLines(extensions: ExtensionInfo[], framework: FrameworkNa
   return lines;
 }
 
+const CONFIG_FILE = '.ripgreprc';
+
+/** Whether the config there may be written over: none, one holding this render, or one holding what
+ *  onboarding recorded writing, so nobody has changed it since. Anything else is a person's. */
+async function mayWriteConfig(ctx: StepContext, render: string): Promise<boolean> {
+  const entry = await lstatNoFollow(ctx.repoPath, CONFIG_FILE, { rethrow: RESOURCE_LIMITS });
+  if (entry === null) return true;
+  if ((await heldCommitBytes(ctx.repoPath, CONFIG_FILE, commitBytesOf(render))) !== null) {
+    return true;
+  }
+  const written = new Map([
+    ...(await loadEarlierCommitBytes(ctx.db, ctx.taskId)),
+    ...(await loadCommitBytes(ctx.db, ctx.taskId)),
+  ]).get(CONFIG_FILE);
+  return (
+    written !== undefined && (await heldCommitBytes(ctx.repoPath, CONFIG_FILE, written)) !== null
+  );
+}
+
+/** The step's summary when it keeps a person's config, with the lines they would add to it. */
+function keptSummary(lines: string[]): string {
+  const kept = `Kept the existing \`${CONFIG_FILE}\`, which differs from what onboarding would write.`;
+  const types = lines.filter((line) => line.startsWith('--type-add='));
+  if (types.length === 0) return kept;
+  return [`${kept} To search the other file types too, add:`, '', '```', ...types, '```'].join(
+    '\n',
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Step definition                                                     */
 /* ------------------------------------------------------------------ */
@@ -215,7 +250,7 @@ interface EnvDetectShape {
 
 export const ripgrepConfigStep: StepDefinition<
   RipgrepDetect,
-  { configWritten: boolean; path: string | null; extensions: ExtensionInfo[] }
+  { configWritten: boolean; path: string | null; extensions: ExtensionInfo[]; summary?: string }
 > = {
   metadata: {
     id: '01_5-ripgrep-config',
@@ -260,16 +295,25 @@ export const ripgrepConfigStep: StepDefinition<
       ctx.logger.info({ framework: detected.framework }, 'no ripgrep config needed');
       return { configWritten: false, path: null, extensions: detected.extensions };
     }
-    const target = path.join(ctx.repoPath, '.ripgreprc');
-    await writeNoted(ctx, '.ripgreprc', detected.lines.join('\n'), '01_5');
+    const render = detected.lines.join('\n');
+    if (!(await mayWriteConfig(ctx, render))) {
+      ctx.logger.info({ framework: detected.framework }, 'kept an existing .ripgreprc');
+      return {
+        configWritten: false,
+        path: null,
+        extensions: detected.extensions,
+        summary: keptSummary(detected.lines),
+      };
+    }
+    await writeNoted(ctx, CONFIG_FILE, render, '01_5');
     ctx.logger.info(
       {
-        target,
+        target: path.join(ctx.repoPath, CONFIG_FILE),
         framework: detected.framework,
         extensionCount: detected.extensions.length,
       },
       'wrote .ripgreprc from extension scan',
     );
-    return { configWritten: true, path: '.ripgreprc', extensions: detected.extensions };
+    return { configWritten: true, path: CONFIG_FILE, extensions: detected.extensions };
   },
 };

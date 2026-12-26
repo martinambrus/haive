@@ -82,7 +82,7 @@ import {
   recordCommitBytes,
   type CommitBytes,
 } from './_stage-record.js';
-import { gitRun } from '../../../repo/git-exec.js';
+import { headHolds } from './_stage-paths.js';
 
 export { planRulesFiles, type RulesPlan } from './_rules-files.js';
 
@@ -535,16 +535,6 @@ function unmanagedFilesDescription(groups: { dir: string; files: string[] }[]): 
   return parts.join('\n\n');
 }
 
-/** Whether HEAD already holds `text` at `rel`, as git would store it. */
-async function headHolds(repoPath: string, rel: string, text: string): Promise<boolean> {
-  const head = await gitRun(repoPath, ['rev-parse', '-q', '--verify', `HEAD:${rel}`]);
-  if (head.code !== 0) return false;
-  const oid = await gitRun(repoPath, ['hash-object', `--path=${rel}`, '--stdin'], undefined, {
-    input: Buffer.from(text, 'utf8'),
-  });
-  return oid.code === 0 && oid.stdout.trim() === head.stdout.trim();
-}
-
 /** The one file Haive writes into the quarantine dir. Somebody finding a new folder in
  *  their repo has to be able to tell what it is and how to undo it. Carries no manifest
  *  of what moved, so a second run rewrites it identically. */
@@ -889,7 +879,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
     const oursToNote = async (rel: string, before: string | null): Promise<boolean> => {
       const left = noted.get(rel);
       if (!left || before === null || holdsContent(before, left)) return true;
-      return headHolds(ctx.repoPath, rel, before);
+      return headHolds(ctx.repoPath, rel, Buffer.from(before, 'utf8'));
     };
 
     /** Record a path as written, with the hash of the bytes that went to disk. One helper so

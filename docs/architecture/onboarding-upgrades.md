@@ -203,10 +203,14 @@ path is still absent from disk, never with `add -u <dir>`. Both also add the rem
 reset recorded, which no step of the task did ([Onboarding reset](onboarding-reset.md)). The legacy knowledge
 move (`.claude/knowledge_base` and `.claude/learnings` into `.haive-data/`, done by 08's `detect`) has
 no record, so a Retry of 08 cannot lose it: 12 reads it from git and the disk. A file tracked in HEAD
-under a legacy directory and gone from disk has its deletion staged, and so is the file now at
-`legacy/<rel>` and `<rel>` under the destination (`LEGACY_KNOWLEDGE_MIGRATIONS`), whichever exist: the
-migration moves to `<rel>` whenever that slot was free, whatever sits at `legacy/<rel>`. A legacy file git
-never tracked is the person's, so its destination is not staged, as with 07's quarantine. A Retry
+under a legacy directory and gone from disk has its deletion staged, and so is the file now at the
+slot 08 recorded moving it to (`legacy/<rel>` or `<rel>` under the destination,
+`LEGACY_KNOWLEDGE_MIGRATIONS`): the other slot can hold a person's page of the same name, which only
+the step that writes it puts in the commit. The migration moves to `<rel>` whenever that slot was free,
+whatever sits at `legacy/<rel>`. With no record of the slot (an earlier onboarding moved it), it is the
+one holding what `HEAD` holds at the old name; where neither does, each must hold what a record says
+was left there, else it is left out and the source's deletion waits. A legacy file git never tracked is
+the person's, so its destination is not staged, as with 07's quarantine. A Retry
 nulls a step's output, so 08 and 09_3 also record each KB write and removal in `task_events` as it
 happens (`onboarding.kb_writes`), and 07 each quarantine move and the legacy README it writes
 (`onboarding.agent_moves`), both hidden from the activity feed (`_stage-record.ts`), and 12 stages
@@ -248,9 +252,9 @@ the files it finds current, 01_5's `.ripgreprc`, 08's pages, `INDEX.md` and lega
 pages 09_3's agent changed and its appends, and 09_5's and 09_5b's READMEs. A skill file is checked
 against the hashes its `onboarding.skill_writes` record carries, so a change of whitespace or line
 endings alone passes. The latest record of a path decides. A page a 09_3 run's window proves it left
-(the rules above, and `INDEX.md` by its write time) decides over any record, so a failed run's changes
-are committed as it left them, and a page of an earlier onboarding is checked against that task's
-record. That is a separate record from `generated_writes`, which the reset and the artifact rows read as
+(the rules above, and `INDEX.md` by its write time) decides over any record but that of a person's
+edits (below), so a failed run's changes are committed as it left them, and a page of an earlier
+onboarding is checked against that task's record. That is a separate record from `generated_writes`, which the reset and the artifact rows read as
 Haive's own writing. A file 07 found current keeps an earlier record unless it is exactly this run's
 render or an earlier write, and a block 07 appends to or rewrites in `AGENTS.md` or a rules file is
 recorded only when the file it wrote over was unrecorded, still held the record, or had its changes
@@ -272,6 +276,26 @@ one saved after that check is left out too: a name staged as anything but git's 
 goes back to `HEAD`'s entry, with whatever waits on it. A by-name rules file 07 never considered, such as a person's CLAUDE.md when no
 Claude-family CLI is maintained, is not staged either. A task whose 07 recorded nothing is from before
 the records, and what no step recorded is staged by name, as before.
+
+A step that writes into a knowledge page first asks whether it holds a person's uncommitted edits
+(`personEditedPaths`): git reports it uncommitted or untracked, and it holds neither what a record of
+this or an earlier onboarding says was left there nor what a 09_3 run's window proves it wrote. 08
+asks before its updates, placements and global re-routes, 09_3 before its agent runs (the index
+included) and before its appends, and 08's legacy move asks git about the source before moving it
+(`cleanLegacyFiles`). Such a page is recorded as holding their edits (`PERSON_EDITS`, which no file
+holds), so 12 leaves it out and names it. Where its content went, by a recorded move (a placement,
+merge, rename, swap or displaced page) or a rename read from a run's window, stays out too, so what
+moved between these pages waits as above, and the page it came from is not removed from the
+repository, nor is one 08 moves to the global knowledge base. A failed 09_3 run that folds such a page
+into another is not followed. A later onboarding holds an earlier mark the same way (`personHeldPaths`).
+A mark, this onboarding's or an earlier one's, ends when a step asks and finds the page, and all its
+content went to, committed as it stands or gone from disk and `HEAD` (`SETTLED`), so what onboarding
+then writes, moves or removes there is its own.
+
+01_5 writes over a `.ripgreprc` only when it holds this run's render or what onboarding recorded
+writing there; any other file is kept, not staged, and the step's summary says so with the lines it
+would have added.
+
 09_5 and 09_5b record each skill they write, per destination and also when a later write fails
 (`onboarding.skill_writes`), so 12 also stages the latest recorded files of every skill and what a
 repair removed, and 09_5's README lists an earlier run's skills while their `SKILL.md` is still there.

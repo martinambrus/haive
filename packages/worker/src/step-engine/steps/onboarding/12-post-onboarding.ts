@@ -65,8 +65,11 @@ import {
   inHead,
   savedSinceCheck,
   newStageEvidence,
+  personHeldPaths,
+  withEarlierMoves,
   stageNamed,
   stagedChanges,
+  uncommittedOf,
   waitingOnLeftOut,
   writtenSkillPaths,
   type StageEvidence,
@@ -76,8 +79,10 @@ import {
   diskHashes,
   heldCommitBytes,
   holdsContent,
+  loadEarlierCommitBytes,
   loadCommitBytes,
   loadGeneratedWrites,
+  PERSON_EDITS,
   type LeftContent,
 } from './_stage-record.js';
 import {
@@ -171,45 +176,6 @@ async function commitVerdict(
     : 'changed';
 }
 
-/** The paths not proven tracked and unchanged, all of them when git gives no answer. Status says
- *  nothing of a file inside a submodule or nested repository, so only a path this repository
- *  tracks can be dropped. */
-async function uncommittedOf(repoPath: string, paths: readonly string[]): Promise<string[]> {
-  const all = [...paths];
-  if (all.length === 0) return all;
-  try {
-    if (!(await requireUsableGit(repoPath))) return all;
-    const specs = all.map((rel) => `:(literal)${rel}`);
-    const options = { cwd: repoPath, maxBuffer: GIT_MAX_BUFFER };
-    const listed = await gitExec(['ls-files', '-z', '--', ...specs], options);
-    const tracked = new Set(listed.stdout.split('\0'));
-    const { stdout } = await gitExec(
-      [
-        '--no-optional-locks',
-        'status',
-        '--porcelain',
-        '-z',
-        '--untracked-files=no',
-        '--',
-        ...specs,
-      ],
-      options,
-    );
-    const fields = stdout.split('\0');
-    const reported = new Set<string>();
-    for (let i = 0; i < fields.length; i += 1) {
-      const entry = fields[i]!;
-      if (!entry) continue;
-      reported.add(entry.slice(3));
-      // A rename or copy is followed by the path it came from.
-      if (/[RC]/.test(entry.slice(0, 2))) reported.add(fields[(i += 1)] ?? '');
-    }
-    return all.filter((rel) => !tracked.has(rel) || reported.has(rel));
-  } catch {
-    return all;
-  }
-}
-
 function firstTen(paths: readonly string[]): string {
   const more = paths.length > 10 ? ` (+${paths.length - 10} more)` : '';
   return `${paths.slice(0, 10).join(', ')}${more}`;
@@ -224,8 +190,8 @@ function changedFilesWarning(changed: readonly string[]): string {
 
 function heldRemovalsWarning(held: readonly string[]): string {
   return (
-    'Not removed from the repository, since the files holding their content were left out: ' +
-    `${firstTen(held)}. Commit their removal together with those files.`
+    'Not removed from the repository, as they held your uncommitted changes or their content is ' +
+    `in files left out: ${firstTen(held)}. Commit their removal once you have checked that content.`
   );
 }
 
@@ -1407,8 +1373,14 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     const commitBytes = await loadCommitBytes(ctx.db, ctx.taskId);
     const byName = [...commitBytes.values()].some((r) => r.writer === undefined);
     const own = new Set(ownFiles);
+    const earlierBytes = await loadEarlierCommitBytes(ctx.db, ctx.taskId);
+    const movedTo = await withEarlierMoves(ctx.db, ctx.taskId, evidence.movedTo);
+    const personHeld = personHeldPaths(commitBytes, earlierBytes, movedTo);
+    // A path holding a person's edits reads as changed, whatever a record or a run's window says.
     const leftAt = (rel: string): LeftContent | undefined =>
-      evidence.proven.get(rel) ?? commitBytes.get(rel) ?? evidence.earlier.get(rel);
+      personHeld.has(rel)
+        ? PERSON_EDITS
+        : (evidence.proven.get(rel) ?? commitBytes.get(rel) ?? evidence.earlier.get(rel));
     const changed: string[] = [];
     const checked = new Map<string, Buffer>();
     const existingPaths: string[] = [];
@@ -1424,17 +1396,22 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     }
     // A removal has nothing on disk to name, and only while the path is still absent.
     const gone: string[] = [];
+    const personRemovals: string[] = [];
     for (const rel of plan.remove) {
       if (leftAsIs.has(rel)) continue;
-      if ((await lstatNoFollow(ctx.repoPath, rel, { rethrow: RESOURCE_LIMITS })) === null)
-        gone.push(rel);
+      if ((await lstatNoFollow(ctx.repoPath, rel, { rethrow: RESOURCE_LIMITS })) !== null) continue;
+      // A page holding a person's edits that a step removed stays in the repository, so no commit
+      // drops it unseen.
+      if (personHeld.has(rel) && (await inHead(ctx.repoPath, rel))) personRemovals.push(rel);
+      else gone.push(rel);
     }
     // Nor is content dropped that went to a file left out: its removal, or a write over its old
     // place, waits for that file.
     const unready = await uncommittedOf(ctx.repoPath, changed);
     const lost = await lostDestinations(ctx.repoPath, evidence, new Set(existingPaths), leftAt);
-    const blocked = [...unready, ...lost];
+    const blocked = [...unready, ...lost, ...personRemovals];
     const held = await heldBack(ctx.repoPath, gone, existingPaths, evidence, blocked);
+    for (const rel of personRemovals) held.removals.set(rel, rel);
     const removedPaths = gone.filter((rel) => !held.removals.has(rel));
     const addedPaths = existingPaths.filter((rel) => !held.writes.has(rel));
 

@@ -138,10 +138,13 @@ export async function loadKbWrites(
     rewritten: [...rewritten],
     add: payloads.flatMap((p) => p.add ?? []),
     remove: payloads.flatMap((p) => p.remove ?? []),
-    moved: payloads.flatMap(({ remove = [], into = [] }) =>
-      remove.flatMap((from) => [into].flat().map((to) => ({ from, to }))),
-    ),
+    moved: payloads.flatMap(movesOf),
   };
+}
+
+/** Where a KB write record says the content of each page it removed went. */
+function movesOf({ remove = [], into = [] }: { remove?: string[]; into?: string | string[] }) {
+  return remove.flatMap((from) => [into].flat().map((to) => ({ from, to })));
 }
 
 /** The earlier onboarding tasks of this task's repository. */
@@ -170,6 +173,22 @@ export async function loadEarlierKbAdds(db: Database, taskId: string): Promise<s
   if (earlier.length === 0) return [];
   const payloads = await loadRecords<{ add?: string[] }>(db, earlier, KB_WRITES_EVENT);
   return payloads.flatMap((p) => p.add ?? []);
+}
+
+/** The moves the earlier onboarding tasks of this task's repository recorded, and the pages they
+ *  wrote over whose content went to another. */
+export async function loadEarlierKbMoves(
+  db: Database,
+  taskId: string,
+): Promise<{ moved: PageMove[]; over: PageMove[] }> {
+  const earlier = await earlierOnboardingTasks(db, taskId);
+  if (earlier.length === 0) return { moved: [], over: [] };
+  const payloads = await loadRecords<{
+    remove?: string[];
+    into?: string | string[];
+    over?: PageMove[];
+  }>(db, earlier, KB_WRITES_EVENT);
+  return { moved: payloads.flatMap(movesOf), over: payloads.flatMap((p) => p.over ?? []) };
 }
 
 export interface SkillWrite {
@@ -421,6 +440,17 @@ export interface NormalizedHash {
 /** What a step left at a path. */
 export type LeftContent = CommitBytes | NormalizedHash;
 
+/** A record no file holds: the path carries what a person left there, so 12 leaves it out. */
+export const PERSON_EDITS: CommitBytes = { raw: '', bytes: 0 };
+
+/** A record that ends an earlier onboarding's mark: nothing uncommitted is left at the path, or where
+ *  its content went. No file holds it either. */
+export const SETTLED: CommitBytes = { raw: 'settled', bytes: 0 };
+
+export function isPersonEdits(left: LeftContent | undefined): boolean {
+  return left !== undefined && 'raw' in left && left.raw === '';
+}
+
 export type RecordedContent = LeftContent & { writer?: CommitWriter };
 
 export function holdsContent(text: string, left: LeftContent): boolean {
@@ -474,16 +504,18 @@ export async function recordCommitBytes(
   );
 }
 
-/** Write a file and note its bytes, so 12 commits it only while it holds them. */
+/** Write a file and note its bytes, so 12 commits it only while it holds them. `personEdits` says
+ *  what was written carries a person's edits, so 12 leaves the file out. */
 export async function writeNoted(
   ctx: StepContext,
   rel: string,
   content: string,
   writer: CommitWriter,
   mode: 'replace-atomic' | 'create-exclusive' = 'replace-atomic',
+  personEdits = false,
 ): Promise<void> {
   await writeFileNoFollow(ctx.repoPath, rel, content, { mode, createParents: true });
-  await recordCommitBytes(ctx, rel, commitBytesOf(content), writer);
+  await recordCommitBytes(ctx, rel, personEdits ? PERSON_EDITS : commitBytesOf(content), writer);
 }
 
 /** Record a file a step moved or had written for it, as it stands. */

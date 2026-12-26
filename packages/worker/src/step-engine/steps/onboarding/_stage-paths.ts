@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   RESOURCE_LIMITS,
   lstatNoFollow,
+  readFileNoFollow,
   readTextNoFollow,
   relUnder,
   toSafeRel,
@@ -15,27 +16,37 @@ import { LEGACY_IMPORT_SUBDIR } from './_kb-legacy.js';
 import { schema, type Database } from '@haive/database';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { inArray } from 'drizzle-orm';
+import { RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
 import { GIT_MAX_BUFFER, gitExec, gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import {
   GitOperationUnreadableError,
   gitOperationMarker,
   gitOperationWord,
 } from '../../../repo/git-operation.js';
+import { gitWorkspaceStatus, requireUsableGit } from '../../../repo/git-workspace.js';
 import { loadPreviousStepOutput, isSkillPathId, filterCatalogSkillDirs } from './_helpers.js';
 import {
+  heldCommitBytes,
+  isPersonEdits,
+  recordCommitBytes,
+  SETTLED,
   loadAgentMoves,
+  loadCommitBytes,
   loadEarlierCommitBytes,
   loadEarlierKbAdds,
+  loadEarlierKbMoves,
   loadEarlierKbReviewBaselines,
   loadKbReviewBaselines,
   loadKbWrites,
   loadSkillWrites,
+  PERSON_EDITS,
   readCommitBytes,
   type CommitBytes,
+  type CommitWriter,
   type KbReviewBaseline,
   type LeftContent,
+  type PageMove,
 } from './_stage-record.js';
-import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
 import type { StepContext } from '../../step-definition.js';
 import {
   isEditedSkillFile,
@@ -143,6 +154,169 @@ function strings(raw: unknown): string[] {
   return list(raw).filter((s): s is string => typeof s === 'string');
 }
 
+/** Whether HEAD holds `data` at `rel`, as git would store it. */
+export async function headHolds(repoPath: string, rel: string, data: Buffer): Promise<boolean> {
+  const head = await gitRun(repoPath, ['rev-parse', '-q', '--verify', `HEAD:${rel}`]);
+  if (head.code !== 0) return false;
+  const oid = await gitRun(repoPath, ['hash-object', `--path=${rel}`, '--stdin'], undefined, {
+    input: data,
+  });
+  return oid.code === 0 && oid.stdout.trim() === head.stdout.trim();
+}
+
+/** Whether the file at `rel` holds what HEAD holds at `headRel`. */
+async function fileHoldsHead(repoPath: string, rel: string, headRel: string): Promise<boolean> {
+  const read = await readFileNoFollow(repoPath, rel, { maxBytes: RULES_FILE_READ_CAP }).catch(
+    () => null,
+  );
+  return read !== null && !read.truncated && headHolds(repoPath, headRel, read.data);
+}
+
+/** The paths git tracks under `specs` with no uncommitted change. Status says nothing of a file
+ *  inside a submodule or nested repository, so only a path this repository tracks is one. */
+async function trackedClean(repoPath: string, specs: readonly string[]): Promise<Set<string>> {
+  const options = { cwd: repoPath, maxBuffer: GIT_MAX_BUFFER };
+  const listed = await gitExec(['ls-files', '-z', '--', ...specs], options);
+  const clean = new Set(listed.stdout.split('\0').filter((p) => p.length > 0));
+  const { stdout } = await gitExec(
+    ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=no', '--', ...specs],
+    options,
+  );
+  const fields = stdout.split('\0');
+  for (let i = 0; i < fields.length; i += 1) {
+    const entry = fields[i]!;
+    if (!entry) continue;
+    clean.delete(entry.slice(3));
+    // A rename or copy is followed by the path it came from.
+    if (/[RC]/.test(entry.slice(0, 2))) clean.delete(fields[(i += 1)] ?? '');
+  }
+  return clean;
+}
+
+/** The paths not proven tracked and unchanged, all of them when git gives no answer. */
+export async function uncommittedOf(repoPath: string, paths: readonly string[]): Promise<string[]> {
+  const all = [...paths];
+  if (all.length === 0) return all;
+  try {
+    if (!(await requireUsableGit(repoPath))) return all;
+    const clean = await trackedClean(repoPath, literal(all));
+    return all.filter((rel) => !clean.has(rel));
+  } catch {
+    return all;
+  }
+}
+
+/** The legacy knowledge files git holds as they are, read before 08 moves them: one that is not
+ *  among them takes a person's uncommitted edits with it. Null where there is no repository. */
+export async function cleanLegacyFiles(repoPath: string): Promise<Set<string> | null> {
+  try {
+    if (!(await requireUsableGit(repoPath))) return null;
+    const specs = literal(LEGACY_KNOWLEDGE_MIGRATIONS.map(({ from }) => from));
+    return await trackedClean(repoPath, specs);
+  } catch {
+    return new Set();
+  }
+}
+
+/** Whether each path is committed as it stands, or is neither on disk nor in HEAD. */
+async function nothingUncommitted(repoPath: string, paths: Iterable<string>): Promise<boolean> {
+  const present: string[] = [];
+  for (const rel of paths) {
+    const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
+    if (entry !== null) present.push(rel);
+    else if (await inHead(repoPath, rel)) return false;
+  }
+  return (await uncommittedOf(repoPath, present)).length === 0;
+}
+
+/** The files among `rels` holding what a person left uncommitted: not what git has, not what a
+ *  record says onboarding left there, and not what a 09_3 run's time window proves a run wrote. A
+ *  step asks before it writes, so what it adds never takes the person's edits into the commit, and
+ *  an ask ends each mark, this task's or an earlier one's, whose page, and all it went to, is
+ *  committed. None where there is no repository, since the first commit there takes the whole
+ *  tree. */
+export async function personEditedPaths(
+  ctx: StepContext,
+  rels: readonly string[],
+  writer: CommitWriter,
+): Promise<Set<string>> {
+  const { db, taskId, repoPath } = ctx;
+  const edited = new Set<string>();
+  if ((await gitWorkspaceStatus(repoPath)) === 'absent') return edited;
+  const files: string[] = [];
+  for (const rel of new Set(rels)) {
+    const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
+    if (entry?.kind === 'file') files.push(rel);
+  }
+  const uncommitted = await uncommittedOf(repoPath, files);
+  const earlier = await loadEarlierCommitBytes(db, taskId);
+  const own = await loadCommitBytes(db, taskId);
+  const records = new Map([...earlier, ...own]);
+  const marks = [...records].flatMap(([rel, left]) => (isPersonEdits(left) ? [rel] : []));
+  if (uncommitted.length === 0 && marks.length === 0) return edited;
+  const runs = [
+    ...(await loadEarlierKbReviewBaselines(db, taskId)),
+    ...(await loadKbReviewBaselines(db, taskId)),
+  ];
+  const evidence = newStageEvidence();
+  await readReviewPages(repoPath, db, runs, new Set(), [], evidence);
+  addRecordedMoves(evidence.movedTo, await loadKbWrites(db, taskId));
+  const movedTo = await withEarlierMoves(db, taskId, evidence.movedTo);
+  for (const mark of marks) {
+    const went = new Set([mark]);
+    for (const rel of went) for (const to of movedTo.get(rel) ?? []) went.add(to);
+    if (!(await nothingUncommitted(repoPath, went))) continue;
+    await recordCommitBytes(ctx, mark, SETTLED, writer);
+    own.set(mark, SETTLED);
+    records.set(mark, SETTLED);
+  }
+  const held = personHeldPaths(own, earlier, movedTo);
+  for (const rel of uncommitted) {
+    if (!held.has(rel)) {
+      const left = records.get(rel);
+      if (left && (await heldCommitBytes(repoPath, rel, left)) !== null) continue;
+      if (evidence.proven.has(rel)) continue;
+    }
+    edited.add(rel);
+  }
+  return edited;
+}
+
+/** The paths carrying a person's edits, and wherever their content went: what this task marked
+ *  (`own`), and on a path this task recorded nothing at, what an earlier onboarding marked. A path
+ *  this task recorded was asked about before it was written (`personEditedPaths`). */
+export function personHeldPaths(
+  own: ReadonlyMap<string, LeftContent>,
+  earlier: ReadonlyMap<string, LeftContent>,
+  movedTo: ReadonlyMap<string, readonly string[]>,
+): Set<string> {
+  const marked = (records: ReadonlyMap<string, LeftContent>): Set<string> => {
+    const held = new Set(
+      [...records].filter(([, left]) => isPersonEdits(left)).map(([rel]) => rel),
+    );
+    // A Set walks what is added while it is walked, so every chain of moves is followed.
+    for (const rel of held) for (const to of movedTo.get(rel) ?? []) held.add(to);
+    return held;
+  };
+  const held = marked(own);
+  for (const rel of marked(new Map([...earlier, ...own]))) if (!own.has(rel)) held.add(rel);
+  return held;
+}
+
+/** `movedTo` with the moves the earlier onboarding tasks of the repository recorded, so what one of
+ *  them marked is followed to where its content went. */
+export async function withEarlierMoves(
+  db: Database,
+  taskId: string,
+  movedTo: ReadonlyMap<string, readonly string[]>,
+): Promise<Map<string, string[]>> {
+  const all = new Map([...movedTo].map(([from, to]) => [from, [...to]]));
+  const { moved, over } = await loadEarlierKbMoves(db, taskId);
+  for (const { from, to } of moved) addMove(all, from, to);
+  for (const { from, to } of over) addSwap(all, from, to);
+  return all;
+}
+
 export async function inHead(repoPath: string, rel: string): Promise<boolean> {
   const res = await gitRun(repoPath, ['cat-file', '-e', `HEAD:${rel}`]);
   if (gitGaveNoAnswer(res)) {
@@ -154,11 +328,13 @@ export async function inHead(repoPath: string, rel: string): Promise<boolean> {
 /** The legacy knowledge move, read from git and the disk instead of a record, so an 08 Retry that
  *  found the move already done changes nothing. A legacy file tracked in HEAD and gone from disk
  *  was moved: its deletion is staged, and so is the file at the slot 08 gave it. An untracked one
- *  is the person's own, so its destination is left to them, as with 07's quarantine. */
+ *  is the person's own, so its destination is left to them, as with 07's quarantine. Without a
+ *  record of the slot, it is the one holding what HEAD holds at the old name, and the other file is
+ *  a person's page; where neither holds it, each must hold what a record says was left there. */
 async function collectLegacyMoves(
   repoPath: string,
   plan: StagePlan,
-  movedTo: Map<string, string[]>,
+  evidence: StageEvidence,
 ): Promise<void> {
   for (const { from, to } of LEGACY_KNOWLEDGE_MIGRATIONS) {
     const tree = await gitRun(repoPath, ['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', from]);
@@ -173,14 +349,29 @@ async function collectLegacyMoves(
       plan.remove.push(src);
       const rel = src.slice(from.length + 1);
       const slots = [`${to}/${LEGACY_IMPORT_SUBDIR}/${rel}`, `${to}/${rel}`];
-      const present: string[] = [];
-      for (const dest of slots) {
-        if ((await lstatNoFollow(repoPath, dest, { rethrow: RESOURCE_LIMITS }))?.kind === 'file')
-          present.push(dest);
+      const files: string[] = [];
+      for (const slot of slots) {
+        const entry = await lstatNoFollow(repoPath, slot, { rethrow: RESOURCE_LIMITS });
+        if (entry?.kind === 'file') files.push(slot);
       }
-      plan.add.push(...present);
       // 08 records which slot it gave a file. Without a record it is one of those there.
-      if (!movedTo.has(src)) for (const dest of present) addMove(movedTo, src, dest);
+      const recorded = evidence.movedTo.get(src);
+      if (recorded) {
+        plan.add.push(...files.filter((file) => recorded.includes(file)));
+        continue;
+      }
+      const holding: string[] = [];
+      for (const file of files) {
+        if (await fileHoldsHead(repoPath, file, src)) holding.push(file);
+      }
+      const dests = holding.length > 0 ? holding : files;
+      for (const dest of dests) addMove(evidence.movedTo, src, dest);
+      plan.add.push(...dests);
+      if (holding.length > 0) continue;
+      // Nothing but a record can say such a file is not a person's.
+      for (const file of files) {
+        if (!evidence.earlier.has(file)) evidence.earlier.set(file, PERSON_EDITS);
+      }
     }
   }
 }
@@ -349,6 +540,29 @@ export interface ReviewRun {
   errorMessage: string | null;
 }
 
+/** Adds to `movedTo` the moves a task's KB write records name. */
+function addRecordedMoves(
+  movedTo: Map<string, string[]>,
+  { moved, over }: { moved: readonly PageMove[]; over: readonly PageMove[] },
+): void {
+  for (const [moves, record] of [
+    [moved, addMove],
+    [over, addSwap],
+  ] as const) {
+    for (const move of moves) {
+      const from = repoRel(move.from);
+      const to = repoRel(move.to);
+      if (from !== null && to !== null) record(movedTo, from, to);
+    }
+  }
+}
+
+/** Whether a file time falls in a run's window. The window's ends are whole milliseconds and a
+ *  file time is not, so a write made in the end's own millisecond is inside it. */
+function stampedWithin(at: number, window: { from: number; to: number }): boolean {
+  return at >= window.from && Math.floor(at) <= window.to;
+}
+
 /** The KB pages a 09_3 agent run changed, for a run that failed or was cancelled before apply
  *  could record them: a page that differs from the run's baseline and was last written while the
  *  run was live. Only a run whose end the worker measured (`durationMs`) has a window: a restart
@@ -390,7 +604,7 @@ export function decideReviewPages({
     stamp: 'mtimeMs' | 'ctimeMs',
   ): boolean => {
     const at = times[rel]?.[stamp];
-    return at !== undefined && at >= window.from && at <= window.to;
+    return at !== undefined && stampedWithin(at, window);
   };
   // A renamed directory's pages keep their own times.
   const movedIn = (window: { from: number; to: number }, rel: string): boolean => {
@@ -603,7 +817,7 @@ async function readReviewPages(
     // The index is in no baseline: a write in a run's window is read from its time alone.
     const index = `${KB_DIR}/INDEX.md`;
     const at = (await lstatNoFollow(repoPath, index, { rethrow: RESOURCE_LIMITS }))?.stats.mtimeMs;
-    if (at !== undefined && runs.some((r) => r.window && at >= r.window.from && at <= r.window.to))
+    if (at !== undefined && runs.some((r) => r.window && stampedWithin(at, r.window)))
       stamped.set(index, at);
     for (const [rel, mtimeMs] of stamped) {
       const left = await bytesAsStamped(repoPath, rel, mtimeMs);
@@ -698,16 +912,7 @@ export async function collectOnboardingStagePaths(
   const recorded = await loadKbWrites(db, taskId);
   for (const rel of rels(recorded.add)) add.add(rel);
   for (const rel of rels(recorded.remove)) remove.add(rel);
-  for (const [moves, record] of [
-    [recorded.moved, addMove],
-    [recorded.over, addSwap],
-  ] as const) {
-    for (const move of moves) {
-      const from = repoRel(move.from);
-      const to = repoRel(move.to);
-      if (from !== null && to !== null) record(evidence.movedTo, from, to);
-    }
-  }
+  addRecordedMoves(evidence.movedTo, recorded);
   if (knowledge) await collectEarlierPages(repoPath, db, taskId, add, warnings, evidence);
 
   const review = await stepOutput('09_3-qa-review');
@@ -785,7 +990,7 @@ export async function collectOnboardingStagePaths(
   // Ids and slugs above are interpolated into paths, so the finished ones are checked once more.
   const clean = (paths: Set<string>): string[] => [...paths].filter((p) => repoRel(p) === p);
   const plan = { add: clean(add), remove: clean(remove) };
-  if (knowledge) await collectLegacyMoves(repoPath, plan, evidence.movedTo);
+  if (knowledge) await collectLegacyMoves(repoPath, plan, evidence);
   await collectRepairRemovals(repoPath, repairRoots, plan, listed);
   // What a repair dropped from a skill went into what it wrote there.
   for (const root of repairRoots) {

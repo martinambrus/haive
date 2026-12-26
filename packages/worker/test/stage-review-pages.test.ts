@@ -167,6 +167,33 @@ describe('decideReviewPages: a page a 09_3 run moved', () => {
   });
 });
 
+// A window's end is a Date, in whole milliseconds; a file time also holds a fraction of one.
+describe('decideReviewPages: the millisecond a run ended', () => {
+  const inLastMs = WINDOW.to + 0.5;
+
+  it.each([
+    {
+      case: 'write',
+      page: 'fresh',
+      atRetry: { ...old, fresh: 'F' } as Pages,
+      at: stamp(inLastMs, BEFORE),
+    },
+    {
+      case: 'rename',
+      page: 'renamed',
+      atRetry: { personal: 'P', renamed: 'L' } as Pages,
+      at: stamp(BEFORE, inLastMs),
+    },
+  ])('counts a $case made in it', ({ page, atRetry, at }) => {
+    expect(decide({ atRetry, times: { [page]: at } }).add).toEqual([page]);
+  });
+
+  it('does not count a write made in the next one', () => {
+    const times = { fresh: stamp(WINDOW.to + 1) };
+    expect(decide({ atRetry: { ...old, fresh: 'F' }, times }).add).toEqual([]);
+  });
+});
+
 describe('decideReviewPages: a page a 09_3 run moved onto another (T933)', () => {
   const baseline: Pages = { legacy: 'L', other: 'O' };
   const inRun = (...rels: string[]) =>

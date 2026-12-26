@@ -15,7 +15,14 @@ import { KB_DIR } from '@haive/shared/knowledge-paths';
 import { LEGACY_IMPORT_SUBDIR, migrateLegacyKnowledge } from './_kb-legacy.js';
 import { kbIndexLine, sanitizeKbRelPath } from './_kb-write.js';
 import { handOverKnowledgeBase } from './_kb-agent-files.js';
-import { recordKbWrites, recordLeftBytes, writeNoted } from './_stage-record.js';
+import {
+  PERSON_EDITS,
+  recordCommitBytes,
+  recordKbWrites,
+  recordLeftBytes,
+  writeNoted,
+} from './_stage-record.js';
+import { cleanLegacyFiles, personEditedPaths } from './_stage-paths.js';
 import type { LlmBuildArgs, StepContext, StepDefinition } from '../../step-definition.js';
 import { RetryableParseError } from '../../step-definition.js';
 import { listFilesMatching, loadPreviousStepOutput, loadRunStartedAt } from './_helpers.js';
@@ -1774,13 +1781,16 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     await ctx.emitProgress('Reading README...');
     const readmeExcerpt = await readReadmeExcerpt(ctx.repoPath);
 
+    // Read before the move below, which changes what git reports.
+    const clean = await cleanLegacyFiles(ctx.repoPath);
     // BEFORE the scan, so a knowledge base that predates `.haive-data/` is visible to the
     // reuse prompt below exactly as it was when `KB_DIR` was `.claude/knowledge_base`.
     // Without this the scan returns nothing, the prompt offers no existing files, and a real
     // project's accumulated knowledge is silently regenerated from scratch.
     const migrated = await migrateLegacyKnowledge(ctx.repoPath, ctx.logger, async (from, to) => {
       await recordKbWrites(ctx, { remove: [from], into: to });
-      await recordLeftBytes(ctx, to, '08');
+      if (clean && !clean.has(from)) await recordCommitBytes(ctx, to, PERSON_EDITS, '08');
+      else await recordLeftBytes(ctx, to, '08');
     });
     if (migrated.moved.length + migrated.pendingMerge.length > 0) {
       await ctx.emitProgress(
@@ -2117,6 +2127,14 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     //    win over placements for the same file; first writer wins per destination.
     const existing = await scanExistingKb(ctx.repoPath);
     const existingByPath = new Map(existing.map((f) => [f.relPath, f]));
+    // Read before any write: a page holding a person's uncommitted edits stays out of the commit,
+    // and so does a page they are folded into or moved to.
+    const edited = await personEditedPaths(
+      ctx,
+      existing.map((f) => `${KB_DIR}/${f.relPath}`),
+      '08',
+    );
+    const carries = (...pages: string[]) => pages.some((p) => edited.has(`${KB_DIR}/${p}`));
     const takenDest = new Set<string>();
     const handledSrc = new Set<string>();
 
@@ -2160,6 +2178,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             sourceFiles: u.sourceFiles,
           }),
           '08',
+          'replace-atomic',
+          carries(dest, src.relPath, ...(u.mergedFrom ?? []).map(existingKbKey)),
         );
         // Recorded as soon as it is on disk: a deletion below that throws must not leave it unstaged.
         written.push({ id: src.relPath, filePath: destPath, source: 'updated' });
@@ -2263,6 +2283,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
               { signal: ctx.signal },
             );
             if (promo && (!promo.deduped || promo.ownDraft) && journaled) {
+              // Their edits went to the draft with the body, so the commit keeps the page.
+              if (edited.has(`${KB_DIR}/${src.relPath}`)) {
+                await recordCommitBytes(ctx, `${KB_DIR}/${src.relPath}`, PERSON_EDITS, '08');
+              }
               await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
               removedPaths.push(`${KB_DIR}/${src.relPath}`);
               await recordKbWrites(ctx, { remove: [`${KB_DIR}/${src.relPath}`] });
@@ -2316,7 +2340,14 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         const destPath = path.join(kbDir, dest);
         // Written first, deleted second — the ordering the comment above this loop exists for: a
         // failed write must leave the one surviving copy of that knowledge where it is.
-        await writeNoted(ctx, `${KB_DIR}/${dest}`, content, '08');
+        await writeNoted(
+          ctx,
+          `${KB_DIR}/${dest}`,
+          content,
+          '08',
+          'replace-atomic',
+          carries(dest, src.relPath),
+        );
         written.push({ id: src.relPath, filePath: destPath, source: 'existing' });
         await recordKbWrites(ctx, { add: [`${KB_DIR}/${dest}`] });
         if (recovery.canDeleteLocal) {
