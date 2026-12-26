@@ -311,7 +311,7 @@ export async function recoverClaimLanding(
     await releaseMergeDir(ctx.db, dir);
     if (!pending) return await recoverSupersededLandings(ctx.db, options, ctx.taskId);
     // A hand-back belongs to the repository root, regardless of which release moved it.
-    if (!beginRecovery(repositoryId, options)) return RECOVERY_HELD;
+    if (!beginRecovery(repositoryId, options)) return cooldownHold(repositoryId);
     const recoveryHold = async (db: StepContext['db']) => {
       if (
         isHostCheckout(ctx.repoPath) ||
@@ -323,7 +323,7 @@ export async function recoverClaimLanding(
     };
     await requireCheckoutAccess(ctx.db, repositoryId, { mode: 'mutation' });
     const hold = await recoveryHold(ctx.db);
-    if (hold) return hold;
+    if (hold) return rememberHold(repositoryId, hold);
     ctx.throwIfCancelled();
     return await withCheckoutMutation(ctx.db, repositoryId, ctx.userId, (owner) =>
       withPlanCheckoutAccess({ mode: 'mutation', owner }, async () => {
@@ -387,6 +387,17 @@ async function finishLandingRecovery(
     finishBaseMove(ctx, repositoryId, before, new Map(), true, unchanged ? tip : undefined),
   );
   return null;
+}
+
+// A poll inside the cooldown repeats what the last attempt saw, so a stale index.lock stays named.
+function cooldownHold(repositoryId: string): string {
+  return recent.get(repositoryId)?.reason ?? RECOVERY_HELD;
+}
+
+function rememberHold(repositoryId: string, reason: string): string {
+  const attempt = recent.get(repositoryId);
+  if (attempt) recent.set(repositoryId, { ...attempt, reason });
+  return reason;
 }
 
 function beginRecovery(
@@ -461,7 +472,7 @@ export async function recoverSupersededLandings(
       });
       const repositoryId = task?.repositoryId;
       if (!repositoryId || !beginRecovery(repositoryId, options, start)) {
-        hold ??= RECOVERY_HELD;
+        hold ??= repositoryId ? cooldownHold(repositoryId) : RECOVERY_HELD;
         continue;
       }
       // Record only the park that took the repository cooldown. Commit before
@@ -525,7 +536,7 @@ export async function recoverSupersededLandings(
             )
               return RECOVERY_HELD;
             const blocked = await landingOperationHold(repoPath, RECOVERY_HELD);
-            if (blocked) return blocked;
+            if (blocked) return rememberHold(repositoryId, blocked);
             const pending = await finishLandingRecovery(
               { db, repoPath, logger },
               repositoryId,

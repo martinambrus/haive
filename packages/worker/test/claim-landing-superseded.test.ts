@@ -217,4 +217,6 @@ it('holds a missing repository path without suggesting a stale lock', async () =
   f.fake.patch(schema.repositories, f.repositoryId, { storagePath: f.repoPath });
   await writeFileNoFollow(f.repoPath, '.git/index.lock', 'pending');
   expect(await recoverSupersededLandings(f.db, { now: () => 60_100 })).toContain('index.lock');
+  // A sweep inside the cooldown repeats the observed hold.
+  expect(await recoverSupersededLandings(f.db, { now: () => 60_200 })).toContain('index.lock');
 });
