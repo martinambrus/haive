@@ -4331,6 +4331,34 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
       ]);
     });
 
+    it.each([0, 1, 2])(
+      'level coder runner wait spends its own infrastructure budget at %i',
+      async (used) => {
+        const { issueUpdates } = await ingestCoder(
+          'running',
+          {
+            ...killedCoder,
+            startedAt: null,
+            supersededAt: null,
+            exitCode: -1,
+            errorMessage: CLI_RUNNER_WAIT_HEADLINE,
+          },
+          { issue: { infraRetries: used } },
+        );
+        expect(issueUpdates).toEqual([
+          expect.objectContaining(
+            used < 2
+              ? { outcome: 'pending', infraRetries: used + 1, cliInvocationId: null }
+              : {
+                  outcome: 'failed_unrecoverable',
+                  errorMessage: expect.stringMatching(/^DAG_INFRA_EXHAUSTED: .*runtime/),
+                  concerns: expect.not.stringContaining('OOM'),
+                },
+          ),
+        ]);
+      },
+    );
+
     const truncatedCoder = (prompt: string | null, truncationRetry = false) => ({
       ...killedCoder,
       supersededAt: null,

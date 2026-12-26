@@ -2359,3 +2359,30 @@ for (const policy of ['fail-step', 'record-and-continue']) {
     },
   );
 }
+
+for (const policy of ['fail-step', 'record-and-continue']) {
+  it.each([0, 1, 2])(
+    `reviewer runner wait spends its own infrastructure budget under ${policy} at %i`,
+    async (used) => {
+      const h = auxiliaryHarness('reviewer');
+      h.stepDef.dagExecute.failurePolicy = policy;
+      h.rows[0]!.reviewInfraRetries = used;
+      await h.fold(
+        auxiliaryFault('blocked', {
+          startedAt: null,
+          exitCode: -1,
+          errorMessage: CLI_RUNNER_WAIT_HEADLINE,
+        }),
+      );
+      expect(h.rows[0]!.infraRetries).toBe(0);
+      expect(h.rows[0]!.reviewInfraRetries).toBe(Math.min(used + 1, 2));
+      expect(h.enqueued).toHaveLength(used < 2 ? 1 : 0);
+      if (used === 2)
+        expect(h.rows[0]).toMatchObject({
+          resolution: 'failed_unrecoverable',
+          errorMessage: expect.stringMatching(/^DAG_INFRA_EXHAUSTED: .*runtime/),
+        });
+      else expect(h.rows[0]!.resolution).toBeNull();
+    },
+  );
+}
