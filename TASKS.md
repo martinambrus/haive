@@ -1744,6 +1744,16 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T11:45Z · last: 
 
 MEASURED 2026-12-26 with codex 0.180.0 against a mock token server (T907 PR B L1 test, fix round 1): two codex containers started at once on one shared `auth.json` with an expiring token. One refreshed and went on; the other kept refreshing with the old refresh token (4 requests, all answered `refresh_token_reused`) and never re-read the file the first had written. So `auth.lock` does not serialize refreshes across processes. A real login whose refresh token is reused is dead until the user logs in again. PRE-EXISTING: today every codex run of a task already shares the task volume's root `auth.json`; T907 PR B neither causes nor fixes it. Most likely when a DAG fan-out starts several codex agents of one task at the moment the token is due. Options: (a) Haive refreshes the token itself under a per-volume lock right before it starts a codex run, so concurrent runs start with a fresh token; (b) run at most one codex agent per task login at a time; (c) accept and document. Needs the owner's choice (next Q&A).
 
+MEASURED 2026-12-26 by the T984 probe (branch `fix/t984-codex-refresh-lock`, run by TASKS_01 on codex 0.180.0):
+
+- codex refreshes only when the access token's `exp` is within about 60 s, never on `last_refresh` age, and cannot be made to refresh earlier.
+- `codex mcp list` and `mcp add` refresh a due token.
+- codex sends the refresh request even while `auth.lock` or `auth.json.lock` is held.
+
+So Haive refreshes a due token before the start, under its own lock; that is being built. A token that expires while two runs are already going can still be spent twice.
+
+OWNER DECISION 2026-12-26 (asked by TASKS_02): close that gap with option 2. Near expiry, a login runs one codex agent at a time: a codex run that would overlap the token's expiry waits while another codex run of the same login is active.
+
 ### T985 · FNF[t943-followups] · Provider login copy and Test output left wrong after PR 1756
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T09:09Z · last: 2026-12-26T11:05Z · (in review as PR 1770; minors filed as T989) · was: open · filed: 2026-12-26T08:42Z by TASKS_02@ACTIVIT21 · found: TASKS_01's T943 live check (#1756), 2026-12-26 · kind: fix bundle · priority: P3
