@@ -120,7 +120,8 @@ If the wait fails before a CLI invocation starts, the worker records the failure
 attempt and resumes the step. A refused run gets no free retry. DAG level coders and reviewers
 can retry within their infrastructure budgets.
 
-CLI pickup skips the runtime check for recaps, runs without tools and completed or cancelled tasks.
+CLI pickup skips the runtime check only for step summaries and completed or cancelled tasks.
+A CLI with `toolProfile: 'none'` can still reach the app through its shell.
 If a restore is owed and no DDEV runner is running, the agent can repair the configuration and its
 first ensure restores the database. Pickup never starts a runner. If the task no longer uses DDEV
 or the runner belongs to another workspace, Haive cannot address that database. Pickup

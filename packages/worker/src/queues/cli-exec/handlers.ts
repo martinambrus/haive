@@ -358,12 +358,7 @@ async function endedForDeadTask(
 }
 
 function needsRuntime(payload: CliExecJobPayload, status: string): boolean {
-  return (
-    payload.purpose !== 'step_summary' &&
-    payload.toolProfile !== 'none' &&
-    status !== 'completed' &&
-    status !== 'cancelled'
-  );
+  return payload.purpose !== 'step_summary' && status !== 'completed' && status !== 'cancelled';
 }
 
 const RESTORE_RETRY = `${CLI_RUNNER_WAIT_HEADLINE} and its database could not be checked. Retry the step when the runtime is ready. If that still fails, Rebuild DDEV restores the saved database and discards later changes.`;

@@ -1019,9 +1019,22 @@ describe('runner replacement before CLI execution', () => {
     },
   );
 
+  it('checks both the fence and the database when the tool profile is none', async () => {
+    const { db } = fakeDb({ owed: 'saved' });
+    const busy = vi.spyOn(runners, 'whileTaskRunnersBusy');
+    stubs.executeByKind.mockResolvedValue(ok);
+    try {
+      await handleCliExecJob(db, { ...base, toolProfile: 'none' });
+      expect(busy).toHaveBeenCalledOnce();
+      expect(stubs.restore).toHaveBeenCalledOnce();
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+    } finally {
+      busy.mockRestore();
+    }
+  });
+
   it.each([
     ['recap', recap, 'running'],
-    ['no tools', { ...base, toolProfile: 'none' }, 'running'],
     ['completed task', base, 'completed'],
     ['cancelled task', base, 'cancelled'],
   ] as const)('skips runtime admission for a %s', async (_why, payload, status) => {
