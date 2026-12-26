@@ -15,17 +15,22 @@ if [ -n "$DDEV_REGISTRY_DAEMON_JSON" ]; then
 fi
 
 # A stopped runner keeps /run across docker start, even when its daemons died abruptly.
+# MEASURED on this image: after docker start the new dockerd got PID 8 again, read 8 from
+# the stale /run/docker.pid and refused ("process with PID 8 is still running"). Keep a pid
+# file only while the named daemon holds it, so a reused PID or garbage content is removed.
 remove_stale_pid() {
-  local file=$1 pid
+  local file=$1 name=$2 pid
   [[ -f "$file" ]] || return 0
   pid=$(<"$file")
-  if [[ "$pid" =~ ^[0-9]+$ ]] && ! kill -0 "$pid" 2>/dev/null; then
-    rm -f -- "$file"
+  if [[ "$pid" =~ ^[0-9]+$ && "$(cat "/proc/$pid/comm" 2>/dev/null)" == "$name" ]]; then
+    return 0
   fi
+  rm -f -- "$file"
 }
 
-remove_stale_pid /var/run/docker.pid
-remove_stale_pid /run/containerd/containerd.pid
+# The paths dockerd uses on this image, measured: its own and the containerd it supervises.
+remove_stale_pid /var/run/docker.pid dockerd
+remove_stale_pid /run/docker/containerd/containerd.pid containerd
 
 dockerd >/var/log/dockerd.log 2>&1 &
 
