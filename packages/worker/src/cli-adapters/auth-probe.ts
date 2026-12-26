@@ -145,6 +145,7 @@ function hasHttpFailure(text: string): boolean {
 // Read only the diagnostic field, never an item payload or the whole event.
 function codexProbeMessage(result: AuthProbeExecResult): string {
   let fallback = '';
+  let structuredError = '';
   let error = '';
   for (const stream of [result.stderr, result.stdout]) {
     const lines: string[] = [];
@@ -153,12 +154,18 @@ function codexProbeMessage(result: AuthProbeExecResult): string {
     for (const line of stream.split(/\r?\n/)) {
       let text = line.trim();
       const structured = text.startsWith('{');
+      let isErrorEvent = false;
       if (structured) {
         try {
-          const event = JSON.parse(text) as { error?: { message?: unknown }; message?: unknown };
+          const event = JSON.parse(text) as {
+            type?: string;
+            error?: { message?: unknown };
+            message?: unknown;
+          };
           const message = event.error?.message ?? event.message;
-          if (typeof message !== 'string') continue;
+          if (typeof message !== 'string' || !message.trim()) continue;
           text = message.trim();
+          isErrorEvent = !!event.error || event.type === 'error' || event.type === 'turn.failed';
         } catch {
           continue;
         }
@@ -169,16 +176,20 @@ function codexProbeMessage(result: AuthProbeExecResult): string {
       )
         continue;
       if (hasHttpFailure(text)) status = lines.length;
-      if (failure < 0 && (structured || /error\b|\b(failed|refused|rejected)\b/i.test(text))) {
+      else if (isErrorEvent) structuredError = text;
+      else if (
+        !/^(?:WARN|INFO)\b/i.test(text) &&
+        /error\b|\b(failed|refused|rejected)\b/i.test(text)
+      ) {
         failure = lines.length;
       }
       lines.push(structured ? text : line);
     }
     if (status >= 0) return lines.slice(status).join('\n').trim();
-    if (failure >= 0) error ||= lines.slice(failure).join('\n').trim();
+    if (failure >= 0) error = lines.slice(failure).join('\n').trim();
     fallback ||= lines.join('\n').trim();
   }
-  return error || fallback || `exit ${result.exitCode}`;
+  return structuredError || error || fallback || `exit ${result.exitCode}`;
 }
 
 function redactProbeMessage(message: string, secrets: readonly string[]): string {

@@ -136,6 +136,33 @@ describe('classifyAuthProbeOutput', () => {
     ).toBe(stderr);
   });
 
+  it('ranks Codex HTTP status above structured errors and structured errors above logs', () => {
+    const log = 'ERROR codex_core::skills: failed to load skill';
+    const message = 'The model does not exist';
+    const event = JSON.stringify({ type: 'turn.failed', error: { message } });
+    const status = 'HTTP 502 Bad Gateway';
+    for (const [stderr, stdout, expected] of [
+      [log, event, message],
+      [event, log, message],
+      [event, status, status],
+      [status, event, status],
+    ] as const) {
+      expect(
+        classifyAuthProbeOutput({ stderr, stdout, exitCode: 1 }, { providerName: 'codex' }).message,
+      ).toBe(expected);
+    }
+  });
+
+  it('starts the capped Codex message at the error after a long warning', () => {
+    const error = 'Error: model not supported';
+    const stderr = 'WARN failed to refresh models'.padEnd(280, '.') + '\n' + error;
+    const result = classifyAuthProbeOutput(
+      { stderr, stdout: '', exitCode: 1 },
+      { providerName: 'codex', messageLimit: error.length },
+    );
+    expect(result.message).toBe(error);
+  });
+
   it('reads nested Codex errors without copying other event fields', () => {
     const stdout = JSON.stringify({
       type: 'error',
