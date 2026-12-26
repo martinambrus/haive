@@ -1761,7 +1761,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T08:04Z · last: 
 
 ### T976 · FNF[gate2-browser-address] · Two more places that use the wrong app address for the browser
 
-status: open · filed: 2026-12-26T04:39Z by TASKS_01@DESKTOP-IUBG9OP · found: T975 builder (PR #1753), checked by the session · kind: fix bundle · P4 · PRE-EXISTING
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T08:07Z · last: 2026-12-26T08:07Z · (scoping; driven with /codex-sonnet; P4 taken under the owner's 2026-12-26 widening) · was: open · filed: 2026-12-26T04:39Z by TASKS_01@DESKTOP-IUBG9OP · found: T975 builder (PR #1753), checked by the session · kind: fix bundle · P4 · PRE-EXISTING
 
 1. `packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts` ~:933: on the app runner in mcp mode gate 2 opens `boot.appUrl`, not the page 08a tested (the DDEV branch keeps the tested page). Not a one-line fix: the address 08a recorded can be a host-side port the runner's own browser cannot reach, so the page path has to be kept and the address taken from the runner.
 2. `packages/worker/src/step-engine/steps/workflow/08d-adversarial-qa.ts` ~:970: `appUrl` comes from the browser check result or the app boot output; on a DDEV task in interactive mode neither exists, so it is null and the adversary prompts leave out the "not logged in" lines.
