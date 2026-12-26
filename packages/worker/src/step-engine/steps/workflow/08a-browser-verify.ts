@@ -490,9 +490,8 @@ interface BrowserReport {
    *  startup, so the two runtimes pick this up at different times. Its absence disables the
    *  stack-trace trigger and nothing else. */
   bodyText?: string;
-  /** HTTP status of the app's main response; null when navigation got NO response
-   *  (TLS/connection/DNS error or timeout) → the app was unreachable. Absent on
-   *  legacy probe reports written before this field existed. */
+  /** Null also covers same-document navigation and a timeout waiting for network
+   *  idle after a response. Legacy reports may omit the field entirely. */
   httpStatus?: number | null;
   consoleErrors: string[];
   consoleWarnings: string[];
@@ -1108,7 +1107,11 @@ export function appHealthFailures(
   // The status is NAMED, so the human at the gate can tell a dead front door from a generic
   // failure and Skip or Retry deliberately. A null probe judges nothing — "could not measure"
   // is not "measured clean".
-  if (probe?.httpStatus === null || probe?.httpStatus === 0) {
+  if (
+    probe?.httpStatus === 0 ||
+    (probe?.httpStatus === null &&
+      probe.consoleErrors?.some((message) => message.startsWith('Navigation failed: net::ERR_')))
+  ) {
     failures.push({
       description: 'The browser received no HTTP response from the application.',
       evidence: `No HTTP response at ${url}`,

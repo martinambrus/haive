@@ -231,8 +231,17 @@ describe('appHealthFailures', () => {
     expect(appHealthFailures(probe(), 'GET / HTTP/1.1 200\nnothing wrong here', URL)).toEqual([]);
   });
 
-  it('distinguishes no HTTP response from a legacy report without a status', () => {
-    expect(appHealthFailures(probe({ httpStatus: null, passed: false }), '', URL)).toHaveLength(1);
+  it.each([
+    [[], 0],
+    [['Navigation failed: Navigation timeout of 30000 ms exceeded'], 0],
+    [['Navigation failed: net::ERR_CONNECTION_REFUSED at ' + URL], 1],
+  ] as const)('checks navigation evidence for a null status (%j)', (consoleErrors, count) => {
+    const report = probe({ httpStatus: null, passed: false, consoleErrors });
+    expect(appHealthFailures(report, '', URL)).toHaveLength(count);
+  });
+
+  it('distinguishes status zero from a legacy report without a status', () => {
+    expect(appHealthFailures(probe({ httpStatus: 0 }), '', URL)).toHaveLength(1);
     expect(appHealthFailures(probe({ httpStatus: undefined }), '', URL)).toEqual([]);
   });
 
