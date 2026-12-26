@@ -502,7 +502,8 @@ async function isTaskDebugMode(taskId: string): Promise<boolean> {
 
 /** Run a command inside the app-runner (as the image's default user, in the
  *  project dir unless the caller cd's elsewhere). Returns combined output + exit
- *  code. An unverified owner rejects before the command can run. */
+ *  code. Another task's runner (a name collision) rejects before the command can
+ *  run; a failed ownership read returns exit code 1 without running it. */
 export async function appRunnerExec(
   handle: AppRunnerHandle,
   command: string,
