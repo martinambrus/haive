@@ -25,6 +25,7 @@ export interface CodexScope {
 export interface CodexLogin {
   taskId: string;
   invocationId: string;
+  sequence?: { timeoutMs: number; runner?: DockerRunner };
   withLock<T>(
     run: (scope?: CodexScope) => Promise<T>,
     mode: 'check' | 'refresh' | 'mirror' | 'mcp',
@@ -43,6 +44,49 @@ export function codexHelperLabels(owner?: Owner) {
 const launching = new Set<string>();
 export function codexCreated(id: string) {
   launching.delete(id);
+}
+
+// A sequential invocation has one billed trace. Admission must happen
+// before its first step or a late defer would replay completed side effects.
+export async function withCodexSequence<T>(
+  mounts: readonly DockerVolumeMount[],
+  launches: number,
+  timeoutMs: number | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  const mount = mounts.find((m) => m.codexLogin);
+  const login = mount?.codexLogin;
+  if (!mount || !login) return run();
+  login.sequence = {
+    // Each process gets its own kill budget and launch allowance. The
+    // decision already adds the last process's launch allowance.
+    timeoutMs:
+      launches * (timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS) + (launches - 1) * LAUNCH_ALLOWANCE_MS,
+  };
+  try {
+    return await run();
+  } finally {
+    const runner = login.sequence.runner;
+    delete login.sequence;
+    if (runner) await releaseCodexClaim(mount, runner, login.invocationId);
+  }
+}
+
+export async function releaseCodexClaim(
+  mount: DockerVolumeMount,
+  runner: DockerRunner,
+  claim: string,
+) {
+  launching.add(claim);
+  if (mount.codexLogin?.sequence) return;
+  try {
+    if (await runner.volumeExists(mount.source, { throwOnFailure: true }))
+      await mirrorCodexCredentials(mount.source, runner, claim, mount.codexLogin);
+  } catch (err) {
+    log.warn({ err, volume: mount.source }, 'failed to inspect Codex volume before mirror');
+  } finally {
+    launching.delete(claim);
+  }
 }
 
 export async function liveCodexClaims(

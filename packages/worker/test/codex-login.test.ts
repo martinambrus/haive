@@ -330,3 +330,24 @@ it.each(['login', 'task'])(
     expect(f.markers()).toEqual([]);
   },
 );
+it('D5 covers sequential steps and synthesis with one full-budget claim', async () => {
+  const f = fixture(),
+    a = f.task(),
+    b = f.task();
+  f.active.add(a.invocationId);
+  await credentials.withCodexSequence(a.mounts, 3, 200_000, async () => {
+    for (let i = 0; i < 3; i++) {
+      await a.dispatch(undefined, 200_000);
+      expect(f.markers()).toHaveLength(1);
+      expect(Number(f.markers()[0]!.split('-').at(-1))).toBeGreaterThan(Date.now() + 600_000);
+      await expect(b.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    }
+  });
+  expect(a.starts).toHaveLength(3);
+  expect(
+    f.calls.filter(
+      (c) => c.user === 'root' && c.labels?.['haive.invocation.id'] === a.invocationId,
+    ),
+  ).toHaveLength(2);
+  expect(f.markers()).toEqual([]);
+});
