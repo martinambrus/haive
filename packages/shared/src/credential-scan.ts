@@ -196,6 +196,9 @@ function hasComposerAuth(text: string, checkNested = true): boolean {
       // Short passwords count at a command boundary. Prose continues with more words.
       // Anchored, disjoint runs of blanks and optional redirect descriptor digits.
       if (
+        // A later quote may pair with the closing quote of a surrounding
+        // string. One anchored run excludes both delimiters and escapes.
+        /^[^"'\\]+["'](?=[ \t}\],;&|)]|$)/.test(raw) ||
         secretLooking(word) ||
         // In a JSON array the next item's opening quote can pair with the
         // closing quote here, pulling the comma into the same shell word.

@@ -210,6 +210,17 @@ describe('common secret shapes beyond key=value', () => {
   });
 
   it.each([
+    '{"cmd":"composer config bearer.host %s"},{"msg":"two words"}',
+    '{"a":{"cmd":"composer config bearer.host %s"}, "env": "x y"}',
+    'bash -lc "composer config bearer.host %s" && npm run "build prod"',
+    "sh -c 'composer config bearer.host %s' && echo 'a b'",
+    '["composer config bearer.host %s", "echo next"]',
+  ])('recognizes the closing quote before a spaced value in %s', (template) => {
+    const line = template.replace('%s', letters(2));
+    expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+  });
+
+  it.each([
     ' > /tmp/log',
     ' 2>/dev/null',
     '>>log',
@@ -265,6 +276,7 @@ describe('common secret shapes beyond key=value', () => {
         'composer config bearer.host ' + String.fromCharCode(92).repeat(50000),
         'composer ' + '-d "composer dir" '.repeat(3000) + 'config',
         'composer -d '.repeat(5000) + 'vendor config',
+        'composer config bearer.host ' + long + '"} "two words"',
         'composer config bearer.repo.test ' + short + '"' + long,
         'composer config bearer.repo.test ' + short + '", "' + ' '.repeat(50000),
       ]) redactCredentialText(text);
