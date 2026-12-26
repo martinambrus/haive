@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   add: vi.fn(),
   close: vi.fn(),
   worker: vi.fn(),
+  desktop: vi.fn(),
   error: vi.fn(),
   info: vi.fn(),
   task: vi.fn(),
@@ -22,8 +23,8 @@ vi.mock('bullmq', () => ({
     close = h.close;
   },
   Worker: class {
-    constructor(_queue: string, run: unknown) {
-      h.worker(run);
+    constructor(_queue: string, run: unknown, options: unknown) {
+      h.worker(run, options);
     }
     on() {}
   },
@@ -49,6 +50,12 @@ vi.mock('../step-engine/steps/workflow/_app-runtime.js', () => ({
 vi.mock('../sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../sandbox/ddev-runner.js')>()),
   rebuildDdevRunner: h.rebuild,
+}));
+vi.mock('../sandbox/app-runner.js', async (original) => ({
+  ...(await original<typeof import('../sandbox/app-runner.js')>()),
+  startBrowserDesktop: h.desktop,
+  appRunnerAccessUrls: async () => [],
+  appRunnerExec: async () => ({ exitCode: 0 }),
 }));
 vi.mock('./safe-processor.js', () => ({ safeProcessor: (fn: unknown) => fn }));
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
@@ -79,11 +86,15 @@ it('dispatches the dedicated rebuild job and enqueues ordinary ensure without jo
     removed: true,
   });
   expect(h.rebuild).toHaveBeenCalledWith('task', 'user/repo', 'owner', expect.any(Function));
-  expect(h.add).toHaveBeenCalledWith('ensure-runtime', payload, {
-    jobId: expect.stringMatching(/^ensure-rebuild-task-[0-9a-f-]+$/),
-    removeOnComplete: true,
-    removeOnFail: true,
-  });
+  expect(h.add).toHaveBeenCalledWith(
+    'ensure-runtime',
+    { ...payload, needsDesktop: false },
+    {
+      jobId: expect.stringMatching(/^ensure-rebuild-task-[0-9a-f-]+$/),
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  );
   expect(h.close).toHaveBeenCalledOnce();
   expect(h.info).not.toHaveBeenCalled();
 });
@@ -193,6 +204,24 @@ const runner = () => {
   startRuntimeEnsureWorker();
   return h.worker.mock.calls[0]![0] as (job: unknown) => Promise<unknown>;
 };
+it('forwards desktop demand and treats a legacy ensure as VNC', async () => {
+  const run = runner();
+  h.ensure.mockResolvedValue({ mode: 'app-runner', url: 'http://localhost:3000', handle: {} });
+  await expect(
+    run({ name: 'ensure-runtime', data: { ...payload, needsDesktop: false } }),
+  ).resolves.toMatchObject({ ok: false });
+  expect(h.desktop).not.toHaveBeenCalled();
+  await expect(run({ name: 'ensure-runtime', data: payload })).resolves.toMatchObject({ ok: true });
+  expect(h.desktop).toHaveBeenCalledOnce();
+});
+
+it('limits concurrent ensures to three by default', () => {
+  startRuntimeEnsureWorker();
+  expect(h.worker.mock.calls[0]![1].concurrency).toBe(3);
+  startRuntimeEnsureWorker(2);
+  expect(h.worker.mock.calls[1]![1].concurrency).toBe(2);
+});
+
 it.each(rejectedJobs)(
   '%s rejects with checkout_unavailable while the repository is cloning',
   async (name) => {
@@ -279,6 +308,16 @@ describe('the ensure job reports runtime progress on the job', () => {
     const run = h.worker.mock.calls[0]![0] as (job: unknown) => Promise<unknown>;
     return run({ name: 'ensure-runtime', data: payload, updateProgress });
   }
+
+  it('marks a heartbeat so a sibling job with live progress takes precedence', async () => {
+    const updateProgress = vi.fn();
+    h.ensure.mockImplementationOnce(async ({ emitProgress }) => {
+      await emitProgress('Starting containers…', 'heartbeat');
+      return null;
+    });
+    await runner()({ name: 'ensure-runtime', data: payload, updateProgress });
+    expect(updateProgress).toHaveBeenCalledWith({ heartbeat: 'Starting containers…' });
+  });
 
   it('writes the progress line to the job', async () => {
     const updateProgress = vi.fn(async () => {});

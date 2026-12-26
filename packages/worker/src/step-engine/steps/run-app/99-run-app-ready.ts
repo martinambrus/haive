@@ -15,6 +15,7 @@ import {
   appRunnerExec,
   startBrowserDesktop as startAppBrowserDesktop,
 } from '../../../sandbox/app-runner.js';
+import { resolveTaskDirectAccess } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { buildCommitDiffArtifact } from '../workflow/_commit-diff.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
@@ -53,12 +54,16 @@ interface RunAppReadyDetect {
   /** Runtime mode + URL the app is serving on (resolved via ensureAppServing). */
   mode: 'ddev' | 'app-runner' | 'host' | 'none';
   appUrl: string | null;
-  /** Drives the in-app VNC panel (BrowserVncPanel); offered whenever a runtime is up.
+  /** A failed ensure also leaves mode 'none'. Older parked forms lack this distinction. */
+  runtimeFailed?: boolean;
+  /** Drives the in-app VNC panel (BrowserVncPanel); offered when direct access is not in use.
    *  `mailpitUrl` is the DDEV project's mail catcher; OPTIONAL because detect_output is
    *  persisted and only rebuilt when null, so a step parked before the field existed
    *  replays a payload without it. Absent/null off DDEV or with no Mailpit reported. */
   liveBrowser: { available: boolean; appUrl: string | null; mailpitUrl?: string | null } | null;
-  /** Drives the own-browser URL panel (BrowserDirectPanel); the global feature flag. */
+  /** The 98 choice survives a temporary loss of permission on an open form. */
+  directChosen?: boolean;
+  /** Effective permission at detect time decides whether to start the desktop. */
   directAccess: boolean;
   /** Drives the DB connection panel (DatabaseAccessPanel) when the task opted into direct
    *  database access and the global switch is on. Independent of the viewing mode. */
@@ -109,21 +114,18 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
   },
 
   async detect(ctx: StepContext): Promise<RunAppReadyDetect> {
-    // The viewing-mode gate (98-choose-view) picked exactly one surface. Bring up
-    // only that one: 'vnc' navigates the in-runner browser so the VNC view opens ON
-    // the app; 'direct' shows the user a URL for their own browser and never starts
-    // the VNC desktop (it only slows their session). Default 'vnc' (e.g. legacy rows
-    // or direct-access globally off).
+    // Keep the VNC default for legacy tasks. A direct choice still needs the same
+    // current permission the workflow gates and both runners use.
     const viewChoice = await loadPreviousStepOutput(ctx.db, ctx.taskId, '98-choose-view');
-    const viewMode =
-      (viewChoice?.output as { viewMode?: string } | null)?.viewMode === 'direct'
-        ? 'direct'
-        : 'vnc';
+    const directChosen =
+      (viewChoice?.output as { viewMode?: string } | null)?.viewMode === 'direct';
+    const directAccess = directChosen && (await resolveTaskDirectAccess(ctx.taskId));
 
     // The preceding runtime step (01c-ddev-env / 01a-app-boot) brought the app up;
     // re-ensure here so a worker reload between steps can't leave the user staring
     // at a dead app. Idempotent; best-effort (a failure still renders the gate).
     let mode: RunAppReadyDetect['mode'] = 'none';
+    let runtimeFailed = false;
     let appUrl: string | null = null;
     let mailpitUrl: string | null = null;
     try {
@@ -138,7 +140,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       // the running app instead of a blank browser (mirrors 08a/gate-2). VNC mode
       // only — own-browser mode skips the desktop entirely. Best-effort: a
       // navigation failure must not block the gate from rendering.
-      if (viewMode === 'vnc' && runtime.mode === 'ddev') {
+      if (!directAccess && runtime.mode === 'ddev') {
         await startBrowserDesktop(runtime.handle);
         await runnerExec(
           runtime.handle,
@@ -147,7 +149,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
             timeoutMs: 60_000,
           },
         );
-      } else if (viewMode === 'vnc' && runtime.mode === 'app-runner') {
+      } else if (!directAccess && runtime.mode === 'app-runner') {
         await startAppBrowserDesktop(runtime.handle);
         await appRunnerExec(
           runtime.handle,
@@ -157,15 +159,13 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       }
     } catch (err) {
       if (err instanceof TaskCancelledError) throw err;
+      runtimeFailed = mode === 'none';
       ctx.logger.warn(
         { err, taskId: ctx.taskId },
         'run-app-ready: runtime/browser bring-up failed',
       );
     }
 
-    // Surface exactly the chosen surface: own-browser only in 'direct' mode, VNC
-    // only in 'vnc' mode. The web renders whichever is set, with no toggle.
-    const directAccess = viewMode === 'direct';
     // Direct database access is independent of the viewing mode: show the DB panel whenever
     // the task opted in and the global switch is on.
     const dbTaskRow = await ctx.db.query.tasks.findFirst({
@@ -269,8 +269,13 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     return {
       mode,
       appUrl,
+      runtimeFailed,
+      // A parked direct form can switch to VNC without another detect.
       liveBrowser:
-        viewMode === 'vnc' && mode !== 'none' ? { available: true, appUrl, mailpitUrl } : null,
+        mode !== 'none' && (!directAccess || mode !== 'host')
+          ? { available: true, appUrl, mailpitUrl }
+          : null,
+      directChosen,
       directAccess,
       dbAccess,
       workspacePath,
@@ -289,11 +294,11 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
   },
 
   form(_ctx, detected): FormSchema {
-    // mode 'none' = the runtime tail found nothing to boot (no DDEV config and no
+    // A successful ensure with mode 'none' found nothing to boot (no DDEV config and no
     // dev script/Dockerfile). Say so plainly + how to make it runnable, instead of
     // the misleading "starting" text that would otherwise strand the user here.
     const lines =
-      detected.mode === 'none'
+      detected.mode === 'none' && !detected.runtimeFailed
         ? [
             'No runnable runtime was detected for this project — there is nothing to browse, test, or edit here.',
             'To make it runnable: choose DDEV in the dependency step (Haive generates a .ddev config from the detected versions and boots it), or add a dev script / Dockerfile so the app-runner can start it — then Retry from the runtime step.',
@@ -303,8 +308,12 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         : [
             // No address: a parked step's form is stored once, while a browser-access change replaces
             // the runner on other ports. The direct panel below reads the live links.
-            detected.appUrl ? 'The app is running.' : 'The app runtime is starting.',
-            'Browse or test it in the panels below, or edit it from the Terminal tab — your edits are live in the running app.',
+            ...(detected.runtimeFailed
+              ? ['The app runtime failed to start.']
+              : [
+                  detected.appUrl ? 'The app is running.' : 'The app runtime is starting.',
+                  'Browse or test it in the panels below, or edit it from the Terminal tab — your edits are live in the running app.',
+                ]),
             '',
             'When you are done, finish to tear down the environment. Optionally commit your',
             'session edits back to this task’s branch first.',

@@ -6,7 +6,7 @@ import type { AppEnv } from '../src/context.js';
 
 const TASK = '11111111-2222-3333-4444-555555555555';
 
-const ensure = vi.hoisted(() => ({ add: vi.fn() }));
+const ensure = vi.hoisted(() => ({ getJob: vi.fn(), add: vi.fn() }));
 
 vi.mock('@haive/shared', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared')>()),

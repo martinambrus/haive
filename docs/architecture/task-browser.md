@@ -37,6 +37,16 @@ code, since every reconnect would boot the broken app again, and offers Try agai
 it, or reloading the page, is one more boot. A wait that did not finish is still a 503, which the panel
 retries.
 
+**Run app follows the browser access setting.** At `99-run-app-ready`, a direct choice in
+`98-choose-view` also needs `resolveTaskDirectAccess`, just as at the workflow gates. If direct
+access is off, the step starts the in-app desktop and opens the app there. Run app and the
+workflow gates retain the direct choice (`directChosen`) separately from the permission at
+detect time (`directAccess`). Older forms use `directAccess` for both. While a form is open,
+`useBrowserDirectAccess` switches a direct choice to VNC when access is off. The fallback
+omits the saved app and Mailpit addresses because their published ports can change.
+Run app keeps Mailpit available. The bridge can retry a failed ensure, start a missing desktop and navigate to the live
+address. The direct panel returns when access resumes, even if it was off at detect time.
+
 A repository checkout replacement stops the runtime and its browser transport. The panel's
 checkout-session boundary notices the replacement epoch, including a fast rebuild between polls,
 and requires explicit Reopen after ready. VNC upgrades carry the accepted epoch in their query

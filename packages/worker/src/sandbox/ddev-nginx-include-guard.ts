@@ -119,6 +119,9 @@ export function findDdevNginxIncludeCollisions(input: {
         `spliced INSIDE .ddev/nginx_full/${site.name}'s own server block and nginx aborts with ` +
         `"[emerg] duplicate location". The web container then exits and \`ddev start\` fails.`,
       advice: LOCATION_ONCE_ADVICE,
+      bootSummary:
+        'DDEV found duplicate rules. Declare each nginx location only once. ' +
+        `Check .ddev/nginx_full/${site.name} and .ddev/nginx/${snippetName}.`,
     };
   }
   return null;

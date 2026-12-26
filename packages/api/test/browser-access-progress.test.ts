@@ -39,6 +39,32 @@ describe('GET /tasks/:id/runtime-progress', () => {
     expect(h.add).not.toHaveBeenCalled();
   });
 
+  const heartbeat = 'Ensuring the DDEV environment is up… 5s — starting containers…';
+  it.each([
+    ['ensure-access', 'Ensuring the DDEV environment is up… 8s — Creating web container'],
+    ['ensure', 'Saving the database… 5s'],
+  ])('prefers the live line from %s over the other job’s heartbeat', async (starter, line) => {
+    h.getJob.mockImplementation(async (id) => ({
+      progress: id === `${starter}-${taskId}` ? line : { heartbeat },
+    }));
+    expect(await read()).toEqual({ status: 200, body: { message: line } });
+    expect(h.add).not.toHaveBeenCalled();
+  });
+
+  it('shows an app install when VNC joins the access job', async () => {
+    const install = 'Installing dependencies in the runner…';
+    h.getJob.mockImplementation(async (id) => ({
+      progress:
+        id === `ensure-${taskId}` ? { heartbeat: 'Ensuring the app-runner is up…' } : install,
+    }));
+    expect(await read()).toEqual({ status: 200, body: { message: install } });
+  });
+
+  it('still shows a heartbeat before there is a phase or output', async () => {
+    h.getJob.mockResolvedValue({ progress: { heartbeat } });
+    expect(await read()).toEqual({ status: 200, body: { message: heartbeat } });
+  });
+
   it.each([
     ['no job', () => h.getJob.mockResolvedValue(undefined)],
     ['a numeric progress', () => h.getJob.mockResolvedValue({ progress: 0 })],

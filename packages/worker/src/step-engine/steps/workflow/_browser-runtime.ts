@@ -131,6 +131,13 @@ function ddevConfigRef(workspace: string): { anchor: string; rel: string } {
   return { anchor, rel: `${prefix}.ddev/config.yaml` };
 }
 
+// As at Gate 2, only an explicit skip opts out. Earlier rounds and paths
+// without a browser setup step can still use the shared desktop.
+export async function browserTestingSkipped(ctx: StepContext): Promise<boolean> {
+  const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '08a-browser-setup');
+  return (setup?.output as { mode?: string } | null)?.mode === 'skip';
+}
+
 export async function resolveBrowserRuntime(ctx: StepContext): Promise<BrowserRuntimeInfo> {
   const envTemplate = await getTaskEnvTemplate(ctx.db, ctx.taskId);
   const deps = (envTemplate?.declaredDeps as Record<string, unknown>) ?? {};

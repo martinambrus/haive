@@ -5,6 +5,7 @@ import { configService } from '@haive/shared';
 import type { AppEnv } from '../src/context.js';
 const h = vi.hoisted(() => ({
   task: vi.fn(),
+  getJob: vi.fn(),
   add: vi.fn(),
   wait: vi.fn(),
 }));
@@ -12,7 +13,7 @@ vi.mock('../src/db.js', () => ({
   getDb: () => ({ query: { tasks: { findFirst: h.task } } }),
 }));
 vi.mock('../src/queues.js', () => ({
-  getRuntimeEnsureQueue: () => ({ add: h.add }),
+  getRuntimeEnsureQueue: () => ({ getJob: h.getJob, add: h.add }),
   getRuntimeEnsureQueueEvents: vi.fn(),
 }));
 import { browserAccessRoutes } from '../src/routes/tasks/browser-access.js';
@@ -36,6 +37,30 @@ beforeEach(() => {
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
   h.task.mockResolvedValue({ id, directAccess: true });
   h.add.mockResolvedValue({ waitUntilFinished: h.wait });
+});
+
+it.each([
+  ['access-urls', 'active'],
+  ['db-access', 'waiting'],
+])('%s joins the %s VNC job and reads its endpoints', async (path, state) => {
+  const database = { kind: 'database', label: 'Database', url: 'localhost:3002' };
+  const accessUrls = [{ kind: 'localhost', label: 'App', url: 'http://localhost:3001' }, database];
+  const waitUntilFinished = vi.fn().mockResolvedValue({ ok: false, mode: 'ddev', accessUrls });
+  h.getJob.mockResolvedValueOnce({ getState: async () => state, waitUntilFinished });
+
+  expect(await post(path)).toEqual({
+    status: 200,
+    body: { enabled: true, accessUrls: path === 'db-access' ? [database] : accessUrls },
+  });
+  expect(h.getJob).toHaveBeenCalledWith(`ensure-${id}`);
+  expect(waitUntilFinished).toHaveBeenCalledOnce();
+  expect(h.add).not.toHaveBeenCalled();
+});
+
+it('starts an access job if the VNC job finished during lookup', async () => {
+  h.getJob.mockResolvedValueOnce({ getState: async () => 'unknown' });
+  await post('access-urls');
+  expect(h.add).toHaveBeenCalledOnce();
 });
 
 describe('access-urls says why no address can come', () => {

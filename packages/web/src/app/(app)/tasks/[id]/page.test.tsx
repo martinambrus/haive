@@ -65,8 +65,28 @@ vi.mock('@/lib/use-cli-login', () => ({
 }));
 vi.mock('@/components/editor/editor-tab', () => ({ EditorTab: () => null }));
 vi.mock('@/components/terminal/StepTerminal', () => ({ StepTerminal: () => null }));
-vi.mock('@/components/terminal/BrowserVncPanel', () => ({ BrowserVncPanel: () => null }));
-vi.mock('@/components/terminal/BrowserDirectPanel', () => ({ BrowserDirectPanel: () => null }));
+vi.mock('@/lib/use-global-pause', async (original) => ({
+  ...(await original<typeof import('@/lib/use-global-pause')>()),
+  useBrowserDirectAccess: () => net.directAccess,
+}));
+vi.mock('@/components/terminal/BrowserVncPanel', () => ({
+  BrowserVncPanel: ({
+    appUrl,
+    mailpitUrl,
+    mailpitAvailable,
+  }: {
+    appUrl?: string;
+    mailpitUrl?: string;
+    mailpitAvailable?: boolean;
+  }) => (
+    <div>
+      VNC view {appUrl} {mailpitUrl} {mailpitAvailable ? 'mailpit-button' : ''}
+    </div>
+  ),
+}));
+vi.mock('@/components/terminal/BrowserDirectPanel', () => ({
+  BrowserDirectPanel: () => <div>Direct view</div>,
+}));
 vi.mock('@/components/terminal/DatabaseAccessPanel', () => ({ DatabaseAccessPanel: () => null }));
 vi.mock('@/components/terminal/InteractiveShell', () => ({
   InteractiveShell: () => null,
@@ -75,6 +95,7 @@ vi.mock('@/components/terminal/InteractiveShell', () => ({
 
 const net = vi.hoisted(() => ({
   detail: {} as Record<string, unknown>,
+  directAccess: undefined as boolean | undefined,
   routeId: 't1',
   missing: false,
   heldDetail: null as Promise<unknown> | null,
@@ -210,6 +231,7 @@ beforeAll(() => {
 });
 beforeEach(() => {
   vi.clearAllTimers();
+  net.directAccess = undefined;
   net.patchError = null;
   net.actionError = null;
   net.budgetRefusal = false;
@@ -272,6 +294,125 @@ const stepRow = () => ({
   preferredCliProviderId: null,
   preferredEffortLevel: null,
   cliInvocationCount: 0,
+});
+
+const liveBrowser = {
+  available: true,
+  appUrl: 'https://app.ddev.site:51234',
+  mailpitUrl: 'http://mail.local',
+};
+
+it.each([
+  ['run_app', '99-run-app-ready', { mode: 'ddev', liveBrowser }],
+  [
+    'run_app',
+    '99-run-app-ready',
+    { mode: 'app-runner', appUrl: liveBrowser.appUrl, liveBrowser: null },
+  ],
+  ['run_app', '99-run-app-ready', { mode: 'none', liveBrowser: null }],
+  ['run_app', '99-run-app-ready', { mode: 'none', runtimeFailed: true, liveBrowser: null }],
+  ['workflow', '09-gate-2-verify-approval', { liveBrowser }],
+  ['workflow', '08a-browser-verify', { liveBrowser }],
+] as const)(
+  'switches an open %s form to VNC while direct access is off (%s, %j)',
+  async (type, stepId, detected) => {
+    const view = await mount({ type, pausedAt: null, currentStepId: stepId }, [
+      {
+        ...stepRow(),
+        stepId,
+        status: 'waiting_form',
+        detectOutput: { ...detected, directAccess: true },
+        formSchema: { fields: [], sections: [] },
+      },
+    ]);
+    expect(textOf(view.tree())).toContain('Direct view');
+    expect(textOf(view.tree())).not.toContain('VNC view');
+    net.directAccess = false;
+    view.draw();
+    expect(textOf(view.tree())).toContain('VNC view');
+    expect(textOf(view.tree())).not.toContain('Direct view');
+    expect(textOf(view.tree())).not.toContain(liveBrowser.appUrl);
+    // The detected Mailpit address carries the published port too; the button stays.
+    expect(textOf(view.tree())).not.toContain(liveBrowser.mailpitUrl);
+    if (detected.liveBrowser) {
+      expect(textOf(view.tree())).toContain('mailpit-button');
+    }
+    net.directAccess = true;
+    view.draw();
+    expect(textOf(view.tree())).toContain('Direct view');
+    expect(textOf(view.tree())).not.toContain('VNC view');
+  },
+);
+
+it.each([
+  ['run_app', '99-run-app-ready'],
+  ['workflow', '09-gate-2-verify-approval'],
+  ['workflow', '08a-browser-verify'],
+] as const)(
+  'restores the direct choice when %s detected with access off (%s)',
+  async (type, stepId) => {
+    net.directAccess = false;
+    const view = await mount({ type, pausedAt: null, currentStepId: stepId }, [
+      {
+        ...stepRow(),
+        stepId,
+        status: 'waiting_form',
+        detectOutput: { mode: 'ddev', directChosen: true, directAccess: false, liveBrowser },
+        formSchema: { fields: [], sections: [] },
+      },
+    ]);
+    expect(textOf(view.tree())).toContain('VNC view');
+    expect(textOf(view.tree())).not.toContain('Direct view');
+    net.directAccess = true;
+    view.draw();
+    expect(textOf(view.tree())).toContain('Direct view');
+    expect(textOf(view.tree())).not.toContain('VNC view');
+    net.directAccess = false;
+    view.draw();
+    expect(textOf(view.tree())).toContain('VNC view');
+    expect(textOf(view.tree())).not.toContain('Direct view');
+    expect(textOf(view.tree())).not.toContain(liveBrowser.appUrl);
+    expect(textOf(view.tree())).not.toContain(liveBrowser.mailpitUrl);
+    expect(textOf(view.tree())).toContain('mailpit-button');
+    net.directAccess = undefined;
+    view.draw();
+    expect(textOf(view.tree())).toContain('Direct view');
+  },
+);
+
+it('keeps the caption and VNC choice on an older form without directChosen', async () => {
+  const stepId = '99-run-app-ready';
+  const view = await mount({ type: 'run_app', pausedAt: null, currentStepId: stepId }, [
+    {
+      ...stepRow(),
+      stepId,
+      status: 'waiting_form',
+      detectOutput: { mode: 'ddev', directAccess: false, liveBrowser },
+      formSchema: { fields: [], sections: [] },
+    },
+  ]);
+  net.directAccess = true;
+  view.draw();
+  expect(textOf(view.tree())).toContain('VNC view');
+  expect(textOf(view.tree())).not.toContain('Direct view');
+  expect(textOf(view.tree())).toContain(liveBrowser.appUrl);
+  expect(textOf(view.tree())).toContain(liveBrowser.mailpitUrl);
+});
+
+it('does not request a desktop when detect confirmed there is no app', async () => {
+  const stepId = '99-run-app-ready';
+  net.directAccess = false;
+  const view = await mount({ type: 'run_app', pausedAt: null, currentStepId: stepId }, [
+    {
+      ...stepRow(),
+      stepId,
+      status: 'waiting_form',
+      detectOutput: { mode: 'none', runtimeFailed: false, directAccess: true, liveBrowser: null },
+      formSchema: { fields: [], sections: [] },
+    },
+  ]);
+  expect(textOf(view.tree())).toContain('No runnable runtime detected');
+  expect(textOf(view.tree())).not.toContain('VNC view');
 });
 
 it.each([null, PAUSED_AT])(

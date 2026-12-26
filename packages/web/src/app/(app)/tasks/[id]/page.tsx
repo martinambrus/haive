@@ -121,7 +121,7 @@ import {
 } from '@/lib/task-state';
 import { TaskBudgetPanel } from '@/components/task-budget';
 import type { TaskBudget } from '@/lib/api-client';
-import { useGlobalPause } from '@/lib/use-global-pause';
+import { useBrowserDirectAccess, useGlobalPause } from '@/lib/use-global-pause';
 import {
   defaultRetryTimeoutMinutes,
   parseRetryTimeoutMinutes,
@@ -257,39 +257,58 @@ function screenshotGallery(
   );
 }
 
-function liveBrowserPanel(
-  step: { id: string; detectOutput: unknown },
-  taskId: string,
-  opts: { autoCollapse: boolean; title?: string; splitTerminal?: boolean },
-) {
+// Detect output persists while a form is open. An unknown setting keeps
+// the selected panel until the first system-state poll resolves.
+function useBrowserView(direct: boolean, vnc: boolean) {
+  const enabled = useBrowserDirectAccess();
+  // A gate with browser testing skipped has no VNC surface to offer.
+  if (direct && (enabled !== false || !vnc)) return 'direct';
+  return vnc ? 'vnc' : null;
+}
+
+function LiveBrowserPanel({
+  step,
+  taskId,
+  opts,
+}: {
+  step: { id: string; detectOutput: unknown };
+  taskId: string;
+  opts: { autoCollapse: boolean; title?: string; splitTerminal?: boolean };
+}) {
   const det = step.detectOutput as {
     liveBrowser?: { available?: boolean; appUrl?: string | null; mailpitUrl?: string | null };
+    directChosen?: boolean;
     directAccess?: boolean;
     dbAccess?: boolean;
   } | null;
   // The browser surface (own-browser URL box OR in-app VNC) and the DB connection box are
   // independent: a task may want neither, either, or both. Render them as siblings.
-  const browser = det?.directAccess ? (
-    <BrowserDirectPanel
-      taskId={taskId}
-      title={opts.title}
-      autoCollapse={opts.autoCollapse}
-      persistId={step.id}
-    />
-  ) : det?.liveBrowser?.available ? (
-    <BrowserVncPanel
-      taskId={taskId}
-      title={opts.title}
-      autoCollapse={opts.autoCollapse}
-      persistId={step.id}
-      appUrl={det.liveBrowser.appUrl}
-      mailpitUrl={det.liveBrowser.mailpitUrl}
-      // Split view (browser beside the agent's prose) is offered only where an agent is
-      // driving this browser — the browser-testing step. At gate 2 or in run_app the
-      // browser is the user's to click, so there is no run to watch.
-      terminalStepRowId={opts.splitTerminal ? step.id : undefined}
-    />
-  ) : null;
+  const direct = det?.directChosen ?? det?.directAccess ?? false;
+  const view = useBrowserView(direct, !!det?.liveBrowser?.available);
+  const browser =
+    view === 'direct' ? (
+      <BrowserDirectPanel
+        taskId={taskId}
+        title={opts.title}
+        autoCollapse={opts.autoCollapse}
+        persistId={step.id}
+      />
+    ) : view === 'vnc' ? (
+      <BrowserVncPanel
+        taskId={taskId}
+        title={opts.title}
+        autoCollapse={opts.autoCollapse}
+        persistId={step.id}
+        // A direct form can retain the old published ports after switching to VNC.
+        appUrl={direct ? null : det?.liveBrowser?.appUrl}
+        mailpitUrl={direct ? null : det?.liveBrowser?.mailpitUrl}
+        mailpitAvailable={!!det?.liveBrowser?.mailpitUrl}
+        // Split view (browser beside the agent's prose) is offered only where an agent is
+        // driving this browser — the browser-testing step. At gate 2 or in run_app the
+        // browser is the user's to click, so there is no run to watch.
+        terminalStepRowId={opts.splitTerminal ? step.id : undefined}
+      />
+    ) : null;
   const dbPanel = det?.dbAccess ? (
     <DatabaseAccessPanel taskId={taskId} autoCollapse={opts.autoCollapse} persistId={step.id} />
   ) : null;
@@ -328,11 +347,17 @@ function renderStepPanel(
 ) {
   switch (spec.kind) {
     case 'liveBrowser':
-      return liveBrowserPanel(step, taskId, {
-        autoCollapse: taskEnded,
-        ...(spec.title !== undefined ? { title: spec.title } : {}),
-        ...(spec.splitTerminal ? { splitTerminal: true } : {}),
-      });
+      return (
+        <LiveBrowserPanel
+          step={step}
+          taskId={taskId}
+          opts={{
+            autoCollapse: taskEnded,
+            ...(spec.title !== undefined ? { title: spec.title } : {}),
+            ...(spec.splitTerminal ? { splitTerminal: true } : {}),
+          }}
+        />
+      );
     case 'screenshots':
       return screenshotGallery(step, taskId, spec.from);
     case 'runAppReady':
@@ -353,11 +378,8 @@ function renderStepPanel(
   }
 }
 
-/** run_app hold step (99-run-app-ready): the live-app viewer. The viewing mode was
- *  picked upstream at 98-choose-view, so detect surfaces exactly ONE surface — the
- *  in-app VNC (detect.liveBrowser) OR the user's own browser (detect.directAccess) —
- *  and only that one renders here (no toggle; the other never started). The session
- *  commit-diff renders below either way. */
+/* A parked 99-run-app-ready keeps its detect output. Follow the same switch as the
+ * direct panel, letting the VNC bridge recover the app on its current ports. */
 function RunAppReadyPanels({
   step,
   taskId,
@@ -369,16 +391,23 @@ function RunAppReadyPanels({
 }) {
   const det = step.detectOutput as {
     mode?: string;
+    runtimeFailed?: boolean;
+    appUrl?: string | null;
     liveBrowser?: { available?: boolean; appUrl?: string | null; mailpitUrl?: string | null };
+    directChosen?: boolean;
     directAccess?: boolean;
     dbAccess?: boolean;
     diffArtifactPath?: string | null;
   } | null;
-  const showVnc = !!det?.liveBrowser?.available;
-  const showDirect = !showVnc && !!det?.directAccess;
-  // mode 'none' = nothing was runnable (no DDEV config, no dev script/Dockerfile).
-  // Surface it clearly so the user isn't left staring at an empty "starting" panel.
-  const nothingRunnable = det?.mode === 'none';
+  // The bridge can retry a failed ensure. Older direct forms also stored
+  // 'none' on failure and omitted liveBrowser even for a running app.
+  const failed = det?.runtimeFailed ?? (det?.mode === 'none' && det.directAccess);
+  const nothingRunnable = det?.mode === 'none' && !failed;
+  const direct = (det?.directChosen ?? det?.directAccess ?? false) && !nothingRunnable;
+  const view = useBrowserView(
+    direct,
+    !!det?.liveBrowser?.available || !!failed || (direct && det?.mode !== 'host'),
+  );
 
   return (
     <div className="flex flex-col gap-3">
@@ -393,17 +422,18 @@ function RunAppReadyPanels({
           </p>
         </div>
       )}
-      {showVnc && (
+      {view === 'vnc' && (
         <BrowserVncPanel
           taskId={taskId}
           title="In-app browser (VNC)"
           autoCollapse={autoCollapse}
           persistId={`${step.id}-vnc`}
-          appUrl={det?.liveBrowser?.appUrl}
-          mailpitUrl={det?.liveBrowser?.mailpitUrl}
+          appUrl={direct ? null : (det?.liveBrowser?.appUrl ?? det?.appUrl)}
+          mailpitUrl={direct ? null : det?.liveBrowser?.mailpitUrl}
+          mailpitAvailable={!!det?.liveBrowser?.mailpitUrl}
         />
       )}
-      {showDirect && (
+      {view === 'direct' && (
         <BrowserDirectPanel
           taskId={taskId}
           title="Open in your own browser"

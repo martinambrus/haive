@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 const m = vi.hoisted(() => ({
   resolveBrowserRuntime: vi.fn(),
   loadPreviousStepOutput: vi.fn(),
-  resolveTaskDirectAccess: vi.fn(),
+  resolveTaskBrowserView: vi.fn(),
   isStepGuidanceEnabled: vi.fn(),
   resolveSpecView: vi.fn(),
   collectImplementationFiles: vi.fn(),
@@ -32,7 +32,7 @@ vi.mock('../onboarding/_helpers.js', async (importOriginal) => ({
 }));
 vi.mock('../../../sandbox/_browser-access.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/_browser-access.js')>()),
-  resolveTaskDirectAccess: m.resolveTaskDirectAccess,
+  resolveTaskBrowserView: m.resolveTaskBrowserView,
 }));
 vi.mock('../../guidance-context.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../guidance-context.js')>()),
@@ -367,7 +367,9 @@ describe('08a live browser bring-up in detect', () => {
       workspace: '/repos/u/r',
     });
     m.loadPreviousStepOutput.mockReset().mockResolvedValue(null);
-    m.resolveTaskDirectAccess.mockReset().mockResolvedValue(false);
+    m.resolveTaskBrowserView
+      .mockReset()
+      .mockResolvedValue({ directChosen: false, directAccess: false });
     m.isStepGuidanceEnabled.mockReset().mockResolvedValue(false);
     m.resolveSpecView
       .mockReset()
@@ -380,6 +382,10 @@ describe('08a live browser bring-up in detect', () => {
     warn.mockClear();
   });
 
+  it('retains the 01d choice when direct access is off at detect', async () => {
+    m.resolveTaskBrowserView.mockResolvedValueOnce({ directChosen: true, directAccess: false });
+    expect(await detect()).toMatchObject({ directChosen: true, directAccess: false });
+  });
   it.each([
     ['https://app.ddev.site:51111', ''],
     ['https://app.ddev.site:51111/orders?x=1#latest', '/orders?x=1#latest'],
@@ -733,7 +739,9 @@ describe('08a re-test after a fix pass', () => {
         return null;
       });
     m.resolveBrowserRuntime.mockReset();
-    m.resolveTaskDirectAccess.mockReset().mockResolvedValue(false);
+    m.resolveTaskBrowserView
+      .mockReset()
+      .mockResolvedValue({ directChosen: false, directAccess: false });
     m.isStepGuidanceEnabled.mockReset().mockResolvedValue(false);
     m.resolveSpecView
       .mockReset()

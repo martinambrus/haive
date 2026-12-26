@@ -216,6 +216,27 @@ async function mountFaked(maxWaitMs?: number): Promise<Renderer> {
   return view;
 }
 
+it('copying the same URL renews the copied indicator and unmount cancels it', async () => {
+  answers = [link('http://localhost:1111')];
+  vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } });
+  const v = await mountFaked();
+  fire.click(buttons(v.tree(), 'copy')[0]!);
+  await advance(v, 500);
+  expect(buttons(v.tree(), 'copied')).toHaveLength(1);
+
+  fire.click(buttons(v.tree(), 'copied')[0]!);
+  await advance(v, 1499);
+  expect.soft(buttons(v.tree(), 'copied')).toHaveLength(1);
+  await advance(v, 1);
+  expect(buttons(v.tree(), 'copied')).toHaveLength(0);
+
+  fire.click(buttons(v.tree(), 'copy')[0]!);
+  await advance(v, 0);
+  shown = false;
+  v.draw();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 /** Fake time in retry-sized steps, redrawn after each one. */
 async function wait(v: Renderer, ms: number) {
   for (let t = 0; t < ms; t += 3000) await advance(v, 3000);

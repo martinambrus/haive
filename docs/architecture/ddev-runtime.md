@@ -22,7 +22,7 @@ ordinary Stop keeps its imported database as before.
 **The status line of a start.** Haive's own phase lines (saving, recreating) lead the line
 and DDEV's output follows them. The Browser tab's ensure job publishes that line as BullMQ job
 progress, read by `GET /tasks/:id/runtime-progress`, since no step owns it. A caller that joins a
-boot another one started receives no lines.
+boot another one started publishes only an elapsed-time heartbeat.
 
 **The access panels are told when no URL can come.** `POST /tasks/:id/access-urls` answers
 `unavailable: 'not-published'` without an ensure job for a task whose `direct_access` is false
@@ -33,7 +33,8 @@ answer, not a slow one: BullMQ hands the api a failed job and an expired wait on
 strings, so the worker completes the job with `bootFailure` (as the rebuild does with
 `rebuildFailure`) and `access-urls`, `db-access` and `open-mailpit` answer
 `unavailable: 'boot-failed'` with a short reason, one line with no absolute path or credential: a `bootSummary` the thrower chose
-(DDEV's last line), else an exec error's stderr, never its command line, else the message. An
+(DDEV's last line or a pre-flight guard's cause and short fix), else an exec error's
+stderr, never its command line, else the message. An
 error that says "not now" (a checkout that is not ready, the config store or Redis being down, a
 `retryable` runner probe, a DDEV lock an earlier operation still holds, a database error, a Stop)
 still fails the job, which answers `pending`. Any other empty answer means try again. Both panels share one wait (`useTaskAccess`): they give up after 8 retries with no
@@ -42,8 +43,11 @@ line is read when the retry is due, so a failed job's line has cleared by then. 
 wait: the browser panel keeps its reason under the mail catcher line until the next click or a new
 connection.
 
-**A desktop that fails to start does not hide the links.** The ensure job logs it and still
-answers the URLs and the database endpoint, with `ok: false`, so the VNC bridge refuses as before.
+**Only a VNC ensure starts the desktop.** The bridge requests it on `ensure-<taskId>`.
+The URL and database panels join a waiting or active VNC job. Otherwise they share
+`ensure-access-<taskId>` and skip the desktop, as does rebuild recovery.
+The progress route checks both panel job IDs and prefers live DDEV output or app-runner
+install and launch updates over a joiner's heartbeat. A desktop failure still leaves the links available and answers `ok: false`.
 
 **A changed browser choice must reconcile the runner's immutable published ports.**
 An existing VNC runner cannot gain direct browser ports by changing `tasks.direct_access`.
@@ -287,7 +291,7 @@ document's text alone. A
 quoted value holding ` #` is handed on whole and refused rather than read as the text before it.
 `ddevConfigUnreadable` names what the reader does not model: a first document `yaml` refuses or that is not a map, a key tagged other than `!` or `!!str` (a `!!binary` key decodes to another name in yaml.v3), and a tag other than `!!str`, `!!null` or `!` on `php_version`, `database.type` or `database.version`. When the `.ddev/` hash changed and it gives a reason, 07c plans `unsupported` with that reason instead of a restart.
 
-The DDEV project's Mailpit is surfaced at every step that already shows the running app (08a, Gate 2, `99-run-app-ready`), and the URL is always what `ddev describe -j` REPORTS (`parseDdevMailpitUrls`), never one we compose. That is what makes a single string right in both viewing modes: the headed browser runs INSIDE the runner and dials the same `*.ddev.site` name the host does, so the VNC half needs nothing published — MEASURED, `curl http://<project>.ddev.site:8025` from inside a runner answers 200. The host half publishes slots 3/4 at runner create (the DB-port argument: `01c` boots before the browser choice is known) and pins `ddev config global --mailpit-{http,https}-port` to the same numbers, in the exec that already sets `--router-*-port`; global config is per-runner, so no repo file is touched and nothing lands in review scope. NOTHING gets a `localhost` twin: the runner's whole traefik config carries one rule, `HostRegexp(^<project>\.ddev\.site$)`, with no catch-all, so `Host: localhost` is answered 404 on every entrypoint while `Host: <project>.ddev.site:9999` answers 200 — the router strips the port and matches the NAME (all MEASURED), and nothing here registers `additional_hostnames`. The app had carried such an entry since `83897d67` without it ever routing; it was removed rather than fixed, since the two `*.ddev.site` URLs already cover the case. `kind: 'localhost'` stays correct for `appRunnerAccessUrls`, whose port is published straight off the container with no router in front. Routing itself survives a port mismatch (the router strips the port before matching, MEASURED at 200 on a deliberately wrong one); the pin exists so the printed URL is right, and `decideMailpitHostUrls` drops a host link whose reported port disagrees with the published one, since a project's own `.ddev/config.yaml` OVERRIDES the global pin. The in-app "Open Mailpit" button is its own `runtime-ensure` job name, NOT a field on ENSURE — every ENSURE enqueue shares `jobId: ensure-<taskId>` and BullMQ coalesces on it, dropping a second payload silently — and it carries no URL, which the worker resolves itself so the route cannot aim that browser anywhere else. It navigates to the http URL: the runner's Chromium keeps a trust store separate from the system one curl uses, and an interstitial would land the user on a warning page instead of their mailbox.
+The DDEV project's Mailpit is surfaced at every step that already shows the running app (08a, Gate 2, `99-run-app-ready`), and the URL is always what `ddev describe -j` REPORTS (`parseDdevMailpitUrls`), never one we compose. That is what makes a single string right in both viewing modes: the headed browser runs INSIDE the runner and dials the same `*.ddev.site` name the host does, so the VNC half needs nothing published — MEASURED, `curl http://<project>.ddev.site:8025` from inside a runner answers 200. The host half publishes slots 3/4 at runner create (the DB-port argument: `01c` boots before the browser choice is known) and pins `ddev config global --mailpit-{http,https}-port` to the same numbers, in the exec that already sets `--router-*-port`; global config is per-runner, so no repo file is touched and nothing lands in review scope. NOTHING gets a `localhost` twin: the runner's whole traefik config carries one rule, `HostRegexp(^<project>\.ddev\.site$)`, with no catch-all, so `Host: localhost` is answered 404 on every entrypoint while `Host: <project>.ddev.site:9999` answers 200 — the router strips the port and matches the NAME (all MEASURED), and nothing here registers `additional_hostnames`. The app had carried such an entry since `83897d67` without it ever routing; it was removed rather than fixed, since the two `*.ddev.site` URLs already cover the case. `kind: 'localhost'` stays correct for `appRunnerAccessUrls`, whose port is published straight off the container with no router in front. Routing itself survives a port mismatch (the router strips the port before matching, MEASURED at 200 on a deliberately wrong one); the pin exists so the printed URL is right, and `decideMailpitHostUrls` drops a host link whose reported port disagrees with the published one, since a project's own `.ddev/config.yaml` OVERRIDES the global pin. The in-app "Open Mailpit" button is its own `runtime-ensure` job name, NOT a field on ENSURE — BullMQ coalesces requests with the same job ID, dropping a second payload silently — and it carries no URL, which the worker resolves itself so the route cannot aim that browser anywhere else. It navigates to the http URL: the runner's Chromium keeps a trust store separate from the system one curl uses, and an interstitial would land the user on a warning page instead of their mailbox.
 
 ## Separate database restoration
 

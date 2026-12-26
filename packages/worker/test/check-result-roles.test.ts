@@ -18,7 +18,7 @@ vi.mock('../src/step-engine/workspace-probe.js', async (original) => ({
 }));
 vi.mock('../src/sandbox/_browser-access.js', async (original) => ({
   ...(await original<object>()),
-  resolveTaskDirectAccess: async () => false,
+  resolveTaskBrowserView: async () => ({ directChosen: false, directAccess: false }),
 }));
 vi.mock('../src/step-engine/steps/workflow/_screenshots.js', async (original) => ({
   ...(await original<object>()),

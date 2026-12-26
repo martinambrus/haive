@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 
+import * as helpers from '../onboarding/_helpers.js';
+
 const m = vi.hoisted(() => ({
   ensureAppServing: vi.fn(),
   recordLedgerEntry: vi.fn(),
@@ -703,6 +705,16 @@ describe('phase4ValidateStep browser bring-up', () => {
   beforeEach(() => {
     m.ensureAppServing.mockReset();
     warn.mockClear();
+    const previous = vi.spyOn(helpers, 'loadPreviousStepOutput').mockResolvedValue(null);
+    return () => previous.mockRestore();
+  });
+
+  it('leaves the desktop down when 08a skipped browser testing', async () => {
+    vi.mocked(helpers.loadPreviousStepOutput).mockImplementation(async (_db, _id, step) =>
+      step === '08a-browser-setup' ? ({ output: { mode: 'skip' } } as never) : null,
+    );
+    await prepare();
+    expect(m.ensureAppServing).not.toHaveBeenCalled();
   });
 
   it('cannot boot from a saved browser flag when this pass took no slot', async () => {

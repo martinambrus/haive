@@ -51,12 +51,13 @@ vi.mock('../env-replicate/_shared.js', async (original) => ({
 import { appBootStep } from './01a-app-boot.js';
 import { ensureAppServing } from './_app-runtime.js';
 
+const emitProgress = vi.fn(async () => {});
 const ctx = {
   db: {} as never,
   taskId: 'task-1',
   repoPath: '/nonexistent',
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-  emitProgress: vi.fn(async () => {}),
+  emitProgress,
   throwIfCancelled: () => {},
 } as never;
 
@@ -121,6 +122,17 @@ describe('the dependencies of a replaced app runner', () => {
     await serve();
 
     expect(h.state.ran).toEqual(['install', 'boot', 'install', 'boot']);
+  });
+
+  it('marks the static line as a heartbeat so a joining job cannot hide the install', async () => {
+    emitProgress.mockClear();
+    await serve(2);
+    expect(emitProgress.mock.calls).toEqual([
+      ['Ensuring the app-runner is up…', 'heartbeat'],
+      ['Ensuring the app-runner is up…', 'heartbeat'],
+      ['Installing dependencies in the runner…'],
+      ['Relaunching the app inside the runner…'],
+    ]);
   });
 
   it('are installed once when two callers find the app down together', async () => {

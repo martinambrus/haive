@@ -9,7 +9,7 @@ const m = vi.hoisted(() => ({
   loadPlanImpactContext: vi.fn(),
   isStepGuidanceEnabled: vi.fn(),
   resolveBrowserRuntime: vi.fn(),
-  resolveTaskDirectAccess: vi.fn(),
+  resolveTaskBrowserView: vi.fn(),
   ensureAppServing: vi.fn(),
   ensureScreenshotsDir: vi.fn(),
 }));
@@ -53,7 +53,7 @@ vi.mock('./_browser-runtime.js', async (importOriginal) => ({
 }));
 vi.mock('../../../sandbox/_browser-access.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/_browser-access.js')>()),
-  resolveTaskDirectAccess: m.resolveTaskDirectAccess,
+  resolveTaskBrowserView: m.resolveTaskBrowserView,
 }));
 vi.mock('./_app-runtime.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_app-runtime.js')>()),
@@ -242,7 +242,7 @@ describe.each(STEPS)('%s: the task brief when a replayed payload has no spec', (
     m.loadPlanImpactContext.mockResolvedValue(null);
     m.loadAppBootOutput.mockResolvedValue(null);
     m.isStepGuidanceEnabled.mockResolvedValue(false);
-    m.resolveTaskDirectAccess.mockResolvedValue(false);
+    m.resolveTaskBrowserView.mockResolvedValue({ directChosen: false, directAccess: false });
     m.ensureAppServing.mockResolvedValue({ mode: 'none', url: null });
     m.ensureScreenshotsDir.mockResolvedValue(undefined);
     m.resolveBrowserRuntime.mockResolvedValue({

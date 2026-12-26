@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const m = vi.hoisted(() => ({
   loadPreviousStepOutput: vi.fn(),
   ensureAppServing: vi.fn(),
+  resolveTaskDirectAccess: vi.fn(),
+  desktop: vi.fn(),
+  navigate: vi.fn(),
   gitWorkspaceStatus: vi.fn(),
   gitRun: vi.fn(),
   detectOrigin: vi.fn(),
@@ -26,9 +29,19 @@ vi.mock('../../../repo/git-push.js', async (importOriginal) => ({
   detectOrigin: m.detectOrigin,
 }));
 
+vi.mock('../../../sandbox/_browser-access.js', () => ({
+  resolveTaskDirectAccess: m.resolveTaskDirectAccess,
+}));
+vi.mock('../../../sandbox/app-runner.js', async (original) => ({
+  ...(await original<typeof import('../../../sandbox/app-runner.js')>()),
+  startBrowserDesktop: m.desktop,
+  appRunnerExec: m.navigate,
+}));
 vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/ddev-runner.js')>()),
-  ddevMailpitUrls: async () => null,
+  ddevMailpitUrls: async () => ({ http: 'http://mail.local' }),
+  startBrowserDesktop: m.desktop,
+  runnerExec: m.navigate,
 }));
 
 vi.mock('../../../repo/git-preview.js', async (original) => ({
@@ -201,6 +214,9 @@ describe('run-app ready gate runtime bring-up', () => {
 // the live one.
 describe('run-app ready gate app address', () => {
   beforeEach(() => {
+    m.resolveTaskDirectAccess.mockReset().mockResolvedValue(true);
+    m.desktop.mockClear();
+    m.navigate.mockClear();
     m.loadPreviousStepOutput
       .mockReset()
       .mockImplementation(async (_db, _taskId, stepId) =>
@@ -212,18 +228,62 @@ describe('run-app ready gate app address', () => {
     m.detectOrigin.mockReset().mockResolvedValue(false);
   });
 
+  it('distinguishes an unsuccessful ensure from a project with no runtime', async () => {
+    m.ensureAppServing.mockRejectedValueOnce(new Error('boot failed'));
+    const failed = await detect();
+    expect(failed).toMatchObject({ mode: 'none', directAccess: true, runtimeFailed: true });
+    const description = runAppReadyStep.form!(ctx, failed)!.description;
+    expect(description).toContain('The app runtime failed to start.');
+    expect(description).not.toContain('is starting');
+    expect(description).not.toContain('No runnable runtime');
+    m.ensureAppServing.mockResolvedValueOnce({ mode: 'none', url: null });
+    const empty = await detect();
+    expect(empty).toMatchObject({ mode: 'none', runtimeFailed: false });
+    expect(runAppReadyStep.form!(ctx, empty)!.description).toContain('No runnable runtime');
+  });
+
+  it.each(['ddev', 'app-runner'])(
+    'opens %s in VNC when direct access was switched off after 98',
+    async (mode) => {
+      m.resolveTaskDirectAccess.mockResolvedValue(false);
+      const url = 'http://app.local';
+      m.ensureAppServing.mockResolvedValue({ mode, url, handle: {} });
+
+      expect(await detect()).toMatchObject({
+        directChosen: true,
+        directAccess: false,
+        liveBrowser: { available: true, appUrl: url },
+      });
+      expect(m.resolveTaskDirectAccess).toHaveBeenCalledWith('task-1');
+      expect(m.desktop).toHaveBeenCalledOnce();
+      expect(m.navigate).toHaveBeenCalledWith({}, expect.stringContaining(url), expect.anything());
+    },
+  );
+
   it.each([
     ['DDEV with nothing published', 'ddev', 'https://fixture.ddev.site'],
     ['DDEV on published router ports', 'ddev', 'https://fixture.ddev.site:51234'],
     ['the app-runner', 'app-runner', 'http://localhost:3000'],
-  ])('keeps no address of %s in the stored form', async (_label, mode, url) => {
-    m.ensureAppServing.mockResolvedValue({ mode, url, handle: {} });
+  ])(
+    'keeps the %s address in panel metadata and out of the stored form',
+    async (_label, mode, url) => {
+      m.ensureAppServing.mockResolvedValue({ mode, url, handle: {} });
 
-    const detected = await detect();
+      const detected = await detect();
 
-    expect(detected).toMatchObject({ appUrl: url, directAccess: true });
-    const form = runAppReadyStep.form!(ctx, detected)!;
-    expect(form.description).toContain('The app is running.');
-    expect(form.description).not.toContain('://');
-  });
+      expect(detected).toMatchObject({
+        appUrl: url,
+        directAccess: true,
+        liveBrowser: {
+          available: true,
+          appUrl: url,
+          mailpitUrl: mode === 'ddev' ? 'http://mail.local' : null,
+        },
+      });
+      expect(m.desktop).not.toHaveBeenCalled();
+      const form = runAppReadyStep.form!(ctx, detected)!;
+      expect(form.description).toContain('The app is running.');
+      expect(form.description).not.toContain('://');
+    },
+  );
 });
