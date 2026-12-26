@@ -114,7 +114,9 @@ export class CheckoutSessionsBusyError extends Error {
     cause?: unknown,
   ) {
     super(
-      `Checkout rebuild blocked (${reason}): interactive sessions could not be stopped and verified. Nothing was moved.`,
+      reason === 'ddev_restore_owed'
+        ? 'Checkout rebuild blocked. A DDEV database awaiting restore may hold unsaved work. No container was stopped and nothing was moved.'
+        : `Checkout rebuild blocked (${reason}): interactive sessions could not be stopped and verified. Nothing was moved.`,
       { cause },
     );
     this.name = 'CheckoutSessionsBusyError';
@@ -231,16 +233,19 @@ export async function stopCheckoutContainers(
         )
       )
         throw new CheckoutSessionsBusyError('foreign_container');
+      // A protected runner blocks the whole move. Check all of them before stopping any session.
       for (const info of candidates) {
         const taskId = info.Labels['haive.task.id'];
         if (info.Labels['haive.ddev'] === '1' && taskId) {
           // The runner module itself enters this checkout barrier on every boot.
           const { ddevHoldsUnrestoredWork } = await import('../sandbox/ddev-runner.js');
           check();
-          if (await ddevHoldsUnrestoredWork(info.Id, taskId, db))
-            throw new CheckoutSessionsBusyError('container_remains');
+          const protectedDatabase = await ddevHoldsUnrestoredWork(info.Id, taskId, db);
           check();
+          if (protectedDatabase) throw new CheckoutSessionsBusyError('ddev_restore_owed');
         }
+      }
+      for (const info of candidates) {
         const container = docker.getContainer(info.Id);
         await container.stop({ t: 10 }).catch((error: unknown) => {
           const code = (error as { statusCode?: number })?.statusCode;

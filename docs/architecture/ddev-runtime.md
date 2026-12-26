@@ -426,7 +426,12 @@ timed out. The restore remains owed for the next cold boot if it never finished.
 
 Checkout identity repair and checkout replacement check the database before stopping the
 container, while it can still answer. A refusal keeps the mount in place and blocks the
-checkout move. Retirement also checks the actual runner ID, even when its workspace or
+checkout move. Interactive replacement checks every candidate before stopping any
+container. It reports `ddev_restore_owed` and releases the preparation in `error` so
+the user can repair the checkout and retry. Automatic retries would leave it `cloning`
+for up to 30 minutes. Neither state admits **Rebuild DDEV**, which requires a ready
+checkout. Cancel remains available if the user chooses to discard the task's database.
+Retirement also checks the actual runner ID, even when its workspace or
 nested daemon prevented a snapshot.
 
 The runtime reaper checks DDEV runners inside the activity fence, including exited

@@ -534,7 +534,7 @@ describe('suspension phase deadlines', () => {
   });
 });
 
-it('refuses checkout replacement before stopping a DDEV runner owed a restore', async () => {
+it('refuses checkout replacement before stopping any container when DDEV is owed a restore', async () => {
   const h = fixture();
   h.fake.insert(schema.taskEvents, {
     taskId: '00000000-0000-4000-8000-000000000001',
@@ -543,7 +543,9 @@ it('refuses checkout replacement before stopping a DDEV runner owed a restore', 
   });
   await expect(
     stopCheckoutContainers(h.db, '00000000-0000-4000-8000-000000000002', h.docker as never),
-  ).rejects.toMatchObject({ reason: 'container_remains' });
-  expect(h.stop.mock.calls.map(([id]) => id)).not.toContain('runtime');
+  ).rejects.toMatchObject({ reason: 'ddev_restore_owed' });
+  expect(checkoutSessionCanRetry('ddev_restore_owed', 100, 101)).toBe(false);
+  expect(h.stop).not.toHaveBeenCalled();
+  expect(h.remove).not.toHaveBeenCalled();
   expect(h.live.has('runtime')).toBe(true);
 });

@@ -529,6 +529,12 @@ export function checkoutPreparationBanner(repo: {
 }): { text: string; waiting: boolean } | null {
   if (!repo.checkoutSessionReason || (repo.status !== 'cloning' && repo.status !== 'error'))
     return null;
+  if (repo.checkoutSessionReason === 'ddev_restore_owed') {
+    return {
+      waiting: false,
+      text: 'The checkout stayed in place and all containers were kept. A DDEV database awaiting restore may contain unsaved work. Repair the checkout in place and retry. Rebuild DDEV requires a ready checkout and discards changes since the snapshot. Cancel the task only if you want to discard its database.',
+    };
+  }
   const reasons: Record<string, string> = {
     draining: 'Waiting for Terminal, Editor and runtime opens to finish before stopping sessions.',
     foreign_container:

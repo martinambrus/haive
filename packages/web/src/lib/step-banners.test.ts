@@ -850,6 +850,16 @@ describe('rejectedReplyBanner', () => {
 });
 
 describe('repository checkout suspension reasons', () => {
+  it('explains how to resolve a protected DDEV database without manual container removal', () => {
+    const banner = checkoutPreparationBanner({
+      status: 'error',
+      checkoutSessionReason: 'ddev_restore_owed',
+    });
+    expect(banner?.waiting).toBe(false);
+    expect(banner?.text).toContain('Rebuild DDEV');
+    expect(banner?.text).toContain('ready');
+    expect(banner?.text).not.toMatch(/remove|delete|after removal/i);
+  });
   it.each([
     'draining',
     'docker_unknown',
