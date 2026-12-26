@@ -1,6 +1,7 @@
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { StepContext } from '../../step-definition.js';
+import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 import { loadAppBootOutput, resolveDdevWorkspace } from './_task-meta.js';
 import { ddevUrlFromConfigText } from '../_ddev-config.js';
@@ -35,6 +36,13 @@ export interface BrowserRuntimeInfo {
 function ddevConfigRef(workspace: string): { anchor: string; rel: string } {
   const { anchor, prefix } = workspaceAnchor(workspace);
   return { anchor, rel: `${prefix}.ddev/config.yaml` };
+}
+
+// As at Gate 2, only an explicit skip opts out. Earlier rounds and paths
+// without a browser setup step can still use the shared desktop.
+export async function browserTestingSkipped(ctx: StepContext): Promise<boolean> {
+  const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '08a-browser-setup');
+  return (setup?.output as { mode?: string } | null)?.mode === 'skip';
 }
 
 export async function resolveBrowserRuntime(ctx: StepContext): Promise<BrowserRuntimeInfo> {

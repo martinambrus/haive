@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 
 const browser = vi.hoisted(() => ({
   template: vi.fn(),
+  setup: vi.fn(),
   ensure: vi.fn(),
   ddev: vi.fn(),
   app: vi.fn(),
@@ -25,7 +26,9 @@ vi.mock('../../../sandbox/app-runner.js', async (original) => ({
 
 vi.mock('../onboarding/_helpers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../onboarding/_helpers.js')>()),
-  loadPreviousStepOutput: vi.fn(async () => ({ output: { worktreePath: '/wt' } })),
+  loadPreviousStepOutput: vi.fn(async (_db, _task, step) =>
+    step === '08a-browser-setup' ? browser.setup() : { output: { worktreePath: '/wt' } },
+  ),
 }));
 vi.mock('./_spec-artifact.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_spec-artifact.js')>()),
@@ -114,6 +117,26 @@ describe('08d shared browser', () => {
     await prepare();
     expect(start).toHaveBeenCalledWith(handle);
     expect(adversarialQaStep.needsRuntime).toBe('if-serving');
+  });
+
+  it('honours the 08a skip for adversaries and verifiers', async () => {
+    browser.ensure.mockClear();
+    browser.template.mockResolvedValueOnce(enabled);
+    browser.setup.mockResolvedValue({ output: { mode: 'skip' } });
+    try {
+      await prepare();
+      expect(browser.ensure).not.toHaveBeenCalled();
+      const detected = {
+        ...BASE_DETECT,
+        browserTesting: true,
+        verifyLensCount: 1,
+        verifyEnabled: true,
+      };
+      await expect(apply(detected, [adversary()])).rejects.toBeInstanceOf(MiningWaveError);
+      expect(browser.ensure).not.toHaveBeenCalled();
+    } finally {
+      browser.setup.mockReset();
+    }
   });
 
   it('skips browser bring-up without browser testing', async () => {

@@ -49,6 +49,7 @@ import {
   type ImplementationFileSet,
 } from './_impl-changes.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
+import { browserTestingSkipped } from './_browser-runtime.js';
 import { ensureAppServing } from './_app-runtime.js';
 import { startBrowserDesktop } from '../../../sandbox/ddev-runner.js';
 import { startBrowserDesktop as startAppBrowserDesktop } from '../../../sandbox/app-runner.js';
@@ -932,6 +933,7 @@ export function buildAdversaryPrompt(a: AdversaryDef, d: AdversarialDetect): str
 async function restoreQaDesktop(ctx: StepContext, detected: AdversarialDetect): Promise<void> {
   if (!detected.browserTesting) return;
   try {
+    if (await browserTestingSkipped(ctx)) return;
     const runtime = await ensureAppServing(ctx);
     if (runtime.mode === 'ddev') await startBrowserDesktop(runtime.handle);
     else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);
