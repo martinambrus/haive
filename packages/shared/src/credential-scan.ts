@@ -280,6 +280,30 @@ export function scanTextForCredentials(file: string, content: string): Credentia
   return hits;
 }
 
+function privateKeyLines() {
+  let end: string | undefined;
+  return (line: string): boolean => {
+    end ??= PRIVATE_KEY.exec(line)?.[0].replace('-----BEGIN ', '-----END ');
+    if (!end) return false;
+    if (line.includes(end)) end = undefined;
+    return true;
+  };
+}
+
+/** One instance per output stream. A continued Composer command cannot be
+ * recalled from live progress, so withhold it until its final physical line.
+ * Retain only the marker and a flag, never prior output or credential bytes. */
+export function createCredentialLineRedactor() {
+  const inKey = privateKeyLines();
+  let continuing = false;
+  return (line: string): string => {
+    const composer = continuing || (continues(line) && new RegExp(COMPOSER).test(line));
+    continuing = composer && continues(line);
+    if (inKey(line) || composer) return CREDENTIAL_WITHHELD;
+    return redactCredentialText(line);
+  };
+}
+
 /** Matches are line locations, so withhold each nominated line, preserving other
  * bytes and line endings. A private-key marker also withholds its multiline body
  * through the corresponding end marker (or EOF for an unfinished key). */
@@ -287,21 +311,15 @@ export const CREDENTIAL_WITHHELD = 'content withheld by secret policy.';
 export function redactCredentialText(content: string): string {
   // Discovery skips binary text. Evidence sinks must never retain its unscanned bytes.
   if (content.includes('\0')) return CREDENTIAL_WITHHELD;
-  const lines = new Map<number, CredentialCandidate['kind']>();
-  visitCredentials(content, (line, kind) => lines.set(line, kind));
+  const lines = new Set<number>();
+  visitCredentials(content, (line) => lines.add(line));
   if (!lines.size) return content;
   let line = 0;
-  let privateKeyEnd: string | undefined;
+  const inKey = privateKeyLines();
   return content.replace(/[^\n]*(?:\n|$)/g, (text) => {
     if (!text) return text;
-    const kind = lines.get(++line);
-    if (kind === 'private key' && !privateKeyEnd) {
-      const start = text.indexOf('-----BEGIN ');
-      const end = text.indexOf('PRIVATE KEY-----', start) + 'PRIVATE KEY-----'.length;
-      privateKeyEnd = text.slice(start, end).replace('-----BEGIN ', '-----END ');
-    }
-    if (!kind && !privateKeyEnd) return text;
-    if (privateKeyEnd && text.includes(privateKeyEnd)) privateKeyEnd = undefined;
+    line++;
+    if (!inKey(text) && !lines.has(line)) return text;
     const ending = text.endsWith('\r\n') ? '\r\n' : text.endsWith('\n') ? '\n' : '';
     return CREDENTIAL_WITHHELD + ending;
   });

@@ -1,4 +1,4 @@
-import { redactCredentialText } from '@haive/shared/credential-scan';
+import { createCredentialLineRedactor, redactCredentialText } from '@haive/shared/credential-scan';
 import path from 'node:path';
 import { isPathContainmentError, readTextNoFollow } from '@haive/shared/fs-safe';
 import { splitRepoSubpath, workspaceAnchor } from '../../../repo/worktree-paths.js';
@@ -393,7 +393,8 @@ export async function withDdevProgress<T>(
   opts: { initialLine?: string } = {},
 ): Promise<T> {
   const startedAt = Date.now();
-  let lastLine = progressText(opts.initialLine ?? '');
+  const redactLine = createCredentialLineRedactor();
+  let lastLine = redactLine(stripAnsi(opts.initialLine ?? '').trim());
   // A migration label can include the command itself.
   let headline = progressText(label);
   let hasOutput = false;
@@ -408,7 +409,7 @@ export async function withDdevProgress<T>(
   try {
     return await run(
       (line) => {
-        const clean = progressText(line);
+        const clean = redactLine(stripAnsi(line).trim());
         if (clean) {
           hasOutput = true;
           lastLine = clean.slice(0, 140);

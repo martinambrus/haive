@@ -152,6 +152,44 @@ describe('ensureDdevWithProgress', () => {
     );
   });
 
+  it('withholds streamed private keys until the matching end marker', async () => {
+    vi.useFakeTimers();
+    try {
+      const emitProgress = vi.fn(async () => {});
+      const label = ['RSA', 'PRIVATE', 'KEY-----'].join(' ');
+      await withDdevProgress({ emitProgress }, 'Starting', async (onLine) => {
+        onLine('\x1b[31m-----BEGIN ' + label + '\x1b[0m');
+        onLine('-----END PRIVATE KEY-----');
+        onLine(randomBytes(48).toString('base64'));
+        await vi.advanceTimersByTimeAsync(2500);
+        onLine('-----END ' + label);
+        onLine('ready');
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(emitProgress.mock.calls).toEqual([
+        ['Starting 3s — ' + CREDENTIAL_WITHHELD],
+        ['Starting 5s — ready'],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('withholds streamed continuations of a Composer command', async () => {
+    vi.useFakeTimers();
+    try {
+      const emitProgress = vi.fn(async () => {});
+      await withDdevProgress({ emitProgress }, 'Installing', async (onLine) => {
+        onLine('composer -n config bearer.repo.test \\');
+        onLine(randomBytes(24).toString('hex'));
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(emitProgress.mock.calls).toEqual([['Installing 3s — ' + CREDENTIAL_WITHHELD]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps DDEV progress live after a huge cursor-forward count', async () => {
     vi.useFakeTimers();
     try {

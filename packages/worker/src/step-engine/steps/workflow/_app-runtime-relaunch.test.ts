@@ -17,6 +17,9 @@ const h = vi.hoisted(() => {
     const command = args.at(-1)!;
     const out = (stdout: string) => ({ stdout, stderr: '' });
     if (args[0] === 'ps') return out('running|app-id|task-1');
+    if (command === 'start-browser-desktop.sh') {
+      throw Object.assign(new Error('exit 1'), { code: 1, stderr: state.log });
+    }
     if (command.startsWith('curl')) return out(state.up ? 'HAIVE_UP\n' : '');
     if (command.startsWith('test -f')) return out(state.installed ? 'HAIVE_INSTALLED\n' : '');
     if (command.startsWith('touch ')) {
@@ -72,7 +75,7 @@ vi.mock('../env-replicate/_shared.js', async (original) => ({
   getTaskEnvTemplate: async () => ({ status: 'ready', imageTag: 'img:tag' }),
 }));
 
-import { launchAppInRunner } from '../../../sandbox/app-runner.js';
+import { launchAppInRunner, startBrowserDesktop } from '../../../sandbox/app-runner.js';
 import { appBootStep } from './01a-app-boot.js';
 import { AppDidNotAnswerError, ensureAppServing } from './_app-runtime.js';
 
@@ -173,6 +176,19 @@ it('keeps a failed launch command diagnosis even without an app log', async () =
     { timeoutMs: 0 },
   );
   expect((await launch).logTail).toBe('cannot start shell\n' + CREDENTIAL_WITHHELD);
+});
+
+it('redacts desktop startup errors before shortening them', async () => {
+  const secret = randomBytes(24).toString('hex');
+  h.state.log = 'TOKEN="' + secret.repeat(22) + '"\nno display';
+  const failure = await startBrowserDesktop({
+    taskId: 'task-1',
+    container: 'haive-app-task',
+    projectDir: '/repos/u/r',
+  }).catch((err: Error) => err.message);
+  expect(
+    failure === 'browser desktop failed to start: ' + CREDENTIAL_WITHHELD + '\nno display',
+  ).toBe(true);
 });
 
 it('discards partial app log reads', async () => {
