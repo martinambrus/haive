@@ -1,3 +1,4 @@
+import { CODEX_MCP_PRELUDE_FAILED } from '../../sandbox/codex-mcp.js';
 import { superviseInvocation } from './invocation-evidence.js';
 import { logger } from '@haive/shared/logger';
 import type {
@@ -475,7 +476,9 @@ async function executeKernelBody(
         isCliPreemptionFailure({ errorMessage: result.error ?? null }));
     // A container Docker never started says nothing about codex either — the probe reads that exit
     // the same way — so a daemon hiccup cannot cost the task its steering.
-    const containerNeverStarted = result.exitCode === DOCKER_RUN_FAILED_EXIT;
+    const containerNeverStarted = [DOCKER_RUN_FAILED_EXIT, 97, CODEX_MCP_PRELUDE_FAILED].includes(
+      result.exitCode!,
+    );
     const reported =
       stoppedByHaive || containerNeverStarted ? null : appServer.getTransportFailure();
     // A binary that exits before answering `initialize` says why only on stderr.

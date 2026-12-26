@@ -135,7 +135,7 @@ if [ "$2" = list ]; then echo '[{"name":"inherited"}]'; fi
     encoding: 'utf8',
     env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
   });
-  expect(result.status).toBe(97);
+  expect(result.status).toBe(98);
   expect(result.stdout).not.toContain('MODEL_STARTED');
 });
 
@@ -185,7 +185,7 @@ it.each([false, true])('reports a failed add and only stops required entries (%s
     ],
     { encoding: 'utf8', env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` } },
   );
-  expect(result.status).toBe(required ? 97 : 0);
+  expect(result.status).toBe(required ? 98 : 0);
   expect(result.stderr).toContain('haive-custom');
   expect(result.stderr).toContain('mcp add');
   expect(result.stderr).toContain('7');

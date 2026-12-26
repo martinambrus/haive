@@ -266,6 +266,16 @@ describe('executeCliSpec on codex app-server', () => {
     expect(outcome.errorMessage).toMatch(/125|No such image/);
   });
 
+  it.each([97, 98])('does not retry or blame app-server after prelude exit %s', async (code) => {
+    runInSandbox.mockImplementationOnce(() =>
+      Promise.resolve(sandboxResult(code, '', 'haive: private home preparation failed')),
+    );
+    const outcome = await executeCliSpec(appServerSpec(), defaultDeps, 60_000);
+    expect(runInSandbox).toHaveBeenCalledTimes(1);
+    expect(outcome.codexAppServer?.failure).toBeNull();
+    expect(outcome.exitCode).toBe(code);
+  });
+
   it('reports a failed turn in exec wording, with no transport failure', async () => {
     runInSandbox.mockImplementationOnce(
       handshake((emit, exit) => {
