@@ -1108,6 +1108,7 @@ describe('09_5 on a repository that already has skills (T971)', () => {
   it.each([
     ['prose', 'I could not do this.'],
     ['a cut-off reply', '{ "skills": ['],
+    ['an empty object before a cut-off one', '{ "skills": [] }\n{ "skills": ['],
     ['a skill with no sub-skills', { skills: [{ ...skill('thin'), subSkills: [] }] }],
   ])('still fails on %s', async (_label, reply) => {
     await put('.claude/skills/mine/SKILL.md', MINE);

@@ -449,24 +449,24 @@ export class SkillGenParseError extends Error {
   }
 }
 
-/** True only for a reply that is readable JSON holding an empty `skills` array. */
+/** True only for a reply that is one readable JSON object holding an empty `skills` array. */
 function isEmptySkillsReply(raw: unknown): boolean {
   const source =
     typeof raw === 'object' && raw !== null && 'result' in raw ? raw.result : (raw ?? null);
-  let values: unknown[] = [source];
+  let value: unknown = source;
   if (typeof source === 'string') {
-    values = extractFencedJsonObjects(source).map((slice) => {
-      try {
-        return JSON.parse(slice) as unknown;
-      } catch {
-        return null;
-      }
-    });
+    const slices = extractFencedJsonObjects(source);
+    const only = slices.length === 1 ? slices[0]! : null;
+    // The scan stops at an unfinished object, so one cut off after this one is left in the rest.
+    if (!only || source.slice(source.indexOf(only) + only.length).includes('{')) return false;
+    try {
+      value = JSON.parse(only) as unknown;
+    } catch {
+      return false;
+    }
   }
-  const skills = values
-    .map((value) => (value as { skills?: unknown } | null)?.skills)
-    .filter(Array.isArray);
-  return skills.at(-1)?.length === 0;
+  const skills = (value as { skills?: unknown } | null)?.skills;
+  return Array.isArray(skills) && skills.length === 0;
 }
 
 /** Push every valid SkillEntry found in a parsed JSON value into `out`. Accepts a
