@@ -123,7 +123,7 @@ Verification fence: one short pass, at most three supported cases per candidate,
 
 ### T593 · consumed DB-dump upload rows expire 90 days after their task ended
 
-status: open · kind: fix · found: D1 (#1063) owner decision 2026-11-11 · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:41Z · last: 2026-12-26T12:41Z · (driving with /codex-sonnet) · was: open · kind: fix · found: D1 (#1063) owner decision 2026-11-11 · priority: P3
 
 Owner decision: a consumed `db_uploads` row is deleted once 90 days have passed and every task that names it is completed or cancelled. Today the consumed-row expiry in `worker/src/repo/upload-reaper.ts` (`pin` ~:326-334) keeps the row while ANY task row names it, ended tasks included, so in practice it goes only with its repository.
 
@@ -1627,15 +1627,6 @@ status: open · filed: 2026-12-26T14:10Z by TASKS_02@ACTIVIT21 · found: T986 pa
 2. Minor: boot clears browser RAM surcharges, although the durable runners they belong to survive the restart (`packages/worker/src/index.ts` ~:143-149, `sandbox/cli-container-reaper.ts` ~:74-84). The capacity accounting then under-counts until the runners are retired.
 3. Minor: when claim revisits run out after runner admission refused them, the message still advises restoring the provider (`step-engine/task-claim-continuation.ts` ~:760). It should name the runtime.
 4. Minor: the older coder infrastructure-exhaustion path repeats its diagnosis in the halt text (`step-engine/dag-executor.ts` ~:3920-3925, `step-engine/dag-failure-class.ts` ~:85). PR 1775 fixed the same doubling on the admission path.
-
-### T991 · FNF[agy-auto-compact] · Antigravity auto-compact leftovers from PR 1772
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:05Z · last: 2026-12-26T12:40Z · (in review as PR 1774: items 1-4 fixed, review clean but for two minors, which the session fixed; left PRE-EXISTING and minor, parked by the owner rule on trivial lows: `requestedFromSpec` reads only the spaced `--model` (`model-identity.ts` ~:95-101), and stale agy stream notes at `cli-adapters.md:86` and `model-identity.ts:50`) · was: open · filed: 2026-12-26T12:10Z by TASKS_02@ACTIVIT21 · found: T824 review (PR 1772) · kind: fix bundle · priority: P4
-
-1. Minor, a test gap: nothing pins that the dispatch's model wins over a stored `--model` when the cap is chosen (`packages/worker/test/auto-compact-window.test.ts` ~:396-410 has `cliArgs: null`). Swapping the order at `packages/worker/src/cli-adapters/antigravity.ts` ~:119 keeps the suite green. Fix: add `cliArgs: ['--model', 'gemini']` to that case.
-2. Minor: on agy 1.4.0, which ignores the variable, a run still records `autoCompactWindow`, and the badge divides by `min(W, recorded)`, so "context left" reads low (`auto-compact-usage.ts` ~:34-42, `step-context-usage.ts`). Add one sentence to `docs/architecture/cli-adapters.md` (~:192), or skip recording on agy versions below the lever.
-3. Minor: `packages/worker/test/auto-compact-binary.test.ts` and `cli-adapters.md` ~:204 check the Claude, Codex and Grok lever names in the binaries, but not `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
-4. PRE-EXISTING, minor: the finished-step badge takes its model window from the provider row's `model` column, which agy never receives, not from `cliArgs --model` (`packages/worker/src/step-engine/step-context-usage.ts` ~:99-104, :133). An antigravity row with a smaller model in `cliArgs` is divided by the 1,048,576 fallback, so "context left" is overstated.
 
 ### T990 · FNF[runtime-admission] · Runtime admission leftovers from PR 1771
 
@@ -4677,7 +4668,7 @@ All low unless marked.
 
 ### T993 · FNF[codex-rollback-sweep] · The Codex rollback sweep's failed-listing path has no real test, and its error drops docker's reason
 
-status: open · filed: 2026-12-26T11:44Z by TASKS_01@DESKTOP-IUBG9OP · found: T907 PR B review 7 (#1769) · kind: test · P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:41Z · last: 2026-12-26T12:41Z · (driving with /codex-sonnet) · was: open · filed: 2026-12-26T11:44Z by TASKS_01@DESKTOP-IUBG9OP · found: T907 PR B review 7 (#1769) · kind: test · P3
 
 1. `packages/worker/test/codex-rollback-mirror.test.ts:6-16` mocks the whole docker runner, so the line that turns a failed `docker volume ls` into a rejection (`docker-runner.ts:811-812`, `volumeList`) never runs there, and no other worker test asserts it. If `volumeList` returned `[]` on a non-zero exit, the rollback sweep would exit 0 having mirrored nothing before a revert. REGRESSION of #1769 fix round 7 (coverage only). Fix: drop the module mock in that case and put a `docker` stub that exits 1 first on `PATH` (`vi.stubEnv`), expect `auth volume listing failed`.
 2. `volumeList` throws the fixed text `auth volume listing failed` and drops docker's stderr, so an operator running the rollback sweep does not see why the listing failed. PRE-EXISTING in `volumeList`, newly reached by the sweep. Fix: log the exit code and a bounded stderr excerpt at warn, keep the thrown text fixed.
@@ -4697,13 +4688,14 @@ status: open · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried ov
 
 ### T995 · bug · Tailwind never scans external modules' web parts, so a class only a module uses renders unstyled
 
-status: open · filed: 2026-12-26T11:57Z by TASKS_01@DESKTOP-IUBG9OP · found: T957 U11 prep (the plan's one-line `@source` fix, tested and dropped) · kind: bug · P3 · latent: every class the deep-analysis and translator web parts use today also appears in web, web-kit or `modules/`
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:41Z · last: 2026-12-26T12:41Z · (driving with /codex-sonnet) · was: open · filed: 2026-12-26T11:57Z by TASKS_01@DESKTOP-IUBG9OP · found: T957 U11 prep (the plan's one-line `@source` fix, tested and dropped) · kind: bug · P3 · latent: every class the deep-analysis and translator web parts use today also appears in web, web-kit or `modules/`
 
 `packages/web/src/app/globals.css` names `modules/` and `web-kit/src` as Tailwind sources, not `external-modules/`. Measured with `@tailwindcss/postcss` 4.3.5 on a fixture with the same ignore shape as the root `.gitignore` (`/external-modules/*`, `!/external-modules/.gitkeep`): `@source` on the `external-modules` folder, or any glob below it (`**/*.tsx`, `*/src/**/*.tsx`, `*/src`), scans NONE of the ignored module files, with or without a `.git`; only a concrete path to one module folder is scanned (`external-modules/<id>/src`), and the module root (`external-modules/<id>`) also pulls in its `node_modules`.
 Fix: `scripts/gen-modules.mjs` writes one `@source "../../../../external-modules/<id>/src";` per selected external module into a generated CSS file that `globals.css` imports (empty in public mode), next to `modules.generated.ts`. Control: a class used only in a fixture module's web part appears in the built CSS with the line and not without it.
 
 ## Done
 
+- **T991** Antigravity badge uses the model the run used; auto-compact leftovers — merged #1774 (79a889973), 2026-12-26 by TASKS_02@ACTIVIT21. Leftovers of T824 (#1772). A run's context-window badge for an Antigravity row takes the model the run served, then the one it requested, then the row's `--model`, so a policy model no longer shows the row's window. A claude-code row keeps its window whatever the run recorded. Also: a test of policy model precedence, the doc badge on 1.4.0, the agy binary check. Left parked in the block's notes: `requestedFromSpec` reads only a spaced `--model`. Install: restart the worker (no shared change, no migration). Live check after 12-31 (no Antigravity runs before): an agy run's badge shows the served model's window.
 - **T985** Provider login copy and Codex Test errors match the token rule — merged #1770 (48f54c883), 2026-12-26 by TASKS_02@ACTIVIT21. Follow-ups to #1756 from TASKS_01's T943 live check. The Claude usage login copy now says a pasted token goes only to rows that connect where it was entered. A custom-URL row left out of its login set's token shows the standing note whenever it is left out. The gateway Test error shows the gateway's refusal, found by a first match in two tiers, rather than codex's stderr chatter. Leftovers are T989. Install: restart api, worker and web (no shared change, no migration). Live check: on a codex row with a custom gateway that refuses, Test shows the refusal line, and the claude custom-URL row's form explains why it has no token.
 - **T992** Two worker test flakes under load — merged #1773 (0557813b0), 2026-12-26 by TASKS_02@ACTIVIT21. Test-only. `worktree-alias-sweep.test.ts` "M-A propagates a systemic write failure" gives its sweeper an unlimited `maxBatchMs`, so the 100 ms wall-clock budget no longer ends the tick before the injected failure (T783's class). `_app-runtime-relaunch.test.ts` "marks the static line as a heartbeat" checks the two concurrent callers' heartbeats and the install-before-relaunch order separately. No install needed.
 - **T988** Browser-less 07/07b passes take no runtime slot — merged #1771 (e95577e90), 2026-12-26 by TASKS_02@ACTIVIT21. 07 and 07b admit for a runtime slot (`'if-serving'`) only when that pass can bring up the browser: `runtimeForAdmission` reads the browser choice (an explicit Skip, or `browserTesting` off, means no slot), and an implementation pass without a browser round takes none. An apply-only resume of 07 or 07b still asks for one. Gate 2 cannot start a browser after admission skipped the slot. Merged together with T981's skip checks (`prepareAgentBrowser` covers 07/07b; 08d keeps `browserTestingSkipped`). Leftovers are T990. Install: `pnpm docker libs` (shared `step` types), then restart api and worker. No migration. Live check: a DDEV task with Skip browser testing runs 07 and 07b without waiting for a runtime slot.
