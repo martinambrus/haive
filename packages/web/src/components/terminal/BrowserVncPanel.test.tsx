@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   sockets: [] as WebSocket[],
   urls: [] as string[],
   rfbs: [] as EventTarget[],
+  canvases: new Set<object>(),
   post: vi.fn(),
   mailpitUrl: null as string | null,
   expanded: true,
@@ -63,6 +64,7 @@ vi.mock('@/components/markdown/inline-markdown', () => ({ InlineMarkdown: () => 
 vi.mock('./SplitTerminalPane', () => ({ SplitTerminalPane: () => null }));
 vi.mock('@novnc/novnc', () => ({
   default: class extends EventTarget {
+    readonly canvas = { tagName: 'CANVAS' };
     constructor(_target: unknown, urlOrSocket: string | WebSocket) {
       super();
       // noVNC accepts a URL or an existing raw channel. Its public disconnect event
@@ -70,9 +72,12 @@ vi.mock('@novnc/novnc', () => ({
       const socket = typeof urlOrSocket === 'string' ? new WebSocket(urlOrSocket) : urlOrSocket;
       socket.onclose = () =>
         this.dispatchEvent(new CustomEvent('disconnect', { detail: { clean: false } }));
+      h.canvases.add(this.canvas);
+      this.addEventListener('disconnect', () => h.canvases.delete(this.canvas));
       h.rfbs.push(this);
     }
     disconnect() {
+      h.canvases.delete(this.canvas);
       // Client closes also emit disconnect, once the socket finishes closing.
       setTimeout(() => {
         this.dispatchEvent(new CustomEvent('disconnect', { detail: { clean: true } }));
@@ -125,6 +130,7 @@ beforeEach(async () => {
   h.sockets = [];
   h.urls = [];
   h.rfbs = [];
+  h.canvases.clear();
   h.post.mockReset();
   h.mailpitUrl = null;
   h.expanded = true;
@@ -310,6 +316,20 @@ it('Hide during the lazy import cancels that connection attempt', async () => {
   clickBrowserToggle();
   await toggleBrowser();
   expect(h.sockets).toHaveLength(1);
+});
+
+it('Show, Hide, Show during the lazy import adds one socket and one canvas', async () => {
+  await toggleBrowser();
+  expect(h.canvases.size).toBe(0);
+  const before = h.sockets.length;
+
+  clickBrowserToggle();
+  clickBrowserToggle();
+  clickBrowserToggle();
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect.soft(h.sockets.length - before).toBe(1);
+  expect(h.canvases.size).toBe(1);
 });
 
 it('Hide and Show after a failed boot connects once', async () => {
