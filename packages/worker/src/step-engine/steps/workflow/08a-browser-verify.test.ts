@@ -1080,6 +1080,20 @@ describe('08a automatic repair for a measured environment failure', () => {
     await expect(prepare(d)).rejects.toBe(stop);
   });
 
+  it('keeps a tester-first 500 actionable when the DDEV parse error names README.md', async () => {
+    const d = detect();
+    m.runnerExec.mockResolvedValueOnce(response(500));
+    m.failureLogs.mockResolvedValueOnce(
+      'PHP Parse error: unexpected token in /var/www/html/README.md on line 4',
+    );
+    await prepare(d);
+    const out = await apply(d, { ...failed, failures: [{ ...blocked, status: 500 }] });
+    expect(out.environmentFailure).toBeUndefined();
+    expect(await local(out)).toBe(true);
+    expect(d).toMatchObject({ preparation: { httpStatus: 500, referencesProse: true } });
+    expect(JSON.stringify([d, out])).not.toContain('unexpected token');
+  });
+
   it('asks for request hints while keeping the tester protocols', () => {
     const prompt = browserVerifyStep.llm!.buildPrompt({
       detected: detect(),

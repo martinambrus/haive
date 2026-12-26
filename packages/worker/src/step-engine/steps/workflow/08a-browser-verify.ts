@@ -840,7 +840,13 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
                 )
               : null;
         if (nav?.exitCode === 0) {
-          const observation = observeNavigation(runtime, appUrl, extractReport(nav.output));
+          const probe = extractReport(nav.output);
+          const status = probe?.httpStatus;
+          const logTail =
+            runtime.mode === 'ddev' && status != null && status >= 500 && status <= 599
+              ? await ddevContainerFailureLogs(runtime.handle)
+              : '';
+          const observation = observeNavigation(runtime, appUrl, probe, logTail);
           if (observation) d.preparation = observation;
         }
       } catch (err) {
