@@ -4417,7 +4417,7 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
       ]);
     });
 
-    it('stamps the exhausted marker on the error of a coder, never on its concerns', async () => {
+    it('includes the exhausted coder diagnosis once in the environment halt', async () => {
       const { issueUpdates } = await ingestCoder(
         'running',
         { ...killedCoder, supersededAt: null },
@@ -4426,10 +4426,12 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
       expect(issueUpdates).toEqual([
         expect.objectContaining({
           outcome: 'failed_unrecoverable',
-          errorMessage: expect.stringMatching(/^DAG_INFRA_EXHAUSTED: /),
-          concerns: expect.not.stringContaining('DAG_INFRA_EXHAUSTED'),
+          errorMessage: expect.stringMatching(/^DAG_INFRA_EXHAUSTED: .*killed\/orphaned 3 times/),
         }),
       ]);
+      const issue = issueUpdates[0]!;
+      expect(dagEnvironmentHaltReason(issue)).toBe(issue.errorMessage);
+      expect(issue.concerns).toBeNull();
     });
 
     it('fails a refused coder with the refusal as its error and does not re-dispatch it', async () => {

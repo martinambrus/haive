@@ -54,6 +54,7 @@ import type { StepApplyArgs, StepDefinition } from '../src/step-engine/step-defi
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 import { shouldRetryMiningTerminalFailure } from '../src/step-engine/mining-failure.js';
 import {
+  CLI_RUNNER_WAIT_HEADLINE,
   MODEL_CAPABILITY_HEADLINES,
   OUTPUT_TRUNCATION_HEADLINE,
   PROVIDER_FATAL_HEADLINES,
@@ -142,6 +143,7 @@ interface MockState {
     truncationRetry?: boolean;
     errorMessage?: string | null;
     startedAt?: Date | null;
+    supersededAt?: Date | null;
     createdAt?: Date;
     limitsSnapshot?: {
       vision: boolean | null;
@@ -1722,6 +1724,76 @@ describe('advanceStep agentMining output truncation and model capability', () =>
       expect(enqueued).toHaveLength(1);
     });
   });
+});
+
+describe('mining runner admission', () => {
+  const refusal = `${CLI_RUNNER_WAIT_HEADLINE} and did not become ready. Retry the step when the runtime is ready.`;
+  function refusedWave() {
+    const rows = ['peer-reviewer', 'security-code-reviewer'].map((agentId) =>
+      miningRow(agentId, 1, {
+        status: 'failed',
+        errorMessage: refusal,
+        rawOutput: null,
+        consumedAt: null,
+      }),
+    );
+    const state = freshState([...rows, miningRow('earlier-wave', 1, { consumedAt: new Date() })]);
+    state.invocationRows = rows.map((row) => ({
+      id: row.cliInvocationId!,
+      prompt: 'review',
+      startedAt: null,
+      endedAt: new Date(),
+      supersededAt: null,
+      exitCode: -1,
+      errorMessage: refusal,
+    }));
+    return state;
+  }
+
+  it('fails before apply when admission refused the entire unconsumed wave', async () => {
+    const state = refusedWave();
+    const calls: StepApplyArgs[] = [];
+    const enqueued: CliExecJobPayload[] = [];
+    const result = await run(makeMockDb(state), sharedPredicateStep(calls), enqueued);
+
+    expect(result).toMatchObject({ status: 'failed', error: refusal });
+    expect(state.taskStepRow.errorMessage).toBe(refusal);
+    expect(calls).toHaveLength(0);
+    expect(enqueued).toHaveLength(0);
+  });
+
+  it('degrades a re-run with no provider despite a stale admission refusal', async () => {
+    const state = refusedWave();
+    state.persistMiningRows = true;
+    const agent = state.miningRows[1]!;
+    agent.userRetryRequestedAt = new Date();
+    const calls: StepApplyArgs[] = [];
+    const result = await run(makeMockDb(state), noRetryMiningStep(calls), [], []);
+
+    expect(agent.errorMessage).toContain('no cli provider available');
+    expect(agent.cliInvocationId).toBe(state.invocationRows![1]!.id);
+    expect(result.status).toBe('done');
+    expect(calls[0]!.agentMiningResults?.find((r) => r.agentId === agent.agentId)).toMatchObject({
+      status: 'failed',
+      errorMessage: agent.errorMessage,
+    });
+  });
+
+  it.each(['started', 'missing', 'superseded', 'consumed'])(
+    'keeps degradation when a refusal is unproven or already folded (%s)',
+    async (kind) => {
+      const state = refusedWave();
+      const runs = state.invocationRows!;
+      if (kind === 'started') runs[1]!.startedAt = new Date();
+      if (kind === 'missing') runs.pop();
+      if (kind === 'superseded') runs[1]!.supersededAt = new Date();
+      if (kind === 'consumed') for (const row of state.miningRows) row.consumedAt = new Date();
+      const calls: StepApplyArgs[] = [];
+      const result = await run(makeMockDb(state), sharedPredicateStep(calls), []);
+      expect(result.status).toBe('done');
+      expect(calls).toHaveLength(1);
+    },
+  );
 });
 
 describe('advanceStep agentMining fatal provider failure', () => {
@@ -4392,6 +4464,44 @@ describe('08e implementer dispatch and recovery', () => {
     });
     return state;
   }
+  it('folds an admission-refused writer as unconfirmed on 08e Resume', async () => {
+    const refusal = `${CLI_RUNNER_WAIT_HEADLINE} and did not become ready.`;
+    const writer = miningRow(`implementer-${batchId}`, 1, {
+      status: 'failed',
+      errorMessage: refusal,
+      rawOutput: null,
+    });
+    const state = stateFor([writer]);
+    state.invocationRows = [
+      {
+        id: writer.cliInvocationId!,
+        prompt: 'edit',
+        startedAt: null,
+        endedAt: new Date(),
+        supersededAt: null,
+        exitCode: -1,
+        errorMessage: refusal,
+      },
+    ];
+    const db = makeMockDb(state);
+    const enqueued: CliExecJobPayload[] = [];
+    expect(await run(db, insightsTriageStep, enqueued)).toMatchObject({
+      status: 'failed',
+      error: refusal,
+    });
+
+    Object.assign(state.taskStepRow, { status: 'running', errorMessage: null, endedAt: null });
+    writer.userRetryRequestedAt = new Date();
+    const result = await run(db, insightsTriageStep, enqueued);
+    expect(result.status).toBe('done');
+    expect(records.find((r) => r.stage === 'outcome')).toMatchObject({
+      batchId,
+      invocationId: writer.cliInvocationId,
+      items: [{ id: selected[0]!.id, outcome: 'unconfirmed' }],
+    });
+    expect(enqueued).toEqual([]);
+  });
+
   it('fails the first provider-outage pass without a Resume marker, preserving the outage text', async () => {
     const outage = `${PROVIDER_FATAL_HEADLINES.rate_limit}: 429`;
     const writer = miningRow(`implementer-${batchId}`, 1, {

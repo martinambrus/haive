@@ -274,9 +274,9 @@ export async function runnerHoldingTaskIds(): Promise<Set<string>> {
 // reservation can never outlive its task by more than the TTL.
 const RESERVE_KEY = 'haive:runtime-reserve';
 /** Backstop only — the boot path releases on success or failure, the orchestrator releases when
- *  the reserving step ends, and worker boot wipes the hash (the boot reaper removes every runner
- *  anyway). This bounds only a reservation whose worker died mid-boot, so it must sit well above
- *  a legitimate cold DDEV boot (image pulls plus two 15-minute `ddev start` attempts). */
+ *  the reserving step ends, and worker boot wipes the hash. This bounds only a reservation
+ *  whose worker died mid-boot, so it must sit well above a legitimate cold DDEV boot
+ *  (image pulls plus two 15-minute `ddev start` attempts). */
 const RESERVE_TTL_MS = 45 * 60_000;
 
 /** Tasks holding a reservation and the MB each reserved, expired fields pruned. A Redis failure
@@ -337,8 +337,7 @@ export async function releaseRuntimeReservation(taskId: string): Promise<void> {
   }
 }
 
-/** Wipe every reservation. Called on worker boot, where the boot reaper removes all runtime
- *  runners — so any reservation left by the previous process is stale by definition. */
+/** No boot from the previous worker is still in flight. Live runners count independently. */
 export async function clearRuntimeReservations(redis?: Redis): Promise<void> {
   try {
     await (redis ?? getRedis()).del(RESERVE_KEY);
@@ -359,7 +358,7 @@ export async function clearRuntimeReservations(redis?: Redis): Promise<void> {
 //
 // Soft state, and deliberately without a TTL: the surcharge is only ever applied to containers
 // that `docker ps` returns in the same read, so an entry whose runner is gone contributes
-// nothing and needs no sweep. Losing the set costs one under-charged runner until its desktop
+// nothing and needs no periodic sweep. Losing the set costs one under-charged runner until its desktop
 // is restarted, never correctness.
 const BROWSER_KEY = 'haive:runtime-browser';
 
@@ -395,11 +394,17 @@ export async function markBrowserDesktopDown(container: string): Promise<void> {
   }
 }
 
-/** Wipe every surcharge. Called on worker boot beside clearRuntimeReservations, where the boot
- *  reaper removes all runtime runners — so every entry is stale by definition. */
+/** Desktops can outlive the worker. Keep every surcharge if Docker cannot
+ *  confirm which containers are still running. */
 export async function clearBrowserSurcharges(redis?: Redis): Promise<void> {
   try {
-    await (redis ?? getRedis()).del(BROWSER_KEY);
+    const client = redis ?? getRedis();
+    const charged = await client.smembers(BROWSER_KEY);
+    if (!charged.length) return;
+    const { stdout } = await exec('docker', ['ps', '--format', '{{.Names}}'], { timeout: 10_000 });
+    const running = new Set(stdout.split(/\s+/));
+    const gone = charged.filter((name) => !running.has(name));
+    if (gone.length) await client.srem(BROWSER_KEY, ...gone);
   } catch (err) {
     log.warn({ err }, 'clearing browser surcharges on boot failed');
   }

@@ -27,7 +27,7 @@ repairs, which start after `haive-worker ready` and retry in their own loop (see
 
 The worker's own boot bookkeeping uses its patient Redis client, independently of the
 configuration connection's ready check: runtime version and initial module report writes,
-reservation/agent-lease/browser-surcharge clears, and the boot-requeue counter all wait through
+reservation and agent-lease clears, stale browser-surcharge removal, and the boot-requeue counter all wait through
 LOADING or reconnect. Steady-state commands keep their finite deadline.
 
 **Boot hands a dead worker's active jobs back before it starts its own.** BullMQ keeps a job
