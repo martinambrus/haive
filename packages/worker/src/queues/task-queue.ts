@@ -5462,6 +5462,7 @@ async function handleCleanupRepoResources(
   db: Database,
   payload: RepoResourceCleanupPayload,
 ): Promise<void> {
+  let firstProbeError: RunnerProbeError | undefined;
   async function cleanupEditor(taskId?: string): Promise<void> {
     const { repositoryId } = payload;
     try {
@@ -5470,9 +5471,9 @@ async function handleCleanupRepoResources(
     } catch (err) {
       logger.warn({ err, repositoryId, taskId }, 'repo-cleanup: editor teardown failed');
       if (err instanceof RunnerProbeError) {
-        // Keep the session and durable row until Docker can establish the editor's state.
-        await refundRepoCleanupAttempt(db, payload.cleanupId, payload.claimStamp);
-        throw err;
+        // Keep this session for retry without delaying unrelated cleanup.
+        firstProbeError ??= err;
+        return;
       }
     }
     await getRedis()
@@ -5546,6 +5547,11 @@ async function handleCleanupRepoResources(
     await removeNoFollow(WORKER_REPO_STORAGE_ROOT, rel).catch((err: unknown) =>
       logger.warn({ err, rel }, 'repo-cleanup: upload archive rm failed'),
     );
+  }
+
+  if (firstProbeError) {
+    await refundRepoCleanupAttempt(db, payload.cleanupId, payload.claimStamp);
+    throw firstProbeError;
   }
 
   logger.info(
