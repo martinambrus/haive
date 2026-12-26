@@ -420,6 +420,10 @@ prompts that implement or fix a task's code list them under "Already changed by 
 - **Where:** `07` (implement and fix pass), DAG coders and review fix coders, the `07b` and `08a`
   fixers, and the Retry with AI repair agent (`step-runner.ts`, owner decision 2026-12-24: it edits the
   task's files like any fixer). Testers, reviewers, `07a`, `08b`, `08e` and merge resolvers do not get it.
+  The repair agent's list holds only tasks that claimed after its own task's claim, and Retry with AI
+  follows a failed step: the failed task released its claim, and the revival gives it a new tenure
+  last in line, so its list is almost always empty. Owner decision 2026-12-26 (T979): revived work
+  keeps going last; it does not regain its place over tasks that claimed while it was down.
 - **When:** read before each dispatch (`llm.prepare`, or once per DAG dispatch pass) and held in memory,
   so `detect_output` never stores another task's paths. `07` skips the read without `rerunGeneration`,
   which benchmark preparation's context lacks.

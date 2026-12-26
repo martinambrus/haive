@@ -1,3 +1,4 @@
+import { ensureCodexCredentials, mirrorCodexCredentials } from './codex-credentials.js';
 import { withGeminiSettingsLock } from './gemini-settings.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -410,6 +411,7 @@ async function applyAuthPreparationOnce<T = boolean>(
       // Re-checked INSIDE the lock: an identical preparation may have been applied while
       // this one waited, which is the whole point of queueing behind it.
       if (appliedAuthPreparations.get(scope) === key) return success;
+      appliedAuthPreparations.delete(scope);
       const applied = await work();
       if (isApplied(applied)) appliedAuthPreparations.set(scope, key);
       else appliedAuthPreparations.delete(scope);
@@ -947,6 +949,7 @@ async function ensureTaskAuthVolumesUnlocked(
         }
       }
       if (readiness === 'ready') {
+        if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
         continue;
       }
       if (readiness === 'source_moved') {
@@ -986,6 +989,7 @@ async function ensureTaskAuthVolumesUnlocked(
             preserveGrokCopy,
           )
         ) {
+          if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
           continue;
         }
         removed = await removeVolumeWithRetry(taskVol, runner);
@@ -1010,6 +1014,7 @@ async function ensureTaskAuthVolumesUnlocked(
             'auth source moved but the volume is held by a running invocation; ' +
               'continuing on the existing copy and refreshing at the next dispatch',
           );
+          if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
           continue;
         }
         // `not_ready` is a half-built volume: unusable, so there is nothing to degrade to.
@@ -1142,6 +1147,7 @@ async function makeTaskCopy(
     );
   }
 
+  if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
   log.info({ taskVol, userVol, userHasData }, 'task auth volume ready');
 }
 
@@ -1353,13 +1359,25 @@ export function resolveTaskAuthMounts(
   taskId: string,
 ): DockerVolumeMount[] {
   const meta = getCliProviderMetadata(providerName);
-  return meta.authConfigPaths.map((raw, idx) => ({
+  const mounts: DockerVolumeMount[] = meta.authConfigPaths.map((raw, idx) => ({
     source: cliAuthTaskVolumeName(taskId, providerName, idx),
     target: expandTildeToSandbox(raw),
     readOnly: false,
     kind: 'auth' as const,
-    ...(usesPrivateAuthCopy(providerName) ? { privateCopy: true as const } : {}),
+    ...(usesPrivateAuthCopy(providerName) || providerName === 'codex'
+      ? { privateCopy: true as const }
+      : {}),
+    ...(providerName === 'codex' ? { codexSharedCredentials: true as const } : {}),
   }));
+  if (providerName === 'codex')
+    mounts.push({
+      source: cliAuthTaskVolumeName(taskId, providerName, 0),
+      target: '/haive/codex-cred',
+      subpath: '.haive-cred',
+      readOnly: false,
+      kind: 'auth',
+    });
+  return mounts;
 }
 
 /** Whether `image`'s rtk runs `rtk hook <agent>`, which every hook the seed writes calls. The
@@ -1831,6 +1849,9 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     'exit "$add_failed"',
   ].join('\n');
 
+  if (providerName === 'codex' && (await mirrorCodexCredentials(taskVol, runner)) !== true) {
+    throw new Error('Codex credential mirror failed before MCP preparation');
+  }
   const result = await runner.run({
     image,
     cmd: ['sh', '-c', script],
@@ -1839,6 +1860,9 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     user: 'root',
     timeoutMs: HELPER_TIMEOUT_MS,
   });
+  // MCP commands can rotate root auth.json even when an add fails. Reseed before any
+  // agent is allowed to start, and fail preparation if that carry cannot complete.
+  if (providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
   if (result.exitCode !== 0) {
     const failedNames = result.stderr
       .split('\n')
@@ -2031,6 +2055,10 @@ async function retainUnresolvedAuthCopy(
 ): Promise<boolean> {
   if (label === NO_SOURCE_SENTINEL && provider !== 'grok') return false;
   const taskVol = cliAuthTaskVolumeName(taskId, provider, idx);
+  if (provider === 'codex') {
+    const mirrored = await mirrorCodexCredentials(taskVol, runner);
+    if (mirrored === false) return true;
+  }
   const relPath = credentialRelPath(provider, idx);
   if (relPath) {
     try {
@@ -2372,6 +2400,13 @@ export async function syncProviderAuthBack(
         return false;
       }
     }
+    if (provider.name === 'codex') {
+      const mirrored = await mirrorCodexCredentials(taskVol, runner);
+      if (mirrored === false) {
+        if (outcome) outcome.retry = true;
+        return false;
+      }
+    }
     const taskRaw = await readVolumeFile(taskVol, source.relPath, runner, { throwOnFailure: true });
     if (!taskRaw) return false;
     if (provider.name === 'grok') {
@@ -2506,7 +2541,7 @@ async function copyAuthFileBack(
     // Every helper owns its temp, including its exit cleanup; a concurrent sync cannot
     // overwrite, rename or remove another helper's in-progress credential.
     `trap 'rm -f -- "${temp}"' EXIT`,
-    `cp "/src/${safeRel}" "${temp}"`,
+    `cp -p "/src/${safeRel}" "${temp}"`,
     `chown 1000:1000 "${temp}"`,
     `chmod 600 "${temp}"`,
     `mv "${temp}" "/dst/${safeRel}"`,

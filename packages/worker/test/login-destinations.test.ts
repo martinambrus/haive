@@ -224,7 +224,10 @@ describe('using the stored login', () => {
     ['the gateway it was made through', GATEWAY, gatewayLogin],
   ] as const)('lets a row connecting to %s run', async (_what, env, label) => {
     stored(label ? [...label] : undefined);
-    await expect(run(row({ ...env }))).resolves.toHaveLength(1);
+    const mounts = await run(row({ ...env }));
+    expect(mounts).toHaveLength(2);
+    expect(mounts[0]?.privateCopy).toBe(true);
+    expect(mounts[1]?.subpath).toBe('.haive-cred');
   });
 
   it('fails the provider test of a row the login was not made for, asking for a login', async () => {

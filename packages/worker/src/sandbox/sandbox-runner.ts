@@ -1,3 +1,5 @@
+import { mirrorCodexCredentials } from './codex-credentials.js';
+import { shellQuote } from './shell-quote.js';
 import type {
   ExecutionControl,
   ExecutionLifecycleEvent,
@@ -246,10 +248,21 @@ export function expandPrivateCopies(mounts: readonly DockerVolumeMount[]): {
         tmpfsExec: { uid: SANDBOX_UID, gid: SANDBOX_GID },
       },
     );
+    const source = shellQuote(`${from}/.`);
+    const target = shellQuote(`${m.target}/`);
+    const copy = m.codexSharedCredentials
+      ? `find ${source} -mindepth 1 -maxdepth 1 ! -name .haive-cred -exec cp -a -t ${target} -- {} +`
+      : `cp -a ${source} ${target}`;
     seed +=
-      `cp -a ${from}/. ${m.target}/ 2>/dev/null || ` +
-      `{ find ${m.target}/. ! -name . -prune -exec rm -rf {} + && cp -a ${from}/. ${m.target}/; } || ` +
-      `{ echo 'haive: could not copy ${m.target}' >&2; exit 97; }; `;
+      `${copy} 2>/dev/null || ` +
+      `{ find ${shellQuote(`${m.target}/.`)} ! -name . -prune -exec rm -rf {} + && ${copy}; } || ` +
+      `{ echo ${shellQuote(`haive: could not copy private home ${m.target}`)} >&2; exit 97; }; `;
+    if (m.codexSharedCredentials) {
+      seed +=
+        `rm -rf -- ${shellQuote(`${m.target}/.haive-cred`)} ${shellQuote(`${m.target}/auth.json`)} ${shellQuote(`${m.target}/auth.lock`)} && ` +
+        `ln -s /haive/codex-cred/auth.json ${shellQuote(`${m.target}/auth.json`)} && ` +
+        `ln -s /haive/codex-cred/auth.lock ${shellQuote(`${m.target}/auth.lock`)} || exit 97; `;
+    }
   }
   return { mounts: out, seed };
 }
@@ -566,6 +579,17 @@ export async function runInSandbox(
     }
     return { ...result, resolvedCommand, wrapperId, capturedLog };
   } finally {
+    for (const mount of options.extraMounts ?? []) {
+      if (mount.codexSharedCredentials && mount.privateCopy) {
+        const docker = options.docker ?? defaultDockerRunner;
+        try {
+          if (await docker.volumeExists(mount.source, { throwOnFailure: true }))
+            await mirrorCodexCredentials(mount.source, docker);
+        } catch (err) {
+          log.warn({ err, volume: mount.source }, 'failed to inspect Codex volume before mirror');
+        }
+      }
+    }
     if (wrapperWorkerPath) {
       const wrapperDir = dirname(wrapperWorkerPath);
       pendingCleanups.push(

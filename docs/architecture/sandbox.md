@@ -30,7 +30,41 @@ volume is no longer restored to `~/.claude.json`.
 Haive's helpers (populate, RTK seed, MCP merge, settings preparation) still write the volume, and so
 does step 01b, whose plugin installs must reach later runs: its container mounts the volume writable
 while it runs third-party plugin code against the repo, so that path can still leave state for the
-task's lifetime. Codex, grok and amp still mount the task volume writable.
+task's lifetime. Grok and amp still mount the task volume writable.
+
+**Codex agents: a private home around a shared login (T907 PR B).** codex rotates its refresh token at
+every refresh and refuses a reused one, so a plain per-run copy would hand the next run a spent token
+and lose the login. A codex agent run therefore mounts the task volume read-only as the source of a
+private tmpfs copy of `~/.codex` that leaves out `.haive-cred/`, and mounts the volume's `.haive-cred/`
+subdirectory writable at `/haive/codex-cred`; the private home's `auth.json` and `auth.lock` are links
+into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goes with the container.
+(`sandbox/codex-credentials.ts`, the `codexSharedCredentials` mount in `task-auth-volume.ts`.)
+
+- **Seed and reseed.** Every dispatch runs ensure first: it creates `.haive-cred/`, removes a link,
+  directory or FIFO an agent left at `.haive-cred/auth.json` or `auth.lock`, seeds the shared `auth.json`
+  from the root one when it is absent, and replaces it atomically whenever the root one is strictly
+  newer (a new login, or a rollback that ran the old code). It follows no link the agent planted.
+- **Root-side `codex mcp add`.** MEASURED: it refreshes an expiring token. So the MCP registration first
+  mirrors a newer shared token into the root (a failed mirror fails preparation rather than send a spent
+  refresh token), and ensure reseeds after it, before any agent container starts.
+- **Mirror.** At the end of every codex run, and before sync-back and the reaper's retention check read
+  the root, a newer shared `auth.json` is copied into the root: snapshot without dereferencing, regular
+  file only, under the same lock ensure takes, temp file and rename, mtime kept. A failed mirror
+  keeps the task volume and asks sync-back to retry, so a rotated login is never dropped. A shared file
+  that is not a regular file carries nothing (warned), and the root login is read as before. Every move
+  goes through the login-destination checks above.
+- **Measured** on codex 0.180.0 against a mock token server on an internal network
+  (`packages/worker/test/codex-private-home-docker.test.ts`, run with `CODEX_PRIVATE_HOME_DOCKER_TEST=1`):
+  a refresh writes through the link and leaves it a link, the next container uses the new token, and
+  the mirror updates the root. codex does NOT serialize a refresh across processes: two containers
+  refreshing one login at once burn its refresh token (T984). That was true before this change too,
+  since concurrent runs of a task shared the root file.
+- **Rollback.** Pause dispatch and let codex runs drain, run the mirror over every codex task volume so
+  each root `auth.json` holds the newest token, then revert and restart the worker. Release:
+  `docker exec haive-worker node /app/packages/worker/dist/sandbox/mirror-codex-task-credentials.js`;
+  dev: `packages/worker/scripts/mirror-codex-task-credentials.ts` through tsx in the worker container. A
+  failed volume listing fails the command. Rolling forward again needs no step: the reseed takes a root
+  token newer than the shared one.
 
 A task terminal (T913) and a repository terminal (T947) take the same private copy for those CLIs, of
 the permanent login volume itself: `ensureShellContainer` mounts it read-only, fills the tmpfs as root
@@ -42,7 +76,7 @@ after the last disconnect, at a worker restart (so a shell started before this c
 the deploy) and, for a task shell, at task end. The providers page is the place to log in. The terminal
 container has no memory cap, so the copy costs host memory, as big as the CLI home, while the
 container lives. Codex, grok and amp terminals, task and repository, still mount the permanent login
-volume writable, as their agents still mount the task volume writable.
+volume writable (grok and amp agents also still mount the task volume writable).
 
 A gemini task volume without the `haive.auth-home=private-copy` label was writable by agents and is
 rebuilt from the login volume, unless a running container still holds it, or it holds a login the

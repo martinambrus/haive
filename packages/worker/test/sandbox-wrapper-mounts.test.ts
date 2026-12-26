@@ -279,9 +279,9 @@ describe('a private copy of an auth volume', () => {
   });
   const mounts = [auth('/home/node/.config/gemini', 'vol_0'), auth('/home/node/.gemini', 'vol_1')];
   const seed = (i: number, target: string) =>
-    `cp -a /haive/private-copy/${i}/. ${target}/ 2>/dev/null || ` +
-    `{ find ${target}/. ! -name . -prune -exec rm -rf {} + && cp -a /haive/private-copy/${i}/. ${target}/; } || ` +
-    `{ echo 'haive: could not copy ${target}' >&2; exit 97; }; `;
+    `cp -a '/haive/private-copy/${i}/.' '${target}/' 2>/dev/null || ` +
+    `{ find '${target}/.' ! -name . -prune -exec rm -rf {} + && cp -a '/haive/private-copy/${i}/.' '${target}/'; } || ` +
+    `{ echo 'haive: could not copy private home ${target}' >&2; exit 97; }; `;
   const seeds = seed(0, '/home/node/.config/gemini') + seed(1, '/home/node/.gemini');
 
   it('becomes a read-only source plus an exec tmpfs at the target', async () => {
@@ -393,7 +393,7 @@ describe('a private copy of an auth volume', () => {
     writeSource(source);
     const shell = await runSeed(stubs);
     expect(shell.status).toBe(97);
-    expect(shell.stderr).toContain(`haive: could not copy ${join(root, 'target')}`);
+    expect(shell.stderr).toContain('haive: could not copy private home');
   });
 
   it('leaves a run without one as it was', async () => {
@@ -465,4 +465,43 @@ describe('two runs at once', () => {
     expect(holds(whole, TOKENS.A)).toBe(true);
     expect(holds(whole, TOKENS.B)).toBe(true);
   });
+});
+
+describe('Codex credential teardown', () => {
+  it.each([false, true])('mirrors after the agent exits (spawn failure: %s)', async (fail) => {
+    const calls: DockerRunOpts[] = [];
+    const docker = {
+      volumeExists: async () => true,
+      run: async (opts: DockerRunOpts) => {
+        calls.push(opts);
+        if (calls.length === 1 && fail) throw new Error('spawn failed');
+        return ran;
+      },
+    } as unknown as DockerRunner;
+    const result = run(
+      { command: 'codex', args: [] },
+      docker,
+      resolveTaskAuthMounts('codex', 'task-teardown'),
+    );
+    if (fail) await expect(result).rejects.toThrow('spawn failed');
+    else await expect(result).resolves.toMatchObject({ exitCode: 0 });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.cmd[2]).toContain('.auth-mirror-XXXXXX');
+    expect(calls[1]?.mounts?.[0]?.source).toBe(
+      resolveTaskAuthMounts('codex', 'task-teardown')[0]?.source,
+    );
+  });
+});
+
+it('finally never recreates a removed Codex task volume', async () => {
+  const docker = recording(() => {});
+  docker.volumeExists = vi.fn().mockResolvedValue(false);
+  const calls = vi.spyOn(docker, 'run');
+  await run(
+    { command: 'codex', args: [] },
+    docker,
+    resolveTaskAuthMounts('codex', 'removed-fixture'),
+  );
+  expect(docker.volumeExists).toHaveBeenCalled();
+  expect(calls).toHaveBeenCalledTimes(1);
 });

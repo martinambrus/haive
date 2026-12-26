@@ -269,7 +269,7 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
     const sandboxWorkdir = SANDBOX_WORKDIR;
     // The plugin installs must land in the task volume, so this container keeps it writable.
     const authMounts = (await resolveAuthMounts(ctx.db, provider, ctx.taskId, sandboxImage)).map(
-      ({ privateCopy: _, ...mount }) => mount,
+      ({ privateCopy: _, codexSharedCredentials: _codex, ...mount }) => mount,
     );
     const gitData = await repoGitDataBoundary(repoMount, { hasWorktree, hasRepo });
     const mounts: DockerVolumeMount[] = [

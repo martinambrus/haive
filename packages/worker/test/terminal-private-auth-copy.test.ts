@@ -160,7 +160,7 @@ describe('terminal of a private-copy CLI', () => {
       expect(execs[0]!.User).toBe('0:0');
       expect(execs[0]!.Cmd.slice(0, 2)).toEqual(['sh', '-c']);
       auth.forEach((m, i) => {
-        expect(execs[0]!.Cmd[2]).toContain(`cp -a /haive/private-copy/${i}/. ${m.target}/`);
+        expect(execs[0]!.Cmd[2]).toContain(`cp -a '/haive/private-copy/${i}/.' '${m.target}/'`);
         expect(execs.slice(1)).toContainEqual({
           Cmd: ['chown', '-R', 'node:node', m.target],
           User: '0:0',

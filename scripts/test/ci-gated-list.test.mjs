@@ -69,6 +69,8 @@ const gatedFiles = testFiles(join(root, 'packages'))
 
 // These files already run with their guard's URL in independent CI steps.
 const exemptions = {
+  'packages/worker/test/codex-private-home-docker.test.ts':
+    'Manual offline Docker contract (CODEX_PRIVATE_HOME_DOCKER_TEST=1): needs the locally pinned Codex 0.180.0 image; generated fake credentials, internal network and mock token/model server only; labels every object haive.test=t907b and removes created resources. CI has no pinned CLI image.',
   'packages/worker/test/benchmark-cohort-installed.test.ts':
     'manual opt-in (BENCHMARK_COHORT_INSTALLATION_TEST=1): scans the real installed worker, libraries and benchmark module dependency closures with measureInstallation under default bounds; the two-pass descriptor scan exceeds 60 s locally and needs built workspace artifacts. No database, Redis, Docker, provider, install or build; synthetic controls remain in benchmark-cohort-inventory.test.ts.',
   'packages/worker/test/benchmark-production-runtime-root-docker.test.ts':
@@ -412,6 +414,7 @@ describe('the environment-gated list in ci.yml', () => {
     for (const file of Object.keys(exemptions).filter(
       (file) =>
         ![
+          'packages/worker/test/codex-private-home-docker.test.ts',
           'packages/worker/test/benchmark-cohort-installed.test.ts',
           'packages/worker/test/module-source-pin.test.ts',
           'packages/worker/test/owned-invocation-docker.test.ts',
