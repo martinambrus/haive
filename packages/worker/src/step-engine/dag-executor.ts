@@ -3793,6 +3793,7 @@ export async function resolveDagPhase(
             inv,
             false,
           );
+        const blocked = runnerAdmissionFailure(inv);
         let exhausted: string | null = null;
         // A coder that produced no usable result: was it KILLED (re-dispatch) or a real
         // failure (persist, then halt/escalate)? A killed/orphaned/timed-out coder never
@@ -3805,7 +3806,6 @@ export async function resolveDagPhase(
           });
           // Preemption, a lost job or supersession still costs nothing. Only a failed
           // runner admission spends infrastructure budget without having started.
-          const blocked = runnerAdmissionFailure(inv);
           const free = !blocked && runNeverAnswered(inv);
           // A coder SIGKILLed at its own budget needs MORE TIME, not another identical run.
           // Without this it burns every infra retry at the budget that just killed it and its
@@ -3913,7 +3913,6 @@ export async function resolveDagPhase(
           if (refused) {
             result.concerns = `${issue.issueKey} coder was refused by the provider. Not retrying: the same prompt is refused again.`;
           } else if (blocked) {
-            result.concerns = blocked;
             exhausted = `${DAG_INFRA_EXHAUSTED_MARKER}: ${blocked}`;
           } else if (cls === 'transient') {
             // Re-dispatch budget spent: a persistently-killed coder is an environment
@@ -3956,7 +3955,7 @@ export async function resolveDagPhase(
           // A coder that left no result reported no files; the worktree still holds earlier edits.
           filesModified: result.parsed ? result.filesModified : (issue.filesModified ?? []),
           debtItems: result.debtItems,
-          concerns: result.concerns,
+          concerns: blocked ? null : result.concerns,
           ...(refused ? { errorMessage: inv.errorMessage } : {}),
           ...(exhausted ? { errorMessage: exhausted } : {}),
           similarSites: mergeSimilarSites(issue.similarSites, result.similarSites),

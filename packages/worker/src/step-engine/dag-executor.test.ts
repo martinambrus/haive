@@ -4353,7 +4353,7 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
               : {
                   outcome: 'failed_unrecoverable',
                   errorMessage: expect.stringMatching(/^DAG_INFRA_EXHAUSTED: .*runtime/),
-                  concerns: expect.not.stringContaining('OOM'),
+                  concerns: null,
                 },
           ),
         ]);
