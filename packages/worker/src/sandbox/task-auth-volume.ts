@@ -1848,6 +1848,9 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     'exit "$add_failed"',
   ].join('\n');
 
+  if (providerName === 'codex' && !(await mirrorCodexCredentials(taskVol, runner))) {
+    throw new Error('Codex credential mirror failed before MCP preparation');
+  }
   const result = await runner.run({
     image,
     cmd: ['sh', '-c', script],

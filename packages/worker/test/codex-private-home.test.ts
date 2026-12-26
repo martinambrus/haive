@@ -234,10 +234,11 @@ describe('Codex agent home', () => {
       [{ name: 'fixture', command: 'node', args: [] }],
       { volumeExists: async () => true, run } as unknown as DockerRunner,
     );
-    const command = run.mock.calls[0]![0].cmd[2] as string;
+    expect(run.mock.calls[0]![0].cmd[2]).toContain('.auth-mirror-');
+    const command = run.mock.calls[1]![0].cmd[2] as string;
     expect(command).toContain("'mcp' 'add'");
-    expect(run).toHaveBeenCalledTimes(2);
-    expect(run.mock.calls[1]![0].cmd[2]).toContain('.auth-seed-');
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(run.mock.calls[2]![0].cmd[2]).toContain('.auth-seed-');
   });
   it('mirror failures only warn', async () => {
     const runner = {
@@ -255,6 +256,7 @@ describe('Codex agent home', () => {
 it('MCP reseed failures prevent preparation even after a failed add', async () => {
   const run = vi
     .fn()
+    .mockResolvedValueOnce({ exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false })
     .mockResolvedValueOnce({
       exitCode: 1,
       stdout: '',
@@ -275,8 +277,8 @@ it('MCP reseed failures prevent preparation even after a failed add', async () =
       run,
     } as unknown as DockerRunner),
   ).rejects.toThrow('credential directory preparation failed');
-  expect(run.mock.calls[0]![0].cmd[2]).toContain('mcp remove');
-  expect(run.mock.calls[1]![0].cmd[2]).toContain('.auth-seed-');
+  expect(run.mock.calls[1]![0].cmd[2]).toContain('mcp remove');
+  expect(run.mock.calls[2]![0].cmd[2]).toContain('.auth-seed-');
 });
 it('mirror refusal warnings carry the helper exit and stderr', async () => {
   warnings.mockClear();
@@ -294,4 +296,40 @@ it('mirror refusal warnings carry the helper exit and stderr', async () => {
     expect.objectContaining({ exitCode: 91, stderr: 'fixture refusal', timedOut: false }),
     'failed to mirror Codex credentials',
   );
+});
+
+it('E1 mirror carries a newer shared token before the MCP helper reads root', async () => {
+  const root = fixture();
+  mkdirSync(join(root, '.haive-cred'));
+  writeFileSync(join(root, 'auth.json'), 'old');
+  utimesSync(join(root, 'auth.json'), 100, 100);
+  writeFileSync(join(root, '.haive-cred/auth.json'), 'new');
+  utimesSync(join(root, '.haive-cred/auth.json'), 200, 200);
+  const run = vi.fn(async (opts) => {
+    if (opts.cmd[2].includes('mcp remove')) {
+      expect(readFileSync(join(root, 'auth.json'), 'utf8')).toBe('new');
+    } else {
+      expect(script(opts.cmd[2].includes('.auth-seed-') ? 'ensure' : 'mirror', root).status).toBe(
+        0,
+      );
+    }
+    return { exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false };
+  });
+  await mergeCliMcpIntoTaskVolume('E1-newer', 'codex', 'test-image', [], {
+    volumeExists: async () => true,
+    run,
+  } as unknown as DockerRunner);
+});
+it('E1 failed mirror prevents any MCP command', async () => {
+  const run = vi
+    .fn()
+    .mockResolvedValue({ exitCode: 125, stderr: 'unavailable', stdout: '', timedOut: false });
+  await expect(
+    mergeCliMcpIntoTaskVolume('E1-fail', 'codex', 'test-image', [], {
+      volumeExists: async () => true,
+      run,
+    } as unknown as DockerRunner),
+  ).rejects.toThrow('credential mirror failed');
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(run.mock.calls[0]![0].cmd[2]).toContain('.auth-mirror-');
 });
