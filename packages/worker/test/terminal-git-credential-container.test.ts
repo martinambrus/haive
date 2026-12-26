@@ -57,9 +57,21 @@ function fakeDocker(opts: { existing: boolean; failWrite?: string }): Fake {
   const execs: ExecRecord[] = [];
   const created: Array<{ Env: string[] }> = [];
   const container = {
+    id: 'shell-id',
     inspect: async () => {
       if (!running) throw Object.assign(new Error('no such container'), { statusCode: 404 });
-      return { State: { Running: true } };
+      return {
+        Id: container.id,
+        State: { Running: true },
+        Config: {
+          Labels: {
+            'haive.repository.id': REPO,
+            'haive.task.id': TASK,
+            'haive.provider.id': provider.id,
+            'haive.user.id': USER,
+          },
+        },
+      };
     },
     remove: async () => undefined,
     start: async () => undefined,

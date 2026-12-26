@@ -96,12 +96,22 @@ interface ExecRecord {
 }
 
 /** `failWritesIn` makes every file write in that container exit non-zero; `hangExecsIn` never answers. */
-function fakeDocker() {
+function fakeDocker(repositoryId = REPO) {
   const execs: ExecRecord[] = [];
   const removed: string[] = [];
   const state = { failWritesIn: null as string | null, hangExecsIn: null as string | null };
   const docker = {
     getContainer: (container: string) => ({
+      inspect: async () => ({
+        Id: container,
+        Config: {
+          Labels: {
+            'haive.repository.id': container === CONTAINER ? repositoryId : 'repo-2',
+            'haive.user.id': USER,
+            'haive.provider.id': PROVIDER,
+          },
+        },
+      }),
       remove: async () => {
         removed.push(container);
       },
@@ -192,6 +202,15 @@ describe('TerminalSessionReaper git credential refresh', () => {
     });
     expect(Number(store.get(KEY)!.gitCredMintedAt)).toBeGreaterThanOrEqual(before);
     expect(store.get(KEY)!.startedAt).toBe(seed.startedAt);
+  });
+
+  it('never writes a token when another repository holds the shell name', async () => {
+    const seed = repoSession();
+    const { redis, store } = memoryRedis({ [KEY]: seed });
+    const { docker, execs } = fakeDocker('repo-2');
+    await new TerminalSessionReaper({ redis, docker }).sweep();
+    expect(tokenWrites(execs)).toHaveLength(0);
+    expect(store.get(KEY)).toEqual(seed);
   });
 
   it('leaves a token minted 1 h ago alone', async () => {

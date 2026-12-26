@@ -167,9 +167,10 @@ vi.mock('./runner-activity.js', async (original) => ({
 }));
 vi.mock('./docker-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./docker-runner.js')>()),
-  defaultDockerRunner: { volumeRemove: h.volumeRemove },
+  defaultDockerRunner: { volumeRemove: h.volumeRemove, volumeExists: async () => false },
 }));
 
+import { getDb } from '../db.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 import { RuntimeRunnerReaper } from './runtime-runner-reaper.js';
 import {
@@ -336,7 +337,7 @@ describe('label-selected task-end cleanup', () => {
   it.each([
     ['haive.ddev', killTaskDdevRunners],
     [APP_RUNNER_LABEL, killTaskAppRunners],
-    [IDE_RUNNER_LABEL, killTaskIdeContainers],
+    [IDE_RUNNER_LABEL, (taskId: string) => killTaskIdeContainers(taskId, getDb())],
   ] as const)(
     '%s removes only owned runners, including a legacy runner of a known task',
     async (kind, kill) => {

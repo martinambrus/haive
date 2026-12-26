@@ -2,7 +2,7 @@ import { PassThrough } from 'node:stream';
 import type Docker from 'dockerode';
 import type { Database } from '@haive/database';
 import { INSTALL_LABEL } from '@haive/shared';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GIT_MCP_IMAGE_LABEL, GIT_MCP_SERVER_VERSION } from '../src/sandbox/git-mcp-pin.js';
 import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
 
@@ -27,6 +27,7 @@ it.each(['task', 'repo'] as const)('stamps the install on a new %s shell', async
   vi.stubEnv('CONFIG_ENCRYPTION_KEY', '');
   const create = vi.fn(async (_opts: unknown) => container);
   const container = {
+    id: 'shell-id',
     start: async () => undefined,
     exec: async () => ({
       start: async (opts: { stdin?: boolean }) => {
@@ -141,6 +142,7 @@ it.each([
   });
   const written: string[] = [];
   const container = {
+    id: 'shell-id',
     start: async () => undefined,
     exec: async () => ({
       start: async (opts: { stdin?: boolean }) => {
@@ -214,6 +216,7 @@ it.each([
     let reads = 0;
     const absent = Object.assign(new Error('arbitrary text'), { statusCode: 404 });
     const container = {
+      id: 'shell-id',
       start: async () => {},
       stop,
       remove,
@@ -222,7 +225,15 @@ it.each([
         return {
           State: { Running: true },
           Created: '2026-11-27T10:00:00Z',
-          Config: { Labels: { 'haive.checkout.identity': mounted } },
+          Id: 'shell-id',
+          Config: {
+            Labels: {
+              'haive.checkout.identity': mounted,
+              'haive.repository.id': SCOPE,
+              'haive.user.id': USER,
+              'haive.provider.id': PROVIDER,
+            },
+          },
         };
       },
       exec: async () => ({
@@ -290,3 +301,82 @@ it.each([
     }
   },
 );
+
+describe('short shell names', () => {
+  const other = 'cccccccc-3333-4333-8333-333333333334';
+  const labels = {
+    'haive.task.id': SCOPE,
+    'haive.user.id': USER,
+    'haive.provider.id': PROVIDER,
+    'haive.scope': 'task',
+    'haive.role': 'terminal-shell',
+  };
+  function shell(owner: Record<string, string>, running = true, conflict = false) {
+    const exec = vi.fn(async () => {
+      throw new Error('no bash');
+    });
+    const remove = vi.fn(async () => {});
+    const inspect = vi.fn(async () => ({
+      Id: 'shell-id',
+      State: { Running: running },
+      Config: { Labels: owner },
+    }));
+    if (conflict) inspect.mockRejectedValueOnce({ statusCode: 404 });
+    const getContainer = vi.fn((_target: string) => ({ inspect, exec, remove }));
+    const createContainer = vi.fn(async () => {
+      throw Object.assign(new Error('conflict'), { statusCode: 409 });
+    });
+    const provider = {
+      id: PROVIDER,
+      userId: USER,
+      name: 'codex',
+      enabled: true,
+      authMode: 'subscription',
+      isolateAuth: false,
+    };
+    const open = () =>
+      ensureShellContainer({
+        db: {
+          query: {
+            cliProviders: { findFirst: async () => provider },
+            cliProviderSecrets: { findMany: async () => [] },
+          },
+        } as unknown as Database,
+        docker: { getContainer, createContainer } as unknown as Docker,
+        userId: USER,
+        providerId: PROVIDER,
+        scope: 'task',
+        scopeId: SCOPE,
+        repoMount: null,
+        mcpServers: [],
+      });
+    return { open, getContainer, remove, exec, createContainer };
+  }
+
+  it.each([
+    ['running', { 'haive.task.id': other }, true, false],
+    ['stopped', { 'haive.task.id': other }, false, false],
+    ['create conflict', { 'haive.task.id': other }, true, true],
+    ['missing owner', { 'haive.task.id': '' }, true, false],
+    ['different provider', { 'haive.provider.id': PROVIDER + '1' }, true, false],
+    ['different user', { 'haive.user.id': USER + '1' }, true, false],
+  ] as const)(
+    'refuses a collision (%s) before exec or removal',
+    async (_, overrides, running, conflict) => {
+      const h = shell({ ...labels, ...overrides }, running, conflict);
+      await expect(h.open()).rejects.toThrow(/collision/i);
+      expect(h.exec).not.toHaveBeenCalled();
+      expect(h.remove).not.toHaveBeenCalled();
+      expect(h.createContainer).toHaveBeenCalledTimes(conflict ? 1 : 0);
+    },
+  );
+
+  it.each([false, true])('pins a verified shell by ID (conflict=%s)', async (conflict) => {
+    const h = shell(labels, true, conflict);
+    const result = await h.open();
+    expect(result).toMatchObject({ created: false, containerId: 'shell-id' });
+    expect(
+      h.getContainer.mock.calls.slice(conflict ? 2 : 1).every(([target]) => target === 'shell-id'),
+    ).toBe(true);
+  });
+});

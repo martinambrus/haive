@@ -844,3 +844,18 @@ describe('an editor on a repository that is not ready', () => {
     expect(h.state.runs).toHaveLength(0);
   });
 });
+
+it('forwards both debug ports to the owned app when a colliding task holds DDEV', async () => {
+  const other = '00000001-0000-4000-8000-0000000000c3';
+  h.state.containers.set(ddevRunnerName(other), {
+    running: true,
+    labels: { 'haive.task.id': other },
+  });
+  const app = appRunnerName(DEBUG_TASK);
+  h.state.containers.set(app, { running: true, labels: { 'haive.task.id': DEBUG_TASK } });
+  await ensureIdeRunnerStarted(db, DEBUG_TASK, USER, '{}');
+  const forwards = h.state.execs.filter((args) => args.includes('-d')).map((args) => args.at(-1));
+  expect(forwards).toEqual(
+    [9223, 9229].map((port) => expect.stringContaining(`net.connect(${port},'${app}')`)),
+  );
+});

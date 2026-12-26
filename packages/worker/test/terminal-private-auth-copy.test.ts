@@ -37,6 +37,7 @@ afterEach(() => {
 });
 
 interface CreateOptions {
+  Labels: Record<string, string>;
   HostConfig: { Binds: string[]; Tmpfs?: Record<string, string> };
 }
 interface ExecCall {
@@ -72,6 +73,7 @@ function harness(
     running = true;
   });
   const container = {
+    id: 'shell-id',
     start,
     stop: async () => undefined,
     remove,
@@ -91,9 +93,25 @@ function harness(
     inspect: async () => {
       if (opts.mounted && remove.mock.calls.length === 0) {
         const Mounts = [{ Type: 'volume', Name: opts.mounted }];
-        return { State: { Running: true }, Config: { Labels: {} }, Mounts };
+        return {
+          Id: container.id,
+          State: { Running: true },
+          Config: {
+            Labels: {
+              'haive.repository.id': SCOPE,
+              'haive.user.id': USER,
+              'haive.provider.id': PROVIDER,
+            },
+          },
+          Mounts,
+        };
       }
-      if (running) return { State: { Running: true }, Config: { Labels: {} } };
+      if (running)
+        return {
+          Id: container.id,
+          State: { Running: true },
+          Config: { Labels: created.at(-1)!.Labels },
+        };
       throw Object.assign(new Error('absent'), { statusCode: 404 });
     },
   };

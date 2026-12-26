@@ -244,10 +244,12 @@ const shellMounts = (shell: Shell): Mount[] => [
 const dockerode = {
   getNetwork: () => ({ connect: async () => undefined }),
   getContainer: (name: string) => ({
+    id: name,
     inspect: async () => {
       const shell = shells.get(name);
       if (!shell) throw Object.assign(new Error('No such container'), { statusCode: 404 });
       return {
+        Id: name,
         State: { Running: true },
         Config: { Labels: shell.labels },
         HostConfig: shell.hostConfig,

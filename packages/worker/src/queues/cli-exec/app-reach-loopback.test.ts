@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const stubs = vi.hoisted(() => ({
+  docker: vi.fn(),
   loadAppBootOutput: vi.fn(),
   resolveDdevWorkspace: vi.fn(),
   containerIpOnNetwork: vi.fn(),
@@ -13,9 +14,13 @@ vi.mock('../../step-engine/steps/workflow/_task-meta.js', () => ({
   loadAppBootOutput: stubs.loadAppBootOutput,
   resolveDdevWorkspace: stubs.resolveDdevWorkspace,
 }));
-vi.mock('../../sandbox/runner-probe.js', () => ({
-  findTaskRunner: async () => ({ id: 'runner-id', running: true }),
-}));
+vi.mock('node:child_process', async (original) => {
+  const { promisify } = await import('node:util');
+  return {
+    ...(await original<typeof import('node:child_process')>()),
+    execFile: Object.assign(vi.fn(), { [promisify.custom]: stubs.docker }),
+  };
+});
 vi.mock('../../sandbox/runner-browser-cdp.js', () => ({
   containerIpOnNetwork: stubs.containerIpOnNetwork,
 }));
@@ -32,7 +37,7 @@ vi.mock('../../sandbox/ddev-runner.js', () => ({
 
 const { resolveAppReach } = await import('./app-reach.js');
 
-const TASK = '0123456789abcdef';
+const TASK = '01234567-89ab-4000-8000-000000000001';
 const db = {
   query: {
     tasks: { findFirst: async () => ({ repositoryId: 'r1' }) },
@@ -44,6 +49,7 @@ const saved = process.env.SANDBOX_NETWORK;
 beforeEach(() => {
   process.env.SANDBOX_NETWORK = 'haive-sandbox-net';
   for (const s of Object.values(stubs)) s.mockReset();
+  stubs.docker.mockResolvedValue({ stdout: `running|runner-id|${TASK}` });
   stubs.resolveDdevWorkspace.mockResolvedValue({ repoSubpath: '' });
   stubs.containerIpOnNetwork.mockResolvedValue('172.20.0.5');
 });
@@ -101,4 +107,18 @@ describe('loopbackForward', () => {
     expect(reach.mode).toBe('none');
     expect(reach.loopbackForward).toBeNull();
   });
+});
+
+it('reaches the owned app when a colliding task holds the DDEV name', async () => {
+  const other = '01234567-89ab-4000-8000-000000000002';
+  stubs.docker.mockResolvedValueOnce({ stdout: `running|foreign|${other}` });
+  stubs.loadAppBootOutput.mockResolvedValue(bootedApp);
+  stubs.appRunnerExec.mockResolvedValue({ exitCode: 0, output: '200' });
+  const reach = await resolveAppReach(db, TASK);
+  expect(reach.loopbackForward?.port).toBe(3000);
+  expect(stubs.containerIpOnNetwork).toHaveBeenCalledExactlyOnceWith(
+    'runner-id',
+    'haive-sandbox-net',
+  );
+  expect(stubs.ddevPrimaryUrl).not.toHaveBeenCalled();
 });

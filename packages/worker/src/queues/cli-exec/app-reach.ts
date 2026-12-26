@@ -1,4 +1,4 @@
-import { findTaskRunner } from '../../sandbox/runner-probe.js';
+import { discoverTaskRunner } from '../../sandbox/runner-probe.js';
 import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { appRunnerName, ddevRunnerName, logger } from '@haive/shared';
@@ -136,7 +136,7 @@ async function resolveDdevReach(
   // most of which never boot a runtime at all. Null here also covers a runner that exists but
   // is off the sandbox network, where the browser cannot attach either, so there is no
   // narrower mode to report.
-  const runner = await findTaskRunner(ddevRunnerName(taskId), taskId);
+  const runner = await discoverTaskRunner(ddevRunnerName(taskId), taskId);
   if (!runner?.running) return null;
   const ip = await containerIpOnNetwork(runner.id, network);
   if (!ip) return null;
@@ -206,7 +206,7 @@ async function resolveAppRunnerReach(
   // needed here; the port is the in-container one, which is what that name reaches.
   const url = `http://${container}:${boot.port}`;
 
-  const runner = await findTaskRunner(container, taskId);
+  const runner = await discoverTaskRunner(container, taskId);
   if (!runner?.running) return null;
   const ip = await containerIpOnNetwork(runner.id, network);
   if (!ip) return { ...NO_REACH, mode: 'browser_only', url };

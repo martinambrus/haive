@@ -258,6 +258,8 @@ export interface DockerContainerCleanupResult {
   error?: string;
 }
 
+type VolumeKind = 'auth' | 'editor';
+
 export interface DockerRunner {
   build(opts: DockerBuildOpts): Promise<DockerBuildResult>;
   run(opts: DockerRunOpts): Promise<DockerRunResult>;
@@ -268,10 +270,13 @@ export interface DockerRunner {
     labels?: Readonly<Record<string, string>>,
   ): Promise<DockerVolumeOpResult>;
   /** Missing label returns null; an inspect failure throws. */
-  volumeLabel?(name: string, key: string): Promise<string | null>;
+  volumeLabel?(name: string, key: string, kind?: VolumeKind): Promise<string | null>;
   /** Strict callers require a successful listing to prove absence; lookup failures throw.
    * Other callers keep the historical best-effort inspect/false contract. */
-  volumeExists(name: string, options?: { throwOnFailure?: boolean }): Promise<boolean>;
+  volumeExists(
+    name: string,
+    options?: { throwOnFailure?: boolean; kind?: VolumeKind },
+  ): Promise<boolean>;
   /** Strict listing, rechecked by prefix because Docker name filters match substrings. */
   volumeList?(prefix: string): Promise<string[]>;
   volumeRemove(name: string): Promise<DockerVolumeOpResult>;
@@ -778,7 +783,7 @@ export const defaultDockerRunner: DockerRunner = {
     return { ok: result.exitCode === 0, stderr: result.stderr, error: result.error };
   },
 
-  async volumeLabel(name, key) {
+  async volumeLabel(name, key, kind = 'auth') {
     const result = await spawnAndCollect(
       'docker',
       ['volume', 'inspect', '--format', '{{json .Labels}}', name],
@@ -786,7 +791,7 @@ export const defaultDockerRunner: DockerRunner = {
         timeoutMs: 15_000,
       },
     );
-    if (result.exitCode !== 0) throw new Error('auth volume label inspect failed');
+    if (result.exitCode !== 0) throw new Error(`${kind} volume label inspect failed`);
     const labels: unknown = JSON.parse(result.stdout);
     if (!labels || typeof labels !== 'object') return null;
     const value = (labels as Record<string, unknown>)[key];
@@ -804,7 +809,7 @@ export const defaultDockerRunner: DockerRunner = {
     });
     if (options.throwOnFailure) {
       if (result.exitCode !== 0 || result.timedOut || result.error)
-        throw new Error('auth volume existence lookup failed');
+        throw new Error(`${options.kind ?? 'auth'} volume existence lookup failed`);
       return result.stdout.split(/\r?\n/).includes(name);
     }
     return result.exitCode === 0;

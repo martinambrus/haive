@@ -97,7 +97,7 @@ export class RunnerAbsentError extends Error {}
 export class RunnerCollisionError extends Error {
   constructor(name: string) {
     super(
-      `Runner name collision: ${name} does not carry this task's full ownership label. Runner left untouched.`,
+      `Runner name collision: ${name} does not have the expected ownership labels. Runner left untouched.`,
     );
   }
 }

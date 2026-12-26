@@ -1,0 +1,145 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import { schema, type Database } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
+import { ideUserDataVolumeName, volumeName } from '@haive/shared';
+import { ensureIdeVolumes, killTaskIdeContainers } from '../src/sandbox/ide-runner.js';
+
+const h = vi.hoisted(() => ({
+  volumes: new Map<string, string | null>(),
+  exists: vi.fn(async (name: string, _options?: unknown) => h.volumes.has(name)),
+  remove: vi.fn(async () => ({ ok: true })),
+  warn: vi.fn(),
+  label: vi.fn(async (name: string, key: string): Promise<string | null | undefined> =>
+    key === 'haive.task.id' ? h.volumes.get(name) : null,
+  ),
+  run: vi.fn(async () => ({ exitCode: 0 })),
+}));
+vi.mock('@haive/shared', async (original) => ({
+  ...(await original<typeof import('@haive/shared')>()),
+  logger: { child: () => ({ warn: h.warn }) },
+}));
+vi.mock('../src/sandbox/runtime-runner-ownership.js', () => ({
+  listOwnedTaskRunnerIds: async () => [],
+}));
+vi.mock('../src/sandbox/sandbox-core-image.js', () => ({ ensureSandboxCoreImage: async () => {} }));
+vi.mock('../src/sandbox/docker-runner.js', async (original) => ({
+  ...(await original<typeof import('../src/sandbox/docker-runner.js')>()),
+  defaultDockerRunner: {
+    volumeExists: h.exists,
+    volumeLabel: h.label,
+    volumeCreate: async (name: string) => {
+      h.volumes.set(name, null);
+      return { ok: true };
+    },
+    volumeRemove: h.remove,
+    run: h.run,
+  },
+}));
+
+const task = '12345678-9abc-4000-8000-000000000001';
+const other = '12345678-9abc-4000-8000-000000000002';
+const legacy = volumeName('ide_udata', '123456789abc');
+const full = volumeName('ide_udata', task.replaceAll('-', ''));
+const fake = createFakeDb({ tasks: schema.tasks });
+fake.insert(schema.tasks, { id: task });
+fake.insert(schema.tasks, { id: 'abcdef01-2345-4000-8000-000000000003' });
+const db = fake.db as unknown as Database;
+const ensure = (id: string) => ensureIdeVolumes(id, 'user', '{}', db);
+beforeEach(() => {
+  h.volumes.clear();
+  h.remove.mockClear();
+  h.warn.mockClear();
+  h.run.mockClear();
+});
+
+it('prepares different user data for tasks sharing all twelve legacy digits', async () => {
+  const first = await ensure(task);
+  const second = await ensure(other);
+  expect(first.udataVolume).toBe(full);
+  expect(second.udataVolume).not.toBe(first.udataVolume);
+  expect(second.udataVolume).toBe(ideUserDataVolumeName(other));
+  expect(h.volumes.has(legacy)).toBe(false);
+});
+
+it.each([
+  [task, false, legacy],
+  [other, false, full],
+  [null, false, legacy],
+  [null, true, full],
+  [task, true, full],
+] as const)(
+  'legacy owner %s, full volume present %s selects %s',
+  async (owner, exists, expected) => {
+    h.volumes.set(legacy, owner);
+    if (exists) h.volumes.set(full, null);
+    expect((await ensure(task)).udataVolume).toBe(expected);
+    expect(h.run).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mounts: expect.arrayContaining([
+          expect.objectContaining({ source: expected, target: '/udata' }),
+        ]),
+      }),
+    );
+    expect(h.volumes.get(legacy)).toBe(owner);
+    expect(h.remove).not.toHaveBeenCalled();
+  },
+);
+
+it('names editor volumes, not auth volumes, when a lookup fails', async () => {
+  h.volumes.set(legacy, task);
+  await ensure(task);
+  expect(h.exists).toHaveBeenCalledWith(legacy, expect.objectContaining({ kind: 'editor' }));
+  expect(h.label).toHaveBeenCalledWith(legacy, 'haive.task.id', 'editor');
+});
+
+it('never gives ambiguous unlabelled data to either colliding task', async () => {
+  const pair = createFakeDb({ tasks: schema.tasks });
+  for (const id of [task, other]) pair.insert(schema.tasks, { id });
+  h.volumes.set(legacy, null);
+  for (const id of [task, other]) {
+    const result = await ensureIdeVolumes(id, 'user', '{}', pair.db as unknown as Database);
+    expect(result.udataVolume).not.toBe(legacy);
+  }
+});
+
+it('never seeds the legacy volume on an unreadable owner', async () => {
+  h.volumes.set(legacy, null);
+  h.label.mockRejectedValueOnce(new Error('inspect failed'));
+  await expect(ensure(task)).rejects.toThrow('inspect failed');
+  expect(h.run).not.toHaveBeenCalled();
+  expect(h.volumes.has(full)).toBe(false);
+});
+
+it.each([
+  [task, [task, other], true],
+  [null, [task], true],
+  [other, [task], false],
+  [null, [task, other], false],
+] as const)('task-end cleanup with legacy owner %s and task rows %j', async (owner, ids, owned) => {
+  const rows = createFakeDb({ tasks: schema.tasks });
+  for (const id of ids) rows.insert(schema.tasks, { id });
+  h.volumes.set(legacy, owner);
+  h.volumes.set(full, null);
+  await killTaskIdeContainers(task, rows.db as unknown as Database);
+  expect(h.remove).toHaveBeenCalledWith(full);
+  if (owned) {
+    expect(h.remove).toHaveBeenCalledWith(legacy);
+  } else {
+    expect(h.remove).not.toHaveBeenCalledWith(legacy);
+    expect(h.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: task, legacy }),
+      expect.any(String),
+    );
+  }
+});
+
+it('keeps and logs legacy data when task-end inspection fails', async () => {
+  h.volumes.set(legacy, null);
+  h.label.mockRejectedValueOnce(new Error('inspect failed'));
+  await killTaskIdeContainers(task, db);
+  expect(h.remove).toHaveBeenCalledExactlyOnceWith(full);
+  expect(h.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ taskId: task, legacy }),
+    expect.any(String),
+  );
+});

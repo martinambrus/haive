@@ -81,7 +81,7 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
       const shed = await Promise.allSettled([
         killTaskDdevRunners(ctx.taskId),
         killTaskAppRunners(ctx.taskId),
-        killTaskIdeContainers(ctx.taskId),
+        killTaskIdeContainers(ctx.taskId, ctx.db),
       ]);
       // A DDEV database still owed a restore refuses removal; say so rather than drop it.
       for (const result of shed)

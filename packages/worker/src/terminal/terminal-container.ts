@@ -1,3 +1,4 @@
+import { RunnerCollisionError } from '../sandbox/runner-probe.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
   checkoutIdentity,
@@ -129,11 +130,7 @@ try {
 /** Container name format:
  *    task: `haive-shell-{taskIdShort}-{providerIdShort}-{userIdShort}`
  *    repo: `haive-shell-repo-{repoIdShort}-{providerIdShort}-{userIdShort}`
- *  Truncated UUID slices keep the name under Docker's 64-char limit while
- *  remaining unique per (user, scope, scopeId, provider). The `repo` infix
- *  prevents a task and a repository that share an 8-char id prefix from
- *  colliding. The reaper greps for the `haive-shell-` prefix as a safety net
- *  for orphan cleanup. */
+ *  The name is only a lookup key. Verify the full labels before acting by ID. */
 export function buildShellContainerName(
   userId: string,
   scope: 'task' | 'repo',
@@ -185,7 +182,28 @@ export interface EnsureShellContainerOpts {
 
 const RESERVED_ENV_KEYS = new Set(['HOME', 'TERM']);
 
+export type ShellOwner = Pick<
+  EnsureShellContainerOpts,
+  'scope' | 'scopeId' | 'userId' | 'providerId'
+>;
+
+/** Read the immutable ID and all three owners together, including on stopped shells. */
+export async function inspectOwnedShell(docker: Docker, name: string, owner: ShellOwner) {
+  const info = await docker.getContainer(name).inspect();
+  const labels = info.Config.Labels;
+  const scopeLabel = owner.scope === 'repo' ? 'haive.repository.id' : 'haive.task.id';
+  if (
+    !info.Id ||
+    labels?.[scopeLabel] !== owner.scopeId ||
+    labels['haive.user.id'] !== owner.userId ||
+    labels['haive.provider.id'] !== owner.providerId
+  )
+    throw new RunnerCollisionError(name);
+  return info;
+}
+
 export interface EnsureShellContainerResult {
+  containerId: string;
   containerName: string;
   /** True when the container was just created. False when an existing
    *  container was reused (warm shell session within the grace window). */
@@ -265,11 +283,12 @@ export async function ensureShellContainer(
   // Reuse an existing container when one is still alive — covers the
   // "navigate away then back within 2 min" path described in the plan.
   const identity = repoMount?.subpath ? await checkoutIdentity(repoMount.subpath) : null;
-  const existing = docker.getContainer(containerName);
   const hasTheseMounts = (info: Docker.ContainerInspectInfo) =>
     !opts.mountsIdentity || info.Config.Labels?.[SHELL_MOUNTS_LABEL] === opts.mountsIdentity;
   try {
-    const inspect = await existing.inspect();
+    const inspect = await inspectOwnedShell(docker, containerName, opts);
+    const containerId = inspect.Id;
+    const existing = docker.getContainer(containerId);
     const mountsWithheld = withheld.size > 0 && inspect.Mounts.some((m) => withheld.has(m.Name!));
     if (
       mountsWithheld ||
@@ -289,10 +308,10 @@ export async function ensureShellContainer(
         if (!isNotFoundError(error)) throw error;
       }
     } else if (inspect.State.Running && hasTheseMounts(inspect)) {
-      const shell = await detectShell(docker, containerName);
+      const shell = await detectShell(docker, containerId);
       // A container that has been alive since before a tmux setting changed never
       // re-reads the conf, so push the settings at the live server too. Best-effort.
-      await applyTmuxSettings(docker, containerName).catch((err) => {
+      await applyTmuxSettings(docker, containerId).catch((err) => {
         log.warn({ err, containerName }, 'tmux settings not applied to reused container');
       });
       // A reused container's token may be near expiry and its helper may predate the token file.
@@ -300,7 +319,7 @@ export async function ensureShellContainer(
         scope === 'repo' && gitCredSecret
           ? await provisionGitCredential(
               docker,
-              containerName,
+              containerId,
               scopeId,
               userId,
               gitCredSecret,
@@ -310,6 +329,7 @@ export async function ensureShellContainer(
       log.info({ containerName, scope, scopeId, providerId }, 'reusing existing shell container');
       return {
         containerName,
+        containerId,
         created: false,
         shell,
         imageTag,
@@ -453,12 +473,9 @@ export async function ensureShellContainer(
     // existing container if it's running. We can't trust the inspect we did
     // above because the create happened in the gap.
     if (isConflictError(err)) {
-      const sibling = await docker
-        .getContainer(containerName)
-        .inspect()
-        .catch(() => null);
+      const sibling = await inspectOwnedShell(docker, containerName, opts);
       if (
-        sibling?.State?.Running &&
+        sibling.State.Running &&
         hasTheseMounts(sibling) &&
         (!identity ||
           (await checkoutMountMatches(
@@ -467,16 +484,25 @@ export async function ensureShellContainer(
             identity,
           )))
       ) {
-        const shell = await detectShell(docker, containerName);
+        const containerId = sibling.Id;
+        const shell = await detectShell(docker, containerId);
         log.info(
           { containerName, scope, scopeId, providerId },
           'reusing concurrently-created shell container',
         );
-        return { containerName, created: false, shell, imageTag, cliName: provider.name };
+        return {
+          containerName,
+          containerId,
+          created: false,
+          shell,
+          imageTag,
+          cliName: provider.name,
+        };
       }
     }
     throw err;
   }
+  const containerId = shellContainer.id;
   // The container holds its volumes now; the image build above gave a login time to replace one.
   const late = await replaced?.(authMounts);
   if (late) {
@@ -490,10 +516,10 @@ export async function ensureShellContainer(
   if (auth.seed) {
     try {
       // Root: an old login volume can hold root-owned files. The auth chown below hands the copy on.
-      const code = await execDrain(docker, containerName, ['sh', '-c', auth.seed], '0:0');
+      const code = await execDrain(docker, containerId, ['sh', '-c', auth.seed], '0:0');
       if (code !== 0) throw new Error(`copy exited ${code}`);
     } catch (err) {
-      await removeShellContainer(docker, containerName).catch((removeErr) => {
+      await shellContainer.remove({ force: true }).catch((removeErr) => {
         log.warn({ err: removeErr, containerName }, 'half-filled shell container not removed');
       });
       throw new Error('The CLI login could not be copied into the terminal.', { cause: err });
@@ -514,7 +540,7 @@ export async function ensureShellContainer(
       .map((m) => m.target);
     for (const target of [repoMount.target, ...prunedWritable]) {
       const skip = readOnlyNested.filter((ro) => isUnder(ro, target));
-      await chownWorkdir(docker, containerName, target, skip).catch((err) => {
+      await chownWorkdir(docker, containerId, target, skip).catch((err) => {
         log.warn({ err, containerName, target }, 'workdir chown failed — writes may be denied');
       });
     }
@@ -527,7 +553,7 @@ export async function ensureShellContainer(
   // ~/.claude/session-env (or any sibling). Idempotent; runs only on
   // fresh container spawn.
   for (const m of authMounts) {
-    await chownWorkdir(docker, containerName, m.target).catch((err) => {
+    await chownWorkdir(docker, containerId, m.target).catch((err) => {
       log.warn(
         { err, containerName, target: m.target },
         'auth mount chown failed — claude may hit Permission denied',
@@ -535,7 +561,7 @@ export async function ensureShellContainer(
     });
   }
 
-  await seedClaudeInteractiveState(docker, containerName, provider.name, [
+  await seedClaudeInteractiveState(docker, containerId, provider.name, [
     ...(repoMount ? [repoMount.target] : []),
     ...(trustedWorkdirs ?? []),
   ]).catch((err) => {
@@ -554,12 +580,12 @@ export async function ensureShellContainer(
       'sandbox image carries no baked git MCP server, so it is not declared',
     );
   const servers = gitDeclared ? mcpServers : mcpServers.filter((s) => s.name !== 'git');
-  await writeMcpConfigInto(docker, containerName, provider.name, servers).catch((err) => {
+  await writeMcpConfigInto(docker, containerId, provider.name, servers).catch((err) => {
     log.warn({ err, containerName }, 'failed to write mcp config into shell container');
   });
 
   // Written before the first attach so the tmux server reads the conf when it starts.
-  await applyTmuxSettings(docker, containerName).catch((err) => {
+  await applyTmuxSettings(docker, containerId).catch((err) => {
     log.warn(
       { err, containerName },
       'failed to apply tmux settings — wheel scrollback and clipboard may not work',
@@ -571,7 +597,7 @@ export async function ensureShellContainer(
   // and its token. Best-effort — on failure `git push` just falls back to manual auth.
   let gitCredMintedAt: number | undefined;
   if (scope === 'repo' && gitCredSecret) {
-    await connectSandboxNetwork(docker, containerName).catch((err) => {
+    await connectSandboxNetwork(docker, containerId).catch((err) => {
       log.warn(
         { err, containerName },
         'sandbox network connect failed — git push helper unreachable',
@@ -579,7 +605,7 @@ export async function ensureShellContainer(
     });
     gitCredMintedAt = await provisionGitCredential(
       docker,
-      containerName,
+      containerId,
       scopeId,
       userId,
       gitCredSecret,
@@ -587,13 +613,14 @@ export async function ensureShellContainer(
     );
   }
 
-  const shell = await detectShell(docker, containerName);
+  const shell = await detectShell(docker, containerId);
   log.info(
     { containerName, scope, scopeId, providerId, imageTag, shell },
     'spawned shell container',
   );
   return {
     containerName,
+    containerId,
     created: true,
     shell,
     imageTag,
@@ -605,9 +632,16 @@ export async function ensureShellContainer(
 /** Force-remove the container if it exists. Safe to call concurrently with
  *  open exec sessions — Docker tears down child execs when the parent goes
  *  away. The reaper and task-end teardown both call this. */
-export async function removeShellContainer(docker: Docker, containerName: string): Promise<void> {
+export async function removeShellContainer(
+  docker: Docker,
+  containerName: string,
+  owner: ShellOwner,
+  signal?: AbortSignal,
+): Promise<void> {
   try {
-    await docker.getContainer(containerName).remove({ force: true });
+    const info = await inspectOwnedShell(docker, containerName, owner);
+    signal?.throwIfAborted();
+    await docker.getContainer(info.Id).remove({ force: true });
   } catch (err) {
     if (!isNotFoundError(err)) throw err;
   }
