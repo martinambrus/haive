@@ -437,3 +437,7 @@ A refused cleanup keeps the runner's access snapshots.
 For MySQL and MariaDB the count covers all visible databases except `information_schema`,
 `mysql`, `performance_schema` and `sys`. An import targeting another database with
 `ddev import-db --database=<name>` can leave the default database empty.
+
+A warm start that succeeds after repairing `ddev_version_constraint` runs the same
+table count as the first attempt. If the database is empty, recovery restores the snapshot
+and verifies the result before returning the runner.

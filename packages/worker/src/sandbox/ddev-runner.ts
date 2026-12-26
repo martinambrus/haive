@@ -2461,6 +2461,24 @@ async function ensureDdevStartedInner(
       });
       scope.throwIfAborted();
       if (warm.exitCode === 75) throw ddevLifecycleBusyError();
+      // A version-constraint rejection is not a wedged runner — a cold rebuild cannot
+      // satisfy the pin, so fail fast with an actionable error instead of looping. An
+      // exact pin or a too-low ceiling is the case we can fix ourselves: relax it and
+      // retry this warm start once (a cold rebuild would pay 900s to reach the same config).
+      if (warm.exitCode !== 0 && isDdevVersionConstraintFailure(warm.output)) {
+        if (!(await repairVersionConstraint(taskId, repoSubpath, warm.output, opts.onProgress))) {
+          throw ddevVersionConstraintError(warm.output);
+        }
+        warm = await ddevExec(existing, 'start', {
+          onLine: opts.onProgress,
+          timeoutMs: 300_000,
+        });
+        scope.throwIfAborted();
+        if (warm.exitCode === 75) throw ddevLifecycleBusyError();
+        if (warm.exitCode !== 0 && isDdevVersionConstraintFailure(warm.output)) {
+          throw ddevVersionConstraintError(warm.output);
+        }
+      }
       if (warm.exitCode === 0) {
         // Normally NO restoreLatestSnapshot here: the container survived, so its
         // nested DB volume survived and holds the live (possibly newer) DB, and a
@@ -2510,26 +2528,6 @@ async function ensureDdevStartedInner(
           }
         }
         return existing;
-      }
-      // A version-constraint rejection is not a wedged runner — a cold rebuild cannot
-      // satisfy the pin, so fail fast with an actionable error instead of looping. An
-      // exact pin or a too-low ceiling is the case we can fix ourselves: relax it and
-      // retry this warm start once (a cold rebuild would pay 900s to reach the same config).
-      if (isDdevVersionConstraintFailure(warm.output)) {
-        if (!(await repairVersionConstraint(taskId, repoSubpath, warm.output, opts.onProgress))) {
-          throw ddevVersionConstraintError(warm.output);
-        }
-        const retry = await ddevExec(existing, 'start', {
-          onLine: opts.onProgress,
-          timeoutMs: 300_000,
-        });
-        scope.throwIfAborted();
-        if (retry.exitCode === 75) throw ddevLifecycleBusyError();
-        if (retry.exitCode === 0) return existing;
-        if (isDdevVersionConstraintFailure(retry.output)) {
-          throw ddevVersionConstraintError(retry.output);
-        }
-        warm = retry;
       }
       // A failed start (including a lost exec or lock deadline) says nothing about the
       // nested store, so the runner and its live DB are kept. The message carries the

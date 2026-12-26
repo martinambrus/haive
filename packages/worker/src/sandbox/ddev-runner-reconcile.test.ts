@@ -50,6 +50,9 @@ vi.mock('./runner-mounts.js', async (original) => ({
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/fs-safe')>()),
   lstatNoFollow: vi.fn(async () => null),
+  readTextNoFollow: async () => 'ddev_version_constraint: v1.24.0\n',
+  writeFileNoFollow: vi.fn(),
+  readdirNoFollow: async () => [{ name: 'haive-import-progress-fixture-mysql.gz' }],
 }));
 vi.mock('../repo/worktree-permissions.js', () => ({
   ensureSandboxWritableTree: vi.fn(async () => {}),
@@ -761,3 +764,21 @@ it.each(['3', null])(
     expect(verbs()).not.toContain('rm');
   },
 );
+
+it('restores and verifies an empty database after repairing a warm version constraint', async () => {
+  h.direct = false;
+  h.project = 'stopped';
+  h.owed = 'saved';
+  counting('0');
+  const docker = h.exec.getMockImplementation()!;
+  let starts = 0;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.endsWith('ddev start') && ++starts === 1)
+      throw Object.assign(new Error('rejected'), { code: 1, stderr: 'ddev_version_constraint' });
+    return docker(bin, args);
+  });
+  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/database is empty/);
+  expect(starts).toBe(2);
+  expect(ran('ddev snapshot restore saved')).toBe(true);
+  expect(h.spawn).toHaveBeenCalledTimes(2);
+});
