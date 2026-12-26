@@ -467,5 +467,6 @@ tables allow another restore. A positive count after a recorded start is assumed
 the command finished after the worker died. Haive logs and settles it without replay.
 The count cannot distinguish that success from partial data or application writes after
 a failure whose result was lost. This assumption applies only to a recorded attempt.
-An access check that settles one keeps the runner for that pass so the next replacement
-can snapshot it. Automatic removal by ID alone never infers success.
+An access check that settles a restore allows replacement on the same pass. Reconciliation
+reads the obligation after the check so it saves the live database before replacement.
+Automatic removal by ID alone never infers success.

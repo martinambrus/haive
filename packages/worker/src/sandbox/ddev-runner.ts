@@ -2749,9 +2749,7 @@ async function reconcileDdevAccess(
     if (ended) return handle;
     // A database still owed a restore has nothing to save, and a snapshot of it would outrank the
     // one it is owed.
-    owed = await owedDatabaseRestore(getDb(), taskId);
-    scope.throwIfAborted();
-    if (owed !== undefined && (await ddevHoldsUnrestoredWork(handle, taskId))) {
+    if (await ddevHoldsUnrestoredWork(handle, taskId)) {
       if (outdated)
         throw new Error(
           `Cannot recreate the DDEV runner with updated mounts. ${KEEP_DDEV_DATABASE}`,
@@ -2759,6 +2757,9 @@ async function reconcileDdevAccess(
       log.warn({ taskId }, KEEP_DDEV_DATABASE);
       return handle;
     }
+    scope.throwIfAborted();
+    // The guard can settle an interrupted restore. Save that live database before replacing it.
+    owed = await owedDatabaseRestore(getDb(), taskId);
     scope.throwIfAborted();
   }
   if (hasDatabase && owed === undefined) {
@@ -3102,10 +3103,10 @@ export async function ddevHoldsUnrestoredWork(
     // A teardown by ID may be looking at a different checkout. Only a
     // recovery check in the task's workspace may infer completion.
     const tables = await countAfterRestore(handle);
-    if (tables !== null && tables > 0 && typeof runner !== 'string')
+    if (tables !== null && tables > 0 && typeof runner !== 'string') {
       await settleInterruptedRestore(db, taskId, pending.snapshot, tables);
-    // Keep this pass even on settlement. A subsequent access change must
-    // read the new state and take a fresh snapshot before removing anything.
+      return false;
+    }
     return tables !== 0;
   }
   const tables = await countDdevTablesUnknownEngine(handle);

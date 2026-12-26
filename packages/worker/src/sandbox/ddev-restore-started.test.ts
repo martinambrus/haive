@@ -134,8 +134,8 @@ it('checks the lock again when a restore takes the lock during the count', async
   expect(h.last).toEqual(started);
 });
 
-it('keeps the runner on the access pass that settles an interrupted restore', async () => {
-  await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(true);
+it('releases the runner on the access pass that settles an interrupted restore', async () => {
+  await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(false);
   expect(h.last?.restored).toBe(true);
   await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(false);
 });

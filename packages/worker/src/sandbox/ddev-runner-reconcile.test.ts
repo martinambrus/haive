@@ -857,3 +857,23 @@ it.each(['stop during start', 'stop during restore', 'restore failure'])(
     ).toEqual([['rm', '-f', '-v', 'new-id']]);
   },
 );
+
+it('saves the settled database and replaces outdated mounts in the same access check', async () => {
+  h.owed = 'saved';
+  h.started = true;
+  h.mounts = 'older';
+  // Neither client could count during reuse. The access check gets the first readable count.
+  const snapshot = h.spawn.getMockImplementation()!;
+  const unreadable = counting(null).getMockImplementation()!;
+  const populated = counting('4').getMockImplementation()!;
+  h.spawn
+    .mockImplementation(snapshot)
+    .mockImplementationOnce(unreadable)
+    .mockImplementationOnce(unreadable)
+    .mockImplementationOnce(populated);
+
+  await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+  expect(h.settle).toHaveBeenCalledOnce();
+  expect(saves()).toHaveLength(1);
+  expect(verbs()).toContain('rm');
+});
