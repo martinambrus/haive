@@ -14,6 +14,19 @@ if [ -n "$DDEV_REGISTRY_DAEMON_JSON" ]; then
   printf '%s' "$DDEV_REGISTRY_DAEMON_JSON" > /etc/docker/daemon.json
 fi
 
+# A stopped runner keeps /run across docker start, even when its daemons died abruptly.
+remove_stale_pid() {
+  local file=$1 pid
+  [[ -f "$file" ]] || return 0
+  pid=$(<"$file")
+  if [[ "$pid" =~ ^[0-9]+$ ]] && ! kill -0 "$pid" 2>/dev/null; then
+    rm -f -- "$file"
+  fi
+}
+
+remove_stale_pid /var/run/docker.pid
+remove_stale_pid /run/containerd/containerd.pid
+
 dockerd >/var/log/dockerd.log 2>&1 &
 
 for i in $(seq 1 30); do
