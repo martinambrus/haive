@@ -929,3 +929,18 @@ it.each(['none', 'missing credential', 'empty credential', 'missing volume'] as 
     f.unchanged();
   },
 );
+
+it.each(['sync', 'retention'] as const)('a failed Codex mirror retains the copy during %s', async (path) => {
+  const f = fixture();
+  if (path === 'retention') f.labels.set(f.taskVol, JSON.stringify({ version: 99 }));
+  const run = f.runner.run.bind(f.runner);
+  vi.spyOn(f.runner, 'run').mockImplementation(async (opts) => {
+    if (opts.cmd[2]?.includes('.auth-mirror-'))
+      return { exitCode: 91, stdout: '', stderr: 'fixture mirror refusal', durationMs: 0, timedOut: false };
+    return run(opts);
+  });
+  expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({ retainTaskCopy: true });
+  expect(await f.reap()).toBe(0);
+  expect(f.dirs.has(f.taskVol)).toBe(true);
+  f.unchanged();
+});

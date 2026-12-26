@@ -74,8 +74,10 @@ export async function mirrorCodexCredentials(
       mounts: [{ source: volume, target: '/auth', readOnly: false }],
       timeoutMs: 30_000,
     });
-    if (result.exitCode !== 0 || result.timedOut)
-      throw new Error('Codex credential mirror helper failed');
+    if (result.exitCode !== 0 || result.timedOut) {
+      log.warn({ volume, exitCode: result.exitCode, stderr: result.stderr.slice(-500), timedOut: result.timedOut }, 'failed to mirror Codex credentials');
+      return false;
+    }
     return true;
   } catch (err) {
     log.warn({ err, volume }, 'failed to mirror Codex credentials');

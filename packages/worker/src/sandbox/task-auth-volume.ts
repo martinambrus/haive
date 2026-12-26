@@ -1,5 +1,4 @@
 import {
-  codexCredentialScript,
   ensureCodexCredentials,
   mirrorCodexCredentials,
 } from './codex-credentials.js';
@@ -2052,7 +2051,7 @@ async function retainUnresolvedAuthCopy(
 ): Promise<boolean> {
   if (label === NO_SOURCE_SENTINEL && provider !== 'grok') return false;
   const taskVol = cliAuthTaskVolumeName(taskId, provider, idx);
-  if (provider === 'codex') await mirrorCodexCredentials(taskVol, runner);
+  if (provider === 'codex' && !(await mirrorCodexCredentials(taskVol, runner))) return true;
   const relPath = credentialRelPath(provider, idx);
   if (relPath) {
     try {
@@ -2394,7 +2393,10 @@ export async function syncProviderAuthBack(
         return false;
       }
     }
-    if (provider.name === 'codex') await mirrorCodexCredentials(taskVol, runner);
+    if (provider.name === 'codex' && !(await mirrorCodexCredentials(taskVol, runner))) {
+      if (outcome) outcome.retry = true;
+      return false;
+    }
     const taskRaw = await readVolumeFile(taskVol, source.relPath, runner, { throwOnFailure: true });
     if (!taskRaw) return false;
     if (provider.name === 'grok') {
