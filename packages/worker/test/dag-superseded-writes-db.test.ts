@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq, sql } from 'drizzle-orm';
@@ -64,6 +64,7 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
   beforeAll(async () => {
     db = createDatabase(url as string);
     peer = createDatabase(url as string);
+    await buildTemplate();
     await db.delete(schema.users).where(eq(schema.users.emailBlindIndex, EMAIL_INDEX));
     const [user] = await db
       .insert(schema.users)
@@ -80,6 +81,7 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
   });
 
   afterAll(async () => {
+    await rm(templatePath, { recursive: true, force: true });
     await db.delete(schema.users).where(eq(schema.users.emailBlindIndex, EMAIL_INDEX));
     await db.$client.end({ timeout: 5 });
     await peer.$client.end({ timeout: 5 });
@@ -87,8 +89,25 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
 
   /** A level of two coded issues: the first is merged into the integration branch, the second
    *  conflicts with it (add/add). Each issue also adds its own file. */
+  // Built once in beforeAll and copied per test (testing.md): a copy's worktree links are
+  // rewritten to the copy, since `git worktree repair` would move the template's links instead.
+  let templatePath: string;
   async function createRepo(): Promise<void> {
     repoPath = await mkdtemp(path.join(tmpdir(), 'haive-dag-superseded-'));
+    await cp(templatePath, repoPath, { recursive: true });
+    integrationPath = path.join(repoPath, '.haive', 'worktrees', BRANCH);
+    const admin = path.join(repoPath, '.git', 'worktrees');
+    for (const name of await readdir(admin)) {
+      const gitdirFile = path.join(admin, name, 'gitdir');
+      const linked = (await readFile(gitdirFile, 'utf8')).trim().replace(templatePath, repoPath);
+      await writeFile(gitdirFile, `${linked}\n`);
+      await writeFile(linked, `gitdir: ${path.join(admin, name)}\n`);
+    }
+  }
+
+  async function buildTemplate(): Promise<void> {
+    templatePath = await mkdtemp(path.join(tmpdir(), 'haive-dag-superseded-template-'));
+    repoPath = templatePath;
     git(repoPath, ['init', '-b', 'main']);
     git(repoPath, ['config', 'user.email', 'test@test.local']);
     git(repoPath, ['config', 'user.name', 'Test']);
