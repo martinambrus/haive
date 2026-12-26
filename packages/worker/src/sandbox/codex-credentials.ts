@@ -81,7 +81,12 @@ export class CodexLoginBusyError extends Error {
 
 // Codex can exit successfully without refreshing. Check the persisted access
 // token inside the helper, keeping even parse errors and CLI diagnostics private.
-function credentialDecision(checkOnly: boolean, timeoutMs: number, claim = ''): string {
+function credentialDecision(
+  checkOnly: boolean,
+  timeoutMs: number,
+  claim = '',
+  command = 'codex',
+): string {
   return `
 regular_or_absent "$cred/auth.json" || exit 91
 verdict=skip
@@ -159,8 +164,9 @@ async function refresh() {
       if (stat ? !stat.isFile() : name !== 'auth.lock') throw Error();
       fs.symlinkSync(path, home + '/' + name);
     }
-    const result = spawnSync('codex', ['mcp', 'list'], {
-      env: { ...process.env, HOME: home, CODEX_HOME: home },
+    const { HAIVE_CODEX_ENV, ...base } = process.env;
+    const result = spawnSync(${JSON.stringify(command)}, ['mcp', 'list'], {
+      env: { ...base, ...JSON.parse(HAIVE_CODEX_ENV ?? '{}'), HOME: home, CODEX_HOME: home },
       cwd: home, stdio: 'ignore', timeout: 30_000, killSignal: 'SIGKILL',
     });
     if (result.error || result.status !== 0) throw Error();
@@ -188,6 +194,7 @@ export function codexCredentialScript(
   root = '/auth',
   timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
   claim = '',
+  command = 'codex',
 ): string {
   if (claim && !/^[a-f0-9-]{36}$/.test(claim)) throw new Error('Invalid Codex run id');
   const lock = lockCredentials(root);
@@ -199,7 +206,7 @@ export function codexCredentialScript(
   const decision =
     'exec 2>/dev/null\n' +
     lock +
-    credentialDecision(mode === 'check', timeoutMs, claim) +
+    credentialDecision(mode === 'check', timeoutMs, claim, command) +
     `printf '%s' "$verdict"\n`;
   if (mode === 'check') return decision;
   return (
@@ -284,17 +291,25 @@ ${seed}
 export async function refreshCodexCredentials(
   volume: string,
   runner: DockerRunner,
-  options: Pick<DockerRunOpts, 'image' | 'network' | 'env'>,
+  options: Pick<
+    DockerRunOpts,
+    'image' | 'network' | 'env' | 'mounts' | 'addHosts' | 'connectNetworks'
+  > & { command: string },
   timeoutMs: number | undefined,
   claim: string,
 ): Promise<void> {
+  // Never apply provider PATH, loader or Node options to the privileged
+  // credential helper. Only the sandbox uid gets the run's environment.
+  const { command, env, mounts, ...runtime } = options;
   const result = await runner
     .run({
-      ...options,
+      ...runtime,
+      env: { HAIVE_CODEX_ENV: JSON.stringify(env ?? {}) },
+      privateEnvNames: ['HAIVE_CODEX_ENV'],
       entrypoint: '',
       user: 'root',
-      cmd: ['sh', '-c', codexCredentialScript('refresh', '/auth', timeoutMs, claim)],
-      mounts: [{ source: volume, target: '/auth', readOnly: false }],
+      cmd: ['sh', '-c', codexCredentialScript('refresh', '/auth', timeoutMs, claim, command)],
+      mounts: [{ source: volume, target: '/auth', readOnly: false }, ...(mounts ?? [])],
       timeoutMs: CODEX_LOCK_WAIT_MS,
     })
     .catch(() => null);

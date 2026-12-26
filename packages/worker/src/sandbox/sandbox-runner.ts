@@ -502,7 +502,13 @@ export async function runInSandbox(
           {
             image,
             network,
-            env: mergeProxyEnv(undefined, gateway, null, []),
+            env,
+            command: resolvedCommand,
+            mounts: wrapperId
+              ? mounts.filter((m) => m.source === volumeName && m.target === resolvedCommand)
+              : [],
+            addHosts: options.addHosts,
+            connectNetworks: resolveApiConnectNetworks(policy, gateway, modelsHost !== null),
           },
           spec.timeoutMs,
           codexClaim,

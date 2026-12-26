@@ -516,3 +516,26 @@ it('finally never recreates a removed Codex task volume', async () => {
   expect(docker.volumeExists).toHaveBeenCalled();
   expect(calls).toHaveBeenCalledTimes(2);
 });
+
+it('refreshes with the run wrapper and private provider environment', async () => {
+  const calls: DockerRunOpts[] = [];
+  const docker = recording((opts) => calls.push(opts));
+  docker.volumeExists = async () => true;
+  const env = {
+    HTTPS_PROXY: 'https://proxy.invalid',
+    NODE_EXTRA_CA_CERTS: '/etc/provider.pem',
+    PATH: '/custom/bin',
+  };
+  await run(
+    { command: 'codex', args: [], env, wrapperContent: 'exec codex "$@"' },
+    docker,
+    resolveTaskAuthMounts('codex', 'wrapped'),
+  );
+  const [helper, agent] = calls;
+  const wrapper = agent!.mounts!.find((m) => m.target.endsWith('wrapper.sh'))!;
+  expect(helper!.mounts).toContainEqual(wrapper);
+  expect(helper!.cmd[2]).toContain(wrapper.target);
+  expect(helper!.privateEnvNames).toContain('HAIVE_CODEX_ENV');
+  expect(JSON.parse(helper!.env!.HAIVE_CODEX_ENV!)).toMatchObject(env);
+  expect(helper!.env!.PATH).toBeUndefined();
+});
