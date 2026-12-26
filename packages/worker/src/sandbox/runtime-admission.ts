@@ -646,6 +646,20 @@ export interface ParkQueuePosition {
   weightsAheadMb: number[];
 }
 
+async function parkTickets(redis: ReturnType<typeof getRedis>) {
+  // `-1` is a STRING on purpose: every ioredis 6 zrange overload types `start` as
+  // `string | Buffer | number` but `stop` as `string | Buffer` only. Redis takes either
+  // (the wire protocol is all strings), so this is a typing asymmetry upstream, not a
+  // behaviour change — do not "fix" the inconsistency by making stop a number again.
+  const members = await redis.zrange(PARK_QUEUE_KEY, 0, '-1');
+  if (!members.length) return { live: [], dead: [] };
+  const alive = await redis.mget(...members.map((m) => `${PARK_ALIVE_PREFIX}${m}`));
+  const live: string[] = [];
+  const dead: string[] = [];
+  members.forEach((m, i) => (alive[i] === null ? dead : live).push(m));
+  return { live, dead };
+}
+
 /** Join the park queue (idempotent — the first park's score is kept) and read this task's live
  *  position plus the weights ahead of it. Best-effort: any Redis failure degrades to "I am next
  *  and nothing is ahead", i.e. the first-poll-wins behavior this queue replaces. */
@@ -674,16 +688,7 @@ async function joinParkQueue(
       .hset(PARK_WEIGHT_KEY, taskId, String(weightMb))
       .set(`${PARK_ALIVE_PREFIX}${taskId}`, '1', 'EX', PARK_ALIVE_TTL_S)
       .exec();
-    // `-1` is a STRING on purpose: every ioredis 6 zrange overload types `start` as
-    // `string | Buffer | number` but `stop` as `string | Buffer` only. Redis takes either
-    // (the wire protocol is all strings), so this is a typing asymmetry upstream, not a
-    // behaviour change — do not "fix" the inconsistency by making stop a number again.
-    const members = await redis.zrange(PARK_QUEUE_KEY, 0, '-1');
-    if (members.length === 0) return { position: 1, waiting: 1, weightsAheadMb: [] };
-    const alive = await redis.mget(...members.map((m) => `${PARK_ALIVE_PREFIX}${m}`));
-    const live: string[] = [];
-    const dead: string[] = [];
-    members.forEach((m, i) => (alive[i] === null ? dead : live).push(m));
+    const { live, dead } = await parkTickets(redis);
     if (dead.length > 0) {
       await redis
         .multi()
@@ -757,7 +762,7 @@ export async function tryReserveReplay(
     try {
       const caps = await governor();
       if (!caps) return null;
-      if ((await getRedis().zcard(PARK_QUEUE_KEY)) !== 0) return null;
+      if ((await parkTickets(getRedis())).live.length) return null;
       const [{ merged }, allocation] = await Promise.all([
         runtimeOccupancySplit(caps, true),
         resolveReplayCaps(taskId, caps, pins),

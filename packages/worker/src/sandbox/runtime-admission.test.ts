@@ -249,7 +249,8 @@ describe('runtime admission over an unreadable config store', () => {
     maxConcurrent = 1;
     const redis = {
       hexists: async () => 0,
-      zcard: async () => 0,
+      zrange: async (): Promise<string[]> => [],
+      mget: async () => ['1'],
       hgetall: async () => ({}),
       smembers: async () => [],
     };
@@ -277,7 +278,7 @@ describe('runtime admission over an unreadable config store', () => {
       expect(
         await tryReserveReplay('t', name, async () => ({ memoryLimitMb: Number.MAX_SAFE_INTEGER })),
       ).toBeNull();
-      redis.zcard = async () => 1;
+      redis.zrange = async () => ['parked'];
       expect(await tryReserveReplay('t', name, pins)).toBeNull();
       mode = 'down';
       expect(await tryReserveReplay('t', name, pins)).toBeNull();
@@ -287,6 +288,21 @@ describe('runtime admission over an unreadable config store', () => {
       listing.replay = '';
       vi.mocked(getRedis).mockReset();
     }
+  });
+  it('ignores a dead park ticket and yields when its alive key exists', async () => {
+    const mget = vi.fn().mockResolvedValueOnce([null]).mockResolvedValueOnce(['1']);
+    vi.mocked(getRedis).mockReturnValue({
+      zrange: async () => ['parked'],
+      mget,
+      hgetall: async () => ({}),
+      smembers: async () => [],
+    } as never);
+    const reserve = () => tryReserveReplay('u', 'replay', async () => ({}));
+    const allowed = await reserve();
+    allowed?.release();
+    expect(allowed).not.toBeNull();
+    expect(mget).toHaveBeenCalledWith('haive:runtime-park-alive:parked');
+    expect(await reserve()).toBeNull();
   });
   it('does not wait behind normal admission or assume Redis read failures mean free', async () => {
     const pending = Promise.withResolvers<boolean>();
@@ -304,7 +320,7 @@ describe('runtime admission over an unreadable config store', () => {
       .mockResolvedValueOnce({ t: '|1000' })
       .mockResolvedValueOnce({});
     vi.mocked(getRedis).mockReturnValue({
-      zcard: async () => 0,
+      zrange: async () => [],
       smembers: async () => [],
       hgetall,
       hdel: vi.fn(),
