@@ -3,6 +3,7 @@ import {
   CHECK_RESULT_ROLES,
   STEP_ROLE_REGISTRY,
   safeParseStepOutput,
+  projectRoleOutput,
   type CheckResultRole,
 } from '@haive/shared/step-outputs';
 import { finalizeCanonicalCheckResult } from '../src/step-engine/check-result-output.js';
@@ -446,4 +447,49 @@ it('refuses a passed validation over capped coverage', () => {
   expect(safeParseStepOutput(contract, finalized)).toMatchObject({ success: true });
   const capped = { ...finalized, changedFilesCoverage: { listed: 1, total: 2 } };
   expect(safeParseStepOutput(contract, capped)).toMatchObject({ success: false });
+});
+
+it('keeps an executed browser failure and the host evidence when repair stops', () => {
+  const { contract, legacyStepId } = STEP_ROLE_REGISTRY[CHECK_RESULT_ROLES.browser];
+  const output = {
+    ran: true,
+    skipped: false,
+    method: 'mcp',
+    passed: false,
+    verificationIncomplete: false,
+    appUrl: 'http://app',
+    consoleErrors: [],
+    consoleWarnings: [],
+    networkErrors: [],
+    pageTitle: null,
+    failures: [{ description: 'Installer unavailable', evidence: '01-down.webp' }],
+    visualVerdict: 'SKIPPED',
+    checklistMarkdown: null,
+    fixScope: null,
+    fixesApplied: [],
+    screenshots: [{ file: '01-down.webp', caption: 'Unavailable', testCase: null, result: 'fail' }],
+    screenshotsArtifactPath: '/shots.json',
+    source: 'tester',
+    output: '',
+    environmentFailure: {
+      reason: 'prose_only_5xx',
+      source: 'prepare',
+      httpStatus: 503,
+      failureIndices: [0],
+    },
+    degradedNote: 'Automatic repair stopped.',
+  } satisfies Awaited<
+    ReturnType<
+      typeof import('../src/step-engine/steps/workflow/08a-browser-verify.js').browserVerifyStep.apply
+    >
+  >;
+  const finalized = finalizeCanonicalCheckResult(legacyStepId, output, {});
+  expect(projectRoleOutput(CHECK_RESULT_ROLES.browser, finalized)).toMatchObject({
+    resultStatus: 'failed',
+    environmentFailure: output.environmentFailure,
+  });
+  expect(safeParseStepOutput(contract, finalized)).toMatchObject({
+    success: true,
+    data: { ...output, resultStatus: 'failed' },
+  });
 });

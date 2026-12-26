@@ -664,6 +664,14 @@ const browserVerificationOutputSchema = z
     visualVerdict: z.string().nullable(),
     checklistMarkdown: z.string().nullable(),
     verificationIncomplete: z.boolean().optional(),
+    environmentFailure: z
+      .object({
+        reason: z.literal('prose_only_5xx'),
+        source: z.enum(['prepare', 'health']),
+        httpStatus: z.number().int().min(500).max(599),
+        failureIndices: z.array(z.number().int().nonnegative()).nonempty(),
+      })
+      .optional(),
     appUrl: z.string().nullable(),
     appLogin: z
       .object({ attempted: z.boolean(), ok: z.boolean(), reason: z.string() })

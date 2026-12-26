@@ -6,6 +6,7 @@ import { STEP_CLI_ROLES } from '@haive/shared';
 import type { FormSchema, InfoSection } from '@haive/shared';
 import {
   TaskCancelledError,
+  StepSupersededError,
   type StepContext,
   type StepDefinition,
   type StepLoopPassRecord,
@@ -29,7 +30,7 @@ import {
   CHANGE_UNREAD_AFTER_FIX_LEAD,
   changedFilesBlock,
   collectImplementationFiles,
-  type ImplementationFileSet,
+  type BrowserFileSet,
 } from './_impl-changes.js';
 import { loadClaimChangesBlock } from './_claim-changes.js';
 import { hasDdevConfig, loadAppBootOutput, resolveDdevWorkspace } from './_task-meta.js';
@@ -48,6 +49,14 @@ import {
   type ReportedScreenshot,
 } from './_screenshots.js';
 import { ensureAppServing, type ServingRuntime } from './_app-runtime.js';
+import {
+  browserEnvironmentNote,
+  classifyBrowserEnvFailure,
+  fullyExplained,
+  type BrowserEnvironmentFailure,
+  type BrowserObservation,
+} from './_browser-env-guard.js';
+import { gitRun } from '../../../repo/git-exec.js';
 import { ROOT_CAUSE_LINES } from './_fix-loop.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 import {
@@ -107,9 +116,11 @@ interface BrowserVerifyDetect {
    *  and logs in again, which is right: the runner (and its cookie jar) may have been
    *  recreated in between; a Retry clears detect_output. */
   appLogin?: AppLoginOutcome;
+  /** Main response for this dispatch's appUrl, before login. Never use the form probe. */
+  preparation?: BrowserObservation;
   /** Spec + changed files for the MCP tester prompts. */
   spec: string;
-  implementationFiles: ImplementationFileSet;
+  implementationFiles: BrowserFileSet;
   /** Where `implementationFiles` came from, so a fix pass collects again; absent on old rows. */
   workspace?: string;
   /** What the project plan says stands on the components this change touches, and
@@ -191,8 +202,10 @@ interface BrowserVerifyApply {
    *  Optional like `appLogin`: only the mcp tester path can set it, and rows written
    *  before this existed have no value. Read it as `=== true`, never as truthy-absent. */
   verificationIncomplete?: boolean;
+  environmentFailure?: BrowserEnvironmentFailure;
+  degradedNote?: string;
   /** The change as the latest fix pass left it: the list the re-test after it is given. */
-  implementationFiles?: ImplementationFileSet;
+  implementationFiles?: BrowserFileSet;
   /** Internal loop bookkeeping (the runner re-applies per pass). */
   source: 'tester' | 'fixer' | 'skip';
 }
@@ -206,11 +219,18 @@ const screenshotReportSchema = z.object({
   result: z.enum(['pass', 'fail', 'info']).default('info'),
 });
 
+const testerFailureSchema = z.object({
+  description: z.string(),
+  evidence: z.string().optional(),
+  // An unusable hint must not turn a parseable verdict into a parse failure.
+  kind: z.enum(['navigation_blocked', 'assertion']).optional().catch(undefined),
+  requested_page: z.string().optional().catch(undefined),
+  status: z.number().int().optional().catch(undefined),
+});
+
 const testerOutputSchema = z.object({
   passed: z.boolean(),
-  failures: z
-    .array(z.object({ description: z.string(), evidence: z.string().optional() }))
-    .default([]),
+  failures: z.array(testerFailureSchema).default([]),
   screenshots: z.array(screenshotReportSchema).default([]),
   visual_verdict: z.enum(['STYLED', 'NEEDS_POLISH', 'UNSTYLED', 'SKIPPED']).optional(),
   // On a failure, the tester's judgement of WHERE the fix belongs: 'trivial' = an
@@ -236,7 +256,7 @@ const FIXER_KEYS = ['fixes_made', 'notes'] as const;
  *  miss as a FAILED test so a broken tester never silently passes). */
 export function parseBrowserTestOutput(raw: unknown): {
   passed: boolean;
-  failures: TestFailure[];
+  failures: z.infer<typeof testerFailureSchema>[];
   visualVerdict: string | null;
   fixScope: 'trivial' | 'implementation';
   screenshots: ReportedScreenshot[];
@@ -311,17 +331,69 @@ function accumulatedScreenshots(previous: StepLoopPassRecord[]): ReportedScreens
 /** The latest fix pass's collected change, null unless its scan ran so detect's list stands, and
  *  whether that scan failed. */
 function fixerFiles(previous: StepLoopPassRecord[]): {
-  files: ImplementationFileSet | null;
+  files: BrowserFileSet | null;
   scanFailed: boolean;
 } {
   const last = previous[previous.length - 1]?.applyOutput as BrowserVerifyApply | undefined;
   if (last?.source !== 'fixer') return { files: null, scanFailed: false };
   const collected = last.implementationFiles;
   // A fix pass with no list never re-read the change, however it came to be stored that way.
-  if (collected === undefined) return { files: null, scanFailed: true };
+  if (collected == null) return { files: null, scanFailed: true };
   return collected.scanError
     ? { files: null, scanFailed: true }
     : { files: collected, scanFailed: false };
+}
+
+/** Only called for validated root prose names. Check all of them in one tracked
+ * worktree search. Only a clean no-match is evidence against consumption. */
+async function noTrackedProseReferences(
+  workspace: string | undefined,
+  names: string[],
+): Promise<boolean> {
+  if (!workspace) return false;
+  const result = await gitRun(
+    workspace,
+    [
+      'grep',
+      '-l',
+      '-F',
+      '-i',
+      '--no-textconv',
+      ...names.flatMap((name) => ['-e', name]),
+      '--',
+      ...names.map((name) => `:(exclude,literal)${name}`),
+      ':(exclude,icase)*.md',
+      ':(exclude,icase)*.txt',
+      ':(exclude,icase)*.rst',
+      ':(exclude).haive-data/',
+      ':(exclude).haive/',
+      ':(exclude).claude/',
+      ':(exclude).codex/',
+      ':(exclude).gemini/',
+      ':(exclude).agents/',
+    ],
+    undefined,
+    { timeout: 5000, maxBuffer: 64 * 1024 },
+  );
+  if (result.code !== 1 || result.stderr) return false;
+  // The root grep cannot rule out a consumer inside a submodule.
+  const index = await gitRun(workspace, ['ls-files', '-s', '-z'], undefined, { timeout: 5000 });
+  return index.code === 0 && !index.stderr && !/(?:^|\0)160000 /.test(index.stdout);
+}
+
+function repairReport(out: BrowserVerifyApply | null) {
+  // Older fixer rows could carry a verdict from before the edit.
+  const measured = out?.source === 'tester' ? out.environmentFailure : undefined;
+  const settled = new Set(measured?.failureIndices);
+  return {
+    measured,
+    failures: out?.failures.filter((_, index) => !settled.has(index)) ?? [],
+    context: measured
+      ? [
+          `The selected page returned HTTP ${measured.httpStatus} (measured environment failure, not for repair).`,
+        ]
+      : [],
+  };
 }
 
 const CHANGE_UNREAD_AFTER_FIX = [
@@ -425,6 +497,57 @@ interface BrowserReport {
   consoleWarnings: string[];
   networkErrors: string[];
   passed: boolean;
+}
+
+/** Failed reads and timeouts yield an empty tail. Keep the HTTP failure even
+ * if the log reader rejects before returning its usual empty result. */
+async function browserLogs(runtime: ServingRuntime): Promise<string> {
+  if (runtime.mode !== 'ddev') return '';
+  try {
+    return await ddevContainerFailureLogs(runtime.handle);
+  } catch (err) {
+    if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
+    return '';
+  }
+}
+
+/** Only a request at the serving runner can supply evidence. The selected URL
+ * already lives on detect. Retain neither another URL nor any page or log text. */
+function observeNavigation(
+  runtime: ServingRuntime,
+  url: string,
+  probe: BrowserReport | null,
+  logTail: string,
+): BrowserObservation | undefined {
+  if (!runtime.url || !probe || typeof probe.passed !== 'boolean') return;
+  if (
+    runtime.mode === 'ddev' &&
+    probe.httpStatus != null &&
+    probe.httpStatus >= 500 &&
+    probe.httpStatus <= 599 &&
+    !logTail.trim()
+  )
+    return;
+  const page = URL.parse(url);
+  if (
+    !page ||
+    !['http:', 'https:'].includes(page.protocol) ||
+    page.username ||
+    page.password ||
+    page.origin !== URL.parse(runtime.url)?.origin
+  )
+    return;
+  return {
+    httpStatus: Number.isInteger(probe.httpStatus) ? probe.httpStatus! : null,
+    referencesProse: [
+      url,
+      probe.pageTitle,
+      probe.bodyText,
+      logTail,
+      ...(probe.consoleErrors ?? []),
+      ...(probe.networkErrors ?? []),
+    ].some((value) => value && /readme|changelog/i.test(value)),
+  };
 }
 
 /** Pull the single-line JSON report the browser check prints, ignoring any
@@ -544,11 +667,13 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
   fixLoop: {
     evaluate: (out) => {
       if (out.skipped || !out.ran || out.passed) return null;
-      const parts: string[] = [];
-      if (out.failures.length) {
+      const { measured, failures, context } = repairReport(out);
+      if (fullyExplained(measured, out.failures.length)) return null;
+      const parts = [...context];
+      if (failures.length) {
         parts.push(
           '### Failures\n' +
-            out.failures
+            failures
               .map((f) => `- ${f.description}${f.evidence ? ` (${f.evidence})` : ''}`)
               .join('\n'),
         );
@@ -649,7 +774,9 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     // the tester prompts.
     const spec = (await resolveSpecView(ctx)).text;
     const workspace = rt.workspace ?? ctx.workspacePath;
-    const implementationFiles = await collectImplementationFiles(ctx, workspace);
+    const implementationFiles = await collectImplementationFiles(ctx, workspace, {
+      browserScan: 1,
+    });
     // This agent drives the app and reports; the block tells it which neighbouring
     // flows the plan says stand on what changed, so a regression there is looked
     // for rather than stumbled on.
@@ -744,14 +871,15 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     // mcp mode needs the runner's headed browser up so chrome-devtools connects
     // to the SAME browser the user watches. Idempotent (pgrep-guarded).
     prepare: async ({ ctx, detected }) => {
-      if ((detected as BrowserVerifyDetect).mode !== 'mcp') return;
+      const d = detected as BrowserVerifyDetect;
+      delete d.preparation;
+      if (d.mode !== 'mcp') return;
       claimChanges.set(detected as object, await loadClaimChangesBlock(ctx.db, ctx.taskId));
       await hydrateNoSpecBrief(ctx, detected as BrowserVerifyDetect);
       // Hand the capture directory to the sandbox uid before the agent asks
       // chrome-devtools to write its first screenshot into it.
       await ensureScreenshotsDir(ctx.repoPath, await resolveScreenshotRoot(ctx));
       await ctx.emitProgress('Starting the browser desktop for agent testing…');
-      const d = detected as BrowserVerifyDetect;
       const runtime = await ensureAgentDesktop(ctx);
       if (!runtime) {
         // Keep the intended URL for the tester, but never reuse a previous login.
@@ -764,20 +892,31 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
       // Point the visible desktop at the app up front so the user sees the app —
       // not about:blank — while the agent spins up (the agent re-navigates as it
       // tests). Best-effort: a nav miss never blocks the agent.
-      if (runtime.mode === 'ddev') {
-        await runnerExec(
-          runtime.handle,
-          `node /opt/browser-probe-connect.js ${shellQuote(appUrl)}`,
-          {
-            timeoutMs: 30_000,
-          },
-        ).catch(() => {});
-      } else if (runtime.mode === 'app-runner') {
-        await appRunnerExec(
-          runtime.handle,
-          `node /opt/browser/browser-probe-connect.js ${shellQuote(appUrl)}`,
-          { timeoutMs: 30_000 },
-        ).catch(() => {});
+      try {
+        const nav =
+          runtime.mode === 'ddev'
+            ? await runnerExec(
+                runtime.handle,
+                `node /opt/browser-probe-connect.js ${shellQuote(appUrl)}`,
+                { timeoutMs: 30_000 },
+              )
+            : runtime.mode === 'app-runner'
+              ? await appRunnerExec(
+                  runtime.handle,
+                  `node /opt/browser/browser-probe-connect.js ${shellQuote(appUrl)}`,
+                  { timeoutMs: 30_000 },
+                )
+              : null;
+        if (nav?.exitCode === 0) {
+          const probe = extractReport(nav.output);
+          const status = probe?.httpStatus;
+          const logTail =
+            status != null && status >= 500 && status <= 599 ? await browserLogs(runtime) : '';
+          const observation = observeNavigation(runtime, appUrl, probe, logTail);
+          if (observation) d.preparation = observation;
+        }
+      } catch (err) {
+        if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
       }
 
       // Log the (now running) browser in, if this repository has it configured. Done
@@ -827,7 +966,8 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
         out.method === 'mcp' &&
         out.source === 'tester' &&
         out.passed === false &&
-        out.fixScope === 'trivial'
+        out.fixScope === 'trivial' &&
+        !fullyExplained(out.environmentFailure, out.failures.length)
       );
     },
     buildIterationPrompt: ({ detected, iteration, previousIterations }) => {
@@ -835,7 +975,7 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
       const appUrl = d.appUrl || 'the app URL';
       if (roleForIteration(iteration) === ROLE_FIXER) {
         const prior = latestTester(previousIterations);
-        return buildFixerPrompt(d, prior?.failures ?? []);
+        return buildFixerPrompt(d, prior);
       }
       // Re-test after a fix.
       const { files, scanFailed } = fixerFiles(previousIterations);
@@ -1006,10 +1146,13 @@ export function appHealthFailures(
  *  Follows `verificationIncomplete` below: evidence over self-report. Returns failures rather
  *  than a boolean so they reach BOTH the gate's rendering and buildFixerPrompt's work list —
  *  a failure that is not in `failures` is invisible to both. */
-async function checkAppHealth(
-  ctx: StepContext,
-  detected: BrowserVerifyDetect,
-): Promise<{ ok: boolean; failures: TestFailure[] }> {
+interface AppHealth {
+  ok: boolean;
+  failures: TestFailure[];
+  observation?: BrowserObservation;
+}
+
+async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): Promise<AppHealth> {
   const failures: TestFailure[] = [];
   try {
     const runtime = await ensureAppServing(ctx);
@@ -1038,14 +1181,15 @@ async function checkAppHealth(
     if (!r) return { ok: true, failures };
     const probe = extractReport(r.output);
 
-    // DDEV only: app-runner has no equivalent capture, so it passes '' rather than pretending
-    // to have checked. Silently treating "could not look" as "looks fine" is the shape of bug
-    // this whole function exists to remove — but there is nothing better available yet, so the
-    // honest move is to say so here rather than invent a log-location resolver on one example.
-    const logTail = runtime.mode === 'ddev' ? await ddevContainerFailureLogs(runtime.handle) : '';
+    const logTail = await browserLogs(runtime);
     failures.push(...appHealthFailures(probe, logTail, url));
+    return {
+      ok: failures.length === 0,
+      failures,
+      observation: r.exitCode === 0 ? observeNavigation(runtime, url, probe, logTail) : undefined,
+    };
   } catch (err) {
-    if (err instanceof TaskCancelledError) throw err;
+    if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
     // Best-effort, exactly like the screenshot manifest below it: a health probe must never be
     // able to fail a verification by failing itself. An unreachable app is already caught by
     // the tester, which cannot test what it cannot load.
@@ -1107,7 +1251,7 @@ async function applyMcp(
     const implementationFiles =
       detected.workspace === undefined
         ? null
-        : await collectImplementationFiles(ctx, detected.workspace);
+        : await collectImplementationFiles(ctx, detected.workspace, { browserScan: 1 });
     return {
       ...base,
       failures: prior?.failures ?? [],
@@ -1157,7 +1301,7 @@ async function applyMcp(
   // laxer — which is the whole point: before this, `passed` was the model's boolean and nothing
   // else, and a wedged app passed three rounds running. Only paid for when the tester says the
   // run is good; a failure is already a failure.
-  const health =
+  const health: AppHealth =
     verdict.passed && !visualFail
       ? await checkAppHealth(ctx, detected)
       : { ok: true, failures: [] as TestFailure[] };
@@ -1168,6 +1312,41 @@ async function applyMcp(
     );
   }
   const passed = verdict.passed && !visualFail && health.ok;
+  // Only the first tester can rely on detect. A missing or unread rescan leaves
+  // the old list available to the prompt, never to the classifier.
+  const files =
+    args.iteration === 0 ? detected.implementationFiles : fixerFiles(args.previousIterations).files;
+  const candidate =
+    passed ||
+    visualFail ||
+    verdict.visualVerdict === 'NEEDS_POLISH' ||
+    (verdict.passed && verdict.failures.length > 0)
+      ? null
+      : classifyBrowserEnvFailure(
+          files ?? undefined,
+          verdict.passed
+            ? {
+                source: 'health',
+                observation: health.observation,
+                failureCount: health.failures.length,
+              }
+            : {
+                source: 'prepare',
+                observation: detected.preparation,
+                appUrl: detected.appUrl,
+                failures: verdict.failures,
+              },
+        );
+  const environmentFailure =
+    candidate && files && (await noTrackedProseReferences(detected.workspace, files.files))
+      ? candidate
+      : null;
+  // Request hints are for matching only. Keep the existing stored failure shape.
+  const failures: TestFailure[] = verdict.failures.map(({ description, evidence }) =>
+    evidence === undefined ? { description } : { description, evidence },
+  );
+  failures.push(...health.failures);
+  const stop = fullyExplained(environmentFailure, failures.length);
   const shots = [...shotsSoFar, ...verdict.screenshots];
   const artifactPath = await manifest(shots);
   // Evidence, not self-report: `manifest` takes existence from DISK and drops entries
@@ -1191,10 +1370,9 @@ async function applyMcp(
   );
   return {
     ...base,
-    // Health failures join the tester's own: this array is what the gate renders AND what
-    // buildFixerPrompt turns into the fixer's work list, so one that is missing from it is
-    // invisible to both.
-    failures: [...verdict.failures, ...health.failures],
+    failures,
+    ...(environmentFailure ? { environmentFailure } : {}),
+    ...(stop ? { degradedNote: browserEnvironmentNote(environmentFailure) } : {}),
     visualVerdict: verdict.visualVerdict,
     checklistMarkdown: null,
     fixesApplied: fixesSoFar,
@@ -1203,7 +1381,7 @@ async function applyMcp(
     passed,
     verificationIncomplete,
     // A health failure is never "trivial" — the app is wedged, not one line wrong.
-    fixScope: passed ? null : !health.ok ? 'implementation' : verdict.fixScope,
+    fixScope: passed || stop ? null : !health.ok ? 'implementation' : verdict.fixScope,
     output: verdict.notes,
     source: 'tester',
   };
@@ -1245,7 +1423,11 @@ function buildTesterPrompt(d: BrowserVerifyDetect, appUrl: string, changeUnread 
     ...SEARCH_LADDER,
     '',
     'When finished emit ONE JSON object inside a ```json fenced code block with EXACTLY this shape:',
-    '{ "passed": true|false, "failures": [{ "description": "...", "evidence": "file:line or screenshot path" }], "visual_verdict": "STYLED|NEEDS_POLISH|UNSTYLED|SKIPPED", "fix_scope": "trivial|implementation", "screenshots": [{ "file": "01-login-page-loaded.webp", "caption": "<what the shot shows>", "test_case": "<the case it evidences>", "result": "pass|fail|info" }], "notes": "" }',
+    '{ "passed": true|false, "failures": [{ "description": "...", "evidence": "file:line or screenshot path", "kind": "navigation_blocked|assertion", "requested_page": "<requested URL>", "status": 503 }], "visual_verdict": "STYLED|NEEDS_POLISH|UNSTYLED|SKIPPED", "fix_scope": "trivial|implementation", "screenshots": [{ "file": "01-login-page-loaded.webp", "caption": "<what the shot shows>", "test_case": "<the case it evidences>", "result": "pass|fail|info" }], "notes": "" }',
+    'The failure fields kind, requested_page and status are optional. Use navigation_blocked only',
+    'when the main document request prevented testing. Give the exact requested URL (before redirects)',
+    'and the observed numeric HTTP status. Omit unknown values and never include credentials.',
+    'Report every independent functional or visual failure separately as an assertion.',
     'Put anything you established about this sandbox, its tooling or the running app into',
     '`notes` (including what you ruled out) — later agents are fresh processes and are given',
     'your notes so they need not re-derive it.',
@@ -1263,11 +1445,13 @@ function buildTesterPrompt(d: BrowserVerifyDetect, appUrl: string, changeUnread 
     .join('\n');
 }
 
-function buildFixerPrompt(d: BrowserVerifyDetect, failures: TestFailure[]): string {
+function buildFixerPrompt(d: BrowserVerifyDetect, prior: BrowserVerifyApply | null): string {
+  const { failures, context } = repairReport(prior);
   return [
     'Browser testing found failures in the implemented feature. Fix them by editing the code',
     'directly.',
     ...ROOT_CAUSE_LINES,
+    ...context,
     failures.length > 0
       ? [
           // Tester-authored prose reaching the fixer, which edits files. The tester read

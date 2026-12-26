@@ -108,6 +108,12 @@ re-validator and 08a's re-tester are each told so in their prompt, beside detect
 verdict is behavioural, so re-testing the failures exercises the fix whatever a list names, and 08c
 re-collects the change at its own detect, so gate 2's Browser testing row takes no mark.
 
+Only 08a requests `browserScan` version 1 at detect and after each fix. Its fork-to-working-tree
+scan includes deletions and file modes so a staged move from PHP to README.md keeps the PHP
+source visible. Other callers keep their existing rename handling. The browser repair decision
+requires a complete, nonempty list with measured text edits to existing regular files and no
+nested checkout. A missing or failed rescan leaves the earlier list for the prompt alone.
+
 Each path carries the LINES this change wrote (`lines 12-18, 45`, `new file`, `deleted`,
 `no line changes (mode or rename only)`). Measured against the task's FORK POINT (above), not HEAD,
 because the two execution paths commit differently and only the fork point covers both: single-agent work is still uncommitted at review time (the first commit is

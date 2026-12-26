@@ -130,6 +130,20 @@ for a framework whose output has not been measured. It applies from pass 0, unli
 enumerate guard — a browser missing from the container is never something the tester's own
 first pass could have caused.
 
+`08a-browser-verify` keeps an executed browser check failed when the worker measures a main
+document HTTP 5xx on the selected runner page and the complete change consists of ordinary
+edits to root README or CHANGELOG prose. `_browser-env-guard.ts` checks the evidence. Both paths
+check DDEV logs for a 5xx. Before accepting a match, 08a searches tracked files in the task tree
+for the changed basenames, excluding those files and Markdown, text and reStructuredText files
+(`.md`, `.txt`, `.rst`). Only a clean no-match permits the verdict. A tester's blocked navigation must match the request
+and status measured during preparation. On a tester pass the health probe supplies its own
+measurement. An error page or log alone cannot establish cause. The worker records the reason,
+source, status and matching failure indices in `environmentFailure`. Only a match covering every
+failure stops both repair loops. Gate 2 shows FAIL with the reason and defaults to Reject.
+A mixed report keeps every failure at the gate. The fixer prompt and diagnosis give the measured
+status as context and list only unresolved failures for repair. A fixer pass keeps all failures
+without exclusions until a re-test establishes a new verdict.
+
 `08-phase-5-verify`'s lint follows the same rule. A missing `vendor/bin/phpcs` (exit 127, as on a
 site with no composer.json) and a phpcs run that used its whole 600 s cap read as NOT RUN with a
 note, never as a failing check: no fix round can install a linter or speed one up. Gate 2 still

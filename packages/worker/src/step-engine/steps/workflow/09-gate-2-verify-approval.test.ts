@@ -1973,6 +1973,80 @@ describe('gate-2 verification results read from 08', () => {
     m.changeFingerprint.mockReset().mockResolvedValue(null);
   });
 
+  it.each([
+    ['08a-browser-verify', true, true],
+    ['08a-browser-verify', false, false],
+    ['module.example.browser', false, false],
+    ['module.example.browser', true, false],
+  ] as const)(
+    'keeps the failed browser evidence and Reject for %s with environmentFailure present: %s',
+    async (stepId, hasField, stopped) => {
+      m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) => {
+        if (selectorId(id) === '08-phase-5-verify')
+          return {
+            output: {
+              test: passedRun,
+              lint: passedRun,
+              typecheck: passedRun,
+              passed: true,
+              runtimeSmoke: {
+                ran: true,
+                passed: false,
+                httpStatus: 503,
+                url: 'http://app',
+                errorExcerpt: '',
+              },
+            },
+          };
+        if (selectorId(id) === '08a-browser-verify')
+          return {
+            stepId,
+            output: {
+              ran: true,
+              skipped: false,
+              method: 'mcp',
+              passed: false,
+              failures: [{ description: 'Installer unavailable', evidence: '01-down.webp' }],
+              resultStatus: 'failed',
+              visualVerdict: null,
+              checklistMarkdown: null,
+              appUrl: 'https://app.ddev.site',
+              consoleErrors: [],
+              networkErrors: [],
+              degradedNote: stopped ? undefined : 'Automatic repair stopped.',
+              ...(hasField
+                ? {
+                    environmentFailure: {
+                      reason: 'prose_only_5xx',
+                      source: 'prepare',
+                      httpStatus: 503,
+                      failureIndices: [0],
+                    },
+                  }
+                : {}),
+            },
+          };
+        return null;
+      });
+      const detected = await gate2VerifyApprovalStep.detect!(ctx);
+      const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+      const browser = form.statusSummary?.find((r) => r.label === 'Browser testing');
+      expect(browser).toMatchObject({ status: 'fail', statusLabel: 'FAIL', defaultOpen: true });
+      expect(browser?.body).toContain('Installer unavailable (01-down.webp)');
+      expect(browser?.body?.includes('Automatic repair stopped.')).toBe(stopped);
+      if (stopped) expect(browser?.body).toMatch(/HTTP 503.*README/);
+      expect(form.statusSummary?.find((r) => r.label === 'Runtime smoke')?.status).toBe('fail');
+      expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({
+        default: 'reject',
+        options: expect.arrayContaining([expect.objectContaining({ value: 'reject' })]),
+      });
+      const withoutSmoke = gate2VerifyApprovalStep.form!(ctx, { ...detected, runtimeSmoke: null })!;
+      expect(withoutSmoke.fields.find((f) => f.id === 'decision')).toMatchObject({
+        default: 'reject',
+      });
+    },
+  );
+
   it('renders omitted dimension checks from stored 08c output as incomplete with neutral copy', async () => {
     const issue =
       'Peer review omitted checks for enabled dimensions: Data Integrity (data-integrity) — review did not complete; re-run code review.';

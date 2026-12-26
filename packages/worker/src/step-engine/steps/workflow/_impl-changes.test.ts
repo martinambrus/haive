@@ -1542,6 +1542,29 @@ describe('collectChangedLineMap', () => {
       },
     );
 
+    it('keeps the PHP source of a staged move to README.md only for browser evidence', async () => {
+      await inRepo({ 'bootstrap.php': 'one\ntwo\n' }, async (dir) => {
+        await git(dir, ['mv', 'bootstrap.php', 'README.md']);
+        const normal = await collectImplementationFiles(ctxFor(), dir);
+        expect(normal.files).toEqual(['README.md']);
+        expect(normal).not.toHaveProperty('browserScan');
+        const scan = await collectImplementationFiles(ctxFor(), dir, { browserScan: 1 });
+        expect(scan.files.sort()).toEqual(['README.md', 'bootstrap.php']);
+        expect(scan.browserScan).toEqual({ version: 1, ordinaryEdits: false });
+      });
+    });
+
+    it('requires an ordinary text edit even when Git measures README lines', async () => {
+      await inRepo({ 'README.md': 'one\n' }, async (dir) => {
+        const scan = async () =>
+          (await collectImplementationFiles(ctxFor(), dir, { browserScan: 1 })).browserScan;
+        await writeFile(path.join(dir, 'README.md'), 'two\n');
+        expect(await scan()).toEqual({ version: 1, ordinaryEdits: true });
+        await chmod(path.join(dir, 'README.md'), 0o755);
+        expect((await scan())?.ordinaryEdits).toBe(false);
+      });
+    });
+
     it.each(['plain.php', 'café.php', 'x -> y.php'])(
       'lists the destination of a staged rename to %s, and not its source',
       async (to) => {
@@ -1638,6 +1661,17 @@ describe('collectChangedLineMap', () => {
         expect(out.total).toBe(0);
         expect(out.scanError).toBe(UNREAD);
         expect(fileCoverage(out)?.scanFailed).toBe(true);
+      });
+    });
+
+    it('preserves browser prompt line notes at the repository root without a fork point', async () => {
+      await inRepo({ 'README.md': 'one\ntwo\n', 'gone.js': 'a\n' }, async (dir) => {
+        await writeFile(path.join(dir, 'README.md'), 'one\nthree\n');
+        await rm(path.join(dir, 'gone.js'));
+        const out = await collectImplementationFiles(ctxFor({}, null), dir, { browserScan: 1 });
+        expect(out.scanError).toBe(UNREAD);
+        expect(out.browserScan?.ordinaryEdits).toBe(false);
+        expect(out.changedLines).toEqual({ 'README.md': 'lines 2', 'gone.js': 'deleted' });
       });
     });
 

@@ -4,7 +4,10 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { gitTemplate } from '../../../../test/support/git-template.js';
+import { git as fixtureGit } from '../../../../test/support/nested-repo.js';
+import * as gitExec from '../../../repo/git-exec.js';
+import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
   resolveBrowserRuntime: vi.fn(),
@@ -22,6 +25,7 @@ const m = vi.hoisted(() => ({
   resolveDdevWorkspace: vi.fn(),
   loadAppBootOutput: vi.fn(),
   runnerExec: vi.fn(),
+  failureLogs: vi.fn(async () => ''),
 }));
 
 vi.mock('./_browser-runtime.js', async (importOriginal) => ({
@@ -61,7 +65,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   runnerExec: m.runnerExec,
   startBrowserDesktop: vi.fn(),
   ddevMailpitUrls: vi.fn(),
-  ddevContainerFailureLogs: vi.fn(async () => ''),
+  ddevContainerFailureLogs: m.failureLogs,
 }));
 vi.mock('./_claim-changes.js', () => ({ loadClaimChangesBlock: async () => '' }));
 vi.mock('./_app-auth.js', async (importOriginal) => ({
@@ -90,8 +94,8 @@ vi.mock('./_task-meta.js', async (importOriginal) => ({
 }));
 
 import { shellQuote } from '../../../sandbox/shell-quote.js';
-import { TaskCancelledError } from '../../step-definition.js';
-import { CHANGE_UNREAD_AFTER_FIX_LEAD } from './_impl-changes.js';
+import { StepSupersededError, TaskCancelledError } from '../../step-definition.js';
+import { CHANGE_UNREAD_AFTER_FIX_LEAD, collectChangeSet } from './_impl-changes.js';
 import {
   appHealthFailures,
   browserVerifyStep,
@@ -866,6 +870,8 @@ describe('08a re-test after a fix pass', () => {
     const fixer = await fixPass(ctx, detected, 1, [record(0, testerOut)]);
 
     expect(fixer.source).toBe('fixer');
+    expect(fixer.implementationFiles?.browserScan?.version).toBe(1);
+    expect(detected.implementationFiles.browserScan?.version).toBe(1);
     expect(fixer.implementationFiles?.files).toEqual(['a.js', 'b.js', 'c.js']);
     expect(detected.implementationFiles.files).toEqual(['a.js', 'b.js']);
   });
@@ -1002,4 +1008,527 @@ it('declares the integration-tester only for testing passes, including retests',
     expect(ids({ detected: {}, formValues: {}, iteration })).toEqual(['integration-tester']);
   for (const iteration of [1, 3])
     expect(ids({ detected: {}, formValues: {}, iteration })).toEqual([]);
+});
+
+describe('08a automatic repair for a measured environment failure', () => {
+  const ctx = {
+    db: {},
+    taskId: 'task',
+    logger: { warn: vi.fn(), info: vi.fn() },
+    emitProgress: vi.fn(),
+  } as never;
+  const url = 'https://app.ddev.site/install?step=1#start';
+  const scan = (file = 'README.md') => ({
+    files: [file],
+    total: 1,
+    truncated: false,
+    scanError: null,
+    changedLines: { [file]: 'lines 1' },
+    browserScan: { version: 1, ordinaryEdits: true },
+  });
+  const project = gitTemplate(async (dir) => {
+    await fixtureGit(dir, ['init', '-q', '-b', 'main']);
+    await writeFile(path.join(dir, 'CHANGELOG.md'), '# 1.0\n');
+    await writeFile(path.join(dir, 'README.md'), 'See CHANGELOG.md\n');
+    await writeFile(path.join(dir, 'layout.php'), '<?php echo "1.0";\n');
+    await fixtureGit(dir, ['add', '-A']);
+    await fixtureGit(dir, ['commit', '-qm', 'base']);
+  });
+  let workspace: string;
+  beforeAll(async () => {
+    workspace = (await project.copy()).dir;
+  });
+  const detect = (implementationFiles: unknown = scan()) => ({
+    workspace,
+    available: true,
+    mode: 'mcp',
+    spec: 'test',
+    appUrl: url,
+    setupUrls: null,
+    implementationFiles,
+  });
+  const blocked = {
+    description: 'Installer unavailable',
+    evidence: '01-down.webp',
+    kind: 'navigation_blocked',
+    requested_page: url,
+    status: 503,
+  };
+  const failed = { passed: false, failures: [blocked], fix_scope: 'trivial' };
+  const screenshots = [{ file: '01-down.webp', result: 'fail' }];
+  const response = (httpStatus: number, bodyText = 'private probe body') => ({
+    exitCode: 0,
+    output: JSON.stringify({ passed: false, httpStatus, pageTitle: 'Error', bodyText }),
+  });
+  const prepare = (detected: unknown) =>
+    browserVerifyStep.llm!.prepare!({ ctx, detected, formValues: {} } as never);
+  const apply = (detected: unknown, report: object, previousIterations: unknown[] = []) =>
+    browserVerifyStep.apply(ctx, {
+      detected,
+      llmOutput: { screenshots, ...report },
+      formValues: {},
+      previousIterations,
+      iteration: previousIterations.length,
+    } as never);
+  type Out = Awaited<ReturnType<typeof apply>>;
+  const local = (applyOutput: Out) =>
+    browserVerifyStep.loop!.shouldContinue({ iteration: 0, applyOutput } as never);
+  const repair = (out: Out) => browserVerifyStep.fixLoop!.evaluate(out);
+  beforeEach(() => {
+    m.ensureAppServing
+      .mockReset()
+      .mockResolvedValue({ mode: 'ddev', handle: {}, url: 'https://app.ddev.site' });
+    m.runnerExec.mockReset().mockResolvedValue(response(503));
+    m.failureLogs.mockReset().mockResolvedValue('GET /install HTTP/1.1 503');
+    m.buildScreenshotManifest.mockResolvedValue({ artifactPath: '/shots.json', count: 1 });
+  });
+
+  it('keeps a tester-first matching 503 actionable for a code change', async () => {
+    const d = detect(scan('bootstrap.php'));
+    await prepare(d);
+    const out = await apply(d, failed);
+    expect(out.environmentFailure).toBeUndefined();
+    expect(await local(out)).toBe(true);
+    expect(repair(out)?.diagnosis).toContain(blocked.description);
+  });
+
+  it.each(['prepare', 'health'])(
+    'propagates StepSupersededError from the %s probe',
+    async (phase) => {
+      const d = detect();
+      const superseded = new StepSupersededError('step');
+      m.runnerExec.mockRejectedValueOnce(superseded);
+      await expect(phase === 'prepare' ? prepare(d) : apply(d, { passed: true })).rejects.toBe(
+        superseded,
+      );
+    },
+  );
+
+  it('clears the previous preparation measurement even on a navigation miss or Stop', async () => {
+    const d = detect();
+    await prepare(d);
+    expect(d).toMatchObject({ preparation: { httpStatus: 503 } });
+    expect(JSON.stringify(d)).not.toContain('private probe body');
+    m.runnerExec.mockRejectedValueOnce(new Error('miss'));
+    await prepare(d);
+    expect(d).not.toHaveProperty('preparation');
+    expect(repair(await apply(d, failed))).toMatchObject({ blocking: true });
+    const stop = new TaskCancelledError('stop');
+    m.runnerExec.mockRejectedValueOnce(stop);
+    await expect(prepare(d)).rejects.toBe(stop);
+  });
+
+  it.each([true, false])(
+    'checks a tracked layout for CHANGELOG consumption (reads file: %s)',
+    async (reads) => {
+      const { dir } = await project.copy();
+      if (reads) {
+        await writeFile(
+          path.join(dir, 'layout.php'),
+          '<?php echo version(file_get_contents("CHANGELOG.md"));\n',
+        );
+        await fixtureGit(dir, ['commit', '-qam', 'read version in layout']);
+      }
+      await writeFile(path.join(dir, 'CHANGELOG.md'), 'Release 1.1\n');
+      const files = await collectChangeSet(
+        dir,
+        'main',
+        new Set(),
+        undefined,
+        undefined,
+        false,
+        dir,
+        1,
+      );
+      expect(files.browserScan?.ordinaryEdits).toBe(true);
+      const d = { ...detect(files), workspace: dir };
+      m.runnerExec.mockResolvedValue(response(500));
+      m.failureLogs.mockResolvedValueOnce('PHP Fatal error in src/Version.php');
+      await prepare(d);
+      const out = await apply(d, { ...failed, failures: [{ ...blocked, status: 500 }] });
+      expect(out.environmentFailure?.reason).toBe(reads ? undefined : 'prose_only_5xx');
+      expect(await local(out)).toBe(reads);
+    },
+  );
+
+  it('keeps the README verdict with a committed onboarding claim and agent tooling', async () => {
+    const { dir } = await project.copy();
+    const artifacts = path.join(dir, '.haive-data/state/artifacts');
+    await mkdir(artifacts, { recursive: true });
+    await writeFile(path.join(artifacts, 'x.json'), '{"path":".claude/agents/README.md"}');
+    for (const tooling of ['.haive', '.claude', '.codex', '.gemini', '.agents']) {
+      await mkdir(path.join(dir, tooling), { recursive: true });
+      await writeFile(path.join(dir, tooling, 'settings.json'), '{"file":"README.md"}');
+    }
+    await fixtureGit(dir, ['add', '-f', '.']);
+    await fixtureGit(dir, ['commit', '-qm', 'onboard repository']);
+    await writeFile(path.join(dir, 'README.md'), 'Updated install steps\n');
+    const files = await collectChangeSet(
+      dir,
+      'main',
+      new Set(),
+      undefined,
+      undefined,
+      false,
+      dir,
+      1,
+    );
+    expect(files.files).toEqual(['README.md']);
+    const d = { ...detect(files), workspace: dir };
+    await prepare(d);
+    expect((await apply(d, failed)).environmentFailure?.httpStatus).toBe(503);
+  });
+
+  it('refuses a tracked CHANGELOG consumer marked binary in .gitattributes', async () => {
+    const { dir } = await project.copy();
+    await writeFile(path.join(dir, '.gitattributes'), 'a.php binary\n');
+    await writeFile(path.join(dir, 'a.php'), '<?php echo file_get_contents("CHANGELOG.md");\n');
+    await fixtureGit(dir, ['add', '.gitattributes', 'a.php']);
+    await fixtureGit(dir, ['commit', '-qm', 'render changelog']);
+    const d = { ...detect(scan('CHANGELOG.md')), workspace: dir };
+    expect((await apply(d, { passed: true })).environmentFailure).toBeUndefined();
+  });
+
+  it('refuses a prose verdict with a gitlink in the index', async () => {
+    const { dir } = await project.copy();
+    const head = (await fixtureGit(dir, ['rev-parse', 'HEAD'])).trim();
+    await fixtureGit(dir, ['update-index', '--add', '--cacheinfo', `160000,${head},sub`]);
+    const d = { ...detect(), workspace: dir };
+    expect((await apply(d, { passed: true })).environmentFailure).toBeUndefined();
+  });
+
+  it('checks every changed basename case-insensitively and ignores prose and untracked mentions', async () => {
+    const { dir } = await project.copy();
+    for (const name of ['README', 'notes.TXT', 'details.rst', 'example.php']) {
+      await writeFile(path.join(dir, name), 'changelog.md\n');
+    }
+    await fixtureGit(dir, ['add', 'README', 'notes.TXT', 'details.rst']);
+    const files = {
+      ...scan(),
+      files: ['README', 'CHANGELOG.md'],
+      total: 2,
+      changedLines: { README: 'lines 1', 'CHANGELOG.md': 'lines 2' },
+    };
+    const d = { ...detect(files), workspace: dir };
+    expect((await apply(d, { passed: true })).environmentFailure?.reason).toBe('prose_only_5xx');
+    await fixtureGit(dir, ['add', 'example.php']);
+    expect((await apply(d, { passed: true })).environmentFailure).toBeUndefined();
+  });
+
+  it.each([128, gitExec.GIT_TIMED_OUT, gitExec.GIT_NO_EXIT])(
+    'refuses an inconclusive grep (exit %i)',
+    async (code) => {
+      const grep = vi
+        .spyOn(gitExec, 'gitRun')
+        .mockResolvedValueOnce({ code, stdout: '', stderr: 'failed' });
+      try {
+        const out = await apply(detect(), { passed: true });
+        expect(out.environmentFailure).toBeUndefined();
+        expect(repair(out)).toMatchObject({ blocking: true });
+      } finally {
+        grep.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    ['prepare', 'empty'],
+    ['prepare', 'failed'],
+    ['health', 'empty'],
+    ['health', 'failed'],
+  ])('keeps the %s 503 actionable when the DDEV log read is %s', async (source, result) => {
+    const d = detect();
+    if (result === 'empty') m.failureLogs.mockResolvedValueOnce('');
+    else m.failureLogs.mockRejectedValueOnce(new Error('log read timed out'));
+    if (source === 'prepare') {
+      await prepare(d);
+      expect(d).not.toHaveProperty('preparation');
+    }
+    const out = await apply(d, source === 'prepare' ? failed : { passed: true });
+    expect(out.passed).toBe(false);
+    expect(out.environmentFailure).toBeUndefined();
+    expect(repair(out)).toMatchObject({ blocking: true });
+  });
+
+  it('keeps a tester-first 500 actionable when the DDEV parse error names README.md', async () => {
+    const d = detect();
+    m.runnerExec.mockResolvedValueOnce(response(500));
+    m.failureLogs.mockResolvedValueOnce(
+      'PHP Parse error: unexpected token in /var/www/html/README.md on line 4',
+    );
+    await prepare(d);
+    const out = await apply(d, { ...failed, failures: [{ ...blocked, status: 500 }] });
+    expect(out.environmentFailure).toBeUndefined();
+    expect(await local(out)).toBe(true);
+    expect(d).toMatchObject({ preparation: { httpStatus: 500, referencesProse: true } });
+    expect(JSON.stringify([d, out])).not.toContain('unexpected token');
+  });
+
+  it('asks for request hints while keeping the tester protocols', () => {
+    const prompt = browserVerifyStep.llm!.buildPrompt({
+      detected: detect(),
+      formValues: {},
+    } as never);
+    for (const text of [
+      'navigation_blocked',
+      'requested_page',
+      'assertion',
+      'integration-tester',
+      'APP HEALTH',
+      'SCREENSHOT EVIDENCE',
+    ])
+      expect(prompt).toContain(text);
+  });
+
+  it.each([
+    ['prepare', 500],
+    ['health', 500],
+    ['prepare', 503],
+    ['health', 503],
+  ] as const)(
+    'keeps the README incident red and stops both loops using %s at HTTP %i',
+    async (source, status) => {
+      const d = detect();
+      m.runnerExec.mockResolvedValue(response(status));
+      await prepare(d);
+      const report = { ...failed, failures: [{ ...blocked, status }] };
+      const out = await apply(d, source === 'prepare' ? report : { passed: true });
+      expect(m.runnerExec).toHaveBeenCalledTimes(source === 'prepare' ? 1 : 2);
+      expect(out).toMatchObject({
+        ran: true,
+        skipped: false,
+        passed: false,
+        verificationIncomplete: false,
+        fixScope: null,
+        screenshots,
+        screenshotsArtifactPath: '/shots.json',
+        environmentFailure: {
+          reason: 'prose_only_5xx',
+          source,
+          httpStatus: status,
+          failureIndices: source === 'prepare' ? [0] : [0, 1],
+        },
+      });
+      expect(out.failures).toHaveLength(source === 'prepare' ? 1 : 2);
+      expect(out.degradedNote).toContain('Automatic repair stopped.');
+      if (source === 'prepare')
+        expect(out.failures).toEqual([
+          { description: blocked.description, evidence: blocked.evidence },
+        ]);
+      expect(await local(out)).toBe(false);
+      expect(repair(out)).toBeNull();
+      const legacy = { ...out, environmentFailure: undefined, fixScope: 'trivial' as const };
+      expect(await local(legacy)).toBe(true);
+      expect(repair(legacy)).toMatchObject({ blocking: true });
+    },
+  );
+
+  it.each([
+    { kind: 'assertion' },
+    { requested_page: url + '2' },
+    { status: 500 },
+    { status: '503' },
+    { kind: undefined },
+  ])('does not trust an unmatched or malformed hint %j', async (patch) => {
+    const d = detect();
+    await prepare(d);
+    const out = await apply(d, {
+      ...failed,
+      failures: [{ ...blocked, ...patch }],
+      environmentFailure: { reason: 'prose_only_5xx' },
+    });
+    expect(out.environmentFailure).toBeUndefined();
+    expect(await local(out)).toBe(true);
+    expect(repair(out)).toMatchObject({ blocking: true });
+  });
+
+  it('keeps all mixed evidence and sends only the assertion to either repair path', async () => {
+    const d = detect();
+    await prepare(d);
+    const out = await apply(d, {
+      ...failed,
+      failures: [blocked, { kind: 'assertion', description: 'button missing' }],
+    });
+    expect(out.failures).toHaveLength(2);
+    expect(out.degradedNote).toBeUndefined();
+    expect(await local(out)).toBe(true);
+    const prompt = browserVerifyStep.loop!.buildIterationPrompt!({
+      detected: d,
+      iteration: 1,
+      previousIterations: [{ applyOutput: out }],
+      formValues: {},
+    } as never);
+    for (const text of [prompt, repair(out)?.diagnosis]) {
+      expect(text).toContain('button missing');
+      expect.soft(text).toContain('HTTP 503 (measured environment failure, not for repair)');
+      expect(text).not.toContain('Installer unavailable');
+    }
+  });
+
+  it('keeps the measured 503 when tester prose and screenshot evidence name README', async () => {
+    const d = detect();
+    await prepare(d);
+    const out = await apply(d, {
+      ...failed,
+      screenshots: [{ file: 'README-down.webp', result: 'fail' }],
+      failures: [
+        {
+          ...blocked,
+          description: 'README install steps: page returns 503',
+          evidence: 'README.md:12, README-down.webp',
+        },
+      ],
+    });
+    expect(out.environmentFailure?.httpStatus).toBe(503);
+    expect(await local(out)).toBe(false);
+    expect(repair(out)).toBeNull();
+  });
+
+  it.each(['consoleErrors', 'networkErrors'])(
+    'refuses a tester-first verdict when %s names README',
+    async (field) => {
+      const d = detect();
+      m.runnerExec.mockResolvedValueOnce({
+        exitCode: 0,
+        output: JSON.stringify({
+          passed: false,
+          httpStatus: 503,
+          [field]: ['Error loading README.md'],
+        }),
+      });
+      await prepare(d);
+      expect((await apply(d, failed)).environmentFailure).toBeUndefined();
+    },
+  );
+
+  it('requires a current measurement, not detect or a later click', async () => {
+    const d = { ...detect(), liveBrowser: { probe: { httpStatus: 503 } } };
+    m.runnerExec.mockResolvedValueOnce(response(200));
+    await prepare(d);
+    expect(repair(await apply(d, failed))).toMatchObject({ blocking: true });
+  });
+
+  it('keeps contradictory, visual and legacy reports actionable', async () => {
+    const d = detect();
+    await prepare(d);
+    for (const report of [
+      { ...failed, passed: true },
+      { ...failed, visual_verdict: 'UNSTYLED' },
+      { ...failed, failures: [{ description: 'HTTP 503' }] },
+    ]) {
+      expect(repair(await apply(d, report))).toMatchObject({ blocking: true });
+    }
+  });
+
+  it.each(['README.md', 'bootstrap.php'])(
+    'expires a mixed exclusion until re-testing a fixer edit to %s',
+    async (file) => {
+      const d = detect();
+      await prepare(d);
+      const mixed = {
+        ...failed,
+        failures: [blocked, { kind: 'assertion', description: 'button missing' }],
+      };
+      const tester = await apply(d, mixed);
+      expect(tester.environmentFailure?.failureIndices).toEqual([0]);
+      m.collectImplementationFiles.mockResolvedValueOnce(scan(file));
+      const previous = [{ applyOutput: tester }];
+      const fixer = await apply(d, { fixes_made: ['edited ' + file] }, previous);
+      expect.soft(fixer.environmentFailure).toBeUndefined();
+      expect.soft(repair(fixer)?.diagnosis).toContain(blocked.description);
+      expect(repair(fixer)?.diagnosis).toContain('button missing');
+      // A replay of an older fixer row can still have the stale field.
+      expect
+        .soft(repair({ ...fixer, environmentFailure: tester.environmentFailure })?.diagnosis)
+        .toContain(blocked.description);
+      await prepare(d);
+      const retest = await apply(d, mixed, [...previous, { applyOutput: fixer }]);
+      expect(retest.environmentFailure?.failureIndices).toEqual(
+        file === 'README.md' ? [0] : undefined,
+      );
+    },
+  );
+
+  it('uses the last rescan, never the older README evidence after a missing or failed scan', async () => {
+    const d = detect();
+    for (const [implementationFiles, shouldRepair] of [
+      [undefined, true],
+      [{ ...scan(), scanError: 'failed' }, true],
+      [scan('config.php'), true],
+      [scan(), false],
+    ] as const) {
+      const out = await apply(d, { passed: true }, [
+        {},
+        { applyOutput: { source: 'fixer', implementationFiles } },
+      ]);
+      expect(repair(out)?.blocking ?? false).toBe(shouldRepair);
+    }
+  });
+
+  it('does not settle a DDEV log alone, but keeps it beside the measured failure', async () => {
+    m.failureLogs
+      .mockResolvedValueOnce('PHP Fatal error: aborted')
+      .mockResolvedValueOnce('PHP Fatal error: aborted');
+    m.runnerExec.mockResolvedValueOnce({
+      exitCode: 0,
+      output: JSON.stringify({ passed: true, httpStatus: 200 }),
+    });
+    const logOnly = await apply(detect(), { passed: true });
+    expect(logOnly.failures).toHaveLength(1);
+    expect(repair(logOnly)).toMatchObject({ blocking: true });
+    const corroborated = await apply(detect(), { passed: true });
+    expect(corroborated.failures).toHaveLength(3);
+    expect(repair(corroborated)).toBeNull();
+  });
+
+  it('matches the app runner preparation without a second navigation', async () => {
+    const d = detect();
+    m.ensureAppServing.mockResolvedValue({
+      mode: 'app-runner',
+      handle: {},
+      url: 'http://localhost:3000',
+    });
+    const desktop = vi.spyOn(appRunner, 'startBrowserDesktop').mockResolvedValue();
+    const nav = vi.spyOn(appRunner, 'appRunnerExec').mockResolvedValue(response(503));
+    try {
+      await prepare(d);
+      expect(d.appUrl).toBe('http://localhost:3000/install?step=1#start');
+      const out = await apply(d, {
+        ...failed,
+        failures: [{ ...blocked, requested_page: d.appUrl }],
+      });
+      expect(repair(out)).toBeNull();
+      expect(nav).toHaveBeenCalledTimes(1);
+    } finally {
+      desktop.mockRestore();
+      nav.mockRestore();
+    }
+  });
+
+  it('keeps a different service on the usual repair path', async () => {
+    const d = { ...detect(), setupUrls: { offered: 'https://app.ddev.site:8000', selected: url } };
+    m.ensureAppServing.mockResolvedValue({
+      mode: 'ddev',
+      handle: {},
+      url: 'https://app.ddev.site:8000',
+    });
+    await prepare(d);
+    expect(repair(await apply(d, failed))).toMatchObject({ blocking: true });
+    expect(repair(await apply(d, { passed: true }))).toMatchObject({ blocking: true });
+  });
+
+  it('routes code and legacy scans, HTTP errors and references to changed prose to implementation', async () => {
+    for (const [files, probe] of [
+      [scan('bootstrap.php'), response(503)],
+      [{ ...scan(), browserScan: undefined }, response(503)],
+      [scan(), response(403)],
+      [scan(), response(200, 'vendor/a.php (line 1) vendor/b.php (line 2)')],
+      [scan(), response(503, 'Failed to render README.md')],
+    ]) {
+      m.runnerExec.mockResolvedValueOnce(probe);
+      const out = await apply(detect(files), { passed: true });
+      expect(out.fixScope).toBe('implementation');
+      expect(repair(out)).toMatchObject({ blocking: true });
+    }
+  });
 });
