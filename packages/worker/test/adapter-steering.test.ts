@@ -10,7 +10,7 @@ import { AmpAdapter } from '../src/cli-adapters/amp.js';
 import { AntigravityAdapter } from '../src/cli-adapters/antigravity.js';
 import { OpenRouterAdapter } from '../src/cli-adapters/openrouter.js';
 import { steeringUserMessageLine } from '../src/cli-adapters/steering.js';
-import type { CliProviderRecord } from '../src/cli-adapters/types.js';
+import type { CliProviderRecord, InvokeOpts } from '../src/cli-adapters/types.js';
 
 const provider = (over: Partial<CliProviderRecord> = {}): CliProviderRecord =>
   ({
@@ -23,6 +23,72 @@ const provider = (over: Partial<CliProviderRecord> = {}): CliProviderRecord =>
     disableThinking: false,
     ...over,
   }) as unknown as CliProviderRecord;
+
+describe('codex stored model parity', () => {
+  const cases: Array<[string, Partial<CliProviderRecord>, InvokeOpts, string | null]> = [
+    ['long flag', { cliArgs: ['--model', 'gpt-stored'] }, {}, 'gpt-stored'],
+    ['short flag', { cliArgs: ['-m', 'gpt-short'] }, {}, 'gpt-short'],
+    ['equals flag', { cliArgs: ['--model=gpt-equals'] }, {}, 'gpt-equals'],
+    ['textarea line', { cliArgs: ['--model "gpt-line"'] }, {}, 'gpt-line'],
+    ['quoted equals', { cliArgs: ['--model="gpt-quoted"'] }, {}, 'gpt-quoted'],
+    ['last flag', { cliArgs: ['--model', 'first', '-m', 'second', '--model=last'] }, {}, 'last'],
+    ['row wins', { model: 'gpt-row', cliArgs: ['--model', 'gpt-stored'] }, {}, 'gpt-row'],
+    [
+      'policy wins',
+      { model: 'gpt-row', cliArgs: ['--model', 'gpt-stored'] },
+      {
+        transportPolicy: {
+          model: 'gpt-policy',
+          effort: null,
+          nativeWebDenied: false,
+          toolsOff: false,
+          mcp: 'inherit',
+        },
+      },
+      'gpt-policy',
+    ],
+    ['CLI default', {}, {}, null],
+  ];
+  it.each(cases)('%s', (_name, over, opts, expected) => {
+    const adapter = new CodexAdapter();
+    const row = provider(over);
+    const app = adapter.buildCliInvocation(row, 'prompt', { ...opts, steeringMode: true });
+    const exec = adapter.buildCliInvocation(row, 'prompt', opts);
+    const fallback = codexExecFallbackSpec(app)!;
+    expect(app.codexAppServer?.model).toBe(expected);
+    expect([...fallback.args, 'prompt']).toEqual(exec.args);
+    if (expected !== null) {
+      expect(exec.args.slice(exec.args.lastIndexOf('--model') + 1)[0]).toBe(expected);
+    } else {
+      expect(exec.args).not.toContain('--model');
+    }
+  });
+
+  it.each([
+    { cliArgs: ['-c', 'model_reasoning_effort="low"'], expected: 'low' },
+    { cliArgs: ["--config=model_reasoning_effort='medium'"], expected: 'medium' },
+    {
+      cliArgs: ['-c model_reasoning_effort="low"', '-c model_reasoning_effort="high"'],
+      expected: 'high',
+    },
+  ])('keeps stored effort when Haive emits no override: $expected', ({ cliArgs, expected }) => {
+    const spec = new CodexAdapter().buildCliInvocation(provider({ cliArgs }), 'prompt', {
+      steeringMode: true,
+      effortLevel: 'stale-level',
+    });
+    expect(spec.codexAppServer?.effort).toBe(expected);
+  });
+
+  it('Haive effort overrides stored effort on both transports', () => {
+    const spec = new CodexAdapter().buildCliInvocation(
+      provider({ cliArgs: ['-c', 'model_reasoning_effort="low"'] }),
+      'prompt',
+      { steeringMode: true, effortLevel: 'high' },
+    );
+    expect(spec.codexAppServer?.effort).toBe('high');
+    expect(spec.codexAppServer?.execArgs).toContain('model_reasoning_effort="high"');
+  });
+});
 
 describe('supportsDisableTools capability', () => {
   // EVERY adapter, false ones included, for the same reason the table above exists. This one
