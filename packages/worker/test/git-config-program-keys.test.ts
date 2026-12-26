@@ -653,6 +653,47 @@ afterAll(async () => {
   await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
 });
 
+describe('host git hardening: merge driver selection', () => {
+  let template: string;
+
+  beforeAll(async () => {
+    const c = await fresh();
+    template = c.repo;
+    const file = path.join(template, 'a.txt');
+    await writeFile(file, 'one\nmiddle\ntwo\n');
+    await c.g('commit', '-qam', 'base');
+    await c.g('checkout', '-qb', 'incoming');
+    await writeFile(file, 'one\nmiddle\ntheirs\n');
+    await c.g('commit', '-qam', 'incoming');
+    await c.g('checkout', '-q', 'main');
+    await writeFile(file, 'ours\nmiddle\ntwo\n');
+    await c.g('commit', '-qam', 'ours');
+  });
+
+  it('ignores a driver selected by merge.default', async () => {
+    const repo = path.join(root, 'merge.default');
+    await fs.cp(template, repo, { recursive: true });
+    const g = gitAt(repo);
+    const marker = path.join(repo, '.git', 'marker');
+    const driver = 'echo selected > .git/marker';
+    await g('config', 'merge.default', 'custom');
+    await g('config', 'merge.custom.driver', driver);
+    await g('config', 'merge.text.driver', driver);
+    await g('config', 'merge..driver', driver);
+
+    const argv = ['merge', '--no-commit', 'incoming'];
+    await g(...argv);
+    expect(await exists(marker), 'positive control').toBe(true);
+    await g('merge', '--abort');
+    await fs.unlink(marker);
+
+    const result = await gitRun(repo, argv, hermetic);
+    expect(await exists(marker)).toBe(false);
+    expect(result.code, result.stderr).toBe(0);
+    expect(await fs.readFile(path.join(repo, 'a.txt'), 'utf8')).toBe('ours\nmiddle\ntheirs\n');
+  });
+});
+
 describe('hardened host git runs no program a repository config names', () => {
   it.each(CASES.map((c) => [c.id, c] as const))('%s', async (_id, c) => {
     const control = await c.setup();
