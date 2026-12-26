@@ -1623,11 +1623,12 @@ status: open · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T999 dr
 2. A worker death inside `git merge`, after files are written and before the ref moves, reads as "nothing moved" (`claim-landing-sync.ts` ~:288): the pin clears with no hand-back. Inferred from reading, not reproduced. Minor.
 3. Test gap: `packages/worker/test/claim-landing-pin.test.ts` ~:27-42 never advances the base while an unmoved pin exists (a worker death, then another writer, before any poll). Minor.
 
-### T1003 · FNF[browser-surcharge-removals] · Runner removals that never clear the browser desktop surcharge (T996) (+0)
+### T1003 · FNF[browser-surcharge-removals] · Runner removals that never clear the browser desktop surcharge (T996) (+1)
 
 status: open · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T996 review · kind: fnf · priority: P3
 
 1. Runner removals that never call `markBrowserDesktopDown`, so a same-named successor is charged for a desktop it has not started: `packages/worker/src/sandbox/runtime-runner-reaper.ts` ~:628 (idle reap), `sandbox/ddev-runner.ts` ~:2414 (checkout mismatch) and `killTaskDdevRunners` (~:3650), `sandbox/app-runner.ts` ~:202 and ~:713. With T996 a boot no longer wipes the set, so a reused name keeps the stale charge. PRE-EXISTING, minor (over-counts at most one browser weight per runner).
+2. (TASKS_01 live batch 73 tester E, 2026-12-26) Cancelling a task does not clear its runner's browser RAM charge in `haive:runtime-browser`; the next worker boot removes it. PRE-EXISTING, minor (same over-count as item 1, until the next boot).
 
 ### T1004 · FNF[app-boot-followups] · App boot failure summary and boot form gaps found by live batch 73 (+0)
 
@@ -1666,9 +1667,31 @@ A one-line README workflow task went through fix rounds up to round 5, until the
 
 ### T1008 · FNF[08a-setup-memory] · 08a's browser-setup form forgets the page typed in the previous fix round (+0)
 
-status: open · filed: 2026-12-26T15:46Z by TASKS_02@ACTIVIT21 · found: TASKS_01's live batch 73, tester B · kind: fnf · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:31Z · last: 2026-12-26T16:44Z · (IN REVIEW as PR #1790 since 2026-12-26T16:44Z: Sonnet review found no HIGH, both LOW fixed; leftovers filed as T1010) · was: open · filed: 2026-12-26T15:46Z by TASKS_02@ACTIVIT21 · found: TASKS_01's live batch 73, tester B · kind: fnf · priority: P4
 
 1. In a new fix round, the 08a browser-setup form (`packages/worker/src/step-engine/steps/workflow/08a-browser-setup.ts`) offers the app's root address again instead of the page the person typed in the round before. PRE-EXISTING, minor. Fix direction: default the field to the previous round's submitted page (T976 made 08a, gate 2 and the live tab follow the typed page within one round).
+
+### T1009 · FNF[dev-restart-scope] · `pnpm docker restart web` also restarts the worker
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:29Z · last: 2026-12-26T17:04Z · (IN REVIEW as PR #1791 since 2026-12-26T17:04Z: two Sonnet reviews, review 1's two HIGH fixed; measured live in the haive-dev-libs image: a no-change run skips all 5 packages and changes 0 of 1778 dist files) · was: open · filed: 2026-12-26T16:27Z by TASKS_02@ACTIVIT21 · found: TASKS_01 T1001 live check on main `fdb9fcbab` · kind: fix · priority: P3 · PRE-EXISTING
+
+1. Consequential: a web-only restart is not web-only. `dev-libs` rebuilds the external modules' `dist` on the bind mount, and the worker's polling tsx watcher restarted on 3 of 4 `pnpm docker restart web` runs ("change in ./../../external-modules/deep-analysis/dist/... Restarting"). `pnpm docker rebuild web` does the same (seen 2026-12-26T14:31Z). A web-only install can therefore interrupt live CLI work and in-progress steps. Fix direction: skip rewriting a `dist` file whose bytes are unchanged, or build the modules into a temporary directory and swap in only changed files, so the watchers see no change (`scripts/dev.sh`, `scripts/build-libs.sh`).
+2. (T1009 review 2) Incremental `tsc` can still stamp a stale `dist` in rarer paths: a hand edit or deleted output plus a source change before the next run (inputs differ, so `.tsbuildinfo` is kept), or a build killed mid-emit and the source then reverted (`scripts/build-libs.sh`). An external module that keeps its `.tsbuildinfo` outside `dist` is not covered by the full-emit drop. Fix direction: drop `.tsbuildinfo*` whenever the stamp is missing or its `dist` digest differs, and include a package-root `*.tsbuildinfo`. PRE-EXISTING `tsc` behaviour now recorded as verified, minor.
+3. (same) A full emit does not delete orphan outputs: after A, host B, A, files only B produced stay in `dist` and are stamped, including `.sql` files `modules/benchmarks` copies into `dist/migrations`. PRE-EXISTING, minor.
+
+### T1010 · FNF[08a-setup-presets] · 08a setup leftovers after T1008: presets and same-round Retry (+1)
+
+status: open · filed: 2026-12-26T16:44Z by TASKS_02@ACTIVIT21 · found: T1008 driver and review (PR 1790) · kind: fnf · priority: P3
+
+1. A `08a-browser-setup` preset overrides the person's own later choice in every later round: `06-run-config` always writes `preAnswers['08a-browser-setup'].mode` (`packages/worker/src/step-engine/steps/workflow/06-run-config.ts` ~:620), and the runner overlays it on the form default (`step-runner.ts` ~:4438) and auto-submits it (~:4578). Someone who picks `skip` or `interactive` at 08a gets 06's `mcp` back next round, unseen under auto-continue. A task-type preset naming `appUrl` would override the remembered page the same way. Fix direction: 08a's apply writes the chosen mode back into `tasks.preAnswers['08a-browser-setup']`; do not change the runner's shared preset precedence. PRE-EXISTING, consequential.
+2. A Retry of 08a in the same round offers the previous round's page (round 0: the runtime root), not what was just typed in that round (`08a-browser-setup.ts` detect reads `round - 1`). PRE-EXISTING, minor.
+
+### T1011 · FNF[ddev-restore-leftovers] · DDEV restore leftovers from live batch 73, tester E (+1)
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:45Z · last: 2026-12-26T16:45Z · (driving on branch `fix/t1011-restore-leftovers`) · was: open · filed: 2026-12-26T16:44Z by TASKS_02@ACTIVIT21 · found: TASKS_01 live batch 73, tester E (main `4e2a2f526`) · kind: fnf · priority: P4
+
+1. A stopped DDEV runner does not come back with a plain `docker start`: stale `/run/docker.pid` and `containerd.pid` stop the nested dockerd (`packages/worker/docker/ddev-runner/entrypoint.sh`). Haive's own warm start restored the owed snapshot in the same check, and Rebuild DDEV covers a manual restart. Fix direction: the entrypoint removes stale pid files whose process is gone before starting dockerd. PRE-EXISTING, minor.
+2. `01c1-restore-database` with an uploaded dump parks on a form with no fields, so the person clicks Continue with nothing to choose (`packages/worker/src/step-engine/steps/workflow/01c1-restore-database.ts`). Fix direction: return no form when there is nothing to decide. PRE-EXISTING, minor.
 
 ### T999 · fix · A forge-merged holder's landing does not release its waiters until the local base is synced
 
@@ -1709,7 +1732,7 @@ status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 afte
 6. PRE-EXISTING, minor: an API-key row's failed Test still says "please sign in" (`FRIENDLY_MESSAGES`, ~:115-124, returned by `queues/cli-exec/images.ts`).
 7. PRE-EXISTING, minor: a vendor-address row can lack the exclusion note after a custom-address paste (`packages/api/src/lib/cli-login-secret.ts` ~:54).
 8. PRE-EXISTING, minor: the exclusion check uses `some` across token holders (`cli-login-secret.ts` ~:81-85).
-9. (TASKS_01 T985 live check, 2026-12-26) REGRESSION of PR 1770, minor: the effort help said Codex gets `-c model_reasoning_effort`, but codex 0.180.0 and later get `--effort` (`packages/web/src/components/cli-provider-form.tsx` ~:1569). FIX IN REVIEW as a separate copy PR (TASKS_02), outside the parked bundle.
+9. (TASKS_01 T985 live check, 2026-12-26) REGRESSION of PR 1770, minor: the effort help said Codex gets `-c model_reasoning_effort`, but codex 0.180.0 and later get `--effort` (`packages/web/src/components/cli-provider-form.tsx` ~:1569). FIXED: merged 2026-12-26 as PR #1784 (`6a33f21ce`), a separate copy PR outside the parked bundle.
 10. (TASKS_01 T985 live check) PRE-EXISTING, minor: an API-key row offers "Log in" after a failed Test, beside Test and in the list's Actions menu (`cliLoginOffered`, `packages/web/src/lib/usage-reconnect.ts` ~:104).
 11. (TASKS_01 T985 live check) PRE-EXISTING, minor: a claude API-key row against a gateway that answers 401 reports "auth probe timed out": Claude Code sent 6 requests and ran past the 25 s limit. (TASKS_01's third item, a 401 on an API-key row that says "please sign in", is item 6 above.)
 
@@ -1809,9 +1832,9 @@ So Haive refreshes a due token before the start, under its own lock; that is bei
 
 OWNER DECISION 2026-12-26 (asked by TASKS_02): close that gap with option 2. Near expiry, a login runs one codex agent at a time: a codex run that would overlap the token's expiry waits while another codex run of the same login is active.
 
-### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+15)
+### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+17)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:30Z · last: 2026-12-26T15:41Z · (part C, items 9, 13, 14 and 15 plus the 07c snapshot check, driving on branch `fix/t986c-probe-faults` since 2026-12-26T15:41Z; items 7 and 15 wait for PR 1786, which changes the same files) · (part A, items 5, 6, 8 and 11, MERGED 2026-12-26 as PR #1775 `ccba70428`, Greptile 5/5 and CI green after a P1 fix (an unreadable DDEV config no longer admits a run onto an owed database); part B, items 1-4, 10 and 12, MERGED 2026-12-26 as PR #1779 `2f56db47d`, Greptile 5/5 and CI green; items 7 and 9 minor, still open (P3/minor, unclaimed)) · was: open · filed: 2026-12-26T08:49Z by TASKS_02@ACTIVIT21 · found: T962 driver (PR 1755), code read · kind: fix bundle · priority: P3 · PRE-EXISTING
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:30Z · last: 2026-12-26T16:27Z · (part C, items 9, 13, 14 and 15 plus the 07c backup check, IN REVIEW as PR #1788 since 2026-12-26T16:27Z: three Sonnet reviews found no HIGH; measured on DDEV 1.25.3 that `ddev snapshot` exits 0 with no file when the config changes the database type, so 07c also checks for the file; item 7 waits for PR 1786, which changes the same files) · (part A, items 5, 6, 8 and 11, MERGED 2026-12-26 as PR #1775 `ccba70428`, Greptile 5/5 and CI green after a P1 fix (an unreadable DDEV config no longer admits a run onto an owed database); part B, items 1-4, 10 and 12, MERGED 2026-12-26 as PR #1779 `2f56db47d`, Greptile 5/5 and CI green; items 7 and 9 minor, still open (P3/minor, unclaimed)) · was: open · filed: 2026-12-26T08:49Z by TASKS_02@ACTIVIT21 · found: T962 driver (PR 1755), code read · kind: fix bundle · priority: P3 · PRE-EXISTING
 
 PR 1755 keeps a DDEV runner whose database may hold work (a restore owed, and tables present or not countable) from the access sweep, its recovery and the ensure's port-mismatch replacement. These paths still remove such a runner with its database volume:
 
@@ -1839,6 +1862,8 @@ Added from the PR 1755 reviews (r5-r7), 2026-12-26. These are follow-ups to the 
 17. (same review) `utility migrate-database` is outside the lifecycle-lock regex in `buildDdevCommand` and has no in-runner deadline (`packages/worker/src/sandbox/ddev-runner.ts`). A host kill at 1800 s leaves it running in the runner with no marker, and Retry can start a second one. PRE-EXISTING, consequential.
 18. (same review) A restart's host deadline is 1815 s (`buildDdevLockedCommand`), above the api's 1200 s ddev-control wait (`packages/api/src/routes/ddev-control.ts` ~:30-34). PRE-EXISTING, minor.
 19. (T986 part C fix round, Codex) `ddevSafeRename` returns success and 07c reports "data preserved" after a FAILED snapshot restore into the renamed project (`packages/worker/src/sandbox/ddev-runner.ts` ~:2120-2128, `07c-ddev-reconcile.ts` ~:600). PRE-EXISTING, consequential (the renamed project runs on an empty database while the copy says the data was kept).
+20. (T986 part C review 3, MEASURED on DDEV 1.25.3) 07c plans and offers a `db-migrate` for a database TYPE change (MariaDB 10.11 to MySQL 8.0) that cannot succeed with the new config in place: `ddev snapshot` exits 0 with no file, and DDEV's own `utility migrate-database` fails the same snapshot and exits 1 (data untouched). PR 1788 makes 07c refuse with a reason; the form still offers it, and Skip leaves the config naming a database the volume does not hold. Fix direction: classify a type change as unsupported with that reason, or run `migrate-database` against the booted database block. PRE-EXISTING, consequential.
+21. (T1011 driver and review) Ensure refuses an EXITED runner owed a restore: `!presence.running` takes the cold-boot path (`packages/worker/src/sandbox/ddev-runner.ts` ~:2213), `removeStaleRunner` hits `assertDdevRemovalSafe`, and `ddevHoldsUnrestoredWork` (~:3107) is true for any stopped runner, so it throws `KEEP_DDEV_DATABASE`. The only in-app way out is Rebuild DDEV, which removes the runner's anonymous `/var/lib/docker` volume and restores the snapshot, losing later changes. Needs a stopped runner (host reboot, daemon restart, crash) plus an owed restore. With T1011's entrypoint fix a plain `docker start` brings the runner back (measured). Fix direction: a guarded restart by immutable container id, with ownership, workspace and dockerd-readiness checks. PRE-EXISTING, consequential.
 
 ### T956 · benchmark · Code-review units for the step benchmark, then the DeepPattern re-test
 
@@ -4769,6 +4794,7 @@ status: open · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried ov
 
 ## Done
 
+- **T989 item 9** Codex effort help names `--effort` (codex 0.180.0 and later) instead of `-c model_reasoning_effort` — merged #1784 (6a33f21ce), 2026-12-26 by TASKS_02@ACTIVIT21. REGRESSION of PR 1770, copy only. T989 itself stays parked. Install: web restart.
 - **T1001** web dev cache survives a module-sources change and serves 500 — merged #1782 (fdd445fda), 2026-12-26 by TASKS_02@ACTIVIT21. Regression of PR 1777 (T995). The web dev script now runs `scripts/web-dev-cache.mjs` after `gen-modules.mjs`: it hashes `src/generated` and drops `.next/dev/cache/turbopack` when the digest changed, so a stale Turbopack cache no longer serves 500 for a newly generated file. The guard fails open. Install: web restart.
 - **T996** Runner admission refusals: leftovers outside the DDEV restore — merged #1783 (0a2b38ec4), 2026-12-26 by TASKS_02@ACTIVIT21. A mining fan-out whose agents were all refused at runner admission fails the step instead of finishing as an incomplete review (an 08e Resume is the exception); boot keeps the browser RAM surcharges of runners that survive a restart; the claim-revisit message names the runtime; the coder exhaustion halt states its diagnosis once. Install: worker restart.
 - **T593** consumed DB-dump upload rows expire 90 days after their task ended — merged #1778 (4dee9047a), 2026-12-26 by TASKS_02@ACTIVIT21. A consumed upload row is kept 90 days after its task completed or was cancelled; a sibling refusal acts only on positive evidence; a legacy import creates the task's missing database state row. Install: `pnpm docker libs`, then api + worker restart.
