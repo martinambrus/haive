@@ -165,8 +165,9 @@ export function appOutputFailureReason(output: string, projectDir: string): stri
     const line = raw.trim();
     if (!line) continue;
     last = line;
-    const lower = line.toLowerCase();
-    if (['error', 'err!', 'fatal', 'failed', 'failure'].some((term) => lower.includes(term))) break;
+    // Match exception suffixes directly so a long word cannot be rescanned at every offset.
+    if (/(?<![\w/.-])(?:error|fatal|failed)(?![\w/.-])|\bERR!|(?:Error|Exception):/i.test(line))
+      break;
   }
   return last && limitBootReason(last, ACCESS_FAILURE_REASON_MAX);
 }
