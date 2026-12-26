@@ -251,9 +251,9 @@ it('S verifies the current provider and both labels under the same advisory lock
   } as unknown as DockerRunner;
   const login = codexLoginForRun(db, provider, randomUUID(), randomUUID(), docker);
   const run = vi.fn(async (scope?: credentials.CodexScope) => {
-    expect(lock).toHaveBeenCalledWith(db, volume, 0);
+    expect(lock).toHaveBeenCalledWith(db, volume, 15_000);
     expect(release.assertHeld).toHaveBeenCalledOnce();
-    expect(release).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
     expect(scope?.volume).toBe(volume);
   });
   try {
@@ -551,4 +551,24 @@ it('R2.2 uses a gateway key with an existing unlabelled key volume without login
   expect(
     f.calls.flatMap((c) => c.mounts ?? []).every((m) => m.source !== cliAuthScope(f.provider)),
   ).toBe(true);
+});
+it('R2.4 waits briefly for the login and runs far helpers outside the advisory lock', async () => {
+  const f = guarded(),
+    a = f.task();
+  const run = a.docker.run,
+    states: boolean[] = [];
+  vi.spyOn(a.docker, 'run').mockImplementation(async (o) => {
+    if (o.guardCreate)
+      await o.guardCreate(async () => {
+        expect(f.held()).toBe(true);
+        return { exitCode: 0, durationMs: 0, stdout: '', stderr: '', timedOut: false };
+      });
+    states.push(f.held());
+    return run(o);
+  });
+  await credentials.codexLoginBusy(a.mounts[0]!.source, 120000, a.docker, a.mounts[0]!.codexLogin);
+  await a.mcp();
+  await a.dispatch(undefined, 120000);
+  expect(states).not.toContain(true);
+  expect(f.acquire.mock.calls[0]?.[2]).toBe(15000);
 });

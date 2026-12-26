@@ -23,6 +23,7 @@ export interface CodexScope {
   active?: readonly string[];
   taskId?: string;
   waitMs?: number;
+  guard?: (taskId?: string) => DockerRunOpts['guardCreate'];
 }
 export interface CodexLogin {
   apiKey?: boolean;
@@ -267,7 +268,10 @@ const LAUNCH_ALLOWANCE_MS = 60_000;
 export const CODEX_LOGIN_BUSY = 93;
 const CODEX_NOT_DUE = 94;
 export class CodexLoginBusyError extends CliAuthRetryableError {
-  constructor(readonly retryAfterMs?: number) {
+  constructor(
+    readonly retryAfterMs?: number,
+    readonly reason: 'renewal' | 'checking' = retryAfterMs ? 'renewal' : 'checking',
+  ) {
     super('cli_auth_busy');
     this.name = 'CodexLoginBusyError';
   }
@@ -448,6 +452,7 @@ export async function drainCodexPublications(
     user: 'root',
     network: 'none',
     labels: codexHelperLabels(owner),
+    guardCreate: scope.guard?.(),
     mounts: [{ source: scope.volume, target: '/auth', readOnly: false }],
     cmd: [
       'sh',
@@ -466,7 +471,9 @@ done
   for (const name of list.stdout.trim().split('\n')) {
     const match = /^[.]haive-codex-run-([a-f0-9-]{36})-owed-([a-f0-9-]{36})-([0-9]+)$/.exec(name);
     if (!match) continue;
-    const [, id, taskId, deadline] = match as [string, string, string, string];
+    const id = match[1]!,
+      taskId = match[2]!,
+      deadline = match[3]!;
     scope.active ??= await live();
     if (launching.has(id) || (scope.active.includes(id) && Number(deadline) > Date.now())) continue;
     const volume = await verify(taskId);
@@ -476,6 +483,7 @@ done
       user: 'root',
       network: 'none',
       labels: codexHelperLabels({ taskId, invocationId: id }),
+      guardCreate: scope.guard?.(volume ? taskId : undefined),
       mounts: volume
         ? credentialMounts(volume, '/auth', scope)
         : [{ source: scope.volume, target: '/auth', readOnly: false }],
@@ -494,12 +502,16 @@ done
   }
 }
 
-export async function codexLoginBusy(
+export async function codexLoginBusy(...args: Parameters<typeof codexLoginWait>): Promise<boolean> {
+  return !!(await codexLoginWait(...args));
+}
+
+export async function codexLoginWait(
   volume: string,
   timeoutMs: number | undefined,
   runner: DockerRunner = defaultDockerRunner,
   login?: CodexLogin,
-): Promise<boolean> {
+): Promise<false | 'checking' | 'renewal'> {
   if (login?.apiKey) return false;
   const check = async (scope?: CodexScope) => {
     // A pickup can precede volume creation or repair. The check in the actual
@@ -508,25 +520,25 @@ export async function codexLoginBusy(
     const source = scope?.volume ?? volume;
     if (!(await runner.volumeExists(source))) return false;
     const result = await runner.run({
-      image: process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
+      image: SANDBOX_CORE_IMAGE,
       entrypoint: '',
       user: 'root',
       network: 'none',
       pull: 'never',
+      guardCreate: scope?.guard?.(),
       labels: codexHelperLabels(login),
       cmd: ['sh', '-c', codexCredentialScript('check', '/auth', timeoutMs, '', undefined, scope)],
       mounts: [{ source, target: '/auth', readOnly: false }],
       timeoutMs: HELPER_TIMEOUT_MS,
     });
-    return (
-      result.exitCode === CODEX_LOGIN_BUSY ||
-      (result.exitCode === 0 && result.stdout.startsWith('wait '))
-    );
+    if (result.exitCode === CODEX_LOGIN_BUSY) return 'checking' as const;
+    if (result.exitCode === 0 && result.stdout.startsWith('wait ')) return 'renewal' as const;
+    return false as const;
   };
   try {
     return await (login ? login.withLock(check, 'check') : check());
   } catch (err) {
-    if (err instanceof CodexLoginBusyError) return true;
+    if (err instanceof CodexLoginBusyError) return err.reason;
     throw err;
   }
 }
@@ -557,7 +569,7 @@ for marker in "$login"/.haive-codex-run-*; do
   break
 done
 trap - EXIT
-case "$verdict" in "wait "*) exit ${CODEX_LOGIN_BUSY} ;; esac
+case "$verdict" in "wait "*) printf '%s' "$verdict"; exit ${CODEX_LOGIN_BUSY} ;; esac
 set +e
 (
 ${commands}
@@ -596,6 +608,7 @@ export async function refreshCodexCredentials(
     const result = await runner
       .run({
         ...runtime,
+        guardCreate: scope?.guard?.(scope.taskId),
         labels: codexHelperLabels(login),
         env: { HAIVE_CODEX_ENV: JSON.stringify(env ?? {}) },
         privateEnvNames: ['HAIVE_CODEX_ENV'],
@@ -615,7 +628,11 @@ export async function refreshCodexCredentials(
       const seconds = Number(/^due (\d+)$/.exec(result.stdout.trim())?.[1]);
       if (seconds > 60 && seconds <= 300) throw new CodexLoginBusyError((seconds - 60) * 1000);
     }
-    if (result?.exitCode === CODEX_LOGIN_BUSY && !result.timedOut) throw new CodexLoginBusyError();
+    if (result?.exitCode === CODEX_LOGIN_BUSY && !result.timedOut)
+      throw new CodexLoginBusyError(
+        undefined,
+        result.stdout.startsWith('wait ') ? 'renewal' : 'checking',
+      );
     if (!result || result.exitCode !== 0 || result.timedOut) {
       log.warn(
         { volume, exitCode: result?.exitCode, timedOut: result?.timedOut },
@@ -677,6 +694,7 @@ export async function mirrorCodexCredentials(
       runner.run({
         image: SANDBOX_CORE_IMAGE,
         network: 'none',
+        guardCreate: scope?.guard?.(scope.taskId),
         labels: codexHelperLabels(login),
         entrypoint: '',
         user: 'root',

@@ -312,7 +312,11 @@ it.each([0, 93])(
       expect(writes.mock.calls).toEqual([
         [
           {
-            statusMessage: expect.stringMatching(/another Codex run.*login.*finish.*login.*renew/i),
+            statusMessage: expect.stringMatching(
+              exitCode === 0
+                ? /another Codex run.*login.*finish.*login.*renew/i
+                : /checking.*credentials/i,
+            ),
           },
         ],
       ]);

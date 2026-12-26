@@ -1555,3 +1555,17 @@ it('delays until due outside the lane and without consuming an attempt', async (
     vi.useRealTimers();
   }
 });
+
+it('R2.4 fails a run at the Codex deferral cap instead of delaying forever', async () => {
+  const { CodexLoginBusyError } = await import('../src/sandbox/codex-credentials.js');
+  const { db, writes } = fakeDb({});
+  const job = { id: 'cap', moveToDelayed: vi.fn(), timestamp: Date.now() - 1_200_000 };
+  stubs.executeByKind.mockRejectedValue(new CodexLoginBusyError());
+  await expect(handleCliExecJob(db, base, undefined, { job, token: 'tok' })).rejects.toThrow(
+    'Timed out waiting for the Codex login.',
+  );
+  expect(job.moveToDelayed).not.toHaveBeenCalled();
+  expect(runWrites(writes).find((w) => w.set.exitCode === -1)?.set.errorMessage).toBe(
+    'Timed out waiting for the Codex login.',
+  );
+});

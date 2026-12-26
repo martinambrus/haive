@@ -119,7 +119,7 @@ import {
 import { unknownRequestUsage } from '../../cli-executor/request-usage.js';
 import { reserveAgentSlot, type AgentSlot } from './agent-lease.js';
 import { STATIC_PARALLEL_AGENTS, currentAgentCap, publishAgentCap } from './agent-pool-cap.js';
-import { codexLoginBusy, CodexLoginBusyError } from '../../sandbox/codex-credentials.js';
+import { codexLoginWait, CodexLoginBusyError } from '../../sandbox/codex-credentials.js';
 import { enforceRuntimeHolderReserve, markWaiting } from './agent-reserve.js';
 import { deferJob, retryJobWrite } from './defer-job.js';
 import { executeByKind, interpretCliFailure } from './exec-core.js';
@@ -296,21 +296,25 @@ export async function handleCliExecJob(
   }
 }
 
+const CODEX_LOGIN_MAX_WAIT_MS = 20 * 60_000;
 const CODEX_LOGIN_RETRY_MS = 30_000;
 
 async function deferCodexLogin(
   db: Database,
   payload: CliExecJobPayload,
   queue?: BudgetJob,
+  reason: 'checking' | 'renewal' = 'checking',
   retryAfterMs?: number,
 ): Promise<never> {
-  if (!queue?.token) throw new CodexLoginBusyError(retryAfterMs);
+  if (!queue?.token) throw new CodexLoginBusyError(retryAfterMs, reason);
   await markWaiting(
     db,
     payload.invocationId,
     retryAfterMs
       ? 'Waiting for the Codex login to reach its renewal window.'
-      : 'Waiting for another Codex run using this login to finish because the login is about to renew.',
+      : reason === 'checking'
+        ? 'Another Codex run using this login is checking its credentials.'
+        : 'Waiting for another Codex run using this login to finish because the login is about to renew.',
   ).catch((err: unknown) => {
     log.warn({ err, invocationId: payload.invocationId }, 'Codex wait status update failed');
   });
@@ -525,18 +529,22 @@ async function runCliExecJob(
   // This common entry also covers token-less direct callers and every execution kind.
   await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, row.task, budgetJob);
 
-  if (
+  // BullMQ retains the enqueue time through moveToDelayed and redelivery.
+  const enqueuedAt = budgetJob?.job.timestamp ?? row.createdAt?.getTime();
+  const expired = () =>
+    enqueuedAt !== undefined &&
+    Date.now() - enqueuedAt >= (budgetJob?.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS);
+  const timeout = () => new Error('Timed out waiting for the Codex login.');
+  const wait =
     row.cliProvider?.name === 'codex' &&
     !row.startedAt &&
-    (await codexLoginBusy(
+    (await codexLoginWait(
       cliAuthTaskVolumeName(payload.taskId, 'codex', 0),
       payload.timeoutMs,
       undefined,
       codexLoginForRun(db, row.cliProvider, payload.taskId, row.id),
-    ))
-  ) {
-    return deferCodexLogin(db, payload, budgetJob);
-  }
+    ));
+  if (wait && !expired()) return deferCodexLogin(db, payload, budgetJob, wait);
 
   if (
     needsRuntime(payload, row.task.status) &&
@@ -640,6 +648,10 @@ async function runCliExecJob(
   let inputsLoaded = false;
   let outcome: ExecutionOutcome;
   try {
+    if (wait) {
+      inputsLoaded = true;
+      throw timeout();
+    }
     const providerSecrets = payload.cliProviderId
       ? await resolveProviderSecrets(db, payload.cliProviderId)
       : {};
@@ -764,6 +776,7 @@ async function runCliExecJob(
       requestUsage: result.requestUsage ?? unknownRequestUsage(),
     };
   } catch (err) {
+    if (err instanceof CodexLoginBusyError && expired()) err = timeout();
     if (err instanceof CodexLoginBusyError) {
       // A sibling won during preparation, or the token aged into range. Undo
       // only this pickup, never a later delivery, a Stop or a Retry.
@@ -790,7 +803,7 @@ async function runCliExecJob(
         if (payload.taskStepId) await markCliParkBegin(tx, payload.taskStepId);
         return true;
       });
-      if (queued) return deferCodexLogin(db, payload, budgetJob, err.retryAfterMs);
+      if (queued) return deferCodexLogin(db, payload, budgetJob, err.reason, err.retryAfterMs);
       return;
     }
     // A failed load is recorded only on the job's known last attempt; else it goes back unrecorded.

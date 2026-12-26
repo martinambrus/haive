@@ -15,6 +15,7 @@ import {
 } from './codex-credentials.js';
 import { withGeminiSettingsLock } from './gemini-settings.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
+import { locks } from 'node:worker_threads';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, gte, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm';
 import { schema, type CliAuthLock, type Database } from '@haive/database';
@@ -637,9 +638,11 @@ export function ensureTaskAuthVolumes(
 
 /** The lock a login or sign-out holds while it rewrites the volumes of `scope`. */
 async function lockSourceLogin(db: Database, scope: string, codex = false): Promise<CliAuthLock> {
-  const release = await waitForCliAuthLock(db, scope, codex ? 0 : 30_000).catch(() => {
-    throw new CliAuthRetryableError('cli_auth_probe_unknown');
-  });
+  const release = await waitForCliAuthLock(db, scope, codex ? CODEX_LOGIN_WAIT_MS : 30_000).catch(
+    () => {
+      throw new CliAuthRetryableError('cli_auth_probe_unknown');
+    },
+  );
   if (!release && codex) throw new CodexLoginBusyError();
   if (!release) throw new CliAuthRetryableError('cli_auth_busy');
   return release;
@@ -1933,6 +1936,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
         codex && !login?.apiKey ? lockedCodexMcpScript(home, script, scope) : script,
       ],
       mounts: credentialMounts(taskVol, home, scope),
+      guardCreate: scope?.guard?.(scope.taskId),
       labels: codexHelperLabels(login),
       entrypoint: '',
       user: 'root',
@@ -1943,7 +1947,11 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     codex &&
     (result.timedOut || (result.exitCode !== 0 && result.exitCode !== CODEX_MCP_FAILED))
   ) {
-    if (result.exitCode === CODEX_LOGIN_BUSY && !result.timedOut) throw new CodexLoginBusyError();
+    if (result.exitCode === CODEX_LOGIN_BUSY && !result.timedOut)
+      throw new CodexLoginBusyError(
+        undefined,
+        result.stdout.startsWith('wait ') ? 'renewal' : 'checking',
+      );
     if (result.exitCode === CODEX_RESEED_FAILED)
       throw new Error('Codex credential directory preparation failed after MCP');
     throw new Error('Codex credential mirror failed or MCP preparation was interrupted');
@@ -2208,6 +2216,7 @@ export interface AuthSyncProvider {
   createdAt?: Date;
 }
 
+const CODEX_LOGIN_WAIT_MS = 15_000;
 const CODEX_RELEASE_WAIT_MS = 60_000;
 
 async function verifyCodexCopy(
@@ -2257,6 +2266,7 @@ async function codexScope(
   runner: DockerRunner,
   owner?: Pick<CodexLogin, 'taskId' | 'invocationId'>,
   waitMs = 0,
+  guard?: CodexScope['guard'],
 ) {
   const live = async () =>
     liveCodexClaims(
@@ -2280,6 +2290,7 @@ async function codexScope(
   const scope = {
     volume: cliAuthScope(provider),
     active: owner ? await live() : undefined,
+    guard,
     taskId: owner?.taskId,
     waitMs,
   };
@@ -2308,6 +2319,7 @@ export function codexLoginForRun(
   invocationId: string,
   runner: DockerRunner = defaultDockerRunner,
   releaseWaitMs = CODEX_RELEASE_WAIT_MS,
+  loginWaitMs = CODEX_LOGIN_WAIT_MS,
 ): CodexLogin {
   return {
     taskId,
@@ -2318,22 +2330,63 @@ export function codexLoginForRun(
       // label. There is no OAuth login to reconcile, reserve or publish.
       if (provider.authMode === 'api_key') return run();
       const volume = cliAuthScope(provider);
-      const waitMs = mode === 'mirror' ? releaseWaitMs : 0;
-      const release = await waitForCliAuthLock(db, volume, waitMs);
-      if (!release) throw new CodexLoginBusyError();
-      try {
+      const waitMs = mode === 'mirror' ? releaseWaitMs : loginWaitMs;
+      // The singleton worker orders the liveness snapshot and marker I/O locally.
+      // Sign-out and settings edits share the advisory lock only until create
+      // pins the checked volumes. No Docker helper runs under that lock.
+      const timeout = AbortSignal.timeout(waitMs);
+      const underLock = async <T>(work: (release: CliAuthLock) => Promise<T>) => {
+        const release = await waitForCliAuthLock(db, volume, waitMs);
+        if (!release) throw new CodexLoginBusyError();
+        try {
+          return await work(release);
+        } finally {
+          await release();
+        }
+      };
+      const verify = async (copy?: string) => {
         if (!(await runner.volumeExists(volume, { throwOnFailure: true }))) {
-          if (mode === 'check') return await run();
+          if (mode === 'check' && !copy) return false;
           throw new CliAuthRetryableError('cli_auth_probe_unknown');
         }
-        if (mode !== 'check') {
-          if (!(await verifyCodexCopy(db, provider, taskId, runner))) return await run();
-        }
-        const scope = await codexScope(db, provider, runner, { taskId, invocationId }, waitMs);
-        await release.assertHeld();
-        return await run(scope);
-      } finally {
-        await release();
+        if (!copy) return true;
+        if (
+          !(await runner.volumeExists(cliAuthTaskVolumeName(copy, 'codex', 0), {
+            throwOnFailure: true,
+          }))
+        )
+          throw new CliAuthRetryableError('cli_auth_probe_unknown');
+        return verifyCodexCopy(db, provider, copy, runner, copy !== taskId);
+      };
+      const guard: CodexScope['guard'] = (copy) => (create) =>
+        underLock(async (release) => {
+          if (!(await verify(copy))) return null;
+          await release.assertHeld();
+          return create();
+        });
+      let entered = false;
+      try {
+        return await locks.request('codex:' + volume, { signal: timeout }, async () => {
+          entered = true;
+          const allowed = await underLock(async (release) => {
+            const verified = await verify(mode === 'check' ? undefined : taskId);
+            await release.assertHeld();
+            return verified;
+          });
+          if (!allowed) return run();
+          const scope = await codexScope(
+            db,
+            provider,
+            runner,
+            { taskId, invocationId },
+            waitMs,
+            guard,
+          );
+          return run(scope);
+        });
+      } catch (err) {
+        if (!entered && timeout.aborted) throw new CodexLoginBusyError();
+        throw err;
       }
     },
   };
