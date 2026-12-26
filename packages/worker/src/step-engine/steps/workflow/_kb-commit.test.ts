@@ -63,7 +63,7 @@ describe('revertKnowledgeBase', () => {
 
   it('rejects when the checkout gave no answer, leaving the edits', async () => {
     await makeRepo(true);
-    shim = await killGit(['checkout', 'HEAD']);
+    shim = await killGit(['checkout', '-q', 'HEAD']);
     await expect(revertKnowledgeBase(repo)).rejects.toThrow(/git gave no answer/);
     expect(await readFile(tracked(), 'utf8')).toBe('declined edit\n');
     expect(await exists(added())).toBe(true);

@@ -310,7 +310,7 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
   `egress-gateway.ts`, `egress-reaper.ts`, `squid-config.ts`.
 - [Secret and git-data masking](docs/architecture/sandbox-masking.md): secrets, `.git` and
   `.haive-data` masked in the sandbox, hardened host git. `secret-mask.ts`, `gitfile-mask.ts`,
-  `claude-project-settings.ts`, `runner-mounts.ts`.
+  `claude-project-settings.ts`, `runner-mounts.ts`, `git-nested.ts`.
 - [Tooling consent](docs/architecture/repository-tooling-consent.md): Claude/Gemini consent,
   `project-tooling.ts`, `03_5-agent-config-report`.
 - [Per-call agent isolation](docs/architecture/agent-isolation.md): empty agent directories and a

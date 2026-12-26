@@ -2,6 +2,12 @@ import { assertPlanCheckoutOwner } from './checkout-access-scope.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { gitSubcommandIndex, hardenGitArgs } from '@haive/shared/git-args';
+import {
+  needsNestedPlan,
+  NestedQueryFailed,
+  planNestedGit,
+  type NestedPlan,
+} from './git-nested.js';
 
 export { hardenGitArgs };
 
@@ -158,6 +164,16 @@ function abortExitWait(child: ChildProcess, signal: AbortSignal) {
   };
 }
 
+export interface GitRunIo {
+  maxBuffer?: number;
+  encoding?: BufferEncoding;
+  input?: Buffer;
+  timeout?: number;
+  allowFileTransport?: boolean;
+  signal?: AbortSignal;
+  guardedRemote?: Record<string, string>;
+}
+
 /** Run a git command, capturing stdout/stderr/exit code instead of throwing. The
  *  identical helper was inlined in several steps (11a-gate-4-push, 12-worktree-cleanup);
  *  centralised here. `env` merges over process.env when provided. `io.timeout` (ms, 0 for none)
@@ -166,17 +182,72 @@ export async function gitRun(
   cwd: string,
   args: string[],
   env?: Record<string, string>,
-  io?: {
-    maxBuffer?: number;
-    encoding?: BufferEncoding;
-    input?: Buffer;
-    timeout?: number;
-    allowFileTransport?: boolean;
-    signal?: AbortSignal;
-    guardedRemote?: Record<string, string>;
-  },
+  io?: GitRunIo,
 ): Promise<GitRunResult> {
   assertPlanCheckoutOwner();
+  if (!needsNestedPlan(args)) return spawnGit(cwd, args, env, io);
+  let plan: NestedPlan;
+  try {
+    plan = await planFor(cwd, args, env, io ?? {});
+  } catch (error) {
+    if (error instanceof NestedQueryFailed) return error.result;
+    throw error;
+  }
+  const result = await spawnGit(
+    cwd,
+    plan.args,
+    { ...env, ...plan.env },
+    plan.input ? { ...io, input: plan.input } : io,
+  );
+  if (result.code !== 0 || !plan.after) return result;
+  try {
+    return (await plan.after(result)) ?? result;
+  } catch (error) {
+    if (error instanceof NestedQueryFailed) return error.result;
+    throw error;
+  }
+}
+
+/** The plan for one command, its queries run like the command itself. */
+function planFor(
+  cwd: string,
+  args: string[],
+  env: NodeJS.ProcessEnv | undefined,
+  io: GitRunIo,
+): Promise<NestedPlan> {
+  const { input, allowFileTransport = false, timeout, signal, guardedRemote, encoding } = io;
+  return planNestedGit({
+    cwd,
+    args,
+    env,
+    input,
+    allowFileTransport,
+    encoding,
+    run: (runCwd, runArgs, runEnv, runIo) =>
+      spawnGit(runCwd, runArgs, runEnv, { ...runIo, timeout, signal }),
+    query: (queryArgs, queryEnv, queryInput) =>
+      spawnGit(
+        cwd,
+        queryArgs,
+        { ...env, ...queryEnv },
+        {
+          encoding: 'latin1',
+          input: queryInput,
+          timeout,
+          signal,
+          allowFileTransport,
+          guardedRemote,
+        },
+      ),
+  });
+}
+
+async function spawnGit(
+  cwd: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+  io?: GitRunIo,
+): Promise<GitRunResult> {
   const { input, allowFileTransport, guardedRemote, ...output } = io ?? {};
   const argv = hardenGitArgs(args, { allowFileTransport });
   const timeout = output.timeout ?? gitDefaultTimeoutMs(argv);
@@ -292,21 +363,69 @@ export async function gitExec(
 ): Promise<{ stdout: string; stderr: string }> {
   assertPlanCheckoutOwner();
   const { env, ...rest } = opts;
-  const argv = hardenGitArgs(args);
+  let plan: NestedPlan = { args, env: {}, input: undefined };
+  if (needsNestedPlan(args)) {
+    try {
+      plan = await planFor(opts.cwd ?? process.cwd(), args, env, {
+        timeout: rest.timeout,
+        signal: rest.signal,
+        encoding: rest.encoding,
+      });
+    } catch (error) {
+      throw asExecError(error, rest.signal);
+    }
+  }
+  const argv = hardenGitArgs(plan.args);
   const timeout = rest.timeout ?? gitDefaultTimeoutMs(argv);
+  let output: { stdout: string; stderr: string };
   try {
-    const { stdout, stderr } = await exec('git', argv, {
+    const running = exec('git', argv, {
       maxBuffer: GIT_MAX_BUFFER,
       ...rest,
       timeout,
-      env: gitEnv(env),
+      env: gitEnv({ ...env, ...plan.env }),
     });
-    return { stdout: stdout.toString(), stderr: stderr.toString() };
+    if (plan.input) {
+      running.child.stdin?.on('error', () => undefined);
+      running.child.stdin?.end(plan.input);
+    }
+    const { stdout, stderr } = await running;
+    output = { stdout: stdout.toString(), stderr: stderr.toString() };
   } catch (err) {
     const e = err as Error & { killed?: boolean; signal?: string; code?: unknown };
     if (timeout > 0 && killedByTimeout(e)) e.message = timedOutLine(argv, timeout);
     throw err;
   }
+  if (plan.after) {
+    let replaced: GitRunResult | null;
+    try {
+      replaced = await plan.after({ ...output, code: 0 });
+    } catch (error) {
+      throw asExecError(error, rest.signal);
+    }
+    if (replaced && replaced.code !== 0) {
+      throw asExecError(new NestedQueryFailed(replaced), rest.signal);
+    }
+    if (replaced) output = { stdout: replaced.stdout, stderr: replaced.stderr };
+  }
+  return output;
+}
+
+/** A failed planning or follow-up run, shaped as the error `gitExec` callers read. */
+function asExecError(error: unknown, signal?: AbortSignal): unknown {
+  if (!(error instanceof NestedQueryFailed)) return error;
+  if (signal?.aborted) {
+    return Object.assign(new Error('The operation was aborted'), {
+      name: 'AbortError',
+      code: 'ABORT_ERR',
+    });
+  }
+  const { code, noExit, stdout, stderr } = error.result;
+  return Object.assign(new Error(`Command failed: git\n${stderr}`), {
+    code: noExit ?? code,
+    stdout,
+    stderr,
+  });
 }
 
 /** A streaming caller keeps `spawn` itself, so node's own stdio overloads still narrow its pipes;

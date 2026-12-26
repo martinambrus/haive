@@ -400,7 +400,14 @@ describe('landPlanMerge on a failed HEAD read', () => {
 });
 
 describe('a conflicting merge whose unmerged listing fails', () => {
-  const LISTING = ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--diff-filter=U'];
+  const LISTING = [
+    'diff',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--ignore-submodules=dirty',
+    '--name-only',
+    '--diff-filter=U',
+  ];
 
   it('rejects instead of reporting the merge clean, and leaves the merge open', async () => {
     const { local } = await unrelatedPair();

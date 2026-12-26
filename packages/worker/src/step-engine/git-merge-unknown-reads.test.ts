@@ -429,7 +429,14 @@ describe('D5 squashMergeCommit', () => {
 
 describe('merge completion failures are not an incomplete resolution', () => {
   it.each([
-    ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--diff-filter=U'],
+    [
+      'diff',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--ignore-submodules=dirty',
+      '--name-only',
+      '--diff-filter=U',
+    ],
     ['ls-files', '-u'],
     ['add'],
     ['commit'],

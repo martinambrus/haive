@@ -24,6 +24,7 @@ it('a failed hand-back diff fails even for the usual non-strict caller', async (
       'diff',
       '--no-ext-diff',
       '--no-textconv',
+      '--ignore-submodules=dirty',
       '--name-only',
       '-z',
       '--no-renames',

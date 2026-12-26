@@ -1557,6 +1557,7 @@ describe('10-gate-3-commit while a git operation is open', () => {
       'diff',
       '--no-ext-diff',
       '--no-textconv',
+      '--ignore-submodules=dirty',
       '--name-only',
       '--diff-filter=U',
     ]);

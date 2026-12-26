@@ -117,7 +117,14 @@ const stateSides = (): [Files, Files, Files] => [
 ];
 
 // hardenGitArgs puts --no-ext-diff and --no-textconv right after the subcommand.
-const DIFF_U = ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--diff-filter=U'];
+const DIFF_U = [
+  'diff',
+  '--no-ext-diff',
+  '--no-textconv',
+  '--ignore-submodules=dirty',
+  '--name-only',
+  '--diff-filter=U',
+];
 
 describe('conflictedPaths on a git that gave no answer', () => {
   it('lists a real unmerged path (guard)', async () => {
@@ -246,7 +253,7 @@ const validPlan = (title: string) =>
   });
 
 it.each([
-  { operation: 'checkout --theirs', args: ['checkout', '--theirs'], shape: 'fallback' },
+  { operation: 'checkout --theirs', args: ['checkout', '-q', '--theirs'], shape: 'fallback' },
   { operation: 'add', args: ['add', '--'], shape: 'fallback' },
   { operation: 'rm', args: ['rm', '-f'], shape: 'deleted' },
   ...['merged', 'kept'].flatMap((shape) => [

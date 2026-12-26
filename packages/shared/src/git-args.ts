@@ -73,6 +73,12 @@ export const GIT_CONFIG_SAFETY_ARGS: readonly string[] = [
   'sequence.editor=:',
   '-c',
   'submodule.recurse=false',
+  '-c',
+  'diff.ignoreSubmodules=dirty',
+  '-c',
+  'diff.submodule=short',
+  '-c',
+  'status.submoduleSummary=false',
 ];
 
 /** git's own options, which sit before the subcommand. A value rides the next token for these. */
@@ -114,9 +120,41 @@ const DIFF_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'diff-tree',
 ]);
 
+/** The subcommands that compare a work tree and so would look inside a nested repository. */
+const WORKTREE_COMPARE_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'diff',
+  'status',
+  'diff-files',
+  'diff-index',
+]);
+
+/** Keep these comparisons to a nested repository's commit id. The flag, unlike the config key,
+ *  also wins over `.gitmodules`. A caller's own bare or `=all` setting already does so, and an
+ *  index-only diff never reads a work tree. */
+function withoutNestedWorktrees(
+  name: string,
+  rest: readonly string[],
+): { flags: string[]; rest: string[] } {
+  const stop = rest.indexOf('--');
+  const options = stop === -1 ? rest : rest.slice(0, stop);
+  const keep = { flags: [], rest: [...rest] };
+  if (options.some((a) => a === '--ignore-submodules' || a === '--ignore-submodules=all')) {
+    return keep;
+  }
+  const cached = options.includes('--cached');
+  if (name === 'diff' && (cached || options.includes('--staged'))) return keep;
+  if (name === 'diff-index' && cached) return keep;
+  const dropped = new Set(['--ignore-submodules=none', '--ignore-submodules=untracked']);
+  return {
+    flags: ['--ignore-submodules=dirty'],
+    rest: rest.filter((a, i) => (stop !== -1 && i >= stop) || !dropped.has(a)),
+  };
+}
+
 /**
- * The argv Haive actually runs: the safety config first, then the caller's own argv untouched,
- * with the per-subcommand flags `-c` cannot express inserted right after the subcommand.
+ * The argv Haive actually runs: the safety config first, then the caller's own argv, with the
+ * per-subcommand flags `-c` cannot express inserted right after the subcommand. Only a caller's
+ * `--ignore-submodules=none|untracked` is taken out.
  *
  * A flag already present is left alone, so a caller that names its own `--upload-pack` keeps it.
  * Every verb refuses the file transport (a local path, a `file://` URL, a bundle file), because
@@ -129,9 +167,10 @@ export function hardenGitArgs(
 ): string[] {
   const at = gitSubcommandIndex(args);
   const transportSafety = options.allowFileTransport ? [] : ['-c', 'protocol.file.allow=never'];
-  const out = [...GIT_CONFIG_SAFETY_ARGS, ...transportSafety, ...args];
-  if (at === -1) return out;
+  const prefix = [...GIT_CONFIG_SAFETY_ARGS, ...transportSafety];
+  if (at === -1) return [...prefix, ...args];
   const name = args[at]!;
+  let rest = args.slice(at + 1);
   const extra: string[] = [];
   const pack = PACK_COMMAND_FLAG[name];
   if (pack && !args.some((a) => a.startsWith(pack.split('=')[0]!))) extra.push(pack);
@@ -139,9 +178,14 @@ export function hardenGitArgs(
     if (!args.includes('--no-ext-diff')) extra.push('--no-ext-diff');
     if (!args.includes('--no-textconv')) extra.push('--no-textconv');
   }
-  if (extra.length === 0) return out;
-  const insertAt = GIT_CONFIG_SAFETY_ARGS.length + transportSafety.length + at + 1;
-  return [...out.slice(0, insertAt), ...extra, ...out.slice(insertAt)];
+  if (WORKTREE_COMPARE_SUBCOMMANDS.has(name)) {
+    const compared = withoutNestedWorktrees(name, rest);
+    extra.push(...compared.flags);
+    rest = compared.rest;
+  }
+  // Without -q, checkout and switch end by listing local changes, which looks inside them too.
+  if (name === 'checkout' || name === 'switch') extra.push('-q');
+  return [...prefix, ...args.slice(0, at + 1), ...extra, ...rest];
 }
 
 // A control character, a space or one of ~^:?*[\ — the characters git's ref-name rules refuse.
