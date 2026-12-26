@@ -130,3 +130,19 @@ it.each(['fetch', 'exception', 'merge'])(
     expect(logs).not.toMatch(/alice|private|hidden|bound-secret/);
   },
 );
+
+it('refreshes a tracking ref after origin force-pushed past it', async () => {
+  const f = await fixture();
+  const bare = f.repoPath + '/../bare';
+  await git(bare, 'update-ref', 'refs/heads/main', f.base);
+  await git(f.repoPath, 'switch', '-c', 'old-history');
+  await git(f.repoPath, 'commit', '--allow-empty', '-m', 'old remote tip');
+  await git(bare, 'fetch', f.repoPath, 'old-history:refs/heads/main');
+  await git(f.repoPath, 'fetch', 'origin', 'main');
+  await git(f.repoPath, 'switch', 'main');
+  await git(bare, 'update-ref', 'refs/heads/main', f.tip);
+  expect((await f.poll()).status).toBe('merging');
+  expect(f.fetch.mock.calls[0]?.[1].at(-1)).toBe('+refs/heads/main:refs/remotes/origin/main');
+  expect(await git(f.repoPath, 'rev-parse', 'refs/remotes/origin/main')).toBe(f.tip);
+  expect(await f.main()).toBe(f.tip);
+});

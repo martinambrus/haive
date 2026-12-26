@@ -95,7 +95,7 @@ export async function fetchOrigin(
   argv.push(
     '--end-of-options',
     'origin',
-    `refs/heads/${base}` + (landing ? `:refs/remotes/origin/${base}` : ''),
+    landing ? `+refs/heads/${base}:refs/remotes/origin/${base}` : `refs/heads/${base}`,
   );
 
   let res;
