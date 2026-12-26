@@ -9,7 +9,11 @@ const h = vi.hoisted(() => ({
   tree: undefined as unknown,
   sockets: [] as WebSocket[],
   urls: [] as string[],
-  rfbs: [] as EventTarget[],
+  rfbs: [] as (EventTarget & {
+    clipboardPasteFrom: ReturnType<typeof vi.fn>;
+    sendKey: ReturnType<typeof vi.fn>;
+  })[],
+  canvases: new Set<object>(),
   post: vi.fn(),
   mailpitUrl: null as string | null,
   expanded: true,
@@ -63,6 +67,9 @@ vi.mock('@/components/markdown/inline-markdown', () => ({ InlineMarkdown: () => 
 vi.mock('./SplitTerminalPane', () => ({ SplitTerminalPane: () => null }));
 vi.mock('@novnc/novnc', () => ({
   default: class extends EventTarget {
+    clipboardPasteFrom = vi.fn();
+    sendKey = vi.fn();
+    readonly canvas = { tagName: 'CANVAS' };
     constructor(_target: unknown, urlOrSocket: string | WebSocket) {
       super();
       // noVNC accepts a URL or an existing raw channel. Its public disconnect event
@@ -70,9 +77,17 @@ vi.mock('@novnc/novnc', () => ({
       const socket = typeof urlOrSocket === 'string' ? new WebSocket(urlOrSocket) : urlOrSocket;
       socket.onclose = () =>
         this.dispatchEvent(new CustomEvent('disconnect', { detail: { clean: false } }));
+      h.canvases.add(this.canvas);
+      this.addEventListener('disconnect', () => h.canvases.delete(this.canvas));
       h.rfbs.push(this);
     }
-    disconnect() {}
+    disconnect() {
+      h.canvases.delete(this.canvas);
+      // Client closes also emit disconnect, once the socket finishes closing.
+      setTimeout(() => {
+        this.dispatchEvent(new CustomEvent('disconnect', { detail: { clean: true } }));
+      }, 10);
+    }
     focus() {}
   },
 }));
@@ -99,6 +114,11 @@ function elements(node: unknown): Element[] {
   return [el, ...elements(el.props.children)];
 }
 function draw() {
+  // React detaches the canvas container ref when Hide removes it.
+  for (const el of elements(h.tree)) {
+    const ref = el.props.ref as { current: unknown } | undefined;
+    if (ref && typeof ref === 'object') ref.current = null;
+  }
   h.at = 0;
   h.effects = [];
   h.tree = BrowserVncPanel({ taskId: 'task', autoCollapse: false, mailpitUrl: h.mailpitUrl });
@@ -115,6 +135,7 @@ beforeEach(async () => {
   h.sockets = [];
   h.urls = [];
   h.rfbs = [];
+  h.canvases.clear();
   h.post.mockReset();
   h.mailpitUrl = null;
   h.expanded = true;
@@ -160,6 +181,14 @@ const texts = () =>
   elements(h.tree).flatMap((el) =>
     typeof el.props.children === 'string' ? [el.props.children] : [],
   );
+function clickButton(label: string) {
+  draw();
+  const button = elements(h.tree).find(
+    (el) => el.type === 'button' && el.props.children === label,
+  )!;
+  (button.props.onClick as () => void)();
+}
+
 const openMailpit = async () => {
   h.mailpitUrl = 'http://p.ddev.site:8025';
   draw();
@@ -189,6 +218,85 @@ it('Open Mailpit on a runtime still coming up says so for a moment', async () =>
   await vi.advanceTimersByTimeAsync(4000);
   draw();
   expect(texts()).not.toContain('Environment still starting…');
+});
+
+it('a second Open Mailpit note gets its own full four seconds', async () => {
+  h.post.mockResolvedValueOnce({ pending: true }).mockRejectedValueOnce({ status: 409 });
+  await openMailpit();
+  expect(texts()).toContain('Environment still starting…');
+  await vi.advanceTimersByTimeAsync(2000);
+
+  await openMailpit();
+  await vi.advanceTimersByTimeAsync(3999);
+  draw();
+  expect(texts()).toContain('No Mailpit here');
+  await vi.advanceTimersByTimeAsync(1);
+  draw();
+  expect(texts()).not.toContain('No Mailpit here');
+});
+
+async function unmount() {
+  const cleanups = h.effects.map((effect) => effect());
+  for (const cleanup of cleanups) {
+    if (typeof cleanup === 'function') cleanup();
+  }
+  await vi.advanceTimersByTimeAsync(10); // Let the client disconnect finish.
+}
+
+it('unmount cancels the Open Mailpit note timer', async () => {
+  h.post.mockResolvedValue({ pending: true });
+  await openMailpit();
+  await unmount();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([
+  { button: 'Copy', repeat: 'Copied', note: 'Copied', duration: 1500 },
+  {
+    button: 'Paste',
+    repeat: 'Paste',
+    note: 'Allow clipboard access, then click Paste again',
+    duration: 4000,
+  },
+])(
+  '$button feedback lasts from the latest click and clears on unmount',
+  async ({ button, repeat, note, duration }) => {
+    h.mailpitUrl = 'http://p.ddev.site:8025';
+    vi.stubGlobal('navigator', {
+      clipboard: {
+        writeText: vi.fn().mockResolvedValue(undefined),
+        readText: vi.fn().mockRejectedValue(new Error('denied')),
+      },
+    });
+    clickButton(button);
+    await vi.advanceTimersByTimeAsync(500);
+    draw();
+    expect(texts()).toContain(note);
+
+    clickButton(repeat);
+    await vi.advanceTimersByTimeAsync(duration - 1);
+    draw();
+    expect.soft(texts()).toContain(note);
+    await vi.advanceTimersByTimeAsync(1);
+    draw();
+    expect(texts()).not.toContain(note);
+
+    clickButton(button);
+    await vi.advanceTimersByTimeAsync(0);
+    await unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it('a Mailpit copy that finishes after unmount cannot start a timer', async () => {
+  const write = Promise.withResolvers<void>();
+  h.mailpitUrl = 'http://p.ddev.site:8025';
+  vi.stubGlobal('navigator', { clipboard: { writeText: () => write.promise } });
+  clickButton('Copy');
+  await unmount();
+  write.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 const lastSocket = () => h.sockets.at(-1) as unknown as Socket;
@@ -233,7 +341,7 @@ it('Try again after a failed boot gets a fresh retry budget', async () => {
   expect(h.sockets).toHaveLength(before + 10);
 });
 
-const toggleBrowser = async () => {
+const clickBrowserToggle = () => {
   draw();
   const button = elements(h.tree).find(
     (el) => Array.isArray(el.props.children) && el.props.children[1] === ' browser',
@@ -241,8 +349,98 @@ const toggleBrowser = async () => {
   (button.props.onClick as () => void)();
   draw();
   for (const effect of h.effects) effect();
+};
+const toggleBrowser = async () => {
+  clickBrowserToggle();
   await vi.advanceTimersByTimeAsync(0);
 };
+
+it('Paste sends Ctrl+V to the same connection after loading its clipboard', async () => {
+  vi.stubGlobal('navigator', { clipboard: { readText: async () => 'host text' } });
+  clickButton('Paste');
+  await vi.advanceTimersByTimeAsync(149);
+  const rfb = h.rfbs[0]!;
+  expect(rfb.clipboardPasteFrom).toHaveBeenCalledWith('host text');
+  expect(rfb.sendKey).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(rfb.sendKey.mock.calls).toEqual([
+    [0xffe3, 'ControlLeft', true],
+    [0x76, 'KeyV', true],
+    [0x76, 'KeyV', false],
+    [0xffe3, 'ControlLeft', false],
+  ]);
+});
+
+it('Paste drops a clipboard read that finishes after reconnecting', async () => {
+  const read = Promise.withResolvers<string>();
+  vi.stubGlobal('navigator', { clipboard: { readText: () => read.promise } });
+  clickButton('Paste');
+  await dropAndWait(1006);
+  h.rfbs[1]!.dispatchEvent(new Event('connect'));
+  read.resolve('host text');
+  await vi.advanceTimersByTimeAsync(150);
+
+  for (const rfb of h.rfbs) {
+    expect.soft(rfb.clipboardPasteFrom).not.toHaveBeenCalled();
+    expect.soft(rfb.sendKey).not.toHaveBeenCalled();
+  }
+});
+
+it('Paste cancels Ctrl+V if Hide and Show replaces the connection during the delay', async () => {
+  vi.stubGlobal('navigator', { clipboard: { readText: async () => 'host text' } });
+  clickButton('Paste');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.rfbs[0]!.clipboardPasteFrom).toHaveBeenCalledWith('host text');
+
+  await toggleBrowser();
+  await toggleBrowser();
+  h.rfbs[1]!.dispatchEvent(new Event('connect'));
+  await vi.advanceTimersByTimeAsync(150);
+  for (const rfb of h.rfbs) expect(rfb.sendKey).not.toHaveBeenCalled();
+});
+
+it('Hide past the retry delay and Show starts a fresh connection', async () => {
+  await toggleBrowser();
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(h.sockets).toHaveLength(1);
+
+  await toggleBrowser();
+  expect(h.sockets).toHaveLength(2);
+  h.rfbs[1]!.dispatchEvent(new Event('connect'));
+  draw();
+  expect(texts()).toContain('● live');
+});
+
+it('a quick Hide and Show ignores the previous connection closing late', async () => {
+  await toggleBrowser();
+  await toggleBrowser();
+  h.rfbs[1]!.dispatchEvent(new Event('connect'));
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(h.sockets).toHaveLength(2);
+  draw();
+  expect(texts()).toContain('● live');
+});
+
+it('Hide during the lazy import cancels that connection attempt', async () => {
+  await toggleBrowser();
+  clickBrowserToggle();
+  await toggleBrowser();
+  expect(h.sockets).toHaveLength(1);
+});
+
+it('Show, Hide, Show during the lazy import adds one socket and one canvas', async () => {
+  await toggleBrowser();
+  expect(h.canvases.size).toBe(0);
+  const before = h.sockets.length;
+
+  clickBrowserToggle();
+  clickBrowserToggle();
+  clickBrowserToggle();
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect.soft(h.sockets.length - before).toBe(1);
+  expect(h.canvases.size).toBe(1);
+});
 
 it('Hide and Show after a failed boot connects once', async () => {
   await dropAndWait(1006);
