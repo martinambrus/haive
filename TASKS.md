@@ -1666,12 +1666,6 @@ status: open · filed: 2026-12-26T15:46Z by TASKS_02@ACTIVIT21 · found: TASKS_0
 
 A one-line README workflow task went through fix rounds up to round 5, until the cap was accepted: 08a (`packages/worker/src/step-engine/steps/workflow/08a-browser-verify.ts`, `fixLoopOnError: isDdevAgentFixableFailure` ~:540) kept failing because the test app's installer returned HTTP 500, which no change to the task's code could repair. `docs/architecture/fix-loop.md` ~:115 ("A round must not be spent on a failure no agent can repair") sets the rule; 08b and 08's lint follow it, 08a does not for an app-side failure. Design question: how 08a tells an environment failure from one the change caused. One option is to reproduce the failing request on the task's starting state (the base before the change) and classify as environment when it fails there too; another is a classifier on the failure class (installer/bootstrap 5xx before any changed route is reached). Needs a decision on cost (a second boot) versus precision.
 
-### T1008 · FNF[08a-setup-memory] · 08a's browser-setup form forgets the page typed in the previous fix round (+0)
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:31Z · last: 2026-12-26T16:44Z · (IN REVIEW as PR #1790 since 2026-12-26T16:44Z: Sonnet review found no HIGH, both LOW fixed; leftovers filed as T1010) · was: open · filed: 2026-12-26T15:46Z by TASKS_02@ACTIVIT21 · found: TASKS_01's live batch 73, tester B · kind: fnf · priority: P4
-
-1. In a new fix round, the 08a browser-setup form (`packages/worker/src/step-engine/steps/workflow/08a-browser-setup.ts`) offers the app's root address again instead of the page the person typed in the round before. PRE-EXISTING, minor. Fix direction: default the field to the previous round's submitted page (T976 made 08a, gate 2 and the live tab follow the typed page within one round).
-
 ### T1009 · FNF[dev-restart-scope] · `pnpm docker restart web` also restarts the worker
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:29Z · last: 2026-12-26T17:04Z · (IN REVIEW as PR #1791 since 2026-12-26T17:04Z: two Sonnet reviews, review 1's two HIGH fixed; measured live in the haive-dev-libs image: a no-change run skips all 5 packages and changes 0 of 1778 dist files) · was: open · filed: 2026-12-26T16:27Z by TASKS_02@ACTIVIT21 · found: TASKS_01 T1001 live check on main `fdb9fcbab` · kind: fix · priority: P3 · PRE-EXISTING
@@ -1816,22 +1810,6 @@ PRE-EXISTING. MEASURED 2026-12-25 on a throwaway rs_test_gl task in manual mode 
 status: DONE 2026-12-26T04:05Z #1751 (`06dba16ee`, 24 CI pass, Greptile 5/5 and Codex clean on the second head after one fix: the guard read the repository root while 01c boots the task worktree; installed 2026-12-26T04:05Z) · filed: 2026-12-26T03:16Z by TASKS_01@DESKTOP-IUBG9OP · found: T953 live check · kind: bug · P3 · PRE-EXISTING
 
 `env-replicate/01-declare-deps.ts` (~:781-790) offers the detected database kind (here `mysql`) with a blank `databaseVersion` when detection found none, and `_ddev-config.ts` `generateDdevConfig` (~:314-322) then writes `database: type: mysql` with no version for a repository that has no `.ddev/config.yaml`. DDEV v1.25.2 refuses it ("unsupported database type/version: 'mysql:'") and Retry boots the same file. No 01c with a type and no version has ever completed on the dev install (query by TASKS_01); every earlier task on the repository skipped 01c. Fix direction (session decision under 123, never a guessed version): a server database kind declared for DDEV without a version is refused at the 01-declare-deps submit with a message naming the field, and 01c fails by name instead of with DDEV's error if one still reaches it. Reproduce on a fixture first.
-
-### T984 · design · Two codex runs of one task at once can burn its login (codex does not serialize a token refresh)
-
-status: review · PR 1780 opened 2026-12-26T14:25Z (five Codex rounds, five Sonnet reviews; lows filed as T994 items 9-18) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T11:45Z · last: 2026-12-26T14:25Z · (handed over by TASKS_01; starts after #1769 merges) · was: open · OWNER DECISION 2026-12-26 (asked by TASKS_02): option (a), Haive refreshes the token itself under a per-login lock right before it starts a codex run; build after T907 PR B (#1769) merges, since both touch the codex task credentials · filed: 2026-12-26T08:40Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_01@DESKTOP-IUBG9OP · kind: design · P2 · found: T907 PR B contract test (codex 0.180.0)
-
-MEASURED 2026-12-26 with codex 0.180.0 against a mock token server (T907 PR B L1 test, fix round 1): two codex containers started at once on one shared `auth.json` with an expiring token. One refreshed and went on; the other kept refreshing with the old refresh token (4 requests, all answered `refresh_token_reused`) and never re-read the file the first had written. So `auth.lock` does not serialize refreshes across processes. A real login whose refresh token is reused is dead until the user logs in again. PRE-EXISTING: today every codex run of a task already shares the task volume's root `auth.json`; T907 PR B neither causes nor fixes it. Most likely when a DAG fan-out starts several codex agents of one task at the moment the token is due. Options: (a) Haive refreshes the token itself under a per-volume lock right before it starts a codex run, so concurrent runs start with a fresh token; (b) run at most one codex agent per task login at a time; (c) accept and document. Needs the owner's choice (next Q&A).
-
-MEASURED 2026-12-26 by the T984 probe (branch `fix/t984-codex-refresh-lock`, run by TASKS_01 on codex 0.180.0):
-
-- codex refreshes only when the access token's `exp` is within about 60 s, never on `last_refresh` age, and cannot be made to refresh earlier.
-- `codex mcp list` and `mcp add` refresh a due token.
-- codex sends the refresh request even while `auth.lock` or `auth.json.lock` is held.
-
-So Haive refreshes a due token before the start, under its own lock; that is being built. A token that expires while two runs are already going can still be spent twice.
-
-OWNER DECISION 2026-12-26 (asked by TASKS_02): close that gap with option 2. Near expiry, a login runs one codex agent at a time: a codex run that would overlap the token's expiry waits while another codex run of the same login is active.
 
 ### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+17)
 
@@ -4795,6 +4773,8 @@ status: open · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried ov
 
 ## Done
 
+- **T1008** 08a's browser-setup form forgets the page typed in the previous fix round (+0): DONE 2026-12-26T17:37Z #1790 (`404249942`, CI all pass, Greptile 5/5 and Codex clean on head; install: worker restart). Leftovers in T1010.
+- **T984** Two codex runs of one task at once can burn its login (codex does not serialize a token refresh): DONE 2026-12-26T17:37Z #1780 (`9362cfa92`, CI all pass, Greptile 5/5 and Codex clean on head; install: worker restart). Leftovers in T994 items 9-20.
 - **T1004** App boot failure summary and boot form gaps found by live batch 73 (+0): DONE 2026-12-26T17:25Z #1787 (`69a472e56`, 25 CI pass, Greptile 5/5 and Codex clean on head; install: `pnpm docker libs`, then worker, api and web restart). Leftovers in T1006.
 - **T989 item 9** Codex effort help names `--effort` (codex 0.180.0 and later) instead of `-c model_reasoning_effort` — merged #1784 (6a33f21ce), 2026-12-26 by TASKS_02@ACTIVIT21. REGRESSION of PR 1770, copy only. T989 itself stays parked. Install: web restart.
 - **T1001** web dev cache survives a module-sources change and serves 500 — merged #1782 (fdd445fda), 2026-12-26 by TASKS_02@ACTIVIT21. Regression of PR 1777 (T995). The web dev script now runs `scripts/web-dev-cache.mjs` after `gen-modules.mjs`: it hashes `src/generated` and drops `.next/dev/cache/turbopack` when the digest changed, so a stale Turbopack cache no longer serves 500 for a newly generated file. The guard fails open. Install: web restart.
