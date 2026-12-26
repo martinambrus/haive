@@ -8,6 +8,7 @@ import {
   utimesSync,
   lstatSync,
   rmSync,
+  readdirSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -167,6 +168,18 @@ describe('Codex agent home', () => {
       else spawnSync('mkfifo', [target]);
       expect(script('mirror', root).status).not.toBe(0);
     }
+  });
+  it.each(['link', 'fifo'])('mirror safely snapshots a source swapped to a %s and sweeps killed-helper temps', (kind) => {
+    const root = fixture();
+    mkdirSync(join(root, '.haive-cred'));
+    writeFileSync(join(root, '.haive-cred/auth.json'), 'shared');
+    writeFileSync(join(root, '.auth-mirror-orphan'), 'orphan');
+    const swap = kind === 'link' ? `ln -s /dev/null '${root}/.haive-cred/auth.json'` : `mkfifo '${root}/.haive-cred/auth.json'`;
+    writeFileSync(join(root, 'bin/cp'), `#!/bin/sh\nrm '${root}/.haive-cred/auth.json'\n${swap}\nexec /bin/cp "$@"\n`, { mode: 0o755 });
+    const result = spawnSync('sh', ['-c', codexCredentialScript('mirror', root)], { encoding: 'utf8', timeout: 500, env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` } });
+    expect(result.status).toBe(91);
+    expect(readdirSync(root).filter(n => n.startsWith('.auth-mirror-'))).toEqual([]);
+    expect(codexCredentialScript('mirror')).toContain('flock -x');
   });
   it('mirror failures only warn', async () => {
     const runner = {
