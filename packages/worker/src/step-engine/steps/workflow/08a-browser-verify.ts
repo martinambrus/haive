@@ -6,6 +6,7 @@ import { STEP_CLI_ROLES } from '@haive/shared';
 import type { FormSchema, InfoSection } from '@haive/shared';
 import {
   TaskCancelledError,
+  StepSupersededError,
   type StepContext,
   type StepDefinition,
   type StepLoopPassRecord,
@@ -107,6 +108,8 @@ interface BrowserVerifyDetect {
    *  and logs in again, which is right: the runner (and its cookie jar) may have been
    *  recreated in between; a Retry clears detect_output. */
   appLogin?: AppLoginOutcome;
+  /** Main response for this dispatch's appUrl, before login. Never use the form probe. */
+  preparation?: BrowserObservation;
   /** Spec + changed files for the MCP tester prompts. */
   spec: string;
   implementationFiles: BrowserFileSet;
@@ -425,6 +428,42 @@ interface BrowserReport {
   consoleWarnings: string[];
   networkErrors: string[];
   passed: boolean;
+}
+
+export interface BrowserObservation {
+  httpStatus: number | null;
+  referencesProse: boolean;
+}
+
+/** Only a request at the serving runner can supply evidence. The selected URL
+ * already lives on detect. Retain neither another URL nor any page or log text. */
+function observeNavigation(
+  runtime: ServingRuntime,
+  url: string,
+  probe: BrowserReport | null,
+  logTail = '',
+): BrowserObservation | undefined {
+  if (!runtime.url || !probe || typeof probe.passed !== 'boolean') return;
+  const page = URL.parse(url);
+  if (
+    !page ||
+    !['http:', 'https:'].includes(page.protocol) ||
+    page.username ||
+    page.password ||
+    page.origin !== URL.parse(runtime.url)?.origin
+  )
+    return;
+  return {
+    httpStatus: Number.isInteger(probe.httpStatus) ? probe.httpStatus! : null,
+    referencesProse: [
+      url,
+      probe.pageTitle,
+      probe.bodyText,
+      logTail,
+      ...(probe.consoleErrors ?? []),
+      ...(probe.networkErrors ?? []),
+    ].some((value) => value && /readme|changelog/i.test(value)),
+  };
 }
 
 /** Pull the single-line JSON report the browser check prints, ignoring any
@@ -746,14 +785,15 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     // mcp mode needs the runner's headed browser up so chrome-devtools connects
     // to the SAME browser the user watches. Idempotent (pgrep-guarded).
     prepare: async ({ ctx, detected }) => {
-      if ((detected as BrowserVerifyDetect).mode !== 'mcp') return;
+      const d = detected as BrowserVerifyDetect;
+      delete d.preparation;
+      if (d.mode !== 'mcp') return;
       claimChanges.set(detected as object, await loadClaimChangesBlock(ctx.db, ctx.taskId));
       await hydrateNoSpecBrief(ctx, detected as BrowserVerifyDetect);
       // Hand the capture directory to the sandbox uid before the agent asks
       // chrome-devtools to write its first screenshot into it.
       await ensureScreenshotsDir(ctx.repoPath, await resolveScreenshotRoot(ctx));
       await ctx.emitProgress('Starting the browser desktop for agent testing…');
-      const d = detected as BrowserVerifyDetect;
       const runtime = await ensureAgentDesktop(ctx);
       if (!runtime) {
         // Keep the intended URL for the tester, but never reuse a previous login.
@@ -766,20 +806,27 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
       // Point the visible desktop at the app up front so the user sees the app —
       // not about:blank — while the agent spins up (the agent re-navigates as it
       // tests). Best-effort: a nav miss never blocks the agent.
-      if (runtime.mode === 'ddev') {
-        await runnerExec(
-          runtime.handle,
-          `node /opt/browser-probe-connect.js ${shellQuote(appUrl)}`,
-          {
-            timeoutMs: 30_000,
-          },
-        ).catch(() => {});
-      } else if (runtime.mode === 'app-runner') {
-        await appRunnerExec(
-          runtime.handle,
-          `node /opt/browser/browser-probe-connect.js ${shellQuote(appUrl)}`,
-          { timeoutMs: 30_000 },
-        ).catch(() => {});
+      try {
+        const nav =
+          runtime.mode === 'ddev'
+            ? await runnerExec(
+                runtime.handle,
+                `node /opt/browser-probe-connect.js ${shellQuote(appUrl)}`,
+                { timeoutMs: 30_000 },
+              )
+            : runtime.mode === 'app-runner'
+              ? await appRunnerExec(
+                  runtime.handle,
+                  `node /opt/browser/browser-probe-connect.js ${shellQuote(appUrl)}`,
+                  { timeoutMs: 30_000 },
+                )
+              : null;
+        if (nav?.exitCode === 0) {
+          const observation = observeNavigation(runtime, appUrl, extractReport(nav.output));
+          if (observation) d.preparation = observation;
+        }
+      } catch (err) {
+        if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
       }
 
       // Log the (now running) browser in, if this repository has it configured. Done
@@ -1008,10 +1055,13 @@ export function appHealthFailures(
  *  Follows `verificationIncomplete` below: evidence over self-report. Returns failures rather
  *  than a boolean so they reach BOTH the gate's rendering and buildFixerPrompt's work list —
  *  a failure that is not in `failures` is invisible to both. */
-async function checkAppHealth(
-  ctx: StepContext,
-  detected: BrowserVerifyDetect,
-): Promise<{ ok: boolean; failures: TestFailure[] }> {
+interface AppHealth {
+  ok: boolean;
+  failures: TestFailure[];
+  observation?: BrowserObservation;
+}
+
+async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): Promise<AppHealth> {
   const failures: TestFailure[] = [];
   try {
     const runtime = await ensureAppServing(ctx);
@@ -1046,8 +1096,13 @@ async function checkAppHealth(
     // honest move is to say so here rather than invent a log-location resolver on one example.
     const logTail = runtime.mode === 'ddev' ? await ddevContainerFailureLogs(runtime.handle) : '';
     failures.push(...appHealthFailures(probe, logTail, url));
+    return {
+      ok: failures.length === 0,
+      failures,
+      observation: r.exitCode === 0 ? observeNavigation(runtime, url, probe, logTail) : undefined,
+    };
   } catch (err) {
-    if (err instanceof TaskCancelledError) throw err;
+    if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
     // Best-effort, exactly like the screenshot manifest below it: a health probe must never be
     // able to fail a verification by failing itself. An unreachable app is already caught by
     // the tester, which cannot test what it cannot load.
@@ -1159,7 +1214,7 @@ async function applyMcp(
   // laxer — which is the whole point: before this, `passed` was the model's boolean and nothing
   // else, and a wedged app passed three rounds running. Only paid for when the tester says the
   // run is good; a failure is already a failure.
-  const health =
+  const health: AppHealth =
     verdict.passed && !visualFail
       ? await checkAppHealth(ctx, detected)
       : { ok: true, failures: [] as TestFailure[] };

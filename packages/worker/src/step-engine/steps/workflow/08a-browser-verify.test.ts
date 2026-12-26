@@ -1005,3 +1005,75 @@ it('declares the integration-tester only for testing passes, including retests',
   for (const iteration of [1, 3])
     expect(ids({ detected: {}, formValues: {}, iteration })).toEqual([]);
 });
+
+describe('08a automatic repair for a measured environment failure', () => {
+  const ctx = {
+    db: {},
+    taskId: 'task',
+    logger: { warn: vi.fn(), info: vi.fn() },
+    emitProgress: vi.fn(),
+  } as never;
+  const url = 'https://app.ddev.site/install?step=1#start';
+  const scan = (file = 'README.md') => ({
+    files: [file],
+    total: 1,
+    truncated: false,
+    scanError: null,
+    changedLines: { [file]: 'lines 1' },
+    browserScan: { version: 1, ordinaryEdits: true },
+  });
+  const detect = (implementationFiles: unknown = scan()) => ({
+    available: true,
+    mode: 'mcp',
+    spec: 'test',
+    appUrl: url,
+    setupUrls: null,
+    implementationFiles,
+  });
+  const blocked = {
+    description: 'Installer unavailable',
+    evidence: '01-down.webp',
+    kind: 'navigation_blocked',
+    requested_page: url,
+    status: 503,
+  };
+  const failed = { passed: false, failures: [blocked], fix_scope: 'trivial' };
+  const screenshots = [{ file: '01-down.webp', result: 'fail' }];
+  const response = (httpStatus: number, bodyText = 'private probe body') => ({
+    exitCode: 0,
+    output: JSON.stringify({ passed: false, httpStatus, pageTitle: 'Error', bodyText }),
+  });
+  const prepare = (detected: unknown) =>
+    browserVerifyStep.llm!.prepare!({ ctx, detected, formValues: {} } as never);
+  const apply = (detected: unknown, report: object, previousIterations: unknown[] = []) =>
+    browserVerifyStep.apply(ctx, {
+      detected,
+      llmOutput: { ...report, screenshots },
+      formValues: {},
+      previousIterations,
+      iteration: previousIterations.length,
+    } as never);
+  type Out = Awaited<ReturnType<typeof apply>>;
+  const repair = (out: Out) => browserVerifyStep.fixLoop!.evaluate(out);
+  beforeEach(() => {
+    m.ensureAppServing
+      .mockReset()
+      .mockResolvedValue({ mode: 'ddev', handle: {}, url: 'https://app.ddev.site' });
+    m.runnerExec.mockReset().mockResolvedValue(response(503));
+    m.buildScreenshotManifest.mockResolvedValue({ artifactPath: '/shots.json', count: 1 });
+  });
+
+  it('clears the previous preparation measurement even on a navigation miss or Stop', async () => {
+    const d = detect();
+    await prepare(d);
+    expect(d).toMatchObject({ preparation: { httpStatus: 503 } });
+    expect(JSON.stringify(d)).not.toContain('private probe body');
+    m.runnerExec.mockRejectedValueOnce(new Error('miss'));
+    await prepare(d);
+    expect(d).not.toHaveProperty('preparation');
+    expect(repair(await apply(d, failed))).toMatchObject({ blocking: true });
+    const stop = new TaskCancelledError('stop');
+    m.runnerExec.mockRejectedValueOnce(stop);
+    await expect(prepare(d)).rejects.toBe(stop);
+  });
+});
