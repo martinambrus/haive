@@ -866,6 +866,8 @@ describe('08a re-test after a fix pass', () => {
     const fixer = await fixPass(ctx, detected, 1, [record(0, testerOut)]);
 
     expect(fixer.source).toBe('fixer');
+    expect(fixer.implementationFiles?.browserScan?.version).toBe(1);
+    expect(detected.implementationFiles.browserScan?.version).toBe(1);
     expect(fixer.implementationFiles?.files).toEqual(['a.js', 'b.js', 'c.js']);
     expect(detected.implementationFiles.files).toEqual(['a.js', 'b.js']);
   });

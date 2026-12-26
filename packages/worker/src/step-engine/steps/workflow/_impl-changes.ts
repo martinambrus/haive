@@ -25,7 +25,12 @@ import { loadHistoricalFixTargetStepId } from '../../fix-consumer.js';
 
 /** How many changed files a prompt lists. The cap is for prompt size; what matters
  *  is that a list cut down to it says so — see changedFilesBlock. */
-const MAX_LISTED_FILES = 100;
+export const MAX_LISTED_FILES = 100;
+
+/** Only 08a requests deletion-inclusive paths and proof of ordinary edits. */
+export interface BrowserFileSet extends ImplementationFileSet {
+  browserScan?: { version: 1; ordinaryEdits: boolean };
+}
 
 /** What a step's `detected` may actually hold.
  *
@@ -87,7 +92,7 @@ async function dirtyWorktreeFiles(
   signal?: AbortSignal,
   propagateResourceErrors = false,
   gitCwd = worktreePath,
-  options: { trackedOnly?: boolean; env?: NodeJS.ProcessEnv } = {},
+  options: { browserScan?: 1; trackedOnly?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): Promise<DirtyScan> {
   try {
     // -z keeps a name literal; plain porcelain C-quotes one with a space or a non-ASCII byte.
@@ -99,6 +104,7 @@ async function dirtyWorktreeFiles(
         '-z',
         options.trackedOnly ? '--untracked-files=no' : '-uall',
         ...(options.trackedOnly ? ['--ignore-submodules=all'] : []),
+        ...(options.browserScan ? ['--ignore-submodules=none'] : []),
       ],
       { cwd: gitCwd, maxBuffer: GIT_MAX_BUFFER, signal, env: options.env },
     );
@@ -251,12 +257,13 @@ async function readChangeDiff(
   denyContent?: (path: string) => boolean,
   propagateResourceErrors = false,
   gitCwd = worktreePath,
+  browserScan?: 1,
 ): Promise<string | null> {
   const base = await resolveDiffBase(
     worktreePath,
     baseBranch,
     undefined,
-    false,
+    browserScan === 1,
     signal,
     propagateResourceErrors,
     gitCwd,
@@ -284,6 +291,7 @@ async function readChangeDiff(
         'core.quotePath=false',
         'diff',
         '--unified=0',
+        ...(browserScan ? ['--no-textconv', '--ignore-submodules=none'] : []),
         '--no-color',
         '--no-renames',
         base,
@@ -308,6 +316,8 @@ export async function readChangedPaths(
   baseBranch: string | ForkBase | null,
   options: {
     includeDeleted?: boolean;
+    /** Collect paths with unchanged regular, non-executable mode in the same name scan. */
+    ordinaryEdits?: Set<string>;
     timeoutMs?: number;
     forkPointOnly?: boolean;
     signal?: AbortSignal;
@@ -337,7 +347,7 @@ export async function readChangedPaths(
       [
         '--no-optional-locks',
         'diff',
-        '--name-status',
+        options.ordinaryEdits ? '--raw' : '--name-status',
         '-z',
         '--no-renames',
         ...(options.ignoreSubmodules === 'none' ? ['--ignore-submodules=none'] : []),
@@ -354,7 +364,12 @@ export async function readChangedPaths(
     const fields = stdout.split('\0');
     const paths: string[] = [];
     for (let i = 0; i + 1 < fields.length; i += 2) {
-      if (fields[i] !== 'D' || options.includeDeleted) paths.push(fields[i + 1]!);
+      // --raw -z has the same two fields per path with --no-renames. Its first
+      // field also proves both modes, distinguishing text edits from links and gitlinks.
+      const status = fields[i]!;
+      const path = fields[i + 1]!;
+      if (/^:100644 100644 [0-9a-f]+ [0-9a-f]+ M$/.test(status)) options.ordinaryEdits?.add(path);
+      if (options.includeDeleted || !status.endsWith('D')) paths.push(path);
     }
     return paths;
   } catch (err) {
@@ -402,29 +417,6 @@ async function readCommittedDeletions(
   }
 }
 
-/** The per-file line notes for this worktree, or an empty map when the diff cannot be
- *  read. Empty is a legitimate answer and never an error: the renderer states that an
- *  unannotated file has no recorded range, and the scope fence treats it as wholly in
- *  scope, which is exactly the behaviour that existed before notes did. */
-async function changedLineNotes(
-  worktreePath: string,
-  baseBranch: string | ForkBase | null,
-  signal?: AbortSignal,
-  denyContent?: (path: string) => boolean,
-  propagateResourceErrors = false,
-  gitCwd = worktreePath,
-): Promise<ChangedLineNotes> {
-  const diff = await readChangeDiff(
-    worktreePath,
-    baseBranch,
-    signal,
-    denyContent,
-    propagateResourceErrors,
-    gitCwd,
-  );
-  return diff === null ? {} : parseChangedLineRanges(diff);
-}
-
 /** True when holders delivered all this task was asked to build and the task has no change of its
  * own (cross-task claims): the review steps refuse an empty change set, and the simplifier would
  * fill it with code this task did not write. The change is read each time, because a step after
@@ -466,12 +458,13 @@ export async function collectImplementationFiles(
   worktreePath: string,
   options: {
     maxRound?: number;
+    browserScan?: 1;
     signal?: AbortSignal;
     denyContent?: (path: string) => boolean;
     propagateResourceErrors?: boolean;
     gitCwd?: string;
   } = {},
-): Promise<ImplementationFileSet> {
+): Promise<BrowserFileSet> {
   return collectChangeSet(
     worktreePath,
     await taskBaseBranch(ctx, options.maxRound),
@@ -480,6 +473,7 @@ export async function collectImplementationFiles(
     options.denyContent,
     options.propagateResourceErrors,
     options.gitCwd,
+    options.browserScan,
   );
 }
 
@@ -492,21 +486,33 @@ export async function collectChangeSet(
   denyContent?: (path: string) => boolean,
   propagateResourceErrors = false,
   gitCwd = worktreePath,
-): Promise<ImplementationFileSet> {
-  const scan = await dirtyWorktreeFiles(worktreePath, signal, propagateResourceErrors, gitCwd);
+  browserScan?: 1,
+): Promise<BrowserFileSet> {
+  const scan = await dirtyWorktreeFiles(worktreePath, signal, propagateResourceErrors, gitCwd, {
+    browserScan,
+  });
   for (const f of scan.files) files.add(f);
 
   // Which lines of each file the change wrote. Measured against the fork point, so
   // it covers committed (DAG) and uncommitted (single-agent) work alike — see
   // resolveDiffBase. An untracked file is in no diff at all, so it is named here.
-  const measured = await changedLineNotes(
+  const diff = await readChangeDiff(
     worktreePath,
     baseBranch,
     signal,
     denyContent,
     propagateResourceErrors,
     gitCwd,
+    browserScan,
   );
+  const measured: ChangedLineNotes = diff === null ? {} : parseChangedLineRanges(diff);
+  // Check before adding the synthetic notes for untracked paths and deletions.
+  const textEdits =
+    browserScan &&
+    diff !== null &&
+    !/^[+-].*(?:@generated|automatically generated|do not edit)/im.test(diff)
+      ? new Set(Object.keys(measured))
+      : null;
   for (const p of scan.untracked) {
     const nested = scan.nestedRepositories[p];
     measured[p] ??= nested ? `nested repository (${nested})` : 'new file';
@@ -523,7 +529,9 @@ export async function collectChangeSet(
     measured[p] ??= 'deleted';
   }
   // Last, so a capped list keeps the reported and dirty files.
+  const ordinaryEdits = browserScan ? new Set<string>() : undefined;
   const committed = await readChangedPaths(worktreePath, baseBranch, {
+    ...(browserScan ? { includeDeleted: true, ignoreSubmodules: 'none', ordinaryEdits } : {}),
     forkPointOnly: true,
     signal,
     propagateResourceErrors,
@@ -541,6 +549,19 @@ export async function collectChangeSet(
   }
 
   return {
+    ...(browserScan && ordinaryEdits
+      ? {
+          browserScan: {
+            version: browserScan,
+            // An unchanged 100644 mode plus a measured text hunk excludes additions,
+            // removals, binary and mode-only changes. Never interpret the display note.
+            ordinaryEdits:
+              textEdits !== null &&
+              all.length === ordinaryEdits.size &&
+              all.every((path) => ordinaryEdits.has(path) && textEdits.has(path)),
+          },
+        }
+      : {}),
     files: listed,
     total: all.length,
     truncated: listed.length < all.length,
@@ -695,9 +716,17 @@ function isDocumentationPath(path: string): boolean {
  * The cost of a wrong true is a code change reviewed by a documentation protocol, so
  * the bar is "every listed path is a doc AND the list is known to be complete".
  */
-export function isDocsOnlyChange(value: MaybeFileSet): boolean {
+export function isDocsOnlyChange(
+  value: MaybeFileSet,
+  options: { allowExtensionlessProse?: boolean } = {},
+): boolean {
   const set = asFileSet(value);
   if (!set || set.truncated || set.scanError) return false;
   if (set.files.length === 0) return false;
-  return set.files.every(isDocumentationPath);
+  return set.files.every(
+    (path) =>
+      isDocumentationPath(path) ||
+      (options.allowExtensionlessProse === true &&
+        /^(readme|changelog)(?:[-_][a-z0-9_-]+)?$/i.test(path)),
+  );
 }

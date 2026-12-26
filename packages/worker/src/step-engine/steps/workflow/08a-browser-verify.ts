@@ -29,7 +29,7 @@ import {
   CHANGE_UNREAD_AFTER_FIX_LEAD,
   changedFilesBlock,
   collectImplementationFiles,
-  type ImplementationFileSet,
+  type BrowserFileSet,
 } from './_impl-changes.js';
 import { loadClaimChangesBlock } from './_claim-changes.js';
 import { hasDdevConfig, loadAppBootOutput, resolveDdevWorkspace } from './_task-meta.js';
@@ -109,7 +109,7 @@ interface BrowserVerifyDetect {
   appLogin?: AppLoginOutcome;
   /** Spec + changed files for the MCP tester prompts. */
   spec: string;
-  implementationFiles: ImplementationFileSet;
+  implementationFiles: BrowserFileSet;
   /** Where `implementationFiles` came from, so a fix pass collects again; absent on old rows. */
   workspace?: string;
   /** What the project plan says stands on the components this change touches, and
@@ -192,7 +192,7 @@ interface BrowserVerifyApply {
    *  before this existed have no value. Read it as `=== true`, never as truthy-absent. */
   verificationIncomplete?: boolean;
   /** The change as the latest fix pass left it: the list the re-test after it is given. */
-  implementationFiles?: ImplementationFileSet;
+  implementationFiles?: BrowserFileSet;
   /** Internal loop bookkeeping (the runner re-applies per pass). */
   source: 'tester' | 'fixer' | 'skip';
 }
@@ -311,7 +311,7 @@ function accumulatedScreenshots(previous: StepLoopPassRecord[]): ReportedScreens
 /** The latest fix pass's collected change, null unless its scan ran so detect's list stands, and
  *  whether that scan failed. */
 function fixerFiles(previous: StepLoopPassRecord[]): {
-  files: ImplementationFileSet | null;
+  files: BrowserFileSet | null;
   scanFailed: boolean;
 } {
   const last = previous[previous.length - 1]?.applyOutput as BrowserVerifyApply | undefined;
@@ -649,7 +649,9 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     // the tester prompts.
     const spec = (await resolveSpecView(ctx)).text;
     const workspace = rt.workspace ?? ctx.workspacePath;
-    const implementationFiles = await collectImplementationFiles(ctx, workspace);
+    const implementationFiles = await collectImplementationFiles(ctx, workspace, {
+      browserScan: 1,
+    });
     // This agent drives the app and reports; the block tells it which neighbouring
     // flows the plan says stand on what changed, so a regression there is looked
     // for rather than stumbled on.
@@ -1107,7 +1109,7 @@ async function applyMcp(
     const implementationFiles =
       detected.workspace === undefined
         ? null
-        : await collectImplementationFiles(ctx, detected.workspace);
+        : await collectImplementationFiles(ctx, detected.workspace, { browserScan: 1 });
     return {
       ...base,
       failures: prior?.failures ?? [],
