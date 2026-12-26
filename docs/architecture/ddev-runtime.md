@@ -114,7 +114,7 @@ is kept. A failed or kept runner is not queued again for ten minutes.
 What happens next depends on whether the runner will be used again. A task between two steps
 (`running` or `queued`, not held) gets a replacement: the app runner is recreated from its own image
 and workspace and the recorded app booted again, or the DDEV ensure runs. Once removal starts,
-new runner commands wait for the replacement runner and its database restore, except that ddev-control asks the caller to retry in a few minutes. A failed boot or
+new runner commands wait for the replacement runner and its database restore. During either the removal check or the replacement, ddev-control asks the caller to retry in a few minutes. A failed boot or
 restore, or an hour waiting at the fence, fails the waiting command without running it.
 If the wait fails before a CLI invocation starts, the worker records the failure on the first
 attempt and resumes the step. A refused run gets no free retry. DAG level coders and reviewers
