@@ -355,7 +355,6 @@ async function noTrackedProseReferences(
     workspace,
     [
       'grep',
-      '-I',
       '-l',
       '-F',
       '-i',
@@ -366,11 +365,20 @@ async function noTrackedProseReferences(
       ':(exclude,icase)*.md',
       ':(exclude,icase)*.txt',
       ':(exclude,icase)*.rst',
+      ':(exclude).haive-data/',
+      ':(exclude).haive/',
+      ':(exclude).claude/',
+      ':(exclude).codex/',
+      ':(exclude).gemini/',
+      ':(exclude).agents/',
     ],
     undefined,
     { timeout: 5000, maxBuffer: 64 * 1024 },
   );
-  return result.code === 1 && !result.stderr;
+  if (result.code !== 1 || result.stderr) return false;
+  // The root grep cannot rule out a consumer inside a submodule.
+  const index = await gitRun(workspace, ['ls-files', '-s', '-z'], undefined, { timeout: 5000 });
+  return index.code === 0 && !index.stderr && !/(?:^|\0)160000 /.test(index.stdout);
 }
 
 function repairReport(out: BrowserVerifyApply | null) {
@@ -491,15 +499,35 @@ interface BrowserReport {
   passed: boolean;
 }
 
+/** Failed reads and timeouts yield an empty tail. Keep the HTTP failure even
+ * if the log reader rejects before returning its usual empty result. */
+async function browserLogs(runtime: ServingRuntime): Promise<string> {
+  if (runtime.mode !== 'ddev') return '';
+  try {
+    return await ddevContainerFailureLogs(runtime.handle);
+  } catch (err) {
+    if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
+    return '';
+  }
+}
+
 /** Only a request at the serving runner can supply evidence. The selected URL
  * already lives on detect. Retain neither another URL nor any page or log text. */
 function observeNavigation(
   runtime: ServingRuntime,
   url: string,
   probe: BrowserReport | null,
-  logTail = '',
+  logTail: string,
 ): BrowserObservation | undefined {
   if (!runtime.url || !probe || typeof probe.passed !== 'boolean') return;
+  if (
+    runtime.mode === 'ddev' &&
+    probe.httpStatus != null &&
+    probe.httpStatus >= 500 &&
+    probe.httpStatus <= 599 &&
+    !logTail.trim()
+  )
+    return;
   const page = URL.parse(url);
   if (
     !page ||
@@ -883,9 +911,7 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
           const probe = extractReport(nav.output);
           const status = probe?.httpStatus;
           const logTail =
-            runtime.mode === 'ddev' && status != null && status >= 500 && status <= 599
-              ? await ddevContainerFailureLogs(runtime.handle)
-              : '';
+            status != null && status >= 500 && status <= 599 ? await browserLogs(runtime) : '';
           const observation = observeNavigation(runtime, appUrl, probe, logTail);
           if (observation) d.preparation = observation;
         }
@@ -1155,11 +1181,7 @@ async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): 
     if (!r) return { ok: true, failures };
     const probe = extractReport(r.output);
 
-    // DDEV only: app-runner has no equivalent capture, so it passes '' rather than pretending
-    // to have checked. Silently treating "could not look" as "looks fine" is the shape of bug
-    // this whole function exists to remove — but there is nothing better available yet, so the
-    // honest move is to say so here rather than invent a log-location resolver on one example.
-    const logTail = runtime.mode === 'ddev' ? await ddevContainerFailureLogs(runtime.handle) : '';
+    const logTail = await browserLogs(runtime);
     failures.push(...appHealthFailures(probe, logTail, url));
     return {
       ok: failures.length === 0,

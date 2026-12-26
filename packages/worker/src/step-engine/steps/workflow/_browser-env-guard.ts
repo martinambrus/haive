@@ -25,7 +25,7 @@ type Evidence = { observation?: BrowserObservation } & (
 
 const ROOT_PROSE = /^(?:readme|changelog)(?:[-_][a-z0-9_-]+)?(?:\.(?:md|txt|rst))?$/i;
 
-function ordinaryProse(files: BrowserFileSet | undefined): boolean {
+function ordinaryProse(files: BrowserFileSet | undefined): files is BrowserFileSet {
   if (
     !files ||
     files.browserScan?.version !== 1 ||
@@ -74,12 +74,22 @@ export function classifyBrowserEnvFailure(
     failureIndices = Array.from({ length: evidence.failureCount }, (_, i) => i);
   } else {
     const { appUrl, failures } = evidence;
-    // Only the observed page, errors and logs can implicate the file. The
-    // tester can name it as the subject of a test or a screenshot.
     const selected = appUrl && URL.parse(appUrl)?.href;
     if (!selected) return null;
+    // A quoted error can implicate a file even on a different failure. Test
+    // each line separately so a screenshot or test subject alone is harmless.
+    const basename = new RegExp(
+      files.files.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'),
+      'i',
+    );
+    const quotesError = (text: string) =>
+      text
+        .split(/[\r\n]/)
+        .some((line) => /error|exception|fatal|parse/i.test(line) && basename.test(line));
     failureIndices = [];
     for (const [i, failure] of failures.entries()) {
+      if (quotesError(failure.description) || (failure.evidence && quotesError(failure.evidence)))
+        return null;
       if (
         failure.kind === 'navigation_blocked' &&
         failure.status === status &&

@@ -1079,6 +1079,7 @@ describe('08a automatic repair for a measured environment failure', () => {
       .mockReset()
       .mockResolvedValue({ mode: 'ddev', handle: {}, url: 'https://app.ddev.site' });
     m.runnerExec.mockReset().mockResolvedValue(response(503));
+    m.failureLogs.mockReset().mockResolvedValue('GET /install HTTP/1.1 503');
     m.buildScreenshotManifest.mockResolvedValue({ artifactPath: '/shots.json', count: 1 });
   });
 
@@ -1150,6 +1151,52 @@ describe('08a automatic repair for a measured environment failure', () => {
     },
   );
 
+  it('keeps the README verdict with a committed onboarding claim and agent tooling', async () => {
+    const { dir } = await project.copy();
+    const artifacts = path.join(dir, '.haive-data/state/artifacts');
+    await mkdir(artifacts, { recursive: true });
+    await writeFile(path.join(artifacts, 'x.json'), '{"path":".claude/agents/README.md"}');
+    for (const tooling of ['.haive', '.claude', '.codex', '.gemini', '.agents']) {
+      await mkdir(path.join(dir, tooling), { recursive: true });
+      await writeFile(path.join(dir, tooling, 'settings.json'), '{"file":"README.md"}');
+    }
+    await fixtureGit(dir, ['add', '-f', '.']);
+    await fixtureGit(dir, ['commit', '-qm', 'onboard repository']);
+    await writeFile(path.join(dir, 'README.md'), 'Updated install steps\n');
+    const files = await collectChangeSet(
+      dir,
+      'main',
+      new Set(),
+      undefined,
+      undefined,
+      false,
+      dir,
+      1,
+    );
+    expect(files.files).toEqual(['README.md']);
+    const d = { ...detect(files), workspace: dir };
+    await prepare(d);
+    expect((await apply(d, failed)).environmentFailure?.httpStatus).toBe(503);
+  });
+
+  it('refuses a tracked CHANGELOG consumer marked binary in .gitattributes', async () => {
+    const { dir } = await project.copy();
+    await writeFile(path.join(dir, '.gitattributes'), 'a.php binary\n');
+    await writeFile(path.join(dir, 'a.php'), '<?php echo file_get_contents("CHANGELOG.md");\n');
+    await fixtureGit(dir, ['add', '.gitattributes', 'a.php']);
+    await fixtureGit(dir, ['commit', '-qm', 'render changelog']);
+    const d = { ...detect(scan('CHANGELOG.md')), workspace: dir };
+    expect((await apply(d, { passed: true })).environmentFailure).toBeUndefined();
+  });
+
+  it('refuses a prose verdict with a gitlink in the index', async () => {
+    const { dir } = await project.copy();
+    const head = (await fixtureGit(dir, ['rev-parse', 'HEAD'])).trim();
+    await fixtureGit(dir, ['update-index', '--add', '--cacheinfo', `160000,${head},sub`]);
+    const d = { ...detect(), workspace: dir };
+    expect((await apply(d, { passed: true })).environmentFailure).toBeUndefined();
+  });
+
   it('checks every changed basename case-insensitively and ignores prose and untracked mentions', async () => {
     const { dir } = await project.copy();
     for (const name of ['README', 'notes.TXT', 'details.rst', 'example.php']) {
@@ -1183,6 +1230,25 @@ describe('08a automatic repair for a measured environment failure', () => {
       }
     },
   );
+
+  it.each([
+    ['prepare', 'empty'],
+    ['prepare', 'failed'],
+    ['health', 'empty'],
+    ['health', 'failed'],
+  ])('keeps the %s 503 actionable when the DDEV log read is %s', async (source, result) => {
+    const d = detect();
+    if (result === 'empty') m.failureLogs.mockResolvedValueOnce('');
+    else m.failureLogs.mockRejectedValueOnce(new Error('log read timed out'));
+    if (source === 'prepare') {
+      await prepare(d);
+      expect(d).not.toHaveProperty('preparation');
+    }
+    const out = await apply(d, source === 'prepare' ? failed : { passed: true });
+    expect(out.passed).toBe(false);
+    expect(out.environmentFailure).toBeUndefined();
+    expect(repair(out)).toMatchObject({ blocking: true });
+  });
 
   it('keeps a tester-first 500 actionable when the DDEV parse error names README.md', async () => {
     const d = detect();

@@ -85,6 +85,26 @@ describe('browser repair on a prose change', () => {
     expect(verdict !== null).toBe(matches);
   });
 
+  it.each([
+    ['Unavailable', 'ParseError in /app/README.md line 12', false],
+    ['readme.MD: uncaught EXCEPTION', '', false],
+    ['Fatal in CHANGELOG-fr.rst', '', false],
+    ['README.md', 'Error 503', true],
+    ['Error 503\nREADME.md install steps', 'parse READMEXmd', true],
+    ['README install steps: page returns 503', 'README.md:12', true],
+  ] as const)('checks tester error lines in %j and %j', (description, evidence, matches) => {
+    const appUrl = 'https://app.test/';
+    const verdict = classifyBrowserEnvFailure(change('README.md', 'CHANGELOG-fr.rst'), {
+      source: 'prepare',
+      observation: measurement,
+      appUrl,
+      failures: [
+        { kind: 'navigation_blocked', status: 503, requested_page: appUrl, description, evidence },
+      ],
+    });
+    expect(verdict !== null).toBe(matches);
+  });
+
   it('refuses evidence of content consumption', () => {
     expect(
       classifyBrowserEnvFailure(docs, {
