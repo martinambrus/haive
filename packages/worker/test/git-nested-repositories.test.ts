@@ -240,6 +240,28 @@ describe('add', () => {
     await sameAsPlain(['add', `--pathspec-from-file=${list}`, ...flags]);
   });
 
+  it('reads a pathspec file inside the repository', async () => {
+    build({ emb: false });
+    commitIn('sub');
+    write(join(sup, 'new.txt'), 'new\n');
+    write(join(sup, 'lists', 'specs'), 'sub\nnew.txt\n');
+    await sameAsPlain(['add', '--pathspec-from-file=lists/specs']);
+  });
+
+  it.each([
+    ['add', ['add']],
+    ['rm --cached', ['rm', '--cached', '-r']],
+  ])('refuses a pathspec file behind a repository link for %s', async (_label, command) => {
+    build({ emb: false });
+    write(join(root, 'far', 'specs'), '.\n');
+    symlinkSync(join(root, 'far'), join(sup, 'lists'));
+    const before = index(sup);
+    const res = gitRun(sup, [...command, '--pathspec-from-file=lists/specs']);
+    await expect(res).rejects.toMatchObject({ code: 'EPATHCONTAINMENT' });
+    expect(index(sup)).toBe(before);
+    expect(marked()).toBe('');
+  });
+
   it.each([
     ['removed', () => rmSync(join(sup, 'sub'), { recursive: true, force: true })],
     [

@@ -350,12 +350,22 @@ function unquote(line: string): string {
     );
 }
 
-/** The specs of a `--pathspec-from-file`, or null when it cannot be read. */
+/** The specs of a `--pathspec-from-file`, or null when there is none to read. A file inside the
+ *  repository is reached from the repository's root, so a link in any part of its path is refused. */
 async function specsFromFile(ctx: Context, parsed: ParsedPaths): Promise<string[] | null> {
   let data = ctx.input;
   if (parsed.fromFile !== '-') {
-    const file = path.resolve(ctx.cwd, parsed.fromFile!);
-    const read = await readFileNoFollow(path.dirname(file), path.basename(file), { strict: true });
+    const top = await requiredToplevel(ctx);
+    const prefix = await ask(ctx, ['rev-parse', '--show-prefix']);
+    const from = fromLatin1(prefix.stdout.replace(/\n$/, ''));
+    const file = path.resolve(top, from, parsed.fromFile!);
+    const { anchor } = workspaceAnchor(top);
+    const rel = path.relative(anchor, file);
+    // Outside the repository the file is the caller's own, and so is the directory holding it.
+    const read =
+      rel === '..' || rel.startsWith('../')
+        ? await readFileNoFollow(path.dirname(file), path.basename(file), { strict: true })
+        : await readFileNoFollow(anchor, rel, { strict: true });
     data = read?.data;
   }
   if (!data) return null;
