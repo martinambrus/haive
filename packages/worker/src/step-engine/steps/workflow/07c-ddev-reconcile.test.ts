@@ -874,7 +874,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     m.runnerExec.mockResolvedValueOnce(probe);
     await expect(
       ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never),
-    ).rejects.toThrow(/^Could not read the live database version in DDEV\. Retry the step\.$/);
+    ).rejects.toThrow(/live database.*unknown.*mariadb:10\.4.*mariadb:10\.11.*Retry/i);
     expect(warn).toHaveBeenCalledWith(
       expect.objectContaining({
         exitCode: probe.exitCode,
@@ -1080,7 +1080,9 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   ])('refuses a missing, ambiguous or unexpected live version (%s)', async (output) => {
     await writeConfig('10.11');
     m.runnerExec.mockResolvedValueOnce({ exitCode: 0, output });
-    await expect(migrate()).rejects.toThrow(/live database/i);
+    const failure = migrate();
+    await expect(failure).rejects.toThrow(/live database.*mariadb:10\.4.*mariadb:10\.11/i);
+    if (output.startsWith('8.0.36')) await expect(failure).rejects.toThrow('mysql:8.0.36');
     expect(m.ddevSnapshot).not.toHaveBeenCalled();
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
     expect(m.ddevRestart).not.toHaveBeenCalled();

@@ -510,15 +510,20 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       // The target server starts before import. Its version alone cannot prove completion.
       const probe = buildDdevVersionProbe(handle.projectDir);
       const seen = await runnerExec(handle, probe.shell, { timeoutMs: probe.hostTimeoutMs });
+      const expected = `expected ${baseline.dbType ? yamlScalar(baseline.dbType) : 'mariadb'}:${baseline.dbVersion ? yamlScalar(baseline.dbVersion) : '(default)'} or ${drift.migrateTarget}`;
       if (seen.exitCode === 75)
-        throw new Error('An earlier DDEV operation is still running. Retry after it finishes.');
+        throw new Error(
+          `An earlier DDEV operation is still running. Live database unknown, ${expected}. Retry after it finishes.`,
+        );
       const live = seen.exitCode === 0 ? liveDatabase(seen.output) : null;
       if (!live) {
         ctx.logger.warn(
           { exitCode: seen.exitCode, output: redactCredentialText(seen.output).slice(-300) },
           'Could not read the live DDEV database version',
         );
-        throw new Error('Could not read the live database version in DDEV. Retry the step.');
+        throw new Error(
+          `Live database engine and version unknown (probe exit ${seen.exitCode}), ${expected}. Retry the step.`,
+        );
       }
       const [engine, version = ''] = drift.migrateTarget.split(':');
       const migrated = live.type === engine && versionMatches(live.version, version);
@@ -528,7 +533,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           (baseline.dbVersion && !versionMatches(live.version, yamlScalar(baseline.dbVersion))))
       ) {
         throw new Error(
-          'The live database does not match the booted or requested version. Check the database before retrying.',
+          `Live database ${live.type}:${live.version}, ${expected}. Check the database before retrying.`,
         );
       }
       // A retry can find a partially migrated database. Keep the original backup even
