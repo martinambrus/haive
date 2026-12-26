@@ -4,7 +4,7 @@ import {
   setTaskSettlementTimeout,
   withTaskSettlementTransaction,
 } from '@haive/shared';
-import { taskBudgetColumns } from '@haive/shared/stats-server';
+import { taskBudgetColumns, type BudgetTask } from '@haive/shared/stats-server';
 import {
   TaskBudgetAdmissionError,
   deferBudgetInvocation,
@@ -261,25 +261,10 @@ export async function handleCliExecJob(
   pickup?: BudgetJob & { deferForRunner?: () => Promise<never> },
 ): Promise<ExecutionOutcome | void> {
   const house: { scoring?: Promise<void> } = {};
-  let entered = false;
   try {
     return await whileInvocationHeld(payload.invocationId, () =>
-      whileTaskRunnersBusy(payload.taskId, async () => {
-        // The fence ends even on failure. Check the durable obligation while both runners
-        // count as busy, including after a worker restart.
-        if (
-          payload.waitedForRunner &&
-          (await owedDatabaseRestore(db, payload.taskId)) !== undefined
-        )
-          throw new RunnerWaitError('Runner database restore is still pending.');
-        entered = true;
-        return runCliExecJob(db, payload, deps, house, pickup);
-      }),
+      admitCliExecJob(db, payload, deps, house, pickup),
     );
-  } catch (err) {
-    // A failure from inside the run must never requeue an invocation that already started.
-    if (entered || !(err instanceof RunnerWaitError) || !pickup?.deferForRunner) throw err;
-    return await pickup.deferForRunner();
   } finally {
     // Every invocation can be the last holder of task scratch, including a scan or a
     // finalized redelivery. Keep this outside the run's error handler: cleanup cannot
@@ -293,12 +278,12 @@ export async function handleCliExecJob(
   }
 }
 
-async function runCliExecJob(
+async function admitCliExecJob(
   db: Database,
-  payload: CliExecJobPayload,
+  payload: InvocationPayload,
   deps: CliExecDeps,
   house: { scoring?: Promise<void> },
-  budgetJob?: BudgetJob,
+  pickup?: BudgetJob & { deferForRunner?: () => Promise<never> },
 ): Promise<ExecutionOutcome | void> {
   const row = await db.query.cliInvocations.findFirst({
     where: eq(schema.cliInvocations.id, payload.invocationId),
@@ -343,6 +328,31 @@ async function runCliExecJob(
     return;
   }
 
+  let entered = false;
+  try {
+    return await whileTaskRunnersBusy(payload.taskId, async () => {
+      // The fence ends even on failure. Check the durable obligation while both runners
+      // count as busy, including after a worker restart.
+      if (payload.waitedForRunner && (await owedDatabaseRestore(db, payload.taskId)) !== undefined)
+        throw new RunnerWaitError('Runner database restore is still pending.');
+      entered = true;
+      return runCliExecJob(db, payload, row, deps, house, pickup);
+    });
+  } catch (err) {
+    // A failure from inside the run must never requeue an invocation that already started.
+    if (entered || !(err instanceof RunnerWaitError) || !pickup?.deferForRunner) throw err;
+    return await pickup.deferForRunner();
+  }
+}
+
+async function runCliExecJob(
+  db: Database,
+  payload: CliExecJobPayload,
+  row: { id: string; task: BudgetTask },
+  deps: CliExecDeps,
+  house: { scoring?: Promise<void> },
+  budgetJob?: BudgetJob,
+): Promise<ExecutionOutcome | void> {
   // This common entry also covers token-less direct callers and every execution kind.
   await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, row.task, budgetJob);
 
