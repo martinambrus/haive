@@ -33,8 +33,7 @@ import {
   type AppRunnerHandle,
 } from '../../../sandbox/app-runner.js';
 import {
-  ACCESS_FAILURE_REASON_MAX,
-  bootFailureReason,
+  appOutputFailureReason,
   rethrowRelaunchFailure,
   scrubAppOutput,
 } from '../../../sandbox/boot-failure.js';
@@ -369,10 +368,7 @@ async function relaunch(
     );
     // A failed install is advisory if the app still starts. Only surface the
     // output once silence is confirmed, scrubbing before taking a panel line.
-    const output = installFailure.trim() || logTail.trim();
-    const reason = output
-      ? bootFailureReason(new Error(output), ACCESS_FAILURE_REASON_MAX, handle.projectDir)
-      : undefined;
+    const reason = appOutputFailureReason(installFailure.trim() || logTail, handle.projectDir);
     return { answered: false, reason };
   }
   return { answered: true };

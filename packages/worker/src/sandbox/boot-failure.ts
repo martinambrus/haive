@@ -151,6 +151,20 @@ export function rethrowRelaunchFailure(err: unknown, projectDir: string): never 
   });
 }
 
+/** Pick from the scrubbed install output or launch tail, which may start
+ * with a banner or a partial line. Keep ordinary exception summaries separate. */
+export function appOutputFailureReason(output: string, projectDir: string): string | undefined {
+  let last: string | undefined;
+  for (const raw of scrubBootOutput(output, projectDir).split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    last = line;
+    const lower = line.toLowerCase();
+    if (['error', 'err!', 'fatal', 'failed', 'failure'].some((term) => lower.includes(term))) break;
+  }
+  return last && limitBootReason(last, ACCESS_FAILURE_REASON_MAX);
+}
+
 /** One line for the access panels, with no credential or host path in it. */
 export function bootFailureReason(
   err: unknown,
@@ -163,6 +177,10 @@ export function bootFailureReason(
       .split('\n')
       .map((l) => l.trim())
       .find(Boolean) ?? 'The app did not start.';
+  return limitBootReason(line, max, err);
+}
+
+function limitBootReason(line: string, max: number, err?: unknown): string {
   if (Buffer.byteLength(line) <= max) return line;
 
   // Shorten the scrubbed cause first. Only trim the file name if it crowds

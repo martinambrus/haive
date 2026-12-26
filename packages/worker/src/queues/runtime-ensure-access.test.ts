@@ -261,6 +261,22 @@ describe('an app that fails to boot', () => {
       }
     });
 
+    it.each([
+      [
+        'install',
+        'npm ERR! missing dependency\nnpm ERR! see npm log',
+        'npm ERR! missing dependency',
+      ],
+      ['launch', 'Error: module missing\n    at startup', 'Error: module missing'],
+      ['launch', 'starting\nport already in use\n   \n', 'port already in use'],
+    ])('selects a diagnostic after a %s banner (%s)', async (phase, detail, expected) => {
+      const output = 'Welcome to the development server\n' + detail;
+      if (phase === 'install') h.install.mockResolvedValueOnce({ exitCode: 1, output });
+      else h.launch.mockResolvedValueOnce({ healthy: false, logTail: output });
+      const result = await ensureRuntimeForTask('task');
+      expect(result.bootFailure?.message).toContain(expected);
+    });
+
     it.each(['install', 'launch'])(
       'explains a silent app with scrubbed %s output',
       async (phase) => {
