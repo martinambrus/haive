@@ -1795,12 +1795,6 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T01:40Z · last: 
 
 PRE-EXISTING, next to T963, T964 and T966. In `packages/worker/src/step-engine/dag-executor.ts`: (1) a superseded pass can mark an issue a Retry reopened `failed_unrecoverable` (~:3976), so its re-run skips review; (2) a superseded pass removes worktrees without checking ownership (~:4136), losing a reopened issue's uncommitted edits. (3) Other unfenced writes to triage: ~:1638-1737, ~:1896-2088, ~:2534-2806, ~:3462, ~:3582, ~:3609, ~:3776, ~:3841, ~:3906, ~:4086. Fix (1) and (2) with the pass fence (step row first, then DAG rows, per worker-restarts.md), red first; for (3) fence each whose write a superseded pass can make with a harmful result, and park the rest with the reason. Control: a pass at an old epoch neither marks a reopened issue unrecoverable nor removes its worktree.
 
-### T972 · bug · A path the model cites outside the repository fails onboarding's knowledge step
-
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-26T01:34Z · last: 2026-12-26T01:34Z · (base main) · was: open 2026-12-26 · kind: fix · found: T939 live check (TASKS_01) · P2
-
-PRE-EXISTING. `repoOwnRef` (`packages/worker/src/step-engine/steps/onboarding/08-knowledge-acquisition.ts` ~:1023-1030) passes a model-supplied path (a cited path or a declared source file) to `lstatNoFollow`, which throws `PathContainmentError` ("not a plain relative path: ../src/index.js") for a path that is not plain and relative, so step 08 fails (zz-t942 onboarding, worker log 00:5xZ 12-26). Such a path is not the repository's own: skip it, never throw. Cross-code: every other model-supplied path that reaches an fs-safe probe in onboarding and workflow steps.
-
 ### T971 · bug · Skill generation often fails when a repository is onboarded again
 
 status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-26T01:34Z · last: 2026-12-26T01:34Z · (base main) · was: open 2026-12-26 · kind: fix · found: T939 live check (TASKS_01) · P2
@@ -4727,6 +4721,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T972 — a path the model cites outside the repository no longer fails onboarding's knowledge step: `repoOwnRef` (`08-knowledge-acquisition.ts`) skips a cited or declared path `lstatNoFollow` refuses as not plain and relative (only `PathContainmentError` is caught) and tries the next — PR #1747 (`ea0cbe377`), 2026-12-26, by TASKS_01; found by the T939 live check (`../src/index.js` failed 08); red on main (2 cases), 18 test files 449 pass; Greptile and Codex clean, CI 24/24. Install: worker restart (pending at merge).
 
 T911 — other onboarding Retries whose first run's files stayed out of HEAD: items 1-2 (07 replays its quarantine moves; 09_3 records its changed pages before verification) PR #1688 (`df03cb1fb`), items 3-5 and the extra C1 (12 stages pages an earlier onboarding recorded and the new INDEX.md links; 09_5/09_5b record skill writes, read by the commit and README, repair sub-skills included; 11b runs when the KB trees are dirty) PR #1696 (`b707a3369`), 2026-12-25, by TASKS_01; both installed; moved to Done 2026-12-26T02:06Z after checking that T971 (#1748) keeps the recorded skills in 09_5's README (`indexableSkillFiles` reads `loadSkillWrites`).
 
