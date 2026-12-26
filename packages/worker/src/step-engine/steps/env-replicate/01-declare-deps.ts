@@ -387,6 +387,7 @@ export interface DeclareDepsDetect {
    *  .htaccess is found (honors Apache rewrite/SAPI behavior), else nginx-fpm. */
   webserver: WebserverType;
   ddevProjectName: string | null;
+  needsDdevConfig?: boolean;
   database: { kind: DatabaseKind; version: string | null };
   suggestedLsp: LspKey[];
   /** Whether the selected CLI can use Haive's LSP integration. */
@@ -491,6 +492,13 @@ const VERSION_FIELDS: {
       'Installed from a prebuilt interpreter when one exists for this version. Leave empty to take whatever the base image ships. A two-part version (3.1) resolves to the newest patch on that line.',
   },
 ];
+
+// 01c boots the worktree once one exists. Recheck at apply in case it changed
+// while the form was open or this task has an older persisted form.
+async function needsDdevConfig(ctx: StepContext): Promise<boolean> {
+  const workspace = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
+  return workspace !== null && !(await hasDdevConfig(workspace));
+}
 
 export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply> = {
   metadata: {
@@ -689,6 +697,7 @@ export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply
       });
       if (decision.ok) result.legacyLspReplaceable = true;
     }
+    result.needsDdevConfig = await needsDdevConfig(ctx);
     result.repositoryId = repositoryId;
     result.cliSupportsLsp = cliSupportsLsp;
     result.lspVersionByOption = lspVersionByOption;
@@ -793,6 +802,12 @@ export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply
         type: 'text',
         id: 'databaseVersion',
         label: 'Database version',
+        requiredWhen: detected.needsDdevConfig
+          ? [
+              { field: 'containerTool', equals: 'ddev' },
+              { field: 'databaseKind', in: [...DDEV_DB_TYPES] },
+            ]
+          : undefined,
         default: detected.database.version ?? '',
         placeholder: 'e.g. 15 or 10.11',
       },
@@ -956,14 +971,12 @@ export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply
     if (
       values.containerTool === 'ddev' &&
       DDEV_DB_TYPES.has(values.databaseKind) &&
-      !values.databaseVersion?.trim()
+      !values.databaseVersion?.trim() &&
+      (await needsDdevConfig(ctx))
     ) {
-      // The workspace 01c-ddev-env boots and generates a config for: the worktree once one exists.
-      const ddevWorkspace = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
-      if (ddevWorkspace !== null && !(await hasDdevConfig(ddevWorkspace)))
-        throw new Error(
-          `Database version (databaseVersion; edit the declared dependencies) is blank: DDEV needs a version for ${values.databaseKind} when Haive writes the DDEV config`,
-        );
+      throw new Error(
+        `Database version (databaseVersion; edit the declared dependencies) is blank: DDEV needs a version for ${values.databaseKind} when Haive writes the DDEV config`,
+      );
     }
 
     if (values.databaseVersion)
