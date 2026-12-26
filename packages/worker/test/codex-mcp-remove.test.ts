@@ -81,3 +81,35 @@ exit 0
       expect(existsSync(join(root, 'config.toml'))).toBe(false);
   }
 });
+
+it('unadmitted Codex fails the run when a reserved server with no cause cannot be removed', () => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-remove-'));
+  roots.push(root);
+  mkdirSync(join(root, 'bin'));
+  writeFileSync(
+    join(root, 'inventory.json'),
+    codexMcpInventory([{ name: 'after', command: 'node', args: [] }], {}).content,
+  );
+  writeFileSync(
+    join(root, 'bin/codex'),
+    `#!/bin/sh
+if [ "$2" = remove ] && [ "$3" = git ]; then exit 1; fi
+exit 0
+`,
+    { mode: 0o755 },
+  );
+  const result = spawnSync(
+    'sh',
+    [
+      '-c',
+      codexMcpPrelude(root, false).replaceAll(
+        '/haive/codex-mcp.json',
+        join(root, 'inventory.json'),
+      ),
+    ],
+    { encoding: 'utf8', env: { ...process.env, PATH: join(root, 'bin') + ':' + process.env.PATH } },
+  );
+  // An inherited `git` that stays would reach a run Haive never wired it for.
+  expect(result.status, result.stderr).toBe(98);
+  expect(existsSync(join(root, 'config.toml'))).toBe(false);
+});
