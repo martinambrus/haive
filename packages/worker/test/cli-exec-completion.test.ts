@@ -942,7 +942,7 @@ it('logs a successful task budget defer with only task and invocation ids', asyn
 
 describe('runner replacement before CLI execution', () => {
   const message =
-    "The task's runtime was being replaced and its database restore did not finish. Retry the step when the runtime is ready.";
+    "The task's runtime was being replaced and did not become ready. Retry the step when the runtime is ready.";
 
   it('starts no run if the task fails during the runner wait', async () => {
     const opts = {

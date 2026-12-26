@@ -342,7 +342,7 @@ async function admitCliExecJob(
       db,
       payload,
       err,
-      `${CLI_RUNNER_WAIT_HEADLINE} and its database restore did not finish. Retry the step when the runtime is ready.`,
+      `${CLI_RUNNER_WAIT_HEADLINE} and did not become ready. Retry the step when the runtime is ready.`,
     );
   }
 }
