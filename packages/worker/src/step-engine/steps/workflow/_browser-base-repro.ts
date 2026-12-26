@@ -57,9 +57,9 @@ export function replayUrl(request: string, origin: string, target: string, metho
   return new URL(target).origin + url.href.slice(url.origin.length);
 }
 
-export function comparisonCommand(url: string) {
+export function comparisonCommand(url: string, projectDir: string) {
   // An old script ignores extra arguments and would commandeer the human tab.
-  return `grep -q HAIVE_COMPARE_V1 /opt/browser/browser-probe-connect.js && node /opt/browser/browser-probe-connect.js ${shellQuote(url)} --compare`;
+  return `grep -q HAIVE_COMPARE_V2 /opt/browser/browser-probe-connect.js && node /opt/browser/browser-probe-connect.js ${shellQuote(url)} --compare ${shellQuote(projectDir)}`;
 }
 
 type Probe = {
@@ -78,15 +78,19 @@ const location = /\b[\w-]+\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i;
 const pythonFrame = /\bFile "([^"]+)", line (\d+)/;
 const diagnosticStart = /\b(?:error|exception|fatal)\b/i;
 const MAX_FRAMES = 8;
+// Matches browser-probe-connect.js. At the cap the last line may be incomplete.
+const BODY_LIMIT = 4000;
 
 function diagnosticsFor(probe: Probe, projectDir?: string) {
-  const lines = [probe.pageTitle, probe.bodyText].join('\n').split(/\r?\n/);
+  const body = probe.bodyText ?? '';
+  const lines = [probe.pageTitle, body].join('\n').split(/\r?\n/);
+  if (body.length >= BODY_LIMIT) lines.pop();
   const diagnostics: string[] = [];
   let previous = '';
   let frames = 0;
   for (const [index, raw] of lines.entries()) {
     const line = (projectDir ? raw.replaceAll(projectDir + '/', '<root>/') : raw)
-      .replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?\b/gi, '')
+      .replace(/\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?\b/gi, '')
       .replace(/\b(?:[a-f\d]{16,}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})\b/gi, '')
       .replace(/\s+/g, ' ')
       .trim();
@@ -308,7 +312,7 @@ export async function replayFailure(
           (handle: AppRunnerHandle): Read =>
           async () => {
             signal.throwIfAborted();
-            const result = await appRunnerExec(handle, comparisonCommand(url), {
+            const result = await appRunnerExec(handle, comparisonCommand(url, handle.projectDir), {
               timeoutMs: 60000,
             });
             if (result.exitCode !== 0) return null;

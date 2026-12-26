@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { installLabel, appRunnerName } from '@haive/shared';
 import { replayCreateArgs, replayName } from './app-runner.js';
+import { errorSignature } from '../step-engine/steps/workflow/_browser-base-repro.js';
 import { withBaseRunner } from './browser-base-runner.js';
 
 const taskId = randomUUID(),
@@ -163,6 +164,7 @@ it.each([true, false])(
       continue: allow,
       abort: deny,
     };
+    let bodyText = 'DatabaseException';
     const page = {
       bringToFront,
       mainFrame: () => frame,
@@ -179,7 +181,7 @@ it.each([true, false])(
         return { request: () => request, status: () => 503 };
       },
       title: async () => 'Error',
-      evaluate: async () => 'DatabaseException',
+      evaluate: async () => bodyText,
     };
     const send = vi.fn(),
       pages = vi.fn(async () => [page]);
@@ -195,19 +197,22 @@ it.each([true, false])(
       new URL('../../docker/ddev-runner/browser-probe-connect.js', import.meta.url),
       'utf8',
     );
-    await runInNewContext(script, {
-      URL,
-      process: {
-        argv: ['node', 'probe', url, comparison ? '--compare' : ''],
-        exit: () => {
-          throw new Error('probe failed');
+    const run = async (root: string) => {
+      await runInNewContext(script, {
+        URL,
+        process: {
+          argv: ['node', 'probe', url, comparison ? '--compare' : '', root],
+          exit: () => {
+            throw new Error('probe failed');
+          },
         },
-      },
-      console: { log, error: vi.fn() },
-      require: (name: string) =>
-        name === 'puppeteer-core' ? { connect: async () => browser } : { recordHumanTab },
-    });
-    expect(JSON.parse(log.mock.calls[0]![0])).toMatchObject({
+        console: { log, error: vi.fn() },
+        require: (name: string) =>
+          name === 'puppeteer-core' ? { connect: async () => browser } : { recordHumanTab },
+      });
+      return JSON.parse(log.mock.lastCall![0]);
+    };
+    expect(await run('/repos/task')).toMatchObject({
       directGet: true,
       httpStatus: 503,
       ...(comparison ? { comparison: 1, finalUrl: url } : {}),
@@ -224,6 +229,20 @@ it.each([true, false])(
       expect(allow).toHaveBeenCalledOnce();
       expect(deny).toHaveBeenCalledTimes(2);
       expect(page.setJavaScriptEnabled).toHaveBeenCalledWith(false);
+      const trace = async (root: string) => {
+        bodyText =
+          'Error: query failed\n' + (root + '/db.js:12 in ' + 'x'.repeat(580) + '\n').repeat(10);
+        const report = await run(root);
+        expect(report.bodyText).toHaveLength(4000);
+        const signature = errorSignature(report, root);
+        expect(signature).toBeTruthy();
+        return { signature, bodyText: report.bodyText };
+      };
+      const task = await trace('/repos/user/repo/.haive/worktrees/' + taskId);
+      const base = await trace('/tmp/haive-replay-abc-01234567');
+      expect(task.signature).toBe(base.signature);
+      expect(task.bodyText).toBe(base.bodyText);
+      expect(task.bodyText).toContain('<root>/db.js:12');
     }
   },
 );

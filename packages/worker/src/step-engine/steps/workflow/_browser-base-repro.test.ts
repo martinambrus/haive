@@ -117,6 +117,25 @@ describe('browser base reproduction', () => {
     expect(trace(8, 10)).toBe(trace(8, 9));
     expect(trace(80, 9)).not.toBe(trace(8, 9));
   });
+  it('drops the last capped line and normalizes space-separated timestamps', () => {
+    const trace = (time: string, partial: string) =>
+      errorSignature({
+        bodyText: (`2026-12-27 ${time} DatabaseException: unavailable\n` + partial).padEnd(
+          4000,
+          'x',
+        ),
+      });
+    const first = trace('00:00:01', 'at db.js:12');
+    expect(first).toBeTruthy();
+    expect(trace('00:00:02', 'at db.js:12')).toBe(first);
+    expect(trace('00:00:01', 'at db.js:13')).toBe(first);
+    expect(errorSignature({ bodyText: 'DatabaseException'.padEnd(4000) })).toBeNull();
+  });
+  it('quotes the comparison project root as a single shell word', () => {
+    expect(comparisonCommand(url, "/repos/a b'c")).toContain(
+      String.raw`--compare '/repos/a b'\''c'`,
+    );
+  });
   it('changes only the origin of a safe GET', () => {
     expect(replayUrl(url, origin, 'http://localhost:4000', 'GET')).toBe(
       'http://localhost:4000/install?step=1#start',
@@ -139,7 +158,7 @@ describe('browser base reproduction', () => {
     ])
       expect(replayUrl(path, origin, origin, 'GET')).toBeNull();
     expect(replayUrl(url, origin, origin, 'POST')).toBeNull();
-    expect(comparisonCommand(url)).toMatch(/grep .*&& node .* --compare/);
+    expect(comparisonCommand(url, '/repos/task')).toMatch(/grep .*&& node .* --compare/);
   });
   it('confirms only status and identifier across render modes before boot', async () => {
     const original = {
@@ -366,7 +385,12 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     const result = await replayFailure(ctx, input, '01234567');
     expect(result).toMatchObject({ kind: 'reproduced', baseSha: sha });
     expect(samples).toEqual(
-      ['primary', 'base', 'primary', 'base'].map((id) => id + ' ' + comparisonCommand(url)),
+      ['primary', 'base', 'primary', 'base'].map(
+        (id) =>
+          id +
+          ' ' +
+          comparisonCommand(url, id === 'base' ? base.projectDir : '/repos/' + repoSubpath),
+      ),
     );
     expect(exportTree).toHaveBeenCalledWith(base, sha, {
       repositoryRoot: repoPath,
