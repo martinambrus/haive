@@ -97,6 +97,7 @@ import {
   ddevExec,
   ddevAccessUrls,
   ddevHoldsUnrestoredWork,
+  ddevSafeRename,
   ensureDdevStarted,
   retireDdevRunner,
   restoreExistingDdevDatabase,
@@ -751,6 +752,47 @@ it('returns a ddevExec failure without running a command after a failed replacem
   });
   await boot;
   expect(h.exec).not.toHaveBeenCalled();
+});
+
+it('fails a rename when restore fails after start and leaves the named snapshot owed', async () => {
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    const command = args.at(-1)!;
+    if (command.includes('HAIVE_SNAPSHOT_WRITTEN'))
+      return { stdout: 'HAIVE_SNAPSHOT_WRITTEN', stderr: '' };
+    if (command.includes('ddev snapshot restore saved'))
+      throw Object.assign(new Error('restore failed'), { code: 42, stderr: 'password=secret' });
+    return docker(bin, args);
+  });
+  const result = await ddevSafeRename(
+    { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
+    'before',
+    'saved',
+    { taskId: task },
+  );
+  expect(ran('ddev start')).toBe(true);
+  expect(ran('ddev snapshot restore saved')).toBe(true);
+  expect(result.exitCode).toBe(42);
+  expect(result.output).toMatch(/restore.*failed/i);
+  expect(result.output).toContain('.ddev/db_snapshots/');
+  expect(result.output).toContain('saved');
+  expect(result.output).not.toContain('secret');
+  expect(h.owed).toBe('saved');
+  expect(h.started).toBe(false);
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(ran('--cleanup')).toBe(false);
+});
+
+it('keeps the original registration if snapshot exited zero without writing a backup', async () => {
+  const result = await ddevSafeRename(
+    { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
+    'before',
+    'missing',
+    { taskId: task },
+  );
+  expect(result.exitCode).not.toBe(0);
+  expect(ran('stop --unlist')).toBe(false);
+  expect(ran('ddev start')).toBe(false);
 });
 
 it('keeps a stopped runner with an owed restore without starting it to count', async () => {

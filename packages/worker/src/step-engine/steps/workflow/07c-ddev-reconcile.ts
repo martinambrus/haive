@@ -1,7 +1,7 @@
 import { and, desc, eq, isNotNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { redactCredentialText } from '@haive/shared/credential-scan';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
@@ -600,7 +600,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       : null;
     const configName = configText ? matchYamlField(configText, 'name') : null;
     if (registeredName && configName && registeredName !== configName) {
-      const snapshotName = `haive-pre-rename-${ctx.taskId}`;
+      // Never overwrite the recovery point left by an earlier rename.
+      const snapshotName = `haive-pre-rename-${ctx.taskId}-${randomUUID()}`;
       const renamed = await withDdevProgress(
         ctx,
         `Renaming DDEV project ${registeredName} → ${configName}…`,

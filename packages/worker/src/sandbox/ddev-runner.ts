@@ -2121,8 +2121,8 @@ export async function ddevSnapshotRestore(
  *  snapshot -> `ddev stop --unlist <old>` (non-destructive; drops the registration, keeps the
  *  old volume, which the per-task DinD runner discards at task end) -> `ddev start` (registers
  *  the new name from config) -> `ddev snapshot restore`. Only a project that explicitly
- *  omits the DB can proceed without a snapshot. Once started, returns the `ddev start`
- *  result — exitCode 0 means the rename took effect. */
+ *  omits the DB can proceed without a snapshot. Success requires the new project to start
+ *  and its database snapshot, if any, to restore. */
 export async function ddevSafeRename(
   handle: DdevRunnerHandle,
   oldName: string,
@@ -2130,15 +2130,16 @@ export async function ddevSafeRename(
   opts: { taskId: string; onLine?: (line: string) => void },
 ): Promise<{ exitCode: number; output: string }> {
   const snap = await ddevSnapshot(handle, snapshotName);
-  const hadSnapshot = snap.exitCode === 0;
+  const hadSnapshot =
+    snap.exitCode === 0 && (await ddevSnapshotWritten(handle, snapshotName)).written === true;
   if (!hadSnapshot && !(await explicitlyOmitsDatabase(handle))) {
     log.warn(
       { oldName, exitCode: snap.exitCode, output: redactCredentialText(snap.output).slice(-300) },
       'DDEV snapshot failed before rename',
     );
     return {
-      exitCode: snap.exitCode,
-      output: `Database snapshot failed (exit ${snap.exitCode}). The old project was kept. Retry the step.`,
+      exitCode: snap.exitCode || 1,
+      output: 'Could not confirm a database snapshot. The old project was kept. Retry the step.',
     };
   }
   const stop = await ddevExec(handle, `stop --unlist ${oldName}`, { timeoutMs: 120_000 });
@@ -2156,10 +2157,19 @@ export async function ddevSafeRename(
     const restore = await restoreWithReceipt(handle, opts.taskId, snapshotName);
     if (restore.exitCode !== 0) {
       log.warn(
-        { snapshotName, output: restore.output.slice(-300) },
+        {
+          snapshotName,
+          exitCode: restore.exitCode,
+          output: redactCredentialText(restore.output).slice(-300),
+        },
         'ddev snapshot restore after rename non-zero',
       );
-    } else await settleDatabaseRestore(getDb(), opts.taskId);
+      return {
+        exitCode: restore.exitCode,
+        output: `Database restore failed (exit ${restore.exitCode}). Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/.`,
+      };
+    }
+    await settleDatabaseRestore(getDb(), opts.taskId);
   }
   return start;
 }

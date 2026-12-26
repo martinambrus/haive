@@ -15,6 +15,8 @@ const m = vi.hoisted(() => ({
   ddevMigrateDatabase: vi.fn(),
   ddevFailureMessage: vi.fn(),
   ddevRestart: vi.fn(),
+  ddevRegisteredProjectName: vi.fn(),
+  ddevSafeRename: vi.fn(),
 }));
 
 vi.mock('./_app-runtime.js', () => ({
@@ -33,6 +35,8 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ddevMigrateDatabase: m.ddevMigrateDatabase,
   ddevFailureMessage: m.ddevFailureMessage,
   ddevRestart: m.ddevRestart,
+  ddevRegisteredProjectName: m.ddevRegisteredProjectName,
+  ddevSafeRename: m.ddevSafeRename,
 }));
 
 import { appliedBaselineOf, classifyDrift, ddevReconcileStep } from './07c-ddev-reconcile.js';
@@ -724,6 +728,26 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       },
     });
     m.hashDdevInputs.mockResolvedValue('h1');
+  });
+
+  it('reports the restore failure and gives another rename a fresh snapshot name', async () => {
+    await writeConfig('10.4');
+    const names = new Set<string>();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
+      m.ddevSafeRename.mockImplementationOnce(async (_handle, _old, name) => {
+        names.add(name);
+        return { exitCode: 42, output: 'Restore failed. Snapshot in .ddev/db_snapshots/' + name };
+      });
+      m.ddevFailureMessage.mockImplementationOnce(
+        async (_handle, head, output) => head + ': ' + output,
+      );
+      await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(
+        /rename before → app failed.*Restore failed.*haive-pre-rename-task-1/,
+      );
+    }
+    expect(names.size).toBe(2);
+    expect(m.ddevRestart).not.toHaveBeenCalled();
   });
 
   it.each([

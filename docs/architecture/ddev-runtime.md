@@ -359,6 +359,11 @@ document's text alone. A
 quoted value holding ` #` is handed on whole and refused rather than read as the text before it.
 `ddevConfigUnreadable` names what the reader does not model: a first document `yaml` refuses or that is not a map, a key tagged other than `!` or `!!str` (a `!!binary` key decodes to another name in yaml.v3), and a tag other than `!!str`, `!!null` or `!` on `php_version`, `database.type` or `database.version`. When the `.ddev/` hash changed and it gives a reason, 07c plans `unsupported` with that reason instead of a restart.
 
+Before 07c renames a project it verifies a fresh, uniquely named backup in
+`.ddev/db_snapshots/` unless the project explicitly omits the database. Starting the new
+project creates an empty database. A failed restore fails the step, names the retained
+snapshot and leaves the restore owed. A later rename takes its own backup.
+
 Before 07c migrates a database it needs a backup it can name. `ddev snapshot` exiting 0 is not
 proof: MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming
 MySQL 8.0, the snapshot printed "Failed to snapshot" and exited 0 with no file written, so 07c
