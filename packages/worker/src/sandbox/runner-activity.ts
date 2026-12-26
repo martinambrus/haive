@@ -17,7 +17,7 @@ const replacement = new AsyncLocalStorage<{ taskId: string; fence: Fence; active
 
 /** Allow a cold start (15 minutes) and a snapshot restore (30 minutes), plus admission. */
 export const RUNNER_FENCE_WAIT_MS = 60 * 60_000;
-class RunnerWaitError extends Error {}
+export class RunnerWaitError extends Error {}
 
 function hold(taskId: string, fence: Fence): void {
   for (const name of runnerNames(taskId))

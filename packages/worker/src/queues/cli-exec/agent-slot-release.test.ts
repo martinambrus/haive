@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DelayedError } from 'bullmq';
+import { DelayedError, Job } from 'bullmq';
 import { CLI_EXEC_JOB_NAMES } from '@haive/shared';
 
 const pool = new Map<string, string>();
@@ -22,6 +22,7 @@ const fakeRedis = {
 
 let processor!: (job: unknown, token?: string) => Promise<unknown>;
 const findInvocation = vi.fn();
+const findRestore = vi.fn();
 const holderReserve = vi.fn();
 
 vi.mock('bullmq', async (importOriginal) => ({
@@ -40,7 +41,10 @@ vi.mock('../../redis.js', async (importOriginal) => ({
 }));
 vi.mock('../../db.js', () => ({
   getDb: () => ({
-    query: { cliInvocations: { findFirst: findInvocation } },
+    query: {
+      cliInvocations: { findFirst: findInvocation },
+      taskEvents: { findFirst: findRestore },
+    },
     select: () => ({ from: () => ({ where: async () => [{ n: 0 }] }) }),
   }),
 }));
@@ -58,6 +62,7 @@ vi.mock('./agent-reserve.js', async (importOriginal) => ({
   enforceRuntimeHolderReserve: holderReserve,
 }));
 
+const runners = await import('../../sandbox/runner-activity.js');
 const { startCliExecWorker } = await import('./handlers.js');
 
 const invokeJob = {
@@ -71,6 +76,7 @@ const invokeFields = () => [...pool.keys()].filter((f) => f.startsWith('invoke:'
 beforeEach(async () => {
   pool.clear();
   findInvocation.mockReset();
+  findRestore.mockReset();
   holderReserve.mockReset();
   pauseCheck.mockReset();
   pauseCheck.mockImplementation(async () => false);
@@ -107,6 +113,78 @@ describe('the INVOKE slot is held for the whole processor run', () => {
     await expect(processor(invokeJob, 'tok')).rejects.toBeInstanceOf(DelayedError);
     expect(findInvocation).not.toHaveBeenCalled();
     expect(invokeFields()).toEqual([]);
+  });
+});
+
+describe('runner replacement at INVOKE pickup', () => {
+  it('delays without spending an attempt until the replacement database is restored', async () => {
+    // Exercise BullMQ's own moveToDelayed so the backend sees whether it charges an attempt.
+    const backend = { moveToDelayed: vi.fn(), updateData: vi.fn() };
+    const queue = { backend, toKey: String } as unknown as ConstructorParameters<typeof Job>[0];
+    const pickup = (data = invokeJob.data) =>
+      new Job(queue, invokeJob.name, data, { attempts: 2 }, invokeJob.id);
+    const job = pickup();
+    const restore = Promise.withResolvers<boolean>();
+    const boot = runners.withRunnerReplacement(job.data.taskId, () => {
+      runners.beginRunnerReplacement(job.data.taskId);
+      return restore.promise;
+    });
+    vi.useFakeTimers();
+    try {
+      const waiting = processor(job, 'tok');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runners.taskRunnerBusy(job.data.taskId)).toBe(true);
+      restore.resolve(false);
+      await boot;
+      await expect(waiting).rejects.toBeInstanceOf(DelayedError);
+      expect(backend.moveToDelayed).toHaveBeenCalledWith('7', Date.now(), 30_000, 'tok', {
+        skipAttempt: true,
+      });
+      expect(backend.updateData).toHaveBeenCalledWith(job, job.data);
+      expect(job.attemptsMade).toBe(0);
+      expect(findInvocation).not.toHaveBeenCalled();
+      expect(invokeFields()).toEqual([]);
+
+      // The in-memory fence is gone on redelivery. Even an unnamed snapshot is still owed.
+      findRestore.mockResolvedValueOnce({ payload: { restored: false, snapshot: null } });
+      const retry = pickup(job.data);
+      await expect(processor(retry, 'next')).rejects.toBeInstanceOf(DelayedError);
+      expect(backend.moveToDelayed).toHaveBeenCalledTimes(2);
+      expect(retry.attemptsMade).toBe(0);
+      expect(findInvocation).not.toHaveBeenCalled();
+      expect(invokeFields()).toEqual([]);
+
+      findRestore.mockResolvedValueOnce({ payload: { restored: true } });
+      await processor(pickup(retry.data), 'ready');
+      expect(findInvocation).toHaveBeenCalledTimes(1);
+      expect(invokeFields()).toEqual([]);
+    } finally {
+      restore.resolve(true);
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not defer a runner error thrown inside the invocation', async () => {
+    const failure = new runners.RunnerWaitError('nested wait failed');
+    findInvocation.mockRejectedValueOnce(failure);
+    const job = { ...invokeJob, moveToDelayed: vi.fn(), updateData: vi.fn() };
+    await expect(processor(job, 'tok')).rejects.toBe(failure);
+    expect(job.moveToDelayed).not.toHaveBeenCalled();
+    expect(invokeFields()).toEqual([]);
+  });
+
+  it('propagates other wait errors without delaying the job', async () => {
+    const failure = new Error('unexpected wait failure');
+    const wait = vi.spyOn(runners, 'whileTaskRunnersBusy').mockRejectedValueOnce(failure);
+    const job = { ...invokeJob, moveToDelayed: vi.fn() };
+    try {
+      await expect(processor(job, 'tok')).rejects.toBe(failure);
+      expect(job.moveToDelayed).not.toHaveBeenCalled();
+      expect(findInvocation).not.toHaveBeenCalled();
+      expect(invokeFields()).toEqual([]);
+    } finally {
+      wait.mockRestore();
+    }
   });
 });
 

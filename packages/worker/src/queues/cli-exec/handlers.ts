@@ -152,7 +152,8 @@ import {
   syncRefreshedAuthToUserVolumes,
 } from '../../sandbox/task-auth-volume.js';
 import { prepareLoginVolumes } from '../../sandbox/login-destinations.js';
-import { whileTaskRunnersBusy } from '../../sandbox/runner-activity.js';
+import { owedDatabaseRestore } from '../../repo/database-restore.js';
+import { RunnerWaitError, whileTaskRunnersBusy } from '../../sandbox/runner-activity.js';
 import { codeLine } from '../../step-engine/markdown-literal.js';
 import { heldInvocationIds, whileInvocationHeld } from '../cli-invocation-jobs.js';
 
@@ -250,19 +251,35 @@ async function writeLoginHint(
   });
 }
 
+// Only a job deferred at the runner fence needs to recheck the restore on redelivery.
+type InvocationPayload = CliExecJobPayload & { waitedForRunner?: boolean };
+
 export async function handleCliExecJob(
   db: Database,
-  payload: CliExecJobPayload,
+  payload: InvocationPayload,
   deps: CliExecDeps = defaultDeps,
-  budgetJob?: BudgetJob,
+  pickup?: BudgetJob & { deferForRunner?: () => Promise<never> },
 ): Promise<ExecutionOutcome | void> {
   const house: { scoring?: Promise<void> } = {};
+  let entered = false;
   try {
     return await whileInvocationHeld(payload.invocationId, () =>
-      whileTaskRunnersBusy(payload.taskId, () =>
-        runCliExecJob(db, payload, deps, house, budgetJob),
-      ),
+      whileTaskRunnersBusy(payload.taskId, async () => {
+        // The fence ends even on failure. Check the durable obligation while both runners
+        // count as busy, including after a worker restart.
+        if (
+          payload.waitedForRunner &&
+          (await owedDatabaseRestore(db, payload.taskId)) !== undefined
+        )
+          throw new RunnerWaitError('Runner database restore is still pending.');
+        entered = true;
+        return runCliExecJob(db, payload, deps, house, pickup);
+      }),
     );
+  } catch (err) {
+    // A failure from inside the run must never requeue an invocation that already started.
+    if (entered || !(err instanceof RunnerWaitError) || !pickup?.deferForRunner) throw err;
+    return await pickup.deferForRunner();
   } finally {
     // Every invocation can be the last holder of task scratch, including a scan or a
     // finalized redelivery. Keep this outside the run's error handler: cleanup cannot
@@ -1818,6 +1835,22 @@ export function compareJobIds(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+async function deferRunnerInvocation(
+  job: Job<CliExecQueuePayload>,
+  payload: InvocationPayload,
+  token: string,
+): Promise<never> {
+  // Persist the marker before the first move. A refused write must not admit the CLI.
+  const marked = { ...payload, waitedForRunner: true };
+  await deferJob(
+    job,
+    PAUSE_DEFER_MS,
+    token,
+    payload.waitedForRunner ? undefined : () => job.updateData(marked),
+  );
+  throw new DelayedError();
+}
+
 async function enforcePauseGate(
   db: Database,
   payload: CliExecJobPayload,
@@ -1964,7 +1997,7 @@ export async function startCliExecWorker(
     safeProcessor(async (job: Job<CliExecQueuePayload>, token?: string) => {
       const db = getDb();
       if (job.name === CLI_EXEC_JOB_NAMES.INVOKE) {
-        const payload = job.data as CliExecJobPayload;
+        const payload = job.data as InvocationPayload;
         // Agent-pool cap: the worker runs LIGHT_JOB_LANE wider than the pool so a sign-in is
         // never stuck behind agents, and this is what still holds AGENTS to the pool size.
         // First, with no await before it: BullMQ activates in priority order, so the slots are
@@ -1983,7 +2016,11 @@ export async function startCliExecWorker(
           // release by finishing. Last of the three because it is the only one that reads docker.
           // Throws DelayedError on defer; no-op when this task holds a runner or none does.
           await enforceRuntimeHolderReserve(db, payload, job, token);
-          await handleCliExecJob(db, payload, deps, { job, token });
+          await handleCliExecJob(db, payload, deps, {
+            job,
+            token,
+            deferForRunner: token ? () => deferRunnerInvocation(job, payload, token) : undefined,
+          });
         } finally {
           await slot?.release();
         }
