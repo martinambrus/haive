@@ -1,3 +1,4 @@
+import { redactCredentialText } from '@haive/shared/credential-scan';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
@@ -5,14 +6,21 @@ import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { RetryableParseError, TaskCancelledError } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
+import { usesAppRunner } from './_app-runner-tool.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
 import { parseJsonLoose } from '../_fenced-json.js';
 import {
+  appRunnerHandleForTask,
   ensureAppRunnerStarted,
   installInRunner,
   launchAppInRunner,
   withAppRunnerTurn,
 } from '../../../sandbox/app-runner.js';
+import {
+  appLaunchFailure,
+  scrubAppOutput,
+  scrubBootOutput,
+} from '../../../sandbox/boot-failure.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 
 const HOST_EXEC_DISABLED =
@@ -21,7 +29,7 @@ const HOST_EXEC_DISABLED =
 const DOCKER_COMPOSE_NOT_BOOTABLE =
   'Docker Compose projects cannot be booted: Haive runs a project only inside its app-runner (one process) or DDEV.';
 
-type ContainerTool = 'ddev' | 'docker-compose' | 'none';
+type ContainerTool = 'ddev' | 'docker-compose' | 'docker' | 'none';
 
 const hostExecReason = (containerTool: ContainerTool): string =>
   containerTool === 'docker-compose' ? DOCKER_COMPOSE_NOT_BOOTABLE : HOST_EXEC_DISABLED;
@@ -188,7 +196,7 @@ function guessPort(
   scripts: Record<string, string>,
   fw: FrameworkFiles,
 ): number {
-  if (containerTool === 'none' && devScript && scripts[devScript]) {
+  if (usesAppRunner(containerTool) && devScript && scripts[devScript]) {
     const s = scripts[devScript];
     const m = s.match(/(?:--port[=\s]+|(?:^|\s)-p[=\s]+|PORT[=\s]+)(\d{2,5})/);
     if (m?.[1]) return Number(m[1]);
@@ -242,8 +250,8 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
     const containerTool = (deps.containerTool as string) ?? 'none';
     // DDEV is owned by the dedicated nested-Docker env step (01c-ddev-env).
     if (containerTool === 'ddev') return false;
-    if (containerTool !== 'none') return true;
-    // none: run when the app is actually runnable — a dev script, a recognized
+    if (!usesAppRunner(containerTool)) return true;
+    // Run when the app is actually runnable — a dev script, a recognized
     // framework entrypoint, or (for a browser-testing project with a built env
     // image) so the LLM/form can determine how to run it in the app-runner. A
     // project with none of these has nothing to boot, so the step skips.
@@ -272,19 +280,21 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
     const suggestedPort = guessPort(containerTool, devScript, scripts, fw);
     const suggestedInstallCommand = buildInstallCommand(pm, fw, hasPackageJson);
 
-    // Containerized path: a single-process (none) project with a ready env image
-    // and a resolvable repo subpath runs inside its per-task app-runner.
-    const ws =
-      containerTool === 'none'
-        ? await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath)
-        : null;
+    // A single-process project needs both the task's ready image and its workspace.
+    const ws = usesAppRunner(containerTool)
+      ? await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath)
+      : null;
     const repoSubpath = ws?.repoSubpath ?? null;
-    const containerized = containerTool === 'none' && !!envImageTag && !!repoSubpath;
+    const containerized = !!envImageTag && !!repoSubpath;
 
     const suggestedBootCommand = containerized
       ? buildSuggestedCommand(pm, devScript, fw, suggestedPort)
       : '';
     const skip = !containerized;
+    const skipReason =
+      usesAppRunner(containerTool) && envImageTag && !repoSubpath
+        ? 'The app-runner cannot find this task’s repository. Check the repository and retry App boot.'
+        : hostExecReason(containerTool);
 
     return {
       workspacePath: workspace,
@@ -299,7 +309,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
       envImageTag,
       repoSubpath,
       skip,
-      skipReason: skip ? hostExecReason(containerTool) : null,
+      skipReason: skip ? skipReason : null,
     };
   },
 
@@ -399,7 +409,6 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
     return {
       title: 'App boot',
       description: [
-        `Workspace: ${detected.workspacePath}`,
         `Container tool: ${detected.containerTool}`,
         `Package manager: ${detected.packageManager}`,
         detected.hasDevScript ? `Dev script: ${detected.devScriptName}` : null,
@@ -481,7 +490,11 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
       // failure records booted:false rather than failing the whole task.
       try {
         ctx.logger.info(
-          { bootCommand, port, repoSubpath: detected.repoSubpath },
+          {
+            bootCommand: redactCredentialText(bootCommand),
+            port,
+            repoSubpath: scrubBootOutput(detected.repoSubpath),
+          },
           'launching app in per-task app-runner',
         );
         await ctx.emitProgress('Starting the app-runner container…');
@@ -501,10 +514,10 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           if (installCommand) {
             await ctx.emitProgress('Installing dependencies…');
             const ins = await installInRunner(handle, installCommand);
-            installOut = ins.output.slice(-1500);
+            installOut = scrubAppOutput(ins.output).slice(-1500);
             if (ins.exitCode !== 0) {
               ctx.logger.warn(
-                { installCommand, exitCode: ins.exitCode },
+                { installCommand: redactCredentialText(installCommand), exitCode: ins.exitCode },
                 'dependency install failed',
               );
             }
@@ -529,14 +542,15 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           runtimeContainer: handle.container,
           port,
           installCommand,
-          output: [installOut && `install:\n${installOut}`, `app log:\n${logTail}`]
+          output: [installOut && `install:\n${installOut}`, `app log:\n${scrubAppOutput(logTail)}`]
             .filter(Boolean)
             .join('\n\n'),
         };
       } catch (err) {
         if (err instanceof TaskCancelledError) throw err;
         if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
-        const message = err instanceof Error ? err.message : String(err);
+        const { projectDir } = appRunnerHandleForTask(ctx.taskId, detected.repoSubpath);
+        const message = appLaunchFailure(err, projectDir);
         ctx.logger.warn({ err: message }, 'app-runner launch failed');
         return {
           booted: false,
@@ -553,7 +567,10 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
     }
 
     // --- Legacy host path (docker-compose, or none without an env image). ----
-    ctx.logger.warn({ bootCommand }, 'app boot refused: host execution is disabled');
+    ctx.logger.warn(
+      { bootCommand: redactCredentialText(bootCommand) },
+      'app boot refused: host execution is disabled',
+    );
     return {
       booted: false,
       skipped: false,

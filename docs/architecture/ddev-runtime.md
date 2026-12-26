@@ -33,7 +33,7 @@ answer, not a slow one: BullMQ hands the api a failed job and an expired wait on
 strings, so the worker completes the job with `bootFailure` (as the rebuild does with
 `rebuildFailure`) and `access-urls`, `db-access` and `open-mailpit` answer
 `unavailable: 'boot-failed'` with a short reason, one line with no absolute path or credential: a `bootSummary` the thrower chose
-(DDEV's last line or a pre-flight guard's cause and short fix), else an exec error's
+(DDEV's project-relative file and parser cause or last line, followed by any warm-start advice, or a pre-flight guard's cause and short fix, reserving room for the hint within 123 UTF-8 bytes for VNC or 200 for HTTP-only jobs), else an exec error's
 stderr, never its command line, else the message. An
 error that says "not now" (a checkout that is not ready, the config store or Redis being down, a
 `retryable` runner probe, a DDEV lock an earlier operation still holds, a database error, a Stop)
@@ -393,8 +393,8 @@ this guard applies to generated scalar interpolation.
 Repository scans drop non-token runtime/database versions before form defaults while retaining
 the language and database kind, except that Node constraints with a numeric leading dotted
 component retain that major, which a generated DDEV config now writes as `nodejs_version`. The onboarding merge trims first and ignores blank values,
-then applies token checks. Reused runtime/database answers containing non-tokens are blanked so
-form validation uses the current detected defaults. Declaration still checks submitted database
+then applies token checks. Reused non-token runtime versions are blanked for form validation.
+A stale database pin takes the detected version before validation. Declaration still checks submitted database
 and browser pins, including both raw browser picker fields, before any template write. Stored
 unsafe interpolated scalars stop DDEV rendering with the field and a bounded JSON-quoted preview;
 Unicode controls and invisible/bidi characters are escaped as `\uXXXX`. Correct the declared

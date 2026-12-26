@@ -387,6 +387,7 @@ export interface DeclareDepsDetect {
    *  .htaccess is found (honors Apache rewrite/SAPI behavior), else nginx-fpm. */
   webserver: WebserverType;
   ddevProjectName: string | null;
+  needsDdevConfig?: boolean;
   database: { kind: DatabaseKind; version: string | null };
   suggestedLsp: LspKey[];
   /** Whether the selected CLI can use Haive's LSP integration. */
@@ -491,6 +492,13 @@ const VERSION_FIELDS: {
       'Installed from a prebuilt interpreter when one exists for this version. Leave empty to take whatever the base image ships. A two-part version (3.1) resolves to the newest patch on that line.',
   },
 ];
+
+// 01c boots the worktree once one exists. Recheck at apply in case it changed
+// while the form was open or this task has an older persisted form.
+async function needsDdevConfig(ctx: StepContext): Promise<boolean> {
+  const workspace = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
+  return workspace !== null && !(await hasDdevConfig(workspace));
+}
 
 export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply> = {
   metadata: {
@@ -689,6 +697,7 @@ export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply
       });
       if (decision.ok) result.legacyLspReplaceable = true;
     }
+    result.needsDdevConfig = await needsDdevConfig(ctx);
     result.repositoryId = repositoryId;
     result.cliSupportsLsp = cliSupportsLsp;
     result.lspVersionByOption = lspVersionByOption;
@@ -793,6 +802,12 @@ export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply
         type: 'text',
         id: 'databaseVersion',
         label: 'Database version',
+        requiredWhen: detected.needsDdevConfig
+          ? [
+              { field: 'containerTool', equals: 'ddev' },
+              { field: 'databaseKind', in: [...DDEV_DB_TYPES] },
+            ]
+          : undefined,
         default: detected.database.version ?? '',
         placeholder: 'e.g. 15 or 10.11',
       },
@@ -956,14 +971,12 @@ export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply
     if (
       values.containerTool === 'ddev' &&
       DDEV_DB_TYPES.has(values.databaseKind) &&
-      !values.databaseVersion?.trim()
+      !values.databaseVersion?.trim() &&
+      (await needsDdevConfig(ctx))
     ) {
-      // The workspace 01c-ddev-env boots and generates a config for: the worktree once one exists.
-      const ddevWorkspace = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
-      if (ddevWorkspace !== null && !(await hasDdevConfig(ddevWorkspace)))
-        throw new Error(
-          `Database version (databaseVersion; edit the declared dependencies) is blank: DDEV needs a version for ${values.databaseKind} when Haive writes the DDEV config`,
-        );
+      throw new Error(
+        `Database version (databaseVersion; edit the declared dependencies) is blank: DDEV needs a version for ${values.databaseKind} when Haive writes the DDEV config`,
+      );
     }
 
     if (values.databaseVersion)
@@ -1316,7 +1329,7 @@ export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply
  *  Only a reused 'none' — the "nothing found" sentinel of either select — is
  *  refreshed from this task's detection. A tool or database kind the user picked
  *  is never overwritten, including when it has since disappeared from the repo.
- *  Non-token versions from older answers are blanked to take safe form defaults.
+ *  Non-token versions from older answers take safe form defaults.
  *  Manual mode never reaches here (reuse is auto-continue-gated) and already shows
  *  the freshly detected values as its form defaults. */
 export function reconcileStaleDeps(
@@ -1324,12 +1337,14 @@ export function reconcileStaleDeps(
   reused: DeclareDepsFormValues,
 ): DeclareDepsFormValues {
   const patch: Partial<DeclareDepsFormValues> = {};
-  // Old answers can carry manifest constraints or Compose substitutions. Blanking
-  // them lets form validation supply this detection's safe defaults before apply.
+  // Blanking old manifest constraints lets validation supply safe runtime defaults.
   for (const { id } of VERSION_FIELDS) {
     if (reused[id] && !isVersionToken(reused[id])) patch[id] = '';
   }
-  if (reused.databaseVersion && !isVersionToken(reused.databaseVersion)) patch.databaseVersion = '';
+  // DDEV checks the raw field before defaulting, so replace a stale Compose pin here.
+  if (reused.databaseVersion && !isVersionToken(reused.databaseVersion)) {
+    patch.databaseVersion = detected.database.version ?? '';
+  }
 
   if (reused.containerTool === 'none' && detected.containerTool !== 'none') {
     patch.containerTool = detected.containerTool;

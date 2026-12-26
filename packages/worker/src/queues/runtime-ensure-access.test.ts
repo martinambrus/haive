@@ -8,6 +8,8 @@ import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 const h = vi.hoisted(() => ({
   ensure: vi.fn(),
   warn: vi.fn(),
+  children: [] as unknown[][],
+  bootWarn: vi.fn(),
   ddevDesktop: vi.fn(),
   ddevUrls: vi.fn(),
   ddevExec: vi.fn(),
@@ -30,7 +32,19 @@ vi.mock('../redis.js', () => ({ getBullRedis: () => ({}) }));
 vi.mock('./safe-processor.js', () => ({ safeProcessor: (fn: unknown) => fn }));
 vi.mock('@haive/shared', async (original) => ({
   ...(await original<typeof import('@haive/shared')>()),
-  logger: { child: () => ({ error: vi.fn(), info: vi.fn(), warn: h.warn, debug: vi.fn() }) },
+  logger: {
+    child: (...args: unknown[]) => {
+      h.children.push(args);
+      // The failed-boot logger is the one built with a serializer.
+      const warn = (args[1] as { serializers?: unknown } | undefined)?.serializers
+        ? (...a: unknown[]) => {
+            h.bootWarn(...a);
+            return h.warn(...a);
+          }
+        : h.warn;
+      return { error: vi.fn(), info: vi.fn(), warn, debug: vi.fn() };
+    },
+  },
 }));
 vi.mock('../db.js', () => ({
   getDb: () => ({
@@ -64,6 +78,7 @@ import {
   startRuntimeEnsureWorker,
 } from './runtime-ensure-queue.js';
 import { findDdevHealthcheckBreakage } from '../sandbox/ddev-healthcheck-guard.js';
+import { ACCESS_FAILURE_REASON_MAX, serializeBootError } from '../sandbox/boot-failure.js';
 import { findDdevNginxIncludeCollisions } from '../sandbox/ddev-nginx-include-guard.js';
 import { findDdevEntrypointBreakage } from '../sandbox/ddev-entrypoint-guard.js';
 import { ddevGuardFailure, findDdevBuildBreakage } from '../sandbox/ddev-build-guard.js';
@@ -174,9 +189,9 @@ describe('an app that fails to boot', () => {
     mode: 'none',
     bootFailure: { message },
   });
-  const reason = async (err: unknown) => {
+  const reason = async (err: unknown, needsDesktop = false) => {
     h.ensure.mockRejectedValue(err);
-    return (await ensureRuntimeForTask('task')).bootFailure!.message;
+    return (await ensureRuntimeForTask('task', { needsDesktop })).bootFailure!.message;
   };
 
   it('is a finished result with the reason, and is logged', async () => {
@@ -188,6 +203,51 @@ describe('an app that fails to boot', () => {
     );
     expect(h.warn).toHaveBeenCalledWith(
       { taskId: 'task', err },
+      'runtime-ensure: the app failed to boot',
+    );
+  });
+
+  it('logs the whole error, paths included, without raw command arguments or credentials', () => {
+    const cmd = 'docker run -e A=b image';
+    const err = Object.assign(new Error('Command failed: ' + cmd), {
+      cmd,
+      stdout: 'migrated /var/www/html/app',
+      stderr: 'first\nlater /host/private\npostgres://admin:secret@db/app',
+    });
+    const logged = serializeBootError(err) as Record<string, unknown>;
+    expect(logged.stack).toContain('Error: Command failed: [command]\n');
+    // The frame still names the file that threw.
+    expect(logged.stack).toContain('runtime-ensure-access.test.ts');
+    expect(logged.stderr).toBe('first\nlater /host/private\ncontent withheld by secret policy.');
+    expect(logged.stdout).toBe('migrated /var/www/html/app');
+    expect(logged.cmd).toBe('[command]');
+    expect(JSON.stringify(logged)).not.toContain(cmd);
+  });
+
+  it('withholds a spawn argument list and a colour-wrapped credential', () => {
+    const secret = 'DB_PASSWORD=' + randomBytes(18).toString('base64url');
+    const err = Object.assign(new Error('spawn docker ENOENT'), {
+      spawnargs: ['run', '-e', secret, 'img'],
+      stderr: `\u001b[31m${secret}\u001b[0m`,
+    });
+    const logged = serializeBootError(err) as Record<string, unknown>;
+    expect(logged.spawnargs).toBe('[command]');
+    expect(JSON.stringify(logged)).not.toContain(secret);
+  });
+
+  it('logs a failed boot through the serializer above', async () => {
+    expect(
+      h.children.some(
+        ([, options]) =>
+          (options as { serializers?: { err?: unknown } } | undefined)?.serializers?.err ===
+          serializeBootError,
+      ),
+    ).toBe(true);
+    h.bootWarn.mockClear();
+    h.ensure.mockRejectedValue(new Error('the dev server exited with code 1'));
+    await ensureRuntimeForTask('task');
+    expect(h.bootWarn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: 'task' }),
       'runtime-ensure: the app failed to boot',
     );
   });
@@ -265,7 +325,12 @@ describe('an app that fails to boot', () => {
       expect(message).toContain(`.ddev/${name} at line 14, column 143`);
       expect(message).toContain('Nested mappings are not allowed in compact mappings');
       expect(message).toContain('Wrap the whole command in double quotes.');
-      expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+      expect(Buffer.byteLength(message)).toBeLessThanOrEqual(ACCESS_FAILURE_REASON_MAX);
+
+      const vnc = await reason(ddevGuardFailure(finding), true);
+      expect(vnc).toContain(' at line 14, column 143: ');
+      expect(vnc).toContain('Wrap the whole command in double quotes.');
+      expect(Buffer.byteLength(vnc)).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
     },
   );
 
@@ -279,22 +344,22 @@ describe('an app that fails to boot', () => {
     const name = 'docker-compose.redis.yaml';
     const finding = findDdevYamlBreakage([{ name, content }])!;
     expect(finding.problem).toContain(cause);
-    const message = bootFailureReason(ddevGuardFailure(finding));
+    const message = bootFailureReason(ddevGuardFailure(finding), ACCESS_FAILURE_REASON_MAX);
     expect(message).toContain(`.ddev/${name} at line`);
     expect(message).toContain(cause.slice(0, 30));
     expect(message).toContain('Wrap the whole command in double quotes.');
-    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(ACCESS_FAILURE_REASON_MAX);
   });
 
   it('keeps the location and fix when both file and cause are oversized', () => {
     const name = `config.${'long-'.repeat(30)}local.yaml`;
     const content = `a: |${'r'.repeat(160)}\n  x`;
     const finding = findDdevYamlBreakage([{ name, content }])!;
-    const message = bootFailureReason(ddevGuardFailure(finding));
+    const message = bootFailureReason(ddevGuardFailure(finding), ACCESS_FAILURE_REASON_MAX);
     expect(message).toContain('.ddev/config.');
     expect(message).toContain(' at line 1, column 5: Block scalar');
     expect(message).toContain('Wrap the whole command in double quotes.');
-    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(ACCESS_FAILURE_REASON_MAX);
   });
 
   it('still keeps the fix when a YAML file name alone would crowd it out', async () => {
@@ -304,7 +369,7 @@ describe('an app that fails to boot', () => {
     expect(message).toContain('.ddev/config.');
     expect(message).toContain('line 1');
     expect(message).toContain('Wrap the whole command in double quotes.');
-    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(ACCESS_FAILURE_REASON_MAX);
   });
 
   it.each([
@@ -318,7 +383,7 @@ describe('an app that fails to boot', () => {
     expect(message).toContain(`.ddev/web-entrypoint.d/${name} at line 2`);
     expect(message).toContain(cause);
     expect(message).toContain(hint);
-    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(ACCESS_FAILURE_REASON_MAX);
   });
 
   it.each([
@@ -330,10 +395,10 @@ describe('an app that fails to boot', () => {
       webserverType: `${family}-fpm`,
       confs: [{ name, content: 'custom' }],
     })!;
-    const message = bootFailureReason(ddevGuardFailure(finding));
+    const message = bootFailureReason(ddevGuardFailure(finding), ACCESS_FAILURE_REASON_MAX);
     expect(message).toContain(`Move custom rules to .ddev/${family}/<project>.conf`);
     expect(message).toContain(`Delete .ddev/${dir}/${name} so DDEV regenerates it.`);
-    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(ACCESS_FAILURE_REASON_MAX);
   });
 
   it.each([
@@ -354,9 +419,9 @@ describe('an app that fails to boot', () => {
       'Declare each nginx location only once.',
     ],
   ] as const)('keeps the other DDEV guard hints whole: %s', (finding, hint) => {
-    const message = bootFailureReason(ddevGuardFailure(finding!));
+    const message = bootFailureReason(ddevGuardFailure(finding!), ACCESS_FAILURE_REASON_MAX);
     expect(message).toContain(hint);
-    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(ACCESS_FAILURE_REASON_MAX);
   });
 
   it('keeps the fix when shortening a long parser cause after scrubbing', () => {
@@ -370,18 +435,25 @@ describe('an app that fails to boot', () => {
         hint: 'Quote it.',
       },
     });
-    expect(bootFailureReason(err, 39)).toBe('x.yaml at line 2: bad [path]… Quote it.');
+    expect(bootFailureReason(err, 41)).toBe('x.yaml at line 2: bad [path]… Quote it.');
   });
 
   it('caps a very long line at its limit, the ellipsis included', () => {
     const message = bootFailureReason(new Error('boot '.repeat(10)), 12);
 
-    expect(message).toHaveLength(12);
+    expect(Buffer.byteLength(message)).toBe(12);
     expect(message.endsWith('\u2026')).toBe(true);
   });
 
-  it('shows at most 200 characters by default', () => {
-    expect(BOOT_FAILURE_REASON_MAX).toBe(200);
+  it('fits a VNC close and keeps the longer reason for the access panels', async () => {
+    expect(BOOT_FAILURE_REASON_MAX).toBe(123);
+    expect(ACCESS_FAILURE_REASON_MAX).toBe(200);
+    const hint = 'Runner & DB kept. Rebuild DDEV starts over.';
+    const err = Object.assign(new Error('é'.repeat(75) + '. ' + hint), { bootHint: hint });
+    expect(await reason(err)).toBe(err.message);
+    const vnc = await reason(err, true);
+    expect(vnc).toBe('é'.repeat(38) + '… ' + hint);
+    expect(Buffer.byteLength(vnc)).toBe(123);
   });
 
   it('has a reason even when the error says nothing', async () => {

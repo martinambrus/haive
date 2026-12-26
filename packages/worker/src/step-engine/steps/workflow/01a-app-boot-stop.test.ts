@@ -69,6 +69,24 @@ describe('01a-app-boot app-runner launch', () => {
       (e: unknown) => e,
     );
 
+  it('keeps routes and container paths in sanitized install and app logs', async () => {
+    m.ensureAppRunnerStarted.mockResolvedValue({ container: 'c', projectDir: '/repos/u/r' });
+    m.installInRunner.mockResolvedValue({
+      exitCode: 0,
+      output: '\u001b[33minstalled in /usr/local/lib\u001b[0m\npostgres://admin:secret@db/app',
+    });
+    m.launchAppInRunner.mockResolvedValue({
+      healthy: false,
+      logTail:
+        "GET /api/users 200\nCannot find module '/usr/local/lib/app.js'\nfrom /host-fs/private",
+    });
+    const res = await appBootStep.apply(stoppable(stop.signal), installing);
+    expect(res.output).toBe(
+      'install:\ninstalled in /usr/local/lib\ncontent withheld by secret policy.\n\n' +
+        "app log:\nGET /api/users 200\nCannot find module '/usr/local/lib/app.js'\nfrom [path]",
+    );
+  });
+
   it('launches nothing after a Stop during the install', async () => {
     const stop = new AbortController();
     m.ensureAppRunnerStarted.mockResolvedValue({ container: 'c-install', projectDir: '/p' });
@@ -116,6 +134,55 @@ describe('01a-app-boot app-runner launch', () => {
     });
   });
 
+  it('shows only the app-runner project file and scrubbed stderr on launch failure', async () => {
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(
+      Object.assign(new Error('Command failed: docker run ...'), {
+        cmd: 'docker run ...',
+        stderr: 'open file:///repos/u/r/src/main.ts:7 from /host/private',
+      }),
+    );
+    const res = await appBootStep.apply(ctx, args);
+    expect(res.output).toBe('app-runner launch failed: open src/main.ts:7 from [path]');
+  });
+
+  it('keeps multiline launch diagnostics beyond the panel summary up to the step limit', async () => {
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(
+      Object.assign(new Error('Command failed: docker run ...'), {
+        cmd: 'docker run ...',
+        bootSummary: 'daemon error',
+        stderr:
+          'daemon error\nopen /host/private\npostgres://admin:secret@db/app\n' + 'x'.repeat(2001),
+      }),
+    );
+    const res = await appBootStep.apply(ctx, args);
+    expect(res.output).toBe(
+      'app-runner launch failed: daemon error\nopen [path]\ncontent withheld by secret policy.\n'.padEnd(
+        2000,
+        'x',
+      ),
+    );
+  });
+
+  it('keeps the exec diagnosis without stderr and omits the echoed command', async () => {
+    const cmd = 'docker run -e A=b image';
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(
+      Object.assign(new Error('spawn docker ETIMEDOUT\ncheck /host/private'), { cmd, stderr: '' }),
+    );
+    const res = await appBootStep.apply(ctx, args);
+    expect(res.output).toBe('app-runner launch failed: spawn docker ETIMEDOUT\ncheck [path]');
+  });
+
+  it('uses the fallback when the exec error only echoes its command', async () => {
+    const cmd = 'docker run -e A=b image';
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(
+      Object.assign(new Error(`Command failed: ${cmd}\n`), { cmd, stderr: '' }),
+    );
+    const res = await appBootStep.apply(ctx, args);
+    expect(res.output).toBe(
+      'app-runner launch failed: A command failed or timed out without saying why.',
+    );
+  });
+
   it('still records any other launch failure as booted:false', async () => {
     m.ensureAppRunnerStarted.mockRejectedValueOnce(new Error('docker unavailable'));
 
@@ -125,5 +192,21 @@ describe('01a-app-boot app-runner launch', () => {
       booted: false,
       output: 'app-runner launch failed: docker unavailable',
     });
+  });
+
+  it('logs the launch recipe and failed install for operators', async () => {
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    m.ensureAppRunnerStarted.mockResolvedValue({ container: 'c', projectDir: '/repos/u/r' });
+    m.installInRunner.mockResolvedValue({ exitCode: 1, output: '' });
+    m.launchAppInRunner.mockResolvedValue({ healthy: true, logTail: '' });
+    await appBootStep.apply({ ...(stoppable(stop.signal) as object), logger } as never, installing);
+    expect(logger.info).toHaveBeenCalledWith(
+      { bootCommand: 'npm run dev', port: 3000, repoSubpath: 'u/r' },
+      'launching app in per-task app-runner',
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      { installCommand: 'npm ci', exitCode: 1 },
+      'dependency install failed',
+    );
   });
 });

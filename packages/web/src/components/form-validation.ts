@@ -1,4 +1,5 @@
 import type { FormField, FormSchema } from '@haive/shared';
+import { isFieldRequired } from '@haive/shared/schemas';
 import { isFieldVisible } from './form-visibility';
 
 export type FormValues = Record<string, unknown>;
@@ -23,7 +24,7 @@ function checkFields(fields: readonly FormField[], values: FormValues): string |
       }
       continue;
     }
-    if (!field.required) continue;
+    if (!isFieldRequired(field, values)) continue;
     const value = values[field.id];
     switch (field.type) {
       case 'checkbox':

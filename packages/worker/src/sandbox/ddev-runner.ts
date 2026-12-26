@@ -4,6 +4,7 @@ import {
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
+import { scrubBootOutput } from './boot-failure.js';
 import { requireRunnerPresence, RunnerProbeError } from './runner-probe.js';
 import { execFile, spawn } from 'node:child_process';
 import { readFile, type FileHandle } from 'node:fs/promises';
@@ -26,7 +27,6 @@ import {
   imageRepo,
   logger,
   installLabel,
-  stripAnsi,
   taskHostPort,
   type TaskAccessEndpoint,
   type DdevRebuildRefusal,
@@ -2551,8 +2551,9 @@ async function ensureDdevStartedInner(
           `ddev start failed (runner ${existing.container} and its database kept; use Rebuild DDEV in the task action menu to rebuild from the last database snapshot, if one exists, losing every change made since)`,
           warm.output,
         ),
-        'ddev start failed, runner and database kept (Rebuild DDEV starts over)',
+        existing.projectDir,
         warm.output,
+        'Runner & DB kept. Rebuild DDEV starts over.',
       );
     }
     case 'cold-boot':
@@ -2595,13 +2596,16 @@ async function ensureDdevStartedInner(
       // A cold first boot builds the project's custom web image, so container
       // readiness can land right at DDEV's default 120s timeout and fail
       // transiently. The images are built now, so one retry usually clears it.
-      log.warn({ taskId, output: start.output.slice(-800) }, 'ddev start failed; retrying once');
+      log.warn(
+        { taskId, output: scrubBootOutput(start.output, handle.projectDir).slice(-800) },
+        'ddev start failed; retrying once',
+      );
       start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
       scope.throwIfAborted();
     }
     if (start.exitCode !== 0) {
       const message = await ddevFailureMessage(handle, 'ddev start failed', start.output);
-      throw ddevStartError(message, 'ddev start failed', start.output);
+      throw ddevStartError(message, handle.projectDir, start.output);
     }
     // The prior runner (and its nested DB) is gone — destroyed by the worker-boot
     // reaper, a daemon/host restart, or task time elapsed — so the freshly-started
@@ -2615,16 +2619,36 @@ async function ensureDdevStartedInner(
   }
 }
 
-/** A `ddev start` that returned non-zero. Its message starts with an arbitrary line of DDEV's
- *  output tail, so the access panels show `bootSummary` instead: DDEV's last line, its cause. */
-function ddevStartError(message: string, summary: string, output: string): Error {
-  const last = stripAnsi(output)
+/** Keep the full error for the fix loop. HTTP-only panels have 200 bytes, and the
+ *  VNC close frame only 123 bytes, so put the file and cause first. */
+function ddevStartError(
+  message: string,
+  projectDir: string,
+  output: string,
+  bootHint?: string,
+): Error {
+  const lines = scrubBootOutput(output, projectDir)
     .split(/[\r\n]+/)
     .map((line) => line.trim())
-    .filter(Boolean)
-    .at(-1);
+    .filter(Boolean);
+  let cause = lines.at(-1) ?? 'ddev start failed';
+  // DDEV names the file before its generic syntax-error explanation. go-yaml can
+  // put the actual diagnosis on the following line.
+  const unreadable = ' exists but cannot be read';
+  const failed = lines.findLastIndex((line) => line.includes(unreadable));
+  if (failed >= 0) {
+    const line = lines[failed]!;
+    const start = line.indexOf(unreadable);
+    const location = line.slice(line.lastIndexOf(' ', start - 1) + 1, start);
+    const detail = line.slice(start + unreadable.length);
+    const diagnosis = [detail, ...lines.slice(failed + 1)].join(' ').trim();
+    const parser = diagnosis.search(/\b(?:line \d+:|go-yaml )/);
+    const reason = parser >= 0 ? diagnosis.slice(parser) : diagnosis.replace(/^[.: ]+/, '');
+    if (location && reason) cause = `${location}: ${reason}`;
+  }
   return Object.assign(new Error(message), {
-    bootSummary: last ? `${summary}: ${last}` : summary,
+    bootSummary: bootHint ? `${cause}. ${bootHint}` : cause,
+    bootHint,
   });
 }
 

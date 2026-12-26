@@ -1,4 +1,9 @@
-import { isFieldVisible, type FormField, type FormSchema } from '../schemas/form.js';
+import {
+  isFieldRequired,
+  isFieldVisible,
+  type FormField,
+  type FormSchema,
+} from '../schemas/form.js';
 
 export interface FormValidationSuccess {
   success: true;
@@ -10,6 +15,8 @@ export interface FormValidationFailure {
   issues: string[];
 }
 
+type TextField = Extract<FormField, { type: 'text' }>;
+
 export function validateFormValues(
   schema: FormSchema,
   values: unknown,
@@ -20,8 +27,19 @@ export function validateFormValues(
   const input = values as Record<string, unknown>;
   const issues: string[] = [];
   const data: Record<string, unknown> = {};
+  const conditional: TextField[] = [];
   for (const field of schema.fields) {
-    processField(field, input, data, issues);
+    processField(field, input, data, issues, conditional);
+  }
+  // A sparse answer can take a select's default. Check after coercion, independent
+  // of field order, but don't silently restore text the person explicitly cleared.
+  for (const field of conditional) {
+    const value = input[field.id] === undefined ? data[field.id] : input[field.id];
+    if (
+      isFieldRequired(field, data) &&
+      (value == null || (typeof value === 'string' && !value.trim()))
+    )
+      issues.push(`${field.label} is required`);
   }
   if (issues.length > 0) return { success: false, issues };
   return { success: true, data };
@@ -32,11 +50,12 @@ function processField(
   input: Record<string, unknown>,
   data: Record<string, unknown>,
   issues: string[],
+  conditional: TextField[],
 ): void {
   if (field.type === 'accordion') {
     for (const item of field.items) {
       for (const leaf of item.fields) {
-        processField(leaf, input, data, issues);
+        processField(leaf, input, data, issues, conditional);
       }
     }
     return;
@@ -50,6 +69,7 @@ function processField(
   // accepts an exact key set (translator tr-review) refused every submission.
   if (field.type === 'note' || field.type === 'global-kb-status') return;
   const visible = isFieldVisible(field, input);
+  if (visible && field.type === 'text' && field.requiredWhen) conditional.push(field);
   const raw = input[field.id];
   const coerced = coerceField(field, raw, issues, visible);
   if (coerced !== undefined) data[field.id] = coerced;
