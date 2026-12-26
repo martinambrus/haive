@@ -1639,7 +1639,7 @@ status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 afte
 
 ### T989 · FNF[codex-test-message] · Codex Test message and URL masking edge cases left by PR 1770
 
-status: open · filed: 2026-12-26T11:05Z by TASKS_02@ACTIVIT21 · found: T985 reviews (PR 1770) · kind: fix bundle · priority: P4
+status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 after PR 1770 merged (all eight are minor: items 1-5 shape the Test error or URL mask only for output codex and gateways have not been seen to produce, and item 4 over-masks rather than leaks; items 6-8 are PRE-EXISTING wording; owner rule 2026-11-14; resume on a user report of a wrong or unmasked Test message, or a related change in `auth-probe.ts` or `cli-login-secret.ts`) · filed: 2026-12-26T11:05Z by TASKS_02@ACTIVIT21 · found: T985 reviews (PR 1770) · kind: fix bundle · priority: P4
 
 1. Minor: in `codexProbeMessage` (`packages/worker/src/cli-adapters/auth-probe.ts` ~:185-197) the two tiers apply per stream. A stderr `ERROR` log line beats a plain `Error:` line on stdout.
 2. Minor: an uppercase `ERROR:` line counts as a log line, so `ERROR: model not supported` followed by `failed to shut down` keeps only the second line.
