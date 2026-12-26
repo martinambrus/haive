@@ -2,7 +2,14 @@ import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 
-const h = vi.hoisted(() => ({ reconcile: vi.fn(), redrive: vi.fn(async () => 0) }));
+const h = vi.hoisted(() => ({
+  recover: vi.fn(async () => null),
+  reconcile: vi.fn(),
+  redrive: vi.fn(async () => 0),
+}));
+vi.mock('../src/step-engine/claim-landing-sync.js', () => ({
+  recoverSupersededLandings: h.recover,
+}));
 vi.mock('@haive/shared/task-claims', async (original) => ({
   ...(await original<object>()),
   reconcileTaskClaimReleasesBestEffort: h.reconcile,
@@ -52,24 +59,31 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it('a slow release pass neither delays redrives nor overlaps the next sweep', async () => {
+it('slow release and landing passes neither delay redrives nor overlap the next sweep', async () => {
   vi.useFakeTimers();
   const pending = Promise.withResolvers<void>();
   h.reconcile.mockReturnValue(pending.promise);
   const sweeper = new StalledTaskSweeper({ db: emptyDb(), intervalMs: 100 });
+  const recovery = Promise.withResolvers<null>();
+  h.recover.mockReturnValueOnce(recovery.promise);
   sweeper.start();
   try {
+    expect(h.recover).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(100);
     expect(h.reconcile).toHaveBeenCalledOnce();
     expect(h.redrive).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(100);
     expect(h.redrive).toHaveBeenCalledTimes(2);
     expect(h.reconcile).toHaveBeenCalledOnce();
+    expect(h.recover).toHaveBeenCalledOnce();
+    recovery.resolve(null);
     pending.resolve();
     await vi.advanceTimersByTimeAsync(100);
     expect(h.redrive).toHaveBeenCalledTimes(3);
+    expect(h.recover).toHaveBeenCalledTimes(2);
     expect(h.reconcile).toHaveBeenCalledTimes(2);
   } finally {
+    recovery.resolve(null);
     pending.resolve();
     sweeper.stop();
   }

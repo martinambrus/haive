@@ -412,7 +412,7 @@ export class LandingRecoveryError extends Error {}
 /** A poll can see the moved tip before ownership and projection recovery have finished.
  * Keep the original pre-move commit for the same strict hand-back on replay. */
 export async function finishBaseMove(
-  ctx: StepContext,
+  ctx: Pick<StepContext, 'db' | 'repoPath'> & { logger: Pick<StepContext['logger'], 'warn'> },
   repositoryId: string | null,
   before: string,
   kept: KeptFiles,

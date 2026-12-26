@@ -1,7 +1,10 @@
+import { and, eq, sql } from 'drizzle-orm';
+import { liveClaimHolder } from '@haive/shared';
 import {
   boundedLockWait,
   lockRepositoryTasksKey,
   schema,
+  type Database,
   type RootClaimHandle,
 } from '@haive/database';
 import {
@@ -10,8 +13,8 @@ import {
   requireCheckoutAccess,
   withCheckoutMutation,
 } from '@haive/shared/checkout-access';
-import { safeErrorMessage } from '@haive/shared/logger';
-import type { ClaimReleaseEvidence } from '@haive/shared/task-claims';
+import { logger, safeErrorMessage } from '@haive/shared/logger';
+import { claimParkEnvelopeSchema, type ClaimReleaseEvidence } from '@haive/shared/task-claims';
 import { planCheckoutDatabase, withPlanCheckoutAccess } from '../repo/checkout-access-scope.js';
 import { checkoutMatches } from '../repo/checkout-head.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
@@ -19,6 +22,7 @@ import { gitRun } from '../repo/git-exec.js';
 import { OriginFetchBusyError, scrubSecret } from '../repo/git-push.js';
 import { gitOperationInProgress } from '../repo/git-operation.js';
 import { worktreesHoldingBranch } from '../repo/git-workspace.js';
+import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { RootClaimBusyError } from '../repo/root-claim-busy.js';
 import { loadRepositoryRoot } from '../repo/task-worktree.js';
 import {
@@ -277,19 +281,17 @@ export async function recoverClaimLanding(
   ctx: StepContext,
   repositoryId: string,
   pending: { base: string; before: string; tip: string } | undefined,
-  { now = Date.now, landingFetchIntervalMs = LANDING_FETCH_INTERVAL_MS }: LandingFetchOptions,
+  options: LandingFetchOptions,
 ): Promise<string | null> {
   const dir = { mergeDir: ctx.repoPath, stepId: ctx.taskStepId };
   try {
     await releaseMergeDir(ctx.db, dir);
-    if (!pending) return null;
+    if (!pending) return await recoverSupersededLandings(ctx.db, options, ctx.taskId);
     const ref = `refs/heads/${pending.base}`;
     // A refusal before Git moved anything owes no hand-back.
     if ((await revParse(ctx.repoPath, ref)) === pending.before) return null;
     // A hand-back belongs to the repository root, regardless of which release moved it.
-    const start = now();
-    if ((recent.get(repositoryId)?.until ?? 0) > start) return RECOVERY_HELD;
-    recent.set(repositoryId, { until: start + landingFetchIntervalMs, reason: RECOVERY_HELD });
+    if (!beginRecovery(repositoryId, options)) return RECOVERY_HELD;
     const blocked = async (db: StepContext['db']) =>
       isHostCheckout(ctx.repoPath) ||
       (await loadRepositoryRoot(db, repositoryId)) !== ctx.repoPath ||
@@ -328,4 +330,120 @@ export async function recoverClaimLanding(
     );
     return RECOVERY_HELD;
   }
+}
+
+function beginRecovery(
+  repositoryId: string,
+  { now = Date.now, landingFetchIntervalMs = LANDING_FETCH_INTERVAL_MS }: LandingFetchOptions,
+): boolean {
+  const start = now();
+  if ((recent.get(repositoryId)?.until ?? 0) > start) return false;
+  recent.set(repositoryId, { until: start + landingFetchIntervalMs, reason: RECOVERY_HELD });
+  return true;
+}
+
+/** Supersession detaches the pointer but keeps the pre-Git journal intact. A new
+ * poll drains its task's pins first. The minute sweep needs no live task or poll. */
+export async function recoverSupersededLandings(
+  db: Database,
+  options: LandingFetchOptions = {},
+  taskId?: string,
+): Promise<string | null> {
+  const parks = schema.taskClaimParks;
+  const rows = await db
+    .select({
+      id: parks.id,
+      waiterTaskId: parks.waiterTaskId,
+      taskStepId: parks.taskStepId,
+      resumeState: parks.resumeState,
+    })
+    .from(parks)
+    .where(
+      and(
+        eq(parks.state, 'superseded'),
+        taskId ? eq(parks.waiterTaskId, taskId) : sql`${parks.resumeState} ? 'landingMove'`,
+      ),
+    );
+  let held = false;
+  for (const park of rows) {
+    const original = park.resumeState;
+    if (!original?.landingMove) continue;
+    try {
+      const { landingMove, ...rest } = claimParkEnvelopeSchema.parse(original);
+      if (!landingMove) continue;
+      const task = await db.query.tasks.findFirst({
+        where: eq(schema.tasks.id, park.waiterTaskId),
+        columns: { repositoryId: true, userId: true },
+      });
+      const repositoryId = task?.repositoryId;
+      if (!repositoryId || !beginRecovery(repositoryId, options)) {
+        held = true;
+        continue;
+      }
+      const repoPath = await loadRepositoryRoot(db, repositoryId);
+      if (
+        !repoPath ||
+        isHostCheckout(repoPath) ||
+        (await checkoutHoldingTasks(db, repositoryId, { rootOnly: true }))
+      ) {
+        held = true;
+        continue;
+      }
+      const target = and(
+        eq(parks.id, park.id),
+        eq(parks.state, 'superseded'),
+        eq(parks.resumeState, original),
+      );
+      const done = await withCheckoutMutation(db, repositoryId, task.userId, (owner) =>
+        withPlanCheckoutAccess({ mode: 'mutation', owner }, () =>
+          // A terminal task cannot claim a merge dir. Hold the dir lock through
+          // recovery, including release of this step's leftover root claim.
+          inMergeDirLock(planCheckoutDatabase(db), repoPath, async (tx) => {
+            // Another poll may have settled this pin since the sweep read it.
+            const [owed] = await tx.select({ id: parks.id }).from(parks).where(target);
+            if (!owed) return true;
+            await releaseMergeDir(tx, { mergeDir: repoPath, stepId: park.taskStepId });
+            const claim = await tx.query.mergeDirClaims.findFirst({
+              where: eq(schema.mergeDirClaims.mergeDir, repoPath),
+            });
+            if (
+              (claim && (await liveClaimHolder(tx, claim))) ||
+              (await loadRepositoryRoot(db, repositoryId)) !== repoPath ||
+              (await checkoutHoldingTasks(tx, repositoryId, { rootOnly: true })) ||
+              (await gitOperationInProgress(repoPath))
+            )
+              return false;
+            if (
+              (await revParse(repoPath, `refs/heads/${landingMove.base}`)) !== landingMove.before
+            ) {
+              assertCheckoutMutationOwner(owner);
+              await withProjectionMove(() =>
+                finishBaseMove(
+                  { db, repoPath, logger },
+                  repositoryId,
+                  landingMove.before,
+                  new Map(),
+                  true,
+                ),
+              );
+            }
+            const cleared = await tx
+              .update(parks)
+              .set({ resumeState: rest })
+              .where(target)
+              .returning({ id: parks.id });
+            return cleared.length === 1;
+          }),
+        ),
+      );
+      if (!done) held = true;
+    } catch (err) {
+      held = true;
+      logger.warn(
+        { parkId: park.id, err: scrubSecret(safeErrorMessage(err), null) },
+        'superseded landing recovery deferred',
+      );
+    }
+  }
+  return held ? RECOVERY_HELD : null;
 }

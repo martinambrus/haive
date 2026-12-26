@@ -1,4 +1,5 @@
 import { reconcileTaskClaimReleasesBestEffort } from '@haive/shared/task-claims';
+import { recoverSupersededLandings } from '../step-engine/claim-landing-sync.js';
 import { redriveStepSummaries } from './step-summary-redrive.js';
 import { expireFixTestImages } from '../step-engine/steps/workflow/_fix-test-store.js';
 import {
@@ -1144,6 +1145,7 @@ export class StalledTaskSweeper {
   private inFlight = false;
   private abandoning = false;
   private reconcilingClaims = false;
+  private recoveringLandings = false;
   private readonly bundleOrphans: BundleOrphanSweeper;
 
   constructor(opts: StalledTaskSweeperOptions) {
@@ -1155,6 +1157,7 @@ export class StalledTaskSweeper {
 
   start(): void {
     if (this.timer) return;
+    this.startLandingRecovery();
     this.timer = setInterval(() => {
       if (this.inFlight) return;
       this.inFlight = true;
@@ -1188,6 +1191,17 @@ export class StalledTaskSweeper {
       });
   }
 
+  // The checkout may be busy long after the waiter stopped. Never delay redrives.
+  private startLandingRecovery(): void {
+    if (this.recoveringLandings) return;
+    this.recoveringLandings = true;
+    recoverSupersededLandings(this.db)
+      .catch((err) => log.warn({ err }, 'landing recovery sweep failed'))
+      .finally(() => {
+        this.recoveringLandings = false;
+      });
+  }
+
   // A bounded batch can still wait on many repositories; recovery never waits for it.
   private startClaimReleasePass(): void {
     if (this.reconcilingClaims) return;
@@ -1209,6 +1223,7 @@ export class StalledTaskSweeper {
   /** Exposed for deterministic tests. */
   async sweep(): Promise<{ redriven: number }> {
     this.startClaimReleasePass();
+    this.startLandingRecovery();
     try {
       await expireFixTestImages(this.db);
     } catch (err) {

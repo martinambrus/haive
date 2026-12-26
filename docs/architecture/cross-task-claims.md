@@ -172,8 +172,10 @@ NOTHING`), so a later write never changes the outcome.
   not moved. Otherwise it retries ownership and project file recovery once per minute per
   repository, using the original pre-move commit even if the base has advanced again. It
   clears the pin on success and the waiter resumes once the base contains every landing.
-  Proceed anyway is refused (`claim_park_recovering`) while the pin is set: it would clear the
-  step's park pointer, and no later poll would run the recovery.
+  Proceed anyway is refused (`claim_park_recovering`) while the pin is set. Retry, Stop and
+  cancel supersede the park and leave its pin in the journal. The worker retries these pins
+  at boot and every minute, even with claims off or the task ended. A new landing poll for
+  the same task also checks them before it continues.
   A landing with no named commit keeps its waiters parked until Proceed anyway.
 - **Hooks:** every terminal transition asks for a release after its own transaction commits,
   detached, so the ending never waits on the claims lock: the completed, cancelled and failed
