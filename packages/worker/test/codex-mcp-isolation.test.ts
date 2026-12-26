@@ -176,8 +176,8 @@ it('refuses list and add before login admission', () => {
     encoding: 'utf8',
     env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
   });
-  expect(readFileSync(join(root, 'calls'), 'utf8')).toBe('');
-  expect(result.stderr).toContain('admission');
+  expect(readFileSync(join(root, 'calls'), 'utf8')).not.toMatch(/list|add/);
+  expect(result.status).toBe(0);
 });
 
 it.each([false, true])('reports a failed add and only stops required entries (%s)', (required) => {

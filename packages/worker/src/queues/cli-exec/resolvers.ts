@@ -638,10 +638,15 @@ export async function resolveMcpExtraFiles(
       files: [
         codexMcpInventory(resolveStdioMcpServers(servers, userServers), {
           ...(surface.custom
-            ? { 'haive-custom': unwired('codex mcp add failed', surface.custom.tools).message }
+            ? {
+                'haive-custom': unwired('codex MCP configuration failed', surface.custom.tools)
+                  .message,
+              }
             : {}),
           ...(integrationsFiles !== null
-            ? { 'haive-integrations': integrationsUnwired('codex mcp add failed').message }
+            ? {
+                'haive-integrations': integrationsUnwired('codex MCP configuration failed').message,
+              }
             : {}),
         }),
         ...serverFiles,
