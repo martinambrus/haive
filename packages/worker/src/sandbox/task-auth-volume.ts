@@ -2275,6 +2275,7 @@ async function codexScope(
   waitMs = 0,
   guard?: CodexScope['guard'],
   signal?: AbortSignal,
+  pickup = false,
 ) {
   const live = async () =>
     liveCodexClaims(
@@ -2303,7 +2304,7 @@ async function codexScope(
     taskId: owner?.taskId,
     waitMs,
   };
-  await drainCodexPublications(
+  const drained = await drainCodexPublications(
     scope,
     runner,
     async (taskId) => {
@@ -2315,6 +2316,12 @@ async function codexScope(
     live,
     owner,
   );
+  if (!drained) {
+    if (!pickup) throw new CodexLoginBusyError();
+    // Pickup can precede the core image rebuild. Launch checks again.
+    log.warn({ taskId: owner?.taskId }, 'Could not list pending Codex publications at pickup');
+    return;
+  }
   return scope;
 }
 
@@ -2399,6 +2406,7 @@ export function codexLoginForRun(
               waitMs,
               guard,
               signal,
+              mode === 'check',
             );
             return run(scope);
           },
@@ -2745,7 +2753,10 @@ export async function syncProviderAuthBack(
       );
       return false;
     }
-    if (outcome) outcome.retry = true;
+    if (outcome) {
+      outcome.retry = true;
+      if (err instanceof CodexLoginBusyError) outcome.busy = true;
+    }
     log.warn(
       { err, taskId, provider: provider.name, relPath: source.relPath },
       'auth sync-back failed; user volume left as-is',

@@ -719,3 +719,40 @@ it.each(['unparsable', 'deleted provider', 'invalid login'])(
     expect(next.starts).toEqual([true]);
   },
 );
+
+it('R3.3 admits pickup with one warning when the drain list fails', async () => {
+  const f = guarded(),
+    a = f.task();
+  vi.spyOn(a.docker, 'run').mockResolvedValueOnce({
+    exitCode: 125,
+    timedOut: false,
+    stdout: '',
+    stderr: '',
+    durationMs: 0,
+  });
+  logged.warn.mockClear();
+  expect(
+    await credentials.codexLoginWait(
+      a.mounts[0]!.source,
+      900000,
+      a.docker,
+      a.mounts[0]!.codexLogin,
+    ),
+  ).toBe(false);
+  expect(logged.warn).toHaveBeenCalledOnce();
+});
+
+it('R3.3 counts a busy drain flock as a busy sync retry', async () => {
+  const f = guarded(),
+    a = f.task();
+  vi.spyOn(a.docker, 'run').mockResolvedValueOnce({
+    exitCode: 93,
+    timedOut: false,
+    stdout: '',
+    stderr: '',
+    durationMs: 0,
+  });
+  const outcome = { retry: false, busy: false };
+  await syncProviderAuthBack(a.taskId, f.provider, f.db, a.docker, 0, outcome, true);
+  expect(outcome).toEqual({ retry: true, busy: true });
+});

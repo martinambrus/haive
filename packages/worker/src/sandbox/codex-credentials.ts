@@ -452,30 +452,36 @@ export async function drainCodexPublications(
   live: () => Promise<string[]>,
   owner?: Owner,
 ) {
-  const list = await runner.run({
-    image: SANDBOX_CORE_IMAGE,
-    entrypoint: '',
-    user: 'root',
-    network: 'none',
-    labels: codexHelperLabels(owner),
-    signal: scope.signal,
-    guardCreate: scope.guard?.(undefined, scope.signal),
-    mounts: [{ source: scope.volume, target: '/auth', readOnly: false }],
-    cmd: [
-      'sh',
-      '-c',
-      lockCredentials('/auth', scope, true) +
-        `
+  const list = await runner
+    .run({
+      image: SANDBOX_CORE_IMAGE,
+      entrypoint: '',
+      user: 'root',
+      network: 'none',
+      labels: codexHelperLabels(owner),
+      signal: scope.signal,
+      guardCreate: scope.guard?.(undefined, scope.signal),
+      mounts: [{ source: scope.volume, target: '/auth', readOnly: false }],
+      cmd: [
+        'sh',
+        '-c',
+        lockCredentials('/auth', scope, true) +
+          `
 for f in "$login"/.haive-codex-run-*-owed-*; do
   [ ! -L "$f" ] && [ -f "$f" ] || continue
   printf '%s\\n' "\${f##*/}"
 done
 `,
-    ],
-    timeoutMs: HELPER_TIMEOUT_MS,
-  });
+      ],
+      timeoutMs: HELPER_TIMEOUT_MS,
+    })
+    .catch((err) => {
+      if (err instanceof CodexLoginBusyError) throw err;
+      return null;
+    });
   scope.signal?.throwIfAborted();
-  if (list.exitCode !== 0 || list.timedOut) throw new CodexLoginBusyError();
+  if (list?.exitCode === CODEX_LOGIN_BUSY) throw new CodexLoginBusyError();
+  if (!list || list.exitCode !== 0 || list.timedOut) return false;
   let busy = false;
   for (const name of list.stdout.trim().split('\n')) {
     const match = /^[.]haive-codex-run-([a-f0-9-]{36})-owed-([a-f0-9-]{36})-([0-9]+)$/.exec(name);
@@ -540,6 +546,7 @@ done
     else log.error({ taskId, reason }, 'Cleared unpublished Codex login marker');
   }
   if (busy) throw new CodexLoginBusyError();
+  return true;
 }
 
 export async function codexLoginBusy(...args: Parameters<typeof codexLoginWait>): Promise<boolean> {
