@@ -104,6 +104,7 @@ function bodyOf(bytes: number): string {
 
 beforeEach(() => {
   vi.stubEnv('CONFIG_ENCRYPTION_KEY', SECRET);
+  h.state.mockReset();
   h.jobs = [];
   h.logged = [];
   vi.spyOn(configService, 'getBoolean').mockImplementation(
@@ -228,7 +229,7 @@ describe('/ddev', () => {
     });
   });
 
-  it('relays a finished restart failure unchanged', async () => {
+  it('relays a completed command result with ok false unchanged', async () => {
     h.wait.mockResolvedValueOnce({ ok: false, output: 'restart refused' });
     const res = await post('/ddev/restart', taskToken('ddev'), '{}');
     expect(res.status).toBe(200);
@@ -239,6 +240,15 @@ describe('/ddev', () => {
     h.wait.mockRejectedValueOnce(new Error('job failed'));
     h.state.mockResolvedValueOnce('failed');
     const res = await post('/ddev/restart', taskToken('ddev'), '{}');
+    expect(h.state).toHaveBeenCalledOnce();
+    expect(res.status).toBe(500);
+  });
+
+  it('does not apply the restart fallback to an expired status wait', async () => {
+    h.wait.mockRejectedValueOnce(new Error('wait expired'));
+    h.state.mockResolvedValueOnce('active');
+    const res = await post('/ddev/status', taskToken('ddev'), '{}');
+    expect(h.state).not.toHaveBeenCalled();
     expect(res.status).toBe(500);
   });
 

@@ -92,6 +92,8 @@ vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 import {
   configService,
   ddevRunnerName,
+  INSTALL_LABEL,
+  installId,
   RUNNER_SUBPATH_LABEL,
   taskHostPort,
   SHARED_VOLUME,
@@ -822,9 +824,10 @@ function exitedRunner(fault = '') {
             State: { Status: fault === 'dead' ? 'dead' : 'exited' },
             Config: {
               Labels: {
-                'haive.task.id': task,
+                'haive.task.id': fault === 'task' ? 'progress-other' : task,
+                [INSTALL_LABEL]: fault === 'install' ? installId() + '-other' : installId(),
                 [RUNNER_SUBPATH_LABEL]: fault === 'label' ? 'other' : subpath,
-                [RUNNER_MOUNTS_LABEL]: RUNNER_MOUNTS_VERSION,
+                [RUNNER_MOUNTS_LABEL]: fault === 'version' ? 'older' : RUNNER_MOUNTS_VERSION,
               },
             },
             HostConfig: {
@@ -867,6 +870,19 @@ it.each(['0', '4'])(
     expect(h.owed).toBe(tables === '0' ? undefined : 'saved');
     expect(verbs()).not.toContain('rm');
     expect(verbs()).not.toContain('run');
+  },
+);
+
+// The initial listing passes. Each mismatch is in the full inspection by immutable ID.
+it.each(['task', 'install', 'version'])(
+  'refuses a resume with a mismatched %s label',
+  async (fault) => {
+    exitedRunner(fault);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+    expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['inspect', 'runner-id']);
+    expect(verbs()).not.toContain('start');
+    expect(verbs()).not.toContain('rm');
+    expect(h.owed).toBe('saved');
   },
 );
 
