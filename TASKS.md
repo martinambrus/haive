@@ -1666,14 +1666,6 @@ status: open · filed: 2026-12-26T15:46Z by TASKS_02@ACTIVIT21 · found: TASKS_0
 
 A one-line README workflow task went through fix rounds up to round 5, until the cap was accepted: 08a (`packages/worker/src/step-engine/steps/workflow/08a-browser-verify.ts`, `fixLoopOnError: isDdevAgentFixableFailure` ~:540) kept failing because the test app's installer returned HTTP 500, which no change to the task's code could repair. `docs/architecture/fix-loop.md` ~:115 ("A round must not be spent on a failure no agent can repair") sets the rule; 08b and 08's lint follow it, 08a does not for an app-side failure. Design question: how 08a tells an environment failure from one the change caused. One option is to reproduce the failing request on the task's starting state (the base before the change) and classify as environment when it fails there too; another is a classifier on the failure class (installer/bootstrap 5xx before any changed route is reached). Needs a decision on cost (a second boot) versus precision.
 
-### T1009 · FNF[dev-restart-scope] · `pnpm docker restart web` also restarts the worker
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:29Z · last: 2026-12-26T17:04Z · (IN REVIEW as PR #1791 since 2026-12-26T17:04Z: two Sonnet reviews, review 1's two HIGH fixed; measured live in the haive-dev-libs image: a no-change run skips all 5 packages and changes 0 of 1778 dist files) · was: open · filed: 2026-12-26T16:27Z by TASKS_02@ACTIVIT21 · found: TASKS_01 T1001 live check on main `fdb9fcbab` · kind: fix · priority: P3 · PRE-EXISTING
-
-1. Consequential: a web-only restart is not web-only. `dev-libs` rebuilds the external modules' `dist` on the bind mount, and the worker's polling tsx watcher restarted on 3 of 4 `pnpm docker restart web` runs ("change in ./../../external-modules/deep-analysis/dist/... Restarting"). `pnpm docker rebuild web` does the same (seen 2026-12-26T14:31Z). A web-only install can therefore interrupt live CLI work and in-progress steps. Fix direction: skip rewriting a `dist` file whose bytes are unchanged, or build the modules into a temporary directory and swap in only changed files, so the watchers see no change (`scripts/dev.sh`, `scripts/build-libs.sh`).
-2. (T1009 review 2) Incremental `tsc` can still stamp a stale `dist` in rarer paths: a hand edit or deleted output plus a source change before the next run (inputs differ, so `.tsbuildinfo` is kept), or a build killed mid-emit and the source then reverted (`scripts/build-libs.sh`). An external module that keeps its `.tsbuildinfo` outside `dist` is not covered by the full-emit drop. Fix direction: drop `.tsbuildinfo*` whenever the stamp is missing or its `dist` digest differs, and include a package-root `*.tsbuildinfo`. PRE-EXISTING `tsc` behaviour now recorded as verified, minor.
-3. (same) A full emit does not delete orphan outputs: after A, host B, A, files only B produced stay in `dist` and are stamped, including `.sql` files `modules/benchmarks` copies into `dist/migrations`. PRE-EXISTING, minor.
-
 ### T1010 · FNF[08a-setup-presets] · 08a setup leftovers after T1008: presets and same-round Retry (+1)
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T17:47Z · last: 2026-12-26T17:47Z · (driving on branch `fix/t1010-08a-presets`) · filed: 2026-12-26T16:44Z by TASKS_02@ACTIVIT21 · found: T1008 driver and review (PR 1790) · kind: fnf · priority: P3
@@ -1687,6 +1679,14 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:45Z · last: 
 
 1. A stopped DDEV runner does not come back with a plain `docker start`: stale `/run/docker.pid` and `containerd.pid` stop the nested dockerd (`packages/worker/docker/ddev-runner/entrypoint.sh`). Haive's own warm start restored the owed snapshot in the same check, and Rebuild DDEV covers a manual restart. Fix direction: the entrypoint removes stale pid files whose process is gone before starting dockerd. PRE-EXISTING, minor.
 2. `01c1-restore-database` with an uploaded dump parks on a form with no fields, so the person clicks Continue with nothing to choose (`packages/worker/src/step-engine/steps/workflow/01c1-restore-database.ts`). Fix direction: return no form when there is nothing to decide. PRE-EXISTING, minor.
+
+### T1012 · FNF[dev-libs-stamp] · dev-libs build stamp leftovers after T1009 (+2)
+
+status: open · filed: 2026-12-26T17:48Z by TASKS_02@ACTIVIT21 · found: T1009 reviews (PR 1791) · kind: fnf · priority: P4
+
+1. (T1009 review 2) Incremental `tsc` can still stamp a stale `dist` in rarer paths: a hand edit or deleted output plus a source change before the next run (inputs differ, so `.tsbuildinfo` is kept), or a build killed mid-emit and the source then reverted (`scripts/build-libs.sh`). An external module that keeps its `.tsbuildinfo` outside `dist` is not covered by the full-emit drop. Fix direction: drop `.tsbuildinfo*` whenever the stamp is missing or its `dist` digest differs, and include a package-root `*.tsbuildinfo`. PRE-EXISTING `tsc` behaviour now recorded as verified, minor.
+
+2. (same) A full emit does not delete orphan outputs: after A, host B, A, files only B produced stay in `dist` and are stamped, including `.sql` files `modules/benchmarks` copies into `dist/migrations`. PRE-EXISTING, minor.
 
 ### T999 · fix · A forge-merged holder's landing does not release its waiters until the local base is synced
 
@@ -4773,6 +4773,7 @@ status: taken items 9-18 only (T994a) · owner: TASKS_02@ACTIVIT21 · since: 202
 
 ## Done
 
+- **T1009** `pnpm docker restart web` also restarts the worker: DONE 2026-12-26T17:48Z #1791 (`eaf79329d`, CI all pass, Greptile 5/5 and Codex clean on head; install: one full `pnpm docker restart`, after which web restarts leave the worker alone). Leftovers in T1012.
 - **T1008** 08a's browser-setup form forgets the page typed in the previous fix round (+0): DONE 2026-12-26T17:37Z #1790 (`404249942`, CI all pass, Greptile 5/5 and Codex clean on head; install: worker restart). Leftovers in T1010.
 - **T984** Two codex runs of one task at once can burn its login (codex does not serialize a token refresh): DONE 2026-12-26T17:37Z #1780 (`9362cfa92`, CI all pass, Greptile 5/5 and Codex clean on head; install: worker restart). Leftovers in T994 items 9-20.
 - **T1004** App boot failure summary and boot form gaps found by live batch 73 (+0): DONE 2026-12-26T17:25Z #1787 (`69a472e56`, 25 CI pass, Greptile 5/5 and Codex clean on head; install: `pnpm docker libs`, then worker, api and web restart). Leftovers in T1006.
