@@ -228,9 +228,10 @@ it('purges an unadmitted private home from TOML without list or add', () => {
     '#!/bin/sh\n[ "$2" = remove ] || exit 44\necho "removed $3"\n',
     { mode: 0o755 },
   );
-  const script = codexMcpPrelude(root)
-    .replaceAll('/haive/codex-mcp.json', join(root, 'inventory.json'))
-    .replaceAll('/opt/haive-git-mcp-2026.11.11/venv/bin/python', '/usr/bin/python3');
+  const script = codexMcpPrelude(root).replaceAll(
+    '/haive/codex-mcp.json',
+    join(root, 'inventory.json'),
+  );
   const result = spawnSync('sh', ['-c', script], {
     encoding: 'utf8',
     env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },

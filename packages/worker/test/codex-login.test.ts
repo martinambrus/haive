@@ -171,19 +171,16 @@ it('S serializes different tasks of one login before create and publishes an in-
   await b.dispatch();
   expect(b.starts).toEqual([true]);
 });
-it.each(['refresh'])(
-  'S carries %s to a previously seeded task before its next decision',
-  async (_mode) => {
-    const f = fixture(-1),
-      a = f.task(),
-      b = f.task();
-    await a.dispatch();
-    expect(f.rotated()).toBe(true);
-    await b.dispatch();
-    expect(b.starts).toEqual([true]);
-    expect(f.commands()).toBe('list\n');
-  },
-);
+it('S carries refresh to a previously seeded task before its next decision', async () => {
+  const f = fixture(-1),
+    a = f.task(),
+    b = f.task();
+  await a.dispatch();
+  expect(f.rotated()).toBe(true);
+  await b.dispatch();
+  expect(b.starts).toEqual([true]);
+  expect(f.commands()).toBe('list\n');
+});
 it('S reseeds a stale task even when a permanent rotation ties its mtime', async () => {
   const f = fixture(-1),
     a = f.task(),
@@ -597,21 +594,18 @@ it('R2.4 waits briefly for the login and runs far helpers outside the advisory l
   expect(states).not.toContain(true);
   expect(f.acquire.mock.calls[0]?.[2]).toBe(15000);
 });
-it.each(['refresh'])(
-  'R2.5 isolates %s from the permanent login and publishes with core',
-  async (_mode) => {
-    const f = fixture(-1),
-      a = f.task();
-    await a.dispatch();
-    const helpers = f.calls.filter((c) => c.user === 'root');
-    const cli = helpers.find((c) => c.image === 'test-image')!;
-    expect(cli.mounts?.map((m) => m.source)).toEqual([a.mounts[0]!.source]);
-    const permanent = helpers.filter((c) => c.mounts?.some((m) => m.source === 'permanent'));
-    expect(permanent.length).toBeGreaterThan(0);
-    for (const c of permanent) expect(c.image).toBe(SANDBOX_CORE_IMAGE);
-    expect(f.rotated()).toBe(true);
-  },
-);
+it('R2.5 isolates refresh from the permanent login and publishes with core', async () => {
+  const f = fixture(-1),
+    a = f.task();
+  await a.dispatch();
+  const helpers = f.calls.filter((c) => c.user === 'root');
+  const cli = helpers.find((c) => c.image === 'test-image')!;
+  expect(cli.mounts?.map((m) => m.source)).toEqual([a.mounts[0]!.source]);
+  const permanent = helpers.filter((c) => c.mounts?.some((m) => m.source === 'permanent'));
+  expect(permanent.length).toBeGreaterThan(0);
+  for (const c of permanent) expect(c.image).toBe(SANDBOX_CORE_IMAGE);
+  expect(f.rotated()).toBe(true);
+});
 it('R2.6 keeps a claim live after create when Docker no longer lists the agent', async () => {
   const f = fixture(),
     a = f.task();

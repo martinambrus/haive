@@ -355,11 +355,7 @@ const mcpFileWriteRuns = new Map<string, Promise<boolean>>();
 const authPreparationLocks = new Map<string, Promise<unknown>>();
 
 /** Run `fn` after every preparation already queued for `scope`, whatever their outcomes. */
-function withScopeLock<T>(scope: string, fn: () => Promise<T>, deferIfBusy = false): Promise<T> {
-  // Identical siblings have already joined the same promise. Only a
-  // different writer to this copy needs to yield the invocation slot.
-  if (deferIfBusy && authPreparationLocks.has(scope))
-    return Promise.reject(new CodexLoginBusyError());
+function withScopeLock<T>(scope: string, fn: () => Promise<T>): Promise<T> {
   const prev = authPreparationLocks.get(scope) ?? Promise.resolve();
   const run = prev.catch(() => {}).then(fn);
   const tail = run.catch(() => {});
@@ -419,24 +415,19 @@ async function applyAuthPreparationOnce<T = boolean>(
   work: () => Promise<T>,
   success: T = true as T,
   isApplied: (result: T) => boolean = (result) => result === true,
-  deferIfBusy = false,
 ): Promise<T> {
   if (appliedAuthPreparations.get(scope) === key) return success;
   return coalesceAuthPreparation(runs, `${scope}|${key}`, () =>
-    withScopeLock(
-      scope,
-      async () => {
-        // Re-checked INSIDE the lock: an identical preparation may have been applied while
-        // this one waited, which is the whole point of queueing behind it.
-        if (appliedAuthPreparations.get(scope) === key) return success;
-        appliedAuthPreparations.delete(scope);
-        const applied = await work();
-        if (isApplied(applied)) appliedAuthPreparations.set(scope, key);
-        else appliedAuthPreparations.delete(scope);
-        return applied;
-      },
-      deferIfBusy,
-    ),
+    withScopeLock(scope, async () => {
+      // Re-checked INSIDE the lock: an identical preparation may have been applied while
+      // this one waited, which is the whole point of queueing behind it.
+      if (appliedAuthPreparations.get(scope) === key) return success;
+      appliedAuthPreparations.delete(scope);
+      const applied = await work();
+      if (isApplied(applied)) appliedAuthPreparations.set(scope, key);
+      else appliedAuthPreparations.delete(scope);
+      return applied;
+    }),
   );
 }
 

@@ -1,4 +1,3 @@
-import { GIT_MCP_PYTHON } from '../src/sandbox/git-mcp-pin.js';
 import { withGeminiSettingsLock } from '../src/sandbox/gemini-settings.js';
 import {
   cliAuthTaskVolumeName,
@@ -1295,13 +1294,7 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
       runHandler: (call) => {
         const done = spawnSync(
           'sh',
-          [
-            '-c',
-            call.cmd[2]!.replaceAll('/home/node', join(root, 'home')).replaceAll(
-              GIT_MCP_PYTHON,
-              '/usr/bin/python3',
-            ),
-          ],
+          ['-c', call.cmd[2]!.replaceAll('/home/node', join(root, 'home'))],
           {
             env: { PATH: `${join(root, 'bin')}:/usr/bin:/bin`, STUB_DIR: root, STUB_FAIL: failing },
             encoding: 'utf8',
