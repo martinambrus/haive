@@ -1698,9 +1698,11 @@ status: open · filed: 2026-12-26T18:52Z by TASKS_02@ACTIVIT21 · found: T1000 r
 
 ### T1015 · hardening · Host git hardening: repository config keys that select a merge driver
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T19:06Z · last: 2026-12-26T19:06Z · (driving on branch `fix/t1015-merge-driver-keys`) · filed: 2026-12-26T18:52Z by TASKS_02@ACTIVIT21 · found: T1000 review 2 · kind: hardening · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T19:06Z · last: 2026-12-26T19:52Z · (IN REVIEW as PR #1798 since 2026-12-26T19:52Z; one Codex build, one Codex fix round plus session fixes, two Sonnet reviews; worker-image Git 2.56.1 measured by the session) · filed: 2026-12-26T18:52Z by TASKS_02@ACTIVIT21 · found: T1000 review 2 · kind: hardening · priority: P3
 
 Two repository config keys can still select a custom merge driver for host merges, which the `GIT_CONFIG_SAFETY_ARGS` header (`packages/shared/src/git-args.ts`) does not list. Needs write access to `.git/config`, which the sandbox does not have (`docs/architecture/sandbox-masking.md`), so this matters only if that protection fails. PRE-EXISTING. Fix direction: pin both keys in the safety args after checking every caller's need for them, and extend the header. Details in the T1000 review evidence (session-private).
+
+1. (T1015 review 2) Three overridden keys are named in neither the `git-args.ts` header nor `sandbox-masking.md`: `diff.ignoreSubmodules`, `diff.submodule`, `status.submoduleSummary`. PRE-EXISTING, minor (docs only).
 
 ### T997 · FNF[tailwind-module-sources] · Tailwind does not scan registry modules' web parts either
 
