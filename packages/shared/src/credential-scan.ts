@@ -132,6 +132,7 @@ function hasComposerAuth(text: string): boolean {
     let end = command.lastIndex;
     let config = false;
     let directory = false;
+    let options = true;
     let key: string | undefined;
     let limit = Infinity;
     let position = 0;
@@ -152,7 +153,8 @@ function hasComposerAuth(text: string): boolean {
         directory = false;
         continue;
       }
-      if (word.startsWith('-')) {
+      if (options && word.startsWith('-')) {
+        if (word === '--') options = false;
         // Attached values (--auth=true, -dpath) already belong to this word.
         directory = word === '--working-dir' || word === '-d';
         continue;

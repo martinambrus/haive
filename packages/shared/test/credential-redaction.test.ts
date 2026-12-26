@@ -239,6 +239,7 @@ describe('common secret shapes beyond key=value', () => {
         'composer config ' + String.fromCharCode(92, 10).repeat(25000) + 'platform.php',
         'composer config bearer.repo.test ' + short + ' ' + '2'.repeat(50000) + '>',
         'composer config bearer.repo.test ' + short + ' '.repeat(50000) + '>',
+        'composer config -- bearer.repo.test -' + long,
         'composer -d '.repeat(5000) + 'vendor config',
         'composer config bearer.repo.test ' + short + '"' + long,
         'composer config bearer.repo.test ' + short + '", "' + ' '.repeat(50000),
@@ -248,6 +249,14 @@ describe('common secret shapes beyond key=value', () => {
       { timeout: 3000 },
     );
   });
+
+  it.each(['-- bearer.repo.test', 'bearer.repo.test --', '-- http-basic.repo.test -user'])(
+    'treats a leading dash as literal after the Composer separator in %s',
+    (args) => {
+      const line = 'composer config ' + args + ' -' + secret();
+      expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+    },
+  );
 
   it.each(['', '; next', ' && next', ' | next', ' \\', ' # comment', ' --global'])(
     'withholds a digit-free Composer password before %j',
