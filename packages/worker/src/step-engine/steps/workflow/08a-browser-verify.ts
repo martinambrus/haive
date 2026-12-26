@@ -35,6 +35,7 @@ import { loadClaimChangesBlock } from './_claim-changes.js';
 import { hasDdevConfig, loadAppBootOutput, resolveDdevWorkspace } from './_task-meta.js';
 import {
   browserSetupUrls,
+  ensureAgentDesktop,
   liveAppUrl,
   resolveBrowserRuntime,
   type BrowserSetupUrls,
@@ -532,11 +533,8 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     cliRoles: STEP_CLI_ROLES['08a-browser-verify'],
   },
 
-  // The same route for a THROWN failure. `bringUpLiveBrowser` degrades to "no panel" when
-  // the runtime will not come up, but the mcp `prepare` hook does NOT catch — the agent
-  // cannot drive a browser against an app that is not serving, and swallowing that would
-  // report untested work as verified. So an agent-authored `.ddev/` defect loops back to
-  // implementation instead of failing the task; host-level failures keep the hard-fail path.
+  // The tester can report an unreachable app through the normal browser fix loop.
+  // A DDEV boot failure still throws before testing and needs its own classification.
   fixLoopOnError: isDdevAgentFixableFailure,
 
   // Fix-loop: a failed browser verification routes back to implementation with the
@@ -742,12 +740,13 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
       // chrome-devtools to write its first screenshot into it.
       await ensureScreenshotsDir(ctx.repoPath, await resolveScreenshotRoot(ctx));
       await ctx.emitProgress('Starting the browser desktop for agent testing…');
-      // mcp drives the SAME visible browser via chrome-devtools, so the app must
-      // be serving and the headed desktop up. ensureAppServing boots DDEV /
-      // relaunches a restart-killed app-runner process; then start the desktop on
-      // whichever runner backs it.
-      const runtime = await ensureAppServing(ctx);
       const d = detected as BrowserVerifyDetect;
+      const runtime = await ensureAgentDesktop(ctx);
+      if (!runtime) {
+        // Keep the intended URL for the tester, but never reuse a previous login.
+        delete d.appLogin;
+        return;
+      }
       const appUrl = (await servingAppUrl(ctx, runtime, d)) ?? 'http://localhost';
       // The runner persists this for both tester prompts, the health probe and Gate 2.
       d.appUrl = appUrl;
@@ -755,7 +754,6 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
       // not about:blank — while the agent spins up (the agent re-navigates as it
       // tests). Best-effort: a nav miss never blocks the agent.
       if (runtime.mode === 'ddev') {
-        await startBrowserDesktop(runtime.handle);
         await runnerExec(
           runtime.handle,
           `node /opt/browser-probe-connect.js ${shellQuote(appUrl)}`,
@@ -764,7 +762,6 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
           },
         ).catch(() => {});
       } else if (runtime.mode === 'app-runner') {
-        await startAppBrowserDesktop(runtime.handle);
         await appRunnerExec(
           runtime.handle,
           `node /opt/browser/browser-probe-connect.js ${shellQuote(appUrl)}`,

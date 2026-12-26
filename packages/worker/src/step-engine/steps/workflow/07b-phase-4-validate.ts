@@ -76,11 +76,9 @@ import {
 import {
   agentRuntimeForAdmission,
   browserChoice,
+  ensureAgentDesktop,
   prepareAgentBrowser,
 } from './_browser-runtime.js';
-import { ensureAppServing } from './_app-runtime.js';
-import { startBrowserDesktop } from '../../../sandbox/ddev-runner.js';
-import { startBrowserDesktop as startAppBrowserDesktop } from '../../../sandbox/app-runner.js';
 import {
   findingUpstream,
   loadDependencyPolicy,
@@ -827,9 +825,7 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
       claimChanges.set(d, await loadClaimChangesBlock(ctx.db, ctx.taskId));
       try {
         if (!(await prepareAgentBrowser(ctx, d))) return;
-        const runtime = await ensureAppServing(ctx);
-        if (runtime.mode === 'ddev') await startBrowserDesktop(runtime.handle);
-        else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);
+        await ensureAgentDesktop(ctx);
       } catch (err) {
         if (err instanceof TaskCancelledError) throw err;
         ctx.logger.warn({ err }, 'validation browser desktop bring-up failed (non-fatal)');

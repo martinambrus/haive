@@ -1,3 +1,5 @@
+import { silentAppFailure, silentHandle } from '../../../../test/support/silent-app.js';
+import * as appRunner from '../../../sandbox/app-runner.js';
 import { noEvents } from '../../../../test/support/empty-select.js';
 import { ATTEMPT_INSTRUCTION } from './_fix-attempts.js';
 vi.mock('./_fix-attempts.js', async (original) => ({
@@ -791,6 +793,17 @@ describe('phase2ImplementStep fix-round browser bring-up', () => {
     expect(phase2ImplementStep.llm!.buildPrompt(args as never)).toContain(
       '=== Verify in the browser',
     );
+  });
+
+  it('starts the desktop for the agent even when the app is silent', async () => {
+    m.ensureAppServing.mockRejectedValueOnce(await silentAppFailure());
+    const desktop = vi.spyOn(appRunner, 'startBrowserDesktop').mockResolvedValue();
+    try {
+      await prepare();
+      expect(desktop).toHaveBeenCalledWith(silentHandle);
+    } finally {
+      desktop.mockRestore();
+    }
   });
 
   it('lets a cancel from the app ensure out as that same cancel, whatever its message', async () => {

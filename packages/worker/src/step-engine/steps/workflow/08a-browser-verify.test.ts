@@ -1,3 +1,5 @@
+import { silentAppFailure, silentHandle } from '../../../../test/support/silent-app.js';
+import * as appRunner from '../../../sandbox/app-runner.js';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -380,6 +382,33 @@ describe('08a live browser bring-up in detect', () => {
     m.loadPlanImpactContext.mockReset().mockResolvedValue(null);
     m.ensureAppServing.mockReset();
     warn.mockClear();
+  });
+
+  it('keeps the tester and desktop available to diagnose a silent app', async () => {
+    const failure = await silentAppFailure();
+    m.ensureAppServing.mockRejectedValue(failure);
+    const appUrl = 'http://localhost:3000/orders';
+    m.resolveBrowserRuntime.mockResolvedValueOnce({
+      browserTesting: true,
+      available: true,
+      appBooted: true,
+      appRunnerMode: true,
+      ddevMode: false,
+      appUrl,
+    });
+    const detected = await detect();
+    const desktop = vi.spyOn(appRunner, 'startBrowserDesktop').mockResolvedValue();
+    try {
+      const args = { ctx, detected, formValues: {} };
+      await browserVerifyStep.llm!.prepare!(args as never);
+      expect(desktop).toHaveBeenCalledWith(silentHandle);
+      expect(browserVerifyStep.llm!.buildPrompt(args as never)).toContain(appUrl);
+      const other = new Error('The app did not answer after relaunch.');
+      m.ensureAppServing.mockRejectedValueOnce(other);
+      await expect(browserVerifyStep.llm!.prepare!(args as never)).rejects.toBe(other);
+    } finally {
+      desktop.mockRestore();
+    }
   });
 
   it('retains the 01d choice when direct access is off at detect', async () => {
