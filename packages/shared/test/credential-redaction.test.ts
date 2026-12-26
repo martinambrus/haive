@@ -306,6 +306,54 @@ describe('common secret shapes beyond key=value', () => {
     expect(redact('done')).toBe('done');
   });
 
+  it.each(['github-oauth', 'bearer'])(
+    'withholds COMPOSER_AUTH %s maps in assignments and dumps',
+    (key) => {
+      const auth = { [key]: { 'repo.test': secret() } };
+      const json = JSON.stringify(auth);
+      for (const line of [
+        "COMPOSER_AUTH='" + json + "'",
+        "export COMPOSER_AUTH='" + json + "' composer install",
+        'COMPOSER_AUTH=' + json,
+        'COMPOSER_AUTH: ' + json,
+        '[COMPOSER_AUTH] => ' + json,
+        JSON.stringify({ COMPOSER_AUTH: json }),
+        JSON.stringify({ COMPOSER_AUTH: auth }),
+      ]) {
+        expect(flagged(line)).toEqual([1]);
+        expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+      }
+    },
+  );
+
+  it('recognizes COMPOSER_AUTH as a credential name even for scalar dumps', () => {
+    expect(flagged('COMPOSER_AUTH=' + secret())).toEqual([1]);
+  });
+
+  it('withholds a multiline COMPOSER_AUTH value and resumes after its closing brace', () => {
+    const json = JSON.stringify({ bearer: { 'repo.test': secret() + '}' } }, null, 2);
+    const lines = ("export COMPOSER_AUTH='" + json + "'").split('\n');
+    const text = [...lines, 'done'].join('\n');
+    expect(flagged(text)).toEqual(lines.map((_, i) => i + 1));
+    expect(redactCredentialText(text).split('\n')).toEqual([
+      ...lines.map(() => CREDENTIAL_WITHHELD),
+      'done',
+    ]);
+    expect([...lines, 'done'].map(createCredentialLineRedactor())).toEqual([
+      ...lines.map(() => CREDENTIAL_WITHHELD),
+      'done',
+    ]);
+  });
+
+  it.each([
+    'COMPOSER_AUTH=$VALUE',
+    'export COMPOSER_AUTH="$VALUE"',
+    'COMPOSER_AUTH_SOURCE=local',
+    'printenv COMPOSER_AUTH',
+  ])('keeps references to COMPOSER_AUTH visible (%s)', (line) => {
+    expect(flagged(line)).toEqual([]);
+  });
+
   it('bounds Composer options, continuations and command endings in a child process', () => {
     const source = new URL('../src/credential-scan.ts', import.meta.url).href;
     execFileSync(
@@ -319,6 +367,9 @@ describe('common secret shapes beyond key=value', () => {
       const long = randomBytes(25000).toString('hex');
       const short = randomBytes(2).toString('hex');
       for (const text of [
+        'COMPOSER_AUTH' + ' '.repeat(50000) + '= ' + ' '.repeat(50000) + 'x',
+        'COMPOSER_AUTH=' + JSON.stringify({ bearer: { host: long } }),
+        'COMPOSER_AUTH: ' + '{'.repeat(50000) + '}'.repeat(50000),
         'composer config ' + '--auth=true '.repeat(5000),
         'composer config --working-dir "' + long,
         'composer config ' + '-f auth.json --file auth.json '.repeat(2000),
@@ -340,6 +391,10 @@ describe('common secret shapes beyond key=value', () => {
       ]) redactCredentialText(text);
       const stream = createCredentialLineRedactor();
       const slash = String.fromCharCode(92);
+      stream('COMPOSER_AUTH=' + long);
+      stream('export COMPOSER_AUTH=' + String.fromCharCode(39) + '{');
+      stream(JSON.stringify(long + slash.repeat(50000)));
+      stream('}');
       stream('composer config ' + long + slash);
       stream('composer config bear' + slash);
       stream('er.' + long + ' ' + long);

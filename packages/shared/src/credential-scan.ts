@@ -8,7 +8,7 @@ export interface CredentialCandidate {
 // Classify a captured whole key separately to avoid greedy keyword-prefix/suffix
 // patterns backtracking quadratically on long, repeated identifiers.
 const CREDENTIAL_NAME =
-  /(?:^|[_-])(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)(?=$|[_-])/i;
+  /^composer_auth$|(?:^|[_-])(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)(?=$|[_-])/i;
 const ASSIGNMENT = /(?<![\w-])([\w-]+)["']?(?:[ \t]*\])?\s*(?:=>|[:=])\s*(["'`])([^"'`\r\n]+)\2/gi;
 // .env and YAML commonly use bare scalars. Require a scalar terminator rather
 // than matching the prefix of a function call or another compound expression.
@@ -30,6 +30,10 @@ const FLAG_NAME_END =
   /(?:^|[_-])(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)$/i;
 // UPPER_SNAKE=value prefixing a command, at line start or after a separator.
 const ENV_PREFIX = /(?<![^\s;&|])([A-Z][A-Z0-9_]*)=([^\s"'`]+)(?=[ \t]+\S)/g;
+// The map contains host keys, so the scalar rules cannot recognize its values.
+// Each blank run follows a required, distinct literal or delimiter.
+const COMPOSER_AUTH_JSON =
+  /(?<![\w-])COMPOSER_AUTH["']?\]?[ \t]*(?:=>|[:=])[ \t]*(?:["'][ \t]*)?\{/i;
 // Authorization and Proxy-Authorization header values.
 const AUTH_HEADER =
   /(?<![\w-])(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?(?:bearer|basic|token)[ \t]+["']?([^\s"']+)/gi;
@@ -279,6 +283,30 @@ function continues(line: string): boolean {
   return (line.length - i) % 2 === 1;
 }
 
+// Count braces once across pretty-printed values. Keep no credential bytes
+// between progress updates, and ignore braces inside JSON strings.
+function composerAuthLines() {
+  let depth = 0;
+  let quoted = false;
+  return (line: string): boolean => {
+    let start = 0;
+    if (!depth) {
+      const match = COMPOSER_AUTH_JSON.exec(line);
+      if (!match) return false;
+      start = match.index + match[0].length;
+      depth = 1;
+    }
+    for (let i = start; i < line.length; i++) {
+      const c = line[i];
+      if (c === '\\') i++;
+      else if (c === '"') quoted = !quoted;
+      else if (!quoted && c === '{') depth++;
+      else if (!quoted && c === '}' && --depth === 0) break;
+    }
+    return true;
+  };
+}
+
 /** Visit matches without accumulating source text, regex matches or candidate objects. */
 export function visitCredentials(
   content: string,
@@ -286,10 +314,12 @@ export function visitCredentials(
 ): void {
   if (content.includes('\0')) return;
   const lines = content.split(/\r?\n/);
+  const inAuth = composerAuthLines();
   let continuedThrough = -1;
   let composerCredential = false;
   for (let i = 0; i < lines.length; i++) {
     const text = lines[i]!;
+    const auth = inAuth(text);
     if (i > continuedThrough && continues(text)) {
       continuedThrough = i;
       const parts: string[] = [];
@@ -304,7 +334,7 @@ export function visitCredentials(
     if (PRIVATE_KEY.test(text)) kind = 'private key';
     else if (PROVIDER_KEY.test(text) && !text.includes('AKIAIOSFODNN7EXAMPLE'))
       kind = 'provider key';
-    else if (hasLiteralAssignment(text, ASSIGNMENT, 3)) kind = 'credential assignment';
+    else if (auth || hasLiteralAssignment(text, ASSIGNMENT, 3)) kind = 'credential assignment';
     else if (hasLiteralAssignment(text, UNQUOTED_ASSIGNMENT, 2)) kind = 'credential assignment';
     else if (hasLiteralAssignment(text, FLAG_VALUE, 2, FLAG_NAME_END, secretLooking))
       kind = 'credential assignment';
@@ -365,6 +395,7 @@ function privateKeyLines(mode: 'progress' | 'evidence') {
  * parsing on the next line without hiding unrelated Composer commands. */
 export function createCredentialLineRedactor() {
   const inKey = privateKeyLines('progress');
+  const inAuth = composerAuthLines();
   let continuing = false;
   const state: ComposerContinuation = { prefix: '' };
   return (line: string): string => {
@@ -375,7 +406,8 @@ export function createCredentialLineRedactor() {
       continuing ||
       ((more || !!prefix) && hasComposerAuth(prefix + line, more ? state : undefined));
     continuing = composer && more;
-    if (inKey(line) || composer) return CREDENTIAL_WITHHELD;
+    const auth = inAuth(line);
+    if (inKey(line) || auth || composer) return CREDENTIAL_WITHHELD;
     return redactCredentialText(line);
   };
 }
