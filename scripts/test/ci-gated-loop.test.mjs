@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { GATED_BUDGET } from '../lib/ci-gated-budget.mjs';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { GATED_BUDGET, HEAVY_ROW_SECONDS, gatedFile, planShards } from '../lib/ci-gated-budget.mjs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,6 +45,7 @@ function runGated(t, mode, script = small.script, shardEnv = {}) {
   const selected = fixture(script, true);
   const dir = mkdtempSync(join(tmpdir(), 'haive-gated-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  symlinkSync(new URL('../', import.meta.url), join(dir, 'scripts'), 'dir');
   const stub = (name, source) =>
     writeFileSync(
       join(dir, name),
@@ -302,8 +303,49 @@ describe('remaining gated fixture diagnostics (item 10)', () => {
 });
 
 describe('the real gated loop shard selection', () => {
-  it('assigns each row exactly once and preserves list order within each shard', (t) => {
-    const rows = listPattern.exec(fullScript)[1].split('\n');
+  // Put the shorter heavy row first and make both land on leg 2 under the old three-leg deal.
+  const list = listPattern.exec(fullScript)[1];
+  const rows = list.split('\n').filter(Boolean);
+  const runtime = rows.find((line) => line.startsWith('worker test/benchmark-runtime-db.test.ts '));
+  const writer = rows.find((line) =>
+    line.startsWith('worker test/project-state-writer-postgres.test.ts '),
+  );
+  const ordinary = rows.filter((line) => !HEAVY_ROW_SECONDS.has(gatedFile(line))).slice(0, 3);
+  const sample = [ordinary[0], writer, ordinary[1], ordinary[2], runtime];
+  function sampleCalls(t, shard) {
+    const out = runGated(t, 'pass', fullScript.replace(list, sample.join('\n')), {
+      GATED_SHARD: String(shard),
+      GATED_SHARDS: '3',
+    });
+    assert.equal(out.status, 0, out.output);
+    return out.calls
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((call) => call.split(' ')[5]);
+  }
+
+  it('keeps the measured heavy rows on separate shards', (t) => {
+    const heavy = [runtime, writer].map((line) => line.split(' ')[1]);
+    const owners = [1, 2, 3].map((shard) =>
+      sampleCalls(t, shard).filter((file) => heavy.includes(file)),
+    );
+    assert.deepEqual(owners.flat().sort(), heavy.sort());
+    for (const files of owners) assert.ok(files.length <= 1, files.join(' and '));
+  });
+
+  it('matches the longest-first model even when the longest row comes last', (t) => {
+    // At 300 s and 116 s, neither heavy shard should receive any of the three 10 s rows.
+    assert.deepEqual(sampleCalls(t, 1), [runtime.split(' ')[1]]);
+    assert.deepEqual(sampleCalls(t, 2), [writer.split(' ')[1]]);
+    assert.deepEqual(
+      sampleCalls(t, 3),
+      ordinary.map((line) => line.split(' ')[1]),
+    );
+  });
+
+  it('matches the model and assigns each row exactly once in list order within each shard', (t) => {
+    const { assignment } = planShards(rows.map(gatedFile));
     const seen = [];
     for (let shard = 1; shard <= GATED_BUDGET.shards; shard++) {
       const out = runGated(t, 'pass', fullScript, {
@@ -311,7 +353,7 @@ describe('the real gated loop shard selection', () => {
         GATED_SHARDS: String(GATED_BUDGET.shards),
       });
       assert.equal(out.status, 0, out.output);
-      const expected = rows.filter((_, index) => index % GATED_BUDGET.shards === shard - 1);
+      const expected = rows.filter((_, index) => assignment[index] === shard);
       const calls = out.calls.trim().split('\n');
       assert.equal(calls.length, expected.length);
       for (const [index, row] of expected.entries()) {
