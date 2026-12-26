@@ -201,24 +201,18 @@ async function assertStoredKeysTyped(
 
 /** Refuses deleting an endpoint an older version stored as a secret while that moves where the
  *  stored keys are sent: the worker merges secrets over env vars, so they follow it. One that cannot
- *  be read counts as a move. */
+ *  be read counts as a move. The caller holds `row` locked. */
 async function assertEndpointDeleteMovesNoKey(
   tx: Parameters<Parameters<Database['transaction']>[0]>[0],
-  providerId: string,
+  row: Pick<typeof schema.cliProviders.$inferSelect, 'id' | 'name' | 'envVars'>,
   secretName: string,
 ): Promise<void> {
-  // Locked: a settings save or a new key waits for this delete.
-  const [row] = await tx
-    .select({ name: schema.cliProviders.name, envVars: schema.cliProviders.envVars })
-    .from(schema.cliProviders)
-    .where(eq(schema.cliProviders.id, providerId))
-    .for('update');
   const stored = await tx.query.cliProviderSecrets.findMany({
-    where: eq(schema.cliProviderSecrets.providerId, providerId),
+    where: eq(schema.cliProviderSecrets.providerId, row.id),
   });
   const endpoints = stored.filter((secret) => isEndpointEnvName(secret.secretName));
   // Nothing to delete is answered by the delete itself.
-  if (!row || !endpoints.some((secret) => secret.secretName === secretName)) return;
+  if (!endpoints.some((secret) => secret.secretName === secretName)) return;
   const masterKek = await secretsService.getMasterKek();
   const before = { ...row.envVars };
   const after = { ...row.envVars };
@@ -2050,9 +2044,10 @@ cliProviderRoutes.delete('/:providerId/secrets/:secretName', async (c) => {
           });
         }
       } else {
-        await lockProviderRow(tx, providerId);
+        const { envVars } = await lockProviderRow(tx, providerId);
         if (isEndpointEnvName(secretName)) {
-          await assertEndpointDeleteMovesNoKey(tx, providerId, secretName);
+          const locked = { id: providerId, name: provider.name, envVars };
+          await assertEndpointDeleteMovesNoKey(tx, locked, secretName);
         }
         const result = await tx
           .delete(schema.cliProviderSecrets)
