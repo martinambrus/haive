@@ -45,6 +45,7 @@ import {
   networkName,
   signRepoGitCredToken,
 } from '@haive/shared';
+import { isHaiveOwnedMcpName } from '@haive/shared/stats';
 import type { CliProviderRecord } from '../cli-adapters/types.js';
 import { shellQuote } from '../sandbox/shell-quote.js';
 import { terminalMcpTomlScript } from './terminal-mcp-toml.js';
@@ -862,7 +863,7 @@ async function addMcpServersViaCli(
   // The Grok task-volume merge already uses this best-effort remove command.
   // Limit it to Haive-specific names in the permanent terminal home.
   for (const name of managedMcpServerNames()) {
-    if (name.startsWith('haive-') || name === 'ddev-control')
+    if (isHaiveOwnedMcpName(name))
       await execDrain(docker, containerName, [executable, 'mcp', 'remove', name]);
   }
   for (const server of resolveStdioMcpServers(servers)) {

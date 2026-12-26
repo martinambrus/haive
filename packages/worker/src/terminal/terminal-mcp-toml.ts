@@ -1,3 +1,5 @@
+import { HAIVE_MCP_NAME_PREFIX } from '@haive/shared/stats';
+
 /** Run as the shell user in the container. Codex shares config.toml with settings
  * and plugins. Keep unrelated statements verbatim, including comments and quoting.
  * Never invoke a provider command here: even a configuration command can renew OAuth. */
@@ -25,7 +27,7 @@ function read(path) {
 }
 
 function remove(name) {
-  return replacing.has(name) || name?.startsWith('haive-') || name === 'ddev-control';
+  return replacing.has(name) || name?.startsWith(${JSON.stringify(HAIVE_MCP_NAME_PREFIX)}) || name === 'ddev-control';
 }
 
 // Recognise statement boundaries, not lines. A bracket in a string, a comment
