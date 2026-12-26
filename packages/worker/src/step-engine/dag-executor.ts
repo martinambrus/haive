@@ -111,7 +111,12 @@ import {
   insertOwnedRun,
   updateOwnedStep,
 } from './step-ownership.js';
-import { runFinishedCleanly, runIsLive, runNeverAnswered } from './run-wait.js';
+import {
+  runFinishedCleanly,
+  runIsLive,
+  runNeverAnswered,
+  runnerAdmissionFailure,
+} from './run-wait.js';
 import { loadPreviousStepOutput } from './steps/onboarding/_helpers.js';
 import { hasWorkspaceEntry } from './workspace-probe.js';
 import {
@@ -1088,12 +1093,13 @@ async function runLevelMerge(
     // Saved with the merge state below, so a person's later retry_ai keeps the shrink notice.
     if (lastFixerCut) state.lastFixerCut = true;
     const fixerCut = lastFixerCut && truncationRetryable(inv);
+    const blocked = runnerAdmissionFailure(inv);
     if (runNeverAnswered(inv) || fixerCut) {
       // A fixer that never answered, or was cut at the output limit, may have left the merge
-      // half-resolved, so its edits are discarded and it is dispatched again without spending an attempt.
+      // half-resolved. Discard its edits, but only refund when we can dispatch again.
       const aborted = await abortMerge(integration.path);
       if (!aborted.ok) unaborted = aborted;
-      if (target) {
+      if (target && !blocked) {
         state.conflictRetries[target.issueKey] = Math.max(
           0,
           (state.conflictRetries[target.issueKey] ?? 1) - 1,
@@ -1125,6 +1131,7 @@ async function runLevelMerge(
     await saveMergeState(db, m.current.id, level.id, state);
     await clearAiFix(db, m.current.id);
     if (unaborted) return haltUnaborted(m, branch, unaborted);
+    if (blocked) return haltMerge(m, blocked);
     if (target && isProviderRefusal(inv.errorMessage)) {
       return haltConflicts(
         m,
@@ -2304,6 +2311,10 @@ async function checkAuxiliaryEnvironment(
   role: AuxiliaryRole,
   inv: typeof schema.cliInvocations.$inferSelect,
 ) {
+  // These auxiliary slots would be refunded on every unstarted run, preventing
+  // the access worker from ever finding the step idle enough to retry recovery.
+  const blocked = runnerAdmissionFailure(inv);
+  if (blocked && role !== 'reviewer') throw new Error(blocked);
   try {
     assertEscalationEnvironment(inv, ra.stepDef);
   } catch (error) {

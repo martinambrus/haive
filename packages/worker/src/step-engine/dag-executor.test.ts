@@ -63,6 +63,7 @@ import { dagEnvironmentHaltReason } from './dag-failure-class.js';
 import { dagExecuteStep } from './steps/workflow/06c-dag-execute.js';
 import { SPEC_ARTIFACT_RELPATH } from './steps/workflow/_spec-artifact.js';
 import {
+  CLI_RUNNER_WAIT_HEADLINE,
   OUTPUT_TRUNCATION_HEADLINE,
   PROVIDER_FATAL_HEADLINES,
 } from '../queues/cli-exec/failure-class.js';
@@ -1595,7 +1596,7 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
       truncationRetry?: boolean;
     }) => ({
       id: 'inv1',
-      startedAt: new Date(),
+      startedAt: new Date() as Date | null,
       endedAt: new Date(),
       supersededAt: null,
       truncationRetry: false,
@@ -1635,6 +1636,27 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
       };
       return { h, integrationDir, result, state };
     }
+
+    it('runner admission failure stops the DAG merge fixer without refunding and redispatching', async () => {
+      const { h, integrationDir, result, state } = await ingest(
+        { ...ended({ exitCode: -1, errorMessage: CLI_RUNNER_WAIT_HEADLINE }), startedAt: null },
+        true,
+        'unresolved',
+      );
+      try {
+        expect(result).toMatchObject({
+          resolved: false,
+          result: { status: 'failed', error: expect.stringContaining(CLI_RUNNER_WAIT_HEADLINE) },
+        });
+        expect(h.invocationInserts).toHaveLength(0);
+        expect(state.fixInvocationId).toBeNull();
+        expect(
+          await gitCode(integrationDir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']),
+        ).not.toBe(0);
+      } finally {
+        await rm(integrationDir, { recursive: true, force: true });
+      }
+    });
 
     it.each([true, false])(
       'cut at the output limit (autoResolve %s): its edit is discarded, no attempt is charged, one smaller fixer is sent',

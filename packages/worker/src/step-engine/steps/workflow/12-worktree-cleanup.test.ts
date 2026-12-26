@@ -48,7 +48,10 @@ import {
 import { HAIVE_OWN_FILES_LINE } from '../../git-merge.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import { resolveTaskDispatch } from '../../../orchestrator/dispatcher.js';
-import { OUTPUT_TRUNCATION_HEADLINE } from '../../../queues/cli-exec/failure-class.js';
+import {
+  CLI_RUNNER_WAIT_HEADLINE,
+  OUTPUT_TRUNCATION_HEADLINE,
+} from '../../../queues/cli-exec/failure-class.js';
 import { TRUNCATION_RETRY_NOTICE } from '../../step-runner.js';
 import type { StepContext, StepApplyArgs, StepDefinition } from '../../step-definition.js';
 import { claimFake } from '../../../../test/merge-dir-claim-fake.js';
@@ -1425,6 +1428,7 @@ describe('12 merge fix-agent dispatch', () => {
     detected: Det,
     fix: (mergeDir: string) => Promise<void>,
     run: {
+      startedAt?: Date | null;
       endedAt: Date | null;
       exitCode?: number;
       errorMessage?: string | null;
@@ -1457,6 +1461,27 @@ describe('12 merge fix-agent dispatch', () => {
     );
     return { h, second };
   }
+
+  it('runner admission failure stops the merge fixer without another dispatch', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      await divergeBase(parent, wt);
+      const { h, second } = await fixerRound(parent, det(wt), async () => {}, {
+        startedAt: null,
+        endedAt: new Date(),
+        exitCode: -1,
+        errorMessage: CLI_RUNNER_WAIT_HEADLINE,
+      });
+      expect(second).toMatchObject({
+        resolved: false,
+        result: { status: 'failed', error: expect.stringContaining(CLI_RUNNER_WAIT_HEADLINE) },
+      });
+      expect(h.invocationInserts).toHaveLength(1);
+      expect(await gitCode(parent, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).not.toBe(0);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
 
   describe('a fixer cut at the output limit', () => {
     const cut = {

@@ -1,6 +1,10 @@
+import { nextRevisitRetry } from './task-claim-continuation.js';
 import { describe, expect, it } from 'vitest';
-import { runIsLive, runNeverAnswered } from './run-wait.js';
-import { CLI_PREEMPTED_HEADLINE } from '../queues/cli-exec/failure-class.js';
+import { runIsLive, runNeverAnswered, runnerAdmissionFailure } from './run-wait.js';
+import {
+  CLI_PREEMPTED_HEADLINE,
+  CLI_RUNNER_WAIT_HEADLINE,
+} from '../queues/cli-exec/failure-class.js';
 
 describe('runIsLive', () => {
   it('is live for a run neither ended nor superseded', () => {
@@ -54,4 +58,32 @@ it.each(['cli_auth_busy', 'cli_auth_probe_unknown'])('DAG %s spends no retry bud
       errorMessage: `${code}: admission will retry`,
     }),
   ).toBe(true);
+});
+
+it('only treats an ended, unstarted, unsuperseded runner failure as blocked admission', () => {
+  const refused = {
+    startedAt: null,
+    endedAt: new Date(),
+    supersededAt: null,
+    exitCode: -1,
+    errorMessage: CLI_RUNNER_WAIT_HEADLINE,
+  };
+  expect(runnerAdmissionFailure(refused)).toBe(CLI_RUNNER_WAIT_HEADLINE);
+  for (const patch of [
+    { startedAt: new Date() },
+    { endedAt: null },
+    { supersededAt: new Date() },
+    { exitCode: 137 },
+    { errorMessage: null },
+  ]) {
+    expect(runnerAdmissionFailure({ ...refused, ...patch })).toBeNull();
+  }
+});
+
+it('holds the claim revisit after two replacements even when every run was unstarted', () => {
+  const first = nextRevisitRetry();
+  expect(first).toBe(1);
+  const second = nextRevisitRetry(first!);
+  expect(second).toBe(2);
+  expect(nextRevisitRetry(second!)).toBeNull();
 });
