@@ -65,8 +65,16 @@ vi.mock('@/lib/use-cli-login', () => ({
 }));
 vi.mock('@/components/editor/editor-tab', () => ({ EditorTab: () => null }));
 vi.mock('@/components/terminal/StepTerminal', () => ({ StepTerminal: () => null }));
-vi.mock('@/components/terminal/BrowserVncPanel', () => ({ BrowserVncPanel: () => null }));
-vi.mock('@/components/terminal/BrowserDirectPanel', () => ({ BrowserDirectPanel: () => null }));
+vi.mock('@/lib/use-global-pause', async (original) => ({
+  ...(await original<typeof import('@/lib/use-global-pause')>()),
+  useBrowserDirectAccess: () => net.directAccess,
+}));
+vi.mock('@/components/terminal/BrowserVncPanel', () => ({
+  BrowserVncPanel: () => <div>VNC view</div>,
+}));
+vi.mock('@/components/terminal/BrowserDirectPanel', () => ({
+  BrowserDirectPanel: () => <div>Direct view</div>,
+}));
 vi.mock('@/components/terminal/DatabaseAccessPanel', () => ({ DatabaseAccessPanel: () => null }));
 vi.mock('@/components/terminal/InteractiveShell', () => ({
   InteractiveShell: () => null,
@@ -75,6 +83,7 @@ vi.mock('@/components/terminal/InteractiveShell', () => ({
 
 const net = vi.hoisted(() => ({
   detail: {} as Record<string, unknown>,
+  directAccess: undefined as boolean | undefined,
   routeId: 't1',
   missing: false,
   heldDetail: null as Promise<unknown> | null,
@@ -210,6 +219,7 @@ beforeAll(() => {
 });
 beforeEach(() => {
   vi.clearAllTimers();
+  net.directAccess = undefined;
   net.patchError = null;
   net.actionError = null;
   net.budgetRefusal = false;
@@ -272,6 +282,28 @@ const stepRow = () => ({
   preferredCliProviderId: null,
   preferredEffortLevel: null,
   cliInvocationCount: 0,
+});
+
+it('switches an open Run app form to VNC while direct access is off', async () => {
+  const stepId = '99-run-app-ready';
+  const view = await mount({ type: 'run_app', pausedAt: null, currentStepId: stepId }, [
+    {
+      ...stepRow(),
+      stepId,
+      status: 'waiting_form',
+      detectOutput: { mode: 'ddev', directAccess: true, liveBrowser: null },
+      formSchema: { fields: [], sections: [] },
+    },
+  ]);
+  expect(textOf(view.tree())).toContain('Direct view');
+  net.directAccess = false;
+  view.draw();
+  expect(textOf(view.tree())).toContain('VNC view');
+  expect(textOf(view.tree())).not.toContain('Direct view');
+  net.directAccess = true;
+  view.draw();
+  expect(textOf(view.tree())).toContain('Direct view');
+  expect(textOf(view.tree())).not.toContain('VNC view');
 });
 
 it.each([null, PAUSED_AT])(

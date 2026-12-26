@@ -27,7 +27,7 @@ interface ChooseViewApply {
  *  runner create via resolveTaskDirectAccess from tasks.direct_access; host publishing
  *  is fixed at cold boot; a changed choice makes the next DDEV ensure snapshot the database
  *  and recreate the runner), 'vnc'/default stays portless. The
- *  runtime hold step (99-run-app-ready) then surfaces only the chosen view: VNC
+ *  runtime hold step (99-run-app-ready) falls back to VNC if direct access is disabled. VNC
  *  navigates the in-runner headed browser to the app, own-browser shows the URL and
  *  never starts the VNC desktop. Mirrors 08a-browser-setup's interactive-vs-direct
  *  choice. */
@@ -78,7 +78,7 @@ export const chooseViewStep: StepDefinition<ChooseViewDetect, ChooseViewApply> =
         ? [
             {
               value: 'direct',
-              label: 'My own browser — open the app via a URL we provide (no in-app VNC)',
+              label: 'My own browser — open the app via a URL we provide',
             },
           ]
         : []),
@@ -86,7 +86,7 @@ export const chooseViewStep: StepDefinition<ChooseViewDetect, ChooseViewApply> =
     return {
       title: 'Choose how to view the app',
       description:
-        'Pick one. Only the surface you pick is shown on the next screen — the other never starts.',
+        'Choose one view. If an administrator turns off direct browser access, the app opens in the in-app browser instead.',
       fields: [
         {
           type: 'radio' as const,

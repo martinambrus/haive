@@ -15,6 +15,7 @@ import {
   appRunnerExec,
   startBrowserDesktop as startAppBrowserDesktop,
 } from '../../../sandbox/app-runner.js';
+import { resolveTaskDirectAccess } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { buildCommitDiffArtifact } from '../workflow/_commit-diff.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
@@ -53,12 +54,12 @@ interface RunAppReadyDetect {
   /** Runtime mode + URL the app is serving on (resolved via ensureAppServing). */
   mode: 'ddev' | 'app-runner' | 'host' | 'none';
   appUrl: string | null;
-  /** Drives the in-app VNC panel (BrowserVncPanel); offered whenever a runtime is up.
+  /** Drives the in-app VNC panel (BrowserVncPanel); offered when direct access is not in use.
    *  `mailpitUrl` is the DDEV project's mail catcher; OPTIONAL because detect_output is
    *  persisted and only rebuilt when null, so a step parked before the field existed
    *  replays a payload without it. Absent/null off DDEV or with no Mailpit reported. */
   liveBrowser: { available: boolean; appUrl: string | null; mailpitUrl?: string | null } | null;
-  /** Drives the own-browser URL panel (BrowserDirectPanel); the global feature flag. */
+  /** Drives the own-browser URL panel (BrowserDirectPanel); requires the task opt-in and global switch. */
   directAccess: boolean;
   /** Drives the DB connection panel (DatabaseAccessPanel) when the task opted into direct
    *  database access and the global switch is on. Independent of the viewing mode. */
@@ -109,16 +110,12 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
   },
 
   async detect(ctx: StepContext): Promise<RunAppReadyDetect> {
-    // The viewing-mode gate (98-choose-view) picked exactly one surface. Bring up
-    // only that one: 'vnc' navigates the in-runner browser so the VNC view opens ON
-    // the app; 'direct' shows the user a URL for their own browser and never starts
-    // the VNC desktop (it only slows their session). Default 'vnc' (e.g. legacy rows
-    // or direct-access globally off).
+    // Keep the VNC default for legacy tasks. A direct choice still needs the same
+    // current permission the workflow gates and both runners use.
     const viewChoice = await loadPreviousStepOutput(ctx.db, ctx.taskId, '98-choose-view');
-    const viewMode =
-      (viewChoice?.output as { viewMode?: string } | null)?.viewMode === 'direct'
-        ? 'direct'
-        : 'vnc';
+    const directAccess =
+      (viewChoice?.output as { viewMode?: string } | null)?.viewMode === 'direct' &&
+      (await resolveTaskDirectAccess(ctx.taskId));
 
     // The preceding runtime step (01c-ddev-env / 01a-app-boot) brought the app up;
     // re-ensure here so a worker reload between steps can't leave the user staring
@@ -138,7 +135,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       // the running app instead of a blank browser (mirrors 08a/gate-2). VNC mode
       // only — own-browser mode skips the desktop entirely. Best-effort: a
       // navigation failure must not block the gate from rendering.
-      if (viewMode === 'vnc' && runtime.mode === 'ddev') {
+      if (!directAccess && runtime.mode === 'ddev') {
         await startBrowserDesktop(runtime.handle);
         await runnerExec(
           runtime.handle,
@@ -147,7 +144,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
             timeoutMs: 60_000,
           },
         );
-      } else if (viewMode === 'vnc' && runtime.mode === 'app-runner') {
+      } else if (!directAccess && runtime.mode === 'app-runner') {
         await startAppBrowserDesktop(runtime.handle);
         await appRunnerExec(
           runtime.handle,
@@ -163,9 +160,6 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       );
     }
 
-    // Surface exactly the chosen surface: own-browser only in 'direct' mode, VNC
-    // only in 'vnc' mode. The web renders whichever is set, with no toggle.
-    const directAccess = viewMode === 'direct';
     // Direct database access is independent of the viewing mode: show the DB panel whenever
     // the task opted in and the global switch is on.
     const dbTaskRow = await ctx.db.query.tasks.findFirst({
@@ -270,7 +264,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       mode,
       appUrl,
       liveBrowser:
-        viewMode === 'vnc' && mode !== 'none' ? { available: true, appUrl, mailpitUrl } : null,
+        !directAccess && mode !== 'none' ? { available: true, appUrl, mailpitUrl } : null,
       directAccess,
       dbAccess,
       workspacePath,

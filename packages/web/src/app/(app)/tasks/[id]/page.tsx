@@ -121,7 +121,7 @@ import {
 } from '@/lib/task-state';
 import { TaskBudgetPanel } from '@/components/task-budget';
 import type { TaskBudget } from '@/lib/api-client';
-import { useGlobalPause } from '@/lib/use-global-pause';
+import { useBrowserDirectAccess, useGlobalPause } from '@/lib/use-global-pause';
 import {
   defaultRetryTimeoutMinutes,
   parseRetryTimeoutMinutes,
@@ -353,11 +353,8 @@ function renderStepPanel(
   }
 }
 
-/** run_app hold step (99-run-app-ready): the live-app viewer. The viewing mode was
- *  picked upstream at 98-choose-view, so detect surfaces exactly ONE surface — the
- *  in-app VNC (detect.liveBrowser) OR the user's own browser (detect.directAccess) —
- *  and only that one renders here (no toggle; the other never started). The session
- *  commit-diff renders below either way. */
+/* A parked 99-run-app-ready keeps its detect output. Follow the same switch as the
+ * direct panel, letting the VNC bridge recover the app on its current ports. */
 function RunAppReadyPanels({
   step,
   taskId,
@@ -374,7 +371,12 @@ function RunAppReadyPanels({
     dbAccess?: boolean;
     diffArtifactPath?: string | null;
   } | null;
-  const showVnc = !!det?.liveBrowser?.available;
+  const directEnabled = useBrowserDirectAccess();
+  const fallback =
+    det?.directAccess &&
+    directEnabled === false &&
+    (det.mode === 'ddev' || det.mode === 'app-runner');
+  const showVnc = !!det?.liveBrowser?.available || fallback;
   const showDirect = !showVnc && !!det?.directAccess;
   // mode 'none' = nothing was runnable (no DDEV config, no dev script/Dockerfile).
   // Surface it clearly so the user isn't left staring at an empty "starting" panel.

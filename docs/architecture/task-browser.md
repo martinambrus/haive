@@ -30,6 +30,12 @@ The same barrier RESTORES THE WINDOW, and Gate 2's bring-up does it again before
 
 **Which address Gate 2 opens.** It keeps the page 08a tested and takes the address from where the runner serves now (`liveAppUrl` with the DDEV runner's current `primary_url`, since that port moves with the browser access setting): only the router address `08a-browser-setup` offered is rewritten, so a host or a service port the user typed stays as typed. In interactive and direct mode `08a-browser-verify` is skipped, so the address typed at `08a-browser-setup` (its output, not its detect) is the recorded one, on the DDEV runner and on the app runner alike.
 
+**Run app follows the browser access setting.** At `99-run-app-ready`, a direct choice in
+`98-choose-view` also needs `resolveTaskDirectAccess`, just as at the workflow gates. If direct
+access is off, the step starts the in-app desktop and opens the app there. If it turns off while
+the direct form is open, `useBrowserDirectAccess` switches the panel to VNC. The bridge starts
+a missing desktop and navigates to the live address. The direct panel returns when access resumes.
+
 A repository checkout replacement stops the runtime and its browser transport. The panel's
 checkout-session boundary notices the replacement epoch, including a fast rebuild between polls,
 and requires explicit Reopen after ready. VNC upgrades carry the accepted epoch in their query
