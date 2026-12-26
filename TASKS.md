@@ -1807,7 +1807,7 @@ status: DONE 2026-12-26T04:05Z #1751 (`06dba16ee`, 24 CI pass, Greptile 5/5 and 
 
 ### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+17)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:30Z · last: 2026-12-26T16:27Z · (part C, items 9, 13, 14 and 15 plus the 07c backup check, IN REVIEW as PR #1788 since 2026-12-26T16:27Z: three Sonnet reviews found no HIGH; measured on DDEV 1.25.3 that `ddev snapshot` exits 0 with no file when the config changes the database type, so 07c also checks for the file; item 7 waits for PR 1786, which changes the same files) · (part A, items 5, 6, 8 and 11, MERGED 2026-12-26 as PR #1775 `ccba70428`, Greptile 5/5 and CI green after a P1 fix (an unreadable DDEV config no longer admits a run onto an owed database); part B, items 1-4, 10 and 12, MERGED 2026-12-26 as PR #1779 `2f56db47d`, Greptile 5/5 and CI green; items 7 and 9 minor, still open (P3/minor, unclaimed)) · was: open · filed: 2026-12-26T08:49Z by TASKS_02@ACTIVIT21 · found: T962 driver (PR 1755), code read · kind: fix bundle · priority: P3 · PRE-EXISTING
+status: open · part C MERGED 2026-12-26T18:09Z as #1788 (`529c9b749`; items 9, 13, 14, 15 and the 07c backup-file check; Greptile's registry-read finding fixed before merge; install: worker restart) · parts A and B merged earlier · open: item 7 (waits for #1786 T998) and items 16-21 · last: 2026-12-26T18:09Z
 
 PR 1755 keeps a DDEV runner whose database may hold work (a restore owed, and tables present or not countable) from the access sweep, its recovery and the ensure's port-mismatch replacement. These paths still remove such a runner with its database volume:
 
