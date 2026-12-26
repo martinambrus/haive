@@ -8,6 +8,7 @@ import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 const h = vi.hoisted(() => ({
   ensure: vi.fn(),
   warn: vi.fn(),
+  children: [] as unknown[][],
   ddevDesktop: vi.fn(),
   ddevUrls: vi.fn(),
   ddevExec: vi.fn(),
@@ -30,7 +31,12 @@ vi.mock('../redis.js', () => ({ getBullRedis: () => ({}) }));
 vi.mock('./safe-processor.js', () => ({ safeProcessor: (fn: unknown) => fn }));
 vi.mock('@haive/shared', async (original) => ({
   ...(await original<typeof import('@haive/shared')>()),
-  logger: { child: () => ({ error: vi.fn(), info: vi.fn(), warn: h.warn, debug: vi.fn() }) },
+  logger: {
+    child: (...args: unknown[]) => {
+      h.children.push(args);
+      return { error: vi.fn(), info: vi.fn(), warn: h.warn, debug: vi.fn() };
+    },
+  },
 }));
 vi.mock('../db.js', () => ({
   getDb: () => ({
@@ -193,16 +199,31 @@ describe('an app that fails to boot', () => {
     );
   });
 
-  it('logs the stack and later output without raw command arguments or credentials', () => {
+  it('logs the whole error, paths included, without raw command arguments or credentials', () => {
     const cmd = 'docker run -e A=b image';
     const err = Object.assign(new Error('Command failed: ' + cmd), {
       cmd,
+      stdout: 'migrated /var/www/html/app',
       stderr: 'first\nlater /host/private\npostgres://admin:secret@db/app',
     });
-    const logged = serializeBootError(err);
+    const logged = serializeBootError(err) as Record<string, unknown>;
     expect(logged.stack).toContain('Error: Command failed: [command]\n');
-    expect(logged.stderr).toBe('first\nlater [path]\ncontent withheld by secret policy.');
+    // The frame still names the file that threw.
+    expect(logged.stack).toContain('runtime-ensure-access.test.ts');
+    expect(logged.stderr).toBe('first\nlater /host/private\ncontent withheld by secret policy.');
+    expect(logged.stdout).toBe('migrated /var/www/html/app');
+    expect(logged.cmd).toBe('[command]');
     expect(JSON.stringify(logged)).not.toContain(cmd);
+  });
+
+  it('logs a failed boot through the serializer above', () => {
+    expect(
+      h.children.some(
+        ([, options]) =>
+          (options as { serializers?: { err?: unknown } } | undefined)?.serializers?.err ===
+          serializeBootError,
+      ),
+    ).toBe(true);
   });
 
   it('reads stderr rather than the command line, with host paths scrubbed', async () => {

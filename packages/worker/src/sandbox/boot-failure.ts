@@ -2,9 +2,9 @@ import { stripAnsi } from '@haive/shared';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import {
   boundQueryError,
-  safeErrorDetails,
   safeErrorMessage,
   scrubErrorPaths,
+  serializeError,
 } from '@haive/shared/logger';
 import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 
@@ -25,20 +25,26 @@ export function scrubBootOutput(text: string, projectDir?: string): string {
   return scrubErrorPaths(redactOutput(text), undefined, projectDir);
 }
 
-// A completed job has no failed-job log. Keep the stack and multiline DDEV
-// diagnosis here, without serializing an exec's raw arguments or credentials.
+// A completed job has no failed-job log, so this line is the only record of the error.
+// Keep pino's whole serialization (stack frames, stdout, cause, custom fields) with its
+// paths, which logs may hold (error-diagnostics.md). Withhold only credentials and an
+// exec's raw argument list, which can carry them.
 export function serializeBootError(err: unknown) {
-  const { name, code } = safeErrorDetails(err);
-  const { stderr, cmd } = (err ?? {}) as Record<string, unknown>;
-  const scrub = (text: string) =>
-    scrubBootOutput(typeof cmd === 'string' && cmd ? text.replaceAll(cmd, '[command]') : text);
-  return {
-    type: name,
-    code,
-    message: scrub(safeErrorMessage(err)),
-    stack: err instanceof Error && err.stack ? scrub(err.stack) : undefined,
-    stderr: typeof stderr === 'string' ? scrub(stderr) : undefined,
-  };
+  const base = serializeError(err);
+  if (boundQueryError(err) || !base || typeof base !== 'object') return base;
+  const { cmd } = (err ?? {}) as Record<string, unknown>;
+  const redact = (text: string) =>
+    redactCredentialText(typeof cmd === 'string' && cmd ? text.replaceAll(cmd, '[command]') : text);
+  return Object.fromEntries(
+    Object.entries(base).map(([key, value]) => [
+      key,
+      key === 'cmd' && typeof value === 'string'
+        ? '[command]'
+        : typeof value === 'string'
+          ? redact(value)
+          : value,
+    ]),
+  );
 }
 
 const SILENT_COMMAND = 'A command failed or timed out without saying why.';
