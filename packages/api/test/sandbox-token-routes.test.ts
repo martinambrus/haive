@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const SECRET = 'sandbox-token-routes-test-secret';
 
-const h = vi.hoisted(() => ({ jobs: [] as unknown[], logged: [] as unknown[] }));
+const h = vi.hoisted(() => ({
+  wait: vi.fn(async () => ({ ok: true, output: 'ran' })),
+  state: vi.fn(),
+  jobs: [] as unknown[],
+  logged: [] as unknown[],
+}));
 
 vi.mock('../src/db.js', () => ({
   getDb: () => ({
@@ -17,7 +22,7 @@ vi.mock('../src/queues.js', () => ({
   getDdevControlQueue: () => ({
     add: async (_name: string, payload: unknown) => {
       h.jobs.push(payload);
-      return { waitUntilFinished: async () => ({ ok: true, output: 'ran' }) };
+      return { waitUntilFinished: h.wait, getState: h.state };
     },
   }),
   getDdevControlQueueEvents: () => ({}),
@@ -200,6 +205,43 @@ describe('/rag/search', () => {
 });
 
 describe('/ddev', () => {
+  it('reports an active restart as pending before the MCP request expires', async () => {
+    h.wait.mockRejectedValueOnce(new Error('wait expired'));
+    h.state.mockResolvedValueOnce('active');
+    const res = await post('/ddev/restart', taskToken('ddev'), '{}');
+    expect(res.status).toBe(202);
+    expect(await res.json()).toMatchObject({
+      pending: true,
+      output: expect.stringMatching(/still running/i),
+    });
+    expect(h.wait).toHaveBeenLastCalledWith(expect.anything(), 240_000);
+  });
+
+  it('distinguishes a queued restart from one already running', async () => {
+    h.wait.mockRejectedValueOnce(new Error('wait expired'));
+    h.state.mockResolvedValueOnce('waiting');
+    const res = await post('/ddev/restart', taskToken('ddev'), '{}');
+    expect(res.status).toBe(202);
+    expect(await res.json()).toMatchObject({
+      pending: true,
+      output: expect.stringMatching(/queued/i),
+    });
+  });
+
+  it('relays a finished restart failure unchanged', async () => {
+    h.wait.mockResolvedValueOnce({ ok: false, output: 'restart refused' });
+    const res = await post('/ddev/restart', taskToken('ddev'), '{}');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: false, output: 'restart refused' });
+  });
+
+  it('does not describe a failed restart as running', async () => {
+    h.wait.mockRejectedValueOnce(new Error('job failed'));
+    h.state.mockResolvedValueOnce('failed');
+    const res = await post('/ddev/restart', taskToken('ddev'), '{}');
+    expect(res.status).toBe(500);
+  });
+
   it.each(DDEV_ACTIONS)(
     'POST /ddev/%s serves a ddev task token for the task it names',
     async (action) => {

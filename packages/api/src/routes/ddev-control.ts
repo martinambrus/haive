@@ -25,12 +25,12 @@ export const ddevControlRoutes = new Hono<AppEnv>();
 
 ddevControlRoutes.use('*', sandboxBodyLimit);
 
-/** api-side await budgets. `restart` can trigger a cold-boot recovery in the worker, so
- *  it is generous; status/logs are quick reads. */
+/** Leave room for a pending answer before the MCP fetch's headers deadline
+ *  and abort signal. A restart can spend 1,815s on the exec alone, then recover. */
 const AWAIT_TIMEOUTS: Record<DdevControlPayload['action'], number> = {
   status: 60_000,
   logs: 140_000,
-  restart: 1_200_000,
+  restart: 240_000,
 };
 
 /** Verify the Bearer token (a 'ddev' task token; a RAG token never opens this) and return the
@@ -44,13 +44,15 @@ function taskIdFromBearer(authHeader: string | undefined): string {
   return verified.taskId;
 }
 
+type ControlReply = DdevControlResult | { pending: true; output: string };
+
 /** Enqueue the ddev-control job on the worker and await its result. Gated on the global
  *  kill-switch (defense in depth — the MCP isn't injected when it's off). */
 async function runAction(
   taskId: string,
   action: DdevControlPayload['action'],
   extra: { service?: string; tail?: number } = {},
-): Promise<DdevControlResult> {
+): Promise<ControlReply> {
   const enabled = await configService.getBoolean(CONFIG_KEYS.DDEV_CONTROL_MCP_ENABLED, true);
   if (!enabled) throw new HttpError(403, 'ddev-control is disabled');
   const job = await addOrRefuse(
@@ -62,13 +64,29 @@ async function runAction(
       ),
     'DDEV control',
   );
-  return (await job.waitUntilFinished(
-    getDdevControlQueueEvents(),
-    AWAIT_TIMEOUTS[action],
-  )) as DdevControlResult;
+  try {
+    return (await job.waitUntilFinished(
+      getDdevControlQueueEvents(),
+      AWAIT_TIMEOUTS[action],
+    )) as DdevControlResult;
+  } catch (error) {
+    // BullMQ rejects both expired waits and failed jobs. Only a live state
+    // justifies telling the caller to wait instead of reporting the error.
+    if (action !== 'restart') throw error;
+    const state = await job.getState();
+    if (state === 'active' || state === 'waiting' || state === 'delayed') {
+      const status = state === 'active' ? 'still running' : 'queued';
+      return {
+        pending: true,
+        output: `DDEV restart is ${status}. Check ddev_status before retrying.`,
+      };
+    }
+    throw error;
+  }
 }
 
-function respond(c: Context<AppEnv>, r: DdevControlResult) {
+function respond(c: Context<AppEnv>, r: ControlReply) {
+  if ('pending' in r) return c.json(r, 202);
   return c.json({ ok: r.ok, output: r.output, ...(r.error ? { error: r.error } : {}) });
 }
 

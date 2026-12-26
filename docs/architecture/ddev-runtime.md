@@ -237,8 +237,12 @@ Recovery is the ordinary ENSURE job, with its existing admission and newest snap
 a fresh recovery job ID for each rebuild avoids joining an older ensure that already resolved
 its handle.
 
-**The ddev-control tools answer what happened.** The api relay answers HTTP 200 `{ok, output,
-error?}` for every command, so the MCP shim (`sandbox/ddev-mcp-server.ts`) reads `ok`: an explicit
+**The ddev-control tools answer what happened.** The api waits up to 240 seconds for a restart,
+leaving time for the MCP fetch to receive an answer. On a rejected wait it asks BullMQ for
+the job state. An active restart answers HTTP 202 `{pending: true, output}` saying it is
+still running, a waiting or delayed one says it is queued. The shim shows that output
+without reporting a command failure. The worker keeps its full lock and execution budgets.
+The api relay answers HTTP 200 `{ok, output, error?}` for a finished command, so the MCP shim (`sandbox/ddev-mcp-server.ts`) reads `ok`: an explicit
 `ok: false` is an error result whose text is `error` (else the fixed line `ddev_<action> failed`)
 followed by any output, never an empty success; `ok: true` and a body without `ok` are unchanged.
 That mapping is `relayResult`, kept as source text (`DDEV_RELAY_RESULT_JS`) that the script embeds and
