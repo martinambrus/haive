@@ -1,3 +1,4 @@
+import { uniqueRunnerName, RUNNER_NAME_COLLISION } from '../lib/runner-name.js';
 import net from 'node:net';
 import type { Server, IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -200,6 +201,8 @@ async function proxyHttp(c: Context<AppEnv>, repository = false): Promise<Respon
   const prefix = target.prefix;
   const rest = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : '/';
   if (isPortProxyPath(rest)) throw new HttpError(403, 'Forbidden');
+  if (!repository && !(await uniqueRunnerName(taskId)))
+    throw new HttpError(409, RUNNER_NAME_COLLISION);
   const upstreamUrl = `http://${ideRunnerName(target.sessionId)}:${IDE_INTERNAL_PORT}${rest || '/'}${url.search}`;
 
   const headers = upstreamRequestHeaders(c.req.raw.headers);
@@ -322,6 +325,11 @@ export function installIdeWebSocket(server: Server): void {
         }
         if (auth.session.revoked) return;
         await requireIdeCheckout(target, { epoch: auth.checkoutEpoch ?? null });
+        if (auth.session.revoked) return;
+        if (target.payload.taskId && !(await uniqueRunnerName(target.payload.taskId))) {
+          rejectUpgrade(socket, 409, 'Runner name collision');
+          return;
+        }
         if (auth.session.revoked) return;
         proxyWsUpgrade(req, socket, head, target, auth.session, {
           epoch: auth.checkoutEpoch ?? null,

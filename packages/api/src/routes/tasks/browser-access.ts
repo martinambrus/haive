@@ -1,3 +1,4 @@
+import { uniqueRunnerName, RUNNER_NAME_COLLISION } from '../../lib/runner-name.js';
 import { boundedAdd } from '../../lib/queue-bounded.js';
 import { readFile } from 'node:fs/promises';
 import { Hono, type Context } from 'hono';
@@ -12,7 +13,7 @@ import {
   type TaskAccessEndpoint,
   type TaskAccessUnavailable,
 } from '@haive/shared';
-import { ideTarget, targetBelongsToUser, ensureIde } from '../../lib/ide-target.js';
+import { ideTarget, ensureIde } from '../../lib/ide-target.js';
 import { getDb } from '../../db.js';
 import { HttpError, type AppEnv } from '../../context.js';
 import { getRuntimeEnsureQueue, getRuntimeEnsureQueueEvents } from '../../queues.js';
@@ -270,13 +271,14 @@ browserAccessRoutes.post('/:id/ddev/rebuild', async (c) => {
  *  start for this task (no editable repo). Short-circuits when the feature is off. */
 browserAccessRoutes.post('/:id/ensure-ide', async (c) => {
   const userId = c.get('userId');
-  const taskId = c.req.param('id');
+  const { id: taskId } = await requireOwnedTask(c.req.param('id'), userId);
   const target = ideTarget(taskId, userId);
-  if (!(await targetBelongsToUser(target))) throw new HttpError(404, 'Task not found');
 
   const enabled = await configService.getBoolean(CONFIG_KEYS.IDE_ENABLED, true);
   if (!enabled) return c.json({ enabled: false, ready: false });
 
+  // The editor treats 409 as a read-only workspace and retries 5xx indefinitely.
+  if (!(await uniqueRunnerName(taskId))) throw new HttpError(422, RUNNER_NAME_COLLISION);
   try {
     const result = await ensureIde(target);
     if (result?.ok) return c.json({ enabled: true, ready: true });
