@@ -1,4 +1,3 @@
-import { GIT_MCP_PYTHON } from './git-mcp-pin.js';
 import {
   drainCodexPublications,
   codexHelperLabels,
@@ -1887,35 +1886,20 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
   // it can open. Only the repair and the marker write need root.
   const runCli = asSandboxUser(`env HOME=${shellQuote(SANDBOX_USER_HOME)} ${exec}`);
 
-  // The baked interpreter supplies tomllib without fetching anything. Rewrite the task
-  // copy only; the login/terminal home and auth.json are never opened here. Emitting
-  // inline TOML values retains unrelated plugin/marketplace settings, including arrays.
-  const clearConfig = `import datetime, json, os, tomllib
-p = ${JSON.stringify(home + '/config.toml')}
-def value(v):
-    if isinstance(v, str): return json.dumps(v, ensure_ascii=False)
-    if isinstance(v, bool): return 'true' if v else 'false'
-    if isinstance(v, (datetime.datetime, datetime.date, datetime.time)): return v.isoformat()
-    if isinstance(v, (int, float)): return str(v).lower()
-    if isinstance(v, list): return '[' + ', '.join(value(x) for x in v) + ']'
-    if isinstance(v, dict): return '{' + ', '.join(json.dumps(k, ensure_ascii=False) + ' = ' + value(x) for k,x in v.items()) + '}'
-    raise ValueError('unsupported TOML value')
-config = {}
-if os.path.exists(p):
-    with open(p, 'rb') as f: config = tomllib.load(f)
-managed = ${JSON.stringify(managedMcpServerNames())}
-if os.path.exists(${JSON.stringify(marker)}):
-    with open(${JSON.stringify(marker)}) as f: managed.extend(f.read().splitlines())
-for name in managed: config.get('mcp_servers', {}).pop(name, None)
-with open(p, 'w') as f:
-    for k,v in config.items(): f.write(json.dumps(k, ensure_ascii=False) + ' = ' + value(v) + chr(10))
-`;
   const script = [
     'set -u',
     SANDBOX_USER_PREFIX_INIT,
     'add_failed=0',
     repairOwnership(home),
-    `${asSandboxUser(GIT_MCP_PYTHON)} -I -c ${shellQuote(clearConfig)} || exit 1`,
+    ...managedMcpServerNames().map(
+      (name) => `${runCli} mcp remove ${shellQuote(name)} </dev/null >/dev/null 2>&1 || true`,
+    ),
+    `if [ -f ${quotedMarker} ]; then`,
+    '  while IFS= read -r name || [ -n "$name" ]; do',
+    '    [ -n "$name" ] || continue',
+    `    ${runCli} mcp remove "$name" </dev/null >/dev/null 2>&1 || true`,
+    `  done < ${quotedMarker}`,
+    'fi',
     ...servers.map((server) => {
       const argv = buildMcpAddArgv(providerName, server).map(shellQuote).join(' ');
       const failure = shellQuote(`${MCP_ADD_FAILED_PREFIX}${server.name}${MCP_ADD_FAILED_SUFFIX}`);

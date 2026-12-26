@@ -1173,8 +1173,8 @@ describe('mergeCliMcpIntoTaskVolume', () => {
     await mergeCliMcpIntoTaskVolume('taskmcp-0000', 'grok', 'img:tag', [RAG], runner);
     const script = runner.runCalls[0]!.cmd[2]!;
 
-    expect(script).toContain('mcp_servers');
-    expect(script).not.toContain('mcp remove');
+    expect(script).toContain("mcp remove 'git'");
+    expect(script).toContain('done <');
     expect(script).toContain(`printf '%s\\n' 'haive-rag' > '/home/node/.grok/.haive-mcp-managed'`);
   });
 
