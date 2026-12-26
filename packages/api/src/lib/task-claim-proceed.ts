@@ -126,6 +126,14 @@ export async function proceedClaimPark(
       !claimParkSourceMatches(park, step, planner)
     )
       throw stale();
+    // A base move is still handing files back to the sandbox. Proceed would clear the
+    // step's park pointer, and no later poll would run that recovery.
+    if (envelope.data.landingMove)
+      throw new HttpError(
+        409,
+        'This park is still returning files after a base update. Try again once it finishes.',
+        'claim_park_recovering',
+      );
     const [changed] = await tx
       .update(schema.taskClaimParks)
       .set({ state: 'proceeded', proceededBy: userId, proceededAt: sql`clock_timestamp()` })
