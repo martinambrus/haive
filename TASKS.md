@@ -1788,7 +1788,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T09:09Z · last: 
 
 ### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+7)
 
-status: open · filed: 2026-12-26T08:49Z by TASKS_02@ACTIVIT21 · found: T962 driver (PR 1755), code read · kind: fix bundle · priority: P3 · PRE-EXISTING
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:30Z · last: 2026-12-26T13:30Z · (part A, items 5, 6, 8 and 11, driven with /codex-sonnet on top of PR 1755's branch; part B, items 1-4 and 10, follows; items 7 and 9 to be decided) · was: open · filed: 2026-12-26T08:49Z by TASKS_02@ACTIVIT21 · found: T962 driver (PR 1755), code read · kind: fix bundle · priority: P3 · PRE-EXISTING
 
 PR 1755 keeps a DDEV runner whose database may hold work (a restore owed, and tables present or not countable) from the access sweep, its recovery and the ensure's port-mismatch replacement. These paths still remove such a runner with its database volume:
 
