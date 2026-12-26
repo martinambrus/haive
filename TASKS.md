@@ -4730,9 +4730,9 @@ All low unless marked.
   - Empty report reads "0 of 0 tasks ran a test command · 0 not run · 0 execution not recorded"; show a dash. NIT.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
-### T994 · FNF[private-auth-copies] · Follow-ups of the private CLI homes (T907): account swap, grok/amp and terminals, agy token name, claude recopy (+17)
+### T994 · FNF[private-auth-copies] · Follow-ups of the private CLI homes (T907): account swap, grok/amp and terminals, agy token name, claude recopy (+24)
 
-status: taken items 9-18 only (T994a) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T17:47Z · last: 2026-12-26T17:47Z · (driving on branch `fix/t994a-codex-login-lows`) · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried over from T907 when it closed; item numbers kept) · kind: fnf · P3
+status: taken items 9-18 only (T994a) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T17:47Z · last: 2026-12-26T18:28Z · (items 9-18 IN REVIEW as PR #1795 since 2026-12-26T18:28Z; two Sonnet xhigh reviews, no HIGH) · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried over from T907 when it closed; item numbers kept) · kind: fnf · P3
 
 4. Related first-party, low: a `repositoryId` change can send one tooling-consent request with the previous CLI family (`web/src/components/repository-tooling-consent.tsx` ~:44). Read, not run.
 
@@ -4759,6 +4759,13 @@ status: taken items 9-18 only (T994a) · owner: TASKS_02@ACTIVIT21 · since: 202
 18. `docs/architecture/sandbox.md` ~:79-81 names provider row, history and login file as the clearing verdicts, but a destination-coverage mismatch also clears, and it does not say the run fails once the 20-minute limit passes. Minor.
 19. (TASKS_01's T957 U4 review, 2026-12-26) CONSEQUENTIAL under the T984 premise: opening the user's terminal runs native `codex mcp add` on the PERMANENT login home (`packages/worker/src/terminal/terminal-container.ts` ~:811-830). `mcp add` refreshes a due token (T984's probe), so near expiry a terminal open can spend the refresh token beside an admitted task run. PRE-EXISTING. Fix direction: take the per-login claim and lock (or skip the native commands when the token is due) before the terminal's MCP registration; same fix point as item 6.
 20. (same review) The terminal keeps older Haive MCP entries (`git`, dead task tokens) in the permanent codex and grok homes. PRE-EXISTING, minor. (The same inherited-entry leak in the grok and gemini TASK homes is TASKS_01's, in the T957 U4 PR; not here.)
+21. (T994a reviews, 2026-12-26, TASKS_02) A mirror helper killed by the Stop or superseded signal (or its timeout) can leave a token-bearing `.auth-mirror-*` temp file in the permanent login volume; the root sweep (`codex-credentials.ts` ~:172) does not reach it (~:284). REGRESSION of T994a (signal), minor: same volume already holds the token. Fix direction: sweep `$login/.auth-mirror-*` under the login lock.
+22. (same) The open login-wait interval counts wall time that is not login wait (worker downtime, a sleeping host, queue backlog): `defer-job.ts` ~:20-24, `handlers.ts` ~:561. PRE-EXISTING (the old stamp counted all wall time), minor. Fix direction: store the scheduled delay with the stamp and charge at most that plus an allowance.
+23. (same) A budget hold after the pickup check cleared the wait fields drops the accumulated wait (`handlers.ts` ~:575, ~:604, ~:650). PRE-EXISTING, minor.
+24. (same) A release behind a slow sibling or foreign marker skips its own publication until the next drain (`codex-credentials.ts` ~:931-933). No login is lost. PRE-EXISTING, minor.
+25. (same) A database failure in `live()` escapes before the drain and fails pickup (`task-auth-volume.ts` ~:2302). PRE-EXISTING, minor.
+26. (same) A nonzero or timed-out marker listing returns false with no helper diagnostics (`codex-credentials.ts` ~:562). PRE-EXISTING, minor.
+27. (same) Teardown sync-back can bypass the publication size and depth bounds (`task-auth-volume.ts` ~:2706-2737). PRE-EXISTING, minor.
 
 ## Done
 
