@@ -417,3 +417,84 @@ it.each(['${PG_VERSION:-15}', '15@sha256:abcdef'])(
     });
   },
 );
+
+it.each(['', null])('refuses a blank DDEV database version %j when rendering', (dbVersion) => {
+  for (const dbType of ['mariadb', 'mysql', 'postgres']) {
+    expect(() => renderDdevConfig({ name: 'safe', dbType, dbVersion })).toThrow(
+      new RegExp(`${dbType}.*database version`),
+    );
+  }
+});
+
+it('renders a declared DDEV database version and no block without a server database', () => {
+  expect(renderDdevConfig({ name: 'safe', dbType: 'mysql', dbVersion: '8.0' })).toContain(
+    'version: "8.0"',
+  );
+  for (const dbType of ['sqlite', 'none', null]) {
+    expect(renderDdevConfig({ name: 'safe', dbType, dbVersion: '' })).not.toContain('database:');
+  }
+});
+
+async function applyDatabase(
+  formValues: Record<string, unknown>,
+  ownConfig = false,
+  worktree?: { ownConfig: boolean },
+) {
+  const repo = await mkdtemp(path.join(os.tmpdir(), 'version-blank-db-'));
+  try {
+    const writeConfig = async (dir: string) => {
+      await mkdir(path.join(dir, '.ddev'), { recursive: true });
+      await writeFile(path.join(dir, '.ddev/config.yaml'), 'name: site\ntype: php\n');
+    };
+    if (ownConfig) await writeConfig(repo);
+    const { fake, ctx } = setup(repo);
+    if (worktree) {
+      const worktreePath = path.join(repo, '.haive/worktrees/feature-x');
+      await mkdir(worktreePath, { recursive: true });
+      if (worktree.ownConfig) await writeConfig(worktreePath);
+      await ctx.db
+        .update(schema.tasks)
+        .set({ worktreePath })
+        .where((await import('drizzle-orm')).eq(schema.tasks.id, TASK));
+    }
+    await declareDepsStep.apply(ctx, {
+      detected: { runtimes: [] },
+      formValues: { runtimes: [], containerTool: 'ddev', databaseVersion: '', ...formValues },
+      iteration: 0,
+      previousIterations: [],
+    } as never);
+    return fake.rows(schema.envTemplates);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+}
+
+it('reads the DDEV config of the worktree 01c-ddev-env boots, not the repository root', async () => {
+  await expect(
+    applyDatabase({ databaseKind: 'mysql' }, false, { ownConfig: true }),
+  ).resolves.toBeDefined();
+  await expect(
+    applyDatabase({ databaseKind: 'mysql' }, true, { ownConfig: false }),
+  ).rejects.toThrow(/Database version \(databaseVersion; edit the declared dependencies\).*DDEV/);
+});
+
+it.each(['mariadb', 'mysql', 'postgres'])(
+  'refuses a blank %s version when Haive writes the DDEV config',
+  async (databaseKind) => {
+    for (const databaseVersion of ['', '  ']) {
+      await expect(applyDatabase({ databaseKind, databaseVersion })).rejects.toThrow(
+        /Database version \(databaseVersion; edit the declared dependencies\).*DDEV/,
+      );
+    }
+  },
+);
+
+it.each([
+  ['a declared version', { databaseKind: 'mysql', databaseVersion: '8.0' }, false],
+  ["the repository's own DDEV config", { databaseKind: 'mysql' }, true],
+  ['another container tool', { databaseKind: 'mysql', containerTool: 'docker' }, false],
+  ['sqlite', { databaseKind: 'sqlite' }, false],
+  ['no database', { databaseKind: 'none' }, false],
+])('accepts %s', async (_name, formValues, ownConfig) => {
+  expect(await applyDatabase(formValues, ownConfig)).toHaveLength(1);
+});

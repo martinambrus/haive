@@ -255,7 +255,7 @@ export interface DdevConfigInput {
   nodeInspect?: boolean;
 }
 
-const DDEV_DB_TYPES = new Set(['mariadb', 'mysql', 'postgres']);
+export const DDEV_DB_TYPES = new Set(['mariadb', 'mysql', 'postgres']);
 
 /** True for a value DDEV can actually install as `nodejs_version`.
  *
@@ -316,10 +316,13 @@ export function renderDdevConfig(input: DdevConfigInput): string {
   if (dbType) {
     lines.push('database:');
     lines.push(`  type: ${dbType}`);
-    if (input.dbVersion) {
-      assertVersionToken(input.dbVersion, 'DDEV dbVersion');
-      lines.push(`  version: "${input.dbVersion}"`);
-    }
+    // DDEV refuses a server database type that has no version.
+    if (!input.dbVersion)
+      throw new Error(
+        `DDEV needs a ${dbType} database version: set the database version in the declared dependencies`,
+      );
+    assertVersionToken(input.dbVersion, 'DDEV dbVersion');
+    lines.push(`  version: "${input.dbVersion}"`);
   }
   if (input.nodeInspect) {
     lines.push('web_environment:');

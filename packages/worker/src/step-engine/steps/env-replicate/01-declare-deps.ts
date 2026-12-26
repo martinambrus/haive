@@ -41,7 +41,13 @@ import {
   decideLegacyLspReplacement,
   isComposedLspSelection,
 } from '../../../lsp/composed-adoption.js';
-import { matchYamlField, parseDdevConfig, type DdevConfigFields } from '../_ddev-config.js';
+import {
+  DDEV_DB_TYPES,
+  matchYamlField,
+  parseDdevConfig,
+  type DdevConfigFields,
+} from '../_ddev-config.js';
+import { hasDdevConfig, resolveDdevWorkspace } from '../workflow/_task-meta.js';
 
 /** The CLI of this decision's task default, including the current implicit default. */
 async function taskCliName(
@@ -945,6 +951,19 @@ export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply
       repoLspVersions = repoRow[0]?.lspServerVersions ?? null;
       repoChromeMcpVersion = repoRow[0]?.chromeDevtoolsMcpVersion ?? null;
       repoLspServers = repoRow[0]?.lspServers ?? null;
+    }
+
+    if (
+      values.containerTool === 'ddev' &&
+      DDEV_DB_TYPES.has(values.databaseKind) &&
+      !values.databaseVersion?.trim()
+    ) {
+      // The workspace 01c-ddev-env boots and generates a config for: the worktree once one exists.
+      const ddevWorkspace = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
+      if (ddevWorkspace !== null && !(await hasDdevConfig(ddevWorkspace)))
+        throw new Error(
+          `Database version (databaseVersion; edit the declared dependencies) is blank: DDEV needs a version for ${values.databaseKind} when Haive writes the DDEV config`,
+        );
     }
 
     if (values.databaseVersion)

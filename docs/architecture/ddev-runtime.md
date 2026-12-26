@@ -277,7 +277,12 @@ such as `22` render as `"22"`; constraints, blank values and names nvm cannot in
 (`20 || ^22`, `^22`, `>=18`, `lts/hydrogen`) omit `nodejs_version` as before. Database types
 outside `DDEV_DB_TYPES` omit the entire database block, and database versions are token-checked
 only inside an emitted database block. A quote/newline database-version payload for a supported
-database is refused before any config is returned for review or writing. Valid version inputs
+database is refused before any config is returned for review or writing. A supported database
+with a blank version is refused too, since DDEV will not start one ("unsupported database
+type/version: 'mysql:'") and a Retry would boot the same file: `renderDdevConfig` throws naming the
+type, and 01-declare-deps refuses the blank version at submit when containerTool is ddev and the
+repository has no `.ddev/config.yaml` of its own (a plain Retry of that step re-opens its form).
+Haive never guesses a version. Valid version inputs
 render the same bytes. Already-authored editable config text remains the owner's configuration;
 this guard applies to generated scalar interpolation.
 
