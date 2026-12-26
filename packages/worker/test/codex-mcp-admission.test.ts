@@ -18,7 +18,7 @@ it('D4 prepares nonempty inventory through runInSandbox with an unadmitted login
   writeFileSync(
     join(root, 'bin/codex'),
     `#!/bin/sh
- echo "$2" >> '${root}/calls'
+ echo "$2 $3" >> '${root}/calls'
  [ "$2" = remove ] || exit 44
  `,
     { mode: 0o755 },
@@ -67,5 +67,6 @@ it('D4 prepares nonempty inventory through runInSandbox with an unadmitted login
   );
   expect(result.exitCode, result.stderr).toBe(0);
   expect(readFileSync(join(root, 'calls'), 'utf8')).not.toMatch(/list|add/);
+  expect(readFileSync(join(root, 'calls'), 'utf8')).toContain('remove git');
   expect(readFileSync(join(root, 'private/config.toml'), 'utf8')).toContain('/fixture/rag.mjs');
 });
