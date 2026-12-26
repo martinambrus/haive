@@ -376,9 +376,8 @@ async function admitCliExecJob(
   // Checked before the fence too, so a dead task never holds a slot through an hour's wait.
   if (await endedForDeadTask(db, before.row)) return;
 
-  if (!needsRuntime(payload, before.row.task.status))
-    return runCliExecJob(db, payload, deps, house, pickup);
-
+  // Every run waits out a runner replacement, summaries included (S27): `needsRuntime` gates the
+  // owed-restore check inside, never this fence.
   let entered = false;
   try {
     return await whileTaskRunnersBusy(payload.taskId, () => {

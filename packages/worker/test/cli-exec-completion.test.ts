@@ -1037,20 +1037,24 @@ describe('runner replacement before CLI execution', () => {
     ['recap', recap, 'running'],
     ['completed task', base, 'completed'],
     ['cancelled task', base, 'cancelled'],
-  ] as const)('skips runtime admission for a %s', async (_why, payload, status) => {
-    const { db } = fakeDb({ owed: 'saved', task: { status, deadAt: null } });
-    stubs.executeByKind.mockResolvedValue(ok);
-    const busy = vi.spyOn(runners, 'whileTaskRunnersBusy');
-    try {
-      await handleCliExecJob(db, payload);
-      expect(busy).not.toHaveBeenCalled();
-      expect(stubs.executeByKind).toHaveBeenCalledOnce();
-      expect(stubs.presence).not.toHaveBeenCalled();
-      expect(stubs.ensure).not.toHaveBeenCalled();
-    } finally {
-      busy.mockRestore();
-    }
-  });
+  ] as const)(
+    'skips the owed restore, not the runner fence, for a %s',
+    async (_why, payload, status) => {
+      const { db } = fakeDb({ owed: 'saved', task: { status, deadAt: null } });
+      stubs.executeByKind.mockResolvedValue(ok);
+      const busy = vi.spyOn(runners, 'whileTaskRunnersBusy');
+      try {
+        await handleCliExecJob(db, payload);
+        // Every run still waits out a runner replacement (S27 in step-summary-redrive-db).
+        expect(busy).toHaveBeenCalledOnce();
+        expect(stubs.executeByKind).toHaveBeenCalledOnce();
+        expect(stubs.presence).not.toHaveBeenCalled();
+        expect(stubs.ensure).not.toHaveBeenCalled();
+      } finally {
+        busy.mockRestore();
+      }
+    },
+  );
 
   it.each(['no repository', 'unknown presence', 'checkout unavailable', 'fence failure'])(
     'recommends retry before rebuild for %s',
