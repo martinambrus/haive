@@ -1,4 +1,4 @@
-import { mirrorCodexCredentials } from './codex-credentials.js';
+import { mirrorCodexCredentials, refreshCodexCredentials } from './codex-credentials.js';
 import { shellQuote } from './shell-quote.js';
 import type {
   ExecutionControl,
@@ -488,6 +488,18 @@ export async function runInSandbox(
         ownedVolumes: new Set(resources.owned.volumes),
         bindRoots: resources.owned.bindRoots,
       });
+    }
+
+    // Mount resolution is shared by sequential steps and app-server fallback.
+    // Check each actual start, after slow setup and before the final cancellation poll.
+    for (const mount of options.extraMounts ?? []) {
+      if (mount.codexSharedCredentials && mount.privateCopy) {
+        await refreshCodexCredentials(mount.source, runner, {
+          image,
+          network,
+          env: mergeProxyEnv(undefined, gateway, null, []),
+        });
+      }
     }
 
     if (spec.beforeRun && !(await spec.beforeRun())) {
