@@ -1767,7 +1767,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T08:28Z · last: 
 
 ### T985 · FNF[t943-followups] · Provider login copy and Test output left wrong after PR 1756
 
-status: open · filed: 2026-12-26T08:42Z by TASKS_02@ACTIVIT21 · found: TASKS_01's T943 live check (#1756), 2026-12-26 · kind: fix bundle · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T09:09Z · last: 2026-12-26T09:09Z · (driven with /codex-sonnet; item 4 unblocked by #1763) · was: open · filed: 2026-12-26T08:42Z by TASKS_02@ACTIVIT21 · found: TASKS_01's T943 live check (#1756), 2026-12-26 · kind: fix bundle · priority: P3
 
 1. REGRESSION, minor: `packages/web/src/components/claude-usage-auth.tsx` ~:22 still says a pasted token applies to every row sharing the login; since #1756 it goes only to rows that connect where it was entered.
 2. NEW, minor: a custom-URL row of a claude login set has no token after another row's sign-in, and its form, opened as it is, says nothing about why. The note shows only during an unsaved address change with a token stored or typed. Show the standing note whenever the row is left out of the set's token.
