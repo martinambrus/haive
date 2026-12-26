@@ -61,6 +61,8 @@ export interface DockerVolumeMount {
   privateCopy?: true;
   /** Codex agent copy links its rotating login into the shared credential subpath. */
   codexSharedCredentials?: true;
+  /** Admission metadata only. expandPrivateCopies never passes this to Docker. */
+  codexLogin?: import('./codex-credentials.js').CodexLogin;
 }
 
 export function tmpfsExecOptions(owner: { uid: number; gid: number }, sizeBytes?: number): string {

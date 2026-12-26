@@ -77,6 +77,7 @@ import { cliAdapterRegistry } from '../../cli-adapters/registry.js';
 import type { CliProviderRecord } from '../../cli-adapters/types.js';
 import {
   ensureTaskAuthVolumes,
+  codexLoginForRun,
   mergeCliMcpIntoTaskVolume,
   mergeGeminiMcpIntoSettings,
   resolveTaskAuthMounts,
@@ -241,6 +242,7 @@ async function clearVolumeBackedMcp(
   taskId: string,
   providerName: CliProviderName,
   sandboxImage: string | null,
+  login?: ReturnType<typeof codexLoginForRun>,
 ): Promise<void> {
   const config = buildMcpConfigForCli(providerName, [], SANDBOX_USER_HOME, {}, true);
   if (!config) return; // amp wires no MCP at all, so there is nothing to clear
@@ -251,7 +253,17 @@ async function clearVolumeBackedMcp(
       await mergeGeminiMcpIntoSettings(taskId, {}, undefined, { clear: true });
       return;
     case 'cli-merge':
-      await mergeCliMcpIntoTaskVolume(taskId, providerName, sandboxImage, []);
+      if (login)
+        await mergeCliMcpIntoTaskVolume(
+          taskId,
+          providerName,
+          sandboxImage,
+          [],
+          undefined,
+          undefined,
+          login,
+        );
+      else await mergeCliMcpIntoTaskVolume(taskId, providerName, sandboxImage, []);
       return;
     case 'volume-write':
       await writeMcpFileIntoTaskVolume(taskId, providerName, config.path, config.content);
@@ -412,8 +424,12 @@ export async function resolveMcpExtraFiles(
   runner: DockerRunner = defaultDockerRunner,
 ): Promise<McpResolution> {
   const empty: McpResolution = { files: [], extraArgs: [] };
+  const login =
+    providerName === 'codex' && selectedProvider && run?.invocationId
+      ? codexLoginForRun(db, selectedProvider, taskId, run.invocationId, runner)
+      : undefined;
   if (profile === 'none') {
-    await clearVolumeBackedMcp(taskId, providerName, sandboxImage);
+    await clearVolumeBackedMcp(taskId, providerName, sandboxImage, login);
     return empty;
   }
   const ragOnly = profile === 'rag_only' || workspaceKind === 'snapshot';
@@ -645,6 +661,7 @@ export async function resolveMcpExtraFiles(
         resolveStdioMcpServers(servers, userServers),
         undefined,
         diagnostics,
+        login,
       );
       const failed = merged ? [] : diagnostics.failedNames;
       requireWritten(
@@ -1128,7 +1145,10 @@ export async function resolveAuthMounts(
     }
   }
 
-  return resolveTaskAuthMounts(providerName, taskId);
+  const mounts = resolveTaskAuthMounts(providerName, taskId);
+  if (providerName === 'codex' && invocationId)
+    mounts[0]!.codexLogin = codexLoginForRun(db, provider, taskId, invocationId);
+  return mounts;
 }
 
 /**

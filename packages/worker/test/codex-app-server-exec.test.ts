@@ -279,3 +279,28 @@ describe('executeCliSpec on codex app-server', () => {
     expect(outcome.codexAppServer?.failure).toBeNull();
   });
 });
+
+it('gives the handshake its full five minutes after renewal', async () => {
+  vi.useFakeTimers();
+  try {
+    let signal: AbortSignal | undefined;
+    runInSandbox
+      .mockImplementationOnce(async (spec) => {
+        signal = spec.signal;
+        await new Promise((resolve) => setTimeout(resolve, 240_000));
+        spec.onStdinWritable({ writable: true, write: () => true, end: () => {} });
+        return new Promise((resolve) =>
+          spec.signal.addEventListener('abort', () => resolve(sandboxResult(null, ''))),
+        );
+      })
+      .mockImplementationOnce(execRun('fallback'));
+    const pending = executeCliSpec(appServerSpec(), defaultDeps, 900_000);
+    await vi.advanceTimersByTimeAsync(539_999);
+    expect.soft(signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal?.aborted).toBe(true);
+    expect((await pending).codexAppServer?.failure?.stage).toBe('handshake_timeout');
+  } finally {
+    vi.useRealTimers();
+  }
+});

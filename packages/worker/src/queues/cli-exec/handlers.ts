@@ -45,6 +45,7 @@ import {
   secretsService,
   createRedisConnection,
   getCliProviderMetadata,
+  cliAuthTaskVolumeName,
   resolveCliAuthUserVolumeName,
   lockLoginSet,
   type AuthMode,
@@ -118,7 +119,8 @@ import {
 import { unknownRequestUsage } from '../../cli-executor/request-usage.js';
 import { reserveAgentSlot, type AgentSlot } from './agent-lease.js';
 import { STATIC_PARALLEL_AGENTS, currentAgentCap, publishAgentCap } from './agent-pool-cap.js';
-import { enforceRuntimeHolderReserve } from './agent-reserve.js';
+import { codexLoginWait, CodexLoginBusyError } from '../../sandbox/codex-credentials.js';
+import { enforceRuntimeHolderReserve, markWaiting } from './agent-reserve.js';
 import { deferJob, retryJobWrite } from './defer-job.js';
 import { executeByKind, interpretCliFailure } from './exec-core.js';
 import { CLI_RUNNER_WAIT_HEADLINE } from './failure-class.js';
@@ -149,6 +151,7 @@ import { houseRulesOf } from '../../orchestrator/house-rules.js';
 import { scoreHouseRulesInBackground } from '../../orchestrator/house-rules-similarity.js';
 import {
   cleanupTaskAuthVolumes,
+  codexLoginForRun,
   findTaskAuthVolumes,
   clearTaskAuthPreparationState,
   syncRefreshedAuthToUserVolumes,
@@ -293,6 +296,46 @@ export async function handleCliExecJob(
   }
 }
 
+const CODEX_LOGIN_MAX_WAIT_MS = 20 * 60_000;
+const CODEX_LOGIN_RETRY_MS = 30_000;
+
+// Only BullMQ redeliveries carry this stamp. Other admission gates can keep
+// a job queued for longer than the entire login wait allowance.
+type InvocationJobData = CliExecJobPayload & { codexLoginDeferredAt?: number };
+
+async function deferCodexLogin(
+  db: Database,
+  payload: InvocationJobData,
+  queue?: BudgetJob,
+  reason: 'checking' | 'renewal' = 'checking',
+  retryAfterMs?: number,
+): Promise<never> {
+  if (!queue?.token) throw new CodexLoginBusyError(retryAfterMs, reason);
+  await markWaiting(
+    db,
+    payload.invocationId,
+    retryAfterMs
+      ? 'Waiting for the Codex login to reach its renewal window.'
+      : reason === 'checking'
+        ? 'Another Codex run using this login is checking its credentials.'
+        : 'Waiting for another Codex run using this login to finish because the login is about to renew.',
+  ).catch((err: unknown) => {
+    log.warn({ err, invocationId: payload.invocationId }, 'Codex wait status update failed');
+  });
+  const first = payload.codexLoginDeferredAt ?? Date.now();
+  await deferJob(
+    queue.job,
+    retryAfterMs ?? CODEX_LOGIN_RETRY_MS,
+    queue.token,
+    async () => {
+      if (payload.codexLoginDeferredAt === undefined)
+        await queue.job.updateData?.({ ...payload, codexLoginDeferredAt: first });
+    },
+    first + (queue.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS),
+  );
+  throw new DelayedError();
+}
+
 async function readCliInvocation(db: Database, invocationId: string) {
   const row = await db.query.cliInvocations.findFirst({
     where: eq(schema.cliInvocations.id, invocationId),
@@ -308,7 +351,12 @@ async function readCliInvocation(db: Database, invocationId: string) {
       errorMessage: true,
       tokenUsage: true,
     },
-    with: { task: { columns: { ...taskBudgetColumns, deadAt: true, orchestrationEpoch: true } } },
+    with: {
+      task: { columns: { ...taskBudgetColumns, deadAt: true, orchestrationEpoch: true } },
+      cliProvider: {
+        columns: { name: true, id: true, userId: true, authMode: true, isolateAuth: true },
+      },
+    },
   });
   if (!row) {
     log.warn({ invocationId }, 'cli invocation row missing');
@@ -480,7 +528,7 @@ async function restoreBeforeCli(
 
 async function runCliExecJob(
   db: Database,
-  payload: CliExecJobPayload,
+  payload: InvocationJobData,
   deps: CliExecDeps,
   house: { scoring?: Promise<void> },
   budgetJob?: BudgetJob,
@@ -494,6 +542,22 @@ async function runCliExecJob(
 
   // This common entry also covers token-less direct callers and every execution kind.
   await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, row.task, budgetJob);
+
+  const expired = () =>
+    payload.codexLoginDeferredAt !== undefined &&
+    Date.now() - payload.codexLoginDeferredAt >=
+      (budgetJob?.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS);
+  const timeout = () => new Error('Timed out waiting for the Codex login.');
+  const wait =
+    row.cliProvider?.name === 'codex' &&
+    !row.startedAt &&
+    (await codexLoginWait(
+      cliAuthTaskVolumeName(payload.taskId, 'codex', 0),
+      payload.timeoutMs,
+      undefined,
+      codexLoginForRun(db, row.cliProvider, payload.taskId, row.id),
+    ));
+  if (wait && !expired()) return deferCodexLogin(db, payload, budgetJob, wait);
 
   if (
     needsRuntime(payload, row.task.status) &&
@@ -535,6 +599,7 @@ async function runCliExecJob(
   const houseRules = houseRulesOf(payload.spec);
   // Also covers jobs queued before dispatch-side assignment recording was deployed.
   const assignedAgentIds = assignedAgentIdsOf(payload.spec);
+  const preparationStartedAt = new Date();
   const [started] = await db
     .update(schema.cliInvocations)
     // Run truly begins here. Overwrite any waiting copy a gate wrote while this was held
@@ -542,7 +607,7 @@ async function runCliExecJob(
     // blue status banner shows "Waiting for AI analysis…" instead of the stale queued
     // message; the statusUpdater later refines it to the actual tool/activity.
     .set({
-      startedAt: new Date(),
+      startedAt: preparationStartedAt,
       statusMessage: STATUS_DEFAULT_MESSAGE,
       assignedAgentIds,
       ...(agentRules ? { agentRules } : {}),
@@ -596,6 +661,10 @@ async function runCliExecJob(
   let inputsLoaded = false;
   let outcome: ExecutionOutcome;
   try {
+    if (wait) {
+      inputsLoaded = true;
+      throw timeout();
+    }
     const providerSecrets = payload.cliProviderId
       ? await resolveProviderSecrets(db, payload.cliProviderId)
       : {};
@@ -720,6 +789,36 @@ async function runCliExecJob(
       requestUsage: result.requestUsage ?? unknownRequestUsage(),
     };
   } catch (err) {
+    if (err instanceof CodexLoginBusyError && expired()) err = timeout();
+    if (err instanceof CodexLoginBusyError) {
+      // A sibling won during preparation, or the token aged into range. Undo
+      // only this pickup, never a later delivery, a Stop or a Retry.
+      const queued = await db.transaction(async (tx) => {
+        const [reset] = await tx
+          .update(schema.cliInvocations)
+          .set({ startedAt: null, timeoutMs: null })
+          .where(
+            and(
+              eq(schema.cliInvocations.id, row.id),
+              eq(schema.cliInvocations.startedAt, preparationStartedAt),
+              isNull(schema.cliInvocations.endedAt),
+              isNull(schema.cliInvocations.supersededAt),
+            ),
+          )
+          .returning({ id: schema.cliInvocations.id });
+        if (!reset) return false;
+        if (payload.agentMiningId) {
+          await tx
+            .update(schema.taskStepAgentMinings)
+            .set({ status: 'pending', startedAt: null, updatedAt: new Date() })
+            .where(ownMiningRow(payload.agentMiningId, row.id));
+        }
+        if (payload.taskStepId) await markCliParkBegin(tx, payload.taskStepId);
+        return true;
+      });
+      if (queued) return deferCodexLogin(db, payload, budgetJob, err.reason, err.retryAfterMs);
+      return;
+    }
     // A failed load is recorded only on the job's known last attempt; else it goes back unrecorded.
     const job = budgetJob?.job as Partial<Pick<Job, 'attemptsMade' | 'opts'>> | undefined;
     const attempts = job?.opts?.attempts;

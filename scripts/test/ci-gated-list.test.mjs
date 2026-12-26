@@ -69,6 +69,8 @@ const gatedFiles = testFiles(join(root, 'packages'))
 
 // These files already run with their guard's URL in independent CI steps.
 const exemptions = {
+  'packages/worker/test/codex-refresh-trigger-docker.test.ts':
+    'Manual offline Docker probe (CODEX_REFRESH_TRIGGER_DOCKER_TEST=1) requires a locally pinned Codex 0.180.0 image unavailable in CI. It uses synthetic credentials and an internal mock server, then removes only its own labelled resources.',
   'packages/worker/test/codex-private-home-docker.test.ts':
     'Manual offline Docker contract (CODEX_PRIVATE_HOME_DOCKER_TEST=1): needs the locally pinned Codex 0.180.0 image; generated fake credentials, internal network and mock token/model server only; labels every object haive.test=t907b and removes created resources. CI has no pinned CLI image.',
   'packages/worker/test/benchmark-cohort-installed.test.ts':
@@ -415,6 +417,7 @@ describe('the environment-gated list in ci.yml', () => {
       (file) =>
         ![
           'packages/worker/test/codex-private-home-docker.test.ts',
+          'packages/worker/test/codex-refresh-trigger-docker.test.ts',
           'packages/worker/test/benchmark-cohort-installed.test.ts',
           'packages/worker/test/module-source-pin.test.ts',
           'packages/worker/test/owned-invocation-docker.test.ts',

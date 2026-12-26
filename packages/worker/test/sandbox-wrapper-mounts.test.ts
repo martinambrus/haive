@@ -474,7 +474,7 @@ describe('Codex credential teardown', () => {
       volumeExists: async () => true,
       run: async (opts: DockerRunOpts) => {
         calls.push(opts);
-        if (calls.length === 1 && fail) throw new Error('spawn failed');
+        if (opts.user === 'node' && fail) throw new Error('spawn failed');
         return ran;
       },
     } as unknown as DockerRunner;
@@ -485,9 +485,20 @@ describe('Codex credential teardown', () => {
     );
     if (fail) await expect(result).rejects.toThrow('spawn failed');
     else await expect(result).resolves.toMatchObject({ exitCode: 0 });
-    expect(calls).toHaveLength(2);
-    expect(calls[1]?.cmd[2]).toContain('.auth-mirror-XXXXXX');
-    expect(calls[1]?.mounts?.[0]?.source).toBe(
+    expect(calls).toHaveLength(3);
+    expect(calls[0]?.image).toBe('test-image');
+    expect(calls[0]?.cmd[2]).toContain('flock -x -n -E 93 9');
+    expect(calls[0]?.cmd[2]).toContain('mcp');
+    expect(calls[0]?.mounts).toEqual([
+      {
+        source: resolveTaskAuthMounts('codex', 'task-teardown')[0]?.source,
+        target: '/auth',
+        readOnly: false,
+      },
+    ]);
+    expect(calls[1]?.user).toBe('node');
+    expect(calls[2]?.cmd[2]).toContain('.auth-mirror-XXXXXX');
+    expect(calls[2]?.mounts?.[0]?.source).toBe(
       resolveTaskAuthMounts('codex', 'task-teardown')[0]?.source,
     );
   });
@@ -503,5 +514,46 @@ it('finally never recreates a removed Codex task volume', async () => {
     resolveTaskAuthMounts('codex', 'removed-fixture'),
   );
   expect(docker.volumeExists).toHaveBeenCalled();
-  expect(calls).toHaveBeenCalledTimes(1);
+  expect(calls).toHaveBeenCalledTimes(2);
+});
+
+it('refreshes with the run wrapper and private provider environment', async () => {
+  const calls: DockerRunOpts[] = [];
+  const docker = recording((opts) => calls.push(opts));
+  docker.volumeExists = async () => true;
+  const env = {
+    HTTPS_PROXY: 'https://proxy.invalid',
+    NODE_EXTRA_CA_CERTS: '/etc/provider.pem',
+    PATH: '/custom/bin',
+  };
+  await run(
+    { command: 'codex', args: [], env, wrapperContent: 'exec codex "$@"' },
+    docker,
+    resolveTaskAuthMounts('codex', 'wrapped'),
+  );
+  const [helper, agent] = calls;
+  const wrapper = agent!.mounts!.find((m) => m.target.endsWith('wrapper.sh'))!;
+  expect(helper!.mounts).toContainEqual(wrapper);
+  expect(helper!.cmd[2]).toContain(wrapper.target);
+  expect(helper!.privateEnvNames).toContain('HAIVE_CODEX_ENV');
+  expect(JSON.parse(helper!.env!.HAIVE_CODEX_ENV!)).toMatchObject(env);
+  expect(helper!.env!.PATH).toBeUndefined();
+});
+it('allows renewal to finish but cancels before an agent can start', async () => {
+  const stop = new AbortController();
+  const calls: DockerRunOpts[] = [];
+  const docker = recording((opts) => {
+    calls.push(opts);
+    stop.abort();
+  });
+  docker.volumeExists = async () => true;
+  await expect(
+    run(
+      { command: 'codex', args: [], signal: stop.signal },
+      docker,
+      resolveTaskAuthMounts('codex', 'stop'),
+    ),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(calls[0]!.signal).toBeUndefined();
+  expect(calls.some((o) => o.user === 'node')).toBe(false);
 });
