@@ -103,7 +103,11 @@ import {
 } from './runtime-ensure-queue.js';
 import { findDdevHealthcheckBreakage } from '../sandbox/ddev-healthcheck-guard.js';
 import { serializeError } from '@haive/shared/logger';
-import { ACCESS_FAILURE_REASON_MAX, serializeBootError } from '../sandbox/boot-failure.js';
+import {
+  ACCESS_FAILURE_REASON_MAX,
+  appOutputFailureReason,
+  serializeBootError,
+} from '../sandbox/boot-failure.js';
 import { findDdevNginxIncludeCollisions } from '../sandbox/ddev-nginx-include-guard.js';
 import { findDdevEntrypointBreakage } from '../sandbox/ddev-entrypoint-guard.js';
 import { ddevGuardFailure, findDdevBuildBreakage } from '../sandbox/ddev-build-guard.js';
@@ -338,6 +342,8 @@ describe('an app that fails to boot', () => {
       async (phase) => {
         const secret = randomBytes(24).toString('hex');
         const output = 'npm error TOKEN=' + secret;
+        // 08a receives this reason before the panel scrubs the message again.
+        expect(appOutputFailureReason(output, '/repos/u/r') === CREDENTIAL_WITHHELD).toBe(true);
         if (phase === 'install') h.install.mockResolvedValueOnce({ exitCode: 1, output });
         else h.launch.mockResolvedValueOnce({ healthy: false, logTail: output });
         const result = await ensureRuntimeForTask('task');
