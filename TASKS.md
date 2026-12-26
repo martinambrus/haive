@@ -1627,7 +1627,7 @@ status: open · filed: 2026-12-26T13:50Z by TASKS_02@ACTIVIT21 · found: T999 dr
 
 ### T1001 · fix · Pulling past the T995 commit with the dev web running leaves every CSS page at 500 until `pnpm docker rebuild web`
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T14:35Z · last: 2026-12-26T14:35Z · (reproducing on ACTIVIT21's dev stack) · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: TASKS_01's install of PR 1777 on the live dev stack, measured · kind: fix · priority: P2 · REGRESSION of PR 1777 (T995)
+status: review · PR 1782 opened 2026-12-26T14:44Z (session-written, reproduced and verified on ACTIVIT21, Sonnet review) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T14:35Z · last: 2026-12-26T14:44Z · (reproducing on ACTIVIT21's dev stack) · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: TASKS_01's install of PR 1777 on the live dev stack, measured · kind: fix · priority: P2 · REGRESSION of PR 1777 (T995)
 
 `packages/web/src/app/globals.css` now imports the gitignored `../generated/module-sources.css`, which `scripts/gen-modules.mjs` writes. A `git merge --ff-only` that brings in the import changes globals.css under the RUNNING dev server, which recompiles before gen-modules has written the file: `CssSyntaxError: tailwindcss: globals.css:1:1: Can't resolve '../generated/module-sources.css'`. Turbopack's persistent dev cache (`.next/dev/cache/turbopack`, in the `haive_web_next` volume) keeps that failed resolve across `pnpm docker restart web`; touching the generated file does not clear it (a failed resolve records no dependency). Only `pnpm docker rebuild web` (wipes `.next`) recovered it. Any future generated file the web imports has the same hazard. Fix direction: make a web restart recover, e.g. drop the Turbopack cache at dev start when the web's generated files changed since the cache was written; keep warm starts otherwise.
 
@@ -1665,7 +1665,7 @@ A registry module (`@haive-module/<id>`) with a web part installs under `node_mo
 
 ### T996 · FNF[runner-admission-leftovers] · Runner admission refusals: leftovers outside the DDEV restore
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T14:21Z · last: 2026-12-26T14:21Z · (driving on branch `fix/t996-admission-leftovers`) · was: open · filed: 2026-12-26T14:10Z by TASKS_02@ACTIVIT21 · found: T986 part A driver and reviews (PR 1775) · kind: fix bundle · priority: P3 · PRE-EXISTING
+status: review · PR 1783 opened 2026-12-26T14:44Z (two Codex rounds, two Sonnet reviews) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T14:21Z · last: 2026-12-26T14:44Z · (driving on branch `fix/t996-admission-leftovers`) · was: open · filed: 2026-12-26T14:10Z by TASKS_02@ACTIVIT21 · found: T986 part A driver and reviews (PR 1775) · kind: fix bundle · priority: P3 · PRE-EXISTING
 
 1. Consequential: a mining fan-out whose agents were ALL refused at runner admission can finish as an incomplete review rather than failing the step (`packages/worker/src/step-engine/step-runner.ts` ~:2031-2044). Fix direction: when no mining agent started because admission refused every one, fail the step, or park it with the admission reason, instead of finishing with zero results.
 2. Minor: boot clears browser RAM surcharges, although the durable runners they belong to survive the restart (`packages/worker/src/index.ts` ~:143-149, `sandbox/cli-container-reaper.ts` ~:74-84). The capacity accounting then under-counts until the runners are retired.
