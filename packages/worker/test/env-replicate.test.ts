@@ -367,6 +367,28 @@ describe('renderDockerfile', () => {
     expect(out).not.toContain('pnpm install');
   });
 
+  it('installs npm dependencies with or without a lockfile', () => {
+    const out = renderDockerfile('ubuntu:24.04', {
+      runtimes: ['node'],
+      versions: { node: '24.0.0' },
+      preinstallDeps: true,
+      packageManagers: { node: 'npm' },
+    });
+    expect(out).toContain(
+      'COPY package.json package-lock.json* ./\n' +
+        'RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev; fi\n',
+    );
+  });
+
+  it('bakes no npm dependencies for a DDEV project', () => {
+    const out = renderDockerfile('ddev/ddev-webserver:v1.25.2', {
+      containerTool: 'ddev',
+      preinstallDeps: true,
+      packageManagers: { node: 'npm' },
+    });
+    expect(out).not.toContain('# Project dependencies');
+  });
+
   it('copies whichever Bun lockfile the repository has, text or binary', () => {
     const out = renderDockerfile('ubuntu:24.04', {
       runtimes: ['node'],

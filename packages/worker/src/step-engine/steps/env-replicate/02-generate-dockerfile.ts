@@ -1012,7 +1012,11 @@ export function dockerfileEnablesMissingCorepack(dockerfile: string): boolean {
 function renderDepInstallBlock(language: string, manager: PackageManager): string[] {
   switch (manager) {
     case 'npm':
-      return ['COPY package.json package-lock.json ./', 'RUN npm ci --omit=dev'];
+      // The wildcard allows a repository with no lockfile.
+      return [
+        'COPY package.json package-lock.json* ./',
+        'RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev; fi',
+      ];
     case 'pnpm':
       // An install also needs the workspace file and any .pnpmfile, which are not copied; fetch
       // reads the lockfile alone.
