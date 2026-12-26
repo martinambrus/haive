@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TaskAccessUnavailable } from '@haive/shared';
 import { BROWSER_VNC_CLOSE_CODES } from '@haive/shared/constants';
 import { api, apiWebSocketUrl, type ApiError } from '@/lib/api-client';
+import { useCopyUrl } from '@/lib/use-copy-url';
 import { usePersistedToggle } from '@/lib/use-persisted-toggle';
 import { useRuntimeProgress } from '@/lib/use-runtime-progress';
 import { useFloatWindow } from '@/lib/use-float-window';
@@ -334,17 +335,7 @@ export function BrowserVncPanelSession({
     }
   }, [taskId, clearMailpitFailure]);
 
-  const [copiedMailpit, setCopiedMailpit] = useState(false);
-  const copyMailpit = useCallback(() => {
-    if (!mailpitUrl) return;
-    void navigator.clipboard?.writeText(mailpitUrl).then(
-      () => {
-        setCopiedMailpit(true);
-        setTimeout(() => setCopiedMailpit(false), 1500);
-      },
-      () => {},
-    );
-  }, [mailpitUrl]);
+  const { copied, copy } = useCopyUrl();
 
   // Clipboard sharing (host → remote): readText() needs a user gesture + the
   // clipboard-read permission, so it's driven by the Paste button rather than synced
@@ -352,6 +343,9 @@ export function BrowserVncPanelSession({
   // (a non-secure context — plain HTTP on a non-localhost origin).
   const canPaste = typeof navigator !== 'undefined' && !!navigator.clipboard?.readText;
   const [pasteNote, setPasteNote] = useState<string | null>(null);
+  const pasteNoteTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(pasteNoteTimerRef.current), []);
+
   const pasteIntoBrowser = useCallback(async () => {
     const rfb = rfbRef.current;
     if (!rfb) return;
@@ -361,8 +355,9 @@ export function BrowserVncPanelSession({
     } catch {
       if (rfbRef.current !== rfb) return;
       // Permission denied / no gesture — surface a hint instead of a silent no-op.
+      clearTimeout(pasteNoteTimerRef.current);
       setPasteNote('Allow clipboard access, then click Paste again');
-      setTimeout(() => setPasteNote(null), 4000);
+      pasteNoteTimerRef.current = setTimeout(() => setPasteNote(null), 4000);
       return;
     }
     if (rfbRef.current !== rfb || !text) return;
@@ -622,11 +617,11 @@ export function BrowserVncPanelSession({
                 Mail catcher <span className="font-mono text-neutral-400">{mailpitUrl}</span>{' '}
                 <button
                   type="button"
-                  onClick={copyMailpit}
+                  onClick={() => copy(mailpitUrl)}
                   className="text-indigo-400 underline"
                   title="Copy the Mailpit URL"
                 >
-                  {copiedMailpit ? 'Copied' : 'Copy'}
+                  {copied === mailpitUrl ? 'Copied' : 'Copy'}
                 </button>
               </p>
             )}

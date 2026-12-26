@@ -235,14 +235,67 @@ it('a second Open Mailpit note gets its own full four seconds', async () => {
   expect(texts()).not.toContain('No Mailpit here');
 });
 
-it('unmount cancels the Open Mailpit note timer', async () => {
-  h.post.mockResolvedValue({ pending: true });
-  await openMailpit();
+async function unmount() {
   const cleanups = h.effects.map((effect) => effect());
   for (const cleanup of cleanups) {
     if (typeof cleanup === 'function') cleanup();
   }
   await vi.advanceTimersByTimeAsync(10); // Let the client disconnect finish.
+}
+
+it('unmount cancels the Open Mailpit note timer', async () => {
+  h.post.mockResolvedValue({ pending: true });
+  await openMailpit();
+  await unmount();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([
+  { button: 'Copy', repeat: 'Copied', note: 'Copied', duration: 1500 },
+  {
+    button: 'Paste',
+    repeat: 'Paste',
+    note: 'Allow clipboard access, then click Paste again',
+    duration: 4000,
+  },
+])(
+  '$button feedback lasts from the latest click and clears on unmount',
+  async ({ button, repeat, note, duration }) => {
+    h.mailpitUrl = 'http://p.ddev.site:8025';
+    vi.stubGlobal('navigator', {
+      clipboard: {
+        writeText: vi.fn().mockResolvedValue(undefined),
+        readText: vi.fn().mockRejectedValue(new Error('denied')),
+      },
+    });
+    clickButton(button);
+    await vi.advanceTimersByTimeAsync(500);
+    draw();
+    expect(texts()).toContain(note);
+
+    clickButton(repeat);
+    await vi.advanceTimersByTimeAsync(duration - 1);
+    draw();
+    expect.soft(texts()).toContain(note);
+    await vi.advanceTimersByTimeAsync(1);
+    draw();
+    expect(texts()).not.toContain(note);
+
+    clickButton(button);
+    await vi.advanceTimersByTimeAsync(0);
+    await unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it('a Mailpit copy that finishes after unmount cannot start a timer', async () => {
+  const write = Promise.withResolvers<void>();
+  h.mailpitUrl = 'http://p.ddev.site:8025';
+  vi.stubGlobal('navigator', { clipboard: { writeText: () => write.promise } });
+  clickButton('Copy');
+  await unmount();
+  write.resolve();
+  await vi.advanceTimersByTimeAsync(0);
   expect(vi.getTimerCount()).toBe(0);
 });
 
