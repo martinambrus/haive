@@ -123,7 +123,7 @@ it('redacts the full app log before keeping its tail', async () => {
   const secret = randomBytes(24).toString('hex');
   h.state.log = 'TOKEN="' + secret.repeat(43) + '"\nGET /health 200\n';
   const { logTail } = await launchAppInRunner(
-    { container: 'app', projectDir: '/repos/u/r' },
+    { taskId: 'task-1', container: 'haive-app-task', projectDir: '/repos/u/r' },
     'npm run dev',
     3000,
   );
@@ -135,7 +135,7 @@ it('discards partial app log reads', async () => {
   h.state.logFailed = true;
   h.state.log = randomBytes(24).toString('hex');
   const { logTail } = await launchAppInRunner(
-    { container: 'app', projectDir: '/repos/u/r' },
+    { taskId: 'task-1', container: 'haive-app-task', projectDir: '/repos/u/r' },
     'npm run dev',
     3000,
   );

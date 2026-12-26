@@ -2,7 +2,7 @@ import { vi } from 'vitest';
 import * as runner from '../../src/sandbox/app-runner.js';
 import { ensureAppRunnerServing } from '../../src/step-engine/steps/workflow/_app-runtime.js';
 
-export const silentHandle = { container: 'app', projectDir: '/repos/u/r' };
+export const silentHandle = { taskId: 'task-1', container: 'app', projectDir: '/repos/u/r' };
 
 /** Use the actual rejection so the step controls exercise the contract with the relaunch. */
 export async function silentAppFailure() {
