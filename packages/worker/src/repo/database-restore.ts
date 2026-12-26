@@ -12,6 +12,7 @@ async function record(
     snapshot: string | null;
     restored: boolean;
     started?: boolean;
+    renameTables?: number | null;
     probe?: 'started' | 'miss';
   },
 ): Promise<void> {
@@ -23,8 +24,9 @@ export function oweDatabaseRestore(
   db: Database,
   taskId: string,
   snapshot: string | null,
+  renameTables?: number | null,
 ): Promise<void> {
-  return record(db, taskId, { snapshot, restored: false });
+  return record(db, taskId, { snapshot, restored: false, renameTables });
 }
 
 // An obligation recorded before startup is not evidence that the command ever ran.
@@ -33,11 +35,13 @@ export function startDatabaseRestore(
   taskId: string,
   snapshot: string,
   probeOnly: boolean,
+  renameTables?: number | null,
 ): Promise<void> {
   return record(db, taskId, {
     snapshot,
     restored: false,
     started: true,
+    renameTables,
     ...(probeOnly ? { probe: 'started' as const } : {}),
   });
 }
@@ -71,7 +75,10 @@ export async function owedDatabaseRestore(
 export async function pendingDatabaseRestore(
   db: Database,
   taskId: string,
-): Promise<{ snapshot: string | null; started: boolean; probeOnly: boolean } | undefined> {
+): Promise<
+  | { snapshot: string | null; started: boolean; probeOnly: boolean; renameTables?: number | null }
+  | undefined
+> {
   const latest = await db.query.taskEvents.findFirst({
     where: and(
       eq(schema.taskEvents.taskId, taskId),
@@ -87,5 +94,10 @@ export async function pendingDatabaseRestore(
     snapshot,
     started: snapshot !== null && payload.started === true,
     probeOnly: payload.probe === 'started',
+    // Legacy receipts have no baseline. An explicitly unreadable baseline keeps the dump.
+    renameTables:
+      payload.renameTables === undefined || typeof payload.renameTables === 'number'
+        ? payload.renameTables
+        : null,
   };
 }

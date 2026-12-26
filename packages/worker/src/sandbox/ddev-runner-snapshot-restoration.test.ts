@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -26,10 +27,11 @@ vi.mock('./runner-probe.js', async (original) => ({
 }));
 vi.mock('node:child_process', async () => {
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+  const { withRestoreInput } = await import('../../test/support/ddev-restore-exec.js');
   const { promisify } = await import('node:util');
   return {
     ...actual,
-    execFile: Object.assign(vi.fn(), { [promisify.custom]: run }),
+    execFile: Object.assign(vi.fn(), { [promisify.custom]: withRestoreInput(run) }),
     spawn: spawned,
   };
 });
@@ -51,6 +53,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   listing.mockResolvedValue([{ name: 'haive-import-task-postgres_17.zst' }]);
   stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  restore.owe.mockImplementation(async (_db, _task, snapshot) => {
+    restore.owed.mockResolvedValue(snapshot);
+  });
   restore.owed.mockResolvedValue(undefined);
 });
 
@@ -168,6 +173,23 @@ describe('a database that came back empty from an interrupted replacement', () =
 });
 
 describe('a restore the database is still owed', () => {
+  it('scrubs restore diagnostics before choosing the tail', async () => {
+    const secret = randomBytes(16).toString('hex');
+    run.mockImplementation(async (_bin, args) => {
+      if (args.at(-1).includes('snapshot restore'))
+        throw Object.assign(new Error('failed'), {
+          code: 1,
+          stderr: 'password=' + secret + '\nCannot open /private/file.sql\nDisk full',
+        });
+      return { stdout: config('omit_containers: []\n'), stderr: '' };
+    });
+    const err = await restoreLatestSnapshot(handle, 'task', 'saved').catch((e: Error) => e);
+    expect(err).toBeInstanceOf(DdevSnapshotRestoreError);
+    expect(String(err)).toContain('Disk full');
+    expect(String(err)).not.toContain('/private/');
+    expect(String(err)).not.toContain(secret);
+  });
+
   it('records the snapshot it could not restore, and settles it once one restores', async () => {
     let failing = true;
     database(() => failing);
@@ -176,7 +198,12 @@ describe('a restore the database is still owed', () => {
       DdevSnapshotRestoreError,
     );
 
-    expect(restore.owe).toHaveBeenCalledWith(expect.anything(), 'task', 'haive-import-task');
+    expect(restore.owe).toHaveBeenCalledWith(
+      expect.anything(),
+      'task',
+      'haive-import-task',
+      undefined,
+    );
     expect(restore.settle).not.toHaveBeenCalled();
     failing = false;
     await restoreLatestSnapshot(handle, 'task');
@@ -215,7 +242,12 @@ describe('a restore the database is still owed', () => {
 
     expect(failure).not.toBeInstanceOf(DdevSnapshotRestoreError);
     expect(failure).toMatchObject({ retryable: true });
-    expect(restore.owe).toHaveBeenCalledWith(expect.anything(), 'task', 'haive-import-task');
+    expect(restore.owe).toHaveBeenCalledWith(
+      expect.anything(),
+      'task',
+      'haive-import-task',
+      undefined,
+    );
     expect(restore.settle).not.toHaveBeenCalled();
   });
 
@@ -274,4 +306,26 @@ it('leaves an owed database that has tables as it is', async () => {
   expect(
     run.mock.calls.some(([, args]) => (args as string[]).at(-1)?.includes('ddev snapshot restore')),
   ).toBe(false);
+});
+
+it('does not fall back to a durability snapshot if the rename settled after the empty count', async () => {
+  restore.owed.mockResolvedValueOnce('haive-pre-rename-task-saved');
+  database();
+  spawned.mockImplementation(() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: () => {},
+    });
+    queueMicrotask(() => {
+      child.stdout.emit('data', Buffer.from('0\n'));
+      child.emit('close', 0);
+    });
+    return child;
+  });
+  await restoreEmptyDdevDatabase(handle, 'task');
+  expect(run.mock.calls.some(([, args]) => args.at(-1).includes('ddev snapshot restore'))).toBe(
+    false,
+  );
+  expect(restore.settle).not.toHaveBeenCalled();
 });

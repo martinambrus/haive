@@ -7,6 +7,7 @@ vi.mock('./checkout-identity.js', async (original) => {
       actual.runnerCheckoutMatches(container, subpath, { ...options, identity: '1:2' }),
   };
 });
+import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -353,7 +354,7 @@ describe('boot panels', () => {
   const cause = 'line 5: mapping key "php_version" already defined at line 3';
   const config = '.ddev/config.yaml';
 
-  async function failedStart(output: string, cold = false) {
+  async function failedStart(output: string, cold = false, expected = output) {
     status = 'stopped';
     if (cold) presence = '';
     const docker = h.exec.getMockImplementation()!;
@@ -371,7 +372,8 @@ describe('boot panels', () => {
     });
     const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain(output);
+    expect((error as Error).message).toContain(expected);
+    if (expected !== output) expect((error as Error).message).not.toContain(output);
     return bootFailureReason(error);
   }
 
@@ -419,8 +421,14 @@ describe('boot panels', () => {
       `Failed to start project(s): /repos/user/other/${config} exists but cannot be read: yaml: ${cause}`,
     );
     expect(other).toContain(`[path]: ${cause}`);
-    const secret = await failedStart(`connect postgres://admin:secret@db.local/app`);
-    expect(secret).toContain('content withheld by secret policy.');
+    const password = randomBytes(16).toString('hex');
+    const reason = await failedStart(
+      `connect postgres://admin:${password}@db.local/app`,
+      false,
+      'content withheld by secret policy.',
+    );
+    expect(reason).toContain('content withheld by secret policy.');
+    expect(reason).not.toContain(password);
   });
 
   it('reserves the warm rebuild advice and only shows paths under the runner project', async () => {
@@ -452,7 +460,7 @@ it('records the snapshot a new database is owed before it starts DDEV', async ()
 
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow('ddev start failed');
 
-  expect(h.owe).toHaveBeenCalledWith(expect.anything(), task, `haive-import-${task}`);
+  expect(h.owe).toHaveBeenCalledWith(expect.anything(), task, `haive-import-${task}`, undefined);
 });
 
 it('removes its new runner on a nested dockerd timeout with an earlier restore owed', async () => {

@@ -132,6 +132,8 @@ logs a warning and admits the run, leaving the restore owed. Otherwise, pickup r
 into a database with no tables, behind the replacement fence. If an unnamed restore is owed
 and a successful listing finds no snapshot for the task, recovery logs a warning and clears the
 obligation. This also applies to **Rebuild DDEV**.
+Pickup checks the merged configuration before counting tables. When it explicitly omits the
+database, pickup admits the CLI and leaves the restore owed.
 
 Stop, Retry and Cancel can interrupt the wait for the boot turn and the probes. Once the snapshot
 command starts, pickup waits for its result and records it before honouring cancellation and
@@ -189,8 +191,17 @@ before KILL. The host exec timeout includes both budgets and that grace, so a la
 acquisition cannot launch a command with only seconds remaining before its client dies.
 A `utility migrate-database` takes the same lock without waiting. A second attempt exits
 75 and 07c asks for Retry after the active operation finishes. Waiting would let it run
-on a stale migration-marker check. The migration gets 1,800 seconds inside the runner,
+on a stale live version check. The migration gets 1,800 seconds inside the runner,
 ten more before KILL and a 1,815-second host deadline.
+The version probe takes the same nonblocking lock. After exit 0, 07c verifies the target
+version and at least the original table count, then records success in task_events (`ddev.database.migration`).
+`ddev describe -j` supplies status and URLs. For the live version 07c asks
+`ddev mysql -N -B` for `SELECT VERSION(), @@version_comment`. At the target, 07c checks the latest
+record for this task and target first. An unverified import stops the step and names the backup
+even after runner replacement. A marker also requires a matching verified record.
+With neither a record nor a marker, restart alone suffices. An unreadable or
+ambiguous answer or a version outside both the known baseline and target stops the step.
+The runner marker for the original backup still names the rollback snapshot.
 A warm recovery whose lock wait expires fails without rebuilding or deleting the existing
 runner: the earlier operation may still be restoring its live database. Snapshot locking
 also prevents a re-driven access change from reusing a slot while an orphaned snapshot writes it.
@@ -247,6 +258,10 @@ An active restart answers HTTP 202 `{pending: true, output}` saying it is still 
 waiting or delayed one says it is queued. Any other state or a failed lookup answers HTTP 200
 with `ok: false`, an unknown outcome and a request to check `ddev_status` before retrying.
 The worker keeps its full lock and execution budgets.
+The dependency-free shim sets its restart deadline to 300 seconds, the headers budget of
+built-in fetch. Each control worker admits at most two restarts across all tasks. It refuses
+an excess restart immediately so status and logs can use the third slot.
+The api logs a scrubbed reason for a failed restart job or a finished restart reporting failure.
 The api relay answers HTTP 200 `{ok, output, error?}` for a finished command, so the MCP shim (`sandbox/ddev-mcp-server.ts`) reads `ok`: an explicit
 `ok: false` is an error result whose text is `error` (else the fixed line `ddev_<action> failed`)
 followed by any output, never an empty success; `ok: true` and a body without `ok` are unchanged.
@@ -267,6 +282,10 @@ note is `[ddev restart failed (exit N); the project was down; the runtime recove
 back]` for `warm-start` and `[...; the runner or its dockerd was not usable; the runtime
 recovery brought it back]` for `cold-boot`. A probe with no answer, or a throw from
 `ensureDdevStarted`, answers `ok: false` with its own error.
+Repository and workspace lookup errors also return `ok: false`.
+The runner redacts credentials before selecting the last 8,000 characters of command output.
+If redaction hides the whole describe record, it keeps the project status and URLs separately.
+Desktop startup errors also remove paths before taking the last 1,000 characters.
 
 **An HTTP 4xx from the mandatory runtime smoke is UNSURE, not PASS.** The unauthenticated
 probe cannot distinguish a login/access wall from a broken route. `08-phase-5-verify`
@@ -376,6 +395,12 @@ Before 07c renames a project it verifies a fresh, uniquely named backup in
 `.ddev/db_snapshots/` unless the project explicitly omits the database. Starting the new
 project creates an empty database. A failed restore fails the step, names the retained
 snapshot and leaves the restore owed. A later rename takes its own backup.
+While that rename restore is owed, the old project's volume keeps the runner protected even
+when the new project has no tables or its configuration omits the database.
+A snapshot restore failure during ensure or rename stays out of the 07c implementation fix
+loop even when its diagnostic quotes a failed hook. Restore diagnostics hide credentials and paths.
+After recording settlement and checking that no restore remains owed, the worker asks DDEV
+to clean up only that rename's uniquely named snapshot. Cleanup failure logs a warning.
 
 Before 07c migrates a database it needs a backup it can name. `ddev snapshot` exiting 0 is not
 proof: MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming
@@ -386,6 +411,8 @@ type change (MariaDB 10.11 to MySQL 8.0) could not: DDEV's own `utility migrate-
 with exit 1 and the data untouched. 07c records the backup's name in a runner marker once the
 snapshot is written, and a Retry reuses that backup rather than snapshotting a half-migrated
 database.
+07c therefore refuses a change between MariaDB and MySQL in either direction before offering
+a migration. Skip leaves the configuration naming a database the volume does not hold.
 
 The DDEV project's Mailpit is surfaced at every step that already shows the running app (08a, Gate 2, `99-run-app-ready`), and the URL is always what `ddev describe -j` REPORTS (`parseDdevMailpitUrls`), never one we compose. That is what makes a single string right in both viewing modes: the headed browser runs INSIDE the runner and dials the same `*.ddev.site` name the host does, so the VNC half needs nothing published — MEASURED, `curl http://<project>.ddev.site:8025` from inside a runner answers 200. The host half publishes slots 3/4 at runner create (the DB-port argument: `01c` boots before the browser choice is known) and pins `ddev config global --mailpit-{http,https}-port` to the same numbers, in the exec that already sets `--router-*-port`; global config is per-runner, so no repo file is touched and nothing lands in review scope. NOTHING gets a `localhost` twin: the runner's whole traefik config carries one rule, `HostRegexp(^<project>\.ddev\.site$)`, with no catch-all, so `Host: localhost` is answered 404 on every entrypoint while `Host: <project>.ddev.site:9999` answers 200 — the router strips the port and matches the NAME (all MEASURED), and nothing here registers `additional_hostnames`. The app had carried such an entry since `83897d67` without it ever routing; it was removed rather than fixed, since the two `*.ddev.site` URLs already cover the case. `kind: 'localhost'` stays correct for `appRunnerAccessUrls`, whose port is published straight off the container with no router in front. Routing itself survives a port mismatch (the router strips the port before matching, MEASURED at 200 on a deliberately wrong one); the pin exists so the printed URL is right, and `decideMailpitHostUrls` drops a host link whose reported port disagrees with the published one, since a project's own `.ddev/config.yaml` OVERRIDES the global pin. The in-app "Open Mailpit" button is its own `runtime-ensure` job name, NOT a field on ENSURE — BullMQ coalesces requests with the same job ID, dropping a second payload silently — and it carries no URL, which the worker resolves itself so the route cannot aim that browser anywhere else. It navigates to the http URL: the runner's Chromium keeps a trust store separate from the system one curl uses, and an interstitial would land the user on a warning page instead of their mailbox.
 

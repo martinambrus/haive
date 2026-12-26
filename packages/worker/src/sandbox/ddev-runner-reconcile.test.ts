@@ -1,8 +1,16 @@
+import { randomBytes } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   exec: vi.fn(),
+  locked: vi.fn(),
+  stat: vi.fn(),
+  aptPin: false,
   spawn: vi.fn(),
   acquire: vi.fn(),
   down: vi.fn(),
@@ -57,10 +65,13 @@ vi.mock('./checkout-identity.js', async (original) => {
 });
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
+  const { withRestoreInput } = await import('../../test/support/ddev-restore-exec.js');
   const { promisify } = await import('node:util');
   return {
     ...actual,
-    execFile: Object.assign(vi.fn(), { [promisify.custom]: h.exec }),
+    execFile: Object.assign(vi.fn(), {
+      [promisify.custom]: withRestoreInput(h.exec, () => h.locked()),
+    }),
     spawn: h.spawn,
   };
 });
@@ -70,10 +81,13 @@ vi.mock('./runner-mounts.js', async (original) => ({
 }));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/fs-safe')>()),
-  lstatNoFollow: vi.fn(async () => null),
-  readTextNoFollow: async () => 'ddev_version_constraint: v1.24.0\n',
+  lstatNoFollow: h.stat,
+  readTextNoFollow: async () =>
+    h.aptPin ? 'RUN apt-get install foo=1.2\n' : 'ddev_version_constraint: v1.24.0\n',
   writeFileNoFollow: vi.fn(),
-  readdirNoFollow: async () => [{ name: 'haive-import-progress-fixture-mysql.gz' }],
+  readdirNoFollow: async () => [
+    { name: h.aptPin ? 'Dockerfile' : 'haive-import-progress-fixture-mysql.gz' },
+  ],
 }));
 vi.mock('../repo/worktree-permissions.js', () => ({
   ensureSandboxWritableTree: vi.fn(async () => {}),
@@ -122,6 +136,7 @@ import {
   ensureDdevStarted,
   retireDdevRunner,
   restoreExistingDdevDatabase,
+  restoreEmptyDdevDatabase,
 } from './ddev-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 
@@ -153,7 +168,10 @@ beforeEach(() => {
   });
   h.settle.mockClear();
   h.down.mockClear();
+  h.aptPin = false;
+  h.stat.mockReset().mockResolvedValue(null);
   h.exec.mockClear();
+  h.locked.mockReset();
   h.spawn.mockClear();
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
@@ -436,6 +454,7 @@ it('makes an ensure that arrives meanwhile boot its own', async () => {
   });
   await atGuard;
   h.exec.mockClear();
+  h.locked.mockReset();
   const ensuring = ensureDdevStarted(task, subpath);
   // One turn of the event loop: an ensure nothing held up would be asking docker by then.
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -516,6 +535,53 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  'protects the old rename volume with an empty new database (started %s)',
+  async (started) => {
+    h.owed = 'haive-pre-rename-' + task + '-12345678-1234-4123-8123-123456789abc';
+    h.started = started;
+    counting('0');
+    const handle = {
+      taskId: task,
+      container: ddevRunnerName(task),
+      projectDir: '/repos/user/repo',
+    };
+    await expect(ddevHoldsUnrestoredWork(handle, task)).resolves.toBe(true);
+    await expect(ddevHoldsUnrestoredWork('runner-id', task)).resolves.toBe(true);
+    expect(h.settle).not.toHaveBeenCalled();
+    h.task = { status: 'cancelled' };
+    await expect(ddevHoldsUnrestoredWork(handle, task)).resolves.toBe(false);
+  },
+);
+
+it.each(['access', 'mounts'])(
+  'replaces an omitted-DB runner on a %s change but retains the rename volume and dump',
+  async (change) => {
+    h.owed = renameDump;
+    if (change === 'mounts') {
+      h.direct = false;
+      h.mounts = 'old';
+    }
+    counting(null);
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('configyaml')) return { stdout: omitted, stderr: '' };
+      if (args[0] === 'inspect' && args.at(-2)?.includes('/var/lib/docker'))
+        return { stdout: 'retained-volume', stderr: '' };
+      return docker(bin, args);
+    });
+    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+    expect(h.exec.mock.calls.find(([, args]) => args[0] === 'rm')?.[1]).toEqual([
+      'rm',
+      '-f',
+      'runner-id',
+    ]);
+    expect(h.settle).toHaveBeenCalledOnce();
+    expect(ran('--cleanup')).toBe(false);
+    expect(ran('ddev snapshot restore')).toBe(false);
+  },
+);
+
 // A new snapshot of it would be newer than the data it never got, and restore "successfully".
 it('takes no snapshot of an empty database that was never restored, and replaces it', async () => {
   h.owed = `haive-access-${task}-0`;
@@ -577,14 +643,35 @@ it('distinguishes another workspace from an unreadable label before touching the
   expect(h.settle).not.toHaveBeenCalled();
 });
 
+it.each(['0', '3'])(
+  'refuses CLI pickup after omit was added while the database still reports %s tables',
+  async (tables) => {
+    h.owed = renameDump;
+    h.started = true;
+    counting(tables);
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) =>
+      args.at(-1)?.includes('configyaml') ? { stdout: omitted, stderr: '' } : docker(bin, args),
+    );
+    await expect(
+      restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
+    ).resolves.toBe('database-omitted-running');
+    expect(h.settle).not.toHaveBeenCalled();
+    expect(ran('ddev snapshot restore')).toBe(false);
+  },
+);
+
 it('does not waive an owed restore at CLI pickup when the project omits the database', async () => {
   h.owed = 'saved';
-  counting('0');
+  counting(null);
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) =>
     args.at(-1)?.includes('configyaml') ? { stdout: omitted, stderr: '' } : docker(bin, args),
   );
-  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  await expect(
+    restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
+  ).resolves.toBe('database-omitted');
+  expect(h.spawn).toHaveBeenCalledTimes(2);
   expect(h.settle).not.toHaveBeenCalled();
   expect(ran('ddev snapshot restore')).toBe(false);
 });
@@ -712,6 +799,20 @@ it('refuses to recreate such a runner for updated mounts', async () => {
   expect(verbs()).not.toContain('rm');
 });
 
+it('keeps a warm start restore owed when the lock is busy before authorization', async () => {
+  h.direct = false;
+  h.project = 'stopped';
+  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  counting('0');
+  h.locked.mockReturnValueOnce('busy');
+
+  await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({ retryable: true });
+  expect(h.locked).toHaveBeenCalledOnce();
+  expect(ran('ddev snapshot restore')).toBe(false);
+  expect(h.owed).toBe('haive-import-' + task);
+  expect(h.started).toBe(false);
+});
+
 it.each(['checkout removal', 'warm start', 'serving restore'])(
   'fences CLI pickup during recovery at %s',
   async (phase) => {
@@ -776,7 +877,143 @@ it('returns a ddevExec failure without running a command after a failed replacem
   expect(h.exec).not.toHaveBeenCalled();
 });
 
+const renameDump = `haive-pre-rename-${task}-12345678-1234-4123-8123-123456789abc`;
+function countAfterDispatch(tables: string | null) {
+  counting('0');
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('ddev snapshot restore')) counting(tables);
+    return docker(bin, args);
+  });
+}
+
+it.each(['0', null])(
+  'settles and keeps a rename dump after exit zero with %s tables',
+  async (tables) => {
+    h.owed = renameDump;
+    countAfterDispatch(tables);
+    await expect(
+      restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
+    ).resolves.toBe('checked');
+    expect(h.owed).toBeUndefined();
+    expect(h.settle).toHaveBeenCalledOnce();
+    expect(h.started).toBe(false);
+    expect(ran('--cleanup')).toBe(false);
+  },
+);
+
+it.each([
+  ['0', '0', false],
+  ['4', '2', false],
+  ['4', '4', true],
+  ['4', '5', true],
+] as const)(
+  'finishes a rename from %s to %s tables with cleanup %s',
+  async (before, after, cleanup) => {
+    countAfterDispatch(after);
+    counting(before);
+    await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+    expect(h.settle).toHaveBeenCalledOnce();
+    expect(h.owed).toBeUndefined();
+    expect(ran('--cleanup')).toBe(cleanup);
+  },
+);
+
+it('keeps a rename restore owed when a populated database comes back empty', async () => {
+  countAfterDispatch('0');
+  counting('4');
+  await expect(renameProject()).resolves.toMatchObject({ exitCode: 1, restoreFailed: true });
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(h.owed).toBe(renameDump);
+  expect(ran('--cleanup')).toBe(false);
+});
+
+it('keeps the rename dump when another restore is owed after settlement', async () => {
+  h.owed = renameDump;
+  countAfterDispatch('3');
+  h.settle.mockImplementationOnce(async () => {
+    h.owed = 'newer';
+  });
+  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  expect(h.settle).toHaveBeenCalledOnce();
+  expect(ran('--cleanup')).toBe(false);
+});
+
+it('keeps the rename dump if restore settlement fails', async () => {
+  h.owed = `haive-pre-rename-${task}-12345678-1234-4123-8123-123456789abc`;
+  countAfterDispatch('3');
+  h.settle.mockRejectedValueOnce(new Error('could not settle'));
+  await expect(
+    restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
+  ).rejects.toThrow('could not settle');
+  expect(ran('ddev snapshot restore')).toBe(true);
+  expect(ran('--cleanup')).toBe(false);
+});
+
+it('keeps an interrupted rename restore owed when a post-start hook created a table', async () => {
+  h.owed = renameDump;
+  h.started = true;
+  counting('1');
+  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(h.owed).toBe(renameDump);
+  expect(ran('ddev snapshot restore')).toBe(false);
+  expect(ran('--cleanup')).toBe(false);
+});
+
+function renameProject() {
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('HAIVE_SNAPSHOT_WRITTEN'))
+      return { stdout: 'HAIVE_SNAPSHOT_WRITTEN', stderr: '' };
+    return docker(bin, args);
+  });
+  return ddevSafeRename(
+    { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
+    'before',
+    renameDump,
+    { taskId: task },
+  );
+}
+
+it('restores over post-start tables during a rename', async () => {
+  counting('2');
+  await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+  expect(h.locked).toHaveBeenCalledOnce();
+  expect(ran('ddev snapshot restore ' + renameDump)).toBe(true);
+  expect(h.owed).toBeUndefined();
+});
+
+it('does not replay the rename if its obligation settled before authorization', async () => {
+  counting('2');
+  h.locked.mockImplementationOnce(() => {
+    h.owed = undefined;
+  });
+  await renameProject();
+  expect(ran('ddev snapshot restore')).toBe(false);
+  expect(ran('--cleanup')).toBe(false);
+});
+
+it.each(['rename', 'pickup'])('cleans only a settled rename snapshot after %s', async (mode) => {
+  const name = renameDump;
+  countAfterDispatch('2');
+  if (mode === 'rename') {
+    await renameProject();
+  } else {
+    h.owed = name;
+
+    await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  }
+  const i = h.exec.mock.calls.findIndex(([, args]) =>
+    args.at(-1)?.includes(`snapshot --cleanup --name='${name}' --yes`),
+  );
+  expect(h.settle).toHaveBeenCalledOnce();
+  expect(i).toBeGreaterThanOrEqual(0);
+  expect(h.exec.mock.invocationCallOrder[i]).toBeGreaterThan(h.settle.mock.invocationCallOrder[0]!);
+});
+
 async function renameWithRestoreError(code: number, stderr: string) {
+  counting('0');
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {
     const command = args.at(-1)!;
@@ -815,6 +1052,17 @@ it('explains a rename restore failure with a scrubbed tail and keeps the snapsho
   expect(output).toMatch(/restore.*failed.*42/i);
   expect(output).toContain('Disk full');
   expect(output).not.toMatch(/early output|privateCredential|\/private/);
+});
+
+it('withholds NUL-split credentials but keeps nearby restore errors', async () => {
+  const secret = randomBytes(32).toString('hex');
+  const output = await renameWithRestoreError(
+    1,
+    'DB_PASSWORD\0=' + secret + '\nbefore\0after\nDisk full',
+  );
+  expect(output.includes(secret)).toBe(false);
+  expect(output).toContain('before[NUL]after');
+  expect(output).toContain('Disk full');
 });
 
 it('reports rename restore lock contention separately and keeps the snapshot owed', async () => {
@@ -1050,7 +1298,7 @@ it('restores and verifies an empty database after repairing a warm version const
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/database is empty/);
   expect(starts).toBe(2);
   expect(ran('ddev snapshot restore saved')).toBe(true);
-  expect(h.spawn).toHaveBeenCalledTimes(2);
+  expect(h.spawn).toHaveBeenCalledTimes(3);
 });
 
 it.each(['CLI', 'serving', 'warm'])(
@@ -1121,4 +1369,70 @@ it('saves the settled database and replaces outdated mounts in the same access c
   expect(h.settle).toHaveBeenCalledOnce();
   expect(saves()).toHaveLength(1);
   expect(verbs()).toContain('rm');
+});
+
+it.each(['settled', 'populated', 'unknown'])(
+  'rechecks the obligation and table count under the restore lock (%s)',
+  async (change) => {
+    h.owed = renameDump;
+    counting('0');
+    h.locked.mockImplementationOnce(() => {
+      if (change === 'settled') h.owed = undefined;
+      else counting(change === 'populated' ? '4' : null);
+    });
+    const result = restoreEmptyDdevDatabase(
+      { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
+      task,
+    );
+    if (change === 'settled') await result;
+    else await expect(result).rejects.toThrow(/tables/);
+    expect(h.locked).toHaveBeenCalledOnce();
+    expect(ran('ddev snapshot restore')).toBe(false);
+    expect(h.settle).not.toHaveBeenCalled();
+    expect(h.started).toBe(false);
+  },
+);
+
+it('reacquires the lock and authorizes again after apt pin repair', async () => {
+  h.owed = 'saved';
+  h.aptPin = true;
+  counting('0');
+  const docker = h.exec.getMockImplementation()!;
+  let attempts = 0;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('ddev snapshot restore') && ++attempts === 1)
+      throw Object.assign(new Error('build failed'), {
+        code: 1,
+        stderr: "E: Version '1.2' for 'foo' was not found",
+      });
+    return docker(bin, args);
+  });
+  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  expect(attempts).toBe(2);
+  expect(h.locked).toHaveBeenCalledTimes(2);
+  expect(h.settle).toHaveBeenCalledOnce();
+});
+
+it('holds the real lifecycle flock through authorization and dispatch, refusing EOF', async () => {
+  h.owed = 'saved';
+  counting('0');
+  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  const sent = h.exec.mock.calls
+    .map(([, args]) => String(args.at(-1)))
+    .find((cmd) => cmd.includes('ddev snapshot restore saved'))!;
+  // Replace DDEV with a competing lock attempt at the exact dispatch point.
+  const script = sent
+    .replace('cd /repos/user/repo', 'true')
+    .replace('/tmp/haive-ddev-lifecycle.lock', 'lifecycle.lock')
+    .replace('ddev snapshot restore saved', 'flock -n --conflict-exit-code 75 lifecycle.lock true');
+  expect(script).not.toContain('ddev');
+  const cwd = await mkdtemp(join(tmpdir(), 'restore-lock-'));
+  try {
+    const run = (input: string) =>
+      spawnSync('bash', ['-c', script], { cwd, input, encoding: 'utf8', timeout: 2000 });
+    expect(run('')).toMatchObject({ status: 1, stdout: 'R' });
+    expect(run('restore\n')).toMatchObject({ status: 75, stdout: 'R' });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 });

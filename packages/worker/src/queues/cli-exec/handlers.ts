@@ -414,6 +414,7 @@ function needsRuntime(payload: CliExecJobPayload, status: string): boolean {
 }
 
 const RESTORE_RETRY = `${CLI_RUNNER_WAIT_HEADLINE} and its database could not be checked. Retry the step when the runtime is ready. If that still fails, Rebuild DDEV restores the saved database and discards later changes.`;
+const OMITTED_DB_RUNNING = `${CLI_RUNNER_WAIT_HEADLINE}. DDEV configuration omits db but the database is still running. Check the project and its database before retrying. The restore is still owed.`;
 const RESTORE_REFUSAL = `${CLI_RUNNER_WAIT_HEADLINE} and its database is still owed a restore. ${DDEV_RESTORE_OPTIONS}`;
 
 async function admitCliExecJob(
@@ -466,7 +467,7 @@ async function restoreBeforeCli(
   db: Database,
   { taskId, invocationId }: CliExecJobPayload,
   epoch: number,
-): Promise<boolean> {
+): Promise<boolean | 'database-omitted-running'> {
   const cancellation = pollTaskCancellation(
     db,
     taskId,
@@ -475,7 +476,8 @@ async function restoreBeforeCli(
   );
   const { signal, throwIfCancelled } = cancellation;
   try {
-    return await withDdevRestoreFence(taskId, signal, async () => {
+    let omittedRunning = false;
+    const ready = await withDdevRestoreFence(taskId, signal, async () => {
       throwIfCancelled();
       // A previous pickup or ensure may have settled it while we waited for the boot turn.
       if ((await owedDatabaseRestore(db, taskId)) === undefined) return true;
@@ -518,6 +520,18 @@ async function restoreBeforeCli(
         restoreExistingDdevDatabase(taskId, repoSubpath, signal),
       );
       throwIfCancelled();
+      if (result === 'database-omitted-running') {
+        // The fence needs false to refuse other commands waiting on this runner.
+        omittedRunning = true;
+        return false;
+      }
+      if (result === 'database-omitted') {
+        log.warn(
+          { taskId },
+          'CLI pickup leaves the restore owed because this project omits its database',
+        );
+        return true;
+      }
       if (result === 'workspace-mismatch') {
         log.warn({ taskId }, 'CLI pickup cannot restore a DDEV runner for another workspace');
         return true;
@@ -525,6 +539,7 @@ async function restoreBeforeCli(
       // Never overwrite later work. Tables leave the event outstanding.
       return (await owedDatabaseRestore(db, taskId)) === undefined;
     });
+    return omittedRunning ? 'database-omitted-running' : ready;
   } finally {
     cancellation.dispose();
   }
@@ -593,11 +608,17 @@ async function runCliExecJob(
     if (!after?.row) return after?.outcome;
     if (await endedForDeadTask(db, after.row)) return;
     if (
-      !ready ||
+      ready !== true ||
       after.row.task.status === 'cancelled' ||
       after.row.task.orchestrationEpoch > row.task.orchestrationEpoch
     ) {
-      const failure = new RunnerWaitError(ready === false ? RESTORE_REFUSAL : RESTORE_RETRY);
+      const failure = new RunnerWaitError(
+        ready === 'database-omitted-running'
+          ? OMITTED_DB_RUNNING
+          : ready === false
+            ? RESTORE_REFUSAL
+            : RESTORE_RETRY,
+      );
       // A redelivery cannot finalize a run another pickup already owns.
       if (row.startedAt || after.row.startedAt) throw failure;
       return recordCliFailure(db, payload, failure, failure.message);

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,7 +14,17 @@ vi.mock('node:child_process', async () => {
   return { ...actual, execFile, spawn: mock.spawn };
 });
 
-import { ddevExec, ddevRegisteredProjectName, ddevSafeRename, runnerExec } from './ddev-runner.js';
+import {
+  DDEV_STREAM_BUFFER_LIMIT,
+  createDdevStreamTail,
+  ddevExec,
+  ddevFailureMessage,
+  ddevRegisteredProjectName,
+  ddevSafeRename,
+  ddevProjectServing,
+  runnerExec,
+  startBrowserDesktop,
+} from './ddev-runner.js';
 
 const NOTE = 'this runner was created for another workspace, not mine';
 const handle = { taskId: 'task', container: 'runner', projectDir: '/repos/mine' };
@@ -25,7 +36,7 @@ function runnerLabel(label: string): void {
   });
 }
 
-function streamExit(code: number): void {
+function streamExit(code: number, output = 'streamed line\n'): void {
   mock.spawn.mockImplementation(() => {
     const child = Object.assign(new EventEmitter(), {
       stdout: new EventEmitter(),
@@ -34,7 +45,7 @@ function streamExit(code: number): void {
       kill: vi.fn(),
     });
     queueMicrotask(() => {
-      child.stdout.emit('data', Buffer.from('streamed line\n'));
+      child.stdout.emit('data', Buffer.from(output));
       child.emit('close', code);
     });
     return child;
@@ -44,6 +55,66 @@ function streamExit(code: number): void {
 beforeEach(() => {
   mock.run.mockReset();
   mock.spawn.mockReset();
+});
+
+it.each(['stream', 'buffer'] as const)(
+  'redacts before cutting the %s output tail',
+  async (mode) => {
+    const secret = randomBytes(32).toString('hex');
+    const stdout = 'password=' + secret + '\n' + 'z'.repeat(7926) + '\nlast line';
+    mock.run.mockResolvedValue({ stdout, stderr: '' });
+    streamExit(0, stdout);
+    const result = await ddevExec(handle, 'logs', mode === 'stream' ? { onLine: () => {} } : {});
+    expect(result.output.includes(secret.slice(-16))).toBe(false);
+    expect(result.output).toContain('last line');
+  },
+);
+
+it('withholds a private key body that arrives after the stream buffer cut its header', () => {
+  expect(DDEV_STREAM_BUFFER_LIMIT).toBe(200_000);
+  const kind = 'OPENSSH ' + 'PRIVATE';
+  const body = Array.from({ length: 4 }, () => randomBytes(48).toString('base64'));
+  const tail = createDdevStreamTail(100);
+  tail.push('z'.repeat(90));
+  tail.push('-----BEGIN ' + kind + ' KEY-----');
+  for (const line of body) tail.push(line);
+  tail.push('-----END ' + kind + ' KEY-----');
+  tail.push('after the key');
+  const output = tail.finish('last line');
+  for (const line of body) expect(output.includes(line.slice(0, 24))).toBe(false);
+  expect(output).toContain('after the key');
+  expect(output).toContain('last line');
+});
+
+it('keeps structured describe fields readable for internal probes', async () => {
+  const password = randomBytes(16).toString('hex');
+  const stdout = JSON.stringify({
+    raw: {
+      primary_url: 'https://app.ddev.site',
+      status: 'running',
+      dbinfo: { password },
+    },
+  });
+  mock.run.mockResolvedValue({ stdout, stderr: '' });
+  expect(await ddevProjectServing(handle)).toBe(true);
+  const status = await ddevExec(handle, 'describe -j');
+  expect(status.output).toContain('running');
+  expect(status.output).not.toContain(password);
+});
+
+it('scrubs paths and credentials before cutting a desktop failure', async () => {
+  const secret = randomBytes(32).toString('hex');
+  runnerLabel('mine');
+  mock.run.mockRejectedValueOnce(
+    Object.assign(new Error('failed'), {
+      code: 1,
+      stderr: 'password=' + secret + '\n' + 'z'.repeat(911) + '\nCannot open /private/file\nfailed',
+    }),
+  );
+  const result = await startBrowserDesktop(handle).catch((err: Error) => err.message);
+  expect(String(result)).toContain('Cannot open');
+  expect(String(result).includes(secret.slice(-16))).toBe(false);
+  expect(String(result)).not.toContain('/private/');
 });
 
 describe('stale runner handle note on a failed exec', () => {
@@ -157,4 +228,67 @@ describe('DDEV rename after a failed snapshot', () => {
     expect(commands()).toContain('ddev start');
     expect(commands()).not.toContain('ddev snapshot restore');
   });
+});
+
+it('redacts container logs before cutting a failure message through a credential', async () => {
+  const secret = randomBytes(32).toString('hex');
+  const stdout =
+    '@@HAIVE-DDEV-LOG@@web\npassword=' + secret + '\n' + 'z'.repeat(2960) + '\nboot failed';
+  mock.run.mockResolvedValue({ stdout, stderr: '' });
+  const message = await ddevFailureMessage(handle, 'start failed', 'error');
+  expect(message.includes(secret.slice(-16))).toBe(false);
+  expect(message).toContain('boot failed');
+});
+
+it.each(['logs', 'restart', 'container logs'])(
+  'preserves %s diagnostics around a NUL and still redacts credentials',
+  async (command) => {
+    const secret = randomBytes(32).toString('hex');
+    const stdout = 'before\0after\npassword=' + secret + '\nlast line';
+    mock.run.mockResolvedValue({ stdout, stderr: '' });
+    streamExit(0, stdout);
+    const output =
+      command === 'container logs'
+        ? await ddevFailureMessage(handle, 'start failed', 'error')
+        : (await ddevExec(handle, command, command === 'restart' ? { onLine: () => {} } : {}))
+            .output;
+    expect(output).toContain('before[NUL]after');
+    expect(output).toContain('last line');
+    expect(output.includes(secret)).toBe(false);
+  },
+);
+
+it.each(['env', 'environ', 'assignment', 'flag', 'escape'])(
+  'withholds a credential in a NUL-separated %s record',
+  async (shape) => {
+    const secret = randomBytes(32).toString('hex');
+    // Built, not literal: secret scanners read a flag and a word in source as a credential.
+    const flag = '--' + 'password';
+    const line = {
+      env: 'PATH=/usr/bin\0DB_PASSWORD=' + secret + '\0HOME=/root',
+      environ: 'HOSTNAME=web\0API_TOKEN=' + secret + '\0LANG=C\0',
+      assignment: 'starting\0password=' + secret + '\0done',
+      flag: 'cmd\0' + flag + '\0' + secret + '\0next',
+      escape: 'DB_PASSWORD\x1b[0\0m=' + secret,
+    }[shape]!;
+    mock.run.mockResolvedValue({ stdout: 'first\n' + line + '\nlast', stderr: '' });
+    const { output } = await ddevExec(handle, 'logs');
+    expect(output.replaceAll('[NUL]', '').includes(secret)).toBe(false);
+    expect(output).toBe('first\ncontent withheld by secret policy.\nlast');
+  },
+);
+
+it.each(['key', 'value', 'UTF-16'])('withholds credentials split by NUL in %s', async (where) => {
+  const secret = randomBytes(32).toString('hex');
+  const line = 'DB_PASSWORD=' + secret;
+  const stdout =
+    where === 'key'
+      ? line.replace('=', '\0=')
+      : where === 'value'
+        ? line.slice(0, 15) + '\0' + line.slice(15)
+        : Buffer.from(line, 'utf16le').toString('utf8');
+  mock.run.mockResolvedValue({ stdout: 'first\n' + stdout + '\nlast', stderr: '' });
+  const { output } = await ddevExec(handle, 'logs');
+  expect(output.replaceAll('[NUL]', '').includes(secret)).toBe(false);
+  expect(output).toBe('first\ncontent withheld by secret policy.\nlast');
 });

@@ -5,6 +5,7 @@ type Restore = {
   snapshot: string | null;
   restored: boolean;
   started?: boolean;
+  renameTables?: number;
   probe?: 'started' | 'miss';
 };
 const h = vi.hoisted(() => ({
@@ -38,10 +39,11 @@ vi.mock('./runner-probe.js', async (original) => ({
   taskRunnerId: async ({ container }: { container: string }) => container,
 }));
 vi.mock('node:child_process', async (original) => {
+  const { withRestoreInput } = await import('../../test/support/ddev-restore-exec.js');
   const { promisify } = await import('node:util');
   return {
     ...(await original<typeof import('node:child_process')>()),
-    execFile: Object.assign(vi.fn(), { [promisify.custom]: h.exec }),
+    execFile: Object.assign(vi.fn(), { [promisify.custom]: withRestoreInput(h.exec) }),
     spawn: h.spawn,
   };
 });
@@ -93,6 +95,19 @@ it('records the started restore before dispatch and clears that evidence on a kn
   expect(h.atDispatch).toMatchObject(started);
   expect(h.last).toMatchObject({ snapshot: 'saved', restored: false });
   expect(h.last).not.toMatchObject({ started: true });
+});
+
+it('retains the pre-rename count through failure and keeps a smaller restore on retry', async () => {
+  const snapshot = 'haive-pre-rename-task-12345678-1234-4123-8123-123456789abc';
+  h.last = { snapshot, restored: false, renameTables: 5 };
+  h.failed = true;
+  await expect(restoreLatestSnapshot(handle, 'task')).rejects.toThrow('could not be restored');
+  expect(h.atDispatch?.renameTables).toBe(5);
+  expect(h.last?.renameTables).toBe(5);
+  h.failed = false;
+  await restoreLatestSnapshot(handle, 'task');
+  expect(h.last?.restored).toBe(true);
+  expect(h.exec.mock.calls.some(([, args]) => args.join(' ').includes('--cleanup'))).toBe(false);
 });
 
 it('settles a started restore with tables only after the runner lock is free', async () => {

@@ -74,7 +74,6 @@ const cases = [
   [QUEUE_NAMES.MODULE_SOURCE, MODULE_SOURCE_JOB_NAMES.FETCH, startModuleSourceWorker],
   [QUEUE_NAMES.RUNTIME_ENSURE, RUNTIME_ENSURE_JOB_NAMES.ENSURE, startRuntimeEnsureWorker],
   [QUEUE_NAMES.IDE_ENSURE, IDE_ENSURE_JOB_NAMES.ENSURE, startIdeEnsureWorker],
-  [QUEUE_NAMES.DDEV_CONTROL, DDEV_CONTROL_JOB_NAMES.RUN, startDdevControlWorker],
   [QUEUE_NAMES.GLOBAL_KB_SYNC, GLOBAL_KB_JOB_NAMES.SYNC_ENTRY, startGlobalKbSyncWorker],
   [QUEUE_NAMES.USAGE_POLL, 'usage-poll-tick', startUsagePollWorker],
   [QUEUE_NAMES.PR_POLL, 'pr-poll-tick', startPrPollWorker],
@@ -130,4 +129,32 @@ it.each(cases)('fix5 sanitizes %s / %s at the registered processor', async (queu
     .then(() => processor(job, 'token'))
     .catch((err: unknown) => err);
   expect(unchanged === ordinary).toBe(true);
+});
+
+// ddev-control answers a shim waiting on the job, so a failure is a finished
+// `{ ok: false }` result, never a throw. It must be just as sanitized.
+it('fix5 sanitizes the failure ddev-control returns instead of throwing', async () => {
+  vi.stubEnv('REDIS_URL', '');
+  await startDdevControlWorker();
+  const processor = h.processors.get(QUEUE_NAMES.DDEV_CONTROL)!;
+  const secret = randomBytes(24).toString('base64url');
+  h.error = new DrizzleQueryError(
+    'select $1',
+    [secret],
+    Object.assign(new Error(secret), { code: '23505' }),
+  );
+  const job = {
+    id: 'queue-control',
+    name: DDEV_CONTROL_JOB_NAMES.RUN,
+    data: { taskId: 'task', action: 'status' },
+  };
+  const result = (await processor(job, 'token')) as { ok: boolean; error?: string };
+  expect(result.ok).toBe(false);
+  const text = JSON.stringify(result);
+  expect(
+    Array.from({ length: secret.length - 5 }, (_, i) => secret.slice(i, i + 6)).some((part) =>
+      text.includes(part),
+    ),
+  ).toBe(false);
+  expect(result.error).toBe('Database operation failed');
 });

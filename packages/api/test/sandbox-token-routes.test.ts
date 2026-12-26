@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   wait: vi.fn(async () => ({ ok: true, output: 'ran' })),
   state: vi.fn(),
   expireWait: false,
+  existingRestart: false,
   jobs: [] as unknown[],
   logged: [] as unknown[],
 }));
@@ -22,14 +23,21 @@ vi.mock('../src/db.js', () => ({
 vi.mock('../src/queues.js', () => ({
   getDdevControlQueue: () => ({
     add: async (name: string, payload: unknown, opts: JobsOptions) => {
-      expect(opts).toEqual({ removeOnComplete: true, removeOnFail: true });
+      expect(opts).toMatchObject({ removeOnComplete: true, removeOnFail: true });
       h.jobs.push(payload);
       const queue = Object.assign(new EventEmitter(), {
         waitUntilReady: async () => {},
         toKey: (key: string) => key,
         backend: { isFinished: async () => [0] },
       });
-      const job = new Job(queue as never, name, payload, opts, '42');
+      const duplicate = h.existingRestart && opts.deduplication?.id === 'restart-task-1';
+      const job = new Job(
+        queue as never,
+        name,
+        payload,
+        opts,
+        duplicate ? 'earlier' : (opts.jobId ?? '42'),
+      );
       job.getState = h.state;
       if (!h.expireWait) job.waitUntilFinished = h.wait;
       return job;
@@ -55,7 +63,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
-import { configService } from '@haive/shared';
+import { configService, logger } from '@haive/shared';
 import { signTaskToken, type TaskTokenAudience } from '@haive/shared/task-token';
 import { QUEUE_ADD_WAIT_MS } from '../src/lib/queue-bounded.js';
 import { ragRoutes } from '../src/routes/rag.js';
@@ -253,6 +261,21 @@ describe('/ddev', () => {
     },
   );
 
+  it('answers immediately when BullMQ keeps an already queued or active restart', async () => {
+    h.existingRestart = true;
+    try {
+      const waits = h.wait.mock.calls.length;
+      const res = await post('/ddev/restart', taskToken('ddev'), '{}');
+      expect(await res.json()).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/already restarting/i),
+      });
+      expect(h.wait).toHaveBeenCalledTimes(waits);
+    } finally {
+      h.existingRestart = false;
+    }
+  });
+
   it('relays a completed command result with ok false unchanged', async () => {
     h.wait.mockResolvedValueOnce({ ok: false, output: 'restart refused' });
     const res = await post('/ddev/restart', taskToken('ddev'), '{}');
@@ -281,6 +304,29 @@ describe('/ddev', () => {
     expect(await res.json()).toMatchObject({ error: reason });
     expect(h.state).not.toHaveBeenCalled();
   });
+
+  it.each(['job', 'result'])(
+    'logs a failed restart %s without credentials or repository paths',
+    async (mode) => {
+      const secret = randomBytes(16).toString('hex');
+      const message = 'restart failed in /private/repo\npassword=' + secret;
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      try {
+        if (mode === 'job') h.wait.mockRejectedValueOnce(new Error(message));
+        else h.wait.mockResolvedValueOnce({ ok: false, output: message });
+        await post('/ddev/restart', taskToken('ddev'), '{}');
+        expect(warn).toHaveBeenCalledWith(
+          expect.objectContaining({ taskId: 'task-1' }),
+          expect.stringMatching(/restart/i),
+        );
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).not.toContain(secret);
+        expect(logged).not.toContain('/private/');
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it('scrubs paths and credentials from a failed restart reason', async () => {
     const secret = randomBytes(12).toString('hex');

@@ -62,6 +62,11 @@ async function resolveTaskRepo(
   return repoPath ? { repositoryId: task.repositoryId, repoPath } : null;
 }
 
+// Keep one BullMQ slot available for reads, even across different tasks.
+// Waiting here for a restart permit would itself occupy the last slot.
+const CONTROL_CONCURRENCY = 3;
+const activeRestarts = new Set<string>();
+
 /** Run one ddev-control action against the task's runner. Read actions (status/logs)
  *  use a handle to the already-running runner (no boot); restart runs `ddev restart` in
  *  place and, when that fails, recovers with ensureDdevStarted (a warm start or a cold boot,
@@ -69,18 +74,32 @@ async function resolveTaskRepo(
  *  failure. Never throws — a failure is returned as { ok:false, error } so the api relays
  *  it to the agent. */
 export async function runDdevControl(payload: DdevControlPayload): Promise<DdevControlResult> {
-  const db = getDb();
-  const repo = await resolveTaskRepo(db, payload.taskId);
-  if (!repo) return { ok: false, output: '', error: 'no repo path for task' };
-  const ws = await resolveDdevWorkspace(db, payload.taskId, repo.repoPath);
-  if (!ws) return { ok: false, output: '', error: 'no DDEV workspace for task' };
-  const handle = runnerHandleForTask(payload.taskId, ws.repoSubpath);
-
-  // The API gives up before the runner's one-hour wait. Refuse a visible fence before
-  // dispatch and recheck after the restart path's async reads. Recovery can still meet
-  // a later fence during probes or while waiting for a boot turn or admission.
-  if (runnerFenced(handle.container)) return runnerBusy();
+  const restart = payload.action === 'restart';
+  if (restart && activeRestarts.has(payload.taskId))
+    return {
+      ok: false,
+      output: '',
+      error: 'DDEV is already restarting for this task. Check ddev_status.',
+    };
+  if (restart && activeRestarts.size >= CONTROL_CONCURRENCY - 1)
+    return {
+      ok: false,
+      output: '',
+      error: 'DDEV restart capacity is full. Retry in a few minutes.',
+    };
+  if (restart) activeRestarts.add(payload.taskId);
   try {
+    const db = getDb();
+    const repo = await resolveTaskRepo(db, payload.taskId);
+    if (!repo) return { ok: false, output: '', error: 'no repo path for task' };
+    const ws = await resolveDdevWorkspace(db, payload.taskId, repo.repoPath);
+    if (!ws) return { ok: false, output: '', error: 'no DDEV workspace for task' };
+    const handle = runnerHandleForTask(payload.taskId, ws.repoSubpath);
+
+    // The API gives up before the runner's one-hour wait. Refuse a visible fence before
+    // dispatch and recheck after the restart path's async reads. Recovery can still meet
+    // a later fence during probes or while waiting for a boot turn or admission.
+    if (runnerFenced(handle.container)) return runnerBusy();
     if (payload.action === 'status') {
       const r = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
       return {
@@ -178,9 +197,11 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
       // refusal text goes there too (the current shim dedupes it against `error`).
       return { ok: false, output: err.message, error: err.message };
     }
-    const message = safeErrorMessage(err);
-    log.warn({ taskId: payload.taskId, action: payload.action, err }, 'ddev-control failed');
+    const message = scrubErrorPaths(redactCredentialText(safeErrorMessage(err)));
+    log.warn({ taskId: payload.taskId, action: payload.action, message }, 'ddev-control failed');
     return { ok: false, output: '', error: message };
+  } finally {
+    if (restart) activeRestarts.delete(payload.taskId);
   }
 }
 
@@ -193,7 +214,7 @@ export function startDdevControlWorker(): Worker<DdevControlPayload, DdevControl
       }
       return runDdevControl(job.data);
     }),
-    { connection: getBullRedis(), concurrency: 3 },
+    { connection: getBullRedis(), concurrency: CONTROL_CONCURRENCY },
   );
   worker.on('failed', (job, err) => {
     log.warn(

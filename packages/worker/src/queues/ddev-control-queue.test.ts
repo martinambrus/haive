@@ -91,6 +91,35 @@ afterEach(() => {
   while (releases.length) releases.pop()!();
 });
 
+it.each(['repoReads', 'workspace'] as const)('returns a failure when %s rejects', async (probe) => {
+  h[probe].mockRejectedValueOnce(new Error('lookup failed'));
+  await expect(restart()).resolves.toEqual({ ok: false, output: '', error: 'lookup failed' });
+  expect(h.exec).not.toHaveBeenCalled();
+});
+
+it('leaves capacity for status and logs while two restarts run and releases it afterwards', async () => {
+  const hold = Promise.withResolvers<void>();
+  h.exec.mockImplementation(async (_handle, action) => {
+    if (action === 'restart') await hold.promise;
+    return { exitCode: 0, output: 'ok' };
+  });
+  const start = () => runDdevControl({ taskId: randomUUID(), action: 'restart' });
+  const first = start();
+  const second = start();
+  const third = start();
+  try {
+    await expect(
+      Promise.race([third, new Promise((resolve) => setImmediate(() => resolve('blocked')))]),
+    ).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/retry/i) });
+    for (const action of ['status', 'logs'] as const)
+      await expect(runDdevControl({ taskId, action })).resolves.toMatchObject({ ok: true });
+  } finally {
+    hold.resolve();
+    await Promise.all([first, second, third]);
+  }
+  await expect(start()).resolves.toMatchObject({ ok: true });
+});
+
 describe('ddev-control during runtime replacement', () => {
   function holdReplacement() {
     const release = Promise.withResolvers<void>();
@@ -417,4 +446,33 @@ describe('ungated actions', () => {
       error: 'unknown action: nope',
     });
   });
+});
+
+it('scrubs paths and credentials from lookup failures', async () => {
+  const secret = randomBytes(16).toString('hex');
+  h.workspace.mockRejectedValueOnce(new Error('Cannot open /private/project\npassword=' + secret));
+  const result = await restart();
+  expect(result.ok).toBe(false);
+  expect(result.error).toContain('Cannot open [path]');
+  expect(result.error?.includes(secret)).toBe(false);
+});
+
+it('rejects another restart of the same task before lookup and leaves the other slot available', async () => {
+  const hold = Promise.withResolvers<void>();
+  h.repoReads.mockImplementationOnce(() => hold.promise);
+  const first = restart();
+  try {
+    await expect(restart()).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/already restarting/i),
+    });
+    expect(h.taskRow).toHaveBeenCalledOnce();
+    await expect(
+      runDdevControl({ taskId: randomUUID(), action: 'restart' }),
+    ).resolves.toMatchObject({ ok: true });
+  } finally {
+    hold.resolve();
+    await first;
+  }
+  await expect(restart()).resolves.toMatchObject({ ok: true });
 });

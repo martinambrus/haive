@@ -63,7 +63,7 @@ const TOOLS = [
   {
     name: 'ddev_restart',
     description:
-      'Restart THIS task\'s DDEV environment: recovers a wedged or stopped runner and re-applies .ddev config. Use when ddev_status shows it down or the logs say it needs a restart, BEFORE assuming a code bug. Slow (up to ~15 min on a cold rebuild).',
+      'Restart THIS task\'s DDEV environment: recovers a wedged or stopped runner and re-applies .ddev config. Use when ddev_status shows it down or the logs say it needs a restart, BEFORE assuming a code bug. May return pending after four minutes. Check ddev_status before retrying.',
     inputSchema: { type: 'object', properties: {} },
   },
 ];
@@ -80,7 +80,9 @@ async function callApi(action, body) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN },
       body: JSON.stringify(body || {}),
-      signal: AbortSignal.timeout(action === 'restart' ? 1200000 : 150000),
+      // Built-in fetch allows 300s for headers. The API returns a result
+      // or pending after a 240s wait, leaving room for transport.
+      signal: AbortSignal.timeout(action === 'restart' ? 300000 : 150000),
     });
   } catch (e) {
     return { isError: true, text: 'ddev_' + action + ' request failed: ' + (e?.message || String(e)) };
