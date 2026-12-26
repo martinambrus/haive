@@ -299,9 +299,13 @@ export async function handleCliExecJob(
 const CODEX_LOGIN_MAX_WAIT_MS = 20 * 60_000;
 const CODEX_LOGIN_RETRY_MS = 30_000;
 
+// Only BullMQ redeliveries carry this stamp. Other admission gates can keep
+// a job queued for longer than the entire login wait allowance.
+type InvocationJobData = CliExecJobPayload & { codexLoginDeferredAt?: number };
+
 async function deferCodexLogin(
   db: Database,
-  payload: CliExecJobPayload,
+  payload: InvocationJobData,
   queue?: BudgetJob,
   reason: 'checking' | 'renewal' = 'checking',
   retryAfterMs?: number,
@@ -318,7 +322,17 @@ async function deferCodexLogin(
   ).catch((err: unknown) => {
     log.warn({ err, invocationId: payload.invocationId }, 'Codex wait status update failed');
   });
-  await deferJob(queue.job, retryAfterMs ?? CODEX_LOGIN_RETRY_MS, queue.token);
+  const first = payload.codexLoginDeferredAt ?? Date.now();
+  await deferJob(
+    queue.job,
+    retryAfterMs ?? CODEX_LOGIN_RETRY_MS,
+    queue.token,
+    async () => {
+      if (payload.codexLoginDeferredAt === undefined)
+        await queue.job.updateData?.({ ...payload, codexLoginDeferredAt: first });
+    },
+    first + (queue.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS),
+  );
   throw new DelayedError();
 }
 
@@ -514,7 +528,7 @@ async function restoreBeforeCli(
 
 async function runCliExecJob(
   db: Database,
-  payload: CliExecJobPayload,
+  payload: InvocationJobData,
   deps: CliExecDeps,
   house: { scoring?: Promise<void> },
   budgetJob?: BudgetJob,
@@ -529,11 +543,10 @@ async function runCliExecJob(
   // This common entry also covers token-less direct callers and every execution kind.
   await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, row.task, budgetJob);
 
-  // BullMQ retains the enqueue time through moveToDelayed and redelivery.
-  const enqueuedAt = budgetJob?.job.timestamp ?? row.createdAt?.getTime();
   const expired = () =>
-    enqueuedAt !== undefined &&
-    Date.now() - enqueuedAt >= (budgetJob?.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS);
+    payload.codexLoginDeferredAt !== undefined &&
+    Date.now() - payload.codexLoginDeferredAt >=
+      (budgetJob?.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS);
   const timeout = () => new Error('Timed out waiting for the Codex login.');
   const wait =
     row.cliProvider?.name === 'codex' &&

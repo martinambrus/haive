@@ -1556,16 +1556,34 @@ it('delays until due outside the lane and without consuming an attempt', async (
   }
 });
 
-it('R2.4 fails a run at the Codex deferral cap instead of delaying forever', async () => {
+it('R3.2 starts the cap on first contention and keeps it across redeliveries of an old job', async () => {
   const { CodexLoginBusyError } = await import('../src/sandbox/codex-credentials.js');
   const { db, writes } = fakeDb({});
-  const job = { id: 'cap', moveToDelayed: vi.fn(), timestamp: Date.now() - 1_200_000 };
+  const job = {
+    id: 'cap',
+    moveToDelayed: vi.fn(),
+    updateData: vi.fn(),
+    timestamp: Date.now() - 1_200_000,
+  };
   stubs.executeByKind.mockRejectedValue(new CodexLoginBusyError());
-  await expect(handleCliExecJob(db, base, undefined, { job, token: 'tok' })).rejects.toThrow(
-    'Timed out waiting for the Codex login.',
-  );
-  expect(job.moveToDelayed).not.toHaveBeenCalled();
-  expect(runWrites(writes).find((w) => w.set.exitCode === -1)?.set.errorMessage).toBe(
-    'Timed out waiting for the Codex login.',
-  );
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const start = Date.now();
+    const deliver = (data: CliExecJobPayload) =>
+      handleCliExecJob(db, data, undefined, { job, token: 'tok' });
+    await expect(deliver(base)).rejects.toMatchObject({ name: 'DelayedError' });
+    const saved = job.updateData.mock.calls[0]![0];
+    expect(saved).toEqual({ ...base, codexLoginDeferredAt: start });
+    vi.setSystemTime(start + 1_199_999);
+    await expect(deliver(saved)).rejects.toMatchObject({ name: 'DelayedError' });
+    expect(job.updateData).toHaveBeenCalledOnce();
+    vi.setSystemTime(start + 1_200_000);
+    await expect(deliver(saved)).rejects.toThrow('Timed out waiting for the Codex login.');
+    expect(job.moveToDelayed).toHaveBeenCalledTimes(2);
+    expect(runWrites(writes).find((w) => w.set.exitCode === -1)?.set.errorMessage).toBe(
+      'Timed out waiting for the Codex login.',
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });
