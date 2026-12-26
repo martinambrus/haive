@@ -9,6 +9,12 @@ const { run, listing, stat, spawned, restore } = vi.hoisted(() => ({
   restore: { owed: vi.fn(), owe: vi.fn(), settle: vi.fn() },
 }));
 vi.mock('../repo/database-restore.js', () => ({
+  startDatabaseRestore: async () => {},
+  recordDatabaseProbeMiss: async () => {},
+  pendingDatabaseRestore: async () => {
+    const snapshot = await restore.owed();
+    return snapshot === undefined ? undefined : { snapshot, started: false };
+  },
   owedDatabaseRestore: restore.owed,
   oweDatabaseRestore: restore.owe,
   settleDatabaseRestore: restore.settle,

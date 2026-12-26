@@ -1,3 +1,4 @@
+import { keepLegacyUploadImport } from '@haive/shared/legacy-upload-import';
 import {
   assertClaimRevivalPrepared,
   supersedeClaimParks,
@@ -261,6 +262,7 @@ export async function resetStepAndDownstream(
       // Recovery reaches this reset only when durable work cannot be retained.
       // Epoch-only demotion does not call this helper and keeps its park.
       await supersedeClaimParks(tx, taskId, held);
+      await keepLegacyUploadImport(tx, taskId, held);
       for (const r of held) {
         const c = computeFoldContribution(r, now.getTime());
         await tx

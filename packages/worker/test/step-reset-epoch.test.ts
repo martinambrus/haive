@@ -5,6 +5,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { resetStepAndDownstream } from '../src/queues/_step-reset.js';
 
+const keepLegacyUploadImport = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('@haive/shared/legacy-upload-import', () => ({ keepLegacyUploadImport }));
+
 vi.mock('@haive/database', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/database')>()),
   resetDagCurrentLevelForRetry: vi.fn(async () => undefined),
@@ -102,6 +105,10 @@ describe('resetStepAndDownstream at an expected epoch', () => {
       newEpoch: 6,
     });
     expect(epochWrites).toEqual([[5]]);
+    // T593: the recovery reset keeps a legacy upload import before it clears step output.
+    // This hand-built transaction returns no loaded rows, so the call is pinned, not its rows
+    // (the api reset test and the helper's own tests cover those).
+    expect(keepLegacyUploadImport).toHaveBeenCalledWith(expect.anything(), 'task-1', []);
   });
 
   it('answers superseded once a Retry moved the task on', async () => {

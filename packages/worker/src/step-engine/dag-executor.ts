@@ -3917,11 +3917,10 @@ export async function resolveDagPhase(
           } else if (cls === 'transient') {
             // Re-dispatch budget spent: a persistently-killed coder is an environment
             // problem (usually a runner OOM). Stamp the marker the ENVIRONMENT halt reads.
-            result.concerns =
-              `${issue.issueKey} coder was killed/orphaned ` +
+            exhausted =
+              `${DAG_INFRA_EXHAUSTED_MARKER}: ${issue.issueKey} coder was killed/orphaned ` +
               `${issue.infraRetries + 1} times without completing (worker restart or runner ` +
               `OOM). Not retrying — raise RUNTIME_MEMORY_MB or reduce the issue's scope.`;
-            exhausted = `${DAG_INFRA_EXHAUSTED_MARKER}: ${result.concerns}`;
           }
         }
         // An advisor's fix coder enters through the level-coder ingestion path too.
@@ -3955,7 +3954,7 @@ export async function resolveDagPhase(
           // A coder that left no result reported no files; the worktree still holds earlier edits.
           filesModified: result.parsed ? result.filesModified : (issue.filesModified ?? []),
           debtItems: result.debtItems,
-          concerns: blocked ? null : result.concerns,
+          concerns: exhausted ? null : result.concerns,
           ...(refused ? { errorMessage: inv.errorMessage } : {}),
           ...(exhausted ? { errorMessage: exhausted } : {}),
           similarSites: mergeSimilarSites(issue.similarSites, result.similarSites),

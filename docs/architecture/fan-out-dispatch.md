@@ -151,7 +151,7 @@ is rethrown by identity; the hint cannot replace it or suppress the continuation
 hint's existing run/step ownership checks remain. A lasting database outage can still
 fail the later park write, which remains subject to normal recovery.
 
-**A refusal is one agent's failure, an outage is the step's.** The barrier's fail-fast and the
+**A provider refusal is one agent's failure, an outage is the step's.** The barrier's fail-fast and the
 DAG's sibling cancel key on `isProviderOutage` (`rate_limit`, `auth`, `server_error`), not on every
 fatal class: a `content_filter` refusal degrades that agent like any other failed agent, and a DAG
 coder, review-loop fix coder or reviewer it refuses fails its own issue, with the refusal kept as the issue's error (read only
@@ -159,11 +159,14 @@ from there, never from the agent-written concerns) with no advisor, replanner or
 same prompt is refused again. An apply that asks to re-roll a refused mining agent gets none
 (`isProviderRefusal` in `retryMiningAgents`); only a person's Retry sends it again.
 
+If runner admission refuses every unconsumed agent, the step fails with the runtime's refusal,
+except on an 08e Resume, where the refused writer folds as described below.
+
 A mining result carries the class as `providerFatalClass` (null when the run ended any other way),
 so a module step tells a refusal (`content_filter`) from a failure without reading
 `errorMessage`, and reaches the provider through `invocationId`.
 
-08e is the provider-outage exception on Resume: the first outage fails the step and arms the
+08e is the provider-outage and admission-refusal exception on Resume: the first outage fails the step and arms the
 allowance watch under the existing outage policy. On manual or automatic Resume, a failed
 writer folds through its normal apply and outcome journal as unconfirmed, without another
 writer in that generation. Committed-snapshot failures retain their barrier refusal.

@@ -7,6 +7,7 @@ vi.mock('./checkout-identity.js', async (original) => {
       actual.runnerCheckoutMatches(container, subpath, { ...options, identity: '1:2' }),
   };
 });
+import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -15,18 +16,38 @@ const h = vi.hoisted(() => ({
   release: vi.fn(),
   stale: false,
   held: false,
+  /** A task that can still continue: the removal guard applies to its runners. */
+  continuing: false,
+  owed: undefined as string | null | undefined,
   owe: vi.fn(),
   snapshots: null as { name: string }[] | null,
 }));
 vi.mock('../repo/database-restore.js', () => ({
-  owedDatabaseRestore: async () => undefined,
+  startDatabaseRestore: async () => {},
+  recordDatabaseProbeMiss: async () => {},
+  pendingDatabaseRestore: async () =>
+    h.owed === undefined ? undefined : { snapshot: h.owed, started: false },
+  owedDatabaseRestore: async () => h.owed,
   oweDatabaseRestore: h.owe,
-  settleDatabaseRestore: async () => {},
+  settleDatabaseRestore: async () => {
+    h.owed = undefined;
+  },
 }));
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   const { promisify } = await import('node:util');
-  return { ...actual, execFile: Object.assign(vi.fn(), { [promisify.custom]: h.exec }) };
+  return {
+    ...actual,
+    execFile: Object.assign(vi.fn(), { [promisify.custom]: h.exec }),
+    spawn: () => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+      });
+      queueMicrotask(() => child.emit('close', 1));
+      return child;
+    },
+  };
 });
 // Fixture subpaths name no tree on disk; the mounts have their own tests.
 vi.mock('./runner-mounts.js', async (original) => ({
@@ -46,7 +67,12 @@ vi.mock('../repo/worktree-permissions.js', () => ({
 vi.mock('../db.js', () => ({
   getDb: () => ({
     query: {
-      tasks: { findFirst: async () => (h.held ? { status: 'running', deadAt: null } : null) },
+      tasks: {
+        findFirst: async () =>
+          h.held || h.continuing
+            ? { status: 'running', deadAt: null, repositoryId: h.continuing ? 'repo' : undefined }
+            : null,
+      },
       taskSteps: { findFirst: async () => (h.held ? { id: 'running-step' } : undefined) },
       taskDatabaseStates: { findFirst: async () => null },
     },
@@ -87,7 +113,11 @@ beforeEach(() => {
   vi.restoreAllMocks();
   h.stale = false;
   h.held = false;
-  h.owe.mockClear();
+  h.continuing = false;
+  h.owed = undefined;
+  h.owe.mockReset().mockImplementation(async (_db, _task, snapshot) => {
+    h.owed = snapshot;
+  });
   h.snapshots = null;
   h.exec.mockReset();
   h.acquire.mockReset().mockResolvedValue(h.release);
@@ -106,6 +136,7 @@ beforeEach(() => {
       probe = 'presence';
       stdout = presence;
     } else if (args[0] === 'inspect') {
+      if (args.at(-2) === '{{.Id}}') return reply('runner-id');
       if (args.at(-2)?.includes(RUNNER_SUBPATH_LABEL)) {
         probe = 'workspace';
         stdout = label;
@@ -278,7 +309,7 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
       if (state === 'different workspace') label = 'user/another-repo';
 
       await expect(ensureDdevStarted(task, subpath)).rejects.toBe(coldReached);
-      expect(mutations().map(([, args]) => args[0])).toContain('rm');
+      expect(mutations().some(([, args]) => args[0] === 'rm')).toBe(state !== 'absent');
       expect(mutations().map(([, args]) => args[0])).toContain('run');
       expect(h.release).toHaveBeenCalledTimes(1);
       expect(taskRunnerBusy(task)).toBe(false);
@@ -304,7 +335,7 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
 it('drops anonymous volumes when repairing an idle DDEV runner mount', async () => {
   h.stale = true;
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(coldReached);
-  expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['rm', '-v', handle.container]);
+  expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['rm', '-v', 'runner-id']);
 });
 
 it.each(['workspace', 'dockerd'])('recovers %s during a running task step', async (failure) => {
@@ -334,4 +365,31 @@ it('records the snapshot a new database is owed before it starts DDEV', async ()
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow('ddev start failed');
 
   expect(h.owe).toHaveBeenCalledWith(expect.anything(), task, `haive-import-${task}`);
+});
+
+it('removes its new runner on a nested dockerd timeout with an earlier restore owed', async () => {
+  presence = '';
+  // The guard applies only to a task that can continue. An ended task would pass it anyway.
+  h.continuing = true;
+  h.owed = 'saved';
+  dockerd = 'down';
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args[0] === 'run') {
+      presence = 'running';
+      return reply('new-id');
+    }
+    return docker(bin, args);
+  });
+  vi.useFakeTimers();
+  try {
+    const result = expect(ensureDdevStarted(task, subpath)).rejects.toThrow(
+      'nested dockerd did not start',
+    );
+    await Promise.all([result, vi.advanceTimersByTimeAsync(60_000)]);
+    expect(mutations().map(([, args]) => args)).toContainEqual(['rm', '-f', '-v', 'new-id']);
+    expect(h.owed).toBe('saved');
+  } finally {
+    vi.useRealTimers();
+  }
 });
