@@ -295,7 +295,7 @@ function runnerName(taskId: string): string {
 
 export interface DdevRunnerHandle {
   taskId: string;
-  /** Only cleanup, which already selected an immutable ID by label, bypasses name resolution. */
+  /** Cleanup and locked probes use the immutable ID they already selected. */
   pinnedId?: string;
   /** The DinD container name. */
   container: string;
@@ -2200,7 +2200,10 @@ export async function ddevSafeRename(
   const start = await ddevExec(handle, 'start', { timeoutMs: 900_000, onLine: opts.onLine });
   if (start.exitCode !== 0) return start;
   if (hadSnapshot) {
-    const restore = await restoreWithReceipt(handle, opts.taskId, snapshotName);
+    const restore = await restoreWithReceipt(handle, opts.taskId, snapshotName, {
+      empty: { owed: snapshotName },
+    });
+    if (!restore) return start;
     if (restore.exitCode !== 0) {
       const tail = tailFromLineStart(
         scrubBootOutput(restore.output, handle.projectDir),
@@ -2691,8 +2694,9 @@ async function ensureDdevStartedInner(
       // dump import that settles it comes through here, and 11g refuses to save it meanwhile.
       if ((await owedDatabaseRestore(getDb(), taskId)) !== undefined) {
         beginRunnerReplacement(taskId);
-        await restoreEmptyDdevDatabase(existing, taskId).catch((err: unknown) =>
-          log.warn({ err, taskId }, 'the DDEV database is still owed its restore'),
+        await restoreEmptyDdevDatabase(existing, taskId, { requireOwed: true }).catch(
+          (err: unknown) =>
+            log.warn({ err, taskId }, 'the DDEV database is still owed its restore'),
         );
         scope.throwIfAborted();
       }
@@ -2747,13 +2751,13 @@ async function ensureDdevStartedInner(
         // EMPTY database cannot clobber a live one, which is the whole reason the skip
         // exists — and an unreadable count (null) is not evidence of emptiness, so it
         // keeps today's behaviour.
-        const tables = await recoveryTableCount(existing, taskId);
-        if (tables === 0) {
+        const recovery = await recoveryTableCount(existing, taskId);
+        if (recovery.tables === 0) {
           log.warn(
             { taskId },
             'warm start came back to an EMPTY database — restoring the durability snapshot',
           );
-          await restoreLatestSnapshot(existing, taskId);
+          await restoreLatestSnapshot(existing, taskId, undefined, recovery);
           // Recovery has to be VERIFIED, not attempted: a restore that exits 0 having
           // applied nothing is the same class of lie as an import that does. Re-count
           // rather than trust the exit code.
@@ -3254,6 +3258,7 @@ export async function restoreLatestSnapshot(
   handle: DdevRunnerHandle,
   taskId: string,
   requested?: string | null,
+  empty?: EmptyRecovery,
 ): Promise<void> {
   // null is the explicit no-DB access-replacement state. Ordinary later cold boots
   // must check the current merged configuration too: old backups may outlive a
@@ -3267,7 +3272,69 @@ export async function restoreLatestSnapshot(
       await settleDatabaseRestore(db, taskId);
     return;
   }
-  await restoreDatabaseSnapshot(handle, taskId, requested);
+  await restoreDatabaseSnapshot(handle, taskId, requested, { empty });
+}
+
+type EmptyRecovery = { owed: string | null | undefined };
+
+// Hold the actual runner flock across the worker's Postgres read, table count
+// and dispatch. EOF or a lost client before authorization cannot start DDEV.
+// After authorization the runner keeps the lock even if the worker dies.
+async function restoreUnderLock(
+  handle: DdevRunnerHandle,
+  snapshot: string,
+  authorize: (pinned: DdevRunnerHandle) => Promise<boolean>,
+) {
+  if (!/^[A-Za-z0-9._-]+$/.test(snapshot)) throw new Error('Invalid DDEV snapshot name');
+  return whileRunnerBusy(handle.container, async () => {
+    const id = await taskRunnerId(handle);
+    // One readiness byte cannot split across chunks. Allow both 60s count
+    // probes plus the receipt write before the separate 1800s restore budget.
+    const script =
+      'printf R && read -r -t 150 answer && test "$answer" = restore && ' +
+      `exec timeout --kill-after=10s 1800s ddev snapshot restore ${snapshot}`;
+    const command = buildDdevLockedCommand(
+      handle.projectDir,
+      `bash -c ${shellQuote(script)}`,
+      1_965_000,
+      0,
+    );
+    const running = exec('docker', ['exec', '-i', '-u', 'ddev', id, 'bash', '-lc', command.shell], {
+      timeout: command.hostTimeoutMs,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+    const { stdin, stdout } = running.child;
+    stdin!.on('error', () => {
+      /* exit status reports a closed pipe */
+    });
+    const ready = Promise.withResolvers<boolean>();
+    stdout!.once('data', (data: Buffer) => ready.resolve(data.toString() === 'R'));
+    const finished = running.then(
+      ({ stdout, stderr }) => ({ exitCode: 0, output: ddevOutputTail(stdout.slice(1) + stderr) }),
+      (err: { code?: number; stdout?: string; stderr?: string }) => ({
+        exitCode: typeof err.code === 'number' ? err.code : 1,
+        output: scrubBootOutput(
+          (err.stdout ?? '').replace(/^R/, '') + (err.stderr ?? ''),
+          handle.projectDir,
+        ).slice(-8000),
+      }),
+    );
+    if (!(await Promise.race([ready.promise, finished.then(() => false)]))) {
+      stdin!.end();
+      const result = await finished;
+      return result.exitCode === 75
+        ? result
+        : { exitCode: 1, output: 'Could not confirm the DDEV restore lock.' };
+    }
+    let approved = false;
+    try {
+      approved = await authorize({ ...handle, pinnedId: id });
+    } finally {
+      stdin!.end(approved ? 'restore\n' : undefined);
+      if (!approved) await finished;
+    }
+    return approved ? finished : null;
+  });
 }
 
 // The task event survives loss of the docker exec client. A known failure,
@@ -3276,15 +3343,46 @@ async function restoreWithReceipt(
   handle: DdevRunnerHandle,
   taskId: string,
   snapshot: string,
-  signal?: AbortSignal,
-  probeOnly = false,
+  {
+    signal,
+    probeOnly = false,
+    empty,
+  }: { signal?: AbortSignal; probeOnly?: boolean; empty?: EmptyRecovery } = {},
 ) {
   const db = getDb();
-  await startDatabaseRestore(db, taskId, snapshot, probeOnly);
+  let started = false;
+  async function start() {
+    signal?.throwIfAborted();
+    await startDatabaseRestore(db, taskId, snapshot, probeOnly);
+    started = true;
+    signal?.throwIfAborted();
+  }
   let success = false;
   try {
-    signal?.throwIfAborted();
-    const result = await ddevSnapshotRestore(handle, snapshot);
+    let result;
+    if (empty) {
+      result = await restoreUnderLock(handle, snapshot, async (pinned) => {
+        signal?.throwIfAborted();
+        const tables = await countDdevTablesUnknownEngine(pinned, signal);
+        const owed = await owedDatabaseRestore(db, taskId);
+        if (owed !== empty.owed) {
+          if (owed === undefined) return false;
+          throw new DdevSnapshotRestoreError(
+            `Restore changed to ${owed ?? 'an unnamed snapshot'} while waiting. Kept ${snapshot}. Retry the step.`,
+          );
+        }
+        if (tables !== 0)
+          throw new DdevSnapshotRestoreError(
+            `Cannot restore ${snapshot}. Found ${tables ?? 'an unknown number of'} tables under the DDEV lifecycle lock. The backup was kept.`,
+          );
+        await start();
+        return true;
+      });
+      if (!result) return null;
+    } else {
+      await start();
+      result = await ddevSnapshotRestore(handle, snapshot);
+    }
     if (result.exitCode === 0 && isRenameBackup(taskId, snapshot)) {
       const tables = await countDdevTablesUnknownEngine(handle);
       if (tables === null || tables === 0)
@@ -3296,7 +3394,7 @@ async function restoreWithReceipt(
     success = result.exitCode === 0;
     return result;
   } finally {
-    if (!success) {
+    if (started && !success) {
       // Probing a legacy name after a clean, empty listing created no prior
       // obligation. A miss must not turn a first boot into a failed restore.
       if (probeOnly) await recordDatabaseProbeMiss(db, taskId, snapshot);
@@ -3309,12 +3407,18 @@ async function restoreDatabaseSnapshot(
   handle: DdevRunnerHandle,
   taskId: string,
   requested?: string | null,
-  signal?: AbortSignal,
+  { signal, empty }: { signal?: AbortSignal; empty?: EmptyRecovery } = {},
 ): Promise<void> {
   const db = getDb();
   const repoSubpath = handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length);
   // An owed restore comes first: a snapshot taken since may hold the empty database it left.
   const pending = requested == null ? await pendingDatabaseRestore(db, taskId) : undefined;
+  if (empty && (pending?.probeOnly ? null : pending?.snapshot) !== empty.owed) {
+    if (!pending) return; // It settled during the count. Never fall back to another snapshot.
+    throw new DdevSnapshotRestoreError(
+      `The restore changed to ${pending.snapshot ?? 'an unnamed snapshot'} during the table count. Retry the step.`,
+    );
+  }
   const wanted = requested ?? (pending?.probeOnly ? undefined : pending?.snapshot);
   let snapshot: string | null;
   try {
@@ -3325,7 +3429,8 @@ async function restoreDatabaseSnapshot(
   }
   signal?.throwIfAborted();
   if (snapshot) {
-    const restored = await restoreWithReceipt(handle, taskId, snapshot, signal);
+    const restored = await restoreWithReceipt(handle, taskId, snapshot, { signal, empty });
+    if (!restored) return;
     // 75 is the lifecycle lock's conflict code: the restore never ran, so the snapshot has not
     // failed and a retry after the holder finishes can still restore it.
     if (restored.exitCode === 75) throw ddevLifecycleBusyError();
@@ -3347,7 +3452,9 @@ async function restoreDatabaseSnapshot(
   const failures: string[] = [];
   for (const name of [ddevMigratedSnapshotName(taskId), ddevImportSnapshotName(taskId)]) {
     signal?.throwIfAborted();
-    const res = await restoreWithReceipt(handle, taskId, name, signal, true);
+    const res = await restoreWithReceipt(handle, taskId, name, { signal, probeOnly: true, empty });
+    if (!res) return;
+    if (empty) empty = { owed: undefined };
     if (res.exitCode === 0) {
       await settleDatabaseRestore(db, taskId);
       log.info({ taskId, snapshot: name }, 'restored DDEV DB snapshot after cold boot');
@@ -3477,9 +3584,10 @@ export function restoreExistingDdevDatabase(
         `DDEV configuration omits db but the database is still running (${tables} tables). Check the project before retrying.`,
       );
     }
-    const tables = await recoveryTableCount(handle, taskId, signal);
-    if (tables === null) throw new Error('Cannot count DDEV database tables');
-    if (tables === 0) await restoreDatabaseSnapshot(handle, taskId, undefined, signal);
+    const recovery = await recoveryTableCount(handle, taskId, signal);
+    if (recovery.tables === null) throw new Error('Cannot count DDEV database tables');
+    if (recovery.tables === 0 && recovery.owed !== undefined)
+      await restoreDatabaseSnapshot(handle, taskId, undefined, { signal, empty: recovery });
     return 'checked';
   });
 }
@@ -3574,18 +3682,16 @@ async function settleInterruptedRestore(
   );
 }
 
-async function recoveryTableCount(
-  handle: DdevRunnerHandle,
-  taskId: string,
-  signal?: AbortSignal,
-): Promise<number | null> {
+async function recoveryTableCount(handle: DdevRunnerHandle, taskId: string, signal?: AbortSignal) {
   const db = getDb();
   const pending = await pendingDatabaseRestore(db, taskId);
-  if (!pending?.started) return countDdevTablesUnknownEngine(handle, signal);
+  const owed = pending?.probeOnly ? null : pending?.snapshot;
+  if (!pending?.started)
+    return { tables: await countDdevTablesUnknownEngine(handle, signal), owed };
   const tables = await countAfterRestore(handle, signal);
   if (tables !== null && tables > 0)
     await settleInterruptedRestore(taskId, pending.snapshot, tables, db);
-  return tables;
+  return { tables, owed };
 }
 
 /** Only an empty database can be restored over. A plain obligation with tables
@@ -3593,8 +3699,11 @@ async function recoveryTableCount(
 export async function restoreEmptyDdevDatabase(
   handle: DdevRunnerHandle,
   taskId: string,
+  { requireOwed = false }: { requireOwed?: boolean } = {},
 ): Promise<void> {
-  if ((await recoveryTableCount(handle, taskId)) === 0) await restoreLatestSnapshot(handle, taskId);
+  const recovery = await recoveryTableCount(handle, taskId);
+  if (requireOwed && recovery.owed === undefined) return;
+  if (recovery.tables === 0) await restoreLatestSnapshot(handle, taskId, undefined, recovery);
 }
 
 /** Whether a warm start that came back EMPTY may carry on after attempting recovery.

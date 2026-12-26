@@ -27,10 +27,11 @@ vi.mock('./runner-probe.js', async (original) => ({
 }));
 vi.mock('node:child_process', async () => {
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+  const { withRestoreInput } = await import('../../test/support/ddev-restore-exec.js');
   const { promisify } = await import('node:util');
   return {
     ...actual,
-    execFile: Object.assign(vi.fn(), { [promisify.custom]: run }),
+    execFile: Object.assign(vi.fn(), { [promisify.custom]: withRestoreInput(run) }),
     spawn: spawned,
   };
 });
@@ -292,4 +293,26 @@ it('leaves an owed database that has tables as it is', async () => {
   expect(
     run.mock.calls.some(([, args]) => (args as string[]).at(-1)?.includes('ddev snapshot restore')),
   ).toBe(false);
+});
+
+it('does not fall back to a durability snapshot if the rename settled after the empty count', async () => {
+  restore.owed.mockResolvedValueOnce('haive-pre-rename-task-saved');
+  database();
+  spawned.mockImplementation(() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: () => {},
+    });
+    queueMicrotask(() => {
+      child.stdout.emit('data', Buffer.from('0\n'));
+      child.emit('close', 0);
+    });
+    return child;
+  });
+  await restoreEmptyDdevDatabase(handle, 'task');
+  expect(run.mock.calls.some(([, args]) => args.at(-1).includes('ddev snapshot restore'))).toBe(
+    false,
+  );
+  expect(restore.settle).not.toHaveBeenCalled();
 });

@@ -38,10 +38,11 @@ vi.mock('./runner-probe.js', async (original) => ({
   taskRunnerId: async ({ container }: { container: string }) => container,
 }));
 vi.mock('node:child_process', async (original) => {
+  const { withRestoreInput } = await import('../../test/support/ddev-restore-exec.js');
   const { promisify } = await import('node:util');
   return {
     ...(await original<typeof import('node:child_process')>()),
-    execFile: Object.assign(vi.fn(), { [promisify.custom]: h.exec }),
+    execFile: Object.assign(vi.fn(), { [promisify.custom]: withRestoreInput(h.exec) }),
     spawn: h.spawn,
   };
 });

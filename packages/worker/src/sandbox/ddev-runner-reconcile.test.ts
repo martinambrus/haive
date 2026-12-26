@@ -1,8 +1,13 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   exec: vi.fn(),
+  locked: vi.fn(),
   spawn: vi.fn(),
   acquire: vi.fn(),
   down: vi.fn(),
@@ -57,10 +62,13 @@ vi.mock('./checkout-identity.js', async (original) => {
 });
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
+  const { withRestoreInput } = await import('../../test/support/ddev-restore-exec.js');
   const { promisify } = await import('node:util');
   return {
     ...actual,
-    execFile: Object.assign(vi.fn(), { [promisify.custom]: h.exec }),
+    execFile: Object.assign(vi.fn(), {
+      [promisify.custom]: withRestoreInput(h.exec, () => h.locked()),
+    }),
     spawn: h.spawn,
   };
 });
@@ -122,6 +130,7 @@ import {
   ensureDdevStarted,
   retireDdevRunner,
   restoreExistingDdevDatabase,
+  restoreEmptyDdevDatabase,
 } from './ddev-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 
@@ -154,6 +163,7 @@ beforeEach(() => {
   h.settle.mockClear();
   h.down.mockClear();
   h.exec.mockClear();
+  h.locked.mockReset();
   h.spawn.mockClear();
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
@@ -436,6 +446,7 @@ it('makes an ensure that arrives meanwhile boot its own', async () => {
   });
   await atGuard;
   h.exec.mockClear();
+  h.locked.mockReset();
   const ensuring = ensureDdevStarted(task, subpath);
   // One turn of the event loop: an ensure nothing held up would be asking docker by then.
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -927,6 +938,7 @@ it.each(['rename', 'pickup'])('cleans only a settled rename snapshot after %s', 
 });
 
 async function renameWithRestoreError(code: number, stderr: string) {
+  counting('0');
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {
     const command = args.at(-1)!;
@@ -1200,7 +1212,7 @@ it('restores and verifies an empty database after repairing a warm version const
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/database is empty/);
   expect(starts).toBe(2);
   expect(ran('ddev snapshot restore saved')).toBe(true);
-  expect(h.spawn).toHaveBeenCalledTimes(2);
+  expect(h.spawn).toHaveBeenCalledTimes(3);
 });
 
 it.each(['CLI', 'serving', 'warm'])(
@@ -1271,4 +1283,50 @@ it('saves the settled database and replaces outdated mounts in the same access c
   expect(h.settle).toHaveBeenCalledOnce();
   expect(saves()).toHaveLength(1);
   expect(verbs()).toContain('rm');
+});
+
+it.each(['settled', 'populated', 'unknown'])(
+  'rechecks the obligation and table count under the restore lock (%s)',
+  async (change) => {
+    h.owed = renameDump;
+    counting('0');
+    h.locked.mockImplementationOnce(() => {
+      if (change === 'settled') h.owed = undefined;
+      else counting(change === 'populated' ? '4' : null);
+    });
+    const result = restoreEmptyDdevDatabase(
+      { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
+      task,
+    );
+    if (change === 'settled') await result;
+    else await expect(result).rejects.toThrow(/tables/);
+    expect(h.locked).toHaveBeenCalledOnce();
+    expect(ran('ddev snapshot restore')).toBe(false);
+    expect(h.settle).not.toHaveBeenCalled();
+    expect(h.started).toBe(false);
+  },
+);
+
+it('holds the real lifecycle flock through authorization and dispatch, refusing EOF', async () => {
+  h.owed = 'saved';
+  counting('0');
+  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  const sent = h.exec.mock.calls
+    .map(([, args]) => String(args.at(-1)))
+    .find((cmd) => cmd.includes('ddev snapshot restore saved'))!;
+  // Replace DDEV with a competing lock attempt at the exact dispatch point.
+  const script = sent
+    .replace('cd /repos/user/repo', 'true')
+    .replace('/tmp/haive-ddev-lifecycle.lock', 'lifecycle.lock')
+    .replace('ddev snapshot restore saved', 'flock -n --conflict-exit-code 75 lifecycle.lock true');
+  expect(script).not.toContain('ddev');
+  const cwd = await mkdtemp(join(tmpdir(), 'restore-lock-'));
+  try {
+    const run = (input: string) =>
+      spawnSync('bash', ['-c', script], { cwd, input, encoding: 'utf8', timeout: 2000 });
+    expect(run('')).toMatchObject({ status: 1, stdout: 'R' });
+    expect(run('restore\n')).toMatchObject({ status: 75, stdout: 'R' });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 });
