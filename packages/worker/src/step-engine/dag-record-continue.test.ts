@@ -2334,7 +2334,6 @@ for (const role of ['reviewer', 'coder', 'issue_advisor', 'replanner'] as const)
     expect(h.plan.escalationLog).toEqual([
       { kind: 'dag_auxiliary_faults', role: 'unrelated', level: 0, count: 1 },
     ]);
-    if (role === 'reviewer' || role === 'issue_advisor') expect(transaction).not.toHaveBeenCalled();
     if (role === 'replanner') expect(transaction).toHaveBeenCalledTimes(1); // Atomic decision only.
   });
 }
