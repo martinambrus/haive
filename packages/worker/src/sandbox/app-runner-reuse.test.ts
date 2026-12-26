@@ -7,7 +7,7 @@ vi.mock('./checkout-identity.js', async (original) => {
       actual.runnerCheckoutMatches(container, subpath, { ...options, identity: '1:2' }),
   };
 });
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RUNNER_SUBPATH_LABEL, appRunnerName } from '@haive/shared';
 
 // A stateful fake docker: a runner is running while it is in `containers`, an `rm` is logged only
@@ -105,7 +105,12 @@ vi.mock('./runner-mounts.js', async (original) => ({
   buildRunnerRepoMounts: async () => [],
 }));
 
-import { ensureAppRunnerStarted, retireAppRunner, waitForPortInRunner } from './app-runner.js';
+import {
+  ensureAppRunnerStarted,
+  retireAppRunner,
+  waitForPortInRunner,
+  withAppRunnerTurn,
+} from './app-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 import { RunnerProbeError } from './runner-probe.js';
 
@@ -114,6 +119,15 @@ const SUBPATH = '00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-00
 const NAME = appRunnerName(TASK);
 const CURRENT = { [RUNNER_MOUNTS_LABEL]: RUNNER_MOUNTS_VERSION };
 const ensure = () => ensureAppRunnerStarted(TASK, SUBPATH, 'image:tag');
+const releases: (() => void)[] = [];
+/** A promise to hold something up with. A failed test must not leave a turn held for the next. */
+const latch = () => {
+  let release!: () => void;
+  const done = new Promise<void>((resolve) => (release = resolve));
+  releases.push(release);
+  return { done, release };
+};
+afterEach(() => releases.splice(0).forEach((release) => release()));
 
 beforeEach(() => {
   h.state.containers.clear();
@@ -292,6 +306,22 @@ describe('a running app runner against the browser-access setting', () => {
     expect(h.down).not.toHaveBeenCalled();
   });
 
+  // The access queue's replacement and an install and launch share one turn.
+  it('asks to remove the runner only once an install and launch are done with it', async () => {
+    running(PUBLISHED);
+    const work = latch();
+    const installing = withAppRunnerTurn(NAME, () => work.done);
+    const removalGuard = vi.fn(async () => false);
+    const ensuring = ensureAppRunnerStarted(TASK, SUBPATH, 'image:tag', 3000, { removalGuard });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(removalGuard).not.toHaveBeenCalled();
+
+    work.release();
+    await Promise.all([installing, ensuring]);
+    expect(removalGuard).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps it and fails the ensure when its published ports cannot be read', async () => {
     running(PUBLISHED);
     h.state.unreadableBindings = true;
@@ -312,10 +342,9 @@ describe('retiring an app runner', () => {
   };
   /** A guard that holds the removal until `release`, then removes or fails. */
   const held = (fail?: Error) => {
-    let release!: () => void;
-    const released = new Promise<void>((resolve) => (release = resolve));
+    const { done, release } = latch();
     const wait = async (remove: () => Promise<void>) => {
-      await released;
+      await done;
       if (fail) throw fail;
       await remove();
       return true;
@@ -364,6 +393,35 @@ describe('retiring an app runner', () => {
     expect(h.state.calls).toEqual([]);
     replacing.release();
     await expect(ensuring).rejects.toThrow('cold boot reached');
+  });
+
+  it('keeps it while an install and launch holds its turn', async () => {
+    present();
+    const work = latch();
+    const installing = withAppRunnerTurn(NAME, () => work.done);
+
+    await expect(retireAppRunner(TASK, guard)).resolves.toBe(false);
+
+    expect(h.state.calls).toEqual([]);
+    work.release();
+    await installing;
+  });
+
+  it('lets no install and launch into it while it is being removed', async () => {
+    present();
+    const retiring = held();
+    const retired = retireAppRunner(TASK, retiring.wait);
+    const found: boolean[] = [];
+    const installing = withAppRunnerTurn(NAME, async () => {
+      found.push(h.state.containers.has(NAME));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(found).toEqual([]);
+
+    retiring.release();
+    await Promise.all([retired, installing]);
+    expect(found).toEqual([false]);
   });
 
   it('makes an ensure that arrives meanwhile create its own', async () => {

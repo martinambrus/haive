@@ -294,12 +294,12 @@ export async function startAppRunner(params: {
  *  container is removed and recreated. */
 const inFlightAppRunnerBoots = new Map<
   string,
-  { subpath: string | null; boot: Promise<AppRunnerHandle> }
+  { subpath: string; boot: Promise<AppRunnerHandle> }
 >();
 
-/** One operation at a time on a task's app runner: checking and replacing it, or installing and
- *  launching into it. Interleaved, an install dies with the old container and the launch runs in
- *  its replacement without it. */
+/** One operation at a time on a task's app runner: checking and replacing it, installing and
+ *  launching into it, or removing it. Interleaved, an install dies with the old container and the
+ *  launch runs in its replacement without it. */
 const runnerTurns = new Map<string, Promise<unknown>>();
 
 export function withAppRunnerTurn<T>(container: string, run: () => Promise<T>): Promise<T> {
@@ -324,11 +324,10 @@ export async function ensureAppRunnerStarted(
   const inFlight = inFlightAppRunnerBoots.get(taskId);
   if (inFlight && inFlight.subpath !== repoSubpath) {
     // Another subpath's boot: wait it out, then boot this one (the boot-subpath check recreates).
-    // Only a stop releases the wait; any other failure is this caller's too, as for a joiner. A
-    // removal (no subpath) is waited out too, and its failure is its own caller's.
+    // Only a stop releases the wait; any other failure is this caller's too, as for a joiner.
     await rejectOnAbort(
       inFlight.boot.catch((err: unknown) => {
-        if (inFlight.subpath !== null && !(err instanceof RuntimeSlotAbortedError)) throw err;
+        if (!(err instanceof RuntimeSlotAbortedError)) throw err;
       }),
       signal,
       taskId,
@@ -454,23 +453,13 @@ async function removeAppRunner(name: string, removalGuard?: RemovalGuard): Promi
 }
 
 /** Removes a runner no step is about to use; the next ensure creates it. False when it was kept:
- *  an ensure is bringing it up, or the guard refused. */
-export async function retireAppRunner(
-  taskId: string,
-  removalGuard: RemovalGuard,
-): Promise<boolean> {
-  if (inFlightAppRunnerBoots.has(taskId)) return false;
+ *  something holds its turn, or the guard refused. */
+export function retireAppRunner(taskId: string, removalGuard: RemovalGuard): Promise<boolean> {
   const name = appRunnerName(taskId);
-  const removal = removeAppRunner(name, removalGuard);
-  // Listed as a boot of no workspace, so an ensure that arrives waits it out and creates its own.
-  const boot = removal.then(() => ({ container: name, projectDir: '' }));
-  boot.catch(() => {});
-  inFlightAppRunnerBoots.set(taskId, { subpath: null, boot });
-  try {
-    return await removal;
-  } finally {
-    if (inFlightAppRunnerBoots.get(taskId)?.boot === boot) inFlightAppRunnerBoots.delete(taskId);
-  }
+  // Whoever holds the turn is preparing the runner for someone, so it is left to a later pass. The
+  // removal then holds it: an install, a launch or an ensure that arrives waits, and finds it gone.
+  if (runnerTurns.has(name)) return Promise.resolve(false);
+  return withAppRunnerTurn(name, () => removeAppRunner(name, removalGuard));
 }
 
 /** Which subpath a runner was created for, read from the label it stamped at boot.

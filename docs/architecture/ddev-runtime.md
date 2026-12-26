@@ -108,7 +108,9 @@ What happens next depends on whether a step is about to run on the runner. A tas
 (`running` or `queued`, not held) gets a replacement: the app runner is recreated from its own image
 and workspace and the recorded app booted again, or the DDEV ensure runs. Any other task (failed,
 paused, budget-parked, dead, parked at a form or a pull request) loses the runner and nothing is
-booted, so an idle app takes no RAM; its next use creates one. A DDEV runner saves its database
+booted, so an idle app takes no RAM; its next use creates one. An app runner's removal takes its
+turn and is left to a later pass while something else holds it; a replacement waits for the turn.
+A DDEV runner saves its database
 first either way (a stopped project is started for that; one whose nested engine is down has nothing
 left to save), and the next cold boot restores the save. The job of a replacement is marked before
 the removal, so a redelivered one (worker restart) boots the app again and restores a DDEV database
