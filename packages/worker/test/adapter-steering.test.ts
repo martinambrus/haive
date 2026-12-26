@@ -99,6 +99,32 @@ describe('codex stored model parity', () => {
     expect(spec.codexAppServer?.effort).toBe(expected);
   });
 
+  it.each([
+    { cliArgs: ['--effort', 'medium'], expected: 'medium' },
+    { cliArgs: ['--effort=medium', '-c model_reasoning_effort="low"'], expected: 'low' },
+    { cliArgs: ['-c model_reasoning_effort=low', '--effort high'], expected: 'high' },
+  ])('delivers one stored effort on both transports: $cliArgs', ({ cliArgs, expected }) => {
+    const adapter = new CodexAdapter();
+    for (const cliVersion of ['0.180.0', '0.154.0']) {
+      const row = provider({ cliVersion, cliArgs });
+      for (const effortLevel of ['stale-level', 'xhigh']) {
+        const level = effortLevel === 'xhigh' ? effortLevel : expected;
+        const app = adapter.buildCliInvocation(row, 'prompt', { steeringMode: true, effortLevel });
+        const exec = adapter.buildCliInvocation(row, 'prompt', { effortLevel });
+        expect(app.codexAppServer?.effort).toBe(level);
+        expect(app.args.join(' ')).not.toMatch(/--effort|model_reasoning_effort/);
+        expect([...codexExecFallbackSpec(app)!.args, 'prompt']).toEqual(exec.args);
+        const flags = exec.args.filter((arg) => /^(--effort|model_reasoning_effort)/.test(arg));
+        if (cliVersion === '0.180.0') {
+          expect(flags).toEqual(['--effort']);
+          expect(exec.args[exec.args.indexOf('--effort') + 1]).toBe(level);
+        } else {
+          expect(flags).toEqual([`model_reasoning_effort="${level}"`]);
+        }
+      }
+    }
+  });
+
   it.each(['0.180.0', '0.181.0', '1.0.0'])(
     'uses --effort on %s for exec and fallback',
     (cliVersion) => {

@@ -554,8 +554,9 @@ Per transport, what each element is delivered as (everything else is refused):
 
 Both codex transports request one model and one effort, resolved once by `resolveTurnSettings`
 (`cli-adapters/codex.ts`): the policy's, else the row's `model` column, else the last `--model`, `-m`
-or `--model=` in the row's stored CLI arguments; the effort falls back to a stored
-`-c model_reasoning_effort` the same way. `codex app-server` takes both only from JSON-RPC: a global
+or `--model=` in the row's stored CLI arguments. Effort falls back to the last stored
+`-c model_reasoning_effort` or `--effort`. The adapter removes these assignments after resolving
+them and refuses any that conflict with a policy pin. `codex app-server` takes both only from JSON-RPC: a global
 `--model` before the subcommand is not applied. MEASURED 2026-12-26 on codex 0.180.0 (T982): a row
 pinned only by `--model gpt-5.6-sol` ran `gpt-6.3-astra` in every steerable run, and
 `model_identity.requested` recorded that model.

@@ -19,6 +19,7 @@ import {
   CODEX_WEB_SEARCH_DISABLED,
   CODEX_WEB_SEARCH_KEY,
   type ResolvedTransportPolicy,
+  TransportPolicyRefusal,
 } from './transport-policy.js';
 
 // Mirrors shared/catalog's CODEX_EFFORT_SCALE. Duplicated here because the
@@ -121,19 +122,17 @@ function supportsEffortFlag(version: string | null): boolean {
   );
 }
 
-// Once translated, a stored config assignment would be a second source of effort and
-// still trigger the deprecation warning. Keep every unrelated config pair intact.
-function withoutStoredEffort(args: string[]): string[] {
-  const kept: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === '--') return [...kept, ...args.slice(i)];
-    const pair = arg === '-c' || arg === '--config';
-    const group = args.slice(i, i + (pair ? 2 : 1));
-    if (configArgValue(group, 'model_reasoning_effort') === undefined) kept.push(...group);
-    if (pair) i++;
+function configEffort(raw: string): string | null {
+  if (raw.startsWith('"')) {
+    try {
+      const value: unknown = JSON.parse(raw);
+      return typeof value === 'string' ? value : null;
+    } catch {
+      return null;
+    }
   }
-  return kept;
+  if (raw.startsWith("'")) return raw.endsWith("'") ? raw.slice(1, -1) : null;
+  return raw.trim();
 }
 
 export class CodexAdapter extends BaseCliAdapter {
@@ -184,14 +183,12 @@ export class CodexAdapter extends BaseCliAdapter {
     const effort = execPolicy?.effort ?? this.resolveEffortLevel(provider, opts);
     const env = this.mergedEnv(provider, opts);
     const gateway = codexGatewayArgs(codexGatewayUrl(provider, env), this.apiKeyEnvName);
-    const turn = this.resolveTurnSettings(provider, effort, execPolicy);
-    // A pinned policy must still see and refuse conflicting raw overrides.
-    if (useFlag && turn.effort && !execPolicy?.effort && provider.cliArgs?.length) {
-      provider = {
-        ...provider,
-        cliArgs: withoutStoredEffort(normalizeCliArgsArray(provider.cliArgs)),
-      };
-    }
+    const { cliArgs, ...turn } = this.resolveTurnSettings(
+      provider,
+      effort,
+      appPolicy ?? execPolicy,
+    );
+    provider = { ...provider, cliArgs };
     const execArgs = this.execBaseArgs(provider, turn, gateway, execPolicy, useFlag);
     if (opts.steeringMode) {
       return {
@@ -238,33 +235,54 @@ export class CodexAdapter extends BaseCliAdapter {
     provider: CliProviderRecord,
     effort: string | null,
     policy: ResolvedTransportPolicy | null,
-  ): { model: string | null; effort: string | null } {
+  ): { model: string | null; effort: string | null; cliArgs: string[] } {
     const stored = normalizeCliArgsArray(provider.cliArgs ?? []);
+    const cliArgs: string[] = [];
     let storedModel: string | null = null;
+    let storedEffort: string | null = null;
     for (let i = 0; i < stored.length; i++) {
       const arg = stored[i]!;
-      if (arg === '--') break;
-      if (arg === '--model' || arg === '-m') storedModel = stored[++i] ?? null;
+      if (arg === '--') {
+        cliArgs.push(...stored.slice(i));
+        break;
+      }
+      const pair =
+        arg === '-c' ||
+        arg === '--config' ||
+        arg === '--effort' ||
+        arg === '--model' ||
+        arg === '-m';
+      const group = stored.slice(i, i + (pair ? 2 : 1));
+      if (pair) i++;
+      if (arg === '--model' || arg === '-m') storedModel = group[1] ?? null;
       else if (arg.startsWith('--model=')) storedModel = arg.slice('--model='.length);
       else if (arg.startsWith('-m') && arg.length > 2) storedModel = arg.slice(2).replace(/^=/, '');
-      else if (arg === '-c' || arg === '--config') i++;
-    }
-    // Keep exec's last config assignment on both transports when Haive has no override.
-    let storedEffort: string | null = null;
-    const raw = configArgValue(stored, 'model_reasoning_effort');
-    if (raw?.startsWith('"')) {
-      try {
-        const value: unknown = JSON.parse(raw);
-        if (typeof value === 'string') storedEffort = value;
-      } catch {
-        // Leave malformed TOML to the CLI, as exec does.
+
+      // Both spellings set the same value. Consume each assignment once, with the last
+      // as the fallback, so exec and JSON-RPC never inherit a second source of effort.
+      let level: string | null | undefined;
+      if (arg === '--effort') level = group[1];
+      else if (arg.startsWith('--effort=')) level = arg.slice('--effort='.length);
+      else if (arg.startsWith('-c') || arg.startsWith('--config')) {
+        const raw = configArgValue(group, 'model_reasoning_effort');
+        if (raw !== undefined) level = configEffort(raw);
       }
-    } else if (raw?.startsWith("'") && raw.endsWith("'")) {
-      storedEffort = raw.slice(1, -1);
-    } else if (raw !== undefined && !raw.startsWith("'")) {
-      storedEffort = raw.trim();
+      if (!level) {
+        // Leave malformed TOML to the CLI, as exec does.
+        cliArgs.push(...group);
+        continue;
+      }
+      if (policy?.effort && level !== policy.effort) {
+        throw new TransportPolicyRefusal(
+          'raw-override',
+          policy.stamp.transport,
+          'stored effort conflicts with the policy',
+        );
+      }
+      storedEffort = level;
     }
     return {
+      cliArgs,
       model: policy?.model ?? provider.model ?? storedModel,
       effort: effort ?? storedEffort,
     };
