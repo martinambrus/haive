@@ -9,8 +9,10 @@ import { eq } from 'drizzle-orm';
 import Docker from 'dockerode';
 import { schema, type Database } from '@haive/database';
 import {
+  buildMcpAddArgv,
   buildMcpConfigForCli,
   managedMcpServerNames,
+  resolveStdioMcpServers,
   serversToJsonObject,
   type McpServerSpec,
 } from '../sandbox/mcp-config.js';
@@ -823,7 +825,11 @@ async function writeMcpConfigInto(
     await mergeMcpServersIntoJson(docker, containerName, CLAUDE_USER_CONFIG_PATH, servers);
     return;
   }
-  if (config.delivery === 'cli-merge') {
+  if (cliName === 'grok') {
+    await addMcpServersViaCli(docker, containerName, cliName, servers);
+    return;
+  }
+  if (cliName === 'codex') {
     const script = terminalMcpTomlScript(
       config.path,
       servers.length ? config.content : '',
@@ -839,6 +845,33 @@ async function writeMcpConfigInto(
   }
 
   await writeFileInto(docker, containerName, config.path, config.content);
+}
+
+async function addMcpServersViaCli(
+  docker: Docker,
+  containerName: string,
+  cliName: CliProviderRecord['name'],
+  servers: McpServerSpec[],
+): Promise<void> {
+  const executable = getCliProviderMetadata(cliName).defaultExecutable;
+  // The Grok task-volume merge already uses this best-effort remove command.
+  // Limit it to Haive-specific names in the permanent terminal home.
+  for (const name of managedMcpServerNames()) {
+    if (name.startsWith('haive-') || name === 'ddev-control')
+      await execDrain(docker, containerName, [executable, 'mcp', 'remove', name]);
+  }
+  for (const server of resolveStdioMcpServers(servers)) {
+    const code = await execDrain(docker, containerName, [
+      executable,
+      ...buildMcpAddArgv(cliName, server),
+    ]);
+    if (code !== 0) {
+      log.warn(
+        { containerName, cli: cliName, server: server.name, code },
+        'mcp add exited non-zero',
+      );
+    }
+  }
 }
 
 /** Deep-merge `mcpServers` into a JSON config the CLI shares with its own settings (gemini's

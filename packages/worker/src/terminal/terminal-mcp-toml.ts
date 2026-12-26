@@ -1,4 +1,4 @@
-/** Run as the shell user in the container. Both CLIs share config.toml with settings
+/** Run as the shell user in the container. Codex shares config.toml with settings
  * and plugins. Keep unrelated statements verbatim, including comments and quoting.
  * Never invoke a provider command here: even a configuration command can renew OAuth. */
 export function terminalMcpTomlScript(path: string, incoming: string, names: string[]): string {

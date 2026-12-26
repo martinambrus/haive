@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveCliAuthMounts } from '../src/sandbox/cli-auth-volume.js';
 import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
 import { GIT_MCP_IMAGE_LABEL, GIT_MCP_SERVER_VERSION } from '../src/sandbox/git-mcp-pin.js';
-import { buildDefaultMcpServers } from '../src/sandbox/mcp-config.js';
+import { buildDefaultMcpServers, buildMcpAddArgv } from '../src/sandbox/mcp-config.js';
 
 const logs = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() }));
 vi.mock('@haive/shared', async (original) => ({
@@ -202,24 +202,46 @@ describe('MCP servers in the other terminals', () => {
     expect(logs.warn).not.toHaveBeenCalled();
   });
 
-  it.each(['codex', 'grok'] as const)(
-    'T994.19 registers %s without launching the CLI',
-    async (name) => {
-      const { open, execs, files } = harness(name);
-      const config = '/home/node/.' + name + '/config.toml';
-      const user =
-        '[[marketplace.sources]]\nurl = "local"\n[plugins]\nactive = true\n[mcp_servers.mine]\ncommand = "mine"\n';
-      files.set(config, user);
-      await open('task');
-      await open('repo');
-      expect(execs.some((e) => e.cmd[0] === name)).toBe(false);
-      const result = files.get(config)!;
-      expect(result).toContain(user);
-      for (const server of SERVERS)
-        expect(result.split('[mcp_servers.' + server.name + ']')).toHaveLength(2);
-      expect(logs.warn).not.toHaveBeenCalled();
+  it.each(['task', 'repo'] as const)(
+    'uses native Grok MCP commands in a %s shell',
+    async (scope) => {
+      const { open, execs } = harness('grok');
+      await open(scope);
+      const commands = execs.map((e) => e.cmd).filter((cmd) => cmd[0] === 'grok');
+      const stale = [
+        'haive-rag',
+        'ddev-control',
+        'haive-custom',
+        'haive-integrations',
+        'haive-serena',
+      ];
+      expect(commands.slice(0, stale.length)).toEqual(
+        stale.map((name) => ['grok', 'mcp', 'remove', name]),
+      );
+      expect(commands.slice(stale.length)).toEqual(
+        SERVERS.map((server) => ['grok', ...buildMcpAddArgv('grok', server)]),
+      );
+      expect(
+        execs.some((e) => e.cmd[0] === 'node' && e.cmd.join(' ').includes('config.toml')),
+      ).toBe(false);
     },
   );
+
+  it('T994.19 registers Codex servers without launching the CLI', async () => {
+    const { open, execs, files } = harness('codex');
+    const config = '/home/node/.codex/config.toml';
+    const user =
+      '[[marketplace.sources]]\nurl = "local"\n[plugins]\nactive = true\n[mcp_servers.mine]\ncommand = "mine"\n';
+    files.set(config, user);
+    await open('task');
+    await open('repo');
+    expect(execs.some((e) => e.cmd[0] === 'codex')).toBe(false);
+    const result = files.get(config)!;
+    expect(result).toContain(user);
+    for (const server of SERVERS)
+      expect(result.split('[mcp_servers.' + server.name + ']')).toHaveLength(2);
+    expect(logs.warn).not.toHaveBeenCalled();
+  });
 
   it('gemini still merges into its settings file', async () => {
     const { open, files } = harness('gemini');
@@ -233,42 +255,39 @@ describe('MCP servers in the other terminals', () => {
   });
 });
 
-it.each(['codex', 'grok'] as const)(
-  'T994.20 reconciles only reserved and marked %s tables',
-  async (name) => {
-    const { open, files } = harness(name);
-    const home = '/home/node/.' + name;
-    const path = home + '/config.toml';
-    const secret = randomBytes(16).toString('hex');
-    const user =
-      '[mcp_servers."git.tools"]\ncommand = "keep"\nnotes = """\n[mcp_servers.git]\n"""\nargs = [\n  ["nested"],\n]\n';
-    files.set(
-      path,
-      user +
-        '[mcp_servers."git"] # stale\ncommand = "gone"\n[mcp_servers.git.env]\nOLD = "' +
-        secret +
-        '"\n[mcp_servers.legacy]\ncommand = "gone"\n[mcp_servers.haive-rag]\ncommand = "gone"\n[plugins]\nactive=true\n',
-    );
-    files.set(home + '/.haive-mcp-managed', 'legacy\n');
-    await open(
-      'repo',
-      SERVERS.filter((s) => s.name === 'filesystem'),
-    );
-    const result = files.get(path)!;
-    expect(result.includes(secret)).toBe(false);
-    expect(result).toContain(user);
-    expect(result).toContain('[plugins]\nactive=true');
-    expect(result).not.toMatch(/gone|legacy|haive-rag|git.env/);
-    expect(result).toContain('[mcp_servers.filesystem]');
-    await open('task', []);
-    expect(files.get(path)).not.toContain('[mcp_servers.filesystem]');
-    expect(logs.warn).not.toHaveBeenCalled();
-  },
-);
+it('T994.20 reconciles only reserved and marked Codex tables', async () => {
+  const { open, files } = harness('codex');
+  const home = '/home/node/.codex';
+  const path = home + '/config.toml';
+  const secret = randomBytes(16).toString('hex');
+  const user =
+    '[mcp_servers."git.tools"]\ncommand = "keep"\nnotes = """\n[mcp_servers.git]\n"""\nargs = [\n  ["nested"],\n]\n';
+  files.set(
+    path,
+    user +
+      '[mcp_servers."git"] # stale\ncommand = "gone"\n[mcp_servers.git.env]\nOLD = "' +
+      secret +
+      '"\n[mcp_servers.legacy]\ncommand = "gone"\n[mcp_servers.haive-rag]\ncommand = "gone"\n[plugins]\nactive=true\n',
+  );
+  files.set(home + '/.haive-mcp-managed', 'legacy\n');
+  await open(
+    'repo',
+    SERVERS.filter((s) => s.name === 'filesystem'),
+  );
+  const result = files.get(path)!;
+  expect(result.includes(secret)).toBe(false);
+  expect(result).toContain(user);
+  expect(result).toContain('[plugins]\nactive=true');
+  expect(result).not.toMatch(/gone|legacy|haive-rag|git.env/);
+  expect(result).toContain('[mcp_servers.filesystem]');
+  await open('task', []);
+  expect(files.get(path)).not.toContain('[mcp_servers.filesystem]');
+  expect(logs.warn).not.toHaveBeenCalled();
+});
 
 it('T994.20 preserves inline user entries and root keys across repeated opens', async () => {
-  const { open, files } = harness('grok');
-  const key = '/home/node/.grok/config.toml';
+  const { open, files } = harness('codex');
+  const key = '/home/node/.codex/config.toml';
   const user = '"my.git" = {command="mine", args=["a,b", "c"]}';
   files.set(key, 'mcp_servers = {git={command="gone"}, ' + user + '}\nmodel = "keep"\n');
   await open('repo');
