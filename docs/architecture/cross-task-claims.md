@@ -155,9 +155,12 @@ NOTHING`), so a later write never changes the outcome.
   `claimed_at`. A `failed` or `cancelled` ending is always `ended_without_landing`, and so is a
   completion with no such observation (keep, remove only, a closed PR, a manual finalize).
   The PR event carries the forge's merge commit when the forge names a full one, and that becomes
-  `landed_commit`: a waiter resumes once its base branch holds it (a repository refresh or a new
-  task's base sync brings it in). A landing with no named commit keeps its waiters parked until
-  Proceed anyway.
+  `landed_commit`. If the local base lacks a landing, the continuation fetches that branch from
+  origin at most once per release per minute in the worker. Under the checkout mutation lease it
+  fast-forwards only the local ref when the fetched tip contains both the landing and the local
+  tip, then checks again. If the root is on that branch, Git can show the unchanged index as
+  staged differences against the new tip. Divergence or a failed fetch keeps the waiter parked.
+  A landing with no named commit keeps its waiters parked until Proceed anyway.
 - **Hooks:** every terminal transition asks for a release after its own transaction commits,
   detached, so the ending never waits on the claims lock: the completed, cancelled and failed
   settles in `task-queue.ts`, `dead-task-boot.ts`, and the api cancel, Stop and urgent-stop paths.
