@@ -1799,13 +1799,6 @@ status: open · filed: 2026-12-26T09:02Z by TASKS_02@ACTIVIT21 · found: T981 Co
 
 `07-phase-2-implement.ts` ~:321 and `07b-phase-4-validate.ts` ~:675 declare `needsRuntime: 'if-serving'`, and `'if-serving'` admission (`packages/worker/src/queues/task-queue.ts` ~:3706-3740) follows `classifyRuntime` alone. So a task with a DDEV or app runtime queues for a slot at every 07/07b pass even when the person chose "Skip browser testing" or the template has `browserTesting` off. Whether 07/07b boot the runtime for other reasons (tests that need the app) must be checked first; if they do, this is by design. T981 gives their desktop bring-up the skip check, not the admission. Needs a careful read of runtime admission (`docs/architecture/runtime-capacity.md`).
 
-### T976 · FNF[gate2-browser-address] · Two more places that use the wrong app address for the browser
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T08:07Z · last: 2026-12-26T08:44Z · (FIXED, in review as PR 1764 (`bf1484681`), driven with /codex-sonnet; P4 taken under the owner's 2026-12-26 widening: gate 2 on the app runner opens the page 08a tested at the runner's address; the 08d session lines depend on the task having a runtime, not on a recorded address; connected PRE-EXISTING fixed in the same bundle: 08a tells its tester and health check the live address (one shared resolver with gate 2); a page typed as a bare path is kept; [parked: diminishing returns] 2026-12-26: gate 2 could move a foreign-origin address another producer recorded (none exists), a typed URL's credentials are dropped when rebuilt, free text that is neither URL nor bare path falls back to the live root, a live address with no response records no health failure (`browser-probe-connect.js` ~:42-48, PRE-EXISTING), the adversaries get the base address, not the tested page (`app-reach.ts`, PRE-EXISTING) (owner rule 2026-11-14; resume on a user report)) · was: open · filed: 2026-12-26T04:39Z by TASKS_01@DESKTOP-IUBG9OP · found: T975 builder (PR #1753), checked by the session · kind: fix bundle · P4 · PRE-EXISTING
-
-1. `packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts` ~:933: on the app runner in mcp mode gate 2 opens `boot.appUrl`, not the page 08a tested (the DDEV branch keeps the tested page). Not a one-line fix: the address 08a recorded can be a host-side port the runner's own browser cannot reach, so the page path has to be kept and the address taken from the runner.
-2. `packages/worker/src/step-engine/steps/workflow/08d-adversarial-qa.ts` ~:970: `appUrl` comes from the browser check result or the app boot output; on a DDEV task in interactive mode neither exists, so it is null and the adversary prompts leave out the "not logged in" lines.
-
 ### T979 · design · The Retry with AI repair agent almost never gets the claims note, because a revived task's claim goes last
 
 status: open · waiting for an owner decision (morning questions) · filed: 2026-12-26T05:42Z by TASKS_01@DESKTOP-IUBG9OP · found: claims-note live check on the HC-P0 fixture · kind: design · P3
@@ -4709,6 +4702,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+- **T976** · Gate 2 and the QA agents use the app's live address · merged 2026-12-26 as PR 1764 (`a9cebe751`), TASKS_02@ACTIVIT21. Gate 2's in-app browser on an app runner opens the page the browser check tested, at the runner's current address; 08d tells its agents about a login session only when the task has a runtime; 08a's health check uses the live address after the port moves. Gate 2 reads the tested page from 08a's own row (the step-role ratchet pins it). Codex build plus one fix round, four reviews; Greptile 5/5, CI 24/24. Install: worker restart.
 
 T975 — In interactive mode, gate 2 opens the recorded app address, not the one typed at browser setup — PR #1753 (`d8c914f53`), 2026-12-26; live check PASS (gate 2 in interactive mode opens the address typed at browser setup)
 
