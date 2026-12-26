@@ -4722,7 +4722,7 @@ All low unless marked.
   - Empty report reads "0 of 0 tasks ran a test command · 0 not run · 0 execution not recorded"; show a dash. NIT.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
-### T994 · FNF[private-auth-copies] · Follow-ups of the private CLI homes (T907): account swap, grok/amp and terminals, agy token name, claude recopy (+15)
+### T994 · FNF[private-auth-copies] · Follow-ups of the private CLI homes (T907): account swap, grok/amp and terminals, agy token name, claude recopy (+17)
 
 status: open · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried over from T907 when it closed; item numbers kept) · kind: fnf · P3
 
@@ -4749,6 +4749,8 @@ status: open · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried ov
 16. A kept marker's warn says only "Codex credential refresh failed", with no exit code, `timedOut` or stderr tail (`codex-credentials.ts` ~:657-690). Minor.
 17. A repeatable failure that is not a refusal keeps the marker with no bound: an oversized or deeply nested task `auth.json` (agent-writable) times the helper out, and every run on that user's login then waits 20 minutes and fails until the task ends (its harvest removes the volume) or the user signs out. One user's own login only. REGRESSION of T984 (before it, the marker cleared), minor.
 18. `docs/architecture/sandbox.md` ~:79-81 names provider row, history and login file as the clearing verdicts, but a destination-coverage mismatch also clears, and it does not say the run fails once the 20-minute limit passes. Minor.
+19. (TASKS_01's T957 U4 review, 2026-12-26) CONSEQUENTIAL under the T984 premise: opening the user's terminal runs native `codex mcp add` on the PERMANENT login home (`packages/worker/src/terminal/terminal-container.ts` ~:811-830). `mcp add` refreshes a due token (T984's probe), so near expiry a terminal open can spend the refresh token beside an admitted task run. PRE-EXISTING. Fix direction: take the per-login claim and lock (or skip the native commands when the token is due) before the terminal's MCP registration; same fix point as item 6.
+20. (same review) The terminal keeps older Haive MCP entries (`git`, dead task tokens) in the permanent codex and grok homes. PRE-EXISTING, minor. (The same inherited-entry leak in the grok and gemini TASK homes is TASKS_01's, in the T957 U4 PR; not here.)
 
 ## Done
 
