@@ -195,11 +195,13 @@ async function hasUniqueLegacyPrefix(db: Database, taskId: string): Promise<bool
   return rows.length === 1 && rows[0]!.id === taskId;
 }
 
+const editorVolumeLookup = { throwOnFailure: true, kind: 'editor' } as const;
+
 async function ownedLegacyData(db: Database, taskId: string): Promise<string | null> {
   const legacy = legacyTaskIdeUserDataVolumeName(taskId);
-  if (!(await defaultDockerRunner.volumeExists(legacy, { throwOnFailure: true }))) return null;
-  const owner = await defaultDockerRunner.volumeLabel?.(legacy, 'haive.task.id');
-  if (owner === undefined) throw new Error('Cannot read legacy IDE volume ownership');
+  if (!(await defaultDockerRunner.volumeExists(legacy, editorVolumeLookup))) return null;
+  const owner = await defaultDockerRunner.volumeLabel?.(legacy, 'haive.task.id', 'editor');
+  if (owner === undefined) throw new Error('Cannot read legacy editor volume ownership');
   if (owner === taskId || (owner === null && (await hasUniqueLegacyPrefix(db, taskId))))
     return legacy;
   log.warn({ taskId, legacy }, 'keeping legacy editor volume whose ownership is unproven');
@@ -207,7 +209,7 @@ async function ownedLegacyData(db: Database, taskId: string): Promise<string | n
 }
 
 async function ensureIdeVolume(name: string, task?: { db: Database; id: string }): Promise<string> {
-  if (await defaultDockerRunner.volumeExists(name, { throwOnFailure: true })) return name;
+  if (await defaultDockerRunner.volumeExists(name, editorVolumeLookup)) return name;
   if (task) {
     const legacy = await ownedLegacyData(task.db, task.id);
     if (legacy) return legacy;

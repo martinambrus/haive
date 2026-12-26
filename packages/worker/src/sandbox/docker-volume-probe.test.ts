@@ -67,6 +67,19 @@ it.each([
   },
 );
 
+it.each([undefined, 'editor'] as const)(
+  'identifies the %s volume on lookup failure',
+  async (kind) => {
+    respond(1);
+    await expect(
+      defaultDockerRunner.volumeExists('copy', { throwOnFailure: true, kind }),
+    ).rejects.toThrow(`${kind ?? 'auth'} volume existence lookup failed`);
+    await expect(defaultDockerRunner.volumeLabel!('copy', 'key', kind)).rejects.toThrow(
+      `${kind ?? 'auth'} volume label inspect failed`,
+    );
+  },
+);
+
 it('strict volume probe throws on a timeout', async () => {
   vi.useFakeTimers();
   respond(null, '', undefined, true);
