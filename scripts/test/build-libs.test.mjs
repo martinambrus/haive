@@ -215,8 +215,9 @@ test('ownership repair after failure leaves a correctly owned file untouched', (
   const before = statSync(marker, { bigint: true }).ctimeNs;
   const { uid, gid } = statSync(root);
   const other = process.getgroups().find((group) => group !== gid);
+  if (other === undefined) return t.skip('No supplementary group available to create a mismatch');
   const repair = join(root, kit, 'dist/js/index.js');
-  if (other !== undefined) chownSync(repair, uid, other);
+  chownSync(repair, uid, other);
   writeFileSync(join(root, database, 'src/index.ts'), 'modified');
   run(root, database);
   assert.equal(statSync(marker, { bigint: true }).ctimeNs, before);
