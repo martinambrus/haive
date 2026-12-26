@@ -2422,9 +2422,11 @@ async function ensureDdevStartedInner(
     !(await runnerCheckoutMatches(existing.container, repoSubpath, { onUnknown: 'retry' }))
   ) {
     beginRunnerReplacement(taskId);
-    if (presence.running)
-      await exec('docker', ['stop', '--time', '10', existing.container], { timeout: 30_000 });
-    await exec('docker', ['rm', '-v', existing.container], { timeout: 90_000 });
+    const id = await runnerId(existing.container);
+    await assertDdevRemovalSafe(id, taskId);
+    scope.throwIfAborted();
+    if (presence.running) await exec('docker', ['stop', '--time', '10', id], { timeout: 30_000 });
+    await exec('docker', ['rm', '-v', id], { timeout: 90_000 });
     if ((await requireRunnerPresence(existing.container)).state !== 'absent')
       throw new RunnerProbeError(existing.container, new Error('Old DDEV runner remains'));
   }
@@ -2636,11 +2638,13 @@ async function taskHasEnded(taskId: string): Promise<boolean> {
 
 /** Removes the runner by immutable ID, through the guard where there is one. False when kept. */
 async function removeDdevRunner(
+  taskId: string,
   handle: DdevRunnerHandle,
   scope: DdevBootScope,
   removalGuard?: RemovalGuard,
 ): Promise<boolean> {
   const id = await runnerId(handle.container);
+  await assertDdevRemovalSafe(id, taskId);
   scope.throwIfAborted();
   const remove = async () => {
     await exec('docker', ['rm', '-f', '-v', id], { timeout: 90_000 });
@@ -2670,14 +2674,14 @@ export async function retireDdevRunner(
         async () => {},
         async (scope) => {
           const existing = runnerHandleForTask(taskId, repoSubpath);
-          // A runner the ensure would drop and boot anew has no database left in it to save.
+          // An unusable runner cannot take a snapshot. Removal still checks what it may hold.
           if (
             !(await runnerCheckoutMatches(existing.container, repoSubpath, {
               onUnknown: 'retry',
             })) ||
             (await probeDdevRecovery(existing, repoSubpath)) === 'cold-boot'
           ) {
-            await removeDdevRunner(existing, scope, removalGuard);
+            await removeDdevRunner(taskId, existing, scope, removalGuard);
             return existing;
           }
           // Starts a stopped project, which is the only kind DDEV can save a database from.
@@ -2786,7 +2790,8 @@ async function reconcileDdevAccess(
         : 'Recreating DDEV with the selected browser access…',
     );
   }
-  if (!(await removeDdevRunner(handle, scope, opts.removalGuard)) || opts.removeOnly) return handle;
+  if (!(await removeDdevRunner(taskId, handle, scope, opts.removalGuard)) || opts.removeOnly)
+    return handle;
   scope.throwIfAborted();
   const replacement = await ensureDdevStartedInner(
     taskId,

@@ -659,7 +659,7 @@ it.each(['checkout removal', 'warm start', 'serving restore'])(
     h.checkout = phase !== 'checkout removal';
     h.project = phase === 'warm start' ? 'stopped' : 'running';
     h.owed = 'saved';
-    counting('3');
+    counting(phase === 'checkout removal' ? '0' : '3');
     const reached = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const docker = h.exec.getMockImplementation()!;
@@ -747,3 +747,17 @@ it('rechecks the container at a cold boot name conflict', async () => {
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
   expect(h.presence).toBe('exited');
 });
+
+it.each(['3', null])(
+  'keeps a stale checkout before stop with %s tables and an owed restore',
+  async (tables) => {
+    h.checkout = false;
+    h.owed = 'saved';
+    counting(tables);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+    expect(verbs()).not.toContain('stop');
+    expect(verbs()).not.toContain('rm');
+    await expect(retireDdevRunner(task, subpath, remove)).rejects.toThrow(/Rebuild DDEV/);
+    expect(verbs()).not.toContain('rm');
+  },
+);

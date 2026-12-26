@@ -106,6 +106,7 @@ beforeEach(() => {
       probe = 'presence';
       stdout = presence;
     } else if (args[0] === 'inspect') {
+      if (args.at(-2) === '{{.Id}}') return reply('runner-id');
       if (args.at(-2)?.includes(RUNNER_SUBPATH_LABEL)) {
         probe = 'workspace';
         stdout = label;
@@ -304,7 +305,7 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
 it('drops anonymous volumes when repairing an idle DDEV runner mount', async () => {
   h.stale = true;
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(coldReached);
-  expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['rm', '-v', handle.container]);
+  expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['rm', '-v', 'runner-id']);
 });
 
 it.each(['workspace', 'dockerd'])('recovers %s during a running task step', async (failure) => {

@@ -421,3 +421,8 @@ is owed, a stopped runner cannot prove its database empty. Haive keeps it and po
 **Rebuild DDEV**. Docker's `created` state with a zero `StartedAt` proves that the container
 never ran, so a failed port allocation can still be cleaned up. A settled restore leaves
 no obligation. The same guard takes precedence over cleanup of a failed or aborted boot.
+
+Checkout identity repair and checkout replacement check the database before stopping the
+container, while it can still answer. A refusal keeps the mount in place and blocks the
+checkout move. Retirement also checks the actual runner ID, even when its workspace or
+nested daemon prevented a snapshot.

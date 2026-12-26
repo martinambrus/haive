@@ -232,6 +232,15 @@ export async function stopCheckoutContainers(
       )
         throw new CheckoutSessionsBusyError('foreign_container');
       for (const info of candidates) {
+        const taskId = info.Labels['haive.task.id'];
+        if (info.Labels['haive.ddev'] === '1' && taskId) {
+          // The runner module itself enters this checkout barrier on every boot.
+          const { ddevHoldsUnrestoredWork } = await import('../sandbox/ddev-runner.js');
+          check();
+          if (await ddevHoldsUnrestoredWork(info.Id, taskId, db))
+            throw new CheckoutSessionsBusyError('container_remains');
+          check();
+        }
         const container = docker.getContainer(info.Id);
         await container.stop({ t: 10 }).catch((error: unknown) => {
           const code = (error as { statusCode?: number })?.statusCode;
