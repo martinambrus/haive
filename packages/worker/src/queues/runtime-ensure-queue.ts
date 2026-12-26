@@ -160,8 +160,11 @@ function bootFailureText(err: unknown): string {
   return safeErrorMessage(err);
 }
 
+/** The longest boot failure reason the access panels show, the ellipsis included. */
+export const BOOT_FAILURE_REASON_MAX = 200;
+
 /** One line for the access panels, with no credential or host path in it. */
-function bootFailureReason(err: unknown): string {
+export function bootFailureReason(err: unknown, max = BOOT_FAILURE_REASON_MAX): string {
   // Colour codes go first: one touching a path or a credential would hide it from both filters.
   const redacted = redactCredentialText(stripAnsi(bootFailureText(err)));
   // A `file://` URL and a `:` in front of a path hide it from the scrubber.
@@ -172,7 +175,7 @@ function bootFailureReason(err: unknown): string {
     .map((l) => l.trim())
     .find(Boolean);
   if (!line) return 'The app did not start.';
-  return line.length > 200 ? `${line.slice(0, 199)}\u2026` : line;
+  return line.length > max ? `${line.slice(0, max - 1)}\u2026` : line;
 }
 
 /** Ensure the task's app is serving and its headed-browser desktop is up. Idempotent.

@@ -45,7 +45,11 @@ vi.mock('../sandbox/app-runner.js', async (original) => ({
   appRunnerAccessUrls: h.appUrls,
   appRunnerExec: h.appExec,
 }));
-import { ensureRuntimeForTask } from './runtime-ensure-queue.js';
+import {
+  BOOT_FAILURE_REASON_MAX,
+  bootFailureReason,
+  ensureRuntimeForTask,
+} from './runtime-ensure-queue.js';
 import { RunnerProbeError } from '../sandbox/runner-probe.js';
 import { TaskCancelledError } from '../step-engine/step-definition.js';
 
@@ -204,11 +208,15 @@ describe('an app that fails to boot', () => {
     expect(message).toBe('content withheld by secret policy.');
   });
 
-  it('caps a very long line at 200 characters', async () => {
-    const message = await reason(new Error('boot '.repeat(100)));
+  it('caps a very long line at its limit, the ellipsis included', () => {
+    const message = bootFailureReason(new Error('boot '.repeat(10)), 12);
 
-    expect(message).toHaveLength(200);
+    expect(message).toHaveLength(12);
     expect(message.endsWith('\u2026')).toBe(true);
+  });
+
+  it('shows at most 200 characters by default', () => {
+    expect(BOOT_FAILURE_REASON_MAX).toBe(200);
   });
 
   it('has a reason even when the error says nothing', async () => {
