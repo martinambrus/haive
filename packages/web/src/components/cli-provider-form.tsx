@@ -1964,7 +1964,7 @@ export function CliProviderForm({
           <Label htmlFor="isolateAuth">Isolate auth from other {state.name} providers</Label>
           <InlineMarkdown
             className="text-xs text-neutral-500"
-            body={`Your ${state.name} providers share a login by default within the same auth mode. Each provider can use it only at an address it covers. API-key and subscription logins stay separate. Enable isolation to use a different account for this provider. You may need to sign in again after changing this setting.`}
+            body={`Your ${state.name} providers share a login by default within the same auth mode.${CLI_LOGIN_PROVIDERS.includes(state.name) ? ' Each provider can use it only at an address it covers.' : ''} API-key and subscription logins stay separate. Enable isolation to use a different account for this provider. You may need to sign in again after changing this setting.`}
           />
         </div>
       </div>

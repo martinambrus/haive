@@ -19,7 +19,7 @@ interface UsageAuthStatus {
 
 /** Shown on the providers list and the claude-code edit page. */
 export const LOGIN_SET_NOTE =
-  'Your Claude Code rows share a login by auth mode unless isolated. Pasted tokens go only to rows using the same address. Log in also covers rows connecting directly to Anthropic. Sign out and Connect or Disconnect usage affect the whole set. Deleting a token clears it across the set unless you also change the address. Status stays unchanged until the next Test or run.';
+  'Your Claude Code rows share a login by auth mode unless isolated. Pasted tokens go only to rows using the same address. Log in also covers rows connecting directly to Anthropic. Sign out and Connect or Disconnect usage affect the whole set. Deleting a token clears it across the set unless you also change the address. After you delete a token, status stays unchanged until the next Test or run.';
 
 /**
  * Claude usage-tracking OAuth (PKCE). Mints a user:profile-scoped token — the one the

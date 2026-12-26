@@ -121,6 +121,23 @@ it('deletes an endpoint stored as a secret after the keys, which the api require
   ]);
 });
 
+it.each(['codex', 'gemini'] as const)(
+  'shows address binding only when it applies to %s',
+  async (name) => {
+    await act(async () => {
+      render(
+        <CliProviderForm
+          mode="edit"
+          metadata={{ ...metadata, name }}
+          provider={{ ...provider, name, authMode: 'subscription', envVars: {} }}
+        />,
+      );
+    });
+    const help = screen.getByText(/providers share a login by default/);
+    expect(help.textContent?.includes('only at an address it covers')).toBe(name === 'codex');
+  },
+);
+
 it('says a stored file login must be made again once the address moves elsewhere', async () => {
   const relogin = /stored login is not sent to a new address/;
   await act(async () => {

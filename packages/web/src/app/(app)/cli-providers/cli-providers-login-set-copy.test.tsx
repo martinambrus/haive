@@ -50,7 +50,7 @@ vi.mock('@/components/markdown/inline-markdown', () => ({
 }));
 
 const SENTENCE =
-  'Your Claude Code rows share a login by auth mode unless isolated. Pasted tokens go only to rows using the same address. Log in also covers rows connecting directly to Anthropic. Sign out and Connect or Disconnect usage affect the whole set. Deleting a token clears it across the set unless you also change the address. Status stays unchanged until the next Test or run.';
+  'Your Claude Code rows share a login by auth mode unless isolated. Pasted tokens go only to rows using the same address. Log in also covers rows connecting directly to Anthropic. Sign out and Connect or Disconnect usage affect the whole set. Deleting a token clears it across the set unless you also change the address. After you delete a token, status stays unchanged until the next Test or run.';
 
 const row = (id: string, name: string) => ({
   id,
