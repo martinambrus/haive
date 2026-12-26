@@ -165,7 +165,10 @@ NOTHING`), so a later write never changes the outcome.
   has diverged. A busy root claim, a task working in the root, another merge claim, an open Git
   operation or a linked worktree holding the base also keeps it parked. So does an unavailable
   managed checkout, a missing, symbolic, unreadable or changed ref, a conflicting local file,
-  a failed plan read, a refused projection set-aside or a Git refusal. After a move the waiter
+  a failed plan read, a refused projection set-aside or a Git refusal. After a Git refusal the
+  worker clears the recovery pin immediately only if HEAD still names the same branch and
+  commit, porcelain status is empty including untracked files, and no Git operation or
+  `index.lock` remains. Otherwise the next poll checks for a partial write. After a move the waiter
   stays parked until the worker releases its merge claim, restores file ownership, resyncs the
   project files and verifies every landing again. If the recorded base is unavailable, the
   waiter stays parked. After an interruption the worker waits for Git operations and

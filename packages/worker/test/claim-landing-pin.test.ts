@@ -1,3 +1,5 @@
+import { writeFileNoFollow } from '@haive/shared/fs-safe';
+import * as gitExec from '../src/repo/git-exec.js';
 import { expect, it, vi } from 'vitest';
 import { configService } from '@haive/shared';
 import * as checkout from '@haive/shared/checkout-access';
@@ -104,3 +106,31 @@ it('settles a pending hand-back before disabling claim parking', async () => {
     expect.anything(),
   );
 });
+
+it.each(['clean', 'lock', 'unreadable', 'changed HEAD', 'untracked'])(
+  'clears a Git refusal pin immediately only with proof of an untouched checkout (%s)',
+  async (mode) => {
+    const f = await fixture();
+    const run = gitExec.gitRun;
+    let refused = false;
+    vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+      if (args[1].includes('--ff-only')) {
+        refused = true;
+        if (mode === 'lock') await writeFileNoFollow(f.repoPath, '.git/index.lock', 'pending');
+        if (mode === 'untracked') await writeFileNoFollow(f.repoPath, 'new-file', 'partial');
+        if (mode === 'changed HEAD') await git(f.repoPath, 'switch', '-c', 'other');
+        return { code: 1, stdout: '', stderr: 'refused' };
+      }
+      if (refused && mode === 'unreadable' && args[1].includes('status'))
+        return { code: 128, stdout: '', stderr: 'failed' };
+      return run(...args);
+    });
+    expect(await f.poll()).toMatchObject({
+      status: 'held',
+      reason: expect.stringMatching(/Git refused/),
+    });
+    const park = await f.db.query.taskClaimParks.findFirst();
+    if (mode === 'clean') expect(park?.resumeState?.landingMove).toBeUndefined();
+    else expect(park?.resumeState).toMatchObject({ landingMove: { before: f.base, tip: f.tip } });
+  },
+);

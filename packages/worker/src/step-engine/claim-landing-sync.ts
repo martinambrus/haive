@@ -172,9 +172,15 @@ export async function syncClaimLanding(
             },
           }),
         );
-        // Only a refusal before Git ran proves nothing was written. Even a
-        // nonzero exit can leave a partially updated index or worktree.
-        if (result.kind !== 'ff' && result.kind !== 'git') await recordMove(null);
+        // A nonzero exit can still leave files or the index partly written.
+        // Keep the journal unless the checkout is provably untouched.
+        if (
+          result.kind !== 'ff' &&
+          (result.kind !== 'git' ||
+            ((await landingStatus(ctx.repoPath)) === 'clean' &&
+              (await checkoutMatches(ctx.repoPath, { ref, sha: local }))))
+        )
+          await recordMove(null);
         // A waiter's hold must not expose another task's identity or raw Git output.
         switch (result.kind) {
           case 'ff':
@@ -331,6 +337,17 @@ export async function recoverClaimLanding(
   }
 }
 
+async function landingStatus(repoPath: string): Promise<'clean' | 'dirty' | 'unknown'> {
+  const status = await gitRun(repoPath, [
+    '--no-optional-locks',
+    'status',
+    '--porcelain',
+    '--untracked-files=normal',
+  ]);
+  if (status.code !== 0 || (await landingOperationOpen(repoPath))) return 'unknown';
+  return status.stdout ? 'dirty' : 'clean';
+}
+
 /** Called under checkout and merge-dir exclusion. Git writes files before
  * advancing HEAD. An interrupted write can include new, still untracked paths,
  * so only the pinned commit pair bounds the files to return in that case. */
@@ -344,14 +361,9 @@ async function finishLandingRecovery(
   const { base, before, tip } = pending;
   const unchanged = (await revParse(repoPath, `refs/heads/${base}`)) === before;
   if (unchanged) {
-    const status = await gitRun(repoPath, [
-      '--no-optional-locks',
-      'status',
-      '--porcelain',
-      '--untracked-files=normal',
-    ]);
-    if (status.code !== 0 || (await landingOperationOpen(repoPath))) return RECOVERY_HELD;
-    if (!status.stdout && (await revParse(repoPath, 'HEAD')) === before) return null;
+    const status = await landingStatus(repoPath);
+    if (status === 'unknown') return RECOVERY_HELD;
+    if (status === 'clean' && (await revParse(repoPath, 'HEAD')) === before) return null;
   }
   ctx.throwIfCancelled?.();
   assertCheckoutMutationOwner(owner);
