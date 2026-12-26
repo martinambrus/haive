@@ -105,3 +105,38 @@ describe('an app that failed to boot', () => {
     });
   });
 });
+
+describe('Open Mailpit', () => {
+  it('says that the app failed to boot, with the reason', async () => {
+    const reason = 'ddev start failed: web container exited';
+    h.wait.mockResolvedValue({
+      ok: false,
+      mode: 'none',
+      url: null,
+      bootFailure: { message: reason },
+    });
+
+    expect(await post('open-mailpit')).toEqual({
+      status: 200,
+      body: { ok: false, unavailable: 'boot-failed', reason },
+    });
+  });
+
+  it('stays pending when the wait rejects', async () => {
+    h.wait.mockRejectedValue(new Error('timed out before finishing'));
+
+    expect(await post('open-mailpit')).toEqual({
+      status: 202,
+      body: { ok: false, pending: true },
+    });
+  });
+
+  it('answers 409 for a task without a Mailpit', async () => {
+    h.wait.mockResolvedValue({ ok: false, mode: 'app-runner', url: null });
+
+    expect(await post('open-mailpit')).toEqual({
+      status: 409,
+      body: { ok: false, reason: 'unavailable' },
+    });
+  });
+});

@@ -31,14 +31,15 @@ card renders the panel for every task, so a boot could only answer an empty list
 finds mode `none` or `host` answers `unavailable: 'no-app'`. A boot that threw is a finished
 answer, not a slow one: BullMQ hands the api a failed job and an expired wait only as message
 strings, so the worker completes the job with `bootFailure` (as the rebuild does with
-`rebuildFailure`) and `access-urls` and `db-access` answer `unavailable: 'boot-failed'` with a
-short reason, one line with no absolute path or credential: a `bootSummary` the thrower chose
+`rebuildFailure`) and `access-urls`, `db-access` and `open-mailpit` answer
+`unavailable: 'boot-failed'` with a short reason, one line with no absolute path or credential: a `bootSummary` the thrower chose
 (DDEV's last line), else an exec error's stderr, never its command line, else the message. An
 error that says "not now" (a checkout that is not ready, the config store or Redis being down, a
 `retryable` runner probe, a DDEV lock an earlier operation still holds, a database error, a Stop)
 still fails the job, which answers `pending`. Any other empty answer means try again. Both panels share one wait (`useTaskAccess`): they give up after 8 retries with no
 progress line, and keep waiting while there is one, starting no new request after 15 minutes. The
-line is read when the retry is due, so a failed job's line has cleared by then.
+line is read when the retry is due, so a failed job's line has cleared by then. Open Mailpit has no
+wait: the browser panel keeps its reason under the mail catcher line until the next click.
 
 **A desktop that fails to start does not hide the links.** The ensure job logs it and still
 answers the URLs and the database endpoint, with `ok: false`, so the VNC bridge refuses as before.

@@ -10,6 +10,8 @@ const h = vi.hoisted(() => ({
   sockets: [] as WebSocket[],
   urls: [] as string[],
   rfbs: [] as EventTarget[],
+  post: vi.fn(),
+  mailpitUrl: null as string | null,
 }));
 vi.mock('@/components/checkout-session-boundary', () => ({
   CheckoutSessionBoundary: () => null,
@@ -38,7 +40,7 @@ vi.mock('react', async (original) => ({
   },
 }));
 vi.mock('@/lib/api-client', () => ({
-  api: {},
+  api: { post: h.post },
   apiWebSocketUrl: (path: string) => `ws://localhost${path}`,
 }));
 vi.mock('@/lib/use-persisted-toggle', () => ({
@@ -92,7 +94,7 @@ function elements(node: unknown): Element[] {
 function draw() {
   h.at = 0;
   h.effects = [];
-  h.tree = BrowserVncPanel({ taskId: 'task', autoCollapse: false });
+  h.tree = BrowserVncPanel({ taskId: 'task', autoCollapse: false, mailpitUrl: h.mailpitUrl });
   for (const el of elements(h.tree)) {
     const ref = el.props.ref as { current: unknown } | undefined;
     if (ref && typeof ref === 'object') ref.current = {};
@@ -106,6 +108,8 @@ beforeEach(async () => {
   h.sockets = [];
   h.urls = [];
   h.rfbs = [];
+  h.post.mockReset();
+  h.mailpitUrl = null;
   draw();
   for (const effect of h.effects) effect();
   await vi.advanceTimersByTimeAsync(0);
@@ -142,4 +146,39 @@ it('sends the accepted checkout epoch on the initial attach and ordinary reconne
   (h.sockets[0] as unknown as Socket).drop(1006, 'network drop');
   await vi.advanceTimersByTimeAsync(3000);
   expect(h.urls).toEqual([h.urls[0], h.urls[0]]);
+});
+
+const texts = () =>
+  elements(h.tree).flatMap((el) =>
+    typeof el.props.children === 'string' ? [el.props.children] : [],
+  );
+const openMailpit = async () => {
+  h.mailpitUrl = 'http://p.ddev.site:8025';
+  draw();
+  const button = elements(h.tree).find((el) => el.props.children === 'Open Mailpit')!;
+  (button.props.onClick as () => void)();
+  await vi.advanceTimersByTimeAsync(0);
+  draw();
+};
+
+it('Open Mailpit on a failed boot says why and keeps saying it', async () => {
+  h.post.mockResolvedValue({ ok: false, unavailable: 'boot-failed', reason: 'web exited' });
+
+  await openMailpit();
+  await vi.advanceTimersByTimeAsync(60_000);
+  draw();
+
+  expect(texts()).toContain('The app failed to start: web exited');
+  expect(texts()).not.toContain('Environment still starting…');
+});
+
+it('Open Mailpit on a runtime still coming up says so for a moment', async () => {
+  h.post.mockResolvedValue({ ok: false, pending: true });
+
+  await openMailpit();
+  expect(texts()).toContain('Environment still starting…');
+
+  await vi.advanceTimersByTimeAsync(4000);
+  draw();
+  expect(texts()).not.toContain('Environment still starting…');
 });
