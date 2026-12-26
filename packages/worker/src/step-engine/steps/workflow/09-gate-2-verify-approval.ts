@@ -840,8 +840,14 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       directAccess = await resolveTaskDirectAccess(ctx.taskId);
       if (browserTesting && !skipBrowser) {
         // The page comes from the browser session that produced it, the address from the
-        // runner as it serves now.
-        const recorded = typedUrl || pa?.appUrl;
+        // runner as it serves now. Read from 08a's own row, never through the browser role: a
+        // module's result data must not steer where the runtime's browser goes.
+        const browserRuntime = await loadPreviousStepOutput(
+          ctx.db,
+          ctx.taskId,
+          '08a-browser-verify',
+        );
+        const recorded = typedUrl || (browserRuntime?.output as Phase5aOutput | null)?.appUrl;
         const setupUrls = browserSetupUrls(browserSetup);
         // Select the runtime the same way 08a does — by `.ddev` presence, not
         // the template's containerTool — so an add-DDEV task (template non-DDEV
