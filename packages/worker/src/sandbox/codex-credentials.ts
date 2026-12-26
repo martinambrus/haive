@@ -16,6 +16,8 @@ import { shellQuote } from './shell-quote.js';
 const log = logger.child({ module: 'codex-credentials' });
 
 const HELPER_TIMEOUT_MS = 60_000;
+export const CODEX_AUTH_MAX_BYTES = 256 * 1024;
+export const CODEX_AUTH_MAX_DEPTH = 64;
 
 // The permanent volume is mounted only behind a root-only parent. Neither
 // the provider wrapper nor the agent gets a writable permanent CLI home.
@@ -25,6 +27,8 @@ export interface CodexScope {
   active?: readonly string[];
   taskId?: string;
   waitMs?: number;
+  maxAuthBytes?: number;
+  maxAuthDepth?: number;
   guard?: (taskId?: string, signal?: AbortSignal) => DockerRunOpts['guardCreate'];
   signal?: AbortSignal;
 }
@@ -140,7 +144,12 @@ function credentialMounts(volume: string, target: string, scope?: CodexScope): D
 // (8), task flock (9). Task-only repair, ensure and harvest mirror need
 // only the last flock and never acquire an earlier lock from inside it.
 /** Runs only over a Docker auth volume, never over repository paths. */
-function lockCredentials(root: string, scope?: CodexScope, checkLogin = false): string {
+function lockCredentials(
+  root: string,
+  scope?: CodexScope,
+  checkLogin = false,
+  repair = false,
+): string {
   const acquire = (dir: 'root' | 'login', fd: 8 | 9) => `
 regular_or_absent "$${dir}/.auth-mirror.lock" || exit 91
 exec ${fd}>>"$${dir}/.auth-mirror.lock"
@@ -167,6 +176,21 @@ rm -f -- "$root"/.auth-seed-* "$root"/.auth-mirror-*
 cred="$root/.haive-cred"
 [ ! -L "$cred" ] || exit 91
 if [ -e "$cred" ]; then [ -d "$cred" ] || exit 91; fi
+refuse_copy() {
+  ${
+    repair
+      ? `# A concurrent rotation belongs to the next attempt.
+  [ ! "$cred/auth.json" -nt "$1" ] || exit 92
+  rm -f -- "$cred/auth.json" "$root/auth.json" || exit 92`
+      : ''
+  }
+  exit 91
+}
+# Reject a large source before even the first snapshot. A failed stat is retryable.
+check_size() {
+  bytes=$(stat -c %s -- "$1") || exit 92
+  [ "$bytes" -le ${scope?.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES} ] || refuse_copy "$1"
+}
 `
   );
 }
@@ -187,6 +211,7 @@ chown -h 1000:1000 "$cred"
 if [ -f "$root/auth.json" ] && seed_needed "$root/auth.json"; then
   tmp=$(mktemp "$root/.auth-seed-XXXXXX")
   trap 'rm -f -- "$tmp"' EXIT
+  check_size "$root/auth.json"
   cp -p "$root/auth.json" "$tmp"
   chown -h 1000:1000 "$tmp"
   if [ -e "$cred/auth.json" ] || [ -L "$cred/auth.json" ]; then
@@ -207,6 +232,7 @@ regular_or_absent "$cred/auth.json" || exit 91
 if [ -e "$root/auth.json" ] && [ ! "$cred/auth.json" -nt "$root/auth.json" ]; then exit 0; fi
 tmp=$(mktemp "$root/.auth-mirror-XXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
+check_size "$cred/auth.json"
 cp -a "$cred/auth.json" "$tmp"
 [ -f "$tmp" ] && [ ! -L "$tmp" ] || exit 91
 chown -h 1000:1000 "$tmp"
@@ -216,10 +242,38 @@ if [ ! -e "$root/auth.json" ] || [ "$tmp" -nt "$root/auth.json" ]; then
 fi
 `;
 
+// Bound the read itself too: an agent may grow its file after the size check.
+// Count JSON containers outside strings before asking the parser to allocate them.
+function authReader(scope?: CodexScope) {
+  return String.raw`
+function readAuth(fd) {
+  const bytes = Buffer.alloc(${scope?.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES} + 1);
+  let length = 0;
+  while (length < bytes.length) {
+    const n = fs.readSync(fd, bytes, length, bytes.length - length);
+    if (!n) break;
+    length += n;
+  }
+  if (length === bytes.length) process.exit(91);
+  const raw = bytes.toString("utf8", 0, length);
+  let depth = 0, quoted = false;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (quoted && c === "\\") i++;
+    else if (c === "\"") quoted = !quoted;
+    else if (!quoted && (c === "[" || c === "{")) {
+      if (++depth > ${scope?.maxAuthDepth ?? CODEX_AUTH_MAX_DEPTH}) process.exit(91);
+    } else if (!quoted && (c === "]" || c === "}")) depth--;
+  }
+  return raw;
+}
+`;
+}
+
 // Both endpoints are volume roots. Snapshot the task file without following
 // links and apply the harvest's parse and mtime guards inside the container.
 // On equal mtimes the permanent copy wins, including a coarse-clock recopy.
-const carry = (requireLogin = false) => `
+const carry = (requireLogin = false, scope?: CodexScope) => `
 carry() (
   set -eu
   from=$1
@@ -232,13 +286,16 @@ carry() (
   fi
   tmp=$(mktemp "$to/.auth-mirror-XXXXXX")
   trap 'rm -f -- "$tmp"' EXIT
+  check_size "$from/auth.json"
   cp -a "$from/auth.json" "$tmp"
   [ ! -L "$tmp" ] && [ -f "$tmp" ] || exit 91
   if [ "$to" = "$login" ]; then
     # Only bytes that were read get a verdict (91). A read fault is no verdict on the copy.
     node -e '
+      const fs = require("node:fs");
+      ${authReader(scope)}
       let raw;
-      try { raw = require("node:fs").readFileSync(process.argv[1],"utf8"); } catch { process.exit(2); }
+      try { raw = readAuth(fs.openSync(process.argv[1], "r")); } catch { process.exit(2); }
       try {
         const token = JSON.parse(raw)?.tokens?.access_token;
         if (typeof token !== "string" || !token) process.exit(${requireLogin ? 91 : 3});
@@ -247,15 +304,7 @@ carry() (
       s=$?
       ${requireLogin ? '' : '[ "$s" = 3 ] && exit 0'}
       [ "$s" = 91 ] || exit 92
-      ${
-        requireLogin
-          ? `# Drop the refused task bytes under both flocks. A concurrent
-      # rotation belongs to the next attempt, not this refusal.
-      [ ! "$cred/auth.json" -nt "$tmp" ] || exit 92
-      rm -f -- "$cred/auth.json" "$root/auth.json" || exit 92`
-          : ''
-      }
-      exit 91
+      refuse_copy "$tmp"
     }
   fi
   chown -h 1000:1000 "$tmp"
@@ -320,12 +369,13 @@ const lifetime = Number(budget) + ${LAUNCH_ALLOWANCE_MS};
 const file = cred + '/auth.json';
 const dueMs = 60_000;
 
+${authReader(scope)}
 function expiry() {
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
   const fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   try {
     if (!fs.fstatSync(fd).isFile()) process.exit(91);
-    const raw = fs.readFileSync(fd, 'utf8');
+    const raw = readAuth(fd);
     try {
       const token = JSON.parse(raw)?.tokens?.access_token;
       if (typeof token !== 'string') return null;
@@ -437,11 +487,18 @@ export function codexCredentialScript(
   requireLogin = false,
 ): string {
   if (claim && !/^[a-f0-9-]{36}$/.test(claim)) throw new Error('Invalid Codex run id');
-  const lock = lockCredentials(root, scope, mode === 'check' && !!scope);
+  const lock = lockCredentials(
+    root,
+    scope,
+    mode === 'check' && !!scope,
+    mode === 'mirror' && !!scope && requireLogin,
+  );
   if (mode === 'ensure') return lock + seed;
   if (mode === 'mirror') {
     const release = claim ? `rm -f -- "$login"/.haive-codex-run-${shellQuote(claim)}-*\n` : '';
-    return lock + (scope ? carry(requireLogin) + mirrorTask + publish : mirrorTask) + release;
+    return (
+      lock + (scope ? carry(requireLogin, scope) + mirrorTask + publish : mirrorTask) + release
+    );
   }
   const decision =
     'exec 2>/dev/null\n' +

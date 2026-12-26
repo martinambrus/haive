@@ -1050,3 +1050,56 @@ it('T994.16 logs helper status and redacts stderr before taking its tail', async
   );
   expect(JSON.stringify(logged.warn.mock.calls)).not.toContain(secret.slice(-32));
 });
+
+it.each(['size', 'depth'])(
+  'T994.17 refuses a copy over the %s limit and readmits its owner',
+  async (limit) => {
+    const f = fixture(),
+      a = f.task();
+    const file = join(a.root, '.haive-cred', 'auth.json');
+    const copy = JSON.parse(token(7200));
+    copy.extra = limit === 'size' ? 'x'.repeat(512) : [[[[[0]]]]];
+    writeFileSync(file, JSON.stringify(copy));
+    writeFileSync(join(f.login, `.haive-codex-run-${randomUUID()}-owed-${a.taskId}-1`), '');
+    const scope = { volume: 'permanent', maxAuthBytes: 512, maxAuthDepth: 4 };
+    logged.error.mockClear();
+    expect(
+      await credentials.drainCodexPublications(
+        scope,
+        a.docker,
+        async () => a.mounts[0]!.source,
+        async () => [],
+      ),
+    ).toBe(true);
+    expect(f.markers()).toEqual([]);
+    expect(logged.error).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'invalid login copy' }),
+      expect.any(String),
+    );
+    await a.dispatch();
+    expect(readFileSync(file, 'utf8') === readFileSync(join(f.login, 'auth.json'), 'utf8')).toBe(
+      true,
+    );
+    expect(readFileSync(file, 'utf8') === JSON.stringify(copy)).toBe(false);
+  },
+);
+
+it('T994.17 bounds Codex login reads and ignores escaped strings at the depth limit', async () => {
+  expect(credentials.CODEX_AUTH_MAX_BYTES).toBe(256 * 1024);
+  expect(credentials.CODEX_AUTH_MAX_DEPTH).toBe(64);
+  const f = fixture(),
+    a = f.task();
+  const raw = JSON.stringify({ ...JSON.parse(token(7200)), extra: '[[["[[[' });
+  writeFileSync(join(a.root, '.haive-cred', 'auth.json'), raw);
+  writeFileSync(join(f.login, `.haive-codex-run-${randomUUID()}-owed-${a.taskId}-1`), '');
+  const scope = { volume: 'permanent', maxAuthBytes: Buffer.byteLength(raw), maxAuthDepth: 2 };
+  expect(
+    await credentials.drainCodexPublications(
+      scope,
+      a.docker,
+      async () => a.mounts[0]!.source,
+      async () => [],
+    ),
+  ).toBe(true);
+  expect(readFileSync(join(f.login, 'auth.json'), 'utf8') === raw).toBe(true);
+});
