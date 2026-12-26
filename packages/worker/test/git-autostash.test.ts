@@ -8,7 +8,7 @@ import { handleResyncGit } from '../src/repo/bundle-ingest.js';
 import { gitRun } from '../src/repo/git-exec.js';
 import { fastForward } from '../src/repo/refresh.js';
 import { fastForwardBase } from '../src/step-engine/base-sync.js';
-import { openMerge } from '../src/step-engine/git-merge.js';
+import { abortMerge, openMerge } from '../src/step-engine/git-merge.js';
 import { gitTemplate } from './support/git-template.js';
 import { gateContext, identity } from './support/nested-repo.js';
 
@@ -177,6 +177,19 @@ it('openMerge finishes the merge despite --no-commit', async () => {
   expect((await openMerge(local, tip, ['--no-edit'], identity)).kind).toBe('merged');
   expect.soft((await gitRun(local, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code).toBe(1);
   expect.soft(await git(local, 'log', '-1', '--format=%P')).toBe(`${before} ${tip}`);
+});
+
+// Review 2 D1: git parses the branch's merge options on --abort too, so an unparseable value the
+// merge override hid would leave the merge open.
+it('abortMerge closes a merge despite unparseable branch merge options', async () => {
+  const { local, before, tip } = await cleanCheckout();
+  await git(local, 'config', 'branch.main.mergeOptions', '--bogus');
+  await writeFileNoFollow(local, 'file', 'local\n');
+  await git(local, 'commit', '-am', 'local');
+  expect((await openMerge(local, tip, ['--no-edit'], identity)).kind).toBe('conflict');
+  expect((await abortMerge(local)).ok).toBe(true);
+  expect.soft((await gitRun(local, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code).toBe(1);
+  expect.soft(await git(local, 'rev-parse', 'HEAD^')).toBe(before);
 });
 
 it('bundle pull fast-forwards to the incoming tree despite pull.twohead=ours', async () => {

@@ -943,8 +943,15 @@ async function planHistory(ctx: Context): Promise<NestedPlan> {
     }
     if (envValue(ctx, 'GIT_NO_LAZY_FETCH') === undefined && !partial) env.GIT_NO_LAZY_FETCH = '1';
   }
-  if (ctx.name === 'pull' || (ctx.name === 'merge' && ctx.rest[0] !== '--abort')) {
-    overrides.push(...(await mergeOverrides(ctx, env)));
+  if (ctx.name === 'pull' || ctx.name === 'merge') {
+    // git also parses the branch's merge options on --abort, so an unparseable value the override
+    // let a merge open would otherwise keep it open. An abort still runs when the branch is unknown.
+    const abort = ctx.name === 'merge' && ctx.rest[0] === '--abort';
+    try {
+      overrides.push(...(await mergeOverrides(ctx, env)));
+    } catch (err) {
+      if (!abort || !(err instanceof NestedQueryFailed)) throw err;
+    }
   }
   return { args: [...overrides, ...ctx.args], env, input: ctx.input };
 }
