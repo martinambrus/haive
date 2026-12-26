@@ -1,3 +1,5 @@
+import * as merge from '../src/step-engine/git-merge.js';
+import * as projections from '../src/project-state/set-aside.js';
 import { expect, it, vi } from 'vitest';
 import { acquireRootClaim, schema } from '@haive/database';
 import * as gitExec from '../src/repo/git-exec.js';
@@ -52,5 +54,45 @@ it.each(['diverged', 'holder', 'operation', 'linked', 'missing'])(
     };
     expect((await f.poll()).status).toBe('held');
     expect(writes).toBe(0);
+  },
+);
+
+it('releases a leftover root merge claim even after the landing arrived', async () => {
+  const f = await fixture();
+  f.fake.hooks.beforeDelete = (table) => {
+    if (table === schema.mergeDirClaims && f.fake.rows(table).length)
+      throw new Error('release failed');
+  };
+  expect((await f.poll()).status).toBe('held');
+  expect(await f.main()).toBe(f.tip);
+  expect(await f.db.query.mergeDirClaims.findFirst()).toMatchObject({
+    taskStepId: f.ctx.taskStepId,
+  });
+  f.fake.hooks.beforeDelete = null;
+  expect((await f.poll()).status).toBe('merging');
+  expect(await f.db.query.mergeDirClaims.findFirst()).toBeUndefined();
+  expect(f.fetch).toHaveBeenCalledTimes(1);
+});
+
+it.each(['hand-back', 'resync', 'incomplete resync'])(
+  'retries failed %s with the original base before resuming',
+  async (failure) => {
+    const f = await fixture();
+    const handBack = vi.spyOn(merge, 'handBackAfterMove');
+    const sync = vi.spyOn(projections, 'resyncWithKeptMetadata');
+    if (failure === 'hand-back') handBack.mockRejectedValueOnce(new Error('ownership failed'));
+    else if (failure === 'resync') sync.mockRejectedValueOnce(new Error('render failed'));
+    else sync.mockResolvedValueOnce(false);
+    expect(await f.poll()).toMatchObject({
+      status: 'held',
+      reason: expect.stringMatching(/ownership|project files/i),
+    });
+    expect(f.warn).toHaveBeenCalled();
+    expect(await f.main()).toBe(f.tip);
+    expect((await f.poll()).status).toBe('merging');
+    expect(handBack).toHaveBeenCalledTimes(2);
+    expect(handBack).toHaveBeenLastCalledWith(f.repoPath, f.base, true);
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(f.fetch).toHaveBeenCalledTimes(1);
   },
 );

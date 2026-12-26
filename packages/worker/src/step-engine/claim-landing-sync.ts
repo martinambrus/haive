@@ -10,19 +10,26 @@ import {
   requireCheckoutAccess,
   withCheckoutMutation,
 } from '@haive/shared/checkout-access';
+import { safeErrorMessage } from '@haive/shared/logger';
 import type { ClaimReleaseEvidence } from '@haive/shared/task-claims';
 import { planCheckoutDatabase, withPlanCheckoutAccess } from '../repo/checkout-access-scope.js';
 import { checkoutMatches } from '../repo/checkout-head.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
 import { gitRun } from '../repo/git-exec.js';
-import { OriginFetchBusyError } from '../repo/git-push.js';
+import { OriginFetchBusyError, scrubSecret } from '../repo/git-push.js';
 import { gitOperationInProgress } from '../repo/git-operation.js';
 import { worktreesHoldingBranch } from '../repo/git-workspace.js';
 import { RootClaimBusyError } from '../repo/root-claim-busy.js';
 import { loadRepositoryRoot } from '../repo/task-worktree.js';
-import { baseCheckoutHolders, fastForwardBase, fetchOrigin } from './base-sync.js';
+import {
+  baseCheckoutHolders,
+  fastForwardBase,
+  fetchOrigin,
+  finishBaseMove,
+  LandingRecoveryError,
+} from './base-sync.js';
 import { isCommitAncestor, isHostCheckout, revParse } from './git-merge.js';
-import { inMergeDirLock } from './merge-dir-claim.js';
+import { claimMergeDir, inMergeDirLock, releaseMergeDir } from './merge-dir-claim.js';
 import { StepSupersededError, TaskCancelledError, type StepContext } from './step-definition.js';
 import { taskWriteTarget } from './step-ownership.js';
 
@@ -49,6 +56,7 @@ export async function syncClaimLanding(
   base: string,
   local: string,
   missing: ClaimReleaseEvidence[],
+  recordMove: (tip: string | null) => Promise<void>,
   {
     now = Date.now,
     landingFetchIntervalMs = LANDING_FETCH_INTERVAL_MS,
@@ -133,6 +141,9 @@ export async function syncClaimLanding(
         if (head.code === 1 || head.stdout.trim() !== ref)
           return advanceFreeBranch(ctx, owner, repositoryId, ref, tracking, local, tip);
 
+        // Commit the recovery pins outside the move's transaction. Git can advance
+        // HEAD even if that transaction loses its connection before returning.
+        await recordMove(tip);
         const result = await withProjectionMove(() =>
           fastForwardBase(ctx, base, {
             kind: 'landing',
@@ -153,6 +164,8 @@ export async function syncClaimLanding(
             },
           }),
         );
+        // A known refusal owes no recovery, even if a later writer advances the base.
+        if (result.kind !== 'ff') await recordMove(null);
         // A waiter's hold must not expose another task's identity or raw Git output.
         switch (result.kind) {
           case 'ff':
@@ -180,6 +193,13 @@ export async function syncClaimLanding(
     if (err instanceof OriginFetchBusyError) {
       for (const key of keys) recent.delete(key);
       return 'A fetch is already running.';
+    }
+    if (err instanceof LandingRecoveryError) {
+      ctx.logger.warn(
+        { repositoryId, err: err.message },
+        'claim landing recovery failed, retaining hold',
+      );
+      return RECOVERY_HELD;
     }
     if (err instanceof CheckoutUnavailableError || err instanceof RootClaimBusyError)
       attempt.reason = 'The checkout is busy or unavailable.';
@@ -235,4 +255,59 @@ async function advanceFreeBranch(
     });
     return move.code === 0 ? null : 'Git refused the fast-forward.';
   });
+}
+
+const RECOVERY_HELD = 'Waiting to restore file ownership and project files after the base moved.';
+
+/** The merge-dir claim can outlive a worker even when the base already contains
+ * the landing. Release only this step's root claim, never its integration claim. */
+export async function recoverClaimLanding(
+  ctx: StepContext,
+  repositoryId: string,
+  pending?: { base: string; before: string; tip: string },
+): Promise<string | null> {
+  const dir = { mergeDir: ctx.repoPath, stepId: ctx.taskStepId };
+  try {
+    await releaseMergeDir(ctx.db, dir);
+    if (!pending) return null;
+    const ref = `refs/heads/${pending.base}`;
+    // A refusal before Git moved anything owes no hand-back.
+    if ((await revParse(ctx.repoPath, ref)) === pending.before) return null;
+    return await withCheckoutMutation(ctx.db, repositoryId, ctx.userId, (owner) =>
+      withPlanCheckoutAccess({ mode: 'mutation', owner }, async () => {
+        const db = planCheckoutDatabase(ctx.db);
+        if (
+          isHostCheckout(ctx.repoPath) ||
+          (await loadRepositoryRoot(db, repositoryId)) !== ctx.repoPath ||
+          (await baseCheckoutHolders(db, ctx, repositoryId))
+        )
+          return RECOVERY_HELD;
+        const claim = await claimMergeDir(db, { ...dir, taskId: ctx.taskId, epoch: ctx.epoch });
+        if (claim.kind === 'held') return RECOVERY_HELD;
+        try {
+          if (
+            (await checkoutBlocked(ctx.repoPath, ref, 'root')) ||
+            !(await checkoutMatches(ctx.repoPath, { ref, sha: pending.tip }))
+          )
+            return RECOVERY_HELD;
+          ctx.throwIfCancelled();
+          assertCheckoutMutationOwner(owner);
+          // The projection outbox already holds the captured metadata.
+          await withProjectionMove(() =>
+            finishBaseMove(ctx, repositoryId, pending.before, new Map(), true),
+          );
+          return null;
+        } finally {
+          await releaseMergeDir(db, dir);
+        }
+      }),
+    );
+  } catch (err) {
+    if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
+    ctx.logger.warn(
+      { repositoryId, err: scrubSecret(safeErrorMessage(err), null) },
+      'claim landing recovery failed, retaining hold',
+    );
+    return RECOVERY_HELD;
+  }
 }

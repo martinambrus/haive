@@ -28,7 +28,11 @@ import {
 } from '@haive/shared/task-claims';
 import { scanFences } from '@haive/shared/markdown-fences';
 import { relUnder } from '@haive/shared/fs-safe';
-import { syncClaimLanding, type LandingFetchOptions } from './claim-landing-sync.js';
+import {
+  recoverClaimLanding,
+  syncClaimLanding,
+  type LandingFetchOptions,
+} from './claim-landing-sync.js';
 import { loadTaskBaseBranch } from '../repo/task-worktree.js';
 import { currentBuildStamp } from '../build-stamp.js';
 import { buildMergeFixPrompt, isCommitAncestor, revParse } from './git-merge.js';
@@ -189,16 +193,17 @@ async function publish(
   park: Park,
   source: Source,
   before: ClaimResume | null,
-  after: ClaimResume,
+  after: ClaimResume | ReturnType<typeof claimParkEnvelopeSchema.parse>,
   work?: (tx: DbTx) => Promise<void>,
   afterFence?: (tx: DbTx) => Promise<void>,
 ): Promise<void> {
-  const validated = claimResumeSchema.parse(after);
+  const validated =
+    'phase' in after ? claimParkEnvelopeSchema.parse(after) : claimResumeSchema.parse(after);
   await ctx.db.transaction(async (tx) => {
     await work?.(tx);
     await fence(ctx, tx, park, source, before ?? undefined);
     await afterFence?.(tx);
-    if (before === null)
+    if (before === null && !('phase' in validated))
       await tx
         .update(schema.taskSteps)
         .set({ mergeResolveState: null })
@@ -209,7 +214,9 @@ async function publish(
         tx
           .update(schema.taskClaimParks)
           .set({
-            state: validated.applied ? 'released' : 'resuming',
+            ...('phase' in validated
+              ? {}
+              : { state: validated.applied ? ('released' as const) : ('resuming' as const) }),
             resumeState: validated,
           })
           .where(
@@ -231,6 +238,8 @@ async function publish(
     );
     if (changed.length !== 1) throw new JournalAdvanced();
   });
+  // A later publish in this poll must compare against the committed recovery pins.
+  if ('phase' in validated) park.resumeState = validated;
 }
 
 /** Strict whole JSON or one closed JSON fence. No repair, earlier-example fallback or
@@ -485,10 +494,21 @@ export async function advanceClaimContinuation(
           right = releaseSetIdentity([b]);
         return left < right ? -1 : left > right ? 1 : 0;
       });
+      const resumeSource = {
+        plannerStepId: source.id,
+        plannerGeneration: source.rerunGeneration,
+        stepGeneration: ctx.rerunGeneration,
+      };
       const landed = releases.filter((r) => r.outcome === 'landed');
       let baseBranch: string | null = null,
         baseCommit: string | null = null;
       if (landed.length) {
+        const recovery = await recoverClaimLanding(
+          ctx,
+          waiter.repositoryId,
+          parkedInput.data?.landingMove,
+        );
+        if (recovery) return hold(recovery);
         baseBranch = await loadTaskBaseBranch(ctx.db, ctx.taskId);
         if (!baseBranch)
           return hold('The recorded base is unavailable; holder landing cannot be proven.');
@@ -503,12 +523,22 @@ export async function advanceClaimContinuation(
           if (!(await contains(release.landedCommit!, baseCommit))) missing.push(release);
         if (missing.length) {
           const message = 'Holder landing does not reach the recorded base; retaining the hold.';
+          const before = baseCommit;
+          const base = baseBranch;
           const reason = await syncClaimLanding(
             ctx,
             waiter.repositoryId,
             baseBranch,
             baseCommit,
             missing,
+            (tip) =>
+              publish(ctx, park, source, null, {
+                version: 1,
+                phase: 'parked',
+                source: resumeSource,
+                units,
+                landingMove: tip ? { base, before, tip } : undefined,
+              }),
             seams,
           );
           if (reason) return hold(`${message} ${reason}`);
@@ -520,11 +550,7 @@ export async function advanceClaimContinuation(
       }
       const initial: ClaimResume = {
         version: 1,
-        source: {
-          plannerStepId: source.id,
-          plannerGeneration: source.rerunGeneration,
-          stepGeneration: ctx.rerunGeneration ?? 0,
-        },
+        source: resumeSource,
         releaseSet: releases,
         releaseSetId: releaseSetIdentity(releases),
         units,

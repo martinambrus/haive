@@ -2,10 +2,11 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { eq, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { afterEach, vi } from 'vitest';
+import { afterEach, vi, type Mock, type MockInstance } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { configService } from '@haive/shared';
@@ -13,7 +14,6 @@ import { advanceClaimContinuation } from '../../src/step-engine/task-claim-conti
 import type { StepContext } from '../../src/step-engine/step-definition.js';
 import type { AdvanceStepParams } from '../../src/step-engine/step-runner.js';
 import * as gitPush from '../../src/repo/git-push.js';
-import { DatabaseSync } from 'node:sqlite';
 import { fixtureBase, httpOrigin } from './git-http.js';
 import { gitTemplate } from './git-template.js';
 
@@ -250,7 +250,7 @@ export async function fixture() {
     });
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
   const db = fake.db as unknown as Database;
-  const warn = vi.fn();
+  const warn: Mock = vi.fn();
   const ctx = {
     db,
     userId,
@@ -265,7 +265,7 @@ export async function fixture() {
     logger: { warn },
     throwIfCancelled() {},
   } as unknown as StepContext;
-  const fetch = vi.spyOn(gitPush, 'originGitRun');
+  const fetch: MockInstance<typeof gitPush.originGitRun> = vi.spyOn(gitPush, 'originGitRun');
   let now = 0;
   // Stop at entry to the existing integration resolver. No agent or worktree merge here.
   const seams = {

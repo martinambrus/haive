@@ -1,3 +1,4 @@
+import { safeErrorMessage } from '@haive/shared/logger';
 import { fullCommitSha } from '@haive/shared/forge';
 import { eq } from 'drizzle-orm';
 import { boundedLockWait, lockRepositoryTasksKey, schema } from '@haive/database';
@@ -340,23 +341,7 @@ export async function fastForwardBase(
     }
     const headMoved = onCurrent && !res.unmoved && res.after !== before;
     if (headMoved) {
-      let handBackFailed = false;
-      try {
-        await handBackAfterMove(ctx.repoPath, before);
-      } catch (err) {
-        handBackFailed = true;
-        throw err;
-      } finally {
-        if (repositoryId) {
-          try {
-            // The base moved successfully; leave projection recovery to the durable sweep.
-            await resyncWithKeptMetadata(db, repositoryId, ctx.repoPath, kept, 'sync_base');
-          } catch (err) {
-            if (!handBackFailed) throw err;
-            ctx.logger.warn({ err }, 'projection resync failed after hand-back failure');
-          }
-        }
-      }
+      await finishBaseMove(ctx, repositoryId, before, kept, !!landing);
     } else if (repositoryId && asided) {
       await putBackProjections(db, repositoryId, ctx.repoPath, kept, putBackSection);
     }
@@ -396,4 +381,50 @@ export async function fastForwardBase(
   // A claim left behind would hold every other task out of this checkout, so its release must land.
   await releaseMergeDir(db, owner);
   return out;
+}
+
+export class LandingRecoveryError extends Error {}
+
+/** A poll can see the moved tip before ownership and projection recovery have finished.
+ * Keep the original pre-move commit for the same strict hand-back on replay. */
+export async function finishBaseMove(
+  ctx: StepContext,
+  repositoryId: string | null,
+  before: string,
+  kept: KeptFiles,
+  landing: boolean,
+): Promise<void> {
+  const db = planCheckoutDatabase(ctx.db);
+  try {
+    let handBackFailed = false;
+    try {
+      await handBackAfterMove(ctx.repoPath, before, landing);
+    } catch (err) {
+      handBackFailed = true;
+      throw err;
+    } finally {
+      if (repositoryId) {
+        try {
+          // 00a leaves incomplete recovery to the durable sweep. A waiter must retry it first.
+          const synced = await resyncWithKeptMetadata(
+            db,
+            repositoryId,
+            ctx.repoPath,
+            kept,
+            'sync_base',
+          );
+          if (landing && !synced) throw new Error('Project file resync incomplete');
+        } catch (err) {
+          if (!handBackFailed) throw err;
+          ctx.logger.warn(
+            { err: landing ? scrubSecret(safeErrorMessage(err), null) : err },
+            'projection resync failed after hand-back failure',
+          );
+        }
+      }
+    }
+  } catch (err) {
+    if (!landing) throw err;
+    throw new LandingRecoveryError(scrubSecret(safeErrorMessage(err), null));
+  }
 }
