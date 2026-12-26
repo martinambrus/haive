@@ -347,6 +347,38 @@ describe('common secret shapes beyond key=value', () => {
     expect(flagged('COMPOSER_AUTH=' + secret())).toEqual([1]);
   });
 
+  it('keeps prose about COMPOSER_AUTH and the following lines', () => {
+    const lines = ['Set COMPOSER_AUTH={ followed by your JSON.', 'starting', 'ready'];
+    const text = lines.join('\n');
+    expect(flagged(text)).toEqual([]);
+    expect(redactCredentialText(text)).toBe(text);
+    expect(lines.map(createCredentialLineRedactor())).toEqual(lines);
+  });
+
+  it.each(['{', '}'])('ignores %s inside escaped COMPOSER_AUTH strings', (brace) => {
+    const value = { bearer: { 'a.test': brace + secret(), 'b.test': secret() } };
+    for (const indent of [0, 2]) {
+      const json = JSON.stringify(value, null, indent).replaceAll('"', '\\"');
+      const lines = ('COMPOSER_AUTH="' + json + '"').split('\n');
+      const text = [...lines, 'ready'].join('\n');
+      const safe = [...lines.map(() => CREDENTIAL_WITHHELD), 'ready'];
+      expect(flagged(text)).toEqual(lines.map((_, i) => i + 1));
+      expect(redactCredentialText(text) === safe.join('\n')).toBe(true);
+      expect(
+        text.split('\n').map(createCredentialLineRedactor()).join('\n') === safe.join('\n'),
+      ).toBe(true);
+    }
+  });
+
+  it('limits a truncated COMPOSER_AUTH dump to 50 lines', () => {
+    const lines = ['COMPOSER_AUTH={', ...Array<string>(49).fill('  "bearer": {},'), 'ready'];
+    const text = lines.join('\n');
+    const safe = [...Array<string>(50).fill(CREDENTIAL_WITHHELD), 'ready'];
+    expect(flagged(text)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
+    expect(redactCredentialText(text)).toBe(safe.join('\n'));
+    expect(lines.map(createCredentialLineRedactor())).toEqual(safe);
+  });
+
   it('withholds a multiline COMPOSER_AUTH value and resumes after its closing brace', () => {
     const json = JSON.stringify({ bearer: { 'repo.test': secret() + '}' } }, null, 2);
     const lines = ("export COMPOSER_AUTH='" + json + "'").split('\n');
@@ -408,6 +440,9 @@ describe('common secret shapes beyond key=value', () => {
       ]) redactCredentialText(text);
       const stream = createCredentialLineRedactor();
       const slash = String.fromCharCode(92);
+      stream('COMPOSER_AUTH={' + ' '.repeat(50000) + 'prose');
+      stream('COMPOSER_AUTH="{' + (slash + '"{').repeat(50000));
+      stream(slash.repeat(50000) + '}'.repeat(50000));
       stream('COMPOSER_AUTH=' + long);
       stream('export COMPOSER_AUTH=' + String.fromCharCode(39) + '{');
       stream(JSON.stringify(long + slash.repeat(50000)));

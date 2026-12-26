@@ -33,7 +33,7 @@ const ENV_PREFIX = /(?<![^\s;&|])([A-Z][A-Z0-9_]*)=([^\s"'`]+)(?=[ \t]+\S)/g;
 // The map contains host keys, so the scalar rules cannot recognize its values.
 // Each blank run follows a required, distinct literal or delimiter.
 const COMPOSER_AUTH_JSON =
-  /(?<![\w-])COMPOSER_AUTH["']?\]?[ \t]*(?:=>|[:=])[ \t]*(?:["'][ \t]*)?\{/i;
+  /(?<![\w-])COMPOSER_AUTH["']?\]?[ \t]*(?:=>|[:=])[ \t]*(?:(["'])[ \t]*)?\{(?=[ \t]*(?:$|\\?"|\}))/i;
 // Authorization and Proxy-Authorization header values.
 const AUTH_HEADER =
   /(?<![\w-])(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?(?:bearer|basic|token)[ \t]+["']?([^\s"']+)/gi;
@@ -289,7 +289,11 @@ function continues(line: string): boolean {
 
 // Count braces once across pretty-printed values. Keep no credential bytes
 // between progress updates, and ignore braces inside JSON strings.
+const COMPOSER_AUTH_LINES = 50;
+
 function composerAuthLines() {
+  let remaining = 0;
+  let escaped = false;
   let depth = 0;
   let quoted = false;
   return (line: string): boolean => {
@@ -298,15 +302,21 @@ function composerAuthLines() {
       const match = COMPOSER_AUTH_JSON.exec(line);
       if (!match) return false;
       start = match.index + match[0].length;
+      escaped = match[1] === '"';
+      quoted = false;
       depth = 1;
+      remaining = COMPOSER_AUTH_LINES;
     }
     for (let i = start; i < line.length; i++) {
       const c = line[i];
-      if (c === '\\') i++;
-      else if (c === '"') quoted = !quoted;
+      if (c === '\\') {
+        if (escaped && line[i + 1] === '"') quoted = !quoted;
+        i++;
+      } else if (c === '"' && !escaped) quoted = !quoted;
       else if (!quoted && c === '{') depth++;
       else if (!quoted && c === '}' && --depth === 0) break;
     }
+    if (--remaining === 0) depth = 0;
     return true;
   };
 }
