@@ -1,0 +1,301 @@
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { openDirNoFollow } from '@haive/shared/fs-safe';
+import {
+  StepSupersededError,
+  TaskCancelledError,
+  type StepContext,
+} from '../../step-definition.js';
+import { resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
+import { loadTaskForkBase } from '../../../repo/task-worktree.js';
+import { CommittedSnapshotError } from '../../../repo/committed-snapshot.js';
+import {
+  appRunnerExec,
+  appRunnerHandleForTask,
+  type AppRunnerHandle,
+} from '../../../sandbox/app-runner.js';
+import {
+  pinPrimary,
+  populateReplay,
+  ReplayUnavailable,
+  withBaseRunner,
+} from '../../../sandbox/browser-base-runner.js';
+import { shellQuote } from '../../../sandbox/shell-quote.js';
+import { classifyRuntime, launchRecordedApp } from './_app-runtime.js';
+import { readValidationSnapshot, validationSnapshotDigest } from './_validation-snapshot.js';
+import type { ReplayResult, Reproduction } from './_browser-base-claim.js';
+
+export const REPLAY_MS = 10 * 60_000;
+const inconclusive = (reason: string) => ({ kind: 'inconclusive' as const, reason });
+
+export function replayUrl(request: string, origin: string, target: string, method: string) {
+  const url = URL.parse(request);
+  if (
+    method !== 'GET' ||
+    !url ||
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.origin !== URL.parse(origin)?.origin ||
+    url.username ||
+    url.password
+  )
+    return null;
+  // Reject action routes, method overrides, signed links and ambiguous encodings.
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(url.pathname + url.search);
+  } catch {
+    return null;
+  }
+  if (
+    /%|\\|[\x00-\x1f]|\b(?:action|method|delete|remove|logout|signout|submit|save|update|create|reset|confirm|activate|unsubscribe|token|key|password|secret|auth|session|signature)\b/i.test(
+      decoded.replaceAll('_', ' '),
+    )
+  )
+    return null;
+  return new URL(target).origin + url.href.slice(url.origin.length);
+}
+
+export function comparisonCommand(url: string) {
+  // An old script ignores extra arguments and would commandeer the human tab.
+  return `grep -q HAIVE_COMPARE_V1 /opt/browser/browser-probe-connect.js && node /opt/browser/browser-probe-connect.js ${shellQuote(url)} --compare`;
+}
+
+type Probe = {
+  directGet?: boolean;
+  comparison?: number;
+  finalUrl?: string;
+  httpStatus?: number | null;
+  pageTitle?: string | null;
+  bodyText?: string;
+};
+export function errorSignature(probe: Probe) {
+  const text = [probe.pageTitle, probe.bodyText].join(' ').replace(/\s+/g, ' ').trim();
+  // A generic HTTP error template or identical empty response proves nothing.
+  const identifier =
+    /\b(?:[\w.]+(?:Exception|Error)|E(?:CONNREFUSED|CONNRESET|ACCES|NOENT|ADDRINUSE|TIMEDOUT))\b|\bSQLSTATE\[\w+\]/;
+  const diagnostic = /\b(?:fatal|parse) error:\s+\S.{6,}|\.[a-z]+\s*\((?:line )?\d+\)/i;
+  if (!identifier.test(text) && !diagnostic.test(text)) return null;
+  return createHash('sha256').update(text).digest('hex');
+}
+
+type Sample = {
+  comparison?: number;
+  finalUrl?: string;
+  httpStatus?: number | null;
+  signature: string | null;
+  healthy: boolean;
+};
+type Read = () => Promise<Sample | null>;
+type Request = { url: string; status: number; signature?: string | null };
+type Decision = { kind: 'reproduced' } | { kind: 'healthy' } | ReturnType<typeof inconclusive>;
+
+export async function comparePairs(
+  expected: Request,
+  task: Read,
+  boot: (use: (base: Read) => Promise<Decision>) => Promise<Decision>,
+): Promise<Decision> {
+  const first = await task();
+  const direct = (s: Sample | null) => s?.comparison === 1 && s.finalUrl === expected.url;
+  const matches = (s: Sample | null) =>
+    direct(s) &&
+    !!s &&
+    !s.healthy &&
+    s.httpStatus === expected.status &&
+    !!s.signature &&
+    s.signature === first?.signature;
+  if (
+    !matches(first) ||
+    (expected.signature !== undefined && expected.signature !== first?.signature)
+  )
+    return inconclusive('task probe unavailable or original failure not confirmed');
+  return boot(async (base) => {
+    const a = await base();
+    const second = await task();
+    const b = await base();
+    if (!matches(second)) return inconclusive('task responses disagree');
+    if (matches(a) && matches(b)) return { kind: 'reproduced' };
+    if (direct(a) && direct(b) && a?.healthy && b?.healthy && a.httpStatus === b.httpStatus)
+      return { kind: 'healthy' };
+    return inconclusive('base responses differ or lack comparable evidence');
+  });
+}
+
+export async function withReplayDeadline(
+  signal: AbortSignal,
+  run: (signal: AbortSignal) => Promise<ReplayResult>,
+  ms = REPLAY_MS,
+): Promise<ReplayResult> {
+  const deadline = new AbortController();
+  const combined = AbortSignal.any([signal, deadline.signal]);
+  const timer = setTimeout(() => deadline.abort(), ms);
+  const aborted = Promise.withResolvers<never>();
+  const stop = () => aborted.reject(combined.reason);
+  combined.addEventListener('abort', stop, { once: true });
+  try {
+    combined.throwIfAborted();
+    return await Promise.race([run(combined), aborted.promise]);
+  } catch (error) {
+    if (error instanceof StepSupersededError) throw error;
+    if (signal.aborted)
+      throw signal.reason instanceof StepSupersededError ? signal.reason : new TaskCancelledError();
+    if (deadline.signal.aborted) return inconclusive('base replay deadline exceeded');
+    if (error instanceof TaskCancelledError) throw error;
+    if (error instanceof ReplayUnavailable) return inconclusive(error.message);
+    if (error instanceof CommittedSnapshotError)
+      return inconclusive(
+        'base export refused: ' + (error.refusal?.code ?? 'symlink or submodule'),
+      );
+    return inconclusive('base unavailable, boot failed or probe incompatible');
+  } finally {
+    clearTimeout(timer);
+    combined.removeEventListener('abort', stop);
+  }
+}
+
+export type ReplayInput =
+  { ddevMode: true } | (Request & { ddevMode: false; isErrorPage: (probe: Probe) => boolean });
+
+async function resolveBase(ctx: StepContext, workspace: string, signal: AbortSignal) {
+  const base = await loadTaskForkBase(ctx.db, ctx.taskId);
+  const rel = path.relative(ctx.repoPath, workspace);
+  if (!base || !rel || rel.startsWith('..'))
+    throw new ReplayUnavailable('task fork base unavailable');
+  const held = await openDirNoFollow(ctx.repoPath, rel);
+  try {
+    const cwd = '/proc/self/fd/' + held.fd;
+    const sha = await resolveForkPoint(cwd, base, { signal });
+    if (!sha) throw new ReplayUnavailable('task fork point unavailable');
+    // A complete content and mode stamp is needed only for crash redelivery.
+    // A missing stamp never authorizes reuse.
+    const snapshot = await readValidationSnapshot(
+      {
+        ...ctx,
+        throwIfCancelled: () => {
+          signal.throwIfAborted();
+          ctx.throwIfCancelled();
+        },
+      },
+      {
+        requireComplete: true,
+        held: { cwd, workspace, anchor: ctx.repoPath, prefix: rel + '/', base: sha, signal },
+      },
+    );
+    return { baseSha: sha, treeDigest: validationSnapshotDigest(snapshot).sha256 };
+  } finally {
+    await held.close();
+  }
+}
+
+export async function replayFailure(
+  ctx: StepContext,
+  input: ReplayInput,
+  attempt: string,
+  previous?: Reproduction,
+  timeoutMs = REPLAY_MS,
+): Promise<ReplayResult> {
+  const ddev = inconclusive('base replay is not available for DDEV projects yet');
+  if (input.ddevMode) return ddev;
+  const expires = Date.now() + timeoutMs;
+  let runner: Promise<Decision> | undefined;
+  try {
+    return await withReplayDeadline(
+      ctx.signal,
+      async (signal) => {
+        const spec = await classifyRuntime({ ...ctx, strictConfigRead: true });
+        if (spec.mode === 'ddev') return ddev;
+        const { repoSubpath, workspace, port } = spec;
+        if (spec.mode !== 'app-runner' || !repoSubpath || !workspace || !port || !spec.bootCommand)
+          return inconclusive('recorded app launch unavailable');
+        const origin = 'http://localhost:' + port;
+        const url = replayUrl(input.url, origin, origin, 'GET');
+        if (!url) return inconclusive('request is not a safe same-origin GET');
+        if (previous) {
+          const current = await resolveBase(ctx, workspace, signal);
+          return current.treeDigest &&
+            current.treeDigest === previous.treeDigest &&
+            previous.baseSha === current.baseSha &&
+            previous.httpStatus === input.status
+            ? previous
+            : inconclusive('previous attempt no longer matches');
+        }
+        const { primary, image } = await pinPrimary(
+          appRunnerHandleForTask(ctx.taskId, repoSubpath),
+          signal,
+        );
+        const probe =
+          (handle: AppRunnerHandle): Read =>
+          async () => {
+            signal.throwIfAborted();
+            const result = await appRunnerExec(handle, comparisonCommand(url), {
+              timeoutMs: 60000,
+            });
+            if (result.exitCode !== 0) return null;
+            const page = JSON.parse(result.output) as Probe;
+            if (
+              page.directGet !== true ||
+              !Number.isInteger(page.httpStatus) ||
+              !page.httpStatus ||
+              page.httpStatus < 200 ||
+              (page.httpStatus >= 300 && page.httpStatus < 400) ||
+              page.httpStatus > 599
+            )
+              return null;
+            return {
+              ...page,
+              signature: errorSignature(page),
+              healthy: page.httpStatus < 300 && !input.isErrorPage(page),
+            };
+          };
+        const matched: Partial<Reproduction> = {};
+        const result = await comparePairs({ ...input, url }, probe(primary), async (use) => {
+          const base = await resolveBase(ctx, workspace, signal);
+          Object.assign(matched, base);
+          runner = withBaseRunner(
+            { taskId: ctx.taskId, attempt, expires, image, signal },
+            async (handle) => {
+              await populateReplay(handle, base.baseSha, {
+                repositoryRoot: ctx.repoPath,
+                scope: {
+                  taskId: ctx.taskId,
+                  userId: ctx.userId,
+                  repositoryId: repoSubpath.split('/')[1]!,
+                },
+              });
+              const launched = await launchRecordedApp(
+                {
+                  taskId: ctx.taskId,
+                  logger: ctx.logger,
+                  signal: handle.signal,
+                  throwIfCancelled: ctx.throwIfCancelled,
+                },
+                handle,
+                spec,
+                { anyStatus: true, fresh: true },
+              );
+              if (!launched) return inconclusive('base app did not start');
+              const desktop = await appRunnerExec(handle, 'start-browser-desktop.sh', {
+                timeoutMs: 60000,
+              });
+              if (desktop.exitCode !== 0) return inconclusive('base desktop failed');
+              return use(probe(handle));
+            },
+          );
+          return runner;
+        });
+        if (result.kind === 'healthy' || result.kind === 'inconclusive') return result;
+        if (!matched.baseSha) return inconclusive('missing base');
+        return {
+          kind: 'reproduced',
+          baseSha: matched.baseSha,
+          treeDigest: matched.treeDigest ?? null,
+          httpStatus: input.status,
+        };
+      },
+      timeoutMs,
+    );
+  } finally {
+    // A deadline ends sampling immediately. Await the separate, bounded teardown
+    // before publishing completion or letting Stop leave this pass.
+    await runner?.catch(() => {});
+  }
+}

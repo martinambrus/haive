@@ -1,0 +1,239 @@
+import { describe, it, expect, vi } from 'vitest';
+import { TaskCancelledError, StepSupersededError } from '@haive/shared/step';
+import {
+  errorSignature,
+  replayUrl,
+  comparePairs,
+  withReplayDeadline,
+  replayFailure,
+  REPLAY_MS,
+  comparisonCommand,
+} from './_browser-base-repro.js';
+
+const origin = 'http://localhost:3000';
+const url = origin + '/install?step=1#start';
+const failure = {
+  finalUrl: url,
+  httpStatus: 503,
+  signature: 'DatabaseException',
+  comparison: 1,
+  healthy: false,
+};
+describe('browser base reproduction', () => {
+  it('requires diagnostic evidence beyond a generic error page', () => {
+    expect(errorSignature({ pageTitle: 'Error', bodyText: '503 Service Unavailable' })).toBeNull();
+    const signature = errorSignature({ bodyText: 'SQLSTATE[HY000] missing database' });
+    expect(signature).toMatch(/^[a-f0-9]{64}$/);
+    expect(errorSignature({ bodyText: 'SQLSTATE[HY000]  missing database' })).toBe(signature);
+    expect(errorSignature({ bodyText: 'SQLSTATE[HY000] other failure' })).not.toBe(signature);
+  });
+  it('changes only the origin of a safe GET', () => {
+    expect(replayUrl(url, origin, 'http://localhost:4000', 'GET')).toBe(
+      'http://localhost:4000/install?step=1#start',
+    );
+    for (const path of [
+      '/logout',
+      '/delete/1',
+      '/?action=save',
+      '/?token=a',
+      '/%64elete',
+      '/submit',
+      '/x?method=POST',
+    ])
+      expect(replayUrl(origin + path, origin, origin, 'GET')).toBeNull();
+    for (const path of [
+      'https://outside.invalid/x',
+      'http://u@localhost:3000/x',
+      '//elsewhere',
+      'file:///etc',
+    ])
+      expect(replayUrl(path, origin, origin, 'GET')).toBeNull();
+    expect(replayUrl(url, origin, origin, 'POST')).toBeNull();
+    expect(comparisonCommand(url)).toMatch(/grep .*&& node .* --compare/);
+  });
+  it('checks both pairs, starting with the task runner, on one base boot', async () => {
+    const order: string[] = [];
+    const task = async () => {
+      order.push('task');
+      return failure;
+    };
+    const base = async () => {
+      order.push('base');
+      return failure;
+    };
+    const boot = vi.fn(async (use: (read: typeof base) => Promise<unknown>) => use(base));
+    expect(await comparePairs({ url, status: 503 }, task, boot as never)).toEqual({
+      kind: 'reproduced',
+    });
+    expect(order).toEqual(['task', 'base', 'task', 'base']);
+    expect(boot).toHaveBeenCalledOnce();
+  });
+  it.each([
+    { comparison: undefined },
+    { finalUrl: origin },
+    { httpStatus: 500 },
+    { signature: 'DifferentError' },
+    { signature: null },
+  ])('refuses mismatched and old probes %o', async (change) => {
+    for (const index of [0, 1, 2, 3]) {
+      let i = 0;
+      const read = async () => (i++ === index ? { ...failure, ...change } : failure);
+      const result = await comparePairs(
+        { url, status: 503, signature: failure.signature },
+        read,
+        async (use) => use(read),
+      );
+      expect(result.kind).toBe('inconclusive');
+    }
+  });
+  it('distinguishes a healthy base from a conflicting pair', async () => {
+    const ok = { ...failure, httpStatus: 200, healthy: true, signature: null };
+    const read = async () => failure;
+    expect(
+      (await comparePairs({ url, status: 503 }, read, async (use) => use(async () => ok))).kind,
+    ).toBe('healthy');
+    let i = 0;
+    expect(
+      (
+        await comparePairs({ url, status: 503 }, read, async (use) =>
+          use(async () => (i++ ? ok : failure)),
+        )
+      ).kind,
+    ).toBe('inconclusive');
+  });
+  it('declines DDEV without touching the runtime', async () => {
+    expect(await replayFailure({} as never, { ddevMode: true }, 'ab123456')).toEqual({
+      kind: 'inconclusive',
+      reason: 'base replay is not available for DDEV projects yet',
+    });
+  });
+  it('bounds a stuck probe and propagates cancellation and supersession', async () => {
+    vi.useFakeTimers();
+    try {
+      expect(REPLAY_MS).toBe(600000);
+      const c = new AbortController();
+      const stalled = () => new Promise<never>(() => {});
+      const work = withReplayDeadline(c.signal, stalled, 5);
+      await vi.advanceTimersByTimeAsync(5);
+      expect(await work).toMatchObject({
+        kind: 'inconclusive',
+        reason: expect.stringMatching(/deadline/),
+      });
+      for (const error of [new TaskCancelledError(), new StepSupersededError('step')]) {
+        await expect(
+          withReplayDeadline(c.signal, async () => {
+            throw error;
+          }),
+        ).rejects.toBe(error);
+      }
+      const stopped = withReplayDeadline(c.signal, stalled);
+      c.abort();
+      await expect(stopped).rejects.toBeInstanceOf(TaskCancelledError);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+it('drives the exact installer request on two pinned runners and refuses stale evidence', async () => {
+  const app = await import('../../../sandbox/app-runner.js');
+  const replay = await import('../../../sandbox/browser-base-runner.js');
+  const runtime = await import('./_app-runtime.js');
+  const fork = await import('../../../orchestrator/fork-point-personas.js');
+  const tree = await import('./_validation-snapshot.js');
+  const { randomUUID } = await import('node:crypto');
+  const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const repoPath = await mkdtemp(tmpdir() + '/base-');
+  const workspace = repoPath + '/tree';
+  const signal = new AbortController().signal;
+  const taskId = randomUUID(),
+    userId = randomUUID(),
+    repositoryId = randomUUID();
+  const repoSubpath = userId + '/' + repositoryId + '/tree';
+  const sha = 'a'.repeat(40);
+  const spec = {
+    mode: 'app-runner' as const,
+    repoSubpath,
+    workspace,
+    port: 3000,
+    bootCommand: 'run',
+    installCommand: 'install',
+    envImageTag: 'env',
+    knownUrl: origin,
+  };
+  const ctx = {
+    repoPath,
+    signal,
+    taskId,
+    userId,
+    throwIfCancelled: () => {},
+    db: {
+      query: {
+        taskSteps: {
+          findFirst: async () => ({
+            status: 'done',
+            output: { baseBranch: 'main', baseCommit: sha },
+          }),
+        },
+      },
+    },
+  } as never;
+  const input = { url, status: 503, ddevMode: false as const, isErrorPage: () => false };
+  try {
+    await mkdir(workspace);
+    vi.spyOn(runtime, 'classifyRuntime').mockResolvedValue(spec);
+    vi.spyOn(fork, 'resolveForkPoint').mockResolvedValue(sha);
+    const snapshot = vi
+      .spyOn(tree, 'readValidationSnapshot')
+      .mockResolvedValue({ 'bootstrap.php': 'one' });
+    vi.spyOn(replay, 'pinPrimary').mockImplementation(async (handle) => ({
+      primary: { ...handle, pinnedId: 'primary', signal },
+      image: 'image',
+    }));
+    const base = { container: 'base', pinnedId: 'base', taskId, projectDir: '/private', signal };
+    const boot = vi
+      .spyOn(replay, 'withBaseRunner')
+      .mockImplementation(async (_input, use) => use(base));
+    const exportTree = vi.spyOn(replay, 'populateReplay').mockResolvedValue(undefined);
+    const launch = vi.spyOn(runtime, 'launchRecordedApp').mockResolvedValue(true);
+    const samples: string[] = [];
+    vi.spyOn(app, 'appRunnerExec').mockImplementation(async (handle, command) => {
+      if (command === 'start-browser-desktop.sh') return { exitCode: 0, output: '' };
+      samples.push(handle.pinnedId + ' ' + command);
+      return {
+        exitCode: 0,
+        output: JSON.stringify({
+          directGet: true,
+          finalUrl: url,
+          httpStatus: 503,
+          comparison: 1,
+          bodyText: 'DatabaseException',
+        }),
+      };
+    });
+    const result = await replayFailure(ctx, input, '01234567');
+    expect(result).toMatchObject({ kind: 'reproduced', baseSha: sha });
+    expect(samples).toEqual(
+      ['primary', 'base', 'primary', 'base'].map((id) => id + ' ' + comparisonCommand(url)),
+    );
+    expect(exportTree).toHaveBeenCalledWith(base, sha, {
+      repositoryRoot: repoPath,
+      scope: { taskId, userId, repositoryId },
+    });
+    expect(launch).toHaveBeenCalledWith(expect.anything(), base, spec, {
+      fresh: true,
+      anyStatus: true,
+    });
+    if (result.kind !== 'reproduced') throw new Error('expected a match');
+    expect(await replayFailure(ctx, input, '01234567', result)).toEqual(result);
+    snapshot.mockResolvedValue({ 'bootstrap.php': 'two' });
+    expect((await replayFailure(ctx, input, '01234567', result)).kind).toBe('inconclusive');
+    vi.mocked(fork.resolveForkPoint).mockResolvedValue(null);
+    expect((await replayFailure(ctx, input, '01234567')).kind).toBe('inconclusive');
+    expect(boot).toHaveBeenCalledOnce();
+  } finally {
+    vi.restoreAllMocks();
+    await rm(repoPath, { recursive: true, force: true });
+  }
+});
