@@ -265,6 +265,13 @@ describe('MCP servers in the other terminals', () => {
     expect(files.has('/home/node/.codex/config.toml')).toBe(false);
   });
 
+  it('ignores a relative CODEX_HOME, which would land in the checkout', async () => {
+    const { open, files } = harness('codex');
+    await open('repo', SERVERS, { CODEX_HOME: '~/.codex' });
+    expect(files.get('/home/node/.codex/config.toml')).toContain('[mcp_servers.filesystem]');
+    expect([...files.keys()].some((key) => key.startsWith('~'))).toBe(false);
+  });
+
   it('gemini still merges into its settings file', async () => {
     const { open, files } = harness('gemini');
     await open('task');

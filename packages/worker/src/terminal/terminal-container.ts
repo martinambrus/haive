@@ -805,10 +805,11 @@ async function seedClaudeInteractiveState(
  * user's real CLI config, permanently, every time a Terminal tab is opened. For gemini it holds
  * `selectedAuthType`, which the CLI in the shell needs.
  *
- * `McpConfigFile.delivery` decides which of the two paths applies, so a new provider inherits the
- * rule instead of re-deriving it. The claude binary is the exception: the sandbox hands it a file
- * through `--mcp-config`, which nothing passes to a CLI a person types, so here it is merged into
- * its user-scope config.
+ * `McpConfigFile.delivery` decides which path applies. Every `cli-merge` provider registers through
+ * its own `mcp add`, except codex, whose `config.toml` is edited as text: even `codex mcp add` can
+ * renew a due OAuth token beside an admitted run (T994.19). The claude binary is the exception: the
+ * sandbox hands it a file through `--mcp-config`, which nothing passes to a CLI a person types, so
+ * here it is merged into its user-scope config.
  */
 async function writeMcpConfigInto(
   docker: Docker,
@@ -825,11 +826,11 @@ async function writeMcpConfigInto(
     await mergeMcpServersIntoJson(docker, containerName, CLAUDE_USER_CONFIG_PATH, servers);
     return;
   }
-  if (cliName === 'grok') {
-    await addMcpServersViaCli(docker, containerName, cliName, servers);
-    return;
-  }
-  if (cliName === 'codex') {
+  if (config.delivery === 'cli-merge') {
+    if (cliName !== 'codex') {
+      await addMcpServersViaCli(docker, containerName, cliName, servers);
+      return;
+    }
     const script = terminalMcpTomlScript(
       config.path,
       servers.length ? config.content : '',
@@ -847,6 +848,10 @@ async function writeMcpConfigInto(
   await writeFileInto(docker, containerName, config.path, config.content);
 }
 
+/** Register each server with the CLI's own `mcp add`, which merges into its config file instead
+ *  of replacing it. It removes only Haive's task-specific names (`haive-*`, `ddev-control`) and
+ *  never a server the user added. Runs as the container's user (node), so the files stay owned by
+ *  the uid the CLI runs as. */
 async function addMcpServersViaCli(
   docker: Docker,
   containerName: string,

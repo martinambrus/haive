@@ -120,7 +120,12 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   Before either publication path renames its snapshot, it compares the nonempty string
   `tokens.account_id` with the permanent login's. A change, including an ID on only one side,
   leaves the login untouched and logs `codex_account_changed` without IDs or tokens (T994.5).
-  Two missing IDs still match. This local comparison cannot authenticate the token itself.
+  It also decodes, without verifying, the `chatgpt_account_id` claim (under
+  `https://api.openai.com/auth`) of `tokens.access_token` and `tokens.id_token` on both sides. Every
+  claim present must match, a claim on only one side refuses, and a malformed JWT refuses; a
+  malformed permanent token asks for a new login. Two missing IDs with no claims anywhere still
+  match. This local comparison cannot authenticate the token, and an opaque `refresh_token` swapped
+  on its own is not seen.
 - **Measured** on codex 0.180.0 against a mock token server on an internal network
   (`packages/worker/test/codex-private-home-docker.test.ts`, run with `CODEX_PRIVATE_HOME_DOCKER_TEST=1`):
   a refresh writes through the link and leaves it a link, the next container uses the new token, and
