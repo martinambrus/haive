@@ -762,7 +762,9 @@ export async function killRepoIdeRunner(repositoryId: string): Promise<void> {
 }
 
 /** Remove owned editor containers. PR wait keeps all user data for reopening.
- *  Definitive teardown removes owned task data but always keeps user extensions. */
+ *  Definitive teardown removes owned task data but always keeps user extensions.
+ *  If listing containers fails, throw RunnerProbeError after attempting any
+ *  requested volume cleanup so callers retain the editor session. */
 export async function killTaskIdeContainers(
   taskId: string,
   db: Database,
