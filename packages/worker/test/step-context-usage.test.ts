@@ -263,6 +263,21 @@ describe('writeStepContextUsage window order', () => {
     },
   );
 
+  it('keeps the provider model for every other provider, whatever the run recorded', async () => {
+    const { db, updates } = fakeDbFor(
+      [
+        {
+          tokenUsage: recorded(100000),
+          cliProviderId: 'p1',
+          modelIdentity: { served: 'Gemini 3.7 Flash (High)', requested: 'gemini' },
+        },
+      ],
+      claude,
+    );
+    await writeStepContextUsage(db, 's1', FINISHED_AT);
+    expect(updates[0]).toMatchObject({ contextWindowSize: 200000 });
+  });
+
   it('ignores a recorded window of 0 or -1', async () => {
     for (const bad of [0, -1]) {
       const { db, updates } = fakeDbFor(
