@@ -201,6 +201,32 @@ it('Open Mailpit on a runtime still coming up says so for a moment', async () =>
   expect(texts()).not.toContain('Environment still starting…');
 });
 
+it('a second Open Mailpit note gets its own full four seconds', async () => {
+  h.post.mockResolvedValueOnce({ pending: true }).mockRejectedValueOnce({ status: 409 });
+  await openMailpit();
+  expect(texts()).toContain('Environment still starting…');
+  await vi.advanceTimersByTimeAsync(2000);
+
+  await openMailpit();
+  await vi.advanceTimersByTimeAsync(3999);
+  draw();
+  expect(texts()).toContain('No Mailpit here');
+  await vi.advanceTimersByTimeAsync(1);
+  draw();
+  expect(texts()).not.toContain('No Mailpit here');
+});
+
+it('unmount cancels the Open Mailpit note timer', async () => {
+  h.post.mockResolvedValue({ pending: true });
+  await openMailpit();
+  const cleanups = h.effects.map((effect) => effect());
+  for (const cleanup of cleanups) {
+    if (typeof cleanup === 'function') cleanup();
+  }
+  await vi.advanceTimersByTimeAsync(10); // Let the client disconnect finish.
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 const lastSocket = () => h.sockets.at(-1) as unknown as Socket;
 const dropAndWait = async (code: number, reason = '') => {
   lastSocket().drop(code, reason);

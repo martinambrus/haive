@@ -300,7 +300,15 @@ export function BrowserVncPanelSession({
   // silently does nothing reads as broken.
   const [mailpitNote, setMailpitNote] = useState<string | null>(null);
   const [openingMailpit, setOpeningMailpit] = useState(false);
+  const mailpitNoteTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(mailpitNoteTimerRef.current), []);
+
   const openMailpit = useCallback(async () => {
+    const showNote = (note: string) => {
+      setMailpitNote(note);
+      mailpitNoteTimerRef.current = setTimeout(() => setMailpitNote(null), 4000);
+    };
+    clearTimeout(mailpitNoteTimerRef.current);
     setOpeningMailpit(true);
     setMailpitNote(null);
     clearMailpitFailure();
@@ -317,15 +325,12 @@ export function BrowserVncPanelSession({
         setMailpitFailure(
           res.reason ? `The app failed to start: ${res.reason}` : 'The app failed to start.',
         );
-      } else if (!res?.ok) setMailpitNote('Environment still starting…');
+      } else if (!res?.ok) showNote('Environment still starting…');
     } catch (err) {
       if (seq !== mailpitSeqRef.current) return;
-      setMailpitNote(
-        (err as ApiError)?.status === 409 ? 'No Mailpit here' : 'Could not open Mailpit',
-      );
+      showNote((err as ApiError)?.status === 409 ? 'No Mailpit here' : 'Could not open Mailpit');
     } finally {
       setOpeningMailpit(false);
-      setTimeout(() => setMailpitNote(null), 4000);
     }
   }, [taskId, clearMailpitFailure]);
 
