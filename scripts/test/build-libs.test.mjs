@@ -52,6 +52,7 @@ before(() => {
     `#!/bin/sh
 set -e
 if [ "$1" = -r ]; then
+  if [ -n "$FAIL_LIST" ]; then echo "ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL listing"; exit 1; fi
   [ "$*" = "-r --sort --workspace-concurrency=1 --filter ./modules/* --filter ./external-modules/* exec /bin/pwd" ]
   if [ -f module-order ]; then
     cat module-order
@@ -158,13 +159,27 @@ test('a dist directory inside the source tree is an input', (t) => {
   assert.deepEqual(run(root), [local]);
 });
 
-for (const file of ['pnpm-lock.yaml', 'package.json']) {
-  test(`a change to the root ${file} invalidates every package`, (t) => {
+for (const file of ['pnpm-lock.yaml', 'package.json', 'external-modules/.lock/pnpm-lock.yaml']) {
+  test(`a change to ${file} invalidates every package`, (t) => {
     const root = fixture(t);
+    mkdirSync(join(root, file, '..'), { recursive: true });
     writeFileSync(join(root, file), '{}');
     assert.deepEqual(run(root), packages);
   });
 }
+
+test('a failed module listing builds nothing and prints the pnpm error', (t) => {
+  const root = fixture(t);
+  writeFileSync(join(root, 'built'), '');
+  const result = spawnSync('sh', [script], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, APP_DIR: root, PATH: `${root}:${process.env.PATH}`, FAIL_LIST: '1' },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /cannot list modules:\nERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL listing/);
+  assert.equal(readFileSync(join(root, 'built'), 'utf8'), '');
+});
 
 test('pnpm workspace order takes precedence over module directory order', (t) => {
   const root = fixture(t);

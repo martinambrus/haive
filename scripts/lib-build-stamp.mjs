@@ -51,7 +51,9 @@ function inputDigest(pkg) {
     if (stat.isDirectory()) return ['.turbo', 'coverage', '.vitest', '.next'].includes(name);
     return stat.isFile() && name.endsWith('.tsbuildinfo');
   });
-  for (const file of ['tsconfig.base.json', 'pnpm-lock.yaml', 'package.json']) {
+  // external-modules/.lock holds the lockfile local mode installs from (scripts/local-modules.cjs).
+  const roots = ['tsconfig.base.json', 'pnpm-lock.yaml', 'package.json'];
+  for (const file of [...roots, 'external-modules/.lock/pnpm-lock.yaml']) {
     if (lstatSync(file, { throwIfNoEntry: false })) hashFile(hash, file);
   }
 

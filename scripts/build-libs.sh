@@ -36,6 +36,8 @@ rc=0
 root=$(pwd -P)
 modules=$(pnpm -r --sort --workspace-concurrency=1 \
   --filter './modules/*' --filter './external-modules/*' exec /bin/pwd) || rc=$?
+# pnpm prints its errors to stdout, which the capture above swallowed.
+[ "$rc" -eq 0 ] || printf 'dev-libs: cannot list modules:\n%s\n' "$modules" >&2
 while IFS= read -r dir; do
   case "$dir" in
     "$root"/modules/*|"$root"/external-modules/*) set -- "$@" "${dir#"$root"/}" ;;
