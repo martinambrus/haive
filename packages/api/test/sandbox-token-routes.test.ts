@@ -5,6 +5,7 @@ const SECRET = 'sandbox-token-routes-test-secret';
 const h = vi.hoisted(() => ({
   wait: vi.fn(async () => ({ ok: true, output: 'ran' })),
   state: vi.fn(),
+  expireWait: false,
   jobs: [] as unknown[],
   logged: [] as unknown[],
 }));
@@ -20,12 +21,22 @@ vi.mock('../src/db.js', () => ({
 }));
 vi.mock('../src/queues.js', () => ({
   getDdevControlQueue: () => ({
-    add: async (_name: string, payload: unknown) => {
+    add: async (name: string, payload: unknown, opts: JobsOptions) => {
+      expect(opts).toEqual({ removeOnComplete: true, removeOnFail: true });
       h.jobs.push(payload);
-      return { waitUntilFinished: h.wait, getState: h.state };
+      const queue = Object.assign(new EventEmitter(), {
+        waitUntilReady: async () => {},
+        toKey: (key: string) => key,
+        backend: { isFinished: async () => [0] },
+      });
+      const job = new Job(queue as never, name, payload, opts, '42');
+      job.getState = h.state;
+      if (!h.expireWait) job.waitUntilFinished = h.wait;
+      return job;
     },
   }),
-  getDdevControlQueueEvents: () => ({}),
+  getDdevControlQueueEvents: () =>
+    Object.assign(new EventEmitter(), { waitUntilReady: async () => {} }),
 }));
 vi.mock('@haive/shared/global-kb', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/global-kb')>()),
@@ -38,6 +49,8 @@ vi.mock('@haive/shared/global-kb', async (importOriginal) => ({
   resolveGlobalKbEnabled: async () => false,
 }));
 
+import { EventEmitter } from 'node:events';
+import { Job, type JobsOptions } from 'bullmq';
 import { createHmac } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
@@ -105,6 +118,7 @@ function bodyOf(bytes: number): string {
 beforeEach(() => {
   vi.stubEnv('CONFIG_ENCRYPTION_KEY', SECRET);
   h.state.mockReset();
+  h.expireWait = false;
   h.jobs = [];
   h.logged = [];
   vi.spyOn(configService, 'getBoolean').mockImplementation(
@@ -206,28 +220,35 @@ describe('/rag/search', () => {
 });
 
 describe('/ddev', () => {
-  it('reports an active restart as pending before the MCP request expires', async () => {
-    h.wait.mockRejectedValueOnce(new Error('wait expired'));
-    h.state.mockResolvedValueOnce('active');
-    const res = await post('/ddev/restart', taskToken('ddev'), '{}');
-    expect(res.status).toBe(202);
-    expect(await res.json()).toMatchObject({
-      pending: true,
-      output: expect.stringMatching(/still running/i),
-    });
-    expect(h.wait).toHaveBeenLastCalledWith(expect.anything(), 240_000);
-  });
+  // Let the installed BullMQ produce the timeout rejection without a Redis server.
+  async function expireWait(action: 'restart' | 'status', state: string) {
+    h.expireWait = true;
+    if (state === 'unreadable') h.state.mockRejectedValueOnce(new Error('state unavailable'));
+    else h.state.mockResolvedValueOnce(state);
+    const wait = vi.spyOn(Job.prototype, 'waitUntilFinished');
+    const ttl = action === 'restart' ? 240_000 : 60_000;
+    vi.useFakeTimers();
+    try {
+      const response = post(`/ddev/${action}`, taskToken('ddev'), '{}');
+      await vi.advanceTimersByTimeAsync(ttl);
+      expect(wait).toHaveBeenCalledWith(expect.anything(), ttl);
+      return await response;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
 
-  it('distinguishes a queued restart from one already running', async () => {
-    h.wait.mockRejectedValueOnce(new Error('wait expired'));
-    h.state.mockResolvedValueOnce('waiting');
-    const res = await post('/ddev/restart', taskToken('ddev'), '{}');
-    expect(res.status).toBe(202);
-    expect(await res.json()).toMatchObject({
-      pending: true,
-      output: expect.stringMatching(/queued/i),
-    });
-  });
+  it.each(['active', 'waiting', 'delayed'])(
+    'reports a pending restart after the BullMQ wait expires (%s)',
+    async (state) => {
+      const res = await expireWait('restart', state);
+      expect(res.status).toBe(202);
+      expect(await res.json()).toMatchObject({
+        pending: true,
+        output: expect.stringMatching(state === 'active' ? /still running/i : /queued/i),
+      });
+    },
+  );
 
   it('relays a completed command result with ok false unchanged', async () => {
     h.wait.mockResolvedValueOnce({ ok: false, output: 'restart refused' });
@@ -236,29 +257,30 @@ describe('/ddev', () => {
     expect(await res.json()).toEqual({ ok: false, output: 'restart refused' });
   });
 
-  it.each(['unknown', 'completed'])(
-    'reports a restart that finished after the wait expired (%s)',
+  it.each(['unknown', 'completed', 'failed', 'unreadable'])(
+    'reports an unknown outcome after the BullMQ wait expires (%s)',
     async (state) => {
-      h.wait.mockRejectedValueOnce(new Error('wait expired'));
-      h.state.mockResolvedValueOnce(state);
-      const res = await post('/ddev/restart', taskToken('ddev'), '{}');
+      const res = await expireWait('restart', state);
       expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ output: expect.stringMatching(/finished.*ddev_status/i) });
+      expect(await res.json()).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/outcome unknown.*check ddev_status/i),
+      });
     },
   );
 
-  it('does not describe a failed restart as running', async () => {
-    h.wait.mockRejectedValueOnce(new Error('job failed'));
-    h.state.mockResolvedValueOnce('failed');
+  it('returns the failure reason even when removeOnFail has removed the restart job', async () => {
+    const reason = 'job stalled more than allowable limit';
+    h.wait.mockRejectedValueOnce(new Error(reason));
+    h.state.mockResolvedValueOnce('unknown');
     const res = await post('/ddev/restart', taskToken('ddev'), '{}');
-    expect(h.state).toHaveBeenCalledOnce();
     expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ error: reason });
+    expect(h.state).not.toHaveBeenCalled();
   });
 
   it('does not apply the restart fallback to an expired status wait', async () => {
-    h.wait.mockRejectedValueOnce(new Error('wait expired'));
-    h.state.mockResolvedValueOnce('active');
-    const res = await post('/ddev/status', taskToken('ddev'), '{}');
+    const res = await expireWait('status', 'active');
     expect(h.state).not.toHaveBeenCalled();
     expect(res.status).toBe(500);
   });

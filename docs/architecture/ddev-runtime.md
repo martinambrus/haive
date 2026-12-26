@@ -238,10 +238,12 @@ a fresh recovery job ID for each rebuild avoids joining an older ensure that alr
 its handle.
 
 **The ddev-control tools answer what happened.** The api waits up to 240 seconds for a restart,
-leaving time for the MCP fetch to receive an answer. On a rejected wait it asks BullMQ for
-the job state. An active restart answers HTTP 202 `{pending: true, output}` saying it is
-still running, a waiting or delayed one says it is queued. The shim shows that output
-without reporting a command failure. The worker keeps its full lock and execution budgets.
+leaving time for the MCP fetch to receive an answer. A failed restart job answers HTTP 500
+with its reason even after BullMQ removes the job. Only a wait timeout prompts a state check.
+An active restart answers HTTP 202 `{pending: true, output}` saying it is still running, a
+waiting or delayed one says it is queued. Any other state or a failed lookup answers HTTP 200
+with `ok: false`, an unknown outcome and a request to check `ddev_status` before retrying.
+The worker keeps its full lock and execution budgets.
 The api relay answers HTTP 200 `{ok, output, error?}` for a finished command, so the MCP shim (`sandbox/ddev-mcp-server.ts`) reads `ok`: an explicit
 `ok: false` is an error result whose text is `error` (else the fixed line `ddev_<action> failed`)
 followed by any output, never an empty success; `ok: true` and a body without `ok` are unchanged.

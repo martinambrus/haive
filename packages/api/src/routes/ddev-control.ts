@@ -8,6 +8,8 @@ import {
   type DdevControlPayload,
   type DdevControlResult,
 } from '@haive/shared';
+import { redactCredentialText } from '@haive/shared/credential-scan';
+import { scrubErrorPaths } from '@haive/shared/logger';
 import { verifyTaskToken } from '@haive/shared/task-token';
 import { HttpError, type AppEnv } from '../context.js';
 import { readOptionalJsonObject } from '../lib/json-object.js';
@@ -44,7 +46,7 @@ function taskIdFromBearer(authHeader: string | undefined): string {
   return verified.taskId;
 }
 
-type ControlReply = DdevControlResult | { pending?: true; output: string };
+type ControlReply = DdevControlResult | { pending: true; output: string };
 
 /** Enqueue the ddev-control job on the worker and await its result. Gated on the global
  *  kill-switch (defense in depth — the MCP isn't injected when it's off). */
@@ -70,17 +72,14 @@ async function runAction(
       AWAIT_TIMEOUTS[action],
     )) as DdevControlResult;
   } catch (error) {
-    // BullMQ rejects both expired waits and failed jobs. Only a live state
-    // justifies telling the caller to wait instead of reporting the error.
     if (action !== 'restart') throw error;
-    const state = await job.getState();
-    // Both terminal outcomes remove the job. The wait can expire just
-    // before removal, leaving no result from which to infer success.
-    if (state === 'unknown' || state === 'completed')
-      return {
-        output:
-          'The DDEV restart job finished. Its result is unavailable. Check ddev_status before retrying.',
-      };
+    // BullMQ 6 uses a plain Error for both cases. Match its entire wait deadline
+    // for this job. removeOnFail can erase the state before we see a failure.
+    const timeout = `Job wait ${job.name} timed out before finishing, no finish notification arrived after ${AWAIT_TIMEOUTS[action]}ms (id=${job.id})`;
+    if (!(error instanceof Error) || error.message !== timeout)
+      throw new HttpError(500, redactCredentialText(scrubErrorPaths(error)));
+
+    const state = await job.getState().catch(() => 'unknown');
     if (state === 'active' || state === 'waiting' || state === 'delayed') {
       const status = state === 'active' ? 'still running' : 'queued';
       return {
@@ -88,12 +87,16 @@ async function runAction(
         output: `DDEV restart is ${status}. Check ddev_status before retrying.`,
       };
     }
-    throw error;
+    return {
+      ok: false,
+      error: 'DDEV restart outcome unknown. Check ddev_status before retrying.',
+      output: '',
+    };
   }
 }
 
 function respond(c: Context<AppEnv>, r: ControlReply) {
-  if (!('ok' in r)) return c.json(r, r.pending ? 202 : 200);
+  if (!('ok' in r)) return c.json(r, 202);
   return c.json({ ok: r.ok, output: r.output, ...(r.error ? { error: r.error } : {}) });
 }
 
