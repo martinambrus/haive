@@ -1,4 +1,4 @@
-import { addOrRefuse } from '../lib/queue-bounded.js';
+import { addOrRefuse, boundedAdd } from '../lib/queue-bounded.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import {
@@ -79,7 +79,8 @@ async function runAction(
     if (!(error instanceof Error) || error.message !== timeout)
       throw new HttpError(500, redactCredentialText(scrubErrorPaths(error)));
 
-    const state = await job.getState().catch(() => 'unknown');
+    // The api's BullMQ connection waits out a Redis outage, so the lookup needs its own deadline.
+    const state = await boundedAdd(() => job.getState()).catch(() => 'unknown');
     if (state === 'active' || state === 'waiting' || state === 'delayed') {
       const status = state === 'active' ? 'still running' : 'queued';
       return {

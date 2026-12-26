@@ -57,6 +57,7 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { configService } from '@haive/shared';
 import { signTaskToken, type TaskTokenAudience } from '@haive/shared/task-token';
+import { QUEUE_ADD_WAIT_MS } from '../src/lib/queue-bounded.js';
 import { ragRoutes } from '../src/routes/rag.js';
 import { ddevControlRoutes } from '../src/routes/ddev-control.js';
 import { SANDBOX_BODY_LIMIT_BYTES } from '../src/middleware/sandbox-body-limit.js';
@@ -224,6 +225,7 @@ describe('/ddev', () => {
   async function expireWait(action: 'restart' | 'status', state: string) {
     h.expireWait = true;
     if (state === 'unreadable') h.state.mockRejectedValueOnce(new Error('state unavailable'));
+    else if (state === 'hung') h.state.mockReturnValueOnce(new Promise<never>(() => {}));
     else h.state.mockResolvedValueOnce(state);
     const wait = vi.spyOn(Job.prototype, 'waitUntilFinished');
     const ttl = action === 'restart' ? 240_000 : 60_000;
@@ -232,6 +234,7 @@ describe('/ddev', () => {
       const response = post(`/ddev/${action}`, taskToken('ddev'), '{}');
       await vi.advanceTimersByTimeAsync(ttl);
       expect(wait).toHaveBeenCalledWith(expect.anything(), ttl);
+      await vi.advanceTimersByTimeAsync(QUEUE_ADD_WAIT_MS);
       return await response;
     } finally {
       vi.useRealTimers();
@@ -257,7 +260,7 @@ describe('/ddev', () => {
     expect(await res.json()).toEqual({ ok: false, output: 'restart refused' });
   });
 
-  it.each(['unknown', 'completed', 'failed', 'unreadable'])(
+  it.each(['unknown', 'completed', 'failed', 'unreadable', 'hung'])(
     'reports an unknown outcome after the BullMQ wait expires (%s)',
     async (state) => {
       const res = await expireWait('restart', state);
