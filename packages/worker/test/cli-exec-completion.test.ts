@@ -120,7 +120,7 @@ function fakeDb(opts: {
   budgetRefusedBeforeStart?: boolean;
   finalized?: boolean;
   started?: boolean;
-  /** The task the job's one read of the run returns with it. */
+  /** The task returned with each read of the run. */
   task?: { status: string; deadAt: Date | null; budgetParkedAt?: Date | null };
   /** Rows the provider-secrets read returns. */
   providerSecrets?: unknown[];
@@ -131,7 +131,7 @@ function fakeDb(opts: {
 }) {
   const writes: Write[] = [];
   let txSeq = 0;
-  let invocationReads = 0;
+  let superseded = false;
   let budgetRefused = false;
   const handle = (tx: number | null): unknown => ({
     query: {
@@ -142,7 +142,7 @@ function fakeDb(opts: {
           endedAt: opts.finalized ? new Date() : null,
           ...ok,
           tokenUsage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
-          supersededAt: ++invocationReads > 1 && opts.supersededBeforeStart ? new Date() : null,
+          supersededAt: superseded ? new Date() : null,
           task: opts.task ?? { status: 'running', deadAt: null },
         }),
       },
@@ -161,6 +161,7 @@ function fakeDb(opts: {
           if ('errorHint' in set && opts.hintError) throw opts.hintError;
           writes.push({ tx, table: tableNameOf(table), set, where });
           const start = 'startedAt' in set && tableNameOf(table) === 'cli_invocations';
+          if (start && opts.supersededBeforeStart) superseded = true;
           const budgetRefusal = start && opts.budgetRefusedBeforeStart && !budgetRefused;
           if (budgetRefusal) budgetRefused = true;
           const landed =
@@ -942,6 +943,38 @@ it('logs a successful task budget defer with only task and invocation ids', asyn
 describe('runner replacement before CLI execution', () => {
   const message =
     "The task's runtime was being replaced and its database restore did not finish. Retry the step when the runtime is ready.";
+
+  it('starts no run if the task fails during the runner wait', async () => {
+    const opts = {
+      task: { status: 'running', deadAt: null },
+      lockedRun: { id: RUN, supersededAt: null },
+    };
+    const { db, writes } = fakeDb(opts);
+    stubs.executeByKind.mockResolvedValue(ok);
+    const ready = Promise.withResolvers<boolean>();
+    const boot = runners.withRunnerReplacement(base.taskId, () => {
+      runners.beginRunnerReplacement(base.taskId);
+      return ready.promise;
+    });
+    vi.useFakeTimers();
+    try {
+      const waiting = handleCliExecJob(db, base);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runners.taskRunnerBusy(base.taskId)).toBe(true);
+      expect(writes).toEqual([]);
+      opts.task = { status: 'failed', deadAt: null };
+      ready.resolve(true);
+      await boot;
+      await waiting;
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+      expect(runWrites(writes)).toMatchObject([
+        { set: { exitCode: 137, endedAt: expect.any(Date), supersededAt: expect.any(Date) } },
+      ]);
+    } finally {
+      ready.resolve(true);
+      vi.useRealTimers();
+    }
+  });
 
   it('fails the unstarted invocation and its mining row on the first attempt and resumes the step', async () => {
     const { db, writes } = fakeDb({});

@@ -139,7 +139,7 @@ describe('runner replacement at INVOKE pickup', () => {
   it('ignores legacy runner metadata on redelivery and reaches normal budget admission', async () => {
     const restores = await import('../../repo/database-restore.js');
     const read = vi.spyOn(restores, 'owedDatabaseRestore').mockResolvedValue(null);
-    findInvocation.mockResolvedValueOnce({
+    findInvocation.mockResolvedValue({
       id: 'inv-7',
       task: { status: 'running', budgetParkedAt: new Date() },
     });
@@ -151,7 +151,7 @@ describe('runner replacement at INVOKE pickup', () => {
     try {
       await expect(processor(job, 'tok')).rejects.toBeInstanceOf(DelayedError);
       expect(read).not.toHaveBeenCalled();
-      expect(findInvocation).toHaveBeenCalledOnce();
+      expect(findInvocation).toHaveBeenCalledTimes(2);
       expect(job.moveToDelayed).toHaveBeenCalledOnce();
       expect(invokeFields()).toEqual([]);
     } finally {

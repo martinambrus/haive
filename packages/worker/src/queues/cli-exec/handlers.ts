@@ -4,7 +4,7 @@ import {
   setTaskSettlementTimeout,
   withTaskSettlementTransaction,
 } from '@haive/shared';
-import { taskBudgetColumns, type BudgetTask } from '@haive/shared/stats-server';
+import { taskBudgetColumns } from '@haive/shared/stats-server';
 import {
   TaskBudgetAdmissionError,
   deferBudgetInvocation,
@@ -275,19 +275,25 @@ export async function handleCliExecJob(
   }
 }
 
-async function admitCliExecJob(
-  db: Database,
-  payload: CliExecJobPayload,
-  deps: CliExecDeps,
-  house: { scoring?: Promise<void> },
-  pickup?: BudgetJob,
-): Promise<ExecutionOutcome | void> {
+async function readCliInvocation(db: Database, invocationId: string) {
   const row = await db.query.cliInvocations.findFirst({
-    where: eq(schema.cliInvocations.id, payload.invocationId),
+    where: eq(schema.cliInvocations.id, invocationId),
+    columns: {
+      id: true,
+      taskId: true,
+      startedAt: true,
+      endedAt: true,
+      supersededAt: true,
+      exitCode: true,
+      rawOutput: true,
+      parsedOutput: true,
+      errorMessage: true,
+      tokenUsage: true,
+    },
     with: { task: { columns: { ...taskBudgetColumns, deadAt: true } } },
   });
   if (!row) {
-    log.warn({ invocationId: payload.invocationId }, 'cli invocation row missing');
+    log.warn({ invocationId }, 'cli invocation row missing');
     return;
   }
   // A redelivered job whose invocation was already finalized — cancelled by the
@@ -295,22 +301,64 @@ async function admitCliExecJob(
   // — must NOT re-run: that would spawn a fresh sandbox and burn a CLI call for a
   // row the user already stopped.
   if (row.endedAt || row.supersededAt) {
-    log.info(
-      { invocationId: payload.invocationId },
-      'cli invocation already finalized; skipping redelivery',
-    );
+    log.info({ invocationId }, 'cli invocation already finalized; skipping redelivery');
     // A completion recovered after worker death has only persisted evidence. PR 2
     // deliberately records unknown here: totals alone cannot rebuild requests, and a
     // retained stream may be missing/elided. Never rerun a model to recover usage.
     return {
-      exitCode: row.exitCode,
-      rawOutput: row.rawOutput,
-      parsedOutput: row.parsedOutput,
-      errorMessage: row.errorMessage,
-      tokenUsage: row.tokenUsage,
-      requestUsage: unknownRequestUsage('recovered-completion'),
+      outcome: {
+        exitCode: row.exitCode,
+        rawOutput: row.rawOutput,
+        parsedOutput: row.parsedOutput,
+        errorMessage: row.errorMessage,
+        tokenUsage: row.tokenUsage,
+        requestUsage: unknownRequestUsage('recovered-completion'),
+      },
     };
   }
+  return { row };
+}
+
+async function admitCliExecJob(
+  db: Database,
+  payload: CliExecJobPayload,
+  deps: CliExecDeps,
+  house: { scoring?: Promise<void> },
+  pickup?: BudgetJob,
+): Promise<ExecutionOutcome | void> {
+  const before = await readCliInvocation(db, payload.invocationId);
+  if (!before?.row) return before?.outcome;
+
+  let entered = false;
+  try {
+    return await whileTaskRunnersBusy(payload.taskId, () => {
+      entered = true;
+      return runCliExecJob(db, payload, deps, house, pickup);
+    });
+  } catch (err) {
+    // A delayed invocation would keep the step in waiting_cli and block the restore retry.
+    if (entered || before.row.startedAt || !(err instanceof RunnerWaitError)) throw err;
+    return recordCliFailure(
+      db,
+      payload,
+      err,
+      `${CLI_RUNNER_WAIT_HEADLINE} and its database restore did not finish. Retry the step when the runtime is ready.`,
+    );
+  }
+}
+
+async function runCliExecJob(
+  db: Database,
+  payload: CliExecJobPayload,
+  deps: CliExecDeps,
+  house: { scoring?: Promise<void> },
+  budgetJob?: BudgetJob,
+): Promise<ExecutionOutcome | void> {
+  // The runner fence can hold a job for an hour. Recheck both the invocation and
+  // its task after admission before deciding whether this job can still start.
+  const current = await readCliInvocation(db, payload.invocationId);
+  if (!current?.row) return current?.outcome;
+  const { row } = current;
   // A permanent pin failure clears deadAt before its retryable run cleanup. Neither
   // a dead nor a failed task may start a queued invocation in that gap.
   if (
@@ -325,32 +373,6 @@ async function admitCliExecJob(
     return;
   }
 
-  let entered = false;
-  try {
-    return await whileTaskRunnersBusy(payload.taskId, () => {
-      entered = true;
-      return runCliExecJob(db, payload, row, deps, house, pickup);
-    });
-  } catch (err) {
-    // A delayed invocation would keep the step in waiting_cli and block the restore retry.
-    if (entered || row.startedAt || !(err instanceof RunnerWaitError)) throw err;
-    return recordCliFailure(
-      db,
-      payload,
-      err,
-      `${CLI_RUNNER_WAIT_HEADLINE} and its database restore did not finish. Retry the step when the runtime is ready.`,
-    );
-  }
-}
-
-async function runCliExecJob(
-  db: Database,
-  payload: CliExecJobPayload,
-  row: { id: string; task: BudgetTask },
-  deps: CliExecDeps,
-  house: { scoring?: Promise<void> },
-  budgetJob?: BudgetJob,
-): Promise<ExecutionOutcome | void> {
   // This common entry also covers token-less direct callers and every execution kind.
   await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, row.task, budgetJob);
 
