@@ -160,7 +160,14 @@ NOTHING`), so a later write never changes the outcome.
   fast-forwards the base when the fetched tip contains both the landing and the local tip, then
   checks again. At the root, `merge --ff-only` updates the checked-out base, index and files as in
   `00a-sync-base`. Only a branch free in every worktree moves by ref alone.
-  Divergence or a failed fetch keeps the waiter parked.
+  The cooldown applies separately to each base branch. The waiter stays parked during that
+  cooldown or another fetch, if the fetch fails, if origin lacks a landing or if the local base
+  has diverged. A busy root claim, a task working in the root, another merge claim, an open Git
+  operation or a linked worktree holding the base also keeps it parked. So does an unavailable
+  managed checkout, a missing, symbolic, unreadable or changed ref, a conflicting local file,
+  a failed plan read, a refused projection set-aside or a Git refusal. After a move the waiter
+  stays parked until the worker releases its merge claim, restores file ownership, resyncs the
+  project files and verifies every landing again.
   A landing with no named commit keeps its waiters parked until Proceed anyway.
 - **Hooks:** every terminal transition asks for a release after its own transaction commits,
   detached, so the ending never waits on the claims lock: the completed, cancelled and failed
