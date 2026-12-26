@@ -10,7 +10,7 @@ import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { promisify } from 'node:util';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, gte, lte } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
   CODE_SERVER_IMAGE,
@@ -26,6 +26,7 @@ import {
   ideRunnerName,
   ideSessionKey,
   ideUserDataVolumeName,
+  legacyTaskIdeUserDataVolumeName,
   logger,
   installLabel,
   repoIdeSessionId,
@@ -179,6 +180,41 @@ export async function resolveIdeWorkspaceSubpath(
   return ws?.repoSubpath ?? null;
 }
 
+// Only look for a short name when the full name is provably absent. Old launches
+// left unlabelled volumes, so require a unique task across all users and states
+// before mounting one, even in the helper that writes settings.
+async function existingLegacyData(db: Database, taskId: string): Promise<string | null> {
+  const legacy = legacyTaskIdeUserDataVolumeName(taskId);
+  if (!(await defaultDockerRunner.volumeExists(legacy, { throwOnFailure: true }))) return null;
+  const owner = await defaultDockerRunner.volumeLabel?.(legacy, 'haive.task.id');
+  if (owner === undefined) throw new Error('Cannot read legacy IDE volume ownership');
+  if (owner !== null) return owner === taskId ? legacy : null;
+
+  const prefix = taskId.slice(0, 13);
+  const rows = await db.query.tasks.findMany({
+    columns: { id: true },
+    where: and(
+      gte(schema.tasks.id, `${prefix}-0000-0000-000000000000`),
+      lte(schema.tasks.id, `${prefix}-ffff-ffff-ffffffffffff`),
+    ),
+    limit: 2,
+  });
+  return rows.length === 1 && rows[0]!.id === taskId ? legacy : null;
+}
+
+async function ensureIdeVolume(name: string, task?: { db: Database; id: string }): Promise<string> {
+  if (await defaultDockerRunner.volumeExists(name, { throwOnFailure: true })) return name;
+  if (task) {
+    const legacy = await existingLegacyData(task.db, task.id);
+    if (legacy) return legacy;
+  }
+  const created = await defaultDockerRunner.volumeCreate(name);
+  if (!created.ok) {
+    throw new Error(`Failed to create IDE volume ${name}: ${created.stderr || 'unknown error'}`);
+  }
+  return name;
+}
+
 /** Create (if missing) and chown the IDE's two writable volumes, and seed the
  *  user-data volume's global settings.json. The extensions volume is per-USER
  *  (install once, reused across every task); the user-data volume is per-TASK
@@ -190,22 +226,17 @@ export async function ensureIdeVolumes(
   taskId: string,
   userId: string,
   settingsJson: string,
+  db: Database,
 ): Promise<{ extVolume: string; udataVolume: string }> {
   // The seed helper below runs on HELPER_IMAGE, which is built locally and pushed to no
   // registry — a pruned host fails here and the Editor tab never opens.
   await ensureSandboxCoreImage(HELPER_IMAGE);
 
-  const extVolume = ideExtensionsVolumeName(userId);
-  const udataVolume = ideUserDataVolumeName(taskId);
-
-  for (const v of [extVolume, udataVolume]) {
-    if (!(await defaultDockerRunner.volumeExists(v))) {
-      const created = await defaultDockerRunner.volumeCreate(v);
-      if (!created.ok) {
-        throw new Error(`Failed to create IDE volume ${v}: ${created.stderr || 'unknown error'}`);
-      }
-    }
-  }
+  const extVolume = await ensureIdeVolume(ideExtensionsVolumeName(userId));
+  const udataVolume = await ensureIdeVolume(
+    ideUserDataVolumeName(taskId),
+    taskId.startsWith('repo-') ? undefined : { db, id: taskId },
+  );
 
   // One helper run: chown both mounts and write the seeded settings into the
   // user-data volume. settings.json is overwritten on every launch — the DB is the
@@ -508,7 +539,7 @@ async function ensureIdeRunnerStartedInner(
       await exec('docker', ['rm', '-f', '-v', stale.id], { timeout: 30_000 }).catch(() => {});
   }
 
-  const { extVolume, udataVolume } = await ensureIdeVolumes(taskId, userId, settingsJson);
+  const { extVolume, udataVolume } = await ensureIdeVolumes(taskId, userId, settingsJson, db);
   const maskMounts = await mountMaskFiles(name, boundary.masks);
   const gitDataMounts = [...boundary.mounts, ...maskMounts];
   // Registered before the container exists: an entry an earlier container left idle would let the
@@ -737,7 +768,7 @@ export async function killTaskIdeContainers(taskId: string): Promise<number> {
   if (ids.length > 0) {
     await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
   }
-  // Drop the per-task user-data volume (the per-user extensions volume stays).
+  // Only the full task name is safe to remove. Legacy volumes and extensions stay.
   await defaultDockerRunner.volumeRemove(ideUserDataVolumeName(taskId)).catch(() => undefined);
   return ids.length;
 }

@@ -1036,8 +1036,12 @@ export function ideExtensionsVolumeName(userId: string): string {
 export function ideUserDataVolumeName(sessionId: string): string {
   const sessionSlug = sessionId.startsWith('repo-')
     ? `repo_${sessionId.slice(5).replace(/-/g, '')}`
-    : sessionId.replace(/-/g, '').slice(0, 12);
+    : sessionId.replace(/-/g, '');
   return volumeName(IDE_UDATA_FAMILY, sessionSlug);
+}
+/* Look up pre-T1005 task data only. Never create or remove a volume by this name. */
+export function legacyTaskIdeUserDataVolumeName(taskId: string): string {
+  return volumeName(IDE_UDATA_FAMILY, taskId.replace(/-/g, '').slice(0, 12));
 }
 /** True for any IDE-owned Docker volume (extensions or user-data), so cleanup can
  *  target them precisely without touching unrelated volumes. */
