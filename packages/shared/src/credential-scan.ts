@@ -88,8 +88,16 @@ function hasComposerHeaderCredential(name: string, value: string): boolean {
 }
 
 // One shell word: quoted and bare fragments joined, with backslash escapes. Each alternative
-// starts with a different character, so a word has only one parse.
-const SHELL_WORD = /[ \t]+((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|])+)/y;
+// starts with a different character, so a word has only one parse. The blanks before it are
+// skipped by hand, so the pattern is only ever tried at the word's first character.
+const SHELL_WORD = /(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|])+/y;
+
+// `$NAME` names a variable only where the shell expands it: bare or inside double quotes.
+// An escaped or single-quoted dollar sign is part of a literal value.
+function shellPlaceholder(raw: string, word: string): boolean {
+  if (word.startsWith('$') && !/^"?\$/.test(raw)) return false;
+  return placeholder(word);
+}
 
 function unquoteShellWord(word: string): string {
   return word.replace(/"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g, (_, dq, sq, esc) =>
@@ -102,15 +110,21 @@ function hasComposerAuth(text: string): boolean {
     const key = match[1]!.toLowerCase();
     // Consume only consecutive arguments. A quoted user or header may contain spaces.
     const arg = new RegExp(SHELL_WORD);
-    arg.lastIndex = match.index + match[0].length;
+    let end = match.index + match[0].length;
     const pair = key === 'http-basic' || key === 'gitlab-token' || key === 'bitbucket-oauth';
     const headers = key === 'custom-headers';
     const limit = headers ? Infinity : pair ? 2 : 1;
     let position = 0;
     while (position < limit) {
+      let start = end;
+      while (text[start] === ' ' || text[start] === '\t') start++;
+      if (start === end) break;
+      arg.lastIndex = start;
       const next = arg.exec(text);
       if (!next) break;
-      const word = unquoteShellWord(next[1]!);
+      end = arg.lastIndex;
+      const raw = next[0];
+      const word = unquoteShellWord(raw);
       if (word.startsWith('-')) continue;
       if (headers) {
         const colon = word.indexOf(':');
@@ -123,10 +137,9 @@ function hasComposerAuth(text: string): boolean {
       // secret, and GitLab accepts either a token alone or a user and token.
       position++;
       if (key === 'http-basic' && position === 1) continue;
-      if (!word || placeholder(word)) continue;
+      if (!word || shellPlaceholder(raw, word)) continue;
       // Short passwords count at a command boundary. Prose continues with more words.
-      if (secretLooking(word) || /^[ \t]*(?:$|[;&|\\#-])/.test(text.slice(arg.lastIndex)))
-        return true;
+      if (secretLooking(word) || /^[ \t]*(?:$|[;&|\\#-])/.test(text.slice(end))) return true;
     }
   }
   return false;

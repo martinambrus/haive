@@ -146,11 +146,32 @@ describe('common secret shapes beyond key=value', () => {
     expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
   });
 
-  it('reads an unterminated quoted Composer argument in linear time', () => {
-    const line = 'composer config http-basic.repo.test user "' + '\\"a'.repeat(50_000);
-    const start = performance.now();
-    redactCredentialText(line);
-    expect(performance.now() - start).toBeLessThan(200);
+  // Greptile on PR 1794: unquoting must not turn an escaped dollar sign into a variable.
+  it.each([
+    ['an escaped', (v: string) => '\\$' + v],
+    ['a single-quoted', (v: string) => "'$" + v + "'"],
+  ])('withholds a Composer password that starts with %s dollar sign', (_, word) => {
+    const line = 'composer config http-basic.repo.test user ' + word(secret());
+    expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
+  });
+
+  it('reads an unterminated quoted Composer argument without backtracking', () => {
+    // A child process with a deadline, so a regression fails instead of hanging the runner.
+    const source = new URL('../src/credential-scan.ts', import.meta.url).href;
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        `
+        import { redactCredentialText } from ${JSON.stringify(source)};
+        const tail = '\\\\"a'.repeat(50000) + '\\t'.repeat(50000);
+        process.stdout.write(redactCredentialText('composer config http-basic.repo.test user "' + tail).slice(0, 15));
+      `,
+      ],
+      { timeout: 3000, encoding: 'utf8' },
+    );
+    expect(out).toBe('composer config');
   });
 
   const letters = (bytes: number) => randomBytes(bytes).toString('hex').replace(/\d/g, 'g');
