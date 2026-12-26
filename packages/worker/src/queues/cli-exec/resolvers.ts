@@ -234,8 +234,8 @@ async function resolveRunnerBrowserCdpUrl(taskId: string): Promise<string | unde
  *  `00-model-health` is step index 0, so on gemini/codex/grok/antigravity that earlier
  *  dispatch is the normal case rather than an edge one.
  *
- *  Each mode clears the way its writer allows, and both merges RECONCILE from a marker so a
- *  server the USER configured is never removed — only what Haive wrote. `cli-merge` takes an
+ *  Each mode clears the way its writer allows: both merges remove Haive's reserved names
+ *  and the marker's names and keep every other entry. `cli-merge` takes an
  *  empty server list; gemini needs `clear` to say "run even though the map is empty";
  *  antigravity's file holds nothing but MCP servers, so an empty body is the whole clear.
  *  Best-effort throughout, like the writers themselves. */

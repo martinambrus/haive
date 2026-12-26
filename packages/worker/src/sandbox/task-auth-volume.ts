@@ -1662,8 +1662,8 @@ async function seedRtkInTaskVolumeUnlocked(
  *  wrote last time are removed and the current set added, so a surface that shrinks actually
  *  shrinks and — the reason it matters — a `toolProfile: 'none'` invocation can take it to
  *  nothing. A purely additive merge could add a surface but never take one away, while the
- *  volume outlives the invocation. The marker is what keeps the user's OWN `mcpServers`, copied
- *  in with the rest of their gemini settings, out of it: unmarked entries are never touched.
+ *  volume outlives the invocation. Haive's reserved names and the marker's names are removed;
+ *  every other entry copied in with the user's gemini settings is kept.
  *
  *  `clear` only says "run even though the map is empty"; the reconcile is the same either way.
  *
