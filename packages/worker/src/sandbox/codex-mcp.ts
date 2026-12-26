@@ -74,12 +74,11 @@ function cli(args, name, requiredCause, optional = false) {
 try {
   const inventory = JSON.parse(readFileSync(${JSON.stringify(CODEX_MCP_INVENTORY_PATH)}, 'utf8'));
   for (const server of inventory) {
-    for (let i = 0; i < server.argv.length; i++) {
-      if (server.argv[i] === '--env') {
-        const pair = server.argv[i + 1];
-        const separator = pair.indexOf('=');
-        if (secretName.test(pair.slice(0, separator))) secrets.push(pair.slice(separator + 1));
-      }
+    // Only the leading \`--env K=V\` options are Codex's; arguments after the name belong to the server.
+    for (let i = 2; server.argv[i] === '--env' && typeof server.argv[i + 1] === 'string'; i += 2) {
+      const pair = server.argv[i + 1];
+      const separator = pair.indexOf('=');
+      if (secretName.test(pair.slice(0, separator))) secrets.push(pair.slice(separator + 1));
     }
   }
   secrets = secrets.filter(Boolean).sort((a, b) => b.length - a.length);

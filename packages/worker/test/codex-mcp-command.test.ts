@@ -85,6 +85,19 @@ it('fails before any command once the preparation deadline is spent', () => {
   expect(existsSync(command + '.calls')).toBe(false);
 });
 
+it('an optional server whose own arguments end with --env does not fail the run', () => {
+  const { root, command } = fixture('exit 0');
+  writeFileSync(
+    join(root, 'inventory.json'),
+    codexMcpInventory([
+      { name: 'tail-env', command: 'node', args: ['--env'], env: { API_TOKEN: 'synthetic-value' } },
+    ]).content,
+  );
+  const result = run(root, codexMcpPrelude(root, false, command));
+  expect(result.status, result.stderr).toBe(0);
+  expect(readFileSync(join(root, 'config.toml'), 'utf8')).toContain('[mcp_servers.tail-env]');
+});
+
 it('passes the resolved Codex command into the private-home prelude', () => {
   const wrapper = '/haive/wrappers/fixture/wrapper.sh';
   const seed = expandPrivateCopies(resolveTaskAuthMounts('codex', 'fixture'), false, wrapper).seed;
