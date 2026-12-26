@@ -151,7 +151,7 @@ is rethrown by identity; the hint cannot replace it or suppress the continuation
 hint's existing run/step ownership checks remain. A lasting database outage can still
 fail the later park write, which remains subject to normal recovery.
 
-**A refusal is one agent's failure, an outage is the step's.** The barrier's fail-fast and the
+**A provider refusal is one agent's failure, an outage is the step's.** If runner admission refuses every unconsumed agent, the step fails with the runtime's refusal. The barrier's fail-fast and the
 DAG's sibling cancel key on `isProviderOutage` (`rate_limit`, `auth`, `server_error`), not on every
 fatal class: a `content_filter` refusal degrades that agent like any other failed agent, and a DAG
 coder, review-loop fix coder or reviewer it refuses fails its own issue, with the refusal kept as the issue's error (read only

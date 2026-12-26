@@ -162,6 +162,7 @@ import {
   isTransientCliFailure,
   withoutPreemptions,
 } from '../queues/cli-exec/failure-class.js';
+import { runnerAdmissionFailure } from './run-wait.js';
 import { enqueueUsagePollTick } from '../queues/usage-poll-queue.js';
 import { foldCliParkOnResume, markCliParkBegin } from '../queues/cli-park-timing.js';
 import {
@@ -1820,6 +1821,40 @@ type AgentMiningResolved =
     }
   | { resolved: false; result: AdvanceStepResult };
 
+// A refused wave has no review to fold. Only consult the linked runs when every
+// unconsumed row failed, since a started agent can quote the same headline.
+async function refusedMiningWave(db: Database, rows: MiningRow[]) {
+  const wave = new Map<string, string>();
+  for (const row of rows) {
+    if (row.consumedAt != null) continue;
+    if (row.status !== 'failed' || !row.cliInvocationId) return null;
+    wave.set(row.cliInvocationId, row.agentId);
+  }
+  if (!wave.size) return null;
+
+  const inv = schema.cliInvocations;
+  const runs = await db
+    .select({
+      id: inv.id,
+      startedAt: inv.startedAt,
+      endedAt: inv.endedAt,
+      supersededAt: inv.supersededAt,
+      exitCode: inv.exitCode,
+      errorMessage: inv.errorMessage,
+    })
+    .from(inv)
+    .where(inArray(inv.id, [...wave.keys()]));
+  if (runs.length !== wave.size) return null;
+  let first = null;
+  for (const run of runs) {
+    const agentId = wave.get(run.id);
+    const errorMessage = runnerAdmissionFailure(run);
+    if (!agentId || !errorMessage) return null;
+    first ??= { agentId, errorMessage };
+  }
+  return first;
+}
+
 /** `reread` marks the second read a pass takes after losing agents to another pass. It is taken
  *  once, so a pass that keeps losing settles on what it last read. */
 async function resolveAgentMiningPhase(
@@ -1995,7 +2030,8 @@ async function resolveAgentMiningPhase(
       return { resolved: false, result: { status: 'waiting_cli', row: current } };
     }
 
-    // Fail fast on provider outages and invalid/unavailable committed snapshots.
+    // Fail fast on provider outages, invalid/unavailable committed snapshots and waves
+    // where runner admission refused every agent.
     // Mining rows have no failure-class column: the snapshot sentinel matches both the exec
     // writer and the prefixed releaseUnsentAgents writer, pinned through those real paths.
     // Provider failures (rate-limit/quota, bad/expired auth, 5xx) are handled here,
@@ -2029,7 +2065,7 @@ async function resolveAgentMiningPhase(
         ctx.throwIfCancelled();
       }
     }
-    const fatalAgent = existing.find(
+    const fatalRow = existing.find(
       (r) =>
         r.consumedAt == null &&
         r.status === 'failed' &&
@@ -2042,10 +2078,11 @@ async function resolveAgentMiningPhase(
           isProviderOutage(r.errorMessage)) ||
           isCommittedSnapshotFailure(r.errorMessage)),
     );
+    const fatalAgent = fatalRow ?? (await refusedMiningWave(db, existing));
     if (fatalAgent?.errorMessage) {
       ctx.logger.warn(
         { stepId: stepDef.metadata.id, agentId: fatalAgent.agentId },
-        'mining fan-out hit a provider outage or committed snapshot failure; failing the step instead of degrading',
+        'mining fan-out hit a provider outage, snapshot failure or refused wave; failing the step',
       );
       const failedRow = await updateRow(db, current.id, {
         status: 'failed',
