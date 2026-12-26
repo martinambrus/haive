@@ -1190,3 +1190,20 @@ it.each([
       expect(output.includes(value)).toBe(false);
   },
 );
+
+it('T994b D7 warns once when repeated harvests refuse a changed Codex account', async () => {
+  const f = fixture();
+  const task = join(f.dirs.get(f.taskVol)!, 'auth.json');
+  writeFileSync(
+    task,
+    JSON.stringify({ tokens: { access_token: f.rotated, account_id: randomUUID() } }),
+  );
+  await harvest(f);
+  await harvest(f);
+  expect(f.events).toEqual(['copy', 'copy']);
+  f.unchanged();
+  expect(logs.warn).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ taskVol: f.taskVol, reason: 'codex_account_changed' }),
+    'Codex publication refused',
+  );
+});

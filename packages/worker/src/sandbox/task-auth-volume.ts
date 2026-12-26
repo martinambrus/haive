@@ -2879,15 +2879,10 @@ async function copyAuthFileBack(
     !result.timedOut &&
     (result.exitCode === CODEX_ACCOUNT_CHANGED || result.exitCode === 91)
   ) {
-    log.warn(
-      {
-        taskVol,
-        userVol,
-        reason:
-          result.exitCode === CODEX_ACCOUNT_CHANGED
-            ? 'codex_account_changed'
-            : 'invalid login copy',
-      },
+    warnAuthCopyOnce(
+      taskVol,
+      result.exitCode === CODEX_ACCOUNT_CHANGED ? 'codex_account_changed' : 'invalid login copy',
+      { userVol },
       'Codex publication refused',
     );
     return 'refused';
