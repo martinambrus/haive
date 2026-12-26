@@ -43,10 +43,24 @@ export function safeErrorDetails(err: unknown): { name: string; code?: string | 
   return { name };
 }
 
+/** Pino normally appends the entire cause to the message and stack. Errors that
+ * retain sensitive diagnostics must supply their own safe representation instead. */
+export abstract class RedactedCauseError extends Error {
+  abstract serializeCause(): unknown;
+}
+
 /** Allow-list DB diagnostics: even the driver's detail/stack can quote a failing row. */
 export function serializeError(err: unknown): unknown {
   if (err !== null && typeof err === 'object' && sanitizedErrors.has(err)) return err;
   const queryError = boundQueryError(err);
+  if (!queryError && err instanceof RedactedCauseError) {
+    return {
+      type: err.constructor.name,
+      message: err.message,
+      stack: err.stack,
+      cause: err.serializeCause(),
+    };
+  }
   if (!queryError) return pino.stdSerializers.err(err as Error);
   const { name, code } = safeErrorDetails(err);
   const sanitized = {

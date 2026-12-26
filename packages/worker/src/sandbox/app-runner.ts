@@ -619,12 +619,16 @@ export async function launchAppInRunner(
   port: number,
   opts: { timeoutMs?: number; anyStatus?: boolean } = {},
 ): Promise<{ healthy: boolean; logTail: string }> {
-  await appRunnerExec(
+  const launch = await appRunnerExec(
     handle,
     `cd ${handle.projectDir} && nohup bash -lc ${shellQuote(bootCommand)} > /tmp/haive-app.log 2>&1 & disown`,
     { timeoutMs: 30_000 },
   );
   const healthy = await waitForPortInRunner(handle, port, opts.timeoutMs ?? 60_000, opts);
+  // If the shell itself failed, the log can be absent or from a previous launch.
+  if (!healthy && launch.exitCode !== 0 && launch.output.trim()) {
+    return { healthy, logTail: appLogTail(launch.output) };
+  }
   const log = await appRunnerExec(handle, 'cat /tmp/haive-app.log 2>/dev/null', {
     timeoutMs: 15_000,
   });

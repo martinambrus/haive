@@ -3,6 +3,7 @@ import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import { TaskCancelledError } from '../step-engine/step-definition.js';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import {
+  RedactedCauseError,
   boundQueryError,
   safeErrorMessage,
   scrubErrorPaths,
@@ -37,6 +38,10 @@ export function serializeBootError(err: unknown) {
   const base = serializeError(err);
   if (boundQueryError(err) || !base || typeof base !== 'object') return base;
   const { cmd } = (err ?? {}) as Record<string, unknown>;
+  return redactBootFields(base, cmd);
+}
+
+function redactBootFields(base: object, cmd: unknown) {
   const redact = (text: string) =>
     redactCredentialText(
       stripAnsi(typeof cmd === 'string' && cmd ? text.replaceAll(cmd, '[command]') : text),
@@ -111,11 +116,39 @@ export function isNotABootFailure(err: unknown): boolean {
   );
 }
 
+export class AppRelaunchError extends RedactedCauseError {
+  serializeCause(): unknown {
+    // Sanitize each exec with its own command before any cause can be folded
+    // into the parent stack. Keep only diagnostic fields, never argv or env.
+    const seen = new Set<unknown>();
+    const serialize = (err: unknown): unknown => {
+      if (seen.has(err)) return '[circular]';
+      if (typeof err === 'string') return redactCredentialText(stripAnsi(err));
+      if (!err || typeof err !== 'object') return undefined;
+      seen.add(err);
+      const { name, message, stack, code, stderr, stdout, cmd, cause } = err as Record<
+        string,
+        unknown
+      >;
+      const fields = { name, message, stack, code, stderr, stdout };
+      const diagnostics = Object.fromEntries(
+        Object.entries(fields).filter(
+          ([, value]) => typeof value === 'string' || typeof value === 'number',
+        ),
+      );
+      return { ...redactBootFields(diagnostics, cmd), cause: serialize(cause) };
+    };
+    return serialize(this.cause);
+  }
+}
+
 // A replacement job persists the thrown message itself. Keep typed deferrals intact,
 // but never send a command echo or raw stderr to its logs or the waiting panels.
 export function rethrowRelaunchFailure(err: unknown, projectDir: string): never {
   if (isNotABootFailure(err)) throw err;
-  throw new Error(bootFailureReason(err, ACCESS_FAILURE_REASON_MAX, projectDir));
+  throw new AppRelaunchError(bootFailureReason(err, ACCESS_FAILURE_REASON_MAX, projectDir), {
+    cause: err,
+  });
 }
 
 /** One line for the access panels, with no credential or host path in it. */

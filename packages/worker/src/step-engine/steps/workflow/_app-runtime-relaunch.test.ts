@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => {
   const state = {
     log: '',
+    launchError: '',
     logFailed: false,
     installed: false,
     up: false,
@@ -24,6 +25,8 @@ const h = vi.hoisted(() => {
     }
     if (command.includes('nohup')) {
       state.ran.push('boot');
+      if (state.launchError)
+        throw Object.assign(new Error('exit 1'), { code: 1, stderr: state.launchError });
       state.up = true;
       return out('');
     }
@@ -99,6 +102,7 @@ beforeEach(() => {
   Object.assign(h.state, {
     log: '',
     logFailed: false,
+    launchError: '',
     installed: false,
     up: false,
     failInstall: false,
@@ -129,6 +133,18 @@ it('redacts the full app log before keeping its tail', async () => {
   );
   expect(logTail.includes(secret)).toBe(false);
   expect(logTail).toBe(CREDENTIAL_WITHHELD + '\nGET /health 200\n');
+});
+
+it('keeps a failed launch command diagnosis even without an app log', async () => {
+  h.state.launchError = 'cannot start shell\nTOKEN=' + randomBytes(24).toString('hex');
+  h.state.logFailed = true;
+  const launch = launchAppInRunner(
+    { taskId: 'task-1', container: 'haive-app-task', projectDir: '/repos/u/r' },
+    'npm run dev',
+    3000,
+    { timeoutMs: 0 },
+  );
+  expect((await launch).logTail).toBe('cannot start shell\n' + CREDENTIAL_WITHHELD);
 });
 
 it('discards partial app log reads', async () => {

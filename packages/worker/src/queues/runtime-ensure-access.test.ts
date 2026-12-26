@@ -101,6 +101,7 @@ import {
   startRuntimeEnsureWorker,
 } from './runtime-ensure-queue.js';
 import { findDdevHealthcheckBreakage } from '../sandbox/ddev-healthcheck-guard.js';
+import { serializeError } from '@haive/shared/logger';
 import { ACCESS_FAILURE_REASON_MAX, serializeBootError } from '../sandbox/boot-failure.js';
 import { findDdevNginxIncludeCollisions } from '../sandbox/ddev-nginx-include-guard.js';
 import { findDdevEntrypointBreakage } from '../sandbox/ddev-entrypoint-guard.js';
@@ -235,6 +236,43 @@ describe('an app that fails to boot', () => {
       );
       expect(await ensureRuntimeForTask('task')).toEqual(failure('open src/main.js:7 from [path]'));
     });
+
+    it('keeps the relaunch cause and redacts it in both loggers', async () => {
+      const secret = randomBytes(24).toString('hex');
+      const cmd = 'docker exec app launch ' + secret;
+      const inner = Object.assign(new Error('spawn failed: ' + secret), { cmd: secret });
+      const cause = Object.assign(new Error('Command failed: ' + cmd, { cause: inner }), {
+        cmd,
+        stderr: 'missing dependency\nTOKEN=' + secret,
+        spawnargs: [secret],
+      });
+      h.launch.mockRejectedValueOnce(cause);
+      h.bootWarn.mockClear();
+      expect(await ensureRuntimeForTask('task')).toEqual(failure('missing dependency'));
+      const { err } = h.bootWarn.mock.calls[0]![0];
+      expect(err.cause === cause).toBe(true);
+      for (const serialize of [serializeBootError, serializeError]) {
+        const logged = JSON.stringify(serialize(err));
+        expect(logged.includes(secret)).toBe(false);
+        expect(logged).toContain('runtime-ensure-access.test.ts');
+        expect(logged).toContain('stderr');
+        expect(logged).toContain('spawn failed');
+      }
+    });
+
+    it.each(['install', 'launch'])(
+      'explains a silent app with scrubbed %s output',
+      async (phase) => {
+        const output =
+          'open /repos/u/r/src/main.js:7 from /host/private\nTOKEN=' +
+          randomBytes(24).toString('hex');
+        if (phase === 'install') h.install.mockResolvedValueOnce({ exitCode: 1, output });
+        else h.launch.mockResolvedValueOnce({ healthy: false, logTail: output });
+        const result = await ensureRuntimeForTask('task');
+        expect(result.bootFailure?.message).toContain('open src/main.js:7 from [path]');
+        expect(h.launch).toHaveBeenCalledOnce();
+      },
+    );
 
     it('keeps retryable relaunch failures pending', async () => {
       const error = new RunnerProbeError('app', new Error('no daemon'));

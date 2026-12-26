@@ -32,7 +32,12 @@ import {
   withAppRunnerTurn,
   type AppRunnerHandle,
 } from '../../../sandbox/app-runner.js';
-import { rethrowRelaunchFailure, scrubAppOutput } from '../../../sandbox/boot-failure.js';
+import {
+  ACCESS_FAILURE_REASON_MAX,
+  bootFailureReason,
+  rethrowRelaunchFailure,
+  scrubAppOutput,
+} from '../../../sandbox/boot-failure.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { DdevBootAbortedError } from '../../../sandbox/ddev-boot-cancellation.js';
 import { checkDdevHealthcheckConfig } from '../../../sandbox/ddev-healthcheck-guard.js';
@@ -264,8 +269,11 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
 
 // The runner can still host the agent's desktop when its app is broken.
 export class AppDidNotAnswerError extends Error {
-  constructor(readonly handle: AppRunnerHandle) {
-    super('The app did not answer after relaunch.');
+  constructor(
+    readonly handle: AppRunnerHandle,
+    reason?: string,
+  ) {
+    super('The app did not answer after relaunch.' + (reason ? ' ' + reason : ''));
     this.name = 'AppDidNotAnswerError';
   }
 }
@@ -276,11 +284,11 @@ export async function ensureAppRunnerServing(
   handle: AppRunnerHandle,
   app: RecordedApp,
 ): Promise<void> {
-  const answered = await relaunchAppIfDown(ctx, handle, app, { anyStatus: true }).catch(
+  const { answered, reason } = await runRelaunch(ctx, handle, app, { anyStatus: true }).catch(
     (err: unknown) => rethrowRelaunchFailure(err, handle.projectDir),
   );
   throwIfStopped(ctx);
-  if (!answered) throw new AppDidNotAnswerError(handle);
+  if (!answered) throw new AppDidNotAnswerError(handle, reason);
 }
 
 /** A recreated app runner (worker reload, daemon restart, host reboot, a changed browser access)
@@ -295,6 +303,15 @@ export function relaunchAppIfDown(
   app: RecordedApp,
   probe?: { anyStatus?: boolean },
 ): Promise<boolean> {
+  return runRelaunch(ctx, handle, app, probe).then((result) => result.answered);
+}
+
+function runRelaunch(
+  ctx: RelaunchCtx,
+  handle: AppRunnerHandle,
+  app: RecordedApp,
+  probe?: { anyStatus?: boolean },
+) {
   return withAppRunnerTurn(handle.container, () => relaunch(ctx, handle, app, probe));
 }
 
@@ -323,15 +340,17 @@ async function relaunch(
   handle: AppRunnerHandle,
   { port, bootCommand, installCommand }: RecordedApp,
   probe?: { anyStatus?: boolean },
-): Promise<boolean> {
+): Promise<{ answered: boolean; reason?: string }> {
   // Neither the wait for a turn nor the install takes the signal, so a Stop is read after both.
   throwIfStopped(ctx);
-  if (!port || !bootCommand) return true;
-  if (await waitForPortInRunner(handle, port, 3000, probe)) return true;
+  if (!port || !bootCommand) return { answered: true };
+  if (await waitForPortInRunner(handle, port, 3000, probe)) return { answered: true };
+  let installFailure = '';
   if (installCommand && !(await isInstalledInRunner(handle))) {
     await ctx.emitProgress?.('Installing dependencies in the runner…');
-    const { exitCode } = await installInRunner(handle, installCommand);
+    const { exitCode, output } = await installInRunner(handle, installCommand);
     if (exitCode !== 0) {
+      installFailure = output;
       ctx.logger.warn(
         { taskId: ctx.taskId, installCommand: redactCredentialText(installCommand), exitCode },
         'dependency install failed',
@@ -339,7 +358,7 @@ async function relaunch(
     }
   }
   await ctx.emitProgress?.('Relaunching the app inside the runner…');
-  if (ctx.launchStillWanted && !(await ctx.launchStillWanted())) return true;
+  if (ctx.launchStillWanted && !(await ctx.launchStillWanted())) return { answered: true };
   throwIfStopped(ctx);
   const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port, probe);
   if (!healthy) {
@@ -347,8 +366,15 @@ async function relaunch(
       { taskId: ctx.taskId, logTail: scrubAppOutput(logTail) },
       'app did not respond after relaunch',
     );
+    // A failed install is advisory if the app still starts. Only surface the
+    // output once silence is confirmed, scrubbing before taking a panel line.
+    const output = installFailure.trim() || logTail.trim();
+    const reason = output
+      ? bootFailureReason(new Error(output), ACCESS_FAILURE_REASON_MAX, handle.projectDir)
+      : undefined;
+    return { answered: false, reason };
   }
-  return healthy;
+  return { answered: true };
 }
 
 /** Run a long-running DDEV operation while streaming live progress to the step's
