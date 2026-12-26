@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -16,6 +16,8 @@ it('D4 prepares nonempty inventory through runInSandbox with an unadmitted login
   for (const dir of ['source', 'private', 'wrappers', 'bin', 'nodebin']) mkdirSync(join(root, dir));
   // A bare `codex` finds this decoy first: the prelude must run the configured command instead.
   writeFileSync(join(root, 'nodebin/codex'), '#!/bin/sh\nexit 77\n', { mode: 0o755 });
+  // node is not in /usr/bin on every runner (CI keeps it in a toolcache dir), so the PATH below names it here.
+  symlinkSync(process.execPath, join(root, 'nodebin/node'));
   writeFileSync(join(root, 'calls'), '');
   writeFileSync(
     join(root, 'bin/codex'),
