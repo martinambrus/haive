@@ -4,24 +4,16 @@ import { lockRepositoryTasksKey, schema } from '@haive/database';
 import type { FormField, FormSchema } from '@haive/shared';
 import { isBranchName } from '@haive/shared/git-args';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
-import {
-  originGitRun,
-  buildCredentialHelper,
-  detectOrigin,
-  gitRun,
-  scrubSecret,
-  OriginUrlError,
-} from '../../../repo/git-push.js';
+import { originGitRun, detectOrigin, gitRun, OriginUrlError } from '../../../repo/git-push.js';
 import { gitGaveNoAnswer } from '../../../repo/git-exec.js';
 import { buildMergeFixPrompt, handBackAfterMove } from '../../git-merge.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { seedPlanBaseFromCheckout } from '../../../plan/mirror.js';
 import { headCommit } from '../../../plan/merge.js';
-import { checkoutHoldingTasks } from '../../../repo/refresh.js';
+import { baseCheckoutHolders, fetchOrigin } from '../../base-sync.js';
 import {
   claimMergeDir,
   inMergeDirUnlessClaimed,
-  otherLiveClaim,
   releaseMergeDir,
   withMergeDirSection,
   type DbHandle,
@@ -78,47 +70,6 @@ interface SyncBaseApply {
   strategy: 'ff' | 'merge' | 'noop' | 'skipped';
   behindBy: number;
   reason: string | null;
-}
-
-/** Best-effort `git fetch origin <base>` with the repo's bound credential. Network
- *  failures and refused origins warn-and-continue. */
-async function fetchOrigin(
-  ctx: StepContext,
-  base: string,
-  credentialId: string | null,
-  remoteUrl: string | null,
-): Promise<{ ok: boolean; error: string | null }> {
-  const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' };
-  const argv: string[] = [];
-  let secret: string | null = null;
-  if (credentialId) {
-    try {
-      const helper = await buildCredentialHelper(ctx.db, credentialId, ctx.userId, remoteUrl);
-      secret = helper.secret;
-      Object.assign(env, helper.env);
-      argv.push(...helper.argv);
-    } catch (err) {
-      return { ok: false, error: `credential load failed: ${(err as Error).message}` };
-    }
-  }
-  argv.push('fetch', '--end-of-options', 'origin', `refs/heads/${base}`);
-  let res;
-  try {
-    res = await originGitRun(ctx.repoPath, argv, { db: ctx.db, userId: ctx.userId }, env);
-  } catch (err) {
-    if (!(err instanceof OriginUrlError)) throw err;
-    ctx.logger.warn({ err: err.message }, 'base sync skipped: origin refused');
-    return { ok: false, error: err.message };
-  }
-  if (res.code !== 0) {
-    return {
-      ok: false,
-      error: scrubSecret(res.stderr || res.stdout, secret)
-        .trim()
-        .slice(0, 500),
-    };
-  }
-  return { ok: true, error: null };
 }
 
 async function countCommits(
@@ -208,24 +159,7 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
       return { ...empty, ...baseFields, hasOrigin };
     }
 
-    // Bound credential for a private origin (same lookup 12-worktree-cleanup uses).
-    const task = await ctx.db.query.tasks.findFirst({
-      where: eq(schema.tasks.id, ctx.taskId),
-      columns: { repositoryId: true },
-    });
-    const repo = task?.repositoryId
-      ? await ctx.db.query.repositories.findFirst({
-          where: eq(schema.repositories.id, task.repositoryId),
-          columns: { credentialsSecretId: true, remoteUrl: true },
-        })
-      : null;
-
-    const fetch = await fetchOrigin(
-      ctx,
-      base,
-      repo?.credentialsSecretId ?? null,
-      repo?.remoteUrl ?? null,
-    );
+    const fetch = await fetchOrigin(ctx, base, await taskRepositoryId(ctx));
     if (!fetch.ok) {
       return { ...empty, ...baseFields, hasOrigin: true, fetchOk: false, fetchError: fetch.error };
     }
@@ -475,11 +409,7 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
 
     const repositoryId = onCurrent ? await taskRepositoryId(ctx) : null;
     // Another task working in the checkout itself (no worktree of its own) holds the base where it is.
-    const fence = async (conn: Parameters<typeof checkoutHoldingTasks>[0]) =>
-      (await checkoutHoldingTasks(conn, repositoryId!, {
-        excludeTaskId: ctx.taskId,
-        rootOnly: true,
-      })) + ((await otherLiveClaim(conn as DbHandle, ctx.repoPath, ctx.taskId)) ? 1 : 0);
+    const fence = (conn: DbHandle) => baseCheckoutHolders(conn, ctx, repositoryId!);
     let asided = false;
     const kept: KeptFiles = new Map();
     const owner = {

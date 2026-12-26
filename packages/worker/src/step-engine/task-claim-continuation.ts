@@ -28,6 +28,7 @@ import {
 } from '@haive/shared/task-claims';
 import { scanFences } from '@haive/shared/markdown-fences';
 import { relUnder } from '@haive/shared/fs-safe';
+import { syncClaimLanding, type LandingFetchOptions } from './claim-landing-sync.js';
 import { loadTaskBaseBranch } from '../repo/task-worktree.js';
 import { currentBuildStamp } from '../build-stamp.js';
 import { buildMergeFixPrompt, isCommitAncestor, revParse } from './git-merge.js';
@@ -63,7 +64,7 @@ interface PreparedRevisit {
   spec: unknown;
   dispatchPlan?: DispatchPlan;
 }
-export interface ClaimContinuationSeams {
+export interface ClaimContinuationSeams extends LandingFetchOptions {
   revisitRetryLimit?: number;
   claimLockMs?: number;
   pinBase(base: string): Promise<string | null>;
@@ -491,14 +492,31 @@ export async function advanceClaimContinuation(
         baseBranch = await loadTaskBaseBranch(ctx.db, ctx.taskId);
         if (!baseBranch)
           return hold('The recorded base is unavailable; holder landing cannot be proven.');
-        baseCommit = await (
-          seams.pinBase ?? ((base) => revParse(ctx.repoPath, `refs/heads/${base}^{commit}`))
-        )(baseBranch);
+        const pin =
+          seams.pinBase ??
+          ((base: string) => revParse(ctx.repoPath, `refs/heads/${base}^{commit}`));
+        baseCommit = await pin(baseBranch);
         if (!baseCommit || landed.some((r) => !r.landedCommit))
           return hold('Holder landing evidence is incomplete for the recorded base.');
+        const missing = [];
         for (const release of landed)
-          if (!(await contains(release.landedCommit!, baseCommit)))
-            return hold('Holder landing does not reach the recorded base; retaining the hold.');
+          if (!(await contains(release.landedCommit!, baseCommit))) missing.push(release);
+        if (missing.length) {
+          const message = 'Holder landing does not reach the recorded base; retaining the hold.';
+          const reason = await syncClaimLanding(
+            ctx,
+            waiter.repositoryId,
+            baseBranch,
+            baseCommit,
+            missing,
+            seams,
+          );
+          if (reason) return hold(`${message} ${reason}`);
+          baseCommit = await pin(baseBranch);
+          for (const release of landed)
+            if (!baseCommit || !(await contains(release.landedCommit!, baseCommit)))
+              return hold(message);
+        }
       }
       const initial: ClaimResume = {
         version: 1,
