@@ -150,13 +150,23 @@ function isNotABootFailure(err: unknown): boolean {
   );
 }
 
+/** The text a failed boot is explained with: what the thrower chose, else the stderr of an exec
+ *  error, whose message is its whole command line, else the message. */
+function bootFailureText(err: unknown): string {
+  const { bootSummary, stderr, cmd } = (err ?? {}) as Record<string, unknown>;
+  if (typeof bootSummary === 'string') return bootSummary;
+  if (typeof stderr === 'string' && stderr.trim()) return stderr;
+  if (typeof cmd === 'string') return 'A command failed or timed out without saying why.';
+  return safeErrorMessage(err);
+}
+
 /** One line for the access panels, with no credential or host path in it. */
 function bootFailureReason(err: unknown): string {
-  // An exec error's message names its whole command line; its stderr says what went wrong.
-  const stderr = (err as { stderr?: unknown } | null)?.stderr;
-  const raw = typeof stderr === 'string' && stderr.trim() ? stderr : safeErrorMessage(err);
   // Colour codes go first: one touching a path or a credential would hide it from both filters.
-  const clean = scrubErrorPaths(redactCredentialText(stripAnsi(raw)));
+  const redacted = redactCredentialText(stripAnsi(bootFailureText(err)));
+  // A `file://` URL and a `:` in front of a path hide it from the scrubber.
+  const exposed = redacted.replace(/file:\/\//gi, '').replace(/:(?=\/(?!\/))/g, ': ');
+  const clean = scrubErrorPaths(exposed);
   const line = clean
     .split('\n')
     .map((l) => l.trim())

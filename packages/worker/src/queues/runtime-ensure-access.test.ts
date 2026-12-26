@@ -150,6 +150,40 @@ describe('an app that fails to boot', () => {
     expect(await reason(err)).toBe('docker: Error response from daemon: x [path]');
   });
 
+  it('takes the line the thrower chose over the message', async () => {
+    const err = Object.assign(new Error('ddev start failed: Network created\nlast line'), {
+      bootSummary: 'ddev start failed: web container exited',
+    });
+
+    expect(await reason(err)).toBe('ddev start failed: web container exited');
+  });
+
+  it('never shows the command line of an exec error that says nothing', async () => {
+    const err = Object.assign(new Error('Command failed: docker run -e A=b image'), {
+      cmd: 'docker run -e A=b image',
+      stderr: '',
+    });
+
+    expect(await reason(err)).toBe('A command failed or timed out without saying why.');
+  });
+
+  it.each([
+    [
+      'a mount spec',
+      'bad mount haive_repos:/var/lib/haive/repos/u/r',
+      'bad mount haive_repos: [path]',
+    ],
+    ['a file URL', 'at file:///var/lib/haive/repos/u/r/index.js', 'at [path]'],
+  ])('scrubs a path inside %s', async (_name, message, expected) => {
+    expect(await reason(new Error(message))).toBe(expected);
+  });
+
+  it('keeps a web address whole', async () => {
+    expect(await reason(new Error('cannot reach http://p.ddev.site:8080/health'))).toBe(
+      'cannot reach http://p.ddev.site:8080/health',
+    );
+  });
+
   it('keeps the message when stderr is only blank lines', async () => {
     const err = Object.assign(new Error('docker daemon not reachable'), { stderr: '\n \n' });
 

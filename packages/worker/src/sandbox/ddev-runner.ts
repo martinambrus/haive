@@ -26,6 +26,7 @@ import {
   imageRepo,
   logger,
   installLabel,
+  stripAnsi,
   taskHostPort,
   type TaskAccessEndpoint,
   type DdevRebuildRefusal,
@@ -2479,12 +2480,14 @@ async function ensureDdevStartedInner(
       // A failed start (including a lost exec or lock deadline) says nothing about the
       // nested store, so the runner and its live DB are kept. The message carries the
       // DDEV output, as the cold boot's does: the fix loop classifies on it.
-      throw new Error(
+      throw ddevStartError(
         await ddevFailureMessage(
           existing,
           `ddev start failed (runner ${existing.container} and its database kept; use Rebuild DDEV in the task action menu to rebuild from the last database snapshot, if one exists, losing every change made since)`,
           warm.output,
         ),
+        'ddev start failed, runner and database kept (Rebuild DDEV starts over)',
+        warm.output,
       );
     }
     case 'cold-boot':
@@ -2529,7 +2532,8 @@ async function ensureDdevStartedInner(
       scope.throwIfAborted();
     }
     if (start.exitCode !== 0) {
-      throw new Error(await ddevFailureMessage(handle, 'ddev start failed', start.output));
+      const message = await ddevFailureMessage(handle, 'ddev start failed', start.output);
+      throw ddevStartError(message, 'ddev start failed', start.output);
     }
     // The prior runner (and its nested DB) is gone — destroyed by the worker-boot
     // reaper, a daemon/host restart, or task time elapsed — so the freshly-started
@@ -2543,9 +2547,26 @@ async function ensureDdevStartedInner(
   }
 }
 
+/** A `ddev start` that returned non-zero. Its message starts with an arbitrary line of DDEV's
+ *  output tail, so the access panels show `bootSummary` instead: DDEV's last line, its cause. */
+function ddevStartError(message: string, summary: string, output: string): Error {
+  const last = stripAnsi(output)
+    .split(/[\r\n]+/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .at(-1);
+  return Object.assign(new Error(message), {
+    bootSummary: last ? `${summary}: ${last}` : summary,
+  });
+}
+
+/** `retryable`: the operation holding the lock finishes, so nothing has failed to boot. */
 function ddevLifecycleBusyError(): Error {
-  return new Error(
-    'An earlier DDEV operation is still running. The existing runner and database were kept; retry after it finishes.',
+  return Object.assign(
+    new Error(
+      'An earlier DDEV operation is still running. The existing runner and database were kept; retry after it finishes.',
+    ),
+    { retryable: true },
   );
 }
 
