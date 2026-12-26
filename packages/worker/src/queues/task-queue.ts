@@ -5510,7 +5510,19 @@ async function handleCleanupRepoResources(
         columns: { imageTag: true },
       });
       const imageTag = tpl?.imageTag ?? payload.envImageTags?.[envTemplateId];
-      if (imageTag) {
+      // A retry after a probe error reaches this loop again with the row already gone and only
+      // the captured tag left. A default tag is built from the template name, so a template
+      // built since may hold it now: its image is not ours to remove.
+      const reused =
+        imageTag &&
+        (await db.query.envTemplates.findFirst({
+          where: and(
+            eq(schema.envTemplates.imageTag, imageTag),
+            ne(schema.envTemplates.id, envTemplateId),
+          ),
+          columns: { id: true },
+        }));
+      if (imageTag && !reused) {
         const result = await defaultDockerRunner.remove(imageTag);
         if (!result.ok) {
           logger.warn(

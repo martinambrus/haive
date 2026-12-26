@@ -856,7 +856,7 @@ different or empty label), and the next ensure whose inspect succeeds decides. W
 is read, so a reworded message cannot turn a failure into "absent" (MEASURED on Docker 29.9.2 and
 29.9.3: an exact name prints its state, a missing or partial name prints nothing, all exit 0). An
 unknown answer leaves the runner, browser surcharge and editor session in place, as does an
-unreadable editor ownership label. If listing task editors fails, teardown still tries to remove
+unreadable editor ownership label; a repository editor's user-data volume is kept as well. If listing task editors fails, teardown still tries to remove
 owned task volumes unless PR wait is keeping them. Docker refuses removal while a container
 holds a volume. Task completion and cancellation log the error without retrying. Repository
 cleanup keeps its row and refunds the attempt for retry. `lastSeenAt`

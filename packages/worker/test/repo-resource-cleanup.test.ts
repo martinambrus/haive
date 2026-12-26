@@ -122,6 +122,18 @@ describe('repository resource cleanup', () => {
     expect(fake.rows(schema.envTemplates)).toHaveLength(0);
   });
 
+  it('keeps an image whose captured tag another template has taken since', async () => {
+    const fake = createFakeDb({ tasks: schema.tasks, envTemplates: schema.envTemplates });
+    fake.insert(schema.envTemplates, {
+      id: '00000000-0000-4000-8000-0000000000da',
+      imageTag: 'haive-env-shop:latest',
+    });
+    h.db = fake.db;
+    await cleanup({ envImageTags: { [TEMPLATE]: 'haive-env-shop:latest' } });
+    expect(h.removed).toEqual([]);
+    expect(fake.rows(schema.envTemplates)).toHaveLength(1);
+  });
+
   it('keeps a captured template that a task outside the repository still links', async () => {
     const fake = createFakeDb({ tasks: schema.tasks, envTemplates: schema.envTemplates });
     fake.insert(schema.envTemplates, { id: TEMPLATE, imageTag: 'haive-env:current' });
