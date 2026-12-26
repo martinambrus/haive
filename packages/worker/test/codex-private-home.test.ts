@@ -20,7 +20,11 @@ import {
   usesPrivateAuthCopy,
 } from '../src/sandbox/task-auth-volume.js';
 import { expandPrivateCopies } from '../src/sandbox/sandbox-runner.js';
-import { codexCredentialScript, mirrorCodexCredentials } from '../src/sandbox/codex-credentials.js';
+import {
+  codexCredentialScript,
+  mirrorCodexCredentials,
+  ensureCodexCredentials,
+} from '../src/sandbox/codex-credentials.js';
 import type { DockerRunner } from '../src/sandbox/docker-runner.js';
 
 const warnings = vi.hoisted(() => vi.fn());
@@ -367,4 +371,22 @@ it.each(['dangling', 'newer'])('E4 reseed replaces a %s link', (kind) => {
   expect(script('ensure', root).status).toBe(0);
   expect(lstatSync(join(root, '.haive-cred/auth.json')).isSymbolicLink()).toBe(false);
   expect(readFileSync(join(root, '.haive-cred/auth.json'), 'utf8')).toBe('credential');
+});
+it('E5 ensure logs bounded diagnostics before failing preparation', async () => {
+  warnings.mockClear();
+  const stderr = 'x'.repeat(700);
+  await expect(
+    ensureCodexCredentials('fixture-volume', {
+      run: vi.fn().mockResolvedValue({ exitCode: 125, stderr, timedOut: true }),
+    } as unknown as DockerRunner),
+  ).rejects.toThrow('preparation failed');
+  expect(warnings).toHaveBeenCalledWith(
+    expect.objectContaining({
+      volume: 'fixture-volume',
+      exitCode: 125,
+      stderr: stderr.slice(-500),
+      timedOut: true,
+    }),
+    'failed to prepare Codex credentials',
+  );
 });

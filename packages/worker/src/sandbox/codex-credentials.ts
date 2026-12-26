@@ -68,8 +68,18 @@ export async function ensureCodexCredentials(volume: string, runner: DockerRunne
     mounts: [{ source: volume, target: '/auth', readOnly: false }],
     timeoutMs: 30_000,
   });
-  if (result.exitCode !== 0 || result.timedOut)
+  if (result.exitCode !== 0 || result.timedOut) {
+    log.warn(
+      {
+        volume,
+        exitCode: result.exitCode,
+        stderr: result.stderr.slice(-500),
+        timedOut: result.timedOut,
+      },
+      'failed to prepare Codex credentials',
+    );
     throw new Error('Codex credential directory preparation failed');
+  }
 }
 
 export async function mirrorCodexCredentials(
