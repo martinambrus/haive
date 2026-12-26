@@ -525,9 +525,9 @@ function parseProbeErrors(raw: string | undefined): {
   return { consoleErrors: toList(obj?.consoleErrors), networkErrors: toList(obj?.networkErrors) };
 }
 
-/** The page 08a recorded, at the address DDEV serves it on now: the router's port moves with the
- *  browser access setting, so the recorded one can be stale. Only the router address `published`
- *  then moves; any other address the user typed stays, a service's own port included. */
+/** The page 08a recorded, at the address the runner serves it on now. The DDEV router's port
+ *  can move with the browser access setting, and the app runner's browser uses its internal port.
+ *  Only the address offered at setup moves. A different host or service port stays as typed. */
 function liveAppUrl(
   live: string | null,
   recorded: string | null | undefined,
@@ -539,9 +539,9 @@ function liveAppUrl(
     const then = new URL(recorded);
     const now = new URL(live);
     // The form's placeholder stands for the project too: no address was known when it was offered.
-    const atRouter =
-      (then.hostname === 'localhost' && then.port === '') ||
-      (!!published && then.origin === new URL(published).origin);
+    const atRouter = published
+      ? then.origin === new URL(published).origin
+      : then.origin === 'http://localhost';
     if (!atRouter) return recorded;
     const page = `${then.pathname}${then.search}${then.hash}`;
     // Joined to the origin as text: a path starting `//` resolved as a reference names another host.
@@ -865,6 +865,14 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         setupMode === 'interactive' || setupMode === 'direct' ? setupOut?.appUrl : null;
       directAccess = await resolveTaskDirectAccess(ctx.taskId);
       if (browserTesting && !skipBrowser) {
+        // The page comes from the browser session that produced it, the address from the
+        // runner as it serves now.
+        const recorded = typedUrl || pa?.appUrl;
+        // The address published then is the one the setup offered. With no setup step
+        // nobody could type an address, so the recorded one is it.
+        const published = browserSetup
+          ? (browserSetup.detect as BrowserRuntimeInfo | null)?.appUrl
+          : recorded;
         // Select the runtime the same way 08a does — by `.ddev` presence, not
         // the template's containerTool — so an add-DDEV task (template non-DDEV
         // but the implementation added `.ddev`) brings up the DDEV runner here
@@ -878,24 +886,6 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           // MCP surface can put it back (browser-restore-window.js). Restore BEFORE the
           // navigate below so the human's first paint is already the right size.
           await restoreRunnerBrowserWindow(ctx.taskId);
-          // The page comes from the browser session that produced it, the address from the
-          // runner as it serves now.
-          const browserRuntime = await loadPreviousStepOutput(
-            ctx.db,
-            ctx.taskId,
-            '08a-browser-verify',
-          );
-          const browserSetup = await loadPreviousStepOutput(
-            ctx.db,
-            ctx.taskId,
-            '08a-browser-setup',
-          );
-          const recorded = typedUrl || (browserRuntime?.output as Phase5aOutput | null)?.appUrl;
-          // The router address published then is the one the setup offered. With no setup step
-          // nobody could type an address, so the recorded one is it.
-          const published = browserSetup
-            ? (browserSetup.detect as BrowserRuntimeInfo | null)?.appUrl
-            : recorded;
           const appUrl =
             liveAppUrl(await ddevPrimaryUrl(handle), recorded, published) ?? 'http://localhost';
           // http, not https: this URL is opened in the runner's own Chromium, which keeps a
@@ -930,7 +920,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             await startAppBrowserDesktop(handle);
             // Same restore as the DDEV branch above, for the same reason.
             await restoreAppRunnerBrowserWindow(ctx.taskId);
-            const appUrl = typedUrl || boot.appUrl || `http://localhost:${boot.port ?? 3000}`;
+            const live = boot.appUrl || `http://localhost:${boot.port ?? 3000}`;
+            const appUrl = liveAppUrl(live, recorded, published) ?? live;
             liveBrowser = { available: true, appUrl };
             const nav = await appRunnerExec(
               handle,

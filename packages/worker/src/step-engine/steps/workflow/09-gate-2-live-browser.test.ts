@@ -209,7 +209,7 @@ describe('gate-2 live browser bring-up', () => {
   const recorded = (appUrl: string, offered: string | null | undefined) =>
     m.loadPreviousStepOutput.mockImplementation(
       async (_db: unknown, _task: unknown, id: string) => {
-        if (id === '08a-browser-verify') return { output: { appUrl } };
+        if (id === '08a-browser-verify') return { stepId: id, output: { appUrl } };
         return id === '08a-browser-setup' && offered !== undefined
           ? { detect: { appUrl: offered } }
           : null;
@@ -312,7 +312,8 @@ describe('gate-2 live browser bring-up', () => {
   const typed = (mode: string, appUrl: string, verified?: string) =>
     m.loadPreviousStepOutput.mockImplementation(
       async (_db: unknown, _task: unknown, id: string) => {
-        if (id === '08a-browser-verify') return verified ? { output: { appUrl: verified } } : null;
+        if (id === '08a-browser-verify')
+          return verified ? { stepId: id, output: { appUrl: verified } } : null;
         return id === '08a-browser-setup'
           ? { detect: { appUrl: 'https://app.ddev.site:51111' }, output: { mode, appUrl } }
           : null;
@@ -495,6 +496,42 @@ describe('gate-2 live browser on the app-runner', () => {
       expect.anything(),
     );
   });
+
+  it.each([
+    ['mcp', 'http://localhost:5173/admin', 'http://localhost:3000/orders?open=1#latest'],
+    ['interactive', 'http://localhost:5173/admin', 'http://localhost:5173/admin'],
+    ['interactive', 'http://localhost/admin', 'http://localhost/admin'],
+    ['direct', 'http://localhost:5173/admin', 'http://localhost:5173/admin'],
+  ])(
+    'opens the chosen page on the app runner in %s mode after %s was typed',
+    async (mode, appUrl, expected) => {
+      m.waitForPortInRunner.mockResolvedValue(true);
+      m.loadPreviousStepOutput.mockImplementation(
+        async (_db: unknown, _task: unknown, id: string) => {
+          if (id === '08a-browser-setup')
+            return {
+              detect: { appUrl: 'https://app.example:51111' },
+              output: { mode, appUrl },
+            };
+          if (id === '08a-browser-verify')
+            return {
+              stepId: id,
+              output: { appUrl: 'https://app.example:51111/orders?open=1#latest' },
+            };
+          return null;
+        },
+      );
+
+      const detected = await detect();
+
+      expect(detected.liveBrowser).toMatchObject({ available: true, appUrl: expected });
+      expect(m.appRunnerExec).toHaveBeenCalledWith(
+        APP,
+        `node /opt/browser/browser-probe-connect.js ${shellQuote(expected)}`,
+        expect.anything(),
+      );
+    },
+  );
 
   it('leaves an app that still answers alone', async () => {
     m.waitForPortInRunner.mockResolvedValue(true);
