@@ -6,6 +6,7 @@ export const MERGE_BLOCKER_LIMIT = 5;
 export function mergeBlockers(stderr: string, limit = MERGE_BLOCKER_LIMIT): string | null {
   const tracked: string[] = [];
   const untracked: string[] = [];
+  const lost: string[] = [];
   let list: string[] | undefined;
   let omitted = 0;
   for (const line of stderr.split(/\r?\n/)) {
@@ -17,8 +18,13 @@ export function mergeBlockers(stderr: string, limit = MERGE_BLOCKER_LIMIT): stri
       line === 'error: The following untracked working tree files would be overwritten by merge:'
     ) {
       list = untracked;
+    } else if (
+      line === 'error: Updating the following directories would lose untracked files in them:' ||
+      line === 'error: The following untracked working tree files would be removed by merge:'
+    ) {
+      list = lost;
     } else if (list && line.startsWith('\t') && line.length > 1) {
-      if (tracked.length + untracked.length < limit) list.push(line.slice(1));
+      if (tracked.length + untracked.length + lost.length < limit) list.push(line.slice(1));
       else omitted++;
     } else {
       list = undefined;
@@ -28,6 +34,7 @@ export function mergeBlockers(stderr: string, limit = MERGE_BLOCKER_LIMIT): stri
   if (tracked.length) parts.push(`the checkout has uncommitted changes (${tracked.join(', ')})`);
   if (untracked.length)
     parts.push(`an untracked file would be overwritten (${untracked.join(', ')})`);
+  if (lost.length) parts.push(`untracked files would be lost (${lost.join(', ')})`);
   if (omitted) parts.push(`and ${omitted} more path${omitted === 1 ? '' : 's'}`);
   return parts.join(', ') || null;
 }
