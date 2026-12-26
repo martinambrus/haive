@@ -326,7 +326,9 @@ deferred units wait on holders, and drive the continuation. A step reports its b
 - **Switch-off drain:** with the switch turned off, a park retires only its own revisit
   reservation, and only while that is unconsumed and unstarted (locked before the decision, in the
   order Stop and Retry use). A revisit already started finishes and its reply is ignored. Other runs
-  are untouched.
+  are untouched. A park still owed a landing hand-back (`landingMove`) runs that recovery first,
+  taking the root claim. While it cannot finish, the step stays held with no park banner (the view
+  needs the switch), until the recovery succeeds or the user retries or stops the task.
 - **Ending a parked step:** every writer that ends or resets a marked step supersedes its park in
   the same transaction (`supersedeClaimParks`): Stop and Cancel (api and worker), Resume's re-offer,
   Retry and rerun resets, the recovery reset and the abandoned-orphan requeue. The requeue passes
@@ -459,7 +461,8 @@ one `task.claim_new_overlap` event on each of the two tasks (`recordNewOverlaps`
 
 ## Rollback
 
-Switch the kill switch off to stop every read and write. Migrations `0259` (one table, one
+Switch the kill switch off to stop every read and write, except a pending landing hand-back
+(Switch-off drain above). Migrations `0259` (one table, one
 `repositories` column) and `0264` (three tables, two nullable columns) are additive and roll
 forward only ([Database migrations](migrations.md)). Reverting the releases, planning or park code leaves their rows in place;
 with the switch off no new park is written. A plan with a batch journal must finish or be replanned before the partial
