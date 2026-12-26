@@ -138,7 +138,7 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
         taskId: sibling,
         stepId: '01c1-restore-database',
         status: 'done',
-        output: { imported: siblingImported !== 'none' },
+        output: { imported: siblingImported === 'step' },
       });
     }
     vi.spyOn(ddevEnvStep, 'shouldRun').mockResolvedValue(true);

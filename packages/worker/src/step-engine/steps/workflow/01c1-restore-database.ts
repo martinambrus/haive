@@ -58,8 +58,8 @@ async function readUpload(ctx: StepContext, id: string, importedAt?: Date | null
     }
     // Refuse only on positive evidence that ANOTHER task imported it. Imports before T593 did
     // not stamp `importedAt`, so a task that consumed its own upload back then has none, and
-    // refusing on its absence alone would turn that task's Retry into this refusal. A Retry
-    // clears this task's own step output, so a sibling's surviving output cannot be our own.
+    // refusing on its absence alone would turn that task's Retry into this refusal. The sibling
+    // query excludes this task, so its own step output never counts as a sibling's.
     if (!importedAt && (await siblingImported(ctx, id)))
       throw new Error(
         'The uploaded database dump was already used by another task and is no longer stored. Upload it again and start a new task with it.',
