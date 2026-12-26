@@ -121,7 +121,8 @@ and an ensure does not replace it for a changed browser choice (for outdated mou
 **Rebuild DDEV**). Only that rebuild, which the user asks for, discards it.
 
 Before the removal, the worker records what boots each replacement (the Redis hash
-`haive:runtime-access:owed`) and keeps the record until the replacement runs or the task no longer
+`haive:runtime-access:owed`). A DDEV replacement is unfinished while its database is owed a restore.
+The worker keeps the record until the replacement finishes or the task no longer
 wants it. A run cut off by a restart, or one whose boot, restore or app relaunch failed, is taken up
 again from it, by the sweep if nothing else and at most every ten minutes, whether the old runner is
 gone, stopped or still there. It waits, like a first replacement, while anything uses the task's

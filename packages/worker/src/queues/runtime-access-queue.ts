@@ -12,6 +12,7 @@ import {
 } from '@haive/shared';
 import { getDb } from '../db.js';
 import { getBullRedis, getRedis } from '../redis.js';
+import { owedDatabaseRestore } from '../repo/database-restore.js';
 import { DATABASE_SAVE_STEP_ID } from '../repo/database-snapshots.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { resolveTaskDirectAccess } from '../sandbox/_browser-access.js';
@@ -430,6 +431,9 @@ export async function reconcileRunnerAccess(
         await ensureDdevWithProgress({ taskId, db }, plan.ddev.repoSubpath, {
           removalGuard: guard(mark),
         });
+        // Even a shared ensure can return a serving handle for an import after a failed restore.
+        // Keep the replacement recorded until its database has actually recovered.
+        if ((await owedDatabaseRestore(db, taskId)) !== undefined) return 'deferred';
       } else await retireDdevRunner(taskId, await ddevWorkspace(taskId), guard());
     }
     if (kept) return 'deferred';

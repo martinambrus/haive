@@ -29,6 +29,7 @@ const h = vi.hoisted(() => {
     cliStamp: undefined as string | undefined,
     /** The DDEV database is owed a restore and may hold later work. */
     unrestored: false,
+    restoreOwed: undefined as string | null | undefined,
     /** What happens while a replacement is under way, before its removal. */
     meanwhile: null as null | (() => unknown),
     /** The job's data writes, each with the app runner's bindings as they stood then. */
@@ -138,6 +139,12 @@ vi.mock('../db.js', () => ({
   getDb: () => ({
     query: {
       tasks: { findFirst: async () => h.state.task },
+      taskEvents: {
+        findFirst: async () =>
+          h.state.restoreOwed === undefined
+            ? undefined
+            : { payload: { restored: false, snapshot: h.state.restoreOwed } },
+      },
       taskSteps: {
         findFirst: async ({ where }: { where: SQL }) => {
           const { sql, params } = new PgDialect().sqlToQuery(where);
@@ -339,6 +346,7 @@ beforeEach(() => {
   h.state.stepStamp = undefined;
   h.state.cliStamp = undefined;
   h.state.unrestored = false;
+  h.state.restoreOwed = undefined;
   h.state.meanwhile = null;
   h.state.settled = true;
   h.state.boot = BOOT;
@@ -871,6 +879,25 @@ describe('a replacement that did not run', () => {
     await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
     expect(h.state.owed.size).toBe(0);
   });
+
+  it.each(['haive-access-task-0', null])(
+    'retries a serving replacement still owed a restore (%s)',
+    async (snapshot) => {
+      // The runner already has the right ports and zero tables. Ensure returns a handle
+      // for a possible import even when the restore failed.
+      ddevRunner(false);
+      h.state.owed.set(TASK, JSON.stringify(DDEV_PLAN));
+      h.state.restoreOwed = snapshot;
+
+      await expect(runRunnerAccessJob(TASK)).resolves.toBe('deferred');
+      expect(h.state.calls).toEqual([['ensureDdevWithProgress', TASK, SUBPATH]]);
+      expect(h.state.owed.get(TASK)).toBe(JSON.stringify(DDEV_PLAN));
+
+      h.state.restoreOwed = undefined;
+      await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
+      expect(h.state.owed.has(TASK)).toBe(false);
+    },
+  );
 
   it('keeps its record when the DDEV runner fails to boot', async () => {
     ddevRunner();
