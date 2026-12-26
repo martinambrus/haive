@@ -791,6 +791,9 @@ async function renameWithRestoreError(code: number, stderr: string) {
   expect(result.exitCode).toBe(code);
   expect(result.output).toContain('.ddev/db_snapshots/');
   expect(result.output).toContain('saved');
+  expect(result.output).toMatch(
+    /Retry restores only into an empty database.*Rebuild DDEV.*discard.*import a database/i,
+  );
   expect(h.owed).toBe('saved');
   expect(h.started).toBe(false);
   expect(h.settle).not.toHaveBeenCalled();
@@ -804,7 +807,6 @@ it('explains a rename restore failure with a scrubbed tail and keeps the snapsho
     `early output\n${'x'.repeat(1600)}\npassword=privateCredential\nCannot read /private/backup.sql\nDisk full`,
   );
   expect(output).toMatch(/restore.*failed.*42/i);
-  expect(output).toContain('Retry');
   expect(output).toContain('Disk full');
   expect(output).not.toMatch(/early output|privateCredential|\/private/);
 });

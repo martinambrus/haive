@@ -743,6 +743,9 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
 
       const retry = ddevReconcileStep.apply(ctx, {} as never);
       await expect(retry).rejects.toThrow(/restore is still owed.*\.ddev\/db_snapshots\/.*Retry/i);
+      await expect(retry).rejects.toThrow(
+        /Retry restores only into an empty database.*Rebuild DDEV.*discard.*import a database/i,
+      );
       if (snapshot) await expect(retry).rejects.toThrow(snapshot);
       expect(m.ensureDdevWithProgress).toHaveBeenCalledBefore(m.owedDatabaseRestore);
       expect(m.ddevRestart).not.toHaveBeenCalled();

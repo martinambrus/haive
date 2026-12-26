@@ -28,6 +28,7 @@ import {
   ddevFailureMessage,
 } from '../../../sandbox/ddev-runner.js';
 import { ensureDdevWithProgress, withDdevProgress } from './_app-runtime.js';
+import { DDEV_RESTORE_RETRY } from '../../../sandbox/ddev-restore-guidance.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 
 // Reconciles the per-task DDEV runtime with the post-implementation `.ddev/` inputs.
@@ -429,8 +430,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     if (owed !== undefined)
       throw new Error(
         'A database restore is still owed. ' +
-          `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'} and Retry the step. ` +
-          'Back up any later changes before using Rebuild DDEV, which discards them.',
+          `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'}. ` +
+          DDEV_RESTORE_RETRY,
       );
 
     // --- DB migration path (MySQL/MariaDB version or type change) ---

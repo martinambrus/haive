@@ -91,6 +91,7 @@ import {
   settleDatabaseRestore,
 } from '../repo/database-restore.js';
 import { buildMountArgs, type DockerVolumeMount } from './docker-runner.js';
+import { DDEV_RESTORE_RETRY } from './ddev-restore-guidance.js';
 import { runnerSubpathVerdict } from './app-runner.js';
 import {
   RUNNER_MOUNTS_LABEL,
@@ -2162,11 +2163,11 @@ export async function ddevSafeRename(
       );
       const reason =
         restore.exitCode === 75
-          ? 'Another DDEV operation is running. Wait for it to finish, then Retry the step.'
-          : `Database restore failed (exit ${restore.exitCode}). Fix the restore error and Retry the step.`;
+          ? 'Another DDEV operation is running. Wait for it to finish.'
+          : `Database restore failed (exit ${restore.exitCode}). Fix the restore error first.`;
       return {
         exitCode: restore.exitCode,
-        output: `${reason} Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/.${tail ? `\n${tail}` : ''}`,
+        output: `${reason} Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${DDEV_RESTORE_RETRY}${tail ? `\n${tail}` : ''}`,
       };
     }
     await settleDatabaseRestore(getDb(), opts.taskId);
