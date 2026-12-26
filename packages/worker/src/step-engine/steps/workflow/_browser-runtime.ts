@@ -57,7 +57,8 @@ export function liveAppUrl(
   if (!recorded) return live;
   // The setup field is free text: a bare path names a page on the live app. Joined as text, and
   // never for `//`, which a URL parser reads as another host.
-  if (recorded.startsWith('/') && !recorded.startsWith('//')) {
+  const barePath = (value: string) => value.startsWith('/') && !value.startsWith('//');
+  if (barePath(recorded)) {
     try {
       return new URL(`${new URL(live).origin}${recorded}`).href;
     } catch {
@@ -76,8 +77,9 @@ export function liveAppUrl(
         (mode === 'ddev'
           ? url.hostname === 'localhost' && url.port === ''
           : !offered && url.origin === 'http://localhost');
-      if (!atRouter(then) && !(setup.selected && atRouter(new URL(setup.selected))))
-        return recorded;
+      // A typed bare path is on the router by definition, so the page it resolved to moves too.
+      const selectedAtRouter = (sel: string) => barePath(sel) || atRouter(new URL(sel));
+      if (!atRouter(then) && !(setup.selected && selectedAtRouter(setup.selected))) return recorded;
     }
     const page = `${then.pathname}${then.search}${then.hash}`;
     // Joined to the origin as text: a path starting `//` resolved as a reference names another host.
