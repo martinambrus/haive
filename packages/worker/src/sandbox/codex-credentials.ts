@@ -487,6 +487,7 @@ done
     })
     .catch((err) => {
       if (err instanceof CodexLoginBusyError) throw err;
+      log.warn({ err, volume: scope.volume }, 'Failed to list pending Codex publications');
       return null;
     });
   scope.signal?.throwIfAborted();
@@ -550,21 +551,25 @@ done
       reason = 'verification refused';
     }
     // Leave the refused bytes on the task. Only the permanent marker goes.
-    const cleared = await runner.run({
-      ...helper,
-      guardCreate: scope.guard?.(undefined, scope.signal),
-      mounts: [{ source: scope.volume, target: '/auth', readOnly: false }],
-      cmd: [
-        'sh',
-        '-c',
-        lockCredentials('/auth', scope, true) + 'rm -f -- "$login"/' + shellQuote(name),
-      ],
-    });
-    if (cleared.exitCode === CODEX_LOGIN_BUSY) {
+    try {
+      const cleared = await runner.run({
+        ...helper,
+        guardCreate: scope.guard?.(undefined, scope.signal),
+        mounts: [{ source: scope.volume, target: '/auth', readOnly: false }],
+        cmd: [
+          'sh',
+          '-c',
+          lockCredentials('/auth', scope, true) + 'rm -f -- "$login"/' + shellQuote(name),
+        ],
+      });
+      checkCredentialResult(cleared);
+    } catch (err) {
+      scope.signal?.throwIfAborted();
+      if (!(err instanceof CodexLoginBusyError))
+        log.warn({ taskId, invocationId: id, err }, 'Codex marker removal failed; marker kept');
       busy = true;
       continue;
     }
-    checkCredentialResult(cleared);
     if (reason === 'volume gone')
       log.warn({ taskId, invocationId: id }, 'Codex task volume gone before publication');
     else log.error({ taskId, reason }, 'Cleared unpublished Codex login marker');

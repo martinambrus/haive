@@ -946,3 +946,44 @@ it.each(['run', 'refresh'])('T994.9 publishes after Stop during %s', async (phas
   expect(f.acquire.mock.calls.at(-1)?.[3]).not.toBe(controller.signal);
   expect(f.calls.at(-1)?.signal).toBe(f.acquire.mock.calls.at(-1)?.[3]);
 });
+
+it.each(['exit', 'throw'])(
+  'T994.11 defers a failed clear (%s) after draining later markers',
+  async (failure) => {
+    const f = guarded(),
+      good = f.task(),
+      next = f.task();
+    const ids = [randomUUID(), randomUUID()].sort();
+    const gone = `.haive-codex-run-${ids[0]}-owed-${randomUUID()}-1`;
+    writeFileSync(join(f.login, gone), '');
+    writeFileSync(join(f.login, `.haive-codex-run-${ids[1]}-owed-${good.taskId}-1`), '');
+    good.rotate();
+    const run = next.docker.run;
+    vi.spyOn(next.docker, 'run').mockImplementation(async (opts) => {
+      if (!opts.cmd[2]?.includes(gone)) return run(opts);
+      if (failure === 'throw') throw new Error('docker failed');
+      return { exitCode: 1, timedOut: false, stdout: '', stderr: 'disk error', durationMs: 0 };
+    });
+    logged.warn.mockClear();
+    const mount = next.mounts[0]!;
+    expect(
+      await credentials.codexLoginWait(mount.source, 900000, next.docker, mount.codexLogin),
+    ).toBe('checking');
+    expect(f.markers()).toEqual([gone]);
+    expect(f.rotated()).toBe(true);
+    expect(logged.warn).toHaveBeenCalled();
+  },
+);
+
+it('T994.12 records the cause when listing markers throws', async () => {
+  const f = guarded(),
+    a = f.task();
+  const err = new Error('docker unavailable');
+  vi.spyOn(a.docker, 'run').mockRejectedValueOnce(err);
+  logged.warn.mockClear();
+  const mount = a.mounts[0]!;
+  expect(await credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin)).toBe(
+    false,
+  );
+  expect(logged.warn).toHaveBeenCalledWith(expect.objectContaining({ err }), expect.any(String));
+});
