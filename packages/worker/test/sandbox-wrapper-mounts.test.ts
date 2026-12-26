@@ -474,7 +474,7 @@ describe('Codex credential teardown', () => {
       volumeExists: async () => true,
       run: async (opts: DockerRunOpts) => {
         calls.push(opts);
-        if (calls.length === 1 && fail) throw new Error('spawn failed');
+        if (opts.user === 'node' && fail) throw new Error('spawn failed');
         return ran;
       },
     } as unknown as DockerRunner;
@@ -485,9 +485,20 @@ describe('Codex credential teardown', () => {
     );
     if (fail) await expect(result).rejects.toThrow('spawn failed');
     else await expect(result).resolves.toMatchObject({ exitCode: 0 });
-    expect(calls).toHaveLength(2);
-    expect(calls[1]?.cmd[2]).toContain('.auth-mirror-XXXXXX');
-    expect(calls[1]?.mounts?.[0]?.source).toBe(
+    expect(calls).toHaveLength(3);
+    expect(calls[0]?.image).toBe('test-image');
+    expect(calls[0]?.cmd[2]).toContain('flock -x 9');
+    expect(calls[0]?.cmd[2]).toContain('mcp');
+    expect(calls[0]?.mounts).toEqual([
+      {
+        source: resolveTaskAuthMounts('codex', 'task-teardown')[0]?.source,
+        target: '/auth',
+        readOnly: false,
+      },
+    ]);
+    expect(calls[1]?.user).toBe('node');
+    expect(calls[2]?.cmd[2]).toContain('.auth-mirror-XXXXXX');
+    expect(calls[2]?.mounts?.[0]?.source).toBe(
       resolveTaskAuthMounts('codex', 'task-teardown')[0]?.source,
     );
   });
@@ -503,5 +514,5 @@ it('finally never recreates a removed Codex task volume', async () => {
     resolveTaskAuthMounts('codex', 'removed-fixture'),
   );
   expect(docker.volumeExists).toHaveBeenCalled();
-  expect(calls).toHaveBeenCalledTimes(1);
+  expect(calls).toHaveBeenCalledTimes(2);
 });

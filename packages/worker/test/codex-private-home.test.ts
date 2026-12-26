@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import {
   mkdtempSync,
   writeFileSync,
@@ -11,6 +11,7 @@ import {
   rmSync,
   readdirSync,
 } from 'node:fs';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -19,13 +20,14 @@ import {
   resolveTaskAuthMounts,
   usesPrivateAuthCopy,
 } from '../src/sandbox/task-auth-volume.js';
-import { expandPrivateCopies } from '../src/sandbox/sandbox-runner.js';
+import { expandPrivateCopies, runInSandbox } from '../src/sandbox/sandbox-runner.js';
 import {
+  CODEX_RESEED_FAILED,
   codexCredentialScript,
   mirrorCodexCredentials,
   ensureCodexCredentials,
 } from '../src/sandbox/codex-credentials.js';
-import type { DockerRunner } from '../src/sandbox/docker-runner.js';
+import type { DockerRunner, DockerRunOpts } from '../src/sandbox/docker-runner.js';
 
 const warnings = vi.hoisted(() => vi.fn());
 vi.mock('@haive/shared', async (original) => {
@@ -263,10 +265,12 @@ describe('Codex agent home', () => {
       { volumeExists: async () => true, run } as unknown as DockerRunner,
     );
     expect(run.mock.calls[0]![0].cmd[2]).toContain('.auth-mirror-XXXXXX');
-    const command = run.mock.calls[1]![0].cmd[2] as string;
-    expect(command).toContain("'mcp' 'add'");
-    expect(run).toHaveBeenCalledTimes(3);
-    expect(run.mock.calls[2]![0].cmd[2]).toContain('.auth-seed-XXXXXX');
+    const command = run.mock.calls[0]![0].cmd[2] as string;
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(command.match(/flock -x 9/g)).toHaveLength(1);
+    expect(command.indexOf('flock -x 9')).toBeLessThan(command.indexOf('.auth-mirror-XXXXXX'));
+    expect(command.indexOf("'mcp' 'add'")).toBeGreaterThan(command.indexOf('.auth-mirror-XXXXXX'));
+    expect(command.indexOf('.auth-seed-XXXXXX')).toBeGreaterThan(command.indexOf("'mcp' 'add'"));
   });
   it('mirror failures only warn', async () => {
     const runner = {
@@ -281,33 +285,6 @@ describe('Codex agent home', () => {
   });
 });
 
-it('MCP reseed failures prevent preparation even after a failed add', async () => {
-  const run = vi
-    .fn()
-    .mockResolvedValueOnce({ exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false })
-    .mockResolvedValueOnce({
-      exitCode: 1,
-      stdout: '',
-      stderr: 'add failed',
-      durationMs: 0,
-      timedOut: false,
-    })
-    .mockResolvedValueOnce({
-      exitCode: 91,
-      stdout: '',
-      stderr: 'seed failed',
-      durationMs: 0,
-      timedOut: false,
-    });
-  await expect(
-    mergeCliMcpIntoTaskVolume('failed-order-fixture', 'codex', 'test-image', [], {
-      volumeExists: async () => true,
-      run,
-    } as unknown as DockerRunner),
-  ).rejects.toThrow('credential directory preparation failed');
-  expect(run.mock.calls[1]![0].cmd[2]).toContain('mcp remove');
-  expect(run.mock.calls[2]![0].cmd[2]).toContain('.auth-seed-XXXXXX');
-});
 it('structural mirror refusal is distinct from a transient failure', async () => {
   warnings.mockClear();
   const run = vi.fn().mockResolvedValue({
@@ -326,29 +303,6 @@ it('structural mirror refusal is distinct from a transient failure', async () =>
   );
 });
 
-it('E1 mirror carries a newer shared token before the MCP helper reads root', async () => {
-  const root = fixture();
-  mkdirSync(join(root, '.haive-cred'));
-  writeFileSync(join(root, 'auth.json'), 'old');
-  utimesSync(join(root, 'auth.json'), 100, 100);
-  writeFileSync(join(root, '.haive-cred/auth.json'), 'new');
-  utimesSync(join(root, '.haive-cred/auth.json'), 200, 200);
-  const run = vi.fn(async (opts) => {
-    if (opts.cmd[2].includes('mcp remove')) {
-      expect(readFileSync(join(root, 'auth.json'), 'utf8')).toBe('new');
-    } else {
-      expect(
-        script(opts.cmd[2].includes('tmp=$(mktemp "$root/.auth-seed-') ? 'ensure' : 'mirror', root)
-          .status,
-      ).toBe(0);
-    }
-    return { exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false };
-  });
-  await mergeCliMcpIntoTaskVolume('E1-newer', 'codex', 'test-image', [], {
-    volumeExists: async () => true,
-    run,
-  } as unknown as DockerRunner);
-});
 it('E1 failed mirror prevents any MCP command', async () => {
   const run = vi
     .fn()
@@ -480,15 +434,236 @@ it('N6 merges the same surface again after a clear reseed fails', async () => {
   const runner = { volumeExists: async () => true, run } as unknown as DockerRunner;
   const servers = [{ name: 'fixture', command: 'node', args: [] }];
   await mergeCliMcpIntoTaskVolume('n6-reseed', 'codex', 'test-image', servers, runner);
-  run
-    .mockResolvedValueOnce(ok)
-    .mockResolvedValueOnce(ok)
-    .mockResolvedValueOnce({ ...ok, exitCode: 91 });
+  run.mockResolvedValueOnce({ ...ok, exitCode: CODEX_RESEED_FAILED });
   await expect(
     mergeCliMcpIntoTaskVolume('n6-reseed', 'codex', 'test-image', [], runner),
   ).rejects.toThrow('credential directory preparation failed');
   const before = run.mock.calls.length;
   await mergeCliMcpIntoTaskVolume('n6-reseed', 'codex', 'test-image', servers, runner);
-  expect(run.mock.calls.length).toBe(before + 3);
-  expect(run.mock.calls[before + 1]![0].cmd[2]).toContain("'mcp' 'add'");
+  expect(run.mock.calls.length).toBe(before + 1);
+  expect(run.mock.calls[before]![0].cmd[2]).toContain("'mcp' 'add'");
+});
+
+const now = Math.floor(Date.now() / 1000);
+function login(seconds?: number) {
+  const part = () => randomBytes(24).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ exp: now + (seconds ?? 0) })).toString('base64url');
+  return JSON.stringify({
+    tokens: {
+      ['access' + '_token']: seconds === undefined ? part() : [part(), payload, part()].join('.'),
+      ['refresh' + '_token']: part(),
+    },
+    last_refresh: new Date(0).toISOString(),
+  });
+}
+
+// Run the helper exactly as sent to Docker, replacing the mount and the CLI only.
+// The stub probes the flock independently and writes through the same link as Codex.
+function dispatchFixture(initial?: string, behavior = 'rotate') {
+  const root = fixture();
+  const shared = join(root, '.haive-cred/auth.json');
+  const mirrored = join(root, 'auth.json');
+  const fresh = login(3600);
+  const atStart: boolean[] = [];
+  mkdirSync(join(root, '.haive-cred'));
+  if (initial) writeFileSync(shared, initial);
+  writeFileSync(join(root, 'fresh'), fresh);
+  writeFileSync(join(root, 'calls'), '');
+  writeFileSync(join(root, 'bin/runuser'), '#!/bin/sh\nshift 3\nexec "$@"\n', { mode: 0o755 });
+  writeFileSync(
+    join(root, 'bin/codex'),
+    `#!/bin/sh
+set -eu
+flock -n "$ROOT/.auth-mirror.lock" true && exit 80
+echo "$1 $2" >> "$ROOT/calls"
+case "$2" in
+  list)
+    test -L "$CODEX_HOME/auth.json"
+    test "$CODEX_HOME/auth.json" -ef "$ROOT/.haive-cred/auth.json"
+    cat "$ROOT/fresh" >&2
+    case "$BEHAVIOR" in
+      fail) exit 7;;
+      unchanged) exit 0;;
+      rotate) cat "$ROOT/fresh" > "$CODEX_HOME/auth.json";;
+    esac;;
+  add)
+    cmp -s "$ROOT/auth.json" "$ROOT/.haive-cred/auth.json"
+    cat "$ROOT/fresh" > "$ROOT/auth.json"
+    exit 1;;
+  *) exit 81;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(root, 'clock.cjs'),
+    `
+let time = ${now}000;
+Date.now = () => time;
+global.setTimeout = (cb, ms) => {
+  require('node:fs').appendFileSync(process.env.ROOT+'/calls','wait '+ms+'\\n');
+  time += ms;
+  queueMicrotask(cb);
+};
+`,
+  );
+  // Match the agent uid even in a root-run worker test container.
+  if (process.getuid?.() === 0)
+    expect(spawnSync('chown', ['-R', '1000:1000', root]).status).toBe(0);
+  let starts = 0;
+  let checks = 0;
+  const docker = {
+    volumeExists: async () => true,
+    async run(opts: DockerRunOpts) {
+      const ok = { exitCode: 0, timedOut: false, stdout: '', stderr: '', durationMs: 0 };
+      if (opts.user === 'node') {
+        starts++;
+        if (initial && behavior === 'rotate')
+          atStart.push(
+            readFileSync(shared, 'utf8') === fresh && readFileSync(mirrored, 'utf8') === fresh,
+          );
+        return ok;
+      }
+      const target = opts.mounts![0]!.target;
+      if (opts.image === 'test-image' && target === '/auth') {
+        checks++;
+        expect(opts.timeoutMs).toBeGreaterThanOrEqual(300_000);
+        if (behavior === 'timeout') return { ...ok, timedOut: true };
+      }
+      const body =
+        target === '/auth'
+          ? opts.cmd[2]!.replace("root='/auth'", "root='" + root + "'")
+          : opts.cmd[2]!.replaceAll(target, root);
+      return promisify(execFile)('sh', ['-c', body], {
+        timeout: 5000,
+        env: {
+          PATH: `${root}/bin:${process.env.PATH}`,
+          ROOT: root,
+          BEHAVIOR: behavior,
+          TMPDIR: root,
+          NODE_OPTIONS: '--require=' + join(root, 'clock.cjs'),
+        },
+      })
+        .then(
+          ({ stdout, stderr }) => ({ ...ok, stdout, stderr }),
+          (err) => ({ ...ok, exitCode: err.code, stdout: err.stdout, stderr: err.stderr }),
+        )
+        .then((result) => {
+          expect(result.stdout).toBe('');
+          if (target === '/auth') expect(result.stderr).toBe('');
+          return result;
+        });
+    },
+  } as unknown as DockerRunner;
+  const dispatch = (cli: 'codex' | 'gemini' = 'codex') =>
+    runInSandbox(
+      { command: cli, args: [] },
+      { image: 'test-image', docker, extraMounts: resolveTaskAuthMounts(cli, 't984') },
+    );
+  return {
+    root,
+    atStart,
+    shared,
+    mirrored,
+    fresh,
+    docker,
+    dispatch,
+    counts: () => ({ starts, checks, calls: readFileSync(join(root, 'calls'), 'utf8') }),
+  };
+}
+
+describe('T984 pre-start refresh', () => {
+  it('serializes two due dispatches and mirrors the rotation before either agent starts', async () => {
+    const f = dispatchFixture(login(60));
+    await Promise.all([f.dispatch(), f.dispatch()]);
+    expect(f.counts()).toEqual({ starts: 2, checks: 2, calls: 'mcp list\n' });
+    expect(f.atStart).toEqual([true, true]);
+    expect(lstatSync(f.mirrored).mtimeMs).toBe(lstatSync(f.shared).mtimeMs);
+  });
+  it('waits only to the 60 second threshold inside five minutes', async () => {
+    const f = dispatchFixture(login(300));
+    await f.dispatch();
+    expect(f.counts()).toEqual({ starts: 1, checks: 1, calls: 'wait 240000\nmcp list\n' });
+  });
+  it.each(['unchanged', 'fail', 'timeout'])(
+    'blocks launch on %s for an expired login',
+    async (behavior) => {
+      const f = dispatchFixture(login(-60), behavior);
+      await expect(f.dispatch()).rejects.toThrow('Codex credential refresh failed');
+      expect(f.counts()).toEqual({
+        starts: 0,
+        checks: 1,
+        calls: behavior === 'timeout' ? '' : 'mcp list\n',
+      });
+    },
+  );
+  it('skips missing, opaque and fresh logins regardless of last_refresh', async () => {
+    for (const initial of [undefined, login(), login(301)]) {
+      const f = dispatchFixture(initial);
+      await f.dispatch();
+      expect(f.counts()).toEqual({ starts: 1, checks: 1, calls: '' });
+      if (initial) expect(readFileSync(f.shared, 'utf8') === initial).toBe(true);
+    }
+  });
+  it.each(['auth.json', 'auth.lock'])('refuses a planted %s link before rotating', async (file) => {
+    const f = dispatchFixture(file === 'auth.lock' ? login(-60) : undefined);
+    writeFileSync(f.mirrored, login(-60));
+    symlinkSync(f.mirrored, f.shared.replace('auth.json', file));
+    await expect(f.dispatch()).rejects.toThrow('Codex credential refresh failed');
+    expect(f.counts().calls).toBe('');
+    expect(f.counts().starts).toBe(0);
+  });
+  it('does nothing for another CLI', async () => {
+    const f = dispatchFixture(login(-60));
+    await f.dispatch('gemini');
+    expect(f.counts()).toEqual({ starts: 1, checks: 0, calls: '' });
+  });
+  it.each(['mirror', 'reseed'])(
+    'blocks preparation when the MCP %s copy exits 1',
+    async (phase) => {
+      const f = dispatchFixture(login(600));
+      utimesSync(f.shared, 200, 200);
+      writeFileSync(
+        join(f.root, 'bin/cp'),
+        `#!/bin/sh
+case "$1" in
+  ${phase === 'mirror' ? '-a' : '-p'}) exit 1;;
+esac
+exec /bin/cp "$@"
+`,
+        { mode: 0o755 },
+      );
+      await expect(
+        mergeCliMcpIntoTaskVolume(
+          't984-failed-' + phase,
+          'codex',
+          'test-image',
+          [{ name: 'fixture', command: 'node', args: [] }],
+          f.docker,
+        ),
+      ).rejects.toThrow(
+        phase === 'mirror' ? 'credential mirror failed' : 'credential directory preparation failed',
+      );
+      expect(f.counts().calls).toBe(phase === 'mirror' ? '' : 'mcp add\n');
+    },
+  );
+  it('mirrors before MCP and reseeds even a failed add in the same locked shell', async () => {
+    const f = dispatchFixture(login(600));
+    writeFileSync(f.mirrored, login(-60));
+    utimesSync(f.mirrored, 100, 100);
+    utimesSync(f.shared, 200, 200);
+    const diagnostics = { failedNames: [] as readonly string[] };
+    const merged = await mergeCliMcpIntoTaskVolume(
+      't984-mcp',
+      'codex',
+      'test-image',
+      [{ name: 'fixture', command: 'node', args: [] }],
+      f.docker,
+      diagnostics,
+    );
+    expect(merged).toBe(false);
+    expect(diagnostics.failedNames).toEqual(['fixture']);
+    expect(f.counts().calls).toBe('mcp add\n');
+    expect(readFileSync(f.shared, 'utf8') === f.fresh).toBe(true);
+  });
 });

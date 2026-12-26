@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { configService } from '@haive/shared';
-import { codexCredentialScript } from '../src/sandbox/codex-credentials.js';
 import { resolveMcpExtraFiles } from '../src/queues/cli-exec/resolvers.js';
 import { CUSTOM_MCP_TOKEN_PATH } from '../src/sandbox/custom-mcp-server.js';
 import { clearTaskAuthPreparationState } from '../src/sandbox/task-auth-volume.js';
@@ -15,8 +14,7 @@ vi.mock('../src/lsp/configured-lsp.js', () => ({ hasReadyLspBridge: async () => 
 
 const helper = vi.hoisted(() => ({
   exitCode: 0,
-  runs: 0,
-  order: [] as Array<'mirror' | 'ensure' | 'mcp'>,
+  commands: [] as string[],
   script: null as null | ((opts: DockerRunOpts) => DockerRunResult),
 }));
 vi.mock('../src/sandbox/docker-runner.js', async (importOriginal) => {
@@ -28,15 +26,7 @@ vi.mock('../src/sandbox/docker-runner.js', async (importOriginal) => {
       volumeExists: async () => true,
       inspect: async () => ({ exists: false, imageId: null }),
       run: async (opts: DockerRunOpts) => {
-        // Credential helpers use /auth; only MCP preparation counts as an MCP run.
-        if (opts.mounts?.some((mount) => mount.target === '/auth')) {
-          const mode = opts.cmd[2] === codexCredentialScript('mirror') ? 'mirror' : 'ensure';
-          expect(opts.cmd[2]).toBe(codexCredentialScript(mode));
-          helper.order.push(mode);
-          return { exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false };
-        }
-        helper.order.push('mcp');
-        helper.runs += 1;
+        helper.commands.push(opts.cmd[2]!);
         return (
           helper.script?.(opts) ?? {
             exitCode: helper.exitCode,
@@ -113,8 +103,7 @@ beforeEach(() => {
   process.env.CONFIG_ENCRYPTION_KEY = 'custom-mcp-config-write-test-secret';
   delete process.env.RAG_API_INTERNAL_URL;
   helper.exitCode = 0;
-  helper.runs = 0;
-  helper.order = [];
+  helper.commands = [];
   helper.script = null;
   clearTaskAuthPreparationState(TASK);
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
@@ -137,22 +126,26 @@ describe.each(['codex', 'gemini'] as const)(
       helper.exitCode = 0;
       const { files } = await resolve(provider, { ...run, invocationId: 'inv-2' });
       expect(files.map((f) => f.containerPath)).toContain(CUSTOM_MCP_TOKEN_PATH);
-      expect(helper.runs).toBe(2);
+      expect(helper.commands).toHaveLength(2);
     });
 
     it('goes on, without a second helper run, when the configuration is already in place', async () => {
       await resolve(provider, run);
       const { files } = await resolve(provider, { ...run, invocationId: 'inv-2' });
       expect(files.map((f) => f.containerPath)).toContain(CUSTOM_MCP_TOKEN_PATH);
-      expect(helper.runs).toBe(1);
-      expect(helper.order).toEqual(provider === 'codex' ? ['mirror', 'mcp', 'ensure'] : ['mcp']);
+      expect(helper.commands).toHaveLength(1);
+      if (provider === 'codex') {
+        expect(helper.commands[0]).toMatch(
+          /flock -x 9.*auth-mirror-XXXXXX.*'mcp' 'add'.*auth-seed-XXXXXX/s,
+        );
+      }
     });
 
     it('lets a run that names no tools go on when the helper fails', async () => {
       helper.exitCode = 1;
       const { files } = await resolve(provider);
       expect(files.map((f) => f.containerPath)).not.toContain(CUSTOM_MCP_TOKEN_PATH);
-      expect(helper.runs).toBe(1);
+      expect(helper.commands).toHaveLength(1);
     });
   },
 );
