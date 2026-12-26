@@ -294,6 +294,33 @@ it('an Open Mailpit answer that arrives after a new connection shows nothing', a
   expect(texts()).not.toContain('The app failed to start: web exited');
 });
 
+it('an Open Mailpit answer that arrives after the browser was hidden shows nothing', async () => {
+  let answer!: (value: unknown) => void;
+  h.post.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  await openMailpit();
+
+  await toggleBrowser();
+  answer({ ok: false, unavailable: 'boot-failed', reason: 'web exited' });
+  await vi.advanceTimersByTimeAsync(0);
+  draw();
+
+  expect(texts()).not.toContain('The app failed to start: web exited');
+});
+
+it('an Open Mailpit error that arrives after a new connection shows nothing', async () => {
+  let fail!: (reason: unknown) => void;
+  h.post.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+  await openMailpit();
+
+  await dropAndWait(1006);
+  h.rfbs.at(-1)!.dispatchEvent(new Event('connect'));
+  fail(Object.assign(new Error('gone'), { status: 500 }));
+  await vi.advanceTimersByTimeAsync(0);
+  draw();
+
+  expect(texts()).not.toContain('Could not open Mailpit');
+});
+
 it('a new connection drops what an earlier Open Mailpit found', async () => {
   h.post.mockResolvedValue({ ok: false, unavailable: 'boot-failed', reason: 'web exited' });
   await openMailpit();
