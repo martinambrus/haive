@@ -1,275 +1,19 @@
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
-import { eq, sql, type SQL } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
-import { afterEach, expect, it, vi } from 'vitest';
-import { acquireRootClaim, schema, type Database } from '@haive/database';
-import { createFakeDb } from '@haive/database/testing';
-import { configService } from '@haive/shared';
+import { eq } from 'drizzle-orm';
+import { expect, it, vi } from 'vitest';
+import { acquireRootClaim, schema } from '@haive/database';
 import { applyPlanPatch } from '@haive/shared/plan';
 import { writePlanMirror } from '../src/plan/mirror.js';
 import * as metadata from '../src/project-state/kept-metadata.js';
 import * as projections from '../src/project-state/set-aside.js';
 import { LANDING_FETCH_TIMEOUT_MS } from '../src/step-engine/base-sync.js';
 import { LANDING_FETCH_INTERVAL_MS } from '../src/step-engine/claim-landing-sync.js';
-import { advanceClaimContinuation } from '../src/step-engine/task-claim-continuation.js';
-import type { StepContext } from '../src/step-engine/step-definition.js';
-import type { AdvanceStepParams } from '../src/step-engine/step-runner.js';
 import * as gitPush from '../src/repo/git-push.js';
 import * as gitExec from '../src/repo/git-exec.js';
 import * as refresh from '../src/repo/refresh.js';
-import { fixtureBase, httpOrigin } from './support/git-http.js';
-import { gitTemplate } from './support/git-template.js';
-
-const exec = promisify(execFile);
-async function git(cwd: string, ...args: string[]) {
-  return (
-    await exec(
-      'git',
-      [
-        '-c',
-        'maintenance.auto=false',
-        '-c',
-        'user.name=Fixture',
-        '-c',
-        'user.email=test@haive.local',
-        ...args,
-      ],
-      { cwd },
-    )
-  ).stdout.trim();
-}
-const template = gitTemplate(async (root) => {
-  const local = path.join(root, 'local');
-  const bare = path.join(root, 'bare');
-  await git(root, 'init', '-b', 'main', local);
-  await writeFile(path.join(local, '.git/info/exclude'), '/.haive/worktrees/\n');
-  await writeFile(path.join(local, 'file'), 'original');
-  await git(local, 'add', 'file');
-  await git(local, 'commit', '-m', 'base');
-  const base = await git(local, 'rev-parse', 'HEAD');
-  await git(root, 'clone', '--bare', local, bare);
-  const seed = path.join(root, 'seed');
-  await git(root, 'clone', bare, seed);
-  await writeFile(path.join(seed, 'file'), 'landed');
-  await git(seed, 'commit', '-am', 'forge merge');
-  const landed = await git(seed, 'rev-parse', 'HEAD');
-  await git(seed, 'commit', '--allow-empty', '-m', 'later');
-  await git(seed, 'push', 'origin', 'main');
-  return { base, landed, tip: await git(seed, 'rev-parse', 'HEAD') };
-}, fixtureBase);
-
-afterEach(() => vi.restoreAllMocks());
-
-async function fixture() {
-  const { dir, data } = await template.copy();
-  const repoPath = path.join(dir, 'local');
-  const workspacePath = path.join(repoPath, '.haive/worktrees/waiter');
-  const remoteUrl = httpOrigin(path.join(dir, 'bare'));
-  await git(repoPath, 'remote', 'add', 'origin', remoteUrl);
-  await git(repoPath, 'worktree', 'add', '-b', 'waiter', workspacePath);
-  const repositoryId = randomUUID(),
-    userId = randomUUID(),
-    taskId = randomUUID(),
-    taskStepId = randomUUID();
-  const parkId = randomUUID(),
-    planningGeneration = randomUUID(),
-    holderTaskId = randomUUID();
-  const claimedAt = '2026-12-26 12:00:00.000001';
-  const unit = {
-    kind: 'single' as const,
-    key: 'spec',
-    description: 'waiter',
-    estimatedFiles: ['file'],
-  };
-  const fake = createFakeDb({
-    repositories: schema.repositories,
-    users: schema.users,
-    tasks: schema.tasks,
-    taskSteps: schema.taskSteps,
-    taskClaimParks: schema.taskClaimParks,
-    taskClaimReleases: schema.taskClaimReleases,
-    taskClaimDependencies: schema.taskClaimDependencies,
-    mergeDirClaims: schema.mergeDirClaims,
-    planNodes: schema.planNodes,
-    planNodeEdges: schema.planNodeEdges,
-    planNodeCodeLinks: schema.planNodeCodeLinks,
-    planMirrorState: schema.planMirrorState,
-    projectStateOutbox: schema.projectStateOutbox,
-    projectStateSync: schema.projectStateSync,
-    projectStateConflicts: schema.projectStateConflicts,
-  });
-  fake.insert(schema.users, { id: userId, role: 'admin' });
-  fake.insert(schema.repositories, {
-    id: repositoryId,
-    userId,
-    status: 'ready',
-    storagePath: repoPath,
-    remoteUrl,
-    credentialsSecretId: null,
-  });
-  const stepId = '07-phase-2-implement';
-  fake.insert(schema.tasks, {
-    id: taskId,
-    userId,
-    repositoryId,
-    type: 'workflow',
-    status: 'running',
-    currentStepId: stepId,
-    currentRound: 0,
-    orchestrationEpoch: 0,
-    deadAt: null,
-    worktreePath: workspacePath,
-    worktreeBranch: 'waiter',
-  });
-  fake.insert(schema.taskSteps, {
-    id: randomUUID(),
-    taskId,
-    stepId: '01-worktree-setup',
-    status: 'done',
-    output: { baseBranch: 'main' },
-  });
-  fake.insert(schema.taskSteps, {
-    id: randomUUID(),
-    taskId,
-    stepId: '06b-sprint-planning',
-    status: 'done',
-    rerunGeneration: 0,
-    output: {
-      claimAdmission: {
-        version: 1,
-        state: 'verified',
-        claimWritten: true,
-        planningGeneration,
-        sourceGeneration: 0,
-        units: [unit],
-      },
-    },
-  });
-  fake.insert(schema.taskSteps, {
-    id: taskStepId,
-    taskId,
-    stepId,
-    status: 'running',
-    claimWaitId: parkId,
-    rerunGeneration: 0,
-    round: 0,
-  });
-  fake.insert(schema.taskClaimParks, {
-    id: parkId,
-    waiterTaskId: taskId,
-    taskStepId,
-    planningGeneration,
-    state: 'waiting',
-    resumeState: null,
-  });
-  fake.insert(schema.taskClaimDependencies, {
-    waiterTaskId: taskId,
-    planningGeneration,
-    repositoryId,
-    holderTaskId,
-    holderClaimedAt: claimedAt,
-    unitKey: unit.key,
-    unitKind: unit.kind,
-    state: 'unresolved',
-  });
-  fake.insert(schema.taskClaimReleases, {
-    repositoryId,
-    holderTaskId,
-    claimedAt,
-    outcome: 'landed',
-    landedCommit: data.landed,
-    landedBase: null,
-  });
-  // The fake does not evaluate the live stamp subquery or the root-only holder subquery.
-  const transaction = fake.db.transaction;
-  fake.db.transaction = (run) =>
-    transaction(async (tx) => {
-      // The fake recognizes the null check only in uppercase and lacks LIKE.
-      const select = tx.select;
-      tx.select = (fields) => ({
-        from: (table) => {
-          const query = select(
-            fields?.hasBase
-              ? { ...fields, hasBase: sql`${schema.planMirrorState.syncedSnapshot} IS NOT NULL` }
-              : fields,
-          ).from(table);
-          if (table === schema.projectStateConflicts) query.where = () => query;
-          return query;
-        },
-      });
-      // The real park stamp and JSON compare-and-swap are covered by the Postgres suite.
-      const update = tx.update;
-      tx.update = (table) =>
-        table !== schema.taskClaimParks
-          ? update(table)
-          : {
-              set: (values) => ({
-                where: () => update(table).set(values).where(eq(schema.taskClaimParks.id, parkId)),
-              }),
-            };
-      const execute = tx.execute;
-      tx.execute = async (q) =>
-        new PgDialect().sqlToQuery(q as SQL).sql.includes('pg_try_advisory_xact_lock')
-          ? [{ ok: true }]
-          : execute(q);
-      tx.query.taskClaimParks.findFirst = async () => ({ id: parkId });
-      return run(tx);
-    });
-  vi.spyOn(refresh, 'checkoutHoldingTasks').mockResolvedValue(0);
-  vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
-  const db = fake.db as unknown as Database;
-  const warn = vi.fn();
-  const ctx = {
-    db,
-    userId,
-    taskId,
-    taskStepId,
-    epoch: 0,
-    rerunGeneration: 0,
-    round: 0,
-    repoPath,
-    workspacePath,
-    signal: new AbortController().signal,
-    logger: { warn },
-    throwIfCancelled() {},
-  } as unknown as StepContext;
-  const fetch = vi.spyOn(gitPush, 'originGitRun');
-  let now = 0;
-  // Stop at entry to the existing integration resolver. No agent or worktree merge here.
-  const seams = {
-    resolveMerge: async () => ({ status: 'conflicted' as const }),
-    landingFetchIntervalMs: 10,
-    now: () => now,
-  };
-  const poll = () =>
-    advanceClaimContinuation(
-      ctx,
-      parkId,
-      [unit],
-      { deps: {}, providers: [] } as unknown as AdvanceStepParams,
-      seams,
-    );
-  return {
-    ...data,
-    repoPath,
-    workspacePath,
-    repositoryId,
-    userId,
-    db,
-    poll,
-    fetch,
-    warn,
-    remoteUrl,
-    tick: () => {
-      now += 10;
-    },
-    main: () => git(repoPath, 'rev-parse', 'refs/heads/main'),
-  };
-}
+import { fixture, git } from './support/claim-landing.js';
 
 async function pendingPlan(f: Awaited<ReturnType<typeof fixture>>) {
   // Raw JSONB metadata writes are outside the fake's SQL support.
@@ -544,9 +288,15 @@ it('does not fetch when the local base already contains the landing', async () =
   expect(f.fetch).not.toHaveBeenCalled();
 });
 
-it('keeps the branch still when another task holds the root during the fetch', async () => {
+it('keeps the branch still when another task holds the root', async () => {
   const f = await fixture();
-  vi.mocked(refresh.checkoutHoldingTasks).mockResolvedValue(1);
+  vi.spyOn(refresh, 'checkoutHoldingTasks');
+  f.fake.insert(schema.tasks, {
+    id: randomUUID(),
+    repositoryId: f.repositoryId,
+    status: 'running',
+    deadAt: null,
+  });
   expect(await f.poll()).toMatchObject({
     status: 'held',
     reason: expect.stringContaining('checkout is in use'),

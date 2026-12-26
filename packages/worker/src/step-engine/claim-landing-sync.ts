@@ -7,6 +7,7 @@ import {
 import {
   assertCheckoutMutationOwner,
   CheckoutUnavailableError,
+  requireCheckoutAccess,
   withCheckoutMutation,
 } from '@haive/shared/checkout-access';
 import type { ClaimReleaseEvidence } from '@haive/shared/task-claims';
@@ -65,51 +66,73 @@ export async function syncClaimLanding(
   const ref = `refs/heads/${base}`;
   const tracking = `refs/remotes/origin/${base}`;
   const attempt: FetchAttempt = { until: 0, reason: null };
-  fetching.add(repositoryId);
-  try {
-    attempt.reason = await withCheckoutMutation(ctx.db, repositoryId, ctx.userId, (owner) =>
-      withPlanCheckoutAccess({ mode: 'mutation', owner }, async () => {
-        if (
-          isHostCheckout(ctx.repoPath) ||
-          (await loadRepositoryRoot(ctx.db, repositoryId)) !== ctx.repoPath
-        )
-          return 'The managed checkout is unavailable.';
-        for (const name of [ref, tracking]) {
-          if ((await gitRun(ctx.repoPath, ['symbolic-ref', '-q', name])).code !== 1)
-            return 'The base or tracking ref is symbolic or unreadable.';
-        }
-        ctx.throwIfCancelled();
-        assertCheckoutMutationOwner(owner);
-        attempt.until = now() + landingFetchIntervalMs;
-        for (const key of keys) recent.set(key, attempt);
-        const fetched = await fetchOrigin(ctx, base, repositoryId, {
-          timeoutMs: landingFetchTimeoutMs,
-        });
-        ctx.throwIfCancelled();
-        if (!fetched.ok) {
-          ctx.logger.warn({ repositoryId }, 'claim landing fetch failed, retaining hold');
-          return 'Fetching the base from origin failed.';
-        }
-        const tip = fetched.tip;
-        if (!tip || !(await revParse(ctx.repoPath, `${tip}^{commit}`)))
-          return 'The fetched base is unavailable.';
-        for (const { landedCommit } of missing) {
-          if (
-            !landedCommit ||
-            !(await revParse(ctx.repoPath, `${landedCommit}^{commit}`)) ||
-            !(await isCommitAncestor(ctx.repoPath, landedCommit, tip))
-          )
-            return 'Origin does not contain the landing.';
-        }
-        if (!(await isCommitAncestor(ctx.repoPath, local, tip)))
-          return 'The local base has diverged from origin.';
+  async function checkoutRefusal(): Promise<string | null> {
+    if (
+      isHostCheckout(ctx.repoPath) ||
+      (await loadRepositoryRoot(ctx.db, repositoryId)) !== ctx.repoPath
+    )
+      return 'The managed checkout is unavailable.';
+    for (const name of [ref, tracking]) {
+      if ((await gitRun(ctx.repoPath, ['symbolic-ref', '-q', name])).code !== 1)
+        return 'The base or tracking ref is symbolic or unreadable.';
+    }
+    return null;
+  }
 
+  async function moveRefusal(tip: string): Promise<string | null> {
+    if (!(await revParse(ctx.repoPath, `${tip}^{commit}`)))
+      return 'The fetched base is unavailable.';
+    for (const { landedCommit } of missing) {
+      if (
+        !landedCommit ||
+        !(await revParse(ctx.repoPath, `${landedCommit}^{commit}`)) ||
+        !(await isCommitAncestor(ctx.repoPath, landedCommit, tip))
+      )
+        return 'Origin does not contain the landing.';
+    }
+    if (!(await isCommitAncestor(ctx.repoPath, local, tip)))
+      return 'The local base has diverged from origin.';
+    if (
+      (await revParse(ctx.repoPath, ref)) !== local ||
+      (await revParse(ctx.repoPath, tracking)) !== tip
+    )
+      return 'The checkout or fetched base changed.';
+    if (await baseCheckoutHolders(ctx.db, ctx, repositoryId)) return 'The checkout is in use.';
+    if (await checkoutBlocked(ctx.repoPath, ref, 'root')) return CHECKOUT_BLOCKED;
+    return null;
+  }
+
+  async function sync(): Promise<string | null> {
+    // Admission without a claim keeps a slow fetch from blocking unrelated writes.
+    // The pinned tips and all mutable checks are verified again under the lease.
+    await requireCheckoutAccess(ctx.db, repositoryId, { mode: 'mutation' });
+    const unavailable = await checkoutRefusal();
+    if (unavailable) return unavailable;
+    ctx.throwIfCancelled();
+    attempt.until = now() + landingFetchIntervalMs;
+    for (const key of keys) recent.set(key, attempt);
+    const fetched = await fetchOrigin(ctx, base, repositoryId, {
+      timeoutMs: landingFetchTimeoutMs,
+    });
+    ctx.throwIfCancelled();
+    if (!fetched.ok) {
+      ctx.logger.warn({ repositoryId }, 'claim landing fetch failed, retaining hold');
+      return 'Fetching the base from origin failed.';
+    }
+    const tip = fetched.tip;
+    if (!tip) return 'The fetched base is unavailable.';
+    const refused = await moveRefusal(tip);
+    if (refused) return refused;
+    ctx.throwIfCancelled();
+    return withCheckoutMutation(ctx.db, repositoryId, ctx.userId, (owner) =>
+      withPlanCheckoutAccess({ mode: 'mutation', owner }, async () => {
+        const changed = (await checkoutRefusal()) ?? (await moveRefusal(tip));
+        if (changed) return changed;
         const head = await gitRun(ctx.repoPath, ['symbolic-ref', '-q', 'HEAD']);
         if (head.code !== 0 && head.code !== 1) return 'The checkout branch is unreadable.';
         if (head.code === 1 || head.stdout.trim() !== ref)
           return advanceFreeBranch(ctx, owner, repositoryId, ref, tracking, local, tip);
 
-        if (await checkoutBlocked(ctx.repoPath, ref, 'root')) return CHECKOUT_BLOCKED;
         const result = await withProjectionMove(() =>
           fastForwardBase(ctx, base, {
             kind: 'landing',
@@ -147,6 +170,11 @@ export async function syncClaimLanding(
         }
       }),
     );
+  }
+
+  fetching.add(repositoryId);
+  try {
+    attempt.reason = await sync();
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
     if (err instanceof OriginFetchBusyError) {
@@ -154,9 +182,11 @@ export async function syncClaimLanding(
       return 'A fetch is already running.';
     }
     if (err instanceof CheckoutUnavailableError || err instanceof RootClaimBusyError)
-      return 'The checkout is busy or unavailable.';
-    ctx.logger.warn({ repositoryId }, 'claim landing sync failed, retaining hold');
-    attempt.reason = 'The base could not be synchronized with origin.';
+      attempt.reason = 'The checkout is busy or unavailable.';
+    else {
+      ctx.logger.warn({ repositoryId }, 'claim landing sync failed, retaining hold');
+      attempt.reason = 'The base could not be synchronized with origin.';
+    }
   } finally {
     fetching.delete(repositoryId);
   }
