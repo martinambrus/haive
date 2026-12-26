@@ -525,7 +525,7 @@ it.each(['0', '3', null])(
   },
 );
 
-it('cancels the snapshot command without removing the pre-existing runner or settling it', async () => {
+it('settles an in-flight snapshot restore even when CLI pickup is cancelled', async () => {
   h.owed = 'saved';
   counting('0');
   const stop = new AbortController();
@@ -539,10 +539,10 @@ it('cancels the snapshot command without removing the pre-existing runner or set
     }
     return docker(bin, args, opts);
   });
-  await expect(restoreExistingDdevDatabase(task, subpath, stop.signal)).rejects.toThrow();
-  expect(commandSignal).toBe(stop.signal);
+  await restoreExistingDdevDatabase(task, subpath, stop.signal);
   expect(stop.signal.aborted).toBe(true);
-  expect(h.settle).not.toHaveBeenCalled();
+  expect(commandSignal).toBeUndefined();
+  expect(h.settle).toHaveBeenCalledExactlyOnceWith(expect.anything(), task);
   expect(verbs()).not.toContain('rm');
 });
 

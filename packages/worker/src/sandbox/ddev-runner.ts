@@ -2037,9 +2037,10 @@ export async function ddevSnapshot(
 export async function ddevSnapshotRestore(
   handle: DdevRunnerHandle,
   name: string,
-  signal?: AbortSignal,
 ): Promise<{ exitCode: number; output: string }> {
-  return ddevExec(handle, `snapshot restore ${name}`, { timeoutMs: 1_800_000, signal });
+  // Aborting docker exec only kills the host client. Keep its result so a successful
+  // restore inside the runner can settle the obligation before pickup honours Stop.
+  return ddevExec(handle, `snapshot restore ${name}`, { timeoutMs: 1_800_000 });
 }
 
 /** Data-safe DDEV project rename, for when the implementation changed `.ddev/config.yaml`
@@ -2952,7 +2953,8 @@ async function restoreDatabaseSnapshot(
   signal?.throwIfAborted();
   if (snapshot) {
     await oweDatabaseRestore(db, taskId, snapshot);
-    const restored = await ddevSnapshotRestore(handle, snapshot, signal);
+    signal?.throwIfAborted();
+    const restored = await ddevSnapshotRestore(handle, snapshot);
     if (restored.exitCode !== 0) {
       throw new Error(
         `DDEV database snapshot ${snapshot} could not be restored: ${restored.output.slice(-1500)}`,
@@ -2964,7 +2966,8 @@ async function restoreDatabaseSnapshot(
   }
   const failures: string[] = [];
   for (const name of [ddevMigratedSnapshotName(taskId), ddevImportSnapshotName(taskId)]) {
-    const res = await ddevSnapshotRestore(handle, name, signal);
+    signal?.throwIfAborted();
+    const res = await ddevSnapshotRestore(handle, name);
     if (res.exitCode === 0) {
       await settleDatabaseRestore(db, taskId);
       log.info({ taskId, snapshot: name }, 'restored DDEV DB snapshot after cold boot');

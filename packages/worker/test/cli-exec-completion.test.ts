@@ -1128,16 +1128,17 @@ describe('runner replacement before CLI execution', () => {
   });
 
   it.each(['Stop', 'Retry', 'Cancel'])(
-    'aborts an in-flight restore on %s and clears its poll',
+    'signals cancellation on %s and skips the CLI after settlement',
     async (action) => {
       const task = { status: 'running', deadAt: null, orchestrationEpoch: 5 };
-      const opts = { owed: 'saved', task, finalized: false };
+      const opts = { owed: 'saved' as string | undefined, task, finalized: false };
       const { db } = fakeDb(opts);
       const finish = Promise.withResolvers<void>();
       let signal: AbortSignal | undefined;
       stubs.restore.mockImplementationOnce(async (_id, _path, current) => {
         signal = current;
         await finish.promise;
+        opts.owed = undefined;
       });
       vi.useFakeTimers();
       const pickup = handleCliExecJob(db, base);
