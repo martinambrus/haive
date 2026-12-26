@@ -34,6 +34,7 @@ vi.mock('@haive/shared/fs-safe', async (original) => {
 const exec = promisify(execFile);
 const GIT_ENV = {
   ...process.env,
+  GIT_CEILING_DIRECTORIES: tmpdir(),
   GIT_AUTHOR_NAME: 'T',
   GIT_AUTHOR_EMAIL: 't@haive.local',
   GIT_COMMITTER_NAME: 'T',
@@ -65,9 +66,12 @@ describe('usableCheckout tells "not usable" from "git gave no answer"', () => {
   let shim: FakeGit | null = null;
   let warn: ReturnType<typeof vi.spyOn>;
   beforeEach(() => {
+    // The production probe and the direct Git control must stop at the same parent.
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', tmpdir());
     warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
   });
   afterEach(async () => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     eio.lstat = null;
     eio.read = null;
