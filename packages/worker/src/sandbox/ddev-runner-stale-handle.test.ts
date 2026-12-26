@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,7 +14,14 @@ vi.mock('node:child_process', async () => {
   return { ...actual, execFile, spawn: mock.spawn };
 });
 
-import { ddevExec, ddevRegisteredProjectName, ddevSafeRename, runnerExec } from './ddev-runner.js';
+import {
+  ddevExec,
+  ddevRegisteredProjectName,
+  ddevSafeRename,
+  ddevProjectServing,
+  runnerExec,
+  startBrowserDesktop,
+} from './ddev-runner.js';
 
 const NOTE = 'this runner was created for another workspace, not mine';
 const handle = { taskId: 'task', container: 'runner', projectDir: '/repos/mine' };
@@ -25,7 +33,7 @@ function runnerLabel(label: string): void {
   });
 }
 
-function streamExit(code: number): void {
+function streamExit(code: number, output = 'streamed line\n'): void {
   mock.spawn.mockImplementation(() => {
     const child = Object.assign(new EventEmitter(), {
       stdout: new EventEmitter(),
@@ -34,7 +42,7 @@ function streamExit(code: number): void {
       kill: vi.fn(),
     });
     queueMicrotask(() => {
-      child.stdout.emit('data', Buffer.from('streamed line\n'));
+      child.stdout.emit('data', Buffer.from(output));
       child.emit('close', code);
     });
     return child;
@@ -44,6 +52,50 @@ function streamExit(code: number): void {
 beforeEach(() => {
   mock.run.mockReset();
   mock.spawn.mockReset();
+});
+
+it.each(['stream', 'buffer'] as const)(
+  'redacts before cutting the %s output tail',
+  async (mode) => {
+    const secret = randomBytes(32).toString('hex');
+    const stdout = 'password=' + secret + '\n' + 'z'.repeat(7926) + '\nlast line';
+    mock.run.mockResolvedValue({ stdout, stderr: '' });
+    streamExit(0, stdout);
+    const result = await ddevExec(handle, 'logs', mode === 'stream' ? { onLine: () => {} } : {});
+    expect(result.output.includes(secret.slice(-16))).toBe(false);
+    expect(result.output).toContain('last line');
+  },
+);
+
+it('keeps structured describe fields readable for internal probes', async () => {
+  const password = randomBytes(16).toString('hex');
+  const stdout = JSON.stringify({
+    raw: {
+      primary_url: 'https://app.ddev.site',
+      status: 'running',
+      dbinfo: { password },
+    },
+  });
+  mock.run.mockResolvedValue({ stdout, stderr: '' });
+  expect(await ddevProjectServing(handle)).toBe(true);
+  const status = await ddevExec(handle, 'describe -j');
+  expect(status.output).toContain('running');
+  expect(status.output).not.toContain(password);
+});
+
+it('scrubs paths and credentials before cutting a desktop failure', async () => {
+  const secret = randomBytes(32).toString('hex');
+  runnerLabel('mine');
+  mock.run.mockRejectedValueOnce(
+    Object.assign(new Error('failed'), {
+      code: 1,
+      stderr: 'password=' + secret + '\n' + 'z'.repeat(911) + '\nCannot open /private/file\nfailed',
+    }),
+  );
+  const result = await startBrowserDesktop(handle).catch((err: Error) => err.message);
+  expect(String(result)).toContain('Cannot open');
+  expect(String(result).includes(secret.slice(-16))).toBe(false);
+  expect(String(result)).not.toContain('/private/');
 });
 
 describe('stale runner handle note on a failed exec', () => {

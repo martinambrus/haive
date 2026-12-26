@@ -280,6 +280,9 @@ back]` for `warm-start` and `[...; the runner or its dockerd was not usable; the
 recovery brought it back]` for `cold-boot`. A probe with no answer, or a throw from
 `ensureDdevStarted`, answers `ok: false` with its own error.
 Repository and workspace lookup errors also return `ok: false`.
+The runner redacts credentials before selecting the last 8,000 characters of command output.
+If redaction hides the whole describe record, it keeps the project status and URLs separately.
+Desktop startup errors also remove paths before taking the last 1,000 characters.
 
 **An HTTP 4xx from the mandatory runtime smoke is UNSURE, not PASS.** The unauthenticated
 probe cannot distinguish a login/access wall from a broken route. `08-phase-5-verify`

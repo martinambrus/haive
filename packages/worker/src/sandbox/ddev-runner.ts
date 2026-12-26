@@ -20,6 +20,7 @@ import { readFile, type FileHandle } from 'node:fs/promises';
 import { createGunzip } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
+import { safeErrorMessage } from '@haive/shared/logger';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -1072,7 +1073,9 @@ export async function ddevAccessUrls(
   if (!ports) return [];
   // ONE `describe -j` for both answers: this runs on every access-urls/db-access poll, and
   // the call carries a 30s timeout, so parsing the same output twice beats shelling twice.
-  const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
+  const described = await ddevExec(handle, 'describe -j', {
+    timeoutMs: 30_000,
+  });
   const primary = described.exitCode === 0 ? parseDdevPrimaryUrl(described.output) : null;
   let host: string | null = null;
   try {
@@ -1217,6 +1220,30 @@ export async function ddevDbAccess(taskId: string, engine: string): Promise<Task
   ];
 }
 
+function ddevOutputTail(output: string): string {
+  return redactCredentialText(output).slice(-8000);
+}
+
+// A password in dbinfo can cause redaction to withhold the entire JSON
+// line. Preserve the fields the status and URL probes read in that case.
+function describeTail(output: string): string {
+  const clean = ddevOutputTail(output);
+  if (parseDdevProjectStatus(clean)) return clean;
+  const status = parseDdevProjectStatus(output);
+  if (!status) return clean;
+  const mailpit = parseDdevMailpitUrls(output);
+  return ddevOutputTail(
+    JSON.stringify({
+      raw: {
+        status,
+        primary_url: parseDdevPrimaryUrl(output),
+        mailpit_url: mailpit?.http,
+        mailpit_https_url: mailpit?.https,
+      },
+    }),
+  );
+}
+
 /** Run a ddev subcommand inside the runner as the non-root `ddev` user, in the
  *  project dir. Returns combined output + an exit code (0 on success). */
 async function ddevExecOnce(
@@ -1252,11 +1279,19 @@ async function ddevExecOnce(
     // Keep the TAIL: ddev's result/error lands at the END, after verbose
     // image-pull progress. Slicing the head drops the actual failure line (e.g.
     // a `ddev start` container-readiness timeout), leaving only pull noise.
-    return { exitCode: 0, output: `${stdout}${stderr}`.slice(-8000) };
+    const output = stdout + stderr;
+    // The merged configuration is parsed internally. Never cut the YAML
+    // or replace entire lines of it before checking database omission.
+    if (ddevArgs === 'utility configyaml --full-yaml') return { exitCode: 0, output };
+    if (ddevArgs === 'describe -j') return { exitCode: 0, output: describeTail(output) };
+    return { exitCode: 0, output: ddevOutputTail(output) };
   } catch (err) {
     opts.signal?.throwIfAborted();
     const e = err as { stdout?: string; stderr?: string; code?: number };
-    const output = `${e.stdout ?? ''}${e.stderr ?? ''}`.slice(-8000);
+    const raw = (e.stdout ?? '') + (e.stderr ?? '');
+    const output = ddevArgs.startsWith('snapshot restore ')
+      ? scrubBootOutput(raw, handle.projectDir).slice(-8000)
+      : ddevOutputTail(raw);
     return { exitCode: e.code ?? 1, output: `${output}${await staleHandleNote(handle)}` };
   }
 }
@@ -1954,7 +1989,9 @@ export function parseDdevProjectStatus(output: string): string | null {
 /** Whether the runner's DDEV project reports itself running. A stopped project still describes
  *  cleanly, and `ddev exec` there starts it, so a caller that must not boot one asks this first. */
 export async function ddevProjectServing(handle: DdevRunnerHandle): Promise<boolean> {
-  const res = await ddevExec(handle, 'describe -j', { timeoutMs: 15_000 }).catch(() => null);
+  const res = await ddevExec(handle, 'describe -j', {
+    timeoutMs: 15_000,
+  }).catch(() => null);
   return res?.exitCode === 0 && parseDdevProjectStatus(res.output) === DDEV_STATUS_RUNNING;
 }
 
@@ -2290,7 +2327,9 @@ export async function probeDdevRecovery(
   // dockerd probe. Anything else (describe failed, unparseable, or the project is down)
   // asks dockerd: down is definite and cold-boots, up warm-starts in place (non-destructive),
   // and a probe that gave no answer throws without touching the runner.
-  const describe = await ddevExec(existing, 'describe -j', { timeoutMs: 15_000 });
+  const describe = await ddevExec(existing, 'describe -j', {
+    timeoutMs: 15_000,
+  });
   const describeOk = describe.exitCode === 0;
   const serving = describeOk && parseDdevProjectStatus(describe.output) === DDEV_STATUS_RUNNING;
   const dockerdUp = serving ? true : await runnerDockerdUp(existing.container, presence.id);
@@ -3634,13 +3673,14 @@ async function runnerShellStreamingOnce(
     let lineBuf = '';
     const onData = (chunk: Buffer): void => {
       const s = chunk.toString('utf8');
-      buf += s;
-      if (buf.length > 200_000) buf = buf.slice(-200_000);
       lineBuf += s;
       let nl: number;
       while ((nl = lineBuf.indexOf('\n')) >= 0) {
         const line = lineBuf.slice(0, nl);
         lineBuf = lineBuf.slice(nl + 1);
+        buf += line + '\n';
+        // Compact only at line boundaries. A chunk can split a credential.
+        if (buf.length > 200_000) buf = ddevOutputTail(buf);
         if (onLine && line.trim()) onLine(line);
       }
     };
@@ -3656,16 +3696,17 @@ async function runnerShellStreamingOnce(
     child.on('close', (code) => {
       clearTimeout(timer);
       input?.destroy();
+      buf += lineBuf;
       if (onLine && lineBuf.trim()) onLine(lineBuf);
       resolve({
         exitCode: inputError ? 1 : (code ?? 1),
-        output: inputError ? `${buf}\n${inputError.message}`.slice(-8000) : buf.slice(-8000),
+        output: ddevOutputTail(inputError ? `${buf}\n${safeErrorMessage(inputError)}` : buf),
       });
     });
     child.on('error', () => {
       clearTimeout(timer);
       input?.destroy();
-      resolve({ exitCode: 1, output: buf.slice(-8000) });
+      resolve({ exitCode: 1, output: ddevOutputTail(buf + lineBuf) });
     });
   });
 }
@@ -3717,7 +3758,9 @@ async function runnerExecOnce(
 export async function startBrowserDesktop(handle: DdevRunnerHandle): Promise<void> {
   const res = await runnerExec(handle, 'start-browser-desktop.sh', { timeoutMs: 60_000 });
   if (res.exitCode !== 0) {
-    throw new Error(`browser desktop failed to start: ${res.output.slice(-1000)}`);
+    throw new Error(
+      `browser desktop failed to start: ${scrubBootOutput(res.output, handle.projectDir).slice(-1000)}`,
+    );
   }
   // From here the runner really is carrying a Chromium, so the admission gate starts charging
   // its surcharge — the runner's weight label cannot, being fixed at create.
