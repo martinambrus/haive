@@ -145,10 +145,27 @@ const ANSWER_FIELDS: Record<string, Record<string, keyof RunConfig>> = {
     runLint: 'verifyRunLint',
     runTypecheck: 'verifyRunTypecheck',
   },
-  '08a-browser-setup': { mode: 'browserMode' },
+  // Setup last: the form's default for a shared source comes from the LAST entry below, and
+  // 08a-browser-setup saves the person's own choice there (T1010), which 08a-browser-verify
+  // then follows. Verify last would offer a stale mode that an untouched Save writes back.
   '08a-browser-verify': { mode: 'browserMode' },
+  '08a-browser-setup': { mode: 'browserMode' },
   '08b-test-management': { action: 'testAction', runTests: 'testRunTests' },
 };
+
+/** The run-config form's defaults, read back from the task's saved answers. */
+export function preAnswerDefaults(
+  preAnswers: Record<string, Record<string, unknown> | undefined> | null | undefined,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(ANSWER_FIELDS).flatMap(([stepId, fields]) =>
+      Object.entries(fields).flatMap(([key, source]) => {
+        const value = preAnswers?.[stepId]?.[key];
+        return value === undefined ? [] : [[source, value]];
+      }),
+    ),
+  );
+}
 
 /** The latest completed task is the default source, even when its value is absent/legacy. */
 export async function loadLastCompletedAutoActOnInsights(
@@ -260,14 +277,7 @@ export const runConfigStep: StepDefinition<RunConfigDetect, RunConfig> = {
             })
           : false,
       ),
-      preAnswerDefaults: Object.fromEntries(
-        Object.entries(ANSWER_FIELDS).flatMap(([stepId, fields]) =>
-          Object.entries(fields).flatMap(([key, source]) => {
-            const value = taskRow?.preAnswers?.[stepId]?.[key];
-            return value === undefined ? [] : [[source, value]];
-          }),
-        ),
-      ),
+      preAnswerDefaults: preAnswerDefaults(taskRow?.preAnswers),
       specBody,
       ddevMode,
       appRunnerMode,
