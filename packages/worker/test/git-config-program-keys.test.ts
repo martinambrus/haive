@@ -16,7 +16,7 @@ vi.mock('../src/repo/credentials.js', () => ({
   }),
 }));
 
-import { gitRun } from '../src/repo/git-exec.js';
+import { gitRun, hardenGitArgs } from '../src/repo/git-exec.js';
 import { buildCredentialHelper } from '../src/repo/git-push.js';
 
 import { startGitHttpServer } from './support/git-http-fixture.js';
@@ -733,9 +733,20 @@ describe('host git hardening: merge driver selection', () => {
       await g('merge', '--abort');
       await fs.unlink(marker);
 
-      const result = await gitRun(repo, argv, hermetic);
+      // gitRun's merge planner also clears the branch's merge options (T1000), so the keys
+      // themselves are tested on the hardened argv without it.
+      const result = await run('git', hardenGitArgs(argv), {
+        cwd: repo,
+        env: { ...process.env, ...hermetic },
+      }).then(
+        () => ({ code: 0, stderr: '' }),
+        (err: { code?: number; stderr?: string }) => ({ code: err.code, stderr: err.stderr }),
+      );
       expect(await exists(marker)).toBe(false);
       expect(result.code, result.stderr).toBe(128);
+      await g('merge', '--abort').catch(() => undefined); // A refused signature leaves the merge open.
+      expect((await gitRun(repo, argv, hermetic)).code).toBe(0);
+      expect(await exists(marker)).toBe(false);
     },
   );
 
@@ -761,9 +772,20 @@ describe('host git hardening: merge driver selection', () => {
       expect(await exists(marker), 'positive control').toBe(true);
       await fs.unlink(marker);
 
-      const result = await gitRun(repo, argv, hermetic);
+      // gitRun's merge planner also clears the branch's merge options (T1000), so the keys
+      // themselves are tested on the hardened argv without it.
+      const result = await run('git', hardenGitArgs(argv), {
+        cwd: repo,
+        env: { ...process.env, ...hermetic },
+      }).then(
+        () => ({ code: 0, stderr: '' }),
+        (err: { code?: number; stderr?: string }) => ({ code: err.code, stderr: err.stderr }),
+      );
       expect(await exists(marker)).toBe(false);
       expect(result.code, result.stderr).toBe(128);
+      await g('merge', '--abort').catch(() => undefined); // A refused signature leaves the merge open.
+      expect((await gitRun(repo, argv, hermetic)).code).toBe(0);
+      expect(await exists(marker)).toBe(false);
     },
   );
 });
