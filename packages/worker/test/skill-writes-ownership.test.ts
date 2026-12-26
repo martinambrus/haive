@@ -1071,3 +1071,56 @@ describe('11d commits only the files it wrote, as it wrote them (T942)', () => {
     );
   });
 });
+
+const iterationPrompt = () =>
+  skillGenerationStep.loop!.buildIterationPrompt!({
+    detected: genDetected(),
+    formValues: {},
+    previousIterations: [],
+  } as never);
+
+/** The second dry pass, the one that decides, with `reply` as the CLI's answer. */
+const lastDryPass = async (reply: unknown): Promise<Gen> => {
+  const first = await generate([]);
+  return skillGenerationStep.apply(ctx(), {
+    detected: genDetected(),
+    formValues: {},
+    iteration: 1,
+    previousIterations: [{ applyOutput: first }],
+    llmOutput: reply,
+  } as never) as Promise<Gen>;
+};
+
+describe('09_5 on a repository that already has skills (T971)', () => {
+  it.each([
+    ['a parsed', { skills: [] }],
+    ['a fenced', 'All covered.\n\n```json\n{ "skills": [] }\n```\n'],
+  ])('finishes on %s empty reply, naming the skills kept', async (_label, reply) => {
+    await put('.claude/skills/mine/SKILL.md', MINE);
+    await put(README, MY_README);
+    const out = await lastDryPass(reply);
+    expect(out.written).toEqual([]);
+    expect(out.degradedNote).toContain('`mine`');
+    expect(await read(README)).toBe(MY_README);
+    expect(await exists('.gemini/skills/README.md')).toBe(false);
+  });
+
+  it.each([
+    ['prose', 'I could not do this.'],
+    ['a cut-off reply', '{ "skills": ['],
+    ['a skill with no sub-skills', { skills: [{ ...skill('thin'), subSkills: [] }] }],
+  ])('still fails on %s', async (_label, reply) => {
+    await put('.claude/skills/mine/SKILL.md', MINE);
+    await expect(lastDryPass(reply)).rejects.toThrow('produced no skills after repeated empty');
+  });
+
+  it('still fails on empty replies where no skill is on disk', async () => {
+    await expect(lastDryPass({ skills: [] })).rejects.toThrow(
+      'produced no skills after repeated empty',
+    );
+  });
+
+  it('tells the model that listed repository skills do not count', () => {
+    expect(iterationPrompt()).toContain('neither cover a capability nor count toward the limit');
+  });
+});

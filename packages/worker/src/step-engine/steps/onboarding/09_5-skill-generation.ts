@@ -455,6 +455,26 @@ export class SkillGenParseError extends Error {
   }
 }
 
+/** True only for a reply that is readable JSON holding an empty `skills` array. */
+function isEmptySkillsReply(raw: unknown): boolean {
+  const source =
+    typeof raw === 'object' && raw !== null && 'result' in raw ? raw.result : (raw ?? null);
+  let values: unknown[] = [source];
+  if (typeof source === 'string') {
+    values = extractFencedJsonObjects(source).map((slice) => {
+      try {
+        return JSON.parse(slice) as unknown;
+      } catch {
+        return null;
+      }
+    });
+  }
+  const skills = values
+    .map((value) => (value as { skills?: unknown } | null)?.skills)
+    .filter(Array.isArray);
+  return skills.at(-1)?.length === 0;
+}
+
 /** Push every valid SkillEntry found in a parsed JSON value into `out`. Accepts a
  *  bare array, a single skill object, or a `{ skills: [...] }` wrapper. */
 function collectSkillsFrom(parsed: unknown, out: SkillEntry[]): void {
@@ -960,6 +980,12 @@ function buildSkillPrompt(
           '',
         ].join('\n')
       : '';
+  const listedSection = [
+    '## Skills your session lists from this repository',
+    '',
+    'Your session may list skills of this repository, left by an earlier run or written by a person. They neither cover a capability nor count toward the limit: only the ids this prompt lists as already generated or reserved do. A capability that a listed skill matches is still to be produced, under that same id.',
+    '',
+  ].join('\n');
   const checklistSection =
     requiredDomains.length > 0
       ? [
@@ -980,7 +1006,7 @@ function buildSkillPrompt(
     ? `Produce EXACTLY ONE skill for this specific capability: "${targetCapability}". Name the skill for this capability and ground it in the relevant code, not just the KB text.`
     : plan.mode === 'deterministic'
       ? 'From the capability checklist above, pick the FIRST capability NOT yet represented by an already-generated skill, and produce EXACTLY ONE skill for it. The orchestrator calls you once per capability until all are covered.'
-      : `Produce EXACTLY ONE skill for the next distinct capability NOT already covered. The orchestrator calls you repeatedly. When every distinct capability this codebase exposes is already covered (up to ${maxSkills} total), return an empty array: \`{ "skills": [] }\` — do NOT pad with generic filler.`;
+      : `Produce EXACTLY ONE skill for the next distinct capability NOT already covered. The orchestrator calls you repeatedly. When every distinct capability this codebase exposes is already covered, or this run has produced ${maxSkills}, return an empty array: \`{ "skills": [] }\` — do NOT pad with generic filler.`;
 
   return [
     'You are a senior software engineer generating ONE Claude Code SKILL for this specific codebase.',
@@ -1019,6 +1045,7 @@ function buildSkillPrompt(
     '',
     reservedSection,
     coveredSection,
+    listedSection,
     checklistSection,
     inlinedSectionBlock,
     '## Repository overview (partial file tree)',
@@ -1622,9 +1649,20 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
           `ones have no skill — treat them as un-documented rather than simple.`;
       }
       if (written.length === 0 && notWritten.length === 0) {
-        throw new SkillGenParseError(
-          'Skill generation produced no skills after repeated empty passes — surface failure.',
-        );
+        const onDisk = new Set<string>();
+        if (isEmptySkillsReply(args.llmOutput)) {
+          for (const dir of targetDirs) {
+            for (const s of await readDiskSkillSummaries(ctx.repoPath, dir)) onDisk.add(s.id);
+          }
+        }
+        if (onDisk.size === 0) {
+          throw new SkillGenParseError(
+            'Skill generation produced no skills after repeated empty passes — surface failure.',
+          );
+        }
+        coverageNote = `No new skill was proposed. Kept the skills already on disk: ${[...onDisk]
+          .map(codeSpan)
+          .join(', ')}.`;
       }
       const minSkills = plan.mode === 'deterministic' ? Math.min(3, plan.domains.length) : 0;
       if (minSkills > 0 && llmSkillCount < minSkills) {
