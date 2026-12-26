@@ -190,6 +190,15 @@ describe('a restore the database is still owed', () => {
     expect(restore.settle).toHaveBeenCalledWith(expect.anything(), 'task');
   });
 
+  it('settles an unnamed obligation when the task has no snapshot on disk', async () => {
+    restore.owed.mockResolvedValue(null);
+    listing.mockResolvedValue([{ name: 'haive-import-other-postgres_17.zst' }]);
+    database(() => true);
+    await restoreLatestSnapshot(handle, 'task');
+    expect(restore.settle).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'task');
+    expect(run).toHaveBeenCalledTimes(1); // Only the config read.
+  });
+
   it('records a restore as owed when the snapshots cannot be listed', async () => {
     listing.mockRejectedValue(new Error('directory unreadable'));
     database();

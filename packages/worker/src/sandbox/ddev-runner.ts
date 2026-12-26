@@ -2967,6 +2967,12 @@ async function restoreDatabaseSnapshot(
     log.info({ taskId, snapshot }, 'restored DDEV DB snapshot after cold boot');
     return;
   }
+  if (wanted === null) {
+    // An earlier listing failed. A successful listing now proves there is nothing to restore.
+    await settleDatabaseRestore(db, taskId);
+    log.warn({ taskId }, 'cleared an unnamed DDEV restore because the task has no snapshot');
+    return;
+  }
   const failures: string[] = [];
   for (const name of [ddevMigratedSnapshotName(taskId), ddevImportSnapshotName(taskId)]) {
     signal?.throwIfAborted();
@@ -3030,13 +3036,13 @@ export function restoreExistingDdevDatabase(
   taskId: string,
   repoSubpath: string,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<'workspace-mismatch' | 'checked'> {
   return withSubpathInteractiveCheckout(repoSubpath, async () => {
     const handle = runnerHandleForTask(taskId, repoSubpath);
     const workspace = await runnerSubpathVerdict(handle.container, repoSubpath);
     if (workspace === 'absent')
       throw new RunnerProbeError(handle.container, new Error('Cannot read runner workspace label'));
-    if (workspace === 'other') return;
+    if (workspace === 'other') return 'workspace-mismatch';
     if (!(await runnerCheckoutMatches(handle.container, repoSubpath, { onUnknown: 'retry' })))
       throw new Error('DDEV runner checkout is out of date');
     // Only lifecycle recovery can waive an obligation for an omitted DB. Admission
@@ -3045,6 +3051,7 @@ export function restoreExistingDdevDatabase(
     if (tables === null) throw new Error('Cannot count DDEV database tables');
     if (tables === 0 && !(await explicitlyOmitsDatabase(handle, signal)))
       await restoreDatabaseSnapshot(handle, taskId, undefined, signal);
+    return 'checked';
   });
 }
 

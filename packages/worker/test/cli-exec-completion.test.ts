@@ -1063,6 +1063,28 @@ describe('runner replacement before CLI execution', () => {
     },
   );
 
+  it.each(['not DDEV', 'another workspace'])(
+    'warns and admits the CLI when Haive cannot address the running database (%s)',
+    async (why) => {
+      const { db } = fakeDb({ owed: 'saved' });
+      if (why === 'not DDEV') stubs.classify.mockResolvedValue({ mode: 'none' });
+      else stubs.restore.mockResolvedValue('workspace-mismatch');
+      stubs.executeByKind.mockResolvedValue(ok);
+      const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+      try {
+        await handleCliExecJob(db, base);
+        expect(stubs.restore).toHaveBeenCalledTimes(why === 'not DDEV' ? 0 : 1);
+        expect(stubs.executeByKind).toHaveBeenCalledOnce();
+        expect(warn).toHaveBeenCalledWith(
+          expect.objectContaining({ taskId: base.taskId }),
+          expect.stringMatching(/restore/i),
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
   it.each([
     ['surviving partial database', 'snapshot'],
     ['step restarted a runner with an unnamed obligation', null],

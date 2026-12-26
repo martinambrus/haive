@@ -447,8 +447,14 @@ async function restoreBeforeCli(
         signal,
         throwIfCancelled,
       });
-      if (runtime.mode !== 'ddev' || !runtime.repoSubpath) return false;
       throwIfCancelled();
+      if (runtime.mode !== 'ddev' || !runtime.repoSubpath) {
+        log.warn(
+          { taskId, mode: runtime.mode },
+          'CLI pickup cannot restore a task that no longer uses DDEV',
+        );
+        return true;
+      }
       const { repoSubpath } = runtime;
       const emitProgress = async (statusMessage: string) => {
         try {
@@ -460,10 +466,14 @@ async function restoreBeforeCli(
           log.warn({ err, invocationId }, 'failed to update database restore progress');
         }
       };
-      await withDdevProgress({ emitProgress }, 'Restoring the DDEV database…', () =>
+      const result = await withDdevProgress({ emitProgress }, 'Restoring the DDEV database…', () =>
         restoreExistingDdevDatabase(taskId, repoSubpath, signal),
       );
       throwIfCancelled();
+      if (result === 'workspace-mismatch') {
+        log.warn({ taskId }, 'CLI pickup cannot restore a DDEV runner for another workspace');
+        return true;
+      }
       // Never overwrite later work. Tables leave the event outstanding.
       return (await owedDatabaseRestore(db, taskId)) === undefined;
     });

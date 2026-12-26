@@ -499,6 +499,17 @@ it('a run finding no runner gets its owed database before its first cold ensure 
   expect(calls).toEqual(['create', 'start', 'restore', 'settle']);
 });
 
+it('distinguishes another workspace from an unreadable label before touching the database', async () => {
+  h.owed = 'saved';
+  const check = () => restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  h.exec.mockResolvedValueOnce({ stdout: 'user/other', stderr: '' });
+  await expect(check()).resolves.toBe('workspace-mismatch');
+  h.exec.mockRejectedValueOnce(new Error('inspect failed'));
+  await expect(check()).rejects.toThrow();
+  expect(h.spawn).not.toHaveBeenCalled();
+  expect(h.settle).not.toHaveBeenCalled();
+});
+
 it('does not waive an owed restore at CLI pickup when the project omits the database', async () => {
   h.owed = 'saved';
   counting('0');
