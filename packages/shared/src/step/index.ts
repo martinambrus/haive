@@ -363,6 +363,17 @@ export interface AgentMiningDispatch {
   personaIds?: string[];
 }
 
+/** A provider-level failure that will NOT recover within this task run, so
+ *  retrying or escalating (DAG advisor/replanner, merge-fix loop) only burns
+ *  more doomed CLI calls. The right reaction is to fail the task fast; the user
+ *  retries (existing Retry resumes the failed step) once the provider is back.
+ *  - rate_limit: 429 / quota / weekly-or-monthly usage limit exhausted.
+ *  - auth:       persistent 401/403 — credentials invalid/expired, re-auth needed.
+ *  - server_error: provider 5xx / overloaded / service unavailable.
+ *  - content_filter: the provider refused THIS prompt. Not an outage: it fails one
+ *    agent rather than the task, and the same prompt is refused again. */
+export type ProviderFatalClass = 'rate_limit' | 'auth' | 'server_error' | 'content_filter';
+
 export interface AgentMiningResult {
   agentId: string;
   agentTitle: string | null;
@@ -379,6 +390,13 @@ export interface AgentMiningResult {
   output: unknown;
   rawOutput: string | null;
   errorMessage: string | null;
+  /** The provider failure that ended a failed run, null for any other ending. `content_filter`
+   *  means the provider REFUSED the prompt: compare this, never the wording of `errorMessage`.
+   *  An outage (the other classes) fails the step at the barrier before apply() sees a fresh
+   *  result, so a fan-out step normally meets only `content_filter`.
+   *
+   *  Optional so that results built by hand stay valid. */
+  providerFatalClass?: ProviderFatalClass | null;
 }
 
 export interface AgentMiningSelectArgs {

@@ -1811,6 +1811,64 @@ describe('advanceStep agentMining fatal provider failure', () => {
   });
 });
 
+describe('the provider failure class a mining result carries', () => {
+  // A module reads REFUSED from this field, never from the message. The rows are consumed so the
+  // barrier's outage fail-fast (unconsumed rows only) leaves every class for apply() to read.
+  it.each(Object.keys(PROVIDER_FATAL_HEADLINES) as (keyof typeof PROVIDER_FATAL_HEADLINES)[])(
+    'names %s on the result of a failed agent',
+    async (cls) => {
+      const state = freshState([
+        miningRow('peer-reviewer', 1, {
+          status: 'failed',
+          errorMessage: `${PROVIDER_FATAL_HEADLINES[cls]} — detail (x)`,
+          consumedAt: new Date(),
+        }),
+        miningRow('security-code-reviewer', 1, { consumedAt: null }),
+      ]);
+      const calls: StepApplyArgs[] = [];
+      const result = await run(makeMockDb(state), noRetryMiningStep(calls), []);
+
+      expect(result.status).toBe('done');
+      expect(calls[0]!.agentMiningResults?.map((r) => [r.agentId, r.providerFatalClass])).toEqual([
+        ['peer-reviewer', cls],
+        ['security-code-reviewer', null],
+      ]);
+    },
+  );
+
+  it('tells a refused agent from one that did not complete, on the fresh set and the retry predicate', async () => {
+    const state = freshState([
+      miningRow('peer-reviewer', 1, {
+        status: 'failed',
+        errorMessage: `${PROVIDER_FATAL_HEADLINES.content_filter} — this prompt was refused.`,
+        consumedAt: null,
+      }),
+      miningRow('security-code-reviewer', 1, {
+        status: 'failed',
+        errorMessage: 'the model disagreed with itself',
+        consumedAt: null,
+      }),
+    ]);
+    const calls: StepApplyArgs[] = [];
+    const seen: unknown[] = [];
+    const step = sharedPredicateStep(calls);
+    step.agentMining!.retry!.retryOnInvocationFailure = (r) => {
+      seen.push([r.agentId, r.providerFatalClass]);
+      return false;
+    };
+    expect((await run(makeMockDb(state), step, [])).status).toBe('done');
+
+    const expected = [
+      ['peer-reviewer', 'content_filter'],
+      ['security-code-reviewer', null],
+    ];
+    expect(seen).toEqual(expected);
+    expect(calls[0]!.newAgentMiningResults?.map((r) => [r.agentId, r.providerFatalClass])).toEqual(
+      expected,
+    );
+  });
+});
+
 describe('advanceStep agentMining second wave', () => {
   it('dispatches the wave and parks, leaving the first wave’s row alone', async () => {
     const state = freshState([miningRow('peer-reviewer', 1)]);
@@ -4618,13 +4676,19 @@ describe('08e implementer dispatch and recovery', () => {
     },
   );
   it.each([
-    { exitCode: 0, errorMessage: null, status: 'done' },
-    { exitCode: 1, errorMessage: null, status: 'failed' },
-    { exitCode: 0, errorMessage: 'editor failed', status: 'failed' },
-    { exitCode: null, errorMessage: null, status: 'failed' },
+    { exitCode: 0, errorMessage: null, status: 'done', providerFatalClass: null },
+    { exitCode: 1, errorMessage: null, status: 'failed', providerFatalClass: null },
+    { exitCode: 0, errorMessage: 'editor failed', status: 'failed', providerFatalClass: null },
+    { exitCode: null, errorMessage: null, status: 'failed', providerFatalClass: null },
+    {
+      exitCode: 1,
+      errorMessage: `${PROVIDER_FATAL_HEADLINES.content_filter} — refused.`,
+      status: 'failed',
+      providerFatalClass: 'content_filter',
+    },
   ])(
     'folds an ended legacy editor as $status (exit=$exitCode, error=$errorMessage)',
-    async ({ exitCode, errorMessage, status }) => {
+    async ({ exitCode, errorMessage, status, providerFatalClass }) => {
       const state = stateFor();
       state.invocationRows = [
         { id: 'legacy-run', prompt: 'edit', endedAt: new Date(), exitCode, errorMessage },
@@ -4641,7 +4705,12 @@ describe('08e implementer dispatch and recovery', () => {
       expect(result.status).toBe('done');
       expect(apply).toHaveBeenCalledOnce();
       expect(apply.mock.calls[0]![1].agentMiningResults).toEqual([
-        expect.objectContaining({ invocationId: 'legacy-run', status, errorMessage }),
+        expect.objectContaining({
+          invocationId: 'legacy-run',
+          status,
+          errorMessage,
+          providerFatalClass,
+        }),
       ]);
       expect(enqueued).toEqual([]);
     },

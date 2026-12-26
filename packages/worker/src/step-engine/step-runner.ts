@@ -150,6 +150,7 @@ import { closeAppRunnerExtraTabs, restoreAppRunnerBrowserWindow } from '../sandb
 import {
   capabilityClassFromMessage,
   cliTimeoutBudgetMinutes,
+  fatalClassFromMessage,
   isCliPreemptionFailure,
   isFreeRedispatch,
   isCliAuthWaitFailure,
@@ -1863,6 +1864,7 @@ async function resolveAgentMiningPhase(
         output: legacy.parsedOutput,
         rawOutput: legacy.rawOutput,
         errorMessage: legacy.errorMessage,
+        providerFatalClass: fatalClassFromMessage(legacy.errorMessage),
       };
       return { resolved: true, results: [result], newResults: [result], current };
     }
@@ -2060,6 +2062,7 @@ async function resolveAgentMiningPhase(
       output: r.output,
       rawOutput: r.rawOutput,
       errorMessage: r.errorMessage,
+      providerFatalClass: fatalClassFromMessage(r.errorMessage),
     });
     const results: AgentMiningResult[] = existing.map(toResult);
     // Rows a previous apply() pass has NOT folded (consumed_at is stamped right
