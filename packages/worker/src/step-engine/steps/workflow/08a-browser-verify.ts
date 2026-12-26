@@ -49,7 +49,11 @@ import {
   type ReportedScreenshot,
 } from './_screenshots.js';
 import { ensureAppServing, type ServingRuntime } from './_app-runtime.js';
-import type { BrowserObservation } from './_browser-env-guard.js';
+import {
+  classifyBrowserEnvFailure,
+  type BrowserEnvironmentFailure,
+  type BrowserObservation,
+} from './_browser-env-guard.js';
 import { ROOT_CAUSE_LINES } from './_fix-loop.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 import {
@@ -195,6 +199,7 @@ interface BrowserVerifyApply {
    *  Optional like `appLogin`: only the mcp tester path can set it, and rows written
    *  before this existed have no value. Read it as `=== true`, never as truthy-absent. */
   verificationIncomplete?: boolean;
+  environmentFailure?: BrowserEnvironmentFailure;
   /** The change as the latest fix pass left it: the list the re-test after it is given. */
   implementationFiles?: BrowserFileSet;
   /** Internal loop bookkeeping (the runner re-applies per pass). */
@@ -210,11 +215,18 @@ const screenshotReportSchema = z.object({
   result: z.enum(['pass', 'fail', 'info']).default('info'),
 });
 
+const testerFailureSchema = z.object({
+  description: z.string(),
+  evidence: z.string().optional(),
+  // An unusable hint must not turn a parseable verdict into a parse failure.
+  kind: z.enum(['navigation_blocked', 'assertion']).optional().catch(undefined),
+  requested_page: z.string().optional().catch(undefined),
+  status: z.number().int().optional().catch(undefined),
+});
+
 const testerOutputSchema = z.object({
   passed: z.boolean(),
-  failures: z
-    .array(z.object({ description: z.string(), evidence: z.string().optional() }))
-    .default([]),
+  failures: z.array(testerFailureSchema).default([]),
   screenshots: z.array(screenshotReportSchema).default([]),
   visual_verdict: z.enum(['STYLED', 'NEEDS_POLISH', 'UNSTYLED', 'SKIPPED']).optional(),
   // On a failure, the tester's judgement of WHERE the fix belongs: 'trivial' = an
@@ -240,7 +252,7 @@ const FIXER_KEYS = ['fixes_made', 'notes'] as const;
  *  miss as a FAILED test so a broken tester never silently passes). */
 export function parseBrowserTestOutput(raw: unknown): {
   passed: boolean;
-  failures: TestFailure[];
+  failures: z.infer<typeof testerFailureSchema>[];
   visualVerdict: string | null;
   fixScope: 'trivial' | 'implementation';
   screenshots: ReportedScreenshot[];
@@ -322,10 +334,15 @@ function fixerFiles(previous: StepLoopPassRecord[]): {
   if (last?.source !== 'fixer') return { files: null, scanFailed: false };
   const collected = last.implementationFiles;
   // A fix pass with no list never re-read the change, however it came to be stored that way.
-  if (collected === undefined) return { files: null, scanFailed: true };
+  if (collected == null) return { files: null, scanFailed: true };
   return collected.scanError
     ? { files: null, scanFailed: true }
     : { files: collected, scanFailed: false };
+}
+
+function repairFailures(out: BrowserVerifyApply): TestFailure[] {
+  const settled = new Set(out.environmentFailure?.failureIndices);
+  return out.failures.filter((_, index) => !settled.has(index));
 }
 
 const CHANGE_UNREAD_AFTER_FIX = [
@@ -580,10 +597,11 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     evaluate: (out) => {
       if (out.skipped || !out.ran || out.passed) return null;
       const parts: string[] = [];
-      if (out.failures.length) {
+      const failures = repairFailures(out);
+      if (failures.length) {
         parts.push(
           '### Failures\n' +
-            out.failures
+            failures
               .map((f) => `- ${f.description}${f.evidence ? ` (${f.evidence})` : ''}`)
               .join('\n'),
         );
@@ -880,7 +898,7 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
       const appUrl = d.appUrl || 'the app URL';
       if (roleForIteration(iteration) === ROLE_FIXER) {
         const prior = latestTester(previousIterations);
-        return buildFixerPrompt(d, prior?.failures ?? []);
+        return buildFixerPrompt(d, prior ? repairFailures(prior) : []);
       }
       // Re-test after a fix.
       const { files, scanFailed } = fixerFiles(previousIterations);
@@ -1164,6 +1182,7 @@ async function applyMcp(
     return {
       ...base,
       failures: prior?.failures ?? [],
+      ...(prior?.environmentFailure ? { environmentFailure: prior.environmentFailure } : {}),
       visualVerdict: prior?.visualVerdict ?? null,
       checklistMarkdown: null,
       fixesApplied: [...accumulatedFixes(args.previousIterations), ...fix.fixesMade],
@@ -1221,6 +1240,36 @@ async function applyMcp(
     );
   }
   const passed = verdict.passed && !visualFail && health.ok;
+  // Only the first tester can rely on detect. A missing or unread rescan leaves
+  // the old list available to the prompt, never to the classifier.
+  const files =
+    args.iteration === 0 ? detected.implementationFiles : fixerFiles(args.previousIterations).files;
+  const environmentFailure =
+    passed ||
+    visualFail ||
+    verdict.visualVerdict === 'NEEDS_POLISH' ||
+    (verdict.passed && verdict.failures.length > 0)
+      ? null
+      : classifyBrowserEnvFailure(
+          files ?? undefined,
+          verdict.passed
+            ? {
+                source: 'health',
+                observation: health.observation,
+                failureCount: health.failures.length,
+              }
+            : {
+                source: 'prepare',
+                observation: detected.preparation,
+                appUrl: detected.appUrl,
+                failures: verdict.failures,
+              },
+        );
+  // Request hints are for matching only. Keep the existing stored failure shape.
+  const failures: TestFailure[] = verdict.failures.map(({ description, evidence }) =>
+    evidence === undefined ? { description } : { description, evidence },
+  );
+  failures.push(...health.failures);
   const shots = [...shotsSoFar, ...verdict.screenshots];
   const artifactPath = await manifest(shots);
   // Evidence, not self-report: `manifest` takes existence from DISK and drops entries
@@ -1244,10 +1293,8 @@ async function applyMcp(
   );
   return {
     ...base,
-    // Health failures join the tester's own: this array is what the gate renders AND what
-    // buildFixerPrompt turns into the fixer's work list, so one that is missing from it is
-    // invisible to both.
-    failures: [...verdict.failures, ...health.failures],
+    failures,
+    ...(environmentFailure ? { environmentFailure } : {}),
     visualVerdict: verdict.visualVerdict,
     checklistMarkdown: null,
     fixesApplied: fixesSoFar,
@@ -1298,7 +1345,11 @@ function buildTesterPrompt(d: BrowserVerifyDetect, appUrl: string, changeUnread 
     ...SEARCH_LADDER,
     '',
     'When finished emit ONE JSON object inside a ```json fenced code block with EXACTLY this shape:',
-    '{ "passed": true|false, "failures": [{ "description": "...", "evidence": "file:line or screenshot path" }], "visual_verdict": "STYLED|NEEDS_POLISH|UNSTYLED|SKIPPED", "fix_scope": "trivial|implementation", "screenshots": [{ "file": "01-login-page-loaded.webp", "caption": "<what the shot shows>", "test_case": "<the case it evidences>", "result": "pass|fail|info" }], "notes": "" }',
+    '{ "passed": true|false, "failures": [{ "description": "...", "evidence": "file:line or screenshot path", "kind": "navigation_blocked|assertion", "requested_page": "<requested URL>", "status": 503 }], "visual_verdict": "STYLED|NEEDS_POLISH|UNSTYLED|SKIPPED", "fix_scope": "trivial|implementation", "screenshots": [{ "file": "01-login-page-loaded.webp", "caption": "<what the shot shows>", "test_case": "<the case it evidences>", "result": "pass|fail|info" }], "notes": "" }',
+    'The failure fields kind, requested_page and status are optional. Use navigation_blocked only',
+    'when the main document request prevented testing. Give the exact requested URL (before redirects)',
+    'and the observed numeric HTTP status. Omit unknown values and never include credentials.',
+    'Report every independent functional or visual failure separately as an assertion.',
     'Put anything you established about this sandbox, its tooling or the running app into',
     '`notes` (including what you ruled out) — later agents are fresh processes and are given',
     'your notes so they need not re-derive it.',

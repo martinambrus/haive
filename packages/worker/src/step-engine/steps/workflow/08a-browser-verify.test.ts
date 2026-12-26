@@ -1054,6 +1054,8 @@ describe('08a automatic repair for a measured environment failure', () => {
       iteration: previousIterations.length,
     } as never);
   type Out = Awaited<ReturnType<typeof apply>>;
+  const local = (applyOutput: Out) =>
+    browserVerifyStep.loop!.shouldContinue({ iteration: 0, applyOutput } as never);
   const repair = (out: Out) => browserVerifyStep.fixLoop!.evaluate(out);
   beforeEach(() => {
     m.ensureAppServing
@@ -1075,5 +1077,81 @@ describe('08a automatic repair for a measured environment failure', () => {
     const stop = new TaskCancelledError('stop');
     m.runnerExec.mockRejectedValueOnce(stop);
     await expect(prepare(d)).rejects.toBe(stop);
+  });
+
+  it('asks for request hints while keeping the tester protocols', () => {
+    const prompt = browserVerifyStep.llm!.buildPrompt({
+      detected: detect(),
+      formValues: {},
+    } as never);
+    for (const text of [
+      'navigation_blocked',
+      'requested_page',
+      'assertion',
+      'integration-tester',
+      'APP HEALTH',
+      'SCREENSHOT EVIDENCE',
+    ])
+      expect(prompt).toContain(text);
+  });
+
+  it.each([
+    { kind: 'assertion' },
+    { requested_page: url + '2' },
+    { status: 500 },
+    { status: '503' },
+    { kind: undefined },
+  ])('does not trust an unmatched or malformed hint %j', async (patch) => {
+    const d = detect();
+    await prepare(d);
+    const out = await apply(d, {
+      ...failed,
+      failures: [{ ...blocked, ...patch }],
+      environmentFailure: { reason: 'prose_only_5xx' },
+    });
+    expect(out.environmentFailure).toBeUndefined();
+    expect(await local(out)).toBe(true);
+    expect(repair(out)).toMatchObject({ blocking: true });
+  });
+
+  it('keeps all mixed evidence and sends only the assertion to either repair path', async () => {
+    const d = detect();
+    await prepare(d);
+    const out = await apply(d, {
+      ...failed,
+      failures: [blocked, { kind: 'assertion', description: 'button missing' }],
+    });
+    expect(out.failures).toHaveLength(2);
+    expect(out.degradedNote).toBeUndefined();
+    expect(await local(out)).toBe(true);
+    const prompt = browserVerifyStep.loop!.buildIterationPrompt!({
+      detected: d,
+      iteration: 1,
+      previousIterations: [{ applyOutput: out }],
+      formValues: {},
+    } as never);
+    for (const text of [prompt, repair(out)?.diagnosis]) {
+      expect(text).toContain('button missing');
+      expect(text).not.toContain('Installer unavailable');
+    }
+  });
+
+  it('requires a current measurement, not detect or a later click', async () => {
+    const d = { ...detect(), liveBrowser: { probe: { httpStatus: 503 } } };
+    m.runnerExec.mockResolvedValueOnce(response(200));
+    await prepare(d);
+    expect(repair(await apply(d, failed))).toMatchObject({ blocking: true });
+  });
+
+  it('keeps contradictory, visual and legacy reports actionable', async () => {
+    const d = detect();
+    await prepare(d);
+    for (const report of [
+      { ...failed, passed: true },
+      { ...failed, visual_verdict: 'UNSTYLED' },
+      { ...failed, failures: [{ description: 'HTTP 503' }] },
+    ]) {
+      expect(repair(await apply(d, report))).toMatchObject({ blocking: true });
+    }
   });
 });
