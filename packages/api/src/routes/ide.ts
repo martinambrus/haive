@@ -307,6 +307,11 @@ export function installIdeWebSocket(server: Server): void {
         }
         await requireIdeCheckout(target, { epoch: auth.checkoutEpoch ?? null });
         if (auth.session.revoked) return;
+        if (target.payload.taskId && !(await uniqueRunnerName(target.payload.taskId))) {
+          rejectUpgrade(socket, 409, 'Runner name collision');
+          return;
+        }
+        if (auth.session.revoked) return;
         // Bring the IDE container up before bridging (worker-only). Coalesced per
         // task; on timeout reject so the editor's reconnect retries once a slow
         // first-launch image pull finishes in the background.
@@ -325,11 +330,6 @@ export function installIdeWebSocket(server: Server): void {
         }
         if (auth.session.revoked) return;
         await requireIdeCheckout(target, { epoch: auth.checkoutEpoch ?? null });
-        if (auth.session.revoked) return;
-        if (target.payload.taskId && !(await uniqueRunnerName(target.payload.taskId))) {
-          rejectUpgrade(socket, 409, 'Runner name collision');
-          return;
-        }
         if (auth.session.revoked) return;
         proxyWsUpgrade(req, socket, head, target, auth.session, {
           epoch: auth.checkoutEpoch ?? null,

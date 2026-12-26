@@ -808,6 +808,7 @@ it('refuses an ambiguous task prefix before dialing the editor WebSocket', async
   seedDb(true, '00000000-ffff-4fff-8fff-ffffffffffff');
   const { head, reply } = await rig.upgrade([AUTH_LINE]);
   expect(reply.split('\r\n')[0]).toBe('HTTP/1.1 409 Runner name collision');
+  expect(h.ensure).not.toHaveBeenCalled();
   expect(head).toBe('');
   expect(net.connect).not.toHaveBeenCalled();
 });
