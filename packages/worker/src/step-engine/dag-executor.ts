@@ -675,11 +675,9 @@ async function saveMergeState(db: Database, levelId: string, ms: LevelMergeState
     .where(eq(schema.taskDagLevels.id, levelId));
 }
 
+/** An owned write: a superseded pass must not wipe the request of a later `retry_ai`. */
 async function clearAiFix(db: Database, stepRowId: string): Promise<void> {
-  await db
-    .update(schema.taskSteps)
-    .set({ aiFixContext: null, updatedAt: new Date() })
-    .where(eq(schema.taskSteps.id, stepRowId));
+  await updateOwnedStep(db, stepRowId, { aiFixContext: null });
 }
 
 // mergeCommitted / buildMergeFixPrompt / completeMergeHostSide moved to ./git-merge.js

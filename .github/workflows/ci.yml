@@ -711,6 +711,7 @@ jobs:
           worker test/stalled-redrive-lost-run-db.test.ts STALLED_LOST_RUN_TEST_URL stalled_lost_run_test pg
           worker test/step-summary-redrive-db.test.ts STEP_SUMMARY_REDRIVE_TEST_URL step_summary_redrive_test pg
           worker test/handle-result-lost-db.test.ts HANDLE_RESULT_LOST_TEST_URL handle_result_lost_test pg
+          worker test/dag-superseded-writes-db.test.ts DAG_SUPERSEDED_WRITES_TEST_URL dag_superseded_writes_test pg
           api test/terminal-attach-db.test.ts TERMINAL_ATTACH_TEST_URL terminal_attach_test pg
           api test/task-type-definition.test.ts TASK_TYPE_DEF_TEST_URL task_type_def_test pg
           api test/task-types-routes-db.test.ts TASK_TYPES_API_TEST_URL task_types_api_test pg
