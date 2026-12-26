@@ -33,6 +33,10 @@ const ENV_PREFIX = /(?<![^\s;&|])([A-Z][A-Z0-9_]*)=([^\s"'`]+)(?=[ \t]+\S)/g;
 // Authorization and Proxy-Authorization header values.
 const AUTH_HEADER =
   /(?<![\w-])(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?(?:bearer|basic|token)[ \t]+["']?([^\s"']+)/gi;
+// Composer takes credentials as positional arguments. HTTP basic takes a user
+// and password, GitLab also accepts a user and token, the other forms take one token.
+const COMPOSER_AUTH =
+  /\bcomposer(?:\.phar)?[ \t]+config[ \t]+(?:--?[\w-]+[ \t]+)*["']?(http-basic|bearer|gitlab-token|github-oauth)\.[^\s"']+["']?[ \t]+("[^"]*"|'[^']*'|[^\s"';&|]+)(?:[ \t]+["']?([^\s"';&|]+))?/gi;
 // A key ending in one of these names data about a credential, not a credential.
 const METADATA_SEGMENT =
   /^(?:count|counts|budget|limit|max|min|size|length|refs?|ids?|ttl|type|kind|mode|name|version|index|total|used|remaining|expiry|expires)$/i;
@@ -74,6 +78,18 @@ function hasLiteralAssignment(
   return false;
 }
 
+function hasComposerAuth(text: string): boolean {
+  for (const match of text.matchAll(COMPOSER_AUTH)) {
+    const key = match[1]!.toLowerCase();
+    const first = match[2]!.replace(/^["']|["']$/g, '');
+    const second = match[3];
+    if (key !== 'http-basic' && first && !placeholder(first)) return true;
+    if ((key === 'http-basic' || key === 'gitlab-token') && second && !placeholder(second))
+      return true;
+  }
+  return false;
+}
+
 function hasAuthHeader(text: string): boolean {
   for (const match of text.matchAll(AUTH_HEADER))
     if (!placeholder(match[1]!) && secretLooking(match[1]!)) return true;
@@ -106,7 +122,7 @@ export function visitCredentials(
       kind = 'credential assignment';
     else if (hasLiteralAssignment(text, ENV_PREFIX, 2, CREDENTIAL_NAME, secretLooking))
       kind = 'credential assignment';
-    else if (hasAuthHeader(text)) kind = 'credential assignment';
+    else if (hasAuthHeader(text) || hasComposerAuth(text)) kind = 'credential assignment';
     else if (text.includes('://')) {
       const url = CREDENTIAL_URL.exec(text);
       if (url && !placeholder(url[1]!)) kind = 'credential URL';

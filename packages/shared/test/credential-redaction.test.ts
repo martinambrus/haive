@@ -82,6 +82,29 @@ describe('common secret shapes beyond key=value', () => {
   // Built, not literal: secret scanners read `--flag word` in source as a CLI credential.
   const FLAG = '--';
   it.each([
+    ['http-basic', ''],
+    ['http-basic', '--global '],
+    ['bearer', ''],
+    ['gitlab-token', '--global '],
+    ['github-oauth', ''],
+  ])('withholds composer config %s credentials (%s)', (key, flags) => {
+    const user = key === 'http-basic' ? (flags ? '"build user" ' : 'user ') : '';
+    const line =
+      'RUN composer config ' + flags + key + '.repo.test ' + user + randomBytes(8).toString('hex');
+    expect(flagged(line)).toEqual([1]);
+    expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
+  });
+
+  it.each([
+    'composer config --global http-basic.repo.test',
+    'composer config bearer.repo.test "$TOKEN"',
+    'composer config --global github-oauth.github.com ' + '<token>',
+    'composer config platform.php 8.3',
+  ])('leaves Composer reads, placeholders and unrelated settings alone: %s', (line) => {
+    expect(redactCredentialText(line)).toBe(line);
+  });
+
+  it.each([
     ['token-like URL userinfo', (v: string) => `https://${v}@example.com/mcp`, 'credential URL'],
     [
       'token URL after a placeholder URL',
