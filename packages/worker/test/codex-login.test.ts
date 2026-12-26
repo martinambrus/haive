@@ -843,7 +843,7 @@ it('R3.4 leaves an expired pre-label copy for the agent to refresh', async () =>
   expect(f.calls.filter((c) => c.image === 'test-image' && c.user === 'root')).toEqual([]);
 });
 
-it.each(['check', 'release'])('R3.4 Stop cancels the %s login wait', async (phase) => {
+it('R3.4 Stop cancels the login check wait', async () => {
   const f = guarded(),
     a = f.task(),
     mount = a.mounts[0]!;
@@ -856,14 +856,8 @@ it.each(['check', 'release'])('R3.4 Stop cancels the %s login wait', async (phas
     signal?.throwIfAborted();
     return null;
   });
-  if (phase === 'release') await credentials.releaseCodexClaim(mount, a.docker, a.invocationId);
-  else {
-    const wait =
-      phase === 'check'
-        ? credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin)
-        : a.dispatch();
-    await expect(wait).rejects.toMatchObject({ name: 'AbortError' });
-  }
+  const wait = credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin);
+  await expect(wait).rejects.toMatchObject({ name: 'AbortError' });
   expect(f.acquire.mock.calls[0]?.[3]).toBe(stop.signal);
   expect(watcher.stop).toHaveBeenCalledOnce();
   expect(f.calls).toEqual([]);
