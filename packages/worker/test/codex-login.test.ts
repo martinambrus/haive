@@ -208,6 +208,27 @@ it('S reseeds a stale task even when a permanent rotation ties its mtime', async
   expect(f.commands()).toBe('list\n');
   expect(b.starts).toEqual([true]);
 });
+it.each(['unreadable', 'due'])(
+  'stops MCP beside an active run when expiry is %s',
+  async (expiry) => {
+    const f = fixture(),
+      a = f.task(),
+      b = f.task();
+    await a.dispatch(async () => {
+      f.active.add(a.invocationId);
+      if (expiry === 'unreadable') {
+        writeFileSync(join(f.login, '..', 'node'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+        await expect(b.mcp()).rejects.toThrow('credential refresh failed');
+      } else {
+        writeFileSync(join(f.login, 'auth.json'), token(50));
+        await expect(b.mcp()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+      }
+      expect(f.commands()).toBe('');
+      return true;
+    });
+  },
+);
+
 it('S uses only login then task lock order, including MCP and release', async () => {
   const f = fixture(),
     a = f.task();

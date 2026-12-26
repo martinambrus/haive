@@ -50,12 +50,15 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   before copying credentials between volumes. Agents still see only their task copy.
   Lock order is the login's advisory lock, the permanent volume's flock, then the task volume's
   flock. Ensure and the harvest mirror can take the task flock alone or under the advisory lock.
-  No path takes a login lock while holding a task flock. MCP registration holds both flocks
-  from mirror through reseed. Before admission the helper reconciles the permanent login and
+  Per-login exclusion during rotation relies on a single worker process, with the boot
+  reaper killing the previous worker's helpers.
+  No path takes a login lock while holding a task flock. MCP registration holds only the task
+  flock from mirror through reseed. Before admission the helper reconciles the permanent login and
   task root, reseeds the shared file and reads the access token's JWT `exp`. With five minutes
   or less left the job delays until 60 seconds remain, then takes the locks and checks again.
   A due or expired login gets `codex mcp list` in a private home linked to the shared file.
-  The helper verifies the rotation and publishes it to both roots before unlocking. A failed
+  The helper verifies the rotation and mirrors it to the task root, and a core helper then
+  takes both flocks to publish it to the permanent login before launch. A failed
   refresh stops the start. The next task picks up the new token even on an existing copy.
   The mock server probe (`codex-refresh-trigger-docker.test.ts`) measured an exit of 0 in about
   1.1 s for `mcp list` on codex 0.180.0, with no model or API call. Both `mcp list` and `mcp add`
@@ -68,6 +71,7 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   expiry this costs parallelism. A shorter run that can finish before renewal may start
   alongside another agent without waiting to refresh. A busy lock or login delays the job
   for 30 seconds. Neither delay holds a slot, lease or lock.
+  If the login is still busy 20 minutes after the first login deferral, the run fails.
   Admission records an invocation marker on the permanent volume under the same locks.
   Sequential steps and synthesis share one claim covering their combined budgets. Release
   waits up to a minute to publish a rotation. The claim records the task that owes publication

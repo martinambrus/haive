@@ -804,38 +804,4 @@ describe('T984 Codex login admission', () => {
     await f.dispatch('codex', 900_000);
     expect(f.counts().starts).toBe(2);
   });
-
-  it('stops MCP if it cannot read expiry beside a live run', async () => {
-    const f = dispatchFixture(login(600));
-    await withActive(f, async () => {
-      writeFileSync(join(f.root, 'bin/node'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-      await expect(
-        mergeCliMcpIntoTaskVolume(
-          't984-mcp-check-failure',
-          'codex',
-          'test-image',
-          [{ name: 'fixture', command: 'node', args: [] }],
-          f.docker,
-        ),
-      ).rejects.toThrow('credential mirror failed');
-      expect(f.counts().calls).toBe('');
-    });
-  });
-
-  it('never spends a due token in MCP preparation beside the active run', async () => {
-    const f = dispatchFixture(login(600));
-    await withActive(f, async () => {
-      f.advance(550_000);
-      await expect(
-        mergeCliMcpIntoTaskVolume(
-          't984-busy',
-          'codex',
-          'test-image',
-          [{ name: 'fixture', command: 'node', args: [] }],
-          f.docker,
-        ),
-      ).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
-      expect(f.counts().calls).toBe('');
-    });
-  });
 });

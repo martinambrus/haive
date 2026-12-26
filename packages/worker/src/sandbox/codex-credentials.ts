@@ -608,18 +608,7 @@ export function lockedCodexMcpScript(root: string, commands: string): string {
     lockCredentials(root) +
     mirrorTask +
     `
-# Only an active agent can race an MCP add under this lock. The helper's
-# one-minute command budget plus the refresh window bounds this check.
-verdict=skip
-for marker in "$login"/.haive-codex-run-*; do
-  [ ! -L "$marker" ] && [ -f "$marker" ] || continue
-  {
-    ${credentialDecision(true, 0)}
-  } 2>/dev/null
-  break
-done
 trap - EXIT
-case "$verdict" in "wait "*) exit ${CODEX_LOGIN_BUSY} ;; esac
 set +e
 (
 ${commands}
