@@ -580,8 +580,15 @@ export async function runInSandbox(
     return { ...result, resolvedCommand, wrapperId, capturedLog };
   } finally {
     for (const mount of options.extraMounts ?? []) {
-      if (mount.codexSharedCredentials && mount.privateCopy)
-        await mirrorCodexCredentials(mount.source, options.docker ?? defaultDockerRunner);
+      if (mount.codexSharedCredentials && mount.privateCopy) {
+        const docker = options.docker ?? defaultDockerRunner;
+        try {
+          if (await docker.volumeExists(mount.source, { throwOnFailure: true }))
+            await mirrorCodexCredentials(mount.source, docker);
+        } catch (err) {
+          log.warn({ err, volume: mount.source }, 'failed to inspect Codex volume before mirror');
+        }
+      }
     }
     if (wrapperWorkerPath) {
       const wrapperDir = dirname(wrapperWorkerPath);

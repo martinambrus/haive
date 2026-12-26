@@ -491,3 +491,12 @@ describe('Codex credential teardown', () => {
     );
   });
 });
+
+it('finally never recreates a removed Codex task volume', async () => {
+  const docker = recording(() => {});
+  docker.volumeExists = vi.fn().mockResolvedValue(false);
+  const calls = vi.spyOn(docker, 'run');
+  await run({ command: 'codex', args: [] }, docker, resolveTaskAuthMounts('codex', 'removed-fixture'));
+  expect(docker.volumeExists).toHaveBeenCalled();
+  expect(calls).toHaveBeenCalledTimes(1);
+});
