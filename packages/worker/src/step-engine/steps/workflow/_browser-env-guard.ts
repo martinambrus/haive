@@ -74,11 +74,9 @@ export function classifyBrowserEnvFailure(
     failureIndices = Array.from({ length: evidence.failureCount }, (_, i) => i);
   } else {
     const { appUrl, failures } = evidence;
-    if (
-      !appUrl ||
-      failures.some((f) => /readme|changelog/i.test(f.description + ' ' + (f.evidence ?? '')))
-    )
-      return null;
+    // Only the observed page, errors and logs can implicate the file. The
+    // tester can name it as the subject of a test or a screenshot.
+    if (!appUrl) return null;
     failureIndices = [];
     for (const [i, failure] of failures.entries()) {
       if (

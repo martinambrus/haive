@@ -1065,7 +1065,7 @@ describe('08a automatic repair for a measured environment failure', () => {
   const apply = (detected: unknown, report: object, previousIterations: unknown[] = []) =>
     browserVerifyStep.apply(ctx, {
       detected,
-      llmOutput: { ...report, screenshots },
+      llmOutput: { screenshots, ...report },
       formValues: {},
       previousIterations,
       iteration: previousIterations.length,
@@ -1276,6 +1276,42 @@ describe('08a automatic repair for a measured environment failure', () => {
       expect(text).not.toContain('Installer unavailable');
     }
   });
+
+  it('keeps the measured 503 when tester prose and screenshot evidence name README', async () => {
+    const d = detect();
+    await prepare(d);
+    const out = await apply(d, {
+      ...failed,
+      screenshots: [{ file: 'README-down.webp', result: 'fail' }],
+      failures: [
+        {
+          ...blocked,
+          description: 'README install steps: page returns 503',
+          evidence: 'README.md:12, README-down.webp',
+        },
+      ],
+    });
+    expect(out.environmentFailure?.httpStatus).toBe(503);
+    expect(await local(out)).toBe(false);
+    expect(repair(out)).toBeNull();
+  });
+
+  it.each(['consoleErrors', 'networkErrors'])(
+    'refuses a tester-first verdict when %s names README',
+    async (field) => {
+      const d = detect();
+      m.runnerExec.mockResolvedValueOnce({
+        exitCode: 0,
+        output: JSON.stringify({
+          passed: false,
+          httpStatus: 503,
+          [field]: ['Error loading README.md'],
+        }),
+      });
+      await prepare(d);
+      expect((await apply(d, failed)).environmentFailure).toBeUndefined();
+    },
+  );
 
   it('requires a current measurement, not detect or a later click', async () => {
     const d = { ...detect(), liveBrowser: { probe: { httpStatus: 503 } } };
