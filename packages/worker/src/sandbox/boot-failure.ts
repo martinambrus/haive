@@ -126,17 +126,23 @@ export class AppRelaunchError extends RedactedCauseError {
       if (typeof err === 'string') return redactCredentialText(stripAnsi(err));
       if (!err || typeof err !== 'object') return undefined;
       seen.add(err);
-      const { name, message, stack, code, stderr, stdout, cmd, cause } = err as Record<
-        string,
-        unknown
-      >;
-      const fields = { name, message, stack, code, stderr, stdout };
+      const { name, message, stack, code, stderr, stdout, cmd, cause, killed, signal, errors } =
+        err as Record<string, unknown>;
+      const fields = { name, message, stack, code, stderr, stdout, signal, killed };
       const diagnostics = Object.fromEntries(
         Object.entries(fields).filter(
-          ([, value]) => typeof value === 'string' || typeof value === 'number',
+          ([key, value]) =>
+            typeof value === 'string' ||
+            typeof value === 'number' ||
+            (key === 'signal' && value === null) ||
+            (key === 'killed' && typeof value === 'boolean'),
         ),
       );
-      return { ...redactBootFields(diagnostics, cmd), cause: serialize(cause) };
+      return {
+        ...redactBootFields(diagnostics, cmd),
+        cause: serialize(cause),
+        ...(Array.isArray(errors) ? { errors: errors.map(serialize) } : {}),
+      };
     };
     return serialize(this.cause);
   }

@@ -238,6 +238,50 @@ describe('an app that fails to boot', () => {
       expect(await ensureRuntimeForTask('task')).toEqual(failure('open src/main.js:7 from [path]'));
     });
 
+    it('logs termination details and sanitized aggregate members for a relaunch', async () => {
+      const secret = randomBytes(24).toString('hex');
+      const cmd = 'launch ' + secret;
+      const member = Object.assign(new Error('Command failed: ' + cmd), {
+        cmd,
+        killed: true,
+        signal: 'SIGTERM',
+        stderr: 'TOKEN=' + secret,
+        spawnargs: [secret],
+      });
+      const cause = Object.assign(
+        new AggregateError([member, 'TOKEN=' + secret], 'launch failed'),
+        {
+          killed: false,
+          signal: null,
+        },
+      );
+      cause.errors.push(cause);
+      h.launch.mockRejectedValueOnce(cause);
+      h.bootWarn.mockClear();
+      expect(await ensureRuntimeForTask('task')).toEqual(failure('launch failed'));
+      const { err } = h.bootWarn.mock.calls[0]![0];
+      for (const serialize of [serializeBootError, serializeError]) {
+        const logged = serialize(err);
+        expect(JSON.stringify(logged).includes(secret)).toBe(false);
+        expect(logged).toMatchObject({
+          cause: {
+            killed: false,
+            signal: null,
+            errors: [
+              {
+                killed: true,
+                signal: 'SIGTERM',
+                message: 'Command failed: [command]',
+                stderr: CREDENTIAL_WITHHELD,
+              },
+              CREDENTIAL_WITHHELD,
+              '[circular]',
+            ],
+          },
+        });
+      }
+    });
+
     it('keeps the relaunch cause and redacts it in both loggers', async () => {
       const secret = randomBytes(24).toString('hex');
       const cmd = 'docker exec app launch ' + secret;
