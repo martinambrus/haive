@@ -1,3 +1,4 @@
+import { extractReport, type BrowserReport } from './_browser-report.js';
 import { createHash } from 'node:crypto';
 import { claimReplay, finishReplay, type ReplayResult } from './_browser-base-claim.js';
 import { errorIdentifier, replayFailure, taskNamesFailure } from './_browser-base-repro.js';
@@ -492,24 +493,6 @@ const SCREENSHOT_PROTOCOL = [
   'Report every capture in the `screenshots` array of your final JSON.',
 ] as const;
 
-interface BrowserReport {
-  directGet?: boolean;
-  pageTitle: string | null;
-  /** Rendered text of the page, truncated. Absent on reports from a runner built before the
-   *  probe returned it — the DDEV image BAKES the script while the app-runner docker-cp's it at
-   *  startup, so the two runtimes pick this up at different times. Its absence disables the
-   *  stack-trace trigger and nothing else. */
-  bodyText?: string;
-  /** HTTP status of the app's main response; null when navigation got NO response
-   *  (TLS/connection/DNS error or timeout) → the app was unreachable. Absent on
-   *  legacy probe reports written before this field existed. */
-  httpStatus?: number | null;
-  consoleErrors: string[];
-  consoleWarnings: string[];
-  networkErrors: string[];
-  passed: boolean;
-}
-
 /** Failed reads and timeouts yield an empty tail. Keep the HTTP failure even
  * if the log reader rejects before returning its usual empty result. */
 async function browserLogs(runtime: ServingRuntime): Promise<string> {
@@ -562,27 +545,6 @@ function observeNavigation(
       ...(probe.networkErrors ?? []),
     ].some((value) => value && /readme|changelog/i.test(value)),
   };
-}
-
-/** Pull the single-line JSON report the browser check prints, ignoring any
- *  surrounding noise (ddev/docker exec banners, stderr). */
-function extractReport(output: string): BrowserReport | null {
-  const lines = output
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i];
-    if (!l) continue;
-    if (l.startsWith('{') && l.includes('"passed"')) {
-      try {
-        return JSON.parse(l) as BrowserReport;
-      } catch {
-        /* keep looking */
-      }
-    }
-  }
-  return null;
 }
 
 async function servingAppUrl(

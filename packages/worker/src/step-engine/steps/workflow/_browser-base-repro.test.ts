@@ -273,13 +273,16 @@ it('drives the exact installer request on two pinned runners and refuses stale e
       samples.push(handle.pinnedId + ' ' + command);
       return {
         exitCode: 0,
-        output: JSON.stringify({
-          directGet: true,
-          finalUrl: url,
-          httpStatus: 503,
-          comparison: 1,
-          bodyText: 'DatabaseException: failed in ' + handle.projectDir + '/db.php:5',
-        }),
+        output:
+          'warning: runner profile unavailable\n' +
+          JSON.stringify({
+            passed: false,
+            directGet: true,
+            finalUrl: url,
+            httpStatus: 503,
+            comparison: 1,
+            bodyText: 'DatabaseException: failed in ' + handle.projectDir + '/db.php:5',
+          }),
       };
     });
     const result = await replayFailure(ctx, input, '01234567');

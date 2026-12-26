@@ -1,3 +1,4 @@
+import { extractReport } from './_browser-report.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { openDirNoFollow } from '@haive/shared/fs-safe';
@@ -289,9 +290,9 @@ export async function replayFailure(
               timeoutMs: 60000,
             });
             if (result.exitCode !== 0) return null;
-            const page = JSON.parse(result.output) as Probe;
+            const page = extractReport(result.output);
             if (
-              page.directGet !== true ||
+              page?.directGet !== true ||
               !Number.isInteger(page.httpStatus) ||
               !page.httpStatus ||
               page.httpStatus < 200 ||
