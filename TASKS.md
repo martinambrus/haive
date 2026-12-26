@@ -121,16 +121,6 @@ The owner chose new functionality first, with demonstrated operational bugs alon
 
 Verification fence: one short pass, at most three supported cases per candidate, normally 30 minutes without product/model runs. If no concrete consequence is established, record that and park; request a larger scope only for a new consequential finding. Implementation keeps the existing one-build/two-fix-round preference, fresh paired review, feature-level full-suite cadence and PR/main gates. T524 itself performed no fixes or live runs. On2026-11-01 the owner subsequently authorized T402 plus continued execution of the reconciled ready queue, preserving deliberate parks and bounded verification gates.
 
-### T593 · consumed DB-dump upload rows expire 90 days after their task ended
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:41Z · last: 2026-12-26T12:41Z · (in review as PR 1778: the 90-day pin, completed or cancelled only, plus the sibling refusal on positive evidence) · was: open · kind: fix · found: D1 (#1063) owner decision 2026-11-11 · priority: P3
-
-Owner decision: a consumed `db_uploads` row is deleted once 90 days have passed and every task that names it is completed or cancelled. Today the consumed-row expiry in `worker/src/repo/upload-reaper.ts` (`pin` ~:326-334) keeps the row while ANY task row names it, ended tasks included, so in practice it goes only with its repository.
-
-1. Narrow the `db_uploads` pin to the rule `claimDump` already uses for complete dumps (`keptByTask` ~:363-374): a task not in `ENDED_TASK_STATUSES`, or one updated within the cutoff, keeps the row. `tasks.db_upload_id` is `ON DELETE SET NULL`, so the named tasks lose the link.
-2. A Retry or reopen of such a task that reaches `01c1-restore-database` with no dump must fail with a plain sentence saying the dump expired and how to upload a new one, never a generic error. Add that control.
-3. Docs: `database-persistence.md` retention paragraph.
-
 ### T594 · FNF[repo-recovery-followups] · checkout recovery and revival follow-ups (+7)
 
 status: done 2026-11-27, merged #1353 854a785b5 and live (`pnpm docker libs`, migration 0250 applied 02:52:54Z): recovery starts fenced, escalated rebuilds hidden behind `cloning`, 7-day legacy cancel bound, root-claim refusals retry, refresh drain markers bound to their job; leftovers in T780 · kind: fix · found: F2 (#1065) reviews 2026-11-10/11 · priority: P3
@@ -4754,6 +4744,7 @@ status: open · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried ov
 
 ## Done
 
+- **T593** consumed DB-dump upload rows expire 90 days after their task ended — merged #1778 (4dee9047a), 2026-12-26 by TASKS_02@ACTIVIT21. A consumed upload row is kept 90 days after its task completed or was cancelled; a sibling refusal acts only on positive evidence; a legacy import creates the task's missing database state row. Install: `pnpm docker libs`, then api + worker restart.
 - **T986** (parts A and B) A DDEV database can still be lost before its restore · DONE 2026-12-26 PR #1775 (`ccba70428`) and PR #1779 (`2f56db47d`), by TASKS_02; items 7 and 9 stay open in the T986 block.
 - **T995** Tailwind never scans external modules' web parts, so a class only a module uses renders unstyled · DONE 2026-12-26 PR #1777 (`99c248901`, by TASKS_02; Greptile 5/5, CI all green). gen-modules writes the gitignored `packages/web/src/generated/module-sources.css` with one `@source` per selected external module that has a web or dashboard part, and `globals.css` imports it. Registry modules' `dist` is not scanned (T997, parked). Install: `pnpm docker restart web`.
 - **T993** FNF[codex-rollback-sweep] · The Codex rollback sweep's failed-listing path has no real test, and its error drops docker's reason · DONE 2026-12-26 PR #1776 (`50d95a8f6`, by TASKS_02; Greptile 5/5, CI all green). The Codex rollback sweep test now covers a failed auth-volume listing, and the runner logs docker's exit code and stderr tail before it throws. Install: worker restart.
