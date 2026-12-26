@@ -34,6 +34,8 @@
  * merge attribute, `merge.default` can select a command from the repository config alone. Even
  * `text` and the empty name can have a driver. A literal LF is valid in a value but forbidden in
  * a config subsection name, so git finds no such driver and falls back to its built-in text merge.
+ * `core.attributesFile=/dev/null` stops a repository pointing git at a file that selects a driver
+ * even with that default in place. Neither host image configures a global attributes file.
  *
  * A `filter` or `merge` driver selected by `.gitattributes` or `.git/info/attributes` has no
  * blanket override. Driver names are open-ended, so the config defining them still needs the
@@ -68,6 +70,8 @@ export const GIT_CONFIG_SAFETY_ARGS: readonly string[] = [
   'merge.verifySignatures=false',
   '-c',
   'merge.default=\n',
+  '-c',
+  'core.attributesFile=/dev/null',
   '-c',
   'push.gpgSign=false',
   '-c',

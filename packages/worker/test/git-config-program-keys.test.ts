@@ -670,28 +670,37 @@ describe('host git hardening: merge driver selection', () => {
     await c.g('commit', '-qam', 'ours');
   });
 
-  it('ignores a driver selected by merge.default', async () => {
-    const repo = path.join(root, 'merge.default');
-    await fs.cp(template, repo, { recursive: true });
-    const g = gitAt(repo);
-    const marker = path.join(repo, '.git', 'marker');
-    const driver = 'echo selected > .git/marker';
-    await g('config', 'merge.default', 'custom');
-    await g('config', 'merge.custom.driver', driver);
-    await g('config', 'merge.text.driver', driver);
-    await g('config', 'merge..driver', driver);
+  it.each(['merge.default', 'core.attributesFile'])(
+    'ignores a driver selected by %s',
+    async (key) => {
+      const repo = path.join(root, key);
+      await fs.cp(template, repo, { recursive: true });
+      const g = gitAt(repo);
+      const marker = path.join(repo, '.git', 'marker');
+      const driver = 'echo selected > .git/marker';
+      await g('config', 'merge.custom.driver', driver);
+      if (key === 'merge.default') {
+        await g('config', key, 'custom');
+        await g('config', 'merge.text.driver', driver);
+        await g('config', 'merge..driver', driver);
+      } else {
+        const rules = path.join(root, 'attributes');
+        await writeFile(rules, 'a.txt merge=custom\n');
+        await g('config', key, rules);
+      }
 
-    const argv = ['merge', '--no-commit', 'incoming'];
-    await g(...argv);
-    expect(await exists(marker), 'positive control').toBe(true);
-    await g('merge', '--abort');
-    await fs.unlink(marker);
+      const argv = ['merge', '--no-commit', 'incoming'];
+      await g(...argv);
+      expect(await exists(marker), 'positive control').toBe(true);
+      await g('merge', '--abort');
+      await fs.unlink(marker);
 
-    const result = await gitRun(repo, argv, hermetic);
-    expect(await exists(marker)).toBe(false);
-    expect(result.code, result.stderr).toBe(0);
-    expect(await fs.readFile(path.join(repo, 'a.txt'), 'utf8')).toBe('ours\nmiddle\ntheirs\n');
-  });
+      const result = await gitRun(repo, argv, hermetic);
+      expect(await exists(marker)).toBe(false);
+      expect(result.code, result.stderr).toBe(0);
+      expect(await fs.readFile(path.join(repo, 'a.txt'), 'utf8')).toBe('ours\nmiddle\ntheirs\n');
+    },
+  );
 });
 
 describe('hardened host git runs no program a repository config names', () => {
