@@ -385,7 +385,7 @@ describe('renderDockerfile', () => {
     ['ruby', 'bundler', 'COPY Gemfile Gemfile.lock* ./'],
     ['go', 'gomod', 'COPY go.mod go.sum* ./'],
     ['rust', 'cargo', 'COPY Cargo.toml Cargo.lock* ./'],
-    ['python', 'pip', 'COPY requirements.txt* ./'],
+    ['python', 'pip', 'COPY requirements.txt* pyproject.toml* ./'],
   ] as const)(
     'does not require a %s file its manager can do without (%s)',
     (language, manager, copy) => {

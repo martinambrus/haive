@@ -1037,8 +1037,9 @@ function renderDepInstallBlock(language: string, manager: PackageManager): strin
       ];
     case 'pip':
       return [
-        // pip is also the fallback for a pyproject.toml project with no requirements.txt.
-        'COPY requirements.txt* ./',
+        // pip is also the fallback for a pyproject.toml project with no requirements.txt. Detection
+        // saw one of the two, and the classic builder refuses a COPY that matches nothing.
+        'COPY requirements.txt* pyproject.toml* ./',
         'RUN if [ -f requirements.txt ]; then pip install --break-system-packages --no-cache-dir -r requirements.txt; fi',
       ];
     case 'poetry':
