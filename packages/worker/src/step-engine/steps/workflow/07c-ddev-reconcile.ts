@@ -3,6 +3,7 @@ import { schema } from '@haive/database';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
+import { owedDatabaseRestore } from '../../../repo/database-restore.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
 import { AdvisedStepError, type StepContext, type StepDefinition } from '../../step-definition.js';
@@ -422,6 +423,15 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // on the current .ddev/config.yaml. For the restart path that fresh start already
     // applies the new config, so the `ddevRestart` below becomes an idempotent re-apply.
     const handle = await ensureDdevWithProgress(ctx, repoSubpath);
+    // Retry can find the new name already registered even when ensure could
+    // not restore its database. A restart would hide that failure.
+    const owed = await owedDatabaseRestore(ctx.db, ctx.taskId);
+    if (owed !== undefined)
+      throw new Error(
+        'A database restore is still owed. ' +
+          `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'} and Retry the step. ` +
+          'Back up any later changes before using Rebuild DDEV, which discards them.',
+      );
 
     // --- DB migration path (MySQL/MariaDB version or type change) ---
     if (drift.kind === 'db-migrate' && drift.migrateTarget) {

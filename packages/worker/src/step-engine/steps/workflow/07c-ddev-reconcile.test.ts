@@ -6,6 +6,7 @@ import path from 'node:path';
 
 const m = vi.hoisted(() => ({
   ensureDdevWithProgress: vi.fn(),
+  owedDatabaseRestore: vi.fn(),
   resolveDdevWorkspace: vi.fn(),
   loadPreviousStepOutput: vi.fn(),
   hashDdevInputs: vi.fn(),
@@ -19,6 +20,9 @@ const m = vi.hoisted(() => ({
   ddevSafeRename: vi.fn(),
 }));
 
+vi.mock('../../../repo/database-restore.js', () => ({
+  owedDatabaseRestore: m.owedDatabaseRestore,
+}));
 vi.mock('./_app-runtime.js', () => ({
   ensureDdevWithProgress: m.ensureDdevWithProgress,
   withDdevProgress: (_ctx: unknown, _label: string, run: (onLine: () => void) => unknown) =>
@@ -729,6 +733,21 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     });
     m.hashDdevInputs.mockResolvedValue('h1');
   });
+
+  it.each(['haive-pre-rename-task-1-saved', null])(
+    'refuses Retry after rename while a restore is still owed (%s)',
+    async (snapshot) => {
+      await writeConfig('10.4');
+      m.ddevRegisteredProjectName.mockResolvedValue('app');
+      m.owedDatabaseRestore.mockReset().mockResolvedValueOnce(snapshot);
+
+      const retry = ddevReconcileStep.apply(ctx, {} as never);
+      await expect(retry).rejects.toThrow(/restore is still owed.*\.ddev\/db_snapshots\/.*Retry/i);
+      if (snapshot) await expect(retry).rejects.toThrow(snapshot);
+      expect(m.ensureDdevWithProgress).toHaveBeenCalledBefore(m.owedDatabaseRestore);
+      expect(m.ddevRestart).not.toHaveBeenCalled();
+    },
+  );
 
   it('reports the restore failure and gives another rename a fresh snapshot name', async () => {
     await writeConfig('10.4');
