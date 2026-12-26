@@ -41,8 +41,8 @@ export const DDEV_BUILD_INPUT_PREFIX = 'DDEV image-build inputs are invalid:';
 export interface DdevGuardFinding {
   problem: string;
   advice: string;
-  /** Access panels cap the first line. Put a short fix before variable file details. */
-  bootSummary?: string;
+  /** Access panels cap the first line. Keep the fix intact even for a long file name. */
+  bootSummary?: string | { file: string; at: string; cause: string; hint: string };
 }
 
 /** `message` is the whole text, `diagnosis` the same without the `advice` written into it. */
@@ -53,7 +53,14 @@ export function ddevGuardFailure({
 }: DdevGuardFinding): AdvisedStepError {
   const diagnosis = `DDEV cannot start: ${problem}`;
   const error = new AdvisedStepError(`${diagnosis} ${advice}`, diagnosis, advice);
-  return bootSummary ? Object.assign(error, { bootSummary }) : error;
+  if (!bootSummary) return error;
+  if (typeof bootSummary === 'string') return Object.assign(error, { bootSummary });
+  const { file, at, cause, hint } = bootSummary;
+  return Object.assign(error, {
+    bootSummary: `${file}${at}: ${cause}. ${hint}`,
+    bootLocation: at,
+    bootHint: hint,
+  });
 }
 
 const PHP_EXTENSION_ADVICE =

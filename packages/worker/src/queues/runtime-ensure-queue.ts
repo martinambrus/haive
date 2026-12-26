@@ -175,7 +175,21 @@ export function bootFailureReason(err: unknown, max = BOOT_FAILURE_REASON_MAX): 
     .map((l) => l.trim())
     .find(Boolean);
   if (!line) return 'The app did not start.';
-  return line.length > max ? `${line.slice(0, max - 1)}\u2026` : line;
+  if (line.length <= max) return line;
+  // Shorten only the scrubbed line. Prefer trimming an oversized file name, then
+  // the parser detail. Never splice raw error text back into the panel.
+  const { bootLocation, bootHint } = (err ?? {}) as Record<string, unknown>;
+  if (typeof bootHint === 'string' && line.endsWith(bootHint)) {
+    const location =
+      typeof bootLocation === 'string' && bootLocation ? line.lastIndexOf(bootLocation) : -1;
+    const tail =
+      location > 0 && line.length - location < max - 1
+        ? location
+        : line.length - bootHint.length - 1;
+    const room = max - (line.length - tail) - 1;
+    if (room > 0) return `${line.slice(0, room)}…${line.slice(tail)}`;
+  }
+  return `${line.slice(0, max - 1)}\u2026`;
 }
 
 /** Ensure the task's app is serving and, for VNC, its desktop is up. Idempotent.

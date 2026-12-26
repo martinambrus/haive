@@ -154,6 +154,8 @@ const WRITE_REDIRECTS = new Set(['>', '>>']);
 const REDIRECT_PREFIX_RE = /^>>?/;
 
 export interface ShellCommand {
+  /** First physical line of the logical command, counting from one. */
+  lineNumber: number;
   /** Basename of the command word, so `/usr/bin/chown` is recognised as `chown`. */
   command: string;
   args: string[];
@@ -195,28 +197,30 @@ function heredocTerminator(line: string): string | null {
  * advice is safe to follow either way.
  */
 export function shellCommands(text: string): ShellCommand[] {
-  const logical: string[] = [];
+  const logical: { line: string; lineNumber: number }[] = [];
+  let lineNumber = 1;
   let buffer = '';
   let heredoc: string | null = null;
-  for (const raw of text.split('\n')) {
+  for (const [index, raw] of text.split('\n').entries()) {
     const line = raw.replace(/\r$/, '');
     if (heredoc !== null) {
       if (line.trim() === heredoc) heredoc = null;
       continue;
     }
     if (buffer === '' && /^\s*#/.test(line)) continue;
+    if (!buffer) lineNumber = index + 1;
     const continued = /\\\s*$/.test(line);
     const piece = line.replace(/\\\s*$/, '').trim();
     buffer = buffer ? `${buffer} ${piece}` : piece;
     if (continued) continue;
-    if (buffer) logical.push(buffer);
+    if (buffer) logical.push({ line: buffer, lineNumber });
     heredoc = heredocTerminator(buffer);
     buffer = '';
   }
-  if (buffer) logical.push(buffer);
+  if (buffer) logical.push({ line: buffer, lineNumber });
 
   const out: ShellCommand[] = [];
-  for (const line of logical) {
+  for (const { line, lineNumber } of logical) {
     // Splitting with a capture group keeps the operators, so each segment knows what follows
     // it — which is the whole of what decides whether its failure is fatal.
     const parts = line.split(/(\|\||&&|;|\|)/);
@@ -244,6 +248,7 @@ export function shellCommands(text: string): ShellCommand[] {
       if (i >= words.length) continue;
       const guarded = inCondition || parts[p + 1] === '||';
       out.push({
+        lineNumber,
         command: path.posix.basename(words[i]!),
         args: words.slice(i + 1),
         guarded,
@@ -253,6 +258,7 @@ export function shellCommands(text: string): ShellCommand[] {
         if (!FIND_EXEC_FLAGS.has(words[j]!)) continue;
         if (PRIVILEGED_PREFIXES.has(words[j + 1]!)) continue;
         out.push({
+          lineNumber,
           command: path.posix.basename(words[j + 1]!),
           args: words.slice(j + 2),
           guarded,
@@ -421,9 +427,10 @@ export interface DdevEntrypointScript {
  *  first keeps the message pointed at what the agent will actually observe. */
 export function findDdevEntrypointBreakage(files: DdevEntrypointScript[]): DdevGuardFinding | null {
   for (const file of files) {
-    const where = `${DDEV_ENTRYPOINT_PREFIX} .ddev/${ENTRYPOINT_DIR}/${file.name}`;
+    const script = `.ddev/${ENTRYPOINT_DIR}/${file.name}`;
+    const where = `${DDEV_ENTRYPOINT_PREFIX} ${script}`;
     const commands = shellCommands(file.content);
-    for (const { command, args, guarded, privileged } of commands) {
+    for (const { command, args, guarded, privileged, lineNumber } of commands) {
       if (privileged) continue;
       if (endsTheEntrypoint(command, args)) {
         return {
@@ -431,7 +438,12 @@ export function findDdevEntrypointBreakage(files: DdevEntrypointScript[]): DdevG
             `${where} calls \`${command}${args[0] ? ` ${args[0]}` : ''}\`, which ends the web ` +
             `container's entrypoint.`,
           advice: CONTROL_FLOW_ADVICE,
-          bootSummary: `DDEV stops when the script calls ${command}. Let the script finish successfully. ${where}`,
+          bootSummary: {
+            file: script,
+            at: ` at line ${lineNumber}`,
+            cause: `${command} stops the web container`,
+            hint: 'Let the script finish successfully.',
+          },
         };
       }
       if (guarded) continue;
@@ -443,7 +455,12 @@ export function findDdevEntrypointBreakage(files: DdevEntrypointScript[]): DdevG
           `entrypoint. DDEV sources every script in that directory into the web container's ` +
           `entrypoint on each start.`,
         advice: fix.advice,
-        bootSummary: `DDEV runs this script without root privileges. ${command} needs root. ${fix.hint} ${where}`,
+        bootSummary: {
+          file: script,
+          at: ` at line ${lineNumber}`,
+          cause: `${command} needs root`,
+          hint: fix.hint,
+        },
       };
     }
 
@@ -455,7 +472,7 @@ export function findDdevEntrypointBreakage(files: DdevEntrypointScript[]): DdevG
     );
     if (handedAway.length === 0) continue;
     const tested = existenceTestedPaths(commands);
-    for (const { command, args, guarded, privileged } of commands) {
+    for (const { command, args, guarded, privileged, lineNumber } of commands) {
       if (guarded || privileged) continue;
       const target = handedAwayWriteTarget(command, args, handedAway);
       if (!target || tested.has(target)) continue;
@@ -465,7 +482,12 @@ export function findDdevEntrypointBreakage(files: DdevEntrypointScript[]): DdevG
           `user with \`chown\` — so the write succeeds on the first start and fails on every ` +
           `one after it.`,
         advice: IDEMPOTENCE_ADVICE,
-        bootSummary: `DDEV cannot repeat the write after chown. Only create the path if it is missing. ${where}`,
+        bootSummary: {
+          file: script,
+          at: ` at line ${lineNumber}`,
+          cause: `${command} fails after chown on restart`,
+          hint: 'Only create the path if it is missing.',
+        },
       };
     }
   }

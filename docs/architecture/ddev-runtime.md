@@ -33,7 +33,7 @@ answer, not a slow one: BullMQ hands the api a failed job and an expired wait on
 strings, so the worker completes the job with `bootFailure` (as the rebuild does with
 `rebuildFailure`) and `access-urls` and `db-access` answer `unavailable: 'boot-failed'` with a
 short reason, one line with no absolute path or credential: a `bootSummary` the thrower chose
-(DDEV's last line or a pre-flight guard's short fix before variable detail), else an exec error's
+(DDEV's last line or a pre-flight guard's cause and short fix), else an exec error's
 stderr, never its command line, else the message. An
 error that says "not now" (a checkout that is not ready, the config store or Redis being down, a
 `retryable` runner probe, a DDEV lock an earlier operation still holds, a database error, a Stop)
