@@ -48,7 +48,7 @@ it('hides another user’s task and enqueues nothing', async () => {
   expect((await request()).status).toBe(404);
   expect(h.task).toHaveBeenCalledWith({
     where: and(eq(schema.tasks.id, 'task'), eq(schema.tasks.userId, 'owner')),
-    columns: { id: true },
+    columns: { id: true, directAccess: true },
   });
   expect(h.add).not.toHaveBeenCalled();
 });
