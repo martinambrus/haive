@@ -1784,7 +1784,7 @@ status: open · filed: 2026-12-26T04:39Z by TASKS_01@DESKTOP-IUBG9OP · found: T
 
 ### T977 · FNF[ci-flakes] · A git fixture copied right after a commit races git's detached maintenance
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T05:03Z · last: 2026-12-26T05:03Z · (fixing) · was: open 2026-12-26 · kind: fix (tests and CI) · found: PR 1755 CI (worker 1/2, `git-nested-repositories.test.ts` > with a .gitmodules that is a link > merge, ENOENT on `oracle/.git/objects`), TASKS_02 · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T05:03Z · last: 2026-12-26T05:12Z · (IN REVIEW as PR 1757 (`3f7657365`): the two fixtures that copy straight after a commit turn maintenance off, the four CI test jobs set `maintenance.auto false` and `gc.auto 0` globally, `testing.md` says why; lock lifetime MEASURED 0.1 to 0.6 ms; no red control, the window is sub-millisecond) · was: open 2026-12-26 · kind: fix (tests and CI) · found: PR 1755 CI (worker 1/2, `git-nested-repositories.test.ts` > with a .gitmodules that is a link > merge, ENOENT on `oracle/.git/objects`), TASKS_02 · priority: P3
 
 NEW with T951's test (#1743) and present in 20 more test files. Git 2.47 and later run `git maintenance run --auto --detach` after a commit, and the detached process holds a lock file in `.git/objects`. MEASURED in the worker image (git 2.56.1, CI's version): a lock file was there right after the commit in 28 of 40 commits, and in 0 of 40 with `gc.auto=0` or `maintenance.auto=false`. A recursive copy made then fails when the lock vanishes. Fix: the fixture repositories turn maintenance off, CI sets both keys globally for its test jobs, and `testing.md` says so.
 
