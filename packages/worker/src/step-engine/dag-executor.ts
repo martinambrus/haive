@@ -1096,10 +1096,10 @@ async function runLevelMerge(
     const blocked = runnerAdmissionFailure(inv);
     if (runNeverAnswered(inv) || fixerCut) {
       // A fixer that never answered, or was cut at the output limit, may have left the merge
-      // half-resolved. Discard its edits, but only refund when we can dispatch again.
+      // half-resolved. Refund the unused attempt even when admission halts this pass.
       const aborted = await abortMerge(integration.path);
       if (!aborted.ok) unaborted = aborted;
-      if (target && !blocked) {
+      if (target) {
         state.conflictRetries[target.issueKey] = Math.max(
           0,
           (state.conflictRetries[target.issueKey] ?? 1) - 1,

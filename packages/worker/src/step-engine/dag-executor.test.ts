@@ -1637,7 +1637,7 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
       return { h, integrationDir, result, state };
     }
 
-    it('runner admission failure stops the DAG merge fixer without refunding and redispatching', async () => {
+    it('runner admission failure refunds the DAG merge fixer and halts without redispatch', async () => {
       const { h, integrationDir, result, state } = await ingest(
         { ...ended({ exitCode: -1, errorMessage: CLI_RUNNER_WAIT_HEADLINE }), startedAt: null },
         true,
@@ -1649,6 +1649,7 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
           result: { status: 'failed', error: expect.stringContaining(CLI_RUNNER_WAIT_HEADLINE) },
         });
         expect(h.invocationInserts).toHaveLength(0);
+        expect(state.conflictRetries['ISSUE-1']).toBe(0);
         expect(state.fixInvocationId).toBeNull();
         expect(
           await gitCode(integrationDir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']),
