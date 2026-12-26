@@ -2857,6 +2857,7 @@ async function copyAuthFileBack(
     ...(codex ? [`${codexPublicationCheck(true, codex)} "${temp}"`] : []),
     `chown 1000:1000 "${temp}"`,
     `chmod 600 "${temp}"`,
+    `if [ -e "/dst/${safeRel}" ] && [ ! "${temp}" -nt "/dst/${safeRel}" ]; then exit ${SYNC_SKIPPED_NOT_NEWER_EXIT}; fi`,
     `mv "${temp}" "/dst/${safeRel}"`,
   ].join('; ');
 

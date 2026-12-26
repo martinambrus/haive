@@ -1207,3 +1207,12 @@ it('T994b D7 warns once when repeated harvests refuse a changed Codex account', 
     'Codex publication refused',
   );
 });
+
+it('T994b keeps a newer permanent login written between the snapshot check and rename', async () => {
+  const f = fixture();
+  const login = join(f.dirs.get(f.userVol)!, 'auth.json');
+  writeFileSync(join(f.root, 'bin/chown'), `#!/bin/sh\ntouch "${login}"\n`, { mode: 0o755 });
+  expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner)).toBe(false);
+  expect(f.events).toEqual(['copy']);
+  f.unchanged();
+});
