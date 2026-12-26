@@ -159,13 +159,14 @@ from there, never from the agent-written concerns) with no advisor, replanner or
 same prompt is refused again. An apply that asks to re-roll a refused mining agent gets none
 (`isProviderRefusal` in `retryMiningAgents`); only a person's Retry sends it again.
 
-If runner admission refuses every unconsumed agent, the step fails with the runtime's refusal.
+If runner admission refuses every unconsumed agent, the step fails with the runtime's refusal,
+except on an 08e Resume, where the refused writer folds as described below.
 
 A mining result carries the class as `providerFatalClass` (null when the run ended any other way),
 so a module step tells a refusal (`content_filter`) from a failure without reading
 `errorMessage`, and reaches the provider through `invocationId`.
 
-08e is the provider-outage exception on Resume: the first outage fails the step and arms the
+08e is the provider-outage and admission-refusal exception on Resume: the first outage fails the step and arms the
 allowance watch under the existing outage policy. On manual or automatic Resume, a failed
 writer folds through its normal apply and outcome journal as unconfirmed, without another
 writer in that generation. Committed-snapshot failures retain their barrier refusal.
