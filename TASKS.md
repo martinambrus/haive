@@ -1611,7 +1611,7 @@ Every write that changes a project-state record file creates a stage folder unde
 
 ### T1000 · fix · Host fast-forwards honour a repository's `merge.autoStash`, so a conflicting reapplied stash can pass as success
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T18:18Z · last: 2026-12-26T18:18Z · (driving on branch `fix/t1000-no-autostash`) · filed: 2026-12-26T13:50Z by TASKS_02@ACTIVIT21 · found: T999 driver (codex, reproduced on unchanged code) and T999 review · kind: fix · priority: P3 · PRE-EXISTING, consequential
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T18:18Z · last: 2026-12-26T18:52Z · (IN REVIEW as PR #1796 since 2026-12-26T18:52Z: all five sites plus `branch.<name>.mergeOptions` and `pull.twohead`; two Sonnet xhigh reviews, no HIGH) · filed: 2026-12-26T13:50Z by TASKS_02@ACTIVIT21 · found: T999 driver (codex, reproduced on unchanged code) and T999 review · kind: fix · priority: P3 · PRE-EXISTING, consequential
 
 `GIT_CONFIG_SAFETY_ARGS` (`packages/shared/src/git-args.ts` ~:37) does not override `merge.autoStash`. A repository whose config sets it makes the host's `merge --ff-only` stash local edits, move, and reapply them. When the reapplied stash conflicts, the step can report success while leaving conflicting user edits unmerged. Sites: 00a's fast-forward (now `packages/worker/src/step-engine/base-sync.ts` once T999 lands), `packages/worker/src/repo/refresh.ts` ~:513, `packages/worker/src/plan/merge.ts` ~:376. T999's landing sync already passes `--no-autostash`. Fix direction: pass `--no-autostash` at each fast-forward (or add `merge.autoStash=false` to the safety args after checking every caller), with a control per site. Starts after T999 merges (same files).
 
@@ -1685,6 +1685,22 @@ status: [parked: diminishing returns] 2026-12-26T18:33Z by TASKS_02@ACTIVIT21: b
 status: [parked: diminishing returns] 2026-12-26T18:41Z by TASKS_02@ACTIVIT21: a window of milliseconds, 08a never runs beside 06, PRE-EXISTING and minor; resume when 06's write path changes or a lost 08a choice is seen · filed: 2026-12-26T18:41Z by TASKS_02@ACTIVIT21 · found: T1010 driver and review · kind: fnf · priority: P4
 
 1. `06-run-config`'s own `tasks` update filters by task id only and is an unlocked read-modify-write of `preAnswers` (`packages/worker/src/step-engine/steps/workflow/06-run-config.ts` ~:569, ~:640-653), so a superseded or stopped 06 pass can still write run settings, and a stale snapshot could drop 08a's saved choice. Fix direction: `taskWriteTarget` plus a row lock, as 08a's write-back does. PRE-EXISTING, minor.
+
+### T1014 · FNF[host-merge-config] · Host merge leftovers after T1000 (PR 1796) (+5)
+
+status: open · filed: 2026-12-26T18:52Z by TASKS_02@ACTIVIT21 · found: T1000 reviews · kind: fnf · priority: P4
+
+1. No control pins the fail-closed branch read: turning the failed `symbolic-ref` in `mergeOverrides` into a return keeps every test green (`packages/worker/src/repo/git-nested.ts` ~:893-902). Minor (test gap).
+2. A branch switch between that read and the merge would override the old branch's options (~:893). New with T1000, minor (needs another writer in the checkout mid-merge).
+3. A refused 00a fast-forward triggers `fetch --deepen=50` and a second attempt (`packages/worker/src/step-engine/base-sync.ts` ~:318); autostash repositories now reach this. PRE-EXISTING, minor (did not shallow a full clone).
+4. The refresh notice keeps only git's first stderr line, so it names no file (`packages/worker/src/repo/refresh.ts` ~:561); `landPlanMerge` names the first tracked change, not the blocking one, and reports an untracked blocker as "the checkout moved" (`packages/worker/src/plan/merge.ts` ~:376-388). PRE-EXISTING, minor.
+5. A git fixture can resolve an ancestor repository when TMPDIR sits under a checkout, since the test sets no `GIT_CEILING_DIRECTORIES` (`packages/worker/test/refresh-usable-checkout.test.ts` ~:48). PRE-EXISTING, minor (test isolation).
+
+### T1015 · hardening · Host git hardening: repository config keys that select a merge driver
+
+status: open · filed: 2026-12-26T18:52Z by TASKS_02@ACTIVIT21 · found: T1000 review 2 · kind: hardening · priority: P3
+
+Two repository config keys can still select a custom merge driver for host merges, which the `GIT_CONFIG_SAFETY_ARGS` header (`packages/shared/src/git-args.ts`) does not list. Needs write access to `.git/config`, which the sandbox does not have (`docs/architecture/sandbox-masking.md`), so this matters only if that protection fails. PRE-EXISTING. Fix direction: pin both keys in the safety args after checking every caller's need for them, and extend the header. Details in the T1000 review evidence (session-private).
 
 ### T998 · fix · DDEV runner names use only the first 8 characters of the task id, so two tasks can share one runner
 
