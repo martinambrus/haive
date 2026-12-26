@@ -23,6 +23,7 @@ import {
 
 const origin = 'http://localhost:3000';
 const url = origin + '/install?step=1#start';
+const expectedRequest = { url, status: 503, identifier: 'DatabaseException', taskText: '' };
 const failure = {
   finalUrl: url,
   httpStatus: 503,
@@ -153,7 +154,7 @@ describe('browser base reproduction', () => {
     const capped = { ...failure, signature };
     for (const taskCapped of [true, false]) {
       const result = await comparePairs(
-        { url, status: 503, identifier: failure.identifier },
+        expectedRequest,
         async () => (taskCapped ? capped : failure),
         async (use) => use(async () => (taskCapped ? failure : capped)),
       );
@@ -220,6 +221,7 @@ describe('browser base reproduction', () => {
   });
   it('confirms only status and identifier across render modes before boot', async () => {
     const original = {
+      taskText: '',
       url,
       status: 503,
       identifier: failure.identifier,
@@ -251,9 +253,7 @@ describe('browser base reproduction', () => {
       return failure;
     };
     const boot = vi.fn(async (use: (read: typeof base) => Promise<unknown>) => use(base));
-    expect(
-      await comparePairs({ url, status: 503, identifier: failure.identifier }, task, boot as never),
-    ).toEqual({
+    expect(await comparePairs(expectedRequest, task, boot as never)).toEqual({
       kind: 'reproduced',
     });
     expect(order).toEqual(['task', 'base', 'task', 'base']);
@@ -269,11 +269,7 @@ describe('browser base reproduction', () => {
     for (const index of [0, 1, 2, 3]) {
       let i = 0;
       const read = async () => (i++ === index ? { ...failure, ...change } : failure);
-      const result = await comparePairs(
-        { url, status: 503, identifier: failure.identifier },
-        read,
-        async (use) => use(read),
-      );
+      const result = await comparePairs(expectedRequest, read, async (use) => use(read));
       expect(result.kind).toBe('inconclusive');
     }
   });
@@ -281,21 +277,13 @@ describe('browser base reproduction', () => {
     const ok = { ...failure, httpStatus: 200, healthy: true, signature: null };
     const read = async () => failure;
     expect(
-      (
-        await comparePairs(
-          { url, status: 503, identifier: failure.identifier },
-          read,
-          async (use) => use(async () => ok),
-        )
-      ).kind,
+      (await comparePairs(expectedRequest, read, async (use) => use(async () => ok))).kind,
     ).toBe('healthy');
     let i = 0;
     expect(
       (
-        await comparePairs(
-          { url, status: 503, identifier: failure.identifier },
-          read,
-          async (use) => use(async () => (i++ ? ok : failure)),
+        await comparePairs(expectedRequest, read, async (use) =>
+          use(async () => (i++ ? ok : failure)),
         )
       ).kind,
     ).toBe('inconclusive');
@@ -402,6 +390,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     url,
     status: 503,
     identifier: errorIdentifier({ bodyText: 'DatabaseException' })!,
+    taskText: 'Improve installation',
     ddevMode: false as const,
     isErrorPage: () => false,
   };
@@ -441,7 +430,9 @@ it('drives the exact installer request on two pinned runners and refuses stale e
               handle.projectDir +
               '/app.php:2\n at ' +
               handle.projectDir +
-              '/db.php:5',
+              '/db.php:5\nQueryException at ' +
+              handle.projectDir +
+              '/app/Db.php(12)',
           }),
       };
     });
@@ -464,11 +455,12 @@ it('drives the exact installer request on two pinned runners and refuses stale e
       anyStatus: true,
     });
     // A later navigation supplied by the tester has no preparation sample.
-    const cite = (file: string) =>
+    const cite = (file: string, taskText = input.taskText) =>
       replayFailure(
         ctx,
         {
           ...input,
+          taskText,
           identifier: errorIdentifier({ bodyText: file })!,
           testerCitation: testerFrame(file),
         },
@@ -477,6 +469,16 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     expect((await cite('other/db.php:5')).kind).toBe('inconclusive');
     expect((await cite('db.php:6')).kind).toBe('inconclusive');
     expect(boot).toHaveBeenCalledOnce();
+    boot.mockClear();
+    for (const target of ['QueryException', 'DatabaseException', 'db.php:5', 'app/Db.php:12']) {
+      const decision = await cite('app/Db.php:12', 'Fix the ' + target + ' on the users page');
+      expect(decision.kind, target).toBe('inconclusive');
+    }
+    expect(
+      (await replayFailure(ctx, { ...input, taskText: 'Fix QueryException' }, 'fedcba98')).kind,
+    ).toBe('inconclusive');
+    expect(boot).not.toHaveBeenCalled();
+    expect((await cite('app/Db.php:12')).kind).toBe('reproduced');
     expect((await cite('db.php:5')).kind).toBe('reproduced');
     expect(boot).toHaveBeenCalledTimes(2);
     boot.mockClear();

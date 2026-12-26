@@ -1396,8 +1396,7 @@ async function applyMcp(
           measured?.observation ?? (url === detected.appUrl ? detected.preparation : undefined);
         // A later tester navigation has no preparation sample. Require a specific
         // identifier in its report and confirm it independently on the task runner.
-        const citation =
-          !original && tester ? [tester.description, tester.evidence].join('\n') : undefined;
+        const citation = tester ? [tester.description, tester.evidence].join('\n') : undefined;
         const identifier = original
           ? original.identifier
           : citation && errorIdentifier({ bodyText: citation });
@@ -1417,7 +1416,7 @@ async function applyMcp(
             resolveApprovedSpec(ctx),
           ]);
           const taskText = [meta.title, meta.description, detected.spec, spec].join('\n');
-          result = taskNamesFailure(taskText, url, identifier)
+          result = taskNamesFailure(taskText, url, identifier, citation)
             ? { kind: 'inconclusive', reason: 'the task may be meant to fix this failure' }
             : await replayFailure(
                 ctx,
@@ -1426,7 +1425,8 @@ async function applyMcp(
                   status,
                   ddevMode: false,
                   identifier,
-                  ...(citation ? { testerCitation: testerFrame(citation) } : {}),
+                  taskText,
+                  ...(!original && citation ? { testerCitation: testerFrame(citation) } : {}),
                   isErrorPage: (probe) =>
                     errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !==
                     null,

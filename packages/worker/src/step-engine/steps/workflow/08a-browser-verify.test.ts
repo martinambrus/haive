@@ -1224,16 +1224,29 @@ describe('08a automatic repair for a measured environment failure', () => {
     );
     expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, result);
   });
+  it('checks every tester citation even with a preparation identifier', async () => {
+    m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.replay.mockClear().mockResolvedValue({ kind: 'healthy' });
+    m.loadTaskMeta.mockResolvedValueOnce({ title: 'Repair app/Db.php:12', description: '' });
+    const result = await apply(eligible(), {
+      ...failed,
+      failures: [{ ...request, evidence: 'QueryException at app/Db.php(12)' }],
+    });
+    expect(m.replay).not.toHaveBeenCalled();
+    expect(repair(result)).not.toBeNull();
+  });
   it('passes a later tester navigation citation for confirmation against task frames', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });
     const later = 'http://localhost:3000/later';
+    m.resolveApprovedSpec.mockResolvedValueOnce('Fix QueryException');
     await apply(eligible(), {
       ...failed,
       failures: [{ ...request, requested_page: later, evidence: 'db.php:5' }],
     });
     expect(m.replay.mock.calls[0]?.[1]).toMatchObject({
       url: later,
+      taskText: expect.stringContaining('Fix QueryException'),
       identifier: errorIdentifier({ bodyText: 'db.php:5' }),
       testerCitation: expect.stringMatching(/^[a-f0-9]{64}$/),
     });

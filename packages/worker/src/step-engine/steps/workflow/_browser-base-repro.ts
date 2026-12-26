@@ -78,20 +78,36 @@ const exception =
   /(?<![\w.])\b(?:[\w.]+(?:Exception|Error)|E(?:CONNREFUSED|CONNRESET|ACCES|NOENT|ADDRINUSE|TIMEDOUT))\b|\bSQLSTATE\[\w+\]/;
 const fatal = /\b(?:fatal|parse) error:\s+\S.{6,}/i;
 const fatalName = /\b(?:fatal|parse) error\b/i;
-const location = /\b[\w-]+\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i;
+const location = /(?<![\w-])\b[\w-]+\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i;
 const pythonFrame = /\bFile "([^"]+)", line (\d+)/;
-// Keep directory and case when comparing citations. A different file with
-// the same basename and line number cannot confirm the tester's failure.
-function frameDigests(text: string) {
+
+function frameLocations(text: string) {
   const frames: string[] = [];
   const add = (file: string, line: string) =>
-    frames.push(digest(file.replace(/^(?:<root>\/|\/haive\/workdir\/|\.\/)/, '') + ':' + line));
+    frames.push(file.replace(/^(?:<root>\/|\/haive\/workdir\/|\.\/)/, '') + ':' + line);
   for (const match of text.matchAll(
     /(?<![\w./-])((?:<root>\/)?[\w./-]+\.[a-z\d]+)\s*(?::(\d+)|\((?:line )?(\d+)\)|on line (\d+))/gi,
   ))
     add(match[1]!, (match[2] ?? match[3] ?? match[4])!);
   for (const match of text.matchAll(new RegExp(pythonFrame.source, 'g'))) add(match[1]!, match[2]!);
   return frames;
+}
+
+// Confirmation requires the exact path and case. For exclusion, even a
+// basename and line in another stack format can name the task's target.
+function frameDigests(text: string) {
+  return frameLocations(text).map(digest);
+}
+
+function* failureIdentifiers(text: string) {
+  for (const pattern of [exception, fatalName, location]) {
+    for (const [token] of text.matchAll(new RegExp(pattern.source, 'gi'))) {
+      yield digest(token.toLowerCase());
+      if (pattern === exception && token.includes('.'))
+        yield digest(token.slice(token.lastIndexOf('.') + 1).toLowerCase());
+    }
+  }
+  for (const frame of frameLocations(text)) yield digest(path.basename(frame).toLowerCase());
 }
 
 export function testerFrame(text: string) {
@@ -138,7 +154,7 @@ export function errorIdentifier(probe: Probe, projectDir?: string) {
 
 // Keep the raw identifier out of detect output. Compare the same tokens in
 // the task, including when a later acceptance criterion names the failure.
-export function taskNamesFailure(text: string, url: string, identifier: string) {
+export function taskNamesFailure(text: string, url: string, identifier: string, diagnostics = '') {
   const page = URL.parse(url);
   if (!page) return false;
   const route = page.pathname.replace(/\/$/, '') || '/';
@@ -167,25 +183,28 @@ export function taskNamesFailure(text: string, url: string, identifier: string) 
         return true;
     }
   }
-  for (const pattern of [exception, fatalName, location]) {
-    for (const [token] of text.matchAll(new RegExp(pattern.source, 'gi'))) {
-      if (digest(token.toLowerCase()) === identifier) return true;
-    }
+  const identifiers = new Set(failureIdentifiers(diagnostics));
+  identifiers.add(identifier);
+  for (const token of failureIdentifiers(text)) {
+    if (identifiers.has(token)) return true;
   }
   return false;
 }
 
-type Sample = {
-  comparison?: number;
-  finalUrl?: string;
-  httpStatus?: number | null;
+type Sample = Probe & {
   identifier: string | null;
   signature: string | null;
   healthy: boolean;
   frames?: string[];
 };
 type Read = () => Promise<Sample | null>;
-type Request = { url: string; status: number; identifier: string; testerCitation?: string };
+type Request = {
+  taskText: string;
+  url: string;
+  status: number;
+  identifier: string;
+  testerCitation?: string;
+};
 type Decision = { kind: 'reproduced' } | { kind: 'healthy' } | ReturnType<typeof inconclusive>;
 
 export async function comparePairs(
@@ -209,6 +228,15 @@ export async function comparePairs(
     (!expected.testerCitation && first.identifier !== expected.identifier)
   )
     return inconclusive('task probe unavailable or original failure not confirmed');
+  if (
+    taskNamesFailure(
+      expected.taskText,
+      expected.url,
+      first.identifier,
+      [first.pageTitle, first.bodyText].join('\n'),
+    )
+  )
+    return inconclusive('the task may be meant to fix this failure');
   return boot(async (base) => {
     const a = await base();
     const second = await task();
