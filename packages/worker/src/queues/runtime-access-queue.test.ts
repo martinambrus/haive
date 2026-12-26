@@ -63,6 +63,7 @@ const h = vi.hoisted(() => {
     removing: vi.fn<() => Promise<void>>(),
     restoring: vi.fn<() => Promise<void>>(),
     duringRecord: vi.fn<() => void>(),
+    afterBusyCheck: vi.fn<() => void>(),
     /** What was recorded when a runner was removed. */
     owedAtRemoval: undefined as string | undefined,
     /** The relaunched app never answers. */
@@ -177,7 +178,11 @@ vi.mock('../db.js', () => ({
 }));
 vi.mock('../sandbox/runtime-runner-reaper.js', async (original) => ({
   ...(await original<typeof import('../sandbox/runtime-runner-reaper.js')>()),
-  runnerSettled: async () => h.state.settled,
+  runnerSettled: async () => {
+    const settled = h.state.settled;
+    h.state.afterBusyCheck();
+    return settled;
+  },
 }));
 vi.mock('../sandbox/app-runner.js', async (original) => ({
   ...(await original<typeof import('../sandbox/app-runner.js')>()),
@@ -352,6 +357,7 @@ beforeEach(() => {
   h.state.removing.mockReset();
   h.state.restoring.mockReset();
   h.state.duringRecord.mockReset();
+  h.state.afterBusyCheck.mockReset();
   h.state.owedAtRemoval = undefined;
   h.state.unanswered = false;
   h.state.busyStep = undefined;
@@ -1114,6 +1120,41 @@ describe('the worker side of the queue', () => {
 
     await expect(command).resolves.toMatchObject({ exitCode: 0 });
     expect(outcome).toBe('deferred');
+    expect(h.state.runners.get(APP)).toBe(original);
+    expect(h.state.owed.has(TASK)).toBe(false);
+  });
+
+  it('keeps the original runner for an exec after the second probe checked activity', async () => {
+    appRunner();
+    const original = h.state.runners.get(APP);
+    const checked = Promise.withResolvers<void>();
+    h.state.duringRecord.mockImplementationOnce(() => {
+      // runnerSettled has read the busy count and is awaiting Docker and the live CLI read.
+      h.state.afterBusyCheck.mockImplementationOnce(checked.resolve);
+    });
+
+    const job = runRunnerAccessJob(TASK);
+    await checked.promise;
+    const command = appRunnerExec({ container: APP, projectDir: '/p' }, 'pwd');
+
+    await expect(job).resolves.toBe('deferred');
+    await expect(command).resolves.toMatchObject({ exitCode: 0 });
+    expect(h.state.runners.get(APP)).toBe(original);
+    expect(h.state.owed.has(TASK)).toBe(false);
+  });
+
+  it('undoes the replacement record when the second probe throws', async () => {
+    appRunner();
+    const original = h.state.runners.get(APP);
+    const failure = new Error('runner probe failed');
+    h.state.duringRecord.mockImplementationOnce(() => {
+      h.state.afterBusyCheck.mockImplementationOnce(() => {
+        throw failure;
+      });
+    });
+
+    await expect(runRunnerAccessJob(TASK)).rejects.toBe(failure);
+
     expect(h.state.runners.get(APP)).toBe(original);
     expect(h.state.owed.has(TASK)).toBe(false);
   });
