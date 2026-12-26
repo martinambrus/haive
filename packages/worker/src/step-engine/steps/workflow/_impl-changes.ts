@@ -1,5 +1,5 @@
 import { isResourceLimitError } from '@haive/shared/fs-safe';
-import type { ImplementationFileSet, ChangedLineNotes } from '@haive/shared/step';
+import type { ImplementationFileSet, ChangedLineNotes, HeadSnapshot } from '@haive/shared/step';
 export type { ImplementationFileSet, ChangedLineNotes, FileCoverage } from '@haive/shared/step';
 import type { DiffHunk, DiffFile } from '@haive/shared/step/review';
 import { parseChangedLineRanges, parseDiffHunks } from '@haive/shared/step/review';
@@ -87,18 +87,28 @@ async function dirtyWorktreeFiles(
   signal?: AbortSignal,
   propagateResourceErrors = false,
   gitCwd = worktreePath,
+  options: { trackedOnly?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): Promise<DirtyScan> {
   try {
     // -z keeps a name literal; plain porcelain C-quotes one with a space or a non-ASCII byte.
     const { stdout } = await gitExec(
-      ['--no-optional-locks', 'status', '--porcelain', '-z', '-uall'],
-      { cwd: gitCwd, maxBuffer: GIT_MAX_BUFFER, signal },
+      [
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '-z',
+        options.trackedOnly ? '--untracked-files=no' : '-uall',
+        ...(options.trackedOnly ? ['--ignore-submodules=all'] : []),
+      ],
+      { cwd: gitCwd, maxBuffer: GIT_MAX_BUFFER, signal, env: options.env },
     );
     const files: string[] = [];
     const untracked: string[] = [];
     const nestedRepositories: NonNullable<ImplementationFileSet['nestedRepositories']> = {};
     for (const entry of parsePorcelainZ(stdout)) {
       files.push(entry.path);
+      if (options.trackedOnly && entry.oldPath && (entry.x === 'R' || entry.y === 'R'))
+        files.push(entry.oldPath);
       if (entry.x === '?' && entry.y === '?') {
         untracked.push(entry.path);
         // -uall expands ordinary directories, but never an embedded checkout.
@@ -142,6 +152,31 @@ async function dirtyWorktreeFiles(
           : reason,
     };
   }
+}
+
+/** Read root status immediately after HEAD, before the snapshot inventory is available.
+ *  This caller skips untracked enumeration and submodule interior checks. */
+export async function collectSnapshotRootChanges(
+  worktreePath: string,
+  signal?: AbortSignal,
+  gitCwd = worktreePath,
+  env?: NodeJS.ProcessEnv,
+): Promise<DirtyScan> {
+  return dirtyWorktreeFiles(worktreePath, signal, true, gitCwd, { trackedOnly: true, env });
+}
+
+/** Filter before capping, once the issued snapshot supplies its tracked inventory. */
+export function snapshotRootChanges(
+  scan: DirtyScan,
+  tracked: ReadonlySet<string>,
+  limit = MAX_LISTED_FILES,
+): HeadSnapshot['changed'] {
+  const all = [...new Set(scan.files.filter((p) => tracked.has(p)))];
+  return {
+    files: all.slice(0, limit),
+    truncated: all.length > limit,
+    scanError: scan.error,
+  };
 }
 
 /** Ceiling on the raw `git diff` output read for line ranges. `--unified=0` still prints
