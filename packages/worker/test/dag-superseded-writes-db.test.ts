@@ -17,6 +17,10 @@ import { logger } from '@haive/shared';
 import { resolveDagPhase } from '../src/step-engine/dag-executor.js';
 import { captureFixBaseline } from '../src/step-engine/git-merge.js';
 import { runFencedPass, StepSupersededError } from '../src/step-engine/step-ownership.js';
+import {
+  OUTPUT_TRUNCATION_HEADLINE,
+  PROVIDER_FATAL_HEADLINES,
+} from '../src/queues/cli-exec/failure-class.js';
 import type { StepContext, StepDefinition } from '../src/step-engine/step-definition.js';
 import type { AdvanceStepParams } from '../src/step-engine/step-runner.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
@@ -1009,6 +1013,74 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
       const cliInvocationId = await ran({ issue_id: 'ISSUE-002', outcome: 'completed' });
       await setIssue('ISSUE-002', { outcome: 'running', mergeStatus: null, cliInvocationId });
       await heldUntilWritten(issueRowOf('ISSUE-002'));
+    });
+
+    const refusedRun = {
+      exitCode: 1,
+      errorMessage: `${PROVIDER_FATAL_HEADLINES.content_filter}: refused`,
+    };
+    const fixRound = verdict({
+      verdict: 'fix_required',
+      criteria_results: [{ criterion: 'c', passed: false }],
+      issues: [{ severity: 'high', description: 'd' }],
+    });
+    /** A run read and the resolution it decides, one write: a pass refused at the issue row has not
+     *  marked the run read either, so the next pass reads it again. */
+    it.each([
+      { name: 'an approval', reply: verdict({}) },
+      {
+        name: 'a cosmetic verdict',
+        reply: verdict({
+          verdict: 'fix_required',
+          criteria_results: [{ criterion: 'c', passed: true }],
+          issues: [{ severity: 'low', description: 'd' }],
+        }),
+      },
+      { name: 'a review that is stuck', reply: fixRound, issue: { stuckCount: 2 } },
+      { name: 'a review out of rounds', reply: fixRound, issue: { innerIteration: 4 } },
+      { name: 'a reviewer with no verdict', reply: null },
+      { name: 'a refused reviewer', reply: null, run: refusedRun },
+      {
+        name: 'a fix coder cut off twice',
+        role: 'coder' as const,
+        reply: null,
+        run: { exitCode: 1, errorMessage: OUTPUT_TRUNCATION_HEADLINE, truncationRetry: true },
+      },
+      {
+        name: 'a fix coder that never ran and no provider takes',
+        role: 'coder' as const,
+        reply: null,
+        run: { supersededAt: new Date() },
+        dispatches: false,
+      },
+      {
+        name: 'a refused advisor',
+        role: 'issue_advisor' as const,
+        reply: null,
+        run: refusedRun,
+        issue: {
+          outcome: 'failed_unrecoverable' as const,
+          resolution: 'failed_unrecoverable' as const,
+        },
+        stepDef: recordStep,
+      },
+    ])('keeps a run unread until what it decides is written: $name', async (c) => {
+      await underReview({ outcome: 'completed', ...c.issue });
+      h.dispatches = c.dispatches ?? true;
+      const id = await agentRun(c.role ?? 'reviewer', await ran(c.reply, c.run));
+      const row = await holding(issueRowOf('ISSUE-002'));
+      const running = settled(pass({ stepDef: c.stepDef }));
+      try {
+        expect(await waitedOn(row.pid, running)).toBe(true);
+        const [run] = await db
+          .select()
+          .from(schema.dagAgentRuns)
+          .where(eq(schema.dagAgentRuns.id, id));
+        expect(run!.consumedAt).toBeNull();
+      } finally {
+        await row.release();
+        await running;
+      }
     });
 
     it('that fails a fix coder no provider takes back', async () => {

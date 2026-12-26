@@ -1757,12 +1757,19 @@ export async function ingestReviewRun(
         .where(eq(schema.dagAgentRuns.id, run.id)),
     );
   };
+  // Read and resolved in one write: a pass refused between the two would leave the run read with no
+  // resolution, which the next pass takes for a stalled review.
+  const consumeAndResolve = (resolve: (pass: OwnedPass) => Promise<void>) =>
+    ownedDagWrite(ra.db, ra.current.id, async (tx) => {
+      await consume(undefined, tx);
+      await resolve({ db: tx, current: ra.current });
+    });
   const fixed = parseCoderResult(inv);
 
   // The same prompt is refused again, so a refused fix coder or reviewer fails the issue as refused.
   if (inv.errorMessage?.startsWith(PROVIDER_FATAL_HEADLINES.content_filter)) {
-    await consume();
-    await setResolution(ra, issue, 'failed_unrecoverable', inv.errorMessage);
+    const refusal = inv.errorMessage;
+    await consumeAndResolve((pass) => setResolution(pass, issue, 'failed_unrecoverable', refusal));
     return;
   }
 
@@ -1781,12 +1788,13 @@ export async function ingestReviewRun(
       'truncated';
   const fixerTruncated = fixerCut && truncationRetryable(inv);
   if (fixerCut && !fixerTruncated) {
-    await consume();
-    await setResolution(
-      ra,
-      issue,
-      'failed_unrecoverable',
-      'fix coder cut off at the output limit again after the smaller-output retry',
+    await consumeAndResolve((pass) =>
+      setResolution(
+        pass,
+        issue,
+        'failed_unrecoverable',
+        'fix coder cut off at the output limit again after the smaller-output retry',
+      ),
     );
     return;
   }
@@ -1808,10 +1816,7 @@ export async function ingestReviewRun(
       consume,
       fixerTruncated,
     );
-    if (!ok) {
-      await consume();
-      await setResolution(ra, issue, 'failed_unrecoverable');
-    }
+    if (!ok) await consumeAndResolve((pass) => setResolution(pass, issue, 'failed_unrecoverable'));
     return;
   }
   const reviewerFailure =
@@ -1869,8 +1874,6 @@ export async function ingestReviewRun(
       }),
     );
   }
-  await consume();
-
   if (run.role === 'reviewer') {
     if (!verdict) {
       // A killed/orphaned reviewer never produced a verdict — re-run it (bounded by the
@@ -1884,6 +1887,7 @@ export async function ingestReviewRun(
       // the coder path: none of those may spend an infrastructure-recovery budget.
       const free = runNeverAnswered(inv);
       if (cls === 'truncated' && truncationRetryable(inv)) {
+        await consume();
         const ok = await spawnReviewAgent(
           ra,
           issue,
@@ -1906,6 +1910,7 @@ export async function ingestReviewRun(
         return;
       }
       if (cls === 'transient' && (free || issue.reviewInfraRetries < DAG_MAX_INFRA_RETRIES)) {
+        await consume();
         await ownedIssueWrite(ra.db, ra.current.id, issue.id, {
           reviewInfraRetries: issue.reviewInfraRetries + (free ? 0 : 1),
           updatedAt: new Date(),
@@ -1931,11 +1936,13 @@ export async function ingestReviewRun(
           );
         return;
       }
-      return setResolution(
-        ra,
-        issue,
-        'failed_unrecoverable',
-        `reviewer returned no valid reviewer verdict${inv.errorMessage ? `: ${inv.errorMessage}` : ''}`,
+      return consumeAndResolve((pass) =>
+        setResolution(
+          pass,
+          issue,
+          'failed_unrecoverable',
+          `reviewer returned no valid reviewer verdict${inv.errorMessage ? `: ${inv.errorMessage}` : ''}`,
+        ),
       );
     }
     await updateAuxiliaryFault(ra, 'reviewer', inv, false);
@@ -1953,17 +1960,21 @@ export async function ingestReviewRun(
         }
       : undefined;
     if (verdict.verdict === 'approve') {
-      return setResolution(ra, issue, 'approved', undefined, kept);
+      return consumeAndResolve((pass) => setResolution(pass, issue, 'approved', undefined, kept));
     }
     if (verdict.verdict === 'block') {
-      return setResolution(ra, issue, 'failed_unrecoverable', undefined, kept);
+      return consumeAndResolve((pass) =>
+        setResolution(pass, issue, 'failed_unrecoverable', undefined, kept),
+      );
     }
     // fix_required whose criteria all pass and whose only issues are cosmetic →
     // approve (folding the nits into debt) instead of looping on polish.
     if (fixRequiredIsCosmetic(verdict)) {
-      return verdict.issues.length > 0
-        ? acceptWithDebt(ra, issue, verdict.issues, kept)
-        : setResolution(ra, issue, 'approved', undefined, kept);
+      return consumeAndResolve((pass) =>
+        verdict.issues.length > 0
+          ? acceptWithDebt(pass, issue, verdict.issues, kept)
+          : setResolution(pass, issue, 'approved', undefined, kept),
+      );
     }
     // fix_required
     // A shorter list than last time is not evidence that the omitted criteria passed.
@@ -1975,19 +1986,24 @@ export async function ingestReviewRun(
     const newStuck = progressed ? 1 : issue.stuckCount + 1;
     const newIter = issue.innerIteration + 1;
     if (newStuck >= STUCK_LIMIT) {
-      return acceptWithDebt(ra, issue, verdict.issues, {
-        stuckCount: newStuck,
-        innerIteration: newIter,
-        ...(verdict.withheld ? { reviewerVerdict: verdict } : {}),
-      });
+      return consumeAndResolve((pass) =>
+        acceptWithDebt(pass, issue, verdict.issues, {
+          stuckCount: newStuck,
+          innerIteration: newIter,
+          ...(verdict.withheld ? { reviewerVerdict: verdict } : {}),
+        }),
+      );
     }
     if (newIter >= MAX_REVIEW_ITERS) {
-      return setResolution(ra, issue, 'failed_unrecoverable', undefined, {
-        stuckCount: newStuck,
-        innerIteration: newIter,
-        reviewerVerdict: verdict,
-      });
+      return consumeAndResolve((pass) =>
+        setResolution(pass, issue, 'failed_unrecoverable', undefined, {
+          stuckCount: newStuck,
+          innerIteration: newIter,
+          reviewerVerdict: verdict,
+        }),
+      );
     }
+    await consume();
     await ownedIssueWrite(ra.db, ra.current.id, issue.id, {
       stuckCount: newStuck,
       innerIteration: newIter,
@@ -2014,6 +2030,7 @@ export async function ingestReviewRun(
   }
   // fix-coder finished → re-review. Its similar sites and concerns are kept as a level coder's are;
   // the review decides the rest.
+  await consume();
   if (fixed.similarSites.length > 0) {
     await ra.db
       .update(schema.taskDagIssues)
@@ -2629,8 +2646,12 @@ export async function ingestAdvisor(
   // Opt-in records the refusal without relaying the refused assignment to another agent.
   // The default policy retains the advisor's ordinary escalate-on-no-decision fallback.
   if (recordsFailures(ea.stepDef) && isProviderRefusal(inv.errorMessage)) {
-    await consumeRun();
-    await setResolution(ea, issue, 'failed_unrecoverable', inv.errorMessage!);
+    // Read and recorded in one write: a run read but not recorded sends the refused assignment on.
+    await ownedDagWrite(ea.db, ea.current.id, async (tx) => {
+      await consumeRun(tx);
+      const owned = { db: tx, current: ea.current };
+      await setResolution(owned, issue, 'failed_unrecoverable', inv.errorMessage!);
+    });
     return 'escalate';
   }
   let out: AdvisorOutput;
@@ -4179,7 +4200,8 @@ export async function resolveDagPhase(
           })
           .where(eq(schema.taskDagLevels.id, curLevel.id)),
       );
-    // Only now: a Retry reopens no issue of a closed level, so its worktrees can go.
+    // Only now, with the level closed or the batch settled: a refused pass removes nothing, and a
+    // Retry that reopens a settled issue already expects its worktree gone (dag-reset.ts).
     await cleanupLevelWorktrees(ctx, issues);
 
     // Also after a partial batch: its work is in the tree while the level stays open.
