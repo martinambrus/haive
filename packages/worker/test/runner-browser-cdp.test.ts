@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // with a {stdout} object so the promisified form resolves to it (the real binary's
 // promisify.custom is lost under the mock, so we pass the object as the value).
 const shared = vi.hoisted(() => ({
+  psError: null as Error | null,
   impl: null as null | ((cmd: string, args: string[]) => { stdout: string; stderr?: string }),
   calls: [] as string[][],
 }));
@@ -15,6 +16,7 @@ vi.mock('node:child_process', () => ({
     const args = allArgs[1] as string[];
     shared.calls.push(args);
     try {
+      if (args[0] === 'ps' && shared.psError) throw shared.psError;
       if (args[0] === 'ps') return cb(null, { stdout: 'running|runner-id|task' });
       const out = shared.impl
         ? shared.impl(allArgs[0] as string, args)
@@ -32,6 +34,7 @@ const NAME = 'haive-ddev-469363cf';
 const origNet = process.env.SANDBOX_NETWORK;
 
 beforeEach(() => {
+  shared.psError = null;
   shared.impl = null;
   shared.calls.length = 0;
   process.env.SANDBOX_NETWORK = 'haive-sandbox';
@@ -78,6 +81,12 @@ describe('browserCdpUrlForRunner', () => {
 });
 
 it('does not resolve the IP or probe CDP on another task’s runner', async () => {
-  await expect(browserCdpUrlForRunner(NAME, 'other')).rejects.toThrow(/runner name collision/i);
+  expect(await browserCdpUrlForRunner(NAME, 'other')).toBeNull();
+  expect(shared.calls.map((args) => args[0])).toEqual(['ps']);
+});
+
+it('falls back to headless when docker ps fails', async () => {
+  shared.psError = new Error('docker ps failed');
+  expect(await browserCdpUrlForRunner(NAME, 'task')).toBeNull();
   expect(shared.calls.map((args) => args[0])).toEqual(['ps']);
 });

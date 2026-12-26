@@ -1,3 +1,5 @@
+import { logger } from '@haive/shared';
+import { safeErrorMessage } from '@haive/shared/logger';
 import { findTaskRunner, taskRunnerId } from './runner-probe.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -30,7 +32,10 @@ export async function containerIpOnNetwork(name: string, network: string): Promi
 export async function browserCdpUrlForRunner(name: string, taskId: string): Promise<string | null> {
   const network = process.env.SANDBOX_NETWORK;
   if (!network) return null;
-  const runner = await findTaskRunner(name, taskId);
+  const runner = await findTaskRunner(name, taskId).catch((err: unknown) => {
+    logger.warn({ taskId, name, err: safeErrorMessage(err) }, 'browser runner lookup failed');
+    return null;
+  });
   if (!runner?.running) return null;
   const ip = await containerIpOnNetwork(runner.id, network);
   if (!ip) return null;
