@@ -703,6 +703,20 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         ctx.logger.info({ live }, 'DDEV database already runs the requested version');
       }
 
+      // A retry can find the verified receipt after a crash before unlink.
+      // Keep the snapshot itself and never clear another attempt's marker.
+      if (snapshotName) {
+        const cleared = await runnerExec(
+          handle,
+          `if test -e ${backupMarker}; then test "$(cat ${backupMarker})" = ${snapshotName} && unlink ${backupMarker}; fi`,
+          { timeoutMs: 15_000 },
+        );
+        if (cleared.exitCode !== 0)
+          throw migrationRefusal(
+            `The migration was verified but its backup marker could not be cleared. Backup ${snapshotName} was kept. Retry the step.`,
+          );
+      }
+
       ctx.throwIfCancelled();
       const r = await withDdevProgress(
         ctx,

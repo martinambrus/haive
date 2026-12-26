@@ -1051,6 +1051,9 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     m.count.mockResolvedValueOnce(4).mockResolvedValueOnce(tables);
     await expect(migrate()).rejects.toThrow(/tables.*haive-pre-migrate/);
     expect(record.mock.calls.some(([row]) => row.payload.verified)).toBe(false);
+    expect(
+      m.runnerExec.mock.calls.some(([, cmd]) => cmd.includes('unlink /tmp/haive-db-backup-')),
+    ).toBe(false);
     expect(m.ddevRestart).not.toHaveBeenCalled();
   });
 
@@ -1090,6 +1093,35 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       .mockResolvedValueOnce(target)
       .mockResolvedValueOnce({ exitCode: 0, output: backup });
     await expect(migrate()).rejects.toThrow(backup);
+  });
+
+  it('takes a fresh backup for a second version migration in the same task', async () => {
+    let marker = '';
+    const versions = [source, target, { exitCode: 0, output: '11.4.2-MariaDB\tMariaDB Server\n' }];
+    m.runnerExec.mockImplementation(async (_handle, cmd: string) => {
+      if (cmd.includes('SELECT VERSION()'))
+        return versions[m.ddevMigrateDatabase.mock.calls.length];
+      if (cmd.includes('ln -T')) marker = m.ddevSnapshot.mock.calls.at(-1)![1];
+      else if (cmd.includes('rm -f') || cmd.includes('unlink')) {
+        expect(cmd).toContain('/tmp/haive-db-backup-task-1');
+        expect(cmd).toContain(marker);
+        expect(record.mock.calls.at(-1)![0].payload).toMatchObject({
+          snapshot: marker,
+          verified: true,
+        });
+        marker = '';
+      } else return { exitCode: 0, output: marker };
+      return absent;
+    });
+    await writeConfig('10.11');
+    await migrate();
+    await writeConfig('11.4');
+    m.loadPreviousStepOutput.mockResolvedValue({
+      output: { baseline: { dbType: 'mariadb', dbVersion: '10.11', configHash: 'first' } },
+    });
+    await migrate();
+    expect(m.ddevSnapshot).toHaveBeenCalledTimes(2);
+    expect(marker).toBe('');
   });
 
   it('does not repeat a verified migration after a failed restart', async () => {
