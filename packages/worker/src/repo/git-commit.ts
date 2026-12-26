@@ -40,6 +40,29 @@ export async function wholeIndexRefusal(dir: string, anchor?: string): Promise<s
   return unmerged.length === 0 ? null : unmergedRefusal(unmerged);
 }
 
+async function indexHolds(cwd: string, path: string): Promise<boolean> {
+  const tracked = await gitRun(cwd, ['ls-files', '--cached', '-z', '--', path]);
+  if (tracked.code !== 0) {
+    throw new Error(`git tracked paths read failed: ${tracked.stderr || tracked.stdout}`);
+  }
+  return tracked.stdout.length > 0;
+}
+
+async function hasStagedChange(cwd: string, path: string): Promise<boolean> {
+  const staged = await gitRun(cwd, [
+    'diff',
+    '--cached',
+    '--quiet',
+    '--ignore-submodules=none',
+    '--',
+    path,
+  ]);
+  if (staged.code !== 0 && staged.code !== 1) {
+    throw new Error(`git staged read failed: ${staged.stderr || staged.stdout}`);
+  }
+  return staged.code === 1;
+}
+
 /** Stage the safe on-disk roots plus tracked deletions, and return the commit scope.
  *  Callers distinguish absent roots from rejected entries (such as symlinks). An absent
  *  root still in the index needs `add`; an already-staged whole-root deletion belongs
@@ -51,29 +74,12 @@ export async function gitStageScopedPaths(
   absent: readonly string[],
 ): Promise<string[]> {
   const stage = [...present];
-  const scope = [...present];
+  const scope: string[] = [];
   for (const path of absent) {
-    const tracked = await gitRun(cwd, ['ls-files', '--cached', '-z', '--', path]);
-    if (tracked.code !== 0) {
-      throw new Error(`git tracked paths read failed: ${tracked.stderr || tracked.stdout}`);
-    }
-    if (tracked.stdout.length > 0) {
+    if (await indexHolds(cwd, path)) {
       stage.push(path);
       scope.push(path);
-      continue;
-    }
-    const staged = await gitRun(cwd, [
-      'diff',
-      '--cached',
-      '--quiet',
-      '--ignore-submodules=none',
-      '--',
-      path,
-    ]);
-    if (staged.code === 1) scope.push(path);
-    else if (staged.code !== 0) {
-      throw new Error(`git staged read failed: ${staged.stderr || staged.stdout}`);
-    }
+    } else if (await hasStagedChange(cwd, path)) scope.push(path);
   }
   if (stage.length > 0) {
     // Before `add`, so a refused commit leaves the operation's index as it was.
@@ -82,7 +88,12 @@ export async function gitStageScopedPaths(
     const add = await gitRun(cwd, ['add', '--', ...stage, ...FS_RECOVERY_EXCLUDES]);
     if (add.code !== 0) throw new Error(`git add failed: ${add.stderr || add.stdout}`);
   }
-  return scope;
+  // An empty folder is on disk but matches no commit pathspec.
+  const kept: string[] = [];
+  for (const path of present) {
+    if ((await indexHolds(cwd, path)) || (await hasStagedChange(cwd, path))) kept.push(path);
+  }
+  return [...kept, ...scope];
 }
 
 /** Commit the whole index, or only the supplied paths after the caller stages them.
