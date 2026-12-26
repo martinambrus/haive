@@ -29,7 +29,7 @@ import {
 import type { AuthMode, CliProviderName } from '@haive/shared';
 import { defaultDockerRunner, type DockerRunner, type DockerVolumeMount } from './docker-runner.js';
 import { expandTildeToSandbox } from './cli-auth-volume.js';
-import { buildMcpAddArgv, type McpServerSpec } from './mcp-config.js';
+import { buildMcpAddArgv, managedMcpServerNames, type McpServerSpec } from './mcp-config.js';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
 import { forgetGeminiSettings } from './gemini-settings.js';
 import { ensureSandboxCoreImage } from './sandbox-core-image.js';
@@ -1738,7 +1738,11 @@ const servers = JSON.parse(incoming);
 // string literal it sits in. The helper then exits non-zero and the best-effort merge
 // swallows it, so gemini loses its MCP servers silently.
 const marker = "/vol/${MCP_MANAGED_MARKER}";
-const merged = { ...servers };
+const merged = { ...(cur.mcpServers || {}) };
+const managed = ${JSON.stringify(managedMcpServerNames())};
+if (fs.existsSync(marker)) managed.push(...fs.readFileSync(marker, "utf8").split("\\n").filter(Boolean));
+for (const name of managed) delete merged[name];
+Object.assign(merged, servers);
 cur.mcpServers = merged;
 fs.writeFileSync(path, JSON.stringify(cur, null, 2));
 fs.writeFileSync(marker, Object.keys(servers).join("\\n"));
@@ -1899,7 +1903,10 @@ def value(v):
 config = {}
 if os.path.exists(p):
     with open(p, 'rb') as f: config = tomllib.load(f)
-config.pop('mcp_servers', None)
+managed = ${JSON.stringify(managedMcpServerNames())}
+if os.path.exists(${JSON.stringify(marker)}):
+    with open(${JSON.stringify(marker)}) as f: managed.extend(f.read().splitlines())
+for name in managed: config.get('mcp_servers', {}).pop(name, None)
 with open(p, 'w') as f:
     for k,v in config.items(): f.write(json.dumps(k, ensure_ascii=False) + ' = ' + value(v) + chr(10))
 `;

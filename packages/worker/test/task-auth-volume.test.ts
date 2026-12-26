@@ -1441,15 +1441,15 @@ describe('mergeGeminiMcpIntoSettings', () => {
     expect(runner.runCalls).toHaveLength(2);
   });
 
-  it('replaces all inherited entries, preserving other settings', async () => {
+  it('removes managed inherited entries, preserving other settings', async () => {
     // The user's own gemini settings are copied into the task volume, `mcpServers` included.
     // An unmarked entry must survive every merge and every clear.
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
     await mergeGeminiMcpIntoSettings('taskgem-0000', servers, runner);
     const script = runner.runCalls[0]!.cmd[2]!;
     expect(script).toContain('.haive-mcp-managed');
-    expect(script).toContain('const merged = { ...servers };');
-    expect(script).not.toContain('cur.mcpServers ||');
+    expect(script).toContain('const merged = { ...(cur.mcpServers || {}) };');
+    expect(script).toContain('for (const name of managed) delete merged[name];');
     // The marker is rewritten with THIS set, so the next reconcile knows what to undo.
     expect(script).toContain('fs.writeFileSync(marker,');
 

@@ -1,5 +1,5 @@
 import { GIT_MCP_PYTHON } from './git-mcp-pin.js';
-import { buildMcpAddArgv, type McpServerSpec } from './mcp-config.js';
+import { buildMcpAddArgv, managedMcpServerNames, type McpServerSpec } from './mcp-config.js';
 import { shellQuote } from './shell-quote.js';
 
 /** Outside the auth home: one read-only inventory per invocation, including empty ones. */
@@ -25,7 +25,7 @@ export function codexMcpInventory(
 /** Runs only in the private home after login admission and before the model starts. */
 export function codexMcpPrelude(home: string, admitted = false): string {
   const script = `
-const { readFileSync } = require('node:fs');
+const { readFileSync, existsSync } = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const env = { ...process.env, CODEX_HOME: ${JSON.stringify(home)} };
 let secrets = [];
@@ -56,6 +56,9 @@ try {
     }
   }
   secrets = secrets.filter(Boolean).sort((a, b) => b.length - a.length);
+  const managed = new Set(${JSON.stringify(managedMcpServerNames())});
+  const marker = ${JSON.stringify(home + '/.haive-mcp-managed')};
+  if (existsSync(marker)) for (const name of readFileSync(marker, 'utf8').split('\\n').filter(Boolean)) managed.add(name);
   let inherited;
   if (${JSON.stringify(admitted)}) {
     inherited = JSON.parse(cli(['mcp', 'list', '--json'], '<inventory>'));
@@ -71,7 +74,7 @@ try {
   if (!Array.isArray(inherited)) throw new Error('Invalid Codex MCP inventory');
   for (const server of inherited) {
     if (typeof server.name !== 'string') throw new Error('Invalid Codex MCP name');
-    cli(['mcp', 'remove', server.name], server.name);
+    if (managed.has(server.name)) cli(['mcp', 'remove', server.name], server.name);
   }
   if (${JSON.stringify(admitted)}) {
     for (const server of inventory) cli(server.argv, server.name, server.requiredCause, true);

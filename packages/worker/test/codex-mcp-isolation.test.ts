@@ -122,7 +122,7 @@ else {
       ).then((runHomes) => {
         for (const [i, home] of runHomes.entries()) {
           const config = JSON.parse(readFileSync(join(home, 'config.toml'), 'utf8'));
-          expect(Object.keys(config.servers)).toEqual(i ? ['git'] : []);
+          expect(Object.keys(config.servers)).toEqual(i ? ['stale', 'git'] : ['stale']);
           expect(config.theme).toBe('dark');
         }
       });
@@ -146,7 +146,7 @@ it.each(['list', 'remove'])('stops before the model when native MCP %s fails', (
     join(root, 'bin/codex'),
     `#!/bin/sh
 [ "$2" != '${operation}' ] || exit 1
-if [ "$2" = list ]; then echo '[{"name":"inherited"}]'; fi
+if [ "$2" = list ]; then echo '[{"name":"git"}]'; fi
 `,
     { mode: 0o755 },
   );

@@ -393,6 +393,30 @@ export function buildDefaultMcpServers(opts: BuildDefaultMcpServersOptions): Mcp
   return servers;
 }
 
+/** Names reserved by every Haive default surface, including terminal registrations. */
+export function managedMcpServerNames(): string[] {
+  return buildDefaultMcpServers({
+    repoPath: '/haive/workdir',
+    databaseUrl: 'unused',
+    includeSerena: true,
+    includeChromeDevtools: true,
+    includeRagSearch: true,
+    ragServerPath: 'unused',
+    ragApiUrl: 'unused',
+    ragToken: 'unused',
+    includeDdevControl: true,
+    ddevControlServerPath: 'unused',
+    ddevApiUrl: 'unused',
+    ddevToken: 'unused',
+    includeCustomTools: true,
+    customServerPath: 'unused',
+    customApiUrl: 'unused',
+    includeIntegrations: true,
+    integrationsServerPath: 'unused',
+    integrationsApiUrl: 'unused',
+  }).map((server) => server.name);
+}
+
 /** Standalone path for claude-code/zai MCP bind-mount. Avoids `/home/node/.claude.json`
  *  because that path collides with the image-baked seed (`hasCompletedOnboarding=true,
  *  theme=dark`); shadowing it with an MCP-only file makes the CLI think onboarding is
