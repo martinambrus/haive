@@ -113,6 +113,8 @@ export function BrowserVncPanelSession({
   const progress = useRuntimeProgress(taskId, expanded && state === 'connecting');
   const panelRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  // Hide can cancel a connection before the lazy import has produced an RFB.
+  const connectSeqRef = useRef(0);
   const rfbRef = useRef<{
     focus(options?: FocusOptions): void;
     disconnect(): void;
@@ -150,12 +152,15 @@ export function BrowserVncPanelSession({
     }
     retriesRef.current = 0;
     connectedRef.current = false;
+    connectSeqRef.current += 1;
+    // noVNC emits disconnect even for a client close. Retire this RFB first.
+    const rfb = rfbRef.current;
+    rfbRef.current = null;
     try {
-      rfbRef.current?.disconnect();
+      rfb?.disconnect();
     } catch {
       /* already closed */
     }
-    rfbRef.current = null;
     clearMailpitFailure();
     setState('idle');
   }, [keyboardFullscreen.exit, clearMailpitFailure]);
@@ -167,11 +172,13 @@ export function BrowserVncPanelSession({
     suppressNovncCloseLog();
     setState('connecting');
     setMessage(null);
+    const seq = ++connectSeqRef.current;
     let socket: WebSocket | undefined;
     try {
       // novnc 1.7.0 ships `exports: "./core/rfb.js"`, which blocks the `/core/rfb`
       // subpath import — the bare package specifier maps to that same module.
       const { default: RFB } = await import('@novnc/novnc');
+      if (seq !== connectSeqRef.current || !containerRef.current) return;
       // noVNC's disconnect event carries only `clean`. Observe the raw close first,
       // then hand the channel to noVNC through its public constructor.
       socket = new WebSocket(
@@ -192,6 +199,7 @@ export function BrowserVncPanelSession({
       const rfb = new RFB(containerRef.current, socket);
       rfb.scaleViewport = true;
       rfb.addEventListener('connect', () => {
+        if (rfbRef.current !== rfb) return;
         connectedRef.current = true;
         retriesRef.current = 0;
         clearMailpitFailure();
@@ -199,6 +207,7 @@ export function BrowserVncPanelSession({
         if (document.fullscreenElement === panelRef.current) rfb.focus({ preventScroll: true });
       });
       rfb.addEventListener('disconnect', () => {
+        if (rfbRef.current !== rfb) return;
         rfbRef.current = null;
         // Each reconnect would boot the failed app again, so only Try again does.
         if (closeCode === BROWSER_VNC_CLOSE_CODES.BOOT_FAILED) {
@@ -260,12 +269,14 @@ export function BrowserVncPanelSession({
       // clipboard. Best-effort — no-ops outside a secure context (navigator.clipboard
       // is undefined over plain HTTP on a non-localhost origin).
       rfb.addEventListener('clipboard', (e) => {
+        if (rfbRef.current !== rfb) return;
         const text = (e as CustomEvent<{ text?: string }>).detail?.text;
         if (text) void navigator.clipboard?.writeText(text).catch(() => {});
       });
       rfbRef.current = rfb;
     } catch (err) {
       socket?.close();
+      if (seq !== connectSeqRef.current) return;
       setMessage((err as Error).message ?? 'Failed to load the VNC client');
       setState('error');
     }

@@ -72,7 +72,12 @@ vi.mock('@novnc/novnc', () => ({
         this.dispatchEvent(new CustomEvent('disconnect', { detail: { clean: false } }));
       h.rfbs.push(this);
     }
-    disconnect() {}
+    disconnect() {
+      // Client closes also emit disconnect, once the socket finishes closing.
+      setTimeout(() => {
+        this.dispatchEvent(new CustomEvent('disconnect', { detail: { clean: true } }));
+      }, 10);
+    }
     focus() {}
   },
 }));
@@ -99,6 +104,11 @@ function elements(node: unknown): Element[] {
   return [el, ...elements(el.props.children)];
 }
 function draw() {
+  // React detaches the canvas container ref when Hide removes it.
+  for (const el of elements(h.tree)) {
+    const ref = el.props.ref as { current: unknown } | undefined;
+    if (ref && typeof ref === 'object') ref.current = null;
+  }
   h.at = 0;
   h.effects = [];
   h.tree = BrowserVncPanel({ taskId: 'task', autoCollapse: false, mailpitUrl: h.mailpitUrl });
@@ -233,7 +243,7 @@ it('Try again after a failed boot gets a fresh retry budget', async () => {
   expect(h.sockets).toHaveLength(before + 10);
 });
 
-const toggleBrowser = async () => {
+const clickBrowserToggle = () => {
   draw();
   const button = elements(h.tree).find(
     (el) => Array.isArray(el.props.children) && el.props.children[1] === ' browser',
@@ -241,8 +251,40 @@ const toggleBrowser = async () => {
   (button.props.onClick as () => void)();
   draw();
   for (const effect of h.effects) effect();
+};
+const toggleBrowser = async () => {
+  clickBrowserToggle();
   await vi.advanceTimersByTimeAsync(0);
 };
+
+it('Hide past the retry delay and Show starts a fresh connection', async () => {
+  await toggleBrowser();
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(h.sockets).toHaveLength(1);
+
+  await toggleBrowser();
+  expect(h.sockets).toHaveLength(2);
+  h.rfbs[1]!.dispatchEvent(new Event('connect'));
+  draw();
+  expect(texts()).toContain('● live');
+});
+
+it('a quick Hide and Show ignores the previous connection closing late', async () => {
+  await toggleBrowser();
+  await toggleBrowser();
+  h.rfbs[1]!.dispatchEvent(new Event('connect'));
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(h.sockets).toHaveLength(2);
+  draw();
+  expect(texts()).toContain('● live');
+});
+
+it('Hide during the lazy import cancels that connection attempt', async () => {
+  await toggleBrowser();
+  clickBrowserToggle();
+  await toggleBrowser();
+  expect(h.sockets).toHaveLength(1);
+});
 
 it('Hide and Show after a failed boot connects once', async () => {
   await dropAndWait(1006);
