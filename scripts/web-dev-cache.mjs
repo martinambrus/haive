@@ -8,7 +8,7 @@
 // did (T1001, measured). The generated files are what such a resolve points at, so the cache is
 // dropped whenever they changed since it was written. Otherwise a restart stays warm.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,7 +17,10 @@ export function generatedDigest(web) {
   const hash = createHash('sha256');
   let names = [];
   try {
-    names = readdirSync(dir).sort();
+    names = readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => entry.name)
+      .sort();
   } catch (err) {
     if (err.code !== 'ENOENT') throw err;
   }
@@ -31,7 +34,7 @@ export function generatedDigest(web) {
   return hash.digest('hex');
 }
 
-/** Returns true when it dropped the cache. */
+/** 'warm' when the generated files are unchanged; else 'dropped' or, with no cache, 'stamped'. */
 export function guardDevCache(web) {
   const cache = join(web, '.next', 'dev', 'cache');
   const stamp = join(cache, 'haive-generated.sha256');
@@ -42,19 +45,26 @@ export function guardDevCache(web) {
   } catch (err) {
     if (err.code !== 'ENOENT') throw err;
   }
-  if (previous === digest) return false;
-  rmSync(join(cache, 'turbopack'), { recursive: true, force: true });
+  if (previous === digest) return 'warm';
+  const turbopack = join(cache, 'turbopack');
+  const had = existsSync(turbopack);
+  rmSync(turbopack, { recursive: true, force: true });
   mkdirSync(cache, { recursive: true });
   writeFileSync(stamp, digest + '\n');
-  return true;
+  return had ? 'dropped' : 'stamped';
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const web = resolve(
     process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'packages', 'web'),
   );
-  if (guardDevCache(web))
-    process.stdout.write(
-      'web-dev-cache: generated files changed; dropped the Turbopack dev cache\n',
-    );
+  // A cache guard must never keep the web from starting: on any failure, warn and start warm.
+  try {
+    if (guardDevCache(web) === 'dropped')
+      process.stdout.write(
+        'web-dev-cache: generated files changed; dropped the Turbopack dev cache\n',
+      );
+  } catch (err) {
+    process.stderr.write(`web-dev-cache: skipped (${err?.message ?? err})\n`);
+  }
 }
