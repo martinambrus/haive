@@ -962,7 +962,7 @@ it.each(['sync', 'retention'] as const)(
     }
     const run = f.runner.run.bind(f.runner);
     vi.spyOn(f.runner, 'run').mockImplementation(async (opts) => {
-      if (opts.cmd[2]?.includes('.auth-mirror-'))
+      if (opts.cmd[2]?.includes('.auth-mirror-XXXXXX'))
         return {
           exitCode: 125,
           stdout: '',
