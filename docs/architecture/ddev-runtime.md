@@ -442,8 +442,10 @@ invocations. The CLI sweep excludes DDEV on the listing that selects its victims
 Completing or cancelling the task and deleting its repository each count as explicit
 discard. Task cleanup, repository cleanup and the reaper can then remove the runner and
 its anonymous volume even with an outstanding restore. Cancel includes DDEV in its first
-removal pass. A failed task can still retry, so its database stays protected, as does a
-task's database during PR wait. A refused cleanup keeps the runner's access snapshots.
+removal pass. A failed task can still retry, so its database stays protected. PR wait keeps
+the runner only while a restore is owed and the database is not provably empty, and logs
+that it kept it; otherwise it removes the runner and its volume as before. A refused
+cleanup keeps the runner's access snapshots.
 
 Warm-start recovery, restore settlement and removal checks count tables across all
 visible MySQL and MariaDB databases except `information_schema`, `mysql`,

@@ -16,6 +16,8 @@ const h = vi.hoisted(() => ({
   release: vi.fn(),
   stale: false,
   held: false,
+  /** A task that can still continue: the removal guard applies to its runners. */
+  continuing: false,
   owed: undefined as string | null | undefined,
   owe: vi.fn(),
   snapshots: null as { name: string }[] | null,
@@ -65,7 +67,12 @@ vi.mock('../repo/worktree-permissions.js', () => ({
 vi.mock('../db.js', () => ({
   getDb: () => ({
     query: {
-      tasks: { findFirst: async () => (h.held ? { status: 'running', deadAt: null } : null) },
+      tasks: {
+        findFirst: async () =>
+          h.held || h.continuing
+            ? { status: 'running', deadAt: null, repositoryId: h.continuing ? 'repo' : undefined }
+            : null,
+      },
       taskSteps: { findFirst: async () => (h.held ? { id: 'running-step' } : undefined) },
       taskDatabaseStates: { findFirst: async () => null },
     },
@@ -106,6 +113,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
   h.stale = false;
   h.held = false;
+  h.continuing = false;
   h.owed = undefined;
   h.owe.mockReset().mockImplementation(async (_db, _task, snapshot) => {
     h.owed = snapshot;
@@ -361,6 +369,8 @@ it('records the snapshot a new database is owed before it starts DDEV', async ()
 
 it('removes its new runner on a nested dockerd timeout with an earlier restore owed', async () => {
   presence = '';
+  // The guard applies only to a task that can continue. An ended task would pass it anyway.
+  h.continuing = true;
   h.owed = 'saved';
   dockerd = 'down';
   const docker = h.exec.getMockImplementation()!;

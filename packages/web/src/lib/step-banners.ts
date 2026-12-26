@@ -532,7 +532,7 @@ export function checkoutPreparationBanner(repo: {
   if (repo.checkoutSessionReason === 'ddev_restore_owed') {
     return {
       waiting: false,
-      text: 'The checkout stayed in place and all containers were kept. A DDEV database awaiting restore may contain unsaved work. Repair the checkout in place and retry. Rebuild DDEV requires a ready checkout and discards changes since the snapshot. Cancel the task only if you want to discard its database.',
+      text: "The checkout was not replaced and no container was stopped: a task's DDEV database is still owed a restore and may hold unsaved work. Make the checkout usable in place, then retry from the repository card. Rebuild DDEV becomes available once the checkout is ready, and discards changes since the snapshot. Cancelling that task discards its database and its worktree, including uncommitted changes.",
     };
   }
   const reasons: Record<string, string> = {

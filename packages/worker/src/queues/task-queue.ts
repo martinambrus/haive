@@ -1737,10 +1737,14 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
     if (!targets.length) return;
     await new Promise<void>((resolve) => {
       const child = spawn('docker', ['rm', '-f', ...(volumes ? ['-v'] : []), ...targets]);
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL');
-        resolve();
-      }, 30_000);
+      // A DDEV runner's nested Docker store is slow to tear down: most removals of one allow 60-90 s.
+      const timer = setTimeout(
+        () => {
+          child.kill('SIGKILL');
+          resolve();
+        },
+        volumes ? 90_000 : 30_000,
+      );
       child.on('close', () => {
         clearTimeout(timer);
         resolve();
