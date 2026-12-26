@@ -116,6 +116,30 @@ describe('Codex agent home', () => {
       expect(lstatSync(join(root, '.haive-cred')).uid).toBe(1000);
     }
   });
+  it('D1 ensure never removes absent credential paths', () => {
+    const root = fixture();
+    mkdirSync(join(root, '.haive-cred'));
+    writeFileSync(
+      join(root, 'bin/rm'),
+      `#!/bin/sh\nprintf '%s\\n' "$@" >> '${root}/rm-args'\nexec /bin/rm "$@"\n`,
+      { mode: 0o755 },
+    );
+    expect(script('ensure', root).status).toBe(0);
+    const removed = readFileSync(join(root, 'rm-args'), 'utf8').trim().split('\n');
+    expect(removed).toContain(join(root, '.auth-seed-*'));
+    expect.soft(removed).not.toContain(join(root, '.haive-cred/auth.json'));
+    expect.soft(removed).not.toContain(join(root, '.haive-cred/auth.lock'));
+  });
+  it('D1 ensure preserves a regular auth.lock and its inode', () => {
+    const root = fixture();
+    mkdirSync(join(root, '.haive-cred'));
+    const lock = join(root, '.haive-cred/auth.lock');
+    writeFileSync(lock, 'held lock');
+    const before = lstatSync(lock);
+    expect(script('ensure', root).status).toBe(0);
+    expect(lstatSync(lock).ino).toBe(before.ino);
+    expect(readFileSync(lock, 'utf8')).toBe('held lock');
+  });
   it('reseeds strictly newer root credentials atomically over a planted link', () => {
     const root = fixture();
     mkdirSync(join(root, '.haive-cred'));

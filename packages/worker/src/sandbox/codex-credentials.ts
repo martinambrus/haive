@@ -25,7 +25,7 @@ ${mode === 'mirror' ? 'regular_or_absent "$cred/auth.json" || exit 91' : ''}
       `
 mkdir -p "$cred"
 for file in "$cred/auth.json" "$cred/auth.lock"; do
-  if [ -L "$file" ] || [ ! -f "$file" ]; then rm -rf -- "$file"; fi
+  if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then rm -rf -- "$file"; fi
 done
 chown -h 1000:1000 "$cred"
 if [ -f "$root/auth.json" ] && { [ -L "$cred/auth.json" ] || [ ! -e "$cred/auth.json" ] || [ "$root/auth.json" -nt "$cred/auth.json" ]; }; then
