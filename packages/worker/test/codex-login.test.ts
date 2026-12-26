@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, expect, it, vi } from 'vitest';
 import { runInSandbox } from '../src/sandbox/sandbox-runner.js';
@@ -798,6 +798,37 @@ it.each(['database fault', 'mirror timeout', 'killed parse'])(
     expect(logged.error).not.toHaveBeenCalled();
   },
 );
+
+// A read fault on the snapshot says nothing about the copy either. Only a parse of bytes that
+// were read is a verdict on them.
+it('R3.6 keeps the owed marker when the publication cannot read its snapshot', async () => {
+  const f = guarded(),
+    owing = f.task(),
+    next = f.task();
+  writeFileSync(join(f.login, `.haive-codex-run-${randomUUID()}-owed-${owing.taskId}-1`), '');
+  owing.rotate();
+  // The token check reads a directory in place of the snapshot: EISDIR, a read fault.
+  writeFileSync(
+    join(dirname(f.login), 'node'),
+    `#!/bin/sh
+if [ "$#" = 3 ] && [ "$1" = -e ]; then exec ${JSON.stringify(process.execPath)} "$1" "$2" "$BASE"; fi
+exec ${JSON.stringify(process.execPath)} "$@"
+`,
+    { mode: 0o755 },
+  );
+  logged.error.mockClear();
+  expect(
+    await credentials.codexLoginWait(
+      next.mounts[0]!.source,
+      900000,
+      next.docker,
+      next.mounts[0]!.codexLogin,
+    ),
+  ).not.toBe(false);
+  expect(f.markers()).toHaveLength(1);
+  expect(f.rotated()).toBe(false);
+  expect(logged.error).not.toHaveBeenCalled();
+});
 
 it('R3.3 admits pickup with one warning when the drain list fails', async () => {
   const f = guarded(),

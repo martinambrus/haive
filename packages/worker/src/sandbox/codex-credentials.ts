@@ -234,9 +234,12 @@ carry() (
   cp -a "$from/auth.json" "$tmp"
   [ ! -L "$tmp" ] && [ -f "$tmp" ] || exit 91
   if [ "$to" = "$login" ]; then
+    # Only bytes that were read get a verdict (91). A read fault is no verdict on the copy.
     node -e '
+      let raw;
+      try { raw = require("node:fs").readFileSync(process.argv[1],"utf8"); } catch { process.exit(2); }
       try {
-        const token = JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"))?.tokens?.access_token;
+        const token = JSON.parse(raw)?.tokens?.access_token;
         if (typeof token !== "string" || !token) process.exit(${requireLogin ? 1 : 3});
       } catch { process.exit(1); }
     ' "$tmp" || { s=$?; [ "$s" = 3 ] && exit 0; [ "$s" = 1 ] && exit 91; exit 92; }
