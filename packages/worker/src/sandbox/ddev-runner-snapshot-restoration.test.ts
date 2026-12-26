@@ -20,6 +20,10 @@ vi.mock('../repo/database-restore.js', () => ({
   settleDatabaseRestore: restore.settle,
 }));
 vi.mock('../db.js', () => ({ getDb: () => ({}) }));
+vi.mock('./runner-probe.js', async (original) => ({
+  ...(await original<typeof import('./runner-probe.js')>()),
+  taskRunnerId: async ({ container }: { container: string }) => container,
+}));
 vi.mock('node:child_process', async () => {
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
   const { promisify } = await import('node:util');
@@ -41,7 +45,7 @@ import {
   restoreLatestSnapshot,
 } from './ddev-runner.js';
 
-const handle = { container: 'runner', projectDir: '/repos/user/project' };
+const handle = { taskId: 'task', container: 'runner', projectDir: '/repos/user/project' };
 const config = (yaml: string) => '# Complete processed project configuration:\n' + yaml;
 beforeEach(() => {
   vi.clearAllMocks();

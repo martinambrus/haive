@@ -39,7 +39,8 @@ const h = vi.hoisted(() => {
   };
 });
 const USER = 'abcdefab-0000-4000-8000-000000000001';
-const ADMIN = '00000000-0000-4000-8000-000000000002';
+// Its own 8-character prefix: runner names use it, and a shared prefix is a refused collision (T998).
+const ADMIN = 'adadadad-0000-4000-8000-000000000002';
 const ID = '00000000-0000-4000-8000-000000000003';
 const BANNER = '00000000-0000-4000-8000-000000000004';
 const FIELD_KEY = randomBytes(32).toString('hex');
@@ -1039,7 +1040,6 @@ describe('pending runtime upgrade fences', () => {
   it('revokes VNC during the ensure wait with 401 and starts no bridge', async () => {
     const arrived = deferred<void>();
     const resume = deferred<{ ok: boolean }>();
-    const resolvedDesktop = deferred<void>();
     h.runtimeEnsureEntered = arrived.resolve;
     h.runtimeEnsureWait = resume.promise;
     let probes = 0;
@@ -1047,14 +1047,11 @@ describe('pending runtime upgrade fences', () => {
       if (opts.port !== 5900) return realConnect(opts);
       probes += 1;
       const number = probes;
-      // Both cold-runtime probes fail; after ensure completes the desktop is reachable.
+      // Both cold-runtime probes fail; a probe after ensure would find the desktop reachable.
       const tcp = new EventEmitter() as Socket;
       Object.assign(tcp, {
         setTimeout: () => tcp,
-        destroy: () => {
-          if (number === 3) resolvedDesktop.resolve();
-          return tcp;
-        },
+        destroy: () => tcp,
       });
       queueMicrotask(() => tcp.emit(number <= 2 ? 'error' : 'connect', new Error('unavailable')));
       return tcp;
@@ -1067,11 +1064,14 @@ describe('pending runtime upgrade fences', () => {
     expect(h.runtimeEnsureTimeout).toBe(180_000);
     expect((await deactivate()).status).toBe(200);
     expect(await pending).toBe(401);
+    // The runner-name check after ensure is the last await before the revocation check, so
+    // the handler stops there: no desktop probe and no bridge.
+    const runnerChecks = vi.spyOn(fake.db.query.tasks, 'findMany');
     resume.resolve({ ok: true });
-    await resolvedDesktop.promise;
+    await vi.waitFor(() => expect(runnerChecks).toHaveBeenCalledTimes(1));
     await new Promise<void>((r) => setImmediate(r));
     expect(upgrade.mock.calls.length).toBe(0);
-    expect(probes).toBe(3);
+    expect(probes).toBe(2);
     expect(closeUserSockets(USER)).toBe(0);
   });
 

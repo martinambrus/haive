@@ -68,7 +68,7 @@ const app = new Hono<AppEnv>();
 app.onError(errorHandler);
 app.route('/ide', ideRoutes);
 
-function seedDb(owned = true): void {
+function seedDb(owned = true, other?: string): void {
   const fake = createFakeDb({
     users: schema.users,
     tasks: schema.tasks,
@@ -79,6 +79,12 @@ function seedDb(owned = true): void {
     fake.insert(schema.tasks, { id: TASK, userId: USER, status: 'ready' });
     fake.insert(schema.repositories, { id: TASK, userId: USER, status: 'ready' });
   }
+  if (other)
+    fake.insert(schema.tasks, {
+      id: other,
+      userId: '99999999-0000-4000-8000-000000000022',
+      status: 'completed',
+    });
   h.db = fake.db;
 }
 
@@ -787,4 +793,22 @@ describe('editor cookie response isolation', () => {
     expect(reply).not.toContain('haive_editor_');
     expect(reply).toContain('Set-Cookie: theme=dark');
   });
+});
+
+it('refuses a runner name collision across owners before proxying editor HTTP', async () => {
+  seedDb(true, '00000000-ffff-4fff-8fff-ffffffffffff');
+  const response = await app.request(`/ide/${TASK}/`);
+  expect(response.status).toBe(409);
+  expect(await response.text()).toMatch(/runner name collision/i);
+  expect(fetchStub).not.toHaveBeenCalled();
+});
+
+it('refuses an ambiguous task prefix before dialing the editor WebSocket', async () => {
+  const rig = await wsRig();
+  seedDb(true, '00000000-ffff-4fff-8fff-ffffffffffff');
+  const { head, reply } = await rig.upgrade([AUTH_LINE]);
+  expect(reply.split('\r\n')[0]).toBe('HTTP/1.1 409 Runner name collision');
+  expect(h.ensure).not.toHaveBeenCalled();
+  expect(head).toBe('');
+  expect(net.connect).not.toHaveBeenCalled();
 });

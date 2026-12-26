@@ -68,7 +68,14 @@ beforeEach(() => {
   h.event.mockResolvedValue(undefined);
   h.ensure.mockResolvedValue(undefined);
   h.exec.mockImplementation(async (_bin: string, args: string[]) => {
-    if (args[0] === 'ps') return { stdout: presence, stderr: '' };
+    if (args[0] === 'ps')
+      return {
+        stdout:
+          presence && args.at(-1)?.includes('haive.task.id')
+            ? `${presence}|immutable-id|${task}`
+            : presence,
+        stderr: '',
+      };
     if (args[0] === 'inspect' && (args.includes('--format') || args.includes('-f')))
       return {
         stdout: args.at(-2)?.includes(RUNNER_SUBPATH_LABEL)
@@ -90,7 +97,13 @@ beforeEach(() => {
         stdout: JSON.stringify([
           {
             Id: 'immutable-id',
-            Config: { Labels: { [INSTALL_LABEL]: install, [RUNNER_SUBPATH_LABEL]: subpath } },
+            Config: {
+              Labels: {
+                'haive.task.id': task,
+                [INSTALL_LABEL]: install,
+                [RUNNER_SUBPATH_LABEL]: subpath,
+              },
+            },
           },
         ]),
         stderr: '',
@@ -167,7 +180,13 @@ it('does not report success or ensure when the removal fails', async () => {
         stdout: JSON.stringify([
           {
             Id: 'id',
-            Config: { Labels: { [INSTALL_LABEL]: installId(), [RUNNER_SUBPATH_LABEL]: workspace } },
+            Config: {
+              Labels: {
+                'haive.task.id': task,
+                [INSTALL_LABEL]: installId(),
+                [RUNNER_SUBPATH_LABEL]: workspace,
+              },
+            },
           },
         ]),
       };
@@ -343,3 +362,33 @@ it.each(['refused', 'failed'])(
     expect(mutations()).toEqual([]);
   },
 );
+
+it('refuses a runner name collision before the rebuild audit or removal', async () => {
+  const other = '12345678-1000-4000-8000-000000000001';
+  const owner = '12345678-2000-4000-8000-000000000002';
+  const base = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin, args) =>
+    args[0] === 'inspect'
+      ? {
+          stdout: JSON.stringify([
+            {
+              Id: 'owner-id',
+              Config: {
+                Labels: {
+                  'haive.task.id': owner,
+                  [INSTALL_LABEL]: installId(),
+                  [RUNNER_SUBPATH_LABEL]: workspace,
+                },
+              },
+            },
+          ]),
+        }
+      : base(bin, args),
+  );
+  await expect(rebuildDdevRunner(other, workspace, 'owner', h.ensure)).rejects.toMatchObject({
+    refusal: { reason: 'foreign-runner', message: expect.stringMatching(/runner name collision/i) },
+  });
+  expect(mutations()).toEqual([]);
+  expect(h.event).not.toHaveBeenCalled();
+  expect(h.ensure).not.toHaveBeenCalled();
+});

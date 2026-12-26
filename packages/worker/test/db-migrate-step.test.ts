@@ -4,8 +4,8 @@ import { TaskCancelledError, type StepContext } from '../src/step-engine/step-de
 // The raw handle is what runnerHandleForTask rebuilds from the task id alone, with no check that
 // the runner exists. The ensured handle is what ensureDdevWithProgress returns once it is up.
 const { RAW_HANDLE, ENSURED_HANDLE } = vi.hoisted(() => ({
-  RAW_HANDLE: { container: 'haive-ddev-x', projectDir: '/repos/sub' },
-  ENSURED_HANDLE: { container: 'haive-ddev-ensured', projectDir: '/repos/sub' },
+  RAW_HANDLE: { taskId: 'task', container: 'haive-ddev-x', projectDir: '/repos/sub' },
+  ENSURED_HANDLE: { taskId: 'task', container: 'haive-ddev-ensured', projectDir: '/repos/sub' },
 }));
 
 // The step reaches the DDEV runner only through these helpers; mock the whole

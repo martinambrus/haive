@@ -74,7 +74,11 @@ const h = vi.hoisted(() => {
       )
         throw state.probeFailure;
       const container = state.containers.get(name);
-      return out(container ? (container.running ? 'running\n' : 'exited\n') : '');
+      return out(
+        container
+          ? `${container.running ? 'running' : 'exited'}|${name}|${container.labels['haive.repo.id'] ?? container.labels['haive.task.id']}`
+          : '',
+      );
     }
     if (verb === 'inspect') {
       const name = rest[rest.length - 1]!;
@@ -262,6 +266,9 @@ const seed = (editor: Editor, labels: Record<string, string>) =>
   h.state.containers.set(ideRunnerName(editor.session), {
     running: true,
     labels: {
+      ...(editor.session.startsWith('repo-')
+        ? { 'haive.repo.id': REPO }
+        : { 'haive.task.id': editor.session }),
       'haive.checkout.identity': '1:2',
       [RUNNER_SUBPATH_LABEL]: SUBPATH,
       [IDE_MOUNTS_LABEL]: mountsIdentity({ mounts: [], masks: [] }),
@@ -337,6 +344,7 @@ describe.each(staleLaunches)('a running editor with %s', (_launch, labels) => {
 
     expect(mutations()).toEqual([]);
     expect(h.state.containers.get(name)?.labels).toEqual({
+      'haive.repo.id': REPO,
       'haive.checkout.identity': '1:2',
       [RUNNER_SUBPATH_LABEL]: SUBPATH,
       [IDE_MOUNTS_LABEL]: mountsIdentity({ mounts: [], masks: [] }),
@@ -501,6 +509,7 @@ describe('a running editor whose workspace label cannot be read', () => {
 
         expect(mutations()).toEqual([]);
         expect(h.state.containers.get(name)?.labels).toEqual({
+          'haive.repo.id': REPO,
           'haive.checkout.identity': '1:2',
           [RUNNER_SUBPATH_LABEL]: SUBPATH,
           [IDE_MOUNTS_LABEL]: mountsIdentity({ mounts: [], masks: [] }),
@@ -565,7 +574,7 @@ describe('a debug-mode task editor', () => {
     expect(await ensureIdeRunnerStarted(db, DEBUG_TASK, USER, '{}')).toEqual({ container: name });
 
     expect(installs()).toHaveLength(1);
-    expect(installs()[0]![1]).toBe(name);
+    expect(installs()[0]![1]).toBe('container-id');
   });
 });
 
@@ -682,7 +691,10 @@ it('keeps the idle editor and its session when existence cannot be read', async 
 });
 
 it('skips persistent debug forwards when runtime presence is unknown', async () => {
-  h.state.containers.set(appRunnerName(DEBUG_TASK), { running: true, labels: {} });
+  h.state.containers.set(appRunnerName(DEBUG_TASK), {
+    running: true,
+    labels: { 'haive.task.id': DEBUG_TASK },
+  });
   h.state.probeTarget = ddevRunnerName(DEBUG_TASK);
   h.state.probeFailure = new Error('inspect unavailable');
   await expect(ensureIdeRunnerStarted(db, DEBUG_TASK, USER, '{}')).resolves.toEqual({

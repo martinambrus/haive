@@ -1,5 +1,8 @@
+import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
+import { and, isNull } from 'drizzle-orm';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { StepSupersededError, taskWriteTarget, updateOwnedStep } from '../../step-ownership.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { buildBrowserModeOptions } from './_browser-modes.js';
 import { resolveBrowserRuntime, type BrowserRuntimeInfo } from './_browser-runtime.js';
@@ -41,6 +44,47 @@ export function rememberedAppUrl(
   runner.search = page.search;
   runner.hash = page.hash;
   return runner.href;
+}
+
+// Only a completed setup records the offered address. Leave an initial type preset alone.
+export function browserSetupPreAnswer(answers: Record<string, unknown>, detected: unknown) {
+  if (!Object.hasOwn(answers, 'offeredAppUrl')) return answers;
+  const current = (detected as BrowserRuntimeInfo).appUrl;
+  const appUrl = rememberedAppUrl(answers.appUrl, answers.offeredAppUrl, current);
+  return { ...answers, appUrl: appUrl ?? current };
+}
+
+// Apply returns its choice to the runner. Publish it with the done row so a Retry can
+// never see a choice from a pass whose output was refused.
+export async function publishBrowserSetup(
+  ctx: StepContext,
+  patch: Parameters<typeof updateOwnedStep>[2],
+) {
+  return ctx.db.transaction(async (tx) => {
+    const row = await updateOwnedStep(tx, ctx.taskStepId, patch, ctx.rerunGeneration);
+    const target = and(
+      taskWriteTarget(ctx.taskId, ctx.epoch == null ? undefined : { epoch: ctx.epoch }, true),
+      isNull(schema.tasks.deadAt),
+    );
+    const [task] = await tx
+      .select({ preAnswers: schema.tasks.preAnswers })
+      .from(schema.tasks)
+      .where(target)
+      .for('no key update');
+    if (!task) throw new StepSupersededError(ctx.taskStepId);
+
+    const { mode, appUrl } = row.output as BrowserSetupApply;
+    const offeredAppUrl = (row.detectOutput as BrowserSetupDetect).appUrl;
+    const preAnswers = { ...task.preAnswers };
+    preAnswers[row.stepId] = { ...preAnswers[row.stepId], mode, appUrl, offeredAppUrl };
+    const [saved] = await tx
+      .update(schema.tasks)
+      .set({ preAnswers, updatedAt: new Date() })
+      .where(target)
+      .returning({ id: schema.tasks.id });
+    if (!saved) throw new Error('Could not save browser setup answers');
+    return row;
+  });
 }
 
 // Setup-only step: pick the browser-test method BEFORE the test step brings the

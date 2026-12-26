@@ -174,7 +174,11 @@ describe('08d shared browser', () => {
     await prepare();
     const container = name(ctx.taskId);
     expect(browser.probe).toHaveBeenCalledExactlyOnceWith(container);
-    expect(start).toHaveBeenCalledExactlyOnceWith({ container, projectDir: '/repos/wt' });
+    expect(start).toHaveBeenCalledExactlyOnceWith({
+      container,
+      projectDir: '/repos/wt',
+      taskId: ctx.taskId,
+    });
     expect(browser.ensure).not.toHaveBeenCalled();
     expect(browser.startRunner).not.toHaveBeenCalled();
   });
@@ -319,7 +323,11 @@ describe('08d apply uses the settings carried on the detect output', () => {
 
   it('restores the desktop before both verifier dispatch and retry', async () => {
     const detected = { ...carried, browserTesting: true };
-    const handle = { container: ddevRunnerName(ctx.taskId), projectDir: '/repos/wt' };
+    const handle = {
+      container: ddevRunnerName(ctx.taskId),
+      projectDir: '/repos/wt',
+      taskId: ctx.taskId,
+    };
     const first = await apply(detected, [adversary()]).catch((e: unknown) => e);
     expect(first).toBeInstanceOf(MiningWaveError);
     expect(browser.ddev).toHaveBeenCalledExactlyOnceWith(handle);

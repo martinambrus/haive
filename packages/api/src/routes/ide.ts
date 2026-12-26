@@ -1,3 +1,4 @@
+import { uniqueRunnerName, RUNNER_NAME_COLLISION } from '../lib/runner-name.js';
 import net from 'node:net';
 import type { Server, IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -200,6 +201,8 @@ async function proxyHttp(c: Context<AppEnv>, repository = false): Promise<Respon
   const prefix = target.prefix;
   const rest = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : '/';
   if (isPortProxyPath(rest)) throw new HttpError(403, 'Forbidden');
+  if (!repository && !(await uniqueRunnerName(taskId)))
+    throw new HttpError(409, RUNNER_NAME_COLLISION);
   const upstreamUrl = `http://${ideRunnerName(target.sessionId)}:${IDE_INTERNAL_PORT}${rest || '/'}${url.search}`;
 
   const headers = upstreamRequestHeaders(c.req.raw.headers);
@@ -303,6 +306,11 @@ export function installIdeWebSocket(server: Server): void {
           return;
         }
         await requireIdeCheckout(target, { epoch: auth.checkoutEpoch ?? null });
+        if (auth.session.revoked) return;
+        if (target.payload.taskId && !(await uniqueRunnerName(target.payload.taskId))) {
+          rejectUpgrade(socket, 409, 'Runner name collision');
+          return;
+        }
         if (auth.session.revoked) return;
         // Bring the IDE container up before bridging (worker-only). Coalesced per
         // task; on timeout reject so the editor's reconnect retries once a slow

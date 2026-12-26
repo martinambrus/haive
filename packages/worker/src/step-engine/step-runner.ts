@@ -26,6 +26,7 @@ import {
 import { classifierPolicy } from './steps/workflow/_insight-auto.js';
 import { DataEdgePlanError } from '@haive/shared/data-edge-plan';
 import { assertRequiredRoleInputs } from './module-role-read.js';
+import { browserSetupPreAnswer, publishBrowserSetup } from './steps/workflow/08a-browser-setup.js';
 import { publishInsightStep } from './steps/workflow/_insight-continuation.js';
 import type { InsightReviseContinuation } from '@haive/shared/step';
 import { readStepRole, STEP_ROLES } from '@haive/shared/step-outputs';
@@ -4401,7 +4402,10 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       const normalizedPreAnswer = rawPreAnswer && normalizeStepFormValues(meta.id, rawPreAnswer);
       if (normalizedPreAnswer && !normalizedPreAnswer.success)
         throw new Error(normalizedPreAnswer.issues.join('; '));
-      const normalizedAnswers = normalizedPreAnswer?.data;
+      const normalizedAnswers =
+        meta.id === '08a-browser-setup' && normalizedPreAnswer
+          ? browserSetupPreAnswer(normalizedPreAnswer.data, detected)
+          : normalizedPreAnswer?.data;
       // 06 used to generate this exact empty 08e preset. It is not a human decision.
       // Saved answers and deliberate submits are handled separately below and remain valid.
       const stepPreAnswer =
@@ -5296,6 +5300,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       const finalize = (patch: UpdatePatch) => {
         if ((reenteredPreForm || heldAtStart) && persistedSchema === null)
           patch = { ...patch, pauseFormOnRetry: false };
+        if (meta.id === '08a-browser-setup') return publishBrowserSetup(ctx, patch);
         return (meta.id === INSIGHT_STEP || meta.id === '10-gate-3-commit') &&
           ((output as { continuation?: unknown } | null)?.continuation ||
             (output as { insightCheckpoint?: unknown } | null)?.insightCheckpoint)

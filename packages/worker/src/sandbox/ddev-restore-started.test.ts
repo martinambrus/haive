@@ -33,6 +33,10 @@ vi.mock('../db.js', () => ({
     }),
   }),
 }));
+vi.mock('./runner-probe.js', async (original) => ({
+  ...(await original<typeof import('./runner-probe.js')>()),
+  taskRunnerId: async ({ container }: { container: string }) => container,
+}));
 vi.mock('node:child_process', async (original) => {
   const { promisify } = await import('node:util');
   return {
@@ -48,7 +52,7 @@ import {
   restoreLatestSnapshot,
 } from './ddev-runner.js';
 
-const handle = { container: 'runner', projectDir: '/repos/user/project' };
+const handle = { taskId: 'task', container: 'runner', projectDir: '/repos/user/project' };
 const started = { snapshot: 'saved', restored: false, started: true };
 beforeEach(() => {
   vi.clearAllMocks();

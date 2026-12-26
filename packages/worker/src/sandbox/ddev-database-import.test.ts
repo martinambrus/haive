@@ -10,6 +10,10 @@ import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
 import type { schema } from '@haive/database';
 
 const mock = vi.hoisted(() => ({ spawn: vi.fn() }));
+vi.mock('./runner-probe.js', async (original) => ({
+  ...(await original<typeof import('./runner-probe.js')>()),
+  taskRunnerId: async ({ container }: { container: string }) => container,
+}));
 vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   spawn: mock.spawn,
@@ -24,7 +28,7 @@ const snapshot = {
 describe('saved database streaming into an already running DDEV runner', () => {
   let root: string;
   const oldRoot = process.env.REPO_STORAGE_ROOT;
-  const handle = { container: 'already-running', projectDir: '/repos/project' };
+  const handle = { taskId: 'task', container: 'already-running', projectDir: '/repos/project' };
   beforeEach(async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'haive-database-import-test-'));
     process.env.REPO_STORAGE_ROOT = root;

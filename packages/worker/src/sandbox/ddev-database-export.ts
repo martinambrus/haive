@@ -1,3 +1,4 @@
+import { taskRunnerId } from './runner-probe.js';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { Transform, Writable } from 'node:stream';
@@ -27,6 +28,7 @@ async function exportDdevDatabaseOnce(
   signal: AbortSignal,
   openPartial?: () => Promise<Awaited<ReturnType<typeof openFileNoFollow>>>,
 ): Promise<{ sizeBytes: number; sha256: string }> {
+  const id = await taskRunnerId(handle);
   const partial = `${rel}.partial`;
   const file = openPartial
     ? await openPartial()
@@ -42,14 +44,10 @@ async function exportDdevDatabaseOnce(
   try {
     const command = buildDdevCommand(handle.projectDir, 'export-db --gzip', 1_800_000);
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(
-        'docker',
-        ['exec', '-u', 'ddev', handle.container, 'bash', '-lc', command.shell],
-        {
-          stdio: ['ignore', file.fd, 'pipe'],
-          signal,
-        },
-      );
+      const child = spawn('docker', ['exec', '-u', 'ddev', id, 'bash', '-lc', command.shell], {
+        stdio: ['ignore', file.fd, 'pipe'],
+        signal,
+      });
       let stderr = '';
       let timedOut = false;
       child.stderr?.on('data', (bytes: Buffer) => {

@@ -5,13 +5,14 @@ import { configService } from '@haive/shared';
 import type { AppEnv } from '../src/context.js';
 const h = vi.hoisted(() => ({
   task: vi.fn(),
+  tasks: vi.fn(),
   add: vi.fn(),
   wait: vi.fn(),
 }));
 vi.mock('../src/db.js', () => ({
   getDb: () => ({
     query: {
-      tasks: { findFirst: h.task },
+      tasks: { findFirst: h.task, findMany: h.tasks },
       taskSteps: { findFirst: vi.fn().mockResolvedValue(undefined) },
       cliInvocations: { findFirst: vi.fn().mockResolvedValue(undefined) },
     },
@@ -64,4 +65,14 @@ describe('browser access routes use the task row id for queue jobs', () => {
     }
     expect(ids[0]).toBe(ids[1]);
   });
+});
+
+it('reports a runner name collision before starting an editor', async () => {
+  h.tasks.mockResolvedValue([
+    { id: canonical },
+    { id: canonical.slice(0, 8) + '-0000-4000-8000-000000000001' },
+  ]);
+  const response = await app.request(`/tasks/${canonical}/ensure-ide`, { method: 'POST' });
+  expect(response.status).toBe(422);
+  expect(await response.text()).toMatch(/runner name collision/i);
 });

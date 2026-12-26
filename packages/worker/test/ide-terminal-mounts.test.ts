@@ -52,7 +52,11 @@ const h = vi.hoisted(() => {
       const filter = rest.indexOf('--filter') + 1;
       const name = rest[filter]?.startsWith('name=') ? rest[filter]!.slice(7, -1) : '';
       const editor = state.editors.get(name);
-      return out(editor ? (editor.running ? 'running\n' : 'exited\n') : '');
+      return out(
+        editor
+          ? `${editor.running ? 'running' : 'exited'}|${name}|${editor.labels['haive.repo.id'] ?? editor.labels['haive.task.id']}`
+          : '',
+      );
     }
     if (verb === 'inspect') {
       const editor = state.editors.get(last);
