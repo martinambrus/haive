@@ -107,7 +107,8 @@ A provider's stored secrets go only where they were stored for. `providerKeyDest
 (`shared/src/schemas/secret-destination.ts`) lists a row's destinations: the origin of every
 endpoint variable it sets (`isEndpointEnvName`), plus the vendor while the variables that pick the
 endpoint are unset. A blank value is the binary's own default, which for the claude family is
-api.anthropic.com. The address the CLI reads is also compared on its own, so a variable it ignored
+api.anthropic.com, except on zai, whose adapter reads a blank endpoint variable as unset and sends
+to z.ai's own host (`zaiBaseUrl`), so there it names nothing. The address the CLI reads is also compared on its own, so a variable it ignored
 until now (a zai row's `ANTHROPIC_BASE_URL` beside `Z_AI_API_URL`) counts as new once the CLI reads
 it. A CLI with no known vendor address (grok, antigravity) has one `default` destination while no
 variable names one. A `PATCH` that adds a destination while a stored secret, other than the usage
