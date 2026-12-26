@@ -1667,7 +1667,7 @@ A one-line README workflow task went through fix rounds up to round 5, until the
 
 ### T1008 · FNF[08a-setup-memory] · 08a's browser-setup form forgets the page typed in the previous fix round (+0)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:31Z · last: 2026-12-26T16:31Z · (driving on branch `fix/t1008-setup-page`) · was: open · filed: 2026-12-26T15:46Z by TASKS_02@ACTIVIT21 · found: TASKS_01's live batch 73, tester B · kind: fnf · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:31Z · last: 2026-12-26T16:44Z · (IN REVIEW as PR #1790 since 2026-12-26T16:44Z: Sonnet review found no HIGH, both LOW fixed; leftovers filed as T1010) · was: open · filed: 2026-12-26T15:46Z by TASKS_02@ACTIVIT21 · found: TASKS_01's live batch 73, tester B · kind: fnf · priority: P4
 
 1. In a new fix round, the 08a browser-setup form (`packages/worker/src/step-engine/steps/workflow/08a-browser-setup.ts`) offers the app's root address again instead of the page the person typed in the round before. PRE-EXISTING, minor. Fix direction: default the field to the previous round's submitted page (T976 made 08a, gate 2 and the live tab follow the typed page within one round).
 
