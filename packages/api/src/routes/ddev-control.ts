@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { addOrRefuse, boundedAdd } from '../lib/queue-bounded.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
@@ -58,15 +59,28 @@ async function runAction(
 ): Promise<ControlReply> {
   const enabled = await configService.getBoolean(CONFIG_KEYS.DDEV_CONTROL_MCP_ENABLED, true);
   if (!enabled) throw new HttpError(403, 'ddev-control is disabled');
+  // Simple deduplication holds through completion. BullMQ returns the existing
+  // job ID on a duplicate, even if the first request already timed out.
+  const restartId = action === 'restart' ? randomUUID() : undefined;
   const job = await addOrRefuse(
     () =>
       getDdevControlQueue().add(
         DDEV_CONTROL_JOB_NAMES.RUN,
         { taskId, action, ...extra } satisfies DdevControlPayload,
-        { removeOnComplete: true, removeOnFail: true },
+        {
+          removeOnComplete: true,
+          removeOnFail: true,
+          ...(restartId ? { jobId: restartId, deduplication: { id: `restart-${taskId}` } } : {}),
+        },
       ),
     'DDEV control',
   );
+  if (restartId && job.id !== restartId)
+    return {
+      ok: false,
+      output: '',
+      error: 'DDEV is already restarting for this task. Check ddev_status.',
+    };
   try {
     const result = (await job.waitUntilFinished(
       getDdevControlQueueEvents(),

@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   wait: vi.fn(async () => ({ ok: true, output: 'ran' })),
   state: vi.fn(),
   expireWait: false,
+  existingRestart: false,
   jobs: [] as unknown[],
   logged: [] as unknown[],
 }));
@@ -22,14 +23,21 @@ vi.mock('../src/db.js', () => ({
 vi.mock('../src/queues.js', () => ({
   getDdevControlQueue: () => ({
     add: async (name: string, payload: unknown, opts: JobsOptions) => {
-      expect(opts).toEqual({ removeOnComplete: true, removeOnFail: true });
+      expect(opts).toMatchObject({ removeOnComplete: true, removeOnFail: true });
       h.jobs.push(payload);
       const queue = Object.assign(new EventEmitter(), {
         waitUntilReady: async () => {},
         toKey: (key: string) => key,
         backend: { isFinished: async () => [0] },
       });
-      const job = new Job(queue as never, name, payload, opts, '42');
+      const duplicate = h.existingRestart && opts.deduplication?.id === 'restart-task-1';
+      const job = new Job(
+        queue as never,
+        name,
+        payload,
+        opts,
+        duplicate ? 'earlier' : (opts.jobId ?? '42'),
+      );
       job.getState = h.state;
       if (!h.expireWait) job.waitUntilFinished = h.wait;
       return job;
@@ -252,6 +260,21 @@ describe('/ddev', () => {
       });
     },
   );
+
+  it('answers immediately when BullMQ keeps an already queued or active restart', async () => {
+    h.existingRestart = true;
+    try {
+      const waits = h.wait.mock.calls.length;
+      const res = await post('/ddev/restart', taskToken('ddev'), '{}');
+      expect(await res.json()).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/already restarting/i),
+      });
+      expect(h.wait).toHaveBeenCalledTimes(waits);
+    } finally {
+      h.existingRestart = false;
+    }
+  });
 
   it('relays a completed command result with ok false unchanged', async () => {
     h.wait.mockResolvedValueOnce({ ok: false, output: 'restart refused' });

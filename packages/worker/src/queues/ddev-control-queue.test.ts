@@ -456,3 +456,23 @@ it('scrubs paths and credentials from lookup failures', async () => {
   expect(result.error).toContain('Cannot open [path]');
   expect(result.error?.includes(secret)).toBe(false);
 });
+
+it('rejects another restart of the same task before lookup and leaves the other slot available', async () => {
+  const hold = Promise.withResolvers<void>();
+  h.repoReads.mockImplementationOnce(() => hold.promise);
+  const first = restart();
+  try {
+    await expect(restart()).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/already restarting/i),
+    });
+    expect(h.taskRow).toHaveBeenCalledOnce();
+    await expect(
+      runDdevControl({ taskId: randomUUID(), action: 'restart' }),
+    ).resolves.toMatchObject({ ok: true });
+  } finally {
+    hold.resolve();
+    await first;
+  }
+  await expect(restart()).resolves.toMatchObject({ ok: true });
+});

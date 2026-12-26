@@ -65,7 +65,7 @@ async function resolveTaskRepo(
 // Keep one BullMQ slot available for reads, even across different tasks.
 // Waiting here for a restart permit would itself occupy the last slot.
 const CONTROL_CONCURRENCY = 3;
-let activeRestarts = 0;
+const activeRestarts = new Set<string>();
 
 /** Run one ddev-control action against the task's runner. Read actions (status/logs)
  *  use a handle to the already-running runner (no boot); restart runs `ddev restart` in
@@ -75,13 +75,19 @@ let activeRestarts = 0;
  *  it to the agent. */
 export async function runDdevControl(payload: DdevControlPayload): Promise<DdevControlResult> {
   const restart = payload.action === 'restart';
-  if (restart && activeRestarts >= CONTROL_CONCURRENCY - 1)
+  if (restart && activeRestarts.has(payload.taskId))
+    return {
+      ok: false,
+      output: '',
+      error: 'DDEV is already restarting for this task. Check ddev_status.',
+    };
+  if (restart && activeRestarts.size >= CONTROL_CONCURRENCY - 1)
     return {
       ok: false,
       output: '',
       error: 'DDEV restart capacity is full. Retry in a few minutes.',
     };
-  if (restart) activeRestarts++;
+  if (restart) activeRestarts.add(payload.taskId);
   try {
     const db = getDb();
     const repo = await resolveTaskRepo(db, payload.taskId);
@@ -195,7 +201,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
     log.warn({ taskId: payload.taskId, action: payload.action, message }, 'ddev-control failed');
     return { ok: false, output: '', error: message };
   } finally {
-    if (restart) activeRestarts--;
+    if (restart) activeRestarts.delete(payload.taskId);
   }
 }
 
