@@ -1775,9 +1775,16 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T01:40Z · last: 
 
 PRE-EXISTING, next to T963, T964 and T966. In `packages/worker/src/step-engine/dag-executor.ts`: (1) a superseded pass can mark an issue a Retry reopened `failed_unrecoverable` (~:3976), so its re-run skips review; (2) a superseded pass removes worktrees without checking ownership (~:4136), losing a reopened issue's uncommitted edits. (3) Other unfenced writes to triage: ~:1638-1737, ~:1896-2088, ~:2534-2806, ~:3462, ~:3582, ~:3609, ~:3776, ~:3841, ~:3906, ~:4086. Fix (1) and (2) with the pass fence (step row first, then DAG rows, per worker-restarts.md), red first; for (3) fence each whose write a superseded pass can make with a harmful result, and park the rest with the reason. Control: a pass at an old epoch neither marks a reopened issue unrecoverable nor removes its worktree.
 
+### T976 · FNF[gate2-browser-address] · Two more places that use the wrong app address for the browser
+
+status: open · filed: 2026-12-26T04:39Z by TASKS_01@DESKTOP-IUBG9OP · found: T975 builder (PR #1753), checked by the session · kind: fix bundle · P4 · PRE-EXISTING
+
+1. `packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts` ~:933: on the app runner in mcp mode gate 2 opens `boot.appUrl`, not the page 08a tested (the DDEV branch keeps the tested page). Not a one-line fix: the address 08a recorded can be a host-side port the runner's own browser cannot reach, so the page path has to be kept and the address taken from the runner.
+2. `packages/worker/src/step-engine/steps/workflow/08d-adversarial-qa.ts` ~:970: `appUrl` comes from the browser check result or the app boot output; on a DDEV task in interactive mode neither exists, so it is null and the adversary prompts leave out the "not logged in" lines.
+
 ### T975 · bug · In interactive mode, gate 2 opens the recorded app address, not the one typed at browser setup
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-26T04:34Z (build started on main `89d486278`, after PR 1737 merged) · filed: 2026-12-26T04:08Z by TASKS_02@ACTIVIT21 · kind: fix · found: T954 driver (TASKS_02), code read · priority: P3
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-26T04:34Z (IN REVIEW as PR #1753 since 2026-12-26T04:39Z: interactive and direct mode take the setup output's address on the DDEV and app runner; controls red on the unfixed source re-run by the session, 28/28 fixed, 277 gate 2 tests; leftovers T976) · filed: 2026-12-26T04:08Z by TASKS_02@ACTIVIT21 · kind: fix · found: T954 driver (TASKS_02), code read · priority: P3
 
 PRE-EXISTING. In interactive mode `08a-browser-verify` is skipped, so gate 2's VNC navigate (`packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts` ~:882, after PR 1737) reads only that step's output and never uses the URL a person typed at `08a-browser-setup`. Fix: in interactive mode take the address the setup step recorded as chosen (its output, not its detect), keeping PR 1737's rule that only the router address setup offered is rewritten to the live one. Control: interactive run, a typed service URL at setup, gate 2 opens that URL.
 
