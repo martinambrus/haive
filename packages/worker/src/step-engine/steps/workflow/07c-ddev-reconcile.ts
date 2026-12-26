@@ -452,6 +452,10 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       const seen = await runnerExec(handle, `test -f ${marker} && echo HAIVE_MIGRATED || true`, {
         timeoutMs: 15_000,
       });
+      // An absent marker exits zero too. A failed exec cannot authorize another migration.
+      if (seen.exitCode !== 0) {
+        throw new Error('Could not read the database migration marker in DDEV. Retry the step.');
+      }
       if (!seen.output.includes('HAIVE_MIGRATED')) {
         ctx.throwIfCancelled();
         const snap = await withDdevProgress(

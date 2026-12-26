@@ -2032,7 +2032,9 @@ export async function ddevRegisteredProjectName(handle: DdevRunnerHandle): Promi
   const res = await runnerExec(handle, 'cat "$HOME/.ddev/project_list.yaml" 2>/dev/null || true', {
     timeoutMs: 15_000,
   });
-  if (res.exitCode !== 0) return null;
+  if (res.exitCode !== 0) {
+    throw new Error('Could not read the registered DDEV project name. Retry the step.');
+  }
   return parseDdevProjectListForApproot(res.output, handle.projectDir);
 }
 

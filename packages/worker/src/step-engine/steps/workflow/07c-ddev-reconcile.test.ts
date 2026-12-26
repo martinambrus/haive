@@ -715,6 +715,32 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     m.hashDdevInputs.mockResolvedValue('h1');
   });
 
+  it.each([
+    { exitCode: 1, output: '' },
+    { exitCode: 125, output: '/private/runner password=secret' },
+    { exitCode: 124, output: 'HAIVE_MIGRATED\n' },
+  ])('stops on a migration marker probe fault (exit $exitCode)', async (probe) => {
+    await writeConfig('10.11');
+    m.runnerExec.mockResolvedValueOnce(probe);
+    await expect(
+      ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never),
+    ).rejects.toThrow(/^Could not read the database migration marker in DDEV\. Retry the step\.$/);
+    expect(m.runnerExec).toHaveBeenCalledOnce();
+    expect(m.ddevSnapshot).not.toHaveBeenCalled();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('only restarts when a successful probe finds the migration marker', async () => {
+    await writeConfig('10.11');
+    m.runnerExec.mockResolvedValueOnce({ exitCode: 0, output: 'HAIVE_MIGRATED\n' });
+    await ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never);
+    expect(m.runnerExec).toHaveBeenCalledOnce();
+    expect(m.ddevSnapshot).not.toHaveBeenCalled();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(m.ddevRestart).toHaveBeenCalledOnce();
+  });
+
   it.each(["'10.11'", '"10.11"', '10.11 # lts', "'10.11' # lts", '"10.11" # lts'])(
     'migrates to mariadb:10.11 for version: %s',
     async (written) => {

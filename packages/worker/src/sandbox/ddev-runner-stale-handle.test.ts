@@ -9,7 +9,7 @@ vi.mock('node:child_process', async () => {
   return { ...actual, execFile, spawn: mock.spawn };
 });
 
-import { ddevExec, runnerExec } from './ddev-runner.js';
+import { ddevExec, ddevRegisteredProjectName, runnerExec } from './ddev-runner.js';
 
 const NOTE = 'this runner was created for another workspace, not mine';
 const handle = { container: 'runner', projectDir: '/repos/mine' };
@@ -43,6 +43,18 @@ beforeEach(() => {
 });
 
 describe('stale runner handle note on a failed exec', () => {
+  it('fails on a registry probe fault without exposing the stale workspace in the message', async () => {
+    runnerLabel('another-subpath');
+    await expect(ddevRegisteredProjectName(handle)).rejects.toThrow(
+      /^Could not read the registered DDEV project name\. Retry the step\.$/,
+    );
+  });
+
+  it('still returns null for a successful read of an empty registry', async () => {
+    mock.run.mockResolvedValue({ stdout: '', stderr: '' });
+    await expect(ddevRegisteredProjectName(handle)).resolves.toBeNull();
+  });
+
   it('is appended to a streaming ddev exec that exits non-zero', async () => {
     runnerLabel('another-subpath');
     streamExit(2);
