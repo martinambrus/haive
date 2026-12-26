@@ -10,6 +10,7 @@ import { readFile, type FileHandle } from 'node:fs/promises';
 import { createGunzip } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
+import { redactCredentialText } from '@haive/shared/credential-scan';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -2076,9 +2077,9 @@ export async function ddevSnapshotRestore(
  *  db volume (volumes are per-project), so the DB is snapshotted first and restored after:
  *  snapshot -> `ddev stop --unlist <old>` (non-destructive; drops the registration, keeps the
  *  old volume, which the per-task DinD runner discards at task end) -> `ddev start` (registers
- *  the new name from config) -> `ddev snapshot restore`. Snapshot/restore are no-ops when the
- *  env has no DB (a freshly-generated env with no import). Returns the `ddev start` result —
- *  exitCode 0 means the rename took effect. */
+ *  the new name from config) -> `ddev snapshot restore`. Only a project that explicitly
+ *  omits the DB can proceed without a snapshot. Once started, returns the `ddev start`
+ *  result — exitCode 0 means the rename took effect. */
 export async function ddevSafeRename(
   handle: DdevRunnerHandle,
   oldName: string,
@@ -2087,11 +2088,15 @@ export async function ddevSafeRename(
 ): Promise<{ exitCode: number; output: string }> {
   const snap = await ddevSnapshot(handle, snapshotName);
   const hadSnapshot = snap.exitCode === 0;
-  if (!hadSnapshot) {
-    log.info(
-      { oldName, output: snap.output.slice(-300) },
-      'ddev pre-rename snapshot non-zero (empty DB?) — continuing',
+  if (!hadSnapshot && !(await explicitlyOmitsDatabase(handle))) {
+    log.warn(
+      { oldName, exitCode: snap.exitCode, output: redactCredentialText(snap.output).slice(-300) },
+      'DDEV snapshot failed before rename',
     );
+    return {
+      exitCode: snap.exitCode,
+      output: `Database snapshot failed (exit ${snap.exitCode}). The old project was kept. Retry the step.`,
+    };
   }
   const stop = await ddevExec(handle, `stop --unlist ${oldName}`, { timeoutMs: 120_000 });
   if (stop.exitCode !== 0) {

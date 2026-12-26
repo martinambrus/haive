@@ -9,7 +9,7 @@ vi.mock('node:child_process', async () => {
   return { ...actual, execFile, spawn: mock.spawn };
 });
 
-import { ddevExec, ddevRegisteredProjectName, runnerExec } from './ddev-runner.js';
+import { ddevExec, ddevRegisteredProjectName, ddevSafeRename, runnerExec } from './ddev-runner.js';
 
 const NOTE = 'this runner was created for another workspace, not mine';
 const handle = { container: 'runner', projectDir: '/repos/mine' };
@@ -93,5 +93,44 @@ describe('stale runner handle note on a failed exec', () => {
     runnerLabel('mine');
     const res = await runnerExec(handle, 'true');
     expect(res).toEqual({ exitCode: 3, output: 'outerr' });
+  });
+});
+
+describe('DDEV rename after a failed snapshot', () => {
+  const rename = () => ddevSafeRename(handle, 'before', 'backup', { taskId: 'task' });
+  const commands = () => mock.run.mock.calls.map(([, args]) => args.at(-1)).join('\n');
+  function failSnapshot(config: string, exitCode = 0) {
+    mock.run.mockImplementation(async (_bin: string, args: string[]) => {
+      if (args[0] === 'inspect') return { stdout: 'mine', stderr: '' };
+      const command = args.at(-1)!;
+      if (command.includes('ddev snapshot --name='))
+        throw Object.assign(new Error('snapshot failed'), { code: 75, stderr: 'password=secret' });
+      if (command.includes('utility configyaml')) {
+        const stdout = '# Complete processed project configuration:\n' + config;
+        if (exitCode) throw Object.assign(new Error('probe failed'), { code: exitCode, stdout });
+        return { stdout, stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    });
+  }
+
+  it.each([
+    ['name: before', 0],
+    ['omit_containers: [db]', 1],
+  ])('keeps the old project unless omission is confirmed (%s, exit %i)', async (config, code) => {
+    failSnapshot(config, code);
+    const result = await rename();
+    expect(result.exitCode).toBe(75);
+    expect(result.output).not.toContain('secret');
+    expect(commands()).not.toMatch(/ddev (stop|start|snapshot restore)/);
+  });
+
+  it('allows the rename when the merged config explicitly omits the database', async () => {
+    failSnapshot('omit_containers: [db]');
+    await expect(rename()).resolves.toMatchObject({ exitCode: 0 });
+    expect(commands()).toContain('utility configyaml');
+    expect(commands()).toContain('ddev stop --unlist before');
+    expect(commands()).toContain('ddev start');
+    expect(commands()).not.toContain('ddev snapshot restore');
   });
 });
