@@ -1,0 +1,80 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Hono } from 'hono';
+import { randomUUID } from 'node:crypto';
+import { configService } from '@haive/shared';
+import type { AppEnv } from '../src/context.js';
+const h = vi.hoisted(() => ({
+  task: vi.fn(),
+  add: vi.fn(),
+  wait: vi.fn(),
+}));
+vi.mock('../src/db.js', () => ({
+  getDb: () => ({ query: { tasks: { findFirst: h.task } } }),
+}));
+vi.mock('../src/queues.js', () => ({
+  getRuntimeEnsureQueue: () => ({ add: h.add }),
+  getRuntimeEnsureQueueEvents: vi.fn(),
+}));
+import { browserAccessRoutes } from '../src/routes/tasks/browser-access.js';
+import { errorHandler } from '../src/middleware/error-handler.js';
+const app = new Hono<AppEnv>();
+app.use('*', async (c, next) => {
+  c.set('userId', 'owner');
+  await next();
+});
+app.onError(errorHandler);
+app.route('/tasks', browserAccessRoutes);
+
+const id = randomUUID();
+const post = async (path: string) => {
+  const res = await app.request(`/tasks/${id}/${path}`, { method: 'POST' });
+  return { status: res.status, body: await res.json() };
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+  h.task.mockResolvedValue({ id, directAccess: true });
+  h.add.mockResolvedValue({ waitUntilFinished: h.wait });
+});
+
+describe('access-urls says why no address can come', () => {
+  it('a task that publishes nothing is answered without booting its runtime', async () => {
+    h.task.mockResolvedValue({ id, directAccess: false });
+    h.wait.mockResolvedValue({ ok: true, mode: 'ddev', url: null, accessUrls: [] });
+
+    expect(await post('access-urls')).toEqual({
+      status: 200,
+      body: { enabled: true, accessUrls: [], unavailable: 'not-published' },
+    });
+    expect(h.add).not.toHaveBeenCalled();
+  });
+
+  it.each(['none', 'host'])('an ensure result of mode %s means there is no app', async (mode) => {
+    h.wait.mockResolvedValue({ ok: true, mode, url: null });
+
+    expect(await post('access-urls')).toEqual({
+      status: 200,
+      body: { enabled: true, accessUrls: [], unavailable: 'no-app' },
+    });
+  });
+
+  it('passes the URLs of a booted app through', async () => {
+    const accessUrls = [{ kind: 'localhost', label: 'Localhost', url: 'http://localhost:1111' }];
+    h.wait.mockResolvedValue({ ok: true, mode: 'app-runner', url: null, accessUrls });
+
+    expect(await post('access-urls')).toEqual({
+      status: 200,
+      body: { enabled: true, accessUrls },
+    });
+  });
+
+  it('db-access of a VNC task still ensures the runtime', async () => {
+    h.task.mockResolvedValue({ id, directAccess: false });
+    h.wait.mockResolvedValue({ ok: true, mode: 'ddev', url: null, accessUrls: [] });
+
+    await post('db-access');
+
+    expect(h.add).toHaveBeenCalledOnce();
+  });
+});

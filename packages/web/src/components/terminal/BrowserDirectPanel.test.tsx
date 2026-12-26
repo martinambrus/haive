@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // Loaded before any module reset, so the mocked hooks and the renderer are one instance.
 import 'react';
-import { createRenderer, textOf, type Renderer } from '../../../test/render-tree';
+import { buttons, createRenderer, fire, textOf, type Renderer } from '../../../test/render-tree';
 
 // No DOM in this package: the panel runs through test/render-tree.ts, and the network is a stub of
 // fetch. The system-state poller keeps module state, so every test loads fresh modules.
@@ -9,10 +9,15 @@ vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react')>()),
   ...(await import('../../../test/render-tree')).reactHooks,
 }));
+let expanded = true;
 vi.mock('@/lib/use-persisted-toggle', () => ({
-  usePersistedToggle: () => [true, vi.fn(), vi.fn()],
+  usePersistedToggle: () => [expanded, vi.fn(), vi.fn()],
 }));
-vi.mock('@/lib/use-runtime-progress', () => ({ useRuntimeProgress: () => null }));
+// Like the real hook, it answers only while the panel asks for it.
+let progress: string | null = null;
+vi.mock('@/lib/use-runtime-progress', () => ({
+  useRuntimeProgress: (_taskId: string, active: boolean) => (active ? progress : null),
+}));
 
 const reply = (code: number, body: unknown) => ({
   ok: code < 400,
@@ -29,6 +34,8 @@ let access = true;
 let stateGate: Promise<void> | null = null;
 let answers: Array<unknown> = [];
 let posts = 0;
+/** What a post gets once `answers` is used up. */
+let fallback: unknown;
 
 async function fakeFetch(input: unknown, init?: { method?: string }) {
   const path = new URL(String(input), 'http://localhost').pathname;
@@ -38,7 +45,8 @@ async function fakeFetch(input: unknown, init?: { method?: string }) {
   }
   if (init?.method === 'POST' && path.endsWith('/tasks/task/access-urls')) {
     posts += 1;
-    return reply(200, await answers.shift());
+    const body = await (answers.length > 0 ? answers.shift() : fallback);
+    return reply((body as { pending?: boolean } | undefined)?.pending ? 202 : 200, body);
   }
   return reply(404, { error: `not stubbed: ${path}` });
 }
@@ -51,6 +59,9 @@ beforeEach(() => {
   stateGate = null;
   answers = [];
   posts = 0;
+  fallback = undefined;
+  progress = null;
+  expanded = true;
   shown = true;
   vi.resetModules();
   vi.stubGlobal('fetch', fakeFetch);
@@ -163,5 +174,168 @@ describe('the direct-access panel and the access switch', () => {
 
     expect(posts).toBe(2);
     expect(text(v)).toContain('turned off by an administrator');
+  });
+});
+
+const pending = { enabled: true, accessUrls: [], pending: true };
+const TOO_LONG = 'taking longer than expected';
+
+/** With every timer faked, `flush` would never return: fake time moves the panel on instead. */
+async function advance(v: Renderer, ms: number) {
+  await vi.advanceTimersByTimeAsync(ms);
+  v.draw();
+}
+
+async function mountFaked(maxWaitMs?: number): Promise<Renderer> {
+  vi.useFakeTimers();
+  const { BrowserDirectPanel } = await import('./BrowserDirectPanel');
+  view = createRenderer(() =>
+    shown ? <BrowserDirectPanel taskId="task" maxWaitMs={maxWaitMs} /> : null,
+  );
+  await advance(view, 0);
+  return view;
+}
+
+/** Fake time in retry-sized steps, redrawn after each one. */
+async function wait(v: Renderer, ms: number) {
+  for (let t = 0; t < ms; t += 3000) await advance(v, 3000);
+}
+
+describe('the direct-access panel while it waits', () => {
+  it('keeps waiting past the retry budget while the runtime reports progress', async () => {
+    progress = 'Installing...';
+    fallback = pending;
+    const v = await mountFaked();
+
+    await wait(v, 60_000);
+    expect(posts).toBeGreaterThanOrEqual(20);
+    fallback = link('http://localhost:1111');
+    await wait(v, 6000);
+
+    expect(text(v)).toContain('http://localhost:1111');
+  });
+
+  it('gives up without progress, and Try again starts over', async () => {
+    fallback = pending;
+    const v = await mountFaked();
+
+    await wait(v, 60_000);
+    expect(text(v)).toContain(TOO_LONG);
+    const spent = posts;
+    await wait(v, 60_000);
+    expect(posts).toBe(spent);
+
+    // The budget is whole again: several empty answers after the click still end in the link.
+    answers = [pending, pending, pending];
+    fallback = link('http://localhost:1111');
+    fire.click(buttons(v.tree(), 'try again')[0]!);
+    await advance(v, 0);
+    expect(posts).toBe(spent + 1);
+    await wait(v, 9000);
+
+    expect(text(v)).toContain('http://localhost:1111');
+  });
+
+  it('reads the progress line when the retry is due, not when the answer came', async () => {
+    fallback = pending;
+    const v = await mountFaked();
+    // Nine quiet answers: the budget is spent, and the last one's retry is due in 3 s.
+    await wait(v, 24_000);
+    expect(posts).toBe(9);
+
+    progress = 'Installing...';
+    v.draw();
+    await advance(v, 3000);
+
+    expect(posts).toBe(10);
+    expect(text(v)).not.toContain(TOO_LONG);
+  });
+
+  it('counts only quiet retries, so a runtime that goes quiet still has the whole budget', async () => {
+    progress = 'Installing...';
+    fallback = pending;
+    const v = await mountFaked();
+    await wait(v, 60_000);
+    const covered = posts;
+
+    progress = null;
+    await wait(v, 15_000);
+
+    expect(text(v)).not.toContain(TOO_LONG);
+    expect(posts).toBeGreaterThan(covered);
+    await wait(v, 60_000);
+    expect(text(v)).toContain(TOO_LONG);
+  });
+
+  it('keeps reading progress while collapsed, so hiding the panel does not end the wait', async () => {
+    progress = 'Installing...';
+    fallback = pending;
+    const v = await mountFaked();
+    expanded = false;
+    v.draw();
+
+    await wait(v, 60_000);
+    fallback = link('http://localhost:1111');
+    await wait(v, 6000);
+    expanded = true;
+    v.draw();
+
+    expect(text(v)).toContain('http://localhost:1111');
+  });
+
+  it('gives up after its wait limit even while progress is reported', async () => {
+    progress = 'Installing...';
+    fallback = pending;
+    const v = await mountFaked(30_000);
+
+    await wait(v, 24_000);
+    expect(text(v)).not.toContain(TOO_LONG);
+    await wait(v, 9_000);
+    expect(text(v)).toContain(TOO_LONG);
+    const spent = posts;
+    await wait(v, 30_000);
+
+    expect(posts).toBe(spent);
+  });
+
+  it('waits 15 minutes by default', async () => {
+    const { BROWSER_PANEL_MAX_WAIT_MS } = await import('./BrowserDirectPanel');
+    expect(BROWSER_PANEL_MAX_WAIT_MS).toBe(15 * 60_000);
+  });
+
+  it('stops at once when the task has no booted app, and offers to try again', async () => {
+    fallback = { enabled: true, accessUrls: [], unavailable: 'no-app' };
+    const v = await mountFaked();
+
+    await wait(v, 60_000);
+
+    expect(posts).toBe(1);
+    expect(text(v)).toContain('this task has no booted app');
+    expect(buttons(v.tree(), 'try again')).toHaveLength(1);
+  });
+
+  it('stops for good when the task publishes nothing to the machine', async () => {
+    fallback = { enabled: true, accessUrls: [], unavailable: 'not-published' };
+    const v = await mountFaked();
+
+    await wait(v, 60_000);
+
+    expect(posts).toBe(1);
+    expect(text(v)).toContain('was not set up to publish an app to your machine');
+    expect(buttons(v.tree(), 'try again')).toHaveLength(0);
+  });
+
+  it('asks no more once unmounted, even when an answer arrives late', async () => {
+    let answerFirst!: (value: unknown) => void;
+    answers = [new Promise((resolve) => (answerFirst = resolve))];
+    fallback = pending;
+    const v = await mountFaked();
+
+    shown = false;
+    v.draw();
+    answerFirst(pending);
+    await wait(v, 60_000);
+
+    expect(posts).toBe(1);
   });
 });

@@ -305,6 +305,10 @@ export interface DdevRebuildRefusal {
   retryable: boolean;
 }
 
+/** Why `/tasks/:id/access-urls` can never answer a URL for a task: it was not set up to
+ *  publish to the user's machine, or it has no booted app. */
+export type TaskAccessUnavailable = 'not-published' | 'no-app';
+
 /** Result the worker returns for a runtime-ensure job. `mode='none'` means no
  *  runtime is recorded for the task (nothing to bring up). */
 export interface RuntimeEnsureResult {

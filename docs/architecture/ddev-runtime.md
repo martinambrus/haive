@@ -24,6 +24,15 @@ and DDEV's output follows them. The Browser tab's ensure job publishes that line
 progress, read by `GET /tasks/:id/runtime-progress`, since no step owns it. A caller that joins a
 boot another one started receives no lines.
 
+**The own-browser panel is told when no URL can come.** `POST /tasks/:id/access-urls` answers
+`unavailable: 'not-published'` without an ensure job for a task whose `direct_access` is false
+(in-app browser, or no browsable runtime): its runner publishes no port, and the pull-request
+card renders the panel for every task, so a boot could only answer an empty list. An ensure that
+finds mode `none` or `host` answers `unavailable: 'no-app'`. Any other empty answer means try
+again. The panel gives up after 8 retries with no progress line, and keeps waiting while there
+is one, starting no new request after 15 minutes. It reads the line when the retry is due, so a
+failed job's line has cleared by then.
+
 **A changed browser choice must reconcile the runner's immutable published ports.**
 An existing VNC runner cannot gain direct browser ports by changing `tasks.direct_access`.
 Every DDEV ensure compares that choice (including the global switch, read past the config cache)
