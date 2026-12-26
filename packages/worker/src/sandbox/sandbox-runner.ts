@@ -251,7 +251,7 @@ export function expandPrivateCopies(mounts: readonly DockerVolumeMount[]): {
     const source = shellQuote(`${from}/.`);
     const target = shellQuote(`${m.target}/`);
     const copy = m.codexSharedCredentials
-      ? `find ${source} -mindepth 1 -maxdepth 1 ! -name .haive-cred -exec cp -a -- {} ${target} \\;`
+      ? `find ${source} -mindepth 1 -maxdepth 1 ! -name .haive-cred -exec cp -a -t ${target} -- {} +`
       : `cp -a ${source} ${target}`;
     seed +=
       `${copy} 2>/dev/null || ` +

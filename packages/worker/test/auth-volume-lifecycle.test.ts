@@ -129,7 +129,9 @@ function fixture() {
       for (const mount of opts.mounts ?? []) {
         const dir = dirs.get(mount.source);
         if (!dir) throw new Error('fixture volume absent');
-        script = script.replaceAll(mount.target, dir);
+        script = script
+          .replaceAll(`'${mount.target}'`, `'${dir}'`)
+          .replaceAll(`${mount.target}/`, `${dir}/`);
       }
       if (opts.mounts?.length === 2) events.push('copy');
       const result = spawnSync(opts.cmd[0]!, ['-c', script], {
@@ -484,6 +486,11 @@ it('an unchanged credential mirrors before the four read helpers', async () => {
   await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner);
   expect(f.events).toEqual([]);
   expect(run).toHaveBeenCalledTimes(5);
+  expect(run.mock.calls[0]![0].cmd[2]).toContain('.auth-mirror-');
+  for (const [opts] of run.mock.calls.slice(1)) {
+    expect(opts.cmd[2]).not.toContain('.auth-mirror-');
+    expect(opts.cmd[2]).toMatch(/cat |stat /);
+  }
 });
 it.each([
   ['task read', 'cat', true],
@@ -715,7 +722,7 @@ it('a no-source copy is silent across harvest ticks and needs no sync', async ()
   expect(logs.warn).not.toHaveBeenCalled();
 });
 it.each(['directory', 'fifo', 'symlink', 'dangling symlink'] as const)(
-  'reports a structural %s credential once and removes the terminal leftover',
+  'retains a structural %s credential when its Codex mirror refuses',
   async (kind) => {
     const f = fixture();
     const path = join(f.dirs.get(f.taskVol)!, 'auth.json');
@@ -726,17 +733,18 @@ it.each(['directory', 'fifo', 'symlink', 'dangling symlink'] as const)(
     if (kind === 'symlink') symlinkSync(join(f.dirs.get(f.userVol)!, 'auth.json'), path);
     // Poller callers keep the same best-effort null contract.
     expect(await readVolumeFile(f.taskVol, 'auth.json', f.runner)).toBeNull();
-    // A FIFO must be refused before cat, not retained after a timeout.
+    // Refusal is immediate; the shared file may still hold the only new credential.
     expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({
-      retainTaskCopy: false,
+      retainTaskCopy: true,
     });
-    expect(await f.reap()).toBe(1);
     expect(await f.reap()).toBe(0);
-    expect(f.events).toEqual(['remove']);
+    expect(await f.reap()).toBe(0);
+    expect(f.events).toEqual([]);
     f.unchanged();
-    expect(
-      logs.warn.mock.calls.filter(([fields]) => fields.reason === 'non_regular_credential_file'),
-    ).toHaveLength(1);
+    expect(logs.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ exitCode: 91 }),
+      'failed to mirror Codex credentials',
+    );
   },
 );
 it.each(['docker exit', 'spawn', 'timeout'] as const)(
@@ -930,17 +938,89 @@ it.each(['none', 'missing credential', 'empty credential', 'missing volume'] as 
   },
 );
 
-it.each(['sync', 'retention'] as const)('a failed Codex mirror retains the copy during %s', async (path) => {
+it.each(['sync', 'retention'] as const)(
+  'a failed Codex mirror retains the copy during %s',
+  async (path) => {
+    const f = fixture();
+    if (path === 'retention') {
+      await deleteLastLedgerProvider(f);
+      rmSync(join(f.dirs.get(f.taskVol)!, 'auth.json'));
+    }
+    const run = f.runner.run.bind(f.runner);
+    vi.spyOn(f.runner, 'run').mockImplementation(async (opts) => {
+      if (opts.cmd[2]?.includes('.auth-mirror-'))
+        return {
+          exitCode: 91,
+          stdout: '',
+          stderr: 'fixture mirror refusal',
+          durationMs: 0,
+          timedOut: false,
+        };
+      return run(opts);
+    });
+    expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({
+      retainTaskCopy: true,
+    });
+    expect(await f.reap()).toBe(0);
+    expect(f.dirs.has(f.taskVol)).toBe(true);
+    f.unchanged();
+  },
+);
+
+it.each(['sync', 'retention'] as const)(
+  'a token only in shared credentials is mirrored before %s reads',
+  async (path) => {
+    const f = fixture();
+    const dir = f.dirs.get(f.taskVol)!;
+    mkdirSync(join(dir, '.haive-cred'));
+    writeFileSync(join(dir, 'auth.json'), JSON.stringify({ tokens: { access_token: f.prior } }));
+    utimesSync(join(dir, 'auth.json'), 100, 100);
+    writeFileSync(
+      join(dir, '.haive-cred/auth.json'),
+      JSON.stringify({ tokens: { access_token: f.rotated } }),
+    );
+    utimesSync(join(dir, '.haive-cred/auth.json'), 200, 200);
+    if (path === 'retention') {
+      const run = vi.spyOn(f.runner, 'run').mockResolvedValueOnce({
+        exitCode: 91,
+        stdout: '',
+        stderr: 'transient mirror failure',
+        durationMs: 0,
+        timedOut: false,
+      });
+      expect(await f.reap()).toBe(0);
+      expect(f.dirs.has(f.taskVol)).toBe(true);
+      f.unchanged();
+      run.mockRestore();
+    }
+    expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({
+      retainTaskCopy: false,
+    });
+    expect(readFileSync(join(f.dirs.get(f.userVol)!, 'auth.json'), 'utf8')).toContain(f.rotated);
+    expect(await f.reap()).toBe(1);
+  },
+);
+
+it('never mirrors or syncs shared Codex credentials past a broader destination label', async () => {
   const f = fixture();
-  if (path === 'retention') f.labels.set(f.taskVol, JSON.stringify({ version: 99 }));
-  const run = f.runner.run.bind(f.runner);
-  vi.spyOn(f.runner, 'run').mockImplementation(async (opts) => {
-    if (opts.cmd[2]?.includes('.auth-mirror-'))
-      return { exitCode: 91, stdout: '', stderr: 'fixture mirror refusal', durationMs: 0, timedOut: false };
-    return run(opts);
-  });
-  expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({ retainTaskCopy: true });
-  expect(await f.reap()).toBe(0);
-  expect(f.dirs.has(f.taskVol)).toBe(true);
+  const dir = f.dirs.get(f.taskVol)!;
+  mkdirSync(join(dir, '.haive-cred'));
+  writeFileSync(
+    join(dir, '.haive-cred/auth.json'),
+    JSON.stringify({ tokens: { access_token: f.rotated } }),
+  );
+  utimesSync(join(dir, '.haive-cred/auth.json'), 300, 300);
+  const label = f.runner.volumeLabel!.bind(f.runner);
+  f.runner.volumeLabel = async (name, key) =>
+    key === 'haive.login-destinations'
+      ? JSON.stringify(
+          name === f.taskVol
+            ? ['https://api.openai.com']
+            : ['https://api.openai.com', 'https://gateway.invalid'],
+        )
+      : label(name, key);
+  const run = vi.spyOn(f.runner, 'run');
+  await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner);
+  expect(run).not.toHaveBeenCalled();
   f.unchanged();
 });

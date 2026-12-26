@@ -150,7 +150,7 @@ res.writeHead(400);res.end(JSON.stringify({error:{message:'fixture model reply u
       helper(
         `printf '%s' '${JSON.stringify(credentials)}' > /auth/auth.json; ${codexCredentialScript('ensure')}`,
       );
-      const command = `codex exec --skip-git-repo-check -c 'chatgpt_base_url="http://mock:8080"' -c 'approval_policy="never"' 'Say ok'`;
+      const command = `timeout 20s codex exec --skip-git-repo-check -c 'chatgpt_base_url="http://mock:8080"' -c 'approval_policy="never"' 'Say ok'`;
       const state = () =>
         JSON.parse(
           dk([

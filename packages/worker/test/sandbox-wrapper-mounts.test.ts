@@ -281,7 +281,7 @@ describe('a private copy of an auth volume', () => {
   const seed = (i: number, target: string) =>
     `cp -a '/haive/private-copy/${i}/.' '${target}/' 2>/dev/null || ` +
     `{ find '${target}/.' ! -name . -prune -exec rm -rf {} + && cp -a '/haive/private-copy/${i}/.' '${target}/'; } || ` +
-    `{ echo 'haive: could not copy private home' >&2; exit 97; }; `;
+    `{ echo 'haive: could not copy private home ${target}' >&2; exit 97; }; `;
   const seeds = seed(0, '/home/node/.config/gemini') + seed(1, '/home/node/.gemini');
 
   it('becomes a read-only source plus an exec tmpfs at the target', async () => {
@@ -471,6 +471,7 @@ describe('Codex credential teardown', () => {
   it.each([false, true])('mirrors after the agent exits (spawn failure: %s)', async (fail) => {
     const calls: DockerRunOpts[] = [];
     const docker = {
+      volumeExists: async () => true,
       run: async (opts: DockerRunOpts) => {
         calls.push(opts);
         if (calls.length === 1 && fail) throw new Error('spawn failed');
@@ -496,7 +497,11 @@ it('finally never recreates a removed Codex task volume', async () => {
   const docker = recording(() => {});
   docker.volumeExists = vi.fn().mockResolvedValue(false);
   const calls = vi.spyOn(docker, 'run');
-  await run({ command: 'codex', args: [] }, docker, resolveTaskAuthMounts('codex', 'removed-fixture'));
+  await run(
+    { command: 'codex', args: [] },
+    docker,
+    resolveTaskAuthMounts('codex', 'removed-fixture'),
+  );
   expect(docker.volumeExists).toHaveBeenCalled();
   expect(calls).toHaveBeenCalledTimes(1);
 });

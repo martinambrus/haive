@@ -9,17 +9,30 @@ import { cliAuthTaskVolumePrefix, cliAuthVolumeOwner, logger } from '@haive/shar
 import { mirrorCodexCredentials } from './codex-credentials.js';
 
 async function list(): Promise<string[]> {
-  const { stdout } = await promisify(execFile)('docker', ['volume', 'ls', '-q', '--filter', `name=${cliAuthTaskVolumePrefix()}`], { timeout: 10_000 });
+  const { stdout } = await promisify(execFile)(
+    'docker',
+    ['volume', 'ls', '-q', '--filter', `name=${cliAuthTaskVolumePrefix()}`],
+    { timeout: 10_000 },
+  );
   return stdout.split(/\s+/).filter(Boolean);
 }
-export async function mirrorCodexTaskCredentials(listVolumes = list, mirror = mirrorCodexCredentials): Promise<{ count: number; failed: boolean }> {
-  const volumes = (await listVolumes()).filter(volume => cliAuthVolumeOwner(volume)?.kind === 'task' && volume.endsWith('_codex_0'));
+export async function mirrorCodexTaskCredentials(
+  listVolumes = list,
+  mirror = mirrorCodexCredentials,
+): Promise<{ count: number; failed: boolean }> {
+  const volumes = (await listVolumes()).filter(
+    (volume) => cliAuthVolumeOwner(volume)?.kind === 'task' && volume.endsWith('_codex_0'),
+  );
   let failed = false;
   for (const volume of volumes) if (!(await mirror(volume))) failed = true;
   logger.info({ count: volumes.length, failed }, 'Codex task credential mirror sweep complete');
   return { count: volumes.length, failed };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { process.exitCode = (await mirrorCodexTaskCredentials()).failed ? 1 : 0; }
-  catch (err) { logger.error({ err }, 'Codex task credential mirror sweep failed'); process.exitCode = 1; }
+  try {
+    process.exitCode = (await mirrorCodexTaskCredentials()).failed ? 1 : 0;
+  } catch (err) {
+    logger.error({ err }, 'Codex task credential mirror sweep failed');
+    process.exitCode = 1;
+  }
 }

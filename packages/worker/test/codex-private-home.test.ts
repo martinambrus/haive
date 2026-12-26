@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
   mkdtempSync,
@@ -114,7 +115,8 @@ describe('Codex agent home', () => {
   it('reseeds strictly newer root credentials atomically over a planted link', () => {
     const root = fixture();
     mkdirSync(join(root, '.haive-cred'));
-    writeFileSync(join(root, 'auth.json'), 'rotated');
+    const rotated = randomBytes(32).toString('hex');
+    writeFileSync(join(root, 'auth.json'), rotated);
     utimesSync(join(root, 'auth.json'), 200, 200);
     const victim = join(root, 'config.toml');
     writeFileSync(victim, 'unchanged');
@@ -123,24 +125,25 @@ describe('Codex agent home', () => {
     expect(script('ensure', root).status).toBe(0);
     expect(readFileSync(victim, 'utf8')).toBe('unchanged');
     expect(lstatSync(join(root, '.haive-cred/auth.json')).isSymbolicLink()).toBe(false);
-    expect(readFileSync(join(root, '.haive-cred/auth.json'), 'utf8')).toBe('rotated');
+    expect(readFileSync(join(root, '.haive-cred/auth.json'), 'utf8')).toBe(rotated);
     expect(lstatSync(join(root, '.haive-cred/auth.json')).mtimeMs).toBe(200000);
   });
   it('reseeds an existing older shared regular file', () => {
     const root = fixture();
-    writeFileSync(join(root, 'auth.json'), 'prior');
+    writeFileSync(join(root, 'auth.json'), randomBytes(32));
     utimesSync(join(root, 'auth.json'), 100, 100);
     expect(script('ensure', root).status).toBe(0);
-    writeFileSync(join(root, 'auth.json'), 'rotated');
+    const rotated = randomBytes(32).toString('hex');
+    writeFileSync(join(root, 'auth.json'), rotated);
     utimesSync(join(root, 'auth.json'), 200, 200);
     expect(script('ensure', root).status).toBe(0);
-    expect(readFileSync(join(root, '.haive-cred/auth.json'), 'utf8')).toBe('rotated');
+    expect(readFileSync(join(root, '.haive-cred/auth.json'), 'utf8')).toBe(rotated);
   });
   it('seed cannot follow a link planted during the copy', () => {
     const root = fixture();
     const victim = join(root, 'config.toml');
     writeFileSync(victim, 'unchanged');
-    writeFileSync(join(root, 'auth.json'), 'seed');
+    writeFileSync(join(root, 'auth.json'), randomBytes(32));
     writeFileSync(
       join(root, 'bin/cp'),
       `#!/bin/sh\nln -sf '${victim}' '${root}/.haive-cred/auth.json'\nexec /bin/cp "$@"\n`,
@@ -188,7 +191,7 @@ describe('Codex agent home', () => {
     (kind) => {
       const root = fixture();
       mkdirSync(join(root, '.haive-cred'));
-      writeFileSync(join(root, '.haive-cred/auth.json'), 'shared');
+      writeFileSync(join(root, '.haive-cred/auth.json'), randomBytes(32));
       writeFileSync(join(root, '.auth-mirror-orphan'), 'orphan');
       const swap =
         kind === 'link'
@@ -209,6 +212,17 @@ describe('Codex agent home', () => {
       expect(codexCredentialScript('mirror')).toContain('flock -x');
     },
   );
+  it('holds the mirror lock while snapshotting credentials', () => {
+    const root = fixture();
+    mkdirSync(join(root, '.haive-cred'));
+    writeFileSync(join(root, '.haive-cred/auth.json'), randomBytes(32));
+    writeFileSync(
+      join(root, 'bin/cp'),
+      `#!/bin/sh\nif flock -n '${root}/.auth-mirror.lock' true; then exit 92; fi\nexec /bin/cp "$@"\n`,
+      { mode: 0o755 },
+    );
+    expect(script('mirror', root).status).toBe(0);
+  });
   it('MCP reconciliation reseeds after all root-side Codex commands', async () => {
     const run = vi
       .fn()
@@ -236,4 +250,48 @@ describe('Codex agent home', () => {
       'failed to mirror Codex credentials',
     );
   });
+});
+
+it('MCP reseed failures prevent preparation even after a failed add', async () => {
+  const run = vi
+    .fn()
+    .mockResolvedValueOnce({
+      exitCode: 1,
+      stdout: '',
+      stderr: 'add failed',
+      durationMs: 0,
+      timedOut: false,
+    })
+    .mockResolvedValueOnce({
+      exitCode: 91,
+      stdout: '',
+      stderr: 'seed failed',
+      durationMs: 0,
+      timedOut: false,
+    });
+  await expect(
+    mergeCliMcpIntoTaskVolume('failed-order-fixture', 'codex', 'test-image', [], {
+      volumeExists: async () => true,
+      run,
+    } as unknown as DockerRunner),
+  ).rejects.toThrow('credential directory preparation failed');
+  expect(run.mock.calls[0]![0].cmd[2]).toContain('mcp remove');
+  expect(run.mock.calls[1]![0].cmd[2]).toContain('.auth-seed-');
+});
+it('mirror refusal warnings carry the helper exit and stderr', async () => {
+  warnings.mockClear();
+  const run = vi.fn().mockResolvedValue({
+    exitCode: 91,
+    stdout: '',
+    stderr: 'fixture refusal',
+    durationMs: 0,
+    timedOut: false,
+  });
+  expect(await mirrorCodexCredentials('fixture-volume', { run } as unknown as DockerRunner)).toBe(
+    false,
+  );
+  expect(warnings).toHaveBeenCalledWith(
+    expect.objectContaining({ exitCode: 91, stderr: 'fixture refusal', timedOut: false }),
+    'failed to mirror Codex credentials',
+  );
 });

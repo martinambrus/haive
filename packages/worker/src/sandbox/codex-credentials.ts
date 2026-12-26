@@ -86,7 +86,15 @@ export async function mirrorCodexCredentials(
       timeoutMs: 30_000,
     });
     if (result.exitCode !== 0 || result.timedOut) {
-      log.warn({ volume, exitCode: result.exitCode, stderr: result.stderr.slice(-500), timedOut: result.timedOut }, 'failed to mirror Codex credentials');
+      log.warn(
+        {
+          volume,
+          exitCode: result.exitCode,
+          stderr: result.stderr.slice(-500),
+          timedOut: result.timedOut,
+        },
+        'failed to mirror Codex credentials',
+      );
       return false;
     }
     return true;
