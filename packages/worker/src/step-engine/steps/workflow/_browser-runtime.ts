@@ -30,6 +30,66 @@ export interface BrowserRuntimeInfo {
   workspace: string | null;
 }
 
+export interface BrowserSetupUrls {
+  offered: string | null;
+  selected: string | null;
+}
+
+export function browserSetupUrls(
+  setup: { detect: unknown; output: unknown } | null,
+): BrowserSetupUrls | null {
+  if (!setup) return null;
+  return {
+    offered: (setup.detect as BrowserRuntimeInfo | null)?.appUrl ?? null,
+    selected: (setup.output as { appUrl?: string } | null)?.appUrl?.trim() || null,
+  };
+}
+
+/** The page 08a recorded, at the address the runner serves it on now. The DDEV router's port
+ *  can move with the browser access setting, and the app runner's browser uses its internal port.
+ *  The address offered at setup moves, as does DDEV's portless localhost placeholder. */
+export function liveAppUrl(
+  mode: 'ddev' | 'app-runner',
+  live: string | null,
+  recorded: string | null | undefined,
+  setup: BrowserSetupUrls | null,
+): string | null {
+  if (!live) return recorded || null;
+  if (!recorded) return live;
+  // The setup field is free text: a bare path names a page on the live app. Joined as text, and
+  // never for `//`, which a URL parser reads as another host.
+  const barePath = (value: string) => value.startsWith('/') && !value.startsWith('//');
+  if (barePath(recorded)) {
+    try {
+      return new URL(`${new URL(live).origin}${recorded}`).href;
+    } catch {
+      return live;
+    }
+  }
+  try {
+    const then = new URL(recorded);
+    const now = new URL(live);
+    // Without setup nobody could type an address. Otherwise check the original
+    // answer too: 08a may already have followed the router to an intermediate port.
+    if (setup) {
+      const offered = setup.offered ? new URL(setup.offered).origin : null;
+      const atRouter = (url: URL) =>
+        url.origin === offered ||
+        (mode === 'ddev'
+          ? url.hostname === 'localhost' && url.port === ''
+          : !offered && url.origin === 'http://localhost');
+      // A typed bare path is on the router by definition, so the page it resolved to moves too.
+      const selectedAtRouter = (sel: string) => barePath(sel) || atRouter(new URL(sel));
+      if (!atRouter(then) && !(setup.selected && selectedAtRouter(setup.selected))) return recorded;
+    }
+    const page = `${then.pathname}${then.search}${then.hash}`;
+    // Joined to the origin as text: a path starting `//` resolved as a reference names another host.
+    return page === '/' ? live : new URL(`${now.origin}${page}`).href;
+  } catch {
+    return live;
+  }
+}
+
 /** The project's `.ddev/config.yaml`, split for the anchored walk. The workspace is a WORKTREE —
  *  under `.haive/`, which the sandbox mounts read-write — so it is never the anchor itself. Same
  *  split `01c-ddev-env`, `07c-ddev-reconcile` and `classifyRuntime` make for this same file. */

@@ -57,7 +57,6 @@ import {
   appRunnerHandleForTask,
   startBrowserDesktop as startAppBrowserDesktop,
 } from '../../../sandbox/app-runner.js';
-import { loadAppBootOutput } from './_task-meta.js';
 import { resolveAppReach } from '../../../queues/cli-exec/app-reach.js';
 import { INSIGHTS_INSTRUCTION } from './08e-insights-triage.js';
 import { PROMPT_DEFECT_INSTRUCTION } from './_prompt-defect.js';
@@ -142,7 +141,8 @@ interface AdversarialDetect {
   level: QaLevel;
   spec: string;
   implementationFiles: ImplementationFileSet;
-  appUrl: string | null;
+  /** Absent on older detects, which always included the session lines. */
+  hasRuntime?: boolean;
   browserTesting?: boolean;
   /** The session 08a left the shared browser in. 08d drives the SAME browser, so this
    *  is inherited rather than established — it only has to be stated. */
@@ -781,6 +781,14 @@ export function verifierTitle(
   return `${head}: [${worst.severity}] ${group.findings.length} findings @ ${cause}`;
 }
 
+// Interactive DDEV has no recorded app URL. The dispatcher supplies reachability separately.
+function sessionPromptLines(d: AdversarialDetect): string[] {
+  if (d.hasRuntime === false) return [];
+  return appAuthPromptLines(d.appLogin ?? { attempted: false, ok: false, reason: '' }).map(
+    neutralisePersonaMarkers,
+  );
+}
+
 export function buildVerifyPrompt(
   d: AdversarialDetect,
   group: FindingGroup,
@@ -827,11 +835,7 @@ export function buildVerifyPrompt(
       ])
       .map(neutralisePersonaMarkers),
     // Address and reachability come from the dispatcher's reach block; see buildAdversaryPrompt.
-    ...(d.appUrl
-      ? appAuthPromptLines(d.appLogin ?? { attempted: false, ok: false, reason: '' }).map(
-          neutralisePersonaMarkers,
-        )
-      : []),
+    ...sessionPromptLines(d),
     '',
     'Do NOT edit code and do NOT run git.',
     ...SEARCH_LADDER,
@@ -904,11 +908,7 @@ export function buildAdversaryPrompt(a: AdversaryDef, d: AdversarialDetect): str
     // dispatcher prepends to every prompt. Repeating the URL here would restate it without
     // the method, which is the shape that had agents reaching for a curl the sandbox could
     // not make. The login state is not in that block, so it stays.
-    ...(d.appUrl
-      ? appAuthPromptLines(d.appLogin ?? { attempted: false, ok: false, reason: '' }).map(
-          neutralisePersonaMarkers,
-        )
-      : []),
+    ...sessionPromptLines(d),
     d.debtBlock ? `\n${fencedDebtBlock(d.debtBlock)}` : '',
     'Do NOT edit code and do NOT run git.',
     ...SEARCH_LADDER,
@@ -1013,9 +1013,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
     const browserTesting =
       envTemplate?.status === 'ready' &&
       !!(envTemplate.declaredDeps as Record<string, unknown> | null)?.browserTesting;
-    const boot = await loadAppBootOutput(ctx.db, ctx.taskId);
     const browserOut = checkResultOutput(await readRole(ctx, CHECK_RESULT_ROLES.browser));
-    const appUrl = browserOut?.appUrl ?? boot?.appUrl ?? null;
     // Absent on rows written before app login existed, and on the probe/manual paths
     // that never attempt one — both mean "not logged in", which is what the adversaries
     // are then told.
@@ -1055,7 +1053,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
       level,
       spec,
       implementationFiles: await collectImplementationFiles(ctx, workspace),
-      appUrl,
+      hasRuntime: (await classifyRuntime(ctx)).mode !== 'none',
       browserTesting,
       appLogin,
       debtBlock,
@@ -1072,8 +1070,8 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
   agentMining: {
     personaIds: (id) => (rosterForLevel('enterprise').some((a) => a.id === id) ? [id] : []),
     // NO toolProfile on purpose — this is the one fan-out that needs the full surface.
-    // buildAdversaryPrompt hands each agent the running app's URL "for runtime attacks"
-    // and asks for a proof located at a URL, so chrome-devtools and ddev-control are the
+    // The dispatcher supplies the app's address and buildAdversaryPrompt asks for
+    // proof located at a URL, so chrome-devtools and ddev-control are the
     // tools the step is built around. Do not add 'rag_only' here to match its siblings.
     requiredCapabilities: ['tool_use'],
     timeoutMs: QA_TIMEOUT_MS,

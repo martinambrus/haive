@@ -33,7 +33,12 @@ import {
 } from './_impl-changes.js';
 import { loadClaimChangesBlock } from './_claim-changes.js';
 import { hasDdevConfig, loadAppBootOutput, resolveDdevWorkspace } from './_task-meta.js';
-import { resolveBrowserRuntime } from './_browser-runtime.js';
+import {
+  browserSetupUrls,
+  liveAppUrl,
+  resolveBrowserRuntime,
+  type BrowserSetupUrls,
+} from './_browser-runtime.js';
 import {
   buildScreenshotManifest,
   ensureScreenshotsDir,
@@ -41,7 +46,7 @@ import {
   SCREENSHOTS_DIR_REL,
   type ReportedScreenshot,
 } from './_screenshots.js';
-import { ensureAppServing } from './_app-runtime.js';
+import { ensureAppServing, type ServingRuntime } from './_app-runtime.js';
 import { ROOT_CAUSE_LINES } from './_fix-loop.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 import {
@@ -74,6 +79,8 @@ interface BrowserVerifyDetect {
   available: boolean;
   skipReason: string | null;
   appUrl: string | null;
+  /** Keep the original choice across runner replacements and tester retries. */
+  setupUrls?: BrowserSetupUrls | null;
   browserTesting: boolean;
   /** Method chosen at 08a-browser-setup, normalized for behavior (mcp | interactive
    *  | skip); legacy `direct` is folded into `interactive` here. */
@@ -437,6 +444,23 @@ function extractReport(output: string): BrowserReport | null {
   return null;
 }
 
+async function servingAppUrl(
+  ctx: StepContext,
+  runtime: ServingRuntime,
+  detected: Pick<BrowserVerifyDetect, 'appUrl' | 'setupUrls'>,
+): Promise<string | null> {
+  if (runtime.mode !== 'ddev' && runtime.mode !== 'app-runner')
+    return detected.appUrl || runtime.url;
+  // A detect saved before setupUrls existed still needs to distinguish a typed
+  // service address from an old router port.
+  if (detected.setupUrls === undefined) {
+    detected.setupUrls = browserSetupUrls(
+      await loadPreviousStepOutput(ctx.db, ctx.taskId, '08a-browser-setup'),
+    );
+  }
+  return liveAppUrl(runtime.mode, runtime.url, detected.appUrl, detected.setupUrls);
+}
+
 /** Bring up the per-task headed browser + navigate it to the app for the gate,
  *  mirroring 09-gate-2's live-browser bring-up. Idempotent (ensureAppServing +
  *  pgrep-guarded desktop). Returns the probe verdict so the form pre-sets the
@@ -450,7 +474,8 @@ async function bringUpLiveBrowser(
   try {
     await ctx.emitProgress('Bringing up the browser for verification…');
     const runtime = await ensureAppServing(ctx);
-    const appUrl = detected.appUrl || runtime.url || 'http://localhost';
+    const appUrl = (await servingAppUrl(ctx, runtime, detected)) ?? 'http://localhost';
+    detected.appUrl = appUrl;
     let probe: BrowserReport | null = null;
     let mailpitUrl: string | null = null;
     if (runtime.mode === 'ddev') {
@@ -580,7 +605,8 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     // Method chosen at 08a-browser-setup; default mcp when a runtime exists (a
     // legacy task created before the split has no setup row).
     const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '08a-browser-setup');
-    const setupOut = (setup?.output as { mode?: string; appUrl?: string } | null) ?? null;
+    const setupOut = setup?.output as { mode?: string } | null;
+    const setupUrls = browserSetupUrls(setup);
     const rawMode = ((setupOut?.mode as BrowserMode | undefined) ??
       (rt.ddevMode || rt.appRunnerMode ? 'mcp' : 'skip')) as BrowserMode;
     // The legacy `direct` method folds to interactive. The surface follows the 01d choice.
@@ -593,7 +619,13 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
       envImageTag: rt.envImageTag,
       repoSubpath: rt.repoSubpath,
       appBooted: rt.appBooted,
-      appUrl: (setupOut?.appUrl ?? '').trim() || rt.appUrl,
+      setupUrls,
+      appUrl: liveAppUrl(
+        rt.ddevMode ? 'ddev' : 'app-runner',
+        rt.appUrl,
+        setupUrls?.selected,
+        setupUrls,
+      ),
       available: rt.available,
       skipReason: rt.skipReason,
       mode,
@@ -715,7 +747,10 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
       // relaunches a restart-killed app-runner process; then start the desktop on
       // whichever runner backs it.
       const runtime = await ensureAppServing(ctx);
-      const appUrl = runtime.url || (detected as BrowserVerifyDetect).appUrl || 'http://localhost';
+      const d = detected as BrowserVerifyDetect;
+      const appUrl = (await servingAppUrl(ctx, runtime, d)) ?? 'http://localhost';
+      // The runner persists this for both tester prompts, the health probe and Gate 2.
+      d.appUrl = appUrl;
       // Point the visible desktop at the app up front so the user sees the app —
       // not about:blank — while the agent spins up (the agent re-navigates as it
       // tests). Best-effort: a nav miss never blocks the agent.
@@ -746,7 +781,7 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
       // guessing which it got — appAuthPromptLines states it either way.
       if (runtime.mode === 'ddev' || runtime.mode === 'app-runner') {
         const outcome = await loginAppBrowser(ctx, runtime);
-        (detected as BrowserVerifyDetect).appLogin = outcome;
+        d.appLogin = outcome;
         if (outcome.attempted) {
           await ctx.emitProgress(
             outcome.ok ? 'Logged the browser into the app.' : `App login failed: ${outcome.reason}`,
@@ -965,12 +1000,12 @@ export function appHealthFailures(
  *  a failure that is not in `failures` is invisible to both. */
 async function checkAppHealth(
   ctx: StepContext,
-  appUrl: string,
+  detected: BrowserVerifyDetect,
 ): Promise<{ ok: boolean; failures: TestFailure[] }> {
   const failures: TestFailure[] = [];
   try {
     const runtime = await ensureAppServing(ctx);
-    const url = appUrl || runtime.url || '';
+    const url = await servingAppUrl(ctx, runtime, detected);
     if (!url) return { ok: true, failures };
 
     // Only the two modes that own a runner can be probed from inside it. 'host' and 'none'
@@ -1116,7 +1151,7 @@ async function applyMcp(
   // run is good; a failure is already a failure.
   const health =
     verdict.passed && !visualFail
-      ? await checkAppHealth(ctx, detected.appUrl ?? '')
+      ? await checkAppHealth(ctx, detected)
       : { ok: true, failures: [] as TestFailure[] };
   if (!health.ok) {
     ctx.logger.warn(

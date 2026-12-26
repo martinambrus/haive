@@ -10,6 +10,9 @@ const h = vi.hoisted(() => ({
   sockets: [] as WebSocket[],
   urls: [] as string[],
   rfbs: [] as EventTarget[],
+  post: vi.fn(),
+  mailpitUrl: null as string | null,
+  expanded: true,
 }));
 vi.mock('@/components/checkout-session-boundary', () => ({
   CheckoutSessionBoundary: () => null,
@@ -38,13 +41,19 @@ vi.mock('react', async (original) => ({
   },
 }));
 vi.mock('@/lib/api-client', () => ({
-  api: {},
+  api: { post: h.post },
   apiWebSocketUrl: (path: string) => `ws://localhost${path}`,
 }));
 vi.mock('@/lib/use-persisted-toggle', () => ({
-  usePersistedToggle: () => [true, vi.fn(), vi.fn()],
+  usePersistedToggle: () => [
+    h.expanded,
+    (next: (open: boolean) => boolean) => {
+      h.expanded = next(h.expanded);
+    },
+    vi.fn(),
+  ],
 }));
-vi.mock('@/lib/use-float-window', () => ({ useFloatWindow: () => ({}) }));
+vi.mock('@/lib/use-float-window', () => ({ useFloatWindow: () => ({ dock: vi.fn() }) }));
 vi.mock('@/lib/use-split-pane', () => ({ useSplitPane: () => ({}) }));
 vi.mock('@/lib/use-keyboard-fullscreen', () => ({
   useKeyboardFullscreen: () => ({ exit: vi.fn() }),
@@ -92,7 +101,12 @@ function elements(node: unknown): Element[] {
 function draw(props: { mailpitUrl?: string | null; mailpitAvailable?: boolean } = {}) {
   h.at = 0;
   h.effects = [];
-  h.tree = BrowserVncPanel({ taskId: 'task', autoCollapse: false, ...props });
+  h.tree = BrowserVncPanel({
+    taskId: 'task',
+    autoCollapse: false,
+    mailpitUrl: h.mailpitUrl,
+    ...props,
+  });
   for (const el of elements(h.tree)) {
     const ref = el.props.ref as { current: unknown } | undefined;
     if (ref && typeof ref === 'object') ref.current = {};
@@ -106,6 +120,9 @@ beforeEach(async () => {
   h.sockets = [];
   h.urls = [];
   h.rfbs = [];
+  h.post.mockReset();
+  h.mailpitUrl = null;
+  h.expanded = true;
   draw();
   for (const effect of h.effects) effect();
   await vi.advanceTimersByTimeAsync(0);
@@ -160,4 +177,180 @@ it('offers Open Mailpit without a stale address when only its presence is known'
   expect(text(h.tree)).toContain('Mail catcher');
   draw({});
   expect(text(h.tree)).not.toContain('Open Mailpit');
+});
+
+const texts = () =>
+  elements(h.tree).flatMap((el) =>
+    typeof el.props.children === 'string' ? [el.props.children] : [],
+  );
+const openMailpit = async () => {
+  h.mailpitUrl = 'http://p.ddev.site:8025';
+  draw();
+  const button = elements(h.tree).find((el) => el.props.children === 'Open Mailpit')!;
+  (button.props.onClick as () => void)();
+  await vi.advanceTimersByTimeAsync(0);
+  draw();
+};
+
+it('Open Mailpit on a failed boot says why and keeps saying it', async () => {
+  h.post.mockResolvedValue({ ok: false, unavailable: 'boot-failed', reason: 'web exited' });
+
+  await openMailpit();
+  await vi.advanceTimersByTimeAsync(60_000);
+  draw();
+
+  expect(texts()).toContain('The app failed to start: web exited');
+  expect(texts()).not.toContain('Environment still starting…');
+});
+
+it('Open Mailpit on a runtime still coming up says so for a moment', async () => {
+  h.post.mockResolvedValue({ ok: false, pending: true });
+
+  await openMailpit();
+  expect(texts()).toContain('Environment still starting…');
+
+  await vi.advanceTimersByTimeAsync(4000);
+  draw();
+  expect(texts()).not.toContain('Environment still starting…');
+});
+
+const lastSocket = () => h.sockets.at(-1) as unknown as Socket;
+const dropAndWait = async (code: number, reason = '') => {
+  lastSocket().drop(code, reason);
+  await vi.advanceTimersByTimeAsync(3000);
+};
+const tryAgain = async () => {
+  draw();
+  const button = elements(h.tree).find((el) => el.props.children === 'Try again')!;
+  (button.props.onClick as () => void)();
+  await vi.advanceTimersByTimeAsync(0);
+};
+
+it.each([
+  { reason: 'web exited', shown: 'The app failed to start: web exited' },
+  { reason: '', shown: 'The app failed to start.' },
+])('a failed boot stops reconnecting until Try again (reason $reason)', async (boot) => {
+  await dropAndWait(1006);
+  await dropAndWait(4430, boot.reason);
+  await vi.advanceTimersByTimeAsync(600_000);
+  draw();
+  expect(texts()).toContain(boot.shown);
+  expect(texts()).toContain('Try again');
+  expect(h.sockets).toHaveLength(2);
+
+  await tryAgain();
+  expect(h.sockets).toHaveLength(3);
+
+  await dropAndWait(4430, boot.reason);
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(h.sockets).toHaveLength(3);
+});
+
+it('Try again after a failed boot gets a fresh retry budget', async () => {
+  for (let i = 0; i < 57; i += 1) await dropAndWait(1006);
+  await dropAndWait(4430, 'web exited');
+
+  await tryAgain();
+  const before = h.sockets.length;
+  for (let i = 0; i < 10; i += 1) await dropAndWait(1006);
+  expect(h.sockets).toHaveLength(before + 10);
+});
+
+const toggleBrowser = async () => {
+  draw();
+  const button = elements(h.tree).find(
+    (el) => Array.isArray(el.props.children) && el.props.children[1] === ' browser',
+  )!;
+  (button.props.onClick as () => void)();
+  draw();
+  for (const effect of h.effects) effect();
+  await vi.advanceTimersByTimeAsync(0);
+};
+
+it('Hide and Show after a failed boot connects once', async () => {
+  await dropAndWait(1006);
+  await dropAndWait(4430, 'web exited');
+
+  await toggleBrowser();
+  expect(h.sockets).toHaveLength(2);
+  await toggleBrowser();
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(h.sockets).toHaveLength(3);
+});
+
+it('a failed boot after a failed Open Mailpit says why once', async () => {
+  h.post.mockResolvedValue({ ok: false, unavailable: 'boot-failed', reason: 'web exited' });
+  await openMailpit();
+
+  await dropAndWait(1006);
+  await dropAndWait(4430, 'web exited');
+  draw();
+
+  expect(texts().filter((t) => t === 'The app failed to start: web exited')).toHaveLength(1);
+});
+
+it('an Open Mailpit answer that arrives after the failed boot shows the reason once', async () => {
+  let answer!: (value: unknown) => void;
+  h.post.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  await openMailpit();
+
+  await dropAndWait(1006);
+  await dropAndWait(4430, 'web exited');
+  answer({ ok: false, unavailable: 'boot-failed', reason: 'web exited' });
+  await vi.advanceTimersByTimeAsync(0);
+  draw();
+
+  expect(texts().filter((t) => t === 'The app failed to start: web exited')).toHaveLength(1);
+});
+
+it('an Open Mailpit answer that arrives after a new connection shows nothing', async () => {
+  let answer!: (value: unknown) => void;
+  h.post.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  await openMailpit();
+
+  await dropAndWait(1006);
+  h.rfbs.at(-1)!.dispatchEvent(new Event('connect'));
+  answer({ ok: false, unavailable: 'boot-failed', reason: 'web exited' });
+  await vi.advanceTimersByTimeAsync(0);
+  draw();
+
+  expect(texts()).not.toContain('The app failed to start: web exited');
+});
+
+it('an Open Mailpit answer that arrives after the browser was hidden shows nothing', async () => {
+  let answer!: (value: unknown) => void;
+  h.post.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  await openMailpit();
+
+  await toggleBrowser();
+  answer({ ok: false, unavailable: 'boot-failed', reason: 'web exited' });
+  await vi.advanceTimersByTimeAsync(0);
+  draw();
+
+  expect(texts()).not.toContain('The app failed to start: web exited');
+});
+
+it('an Open Mailpit error that arrives after a new connection shows nothing', async () => {
+  let fail!: (reason: unknown) => void;
+  h.post.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+  await openMailpit();
+
+  await dropAndWait(1006);
+  h.rfbs.at(-1)!.dispatchEvent(new Event('connect'));
+  fail(Object.assign(new Error('gone'), { status: 500 }));
+  await vi.advanceTimersByTimeAsync(0);
+  draw();
+
+  expect(texts()).not.toContain('Could not open Mailpit');
+});
+
+it('a new connection drops what an earlier Open Mailpit found', async () => {
+  h.post.mockResolvedValue({ ok: false, unavailable: 'boot-failed', reason: 'web exited' });
+  await openMailpit();
+
+  await dropAndWait(1006);
+  h.rfbs.at(-1)!.dispatchEvent(new Event('connect'));
+  draw();
+
+  expect(texts()).not.toContain('The app failed to start: web exited');
 });
