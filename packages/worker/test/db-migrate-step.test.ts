@@ -62,6 +62,29 @@ afterEach(() => {
 });
 
 describe('06a-db-migrate apply', () => {
+  it.each([
+    { exitCode: 1, output: '' },
+    { exitCode: 125, output: '/private/runner password=secret' },
+    { exitCode: 124, output: 'Connected\n' },
+  ])('fails before migration on a Drupal probe fault (exit $exitCode)', async (probe) => {
+    vi.mocked(ddevExec)
+      .mockReset()
+      .mockResolvedValueOnce(probe)
+      .mockResolvedValue({ exitCode: 0, output: '' });
+
+    await expect(
+      dbMigrateStep.apply(ctx, applyArgs(drupalDetect, { runMigration: true })),
+    ).rejects.toThrow(
+      /^Could not check the Drupal database connection in DDEV\. Retry the step\.$/,
+    );
+    expect(ddevExec).toHaveBeenCalledExactlyOnceWith(
+      ENSURED_HANDLE,
+      DRUSH_PROBE,
+      expect.anything(),
+    );
+    expect(ddevSnapshot).not.toHaveBeenCalled();
+  });
+
   it('skips (not fails) when Drupal has no live DB connection', async () => {
     // Pre-flight probe: uninstalled site -> drush prints an empty db-status.
     vi.mocked(ddevExec).mockReset().mockResolvedValue({ exitCode: 0, output: '' });

@@ -192,8 +192,7 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     // Drupal, Laravel, Doctrine, Django, Rails, WordPress core and Prisma deploy.
     // An edited command (even on a known framework) has no such guarantee.
     const custom = d.framework === 'unknown' || command !== commandFor(d.framework);
-    // The runner can be gone since 01c; a handle rebuilt from the task id execs into nothing,
-    // which the Drupal probe below would read as an uninstalled site.
+    // The runner can be gone since 01c. A handle rebuilt from the task id would exec into nothing.
     const handle = await ensureDdevWithProgress(ctx, d.repoSubpath);
     const previous = custom
       ? await ctx.db.query.taskSteps.findFirst({
@@ -213,13 +212,16 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     // gracefully (with a clear note) instead of failing. `drush status
     // --field=db-status` reports "Connected" ONLY when the connection is live
     // (empty when the site can't bootstrap) — a stable, documented drush field
-    // that exits 0 either way, so we key on the value, not the exit code.
+    // that exits 0 either way. Only a successful probe can tell us to skip.
     // A replay must validate its receipt below. An older restored database may
     // fail this probe, which must not turn an unconfirmed execution into a skip.
     if (d.framework === 'drupal' && !previous?.applyReceipt) {
       const probe = await ddevExec(handle, 'exec drush status --field=db-status', {
         timeoutMs: 60_000,
       });
+      if (probe.exitCode !== 0) {
+        throw new Error('Could not check the Drupal database connection in DDEV. Retry the step.');
+      }
       if (!/connected/i.test(probe.output)) {
         ctx.logger.warn(
           { taskId: ctx.taskId, probe: probe.output.slice(-300) },
