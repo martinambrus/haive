@@ -1032,8 +1032,9 @@ export function ideExtensionsVolumeName(userId: string): string {
 }
 /** Per-session volume holding code-server user-data: the global settings.json seeded
  *  at launch, workbench state, and hot-exit backups. Persists across the idle-grace
- *  container reap so reopening restores unsaved work. Task teardown and repository
- *  deletion remove owned user data and keep legacy volumes of uncertain ownership. */
+ *  container reap so reopening restores unsaved work. Task teardown (completed or
+ *  cancelled) removes owned task user data and keeps legacy volumes of uncertain
+ *  ownership; repository deletion removes the repository editor's. */
 export function ideUserDataVolumeName(sessionId: string): string {
   const sessionSlug = sessionId.startsWith('repo-')
     ? `repo_${sessionId.slice(5).replace(/-/g, '')}`

@@ -6,6 +6,7 @@ import { ensureIdeVolumes, killTaskIdeContainers } from '../src/sandbox/ide-runn
 
 const h = vi.hoisted(() => ({
   volumes: new Map<string, string | null>(),
+  exists: vi.fn(async (name: string, _options?: unknown) => h.volumes.has(name)),
   remove: vi.fn(async () => ({ ok: true })),
   warn: vi.fn(),
   label: vi.fn(async (name: string, key: string): Promise<string | null | undefined> =>
@@ -24,7 +25,7 @@ vi.mock('../src/sandbox/sandbox-core-image.js', () => ({ ensureSandboxCoreImage:
 vi.mock('../src/sandbox/docker-runner.js', async (original) => ({
   ...(await original<typeof import('../src/sandbox/docker-runner.js')>()),
   defaultDockerRunner: {
-    volumeExists: async (name: string) => h.volumes.has(name),
+    volumeExists: h.exists,
     volumeLabel: h.label,
     volumeCreate: async (name: string) => {
       h.volumes.set(name, null);
@@ -83,6 +84,13 @@ it.each([
     expect(h.remove).not.toHaveBeenCalled();
   },
 );
+
+it('names editor volumes, not auth volumes, when a lookup fails', async () => {
+  h.volumes.set(legacy, task);
+  await ensure(task);
+  expect(h.exists).toHaveBeenCalledWith(legacy, expect.objectContaining({ kind: 'editor' }));
+  expect(h.label).toHaveBeenCalledWith(legacy, 'haive.task.id', 'editor');
+});
 
 it('never gives ambiguous unlabelled data to either colliding task', async () => {
   const pair = createFakeDb({ tasks: schema.tasks });
