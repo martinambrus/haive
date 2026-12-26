@@ -868,6 +868,7 @@ it.each(['0', '4'])(
     await ensureDdevStarted(task, subpath);
     const calls = h.exec.mock.calls.map(([, args]) => args);
     expect(calls).toContainEqual(['start', 'runner-id']);
+    expect(h.down).toHaveBeenCalledExactlyOnceWith(ddevRunnerName(task));
     expect(h.acquire).toHaveBeenCalledWith(task, 'ddev', expect.any(Function), expect.anything());
     const ready = calls.findIndex((args) => args.at(-1) === 'info');
     expect(calls[ready]).toEqual(['exec', 'runner-id', 'docker', 'info']);

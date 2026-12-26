@@ -2517,6 +2517,7 @@ async function resumeDdevRunner(
       await oweDatabaseRestore(db, taskId, pending.probeOnly ? null : pending.snapshot);
     scope.throwIfAborted();
     await exec('docker', ['start', id], { timeout: 60_000 });
+    await markBrowserDesktopDown(container);
     if (!(await waitForNestedDocker(container, id, scope)))
       throw new Error('Nested Docker did not become ready');
     const current = await findTaskRunner(container, taskId);
