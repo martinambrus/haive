@@ -289,12 +289,12 @@ it.each(['write', 'read', 'readdir'] as const)(
     const complete = vi.fn();
     const fail = vi.fn(async () => undefined);
     const checkpoint = vi.fn(async () => undefined);
-    const worker = new WorktreeAliasSweeper({
-      next: async () => ({ id: 'r', anchor: root }),
-      complete,
-      fail,
-      checkpoint,
-    });
+    // One tick must reach the injected failure: an unlimited budget keeps a slow runner's
+    // 100 ms wall-clock batch limit from ending the tick first (as T783 did for the DB tests).
+    const worker = new WorktreeAliasSweeper(
+      { next: async () => ({ id: 'r', anchor: root }), complete, fail, checkpoint },
+      { maxBatchMs: Number.POSITIVE_INFINITY },
+    );
     await worker.tick();
     await worker.stop();
     expect(complete).not.toHaveBeenCalled();
