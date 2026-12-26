@@ -647,7 +647,17 @@ export async function resolveMcpExtraFiles(
   // the shared task volume: inherited terminal entries lack our marker, and siblings race.
   if (providerName === 'codex') {
     return {
-      files: [codexMcpInventory(resolveStdioMcpServers(servers, userServers)), ...serverFiles],
+      files: [
+        codexMcpInventory(resolveStdioMcpServers(servers, userServers), {
+          ...(surface.custom
+            ? { 'haive-custom': unwired('codex mcp add failed', surface.custom.tools).message }
+            : {}),
+          ...(integrationsFiles !== null
+            ? { 'haive-integrations': integrationsUnwired('codex mcp add failed').message }
+            : {}),
+        }),
+        ...serverFiles,
+      ],
       extraArgs: [],
       ...serena,
     };

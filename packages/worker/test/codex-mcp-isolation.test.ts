@@ -1,5 +1,5 @@
 import { promisify } from 'node:util';
-import { codexMcpPrelude } from '../src/sandbox/codex-mcp.js';
+import { codexMcpInventory, codexMcpPrelude } from '../src/sandbox/codex-mcp.js';
 import { execFile, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -56,8 +56,8 @@ it.each([
     );
     const file = result.files.find((f) => f.containerPath === '/haive/codex-mcp.json');
     expect(file).toBeDefined();
-    const argv = JSON.parse(file!.content) as string[][];
-    expect(argv.some((args) => args.includes('git'))).toBe(git);
+    const argv = JSON.parse(file!.content) as Array<{ argv: string[] }>;
+    expect(argv.some(({ argv: args }) => args.includes('git'))).toBe(git);
     expect(mergeCliMcpIntoTaskVolume).not.toHaveBeenCalled();
   },
 );
@@ -88,7 +88,7 @@ else {
 `,
     { mode: 0o755 },
   );
-  const inventories = [[], [['mcp', 'add', 'git', '--', 'git-server']]];
+  const inventories = [[], [{ name: 'git', argv: ['mcp', 'add', 'git', '--', 'git-server'] }]];
   await Promise.all(
     inventories.map(async (inventory, i) => {
       const home = join(root, `home-${i}`);
@@ -113,31 +113,31 @@ else {
   expect(readFileSync(join(source, 'config.toml'), 'utf8')).toBe(inherited);
 });
 
-it.each(['list', 'remove', 'add'])(
-  'stops before the model when native MCP %s fails',
-  (operation) => {
-    const root = mkdtempSync(join(tmpdir(), 'codex-mcp-failure-'));
-    roots.push(root);
-    mkdirSync(join(root, 'bin'));
-    const file = join(root, 'inventory.json');
-    writeFileSync(file, JSON.stringify([['mcp', 'add', 'current', '--', 'server']]));
-    writeFileSync(
-      join(root, 'bin/codex'),
-      `#!/bin/sh
+it.each(['list', 'remove'])('stops before the model when native MCP %s fails', (operation) => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-mcp-failure-'));
+  roots.push(root);
+  mkdirSync(join(root, 'bin'));
+  const file = join(root, 'inventory.json');
+  writeFileSync(
+    file,
+    codexMcpInventory([{ name: 'current', command: 'server', args: [] }]).content,
+  );
+  writeFileSync(
+    join(root, 'bin/codex'),
+    `#!/bin/sh
 [ "$2" != '${operation}' ] || exit 1
 if [ "$2" = list ]; then echo '[{"name":"inherited"}]'; fi
 `,
-      { mode: 0o755 },
-    );
-    const prelude = codexMcpPrelude(root, true).replaceAll('/haive/codex-mcp.json', file);
-    const result = spawnSync('sh', ['-c', prelude + 'echo MODEL_STARTED'], {
-      encoding: 'utf8',
-      env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
-    });
-    expect(result.status).toBe(97);
-    expect(result.stdout).not.toContain('MODEL_STARTED');
-  },
-);
+    { mode: 0o755 },
+  );
+  const prelude = codexMcpPrelude(root, true).replaceAll('/haive/codex-mcp.json', file);
+  const result = spawnSync('sh', ['-c', prelude + 'echo MODEL_STARTED'], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
+  });
+  expect(result.status).toBe(97);
+  expect(result.stdout).not.toContain('MODEL_STARTED');
+});
 
 it('refuses list and add before login admission', () => {
   const root = mkdtempSync(join(tmpdir(), 'codex-admission-'));
@@ -158,6 +158,40 @@ it('refuses list and add before login admission', () => {
   });
   expect(readFileSync(join(root, 'calls'), 'utf8')).toBe('');
   expect(result.stderr).toContain('admission');
+});
+
+it.each([false, true])('reports a failed add and only stops required entries (%s)', (required) => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-required-'));
+  roots.push(root);
+  mkdirSync(join(root, 'bin'));
+  const file = join(root, 'inventory.json');
+  writeFileSync(
+    file,
+    codexMcpInventory(
+      [{ name: 'haive-custom', command: 'node', args: [], env: { TOKEN: 'PRIVATE_SENTINEL' } }],
+      required ? { 'haive-custom': 'custom-tools-unwired: house_rules' } : {},
+    ).content,
+  );
+  writeFileSync(
+    join(root, 'bin/codex'),
+    '#!/bin/sh\nif [ "$2" = list ]; then echo "[]"; else echo "add failed PRIVATE_SENTINEL" >&2; exit 7; fi\n',
+    { mode: 0o755 },
+  );
+  const result = spawnSync(
+    'sh',
+    [
+      '-c',
+      codexMcpPrelude(root, true).replaceAll('/haive/codex-mcp.json', file) + 'echo MODEL_STARTED',
+    ],
+    { encoding: 'utf8', env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` } },
+  );
+  expect(result.status).toBe(required ? 97 : 0);
+  expect(result.stderr).toContain('haive-custom');
+  expect(result.stderr).toContain('mcp add');
+  expect(result.stderr).toContain('7');
+  expect(result.stderr).toContain('add failed');
+  expect(result.stderr).not.toContain('PRIVATE_SENTINEL');
+  if (required) expect(result.stderr).toContain('custom-tools-unwired');
 });
 
 it('purges an unadmitted private home from TOML without list or add', () => {
