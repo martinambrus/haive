@@ -4,6 +4,8 @@ import { isDocsOnlyChange, MAX_LISTED_FILES, type BrowserFileSet } from './_impl
 export interface BrowserObservation {
   httpStatus: number | null;
   referencesProse: boolean;
+  /** Digest only. A redirect or legacy probe cannot attest to a direct GET. */
+  signature?: string | null;
 }
 
 export type BrowserEnvironmentFailure = NonNullable<
@@ -119,10 +121,14 @@ export function fullyExplained(
   count: number,
 ): failure is BrowserEnvironmentFailure {
   return (
-    failure?.reason === 'prose_only_5xx' &&
-    (failure.source === 'prepare' || failure.source === 'health') &&
+    ((failure?.reason === 'prose_only_5xx' &&
+      (failure.source === 'prepare' || failure.source === 'health') &&
+      failure.httpStatus >= 500) ||
+      (failure?.reason === 'base_reproduced' &&
+        failure.source === 'replay' &&
+        /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(failure.baseSha) &&
+        failure.httpStatus >= 200)) &&
     Number.isInteger(failure.httpStatus) &&
-    failure.httpStatus >= 500 &&
     failure.httpStatus <= 599 &&
     count > 0 &&
     Array.isArray(failure.failureIndices) &&
@@ -132,5 +138,7 @@ export function fullyExplained(
 }
 
 export function browserEnvironmentNote(failure: BrowserEnvironmentFailure): string {
+  if (failure.reason === 'base_reproduced')
+    return `The same failure (HTTP ${failure.httpStatus}) reproduced twice on base ${failure.baseSha.slice(0, 8)}. Automatic repair stopped.`;
   return `The selected page returned HTTP ${failure.httpStatus}. The change only edits README or CHANGELOG prose, so the server failure appears unrelated. Automatic repair stopped.`;
 }

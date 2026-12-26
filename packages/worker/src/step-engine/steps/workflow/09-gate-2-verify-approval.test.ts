@@ -1974,13 +1974,14 @@ describe('gate-2 verification results read from 08', () => {
   });
 
   it.each([
-    ['08a-browser-verify', true, true],
-    ['08a-browser-verify', false, false],
-    ['module.example.browser', false, false],
-    ['module.example.browser', true, false],
+    ['08a-browser-verify', true, true, true],
+    ['08a-browser-verify', true, true, false],
+    ['08a-browser-verify', false, false, false],
+    ['module.example.browser', false, false, false],
+    ['module.example.browser', true, false, false],
   ] as const)(
     'keeps the failed browser evidence and Reject for %s with environmentFailure present: %s',
-    async (stepId, hasField, stopped) => {
+    async (stepId, hasField, stopped, replay) => {
       m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) => {
         if (selectorId(id) === '08-phase-5-verify')
           return {
@@ -2017,8 +2018,13 @@ describe('gate-2 verification results read from 08', () => {
               ...(hasField
                 ? {
                     environmentFailure: {
-                      reason: 'prose_only_5xx',
-                      source: 'prepare',
+                      ...(replay
+                        ? {
+                            reason: 'base_reproduced',
+                            source: 'replay',
+                            baseSha: 'abcd'.repeat(10),
+                          }
+                        : { reason: 'prose_only_5xx', source: 'prepare' }),
                       httpStatus: 503,
                       failureIndices: [0],
                     },
@@ -2034,7 +2040,8 @@ describe('gate-2 verification results read from 08', () => {
       expect(browser).toMatchObject({ status: 'fail', statusLabel: 'FAIL', defaultOpen: true });
       expect(browser?.body).toContain('Installer unavailable (01-down.webp)');
       expect(browser?.body?.includes('Automatic repair stopped.')).toBe(stopped);
-      if (stopped) expect(browser?.body).toMatch(/HTTP 503.*README/);
+      if (stopped)
+        expect(browser?.body).toMatch(replay ? /HTTP 503.*abcdabcd/ : /HTTP 503.*README/);
       expect(form.statusSummary?.find((r) => r.label === 'Runtime smoke')?.status).toBe('fail');
       expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({
         default: 'reject',

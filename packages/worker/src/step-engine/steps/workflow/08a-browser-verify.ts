@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { claimReplay, finishReplay, type ReplayResult } from './_browser-base-claim.js';
+import { errorSignature, replayFailure } from './_browser-base-repro.js';
 import { stampVerificationStep } from './_verification-stamps.js';
 import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
@@ -224,6 +227,8 @@ const testerFailureSchema = z.object({
   evidence: z.string().optional(),
   // An unusable hint must not turn a parseable verdict into a parse failure.
   kind: z.enum(['navigation_blocked', 'assertion']).optional().catch(undefined),
+  method: z.literal('GET').optional().catch(undefined),
+  read_only: z.boolean().optional().catch(undefined),
   requested_page: z.string().optional().catch(undefined),
   status: z.number().int().optional().catch(undefined),
 });
@@ -483,6 +488,7 @@ const SCREENSHOT_PROTOCOL = [
 ] as const;
 
 interface BrowserReport {
+  directGet?: boolean;
   pageTitle: string | null;
   /** Rendered text of the page, truncated. Absent on reports from a runner built before the
    *  probe returned it — the DDEV image BAKES the script while the app-runner docker-cp's it at
@@ -539,6 +545,9 @@ function observeNavigation(
     return;
   return {
     httpStatus: Number.isInteger(probe.httpStatus) ? probe.httpStatus! : null,
+    ...(runtime.mode === 'app-runner'
+      ? { signature: probe.directGet ? errorSignature(probe) : null }
+      : {}),
     referencesProse: [
       url,
       probe.pageTitle,
@@ -1075,7 +1084,10 @@ const MIN_TRACE_LOCATIONS = 2;
  *  Two INDEPENDENT triggers rather than a conjunction: the title rule works on every runner
  *  today, the trace rule needs a probe that reports bodyText and is language-independent.
  *  Requiring both would have missed the measured case on any runner without bodyText. */
-function errorPageFailure(probe: BrowserReport, url: string): TestFailure | null {
+function errorPageFailure(
+  probe: Pick<BrowserReport, 'bodyText' | 'httpStatus' | 'pageTitle'>,
+  url: string,
+): TestFailure | null {
   const title = (probe.pageTitle ?? '').trim();
   const body = (probe.bodyText ?? '').trim();
   const titleSays = title.length > 0 && ERROR_TITLE_RE.test(title);
@@ -1147,6 +1159,7 @@ export function appHealthFailures(
  *  than a boolean so they reach BOTH the gate's rendering and buildFixerPrompt's work list —
  *  a failure that is not in `failures` is invisible to both. */
 interface AppHealth {
+  url?: string;
   ok: boolean;
   failures: TestFailure[];
   observation?: BrowserObservation;
@@ -1184,6 +1197,7 @@ async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): 
     const logTail = await browserLogs(runtime);
     failures.push(...appHealthFailures(probe, logTail, url));
     return {
+      url,
       ok: failures.length === 0,
       failures,
       observation: r.exitCode === 0 ? observeNavigation(runtime, url, probe, logTail) : undefined,
@@ -1279,6 +1293,9 @@ async function applyMcp(
   const fixesSoFar = accumulatedFixes(args.previousIterations);
   const shotsSoFar = accumulatedScreenshots(args.previousIterations);
   if (!verdict) {
+    const claim = await claimReplay(ctx, args.iteration);
+    if (claim)
+      await finishReplay(ctx, claim, { kind: 'inconclusive', reason: 'unparseable tester report' });
     ctx.logger.warn('browser tester output unparseable — treating as failed');
     // Captions are lost with the unparseable report, but the files it wrote are real —
     // scan anyway so the reviewer still sees what the tester saw.
@@ -1337,7 +1354,7 @@ async function applyMcp(
                 failures: verdict.failures,
               },
         );
-  const environmentFailure =
+  let environmentFailure =
     candidate && files && (await noTrackedProseReferences(detected.workspace, files.files))
       ? candidate
       : null;
@@ -1346,6 +1363,86 @@ async function applyMcp(
     evidence === undefined ? { description } : { description, evidence },
   );
   failures.push(...health.failures);
+  if (!passed) {
+    const evidence = createHash('sha256')
+      .update(
+        JSON.stringify([
+          detected.appUrl,
+          detected.preparation,
+          verdict.failures,
+          health.url,
+          health.observation,
+          failures,
+        ]),
+      )
+      .digest('hex');
+    const claim = await claimReplay(ctx, args.iteration, evidence);
+    if (claim) {
+      let result: ReplayResult = {
+        kind: 'inconclusive',
+        reason: 'no unresolved, reproducible app request',
+      };
+      if (!environmentFailure && detected.ddevMode) {
+        result = await replayFailure(ctx, { ddevMode: true }, claim.attempt);
+      } else if (
+        !environmentFailure &&
+        !visualFail &&
+        verdict.visualVerdict !== 'NEEDS_POLISH' &&
+        !detected.appLogin?.attempted &&
+        failures.length > 0
+      ) {
+        const hint = verdict.failures[0];
+        // Never substitute the landing page for a later failed navigation, or
+        // let a paired HTTP response settle an independent assertion.
+        const tester =
+          !verdict.passed &&
+          hint?.kind === 'navigation_blocked' &&
+          hint.method === 'GET' &&
+          hint.read_only === true &&
+          hint.description.trim() &&
+          verdict.failures.length === 1
+            ? hint
+            : undefined;
+        const measured = verdict.passed && !verdict.failures.length ? health : undefined;
+        const url = measured?.url ?? tester?.requested_page;
+        const status = measured?.observation?.httpStatus ?? tester?.status;
+        const original =
+          measured?.observation ?? (url === detected.appUrl ? detected.preparation : undefined);
+        if (
+          detected.appRunnerMode &&
+          url &&
+          status &&
+          status >= 200 &&
+          status <= 599 &&
+          (!original || original.httpStatus === status) &&
+          (!measured || original?.signature)
+        ) {
+          result = await replayFailure(
+            ctx,
+            {
+              url,
+              status,
+              ddevMode: false,
+              signature: original?.signature,
+              isErrorPage: (probe) =>
+                errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !== null,
+            },
+            claim.attempt,
+            claim.previous,
+          );
+        }
+      }
+      if (!claim.previous) await finishReplay(ctx, claim, result);
+      if (result.kind === 'reproduced')
+        environmentFailure = {
+          reason: 'base_reproduced',
+          source: 'replay',
+          httpStatus: result.httpStatus,
+          baseSha: result.baseSha,
+          failureIndices: failures.map((_, i) => i),
+        };
+    }
+  }
   const stop = fullyExplained(environmentFailure, failures.length);
   const shots = [...shotsSoFar, ...verdict.screenshots];
   const artifactPath = await manifest(shots);
@@ -1372,7 +1469,9 @@ async function applyMcp(
     ...base,
     failures,
     ...(environmentFailure ? { environmentFailure } : {}),
-    ...(stop ? { degradedNote: browserEnvironmentNote(environmentFailure) } : {}),
+    ...(stop && environmentFailure
+      ? { degradedNote: browserEnvironmentNote(environmentFailure) }
+      : {}),
     visualVerdict: verdict.visualVerdict,
     checklistMarkdown: null,
     fixesApplied: fixesSoFar,
@@ -1423,10 +1522,12 @@ function buildTesterPrompt(d: BrowserVerifyDetect, appUrl: string, changeUnread 
     ...SEARCH_LADDER,
     '',
     'When finished emit ONE JSON object inside a ```json fenced code block with EXACTLY this shape:',
-    '{ "passed": true|false, "failures": [{ "description": "...", "evidence": "file:line or screenshot path", "kind": "navigation_blocked|assertion", "requested_page": "<requested URL>", "status": 503 }], "visual_verdict": "STYLED|NEEDS_POLISH|UNSTYLED|SKIPPED", "fix_scope": "trivial|implementation", "screenshots": [{ "file": "01-login-page-loaded.webp", "caption": "<what the shot shows>", "test_case": "<the case it evidences>", "result": "pass|fail|info" }], "notes": "" }',
+    '{ "passed": true|false, "failures": [{ "description": "...", "evidence": "file:line or screenshot path", "kind": "navigation_blocked|assertion", "requested_page": "<requested URL>", "status": 503, "method": "GET", "read_only": true }], "visual_verdict": "STYLED|NEEDS_POLISH|UNSTYLED|SKIPPED", "fix_scope": "trivial|implementation", "screenshots": [{ "file": "01-login-page-loaded.webp", "caption": "<what the shot shows>", "test_case": "<the case it evidences>", "result": "pass|fail|info" }], "notes": "" }',
     'The failure fields kind, requested_page and status are optional. Use navigation_blocked only',
     'when the main document request prevented testing. Give the exact requested URL (before redirects)',
     'and the observed numeric HTTP status. Omit unknown values and never include credentials.',
+    'Include method GET and read_only true only for a confirmed read-only GET. Omit both for',
+    'actions, form submissions, signed URLs and requests that require a login or prior state.',
     'Report every independent functional or visual failure separately as an assertion.',
     'Put anything you established about this sandbox, its tooling or the running app into',
     '`notes` (including what you ruled out) — later agents are fresh processes and are given',

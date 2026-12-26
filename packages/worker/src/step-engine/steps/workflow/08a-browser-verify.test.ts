@@ -10,6 +10,9 @@ import * as gitExec from '../../../repo/git-exec.js';
 import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
+  claim: vi.fn(async () => null),
+  finish: vi.fn(),
+  replay: vi.fn(),
   resolveBrowserRuntime: vi.fn(),
   loadPreviousStepOutput: vi.fn(),
   resolveTaskBrowserView: vi.fn(),
@@ -28,6 +31,11 @@ const m = vi.hoisted(() => ({
   failureLogs: vi.fn(async () => ''),
 }));
 
+vi.mock('./_browser-base-claim.js', () => ({ claimReplay: m.claim, finishReplay: m.finish }));
+vi.mock('./_browser-base-repro.js', async (original) => ({
+  ...(await original<object>()),
+  replayFailure: m.replay,
+}));
 vi.mock('./_browser-runtime.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_browser-runtime.js')>()),
   resolveBrowserRuntime: m.resolveBrowserRuntime,
@@ -1083,6 +1091,81 @@ describe('08a automatic repair for a measured environment failure', () => {
     m.buildScreenshotManifest.mockResolvedValue({ artifactPath: '/shots.json', count: 1 });
   });
 
+  it('consumes the first tester failure before either loop and never boots on retest or Retry', async () => {
+    const d = { ...detect(scan('bootstrap.php')), appRunnerMode: true };
+    m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.replay.mockResolvedValueOnce({
+      kind: 'reproduced',
+      baseSha: 'a'.repeat(40),
+      httpStatus: 503,
+    });
+    const report = { ...failed, failures: [{ ...blocked, method: 'GET', read_only: true }] };
+    const result = await apply(d, report);
+    expect(result.degradedNote).toContain('aaaaaaaa');
+    expect(result).toMatchObject({
+      passed: false,
+      fixScope: null,
+      environmentFailure: { reason: 'base_reproduced', failureIndices: [0] },
+    });
+    expect(await local(result)).toBe(false);
+    expect(repair(result)).toBeNull();
+    expect(m.finish).toHaveBeenCalledOnce();
+    for (const previous of [[{}, {}], []]) {
+      const later = await apply(d, report, previous);
+      expect(later.environmentFailure).toBeUndefined();
+      expect(repair(later)).not.toBeNull();
+    }
+    expect(m.replay).toHaveBeenCalledOnce();
+  });
+  it('replays the worker health request with a digest and preserves repair on a healthy base', async () => {
+    const appUrl = 'http://localhost:3000/install?step=2';
+    const d = { ...detect(scan('bootstrap.php')), appUrl, appRunnerMode: true };
+    m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });
+    m.ensureAppServing.mockResolvedValue({
+      mode: 'app-runner',
+      handle: {},
+      url: 'http://localhost:3000',
+    });
+    const nav = vi.spyOn(appRunner, 'appRunnerExec').mockResolvedValue({
+      exitCode: 0,
+      output: JSON.stringify({
+        directGet: true,
+        passed: false,
+        httpStatus: 503,
+        pageTitle: 'Error',
+        bodyText: 'DatabaseException',
+      }),
+    });
+    try {
+      const result = await apply(d, { passed: true });
+      expect(result.environmentFailure).toBeUndefined();
+      expect(result.fixScope).toBe('implementation');
+      expect(repair(result)).not.toBeNull();
+      expect(m.replay.mock.calls[0]?.[1]).toMatchObject({
+        url: appUrl,
+        status: 503,
+        signature: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
+    } finally {
+      nav.mockRestore();
+    }
+  });
+  it('does not turn a failed completion write into a routing result', async () => {
+    m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.finish.mockRejectedValueOnce(new Error('completion failed'));
+    await expect(apply(detect(), failed)).rejects.toThrow('completion failed');
+  });
+  it('records an ineligible first failure without replaying it', async () => {
+    m.claim.mockClear().mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.replay.mockClear();
+    await apply(detect(), {
+      passed: false,
+      failures: [{ kind: 'assertion', description: 'missing field' }],
+    });
+    expect(m.claim).toHaveBeenCalledOnce();
+    expect(m.replay).not.toHaveBeenCalled();
+  });
   it('keeps a tester-first matching 503 actionable for a code change', async () => {
     const d = detect(scan('bootstrap.php'));
     await prepare(d);

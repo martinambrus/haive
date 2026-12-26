@@ -665,12 +665,21 @@ const browserVerificationOutputSchema = z
     checklistMarkdown: z.string().nullable(),
     verificationIncomplete: z.boolean().optional(),
     environmentFailure: z
-      .object({
-        reason: z.literal('prose_only_5xx'),
-        source: z.enum(['prepare', 'health']),
-        httpStatus: z.number().int().min(500).max(599),
-        failureIndices: z.array(z.number().int().nonnegative()).nonempty(),
-      })
+      .discriminatedUnion('reason', [
+        z.object({
+          reason: z.literal('prose_only_5xx'),
+          source: z.enum(['prepare', 'health']),
+          httpStatus: z.number().int().min(500).max(599),
+          failureIndices: z.array(z.number().int().nonnegative()).nonempty(),
+        }),
+        z.object({
+          reason: z.literal('base_reproduced'),
+          source: z.literal('replay'),
+          baseSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+          httpStatus: z.number().int().min(200).max(599),
+          failureIndices: z.array(z.number().int().nonnegative()).nonempty(),
+        }),
+      ])
       .optional(),
     appUrl: z.string().nullable(),
     appLogin: z
