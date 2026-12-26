@@ -1,3 +1,4 @@
+import { SECRET_LIKE_ENV_NAME } from '@haive/shared';
 import {
   buildMcpAddArgv,
   buildMcpConfigForCli,
@@ -33,7 +34,12 @@ export function codexMcpPrelude(home: string, admitted = false): string {
 const { readFileSync, existsSync, appendFileSync } = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const env = { ...process.env, CODEX_HOME: ${JSON.stringify(home)} };
-let secrets = [];
+const secretName = ${SECRET_LIKE_ENV_NAME.toString()};
+let secrets = Object.entries(process.env).filter(([name]) => secretName.test(name)).map(([,value]) => value).filter(Boolean);
+function redact(value) {
+  for (const secret of secrets) value = value.split(secret).join('[redacted]');
+  return value;
+}
 const started = Date.now();
 function cli(args, name, requiredCause, optional = false) {
   const remaining = 60000 - (Date.now() - started);
@@ -44,20 +50,23 @@ function cli(args, name, requiredCause, optional = false) {
   });
   if (result.error || result.status !== 0) {
     let tail = result.stderr || '';
-    for (const secret of secrets) tail = tail.split(secret).join('[redacted]');
+    tail = redact(tail);
     const message = 'haive: codex mcp ' + args[1] + ' server ' + JSON.stringify(name) +
       ' exited ' + result.status + ': ' + tail.slice(-500);
-    process.stderr.write(message + '\\n');
+    process.stderr.write(redact(message) + '\\n');
     if (!optional || requiredCause) throw new Error(requiredCause || 'Codex MCP configuration failed');
   }
   return result.stdout;
 }
 try {
   const inventory = JSON.parse(readFileSync(${JSON.stringify(CODEX_MCP_INVENTORY_PATH)}, 'utf8'));
-  secrets = Object.values(process.env).filter(Boolean);
   for (const server of inventory) {
     for (let i = 0; i < server.argv.length; i++) {
-      if (server.argv[i] === '--env') secrets.push(server.argv[i + 1].split('=').slice(1).join('='));
+      if (server.argv[i] === '--env') {
+        const pair = server.argv[i + 1];
+        const separator = pair.indexOf('=');
+        if (secretName.test(pair.slice(0, separator))) secrets.push(pair.slice(separator + 1));
+      }
     }
   }
   secrets = secrets.filter(Boolean).sort((a, b) => b.length - a.length);
@@ -86,7 +95,7 @@ try {
     }
   }
 } catch (error) {
-  process.stderr.write('haive: could not configure private Codex MCP inventory: ' + error.message + '\\n');
+  process.stderr.write('haive: could not configure private Codex MCP inventory: ' + redact(error.message) + '\\n');
   process.exit(${CODEX_MCP_PRELUDE_FAILED});
 }
 `;
