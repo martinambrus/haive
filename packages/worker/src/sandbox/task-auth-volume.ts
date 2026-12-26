@@ -355,7 +355,11 @@ const mcpFileWriteRuns = new Map<string, Promise<boolean>>();
 const authPreparationLocks = new Map<string, Promise<unknown>>();
 
 /** Run `fn` after every preparation already queued for `scope`, whatever their outcomes. */
-function withScopeLock<T>(scope: string, fn: () => Promise<T>): Promise<T> {
+function withScopeLock<T>(scope: string, fn: () => Promise<T>, deferIfBusy = false): Promise<T> {
+  // Identical siblings have already joined the same promise. Only a
+  // different writer to this copy needs to yield the invocation slot.
+  if (deferIfBusy && authPreparationLocks.has(scope))
+    return Promise.reject(new CodexLoginBusyError());
   const prev = authPreparationLocks.get(scope) ?? Promise.resolve();
   const run = prev.catch(() => {}).then(fn);
   const tail = run.catch(() => {});
@@ -392,7 +396,7 @@ function coalesceAuthPreparation<T>(
  * overlapped an agent's codex boot and killed it with `config.toml: Permission denied`.
  *
  * LAST-applied, not ever-seen: {@link mergeCliMcpIntoTaskVolume} RECONCILES (it removes
- * every server named in the marker and re-adds the current set), so a surface that goes
+ * every marker name and reserved Haive name and re-adds the current set), so a surface that goes
  * 4 -> 2 -> 4 must run all three times. An ever-seen cache would skip the third and leave
  * the volume holding the wrong set.
  *
@@ -1783,9 +1787,9 @@ interface CliMcpMergeResult extends CliMcpMergeDiagnostics {
 /**
  * Write Haive's MCP servers into the task auth volume using the CLI's OWN `mcp add`.
  *
- * grok and codex keep MCP servers in the same file as everything else they know —
- * `~/.grok/config.toml` also holds `[[marketplace.sources]]` and `[plugins]`, `~/.codex/config.toml`
- * holds user settings — and that file sits INSIDE the auth-volume mount. Bind-mounting an
+ * grok keeps MCP servers in the same file as everything else it knows —
+ * `~/.grok/config.toml` also holds `[[marketplace.sources]]` and `[plugins]`
+ * and that file sits INSIDE the auth-volume mount. Bind-mounting an
  * MCP-only body over it does two silent kinds of damage. Docker materialises the missing mount
  * target inside the volume as a ROOT-owned stub that outlives the container, so the next
  * invocation that writes config as uid 1000 dies with `Permission denied (os error 13)` — that is
@@ -1797,7 +1801,7 @@ interface CliMcpMergeResult extends CliMcpMergeDiagnostics {
  *
  * Reconciles rather than only adding: the MCP surface varies per invocation (a rag-only mining
  * run, a step with no browser), and a server left behind points at a proxy script that is no
- * longer bind-mounted. Everything named in the marker is removed first and the current set
+ * longer bind-mounted. Marker names and reserved Haive names are removed first and the current set
  * re-added — `mcp add` is add-or-update, so a survivor costs one redundant write and no
  * membership test.
  *
@@ -1806,7 +1810,7 @@ interface CliMcpMergeResult extends CliMcpMergeDiagnostics {
  * fixes a root-owned stub left in the volume by a task that started before this existed.
  *
  * MCP commands are best-effort, like {@link mergeGeminiMcpIntoSettings}. A missing
- * server degrades a run. A failed Codex credential carry must stop it.
+ * server degrades a run. Required custom and integration failures are handled by the resolver.
  */
 export async function mergeCliMcpIntoTaskVolume(
   taskId: string,
@@ -1844,7 +1848,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
   if (providerName === 'codex')
     throw new Error('Codex MCP must be delivered in its private run home');
   const meta = getCliProviderMetadata(providerName);
-  // Index 0 is the CLI's own home dir for both cli-merge providers (`~/.grok`, `~/.codex`).
+  // Index 0 is grok's own home dir (`~/.grok`); Codex prepares its private run home instead.
   const authPath = meta.authConfigPaths[0];
   if (!authPath) return { applied: true, failedNames: [] };
   if (!image) {

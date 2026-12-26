@@ -1436,7 +1436,7 @@ describe('mergeGeminiMcpIntoSettings', () => {
 
   it('removes managed inherited entries, preserving other settings', async () => {
     // The user's own gemini settings are copied into the task volume, `mcpServers` included.
-    // An unmarked entry must survive every merge and every clear.
+    // An unmarked user entry survives unless its name is reserved for a Haive server.
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
     await mergeGeminiMcpIntoSettings('taskgem-0000', servers, runner);
     const script = runner.runCalls[0]!.cmd[2]!;
@@ -1460,7 +1460,7 @@ describe('mergeGeminiMcpIntoSettings', () => {
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
     await mergeGeminiMcpIntoSettings('taskgem-0000', {}, runner, { clear: true });
     expect(runner.runCalls).toHaveLength(1);
-    expect(runner.runCalls[0]!.cmd[2]!).toContain('const merged = { ...servers };');
+    expect(runner.runCalls[0]!.cmd[2]!).toContain('const merged = { ...(cur.mcpServers || {}) };');
   });
 
   it('an empty no-op does not record an identity that skips a later clear', async () => {
