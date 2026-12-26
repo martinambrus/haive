@@ -1,3 +1,4 @@
+import { shellQuote } from './shell-quote.js';
 import type {
   ExecutionControl,
   ExecutionLifecycleEvent,
@@ -246,10 +247,18 @@ export function expandPrivateCopies(mounts: readonly DockerVolumeMount[]): {
         tmpfsExec: { uid: SANDBOX_UID, gid: SANDBOX_GID },
       },
     );
+    const source = shellQuote(`${from}/.`);
+    const target = shellQuote(`${m.target}/`);
     seed +=
-      `cp -a ${from}/. ${m.target}/ 2>/dev/null || ` +
-      `{ find ${m.target}/. ! -name . -prune -exec rm -rf {} + && cp -a ${from}/. ${m.target}/; } || ` +
-      `{ echo 'haive: could not copy ${m.target}' >&2; exit 97; }; `;
+      `cp -a ${source} ${target} 2>/dev/null || ` +
+      `{ find ${shellQuote(`${m.target}/.`)} ! -name . -prune -exec rm -rf {} + && cp -a ${source} ${target}; } || ` +
+      `{ echo 'haive: could not copy private home' >&2; exit 97; }; `;
+    if (m.codexSharedCredentials) {
+      seed +=
+        `rm -rf -- ${shellQuote(`${m.target}/.haive-cred`)} ${shellQuote(`${m.target}/auth.json`)} ${shellQuote(`${m.target}/auth.lock`)} && ` +
+        `ln -s /haive/codex-cred/auth.json ${shellQuote(`${m.target}/auth.json`)} && ` +
+        `ln -s /haive/codex-cred/auth.lock ${shellQuote(`${m.target}/auth.lock`)} || exit 97; `;
+    }
   }
   return { mounts: out, seed };
 }
