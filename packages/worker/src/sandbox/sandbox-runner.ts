@@ -256,7 +256,7 @@ export function expandPrivateCopies(mounts: readonly DockerVolumeMount[]): {
     seed +=
       `${copy} 2>/dev/null || ` +
       `{ find ${shellQuote(`${m.target}/.`)} ! -name . -prune -exec rm -rf {} + && ${copy}; } || ` +
-      `{ echo 'haive: could not copy private home' >&2; exit 97; }; `;
+      `{ echo ${shellQuote(`haive: could not copy private home ${m.target}`)} >&2; exit 97; }; `;
     if (m.codexSharedCredentials) {
       seed +=
         `rm -rf -- ${shellQuote(`${m.target}/.haive-cred`)} ${shellQuote(`${m.target}/auth.json`)} ${shellQuote(`${m.target}/auth.lock`)} && ` +

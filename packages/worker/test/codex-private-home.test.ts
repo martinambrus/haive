@@ -15,13 +15,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveTaskAuthMounts, usesPrivateAuthCopy } from '../src/sandbox/task-auth-volume.js';
 import { expandPrivateCopies } from '../src/sandbox/sandbox-runner.js';
-const { codexCredentialScript, mirrorCodexCredentials } =
-  await import('../src/sandbox/codex-credentials.js').catch(() => ({
-    codexCredentialScript: () => {
-      throw new Error('credential helper absent');
-    },
-    mirrorCodexCredentials: () => Promise.reject(new Error('credential helper absent')),
-  }));
+import { codexCredentialScript, mirrorCodexCredentials } from '../src/sandbox/codex-credentials.js';
 import type { DockerRunner } from '../src/sandbox/docker-runner.js';
 
 const warnings = vi.hoisted(() => vi.fn());
@@ -63,6 +57,7 @@ describe('Codex agent home', () => {
   it('links only the login after copying the private home', () => {
     const { seed, mounts } = expandPrivateCopies(resolveTaskAuthMounts('codex', 'task-private'));
     expect(seed).toContain('ln -s');
+    expect(seed).toContain('haive: could not copy private home /home/node/.codex');
     expect(seed).toContain('/haive/codex-cred/auth.json');
     expect(seed).toContain('/haive/codex-cred/auth.lock');
     expect(seed.indexOf('ln -s')).toBeGreaterThan(seed.indexOf('cp -a'));
