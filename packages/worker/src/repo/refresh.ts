@@ -564,7 +564,7 @@ async function fastForwardInMove(
     if (merged.code !== 0) {
       if (typeof merged.recovery === 'object') return `Not refreshed: ${merged.recovery.hold}`;
       return after === before
-        ? `Not refreshed: git refused the fast-forward (${mergeBlockers(merged.stderr, { formatPath: code }) ?? firstLine(merged.stderr || merged.stdout)}).`
+        ? `Not refreshed: git refused the fast-forward (${(await mergeBlockers(merged.stderr, { repoPath: dest, formatPath: code })) ?? firstLine(merged.stderr || merged.stdout)}).`
         : `Refresh failed: the fast-forward moved the checkout but failed (${firstLine(merged.stderr || merged.stdout)}).`;
     }
     break;

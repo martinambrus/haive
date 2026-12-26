@@ -5,7 +5,11 @@ import { git } from './support/nested-repo.js';
 import { expect, it } from 'vitest';
 import { mergeBlockers, MERGE_BLOCKER_LIMIT } from '../src/repo/merge-blockers.js';
 
-it('reports only paths in Git blocker lists and caps the combined count', () => {
+it('reports only paths in Git blocker lists and caps the combined count', async () => {
+  const { dir } = await template.copy();
+  await ensureDirNoFollow(dir, 'src');
+  for (const name of ['file with spaces', 'src/new', 'src/extra', 'more private text'])
+    await writeFileNoFollow(dir, name, 'mine');
   const stderr = [
     'warning: other output',
     '\tprivate text',
@@ -19,10 +23,10 @@ it('reports only paths in Git blocker lists and caps the combined count', () => 
     '\tmore private text',
   ].join('\n');
   expect(MERGE_BLOCKER_LIMIT).toBe(5);
-  expect(mergeBlockers(stderr, { limit: 2 })).toBe(
+  expect(await mergeBlockers(stderr, { repoPath: dir, limit: 2 })).toBe(
     'the checkout has uncommitted changes (file with spaces), an untracked file would be overwritten (src/new), and 1 more path',
   );
-  expect(mergeBlockers('error: other failure\n\tprivate text')).toBeNull();
+  expect(await mergeBlockers('error: other failure\n\tprivate text', { repoPath: dir })).toBeNull();
 });
 
 const template = gitTemplate(async (dir) => {
@@ -52,5 +56,30 @@ it.each([
     LC_ALL: 'C',
   });
   expect(stderr).toContain(header);
-  expect(mergeBlockers(stderr)).toBe(`untracked files would be lost (${name})`);
+  expect(await mergeBlockers(stderr, { repoPath: dir })).toBe(
+    `untracked files would be lost (${name})`,
+  );
+});
+
+it('drops newline fragments and keeps later blockers even with core.quotePath enabled', async () => {
+  const { dir } = await template.copy();
+  const names = ['a\ncontinuation', 'b\n\tfake\n\tmore', 'z-last'];
+  await git(dir, ['switch', '-c', 'newline']);
+  for (const name of names) await writeFileNoFollow(dir, name, 'incoming');
+  await git(dir, ['add', '-A']);
+  await git(dir, ['commit', '-m', 'newline']);
+  await git(dir, ['switch', 'main']);
+  for (const name of names) await writeFileNoFollow(dir, name, 'mine');
+  await writeFileNoFollow(dir, 'fake', 'unrelated');
+  for (const quote of ['true', 'false']) {
+    const { stderr } = await gitRun(
+      dir,
+      ['-c', 'core.quotePath=' + quote, 'merge', '--ff-only', '--no-autostash', 'newline'],
+      { LC_ALL: 'C' },
+    );
+    expect(stderr).toContain('\ta\ncontinuation\n\tb\n\tfake\n\tmore\n\tz-last');
+    expect
+      .soft(await mergeBlockers(stderr, { repoPath: dir }))
+      .toBe('an untracked file would be overwritten (z-last), some paths could not be listed');
+  }
 });

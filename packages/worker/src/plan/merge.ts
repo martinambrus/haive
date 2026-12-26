@@ -377,7 +377,7 @@ export async function landPlanMerge(repoPath: string, sha: string): Promise<stri
     LC_ALL: 'C',
   });
   if (res.code !== 0) {
-    const blockers = mergeBlockers(res.stderr);
+    const blockers = await mergeBlockers(res.stderr, { repoPath });
     if (blockers) throw new Error(`${blockers}, so the result could not be fast-forwarded in.`);
     throw new Error(
       `the checkout moved while the merge was open, so the result could not be fast-forwarded in: ${res.stderr || res.stdout}`,
