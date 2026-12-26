@@ -857,8 +857,12 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       // option both want it. A missing setup row (e.g. the plan_tasklist path has no
       // browser-method step) is treated as "show it" so manual verification stays possible.
       const browserSetup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '08a-browser-setup');
-      const setupMode = (browserSetup?.output as { mode?: string } | null)?.mode;
+      const setupOut = browserSetup?.output as { mode?: string; appUrl?: string | null } | null;
+      const setupMode = setupOut?.mode;
       const skipBrowser = setupMode === 'skip';
+      // These modes skip 08a's test step, so the typed address is only on the setup output.
+      const typedUrl =
+        setupMode === 'interactive' || setupMode === 'direct' ? setupOut?.appUrl : null;
       directAccess = await resolveTaskDirectAccess(ctx.taskId);
       if (browserTesting && !skipBrowser) {
         // Select the runtime the same way 08a does — by `.ddev` presence, not
@@ -886,7 +890,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             ctx.taskId,
             '08a-browser-setup',
           );
-          const recorded = (browserRuntime?.output as Phase5aOutput | null)?.appUrl;
+          const recorded = typedUrl || (browserRuntime?.output as Phase5aOutput | null)?.appUrl;
           // The router address published then is the one the setup offered. With no setup step
           // nobody could type an address, so the recorded one is it.
           const published = browserSetup
@@ -926,7 +930,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             await startAppBrowserDesktop(handle);
             // Same restore as the DDEV branch above, for the same reason.
             await restoreAppRunnerBrowserWindow(ctx.taskId);
-            const appUrl = boot.appUrl || `http://localhost:${boot.port ?? 3000}`;
+            const appUrl = typedUrl || boot.appUrl || `http://localhost:${boot.port ?? 3000}`;
             liveBrowser = { available: true, appUrl };
             const nav = await appRunnerExec(
               handle,

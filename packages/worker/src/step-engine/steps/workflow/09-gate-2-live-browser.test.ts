@@ -308,6 +308,67 @@ describe('gate-2 live browser bring-up', () => {
     );
   });
 
+  // Interactive mode skips 08a's test step, so the setup output is the only record of the address.
+  const typed = (mode: string, appUrl: string, verified?: string) =>
+    m.loadPreviousStepOutput.mockImplementation(
+      async (_db: unknown, _task: unknown, id: string) => {
+        if (id === '08a-browser-verify') return verified ? { output: { appUrl: verified } } : null;
+        return id === '08a-browser-setup'
+          ? { detect: { appUrl: 'https://app.ddev.site:51111' }, output: { mode, appUrl } }
+          : null;
+      },
+    );
+
+  it.each([
+    [
+      'interactive',
+      "a service's URL typed at setup",
+      'https://app.ddev.site:5173/x',
+      undefined,
+      'https://app.ddev.site:5173/x',
+    ],
+    [
+      'direct',
+      "a service's URL typed at setup",
+      'https://app.ddev.site:5173/x',
+      undefined,
+      'https://app.ddev.site:5173/x',
+    ],
+    [
+      'interactive',
+      'the offered router address, at the live one',
+      'https://app.ddev.site:51111',
+      undefined,
+      'https://app.ddev.site:60222',
+    ],
+    [
+      'interactive',
+      'a page typed under the offered router address, at the live one',
+      'https://app.ddev.site:51111/admin',
+      undefined,
+      'https://app.ddev.site:60222/admin',
+    ],
+    [
+      'mcp',
+      'the address 08a recorded, not the one typed',
+      'https://app.ddev.site:5173/x',
+      'https://app.ddev.site:51111/tested',
+      'https://app.ddev.site:60222/tested',
+    ],
+  ])('in %s mode navigates to %s', async (mode, _what, entered, verified, expected) => {
+    typed(mode, entered, verified);
+    m.ddevPrimaryUrl.mockResolvedValue('https://app.ddev.site:60222');
+
+    const detected = await detect();
+
+    expect(detected.liveBrowser).toMatchObject({ available: true, appUrl: expected });
+    expect(m.runnerExec).toHaveBeenCalledWith(
+      HANDLE,
+      `node /opt/browser-probe-connect.js ${shellQuote(expected)}`,
+      expect.anything(),
+    );
+  });
+
   it('still turns any other ensure failure into liveBrowser.reason, and the gate renders', async () => {
     const boom = new Error('DDEV cannot start: boom');
     m.ensureDdevWithProgress.mockRejectedValueOnce(boom);
@@ -412,6 +473,27 @@ describe('gate-2 live browser on the app-runner', () => {
     await detect();
 
     expect(m.launchAppInRunner).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['interactive', 'http://localhost:3000/admin'],
+    ['mcp', 'http://localhost:3000'],
+  ])('in %s mode navigates to %s after 3000/admin was typed', async (mode, expected) => {
+    m.waitForPortInRunner.mockResolvedValue(true);
+    m.loadPreviousStepOutput.mockImplementation(async (_db: unknown, _task: unknown, id: string) =>
+      id === '08a-browser-setup'
+        ? { output: { mode, appUrl: 'http://localhost:3000/admin' } }
+        : null,
+    );
+
+    const detected = await detect();
+
+    expect(detected.liveBrowser).toMatchObject({ available: true, appUrl: expected });
+    expect(m.appRunnerExec).toHaveBeenCalledWith(
+      APP,
+      `node /opt/browser/browser-probe-connect.js ${shellQuote(expected)}`,
+      expect.anything(),
+    );
   });
 
   it('leaves an app that still answers alone', async () => {
