@@ -44,7 +44,7 @@ function taskIdFromBearer(authHeader: string | undefined): string {
   return verified.taskId;
 }
 
-type ControlReply = DdevControlResult | { pending: true; output: string };
+type ControlReply = DdevControlResult | { pending?: true; output: string };
 
 /** Enqueue the ddev-control job on the worker and await its result. Gated on the global
  *  kill-switch (defense in depth — the MCP isn't injected when it's off). */
@@ -74,6 +74,13 @@ async function runAction(
     // justifies telling the caller to wait instead of reporting the error.
     if (action !== 'restart') throw error;
     const state = await job.getState();
+    // Both terminal outcomes remove the job. The wait can expire just
+    // before removal, leaving no result from which to infer success.
+    if (state === 'unknown' || state === 'completed')
+      return {
+        output:
+          'The DDEV restart job finished. Its result is unavailable. Check ddev_status before retrying.',
+      };
     if (state === 'active' || state === 'waiting' || state === 'delayed') {
       const status = state === 'active' ? 'still running' : 'queued';
       return {
@@ -86,7 +93,7 @@ async function runAction(
 }
 
 function respond(c: Context<AppEnv>, r: ControlReply) {
-  if ('pending' in r) return c.json(r, 202);
+  if (!('ok' in r)) return c.json(r, r.pending ? 202 : 200);
   return c.json({ ok: r.ok, output: r.output, ...(r.error ? { error: r.error } : {}) });
 }
 

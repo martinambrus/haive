@@ -236,6 +236,17 @@ describe('/ddev', () => {
     expect(await res.json()).toEqual({ ok: false, output: 'restart refused' });
   });
 
+  it.each(['unknown', 'completed'])(
+    'reports a restart that finished after the wait expired (%s)',
+    async (state) => {
+      h.wait.mockRejectedValueOnce(new Error('wait expired'));
+      h.state.mockResolvedValueOnce(state);
+      const res = await post('/ddev/restart', taskToken('ddev'), '{}');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ output: expect.stringMatching(/finished.*ddev_status/i) });
+    },
+  );
+
   it('does not describe a failed restart as running', async () => {
     h.wait.mockRejectedValueOnce(new Error('job failed'));
     h.state.mockResolvedValueOnce('failed');
