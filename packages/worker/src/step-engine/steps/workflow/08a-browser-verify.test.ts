@@ -1294,6 +1294,7 @@ describe('08a automatic repair for a measured environment failure', () => {
     } as never);
     for (const text of [prompt, repair(out)?.diagnosis]) {
       expect(text).toContain('button missing');
+      expect.soft(text).toContain('HTTP 503 (measured environment failure, not for repair)');
       expect(text).not.toContain('Installer unavailable');
     }
   });

@@ -373,9 +373,17 @@ async function noTrackedProseReferences(
   return result.code === 1 && !result.stderr;
 }
 
-function repairFailures(out: BrowserVerifyApply): TestFailure[] {
-  const settled = new Set(out.environmentFailure?.failureIndices);
-  return out.failures.filter((_, index) => !settled.has(index));
+function repairReport(out: BrowserVerifyApply | null) {
+  const measured = out?.environmentFailure;
+  const settled = new Set(measured?.failureIndices);
+  return {
+    failures: out?.failures.filter((_, index) => !settled.has(index)) ?? [],
+    context: measured
+      ? [
+          `The selected page returned HTTP ${measured.httpStatus} (measured environment failure, not for repair).`,
+        ]
+      : [],
+  };
 }
 
 const CHANGE_UNREAD_AFTER_FIX = [
@@ -630,8 +638,8 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     evaluate: (out) => {
       if (out.skipped || !out.ran || out.passed) return null;
       if (fullyExplained(out.environmentFailure, out.failures.length)) return null;
-      const parts: string[] = [];
-      const failures = repairFailures(out);
+      const { failures, context } = repairReport(out);
+      const parts = [...context];
       if (failures.length) {
         parts.push(
           '### Failures\n' +
@@ -939,7 +947,7 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
       const appUrl = d.appUrl || 'the app URL';
       if (roleForIteration(iteration) === ROLE_FIXER) {
         const prior = latestTester(previousIterations);
-        return buildFixerPrompt(d, prior ? repairFailures(prior) : []);
+        return buildFixerPrompt(d, prior);
       }
       // Re-test after a fix.
       const { files, scanFailed } = fixerFiles(previousIterations);
@@ -1414,11 +1422,13 @@ function buildTesterPrompt(d: BrowserVerifyDetect, appUrl: string, changeUnread 
     .join('\n');
 }
 
-function buildFixerPrompt(d: BrowserVerifyDetect, failures: TestFailure[]): string {
+function buildFixerPrompt(d: BrowserVerifyDetect, prior: BrowserVerifyApply | null): string {
+  const { failures, context } = repairReport(prior);
   return [
     'Browser testing found failures in the implemented feature. Fix them by editing the code',
     'directly.',
     ...ROOT_CAUSE_LINES,
+    ...context,
     failures.length > 0
       ? [
           // Tester-authored prose reaching the fixer, which edits files. The tester read
