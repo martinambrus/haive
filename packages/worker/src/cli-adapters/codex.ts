@@ -151,6 +151,7 @@ export class CodexAdapter extends BaseCliAdapter {
     const effort = execPolicy?.effort ?? this.resolveEffortLevel(provider, opts);
     const env = this.mergedEnv(provider, opts);
     const gateway = codexGatewayArgs(codexGatewayUrl(provider, env), this.apiKeyEnvName);
+    const turn = this.resolveTurnSettings(provider, effort, execPolicy);
     if (opts.steeringMode) {
       return {
         command: this.resolveExecutable(provider),
@@ -167,8 +168,7 @@ export class CodexAdapter extends BaseCliAdapter {
         steerable: true,
         codexAppServer: {
           prompt,
-          model: appPolicy?.model ?? provider.model ?? null,
-          effort,
+          ...turn,
           execArgs: this.mergedArgs(
             provider,
             this.execBaseArgs(provider, effort, gateway, execPolicy),
@@ -197,6 +197,45 @@ export class CodexAdapter extends BaseCliAdapter {
     };
   }
 
+  /** Resolve what exec requests after stored argv and Haive's overrides are merged. The
+   *  app-server must send these same values over JSON-RPC, rather than trust global flags. */
+  private resolveTurnSettings(
+    provider: CliProviderRecord,
+    effort: string | null,
+    policy: ResolvedTransportPolicy | null,
+  ): { model: string | null; effort: string | null } {
+    const stored = normalizeCliArgsArray(provider.cliArgs ?? []);
+    let storedModel: string | null = null;
+    for (let i = 0; i < stored.length; i++) {
+      const arg = stored[i]!;
+      if (arg === '--') break;
+      if (arg === '--model' || arg === '-m') storedModel = stored[++i] ?? null;
+      else if (arg.startsWith('--model=')) storedModel = arg.slice('--model='.length);
+      else if (arg.startsWith('-m') && arg.length > 2) storedModel = arg.slice(2).replace(/^=/, '');
+      else if (arg === '-c' || arg === '--config') i++;
+    }
+    // Config overrides survive on app-server argv, but an absent turn effort must not
+    // rely on the server applying that default. Keep exec's last config assignment.
+    let storedEffort: string | null = null;
+    const raw = configArgValue(stored, 'model_reasoning_effort');
+    if (raw?.startsWith('"')) {
+      try {
+        const value: unknown = JSON.parse(raw);
+        if (typeof value === 'string') storedEffort = value;
+      } catch {
+        // Leave malformed TOML to the CLI, as exec does.
+      }
+    } else if (raw?.startsWith("'") && raw.endsWith("'")) {
+      storedEffort = raw.slice(1, -1);
+    } else if (raw !== undefined && !raw.startsWith("'")) {
+      storedEffort = raw.trim();
+    }
+    return {
+      model: policy?.model ?? provider.model ?? storedModel,
+      effort: effort ?? storedEffort,
+    };
+  }
+
   /** The `codex exec` argv up to, and not including, the prompt. One builder for the one-shot run
    *  and for the app-server spec's fallback, so the two cannot drift. */
   private execBaseArgs(
@@ -208,16 +247,19 @@ export class CodexAdapter extends BaseCliAdapter {
     // Codex expects reasoning effort as a `codex exec -c key=value` override,
     // not as an environment variable. TOML string values require quotes, so
     // we wrap the level (e.g. `model_reasoning_effort="high"`). Emitting
-    // nothing when resolveEffortLevel returns null keeps the CLI at its own
-    // configured default.
-    const reasoningArgs = effort ? ['-c', `model_reasoning_effort="${effort}"`] : [];
+    // nothing when neither Haive nor stored args select an effort keeps the CLI
+    // at its own configured default.
+    const turn = this.resolveTurnSettings(provider, effort, policy);
+    const reasoningArgs = turn.effort
+      ? ['-c', `model_reasoning_effort=${JSON.stringify(turn.effort)}`]
+      : [];
     // Same contract as the effort override: emit nothing when the provider has
-    // no model set, so the CLI keeps whatever its own config selects. Until this
+    // no model in the row or stored args, so the CLI keeps its own config. Until this
     // existed the stored model could not reach the run at all, which made the
     // field look configurable while doing nothing. The long form is the one
     // requestedFromSpec reads: while this passed `-m`, not one codex exec run
     // recorded the model it asked for (MEASURED, 0 of 624 on the dev install).
-    const model = policy?.model ?? provider.model;
+    const model = turn.model;
     const modelArgs = model ? ['--model', model] : [];
     const webArgs = policy?.webDenied ? CODEX_WEB_DENIED : [];
     // Haive runs every CLI inside an isolated per-task Docker container, so
