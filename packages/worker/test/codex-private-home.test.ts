@@ -449,3 +449,22 @@ it('N4 bounds stderr on failed mirror exits and reports timeouts', async () => {
     );
   }
 });
+
+it('N6 merges the same surface again after a clear reseed fails', async () => {
+  const ok = { exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false };
+  const run = vi.fn().mockResolvedValue(ok);
+  const runner = { volumeExists: async () => true, run } as unknown as DockerRunner;
+  const servers = [{ name: 'fixture', command: 'node', args: [] }];
+  await mergeCliMcpIntoTaskVolume('n6-reseed', 'codex', 'test-image', servers, runner);
+  run
+    .mockResolvedValueOnce(ok)
+    .mockResolvedValueOnce(ok)
+    .mockResolvedValueOnce({ ...ok, exitCode: 91 });
+  await expect(
+    mergeCliMcpIntoTaskVolume('n6-reseed', 'codex', 'test-image', [], runner),
+  ).rejects.toThrow('credential directory preparation failed');
+  const before = run.mock.calls.length;
+  await mergeCliMcpIntoTaskVolume('n6-reseed', 'codex', 'test-image', servers, runner);
+  expect(run.mock.calls.length).toBe(before + 3);
+  expect(run.mock.calls[before + 1]![0].cmd[2]).toContain("'mcp' 'add'");
+});

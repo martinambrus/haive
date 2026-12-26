@@ -411,6 +411,7 @@ async function applyAuthPreparationOnce<T = boolean>(
       // Re-checked INSIDE the lock: an identical preparation may have been applied while
       // this one waited, which is the whole point of queueing behind it.
       if (appliedAuthPreparations.get(scope) === key) return success;
+      appliedAuthPreparations.delete(scope);
       const applied = await work();
       if (isApplied(applied)) appliedAuthPreparations.set(scope, key);
       else appliedAuthPreparations.delete(scope);
