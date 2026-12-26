@@ -14,7 +14,7 @@ cred="$root/.haive-cred"
 if [ -e "$cred" ]; then [ -d "$cred" ] || exit 91; fi
 regular_or_absent() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }; }
 regular_or_absent "$root/auth.json" || exit 91
-regular_or_absent "$cred/auth.json" || exit 91
+${mode === 'mirror' ? 'regular_or_absent "$cred/auth.json" || exit 91' : 'if [ -e "$cred/auth.json" ] && [ ! -L "$cred/auth.json" ]; then [ -f "$cred/auth.json" ] || exit 91; fi'}
 regular_or_absent "$cred/auth.lock" || exit 91
 `;
   if (mode === 'ensure')
@@ -23,12 +23,16 @@ regular_or_absent "$cred/auth.lock" || exit 91
       `
 mkdir -p "$cred"
 chown -h 1000:1000 "$cred"
-if [ ! -e "$cred/auth.json" ] && [ -f "$root/auth.json" ]; then
+if [ -f "$root/auth.json" ] && { [ ! -e "$cred/auth.json" ] || [ "$root/auth.json" -nt "$cred/auth.json" ]; }; then
   tmp=$(mktemp "$root/.auth-seed-XXXXXX")
   trap 'rm -f -- "$tmp"' EXIT
   cp -p "$root/auth.json" "$tmp"
   chown -h 1000:1000 "$tmp"
-  ln "$tmp" "$cred/auth.json" 2>/dev/null || true
+  if [ -e "$cred/auth.json" ] || [ -L "$cred/auth.json" ]; then
+    if [ "$tmp" -nt "$cred/auth.json" ]; then mv -fT -- "$tmp" "$cred/auth.json"; fi
+  else
+    ln "$tmp" "$cred/auth.json" 2>/dev/null || true
+  fi
   rm -f -- "$tmp"
 fi
 for file in "$cred/auth.json" "$cred/auth.lock"; do

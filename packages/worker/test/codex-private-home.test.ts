@@ -76,6 +76,7 @@ describe('Codex agent home', () => {
     expect(readFileSync(shared, 'utf8')).toBe('first');
     expect(lstatSync(shared).mtimeMs).toBe(100000);
     writeFileSync(join(root, 'auth.json'), 'second');
+    utimesSync(join(root, 'auth.json'), 50, 50);
     expect(script('ensure', root).status).toBe(0);
     expect(readFileSync(shared, 'utf8')).toBe('first');
     if (process.getuid?.() === 0) {
@@ -83,6 +84,31 @@ describe('Codex agent home', () => {
       expect(owned.status).toBe(0);
       expect(lstatSync(join(root, '.haive-cred')).uid).toBe(1000);
     }
+  });
+  it('reseeds strictly newer root credentials atomically over a planted link', () => {
+    const root = fixture();
+    mkdirSync(join(root, '.haive-cred'));
+    writeFileSync(join(root, 'auth.json'), 'rotated');
+    utimesSync(join(root, 'auth.json'), 200, 200);
+    const victim = join(root, 'config.toml');
+    writeFileSync(victim, 'unchanged');
+    utimesSync(victim, 100, 100);
+    symlinkSync(victim, join(root, '.haive-cred/auth.json'));
+    expect(script('ensure', root).status).toBe(0);
+    expect(readFileSync(victim, 'utf8')).toBe('unchanged');
+    expect(lstatSync(join(root, '.haive-cred/auth.json')).isSymbolicLink()).toBe(false);
+    expect(readFileSync(join(root, '.haive-cred/auth.json'), 'utf8')).toBe('rotated');
+    expect(lstatSync(join(root, '.haive-cred/auth.json')).mtimeMs).toBe(200000);
+  });
+  it('reseeds an existing older shared regular file', () => {
+    const root = fixture();
+    writeFileSync(join(root, 'auth.json'), 'prior');
+    utimesSync(join(root, 'auth.json'), 100, 100);
+    expect(script('ensure', root).status).toBe(0);
+    writeFileSync(join(root, 'auth.json'), 'rotated');
+    utimesSync(join(root, 'auth.json'), 200, 200);
+    expect(script('ensure', root).status).toBe(0);
+    expect(readFileSync(join(root, '.haive-cred/auth.json'), 'utf8')).toBe('rotated');
   });
   it('seed cannot follow a link planted during the copy', () => {
     const root = fixture();
