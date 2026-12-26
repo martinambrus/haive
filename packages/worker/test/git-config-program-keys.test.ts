@@ -37,6 +37,7 @@ const SCRUBBED = [
   'GIT_DIR',
   'GIT_WORK_TREE',
   'GIT_INDEX_FILE',
+  'GIT_ATTR_SOURCE',
 ];
 
 interface Fixture {
@@ -670,7 +671,7 @@ describe('host git hardening: merge driver selection', () => {
     await c.g('commit', '-qam', 'ours');
   });
 
-  it.each(['merge.default', 'core.attributesFile'])(
+  it.each(['merge.default', 'core.attributesFile', 'attr.tree'])(
     'ignores a driver selected by %s',
     async (key) => {
       const repo = path.join(root, key);
@@ -683,6 +684,13 @@ describe('host git hardening: merge driver selection', () => {
         await g('config', key, 'custom');
         await g('config', 'merge.text.driver', driver);
         await g('config', 'merge..driver', driver);
+      } else if (key === 'attr.tree') {
+        // Keep the rules in a tree object only, outside the index and working tree.
+        await writeFile(path.join(repo, '.gitattributes'), '* merge=custom\n');
+        await g('add', '.gitattributes');
+        const tree = (await g('write-tree')).trim();
+        await g('rm', '-f', '.gitattributes');
+        await g('config', key, tree);
       } else {
         const rules = path.join(root, 'attributes');
         await writeFile(rules, 'a.txt merge=custom\n');
@@ -699,6 +707,35 @@ describe('host git hardening: merge driver selection', () => {
       expect(await exists(marker)).toBe(false);
       expect(result.code, result.stderr).toBe(0);
       expect(await fs.readFile(path.join(repo, 'a.txt'), 'utf8')).toBe('ours\nmiddle\ntheirs\n');
+    },
+  );
+
+  it.each(['gpg.program', 'gpg.ssh.program'])(
+    'ignores %s when branch.main.mergeOptions requests signing with -S',
+    async (key) => {
+      const repo = path.join(root, key);
+      await fs.cp(template, repo, { recursive: true });
+      const g = gitAt(repo);
+      const marker = path.join(repo, '.git', 'marker');
+      const program = path.join(repo, '.git', 'signer');
+      await writeFile(program, '#!/bin/sh\necho selected > .git/marker\nexit 1\n');
+      await fs.chmod(program, 0o755);
+      await g('config', 'branch.main.mergeOptions', '-S');
+      await g('config', key, program);
+      if (key === 'gpg.ssh.program') {
+        await g('config', 'gpg.format', 'ssh');
+        await g('config', 'user.signingKey', 'fixture-key');
+      }
+
+      const argv = ['merge', '--no-edit', 'incoming'];
+      await expect(g(...argv)).rejects.toMatchObject({ code: 128 });
+      expect(await exists(marker), 'positive control').toBe(true);
+      await g('merge', '--abort');
+      await fs.unlink(marker);
+
+      const result = await gitRun(repo, argv, hermetic);
+      expect(await exists(marker)).toBe(false);
+      expect(result.code, result.stderr).toBe(128);
     },
   );
 });

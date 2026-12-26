@@ -37,6 +37,12 @@
  * `core.attributesFile=/dev/null` stops a repository pointing git at a file that selects a driver
  * even with that default in place. Neither host image configures a global attributes file.
  *
+ * - `attr.tree=` — ignores a tree named by the repository config while preserving working-tree
+ *   attributes and an explicit `GIT_ATTR_SOURCE`.
+ * - `gpg.format=openpgp` — keeps a repository from selecting its SSH or X.509 signing program.
+ * - `gpg.program=false` — fails signing if `branch.<name>.mergeOptions=-S` requests it despite
+ *   `commit.gpgsign=false`. Haive never signs.
+ *
  * A `filter` or `merge` driver selected by `.gitattributes` or `.git/info/attributes` has no
  * blanket override. Driver names are open-ended, so the config defining them still needs the
  * import checks and the read-only git-data mounts.
@@ -72,6 +78,12 @@ export const GIT_CONFIG_SAFETY_ARGS: readonly string[] = [
   'merge.default=\n',
   '-c',
   'core.attributesFile=/dev/null',
+  '-c',
+  'attr.tree=',
+  '-c',
+  'gpg.format=openpgp',
+  '-c',
+  'gpg.program=false',
   '-c',
   'push.gpgSign=false',
   '-c',
