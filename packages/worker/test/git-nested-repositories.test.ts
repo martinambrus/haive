@@ -360,11 +360,29 @@ describe('rm --cached over a gitlink and other paths', () => {
     git(join(sup, 'sub'), 'add', 'h.txt');
     git(join(sup, 'sub'), 'commit', '-qm', 'h');
   };
+  /** A staged gitlink whose checkout holds a file git does not know. */
+  const stageThenAdd = () => {
+    commitIn('sub');
+    git(sup, 'add', 'sub');
+    write(join(sup, 'sub', 'untracked.txt'), 'u\n');
+  };
+  const stageEmbedded = () => {
+    commitIn('emb');
+    git(sup, 'add', 'emb');
+  };
+  const stageThenEmpty = () => {
+    commitIn('sub');
+    git(sup, 'add', 'sub');
+    rmSync(join(sup, 'sub', '.git'));
+  };
   it.each([
     ['a file staged and then edited', ['sub', 'top.txt'], stageThenEdit, 'top.txt'],
     ['a gitlink staged and then moved', ['sub'], moveStageMove, 'sub'],
+    ['a staged gitlink with an untracked file', ['sub'], stageThenAdd, 'sub'],
+    ['a staged gitlink with its own .git directory', ['emb'], stageEmbedded, 'emb'],
+    ['a staged gitlink whose files lost their .git', ['sub'], stageThenEmpty, 'sub'],
   ])('refuses as plain git does for %s', async (_name, paths, prepare, named) => {
-    build({ emb: false });
+    build({ emb: paths.includes('emb') });
     prepare();
     const oracle = configureNested();
     const args = ['rm', '--cached', '--', ...paths];

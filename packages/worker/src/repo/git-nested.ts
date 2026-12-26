@@ -1,5 +1,10 @@
 import path from 'node:path';
-import { decodeUtf8Strict, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
+import {
+  decodeUtf8Strict,
+  lstatNoFollow,
+  readFileNoFollow,
+  readdirNoFollow,
+} from '@haive/shared/fs-safe';
 import { gitSubcommandIndex } from '@haive/shared/git-args';
 import type { gitRun, GitRunResult } from './git-exec.js';
 import { nestedCheckoutDirty } from './nested-repository.js';
@@ -550,8 +555,11 @@ async function gitlinkChanged(ctx: Context, top: string, entry: IndexEntry): Pro
   const found = await lstatNoFollow(anchor, rel);
   if (!found) return false;
   if (found.kind !== 'directory') return true;
-  if (!(await lstatNoFollow(anchor, `${rel}/.git`))) return false;
-  const options = { untracked: false, run: ctx.run, callerConfig: compareConfig(ctx) };
+  const dotGit = await lstatNoFollow(anchor, `${rel}/.git`);
+  // Without a `.git` any file there counts, and so does a `.git` directory of its own.
+  if (!dotGit) return ((await readdirNoFollow(anchor, rel))?.length ?? 0) > 0;
+  if (dotGit.kind === 'directory') return true;
+  const options = { run: ctx.run, callerConfig: compareConfig(ctx) };
   return (await nestedCheckoutDirty(anchor, rel, entry.sha, options)) !== false;
 }
 
