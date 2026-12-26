@@ -7,6 +7,11 @@
  *  providers list — cannot drift apart, the same reason `step-banners.ts` exists.
  */
 
+import {
+  loginDestinations,
+  providerKeyDestinations,
+  sendsSecretElsewhere,
+} from '@haive/shared/schemas';
 import type { CliAuthMode, CliAuthStatus, CliProvider, CliProviderName } from '@/lib/api-client';
 
 export type UsageReconnectFix = 'usage-oauth' | 'cli-login' | 'api-token';
@@ -42,7 +47,14 @@ const LOGIN_RECOVERABLE: readonly CliAuthStatus[] = [
 type LoginRow = Pick<
   CliProvider,
   'id' | 'userId' | 'name' | 'authMode' | 'isolateAuth' | 'authStatus' | 'authLastCheckedAt'
->;
+> &
+  Partial<Pick<CliProvider, 'envVars'>>;
+
+/** Whether a login that works for `other` was made for where `row` connects. */
+function loginReaches(other: LoginRow, row: LoginRow): boolean {
+  const reached = loginDestinations(row.name, providerKeyDestinations(row.name, other.envVars));
+  return !sendsSecretElsewhere(reached, providerKeyDestinations(row.name, row.envVars));
+}
 
 function checkedAt(row: LoginRow): number {
   const at = row.authLastCheckedAt ? Date.parse(row.authLastCheckedAt) : Number.NaN;
@@ -50,9 +62,9 @@ function checkedAt(row: LoginRow): number {
 }
 
 /** CLIs whose subscription login is a token stored on each row, not a file in the auth volume
- *  that rows share. A login writes the token to every row that shares the login (same user,
- *  CLI and auth mode, not isolated) and a sign-out deletes it from every such row, so those
- *  rows agree; each run still reads the token of its own row. A row's own stored status is
+ *  that rows share. A login writes the token to the rows sharing the login (same user, CLI and
+ *  auth mode, not isolated) that connect where it was made for, and a sign-out deletes it from
+ *  every such row; each run reads the token of its own row. A row's own stored status is
  *  therefore the word to read: nothing is borrowed from a sibling. */
 const ROW_LOGIN_PROVIDERS: readonly CliProviderName[] = ['claude-code'];
 
@@ -62,8 +74,9 @@ const ROW_LOGIN_PROVIDERS: readonly CliProviderName[] = ['claude-code'];
  *  one volume per user, CLI and auth mode. A sign-out resets every one of them, but a login
  *  or a Test writes only the row it ran on, so after logging in through one row its siblings
  *  still say `unknown` about a login that works. A sibling that checked ok after this row
- *  was last written is the newer word on that shared login. An isolated row, and a row of a
- *  CLI that keeps its login on the row, speaks for itself. */
+ *  was last written is the newer word on that shared login, if the sibling connects where this
+ *  row does. An isolated row, and a row of a CLI that keeps its login on the row, speaks for
+ *  itself. */
 export function storedLoginStatus(row: LoginRow, rows: readonly LoginRow[]): CliAuthStatus {
   if (row.isolateAuth || ROW_LOGIN_PROVIDERS.includes(row.name)) return row.authStatus;
   const own = checkedAt(row);
@@ -75,7 +88,8 @@ export function storedLoginStatus(row: LoginRow, rows: readonly LoginRow[]): Cli
       other.name === row.name &&
       other.authMode === row.authMode &&
       other.authStatus === 'ok' &&
-      checkedAt(other) > own,
+      checkedAt(other) > own &&
+      loginReaches(other, row),
   );
   return newerOk ? 'ok' : row.authStatus;
 }

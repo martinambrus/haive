@@ -72,6 +72,33 @@ by terminal-summary cleanup (see [Worker restarts](worker-restarts.md)). A Retry
 sync keeps the copies. A task whose row is gone has no ledger to sync; its copies are removed.
 Ambiguous task-id slugs are retained rather than choosing one task's credentials.
 
+**A file login goes only where it was made for.** codex, amp, antigravity and grok keep a
+subscription login in their auth volume, and the CLI sends it wherever the row's variables point. A
+login volume therefore carries a Docker-owned `haive.login-destinations` label: where the row it was
+made through connects, plus the vendor that issued it, except for amp, which signs in at `AMP_URL` so
+that its login reaches that server only (`loginDestinations`, `sandbox/login-destinations.ts`). A volume
+with no label, made before this, counts as the vendor's only, so a row with a custom address logs in
+once more. A row connecting anywhere else may not use it: a run, a provider Test and a terminal refuse
+and ask for a new login. An `api_key` row is not refused: a volume holding a login made for elsewhere
+is left out of its run, Test and terminal, which get an empty directory in its place and run on the
+row's key alone (`withholdsLogin`). A volume holding only settings is still mounted. A provider Test
+and a terminal may wait for an image after that check, so once their container exists, and so holds the
+volume, they read the label again and start nothing with a volume replaced meanwhile (`watchLogin`).
+Logging in through a subscription row whose addresses differ from the label first removes the volume
+and makes a labelled one, and is refused while something still mounts it. A task copy of a login carries
+its source's label, in `api_key` mode too, so a token the CLI rotates can go back. It is recreated
+for a row it does not cover, never reused while Docker holds it (`cli_auth_busy`), and never synced back
+into a volume whose label reaches further than its own. Before it is recreated its login is synced back
+to the volume it came from, so a token the CLI rotated is not lost: `cli_auth_busy` while that volume is
+locked, and on any other failure a bounded number of retries (`cli_auth_probe_unknown`) before the run
+fails with the copy kept. A Grok copy is kept as the scope's recovery copy instead. Every row of one CLI
+shares a task's copy, and a run mounts it only after preparation, so a run handed a copy holds it: a row
+connecting elsewhere waits (`cli_auth_busy`) until that run ends. A copy is made under the login
+volume's auth lock, from the source as it is once the lock is held, so no login replaces the source
+between the label read and the copy; while a login or sign-out holds it, preparation waits 30 s and
+then is retried (`cli_auth_busy`). To undo, revert and restart the worker; older code ignores the
+label.
+
 Every newly prepared task auth volume has a Docker-owned `haive.auth-source` label recording
 version 1, its source user-volume name, auth mode and isolation; a copy with no source records
 `none`. The sandbox cannot alter that label. Every sync-back path, including mid-task harvest,

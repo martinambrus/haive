@@ -4,6 +4,7 @@ import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { schema, tryCliAuthLock, type Database } from '@haive/database';
 import {
   isEmptyEnvelope,
+  isEndpointEnvName,
   lockLoginSet,
   providerKeyDestinations,
   secretsService,
@@ -11,6 +12,44 @@ import {
   upsertProviderSecret,
 } from '@haive/shared';
 import { insertAuditEvent, logAuditEvent, type AuditEvent } from './audit.js';
+
+type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
+type SetMember = { id: string; envVars?: Record<string, string> | null };
+
+const claudeDestinations = (env: Record<string, string> | null | undefined) =>
+  providerKeyDestinations('claude-code', env);
+
+/** Rows that keep an endpoint variable as a secret, stored before that was refused: where they send
+ * cannot be read from their env, so no token is copied to or from them. */
+async function rowsWithEndpointSecrets(tx: Transaction, ids: string[]): Promise<Set<string>> {
+  const stored = await tx.query.cliProviderSecrets.findMany({
+    where: inArray(schema.cliProviderSecrets.providerId, ids),
+    columns: { providerId: true, secretName: true },
+  });
+  return new Set(stored.filter((s) => isEndpointEnvName(s.secretName)).map((s) => s.providerId));
+}
+
+/** The rows of a set that a token entered on `viaId` is written to: that row, and each other one
+ * that sends nowhere the token was not entered for, which is where `viaId` sends (`viaEnv`) and
+ * `alsoFor`. */
+async function tokenRecipients(
+  tx: Transaction,
+  members: SetMember[],
+  viaId: string,
+  viaEnv: Record<string, string> | null | undefined,
+  alsoFor: string[] = [],
+): Promise<SetMember[]> {
+  const unknown = await rowsWithEndpointSecrets(
+    tx,
+    members.map((m) => m.id),
+  );
+  const enteredFor = [...alsoFor, ...(unknown.has(viaId) ? [] : claudeDestinations(viaEnv))];
+  return members.filter(
+    (m) =>
+      m.id === viaId ||
+      (!unknown.has(m.id) && !sendsSecretElsewhere(enteredFor, claudeDestinations(m.envVars))),
+  );
+}
 
 /** Keep the captured credential, legacy-env cleanup and security trail together. */
 export async function saveCliLoginSecret(
@@ -65,8 +104,17 @@ export async function saveCliLoginSecret(
     // also keeps the legacy cleanup from replacing environment edits made after its read.
     const members = await lockLoginSet(tx, clicked);
     await assertActive();
-    if (!members.some((m) => m.id === providerId)) throw new Error('Provider not found');
-    for (const member of members) {
+    const via = members.find((m) => m.id === providerId);
+    if (!via) throw new Error('Provider not found');
+    // Anthropic mints this token, so a row that sends there may hold it too.
+    const receivers = await tokenRecipients(
+      tx,
+      members,
+      providerId,
+      via.envVars,
+      claudeDestinations({}),
+    );
+    for (const member of receivers) {
       const event: AuditEvent = {
         actorUserId: userId,
         action: 'cli_provider.secret.set',
@@ -98,10 +146,19 @@ export async function saveCliLoginSecret(
           .where(eq(schema.cliProviders.id, member.id));
       }
     }
+    // One new generation for the whole set supersedes a sign-out queued through any row.
+    await tx
+      .update(schema.cliProviders)
+      .set({ authGeneration: randomUUID() })
+      .where(
+        inArray(
+          schema.cliProviders.id,
+          members.map((m) => m.id),
+        ),
+      );
     await tx
       .update(schema.cliProviders)
       .set({
-        authGeneration: randomUUID(),
         authStatus: 'ok',
         authMessage: 'authenticated',
         // Always advance the check stamp, even when it already sits ahead of the clock.
@@ -111,7 +168,7 @@ export async function saveCliLoginSecret(
       .where(
         inArray(
           schema.cliProviders.id,
-          members.map((m) => m.id),
+          receivers.map((m) => m.id),
         ),
       );
     // A close while a write was awaiting rolls back every row's token, health and audit together.
@@ -123,14 +180,17 @@ export async function saveCliLoginSecret(
 export const isSetLoginSecret = (providerName: string, secretName: string): boolean =>
   providerName === 'claude-code' && secretName === 'CLAUDE_CODE_OAUTH_TOKEN';
 
-/** Copies the token to the other rows of `members`, which the caller locked with `lockLoginSet` before
- * writing anything for the request; the caller writes the clicked row's own secret after that lock. */
+/** Copies the token to the other rows of `members` that send only where the row it was typed on does,
+ * which the caller locked with `lockLoginSet` before writing anything for the request; the caller
+ * writes the clicked row's own secret after that lock. `viaEnv` is that row's env as this request
+ * saves it, where it differs from what `members` read. */
 export async function writeLoginTokenToSet(
-  tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+  tx: Transaction,
   opts: {
     userId: string;
     viaId: string;
-    members: { id: string }[];
+    members: SetMember[];
+    viaEnv?: Record<string, string> | null;
     source: 'manual' | 'environment';
     value: string;
     masterKek: string;
@@ -139,9 +199,11 @@ export async function writeLoginTokenToSet(
 ): Promise<AuditEvent[]> {
   const { userId, viaId, members, source, value, masterKek, assertHeld } = opts;
   if (!value.trim()) throw new Error('CLAUDE_CODE_OAUTH_TOKEN needs a non-blank value');
-  if (!members.some((m) => m.id === viaId)) throw new Error('Provider not found');
+  const via = members.find((m) => m.id === viaId);
+  if (!via) throw new Error('Provider not found');
+  const viaEnv = opts.viaEnv === undefined ? via.envVars : opts.viaEnv;
   const events: AuditEvent[] = [];
-  for (const member of members) {
+  for (const member of await tokenRecipients(tx, members, viaId, viaEnv)) {
     if (member.id === viaId) continue;
     const event: AuditEvent = {
       actorUserId: userId,
@@ -182,7 +244,7 @@ export async function writeLoginTokenToSet(
 
 /** Removes the token from every row of the set; never touches generation or status. */
 export async function deleteLoginTokenFromSet(
-  tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+  tx: Transaction,
   via: CliAuthProvider,
 ): Promise<{ deletedIds: string[]; setSize: number }> {
   const members = await lockLoginSet(tx, via);
@@ -199,36 +261,18 @@ export async function deleteLoginTokenFromSet(
   return { deletedIds: deleted.map((d) => d.providerId), setSize: members.length };
 }
 
-/** Whether a joiner sends the set's token nowhere a member holding it does not already send it. */
-function sendsOnlyWhereHeld(
-  joinerEnv: Record<string, string> | null | undefined,
-  candidates: { providerId: string; encryptedValue: string }[],
-  members: { id: string; envVars?: Record<string, string> | null }[],
-): boolean {
-  const vendor = providerKeyDestinations('claude-code', {});
-  const wanted = providerKeyDestinations('claude-code', joinerEnv);
-  if (!sendsSecretElsewhere(vendor, wanted)) return true;
-  const held = new Set(
-    candidates.filter((c) => !isEmptyEnvelope(c.encryptedValue)).map((c) => c.providerId),
-  );
-  const reached = members
-    .filter((member) => held.has(member.id))
-    .flatMap((member) => providerKeyDestinations('claude-code', member.envVars));
-  return !sendsSecretElsewhere([...vendor, ...reached], wanted);
-}
-
 /** Gives a row that joined a set the login of the set: the token and credential state of the member
- * that holds the newest token. The caller locked `members` (the joiner included) with `lockLoginSet`
- * before writing anything for the request. Nothing is written when no other member holds a token,
- * or when `joinerEnv` sends it somewhere none of them does. `row` is the joiner as it stands after
- * the seed, and absent when nothing was seeded. */
+ * that holds the newest token among those that send it everywhere `joinerEnv` does. The caller locked
+ * `members` (the joiner included) with `lockLoginSet` before writing anything for the request.
+ * Nothing is written when no such member holds a token. `row` is the joiner as it stands after the
+ * seed, and absent when nothing was seeded. */
 export async function seedJoinerFromSet(
-  tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+  tx: Transaction,
   opts: {
     userId: string;
     joinerId: string;
     joinerEnv?: Record<string, string> | null;
-    members: { id: string; envVars?: Record<string, string> | null }[];
+    members: SetMember[];
     assertHeld: () => Promise<void>;
   },
 ): Promise<{ events: AuditEvent[]; row?: typeof schema.cliProviders.$inferSelect }> {
@@ -259,8 +303,22 @@ export async function seedJoinerFromSet(
       ),
     )
     .orderBy(desc(schema.cliProviderSecrets.updatedAt), asc(schema.cliProviderSecrets.providerId));
-  const source = candidates.find((candidate) => !isEmptyEnvelope(candidate.encryptedValue));
-  if (!source || !sendsOnlyWhereHeld(joinerEnv, candidates, members)) return { events: [] };
+  const unknown = await rowsWithEndpointSecrets(
+    tx,
+    members.map((m) => m.id),
+  );
+  if (unknown.has(joinerId)) return { events: [] };
+  const wanted = claudeDestinations(joinerEnv);
+  const source = candidates.find(
+    (candidate) =>
+      !isEmptyEnvelope(candidate.encryptedValue) &&
+      !unknown.has(candidate.providerId) &&
+      !sendsSecretElsewhere(
+        claudeDestinations(members.find((m) => m.id === candidate.providerId)?.envVars),
+        wanted,
+      ),
+  );
+  if (!source) return { events: [] };
   const event: AuditEvent = {
     actorUserId: userId,
     action: 'cli_provider.secret.set',

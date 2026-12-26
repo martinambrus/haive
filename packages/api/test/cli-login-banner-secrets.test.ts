@@ -193,6 +193,7 @@ beforeEach(() => {
           envVars: {},
         })),
       },
+      cliProviderSecrets: { findMany: async () => [] },
     },
     update: () => ({
       set: (values: Record<string, unknown>) => ({

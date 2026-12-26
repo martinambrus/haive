@@ -49,9 +49,9 @@ async function open() {
   });
 }
 const field = (label: string) => screen.getByLabelText(label);
-const baseUrl = (url: string) =>
+const baseUrl = (url: string, name = 'ANTHROPIC_BASE_URL') =>
   fireEvent.change(field('Environment variables'), {
-    target: { value: `ANTHROPIC_BASE_URL=${url}` },
+    target: { value: `${name}=${url}` },
   });
 const secrets = (text: string) => fireEvent.change(field('Secrets'), { target: { value: text } });
 const env = (text: string) =>
@@ -108,12 +108,64 @@ it('keeps a removed key when the move is refused', async () => {
   expect(h.delete).not.toHaveBeenCalled();
 });
 
+it('deletes an endpoint stored as a secret after the keys, which the api requires', async () => {
+  h.get.mockResolvedValue({
+    secrets: [{ secretName: 'ANTHROPIC_BASE_URL' }, { secretName: 'ANTHROPIC_AUTH_TOKEN' }],
+  });
+  await open();
+  secrets('');
+  await save();
+  expect(h.delete.mock.calls.map(([path]) => path)).toEqual([
+    '/cli-providers/provider/secrets/ANTHROPIC_AUTH_TOKEN',
+    '/cli-providers/provider/secrets/ANTHROPIC_BASE_URL',
+  ]);
+});
+
+it('says a stored file login must be made again once the address moves elsewhere', async () => {
+  const relogin = /stored login is not sent to a new address/;
+  await act(async () => {
+    render(
+      <CliProviderForm
+        mode="edit"
+        metadata={{ ...metadata, name: 'codex' } as CliProviderCatalogEntry}
+        provider={{ ...provider, name: 'codex', authMode: 'subscription', envVars: {} }}
+      />,
+    );
+  });
+  expect(screen.queryByText(relogin)).toBeNull();
+  baseUrl('https://gateway.test', 'OPENAI_BASE_URL');
+  expect(screen.getByText(relogin)).toBeTruthy();
+  baseUrl('https://api.openai.com/v1', 'OPENAI_BASE_URL');
+  expect(screen.queryByText(relogin)).toBeNull();
+});
+
+it('says an amp login made through AMP_URL must be made again for ampcode.com', async () => {
+  await act(async () => {
+    render(
+      <CliProviderForm
+        mode="edit"
+        metadata={{ ...metadata, name: 'amp' } as CliProviderCatalogEntry}
+        provider={{
+          ...provider,
+          name: 'amp',
+          authMode: 'subscription',
+          envVars: { AMP_URL: 'https://gateway.test' },
+        }}
+      />,
+    );
+  });
+  baseUrl('https://ampcode.com', 'AMP_URL');
+  expect(screen.getByText(/stored login is not sent to a new address/)).toBeTruthy();
+});
+
 it('says that a Claude login token is shared, typed again or removed', async () => {
   const shared = /login token is shared/;
   h.get.mockResolvedValue({ secrets: [{ secretName: 'CLAUDE_CODE_OAUTH_TOKEN' }] });
   await open();
   baseUrl('https://new.example');
   expect(screen.getByText(shared)).toBeTruthy();
+  // The token is written only to the providers that connect where this one does.
+  expect(screen.getByText(/connects to the same address/)).toBeTruthy();
   secrets(`CLAUDE_CODE_OAUTH_TOKEN=${randomBytes(8).toString('hex')}`);
   expect(screen.getByText(shared)).toBeTruthy();
   secrets('');

@@ -604,7 +604,7 @@ export async function runUsagePollTick(db: Database): Promise<void> {
   const targets: ProviderRow[] = [];
   const setReps = new Map<string, ProviderRow>();
   for (const p of providers) {
-    if (!hasUsageWindow(p.name, p.authMode)) continue;
+    if (!hasUsageWindow(p.name, p.authMode, p.envVars)) continue;
     if (USAGE_PROVIDERS[p.name]?.token.kind !== 'oauthRefresh') {
       targets.push(p);
       continue;
@@ -726,6 +726,7 @@ export async function checkProviderRecovery(db: Database): Promise<void> {
       autoResumeCount: schema.tasks.allowanceAutoResumeCount,
       providerName: schema.cliProviders.name,
       providerAuthMode: schema.cliProviders.authMode,
+      providerEnvVars: schema.cliProviders.envVars,
     })
     .from(schema.tasks)
     .leftJoin(
@@ -772,7 +773,11 @@ export async function checkProviderRecovery(db: Database): Promise<void> {
           since: task.since,
           now,
           snapshot: snap ? { status: snap.status, fetchedAt: snap.fetchedAt } : null,
-          hasUsageWindow: hasUsageWindow(task.providerName, task.providerAuthMode),
+          hasUsageWindow: hasUsageWindow(
+            task.providerName,
+            task.providerAuthMode,
+            task.providerEnvVars,
+          ),
         });
         if (!verdict.back) {
           if (verdict.giveUp) {

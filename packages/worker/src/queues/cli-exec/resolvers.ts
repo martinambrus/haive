@@ -84,6 +84,11 @@ import {
   userAuthVolumeExists,
   writeMcpFileIntoTaskVolume,
 } from '../../sandbox/task-auth-volume.js';
+import {
+  keepsVolumeLogin,
+  loginRefusal,
+  rowLoginDestinations,
+} from '../../sandbox/login-destinations.js';
 import { getDb } from '../../db.js';
 import { getTaskQueue, REDRIVE_RETRY_DELAYS_MS, retrying } from '../task-queue.js';
 import { CliLoginRequiredError, log } from './_shared.js';
@@ -1088,6 +1093,9 @@ export async function resolveAuthMounts(
       providerName,
       authMode: provider.authMode,
       isolateAuth: provider.isolateAuth,
+      ...(keepsVolumeLogin(providerName)
+        ? { destinations: await rowLoginDestinations(db, provider) }
+        : {}),
     },
     taskId,
     undefined,
@@ -1125,8 +1133,9 @@ export async function resolveAuthMounts(
 
 /**
  * Block CLI execution when a subscription-mode provider has no populated user
- * auth volume. Since the host `~/.<cli>` is no longer mounted into sandboxes,
- * an absent user volume means no credentials — the CLI would silently 401.
+ * auth volume, or the login stored there was not made for where it now connects.
+ * Since the host `~/.<cli>` is no longer mounted into sandboxes, an absent user
+ * volume means no credentials — the CLI would silently 401.
  *
  * When blocking, also flip a stale `auth_status=ok` row to `unknown` so the UI
  * prompts the user to run the Haive CLI login flow instead of silently failing
@@ -1142,21 +1151,24 @@ async function assertUserAuthReady(db: Database, provider: CliProviderRecord): P
     authMode: provider.authMode,
     isolateAuth: provider.isolateAuth,
   });
-  if (hasVolume) return;
+  const refusal = hasVolume ? await loginRefusal(db, provider) : null;
+  if (hasVolume && !refusal) return;
 
   if (provider.authStatus === 'ok') {
     await db
       .update(schema.cliProviders)
       .set({
-        authStatus: 'unknown',
-        authMessage: 'User auth volume missing — log in to this CLI from the Haive providers page.',
+        authStatus: refusal ? 'auth_expired' : 'unknown',
+        authMessage:
+          refusal ?? 'User auth volume missing — log in to this CLI from the Haive providers page.',
         authLastCheckedAt: new Date(),
       })
       .where(eq(schema.cliProviders.id, provider.id));
   }
 
   throw new CliLoginRequiredError(
-    `${provider.name}: not logged in — click "Log in to ${provider.name}" to populate the auth volume and retry.`,
+    refusal ??
+      `${provider.name}: not logged in — click "Log in to ${provider.name}" to populate the auth volume and retry.`,
     {
       type: 'cli_login_required',
       providerId: provider.id,

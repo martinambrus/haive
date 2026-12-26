@@ -11,7 +11,11 @@ import {
   splitSecretLikeEnv,
   type RefreshCliVersionsJobResult,
 } from '@haive/shared/constants';
-import { providerKeyDestinations, sendsSecretElsewhere } from '@haive/shared/schemas';
+import {
+  loginDestinations,
+  providerKeyDestinations,
+  sendsSecretElsewhere,
+} from '@haive/shared/schemas';
 import {
   api,
   CLI_DEFAULT_EGRESS_DOMAINS,
@@ -41,6 +45,7 @@ import { Button, FormError, Input, Label } from '@/components/ui';
 import { LatestRefresh } from '@/components/latest-refresh';
 import { RefreshFailures } from '@/components/refresh-failures';
 import { runCatalogVersionRefresh, type QueuedJobPhase } from '@/lib/cli-jobs';
+import { CLI_LOGIN_PROVIDERS } from '@/lib/usage-reconnect';
 import { OllamaModelDownload } from '@/components/ollama-model-download';
 import { OpenRouterModelPicker } from '@/components/openrouter-model-picker';
 import { Dialog } from '@/components/dialog';
@@ -511,7 +516,19 @@ export function CliProviderForm({
   };
   const movesKey = movesDestination(state);
   const movesStoredKey = movesKey && keptSecrets(state).length > 0;
-  // A token typed here is written to every Claude provider that shares this one's login.
+  // A login kept in a file is used only where it was made for, and at its vendor.
+  const movesStoredLogin =
+    movesKey &&
+    !!provider &&
+    provider.name !== 'claude-code' &&
+    CLI_LOGIN_PROVIDERS.includes(provider.name) &&
+    state.authMode === 'subscription' &&
+    sendsSecretElsewhere(
+      loginDestinations(provider.name, []),
+      destinationsOf(provider.name, state.envVarsText),
+    );
+  // A token typed here is written to the Claude providers that share this one's login and connect
+  // where it does.
   const movesSharedToken =
     movesKey &&
     provider?.name === 'claude-code' &&
@@ -870,7 +887,12 @@ export function CliProviderForm({
     Object.assign(written, Object.fromEntries(sent));
     cleared.forEach(forget);
 
-    for (const name of removed) {
+    // An endpoint stored as a secret goes last: the api refuses deleting it while a key would follow
+    // it, so removing both lines works in one save.
+    const endpointsLast = [...removed].sort(
+      (a, b) => Number(isEndpointEnvName(a)) - Number(isEndpointEnvName(b)),
+    );
+    for (const name of endpointsLast) {
       if (cleared.includes(name) || held(name)) continue;
       await api.delete(`/cli-providers/${providerId}/secrets/${encodeURIComponent(name)}`);
       forget(name);
@@ -1692,10 +1714,16 @@ export function CliProviderForm({
             body="This change sends the stored key to a new address: enter it again or clear it (remove its line)."
           />
         )}
+        {movesStoredLogin && (
+          <InlineMarkdown
+            className="text-xs text-amber-300"
+            body="The stored login is not sent to a new address: log in again after saving."
+          />
+        )}
         {movesSharedToken && (
           <InlineMarkdown
             className="text-xs text-amber-300"
-            body="The Claude login token is shared: a token typed here changes it on every Claude provider that shares this login. Removing its line clears it only on this one."
+            body="The Claude login token is shared: a token typed here changes it on every Claude provider that shares this login and connects to the same address. Removing its line clears it only on this one."
           />
         )}
         <p className="mt-1 text-xs text-neutral-500">

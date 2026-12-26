@@ -126,8 +126,14 @@ describe('storedLoginStatus', () => {
     id: string,
     authStatus: 'ok' | 'unknown' | 'auth_expired',
     authLastCheckedAt: string | null,
-    extra: { isolateAuth?: boolean; name?: 'codex' | 'claude-code'; userId?: string } = {},
+    extra: {
+      isolateAuth?: boolean;
+      name?: 'codex' | 'claude-code' | 'amp';
+      userId?: string;
+      envVars?: Record<string, string>;
+    } = {},
   ) => ({
+    envVars: extra.envVars ?? {},
     id,
     userId: extra.userId ?? 'u',
     name: extra.name ?? ('codex' as const),
@@ -153,7 +159,24 @@ describe('storedLoginStatus', () => {
     const rows = [row('a', 'ok', signedOutAt), row('b', 'auth_expired', loggedInAt)];
     expect(storedLoginStatus(rows[1]!, rows)).toBe('auth_expired');
   });
-  it("does not borrow a sibling's ok for a claude-code row: a login writes every row that shares it", () => {
+  it("borrows a sibling's ok only for a row that connects nowhere else", () => {
+    const gateway = { envVars: { OPENAI_BASE_URL: 'https://gateway.test/v1' } };
+    const vendor = row('a', 'ok', loggedInAt);
+    const elsewhere = row('b', 'unknown', signedOutAt, gateway);
+    expect(storedLoginStatus(elsewhere, [vendor])).toBe('unknown');
+    // A login made through the gateway row was made for it and for the vendor that issued it.
+    expect(storedLoginStatus(elsewhere, [row('c', 'ok', loggedInAt, gateway)])).toBe('ok');
+    const unchecked = row('d', 'unknown', signedOutAt);
+    expect(storedLoginStatus(unchecked, [row('c', 'ok', loggedInAt, gateway)])).toBe('ok');
+  });
+  it('does not borrow the ok of an amp login made through AMP_URL for ampcode.com', () => {
+    const gateway = { name: 'amp' as const, envVars: { AMP_URL: 'https://gateway.test' } };
+    const vendor = row('b', 'unknown', signedOutAt, { name: 'amp' });
+    expect(storedLoginStatus(vendor, [row('a', 'ok', loggedInAt, gateway)])).toBe('unknown');
+    const elsewhere = row('c', 'unknown', signedOutAt, gateway);
+    expect(storedLoginStatus(elsewhere, [row('a', 'ok', loggedInAt, gateway)])).toBe('ok');
+  });
+  it("does not borrow a sibling's ok for a claude-code row: each row reads its own token", () => {
     const rows = [
       row('a', 'ok', loggedInAt, { name: 'claude-code' }),
       row('b', 'unknown', signedOutAt, { name: 'claude-code' }),

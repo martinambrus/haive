@@ -2,8 +2,35 @@
 // (where the project's <name>.ddev.site URL resolves). Prints a JSON report of
 // console/network errors. Invoked by 08a-browser-verify via `node
 // /opt/browser-check.js <url>`. puppeteer-core + chromium are baked into the
-// runner image; --ignore-certificate-errors covers DDEV's local mkcert TLS.
+// runner image. Certificates are checked, DDEV's mkcert CA trusted.
+const { execFileSync } = require('child_process');
+const fs = require('fs');
+const path = require('path');
 const puppeteer = require('puppeteer-core');
+
+// Chromium reads trust from the user's NSS database, which `mkcert -install` does not create, so
+// the CA is imported here, as start-browser-desktop.sh does. A container without mkcert has no CA
+// to add; a certificate Chromium refuses shows in the report.
+function trustMkcert() {
+  let caroot;
+  try {
+    caroot = execFileSync('mkcert', ['-CAROOT'], { encoding: 'utf8' }).trim();
+  } catch {
+    return;
+  }
+  try {
+    const db = path.join(process.env.HOME, '.pki', 'nssdb');
+    fs.mkdirSync(db, { recursive: true });
+    if (!fs.existsSync(path.join(db, 'cert9.db'))) {
+      execFileSync('certutil', ['-d', `sql:${db}`, '-N', '--empty-password']);
+    }
+    const ca = path.join(caroot, 'rootCA.pem');
+    const trust = ['-A', '-t', 'C,,', '-n', 'haive-mkcert', '-i', ca];
+    execFileSync('certutil', ['-d', `sql:${db}`, ...trust]);
+  } catch (err) {
+    console.error('mkcert CA not trusted: ' + err.message);
+  }
+}
 
 async function run() {
   const url = process.argv[2];
@@ -12,6 +39,7 @@ async function run() {
     process.exit(1);
   }
 
+  trustMkcert();
   const browser = await puppeteer.launch({
     executablePath: process.env.CHROME_PATH || '/usr/bin/chromium',
     headless: true,
@@ -19,7 +47,8 @@ async function run() {
       '--no-sandbox',
       '--disable-gpu',
       '--disable-dev-shm-usage',
-      '--ignore-certificate-errors',
+      // localhost aside, a bad certificate is refused.
+      '--allow-insecure-localhost',
     ],
   });
 

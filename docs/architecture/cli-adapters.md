@@ -118,20 +118,56 @@ lines in `clearSecrets`, which deletes this row's copies only, in the same trans
 save changes no key. Every write of a row's secrets holds the row lock (`FOR UPDATE`) that check
 holds, and a `POST` of a key is refused 409 if the row moved after the request read it. An endpoint
 variable is never stored as a secret (400 `cli_provider_endpoint_secret`): secrets are merged over
-env vars, so it would move the key unseen, and `splitSecretLikeEnv` leaves one in `envVars` even
-when its name looks secret. A row that joins a Claude login set by create, clone or settings save
-takes the set's token only if it sends nowhere a member holding it does not already send it
-(`seedJoinerFromSet`), and never when that save clears the row's token. The zai usage poll asks the
-first of `Z_AI_API_URL` and `ANTHROPIC_BASE_URL` that names an http(s) host, else the vendor's, and
-is skipped when that is not one of the row's destinations: a blank or malformed value never falls
-back to api.z.ai.
+env vars, so it would move the key unseen, and `splitSecretLikeEnv` leaves one in `envVars` even when
+its name looks secret. One that an older version stored that way can only be deleted. The delete is
+refused `cli_provider_secret_origin` while it moves where the stored keys are sent, or cannot be read;
+the form deletes it after the keys.
 
-Not covered: a token typed or signed in on one member of a shared login set still reaches every
-member (the form says so), a subscription login kept in an auth volume follows the row's base URL
-with no key to type again, an endpoint stored as a secret before it was refused can be deleted,
-which moves the other keys unchecked, a key posted after a save moved the row is taken as entered
-for the new address, a login that finishes while such a save is in flight can be replaced or
-cleared by it, and `cliArgs`, a wrapper or a proxy variable can still redirect a run.
+The shared Claude login token is written only to the set members that send nowhere it was not entered
+for (`tokenRecipients`). A typed token was entered for the row it was typed on. A login token is
+minted by Anthropic, so a login is written to the rows that send there too. The row itself always
+takes it, and every member still takes a new `authGeneration`. A row that joins a set by create,
+clone or settings save takes the newest token among the members that send everywhere it does
+(`seedJoinerFromSet`), and never when that save clears the row's token. A row that keeps an endpoint
+variable as a secret neither gives nor takes a token, because its destinations cannot be read. A token
+that an earlier version already copied to a row that sends elsewhere stays stored but is not sent:
+`resolveProviderSecrets` follows the audit of a row connecting past the vendor back to the row its
+token was entered on, drops the token unless each row on that path still exists and connects where
+this one does, and marks the row `auth_expired` until a login or a typed token on it. A token an older
+release left in plain env reaches a CLI through `resolveProviderSecrets` only (`providerPlainEnv`
+leaves it out), so the same rule covers it. A row on that
+path is judged by its settings now, so one that saved an endpoint change since its token was written
+there (since the copy, where no write is on record) drops the copy too: the audit keeps no old
+address. A copy with no audit event (a clone from before clones were audited) is kept. The zai usage
+poll asks the first of `Z_AI_API_URL` and `ANTHROPIC_BASE_URL` that names an http(s) host, else the
+vendor's, and is skipped when that is not one of the row's destinations: a blank or malformed value
+never falls back to api.z.ai.
+
+A subscription login that codex, amp, antigravity or grok keeps in an auth volume follows the same
+rule through a label on the volume ([Sandbox](sandbox.md), "A file login goes only where it was made
+for"). The form says to log in again when a save moves the address past where the login can go.
+
+codex reads neither `OPENAI_BASE_URL` nor the `OPENAI_API_KEY` Haive sets, so an `api_key` row with
+a base URL is routed by `-c` overrides to a model provider of its own (`codexGatewayUrl`,
+`cli-adapters/codex.ts`): `model_provider="haive_gateway"`, the row's `base_url` and
+`env_key="OPENAI_API_KEY"`. MEASURED on 0.149.1 and 0.180.0 against a local gateway with no network:
+the key alone reaches it through `codex exec`, the app-server and its exec fallback, never a stored
+ChatGPT login, and a run with no key refuses. `CODEX_API_KEY` with `openai_base_url` is not used:
+the app-server ignores `CODEX_API_KEY` and sends a stored ChatGPT login to the gateway. A row whose
+`cliArgs` set `model_provider` keeps its own. The row's Test sends one request through the same argv
+(`codex login status` reads no env key), and it has no usage window. Not routed: codex run by hand in
+the web terminal, a base URL that an older version stored as a secret, and a key row with no base
+URL, which still runs on a stored ChatGPT login if there is one.
+
+Not covered: a key posted after a save moved the row is taken as entered for the new address, and a
+login that finishes while such a save is in flight can be replaced or cleared by it.
+
+Launch settings are the owner's, by decision (T943): proxy, CA and TLS variables, `cliArgs`, a
+wrapper and an executable path can redirect a run, and none of them counts as a destination. Only
+the endpoint variables do (`isEndpointEnvName`). Whoever can edit a row can already read its keys in
+the web terminal, whose shell gets the provider's decrypted secrets (`buildShellEnv`), so
+requiring the keys again on every argument edit would add friction without closing anything, and
+reading proxy or exec variables as destinations would break a corporate proxy on save.
 
 ## Auto-compact window per provider
 
@@ -390,10 +426,11 @@ per arm says so.
 
 Usage-window eligibility is one browser-safe shared predicate, `hasUsageWindow`
 (`@haive/shared/usage-window`), used by poll target selection, outage probe expectations,
-rate-limit watch arming and snapshot display. API-key Claude rows use the existing five-minute
-server-error cool-off without waiting for a snapshot the poller cannot produce. Subscription
-Claude still requires a post-failure `ok` probe. Rate-limit recovery keeps its
-captured-reset/percentage verdict (above), including a reset captured before an auth-mode change;
+rate-limit watch arming and snapshot display. API-key Claude rows, and codex `api_key` rows with a
+base URL, have no window and use the existing five-minute server-error cool-off without waiting for a
+snapshot the poller cannot produce. Subscription Claude still requires a post-failure `ok` probe.
+Rate-limit recovery keeps its captured-reset/percentage verdict (above), including a reset captured
+before an auth-mode change;
 there is no rate-limit cool-off fallback. Provider enablement and credential presence remain
 separate from this capability check.
 

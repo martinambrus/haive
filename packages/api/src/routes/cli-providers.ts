@@ -41,6 +41,7 @@ import {
   secretsService,
   setCliProviderSecretRequestSchema,
   splitSecretLikeEnv,
+  envelopeDecrypt,
   isEndpointEnvName,
   providerKeyDestinations,
   sendsSecretElsewhere,
@@ -156,19 +157,15 @@ function assertNoEndpointSecrets(names: string[]): void {
   }
 }
 
-/** Refuses a save that moves where a provider connects while a stored key is not typed again or
- *  cleared. The usage grant does not count (no run receives it), and neither does an endpoint an
- *  older version stored as a secret: it is an address, and no request can type it again. */
-async function assertStoredKeysTyped(
-  tx: Parameters<Parameters<Database['transaction']>[0]>[0],
-  providerId: string,
+/** The stored keys a move would send somewhere new: not typed again, not cleared. The usage grant
+ *  does not count (no run receives it), and neither does an endpoint an older version stored as a
+ *  secret: it is an address, and no request can type it again. */
+function keptKeyNames(
+  stored: (typeof schema.cliProviderSecrets.$inferSelect)[],
   typed: Record<string, string>,
   cleared: readonly string[],
-): Promise<void> {
-  const stored = await tx.query.cliProviderSecrets.findMany({
-    where: eq(schema.cliProviderSecrets.providerId, providerId),
-  });
-  const kept = stored
+): string[] {
+  return stored
     .filter(
       (secret) =>
         secret.secretName !== CLAUDE_USAGE_OAUTH_SECRET &&
@@ -179,10 +176,70 @@ async function assertStoredKeysTyped(
     )
     .map((secret) => secret.secretName)
     .sort();
+}
+
+/** Refuses a save that moves where a provider connects while a stored key is not typed again or
+ *  cleared. */
+async function assertStoredKeysTyped(
+  tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+  providerId: string,
+  typed: Record<string, string>,
+  cleared: readonly string[],
+): Promise<void> {
+  const stored = await tx.query.cliProviderSecrets.findMany({
+    where: eq(schema.cliProviderSecrets.providerId, providerId),
+  });
+  const kept = keptKeyNames(stored, typed, cleared);
   if (kept.length > 0) {
     throw new HttpError(
       400,
       `This change sends the stored key to a new address: enter it again or clear it (${kept.join(', ')})`,
+      'cli_provider_secret_origin',
+    );
+  }
+}
+
+/** Refuses deleting an endpoint an older version stored as a secret while that moves where the
+ *  stored keys are sent: the worker merges secrets over env vars, so they follow it. One that cannot
+ *  be read counts as a move. The caller holds `row` locked. */
+async function assertEndpointDeleteMovesNoKey(
+  tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+  row: Pick<typeof schema.cliProviders.$inferSelect, 'id' | 'name' | 'envVars'>,
+  secretName: string,
+): Promise<void> {
+  const stored = await tx.query.cliProviderSecrets.findMany({
+    where: eq(schema.cliProviderSecrets.providerId, row.id),
+  });
+  const endpoints = stored.filter((secret) => isEndpointEnvName(secret.secretName));
+  // Nothing to delete is answered by the delete itself.
+  if (!endpoints.some((secret) => secret.secretName === secretName)) return;
+  const masterKek = await secretsService.getMasterKek();
+  const before = { ...row.envVars };
+  const after = { ...row.envVars };
+  let unreadable = false;
+  for (const secret of endpoints) {
+    let value: string;
+    try {
+      value = envelopeDecrypt(secret, masterKek);
+    } catch {
+      unreadable = true;
+      continue;
+    }
+    // The worker leaves a blank secret out.
+    if (!value.trim()) continue;
+    before[secret.secretName] = value;
+    if (secret.secretName !== secretName) after[secret.secretName] = value;
+  }
+  const moves = sendsSecretElsewhere(
+    providerKeyDestinations(row.name, before),
+    providerKeyDestinations(row.name, after),
+  );
+  if (!moves && !unreadable) return;
+  const kept = keptKeyNames(stored, {}, []);
+  if (kept.length > 0) {
+    throw new HttpError(
+      400,
+      `Deleting ${secretName} sends the stored key to a new address: delete the key first and enter it again afterwards (${kept.join(', ')})`,
       'cli_provider_secret_origin',
     );
   }
@@ -1153,6 +1210,7 @@ cliProviderRoutes.patch('/:id', async (c) => {
           userId,
           viaId: id,
           members,
+          viaEnv: split ? split.envVars : current.envVars,
           source: body.secrets?.CLAUDE_CODE_OAUTH_TOKEN ? 'manual' : 'environment',
           value: typed.CLAUDE_CODE_OAUTH_TOKEN!,
           masterKek: await secretsService.getMasterKek(),
@@ -1986,7 +2044,11 @@ cliProviderRoutes.delete('/:providerId/secrets/:secretName', async (c) => {
           });
         }
       } else {
-        await lockProviderRow(tx, providerId);
+        const { envVars } = await lockProviderRow(tx, providerId);
+        if (isEndpointEnvName(secretName)) {
+          const locked = { id: providerId, name: provider.name, envVars };
+          await assertEndpointDeleteMovesNoKey(tx, locked, secretName);
+        }
         const result = await tx
           .delete(schema.cliProviderSecrets)
           .where(

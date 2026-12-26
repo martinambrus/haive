@@ -24,6 +24,7 @@ import type { CliProviderRecord } from '../../cli-adapters/types.js';
 import { resolveCliAuthMounts } from '../../sandbox/cli-auth-volume.js';
 import {
   buildAuthProbeCommand,
+  buildGatewayProbeCommand,
   classifyAuthProbeOutput,
   detectAmpCreditsWarning,
   isAuthProbeSupported,
@@ -37,6 +38,7 @@ import { log } from './_shared.js';
 import { createSandboxSpawner } from './exec-core.js';
 import { handleBuildSandboxImageJob } from './handlers.js';
 import { providerPlainEnv } from '../../secrets/provider-secrets.js';
+import { loginRefusal, usableLoginMounts, watchLogin } from '../../sandbox/login-destinations.js';
 
 /** How long a background caller waits for ANOTHER builder to finish the image it needs,
  *  and how often it re-checks. Giving up instantly instead turns a routine rebuild into a
@@ -308,19 +310,11 @@ export async function probeCliPath(
   }
   const startedAt = Date.now();
   const resolvedCommand = resolveProviderExecutable(adapter, provider);
-  let sandboxImage: string | null;
-  try {
-    sandboxImage = await ensureProviderSandboxImage(db, provider);
-  } catch (err) {
-    return {
-      ok: false,
-      error: safeErrorMessage(err),
-      durationMs: Date.now() - startedAt,
-    };
-  }
+  // The auth probe mounts the stored login and sends it where the row connects.
   let authMounts: Awaited<ReturnType<typeof resolveCliAuthMounts>> = [];
-  if (!candidateOnly && isAuthProbeSupported(provider.name)) {
-    authMounts = resolveCliAuthMounts(
+  let replaced: Awaited<ReturnType<typeof watchLogin>>;
+  try {
+    const mounts = resolveCliAuthMounts(
       {
         userId: provider.userId,
         providerId: provider.id,
@@ -330,6 +324,33 @@ export async function probeCliPath(
       },
       { writable: true },
     );
+    // Read before the check: a login can replace a volume until a container holds it.
+    replaced = await watchLogin(db, provider, mounts);
+    const refusal = await loginRefusal(db, provider);
+    if (refusal) {
+      return {
+        ok: false,
+        error: refusal,
+        durationMs: Date.now() - startedAt,
+        authStatus: 'auth_expired',
+        authMessage: refusal,
+      };
+    }
+    if (!candidateOnly && isAuthProbeSupported(provider.name)) {
+      authMounts = await usableLoginMounts(db, provider, mounts);
+    }
+  } catch (err) {
+    return { ok: false, error: safeErrorMessage(err), durationMs: Date.now() - startedAt };
+  }
+  let sandboxImage: string | null;
+  try {
+    sandboxImage = await ensureProviderSandboxImage(db, provider);
+  } catch (err) {
+    return {
+      ok: false,
+      error: safeErrorMessage(err),
+      durationMs: Date.now() - startedAt,
+    };
   }
   const spawner = createSandboxSpawner(
     provider.wrapperContent,
@@ -342,6 +363,9 @@ export async function probeCliPath(
     [],
     authMounts,
   );
+  // Asked as each sandbox is made: the image wait above gave a login time to replace a volume.
+  let loginReplaced: string | null = null;
+  const startRefusal = replaced && (async () => (loginReplaced = await replaced(authMounts)));
   try {
     const versionResult = await spawner(
       {
@@ -349,7 +373,7 @@ export async function probeCliPath(
         args: ['--version'],
         env: providerPlainEnv(provider),
       },
-      { timeoutMs: 15_000 },
+      { timeoutMs: 15_000, startRefusal },
     );
     if (versionResult.exitCode !== 0) {
       const error =
@@ -411,18 +435,30 @@ export async function probeCliPath(
       return { ok: true, detail: versionDetail, durationMs: Date.now() - startedAt };
     }
 
-    const authSpec = buildAuthProbeCommand(provider, resolvedCommand);
+    const gatewayProbe = buildGatewayProbeCommand(adapter, provider);
+    const authSpec = gatewayProbe ?? buildAuthProbeCommand(provider, resolvedCommand);
     const authResult = await spawner(
       {
         command: authSpec.command,
         args: authSpec.args,
         env: { ...authSpec.env, ...secrets },
       },
-      { timeoutMs: 25_000 },
+      { timeoutMs: 25_000, startRefusal },
     );
+    if (loginReplaced) {
+      return {
+        ok: false,
+        detail: versionDetail,
+        error: loginReplaced,
+        durationMs: Date.now() - startedAt,
+      };
+    }
+    // A model run answers in its own words, token counts included, so only its exit code says
+    // that it succeeded.
+    const answered = gatewayProbe !== null && authResult.exitCode === 0;
     const classification = classifyAuthProbeOutput({
-      stdout: authResult.stdout,
-      stderr: authResult.stderr,
+      stdout: answered ? '' : authResult.stdout,
+      stderr: answered ? '' : authResult.stderr,
       exitCode: authResult.exitCode ?? -1,
       timedOut: authResult.timedOut,
     });

@@ -511,6 +511,73 @@ describe.skipIf(!url)(
       },
     );
 
+    const GATEWAY = { ANTHROPIC_BASE_URL: 'https://gateway.test' };
+    /** Rows of the writing set that were left out still take its new generation. */
+    const butGeneration = async (keys: Key[]) => {
+      const all = await outside(keys);
+      return { ...all, providers: all.providers.map(({ authGeneration: _g, ...p }) => p) };
+    };
+    const moveToGateway = (key: Key, envVars: Record<string, string> = GATEWAY) =>
+      db
+        .update(schema.cliProviders)
+        .set({ envVars })
+        .where(eq(schema.cliProviders.id, rows[key].id));
+
+    it.each([
+      ['Anthropic', 'A', 'B'],
+      ['the gateway', 'B', 'A'],
+    ] as [string, Key, Key][])(
+      'a token typed for %s is not written to a row that sends elsewhere',
+      async (_where, via, other) => {
+        await moveToGateway('B');
+        const before = await butGeneration([other]);
+        const rest = await outside(['C', 'D', 'E', 'F']);
+        const token = rnd();
+        expect((await post(via, TOKEN, token)).status).toBe(200);
+        expect((await plain(rows[via].id, TOKEN)) === token).toBe(true);
+        expect(await butGeneration([other])).toEqual(before);
+        expect((await provider(rows[other].id)).authGeneration).toBe(
+          (await provider(rows[via].id)).authGeneration,
+        );
+        expect(await outside(['C', 'D', 'E', 'F'])).toEqual(rest);
+        await expectEvents(SET_ACTION, 'manual', rows[via].id, [], 2);
+      },
+    );
+
+    it('a token typed while a row moves to a gateway stays off the rows left behind', async () => {
+      const before = await butGeneration(['B', 'C', 'D', 'E', 'F']);
+      const token = rnd();
+      const res = await patch('A', {
+        envVars: { ...GATEWAY, [TOKEN]: token },
+        clearSecrets: ['ANTHROPIC_AUTH_TOKEN'],
+      });
+      expect(res.status).toBe(200);
+      expect((await plain(rows.A.id, TOKEN)) === token).toBe(true);
+      expect(await butGeneration(['B', 'C', 'D', 'E', 'F'])).toEqual(before);
+    });
+
+    it('a created gateway row types its token for itself only', async () => {
+      const before = await butGeneration(['A', 'B', 'C', 'D', 'E', 'F']);
+      const token = rnd();
+      const body = createBody(token, { envVars: { ...GATEWAY, [TOKEN]: token } });
+      expect((await call('POST', '', body)).status).toBe(201);
+      await expectWritten(token, [(await findNew(body.label)).id]);
+      expect(await butGeneration(['A', 'B', 'C', 'D', 'E', 'F'])).toEqual(before);
+    });
+
+    it('a row holding its endpoint as a secret is not written from another row', async () => {
+      await upsertProviderSecret(db, {
+        providerId: rows.B.id,
+        name: 'ANTHROPIC_BASE_URL',
+        value: GATEWAY.ANTHROPIC_BASE_URL,
+        masterKek: KEK,
+        onExisting: 'overwrite',
+      });
+      const before = await butGeneration(['B', 'C', 'D', 'E', 'F']);
+      expect((await post('A', TOKEN, rnd())).status).toBe(200);
+      expect(await butGeneration(['B', 'C', 'D', 'E', 'F'])).toEqual(before);
+    });
+
     it('writes the usage connection to every row of the set and deletes it from each', async () => {
       await seedGrants(['A', 'B', 'C', 'D', 'E']);
       const before = await outside(['C', 'D', 'E', 'F']);

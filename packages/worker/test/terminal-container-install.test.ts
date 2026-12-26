@@ -57,6 +57,7 @@ it.each(['task', 'repo'] as const)('stamps the install on a new %s shell', async
           isolateAuth: false,
         }),
       },
+      cliProviderSecrets: { findMany: async () => [] },
     },
   } as unknown as Database;
 
@@ -172,6 +173,7 @@ it.each([
           isolateAuth: false,
         }),
       },
+      cliProviderSecrets: { findMany: async () => [] },
     },
   } as unknown as Database;
   await ensureShellContainer({
@@ -250,6 +252,7 @@ it.each([
             isolateAuth: false,
           }),
         },
+        cliProviderSecrets: { findMany: async () => [] },
       },
     } as unknown as Database;
     try {

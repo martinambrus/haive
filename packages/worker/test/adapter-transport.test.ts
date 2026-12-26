@@ -103,3 +103,46 @@ describe('Codex binary-owned Responses WebSockets', () => {
     ).toEqual(['api.openai.com', 'chatgpt.com']);
   });
 });
+
+// codex reads neither OPENAI_API_KEY nor OPENAI_BASE_URL, so a gateway key row names a provider of
+// its own. Measured on the binary: see docs/architecture/cli-adapters.md.
+describe('a codex key row with a gateway', () => {
+  const url = 'https://gateway.example/v1';
+  const keyRow = (over: Partial<CliProviderRecord> = {}) =>
+    provider({ authMode: 'api_key', envVars: { OPENAI_BASE_URL: url }, ...over });
+  const settings = (args: string[]) => args.filter((_, i) => args[i - 1] === '-c');
+  const routed = [
+    'model_provider="haive_gateway"',
+    'model_providers.haive_gateway.name="Haive gateway"',
+    `model_providers.haive_gateway.base_url="${url}"`,
+    'model_providers.haive_gateway.env_key="OPENAI_API_KEY"',
+    'model_providers.haive_gateway.requires_openai_auth=false',
+  ];
+  /** Every argv a run of the row can take: exec, the app-server and its exec fallback. */
+  const argvs = (row: CliProviderRecord) => {
+    const adapter = new CodexAdapter();
+    const steered = adapter.buildCliInvocation(row, 'do x', { steeringMode: true });
+    const fallback = codexExecFallbackSpec(steered)!;
+    return [adapter.buildCliInvocation(row, 'do x', {}), steered, fallback];
+  };
+
+  it('sends the key to the gateway through every form of a run', () => {
+    for (const spec of argvs(keyRow())) {
+      expect(settings(spec.args)).toEqual(expect.arrayContaining(routed));
+      // CODEX_API_KEY is read by `exec` alone, and would reach the vendor without this route.
+      expect(spec.env).not.toHaveProperty('CODEX_API_KEY');
+      expect(spec.args.join(' ')).not.toContain('openai_base_url');
+    }
+  });
+
+  it.each([
+    ['a row on the vendor address', { envVars: null }],
+    ['a row with a blank address', { envVars: { OPENAI_BASE_URL: ' ' } }],
+    ['a subscription row', { authMode: 'subscription' as const }],
+    ['a row naming its own provider', { cliArgs: ['-c', 'model_provider="mine"'] }],
+  ])('leaves %s alone', (_name, over) => {
+    for (const spec of argvs(keyRow(over))) {
+      expect(spec.args.join(' ')).not.toContain('haive_gateway');
+    }
+  });
+});

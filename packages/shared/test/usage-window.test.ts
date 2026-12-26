@@ -18,6 +18,15 @@ describe('usage-window eligibility', () => {
     expect(hasUsageWindow(name, 'api_key')).toBe(true);
   });
 
+  // Its runs go to the gateway on its key, so a ChatGPT login stored for it says nothing.
+  it('has none for a codex key row with a gateway', () => {
+    const gateway = { OPENAI_BASE_URL: 'https://gateway.example/v1' };
+    expect(hasUsageWindow('codex', 'api_key', gateway)).toBe(false);
+    expect(hasUsageWindow('codex', 'subscription', gateway)).toBe(true);
+    expect(hasUsageWindow('codex', 'api_key', { OPENAI_BASE_URL: ' ' })).toBe(true);
+    expect(hasUsageWindow('zai', 'api_key', gateway)).toBe(true);
+  });
+
   it.each(['ollama', 'grok', 'amp', 'antigravity', 'toString', null, undefined])(
     'has no snapshot expectation for %s',
     (name) => expect(hasUsageWindow(name, 'subscription')).toBe(false),

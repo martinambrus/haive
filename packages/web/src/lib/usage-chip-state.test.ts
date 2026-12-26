@@ -176,3 +176,16 @@ it.each([
     }),
   ).toEqual({ kind: 'hidden' });
 });
+
+// Its runs go to the gateway on its key, so a ChatGPT subscription meter would be another account's.
+it('a codex key row with a gateway has no meter of its own', () => {
+  expect(
+    resolveUsageChipState({
+      providerId: PROVIDER,
+      providerName: 'codex',
+      providerAuthMode: 'api_key',
+      providerEnvVars: { OPENAI_BASE_URL: 'https://gateway.example/v1' },
+      snapshots: [],
+    }),
+  ).toEqual({ kind: 'fault', fault: 'no_meter' });
+});

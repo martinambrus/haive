@@ -216,13 +216,16 @@ async function allowanceKeys(
       name: schema.cliProviders.name,
       isolateAuth: schema.cliProviders.isolateAuth,
       authMode: schema.cliProviders.authMode,
+      envVars: schema.cliProviders.envVars,
     })
     .from(schema.cliProviders)
     .where(eq(schema.cliProviders.userId, userId));
   return {
     keys: Object.fromEntries(rows.map((r) => [r.id, providerAllowanceKey(r)])),
     // Frozen legacy snapshots cannot offer a repair that this auth mode refuses.
-    excludedIds: new Set(rows.filter((r) => !hasUsageWindow(r.name, r.authMode)).map((r) => r.id)),
+    excludedIds: new Set(
+      rows.filter((r) => !hasUsageWindow(r.name, r.authMode, r.envVars)).map((r) => r.id),
+    ),
   };
 }
 

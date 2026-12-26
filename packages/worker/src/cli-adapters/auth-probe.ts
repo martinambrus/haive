@@ -23,6 +23,8 @@ export interface AuthProbeExecResult {
 }
 
 import { AUTH_RE } from '../queues/cli-exec/failure-class.js';
+import type { BaseCliAdapter } from './base-adapter.js';
+import { codexGatewayUrl } from './codex.js';
 
 const AUTH_PROBE_PROMPT = 'respond with the single word pong';
 // `not authenticated` is here for grok: `grok models` exits 0 whether or not it
@@ -184,6 +186,17 @@ export function isAuthProbeSupported(name: CliProviderName): boolean {
     name === 'antigravity' ||
     name === 'grok'
   );
+}
+
+/** `codex login status` reads no env key, so a codex key row with a gateway is asked with one
+ *  small request through the run's own argv. Null for every other row. */
+export function buildGatewayProbeCommand(
+  adapter: BaseCliAdapter,
+  provider: CliProviderRecord,
+): CliCommandSpec | null {
+  if (provider.name !== 'codex') return null;
+  if (codexGatewayUrl(provider, providerPlainEnv(provider)) === null) return null;
+  return adapter.buildCliInvocation(provider, AUTH_PROBE_PROMPT, { effortLevel: 'low' });
 }
 
 export function buildAuthProbeCommand(

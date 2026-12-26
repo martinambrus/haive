@@ -1,5 +1,9 @@
 import { withGeminiSettingsLock } from '../src/sandbox/gemini-settings.js';
-import { cliAuthTaskVolumeName, CLI_PROVIDER_LIST } from '@haive/shared';
+import {
+  cliAuthTaskVolumeName,
+  CLI_PROVIDER_LIST,
+  resolveCliAuthUserVolumeName,
+} from '@haive/shared';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,6 +26,22 @@ import {
   type CliMcpMergeDiagnostics,
 } from '../src/sandbox/task-auth-volume.js';
 
+/** The login volumes' advisory locks; `granting` runs as one is about to be given out. */
+const locks = vi.hoisted(() => ({
+  held: new Set<string>(),
+  granting: undefined as (() => void) | undefined,
+}));
+vi.mock('@haive/database', async (original) => ({
+  ...(await original<typeof import('@haive/database')>()),
+  tryCliAuthLock: async (_db: unknown, scope: string) => {
+    if (locks.held.has(scope)) return null;
+    locks.granting?.();
+    locks.held.add(scope);
+    return Object.assign(async () => void locks.held.delete(scope), {
+      assertHeld: async () => {},
+    });
+  },
+}));
 const logged = vi.hoisted(() => ({
   debug: vi.fn(),
   info: vi.fn(),
@@ -32,6 +52,8 @@ vi.mock('@haive/shared', async (original) => {
   const real = await original<typeof import('@haive/shared')>();
   return { ...real, logger: Object.assign(Object.create(real.logger), { child: () => logged }) };
 });
+import type { Database } from '@haive/database';
+import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import type { McpServerSpec } from '../src/sandbox/mcp-config.js';
 import { CORE_IDENTITY_LABEL, sandboxCoreIdentity } from '../src/sandbox/sandbox-core-image.js';
 import type { CliProviderName } from '@haive/shared';
@@ -1724,4 +1746,219 @@ describe('Gemini settings writers share the PR2 merge lock', () => {
       expect(runner.runCalls.length).toBeGreaterThan(0);
     },
   );
+});
+
+describe('a task copy and the addresses its login was made for', () => {
+  const LABEL = 'haive.login-destinations';
+  const vendor = ['https://api.openai.com', 'read https://api.openai.com'];
+  const gateway = ['https://gateway.test', 'read https://gateway.test'];
+  const userVol = 'haive_cli_auth_abc_codex_0';
+  const taskVol = 'haive_cli_auth_task_task1_codex_0';
+
+  function labelledRunner(labels: Record<string, string[]>, ready = true) {
+    const runner = makeRunner({
+      preExistingVolumes: Object.keys(labels),
+      readyVolumes: ready && taskVol in labels ? [taskVol] : [],
+    });
+    const stored = new Map<string, Readonly<Record<string, string>>>(
+      Object.entries(labels).map(([name, made]) => [name, { [LABEL]: JSON.stringify(made) }]),
+    );
+    const create = runner.volumeCreate.bind(runner);
+    runner.volumeCreate = async (name, given = {}) => {
+      stored.set(name, given);
+      return create(name, given);
+    };
+    runner.volumeLabel = async (name, key) => stored.get(name)?.[key] ?? null;
+    return { runner, stored };
+  }
+  const connecting = (destinations: string[], authMode: 'subscription' | 'api_key') => ({
+    ...ctx('abc', 'codex'),
+    authMode,
+    destinations,
+  });
+
+  const copyMounts = (runner: MockRunner) =>
+    runner.runCalls
+      .filter((c) => c.cmd[0] === 'bash')
+      .flatMap((c) => c.mounts ?? [])
+      .map((m) => m.source);
+
+  // The volume an api_key row mounts, which is not the subscription login's.
+  const keyVol = resolveCliAuthUserVolumeName({ ...ctx('abc', 'codex'), authMode: 'api_key' }, 0);
+  /** `volume` holds a login file, made in a terminal or before the row switched to a key. */
+  const holdingLogin = (runner: MockRunner, volume: string) => {
+    const run = runner.run.bind(runner);
+    runner.run = async (opts) =>
+      opts.cmd[2]?.includes('cat "/vol/auth.json"') && opts.mounts?.[0]?.source === volume
+        ? { exitCode: 0, stdout: '{}', stderr: '', durationMs: 1, timedOut: false }
+        : run(opts);
+  };
+
+  it('gives an api_key row connecting elsewhere an empty copy, not a login made for the vendor', async () => {
+    const { runner, stored } = labelledRunner({ [keyVol]: vendor });
+    holdingLogin(runner, keyVol);
+    const copy = cliAuthTaskVolumeName('task-k1', 'codex', 0);
+    await ensureTaskAuthVolumes(connecting(gateway, 'api_key'), 'task-k1', runner);
+    expect(copyMounts(runner)).toEqual([copy]);
+    expect(stored.get(copy)!['haive.auth-source']).toBe('none');
+    // The next run keeps it: an empty copy has no source to have moved on from.
+    await ensureTaskAuthVolumes(connecting(gateway, 'api_key'), 'task-k1', runner);
+    expect(runner.removeCalls).toEqual([]);
+  });
+
+  it('copies a key volume holding no login, settings and all, to such a row', async () => {
+    const { runner } = labelledRunner({ [keyVol]: vendor });
+    await ensureTaskAuthVolumes(connecting(gateway, 'api_key'), 'task-k2', runner);
+    expect(copyMounts(runner)).toContain(keyVol);
+  });
+
+  it('copies a login made where the api_key row connects', async () => {
+    const { runner } = labelledRunner({ [keyVol]: [...vendor, ...gateway] });
+    holdingLogin(runner, keyVol);
+    await ensureTaskAuthVolumes(connecting(gateway, 'api_key'), 'task-k3', runner);
+    expect(copyMounts(runner)).toContain(keyVol);
+  });
+
+  it('replaces a copy holding the vendor login with an empty one for such a row', async () => {
+    const { runner } = labelledRunner({ [taskVol]: vendor, [keyVol]: vendor });
+    holdingLogin(runner, keyVol);
+    await ensureTaskAuthVolumes(connecting(gateway, 'api_key'), 'task-1', runner);
+    expect(runner.removeCalls).toEqual([taskVol]);
+    expect(copyMounts(runner)).toEqual([taskVol]);
+  });
+
+  it('records on a copy what its source login was made for', async () => {
+    const made = [...vendor, ...gateway];
+    const { runner, stored } = labelledRunner({ [userVol]: made });
+    await ensureTaskAuthVolumes(connecting(vendor, 'subscription'), 'task-1', runner);
+    expect(JSON.parse(stored.get(taskVol)![LABEL]!)).toEqual(made);
+  });
+
+  it('is copied again for a row its login was not made for', async () => {
+    const { runner, stored } = labelledRunner({ [taskVol]: vendor });
+    await ensureTaskAuthVolumes(connecting(gateway, 'api_key'), 'task-1', runner);
+    expect(runner.removeCalls).toEqual([taskVol]);
+    expect(JSON.parse(stored.get(taskVol)![LABEL]!)).toEqual(expect.arrayContaining(gateway));
+  });
+
+  it('is never handed to such a row while it cannot be removed', async () => {
+    const { runner } = labelledRunner({ [taskVol]: vendor });
+    runner.volumeRemove = async () => ({ ok: false, stderr: 'volume is in use' });
+    await expect(
+      ensureTaskAuthVolumes(connecting(gateway, 'api_key'), 'task-1', runner),
+    ).rejects.toThrow(/cli_auth_busy/);
+  });
+
+  it('is reused by a row its login was made for', async () => {
+    const { runner } = labelledRunner({ [taskVol]: [...vendor, ...gateway] });
+    await ensureTaskAuthVolumes(connecting(vendor, 'api_key'), 'task-1', runner);
+    expect(runner.removeCalls).toEqual([]);
+  });
+
+  // A run mounts its copy only after preparation, and every row of one CLI shares its name.
+  const ledger = (live: boolean) =>
+    ({
+      selectDistinct: () => ({ from: () => ({ where: async () => [] }) }),
+      query: { cliInvocations: { findFirst: async () => (live ? { id: 'run' } : undefined) } },
+    }) as unknown as Database;
+  const prepare = (
+    runner: DockerRunner,
+    taskId: string,
+    run: string,
+    row: ProviderAuthCtx,
+    live = true,
+  ) => ensureTaskAuthVolumes(row, taskId, runner, ledger(live), run);
+
+  it('keeps a copy a live run was handed from a row that connects elsewhere', async () => {
+    const { runner } = labelledRunner({ [userVol]: vendor });
+    await prepare(runner, 'task-h1', 'run-a', connecting(vendor, 'subscription'));
+    await expect(
+      prepare(runner, 'task-h1', 'run-b', connecting(gateway, 'api_key')),
+    ).rejects.toThrow(/cli_auth_busy/);
+    expect(runner.removeCalls).toEqual([]);
+  });
+
+  it('replaces it for that row once the run has ended', async () => {
+    const { runner } = labelledRunner({ [userVol]: vendor });
+    await prepare(runner, 'task-h2', 'run-a', connecting(vendor, 'subscription'));
+    await prepare(runner, 'task-h2', 'run-b', connecting(gateway, 'api_key'), false);
+    expect(runner.removeCalls).toEqual([cliAuthTaskVolumeName('task-h2', 'codex', 0)]);
+  });
+
+  it('puts no other login in a copy a live run connecting elsewhere was handed', async () => {
+    const { runner } = labelledRunner({ [userVol]: vendor });
+    const run = runner.run.bind(runner);
+    // The source differs from what the gateway run's copy was made from.
+    runner.run = async (opts) => {
+      const result = await run(opts);
+      const probe = opts.cmd[2]?.includes('/x/.haive-ready');
+      return probe && opts.mounts?.some((m) => m.target === '/src')
+        ? { ...result, exitCode: 2 }
+        : result;
+    };
+    await prepare(runner, 'task-h3', 'run-b', connecting(gateway, 'api_key'));
+    await expect(
+      prepare(runner, 'task-h3', 'run-a', connecting(vendor, 'subscription')),
+    ).rejects.toThrow(/cli_auth_busy/);
+    expect(runner.removeCalls).toEqual([]);
+  });
+
+  // A login through a sibling row replaces the shared volume, holding its lock, while a task
+  // copy is being made from it.
+  const made = [...vendor, ...gateway];
+  const lockOf = (row: ProviderAuthCtx) =>
+    cliAuthScope({ ...row, id: row.providerId, name: row.providerName });
+  afterEach(() => {
+    locks.held.clear();
+    locks.granting = undefined;
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['subscription', userVol],
+    ['api_key', keyVol],
+  ] as const)(
+    'copies what was read for the %s row, not a login made since',
+    async (authMode, volume) => {
+      const { runner, stored } = labelledRunner({ [volume]: made });
+      const row = connecting(gateway, authMode);
+      const create = runner.volumeCreate.bind(runner);
+      runner.volumeCreate = async (name, given) => {
+        // The source's label has been read and nothing is copied yet.
+        if (!locks.held.has(lockOf(row))) stored.set(volume, { [LABEL]: JSON.stringify(vendor) });
+        return create(name, given);
+      };
+      let copied: string | undefined;
+      const run = runner.run.bind(runner);
+      runner.run = async (opts) => {
+        if (opts.cmd[0] === 'bash') copied = stored.get(volume)![LABEL];
+        return run(opts);
+      };
+      await prepare(runner, `task-r-${authMode}`, 'run-a', row);
+      expect(JSON.parse(copied!)).toEqual(made);
+      expect(locks.held.size).toBe(0);
+    },
+  );
+
+  it('reads the source again once it holds the lock', async () => {
+    const { runner, stored } = labelledRunner({ [keyVol]: made });
+    holdingLogin(runner, keyVol);
+    // A login through a vendor row finished between the first read and the lock.
+    locks.granting = () => stored.set(keyVol, { [LABEL]: JSON.stringify(vendor) });
+    await prepare(runner, 'task-r2', 'run-a', connecting(gateway, 'api_key'));
+    expect(copyMounts(runner)).toEqual([cliAuthTaskVolumeName('task-r2', 'codex', 0)]);
+  });
+
+  it('copies nothing while a login holds the source', async () => {
+    vi.useFakeTimers();
+    const { runner } = labelledRunner({ [userVol]: made });
+    const row = connecting(gateway, 'subscription');
+    locks.held.add(lockOf(row));
+    const refused = expect(prepare(runner, 'task-r3', 'run-a', row)).rejects.toThrow(
+      /cli_auth_busy/,
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    await refused;
+    expect(copyMounts(runner)).toEqual([]);
+  });
 });

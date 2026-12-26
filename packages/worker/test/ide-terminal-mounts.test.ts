@@ -297,6 +297,7 @@ function makeDb() {
     tasks: schema.tasks,
     taskSteps: schema.taskSteps,
     cliProviders: schema.cliProviders,
+    cliProviderSecrets: schema.cliProviderSecrets,
   });
   db.insert(schema.repositories, {
     id: REPO,

@@ -3,16 +3,18 @@ import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import {
+  ensureTaskAuthVolumes,
   syncProviderAuthBack,
   syncRefreshedAuthToUserVolumes,
 } from '../src/sandbox/task-auth-volume.js';
+import { CORE_IDENTITY_LABEL, sandboxCoreIdentity } from '../src/sandbox/sandbox-core-image.js';
 import type { DockerRunner, DockerRunOpts } from '../src/sandbox/docker-runner.js';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveCliAuthUserVolumeName } from '@haive/shared';
+import { cliAuthTaskVolumeName, resolveCliAuthUserVolumeName } from '@haive/shared';
 import type { SQL } from 'drizzle-orm';
 
 const h = vi.hoisted(() => ({
@@ -128,6 +130,120 @@ describe('task auth sync shares the sign-out critical section', () => {
     expect(runner.run.mock.calls.at(-1)?.[0].mounts).toHaveLength(2);
     expect(h.release).toHaveBeenCalledOnce();
     expect(update).not.toHaveBeenCalled();
+  });
+});
+
+describe('sync-back and the addresses a login was made for', () => {
+  const LABEL = 'haive.login-destinations';
+  const vendor = JSON.stringify(['https://api.openai.com', 'read https://api.openai.com']);
+  const both = JSON.stringify([...JSON.parse(vendor), 'https://gateway.test']);
+
+  it.each([
+    ['goes to a volume whose login goes no further than the copy login', both, vendor, true],
+    ['stays out of a volume logged in for an address it was not made for', vendor, both, false],
+  ])('a rotated credential %s', async (_what, copy, stored, synced) => {
+    const runner = {
+      volumeExists: vi.fn(async () => true),
+      volumeLabel: async (name: string, key: string) =>
+        key === LABEL ? (name.includes('_task_') ? copy : stored) : sourceLabel(defaultUserVolume),
+      run: vi.fn(async (opts: DockerRunOpts) => {
+        const task = opts.mounts?.[0]?.source.includes('_task_') === true;
+        const script = opts.cmd[2] as string;
+        const token = randomBytes(32).toString('hex');
+        return {
+          exitCode: 0,
+          stdout: script.startsWith('stat')
+            ? task
+              ? '200'
+              : '100'
+            : JSON.stringify({ tokens: { access_token: token } }),
+          stderr: '',
+        };
+      }),
+    };
+    expect(
+      await syncProviderAuthBack('task', provider, syncDb(), runner as unknown as DockerRunner),
+    ).toBe(synced);
+    expect(runner.run.mock.calls.some(([opts]) => opts.mounts?.length === 2)).toBe(synced);
+  });
+});
+
+describe('a task copy replaced for a row that connects elsewhere', () => {
+  const vendor = JSON.stringify(['https://api.openai.com', 'read https://api.openai.com']);
+  const gatewayRow = {
+    userId: 'user',
+    providerId: 'gateway-row',
+    providerName: 'codex' as const,
+    authMode: 'api_key' as const,
+    isolateAuth: false,
+    destinations: ['https://gateway.test', 'read https://gateway.test'],
+  };
+
+  /** A copy holding the vendor row's login, about to be replaced for the gateway row. */
+  function copyOf(taskId: string, copyExit = 0) {
+    const taskVol = cliAuthTaskVolumeName(taskId, 'codex', 0);
+    const events: string[] = [];
+    const runner = {
+      inspect: async () => ({
+        exists: true,
+        imageId: 'sha256:x',
+        labels: { [CORE_IDENTITY_LABEL]: sandboxCoreIdentity() },
+      }),
+      volumeExists: async (name: string) => name === taskVol || name === defaultUserVolume,
+      volumeLabel: async (_name: string, key: string) =>
+        key === 'haive.login-destinations' ? vendor : sourceLabel(defaultUserVolume),
+      volumeRemove: async (name: string) => {
+        events.push(`remove ${name}`);
+        return { ok: true, stderr: '' };
+      },
+      volumeCreate: async () => ({ ok: true, stderr: '' }),
+      removeStoppedContainersUsingVolume: async () => {},
+      run: async (opts: DockerRunOpts) => {
+        const [from, to] = opts.mounts ?? [];
+        const copying =
+          from?.source === taskVol && from.target === '/src' && to?.source === defaultUserVolume;
+        if (copying) events.push('sync back');
+        const script = opts.cmd[2] as string;
+        const token = randomBytes(32).toString('hex');
+        return {
+          exitCode: copying ? copyExit : 0,
+          stdout: script.startsWith('stat')
+            ? from?.source === taskVol
+              ? '200'
+              : '100'
+            : JSON.stringify({ tokens: { access_token: token } }),
+          stderr: '',
+        };
+      },
+    };
+    return { runner: runner as unknown as DockerRunner, events, taskVol };
+  }
+
+  it('puts its login back in the volume it came from before replacing it', async () => {
+    const { runner, events, taskVol } = copyOf('task-moved');
+    await ensureTaskAuthVolumes(gatewayRow, 'task-moved', runner, syncDb());
+    expect(events).toEqual(['sync back', `remove ${taskVol}`]);
+  });
+
+  it('keeps the copy while that volume is held by a login or sign-out', async () => {
+    vi.useFakeTimers();
+    h.acquire.mockResolvedValue(null);
+    const { runner, events } = copyOf('task-held');
+    const refused = expect(
+      ensureTaskAuthVolumes(gatewayRow, 'task-held', runner, syncDb()),
+    ).rejects.toThrow(/cli_auth_busy/);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await refused;
+    expect(events).toEqual([]);
+  });
+
+  // Only a held lock clears by itself. The other code is given up after its allowance of waves.
+  it('counts a sync-back that fails against the bounded allowance, and keeps the copy', async () => {
+    const { runner, events } = copyOf('task-failing', 1);
+    await expect(
+      ensureTaskAuthVolumes(gatewayRow, 'task-failing', runner, syncDb()),
+    ).rejects.toThrow(/cli_auth_probe_unknown/);
+    expect(events).toEqual(['sync back']);
   });
 });
 
@@ -294,4 +410,59 @@ it('bounds teardown contention at thirty seconds without reading an unowned cred
   expect(h.acquire).toHaveBeenCalledTimes(61);
   expect(runner.volumeExists).not.toHaveBeenCalled();
   expect(h.release).not.toHaveBeenCalled();
+});
+
+// An isolated row logged in through a gateway, then switched to an API key with no base URL.
+describe('an API-key copy of a login made through a gateway', () => {
+  const LABEL = 'haive.login-destinations';
+  const vendor = ['https://api.openai.com', 'read https://api.openai.com'];
+  const both = [...vendor, 'https://gateway.test', 'read https://gateway.test'];
+  const row = { ...provider, authMode: 'api_key' as const, isolateAuth: true };
+  const ctx = {
+    userId: row.userId,
+    providerId: row.id,
+    providerName: row.name,
+    authMode: row.authMode,
+    isolateAuth: row.isolateAuth,
+    destinations: vendor,
+  };
+
+  it('reaches as far as the login, so a rotated token goes back', async () => {
+    const taskVol = cliAuthTaskVolumeName('task-key', 'codex', 0);
+    const userVol = resolveCliAuthUserVolumeName(ctx, 0);
+    const volumes = new Map<string, Record<string, string>>([
+      [userVol, { [LABEL]: JSON.stringify(both) }],
+    ]);
+    const runner = {
+      inspect: async () => ({
+        exists: true,
+        imageId: 'sha256:x',
+        labels: { [CORE_IDENTITY_LABEL]: sandboxCoreIdentity() },
+      }),
+      volumeExists: async (name: string) => volumes.has(name),
+      volumeLabel: async (name: string, key: string) => volumes.get(name)?.[key] ?? null,
+      volumeCreate: async (name: string, labels: Record<string, string>) => {
+        volumes.set(name, labels);
+        return { ok: true, stderr: '' };
+      },
+      run: async (opts: DockerRunOpts) => {
+        const token = randomBytes(32).toString('hex');
+        const rotatedAt = opts.mounts?.[0]?.source === taskVol ? '200' : '100';
+        return {
+          exitCode: 0,
+          stdout: (opts.cmd[2] as string).startsWith('stat')
+            ? rotatedAt
+            : JSON.stringify({ tokens: { access_token: token } }),
+          stderr: '',
+        };
+      },
+    } as unknown as DockerRunner;
+    const db = {
+      selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: row.id }] }) }),
+      query: { cliProviders: { findFirst: async () => row } },
+    } as unknown as Database;
+    await ensureTaskAuthVolumes(ctx, 'task-key', runner, db);
+    expect(JSON.parse(volumes.get(taskVol)![LABEL]!)).toEqual(both);
+    expect(await syncProviderAuthBack('task-key', row, db, runner)).toBe(true);
+  });
 });

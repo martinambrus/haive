@@ -151,6 +151,7 @@ import {
   clearTaskAuthPreparationState,
   syncRefreshedAuthToUserVolumes,
 } from '../../sandbox/task-auth-volume.js';
+import { prepareLoginVolumes } from '../../sandbox/login-destinations.js';
 import { whileTaskRunnersBusy } from '../../sandbox/runner-activity.js';
 import { codeLine } from '../../step-engine/markdown-literal.js';
 import { heldInvocationIds, whileInvocationHeld } from '../cli-invocation-jobs.js';
@@ -1320,6 +1321,15 @@ export async function handleLoginCreateJob(
   }
   if (!imageTag) return { ok: false, error: 'no sandbox image is configured for this provider' };
   if (await sessionEnded()) return ended();
+
+  // A login made for another address is removed before this one mounts the volume.
+  try {
+    const refusal = await prepareLoginVolumes(db, provider);
+    if (refusal) return { ok: false, error: refusal };
+  } catch (err) {
+    log.error({ err, providerId: provider.id }, 'login auth volume could not be prepared');
+    return { ok: false, error: safeErrorMessage(err) };
+  }
 
   // Ensure the per-user auth volume(s) are owned by the sandbox user (uid 1000)
   // before the login container (which runs as `node`) mounts them. Docker

@@ -8,6 +8,23 @@ import { resolveCliAuthMounts } from '../src/sandbox/cli-auth-volume.js';
 vi.mock('../src/queues/cli-exec-queue.js', () => ({
   resolveSandboxImageTag: vi.fn(async () => 'tib-sandbox:test'),
 }));
+// Stored logins are checked for the address they were made for: `held` names the login volumes
+// that exist, each holding an unlabelled login.
+const held = vi.hoisted(() => new Set<string>());
+const labels = vi.hoisted(() => new Map<string, string>());
+vi.mock('../src/sandbox/docker-runner.js', async (original) => {
+  const real = await original<typeof import('../src/sandbox/docker-runner.js')>();
+  const read = { exitCode: 0, stdout: '{}', stderr: '', durationMs: 1, timedOut: false };
+  return {
+    ...real,
+    defaultDockerRunner: {
+      ...real.defaultDockerRunner,
+      volumeExists: async (name: string) => held.has(name),
+      volumeLabel: async (name: string) => labels.get(name) ?? null,
+      run: async () => read,
+    },
+  };
+});
 
 import { ensureShellContainer } from '../src/terminal/terminal-container.js';
 
@@ -27,24 +44,36 @@ interface ExecCall {
   User?: string;
 }
 
-function harness(providerName: CliProviderName, firstExitCode = 0) {
+function harness(
+  providerName: CliProviderName,
+  firstExitCode = 0,
+  opts: {
+    authMode?: AuthMode;
+    envVars?: Record<string, string>;
+    mounted?: string;
+    onCreate?: () => void;
+  } = {},
+) {
   vi.stubEnv('CONFIG_ENCRYPTION_KEY', '');
   const provider = {
     id: PROVIDER,
     userId: USER,
     name: providerName,
     enabled: true,
-    authMode: 'subscription' as AuthMode,
+    authMode: opts.authMode ?? ('subscription' as AuthMode),
     isolateAuth: false,
+    envVars: opts.envVars,
   };
   const execs: ExecCall[] = [];
   const created: CreateOptions[] = [];
   const remove = vi.fn(async (_opts: unknown) => undefined);
   let running = false;
+  const start = vi.fn(async () => {
+    running = true;
+  });
   const container = {
-    start: async () => {
-      running = true;
-    },
+    start,
+    stop: async () => undefined,
     remove,
     exec: async (call: ExecCall) => {
       const code = execs.push({ Cmd: call.Cmd, User: call.User }) === 1 ? firstExitCode : 0;
@@ -58,21 +87,30 @@ function harness(providerName: CliProviderName, firstExitCode = 0) {
         inspect: async () => ({ ExitCode: code }),
       };
     },
+    // A shell already running with `opts.mounted` in it, until it is removed.
     inspect: async () => {
+      if (opts.mounted && remove.mock.calls.length === 0) {
+        const Mounts = [{ Type: 'volume', Name: opts.mounted }];
+        return { State: { Running: true }, Config: { Labels: {} }, Mounts };
+      }
       if (running) return { State: { Running: true }, Config: { Labels: {} } };
       throw Object.assign(new Error('absent'), { statusCode: 404 });
     },
   };
   const docker = {
     getContainer: () => container,
-    createContainer: async (opts: CreateOptions) => {
-      created.push(opts);
+    createContainer: async (options: CreateOptions) => {
+      created.push(options);
+      opts.onCreate?.();
       return container;
     },
     getNetwork: () => ({ connect: async () => undefined }),
   } as unknown as Docker;
   const db = {
-    query: { cliProviders: { findFirst: async () => provider } },
+    query: {
+      cliProviders: { findFirst: async () => provider },
+      cliProviderSecrets: { findMany: async () => [] },
+    },
   } as unknown as Database;
   const auth = resolveCliAuthMounts(
     {
@@ -95,7 +133,7 @@ function harness(providerName: CliProviderName, firstExitCode = 0) {
       repoMount: null,
       mcpServers: [],
     });
-  return { open, auth, execs, created, remove };
+  return { open, auth, execs, created, remove, start };
 }
 
 const SCOPES = ['task', 'repo'] as const;
@@ -170,5 +208,54 @@ describe('terminals that keep the writable login volumes', () => {
     expect(host.Binds).toEqual(auth.map((m) => `${m.source}:${m.target}`));
     expect(host).not.toHaveProperty('Tmpfs');
     expect(execs.some((e) => e.Cmd.join(' ').includes('/haive/private-copy'))).toBe(false);
+  });
+});
+
+describe('a shell for an api_key row connecting elsewhere', () => {
+  const gateway = { authMode: 'api_key' as const, envVars: { OPENAI_BASE_URL: 'https://gw.test' } };
+  afterEach(() => held.clear());
+
+  it('mounts an empty directory where a login made for elsewhere is stored', async () => {
+    const { open, auth, created } = harness('codex', 0, gateway);
+    held.add(auth[0]!.source);
+    await open('repo');
+    const host = created[0]!.HostConfig;
+    expect(host.Binds.filter((b) => b.startsWith(`${auth[0]!.source}:`))).toEqual([]);
+    expect(Object.keys(host.Tmpfs ?? {})).toEqual([auth[0]!.target]);
+  });
+
+  it('replaces a running shell that still mounts it', async () => {
+    const mounted = harness('codex', 0, gateway).auth[0]!.source;
+    held.add(mounted);
+    const { open, created, remove } = harness('codex', 0, { ...gateway, mounted });
+    await open('repo');
+    expect(remove).toHaveBeenCalledOnce();
+    expect(created).toHaveLength(1);
+  });
+});
+
+// A sibling row's login removes the volume and makes it again for its own address.
+describe('a terminal whose login is replaced while it is made', () => {
+  const vendor = ['https://api.openai.com', 'read https://api.openai.com'];
+  const labelled = (gateway: string) => JSON.stringify([...vendor, gateway, `read ${gateway}`]);
+  const row = { envVars: { OPENAI_BASE_URL: 'https://gw.test' } };
+  afterEach(() => {
+    held.clear();
+    labels.clear();
+  });
+
+  it.each([
+    ['is started with the login it checked', 'https://gw.test', true],
+    ['is removed unstarted with a login made since', 'https://other.test', false],
+  ] as const)('%s', async (_what, after, starts) => {
+    const volume = harness('codex', 0, row).auth[0]!.source;
+    held.add(volume);
+    labels.set(volume, labelled('https://gw.test'));
+    const onCreate = () => void labels.set(volume, labelled(after));
+    const { open, start, remove } = harness('codex', 0, { ...row, onCreate });
+    if (starts) await open('repo');
+    else await expect(open('repo')).rejects.toThrow(/replaced/);
+    expect(start).toHaveBeenCalledTimes(starts ? 1 : 0);
+    expect(remove).toHaveBeenCalledTimes(starts ? 0 : 1);
   });
 });
