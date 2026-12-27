@@ -101,6 +101,8 @@ vi.mock('./_fix-test-store.js', async (importOriginal) => ({
 import { ConfigUnavailableError, configService } from '@haive/shared';
 import { ddevGuardFailure } from '../../../sandbox/ddev-build-guard.js';
 import { DDEV_CONFIG_YAML_PREFIX } from '../../../sandbox/ddev-config-yaml-guard.js';
+import { findDdevHealthcheckBreakage } from '../../../sandbox/ddev-healthcheck-guard.js';
+import { DdevRunnerStartError } from '../../../sandbox/ddev-runner.js';
 import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
 
@@ -470,10 +472,30 @@ describe('gate-2 live browser bring-up', () => {
   ])(
     'holds Gate 2 at Reject without assigning a DDEV infrastructure failure to the app (%s)',
     async (reason) => {
-      m.ensureDdevWithProgress.mockRejectedValueOnce(new Error(reason));
+      m.ensureDdevWithProgress.mockRejectedValueOnce(new DdevRunnerStartError(reason));
       await expectAcquisitionFailure();
     },
   );
+
+  it('keeps a failed DDEV runner probe out of the Reject diagnosis', async () => {
+    m.ensureDdevWithProgress.mockRejectedValueOnce(new RunnerProbeError('ddev', new Error()));
+    await expectAcquisitionFailure();
+  });
+
+  it('hands the missing /phpstatus guard verdict to the implementer on Reject', async () => {
+    const finding = findDdevHealthcheckBreakage({
+      webserverType: 'nginx-fpm',
+      confs: [{ name: 'nginx-site.conf', content: 'server {}' }],
+    })!;
+    m.ensureDdevWithProgress.mockRejectedValueOnce(ddevGuardFailure(finding));
+    const output = await gate2VerifyApprovalStep.apply(ctx, {
+      detected: await detect(),
+      formValues: { decision: 'reject' },
+    } as never);
+    expect(gate2VerifyApprovalStep.restartLoop!.evaluate(output)?.diagnosis).toContain(
+      'DDEV health check missing',
+    );
+  });
 
   it('preserves a fixable DDEV config cause beyond the VNC limit in the form and Reject diagnosis', async () => {
     const reason = 'project-'.repeat(14) + 'config.yaml: invalid YAML at line 5';
@@ -508,7 +530,6 @@ describe('gate-2 live browser bring-up', () => {
     expect(detected.liveBrowser).toEqual({
       available: false,
       appUrl: null,
-      acquisitionFailed: true,
       reason: 'DDEV cannot start: boom',
     });
     expect(warn).toHaveBeenCalledWith({ errorClass: 'Error' }, expect.any(String));
@@ -525,7 +546,6 @@ describe('gate-2 live browser bring-up', () => {
     expect(detected.liveBrowser).toEqual({
       available: false,
       appUrl: null,
-      acquisitionFailed: true,
       reason: 'task cancelled',
     });
   });

@@ -400,6 +400,9 @@ export async function resolveDumpSubpath(taskId: string): Promise<string | null>
   return upload ? upload.rel : null;
 }
 
+/** The host could not provide a runner before any project configuration ran. */
+export class DdevRunnerStartError extends Error {}
+
 export async function startDdevRunner(params: {
   taskId: string;
   /** Repo subpath within the haive_repos volume, e.g. `<userId>/<repoId>`. */
@@ -612,7 +615,7 @@ export async function startDdevRunner(params: {
     }
   }
   if (!createdId) {
-    throw new Error('ddev runner failed to start (host-port allocation exhausted)');
+    throw new DdevRunnerStartError('ddev runner failed to start (host-port allocation exhausted)');
   }
   params.bootScope?.throwIfAborted();
 
@@ -626,7 +629,7 @@ export async function startDdevRunner(params: {
   if (!(await waitForNestedDocker(name, runnerId, params.bootScope))) {
     // No project ran in this new container. An earlier restore is still owed on Retry.
     await removeRuntimeRunner(name, createdId, 30_000).catch(() => {});
-    throw new Error('ddev runner nested dockerd did not start');
+    throw new DdevRunnerStartError('ddev runner nested dockerd did not start');
   }
   params.bootScope?.throwIfAborted();
 

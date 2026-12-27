@@ -75,6 +75,7 @@ import {
 } from './08-phase-5-verify.js';
 import { hasDdevConfig, resolveDdevWorkspace, loadAppBootOutput } from './_task-meta.js';
 import {
+  DdevRunnerStartError,
   startBrowserDesktop,
   stopBrowserDesktop as stopDdevBrowserDesktop,
   runnerExec,
@@ -91,13 +92,12 @@ import {
 } from '../../../sandbox/app-runner.js';
 import { ensureAppRunnerServing, ensureDdevWithProgress } from './_app-runtime.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
-import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import {
   deferRuntimeRefusal,
   RuntimeAdmissionDeferredError,
 } from '../../../sandbox/runtime-wait.js';
-import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { resolveTaskBrowserView } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { resolveScreenshotRoot, SCREENSHOT_MANIFEST_NAME } from './_screenshots.js';
@@ -959,12 +959,11 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         { errorClass: safeErrorDetails(err).name },
         'gate-2 live browser bring-up failed',
       );
-      // DDEV also boots the project during acquisition. Keep the scrubbed cause visible
-      // to the owner, but only pass project failures on to the implementer.
+      // DDEV also boots the project during acquisition. Reject can report a project
+      // failure even when it would not qualify for an automatic repair round.
       const useGenericReason = acquiring === 'app' || err instanceof RunnerProbeError;
       const acquisitionFailed =
-        useGenericReason ||
-        (acquiring === 'ddev' && !isDdevAgentFixableFailure(safeErrorMessage(err)));
+        useGenericReason || (acquiring === 'ddev' && err instanceof DdevRunnerStartError);
       liveBrowser = {
         available: false,
         appUrl: null,
