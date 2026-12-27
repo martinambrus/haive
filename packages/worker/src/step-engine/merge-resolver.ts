@@ -41,7 +41,8 @@ import {
   pushBranch,
   scrubSecret,
 } from '../repo/git-push.js';
-import { mergeStateHeld } from '../repo/git-operation.js';
+import { gitOperationInProgress, mergeStateHeld } from '../repo/git-operation.js';
+import { readUncommittedChanges } from '../repo/worktree-changes.js';
 import { isWorktreeRegistered } from '../repo/git-workspace.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import {
@@ -406,31 +407,71 @@ class BaseWorktreeAddFailed extends Error {
   }
 }
 
+// A path can be reused between the failure and Retry. Only a worktree we added
+// has a recorded gitfile, and replacing that checkout changes its identity.
+async function baseWorktreeId(repo: string, dir: string): Promise<string | undefined> {
+  const entry = await lstatNoFollow(repo, relUnder(repo, path.join(dir, '.git')), {
+    strict: true,
+    bigint: true,
+  });
+  if (!entry?.stats.isFile()) return undefined;
+  const { dev, ino, ctimeNs } = entry.stats;
+  return `${dev}:${ino}:${ctimeNs}`;
+}
+
 /** Add (or reuse) a worktree checked out on the base branch. Safe only when base is
  *  NOT checked out elsewhere — guaranteed here because this runs only when the parent
  *  checkout is on a DIFFERENT branch. Mirrors createIssueWorktree in dag-executor. */
 async function ensureBaseWorktree(ctx: StepContext, state: MergeResolveState): Promise<void> {
   const { mergeDir: worktreePath, baseBranch: base } = state;
   await gitRun(ctx.repoPath, ['worktree', 'prune']);
-  if (!(await isWorktreeRegistered(ctx.repoPath, worktreePath))) {
-    // Split on the repository root, as the `ensureSandboxWritableTree` call below already does.
-    if (await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, worktreePath))) {
-      await gitRun(ctx.repoPath, ['worktree', 'remove', '--force', worktreePath]);
-    }
+  const created = !(await isWorktreeRegistered(ctx.repoPath, worktreePath));
+  if (created) {
     const res = await gitRun(ctx.repoPath, ['worktree', 'add', worktreePath, base]);
     if (res.code !== 0) {
       throw new BaseWorktreeAddFailed(state, res.stderr || res.stdout);
     }
   }
   await ensureSandboxWritableTree(ctx.repoPath, relUnder(ctx.repoPath, worktreePath));
+  // Permission repair can change the gitfile's ctime under a root worker.
+  if (created) state.baseWorktreeId = await baseWorktreeId(ctx.repoPath, worktreePath);
 }
 
 /** Never forced: a base worktree holding changes git will not discard stays, and why comes back. */
-async function removeBaseWorktree(repoPath: string, worktreePath: string): Promise<string | null> {
-  const res = await gitRun(repoPath, ['worktree', 'remove', worktreePath]);
-  await gitRun(repoPath, ['worktree', 'prune']);
-  if (res.code === 0) return null;
-  return (res.stderr || res.stdout).trim().split('\n')[0] || 'git gave no reason';
+async function removeBaseWorktree(
+  tx: Tx,
+  ctx: StepContext,
+  current: TaskStepRow,
+  state: MergeResolveState,
+): Promise<TaskStepRow> {
+  const { repoPath } = ctx;
+  const { mergeDir, baseWorktreeId: created } = state;
+  if (
+    state.mode !== 'cross-branch' ||
+    !created ||
+    mergeDir !== baseWorktreePaths(ctx, state.baseBranch).worktreePath ||
+    (await baseWorktreeId(repoPath, mergeDir)) !== created
+  )
+    return current;
+
+  if (
+    (await onBaseBranch(ctx, state, 'skip')) &&
+    !(await gitOperationInProgress(mergeDir, repoPath)) &&
+    (await readUncommittedChanges(mergeDir))?.count === 0 &&
+    (await baseWorktreeId(repoPath, mergeDir)) === created
+  ) {
+    const res = await gitRun(repoPath, ['worktree', 'remove', mergeDir]);
+    if (res.code === 0) return current;
+    ctx.logger.warn(
+      { stepId: current.id, code: res.code },
+      'git refused to remove the base worktree',
+    );
+  }
+  return appendStepWarning(
+    tx,
+    current.id,
+    `The base worktree ${code(relUnder(repoPath, mergeDir))} was kept. Check it for local changes or an open Git operation before removing it.`,
+  );
 }
 
 /** The tip the feature merge starts from, with the base at `head`: the tip recorded ahead of an earlier
@@ -639,21 +680,7 @@ async function reachDone(
   const finished = state;
   const row = await inMergeDir(db, current, params, finished.mergeDir, async (tx) => {
     await sweepPrePushRefs(ctx.repoPath, current.id);
-    let updated = current;
-    if (finished.mode === 'cross-branch') {
-      const kept = await removeBaseWorktree(ctx.repoPath, finished.mergeDir);
-      if (kept) {
-        ctx.logger.warn(
-          { worktree: finished.mergeDir, reason: kept },
-          'base worktree kept after merge',
-        );
-        updated = await appendStepWarning(
-          tx,
-          current.id,
-          `The base worktree ${code(relUnder(ctx.repoPath, finished.mergeDir))} was kept, since git would not remove it: ${literal(kept)}`,
-        );
-      }
-    }
+    const updated = await removeBaseWorktree(tx, ctx, current, finished);
     await releaseMergeDir(tx, { mergeDir: finished.mergeDir, stepId: current.id });
     await saveMergeState(tx, current.id, done);
     return updated;
@@ -1661,6 +1688,12 @@ async function resolveMergePhaseInMove(
     } else {
       state = { ...base0, phase: 'pending' };
     }
+    if (
+      previous?.mergeDir === state.mergeDir &&
+      previous.baseBranch === state.baseBranch &&
+      previous.baseWorktreeId
+    )
+      state.baseWorktreeId = previous.baseWorktreeId;
     const sameTarget =
       previous &&
       previous.mergeDir === state.mergeDir &&
@@ -1717,12 +1750,20 @@ async function resolveMergePhaseInMove(
             `Cannot change the merge target. ${checkoutName(ctx, mergeDir)} may have an open merge into ${previous.baseBranch}. Check it and Retry.`,
           );
       };
-      if (claim?.taskStepId === current.id) {
+      // A clean abort released the claim. Reacquire it before touching the old checkout.
+      const retiring =
+        previous.mode === 'cross-branch' &&
+        !!previous.baseWorktreeId &&
+        (mergeDir !== state.mergeDir || previous.baseBranch !== state.baseBranch);
+      const reclaimed =
+        !claim && retiring && (await claimMergeDir(db, mergeDirOwner(mergeDir))).kind === 'claimed';
+      if (claim?.taskStepId === current.id || reclaimed) {
         await inMergeDir(db, current, params, mergeDir, async (tx) => {
           await requireClosed();
+          if (retiring) current = await removeBaseWorktree(tx, ctx, current, previous);
           await releaseMergeDir(tx, { mergeDir, stepId: current.id });
         });
-      } else if (!claim) await requireClosed();
+      } else if (!claim && !retiring) await requireClosed();
     }
     await saveMergeState(db, current.id, state);
   } else if (
@@ -1839,7 +1880,10 @@ async function resolveMergePhaseInMove(
     const openPending = async (tx: Tx) => {
       // Every task creates or removes the shared base worktree only in a section.
       if (pending.mode === 'cross-branch') {
+        // A refusal saves no opened state. Keep proof of a new checkout even then.
+        const prior = pending.baseWorktreeId;
         await ensureBaseWorktree(ctx, pending);
+        if (prior !== pending.baseWorktreeId) await saveMergeState(tx, current.id, pending);
       }
       // Every task's start and every revival take this lock, so none lands between the fence and the open.
       if (repositoryId) await lockRepositoryTasksKey(tx, repositoryId);
@@ -2040,7 +2084,11 @@ async function resolveMergePhaseInMove(
     if (state.mode === 'integration') await section(state.mergeDir, async () => {});
     if (checkOnResume && state.mode === 'cross-branch') {
       const resolving = state;
-      await section(resolving.mergeDir, () => ensureBaseWorktree(ctx, resolving));
+      await section(resolving.mergeDir, async (tx) => {
+        const prior = resolving.baseWorktreeId;
+        await ensureBaseWorktree(ctx, resolving);
+        if (prior !== resolving.baseWorktreeId) await saveMergeState(tx, current.id, resolving);
+      });
     }
     // A live conflict can resume in place. Once it closes, a different branch
     // could make the ancestry check mistake its own history for a manual resolution.

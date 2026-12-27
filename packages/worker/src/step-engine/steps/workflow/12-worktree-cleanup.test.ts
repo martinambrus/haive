@@ -728,6 +728,41 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it.each(['created', 'reused', 'replaced', 'dirty'])(
+    'only removes its own clean base checkout when retargeting (%s)',
+    async (kind) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, run } = passes(parent);
+        await git(parent, ['branch', 'release']);
+        await divergeBase(parent, wt);
+        await git(parent, ['switch', '-c', 'develop']);
+        const base = path.join(parent, '.haive/worktrees/main--base');
+        if (kind === 'reused') await git(parent, ['worktree', 'add', base, 'main']);
+        const values = { action: 'merge_remove', squashMerge: false };
+        expect((await run(det(wt, { parentBranch: 'develop' }), values)).resolved).toBe(false);
+        if (kind === 'dirty') await writeIn(base, { 'personal.txt': 'keep\n' });
+        if (kind === 'replaced') {
+          await git(parent, ['worktree', 'remove', base]);
+          await git(parent, ['worktree', 'add', base, 'main']);
+        }
+        h.startRow();
+        expect(
+          (await run(det(wt, { baseBranch: 'release', parentBranch: 'develop' }), values)).resolved,
+        ).toBe(true);
+        const list = await git(parent, ['worktree', 'list', '--porcelain']);
+        expect(list.includes(base)).toBe(kind !== 'created');
+        if (kind === 'dirty') {
+          expect(await readFile(path.join(base, 'personal.txt'), 'utf8')).toBe('keep\n');
+          expect(h.getWarning()).toContain('main--base');
+        }
+        expect(await revOf(parent, 'release^2')).toBe(await revOf(wt));
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each(['release', 'main'])(
     'names the open checkout before retargeting to %s',
     async (baseBranch) => {

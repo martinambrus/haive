@@ -750,6 +750,8 @@ export interface MergeResolveState {
   /** Worker-absolute dir the merge runs in: ctx.repoPath (same-branch) or the
    *  base worktree path (cross-branch). */
   mergeDir: string;
+  /** The gitfile identity at creation distinguishes a temporary base from another checkout at the same path. */
+  baseWorktreeId?: string;
   /** mergeDir as the cli-exec sandbox sees it — the conflict fix agent's cwd. */
   sandboxMergeDir: string;
   /** cli_invocations.id of the in-flight conflict fix agent (null = none). */
