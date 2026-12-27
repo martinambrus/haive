@@ -758,9 +758,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
           ? `squashed commit ${st.squashCommitSha.slice(0, 7)}`
           : 'merge commit';
         const outcome = st.pushed ? 'was pushed to origin' : 'was not pushed to origin';
-        const coverage = st.recheckFeature
-          ? await featureCoverage(ctx.repoPath, d.branchName, st)
-          : null;
+        // Feature commits can follow the landing without a step reset (a person's
+        // commit, then a cleanup Retry), so Keep always compares the current tip.
+        const coverage = await featureCoverage(ctx.repoPath, d.branchName, st);
         const note = (base: string) => {
           const earlier = `${base} holds the ${commit}. It ${outcome}.`;
           if (coverage === 'unmerged')

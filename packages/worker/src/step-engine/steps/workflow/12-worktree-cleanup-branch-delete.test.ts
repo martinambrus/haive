@@ -547,7 +547,11 @@ describe('Retry with a different cleanup action after a landed merge', () => {
       },
     });
     expect(removeWorktreeDir).toHaveBeenCalledTimes(action === 'remove_only' ? 1 : 0);
-    if (action !== 'remove_only') expect(gitRun).not.toHaveBeenCalled();
+    if (action === 'keep') {
+      // Keep compares the current feature tip with the landing: read-only queries only.
+      for (const [, args] of vi.mocked(gitRun).mock.calls)
+        expect(['rev-parse', 'merge-base']).toContain((args as string[])[0]);
+    } else if (action !== 'remove_only') expect(gitRun).not.toHaveBeenCalled();
   });
 });
 

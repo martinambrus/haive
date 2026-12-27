@@ -1461,16 +1461,14 @@ async function resolveMergePhaseInMove(
       (spec.squashable &&
         state.baseShaBefore &&
         (state.phase === 'resolving' || state.phase === 'awaiting-guidance')));
-  const recheck = state?.recheckFeature && spec.squashable && current.detectOutput != null;
   // An interrupted squash is this landing's own recovery (the base is back at its old tip
-  // with the changes staged). Finish it first, then recheck against the completed landing.
-  if (state && recheck && state.phase === 'squashing') {
-    const finished = await finishMerge(db, stepDef, current, ctx, params, state);
-    if (!finished.resolved) return finished;
-    const after = finished.current.mergeResolveState as MergeResolveState | null;
-    if (after?.phase !== 'done' || !after.recheckFeature) return finished;
-    return resolveMergePhaseInMove(db, stepDef, finished.current, ctx, params);
-  }
+  // with the changes staged). It takes the normal path, with the latest push choice and the
+  // claim; the recheck runs once it has finished (the squashing branch below).
+  const recheck =
+    state?.recheckFeature &&
+    state.phase !== 'squashing' &&
+    spec.squashable &&
+    current.detectOutput != null;
   const landed =
     state && (canRefresh || recheck) ? await featureLanded(ctx.repoPath, state) : false;
   const unverified = () =>
@@ -2311,7 +2309,14 @@ async function resolveMergePhaseInMove(
   // finishes a proven half-done reset or recognises a completed squash by its parents
   // and tree, without resetting or recommitting it.
   if (state.phase === 'squashing') {
-    return finishMerge(db, stepDef, current, ctx, params, state);
+    const finished = await finishMerge(db, stepDef, current, ctx, params, state);
+    if (!finished.resolved) return finished;
+    const after = finished.current.mergeResolveState as MergeResolveState | null;
+    // A rerun of an earlier step may have added commits the recovered landing lacks.
+    if (after?.phase === 'done' && after.recheckFeature) {
+      return resolveMergePhaseInMove(db, stepDef, finished.current, ctx, params);
+    }
+    return finished;
   }
 
   // Crash-recovery: a push persisted as in-flight ('pushing') re-runs idempotently
