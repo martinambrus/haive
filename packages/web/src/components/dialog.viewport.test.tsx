@@ -41,6 +41,19 @@ it('preserves callers that provide their own height, positioning and scrolling',
   expect(classes).not.toContain('overflow-y-auto');
 });
 
+it('focuses the title-labelled card without drawing a default outline', () => {
+  render(
+    <Dialog open onOpenChange={() => {}}>
+      <DialogContent>
+        <DialogTitle>Review</DialogTitle>
+      </DialogContent>
+    </Dialog>,
+  );
+  const card = screen.getByRole('dialog', { name: 'Review' });
+  expect(document.activeElement).toBe(card);
+  expect(card.classList.contains('outline-none')).toBe(true);
+});
+
 it('names each modal independently and keeps explicit panel and alert names', () => {
   render(
     <>

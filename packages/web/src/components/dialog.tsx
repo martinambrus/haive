@@ -287,7 +287,11 @@ export function DialogContent({ className, ...props }: HTMLAttributes<HTMLDivEle
       role={titleId ? 'dialog' : undefined}
       aria-modal={titleId ? true : undefined}
       aria-labelledby={props['aria-label'] ? undefined : titleId}
-      className={cn('rounded-lg border border-neutral-800 bg-neutral-900 p-6 shadow-xl', className)}
+      className={cn(
+        'rounded-lg border border-neutral-800 bg-neutral-900 p-6 shadow-xl',
+        titleId && 'outline-none',
+        className,
+      )}
       {...props}
     />
   );
