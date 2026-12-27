@@ -1693,6 +1693,29 @@ describe('Grok inventory', () => {
       new RegExp(value + '|BEGIN PRIVATE KEY'),
     );
   });
+  it('hides Grok, Claude and Cursor env values in Grok previews regardless of source order', () => {
+    const command = 'echo grok-value claude-value mcp-value cursor-value gemini-value';
+    const report = extractAgentConfigReport([
+      input(source, {
+        hooks: { Stop: [{ matcher: 'cursor-value', hooks: [{ ...hook, command }] }] },
+      }),
+      input('pkg/' + source, { env: { EXAMPLE: 'grok-value' } }),
+      input('.claude/settings.json', { env: { EXAMPLE: 'claude-value' } }),
+      input('.mcp.json', { mcpServers: { a: { command: 'echo', env: { A: 'mcp-value' } } } }),
+      input('.cursor/mcp.json', {
+        mcpServers: { b: { command: 'echo', env: { B: 'cursor-value' } } },
+      }),
+      input('.gemini/settings.json', { env: { EXAMPLE: 'gemini-value' } }),
+    ]);
+    expect(JSON.parse(entries(report, 'grok')[0]!.detail)).toMatchObject({
+      matcher: '[env value]',
+      command: 'echo [env value] [env value] [env value] [env value] gemini-value',
+    });
+    expect(JSON.stringify(agentConfigReportForm(report))).not.toMatch(
+      /(?:grok|claude|mcp|cursor)-value/,
+    );
+  });
+
   it('shares file, entry, byte and preview budgets', () => {
     const inputs = [
       input('.grok/config.toml', {}),

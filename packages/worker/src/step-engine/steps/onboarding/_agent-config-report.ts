@@ -721,6 +721,9 @@ export function extractAgentConfigReport(
     for (const value of envValues(raw)) values.add(value);
     sources.push({ input, kind, raw });
   }
+  // Grok also reads Claude settings and compatible MCP sources. Keep the union one-way.
+  for (const values of [cliValues.claude, cliValues.cursor])
+    for (const value of values) cliValues.grok.add(value);
   // A path belongs to no CLI, so it loses the env values of all of them.
   const allValues = new Set(Object.values(cliValues).flatMap((set) => [...set]));
   const pathSafe = sanitizer(report, limits, [...allValues], false, envBudget);
