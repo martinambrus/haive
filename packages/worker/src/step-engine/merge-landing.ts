@@ -1,0 +1,128 @@
+import { randomUUID } from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
+import type { MergeResolveState } from '@haive/database';
+import { removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import { gitRun } from '../repo/git-exec.js';
+import { isCommitAncestor, openMerge, revParse, type MergeOpen } from './git-merge.js';
+
+export const UNVERIFIED_MERGE =
+  'Cannot verify the earlier merge. The recorded state was kept. Check the feature and base branches and Retry.';
+
+// Step 12 can merge a local feature named origin/main, so the name alone is insufficient.
+function remoteIncoming(state: MergeResolveState, stepKey?: string): boolean {
+  return (
+    (stepKey === '00a-sync-base' || stepKey === '13-onboarding-push') &&
+    state.featureBranch === `origin/${state.baseBranch}`
+  );
+}
+
+/** The merge section saves clean landings and live conflicts under the same phase.
+ * A stop before that save can even leave the pre-merge tip as the only evidence. */
+export async function featureLanded(
+  repo: string,
+  state: MergeResolveState,
+  stepKey?: string,
+): Promise<boolean | null> {
+  if (state.mode === 'integration') return false;
+  if (
+    state.merged ||
+    state.phase === 'squashing' ||
+    state.phase === 'pushing' ||
+    state.mergeStage === 'base-sync'
+  )
+    return true;
+  const before = state.baseShaBefore ?? state.preMergeBaseSha;
+  if (!before) return false;
+  // The shared base worktree may already have been removed by another task.
+  try {
+    const head = await revParse(repo, `refs/heads/${state.baseBranch}^{commit}`);
+    if (!head) return null;
+    if (head === before) return false;
+    // A commit by someone else can advance the base while this step is stopped.
+    // A fetch can move origin after the merge opened. Older rows may only have a fixer pin.
+    const tip = remoteIncoming(state, stepKey)
+      ? (state.incomingSha ??
+        (state.fixBaseline && 'mergeHead' in state.fixBaseline
+          ? state.fixBaseline.mergeHead
+          : null))
+      : (state.squashCommitSha ??
+        state.squashMergeSha ??
+        (await revParse(repo, `refs/heads/${state.featureBranch}^{commit}`)));
+    return tip ? await isCommitAncestor(repo, tip, head) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A squash breaks feature ancestry. Its original second parent counts only
+ * while the replacement commit is still reachable on the recorded base. */
+export async function featureCoverage(
+  repo: string,
+  branch: string | null | undefined,
+  state: MergeResolveState,
+): Promise<'contained' | 'unmerged' | 'unknown' | 'absent'> {
+  if (!branch || !state.baseBranch) return 'unknown';
+  const ref = `refs/heads/${branch}`;
+  try {
+    const tip = await revParse(repo, ref);
+    if (!tip) {
+      // A broken loose ref and a branch already deleted on Retry both exit 1.
+      const exists = await gitRun(repo, ['show-ref', '--verify', '--quiet', ref]);
+      return exists.code === 1 ? 'absent' : 'unknown';
+    }
+    const base = `refs/heads/${state.baseBranch}`;
+    if (await isCommitAncestor(repo, tip, base)) return 'contained';
+    if (!state.squashCommitSha) return 'unmerged';
+    if (!(await isCommitAncestor(repo, state.squashCommitSha, base))) return 'unmerged';
+    const parent =
+      state.squashMergeSha && (await revParse(repo, `${state.squashMergeSha}^2^{commit}`));
+    if (!parent) return 'unknown';
+    return (await isCommitAncestor(repo, tip, parent)) ? 'contained' : 'unmerged';
+  } catch {
+    return 'unknown';
+  }
+}
+
+export type ResolverMergeOpen = MergeOpen & { incomingSha?: string };
+
+/** Restore the squash's missing parent edge for this Git command alone. Git still
+ * records the real base and feature tips, including in a conflict's MERGE_HEAD. */
+export async function openResolverMerge(
+  state: MergeResolveState,
+  env: Record<string, string>,
+  stepKey: string,
+): Promise<ResolverMergeOpen> {
+  const { mergeDir: dir, featureBranch: ref, priorSquash } = state;
+  if (remoteIncoming(state, stepKey)) {
+    // Merge by object id so a concurrent fetch cannot change the commit we record.
+    const incomingSha = await revParse(dir, `refs/remotes/${ref}^{commit}`);
+    if (!incomingSha) return { kind: 'refused', detail: `Cannot resolve refs/remotes/${ref}` };
+    const opened = await openMerge(dir, incomingSha, ['-m', `Merge ${ref}`], env);
+    return { ...opened, incomingSha };
+  }
+  const open = (mergeEnv = env) => openMerge(dir, ref, ['-m', `Merge ${ref}`], mergeEnv);
+  if (!priorSquash || state.mergeStage === 'base-sync') return open();
+  const { commit, merge } = priorSquash;
+  if (!(await isCommitAncestor(dir, commit, 'HEAD'))) return open();
+  const feature = await revParse(dir, `${merge}^2^{commit}`);
+  const base = await revParse(dir, `${commit}^1^{commit}`);
+  if (!feature || !base) return { kind: 'refused', detail: UNVERIFIED_MERGE };
+  if (!(await isCommitAncestor(dir, feature, `${ref}^{commit}`))) return open();
+
+  const name = `haive-merge-graft-${randomUUID()}`;
+  try {
+    await writeFileNoFollow(os.tmpdir(), name, `${commit} ${base} ${feature}\n`);
+    // Git prints a multi-line deprecation hint for any graft file; silenced, a refusal still
+    // reports git's own reason (only its first lines are kept).
+    return await open({
+      ...env,
+      GIT_GRAFT_FILE: path.join(os.tmpdir(), name),
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'advice.graftFileDeprecated',
+      GIT_CONFIG_VALUE_0: 'false',
+    });
+  } finally {
+    await removeNoFollow(os.tmpdir(), name).catch(() => false);
+  }
+}

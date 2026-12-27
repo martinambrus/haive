@@ -11,6 +11,7 @@ import { writeFileNoFollow } from '@haive/shared/fs-safe';
 import type { FormSchema } from '@haive/shared';
 import * as gitPush from '../../../repo/git-push.js';
 import * as gitExec from '../../../repo/git-exec.js';
+import { onboardingPushStep } from '../onboarding/13-onboarding-push.js';
 import { syncBaseStep } from './00a-sync-base.js';
 import { resolveMergePhase } from '../../merge-resolver.js';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
@@ -1167,7 +1168,9 @@ async function conflictingCheckout() {
   };
 }
 
-const resolvingIn = (dir: string) => ({
+const resolvingIn = async (dir: string) => ({
+  incomingSha: (await git(dir, ['rev-parse', 'refs/remotes/origin/main'])).trim(),
+  baseShaBefore: (await git(dir, ['rev-parse', 'refs/heads/main'])).trim(),
   mode: 'same-branch',
   phase: 'resolving',
   baseBranch: 'main',
@@ -1193,8 +1196,8 @@ async function mergePhaseBeside(
   phase: 'pending' | 'resolving' = 'pending',
   withProviders = true,
 ) {
+  const state = phase === 'resolving' ? await resolvingIn(local) : null;
   const d = await syncBaseStep.detect!(mkCtx(local));
-  const state = phase === 'resolving' ? resolvingIn(local) : null;
   if (state) claimFake.claims.set(local, { taskId: 't1', stepId: 'step1', title: '' });
   const h = makeMergeDb('repo-1', state, others);
   const step = syncBaseStep as unknown as StepDefinition;
@@ -1251,6 +1254,98 @@ async function expectUntouched(local: string, head: string) {
   expect(await git(local, ['status', '--porcelain'])).toBe('');
 }
 
+it('halts a sync Retry with AI on develop and finishes back on main', async () => {
+  const { local, cleanup } = await conflictingCheckout();
+  try {
+    const ctx = mkCtx(local);
+    const step = syncBaseStep as unknown as StepDefinition;
+    const detectOutput = await syncBaseStep.detect!(ctx);
+    const formValues = { base: 'main', syncAction: 'merge' };
+    const exhausted = { ...(await resolvingIn(local)), conflictRetries: 4 };
+    const h = makeMergeDb(null, exhausted);
+    const run = (mergeResolveState: unknown) =>
+      resolveMergePhase(
+        h.db as never,
+        step,
+        { id: 'step1', status: 'running', detectOutput, formValues, mergeResolveState } as never,
+        ctx,
+        { db: h.db, taskId: 't1', stepDef: step, providers: [{}], deps: {} } as never,
+      );
+    expect(await gitCode(local, ['merge', '--no-ff', 'origin/main'])).toBe(1);
+    expect(await run(exhausted)).toMatchObject({
+      result: { status: 'failed', error: expect.stringContaining('exhausted') },
+    });
+
+    // Reverting the conflicting edit leaves a clean merge available on either branch.
+    await git(local, ['revert', '--no-edit', 'HEAD']);
+    await git(local, ['switch', '-c', 'develop']);
+    const before = (await git(local, ['rev-parse', 'HEAD'])).trim();
+    const retry = { ...exhausted, conflictRetries: 0 };
+    await h.db.update().set({ mergeResolveState: retry }).where();
+    const halted = await run(retry);
+    await expectUntouched(local, before);
+    expect(halted).toMatchObject({
+      result: { status: 'failed', error: expect.stringMatching(/develop.*check out main.*Retry/i) },
+    });
+    expect(claimFake.claims.has(local)).toBe(false);
+
+    await git(local, ['switch', 'main']);
+    expect((await run(h.getState())).resolved).toBe(true);
+    expect(h.getState()).toMatchObject({ phase: 'done', merged: true });
+    expect((await git(local, ['rev-parse', 'develop'])).trim()).toBe(before);
+    expect(await git(local, ['show', 'main:a.txt'])).toBe('origin\n');
+  } finally {
+    await cleanup();
+  }
+});
+
+it('keeps the onboarding claim after origin advances even with no fixer baseline', async () => {
+  const { local, cleanup } = await conflictingCheckout();
+  try {
+    await git(local, ['fetch', 'origin']);
+    const { db, getState } = makeMergeDb();
+    const step = onboardingPushStep as unknown as StepDefinition;
+    const run = (mergeResolveState: unknown) =>
+      resolveMergePhase(
+        db as never,
+        step,
+        {
+          id: 'step1',
+          status: 'running',
+          detectOutput: { branchName: 'origin/main', baseBranch: 'main', parentBranch: 'main' },
+          formValues: { pushBase: true },
+          mergeResolveState,
+        } as never,
+        mkCtx(local),
+        { db, taskId: 't1', stepDef: step } as never,
+      );
+    expect(await run(null)).toMatchObject({
+      result: { status: 'failed', error: expect.stringContaining('requires a CLI provider') },
+    });
+    const state = { ...getState(), fixBaseline: null };
+    expect(await gitCode(local, ['merge', '--no-ff', 'origin/main'])).toBe(1);
+    await git(local, ['checkout', '--theirs', 'a.txt']);
+    await git(local, ['commit', '-am', 'resolved']);
+    // Another fetch can move the tracking ref before the resolver records the landing.
+    const next = (
+      await git(local, ['commit-tree', 'origin/main^{tree}', '-p', 'origin/main', '-m', 'next'])
+    ).trim();
+    await git(local, ['update-ref', 'refs/remotes/origin/main', next]);
+    await git(local, ['switch', '-c', 'develop']);
+
+    const halted = await run(state);
+    expect(halted).toMatchObject({
+      result: { status: 'failed', error: expect.stringMatching(/develop.*check out main.*Retry/i) },
+    });
+    expect(claimFake.claims.get(local)?.stepId).toBe('step1');
+    expect(state).toMatchObject({
+      incomingSha: (await git(local, ['rev-parse', 'main^2'])).trim(),
+    });
+  } finally {
+    await cleanup();
+  }
+});
+
 const keptPaths = (call: unknown[] | undefined) => [...(call?.[3] as Map<string, unknown>).keys()];
 
 describe('a same-branch merge while other tasks work in the checkout itself', () => {
@@ -1300,8 +1395,12 @@ describe('a same-branch merge while other tasks work in the checkout itself', ()
       const { local, cleanup } = await divergedCheckout();
       try {
         projections.setAside.mockResolvedValue({ outcome: 'clean' });
-        const { out } = await mergePhaseBeside(local, [], phase);
+        const { out, h } = await mergePhaseBeside(local, [], phase);
         expect(out.resolved).toBe(true);
+        // Detection fetched a new tip since the previous attempt. Both paths must record it.
+        expect(h.getState()).toMatchObject({
+          incomingSha: (await git(local, ['rev-parse', 'HEAD^2'])).trim(),
+        });
         expect(trace.order).toEqual(['lock', 'restore', 'fence']);
       } finally {
         await cleanup();

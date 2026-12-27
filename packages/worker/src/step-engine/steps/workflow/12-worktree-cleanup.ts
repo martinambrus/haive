@@ -1,3 +1,4 @@
+import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { splitWorktreePath } from '../../../repo/worktree-paths.js';
 import {
   assertWorktreeRestored,
@@ -21,6 +22,7 @@ import {
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { gitRemoteIdentity, redactGitUrl } from '@haive/shared/schemas';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
+import { featureCoverage, featureLanded, UNVERIFIED_MERGE } from '../../merge-landing.js';
 import { buildMergeFixPrompt } from '../../git-merge.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { OriginUrlError, getOriginUrl, pushBranch, taskRemoteUrl } from '../../../repo/git-push.js';
@@ -48,6 +50,7 @@ import {
   type OpenPrResult,
 } from '../../../forge/index.js';
 import { code } from '../../markdown-literal.js';
+import { appendStepWarning } from '../../step-ownership.js';
 
 type CleanupAction = 'merge_remove' | 'remove_only' | 'keep' | 'create_pr';
 
@@ -104,10 +107,12 @@ export async function deleteSquashedBranch(
   repoPath: string,
   branch: string,
   mergedFeature: string | null,
+  inspectOnly = false,
 ): Promise<{ reason: BranchLeftover['reason'] | null; tip: string | null }> {
   let sha: string | null = null;
   const result = (reason: BranchLeftover['reason'] | null) => ({ reason, tip: sha });
   const cleanConfig = async () => {
+    if (inspectOnly) return result(null);
     const config = await gitRun(repoPath, ['config', '--remove-section', `branch.${branch}`]);
     // Git exits 128 when there is no section, including Retry after config cleanup.
     return result(config.code === 0 || config.code === 128 ? null : 'config-cleanup-refused');
@@ -131,6 +136,7 @@ export async function deleteSquashedBranch(
   const contained = await gitRun(repoPath, ['merge-base', '--is-ancestor', sha, mergedFeature]);
   if (contained.code === 1) return result('not-contained-in-squash');
   if (contained.code !== 0) return result('unreadable-branch');
+  if (inspectOnly) return result(null);
   // update-ref has no branch -D holder checks, including detached rebase/bisect state.
   try {
     if ((await worktreesHoldingBranch(repoPath, ref, true)).length) return result('checked-out');
@@ -159,6 +165,7 @@ interface WorktreeCleanupApply {
   action: CleanupAction | 'none';
   removed: boolean;
   merged: boolean;
+  pushed?: boolean;
   branchDeleted: boolean;
   branchLeftovers?: BranchLeftover[];
   mode: WorktreeCleanupDetect['mode'];
@@ -716,8 +723,80 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     const d = args.detected;
     const values = args.formValues as {
       action?: string;
+      pushBase?: boolean;
       deleteBranch?: boolean;
       discardUncommitted?: boolean;
+    };
+
+    // Retry can change the form action without undoing a merge that already landed.
+    const row = await ctx.db.query.taskSteps.findFirst({
+      where: eq(schema.taskSteps.id, ctx.taskStepId),
+      columns: { mergeResolveState: true },
+    });
+    const st = row?.mergeResolveState;
+    const landed = st ? await featureLanded(ctx.repoPath, st) : false;
+    const mergeTarget = st?.baseBranch || null;
+    // A Retry can request a push after the merge already finished locally. Report the
+    // recorded outcome even when cleanup keeps the worktree or the merge was skipped.
+    const finish = async (out: WorktreeCleanupApply): Promise<WorktreeCleanupApply> => {
+      if (landed === null) return { ...out, message: `${out.message}; ${UNVERIFIED_MERGE}` };
+      if (out.action === 'keep' && landed && st) {
+        // The resolver journals this phase before the soft reset and keeps it
+        // through the commit. Only the interval between them has staged changes.
+        if (st.phase === 'squashing' && st.squashAfterMerge && !st.squashCommitSha) {
+          const staged = await gitRun(st.mergeDir, ['diff', '--cached', '--quiet']);
+          if (staged.code !== 0) {
+            const note = (base: string) =>
+              staged.code === 1
+                ? `Changes are staged in the ${base} checkout and are not committed.`
+                : UNVERIFIED_MERGE;
+            await appendStepWarning(ctx.db, ctx.taskStepId, note(code(st.baseBranch)));
+            return { ...out, message: `${out.message}; ${note(st.baseBranch)}` };
+          }
+        }
+        const commit = st.squashCommitSha
+          ? `squashed commit ${st.squashCommitSha.slice(0, 7)}`
+          : 'merge commit';
+        const outcome = st.pushed ? 'was pushed to origin' : 'was not pushed to origin';
+        // Feature commits can follow the landing without a step reset (a person's
+        // commit, then a cleanup Retry), so Keep always compares the current tip.
+        const coverage = await featureCoverage(ctx.repoPath, d.branchName, st);
+        const note = (base: string) => {
+          const earlier = `${base} holds the ${commit}. It ${outcome}.`;
+          if (coverage === 'unmerged')
+            return `${earlier} Newer feature commits are not in ${base}.`;
+          if (coverage === 'unknown') return `${earlier} Could not verify the current feature tip.`;
+          return earlier;
+        };
+        await appendStepWarning(ctx.db, ctx.taskStepId, note(code(st.baseBranch)));
+        return {
+          ...out,
+          merged: true,
+          pushed: st.pushed,
+          message: `${out.message}; ${note(st.baseBranch)}`,
+        };
+      }
+      const requested = values.action === 'merge_remove' && values.pushBase === true;
+      const pushed = st?.pushed === true;
+      if (!pushed && !d.hasOrigin) return out;
+      if (
+        !requested &&
+        landed &&
+        values.action === 'merge_remove' &&
+        st?.pushRequested &&
+        !pushed
+      ) {
+        await appendStepWarning(ctx.db, ctx.taskStepId, 'Push to origin skipped.');
+        return { ...out, pushed: false, message: `${out.message}; push to origin skipped` };
+      }
+      if (!requested && !(landed && (pushed || st?.pushAfterMerge))) return out;
+      const note = pushed
+        ? `pushed ${mergeTarget} to origin`
+        : landed
+          ? 'Requested push to origin was skipped. The merge already landed. Check the base branch and push it manually if needed.'
+          : 'Requested push to origin was skipped because the merge did not run.';
+      if (!pushed) await appendStepWarning(ctx.db, ctx.taskStepId, note);
+      return { ...out, pushed, message: `${out.message}; ${note}` };
     };
 
     if (d.mode !== 'worktree' || !d.worktreePath) {
@@ -726,14 +805,14 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         withoutRemoval: true,
         status: 'failed',
       });
-      return {
+      return finish({
         action: 'none',
         removed: false,
         merged: false,
         branchDeleted: false,
         mode: d.mode,
         message: 'no worktree to clean up',
-      };
+      });
     }
 
     const action: CleanupAction =
@@ -744,20 +823,6 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         ? values.action
         : 'keep';
 
-    // Retry can change the form action without undoing a merge that already landed.
-    const row = await ctx.db.query.taskSteps.findFirst({
-      where: eq(schema.taskSteps.id, ctx.taskStepId),
-      columns: { mergeResolveState: true },
-    });
-    const st = row?.mergeResolveState;
-    // `merged` is set only once the merge finishes. A squash, push or base sync after the
-    // landing may still be open, which the resolver also treats as landed (`landedUnpushed`).
-    const landed =
-      !!st &&
-      (st.merged ||
-        (st.mode !== 'integration' &&
-          (st.phase === 'squashing' || st.phase === 'pushing' || st.mergeStage === 'base-sync')));
-    const mergeTarget = st?.baseBranch || null;
     const location = splitWorktreePath(d.worktreePath);
     const checkRestore = async (disposition: 'keep' | 'remove') => {
       try {
@@ -780,20 +845,20 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     if (action !== 'merge_remove' || !st?.merged) await checkRestore('keep');
     await noteHaiveFiles(ctx, d, action);
 
-    if (action === 'keep') {
+    if (action === 'keep' || (landed === null && action !== 'create_pr')) {
       const held = d.uncommitted?.count ?? 0;
-      return {
+      return finish({
         action,
         removed: false,
         merged: false,
         branchDeleted: false,
         mode: 'worktree',
         message: `worktree kept at ${d.worktreePath}${held > 0 ? ` with ${describeChanges(held)}` : ''}`,
-      };
+      });
     }
 
     if (action === 'create_pr') {
-      return openPullRequestForCleanup(ctx, d, args.formValues as CreatePrFormValues);
+      return finish(await openPullRequestForCleanup(ctx, d, args.formValues as CreatePrFormValues));
     }
 
     // Only merge_remove reports the merge or uses its evidence to delete branches.
@@ -802,7 +867,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     if (action === 'merge_remove' && !merged) {
       // The merge did not run (e.g. the parent checkout is off the base branch).
       // Keep the worktree so the user can integrate manually.
-      return {
+      return finish({
         action,
         removed: false,
         merged: false,
@@ -811,7 +876,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         message: st?.skipReason
           ? `merge skipped: ${st.skipReason}; worktree kept.`
           : 'merge did not run; worktree kept.',
-      };
+      });
     }
 
     // A squash hides ancestry from branch -d; its recorded merge's second parent
@@ -823,14 +888,14 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     const keepWorktree = async (message: string): Promise<WorktreeCleanupApply> => {
       // Even if the directory stays, completing the task removes its runner.
       await checkRestore('keep');
-      return {
+      return finish({
         action,
         removed: false,
         merged,
         branchDeleted: false,
         mode: 'worktree',
         message: merged ? `merged ${d.branchName} into ${mergeTarget}; ${message}` : message,
-      };
+      });
     };
 
     // Never remove a directory another live task is working in. Tasks handed the same
@@ -887,7 +952,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     const kept = await checkRestore('remove');
     if (kept) {
       ctx.logger.warn({ worktreePath: d.worktreePath }, kept.message);
-      return {
+      return finish({
         ...kept,
         action,
         merged,
@@ -895,10 +960,23 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         message: merged
           ? `merged ${d.branchName} into ${mergeTarget} — ${kept.message}`
           : kept.message,
-      };
+      });
     }
-    const removal = await removeWorktreeDir(ctx.repoPath, d.worktreePath);
-    if (!removal.removed) {
+    // A direct cleanup Retry keeps its landing, and the branch can move
+    // even after a fresh merge. Check again before removing its checkout.
+    const coverage =
+      landed && merge ? await featureCoverage(ctx.repoPath, d.branchName, merge) : null;
+    // An absent branch is an idempotent cleanup only if its directory is gone too.
+    const retain =
+      coverage === 'unmerged' ||
+      coverage === 'unknown' ||
+      (coverage === 'absent' &&
+        (!location ||
+          (await lstatNoFollow(location.anchor, location.rel, { strict: true })) !== null));
+    if (retain && !squashCommitSha)
+      return keepWorktree('worktree kept because the feature may have unmerged commits.');
+    const removal = retain ? null : await removeWorktreeDir(ctx.repoPath, d.worktreePath);
+    if (removal && !removal.removed) {
       ctx.logger.error({ err: removal.error }, 'worktree removal failed');
       throw new Error(
         `${merged ? `merged ${d.branchName} into ${mergeTarget}, but ` : ''}removing the worktree at ${d.worktreePath} failed: ${removal.error ?? 'unknown error'}`,
@@ -921,12 +999,17 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     const branchTips: Record<string, string | null> = Object.create(null);
     const deleteBranch = async (branch: string): Promise<boolean> => {
       if (squashCommitSha) {
-        const { reason, tip } = await deleteSquashedBranch(ctx.repoPath, branch, mergedFeature);
+        const { reason, tip } = await deleteSquashedBranch(
+          ctx.repoPath,
+          branch,
+          mergedFeature,
+          retain,
+        );
         if (reason) {
           branchLeftovers.push({ branch, reason });
           branchTips[branch] = tip;
         }
-        return reason === null;
+        return !retain && reason === null;
       }
       const del = await gitRun(ctx.repoPath, ['branch', '-d', branch]);
       if (del.code !== 0)
@@ -1012,28 +1095,34 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     for (const { branch, reason } of branchLeftovers) {
       if (branch !== d.branchName) parts.push(branchLeftoverMessage(branch, reason));
     }
-    parts.push(`removed worktree ${d.worktreePath}`);
     parts.push(
-      ...branchOutcomeParts({
-        action,
-        branchName: d.branchName,
-        deleteRequested: !!values.deleteBranch,
-        branchDeleted,
-        issueBranchesDeleted,
-        branchLeftoverReason: branchLeftovers.find(({ branch }) => branch === d.branchName)?.reason,
-      }),
+      retain
+        ? `worktree kept at ${d.worktreePath} because the feature may have unmerged commits`
+        : `removed worktree ${d.worktreePath}`,
     );
+    if (!retain || branchLeftovers.some(({ branch }) => branch === d.branchName))
+      parts.push(
+        ...branchOutcomeParts({
+          action,
+          branchName: d.branchName,
+          deleteRequested: !!values.deleteBranch,
+          branchDeleted,
+          issueBranchesDeleted,
+          branchLeftoverReason: branchLeftovers.find(({ branch }) => branch === d.branchName)
+            ?.reason,
+        }),
+      );
 
     ctx.logger.info({ action, merged, branchDeleted }, 'worktree cleanup complete');
-    return {
+    return finish({
       action,
-      removed: true,
+      removed: !retain,
       merged,
       branchDeleted,
       mode: 'worktree',
       ...(branchLeftovers.length ? { branchLeftovers } : {}),
       message: parts.join('; '),
-    };
+    });
   },
 };
 

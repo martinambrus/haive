@@ -48,6 +48,7 @@ import {
   OPEN_WAIT_INTO_IDLE_MS,
   type Database,
   ZERO_MERGE_RETRIES,
+  mergeStateForReset,
 } from '@haive/database';
 import { computeFoldContribution } from '@haive/shared/timing';
 import {
@@ -333,6 +334,7 @@ export async function resetRowsForRerun(
   now: Date,
   opts: {
     rowsHeld?: boolean;
+    rerunFrom?: Pick<typeof schema.taskSteps.$inferSelect, 'round' | 'runSeq' | 'stepIndex'>;
     /** Switch snapshot read by the action before its reset transaction. */
     partialClaims?: boolean;
     lateLockWaitMs?: number;
@@ -463,7 +465,7 @@ export async function resetRowsForRerun(
         // prior passes forward instead of starting a clean loop.
         iterations: [],
         iterationCount: 0,
-        mergeResolveState: ZERO_MERGE_RETRIES,
+        mergeResolveState: mergeStateForReset(r, opts.rerunFrom),
         statusMessage: null,
         // Describes attempts this reset is superseding above, and rejectedReplyCount (which gates
         // the "re-ran automatically" card) goes back to 0 with them — so the note has to go
@@ -540,8 +542,10 @@ function hasDurableApplyState(row: {
   claimWaitId?: string | null;
   applyReceipt?: unknown;
   guardState?: unknown;
+  mergeResolveState?: unknown;
 }): boolean {
   return (
+    (row.stepId === '12-worktree-cleanup' && row.mergeResolveState != null) ||
     row.applyReceipt != null ||
     row.guardState != null ||
     row.claimWaitId != null ||
@@ -636,6 +640,7 @@ async function moveTaskToStep(
   // The task leaves `failed` here for every caller, so the revival checks sit here too.
   await refuseReviveBesideLive(tx, taskId);
   const extra = await resetRowsForRerun(tx, taskId, leftActive, now, {
+    rerunFrom: step,
     preserveGuards: opts.preserveGuards,
     executionContract: opts.executionContract,
     partialClaims: opts.partialClaims,
@@ -676,6 +681,7 @@ async function moveTaskToStep(
     : null;
   const late = await rowsActivatedMeanwhile(tx, taskId, [step.id]);
   const lateExtra = await resetRowsForRerun(tx, taskId, late, now, {
+    rerunFrom: step,
     rowsHeld: true,
     preserveGuards: opts.preserveGuards,
     executionContract: opts.executionContract,
@@ -740,6 +746,7 @@ export async function retryTaskAtStep(
     // Runs first and step rows after, the order a pass takes them in.
     const cancelled = await cancelLiveRuns(tx, taskId, 'user', now);
     const extra = await resetRowsForRerun(tx, taskId, reset, now, {
+      rerunFrom: target,
       executionContract: task.executionContract,
       partialClaims,
     });
@@ -1542,6 +1549,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
         [step, ...downstreamToReset, ...leftActive],
         now,
         {
+          rerunFrom: step,
           executionContract: task.executionContract,
           partialClaims,
           refuseGuardOwnedSkipId: step.id,
@@ -1606,6 +1614,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       newEpoch = bumped[0].epoch;
       const late = await rowsActivatedMeanwhile(tx, id, []);
       const lateExtra = await resetRowsForRerun(tx, id, late, now, {
+        rerunFrom: step,
         rowsHeld: true,
         executionContract: task.executionContract,
         partialClaims,
@@ -1813,12 +1822,14 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
         const downstreamBatchHeld = downstreamToReset.length > 0 || step.status === 'done';
         const extra = guarded
           ? await resetRowsForRerun(tx, id, downstreamToReset, now, {
+              rerunFrom: step,
               executionContract: task.executionContract,
               partialClaims,
               // The anchor forces the batch even for an empty reset set.
               ...(downstreamBatchHeld ? { invalidateGuardsAfter: step } : {}),
             })
           : await resetRowsForRerun(tx, id, [...downstreamToReset, ...leftActive], now, {
+              rerunFrom: step,
               preserveGuards: true,
               executionContract: task.executionContract,
               partialClaims,
@@ -1827,6 +1838,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
           // The forward rescan also holds the batch when no initial row needed resetting.
           // Never wait on another run while holding that batch: refuse contention.
           await resetRowsForRerun(tx, id, leftActive, now, {
+            rerunFrom: step,
             preserveGuards: true,
             executionContract: task.executionContract,
             partialClaims,
@@ -1895,6 +1907,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
         newEpoch = bumped[0].epoch;
         const late = await rowsActivatedMeanwhile(tx, id, [step.id]);
         await resetRowsForRerun(tx, id, late, now, {
+          rerunFrom: step,
           rowsHeld: true,
           preserveGuards: true,
           executionContract: task.executionContract,
@@ -2738,6 +2751,7 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
       await lockRowsForMove(tx, id, leftActive, now, partialClaims);
       if (!movesTask) {
         const extra = await resetRowsForRerun(tx, id, leftActive, now, {
+          rerunFrom: step,
           executionContract: task.executionContract,
           partialClaims,
         });

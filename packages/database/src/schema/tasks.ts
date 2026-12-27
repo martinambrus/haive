@@ -745,6 +745,8 @@ export interface MergeResolveState {
   baseBranch: string;
   /** The branch being merged in (the worktree's feature branch). */
   featureBranch: string;
+  /** The origin commit opened by 00a or 13 survives both fixer ingestion and later fetches. */
+  incomingSha?: string;
   /** Worker-absolute dir the merge runs in: ctx.repoPath (same-branch) or the
    *  base worktree path (cross-branch). */
   mergeDir: string;
@@ -757,11 +759,15 @@ export interface MergeResolveState {
   /** Set while phase==='awaiting-guidance': the agent's stated uncertainty + when it
    *  was asked, so the clarification form can be rebuilt deterministically. */
   pendingQuestion: { uncertainty: string; askedAt: string } | null;
+  /** A rerun upstream of cleanup can add feature commits after an earlier landing. */
+  recheckFeature?: boolean;
   /** Whether the cleanup form requested a push of the base branch after merging. */
   pushAfterMerge: boolean;
+  /** A push was requested for this landing, even if a later Retry withdrew it. */
+  pushRequested?: boolean;
   /** Whether the merge should be collapsed into ONE commit on the base branch (the
-   *  cleanup form's squash checkbox, which is ticked by default). Read from the form
-   *  once at init and carried here, like pushAfterMerge, so every re-entry agrees.
+   *  cleanup form's squash checkbox, which is ticked by default). The last submit
+   *  before landing decides unless the squash was already skipped.
    *  Absent on rows written before this existed → treated as false, since those merges
    *  already landed as a merge commit. */
   squashAfterMerge?: boolean;
@@ -781,6 +787,8 @@ export interface MergeResolveState {
    *  reachable from the base tip. */
   squashCommitSha?: string | null;
   squashMergeSha?: string;
+  /** A rerun needs the previous squash and its original merge across retries of the new merge. */
+  priorSquash?: { commit: string; merge: string };
   /** Why the merge history was kept instead of squashed. */
   squashSkipReason?: string;
   /** Terminal outcome (set when phase==='done'): whether a merge commit landed. */

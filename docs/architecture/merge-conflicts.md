@@ -528,6 +528,10 @@ file; `docs/plans/blastloop-lessons.md` says what the event's data would reopen.
 The resolver checks for a committed merge before its budget halt, so a merge finished by hand after
 a halt finishes the step on a Retry.
 
+Until the feature lands, step 12 takes the branches and checkout from fresh detection and the squash choice from the retried form, preserving a recorded squash skip and refusing to change targets during an open merge.
+The latest submit decides whether to push until a push succeeds, and a Retry of an earlier step starts a fresh merge only if the feature has commits outside the previous landing. When the squash commit is still in the base and the landed feature tip is still on the feature branch (outside a base sync), that fresh merge takes the landed tip as its merge base through a graft file given to that one `git merge` (`openResolverMerge`, `merge-landing.ts`), with git's deprecation hint turned off so a refusal still shows git's reason; otherwise it is a plain merge, and a squash whose original merge commit can no longer be read refuses it. MEASURED on git 2.43.0 and 2.56.1: without the graft, a rerun that edits lines the first landing added conflicts; with it, the merge is clean and the new commit records the real parents. Git calls graft files deprecated: a release that drops them brings back those conflicts.
+Step 12 reports the outcome of a requested push in its output and appends a step warning if the push was skipped.
+
 A worktree that holds uncommitted work is never removed without an explicit choice. Merging takes
 only what was committed, and removal deletes the rest, so `12-worktree-cleanup` reads `git status
 --porcelain=v1 -z` (`readUncommittedChanges`, `repo/worktree-changes.ts`): when the tree is dirty,

@@ -52,7 +52,7 @@ const NOT_A_RESOURCE = [
   /^haive_english_(?:unaccent|verbatim)_v\d+$/,
   /HAIVE_[A-Z_]+/,
   /haive\.[a-z.]+/, // label KEYS and the haive.local hostname
-  /haive-(?:env-build|sandbox-build|compose|net|dump|shots|merge-snapshot)-/, // host temp paths
+  /haive-(?:env-build|sandbox-build|compose|net|dump|shots|merge-snapshot|merge-graft)-/, // host temp paths
   /haive_(?:access|refresh)\b/, // cookie names
   /haive_editor_/, // the editor session cookie prefix (one cookie per runtime)
   // The HMAC label the editor session key is derived under, never a resource name.

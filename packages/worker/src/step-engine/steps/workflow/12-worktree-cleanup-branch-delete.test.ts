@@ -5,6 +5,7 @@ import { createFakeDb } from '@haive/database/testing';
 import { findWorktreePathClaimant } from '../../../repo/worktree-claims.js';
 import { readUncommittedChanges } from '../../../repo/worktree-changes.js';
 import { submoduleHistoryAtRisk } from '../../../repo/submodule-history.js';
+import { applyWarningPatch } from '../../../../test/support/step-warning-patch.js';
 import { advanceStep } from '../../step-runner.js';
 import type { StepContext } from '../../step-definition.js';
 import { gitRun, type GitRunResult } from '../../../repo/git-exec.js';
@@ -214,6 +215,8 @@ function applyFixture(
       return sha ? reply(0, sha) : reply(1);
     }
     if (args[0] === 'show-ref') return reply(1);
+    if (args[0] === 'merge-base' && args[3] === 'refs/heads/main')
+      return reply(state.squashCommitSha && args[2] !== state.squashCommitSha ? 1 : 0);
     if (args[0] === 'merge-base') return reply(opts.contained === false ? 1 : 0);
     if (args[0] === 'worktree' && args[1] === 'list') return reply();
     if (args[0] === 'update-ref' && args[1] === '-d') {
@@ -290,7 +293,7 @@ describe('T316 cleanup reporting and command selection (faked seams)', () => {
     async (evidence) => {
       const h = applyFixture({ evidence });
       expect(await h.apply()).toMatchObject({
-        removed: true,
+        removed: false,
         merged: true,
         branchDeleted: false,
         branchLeftovers: [{ branch, reason: 'unreadable-squash' }],
@@ -457,6 +460,21 @@ function cleanupStepFixture(action: string, landed: boolean | Partial<MergeResol
   return { fake, rowId, state, receipt, advance, taskId, detected };
 }
 
+it('reports the skipped push when no merge target exists and the worktree stays', async () => {
+  const { advance, fake, rowId, detected } = cleanupStepFixture('merge_remove', false);
+  fake.patch(schema.taskSteps, rowId, {
+    detectOutput: { ...detected, hasOrigin: true, baseBranch: null, parentBranch: null },
+    formValues: { action: 'merge_remove', pushBase: true },
+  });
+  expect(await advance()).toMatchObject({
+    status: 'done',
+    output: { removed: false, pushed: false, message: expect.stringMatching(/push .*skipped/i) },
+  });
+  const row = fake.rows(schema.taskSteps)[0];
+  expect(applyWarningPatch(null, row?.warningMessage)).toMatch(/push .*skipped/i);
+  expect(gitRun).not.toHaveBeenCalled();
+});
+
 it('blocks task completion after a landed merge and retries only cleanup after recovery', async () => {
   const { fake, rowId, state, receipt, advance } = cleanupStepFixture('merge_remove');
   receipt(false);
@@ -538,25 +556,34 @@ describe('Retry with a different cleanup action after a landed merge', () => {
       status: 'done',
       output: {
         action,
-        merged: false,
+        merged: action === 'keep',
         removed: action === 'remove_only',
         branchDeleted: false,
         ...(action === 'create_pr' && { prUrl: 'https://example.test/pr/1' }),
       },
     });
     expect(removeWorktreeDir).toHaveBeenCalledTimes(action === 'remove_only' ? 1 : 0);
-    expect(gitRun).not.toHaveBeenCalled();
+    if (action === 'keep') {
+      // Keep compares the current feature tip with the landing: read-only queries only.
+      for (const [, args] of vi.mocked(gitRun).mock.calls)
+        expect(['rev-parse', 'merge-base']).toContain((args as string[])[0]);
+    } else if (action !== 'remove_only') expect(gitRun).not.toHaveBeenCalled();
   });
 });
 
 it.each(['keep', 'create_pr', 'remove_only', 'merge_remove'])(
   'refuses %s before any merge and retries after recovery',
   async (action) => {
-    const skipped = { merged: false, skipReason: 'off base branch' };
-    const { advance, fake, rowId, receipt } = cleanupStepFixture(
+    const skipped = { merged: false, skipReason: 'no base branch' };
+    const { advance, fake, rowId, receipt, detected } = cleanupStepFixture(
       action,
       action === 'merge_remove' ? skipped : false,
     );
+    // A skipped merge remains skipped only while detection still finds no target.
+    if (action === 'merge_remove')
+      fake.patch(schema.taskSteps, rowId, {
+        detectOutput: { ...detected, baseBranch: null, parentBranch: null },
+      });
     receipt(false);
     if (action === 'remove_only')
       vi.mocked(readUncommittedChanges).mockResolvedValue({ count: 1, paths: ['edit'] });

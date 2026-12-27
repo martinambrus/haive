@@ -57,51 +57,79 @@ const actions: [string, () => Response | Promise<Response>][] = [
   ],
 ];
 
+function setup() {
+  const fake = createFakeDb({
+    modules: schema.modules,
+    tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    taskEvents: schema.taskEvents,
+    cliInvocations: schema.cliInvocations,
+    taskStepAgentMinings: schema.taskStepAgentMinings,
+    taskStepCliChoices: schema.taskStepCliChoices,
+    taskDagPlans: schema.taskDagPlans,
+    repositories: schema.repositories,
+    onboardingArtifacts: schema.onboardingArtifacts,
+  });
+  fake.insert(schema.repositories, {
+    id: USER,
+    userId: USER,
+    name: 'repo',
+    source: 'git_https',
+    status: 'ready',
+  });
+  fake.insert(schema.tasks, {
+    id: TASK,
+    userId: USER,
+    repositoryId: USER,
+    type: 'onboarding',
+    title: 't',
+    status: 'failed',
+    orchestrationEpoch: 3,
+    currentStepId: STEP,
+    currentRound: 0,
+    completedAt: fake.now(),
+  });
+  fake.insert(schema.taskSteps, {
+    taskId: TASK,
+    stepId: STEP,
+    stepIndex: 1,
+    runSeq: 1,
+    round: 0,
+    idleMs: 0,
+    iterationCount: 0,
+    status: 'failed',
+    mergeResolveState: { conflictRetries: 4, merged: true },
+  });
+  fake.insert(schema.taskSteps, {
+    taskId: TASK,
+    stepId: '10-gate-3-commit',
+    stepIndex: 0,
+    runSeq: 0,
+    round: 0,
+    status: 'done',
+  });
+  h.db = fake.db;
+  return fake;
+}
+
+it.each(['failed', 'pending'])(
+  'marks %s cleanup for a feature check on Retry of an earlier step',
+  async (status) => {
+    const fake = setup();
+    fake.patch(schema.taskSteps, fake.rows(schema.taskSteps)[0]!.id as string, { status });
+    const response = await json(`/${TASK}/steps/10-gate-3-commit/action`, 'POST', {
+      action: 'retry',
+    });
+    expect(response.status).toBe(200);
+    const state = fake.rows(schema.taskSteps)[0]!.mergeResolveState;
+    expect(is(state, SQL)).toBe(true);
+    expect(new PgDialect().sqlToQuery(state as unknown as SQL).sql).toContain('recheckFeature');
+  },
+);
+
 describe.each(actions)('%s on a step whose merge retries ran out', (_name, request) => {
   it('hands only the retry counter back', async () => {
-    const fake = createFakeDb({
-      modules: schema.modules,
-      tasks: schema.tasks,
-      taskSteps: schema.taskSteps,
-      taskEvents: schema.taskEvents,
-      cliInvocations: schema.cliInvocations,
-      taskStepAgentMinings: schema.taskStepAgentMinings,
-      taskStepCliChoices: schema.taskStepCliChoices,
-      taskDagPlans: schema.taskDagPlans,
-      repositories: schema.repositories,
-      onboardingArtifacts: schema.onboardingArtifacts,
-    });
-    fake.insert(schema.repositories, {
-      id: USER,
-      userId: USER,
-      name: 'repo',
-      source: 'git_https',
-      status: 'ready',
-    });
-    fake.insert(schema.tasks, {
-      id: TASK,
-      userId: USER,
-      repositoryId: USER,
-      type: 'onboarding',
-      title: 't',
-      status: 'failed',
-      orchestrationEpoch: 3,
-      currentStepId: STEP,
-      currentRound: 0,
-      completedAt: fake.now(),
-    });
-    fake.insert(schema.taskSteps, {
-      taskId: TASK,
-      stepId: STEP,
-      stepIndex: 1,
-      runSeq: 1,
-      round: 0,
-      idleMs: 0,
-      iterationCount: 0,
-      status: 'failed',
-      mergeResolveState: { conflictRetries: 4, merged: true },
-    });
-    h.db = fake.db;
+    const fake = setup();
 
     expect((await request()).status).toBe(200);
 
@@ -111,5 +139,6 @@ describe.each(actions)('%s on a step whose merge retries ran out', (_name, reque
     expect(text).toContain(`jsonb_set(`);
     expect(text).toContain(`'{conflictRetries}', '0'::jsonb`);
     expect(text).toContain(`jsonb_typeof(`);
+    expect(text).not.toContain('recheckFeature');
   });
 });

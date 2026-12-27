@@ -15,6 +15,8 @@ describe('resetStepAndDownstream on a step whose merge retries ran out', () => {
     async (recovery) => {
       const target = {
         id: 'ts-1',
+        stepId: '10-gate-3-commit',
+        round: 0,
         rerunGeneration: 2,
         applyReceipt: { id: 'run', kind: 'image-build', input: 'input' },
         detectOutput: { dockerfile: 'FROM scratch' },
@@ -32,6 +34,16 @@ describe('resetStepAndDownstream on a step whose merge retries ran out', () => {
         userActiveMs: 0,
         waitingStartedAt: null,
       };
+      const downstream = {
+        ...target,
+        id: 'ts-2',
+        status: recovery ? 'failed' : 'pending',
+        applyReceipt: null,
+        mergeResolveState: { merged: true },
+        stepId: '12-worktree-cleanup',
+        runSeq: 4,
+        stepIndex: 4,
+      };
       const stepWrites: Record<string, unknown>[] = [];
       const thenable = (value: unknown) => ({
         then: (res: (v: unknown) => unknown, rej: (e: unknown) => unknown) =>
@@ -45,10 +57,10 @@ describe('resetStepAndDownstream on a step whose merge retries ran out', () => {
           from: () => ({
             where: () => ({
               then: (res: (v: unknown) => unknown, rej: (e: unknown) => unknown) =>
-                Promise.resolve(reads++ === 0 ? [] : [target]).then(res, rej),
+                Promise.resolve(reads++ === 0 ? [downstream] : [target, downstream]).then(res, rej),
               limit: async () => [target],
               // The id-ordered lock of the rows the reset writes.
-              orderBy: () => ({ for: async () => [{ id: target.id }] }),
+              orderBy: () => ({ for: async () => [{ id: target.id }, { id: downstream.id }] }),
             }),
           }),
         }),
@@ -67,7 +79,15 @@ describe('resetStepAndDownstream on a step whose merge retries ran out', () => {
         transaction: async (fn: (tx: unknown) => unknown) => fn(handle),
       } as unknown as Database;
 
-      await resetStepAndDownstream(db, 'task-1', '12-worktree-cleanup', 0, undefined, recovery);
+      const reset = await resetStepAndDownstream(
+        db,
+        'task-1',
+        target.stepId,
+        0,
+        undefined,
+        recovery,
+      );
+      expect(reset).toMatchObject({ downstreamReset: 1 });
       const patch = stepWrites[0]!;
       expect('applyReceipt' in patch).toBe(!recovery);
       expect('rerunGeneration' in patch).toBe(!recovery);
@@ -80,6 +100,9 @@ describe('resetStepAndDownstream on a step whose merge retries ran out', () => {
       expect(text).toContain(`jsonb_set(`);
       expect(text).toContain(`'{conflictRetries}', '0'::jsonb`);
       expect(text).toContain(`jsonb_typeof(`);
+      expect(text).not.toContain('recheckFeature');
+      const later = new PgDialect().sqlToQuery(stepWrites[1]!.mergeResolveState as SQL);
+      expect(later.sql.includes('recheckFeature')).toBe(!recovery);
     },
   );
 });

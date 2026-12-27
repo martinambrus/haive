@@ -1,5 +1,12 @@
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import {
+  featureCoverage,
+  featureLanded,
+  openResolverMerge,
+  type ResolverMergeOpen,
+  UNVERIFIED_MERGE,
+} from './merge-landing.js';
 import { recordLandedMerge } from './landed-merge.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
 import path from 'node:path';
@@ -47,7 +54,6 @@ import {
   landedFeatureMerge,
   mergeCommitted,
   mergeOpenFor,
-  openMerge,
   openClaimSync,
   recordFixerLeftovers,
   relocateFixerChanges,
@@ -608,6 +614,9 @@ async function reachDone(
         result: { status: 'failed', row, error: row.errorMessage ?? 'push failed' },
       };
     }
+    // A warning or cleanup failure after a successful push must not send it again.
+    state = { ...pushing, pushed: true };
+    await saveMergeState(db, current.id, state);
     if (upstreamError) {
       ctx.logger.warn(
         { branch: state.baseBranch, upstreamError },
@@ -619,7 +628,6 @@ async function reachDone(
         `${code(state.baseBranch)} was pushed, but git could not set its upstream: ${literal(upstreamError)}`,
       );
     }
-    state = { ...pushing, pushed: true };
   }
   const done: MergeResolveState = {
     ...state,
@@ -652,6 +660,47 @@ async function reachDone(
   return { resolved: true, current: { ...row, mergeResolveState: done } };
 }
 
+function checkoutName(ctx: StepContext, mergeDir: string): string {
+  const relative = relUnder(ctx.repoPath, mergeDir);
+  return relative ? `The checkout at ${relative}` : 'The repository checkout';
+}
+
+class BaseCheckoutError extends Error {
+  constructor(
+    readonly beforeOpen: MergeResolveState | null,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** A push Retry may skip a switched checkout. An unfinished merge must keep its claim for Retry. */
+async function onBaseBranch(
+  ctx: StepContext,
+  state: MergeResolveState,
+  check: 'before-open' | 'after-merge' | 'skip' = 'before-open',
+): Promise<boolean> {
+  const { mergeDir, baseBranch } = state;
+  // A just-committed merge can still have the same phase as an open conflict.
+  const beforeOpen = check === 'before-open' ? state : null;
+  const head = await gitRun(mergeDir, ['symbolic-ref', '-q', 'HEAD']);
+  const ref = head.stdout.trim();
+  if (head.code !== 1 && (head.code !== 0 || !ref)) {
+    const reason = (head.stderr || head.stdout).trim().slice(0, 500) || `exit ${head.code}`;
+    throw new BaseCheckoutError(
+      beforeOpen,
+      `${checkoutName(ctx, mergeDir)} could not be verified because git symbolic-ref -q HEAD failed (${reason}). Retry this step.`,
+    );
+  }
+  if (head.code === 0 && ref === `refs/heads/${baseBranch}`) return true;
+  if (check === 'skip') return false;
+  const where = head.code === 0 ? `on ${ref.replace(/^refs\/heads\//, '')}` : 'detached';
+  throw new BaseCheckoutError(
+    beforeOpen,
+    `${checkoutName(ctx, mergeDir)} is ${where}. Check out ${baseBranch} and Retry.`,
+  );
+}
+
 /** Cap on pre-push base-sync rounds before giving up (origin is a moving target). */
 const MAX_BASE_SYNC_ROUNDS = 3;
 
@@ -666,6 +715,15 @@ async function finishMerge(
   params: AdvanceStepParams,
   state: MergeResolveState,
 ): Promise<MergeResolved> {
+  // Recovery can resume on another branch even before the squash has finished.
+  const sync =
+    state.pushAfterMerge && !state.pushed && (state.mergeStage ?? 'feature') === 'feature';
+  if (sync) {
+    // A squashing Retry can outlive the worktree that received the merge.
+    if (state.mode === 'cross-branch')
+      await inMergeDir(db, current, params, state.mergeDir, () => ensureBaseWorktree(ctx, state));
+    await onBaseBranch(ctx, state, 'after-merge');
+  }
   const squash = await squashFeatureMerge(db, current, ctx, params, state);
   let squashed = squash.state;
   if ((squashed.mergeStage ?? 'feature') === 'feature' && squashed.phase !== 'squashing') {
@@ -675,13 +733,7 @@ async function finishMerge(
     );
   }
   current = squash.current;
-  if (
-    squashed.pushAfterMerge &&
-    !squashed.pushed &&
-    (squashed.mergeStage ?? 'feature') === 'feature'
-  ) {
-    return prePushSync(db, stepDef, current, ctx, params, squashed);
-  }
+  if (sync) return prePushSync(db, stepDef, current, ctx, params, squashed);
   return reachDone(db, current, ctx, params, squashed);
 }
 
@@ -1084,7 +1136,7 @@ async function halt(
   current: TaskStepRow,
   params: AdvanceStepParams,
   state: MergeResolveState | null,
-  message: string | BaseWorktreeAddFailed,
+  message: string | BaseWorktreeAddFailed | BaseCheckoutError,
   beforeRecord?: (tx: DbHandle) => Promise<void>,
 ): Promise<TaskStepRow> {
   const record = async (conn: Tx) => {
@@ -1103,6 +1155,13 @@ async function halt(
     });
   }
   return inMergeDir(db, current, params, state.mergeDir, async (tx) => {
+    // A stop can leave a landed feature marked pending. Only a proven non-landing
+    // permits the usual open-merge check to release a switched checkout.
+    if (
+      message instanceof BaseCheckoutError &&
+      (await featureLanded(state.mergeDir, state, params.stepDef.metadata.id)) !== false
+    )
+      return record(tx);
     // A refusal can precede creation of the base worktree. Only proven absence
     // rules out an open merge when Git cannot run there.
     const { anchor } = workspaceAnchor(state.mergeDir);
@@ -1115,7 +1174,8 @@ async function halt(
       if (beforeRecord) await beforeRecord(tx);
       return record(tx);
     }
-    if (entry !== null) await sweepPrePushRefs(state.mergeDir, current.id);
+    if (entry !== null && !(message instanceof BaseCheckoutError))
+      await sweepPrePushRefs(state.mergeDir, current.id);
     let open =
       entry === null
         ? { code: 1, stdout: '' }
@@ -1160,7 +1220,7 @@ export async function haltFailed(
   current: TaskStepRow,
   params: AdvanceStepParams,
   state: MergeResolveState | null,
-  message: string | BaseWorktreeAddFailed,
+  message: string | BaseWorktreeAddFailed | BaseCheckoutError,
   fallback: string,
   beforeRecord?: (tx: DbHandle) => Promise<void>,
 ): Promise<MergeResolved> {
@@ -1288,8 +1348,25 @@ export const resolveMergePhase: typeof resolveMergePhaseInMove = (...args) =>
     const guard = args[4].claimContinuationFence;
     const resolve = async () => {
       try {
-        return await resolveMergePhaseInMove(...args);
+        const finished = await resolveMergePhaseInMove(...args);
+        if (!finished.resolved || args[2].mergeResolveState?.phase === 'done') return finished;
+        const after = finished.current.mergeResolveState;
+        // A rerun may have added commits while a squash or base sync still owned the checkout.
+        if (after?.phase === 'done' && after.recheckFeature) {
+          const [db, stepDef, , ctx, params] = args;
+          return await resolveMergePhaseInMove(db, stepDef, finished.current, ctx, params);
+        }
+        return finished;
       } catch (error) {
+        if (error instanceof BaseCheckoutError)
+          return haltFailed(
+            args[0],
+            args[2],
+            args[4],
+            error.beforeOpen,
+            error,
+            'base checkout unavailable',
+          );
         // The failed section must release its lock before the halt takes it again.
         if (error instanceof BaseWorktreeAddFailed)
           return haltFailed(
@@ -1440,8 +1517,55 @@ async function resolveMergePhaseInMove(
       await saveMergeState(db, current.id, adoptKept(row!.mergeResolveState!, kept));
     });
 
-  // --- init: snapshot the merge target + mode from the detect output ---
-  if (!state) {
+  // The push is a separate effect. Even a completed local landing can still
+  // be pushed, but a successful push belongs to that landing across retries.
+  const pushAfterMerge = formValues.pushBase === true;
+  // The same phase can describe an aborted conflict, a live fixer or a clean
+  // merge saved just before squashing. Only the first two can take new choices.
+  const canRefresh =
+    state &&
+    state.mode !== 'integration' &&
+    current.detectOutput != null &&
+    (state.phase === 'pending' ||
+      (state.phase === 'done' && state.skipReason) ||
+      (spec.squashable &&
+        state.baseShaBefore &&
+        (state.phase === 'resolving' || state.phase === 'awaiting-guidance')));
+  // An interrupted squash can have changes staged after the reset, and a base sync
+  // can still have a merge open. Finish that round with its claim before rechecking.
+  const recheck =
+    state?.recheckFeature &&
+    state.phase !== 'squashing' &&
+    (state.mergeStage !== 'base-sync' || state.phase === 'done' || state.phase === 'pushing') &&
+    spec.squashable &&
+    current.detectOutput != null;
+  const landed =
+    state && (canRefresh || recheck)
+      ? await featureLanded(ctx.repoPath, state, stepDef.metadata.id)
+      : false;
+  const unverified = () =>
+    haltFailed(db, current, params, null, UNVERIFIED_MERGE, UNVERIFIED_MERGE);
+  if (landed === null) return unverified();
+  const refresh = canRefresh && !landed;
+  // The reset precedes the work that may add commits. Only this pass can
+  // tell whether the old landing still covers the feature being submitted.
+  let newLanding = false;
+  let retryUpdate: MergeResolveState | undefined;
+  if (state && recheck) {
+    if (landed) {
+      const { branchName } = current.detectOutput as { branchName?: string };
+      const coverage = await featureCoverage(ctx.repoPath, branchName, state);
+      if (coverage === 'unknown') return unverified();
+      newLanding = coverage === 'unmerged';
+    }
+    if (!newLanding) {
+      state = { ...state };
+      delete state.recheckFeature;
+      if (!refresh) retryUpdate = state;
+    }
+  }
+  if (!state || refresh || newLanding) {
+    const previous = state;
     const det = (current.detectOutput ?? {}) as {
       branchName?: string | null;
       baseBranch?: string | null;
@@ -1455,6 +1579,9 @@ async function resolveMergePhaseInMove(
     // base was recorded (older tasks) — the natural integration point.
     const mergeTarget = base ?? parentBranch;
     const base0: MergeResolveState = {
+      // A prior attempt may have adopted projection metadata before the refusal.
+      keptMetadata: previous?.keptMetadata,
+      keptMetadataStored: previous?.keptMetadataStored,
       mode: 'same-branch',
       phase: 'done',
       baseBranch: mergeTarget ?? '',
@@ -1464,7 +1591,8 @@ async function resolveMergePhaseInMove(
       fixInvocationId: null,
       conflictRetries: 0,
       pendingQuestion: null,
-      pushAfterMerge: formValues.pushBase === true,
+      pushAfterMerge,
+      ...(spec.squashable && pushAfterMerge ? { pushRequested: true } : {}),
       // Squash is ticked by default, so an ABSENT value opts in (the `setUpstream !==
       // false` reading, not `pushBase === true`): a task whose form_schema was persisted
       // before the checkbox existed carries no key, and the collapsed tree is identical
@@ -1479,19 +1607,11 @@ async function resolveMergePhaseInMove(
     };
 
     if (!featureBranch || !mergeTarget) {
-      const skipped = {
+      state = {
         ...base0,
         skipReason: 'no branch, or no base/current branch to merge into',
       };
-      await saveMergeState(db, current.id, skipped);
-      return { resolved: true, current: { ...current, mergeResolveState: skipped } };
-    }
-    // Cross-branch: the parent checkout is on a different branch, so we cannot merge
-    // at ctx.repoPath without landing on the wrong branch. Create a transient worktree
-    // checked out on the base branch (shares .git, so the merge commit persists) and
-    // merge there.
-    // The shared base worktree is created, and the base tip measured, under the merge-dir lock below.
-    if (integration) {
+    } else if (integration) {
       const relative = relUnder(ctx.repoPath, ctx.workspacePath);
       if (!relative) throw new Error('Claim sync requires the task integration worktree');
       state = {
@@ -1505,6 +1625,11 @@ async function resolveMergePhaseInMove(
         squashAfterMerge: false,
       };
     } else if (base && parentBranch && parentBranch !== base) {
+      // Cross-branch: the parent checkout is on a different branch, so we cannot merge
+      // at ctx.repoPath without landing on the wrong branch. Create a transient worktree
+      // checked out on the base branch (shares .git, so the merge commit persists) and
+      // merge there.
+      // The shared base worktree is created, and the base tip measured, under the merge-dir lock below.
       const wt = baseWorktreePaths(ctx, base);
       state = {
         ...base0,
@@ -1516,8 +1641,92 @@ async function resolveMergePhaseInMove(
     } else {
       state = { ...base0, phase: 'pending' };
     }
+    const sameTarget =
+      previous &&
+      previous.mergeDir === state.mergeDir &&
+      previous.baseBranch === state.baseBranch &&
+      previous.featureBranch === state.featureBranch;
+    if (
+      newLanding &&
+      previous?.squashCommitSha &&
+      previous.squashMergeSha &&
+      previous.baseBranch === state.baseBranch
+    ) {
+      state.priorSquash = { commit: previous.squashCommitSha, merge: previous.squashMergeSha };
+    } else if (!newLanding && sameTarget && previous?.priorSquash) {
+      state.priorSquash = previous.priorSquash;
+    }
+    if (!newLanding && sameTarget && previous?.lastFixerCut) state.lastFixerCut = true;
+    // A continuation must still ingest its fixer and relocate its edits. A closed
+    // conflict with a refunded budget can open afresh without a provider.
+    if (
+      !newLanding &&
+      previous &&
+      sameTarget &&
+      previous.phase !== 'pending' &&
+      (previous.fixInvocationId ||
+        previous.conflictRetries ||
+        (await mergeStateHeld(previous.mergeDir)))
+    ) {
+      state = {
+        ...previous,
+        pushAfterMerge: state.pushAfterMerge,
+        pushRequested: state.pushRequested,
+        squashAfterMerge: state.squashAfterMerge,
+      };
+    }
+    if (!newLanding && sameTarget && previous?.squashSkipReason) {
+      state = { ...state, squashAfterMerge: false, squashSkipReason: previous.squashSkipReason };
+      current = await appendStepWarning(db, current.id, literal(previous.squashSkipReason));
+    }
+    // A halt normally released the old directory, but an interrupted pass can still
+    // own it. Never strand that claim or forget an open merge when detect moves us.
+    if (
+      previous &&
+      previous.phase !== 'done' &&
+      (newLanding || !sameTarget || state.phase === 'done')
+    ) {
+      const mergeDir = previous.mergeDir;
+      const claim = await db.query.mergeDirClaims.findFirst({
+        where: eq(schema.mergeDirClaims.mergeDir, mergeDir),
+        columns: { taskStepId: true },
+      });
+      const requireClosed = async () => {
+        if (await mergeStateHeld(mergeDir))
+          throw new Error(
+            `Cannot change the merge target. ${checkoutName(ctx, mergeDir)} may have an open merge into ${previous.baseBranch}. Check it and Retry.`,
+          );
+      };
+      if (claim?.taskStepId === current.id) {
+        await inMergeDir(db, current, params, mergeDir, async (tx) => {
+          await requireClosed();
+          await releaseMergeDir(tx, { mergeDir, stepId: current.id });
+        });
+      } else if (!claim) await requireClosed();
+    }
     await saveMergeState(db, current.id, state);
+  } else if (
+    spec.squashable &&
+    current.formValues != null &&
+    !state.pushed &&
+    state.mode !== 'integration' &&
+    state.pushAfterMerge !== pushAfterMerge
+  ) {
+    // Either submit requested a push. Older rows only recorded the current choice.
+    state = { ...state, pushAfterMerge, pushRequested: true };
+    // Squash recovery journals its normalized state before the reset.
+    if (state.phase !== 'squashing') retryUpdate = state;
   }
+  // A push first requested on a Retry of a finished landing syncs with origin first, as a
+  // push requested with the merge does (finishMerge); a persisted 'pushing' re-runs as is.
+  let pushRequestedNow = false;
+  if (state.phase === 'done' && state.merged && state.pushAfterMerge && !state.pushed) {
+    state = { ...state, phase: 'pushing' };
+    pushRequestedNow = true;
+  }
+  // A failed HEAD read must leave both the saved push choice and the rerun marker intact.
+  const checkPush = state.phase === 'pushing' && state.pushAfterMerge && !state.pushed;
+  if (retryUpdate && !checkPush) await saveMergeState(db, current.id, retryUpdate);
 
   /** A halt's `beforeRecord` that drops the tip recorded ahead of the merge (see `withoutUnmergedTip`), in the
    *  halt's own transaction: its status write fences out every write of this pass that follows it. */
@@ -1541,16 +1750,28 @@ async function resolveMergePhaseInMove(
         current,
         params,
         null,
-        `Task "${claim.holder.title}" (${claim.holder.id}) is still merging into ${state.baseBranch} in ${state.mergeDir}; retry once it finishes.`,
+        `${checkoutName(ctx, state.mergeDir)} is in use. Task "${claim.holder.title}" (${claim.holder.id}) is still merging into ${state.baseBranch}, so retry once it finishes.`,
         'merge dir in use',
         forgetTipBeforeHalt(state),
       );
     }
   }
 
+  // Retry with AI keeps the original detection even if the root checkout has switched.
+  // A detached checkout recorded as HEAD has no branch name to compare.
+  const checkBase =
+    state.baseBranch !== 'HEAD' &&
+    (state.mode === 'same-branch' ||
+      (state.mode === 'cross-branch' && state.mergeStage === 'base-sync'));
+  // A conflict opened below has just passed the locked check. Only a resumed
+  // conflict needs another read before we look for a manual resolution.
+  const checkOnResume = checkBase && state.phase !== 'pending';
   // --- pending: attempt the merge; clean -> done, conflict -> resolving (live) ---
   if (state.phase === 'pending') {
     let pending = state;
+    // Check the root before setting files aside and again under the lock. Git in an
+    // unregistered base directory would read the root's HEAD until openPending adds it.
+    if (checkBase && pending.mode === 'same-branch') await onBaseBranch(ctx, pending);
     const putBackFirst = await putBackBeforeFeatureMerge(
       db,
       spec,
@@ -1605,6 +1826,7 @@ async function resolveMergePhaseInMove(
       }
       // Every task's start and every revival take this lock, so none lands between the fence and the open.
       if (repositoryId) await lockRepositoryTasksKey(tx, repositoryId);
+      if (checkBase) await onBaseBranch(ctx, pending);
       // The base tip before ANY merge round: the squash resets back to it, and it is the
       // documented undo point, measured in the dir the merge runs in.
       let armed = withKept(pending);
@@ -1647,15 +1869,11 @@ async function resolveMergePhaseInMove(
       // Under the projection locks, so no sweep rewrites a file between this check and the merge.
       const again = await beforeOpen(tx, repositoryId, armed.mergeDir);
       if (again) return { kind: 'aside' as const, again, armed, staleOpen, adopted };
-      const opened =
+      const opened: ResolverMergeOpen =
         armed.mode === 'integration'
           ? await openClaimSync(armed.mergeDir, armed.featureBranch, commitEnv)
-          : await openMerge(
-              armed.mergeDir,
-              armed.featureBranch,
-              ['-m', `Merge ${armed.featureBranch}`],
-              commitEnv,
-            );
+          : await openResolverMerge(armed, commitEnv, stepDef.metadata.id);
+      if (opened.incomingSha) armed = { ...armed, incomingSha: opened.incomingSha };
       const settled =
         opened.kind === 'conflict'
           ? await settleOwnFiles(armed.mergeDir, armed.featureBranch, commitEnv)
@@ -1803,6 +2021,14 @@ async function resolveMergePhaseInMove(
   // --- resolving: drive the fix-agent loop ---
   if (state.phase === 'resolving') {
     if (state.mode === 'integration') await section(state.mergeDir, async () => {});
+    if (checkOnResume && state.mode === 'cross-branch') {
+      const resolving = state;
+      await section(resolving.mergeDir, () => ensureBaseWorktree(ctx, resolving));
+    }
+    // A live conflict can resume in place. Once it closes, a different branch
+    // could make the ancestry check mistake its own history for a manual resolution.
+    if (checkOnResume && !(await mergeOpenFor(state.mergeDir, state.featureBranch)))
+      await onBaseBranch(ctx, state);
     let truncatedOnce = false;
     // (1) Ingest an in-flight fix agent.
     if (state.fixInvocationId) {
@@ -2005,7 +2231,7 @@ async function resolveMergePhaseInMove(
         return haltFailed(db, current, params, state, asideHalt(stopped), 'haive files changed');
       }
     }
-    const reopeningState = state;
+    let reopeningState = state;
     const reopen = async (tx: Tx) => {
       if (repositoryId) await lockRepositoryTasksKey(tx, repositoryId);
       // The pinned continuation cannot adopt or abort another owner's merge.
@@ -2030,8 +2256,11 @@ async function resolveMergePhaseInMove(
           ...unchanged,
         };
       }
+      if (checkBase && reopeningState.mode === 'cross-branch')
+        await ensureBaseWorktree(ctx, reopeningState);
       const wasOpen = await peekOpenMerge(dir);
       const ours = wasOpen !== null && (await mergeOpenFor(dir, feature));
+      if (checkBase && !ours) await onBaseBranch(ctx, reopeningState);
       // Clearing a merge for another ref moves the tree as opening one does.
       const crowded = wasOpen && !ours && repositoryId ? await othersIn(tx, repositoryId) : 0;
       if (crowded > 0) {
@@ -2051,7 +2280,15 @@ async function resolveMergePhaseInMove(
       if (!(await mergeOpenFor(dir, feature))) {
         const again = await beforeOpen(tx, repositoryId, dir);
         if (again) return { kind: 'aside' as const, again, staleOpen, adopted };
-        const opened = await openMerge(dir, feature, ['-m', `Merge ${feature}`], commitEnv);
+        const opened = await openResolverMerge(reopeningState, commitEnv, stepDef.metadata.id);
+        if (opened.kind !== 'refused' && opened.incomingSha) {
+          reopeningState = {
+            ...adoptKept(reopeningState, adopted),
+            incomingSha: opened.incomingSha,
+          };
+          // A stop before dispatch must leave the new conflict's commit on the row.
+          if (opened.kind === 'conflict') await saveMergeState(tx, current.id, reopeningState);
+        }
         if (opened.kind === 'merged') {
           await saveLandedState(tx, current, ctx, params, reopeningState);
           return { kind: 'merged' as const, staleOpen, warnings: [], adopted };
@@ -2074,7 +2311,7 @@ async function resolveMergePhaseInMove(
       };
     };
     let reopened = await mergeSection(repositoryId, dir, reopen);
-    state = adoptKept(state, reopened.adopted);
+    state = adoptKept(reopeningState, reopened.adopted);
     for (
       let round = 1;
       repositoryId &&
@@ -2092,8 +2329,9 @@ async function resolveMergePhaseInMove(
         await settleGivenUp(db, current, params, state);
         return haltFailed(db, current, params, state, asideHalt(stopped), 'haive files changed');
       }
+      reopeningState = state;
       reopened = await mergeSection(repositoryId, dir, reopen);
-      state = adoptKept(state, reopened.adopted);
+      state = adoptKept(reopeningState, reopened.adopted);
     }
     if (reopened.kind === 'unaborted') {
       await putBack(repositoryId, dir);
@@ -2184,14 +2422,42 @@ async function resolveMergePhaseInMove(
   // Crash-recovery: a squash persisted as in-flight re-runs idempotently — the helper
   // finishes a proven half-done reset or recognises a completed squash by its parents
   // and tree, without resetting or recommitting it.
-  if (state.phase === 'squashing') {
-    return finishMerge(db, stepDef, current, ctx, params, state);
-  }
+  if (state.phase === 'squashing') return finishMerge(db, stepDef, current, ctx, params, state);
 
   // Crash-recovery: a push persisted as in-flight ('pushing') re-runs idempotently
   // (a completed push reports "up-to-date").
   if (state.phase === 'pushing') {
-    return reachDone(db, current, ctx, params, state);
+    if (!checkPush) return reachDone(db, current, ctx, params, state);
+    // The landing can be long past: its base worktree may be gone, and the root checkout
+    // may be on another branch, which a base sync must never merge into.
+    const landedState = state;
+    const skipped = await inMergeDir(db, current, params, state.mergeDir, async (tx) => {
+      if (landedState.mode === 'cross-branch') await ensureBaseWorktree(ctx, landedState);
+      if (await onBaseBranch(ctx, landedState, 'skip')) {
+        if (retryUpdate) await saveMergeState(tx, current.id, retryUpdate);
+        return null;
+      }
+      const { baseBranch, mergeDir } = landedState;
+
+      // Even a push without a sync commits project state in this checkout.
+      ctx.logger.warn(
+        { base: baseBranch },
+        'pre-push base sync skipped: the checkout is not on the base branch',
+      );
+      const done: MergeResolveState = { ...landedState, phase: 'done', pushed: false };
+      const warned = await appendStepWarning(
+        tx,
+        current.id,
+        `The checkout is not on ${code(baseBranch)}, so ${code(baseBranch)} was not synced with origin or pushed. Check out ${code(baseBranch)}, pull ${code(baseBranch)} and push it by hand.`,
+      );
+      await saveMergeState(tx, current.id, done);
+      await releaseMergeDir(tx, { mergeDir, stepId: current.id });
+      return { ...warned, mergeResolveState: done };
+    });
+    if (skipped) return { resolved: true, current: skipped };
+    return pushRequestedNow
+      ? prePushSync(db, stepDef, current, ctx, params, state)
+      : reachDone(db, current, ctx, params, state);
   }
 
   // phase 'done' → proceed to apply, which reads the terminal state.
