@@ -458,6 +458,11 @@ explicitly omits the database, 07c refuses to rename an empty database when a du
 since the warm-start guard would have restored it. After a successful rename the old name's Traefik certificate, key and
 router file are removed when their first line is `#ddev-generated`, since DDEV's `.gitignore` lists only the new name's.
 
+After a failed `ddev stop --unlist`, 07c refuses the rename and leaves the restore owed
+if the stop timed out, the client was killed or the registry read failed. After an ordinary
+nonzero exit, 07c settles the receipt and refuses the rename only if the registry confirms
+the old name is still registered.
+
 Before 07c renames a project it verifies a fresh, uniquely named backup in
 `.ddev/db_snapshots/` unless the project explicitly omits the database. Starting the new
 project creates an empty database. A failed restore fails the step, names the retained
