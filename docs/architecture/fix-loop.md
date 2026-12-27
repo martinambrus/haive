@@ -152,7 +152,7 @@ worker compares only the prefix through the last complete token. A missing diges
 prefix that cannot be aligned makes replay inconclusive. For a later navigation reported
 only by the tester, every sample must contain all distinct cited project paths and positive line numbers, with exact case.
 At least one must remain after excluding hosts, URLs and installed code. An unknown absolute root,
-an unsupported source path or an ambiguous Drupal layout makes confirmation inconclusive.
+an unsupported source path, an ambiguous Drupal layout or an unparsed source or template extension followed by a digit within 32 characters makes confirmation inconclusive.
 A named exception must also agree. The worker resolves the
 fork point from the latest 01 output and the held task tree, with no fallback to HEAD.
 Verified Git blobs and executable bits go into a private directory inside the disposable

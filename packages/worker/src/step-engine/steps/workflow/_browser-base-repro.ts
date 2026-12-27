@@ -123,18 +123,21 @@ function* frameLocations(text: string) {
       Number.isSafeInteger(last) &&
       last >= line &&
       !/^(?:[\w/-]|\.\d)/.test(text.slice(start, start + 2));
-    yield { file, line, valid };
+    yield { file, line, valid, extensionAt: match.index };
   }
 }
 
 const sourceFile =
   /\.(?:php\d?|phtml|inc|module|theme|install|py|[cm]?[jt]sx?|vue|svelte|rb|erb|ex|java|kt|go|rs|cs|c|cpp|h|twig)$/i;
+// Recognize these as possible citations without accepting them as replay evidence.
+const unsupportedSource = /\.(?:cshtml|razor|exs|swift|scala|html|ya?ml)$/i;
 const projectRoot =
   /^(?:<root>\/|\/haive\/workdir\/|\/var\/www\/html\/|\/repos\/[\w-]+\/[\w-]+\/(?:\.haive\/worktrees\/[\w.-]+\/)?|\.\/)/;
 
 // Undefined is noise. Null means we cannot account for this possible source frame.
 function projectFrame(file: string, line: number, valid: boolean) {
-  if (!sourceFile.test(file) || /^(?:https?:)?\/\/[\w.-]+$/i.test(file)) return;
+  if (!sourceFile.test(file) && !unsupportedSource.test(file)) return;
+  if (/^(?:https?:)?\/\/[\w.-]+$/i.test(file)) return;
   file = file.replace(/^file:\/\//i, '');
   if (!valid || /(?:^|\/)\.\.(?:\/|$)/.test(file)) return null;
   // A bare user.service.ts is indistinguishable from a host like mail.example.py.
@@ -143,6 +146,7 @@ function projectFrame(file: string, line: number, valid: boolean) {
   const kind = browserFrameKind(relative);
   if (kind === 'installed') return;
   if (
+    !sourceFile.test(file) ||
     kind === 'ambiguous' ||
     !/^[\w./+()[\]-]+$/.test(relative) ||
     relative.split('/').some((part) => !part || part === '.' || part === '..')
@@ -168,13 +172,30 @@ export function namesException(text: string) {
   return exception.test(text) || fatal.test(text);
 }
 
+// Check each extension at its own offset, so a parsed citation cannot excuse
+// another occurrence. Only the last suffix of a name such as view.html.erb counts.
+const CITATION_WINDOW = 32;
+function hasUnreadableCitation(text: string, parsed: Set<number>) {
+  for (const match of text.matchAll(/\.[a-z\d]+\b(?!\.[a-z])/gi)) {
+    if (parsed.has(match.index)) continue;
+    const extension = match[0];
+    if (!sourceFile.test(extension) && !unsupportedSource.test(extension)) continue;
+    const end = match.index + extension.length;
+    if (/\d/.test(text.slice(end, end + CITATION_WINDOW))) return true;
+  }
+  return false;
+}
+
 function projectFrames(text: string, source: 'tester' | 'sample') {
   const frames = new Set<string>();
-  for (const { file, line, valid } of frameLocations(text)) {
+  const parsed = source === 'tester' ? new Set<number>() : undefined;
+  for (const { file, line, valid, extensionAt } of frameLocations(text)) {
     const frame = projectFrame(file, line, valid);
     if (frame === null && source === 'tester') return [];
+    parsed?.add(extensionAt);
     if (frame) frames.add(frame);
   }
+  if (parsed && hasUnreadableCitation(text, parsed)) return [];
   return [...frames];
 }
 

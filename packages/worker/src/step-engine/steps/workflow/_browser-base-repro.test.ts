@@ -117,6 +117,7 @@ describe('browser base reproduction', () => {
     ['INCONCLUSIVE', 'modules/x.php:40 via index.php:3', 'index.php:3'],
     ['CONFIRMS', 'src/Core/Router.php:12', '<root>/src/Core/Router.php:12'],
     ['CONFIRMS', 'app/core/App.php:9', '/repos/user/repo/app/core/App.php:9'],
+    ['INCONCLUSIVE', 'src/x.php:40 via app.js?v=abc:12:5', 'src/x.php:40'],
     ['INCONCLUSIVE', 'user.service.ts:42 via index.js:3', 'index.js:3'],
     ['INCONCLUSIVE', 'mail.example.py:25', 'index.php:3'],
     ['CONFIRMS', 'at com.example.Foo.bar(Foo.java:12)', 'Foo.java:12'],
@@ -182,6 +183,38 @@ describe('browser base reproduction', () => {
   });
 
   it.each([
+    'app.js?v=abc:12:5',
+    'App.vue?t=1699:10:5',
+    'file:///repos/u/r/a.ts?update=1:3:1',
+    '**modules/x.php**:40',
+    '<code>src/x.php</code>:40',
+    'in Router.php line 33',
+    'views/page.twig at line 5',
+    "File '/x/y.py', line 5",
+    'src/a.ts(12,5)',
+    'src/x.php#L40',
+    './src/App.tsx 12:5',
+    '"file": "src/Foo.php", "line": 12',
+    '"file": "src/Foo.php",\n  "line": 12',
+    'src/page.cshtml:3',
+    'src/page.razor:3',
+    'src/app.exs:3',
+    'src/App.swift:3',
+    'src/App.scala:3',
+    'views/page.html:3',
+    'config/app.yaml:3',
+  ])('rejects an unreadable citation %s even alongside a matching frame', (citation) => {
+    expect(testerFrame(citation + ' via index.php:3')).toEqual([]);
+    expect(testerFrame('index.php:3\n' + citation)).toEqual([]);
+  });
+
+  it('scans long reports without extending the line window into distant prose', () => {
+    const report = 'see app.js ' + 'x'.repeat(64_000) + ' 2 times at src/x.php:40';
+    expect(testerFrame(report)).toEqual(testerFrame('src/x.php:40'));
+    expect(testerFrame(report + '\napp.js?cache=abc:4')).toEqual([]);
+  });
+
+  it.each([
     'app/[id]/page.tsx:2',
     'app/(shop)/page.tsx:2',
     '+page.svelte:2',
@@ -194,11 +227,15 @@ describe('browser base reproduction', () => {
   });
 
   it.each([
+    'http://localhost:3000/checkout',
+    'v1.2.3',
+    '12:05',
     'mail.example.com:25',
     '127.0.0.1:8080',
     'localhost:3000',
     '/unknown/vendor/lib/db.php:5',
     'node_modules/@scope/lib/index.js:2',
+    'vendor/package/page.html:5',
     'modules/contrib/x/db.php:5',
     'lib/site-packages/foo/db.py:5',
     'sites/all/libraries/foo/lib.js:9',
