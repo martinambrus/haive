@@ -226,6 +226,11 @@ it.each([
 it('refuses another owner, stale event and non-rename discard', async () => {
   h.task.mockResolvedValue(undefined);
   expect((await resolve(decision)).status).toBe(404);
+  expect(h.task).toHaveBeenCalledWith(
+    expect.objectContaining({
+      where: and(eq(schema.tasks.id, 'task'), eq(schema.tasks.userId, 'owner')),
+    }),
+  );
   recovery();
   expect(
     (await resolve({ ...decision, eventId: 'f4b397bc-1fa2-4607-99c8-62a395d5522d' })).status,
