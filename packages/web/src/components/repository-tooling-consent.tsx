@@ -284,6 +284,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           )}
           {review?.preview?.form && (
             <FormRenderer
+              hideTitle
               schema={approved ? { ...review.preview.form, fields: [] } : review.preview.form}
               submitting={review.busy}
               submitDisabled={

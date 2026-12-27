@@ -425,3 +425,12 @@ it('does not advertise a review when Grok found no hooks', async () => {
   await screen.findByText(/No Grok command hooks were found/);
   expect(screen.queryByText(/Grok command hooks to review/)).toBeNull();
 });
+
+it.each(['claude', 'gemini', 'grok'])('shows one review title for %s', async (family) => {
+  window.history.replaceState(null, '', '/?toolingFamily=' + family);
+  h.get.mockResolvedValue({ ...reply, family });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  await screen.findByRole('checkbox');
+  expect(screen.getAllByRole('heading', { name: 'Review repository tooling' })).toHaveLength(1);
+});
