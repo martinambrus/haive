@@ -1261,13 +1261,15 @@ async function dispatchFixAgent(
   return { kind: 'ok', invId };
 }
 
+type BeforeHalt = (tx: Tx, canRetireBase: boolean) => Promise<void>;
+
 async function halt(
   db: Database,
   current: TaskStepRow,
   params: AdvanceStepParams,
   state: MergeResolveState | null,
   message: string | BaseWorktreeAddFailed | BaseCheckoutError,
-  beforeRecord?: (tx: DbHandle) => Promise<void>,
+  beforeRecord?: BeforeHalt,
 ): Promise<TaskStepRow> {
   const record = async (conn: Tx) => {
     await params.claimMergeHalt?.(conn, scrubWorkerErrorPaths(message));
@@ -1280,7 +1282,7 @@ async function halt(
   if (!state) {
     return db.transaction(async (tx) => {
       await params.claimContinuationFence?.(tx);
-      if (beforeRecord) await beforeRecord(tx);
+      await beforeRecord?.(tx, false);
       return record(tx);
     });
   }
@@ -1301,7 +1303,7 @@ async function halt(
     // Git in a partially created directory can report the parent checkout's
     // merge state. Only proven absence permits release after a failed add.
     if (message instanceof BaseWorktreeAddFailed && entry !== null) {
-      if (beforeRecord) await beforeRecord(tx);
+      await beforeRecord?.(tx, false);
       return record(tx);
     }
     if (entry !== null && !(message instanceof BaseCheckoutError))
@@ -1331,13 +1333,15 @@ async function halt(
         own = true;
       }
     }
-    if (beforeRecord) await beforeRecord(tx);
     const landedUnpushed =
       !state.pushed &&
       state.mode !== 'integration' &&
       (state.phase === 'squashing' ||
         state.phase === 'pushing' ||
         state.mergeStage === 'base-sync');
+    // A refused merge may have created the only checkout holding the base.
+    // Retire it under the claim only after proving that no merge remains open.
+    await beforeRecord?.(tx, !landedUnpushed && open.code === 1 && entry != null);
     if (!landedUnpushed && (open.code === 1 || (open.code === 0 && feature !== null && !own))) {
       await releaseMergeDir(tx, { mergeDir: state.mergeDir, stepId: current.id });
     }
@@ -1352,7 +1356,7 @@ export async function haltFailed(
   state: MergeResolveState | null,
   message: string | BaseWorktreeAddFailed | BaseCheckoutError,
   fallback: string,
-  beforeRecord?: (tx: DbHandle) => Promise<void>,
+  beforeRecord?: BeforeHalt,
 ): Promise<MergeResolved> {
   const row = await halt(db, current, params, state, message, beforeRecord);
   return {
@@ -1364,20 +1368,27 @@ export async function haltFailed(
 /** A merge git refused opened nothing, so there is no conflict a fixer could resolve. */
 function haltRefused(
   db: Database,
+  ctx: StepContext,
   current: TaskStepRow,
   params: AdvanceStepParams,
   state: MergeResolveState,
   detail: string | null,
 ): Promise<MergeResolved> {
-  if (detail === null)
-    return haltFailed(db, current, params, state, UNVERIFIED_MERGE, UNVERIFIED_MERGE);
+  const reason =
+    detail === null
+      ? UNVERIFIED_MERGE
+      : `git refused to merge ${state.featureBranch} into ${state.baseBranch}: ${detail}. Nothing was merged; clear what git names, then retry.`;
   return haltFailed(
     db,
     current,
     params,
     state,
-    `git refused to merge ${state.featureBranch} into ${state.baseBranch}: ${detail}. Nothing was merged; clear what git names, then retry.`,
-    'merge refused',
+    reason,
+    detail === null ? UNVERIFIED_MERGE : 'merge refused',
+    async (tx, canRetireBase) => {
+      if (canRetireBase && state.mode === 'cross-branch')
+        await removeBaseWorktree(tx, ctx, current, state);
+    },
   );
 }
 
@@ -1510,7 +1521,7 @@ export const resolveMergePhase: typeof resolveMergePhaseInMove = (...args) =>
             'base worktree add failed',
           );
         if (!(error instanceof ForeignIntegrationMerge)) throw error;
-        return haltRefused(args[0], args[2], args[4], error.state, error.message);
+        return haltRefused(args[0], args[3], args[2], args[4], error.state, error.message);
       }
     };
     return guard ? continuationWriteFence.run(guard, resolve) : resolve();
@@ -2181,7 +2192,7 @@ async function resolveMergePhaseInMove(
     if (attempt.opened.kind === 'refused') {
       await putBack(repositoryId, state.mergeDir);
       await settleGivenUp(db, current, params, pending);
-      return haltRefused(db, current, params, state, attempt.opened.detail);
+      return haltRefused(db, ctx, current, params, state, attempt.opened.detail);
     }
     // Conflict: leave the mid-merge LIVE (no --abort) so the fix agent edits it.
     state = { ...state, phase: 'resolving' };
@@ -2551,7 +2562,7 @@ async function resolveMergePhaseInMove(
     if (reopened.kind === 'refused') {
       await putBack(repositoryId, dir);
       await settleGivenUp(db, current, params, state);
-      return haltRefused(db, current, params, state, reopened.detail);
+      return haltRefused(db, ctx, current, params, state, reopened.detail);
     }
     const fixBaseline = reopened.fixBaseline;
     const guidance = await loadOutstandingMergeGuidance(db, params.taskId);

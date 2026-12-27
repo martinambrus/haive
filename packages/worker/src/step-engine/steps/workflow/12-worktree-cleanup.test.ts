@@ -47,6 +47,7 @@ import {
   loadOutstandingMergeGuidance,
   resolveMergePhase,
 } from '../../merge-resolver.js';
+import * as landing from '../../merge-landing.js';
 import { HAIVE_OWN_FILES_LINE } from '../../git-merge.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import { resolveTaskDispatch } from '../../../orchestrator/dispatcher.js';
@@ -732,6 +733,48 @@ describe('12 merge choices on Retry', () => {
           squashCommitSha: await revOf(parent),
         });
       } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(['created', 'borrowed', 'dirty'])(
+    'releases only its clean base after a refused cross-branch merge (%s)',
+    async (kind) => {
+      const { parent, wt } = await setupWorktree();
+      const open = landing.openResolverMerge;
+      const spy = vi.spyOn(landing, 'openResolverMerge').mockImplementationOnce(async (...args) => {
+        // The feature can disappear after projection checks but before Git opens the merge.
+        await git(wt, ['branch', '-m', 'renamed']);
+        if (kind === 'dirty') await writeIn(args[0].mergeDir, { 'personal.txt': 'keep' });
+        return open(...args);
+      });
+      try {
+        const { h, run } = passes(parent);
+        await git(parent, ['switch', '-c', 'develop']);
+        const base = path.join(parent, '.haive/worktrees/main--base');
+        if (kind === 'borrowed') await git(parent, ['worktree', 'add', base, 'main']);
+        const values = { action: 'merge_remove', squashMerge: false };
+        const detected = det(wt, { parentBranch: 'develop' });
+        const result = await run(detected, values);
+        expect(result).toMatchObject({
+          resolved: false,
+          result: { status: 'failed', error: expect.stringContaining('git refused to merge') },
+        });
+        expect(claimFake.claims.size).toBe(0);
+        const list = await git(parent, ['worktree', 'list', '--porcelain']);
+        if (kind === 'created') {
+          expect(h.stateWrites.some((s) => s.baseWorktreeId)).toBe(true);
+          expect(list).not.toContain(base);
+          await git(parent, ['switch', 'main']);
+        } else {
+          expect(list).toContain(base);
+          expect(h.getWarning()).toMatch(/main--base.*kept/i);
+          if (kind === 'dirty')
+            expect(await git(base, ['status', '--porcelain'])).toContain('personal.txt');
+        }
+      } finally {
+        spy.mockRestore();
         await rm(parent, { recursive: true, force: true });
       }
     },
