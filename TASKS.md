@@ -1877,7 +1877,7 @@ Leftovers from T1018a (2026-12-27; #1843):
 
 ### T1019 · FNF[merge-retry-stale-choices] · A Retry of a step 12 refused before its merge keeps the first submit's merge choices (+2)
 
-status: TAKEN by TASKS_02 as T1019a (2026-12-27) · kind: fix · found: TASKS_01 live batch R9 2026-12-27T14:16Z (on ba990bce9) · priority: P3 · area: merge-resolver, step 12
+status: IN REVIEW #1849 (items 1-4; TASKS_02) · TAKEN by TASKS_02 as T1019a (2026-12-27) · kind: fix · found: TASKS_01 live batch R9 2026-12-27T14:16Z (on ba990bce9) · priority: P3 · area: merge-resolver, step 12
 
 1. A step 12 submit that halts before merging (here: "Nothing was merged. This task cannot finish while a database restore is owed. ... After resolving the restore, Retry this step.") has already saved its `merge_resolve_state`, with `pushAfterMerge` and `squashAfterMerge` taken from that first form. The init in `worker/src/step-engine/merge-resolver.ts` (~:1443-1475) runs only `if (!state)`, a halt keeps the state (`forgetTipBeforeHalt` / `withoutUnmergedTip` only drop the recorded tip, ~:447-452, ~:1522-1529), and Retry resets only `conflictRetries` (`ZERO_MERGE_RETRIES`, `database/src/merge-retry-reset.ts`, used by `api/src/routes/tasks/steps.ts` ~:466, ~:2145, ~:2778). So the retried form's choices are ignored. Live: the first submit had no origin (pushAfterMerge false); an origin was added, the Retry re-detected it, and the person submitted with "Push main to origin" ticked. The step merged (squash), removed the worktree, deleted the branch, did not push, and ended done without saying the push was skipped. The same holds for a changed squash choice. PRE-EXISTING (the init dates from `dd1983321`; not bisected whether #1842 changed what a refusal leaves stored). Fix direction: while nothing has merged (`merged: false`, phase pending), take the form-derived fields (push, squash) from the submit being applied; once a merge has landed, keep the recorded state (the #1829 item 45 merged-then-retained path depends on it), but never report done without saying whether a requested push ran. Check the other init-snapshotted fields (`baseBranch`, `featureBranch` from detect) for the same staleness.
 2. (TASKS_01 live batch R10, 2026-12-27, on ba990bce9) The other direction, after a LANDED merge: the first submit merged and its push failed (phase pushing, merged true, pushAfterMerge true). After the restore was settled, a Retry submitted "Merge ... then remove" with the push box UNTICKED, and the push was attempted again and failed with the same "Merge committed, but pushing 'main' ..." text. Same cause as item 1 (state kept across Retry). Fix direction: a person's current push choice decides whether a still-owed push runs, also once the merge has landed. PRE-EXISTING.
@@ -1894,6 +1894,16 @@ status: TAKEN by TASKS_02 as T1019a (2026-12-27) · kind: fix · found: TASKS_01
 8. (same, minor, narrow) An earlier-step rerun during an unfinished squash (`squashing`, base reset, changes staged) replaces the state the squash would resume from (`merge-resolver.ts` ~:1452-1461). Not in T1019a.
 
 9. (same, Connected, PRE-EXISTING, minor) The reopen path of a `resolving` merge never recreates a removed base worktree (`ensureBaseWorktree` is called only at ~:558, ~:1705, ~:1788), so a `merge_remove` Retry that keeps such a state cannot succeed. Not in T1019a.
+
+10. (TASKS_02 review 2 of T1019a, minor, PRE-EXISTING) Retargeting the merge can leave the previous transient base worktree behind (`merge-resolver.ts` ~:1621). Not in T1019a.
+
+11. (review 3, minor) `priorSquash` is dropped when the merge directory changes between retries (the carry-over needs `sameTarget`, which compares `mergeDir`; `merge-resolver.ts` ~:1564-1578), so a rerun merge after a squash conflicts again on reworked lines. Carry it when base and feature branches match. Not in T1019a.
+
+12. (review 3, minor, narrow) If the squash commit was reverted on the base between two landings, the rerun merge's landed-tip merge base leaves the reverted part out, as git does after reverting an ordinary merge (`merge-landing.ts` ~:83-92). Not in T1019a.
+
+13. (review 3, minor, very narrow, REGRESSION) An older task with no recorded base and a detached parent checkout gets `baseBranch` `HEAD`, so landing evidence (`refs/heads/HEAD`) is unreadable and each `merge_remove` Retry halts with "Cannot verify the earlier merge" (`merge-landing.ts` ~:30-31, `12-worktree-cleanup.ts` ~:380-385). Not in T1019a.
+
+14. (review 3, minor) `featureLanded` swallows the git error without logging it (`merge-landing.ts` ~:39-41); `UNVERIFIED_MERGE` used as a refusal detail reads oddly inside the "git refused to merge" template (double period, advice that does not fit; `merge-landing.ts` ~:86, `merge-resolver.ts` ~:1194); the grafted merge's `GIT_CONFIG_COUNT=1` replaces any env-supplied git config for that one command (none is set by this repo; review 4 nit). Not in T1019a.
 
 ### T997 · FNF[tailwind-module-sources] · Tailwind does not scan registry modules' web parts either
 
