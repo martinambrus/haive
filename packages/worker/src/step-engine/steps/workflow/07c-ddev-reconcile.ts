@@ -11,12 +11,7 @@ import type { FormSchema } from '@haive/shared';
 import { AdvisedStepError, type StepContext, type StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
-import {
-  ddevConfigUnreadable,
-  matchYamlField,
-  parseDdevConfig,
-  type DdevConfigFields,
-} from '../_ddev-config.js';
+import { ddevConfigUnreadable, parseDdevConfig, type DdevConfigFields } from '../_ddev-config.js';
 import { hashDdevInputs } from '../_ddev-inputs-hash.js';
 import type { DdevBaseline, DdevEnvApply } from './01c-ddev-env.js';
 import {
@@ -29,6 +24,8 @@ import {
   ddevSnapshot,
   ddevSnapshotWritten,
   ddevMigrateDatabase,
+  ddevExec,
+  describedProjectName,
   ddevRegisteredProjectName,
   ddevSafeRename,
   DDEV_RENAME_OVERRIDE,
@@ -312,7 +309,6 @@ export function appliedBaselineOf(
 async function loadReconcileState(ctx: StepContext): Promise<{
   repoSubpath: string | null;
   workspace: string | null;
-  configName: string | null;
   baseline: DdevBaseline | null;
   target: DdevConfigFields | null;
   targetHash: string | null;
@@ -329,7 +325,6 @@ async function loadReconcileState(ctx: StepContext): Promise<{
   const baseline = (await loadAppliedBaseline(ctx)) ?? booted;
   const workspace = ws?.workspace ?? null;
 
-  let configName: string | null = null;
   let target: DdevConfigFields | null = null;
   let targetHash: string | null = null;
   let unreadable: string | null = null;
@@ -338,7 +333,6 @@ async function loadReconcileState(ctx: StepContext): Promise<{
     const cfg = ddevConfigRef(workspace);
     const text = await readTextNoFollow(cfg.anchor, cfg.rel);
     if (text !== null) {
-      configName = matchYamlField(text, 'name');
       target = parseDdevConfig(text);
       unreadable = ddevConfigUnreadable(text);
       // Hash the whole authored `.ddev/` tree (php ini, web-build Dockerfile, extra
@@ -364,7 +358,6 @@ async function loadReconcileState(ctx: StepContext): Promise<{
   return {
     repoSubpath: ws?.repoSubpath ?? null,
     workspace,
-    configName,
     baseline,
     target,
     targetHash,
@@ -491,8 +484,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
 
   async apply(ctx, args): Promise<ReconcileApply> {
     // Re-derive from scratch — detect output is cached across retries.
-    const { repoSubpath, configName, baseline, target, targetHash, drift } =
-      await loadReconcileState(ctx);
+    const { repoSubpath, baseline, target, targetHash, drift } = await loadReconcileState(ctx);
     // Stamped on every reconcile that actually applied something, so the next round diffs
     // against what is running rather than against the pre-change boot.
     const appliedBaseline = appliedBaselineOf(target, targetHash);
@@ -530,7 +522,24 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       beforeProjectStart: async (existing, onLine, onPhase) => {
         ctx.throwIfCancelled();
         const registeredName = await ddevRegisteredProjectName(existing, ctx.logger);
-        if (!registeredName || !configName || registeredName === configName) return false;
+        if (!registeredName) return false;
+        // A config.*.yaml override can preserve the registration or change it on its own.
+        const described = await ddevExec(existing, 'describe -j', { timeoutMs: 30_000 });
+        const effectiveName = described.exitCode === 0 && describedProjectName(described.output);
+        if (!effectiveName) {
+          ctx.logger.warn(
+            { taskId: ctx.taskId, exitCode: described.exitCode },
+            'Could not read the effective DDEV project name',
+          );
+          throw new Error(
+            await ddevFailureMessage(
+              existing,
+              'Could not read the effective DDEV project name. Check the configuration and Retry',
+              redactCredentialText(described.output),
+            ),
+          );
+        }
+        if (registeredName === effectiveName) return false;
         await checkRestoreBeforeReconcile(ctx, existing);
         // Starting the new project at a different version would bypass the
         // migration's live version check and its separate backup.
@@ -541,7 +550,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         ctx.throwIfCancelled();
         // Never overwrite the recovery point left by an earlier rename.
         const snapshotName = `haive-pre-rename-${ctx.taskId}-${randomUUID()}`;
-        onPhase(`Renaming DDEV project ${registeredName} → ${configName}…`);
+        onPhase(`Renaming DDEV project ${registeredName} → ${effectiveName}…`);
         const renamed = await ddevSafeRename(existing, registeredName, snapshotName, {
           taskId: ctx.taskId,
           onLine,
@@ -549,7 +558,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         if (renamed.exitCode !== 0) {
           const message = await ddevFailureMessage(
             existing,
-            `ddev rename ${registeredName} → ${configName} failed`,
+            `ddev rename ${registeredName} → ${effectiveName} failed`,
             renamed.output,
           );
           if (renamed.restoreFailed) throw new DdevSnapshotRestoreError(message, renamed.exitCode);
@@ -560,9 +569,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           reconciled: true,
           snapshotName,
           from: registeredName,
-          to: configName,
+          to: effectiveName,
           ...(appliedBaseline ? { appliedBaseline } : {}),
-          output: `Renamed DDEV project ${registeredName} → ${configName} (snapshot + restart, data preserved).`,
+          output: `Renamed DDEV project ${registeredName} → ${effectiveName} (snapshot + restart, data preserved).`,
         };
         return true;
       },

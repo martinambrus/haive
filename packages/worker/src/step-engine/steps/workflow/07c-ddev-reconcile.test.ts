@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, it, expect, onTestFinished, vi } from 'vitest';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -19,6 +19,7 @@ const m = vi.hoisted(() => ({
   ddevMigrateDatabase: vi.fn(),
   ddevFailureMessage: vi.fn(),
   ddevRestart: vi.fn(),
+  ddevExec: vi.fn(),
   ddevRegisteredProjectName: vi.fn(),
   ddevSafeRename: vi.fn(),
 }));
@@ -45,6 +46,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ddevMigrateDatabase: m.ddevMigrateDatabase,
   ddevFailureMessage: m.ddevFailureMessage,
   ddevRestart: m.ddevRestart,
+  ddevExec: m.ddevExec,
   ddevRegisteredProjectName: m.ddevRegisteredProjectName,
   ddevSafeRename: m.ddevSafeRename,
 }));
@@ -742,6 +744,10 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     logger: { info() {}, warn, error() {}, debug() {} },
     throwIfCancelled() {},
   } as never;
+  const described = (name: string) => ({
+    exitCode: 0,
+    output: JSON.stringify({ level: 'info', msg: '', raw: { name }, time: '' }),
+  });
   const writeConfig = (version: string) =>
     writeFile(
       path.join(workspace, '.ddev/config.yaml'),
@@ -753,6 +759,8 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     record.mockReset();
     latest.mockReset().mockImplementation(async () => record.mock.calls.at(-1)?.[0]);
     m.count.mockReset().mockResolvedValue(4);
+    m.pendingDatabaseRestore.mockReset();
+    m.ddevExec.mockReset().mockResolvedValue(described('app'));
     m.ddevRegisteredProjectName.mockReset();
     m.ddevSafeRename.mockReset();
     m.explicitlyOmitsDatabase.mockReset().mockResolvedValue(false);
@@ -873,6 +881,74 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect((ddevReconcileStep.fixLoopOnError as (message: string) => boolean)(error.message)).toBe(
       false,
     );
+  });
+
+  async function localName(registered: string) {
+    const file = path.join(workspace, '.ddev/config.local.yaml');
+    await writeFile(file, 'name: local\n');
+    onTestFinished(() => rm(file, { force: true }));
+    m.ddevRegisteredProjectName.mockResolvedValueOnce(registered);
+    m.ddevExec.mockResolvedValueOnce(described('local'));
+  }
+
+  it.each([true, false])(
+    'keeps the migration choice with a local name (confirm %s)',
+    async (confirmDbMigration) => {
+      await writeConfig('10.11');
+      await localName('local');
+      await expect(
+        ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration } } as never),
+      ).resolves.toMatchObject({
+        action: confirmDbMigration ? 'migrate' : 'none',
+      });
+      expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(confirmDbMigration ? 1 : 0);
+      expect(m.ddevSafeRename).not.toHaveBeenCalled();
+    },
+  );
+
+  it('lets ensure retry an owed restore before restarting the same local project', async () => {
+    await writeConfig('10.4');
+    await localName('local');
+    let owed = true;
+    m.pendingDatabaseRestore.mockImplementation(async () =>
+      owed ? { snapshot: 'saved' } : undefined,
+    );
+    m.ensureDdevWithProgress.mockImplementationOnce(async (_ctx, _subpath, opts) => {
+      const handle = { container: 'c', projectDir: '/r' };
+      if (!(await opts.beforeProjectStart(handle, vi.fn(), vi.fn()))) owed = false;
+      return handle;
+    });
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).resolves.toMatchObject({
+      action: 'restart',
+    });
+    expect(owed).toBe(false);
+    expect(m.ddevSafeRename).not.toHaveBeenCalled();
+    expect(m.ddevRestart).toHaveBeenCalledOnce();
+  });
+
+  it('renames a project changed only in config.local.yaml', async () => {
+    await writeConfig('10.4');
+    await localName('app');
+    m.ddevSafeRename.mockResolvedValueOnce({ exitCode: 0, output: '' });
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).resolves.toMatchObject({
+      from: 'app',
+      to: 'local',
+    });
+    expect(m.ddevExec).toHaveBeenCalledWith(expect.anything(), 'describe -j', expect.anything());
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('keeps the registration when describe cannot identify the effective project', async () => {
+    await writeConfig('10.4');
+    m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
+    m.ddevExec.mockResolvedValueOnce({ exitCode: 0, output: '{}' });
+    m.ddevFailureMessage.mockImplementation(async (_handle, head, output) => head + ': ' + output);
+    m.ddevSafeRename.mockResolvedValueOnce({ exitCode: 0, output: '' });
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(
+      /effective DDEV project name/,
+    );
+    expect(m.ddevSafeRename).not.toHaveBeenCalled();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
   });
 
   it('renames a changed registration before a plain start can collide', async () => {

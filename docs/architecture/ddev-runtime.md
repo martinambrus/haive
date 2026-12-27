@@ -231,7 +231,8 @@ mounts another workspace, or a working exec found no `dockerd` process (`DDEV_DO
 restore is owed, reuse requires a free lifecycle lock. A step retries a busy lock every
 five seconds for up to an hour or until Stop. A project that does not describe as running
 (describe failed, unparseable, or stopped) is warm-started in place when dockerd is up,
-unless 07c finds a changed project name and must reconcile the old registration first.
+unless 07c finds that the registered name differs from the effective name in
+`ddev describe -j` (`raw.name`) and must reconcile the old registration first.
 A probe that gave no answer (timeout, signal, a failed exec, an unknown reply) raises
 `RunnerProbeError` and changes nothing. A failed warm start keeps the runner and its database too,
 and its error carries the DDEV output, as a cold boot's does, so the fix loop still classifies it;

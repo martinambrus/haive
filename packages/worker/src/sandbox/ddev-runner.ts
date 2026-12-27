@@ -2462,7 +2462,7 @@ const DDEV_PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 // Like the URL probe, tolerate log lines around the describe record. A conflicting
 // answer cannot authorize a snapshot of the database we are about to unregister.
-function describedProjectName(output: string): string | null {
+export function describedProjectName(output: string): string | null {
   let name: string | null = null;
   for (const line of output.split('\n')) {
     if (!line.trimStart().startsWith('{')) continue;
@@ -2479,8 +2479,8 @@ function describedProjectName(output: string): string | null {
   return name;
 }
 
-/** Data-safe DDEV project rename, for when the implementation changed `.ddev/config.yaml`
- *  `name:` AFTER the project was registered+started under the old name (a bare `ddev restart`
+/** Data-safe DDEV project rename, for when the implementation changed the effective
+ *  project name AFTER the project was registered+started under the old name (a bare `ddev restart`
  *  then fails: "already contains a project named <old>"). A rename gives the new name a FRESH
  *  db volume (volumes are per-project), so the DB is snapshotted first and restored after:
  *  snapshot -> `ddev stop --unlist <old>` (non-destructive; drops the registration, keeps the
