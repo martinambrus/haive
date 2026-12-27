@@ -1887,6 +1887,14 @@ status: TAKEN by TASKS_02 as T1019a (2026-12-27) · kind: fix · found: TASKS_01
 
 5. (same review) `00a-sync-base` lets the person type another base (`00a-sync-base.ts:318`), but the merge phase merges into the detected base (the resolver reads the detect output, not the form). PRE-EXISTING, minor. Not in T1019a.
 
+6. (TASKS_02 review 2 of T1019a, minor) A push first requested on a Retry of a landed merge skips the origin sync: the `done` state goes straight to `pushing` and `reachDone`, while `prePushSync` runs only from `finishMerge` (`merge-resolver.ts` ~:686, ~:1619-1621); with origin ahead the push is rejected on each such Retry. Unticking push gets out. Not in T1019a.
+
+7. (same, minor) Unticking push during a conflicted `base-sync` halt only changes the flag; the resolver keeps merging `origin/<base>` into the base for a push no longer wanted (`merge-resolver.ts` ~:1608-1617). Not in T1019a.
+
+8. (same, minor, narrow) An earlier-step rerun during an unfinished squash (`squashing`, base reset, changes staged) replaces the state the squash would resume from (`merge-resolver.ts` ~:1452-1461). Not in T1019a.
+
+9. (same, Connected, PRE-EXISTING, minor) The reopen path of a `resolving` merge never recreates a removed base worktree (`ensureBaseWorktree` is called only at ~:558, ~:1705, ~:1788), so a `merge_remove` Retry that keeps such a state cannot succeed. Not in T1019a.
+
 ### T997 · FNF[tailwind-module-sources] · Tailwind does not scan registry modules' web parts either
 
 status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 (latent: no registry module ships classes of its own yet; resume when one with a web part is published or a channel build shows an unstyled module page) · filed: 2026-12-26T15:05Z by TASKS_02@ACTIVIT21 · found: T995 review (PR 1777) · kind: fix · priority: P4 · PRE-EXISTING
