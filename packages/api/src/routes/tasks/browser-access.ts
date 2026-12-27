@@ -288,7 +288,7 @@ browserAccessRoutes.post('/:id/ddev/resolve-restore', async (c) => {
         retryable: true,
         error: discardOnly(task.status)
           ? 'Only Discard rename restore is available for an ended task.'
-          : 'Recovery needs a step waiting for input.',
+          : 'Recovery needs a failed step or a step waiting for input.',
       },
       409,
     );

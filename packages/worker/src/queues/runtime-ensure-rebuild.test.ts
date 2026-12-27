@@ -81,7 +81,7 @@ beforeEach(() => {
 it('dispatches owner recovery without enqueuing a rebuild or starting a runtime', async () => {
   startRuntimeEnsureWorker();
   const run = h.worker.mock.calls[0]![0] as (job: unknown) => Promise<unknown>;
-  const restore = { ...payload, action: 'restore', eventId: 'event' };
+  const restore = { ...payload, action: 'restore', taskStatus: 'failed', eventId: 'event' };
   h.resolve.mockResolvedValueOnce('restored');
   await expect(
     run({ name: 'resolve-restore', data: { ...payload, restore } }),

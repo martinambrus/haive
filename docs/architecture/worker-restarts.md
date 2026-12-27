@@ -657,8 +657,9 @@ generation. A command result needs only the matching event ID under the task loc
 This lets a known failure replace `started` after Stop, and a successful restore or
 dump import settle its obligation. The independent `resolve-restore` job is keyed by
 task, event and action. It locks the physical step first when present and checks owner,
-generation, epoch, pointer, round and the original task and step state. An ended task
-can discard a rename even without a current step. Retry, Stop, Cancel, completion
+generation, epoch, pointer, round and the original task and step state. A failed
+task can resume. A cancelled or completed task can only discard a rename, even
+without a current step. Retry, Stop, Cancel, completion
 and dead marking invalidate an overtaken choice. Runner work
 happens outside these transactions. A repeated settlement has no effect, and a newer
 obligation requires a new confirmation even when the name matches.

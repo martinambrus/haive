@@ -193,7 +193,7 @@ function recovery() {
     userId: 'owner',
     currentStepId: '07c-ddev-reconcile',
     currentRound: 2,
-    status: 'waiting_user',
+    status: 'failed',
     orchestrationEpoch: 4,
     deadAt: null,
     completedAt: null,
@@ -203,8 +203,8 @@ function recovery() {
     stepId: '07c-ddev-reconcile',
     round: 2,
     rerunGeneration: 1,
-    status: 'waiting_form',
-    waitingStartedAt: new Date(0),
+    status: 'failed',
+    waitingStartedAt: null,
   });
   h.event.mockResolvedValue({
     id: eventId,
@@ -301,7 +301,7 @@ it('admits a parked save but refuses a submitted form awaiting pickup', async ()
   expect(h.add).toHaveBeenCalledOnce();
 });
 
-it.each(['cancelled', 'completed', 'failed'])(
+it.each(['cancelled', 'completed'])(
   'allows only rename discard on an ended %s task without a current step',
   async (status) => {
     recovery();
@@ -329,26 +329,23 @@ it.each(['cancelled', 'completed', 'failed'])(
   },
 );
 
-it('refuses Restore on a failed task even with a failed current step', async () => {
-  recovery();
-  h.task.mockResolvedValue({
-    id: 'task',
-    userId: 'owner',
-    currentStepId: '07c-ddev-reconcile',
-    currentRound: 2,
-    status: 'failed',
-    orchestrationEpoch: 4,
-    deadAt: null,
-    completedAt: new Date(),
-  });
-  h.step.mockResolvedValue({
-    id: 'step',
-    stepId: '07c-ddev-reconcile',
-    round: 2,
-    rerunGeneration: 1,
-    status: 'failed',
-    waitingStartedAt: null,
-  });
-  expect((await resolve({ ...decision, action: 'restore' })).status).toBe(409);
-  expect(h.add).not.toHaveBeenCalled();
-});
+it.each(['plain', 'haive-pre-rename-task-backup'])(
+  'offers Restore on a failed task for %s',
+  async (snapshot) => {
+    recovery();
+    h.event.mockResolvedValue({ id: eventId, payload: { snapshot, restored: false } });
+    h.wait.mockResolvedValueOnce({ ok: true, restoreOutcome: 'restored' });
+    expect((await resolve({ ...decision, action: 'restore' })).status).toBe(200);
+    expect(h.add).toHaveBeenCalledWith(
+      'resolve-restore',
+      expect.objectContaining({
+        restore: expect.objectContaining({
+          taskStatus: 'failed',
+          stepStatus: 'failed',
+          action: 'restore',
+        }),
+      }),
+      expect.anything(),
+    );
+  },
+);

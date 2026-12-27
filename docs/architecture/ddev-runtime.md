@@ -417,8 +417,9 @@ of that exact backup. An unreadable count keeps the file. Cleanup failure logs a
 
 While a rename is owed, 07c cannot be skipped, even if the configuration disappears or drift
 clears. **Resolve database restore** appears beside **Rebuild DDEV** and at the current
-failed step or unanswered form. A cancelled, failed or completed task shows the pending
-backup and offers only **Discard rename restore** for a rename. Each choice requires fresh
+failed step or unanswered form. Failed tasks can resume. They offer **Restore** for an
+ordinary backup and both choices for a rename. Only cancelled and completed tasks are
+ended. They offer only **Discard rename restore** for a rename. Each choice requires fresh
 confirmation. The dialog follows the obligation ID through new attempt receipts so a poll
 during the command leaves the form open to show any error. A probe hides its guessed name.
 The authenticated owner posts the action, confirmation and expected event ID to
@@ -438,8 +439,9 @@ partial, omitted or absent. Its event records the actor, prior event ID, snapsho
 observed runner state with `outcome: discard_rename` and `restored: false`. It leaves the
 backup in place until worktree cleanup. A missing, stopped or outdated runner cannot
 prevent discard. The worker reports an unverified observation when it cannot safely inspect
-the database. Neither choice advances the task. After settlement
-the owner can Retry or Skip 07c, or submit the waiting form.
+the database. Neither choice advances the task. After discard a failed step still needs
+Retry or Skip. A waiting form still needs its answer. Only an ended task warns that
+cleanup removes the worktree and backup.
 
 Before 07c migrates a database it needs a backup it can name. `ddev snapshot` exiting 0 is not
 proof: MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming

@@ -1679,3 +1679,16 @@ it('T994a D5 restores the login wait when a Codex pickup passes but launch loses
     check.mockRestore();
   }
 });
+
+it.each(['completed', 'cancelled'] as const)(
+  'limits restore guidance on a %s task',
+  async (status) => {
+    const { restoreOptions } = await import('../src/sandbox/ddev-restore-guidance.js');
+    const rename = restoreOptions('task', 'haive-pre-rename-task-original', status);
+    expect(rename).toContain('Discard rename restore');
+    expect(rename).not.toMatch(/Choose Restore|Rebuild DDEV|import a database/);
+    expect(restoreOptions('task', 'plain', status)).not.toMatch(
+      /Choose Restore|Rebuild DDEV|import a database|Discard rename/,
+    );
+  },
+);

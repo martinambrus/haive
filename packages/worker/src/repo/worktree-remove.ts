@@ -46,7 +46,7 @@ export async function removeTaskWorktree(
 ): Promise<TaskWorktreeRemoval> {
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
-    columns: { repositoryId: true, worktreePath: true, worktreeBranch: true },
+    columns: { status: true, repositoryId: true, worktreePath: true, worktreeBranch: true },
   });
 
   // Prefer the durable task-row record. A Retry that cascades over 01-worktree-setup
@@ -114,7 +114,9 @@ export async function removeTaskWorktree(
     );
     return { removed: false, worktreePath, method: null, branch, branchDeleted: false };
   }
-  await assertWorktreeRestored(db, taskId, splitWorktreePath(worktreePath));
+  await assertWorktreeRestored(db, taskId, splitWorktreePath(worktreePath), {
+    status: task?.status,
+  });
   const removal = await removeWorktreeDir(repoRoot, worktreePath);
 
   // Safe delete only: `-d` refuses a branch with unmerged commits, so a task

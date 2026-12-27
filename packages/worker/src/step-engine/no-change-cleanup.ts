@@ -63,7 +63,12 @@ export async function discardNoChangeCleanupDirectories(
     if (current && !sameIdentity(current, saved))
       return refuse('the cleanup recovery directory changed');
     if (current)
-      await assertWorktreeRestored(db, taskId, { anchor: split.anchor, rel: stageRel(saved) });
+      await assertWorktreeRestored(
+        db,
+        taskId,
+        { anchor: split.anchor, rel: stageRel(saved) },
+        { status: task.status },
+      );
     await removeNoFollow(split.anchor, stageRel(saved), {
       recursive: true,
       repairPermissions: true,

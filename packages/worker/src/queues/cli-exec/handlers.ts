@@ -413,11 +413,12 @@ function needsRuntime(payload: CliExecJobPayload, status: string): boolean {
   return payload.purpose !== 'step_summary' && status !== 'completed' && status !== 'cancelled';
 }
 
-const restoreRetry = (taskId: string, owed: string | null) =>
-  `${CLI_RUNNER_WAIT_HEADLINE} and its database could not be checked. Retry the step when the runtime is ready. If that still fails, check DDEV. ${restoreOptions(taskId, owed)}`;
+type TaskStatus = (typeof schema.tasks.$inferSelect)['status'];
+const restoreRetry = (taskId: string, owed: string | null, status: TaskStatus) =>
+  `${CLI_RUNNER_WAIT_HEADLINE} and its database could not be checked. Retry the step when the runtime is ready. If that still fails, check DDEV. ${restoreOptions(taskId, owed, status)}`;
 const OMITTED_DB_RUNNING = `${CLI_RUNNER_WAIT_HEADLINE}. DDEV configuration omits db but the database is still running. Check the project and its database before retrying. The restore is still owed.`;
-const restoreRefusal = (taskId: string, owed: string | null | undefined) =>
-  `${CLI_RUNNER_WAIT_HEADLINE} and its database is still owed a restore. ${restoreOptions(taskId, owed)}`;
+const restoreRefusal = (taskId: string, owed: string | null | undefined, status: TaskStatus) =>
+  `${CLI_RUNNER_WAIT_HEADLINE} and its database is still owed a restore. ${restoreOptions(taskId, owed, status)}`;
 
 async function admitCliExecJob(
   db: Database,
@@ -448,7 +449,7 @@ async function admitCliExecJob(
       payload,
       err,
       owed !== undefined
-        ? restoreRetry(payload.taskId, owed)
+        ? restoreRetry(payload.taskId, owed, before.row.task.status)
         : `${CLI_RUNNER_WAIT_HEADLINE} and did not become ready. Retry the step when the runtime is ready.`,
     );
   }
@@ -617,12 +618,15 @@ async function runCliExecJob(
     ) {
       const pending = await pendingDatabaseRestore(db, payload.taskId);
       const owed = pending?.probeOnly ? null : pending?.snapshot;
+      const status = after.row.task.status;
       const failure = new RunnerWaitError(
-        ready === 'database-omitted-running'
-          ? `${OMITTED_DB_RUNNING} ${omittedRestoreOptions(payload.taskId, owed, pending?.detachedVolume)}`
-          : ready === false
-            ? restoreRefusal(payload.taskId, owed)
-            : restoreRetry(payload.taskId, owed ?? null),
+        !needsRuntime(payload, status)
+          ? restoreOptions(payload.taskId, owed, status)
+          : ready === 'database-omitted-running'
+            ? `${OMITTED_DB_RUNNING} ${omittedRestoreOptions(payload.taskId, owed, pending?.detachedVolume)}`
+            : ready === false
+              ? restoreRefusal(payload.taskId, owed, status)
+              : restoreRetry(payload.taskId, owed ?? null, status),
       );
       // A redelivery cannot finalize a run another pickup already owns.
       if (row.startedAt || after.row.startedAt) throw failure;

@@ -1404,7 +1404,14 @@ describe.skipIf(!url)(
         expect(body.steps.find((s) => s.stepId === SKIPPABLE.stepId)?.canSkip).toBe(true);
         if (!path)
           expect(body).toMatchObject({
-            pendingRestore: { eventId: choice.eventId, snapshot, rename: true, stepRowId: step.id },
+            pendingRestore: {
+              eventId: choice.eventId,
+              snapshot,
+              rename: true,
+              stepRowId: step.id,
+              canResolve: true,
+              discardOnly: false,
+            },
           });
       }
       const other = await seedStep(taskId, { status: 'waiting_cli' }, OTHER);

@@ -1,3 +1,4 @@
+import { TERMINAL_TASK_STATUSES } from './task-fence.js';
 import { and, desc, eq } from 'drizzle-orm';
 import { schema, type Database, type DbTx } from '@haive/database';
 
@@ -76,10 +77,10 @@ export function decodeRestore(
 }
 
 export function discardOnly(status: (typeof schema.tasks.$inferSelect)['status']) {
-  return status === 'failed' || status === 'completed' || status === 'cancelled';
+  return TERMINAL_TASK_STATUSES.some((ended) => status === ended);
 }
 
-// Only an unanswered park admits a restore. An ended task can relinquish
+// A failed step or an unanswered park admits a restore. An ended task can relinquish
 // a rename even if its current step has already been cleared.
 export function restoreTarget(
   task: Pick<
@@ -104,6 +105,7 @@ export function restoreTarget(
   if (step && (step.stepId !== task.currentStepId || step.round !== task.currentRound)) return null;
   if (
     !discardOnly(task.status) &&
+    !(task.status === 'failed' && step?.status === 'failed') &&
     !(
       (task.status === 'waiting_user' || task.status === 'waiting_pr') &&
       step?.status === 'waiting_form' &&

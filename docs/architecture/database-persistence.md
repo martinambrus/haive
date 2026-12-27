@@ -101,9 +101,9 @@ uploads are skipped on retry.
 The inventory here covers saved project dumps. A task-local rename backup stays in
 `.ddev/db_snapshots/` while owed, including across omitted-database replacement.
 The event records the original Docker volume name when it is detached. A replacement
-runner can be removed without relinquishing the backup. A cancelled, failed or completed
-task permits only confirmed rename discard. Discarding the rename leaves the backup
-for ordinary worktree cleanup.
+runner can be removed without relinquishing the backup. Failed tasks retain recovery
+choices. Cancelled and completed tasks permit only confirmed rename discard.
+Discarding the rename leaves the backup for ordinary worktree cleanup.
 A successful restore can remove its own verified backup earlier.
 
 A snapshot is retained only while it is the current project snapshot, a source pinned by a task

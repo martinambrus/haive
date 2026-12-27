@@ -166,9 +166,10 @@ export const saveDatabaseStep: StepDefinition<Detected, { outcome: string; snaps
           }
           // Its tables, if any, are not the task's database: saving would record them as if they were.
           const owed = await owedDatabaseRestore(ctx.db, ctx.taskId);
+          // This error is displayed on the reopened, unanswered save form.
           if (owed !== undefined)
             throw new Error(
-              `The task database was never restored into this DDEV runner${owed ? ` (snapshot ${owed})` : ''}. ${restoreOptions(ctx.taskId, owed)} Then save again, or finish without saving.`,
+              `The task database was never restored into this DDEV runner${owed ? ` (snapshot ${owed})` : ''}. ${restoreOptions(ctx.taskId, owed, 'waiting_user')} Then save again, or finish without saving.`,
             );
           const fields = parseDdevConfig(
             config.output.slice(

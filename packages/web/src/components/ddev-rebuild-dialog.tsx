@@ -38,6 +38,7 @@ export interface DdevRecovery {
   probeOnly?: boolean;
   detachedVolume?: string;
   discardOnly?: boolean;
+  failed?: boolean;
 }
 
 function recoveryForm(recovery: DdevRecovery): FormSchema {
@@ -93,7 +94,7 @@ function recoveryForm(recovery: DdevRecovery): FormSchema {
               label: 'Accept the current database',
               default: false,
               visibleWhen: { field: 'action', equals: 'discard_rename' },
-              description: `Stop restoring ${snapshot}. The current database may be empty or incomplete. You give up the pre-rename data when the worktree and its backup are removed at cleanup.`,
+              description: `Stop restoring ${snapshot}. The current database may be empty or incomplete. You give up recovery of the pre-rename data. This choice keeps the backup in the worktree.`,
             },
           ]
         : []),
@@ -143,9 +144,8 @@ export function DdevRebuildDialog({
         response.pending
           ? 'Database recovery is pending. Check the task again before continuing.'
           : response.outcome === 'discard_rename'
-            ? recovery.discardOnly
-              ? 'Rename restore discarded. The backup stays until worktree cleanup.'
-              : 'Rename restore discarded. The backup stays until worktree cleanup. Retry or Skip the failed step.'
+            ? 'Rename restore discarded. The backup stays until worktree cleanup.' +
+              (recovery.failed ? ' Retry or Skip the failed step.' : '')
             : response.outcome === 'cleared'
               ? 'No recovery snapshot was found. Check the database before continuing.'
               : 'Database restored. Retry the failed step or submit the waiting form.',

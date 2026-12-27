@@ -1,5 +1,5 @@
 import { schema, type Database, type DbTx } from '@haive/database';
-import { pendingDatabaseRestore } from '@haive/shared/database-restore';
+import { discardOnly, pendingDatabaseRestore } from '@haive/shared/database-restore';
 import { readdirNoFollow } from '@haive/shared/fs-safe';
 import { omittedRestoreOptions, restoreOptions } from '../sandbox/ddev-restore-guidance.js';
 
@@ -44,7 +44,7 @@ export async function assertWorktreeRestored(
   db: Database | DbTx,
   taskId: string,
   location: Location | null,
-  options: { inTransaction?: boolean } = {},
+  options: { inTransaction?: boolean; status?: Parameters<typeof discardOnly>[0] } = {},
 ) {
   const pending = await pendingDatabaseRestore(db, taskId);
   if (!pending) return;
@@ -67,13 +67,14 @@ export async function assertWorktreeRestored(
       // An unreadable directory cannot prove absence.
     }
   }
+  const status = options.status ?? 'running';
   const refusal = new WorktreeRestoreOwed(
     taskId,
     pending.eventId,
     snapshot,
-    pending.detachedVolume
+    pending.detachedVolume && !discardOnly(status)
       ? omittedRestoreOptions(taskId, snapshot, pending.detachedVolume)
-      : restoreOptions(taskId, snapshot),
+      : restoreOptions(taskId, pending.snapshot, status),
   );
   // Staging records the refusal outside its rolled-back ownership transaction.
   if (!options.inTransaction) await refusal.record(db);
