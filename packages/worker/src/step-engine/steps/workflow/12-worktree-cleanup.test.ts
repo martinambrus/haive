@@ -3333,6 +3333,38 @@ describe("merge of origin/main: Haive's own files merge before any agent", () =>
     }
   });
 
+  it.each([syncBaseStep, onboardingPushStep])(
+    'labels the pinned conflict from $metadata.id with the remote branch',
+    async (definition) => {
+      const { parent } = await setupWorktree({ 'base.txt': 'base\nunchanged\n' });
+      try {
+        await originAhead(parent, { 'base.txt': 'remote\nunchanged\n' }, 'remote');
+        // A marker example elsewhere in the file belongs to the repository.
+        const example = `>>>>>>> ${await revOf(parent, 'origin/main')}\n`;
+        await commitIn(parent, { 'base.txt': `local\nunchanged\n${example}` }, 'local');
+        const h = makeDb();
+        const def = definition as unknown as StepDefinition;
+        const out = await resolveMergePhase(
+          h.db as never,
+          def,
+          mkCurrent(det('/unused', { branchName: 'origin/main' }), {
+            syncAction: 'merge',
+            pushBase: true,
+          }),
+          mkCtx(parent, h.db),
+          mkParams(h.db, { ...dispatching, stepDef: def }),
+        );
+        expect(out).toMatchObject({ result: { status: 'waiting_cli' } });
+        expect(await revOf(parent, 'MERGE_HEAD')).toBe(await revOf(parent, 'origin/main'));
+        const conflict = await readFile(path.join(parent, 'base.txt'), 'utf8');
+        expect(conflict).toContain('>>>>>>> origin/main\n');
+        expect(conflict.endsWith(example)).toBe(true);
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('a mixed conflict sends the fixer only the other file, with the leave-alone line', async () => {
     const { parent } = await setupWorktree(planFiles('Base'));
     try {
