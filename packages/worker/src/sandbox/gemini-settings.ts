@@ -12,18 +12,18 @@ export const GEMINI_USER_HOME = `${SANDBOX_USER_HOME}/.gemini`;
 // Never forward stderr or JSON.parse diagnostics, which can include settings bytes.
 export const MALFORMED_SETTINGS_EXIT = 65;
 
-/** Embedded in each Node helper that edits Gemini user settings. Only an absent file can
- * start an MCP merge from scratch. A JSON parse error can quote private settings. */
-export const GEMINI_SETTINGS_READER = String.raw`
-function readGeminiSettings(file, allowMissing = false) {
+/** Embedded in the settings helpers. Claude requires strict JSON, Gemini allows comments.
+ * Only an absent file can start a merge from scratch. */
+export const USER_SETTINGS_READER = String.raw`
+function readUserSettings(file, allowMissing = false, comments = true) {
   let raw;
   try { raw = fs.readFileSync(file, "utf8"); }
   catch (error) { if (allowMissing && error.code === "ENOENT") return {}; throw error; }
   // Keep quoted strings intact and leave unclosed strings and block comments for JSON.parse to reject.
-  const text = raw.replace(
+  const text = comments ? raw.replace(
     /"(?:[^"\\]|\\[\s\S])*"?|\/\/[^\r\n]*|\/\*[\s\S]*?(\*\/|$)/g,
     (part, end) => part.startsWith("/") && end !== "" ? " " : part,
-  );
+  ) : raw;
   let settings;
   try { settings = JSON.parse(text); }
   catch { process.exit(${MALFORMED_SETTINGS_EXIT}); }
@@ -32,17 +32,27 @@ function readGeminiSettings(file, allowMissing = false) {
 }
 `;
 
+export const USER_SETTINGS_WRITER = String.raw`
+function writeUserSettings(file, settings) {
+  const temp = file + ".haive-" + require("node:crypto").randomUUID();
+  try {
+    fs.writeFileSync(temp, JSON.stringify(settings, null, 2), { flag: "wx", mode: 0o600 });
+    fs.renameSync(temp, file);
+  } finally { fs.rmSync(temp, { force: true }); }
+}
+`;
+
 /** The shared marker and settings can be copied at different points in a sibling's merge.
  * A summary needs no servers, so clear the entire map in its private copy only. */
 export function geminiSummaryPrelude(home: string): string {
   const script = String.raw`
 const fs = require('node:fs');
-${GEMINI_SETTINGS_READER}
+${USER_SETTINGS_READER}
 const file = process.argv[1];
 const stat = fs.lstatSync(file, { throwIfNoEntry: false });
 if (stat) {
   if (!stat.isFile() || stat.size > ${GEMINI_SETTINGS_READ_LIMIT}) process.exit(1);
-  const settings = readGeminiSettings(file);
+  const settings = readUserSettings(file);
   settings.mcpServers = {};
   fs.writeFileSync(file, JSON.stringify(settings));
 }
@@ -90,7 +100,7 @@ export const GEMINI_SETTINGS_READ_LIMIT = 1_048_576;
 export function buildGeminiSettingsPrepareScript(maxBytes = GEMINI_SETTINGS_READ_LIMIT): string {
   return String.raw`
 const fs = require('node:fs');
-${GEMINI_SETTINGS_READER}
+${USER_SETTINGS_READER}
 const path = require('node:path');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 function read(file, required, trusted) {
@@ -98,7 +108,7 @@ function read(file, required, trusted) {
   try { stat = fs.lstatSync(file); }
   catch (error) { if (!required && error.code === 'ENOENT') return {}; throw error; }
   if (!stat.isFile() || stat.size > ${maxBytes} || (trusted && (stat.uid !== 0 || (stat.mode & 0o022)))) throw Error('Invalid settings file');
-  if (!trusted) return readGeminiSettings(file);
+  if (!trusted) return readUserSettings(file);
   const value = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (!object(value)) throw Error('Invalid settings object');
   return value;
@@ -148,7 +158,7 @@ process.stdout.write(JSON.stringify({ ...system, ${VERSION_KEY}: cliVersion() })
 }
 export const GEMINI_SETTINGS_PREPARE_SCRIPT = buildGeminiSettingsPrepareScript();
 
-// Coordinate Haive's RTK and MCP settings merges in this worker.
+// Coordinate Haive's settings merges by task volume or private terminal file.
 const settingsLocks = new Map<string, Promise<void>>();
 export async function withGeminiSettingsLock<T>(
   volume: string,

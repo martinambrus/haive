@@ -5,6 +5,7 @@ import type Docker from 'dockerode';
 import type { Database } from '@haive/database';
 import type { CliProviderName } from '@haive/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as settings from '../src/sandbox/gemini-settings.js';
 import { resolveCliAuthMounts } from '../src/sandbox/cli-auth-volume.js';
 import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
 import { GIT_MCP_IMAGE_LABEL, GIT_MCP_SERVER_VERSION } from '../src/sandbox/git-mcp-pin.js';
@@ -39,6 +40,8 @@ function runNodeScript(
   script: string,
   files: Map<string, string>,
   env: Record<string, string>,
+  writes: string[],
+  renames: string[][],
   helper: { exit: (code: number) => never; stderr: { write: (text: string) => void } },
 ): void {
   const fs = {
@@ -52,15 +55,24 @@ function runNodeScript(
     fstatSync: () => ({ isFile: () => true }),
     closeSync: () => undefined,
     renameSync: (from: string, to: string) => {
+      renames.push([from, to]);
       files.set(to, files.get(from)!);
       files.delete(from);
     },
     rmSync: (p: string) => files.delete(p),
-    writeFileSync: (p: string, data: string) => void files.set(p, data),
+    writeFileSync: (p: string, data: string) => {
+      writes.push(p);
+      files.set(p, data);
+    },
     mkdirSync: () => undefined,
   };
   new Function('require', 'process', 'console', script)(
-    (name: string) => (name === 'fs' ? fs : name === 'crypto' ? { randomBytes } : path),
+    (name: string) =>
+      name === 'fs'
+        ? fs
+        : name === 'crypto' || name === 'node:crypto'
+          ? { randomBytes, randomUUID: () => 'fixture' }
+          : path,
     { env, ...helper },
     { error: (...args: unknown[]) => helper.stderr.write(args.join(' ')) },
   );
@@ -80,7 +92,10 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
   const diagnostic = randomBytes(16).toString('hex');
   const errors: string[] = [];
   const execs: { cmd: string[]; stdin: string }[] = [];
+  const writes: string[] = [];
+  const renames: string[][] = [];
   const container = {
+    id: 'shell-id',
     start: async () => undefined,
     remove: async () => undefined,
     inspect: async () => {
@@ -97,7 +112,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
           else {
             if (code === 0 && Cmd[0] === 'node' && Cmd[1] === '-e') {
               try {
-                runNodeScript(Cmd[2]!, files, env, {
+                runNodeScript(Cmd[2]!, files, env, writes, renames, {
                   exit: (status) => {
                     code = status;
                     throw Error('exit');
@@ -166,7 +181,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
       mcpServers: servers,
       providerEnv,
     });
-  return { open, files, execs, errors, diagnostic };
+  return { open, files, execs, errors, diagnostic, writes, renames };
 }
 
 const claudeFamily = ['claude-code', 'zai', 'ollama', 'muse', 'openrouter'] as const;
@@ -197,6 +212,44 @@ describe('MCP servers in a claude-family terminal', () => {
       });
       expect(mounts.filter((m) => CLAUDE_JSON.startsWith(`${m.target}/`))).toEqual([]);
       expect(logs.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['{', 'null', '[]', '{} // comments are not Claude JSON'])(
+    'T994.49 refuses malformed Claude settings (%#) in both helpers and opens the shell',
+    async (invalid) => {
+      const { open, files, writes } = harness('claude-code');
+      files.set(CLAUDE_JSON, invalid);
+      await open('task');
+      expect(writes).toEqual([]);
+      expect(files.get(CLAUDE_JSON)).toBe(invalid);
+      expect(logs.warn).toHaveBeenCalledTimes(2);
+      for (const [, message] of logs.warn.mock.calls)
+        expect(message).toMatch(/malformed.*\.claude\.json/i);
+    },
+  );
+
+  it.each([
+    ['zai', CLAUDE_JSON, 2],
+    ['gemini', '/home/node/.gemini/settings.json', 1],
+  ] as const)(
+    'T994.49 publishes each %s edit under the same lock by sibling rename',
+    async (name, key, count) => {
+      const lock = vi.spyOn(settings, 'withGeminiSettingsLock');
+      const { open, files, writes, renames } = harness(name);
+      files.delete(key);
+      await open('repo');
+      expect(writes).toHaveLength(count);
+      expect(renames).toEqual(writes.map((temp) => [temp, key]));
+      for (const temp of writes) {
+        expect(path.dirname(temp)).toBe(path.dirname(key));
+        expect(temp).not.toBe(key);
+        expect(files.has(temp)).toBe(false);
+      }
+      expect(lock.mock.calls.map(([id]) => id)).toEqual(Array(count).fill('shell-id:' + key));
+      const result = JSON.parse(files.get(key)!);
+      expect(result.mcpServers).toHaveProperty('filesystem');
+      if (name === 'zai') expect(result.hasCompletedOnboarding).toBe(true);
     },
   );
 

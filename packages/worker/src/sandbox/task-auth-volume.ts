@@ -19,7 +19,8 @@ import {
 } from './codex-credentials.js';
 import { watchSupersededRun } from '../queues/cli-exec/run-superseded.js';
 import {
-  GEMINI_SETTINGS_READER,
+  USER_SETTINGS_READER,
+  USER_SETTINGS_WRITER,
   MALFORMED_SETTINGS_EXIT,
   withGeminiSettingsLock,
 } from './gemini-settings.js';
@@ -1725,8 +1726,9 @@ async function mergeGeminiMcpIntoSettingsUnlocked(
   const program = `
 const fs = require("fs");
 const path = "/vol/settings.json";
-${GEMINI_SETTINGS_READER}
-const cur = readGeminiSettings(path, true);
+${USER_SETTINGS_READER}
+${USER_SETTINGS_WRITER}
+const cur = readUserSettings(path, true);
 const incoming = ${JSON.stringify(mcpJson)};
 const servers = JSON.parse(incoming);
 // Newline escapes below are written with a DOUBLED backslash: this program is built from a
@@ -1740,11 +1742,7 @@ if (fs.existsSync(marker)) managed.push(...fs.readFileSync(marker, "utf8").split
 for (const name of managed) delete merged[name];
 Object.assign(merged, servers);
 cur.mcpServers = merged;
-const temp = path + ".haive-" + require("node:crypto").randomUUID();
-try {
-  fs.writeFileSync(temp, JSON.stringify(cur, null, 2), { flag: "wx", mode: 0o600 });
-  fs.renameSync(temp, path);
-} finally { fs.rmSync(temp, { force: true }); }
+writeUserSettings(path, cur);
 fs.writeFileSync(marker, Object.keys(servers).join("\\n"));
 `;
   const script = `

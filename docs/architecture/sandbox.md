@@ -1269,7 +1269,10 @@ remain open, while the connect gate still refuses new attachments to a disabled 
 A new shell gets Haive's `filesystem` server, and the `git` server where the repository root has a
 `.git` directory, in the form its CLI reads without a flag (`writeMcpConfigInto`). A claude-binary
 CLI (claude-code, zai, ollama, muse, openrouter) gets them merged into `~/.claude.json`, its
-user-scope config. The agent sandbox's route does not work in a terminal: nothing passes
+user-scope config. The Claude first-run and trust updates and the Claude and Gemini terminal
+MCP merges take the settings lock per container and file, then publish by sibling temp and rename.
+Only a missing file starts empty. A malformed file stays untouched and the shell opens with a
+warning in the worker log. The agent sandbox's route does not work in a terminal: nothing passes
 `--mcp-config` to a CLI a person types, and `/haive` is root-owned in the image, so the earlier write
 to `/haive/mcp.json` failed without a word. The file is in the container's own home, outside every
 login mount. Claude also backs it up under `~/.claude/backups`, so where a shell mounts a login
