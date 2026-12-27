@@ -1,7 +1,13 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { DelayedError, type Job, type JobType } from 'bullmq';
+import { ReplyError } from 'ioredis';
 import type { Database } from '@haive/database';
-import { CLI_EXEC_JOB_NAMES, ConfigUnavailableError, configService } from '@haive/shared';
+import {
+  CLI_EXEC_JOB_NAMES,
+  CONFIG_KEYS,
+  ConfigUnavailableError,
+  configService,
+} from '@haive/shared';
 import {
   agentReserveDecision,
   countWaitingHolderJobs,
@@ -197,6 +203,28 @@ describe('an unreadable config store at the reserve gates', () => {
   it('enforceRuntimeHolderReserve defers the job when config is unavailable', async () => {
     vi.spyOn(configService, 'getBoolean').mockRejectedValue(cue());
     vi.spyOn(configService, 'getNumber').mockRejectedValue(cue());
+    const job = holderJob();
+    await expect(
+      enforceRuntimeHolderReserve(db, payload, job as unknown as Job as never, 'tok'),
+    ).rejects.toBeInstanceOf(DelayedError);
+    expect(job.moveToDelayed).toHaveBeenCalledTimes(1);
+  });
+
+  // A refused limits switch read is a sizing failure: it fails closed like the store.
+  const limitsRefused = () =>
+    vi.spyOn(configService, 'getBoolean').mockImplementation(async (key: string) => {
+      if (key === CONFIG_KEYS.RESOURCE_LIMITS_ENABLED) throw new ReplyError('LOADING');
+      return true;
+    });
+
+  it('reserveAllowsAnyOf holds the candidate when the limits switch read is refused', async () => {
+    limitsRefused();
+    expect(await reserveAllowsAnyOf(db, [{ taskId: 'a', voteScore: 1 }])).toBe(false);
+  });
+
+  it('enforceRuntimeHolderReserve defers the job when the limits switch read is refused', async () => {
+    limitsRefused();
+    vi.spyOn(configService, 'getNumber').mockResolvedValue(3);
     const job = holderJob();
     await expect(
       enforceRuntimeHolderReserve(db, payload, job as unknown as Job as never, 'tok'),

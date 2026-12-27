@@ -59,6 +59,9 @@ export async function listSandboxesForInvocation(invocationId: string): Promise<
 }
 
 async function listSandboxes(args: string[]): Promise<string[] | null> {
-  const { stdout } = await listContainerBatch(args);
-  return stdout === null ? null : stdout.split(/\s+/).filter(Boolean);
+  const { stdout, cause } = await listContainerBatch(args);
+  if (stdout !== null) return stdout.split(/\s+/).filter(Boolean);
+  // The cause is a short docker status ("timed out", an exit code), never output.
+  logger.warn({ cause }, 'CLI sandbox listing failed');
+  return null;
 }

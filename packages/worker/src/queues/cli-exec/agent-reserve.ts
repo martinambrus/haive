@@ -10,7 +10,7 @@ import {
 } from '@haive/shared';
 import { getRedis } from '../../redis.js';
 import { runnerHoldingTaskIds, RuntimeListingError } from '../../sandbox/runtime-admission.js';
-import { resourceLimitsEnabled } from '../../sandbox/runtime-caps.js';
+import { resourceLimitsEnabled, RuntimeSizingError } from '../../sandbox/runtime-caps.js';
 import { getCliExecQueue, log, type CliExecQueuePayload } from './_shared.js';
 import { deferJob } from './defer-job.js';
 
@@ -277,8 +277,9 @@ export async function markWaiting(
  *  the hatch a moment later, and destroying a running agent to hurry that along is the trade
  *  this guard exists to refuse — so only the structural allows (and the vote) can answer yes.
  *
- *  A failed holder listing or unavailable config store holds the candidate so the sweeper
- *  evicts nothing on a guess. Other read failures retain the previous fail-open behaviour. */
+ *  A failed holder listing, an unavailable config store or a refused limits switch read
+ *  holds the candidate so the sweeper evicts nothing on a guess. Other read failures
+ *  retain the previous fail-open behaviour. */
 export async function reserveAllowsAnyOf(
   db: Database,
   candidates: ReadonlyArray<{ taskId: string; voteScore: number }>,
@@ -308,7 +309,11 @@ export async function reserveAllowsAnyOf(
         }) === 'allow',
     );
   } catch (err) {
-    if (err instanceof ConfigUnavailableError || err instanceof RuntimeListingError) {
+    if (
+      err instanceof ConfigUnavailableError ||
+      err instanceof RuntimeSizingError ||
+      err instanceof RuntimeListingError
+    ) {
       log.warn({ err }, 'reserve pre-check unreadable, holding');
       return false;
     }
@@ -344,7 +349,9 @@ export async function enforceRuntimeHolderReserve(
     enabled = reserve && governor;
     maxHoldMs = Math.max(0, Math.floor(holdMinutes)) * 60_000;
   } catch (err) {
-    if (!(err instanceof ConfigUnavailableError)) return; // not initialised — don't hold the job
+    // A store outage or a refused limits switch read is unreadable, so the job waits.
+    // Any other error means an uninitialised config service: don't hold the job.
+    if (!(err instanceof ConfigUnavailableError || err instanceof RuntimeSizingError)) return;
     try {
       await deferJob(job, DEFER_MS, token);
     } catch (deferErr) {
@@ -356,7 +363,7 @@ export async function enforceRuntimeHolderReserve(
     }
     log.warn(
       { taskId: payload.taskId, invocationId: payload.invocationId },
-      'agent reserve switches unreadable (config store unavailable); deferring invocation',
+      'agent reserve switches unreadable; deferring invocation',
     );
     throw new DelayedError();
   }
