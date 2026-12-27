@@ -14,7 +14,7 @@ import {
   replayName,
   type AppRunnerHandle,
 } from './app-runner.js';
-import { activeReplays, removeReplay } from './replay-sweep.js';
+import { activeReplays, removeReplay, replayShutdown } from './replay-sweep.js';
 import { ReplayCapacityReadError, tryReserveReplay } from './runtime-admission.js';
 
 const exec = promisify(execFile);
@@ -95,6 +95,7 @@ export async function withBaseRunner<T>(
 ) {
   const name = replayName(input.taskId, input.attempt);
   parent.throwIfAborted();
+  replayShutdown.throwIfAborted();
   if (activeReplays.has(name)) throw new ReplayUnavailable('replay already active');
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, parent]);
@@ -135,7 +136,11 @@ export async function withBaseRunner<T>(
     const target = id ?? (pending && (await bounded(() => pending, name, teardownMs)));
     let confirmed: string | undefined;
     if (target) {
-      if (id) await bounded(() => io.close(target), target, teardownMs);
+      // The desktop stop alone can exceed the shutdown budget. Go straight
+      // to forced removal, even if shutdown arrives during a normal close.
+      if (id && !replayShutdown.aborted) {
+        await bounded(() => untilAbort(replayShutdown, io.close(target)), target, teardownMs);
+      }
       confirmed = await bounded(
         async () => {
           await io.remove(target);
