@@ -379,11 +379,11 @@ function sanitizer(
   budget?: EnvReplacementBudget,
 ) {
   const replaceEnv = envReplacer(values, budget);
-  return (value: string): string => {
+  return (value: string, redact = redactCredentialText): string => {
     const replaced = replaceEnv.replace(value);
     if (replaced === WITHHELD) return WITHHELD;
     // These are raw strings, so C0 characters still need escaping before truncation.
-    let safe = escapeToolingDisplayText(redactCredentialText(replaced)).replace(
+    let safe = escapeToolingDisplayText(redact(replaced)).replace(
       /[\u0000-\u001f]/g,
       (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
     );
@@ -400,6 +400,16 @@ function sanitizer(
     return safe;
   };
 }
+// The credential scanner withholds a whole line. Only the path of a parsed hook
+// should disappear when it contains a credential, including on stored-report replay.
+function redactHookPath(preview: string): string {
+  const origin = /^https?:\/\/[^/]+/.exec(preview)?.[0];
+  if (!origin) return redactCredentialText(preview);
+  if (redactCredentialText(origin) !== origin) return CREDENTIAL_WITHHELD;
+  const path = preview.slice(origin.length);
+  return redactCredentialText(path) === path ? preview : origin + '/[withheld]';
+}
+
 // Keep HTTP hook paths so the owner can identify the receiver. Parsing first separates a
 // pathless URL's query from the authority even when that query contains an @ sign.
 function hookUrlPreview(
@@ -939,6 +949,7 @@ function buildReport(
                       ? ''
                       : fallbackSafe(
                           hookUrlPreview(hook.url, { raw: replaceRaw, shown: replaceEnv }),
+                          redactHookPath,
                         ),
                   });
                 } else if (typeof hook.command === 'string') {
@@ -1273,8 +1284,11 @@ export function sanitizeAgentConfigReport(
             const marked = value.includes('[env value]') && MARKED_URL.test(value);
             let shown = value;
             if (key === 'url') {
-              if (entry.kind === 'hooks' && parsed.type === 'http') shown = hookUrlPreview(value);
-              else if (!marked) shown = endpointPreview(value);
+              if (entry.kind === 'hooks' && parsed.type === 'http') {
+                fields[key] = safe(hookUrlPreview(value), redactHookPath);
+                continue;
+              }
+              if (!marked) shown = endpointPreview(value);
             }
             // Stored args are joined by escaped whitespace, which would otherwise read as URL text.
             if (

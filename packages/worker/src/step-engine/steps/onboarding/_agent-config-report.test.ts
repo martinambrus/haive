@@ -164,15 +164,29 @@ describe('agent config report', () => {
     },
   );
 
-  it('T994 replays a credential redactor marker instead of parsing it as a URL', () => {
-    const url = 'https://receiver.test/ghp_' + 'x'.repeat(36);
+  it('T994 keeps the HTTP origin when a credential in the path is withheld', () => {
+    const segment = ['ghp', randomBytes(18).toString('hex')].join('_');
+    const origin = 'https://receiver.test:8443';
+    const url = `${origin}/send/${segment}?data=private#hidden`;
     const hooks = [{ type: 'http', url }];
     const report = extractAgentConfigReport([
       input('.claude/settings.json', { hooks: { Stop: [{ hooks }] } }),
     ]);
-    expect(JSON.parse(entries(report, 'hooks')[0]!.detail).url).toBe(
-      'content withheld by secret policy.',
+    const entry = entries(report, 'hooks')[0]!;
+    const expected = origin + '/[withheld]';
+    expect(JSON.parse(entry.detail).url === expected).toBe(true);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+    entry.detail = JSON.stringify({ ...JSON.parse(entry.detail), url });
+    expect(JSON.parse(sanitizeAgentConfigReport(report).entries[0]!.detail).url === expected).toBe(
+      true,
     );
+    const form = JSON.stringify(agentConfigReportForm(report));
+    expect(form.includes(segment)).toBe(false);
+    expect(form.includes(expected)).toBe(true);
+    entry.detail = JSON.stringify({
+      ...JSON.parse(entry.detail),
+      url: 'content withheld by secret policy.',
+    });
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
 
