@@ -334,7 +334,11 @@ function sanitizer(
   return (value: string): string => {
     const replaced = replaceEnv.replace(value);
     if (replaced === WITHHELD) return WITHHELD;
-    let safe = escapeToolingDisplayText(redactCredentialText(replaced));
+    // These are raw strings, so C0 characters still need escaping before truncation.
+    let safe = escapeToolingDisplayText(redactCredentialText(replaced)).replace(
+      /[\u0000-\u001f]/g,
+      (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
+    );
     // Replaying a preview must preserve its existing trusted suffix and omission count.
     const alreadyCut =
       replay &&

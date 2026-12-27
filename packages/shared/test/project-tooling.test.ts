@@ -723,6 +723,13 @@ describe('Grok hook capture', () => {
 });
 
 describe('tooling display JSON', () => {
+  it('preserves pretty JSON line breaks and round-trips controls inside strings', () => {
+    const value = { a: ['b'] };
+    expect(toolingDisplayJson(value)).toBe(JSON.stringify(value, null, 2));
+    const nested = { 'a\t': ['b\n\u0000\u001f\u202e\u{e0061}', value] };
+    expect(JSON.parse(toolingDisplayJson(nested))).toEqual(nested);
+  });
+
   it.each([
     ['grapheme joiner and fillers', '\u034f\u3164\uffa0', '\\u034f\\u3164\\uffa0'],
     [

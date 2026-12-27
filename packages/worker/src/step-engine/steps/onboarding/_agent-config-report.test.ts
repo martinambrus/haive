@@ -607,6 +607,14 @@ describe('agent config report', () => {
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
 
+  it('escapes C0 characters in raw previews before JSON quoting and replay', () => {
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', { permissions: { allow: ['echo\tb\nc\u001f'] } }),
+    ]);
+    expect(JSON.parse(report.entries[0]!.detail!).allow).toBe('echo\\u0009b\\u000ac\\u001f');
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
   it('C6 keeps hostile text literal with a single enclosing CommonMark fence and visible controls', () => {
     const invisibles = [
       0x061c,
