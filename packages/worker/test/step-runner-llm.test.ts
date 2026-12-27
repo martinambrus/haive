@@ -103,6 +103,7 @@ import { planChatStep } from '../src/step-engine/steps/plan/01-plan-chat.js';
 import * as attachmentsContext from '../src/step-engine/attachments-context.js';
 import * as archiveExpansion from '../src/attachments/expand-archives.js';
 import * as dispatchEngine from '../src/orchestrator/dispatcher.js';
+import * as guidanceContext from '../src/step-engine/guidance-context.js';
 import * as taskLedger from '../src/step-engine/task-ledger.js';
 import * as planOps from '../src/step-engine/steps/workflow/_plan-ops.js';
 import * as patchRetry from '../src/plan/patch-retry.js';
@@ -3340,6 +3341,13 @@ describe('advanceStep LLM phase', () => {
   });
 
   it('blocks a local Ollama model on an unsafeForLocalModels step', async () => {
+    const record = vi.fn();
+    using reader = vi
+      .spyOn(guidanceContext, 'augmentPromptWithLearnedGuidance')
+      .mockImplementationOnce(async (_db, _task, _step, prompt, pending) => {
+        pending!.record = record;
+        return prompt;
+      });
     const state = freshState();
     const db = makeMockDb(state);
     const enqueued: CliExecJobPayload[] = [];
@@ -3372,6 +3380,8 @@ describe('advanceStep LLM phase', () => {
     if (result.status === 'failed') {
       expect(result.error).toMatch(/blocked for local Ollama models/i);
     }
+    expect(reader).toHaveBeenCalledOnce();
+    expect(record).toHaveBeenCalledExactlyOnceWith(null);
     expect(enqueued).toHaveLength(0);
     expect(state.inserts.find((i) => i.table === 'cli_invocations')).toBeUndefined();
   });

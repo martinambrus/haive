@@ -10,11 +10,16 @@ count claims that a lesson works.
 
 ## Injection record
 
-- One `guidance.injected` task event per dispatch (payload version 1: step id, `shown` and
-  `omitted` item ids, attempt round and generation). Ids only, never guidance or prompt text.
-- Written by `recordGuidanceInjection` (`guidance-events.ts`) after the prompt text is final, in
-  its own try/catch: a failure logs a warn and the prompt is byte-identical. The step runner passes
-  the dispatch identity (`step-runner.ts`, the `llm` dispatch). `guidance-dispatch-wiring.test.ts`
+- Each `guidance.injected` event carries payload version 1, step id, `shown` and `omitted` item ids,
+  attempt round and generation, and `cli` (the provider name) when known. It omits `cli` otherwise.
+  No guidance or prompt text is stored. When known, the CLI follows the sorted shown ids as
+  a separate input to the event id hash below. Events without a CLI and injection misses keep
+  their original identity.
+- After provider selection and dispatch checks, `pending.record` calls `recordGuidanceInjection`
+  (`guidance-events.ts`) before the invocation insert. A skip plan has no CLI. If planning throws
+  or a guard refuses or defers the prompt, the scope-exit flush records it without `cli`.
+  Recording failures only warn and leave the prompt byte-identical. The step runner passes the
+  dispatch identity (`step-runner.ts`, the `llm` dispatch). `guidance-dispatch-wiring.test.ts`
   reads that source and pins the identity, the augmented prompt staying the one the provider plan
   is made from, and the invocation recorded on the row the identity names with that prompt; the
   DAG and fan-out sites are pinned at run time (`dag-executor.test.ts`,
@@ -24,7 +29,7 @@ count claims that a lesson works.
   or a slow statement, rolls back the measurement and reaches that same warn without changing
   the augmented prompt. The limits are injectable for real-Postgres controls. Recurrence at 11e
   keeps its existing failure semantics and does not use these dispatch-path limits.
-- A recorder that failed leaves a durable miss: `augmentPromptWithLearnedGuidance` then writes one
+- If the recorder fails, `pending.record` tries to leave a durable miss by writing one
   `guidance.injection_missed` event (same identity, shown-set id spelling and ids-only payload; its
   own try/catch, a failure only warns). It runs in its OWN transaction under the same two limits,
   takes no advisory lock and writes no `step_guidance` row, so it does not wait behind whatever
@@ -34,8 +39,9 @@ count claims that a lesson works.
   `observed_not_injected` as before.
 - Event id: sha256 over the event name, task, step row, round, rerun generation, a null invocation
   slot (the spelling of `learningOutcomeId`, [Learning reconcile](learning-reconcile.md)) and the
-  sorted shown item ids. A restart, redrive or replay of the same dispatch showing the same items
-  inserts nothing. A later pass of one identity (a loop pass or automatic redispatch) that shows
+  sorted shown item ids, followed by the CLI when known. For the same dispatch and shown set,
+  a replay or later pass on the same CLI inserts nothing. A different CLI gets its own event.
+  A later pass of one identity (a loop pass or automatic redispatch) that shows
   other items, because another task changed the approved set, records its own event, stamped when
   that set was built: the time recurrence compares against the report. Retry moves the generation
   and records a new event; a fix-loop round has new step rows.
@@ -79,10 +85,12 @@ count claims that a lesson works.
     recorded" and its apply counts `injectionUnrecorded`. An injection event always wins over a miss.
   - `observed_not_injected`: never shown, omitted by the caps (`MAX_ITEMS`, `MAX_CHARS`), or shown
     after the report. The old `occurrences` + `updated_at` bump.
-- `cli` in the event is the provider name of the first invocation of the injecting step from the
-  event on: the CLI that received the lesson, not the reporter's. For a DAG step row it is
-  approximate: the row also hosts reviewers and advisors on their own CLIs, and a replayed set
-  records no second event, so it names the first invocation after the first event.
+- 11e prefers the newest qualifying `guidance.injected` event with a recorded `cli`. A newer
+  event without `cli` cannot override it, even if a reviewer runs after a refused, deferred
+  or otherwise unsent prompt. Coders sharing a row
+  and shown set share an event only on the same CLI. Sending that set to A, then B, then A
+  leaves B newest because the last send reuses A's event. For any event without `cli`, including
+  legacy events, 11e uses the provider of the first invocation on that row at or after injection.
 - A repo row and a global row for one fingerprint are each classified and recorded.
 
 ## Reading the counts

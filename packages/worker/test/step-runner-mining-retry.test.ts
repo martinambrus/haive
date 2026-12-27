@@ -51,6 +51,7 @@ import {
   ReopenStepFormError,
 } from '../src/step-engine/step-definition.js';
 import type { StepApplyArgs, StepDefinition } from '../src/step-engine/step-definition.js';
+import type { PendingGuidance } from '../src/step-engine/guidance-context.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 import { shouldRetryMiningTerminalFailure } from '../src/step-engine/mining-failure.js';
 import {
@@ -91,8 +92,13 @@ vi.mock('../src/orchestrator/global-kb-context.js', async (importOriginal) => ({
 // The learned-guidance reader a fan-out agent's prompt goes through; passthrough unless a test sets it.
 const guidanceReader = vi.hoisted(() => ({
   fn: vi.fn(
-    async (_db: unknown, _taskId: string, _stepId: string, prompt: string, _dispatch?: unknown) =>
-      prompt,
+    async (
+      _db: unknown,
+      _taskId: string,
+      _stepId: string,
+      prompt: string,
+      _dispatch: PendingGuidance,
+    ) => prompt,
   ),
 }));
 vi.mock('../src/step-engine/guidance-context.js', async (importOriginal) => ({
@@ -1499,7 +1505,11 @@ describe('advanceStep agentMining output truncation and model capability', () =>
 
   it('gives a fan-out agent its step guidance under the agent step row identity', async () => {
     guidanceReader.fn.mockClear();
-    guidanceReader.fn.mockImplementationOnce(async (_d, _t, _s, p) => `G(${p})`);
+    const record = vi.fn();
+    guidanceReader.fn.mockImplementationOnce(async (_d, _t, _s, p, dispatch) => {
+      dispatch.record = record;
+      return `G(${p})`;
+    });
     const state = failedAgentState(1, CUT);
     Object.assign(state.taskStepRow, { round: 4, rerunGeneration: 2 });
     await run(makeMockDb(state), sharedPredicateStep([]), []);
@@ -1507,7 +1517,8 @@ describe('advanceStep agentMining output truncation and model capability', () =>
     const [, taskId, stepId, input, dispatch] = guidanceReader.fn.mock.calls[0]!;
     expect(taskId).toBe('task-1');
     expect(stepId).toBe('test-mining-step');
-    expect(dispatch).toEqual({ taskStepId: 'ts-1', round: 4, rerunGeneration: 2 });
+    expect(dispatch).toMatchObject({ taskStepId: 'ts-1', round: 4, rerunGeneration: 2, record });
+    expect(record).toHaveBeenCalledWith('claude-code');
     expect(sentPrompt(state)).toContain(`G(${input})`);
   });
 

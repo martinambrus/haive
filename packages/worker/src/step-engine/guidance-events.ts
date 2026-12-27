@@ -43,6 +43,7 @@ export const guidanceInjectedId = (
   taskId: string,
   dispatch: GuidanceDispatch,
   shown: string[],
+  cli: string | null = null,
 ): string =>
   guidanceEventId(
     GUIDANCE_INJECTED_EVENT,
@@ -52,6 +53,7 @@ export const guidanceInjectedId = (
     dispatch.rerunGeneration,
     null,
     sortedShown(shown),
+    ...(cli === null ? [] : [cli]),
   );
 
 export const guidanceInjectionMissedId = (
@@ -72,10 +74,9 @@ export const guidanceInjectionMissedId = (
 export const guidanceRecurredId = (taskId: string, itemId: string): string =>
   guidanceEventId(GUIDANCE_RECURRED_EVENT, taskId, itemId);
 
-/** Record that a prompt carried these items. One event per distinct dispatch identity and shown
- *  set: a replay of the same set inserts nothing, while a later pass of the same identity that
- *  shows another set (the approved set changed meanwhile) records its own event, stamped when
- *  that set was built. `injected_tasks` is bumped only when the insert happened and no other
+/** Record one event per dispatch identity, shown set and CLI. A replay inserts nothing.
+ *  A different set or CLI gets its own event. With no CLI the original id is unchanged.
+ *  `injected_tasks` is bumped only when the insert happened and no other
  *  injection event of the task already names the item, under a task-scoped lock so two
  *  dispatches of one task at once cannot both count it. Never touches `occurrences` or
  *  `updated_at`: the latter is the injection ranking tiebreak. Throws on failure; the caller
@@ -86,6 +87,7 @@ export async function recordGuidanceInjection(
     taskId: string;
     stepId: string;
     dispatch: GuidanceDispatch;
+    cli: string | null;
     shown: string[];
     omitted: string[];
   },
@@ -104,7 +106,7 @@ export async function recordGuidanceInjection(
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`${GUIDANCE_INJECTED_EVENT}:${canonicalUuid(taskId)}`}, 0))`,
     );
-    const id = guidanceInjectedId(taskId, dispatch, shown);
+    const id = guidanceInjectedId(taskId, dispatch, shown, args.cli);
     const inserted = await tx
       .insert(schema.taskEvents)
       .values({
@@ -115,6 +117,7 @@ export async function recordGuidanceInjection(
         payload: {
           version: 1,
           stepId,
+          ...(args.cli === null ? {} : { cli: args.cli }),
           shown,
           omitted,
           attempt: {
@@ -195,8 +198,9 @@ export interface GuidanceClassification {
  *  strictly before the reporting invocation (the NEWEST one that reports the item's fingerprint);
  *  else `injection_unrecorded` iff an injection-miss event does (the prompt carried it, the record
  *  failed); otherwise `observed_not_injected` (omitted by the caps, never injected, injected after
- *  the report). Compared inside SQL so both timestamps keep their microseconds. `cli` is the provider
- *  of the first invocation of the newest qualifying event's step from that event on. */
+ *  the report). Compared inside SQL so both timestamps keep their microseconds. Prefer the newest
+ *  qualifying injection with a recorded CLI. If none has one, use the first invocation on the
+ *  newest qualifying injection's step at or after that injection. */
 export async function classifyGuidanceRecurrence(
   db: Database,
   taskId: string,
@@ -206,14 +210,14 @@ export async function classifyGuidanceRecurrence(
   const observed: GuidanceClassification = { outcome: 'observed_not_injected', cli: null };
   if (!reportInvocationId) return observed;
   const rows = (await db.execute(sql`
-    select (
+    select coalesce(e.payload->>'cli', (
       select p.name::text
       from ${schema.cliInvocations} i
       left join ${schema.cliProviders} p on p.id = i.cli_provider_id
       where i.task_step_id = e.task_step_id and i.created_at >= e.created_at
       order by i.created_at asc, i.id asc
       limit 1
-    ) as cli
+    )) as cli
     from ${schema.taskEvents} e
     where e.task_id = ${taskId}::uuid
       and e.event_type = ${GUIDANCE_INJECTED_EVENT}
@@ -221,7 +225,7 @@ export async function classifyGuidanceRecurrence(
       and e.created_at < (
         select r.created_at from ${schema.cliInvocations} r where r.id = ${reportInvocationId}::uuid
       )
-    order by e.created_at desc, e.id asc
+    order by (e.payload->>'cli') is null, e.created_at desc, e.id asc
     limit 1`)) as unknown as { cli: string | null }[];
   const hit = rows[0];
   if (hit) return { outcome: 're_raised_after_injection', cli: hit.cli ?? null };
