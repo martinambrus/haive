@@ -536,6 +536,19 @@ describe('buildMcpAddArgv', () => {
     env: { RAG_API_URL: 'http://api:3001' },
   };
 
+  it('T994.42 ends Grok option parsing before a leading dash in a server name', () => {
+    expect(buildMcpAddArgv('grok', { name: '-Tool', command: 'node', args: ['-v'] })).toEqual([
+      'mcp',
+      'add',
+      '-s',
+      'user',
+      '--',
+      '-Tool',
+      'node',
+      '-v',
+    ]);
+  });
+
   // Both orderings are measured against grok 1.0.3 / codex 0.147.0. They are NOT interchangeable
   // even though both CLIs store the result in the same TOML shape.
   it('orders grok as: flags, name, command, -- args', () => {

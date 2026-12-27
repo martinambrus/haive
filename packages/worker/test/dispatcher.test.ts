@@ -102,6 +102,26 @@ it.each(['codex', 'grok', 'claude-code', 'gemini', 'antigravity'] as const)(
   },
 );
 
+it.each(['grok', 'codex', 'claude-code'] as const)(
+  'T994.42 filters project server names only for Grok on a %s dispatch',
+  (name) => {
+    const names = ['Acme_Tool-2', 'a.b', 'a b', 'é', '', 'a/b', 'a:b'];
+    const userServers = Object.fromEntries(names.map((key) => [key, { command: 'node' }]));
+    const plan = resolveDispatch({
+      providers: [makeProvider({ id: 'only', name })],
+      input: { kind: 'prompt', prompt: 'Check the tools.', capabilities: [] },
+      mcpSurface: { ...surface(false), userServers },
+      invokeOpts: {},
+    });
+    const expected = name === 'grok' ? ['Acme_Tool-2'] : names;
+    expect(
+      plan.effectivePrompt?.split('\n').filter((line) => /project-configured/i.test(line)),
+    ).toEqual([
+      '- Project-configured servers: ' + expected.map((key) => '`' + key + '`').join(', ') + '.',
+    ]);
+  },
+);
+
 /** What every prompt now carries ahead of its own text. Composed here rather than pasted
  *  so the byte-exact assertions below keep testing the dispatcher's own transforms and
  *  not the wording of the surface block. A test that means to exercise the LSP axis must

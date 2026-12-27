@@ -474,7 +474,7 @@ export function buildMcpConfigForCli(
         format: 'toml',
         // Inside the ~/.codex auth mount and shared with codex's own settings.
         delivery: 'cli-merge',
-        content: serversToCodexToml(servers, userServers),
+        content: serversToCodexToml(cliProvider, servers, userServers),
       };
 
     case 'grok':
@@ -491,7 +491,7 @@ export function buildMcpConfigForCli(
         // root-owned stub in the volume (`Permission denied (os error 13)` on the next plugin
         // install) and hid the plugin registration from every run that had the bind.
         delivery: 'cli-merge',
-        content: serversToCodexToml(servers, userServers),
+        content: serversToCodexToml(cliProvider, servers, userServers),
       };
 
     case 'amp':
@@ -587,6 +587,11 @@ function codexTomlBlock(
   return lines.join('\n');
 }
 
+// Grok 1.0.119 rejects names outside this alphabet even when they are valid quoted TOML keys.
+export function acceptsMcpServerName(provider: CliProviderName | undefined, name: string): boolean {
+  return provider !== 'grok' || /^[A-Za-z0-9_-]+$/.test(name);
+}
+
 /** Shared by registration and the dispatcher's project server list. */
 export function isStdioMcpServer(
   def: unknown,
@@ -628,10 +633,14 @@ export function resolveStdioMcpServers(
   return resolved;
 }
 
-function serversToCodexToml(servers: McpServerSpec[], userServers: UserMcpServers = {}): string {
-  const blocks = resolveStdioMcpServers(servers, userServers).map((s) =>
-    codexTomlBlock(s.name, s.command, s.args, s.env),
-  );
+function serversToCodexToml(
+  provider: 'codex' | 'grok',
+  servers: McpServerSpec[],
+  userServers: UserMcpServers,
+): string {
+  const blocks = resolveStdioMcpServers(servers, userServers)
+    .filter((server) => acceptsMcpServerName(provider, server.name))
+    .map((s) => codexTomlBlock(s.name, s.command, s.args, s.env));
   return `${blocks.join('\n\n')}\n`;
 }
 
@@ -648,6 +657,9 @@ export function buildMcpAddArgv(cliProvider: CliProviderName, server: McpServerS
   if (cliProvider === 'grok') {
     const argv = ['mcp', 'add', '-s', 'user'];
     for (const [key, value] of env) argv.push('-e', `${key}=${value}`);
+    // Grok accepts a leading dash in a name only after the option separator.
+    if (server.name.startsWith('-'))
+      return [...argv, '--', server.name, server.command, ...server.args];
     argv.push(server.name, server.command);
     if (server.args.length > 0) argv.push('--', ...server.args);
     return argv;

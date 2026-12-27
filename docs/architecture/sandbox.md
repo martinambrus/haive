@@ -693,7 +693,9 @@ that image (`imageRunsRtkHook`: `rtk hook <agent> --help`, by exit code, once pe
 tag and the id it names are one probe). A probe with no exit status (a timeout, a spawn failure)
 is logged, prepares the volume as for an image without the hook, and records nothing, so the next
 dispatch asks again. A CLI
-whose image runs its hook is seeded; one whose image cannot has rtk taken back out
+whose image runs its hook is seeded. If `rtk init` reports `settings.json: NOT patched` for Gemini,
+the worker warns and retries on the next dispatch even if init exited zero.
+A CLI whose image cannot run the hook has rtk taken back out
 (`rtk init -g … --uninstall`, which removes only what its init wrote), since a seed for an
 earlier image of the same task may have written the hook. The seed is recorded per image, the
 slot's last-applied identity, because the image can change mid-task: a repository's rtk pin can

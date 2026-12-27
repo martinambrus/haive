@@ -2,6 +2,7 @@ import { and, desc, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
   assertVersionToken,
+  type CliProviderName,
   type OnboardingToolingMirror,
   CONFIG_KEYS,
   ONBOARDING_TOOLING_SCHEMA_VERSION,
@@ -11,7 +12,7 @@ import {
 } from '@haive/shared';
 import { hasLeadingHaiveBlock } from '../repo/ddev-generated-boundary.js';
 import { isSingleLine, survivesFence } from '../step-engine/steps/_untrusted-repo.js';
-import { emittedDefaultServerNames, isStdioMcpServer } from './mcp-config.js';
+import { acceptsMcpServerName, emittedDefaultServerNames, isStdioMcpServer } from './mcp-config.js';
 import { resolveRepoGitDirectory } from './git-mcp-root.js';
 import { SANDBOX_WORKDIR } from './sandbox-runner.js';
 import { ragMcpWired, ragModeFromToolingMirror, ragModeOfToolingOutput } from './rag-mode.js';
@@ -359,7 +360,7 @@ export const MCP_SURFACE_MARKER = '<haive_mcp_surface>';
 function reachableUserServerNames(
   surface: McpSurface,
   emitted: ReadonlySet<string>,
-  stdioOnly: boolean,
+  providerName: CliProviderName | undefined,
 ): string[] {
   const shadowed = new Set<string>(emitted);
   if (surface.rag.enabled) shadowed.add('haive-rag');
@@ -367,8 +368,12 @@ function reachableUserServerNames(
   if (surface.ddevControl.enabled) shadowed.add('ddev-control');
   if (surface.custom?.enabled) shadowed.add('haive-custom');
   if (surface.integrations?.enabled) shadowed.add('haive-integrations');
+  const stdioOnly = providerName === 'codex' || providerName === 'grok';
   return Object.keys(surface.userServers).filter(
-    (name) => !shadowed.has(name) && (!stdioOnly || isStdioMcpServer(surface.userServers[name])),
+    (name) =>
+      !shadowed.has(name) &&
+      acceptsMcpServerName(providerName, name) &&
+      (!stdioOnly || isStdioMcpServer(surface.userServers[name])),
   );
 }
 
@@ -469,7 +474,7 @@ export function mcpSurfacePrompt(
   surface: McpSurface | null,
   opts: {
     noBuiltInTools?: boolean;
-    stdioOnly?: boolean;
+    providerName?: CliProviderName;
     noRepo?: boolean;
     /** Whether this invocation targets a linked worktree — the gate that decides whether the
      *  git server is emitted, and so whether a user's own `git` entry survives. */
@@ -519,7 +524,7 @@ export function mcpSurfacePrompt(
           hasWorktree: opts.hasWorktree === true,
           ragOnly: surface.ragOnly,
         }),
-        opts.stdioOnly === true,
+        opts.providerName,
       )
     : [];
   // A name is repository text: one that is not a single line, or that the fence would rewrite, is only counted.
