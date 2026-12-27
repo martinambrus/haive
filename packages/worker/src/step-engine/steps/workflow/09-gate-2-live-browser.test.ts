@@ -99,6 +99,8 @@ vi.mock('./_fix-test-store.js', async (importOriginal) => ({
 }));
 
 import { ConfigUnavailableError, configService } from '@haive/shared';
+import { ddevGuardFailure } from '../../../sandbox/ddev-build-guard.js';
+import { DDEV_CONFIG_YAML_PREFIX } from '../../../sandbox/ddev-config-yaml-guard.js';
 import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
 
@@ -127,6 +129,24 @@ const rejection = (run: () => Promise<unknown>) =>
     () => null,
     (e: unknown) => e,
   );
+
+async function expectAcquisitionFailure() {
+  const detected = await detect();
+  const green = { ran: true, passed: true, output: '' };
+  const form = gate2VerifyApprovalStep.form!(ctx, {
+    ...detected,
+    allPassed: true,
+    verify: { test: green, lint: green, typecheck: green },
+  })!;
+  expect.soft(form.fields.find((field) => field.id === 'decision')).toMatchObject({
+    default: 'reject',
+  });
+  const output = await gate2VerifyApprovalStep.apply(ctx, {
+    detected,
+    formValues: { decision: 'reject' },
+  } as never);
+  expect(output.runtimeErrors).toBe('');
+}
 
 // The gate renders ordinary bring-up failures in `liveBrowser.reason`. A Stop or
 // admission wait must reach the step runner with its original class.
@@ -444,9 +464,26 @@ describe('gate-2 live browser bring-up', () => {
     );
   });
 
-  it('preserves the DDEV cause beyond the VNC limit in the form and Reject diagnosis', async () => {
-    const reason = 'DDEV could not load ' + 'project-'.repeat(14) + 'config.yaml: missing webroot';
-    m.ensureDdevWithProgress.mockRejectedValueOnce(new Error(reason));
+  it.each([
+    'ddev runner nested dockerd did not start',
+    'ddev runner failed to start (host-port allocation exhausted)',
+  ])(
+    'holds Gate 2 at Reject without assigning a DDEV infrastructure failure to the app (%s)',
+    async (reason) => {
+      m.ensureDdevWithProgress.mockRejectedValueOnce(new Error(reason));
+      await expectAcquisitionFailure();
+    },
+  );
+
+  it('preserves a fixable DDEV config cause beyond the VNC limit in the form and Reject diagnosis', async () => {
+    const reason = 'project-'.repeat(14) + 'config.yaml: invalid YAML at line 5';
+    m.ensureDdevWithProgress.mockRejectedValueOnce(
+      ddevGuardFailure({
+        problem: `${DDEV_CONFIG_YAML_PREFIX} .ddev/config.yaml cannot be parsed`,
+        advice: 'Correct the YAML.',
+        bootSummary: reason,
+      }),
+    );
     const detected = await detect();
     const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
     expect.soft(form.infoSections).toContainEqual(
@@ -471,6 +508,7 @@ describe('gate-2 live browser bring-up', () => {
     expect(detected.liveBrowser).toEqual({
       available: false,
       appUrl: null,
+      acquisitionFailed: true,
       reason: 'DDEV cannot start: boom',
     });
     expect(warn).toHaveBeenCalledWith({ errorClass: 'Error' }, expect.any(String));
@@ -487,6 +525,7 @@ describe('gate-2 live browser bring-up', () => {
     expect(detected.liveBrowser).toEqual({
       available: false,
       appUrl: null,
+      acquisitionFailed: true,
       reason: 'task cancelled',
     });
   });
@@ -528,21 +567,7 @@ describe('gate-2 live browser on the app-runner', () => {
     'keeps a runner acquisition error out of the application diagnosis (case %#)',
     async (failure) => {
       m.ensureAppRunnerStarted.mockRejectedValueOnce(failure);
-      const detected = await detect();
-      const green = { ran: true, passed: true, output: '' };
-      const form = gate2VerifyApprovalStep.form!(ctx, {
-        ...detected,
-        allPassed: true,
-        verify: { test: green, lint: green, typecheck: green },
-      })!;
-      expect(form.fields.find((field) => field.id === 'decision')).toMatchObject({
-        default: 'reject',
-      });
-      const output = await gate2VerifyApprovalStep.apply(ctx, {
-        detected,
-        formValues: { decision: 'reject' },
-      } as never);
-      expect(output.runtimeErrors).toBe('');
+      await expectAcquisitionFailure();
     },
   );
 

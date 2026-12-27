@@ -91,12 +91,13 @@ import {
 } from '../../../sandbox/app-runner.js';
 import { ensureAppRunnerServing, ensureDdevWithProgress } from './_app-runtime.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
+import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import {
   deferRuntimeRefusal,
   RuntimeAdmissionDeferredError,
 } from '../../../sandbox/runtime-wait.js';
-import { safeErrorDetails } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { resolveTaskBrowserView } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { resolveScreenshotRoot, SCREENSHOT_MANIFEST_NAME } from './_screenshots.js';
@@ -865,7 +866,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     // runner and the non-DDEV app-runner. Admission waits should retry before
     // the decision is offered. Other failures leave the gate usable.
     let liveBrowser: VerifyGateDetect['liveBrowser'] = null;
-    let acquiringApp = false;
+    let acquiring: 'app' | 'ddev' | null = null;
     let directChosen = false;
     let directAccess = false;
     try {
@@ -892,9 +893,11 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         const recorded = typedUrl || (browserRuntime?.output as Phase5aOutput | null)?.appUrl;
         const setupUrls = browserSetupUrls(setup);
         if (target.kind === 'ddev') {
+          acquiring = 'ddev';
           const handle = await ensureDdevWithProgress(ctx, ws.repoSubpath).catch(
             deferRuntimeRefusal,
           );
+          acquiring = null;
           await startBrowserDesktop(handle);
           // 08a's screenshot protocol shrinks the window to 1280x800 and nothing in the
           // MCP surface can put it back (browser-restore-window.js). Restore BEFORE the
@@ -920,7 +923,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           liveBrowser = { ...liveBrowser, ...parseProbeErrors(nav.output) };
         } else {
           const { boot, imageTag } = target;
-          acquiringApp = true;
+          acquiring = 'app';
           const handle = await ensureAppRunnerStarted(
             ctx.taskId,
             ws.repoSubpath,
@@ -928,7 +931,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             boot.port ?? undefined,
             { signal: ctx.signal, onProgress: (line) => void ctx.emitProgress?.(line) },
           ).catch(deferRuntimeRefusal);
-          acquiringApp = false;
+          acquiring = null;
           // Only a silent port gets the app launched: one answering an error status still
           // serves, and a second dev server could not bind it.
           await ensureAppRunnerServing(ctx, handle, boot);
@@ -956,15 +959,19 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         { errorClass: safeErrorDetails(err).name },
         'gate-2 live browser bring-up failed',
       );
+      // DDEV also boots the project during acquisition. Keep the scrubbed cause visible
+      // to the owner, but only pass project failures on to the implementer.
+      const useGenericReason = acquiring === 'app' || err instanceof RunnerProbeError;
+      const acquisitionFailed =
+        useGenericReason ||
+        (acquiring === 'ddev' && !isDdevAgentFixableFailure(safeErrorMessage(err)));
       liveBrowser = {
         available: false,
         appUrl: null,
-        ...(acquiringApp || err instanceof RunnerProbeError
-          ? {
-              acquisitionFailed: true,
-              reason: 'The runner was unavailable. Runtime health was not verified.',
-            }
-          : { reason: bootFailureReason(err, ACCESS_FAILURE_REASON_MAX) }),
+        ...(acquisitionFailed && { acquisitionFailed: true }),
+        reason: useGenericReason
+          ? 'The runner was unavailable. Runtime health was not verified.'
+          : bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
       };
     }
 
