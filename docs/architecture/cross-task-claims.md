@@ -177,7 +177,7 @@ NOTHING`), so a later write never changes the outcome.
   `index.lock` to clear. Even a clean status can hide an ignored file or an empty directory.
   Recovery uses the diff from the original commit to the pinned tip even if another
   writer has advanced the base. This includes files the index missed and their parent
-  directories. Each attempt also resyncs project files. A 55-second cooldown per
+  directories. An attempt that reaches the hand-back also resyncs project files. A 55-second cooldown per
   repository leaves room for timer jitter between minute sweeps. The worker clears the pin
   on success and the waiter resumes once the base contains every landing. A hold mentions
   `index.lock` only when the worker saw that marker. Proceed anyway is refused
