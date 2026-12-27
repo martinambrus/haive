@@ -73,7 +73,7 @@ vi.mock('../src/queues/cli-exec/resolvers.js', async () => ({
   resolveInvocationRepoMount: async () => stubs.invocation,
   ensureRepoMountWritable: stubs.ensureRepoMountWritable,
   loadProviderRuntimeConfig: async () => ({
-    wrapperContent: null,
+    wrapperContent: provider.wrapperContent,
     sandboxImage: null,
     networkPolicy: null,
     egressDomains: [],
@@ -154,7 +154,7 @@ const provider = {
   id: 'prov-1',
   name: 'claude-code',
   wrapperPath: null,
-  wrapperContent: null,
+  wrapperContent: null as string | null,
   executablePath: null,
   cliArgs: [],
   envVars: {},
@@ -170,7 +170,14 @@ let toolingConsent: unknown = null;
 const toolingEvents: unknown[] = [];
 const db = {
   transaction: async (fn: any) => fn(db),
-  select: () => ({ from: () => ({ where: () => ({ for: async () => [] }) }) }),
+  select: () => ({
+    from: () => ({
+      where: () => ({
+        for: async () => [],
+        limit: async () => [{ taskId: 'task-1', userId: USER_ID, repositoryId: REPO_ID }],
+      }),
+    }),
+  }),
   query: {
     taskEvents: { findMany: async () => toolingEvents.slice(-1) },
     tasks: { findFirst: async () => ({ repositoryId: REPO_ID, userId: USER_ID }) },
@@ -737,6 +744,7 @@ describe('Grok hook consent at process admission', () => {
   });
   afterEach(() => {
     vi.unstubAllEnvs();
+    provider.wrapperContent = null;
     provider.name = 'claude-code';
   });
 
@@ -788,8 +796,8 @@ describe('Grok hook consent at process admission', () => {
     return grant;
   }
 
-  const run = (kind: CliExecInvocationKind = 'cli', overrides = {}) => {
-    const payload = payloadFor(kind);
+  const run = (kind: CliExecInvocationKind = 'cli', overrides = {}, invocationId = '') => {
+    const payload = { ...payloadFor(kind), invocationId };
     if (kind === 'cli' || kind === 'agent_mining')
       payload.spec = {
         ...new GrokAdapter().buildCliInvocation(provider as never, 'hello', {}),
@@ -1059,6 +1067,77 @@ describe('Grok hook consent at process admission', () => {
       },
     ]);
   });
+
+  it('keeps a benchmark masked even if the launch and probe supply a valid task grant', async () => {
+    await setup(false);
+    const settings = await import('../src/queues/cli-exec/project-settings.js');
+    const { protectGrokProjectSettings } =
+      await import('../src/queues/cli-exec/grok-project-settings.js');
+    const mount = stubs.invocation.repoMount as DockerVolumeMount;
+    const git = ro(SUBPATH, '.git');
+    // Real benchmarks have no task. Supply a task probe to isolate the policy gate.
+    const probe = settings.probeProjectSettings;
+    using spy = vi
+      .spyOn(settings, 'probeProjectSettings')
+      .mockImplementationOnce((database, taskId, repo, cwd, paths, refuse) =>
+        probe(database, taskId, repo, cwd, paths, refuse),
+      );
+    const policy = await protectGrokProjectSettings(
+      () => db,
+      'task-1',
+      mount,
+      WORKDIR,
+      true,
+      null,
+      'benchmark-managed',
+      {},
+      {
+        replay: true,
+        boundary: { kind: 'repository', gitData: { mounts: [git], masks: [] } },
+        files: [],
+        mounts: [mount, git],
+      },
+    );
+    expect(spy).toHaveBeenCalledOnce();
+    expect(policy.view).toBeUndefined();
+    expect(policy.files).toContainEqual({ containerPath: hooks + '/B.json', content: '{}\n' });
+    expect(toolingEvents).toMatchObject([
+      { payload: { family: 'grok', state: 'unsupported', reason: 'snapshot' } },
+    ]);
+  });
+
+  it.each(['wrapperContent', 'planSnapshot', 'transportPolicy'])(
+    'masks approved hooks with %s',
+    async (gate) => {
+      await setup();
+      if (gate === 'wrapperContent') {
+        provider.wrapperContent = 'exec grok';
+        await run();
+      } else if (gate === 'planSnapshot') {
+        const invocationId = randomUUID();
+        const planSnapshot = {
+          schemaVersion: 1,
+          taskId: 'task-1',
+          userId: USER_ID,
+          repositoryId: REPO_ID,
+          invocationId,
+          nodes: [],
+          edges: [],
+        };
+        await run('cli', { planSnapshot }, invocationId);
+      } else {
+        // Grok has no transport verifier. Let the stamped spec reach the mount check.
+        const verifier = await import('../src/queues/cli-exec/transport-policy-verify.js');
+        using spy = vi.spyOn(verifier, 'verifyDeliveredPolicy').mockReturnValue({} as never);
+        await run('cli', { transportPolicy: {} });
+        expect(spy).toHaveBeenCalled();
+      }
+      protectedRun();
+      expect(toolingEvents).toMatchObject([
+        { payload: { family: 'grok', state: 'unsupported', reason: 'snapshot' } },
+      ]);
+    },
+  );
 
   it('deduplicates masked launches after an approved run', async () => {
     await setup();
