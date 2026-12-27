@@ -209,7 +209,9 @@ function hasUnreadableCitation(text: string, parsed: Set<number>) {
     const extension = match[0];
     if (!sourceFile.test(extension) && !unsupportedSource.test(extension)) continue;
     const end = match.index + extension.length;
-    const tail = text.slice(end, end + CITATION_WINDOW);
+    // A cut window cannot prove the end of a query, status or version.
+    const limit = end + CITATION_WINDOW;
+    const tail = limit < text.length ? text.slice(end, limit) + '\0' : text.slice(end);
     if (!/\d/.test(tail) || queryValue.test(tail) || httpStatus.test(tail)) continue;
     if (version.test(tail) && productName.test(text.slice(Math.max(0, end - CITATION_WINDOW), end)))
       continue;

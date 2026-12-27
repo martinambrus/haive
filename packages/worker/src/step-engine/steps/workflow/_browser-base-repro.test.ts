@@ -229,6 +229,9 @@ describe('browser base reproduction', () => {
 
   it.each([
     'app.js?v=abc:12:5',
+    'app.js?v=0123456789abcdef0123456789abcdef:12:5',
+    'page.html' + ' '.repeat(29) + '200:5',
+    'Node.js v' + '1'.repeat(30) + ':5',
     'App.vue?t=1699:10:5',
     '/index.php?id=5:12:5',
     '/index.php?id=5#L40',
@@ -254,6 +257,7 @@ describe('browser base reproduction', () => {
     'views/page.html:3',
     'config/app.yaml:3',
   ])('rejects an unreadable citation %s even alongside a matching frame', (citation) => {
+    expect(testerFrame('src/x.php:40\n' + citation)).toEqual([]);
     expect(testerFrame(citation + ' via index.php:3')).toEqual([]);
     expect(testerFrame('index.php:3\n' + citation)).toEqual([]);
   });
