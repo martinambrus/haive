@@ -502,7 +502,9 @@ dependencies and retry. Undo is a code revert, with no schema or data rollback.
 The repository lifecycle barrier drains complete DDEV ensures, including coalesced callers'
 `onReady` wiring, and app-runner boots before stopping mounts. A drain has a 30-second deadline;
 Docker/transport deferrals have a 30-minute total bound and structural repair codes.
-The runtime-ensure queue requires ready and repeats admission after startup. Stamped inode
+The runtime-ensure queue requires ready and repeats admission after startup.
+**Discard rename restore** can proceed without a ready checkout. In that case the
+worker skips the workspace lookup and records the runner state as unverified. Stamped inode
 changes detect old checkouts; legacy unstamped runners and device-only remounts are kept.
 Ordinary recovery for another workspace or a dead nested dockerd still recreates the runner
 during a running step, as before. No running-task identity hold overrides recovery.

@@ -403,3 +403,43 @@ it('returns a retryable refusal when discard meets an executing restore', async 
     restoreRefusal: { reason: 'busy', retryable: true },
   });
 });
+
+it.each(['cancelled', 'completed', 'failed'])(
+  'discards without observing the runner on an error checkout (%s)',
+  async (taskStatus) => {
+    h.repoStatus.value = 'error';
+    const restore = { ...payload, action: 'discard_rename', taskStatus, eventId: 'event' };
+    h.resolve.mockImplementationOnce(async (_choice, _subpath, check) => {
+      await check();
+      return 'discard_rename';
+    });
+    await expect(
+      runner()({ name: 'resolve-restore', data: { ...payload, restore } }),
+    ).resolves.toMatchObject({ ok: true, restoreOutcome: 'discard_rename' });
+    expect(h.resolve).toHaveBeenCalledExactlyOnceWith(restore, null, expect.any(Function));
+    expect(h.classify).not.toHaveBeenCalled();
+  },
+);
+
+it('still requires checkout admission for Restore and observes a ready checkout for Discard', async () => {
+  const run = runner();
+  const resolve = (action: string) =>
+    run({
+      name: 'resolve-restore',
+      data: { ...payload, restore: { ...payload, taskStatus: 'failed', eventId: 'event', action } },
+    });
+  h.repoStatus.value = 'error';
+  await expect(resolve('restore')).resolves.toMatchObject({
+    ok: false,
+    restoreRefusal: { reason: 'checkout-unavailable', retryable: true },
+  });
+  expect(h.resolve).not.toHaveBeenCalled();
+  h.repoStatus.value = 'ready';
+  h.resolve.mockResolvedValueOnce('discard_rename');
+  await expect(resolve('discard_rename')).resolves.toMatchObject({ ok: true });
+  expect(h.resolve).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ action: 'discard_rename' }),
+    'user/repo',
+    expect.any(Function),
+  );
+});

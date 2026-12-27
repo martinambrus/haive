@@ -339,7 +339,7 @@ const RUNTIME_ENSURE_CONCURRENCY = 3;
 
 async function resolveForTask(
   payload: RuntimeEnsurePayload,
-  check: () => Promise<void>,
+  repositoryId: string | null | undefined,
 ): Promise<RuntimeEnsureResult> {
   const choice = payload.restore;
   if (
@@ -349,11 +349,27 @@ async function resolveForTask(
     !['restore', 'discard_rename'].includes(choice.action)
   )
     throw new RestoreChanged();
-  // Ended tasks can release a backup even after their workspace is gone.
-  const ctx = discardOnly(choice.taskStatus) ? null : await runtimeContext(choice.taskId);
-  const workspace = ctx ? await classifyRuntime(ctx) : null;
-  const subpath = workspace?.mode === 'ddev' ? workspace.repoSubpath : null;
-  if (choice.action === 'restore' && !subpath)
+  // Only the optional observation needs a checkout for Discard. Never
+  // classify a workspace outside the barrier or bypass it for Restore.
+  const discard = choice.action === 'discard_rename';
+  const unverified = () => resolveDdevRestore(choice, null, async () => {});
+  const resolve = async () => {
+    if (discard && discardOnly(choice.taskStatus)) return unverified();
+    try {
+      return await withInteractiveCheckout(getDb(), repositoryId, async (check) => {
+        const ctx = discardOnly(choice.taskStatus) ? null : await runtimeContext(choice.taskId);
+        const workspace = ctx ? await classifyRuntime(ctx) : null;
+        const subpath = workspace?.mode === 'ddev' ? workspace.repoSubpath : null;
+        if (!discard && !subpath) return null;
+        return resolveDdevRestore(choice, subpath, check);
+      });
+    } catch (error) {
+      if (discard && error instanceof CheckoutUnavailableError) return unverified();
+      throw error;
+    }
+  };
+  const restoreOutcome = await resolve();
+  if (!restoreOutcome)
     return {
       ok: false,
       mode: 'none',
@@ -364,7 +380,6 @@ async function resolveForTask(
         retryable: true,
       },
     };
-  const restoreOutcome = await resolveDdevRestore(choice, subpath, check);
   return { ok: true, mode: 'ddev', url: null, restoreOutcome };
 }
 
@@ -409,10 +424,10 @@ export function startRuntimeEnsureWorker(
         where: eq(schema.tasks.id, job.data.taskId),
         columns: { repositoryId: true },
       });
+      if (job.name === RUNTIME_ENSURE_JOB_NAMES.RESOLVE_RESTORE)
+        return resolveForTask(job.data, task?.repositoryId).catch(restoreFailure);
       return withInteractiveCheckout(getDb(), task?.repositoryId, async (check) => {
         await check();
-        if (job.name === RUNTIME_ENSURE_JOB_NAMES.RESOLVE_RESTORE)
-          return resolveForTask(job.data, check);
         if (job.name === RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV) {
           return rebuildDdevForTask(job.data);
         }
@@ -436,7 +451,6 @@ export function startRuntimeEnsureWorker(
         await check();
         return result;
       }).catch((error: unknown) => {
-        if (job.name === RUNTIME_ENSURE_JOB_NAMES.RESOLVE_RESTORE) return restoreFailure(error);
         // BullMQ hands the api a failed job as a message string, never its class, so the api could
         // only mistake this refusal of an explicit rebuild for an outcome-unknown wait. It comes
         // from the opens' checks, before anything is removed, and completes as a typed result.
