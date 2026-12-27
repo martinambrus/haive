@@ -7,7 +7,7 @@ import { posix } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
 import {
-  geminiSummaryPrelude,
+  geminiMcpPrelude,
   GEMINI_SETTINGS_PREPARE_SCRIPT,
   withGeminiSettingsLock,
   buildGeminiSettingsPrepareScript,
@@ -16,6 +16,7 @@ import {
 
 function prepare({
   rtk = false,
+  protect = true,
   selected,
   uid = 0,
   mode = 0o644,
@@ -26,6 +27,7 @@ function prepare({
   cli,
 }: {
   rtk?: boolean;
+  protect?: boolean;
   selected?: string;
   uid?: number;
   mode?: number;
@@ -79,6 +81,7 @@ function prepare({
         HOME: '/home/node',
         PATH: '/usr/local/bin',
         HAIVE_GEMINI_RTK: String(rtk),
+        HAIVE_GEMINI_PROTECT: String(protect),
         GEMINI_CLI_SYSTEM_SETTINGS_PATH: selected,
       },
       setgid,
@@ -114,6 +117,10 @@ it('merges Haive image policy and every unrelated system key, overriding only ig
     ...system,
     advanced: { other: 2, ignoreLocalEnv: true },
   });
+});
+it('preserves the image dotenv policy when only preparing MCP settings', () => {
+  const system = { advanced: { ignoreLocalEnv: false } };
+  expect(prepare({ system, protect: false }).system).toEqual(system);
 });
 it('reads the selected system settings path', () => {
   expect(
@@ -217,7 +224,7 @@ it('bounds settings reads before parsing with an injectable limit', () => {
 it('T994.37 clears a commented Gemini summary copy and still refuses malformed settings', () => {
   const home = mkdtempSync(posix.join(tmpdir(), 'gemini-summary-'));
   const file = posix.join(home, 'settings.json');
-  const run = () => spawnSync('sh', ['-c', geminiSummaryPrelude(home)], { encoding: 'utf8' });
+  const run = () => spawnSync('sh', ['-c', geminiMcpPrelude(home)], { encoding: 'utf8' });
   try {
     const value = 'https://example.invalid/"/*keep*/';
     writeFileSync(

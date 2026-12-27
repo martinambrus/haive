@@ -159,7 +159,7 @@ async function resolve(
   merged.cli.length = 0;
   merged.gemini.length = 0;
   writers.file.length = 0;
-  const { files } = await extra(provider, db, forRun, profile);
+  const { files, geminiServers } = await extra(provider, db, forRun, profile);
   if (provider === 'claude-code' || provider === 'antigravity') {
     const config = fileAt(files, CONFIG_PATH[provider]);
     const servers = config
@@ -168,7 +168,7 @@ async function resolve(
     return { servers, files };
   }
   if (provider === 'gemini') {
-    return { servers: (merged.gemini[0]?.[1] ?? {}) as Record<string, Entry>, files };
+    return { servers: geminiServers as Record<string, Entry>, files };
   }
   const specs =
     provider === 'codex'

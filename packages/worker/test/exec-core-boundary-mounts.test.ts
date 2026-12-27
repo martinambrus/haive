@@ -706,6 +706,9 @@ describe.each(KINDS)('Gemini settings at the actual %s spawn', (kind) => {
       .spyOn(defaultDockerRunner, 'inspect')
       .mockResolvedValue({ exists: true, imageId: `sha256:${'a'.repeat(64)}` });
     provider.name = 'gemini';
+    stubs.authMounts = taskAuth.resolveTaskAuthMounts('gemini', 'task-1');
+    const geminiServers = { docs: { command: 'project' } };
+    stubs.mcp.mockResolvedValueOnce({ files: [], extraArgs: [], ...{ geminiServers } });
     try {
       const repoMount = { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH };
       stubs.invocation = { repoMount, hasWorktree: true, hasRepo: true };
@@ -722,6 +725,14 @@ describe.each(KINDS)('Gemini settings at the actual %s spawn', (kind) => {
       expect(prepare).toHaveBeenCalledTimes(1);
       for (const [spec, options] of stubs.runInSandbox.mock.calls) {
         expect(spec.command).toBe('gemini');
+        expect(spec.args).not.toContain('--allowed-mcp-server-names');
+        expect(options.extraMounts).toContainEqual(
+          expect.objectContaining({
+            target: '/home/node/.gemini',
+            privateCopy: true,
+            geminiMcpNames: ['docs'],
+          }),
+        );
         expect(options.extraMounts).toContainEqual(repoMount);
         expect(spec.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH).toBe('/haive/gemini-policy/settings.json');
         expect(spec.extraFiles).toEqual(
@@ -730,6 +741,7 @@ describe.each(KINDS)('Gemini settings at the actual %s spawn', (kind) => {
             { containerPath: `${WORKDIR}/.gemini/.env`, content: '' },
             {
               containerPath: '/haive/gemini-policy/settings.json',
+              private: true,
               content: expect.any(String),
               rootOwned: true,
             },
@@ -739,10 +751,14 @@ describe.each(KINDS)('Gemini settings at the actual %s spawn', (kind) => {
           (file: { containerPath: string }) =>
             file.containerPath === '/haive/gemini-policy/settings.json',
         );
-        expect(JSON.parse(owned.content)).toEqual({ advanced: { ignoreLocalEnv: true } });
+        expect(JSON.parse(owned.content)).toEqual({
+          advanced: { ignoreLocalEnv: true },
+          mcpServers: geminiServers,
+        });
       }
     } finally {
       provider.name = 'claude-code';
+      stubs.authMounts = [];
       prepare.mockRestore();
       rtk.mockRestore();
       inspect.mockRestore();
@@ -889,6 +905,16 @@ it.each(['gemini', 'grok'] as const)(
     provider.name = name;
     stubs.invocation = { repoMount: null, hasWorktree: false, hasRepo: true };
     stubs.authMounts = taskAuth.resolveTaskAuthMounts(name, 'task-1');
+    const inspect = vi
+      .spyOn(defaultDockerRunner, 'inspect')
+      .mockResolvedValue({ exists: false, imageId: null });
+    const prepare = vi.spyOn(defaultDockerRunner, 'run').mockResolvedValue({
+      exitCode: 0,
+      stdout: '{}',
+      stderr: '',
+      durationMs: 1,
+      timedOut: false,
+    });
     try {
       await executeByKind(
         db,
@@ -911,6 +937,8 @@ it.each(['gemini', 'grok'] as const)(
         expect(spec.extraFiles).toBeUndefined();
         return;
       }
+      expect(spec.args.slice(-2)).toEqual(['--allowed-mcp-server-names', '__haive_no_mcp__']);
+      expect(spec.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH).toBe('/haive/gemini-policy/settings.json');
       const root = await mkdtemp(path.join(storageRoot, 'summary-'));
       const source = path.join(root, 'volumes/1/settings.json');
       const target = path.join(root, 'home/.gemini/settings.json');
@@ -930,6 +958,8 @@ it.each(['gemini', 'grok'] as const)(
       expect(JSON.parse(await readFile(source, 'utf8'))).toEqual(settings);
       expect(JSON.parse(await readFile(target, 'utf8'))).toEqual({ ...settings, mcpServers: {} });
     } finally {
+      prepare.mockRestore();
+      inspect.mockRestore();
       stubs.authMounts = [];
       provider.name = 'claude-code';
     }

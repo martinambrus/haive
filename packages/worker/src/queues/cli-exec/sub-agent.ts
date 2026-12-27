@@ -125,6 +125,8 @@ export async function executeSubAgentNative(
     makeUsageSnapshotPersister(db, payload.invocationId),
     false,
     appReach,
+    undefined,
+    { geminiServers: mcp.geminiServers },
   );
 }
 
@@ -203,6 +205,11 @@ export async function executeSubAgentSequential(
     payload.invocationId ?? null,
     mcp.extraArgs,
     appReach,
+    undefined,
+    true,
+    undefined,
+    undefined,
+    mcp.geminiServers,
   );
   const result: SubAgentRunResult = await withCodexSequence(
     authMounts,

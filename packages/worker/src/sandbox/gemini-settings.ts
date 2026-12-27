@@ -60,9 +60,11 @@ function writeUserSettings(file, settings, beforeRename) {
 }
 `;
 
-/** The shared marker and settings can be copied at different points in a sibling's merge.
- * A summary needs no servers, so clear the entire map in its private copy only. */
-export function geminiSummaryPrelude(home: string): string {
+/**
+ * Gemini 0.74.1 prefers a user definition even when the system file owns the same
+ * name. Remove collisions only in the copied home. Summaries clear the whole map.
+ */
+export function geminiMcpPrelude(home: string, names?: readonly string[]): string {
   const script = String.raw`
 const fs = require('node:fs');
 ${USER_SETTINGS_READER}
@@ -71,16 +73,20 @@ const stat = fs.lstatSync(file, { throwIfNoEntry: false });
 if (stat) {
   if (!stat.isFile() || stat.size > ${GEMINI_SETTINGS_READ_LIMIT}) process.exit(1);
   const settings = readUserSettings(file);
-  settings.mcpServers = {};
+  const names = ${JSON.stringify(names ?? null)};
+  if (names === null) settings.mcpServers = {};
+  else if (settings.mcpServers) {
+    for (const name of names) delete settings.mcpServers[name];
+  }
   fs.writeFileSync(file, JSON.stringify(settings));
 }
 `;
   // A parse error can quote settings. Keep the error out of the invocation log.
   return `node -e ${shellQuote(script)} ${shellQuote(home + '/settings.json')} 2>/dev/null || {
     if [ "$?" -eq ${MALFORMED_SETTINGS_EXIT} ]; then
-      echo 'haive: malformed Gemini settings.json, cannot clear summary MCP servers' >&2
+      echo 'haive: malformed Gemini settings.json, cannot prepare private MCP settings' >&2
     else
-      echo 'haive: could not clear Gemini summary MCP servers' >&2
+      echo 'haive: could not prepare private Gemini MCP settings' >&2
     fi
     exit 98
   }; `;
@@ -176,7 +182,8 @@ const hookCommand = managedHook.hooks[0].command;
 const selected = process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
 const system = readSystemSettings(selected || '/etc/gemini-cli/settings.json', Boolean(selected));
 if (system.advanced !== undefined && !object(system.advanced)) throw Error('Invalid advanced settings');
-system.advanced = { ...system.advanced, ignoreLocalEnv: true };
+if (process.env.HAIVE_GEMINI_PROTECT !== 'false')
+  system.advanced = { ...system.advanced, ignoreLocalEnv: true };
 if (process.env.HAIVE_GEMINI_RTK === 'true') {
   process.setgid(${SANDBOX_GID}); process.setuid(${SANDBOX_UID});
   const file = path.join(process.env.HOME, '.gemini/settings.json');
@@ -263,12 +270,14 @@ export async function prepareGeminiSettings(
   rtk: boolean,
   runner: DockerRunner = defaultDockerRunner,
   signal?: AbortSignal,
+  protectProject = true,
 ): Promise<string> {
   const mounts = rtk ? authMounts.filter((m) => m.target === GEMINI_USER_HOME) : [];
   if (rtk && mounts.length !== 1) throw new Error('Gemini user settings mount unavailable');
   const volume = mounts[0]?.source;
   const imageId = await imageIdOf(image, runner);
-  const key = imageId && JSON.stringify([imageId, selectedPath ?? null, volume ?? null]);
+  const key =
+    imageId && JSON.stringify([imageId, selectedPath ?? null, volume ?? null, protectProject]);
   const work = async () => {
     signal?.throwIfAborted();
     const known = key ? prepared.get(key) : undefined;
@@ -286,6 +295,7 @@ export async function prepareGeminiSettings(
         env: {
           HOME: SANDBOX_USER_HOME,
           HAIVE_GEMINI_RTK: String(rtk),
+          HAIVE_GEMINI_PROTECT: String(protectProject),
           ...(selectedPath === undefined ? {} : { GEMINI_CLI_SYSTEM_SETTINGS_PATH: selectedPath }),
         },
         timeoutMs: 15_000,
@@ -303,8 +313,12 @@ export async function prepareGeminiSettings(
     if (result.timedOut || result.exitCode !== 0)
       throw new Error('Gemini settings preparation failed');
     // Validate the helper contract before trusting it as an effective system policy.
-    const { [VERSION_KEY]: version, ...settings } = JSON.parse(result.stdout) ?? {};
-    if (settings.advanced?.ignoreLocalEnv !== true) throw new Error('Gemini system policy missing');
+    const resultSettings = JSON.parse(result.stdout);
+    if (!resultSettings || typeof resultSettings !== 'object' || Array.isArray(resultSettings))
+      throw new Error('Gemini system policy missing');
+    const { [VERSION_KEY]: version, ...settings } = resultSettings;
+    if (protectProject && settings.advanced?.ignoreLocalEnv !== true)
+      throw new Error('Gemini system policy missing');
     warnUnmeasuredVersion(imageId ?? image, version);
     const content = `${JSON.stringify(settings, null, 2)}\n`;
     if (key) prepared.set(key, { volume, content });

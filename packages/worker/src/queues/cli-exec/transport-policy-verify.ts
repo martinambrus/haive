@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { GEMINI_MCP_FLAG, GEMINI_MCP_SENTINEL } from '../../sandbox/gemini-mcp.js';
 import { CODEX_AUTO_COMPACT } from '@haive/shared';
 import {
   CLAUDE_NATIVE_WEB_TOOLS,
@@ -36,7 +38,11 @@ export interface DeliveredSpec {
   env: Readonly<Record<string, string>>;
   /** Files delivered beside the CLI (settings policy, MCP bind file, adapter config). Undefined: a
    *  partial view (the kernel before the sandbox spawner) - file-dependent checks are deferred. */
-  files?: ReadonlyArray<{ containerPath: string; content: string }>;
+  files?: ReadonlyArray<{ containerPath: string; content: string; rootOwned?: boolean }>;
+  /** Supplied by the resolver at the final spawn, independently of the delivered file. */
+  geminiServers?: Record<string, unknown>;
+  /** Only a summary clears the private home and requires the sentinel. */
+  emptyGeminiMcp?: boolean;
   /** A wrapper script runs around the CLI. */
   wrapper?: boolean;
   /** Codex app-server: the model and effort its JSON-RPC thread/turn start will carry. */
@@ -260,7 +266,7 @@ const GEMINI_RULES: TransportRules = {
   sensitiveFlags: new Set([
     '--model',
     '--extensions',
-    '--allowed-mcp-server-names',
+    GEMINI_MCP_FLAG,
     '--approval-mode',
     '--sandbox',
   ]),
@@ -473,6 +479,30 @@ export function verifyDeliveredPolicy(
   for (const group of expected.groups) {
     const key = groupKey(group);
     remaining.set(key, (remaining.get(key) ?? 0) + 1);
+  }
+  if (transport === 'gemini' && delivered.geminiServers) {
+    // At the kernel this flag is still a raw override. Only the final spawner has
+    // both the resolver's inventory and the owned file that must carry it.
+    const files = delivered.files?.filter((f) => f.containerPath === GEMINI_OWNED_SETTINGS_PATH);
+    const file = files?.[0];
+    if (
+      delivered.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH !== GEMINI_OWNED_SETTINGS_PATH ||
+      files?.length !== 1 ||
+      !file?.rootOwned
+    )
+      refuse('not-delivered', 'Gemini MCP system settings are missing or changed');
+    let servers: unknown;
+    try {
+      servers = JSON.parse(file!.content)?.mcpServers;
+    } catch {
+      refuse('not-delivered', 'Gemini MCP system settings are unreadable');
+    }
+    if (!isDeepStrictEqual(servers, delivered.geminiServers))
+      refuse('not-delivered', 'Gemini MCP inventory changed');
+    if ((delivered.emptyGeminiMcp || mcpNone) && Object.keys(delivered.geminiServers).length)
+      refuse('mcp-not-empty', 'Gemini MCP inventory is not empty');
+    if (delivered.emptyGeminiMcp)
+      remaining.set(groupKey({ flag: GEMINI_MCP_FLAG, values: [GEMINI_MCP_SENTINEL] }), 1);
   }
   const denyDelivered = new Set<string>();
   let denyGroups = 0;

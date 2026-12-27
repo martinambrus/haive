@@ -40,7 +40,7 @@ vi.mock('../src/sandbox/docker-runner.js', async (importOriginal) => {
 
 const TASK = 'task-config-write';
 const STEP_ID = 'custom.demo.audit';
-const NOT_WRITTEN = "the CLI's MCP configuration could not be written to its task volume";
+const CLEANUP_FAILED = 'legacy Gemini MCP entries could not be cleared from the task volume';
 
 const db = {
   query: {
@@ -114,11 +114,11 @@ afterEach(() => {
 });
 
 describe.each(['gemini'] as const)(
-  'a run with custom tools, through the real writer of its CLI configuration, for %s',
+  'a run with custom tools, through the real legacy cleanup helper, for %s',
   (provider) => {
-    it('fails when the helper cannot write the configuration, and the retry writes it', async () => {
+    it('fails when legacy cleanup fails and retries the cleanup', async () => {
       helper.exitCode = 1;
-      await expect(resolve(provider, run)).rejects.toThrow(NOT_WRITTEN);
+      await expect(resolve(provider, run)).rejects.toThrow(CLEANUP_FAILED);
 
       helper.exitCode = 0;
       const { files } = await resolve(provider, { ...run, invocationId: 'inv-2' });

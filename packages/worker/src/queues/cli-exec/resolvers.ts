@@ -43,6 +43,7 @@ import {
   type SandboxExtraFile,
 } from '../../sandbox/sandbox-runner.js';
 import {
+  acceptsMcpServerName,
   buildDefaultMcpServers,
   buildMcpConfigForCli,
   resolveStdioMcpServers,
@@ -202,6 +203,8 @@ export interface McpResolution {
   /** CLI args the caller must append to spec.args so the binary actually
    *  loads the bind-mounted MCP config (e.g. claude-code's `--mcp-config`). */
   extraArgs: string[];
+  /** The spawner adds this to the owned system file after reading the cached image policy. */
+  geminiServers?: Record<string, unknown>;
   serenaDeclared?: true;
 }
 
@@ -225,21 +228,20 @@ async function resolveRunnerBrowserCdpUrl(taskId: string): Promise<string | unde
   return undefined;
 }
 
-/** Take a volume-backed MCP config back down to nothing, for `toolProfile: 'none'`.
+/** Clear Haive's volume-backed MCP entries for `toolProfile: 'none'`.
  *
- *  Wiring nothing is not the same as leaving nothing wired. Only the claude-family `bind`
- *  delivery is self-clearing, because its file is written per invocation; the other three
- *  write INTO the per-task auth volume, which is destroyed with the TASK and not with the
- *  invocation. So an earlier full-surface dispatch leaves its servers on disk and the CLI
- *  still loads them, while this invocation's prompt states that nothing is wired — and
- *  `00-model-health` is step index 0, so on gemini/codex/grok/antigravity that earlier
- *  dispatch is the normal case rather than an edge one.
+ *  Wiring nothing is not the same as leaving nothing wired. The Claude family and
+ *  Antigravity use `bind` delivery, which is self-clearing because its file is written
+ *  per invocation. Grok writes into the per-task auth volume, which is destroyed with
+ *  the TASK and not with the invocation. So an earlier full-surface dispatch leaves its
+ *  servers on disk and the CLI still loads them, while this invocation's prompt states
+ *  that nothing is wired. With `00-model-health` at step index 0, that earlier dispatch
+ *  is the normal case for Grok. Gemini only needs to retire entries written by older workers.
  *
- *  Each mode clears the way its writer allows: both merges remove Haive's reserved names
- *  and the marker's names and keep every other entry. `cli-merge` takes an
- *  empty server list; gemini needs `clear` to say "run even though the map is empty";
- *  antigravity's file holds nothing but MCP servers, so an empty body is the whole clear.
- *  Best-effort throughout, like the writers themselves. */
+ *  Each mode clears the way its writer allows. Both merges remove Haive's reserved names
+ *  and the marker's names and keep every other entry. `cli-merge` takes an empty server
+ *  list. Gemini needs `clear` to say "run even though the map is empty".
+ *  Clearing is best-effort throughout, like the writers themselves. */
 async function clearVolumeBackedMcp(
   taskId: string,
   providerName: CliProviderName,
@@ -414,7 +416,11 @@ export async function resolveMcpExtraFiles(
   selectedProvider?: CliProviderRecord,
   runner: DockerRunner = defaultDockerRunner,
 ): Promise<McpResolution> {
-  const empty: McpResolution = { files: [], extraArgs: [] };
+  const empty: McpResolution = {
+    files: [],
+    extraArgs: [],
+    ...(providerName === 'gemini' ? { geminiServers: {} } : {}),
+  };
   if (profile === 'none') {
     if (providerName === 'codex') return { files: [codexMcpInventory([])], extraArgs: [] };
     await clearVolumeBackedMcp(taskId, providerName, sandboxImage);
@@ -565,7 +571,17 @@ export async function resolveMcpExtraFiles(
   // the generated --strict-mcp-config bundle doesn't shadow them. Haive's
   // reserved servers win on name collision (see serversToJsonObject). Empty for
   // rag-only invocations so they reach nothing but RAG.
-  const userServers = surface.userServers;
+  let userServers = surface.userServers;
+  if (providerName === 'gemini') {
+    // Count rejected keys before serversToJsonObject assigns them to a plain object.
+    const entries = Object.entries(userServers);
+    const accepted = entries.filter(([name]) => acceptsMcpServerName(providerName, name));
+    const count = entries.length - accepted.length;
+    if (count) {
+      log.warn({ taskId, count }, 'Skipped unsafe Gemini MCP server names');
+      userServers = Object.fromEntries(accepted);
+    }
+  }
 
   if (servers.length === 0 && Object.keys(userServers).length === 0) {
     if (providerName === 'codex') return { files: [codexMcpInventory([])], extraArgs: [] };
@@ -655,16 +671,21 @@ export async function resolveMcpExtraFiles(
     };
   }
 
-  // Other providers keep their existing delivery. A config nested in an auth volume must
-  // be merged there, never shadowed with an MCP-only bind mount.
+  // A config nested in an auth volume must never be shadowed with an MCP-only bind mount.
   switch (config.delivery) {
     case 'volume-merge':
-      // Gemini reads MCP servers from the SAME settings.json that holds `selectedAuthType`, so
-      // the merge has to preserve the fields it does not own.
+      // Earlier workers wrote reserved and marker-owned names here. The cleanup is
+      // identical for every sibling and never receives a run's servers.
       requireWritten(
-        await mergeGeminiMcpIntoSettings(taskId, serversToJsonObject(servers, userServers)),
+        await mergeGeminiMcpIntoSettings(taskId, {}, undefined, { clear: true }),
+        'legacy Gemini MCP entries could not be cleared from the task volume',
       );
-      return { files: serverFiles, extraArgs: [], ...serena };
+      return {
+        files: serverFiles,
+        extraArgs: [],
+        ...serena,
+        geminiServers: serversToJsonObject(servers, userServers),
+      };
     case 'cli-merge': {
       const diagnostics = { failedNames: [] as readonly string[] };
       const merged = await mergeCliMcpIntoTaskVolume(
