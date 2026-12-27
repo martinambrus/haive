@@ -671,3 +671,17 @@ it('offers no Grok approval for missing, empty or unsupported command sets', asy
     reason: expect.any(String),
   });
 });
+
+it.each(['claude', 'gemini'])('offers no approval for absent %s settings', async (family) => {
+  await rm(join(root, '.claude/settings.json'));
+  const res = await app.request(`/${repoId}/tooling-consent?family=${family}&context=root`);
+  const body = await res.json();
+  expect(body).toMatchObject({
+    family,
+    state: 'missing',
+    previewToken: null,
+    reason: expect.stringMatching(new RegExp(family, 'i')),
+  });
+  expect(body).not.toHaveProperty('form');
+  expect(h.decide).not.toHaveBeenCalled();
+});

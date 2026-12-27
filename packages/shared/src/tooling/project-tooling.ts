@@ -1138,7 +1138,18 @@ export function toolingReview(
     return { form, withheld: preview.withheld, empty: preview.empty ?? false };
   }
   const gemini = binding.family === 'gemini';
-  const projection = gemini ? projectGeminiSettings(inputs) : parseClaudeSettings(inputs);
+  const projection: ClaudeProjection | GeminiProjection = gemini
+    ? projectGeminiSettings(inputs)
+    : parseClaudeSettings(inputs);
+  // A launch may already set a name, but only reserved names are known to be
+  // inactive at review time. Gemini has already selected its one allowed key.
+  const hasEnv = Object.keys(projection.env ?? {}).some(
+    (name) => gemini || !isReservedToolingEnv(name),
+  );
+  const hasPermissions =
+    'permissions' in projection &&
+    Object.values(projection.permissions ?? {}).some((entries) => entries.length > 0);
+  const empty = !projection.hooks && !hasEnv && !hasPermissions;
   const candidates = gemini ? geminiDotenv(inputs, TOOLING_LIMITS) : [];
   const selected = candidates.find((i) => i.values !== null);
   const envText = gemini
@@ -1227,19 +1238,19 @@ export function toolingReview(
         id: 'acknowledge',
         type: 'checkbox',
         label:
-          (gemini
-            ? 'I understand that these Gemini repository hooks run with the task’s credentials, including startup hooks on tool-disabled calls. ' +
-              (projection.env?.GOOGLE_GEMINI_BASE_URL !== undefined
-                ? `The restored endpoint (${geminiEndpointOrigin(projection.env.GOOGLE_GEMINI_BASE_URL)}) receives the active Gemini credential. `
-                : '')
-            : 'I understand that these repository hooks run with the task’s credentials, including startup hooks on tool-disabled calls. ') +
+          (projection.hooks
+            ? 'I understand that these repository hooks run with the task’s credentials, including startup hooks on tool-disabled calls. '
+            : 'I understand that task runs can use these repository settings. ') +
+          (gemini && projection.env?.GOOGLE_GEMINI_BASE_URL !== undefined
+            ? `The restored endpoint (${geminiEndpointOrigin(projection.env.GOOGLE_GEMINI_BASE_URL)}) receives the active Gemini credential. `
+            : '') +
           'Changed bytes run protected until reviewed again.',
         required: true,
         default: false,
       },
     ],
   };
-  return { form, withheld, empty: false };
+  return { form, withheld, empty };
 }
 
 export function managedClaudeSettingsDenies(cwd: string): string[] {

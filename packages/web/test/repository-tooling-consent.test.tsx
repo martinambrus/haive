@@ -540,3 +540,18 @@ it.each([true, false])(
     expect(within(container).getByText('Approval changed')).toBeTruthy();
   },
 );
+
+it.each(['claude', 'gemini'])(
+  'explains empty %s settings on the card and in review',
+  async (family) => {
+    window.history.replaceState(null, '', '/?toolingFamily=' + family);
+    const reason = 'No supported settings in this directory.';
+    h.get.mockResolvedValue({ ...reply, family, previewToken: null, form: undefined, reason });
+    const { container } = render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    await waitFor(() => expect(screen.getAllByText(reason)).toHaveLength(2));
+    expect(within(container).queryByText(/Review it to enable/)).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+  },
+);

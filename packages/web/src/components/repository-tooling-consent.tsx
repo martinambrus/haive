@@ -75,11 +75,10 @@ function notice(p: Preview, scope = 'root') {
       : `Repository ${name} tooling is inactive for the current root configuration. Review it to enable the supported subset.`;
 }
 function rootNotice(p: Preview) {
-  if (p.family === 'grok' && p.state === 'missing') {
-    if (p.previewToken)
-      return 'This repository has Grok command hooks to review. None are approved for the repository root.';
-    if (p.reason) return p.reason;
-  }
+  if (!p.previewToken && p.reason && (p.state === 'missing' || p.state === 'changed'))
+    return p.reason;
+  if (p.family === 'grok' && p.state === 'missing' && p.previewToken)
+    return 'This repository has Grok command hooks to review. None are approved for the repository root.';
   return notice(p);
 }
 export function RepositoryToolingConsent({ repositoryId }: { repositoryId: string }) {
