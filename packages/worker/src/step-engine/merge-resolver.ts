@@ -2325,30 +2325,39 @@ async function resolveMergePhaseInMove(
   // Crash-recovery: a push persisted as in-flight ('pushing') re-runs idempotently
   // (a completed push reports "up-to-date").
   if (state.phase === 'pushing') {
-    if (!pushRequestedNow) return reachDone(db, current, ctx, params, state);
+    if (!state.pushAfterMerge || state.pushed) return reachDone(db, current, ctx, params, state);
     // The landing can be long past: its base worktree may be gone, and the root checkout
     // may be on another branch, which a base sync must never merge into.
     const landedState = state;
-    const onBase = await inMergeDir(db, current, params, state.mergeDir, async () => {
+    const skipped = await inMergeDir(db, current, params, state.mergeDir, async (tx) => {
       if (
         landedState.mode === 'cross-branch' &&
         !(await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, landedState.mergeDir)))
       )
         await ensureBaseWorktree(ctx, landedState);
       const head = await gitRun(landedState.mergeDir, ['symbolic-ref', '-q', 'HEAD']);
-      return head.code === 0 && head.stdout.trim() === `refs/heads/${landedState.baseBranch}`;
+      const { baseBranch, mergeDir } = landedState;
+      if (head.code === 0 && head.stdout.trim() === `refs/heads/${baseBranch}`) return null;
+
+      // Even a push without a sync commits project state in this checkout.
+      ctx.logger.warn(
+        { base: baseBranch },
+        'pre-push base sync skipped: the checkout is not on the base branch',
+      );
+      const done: MergeResolveState = { ...landedState, phase: 'done', pushed: false };
+      const warned = await appendStepWarning(
+        tx,
+        current.id,
+        `The checkout is not on ${code(baseBranch)}, so ${code(baseBranch)} was not synced with origin or pushed. Check out ${code(baseBranch)}, pull ${code(baseBranch)} and push it by hand.`,
+      );
+      await saveMergeState(tx, current.id, done);
+      await releaseMergeDir(tx, { mergeDir, stepId: current.id });
+      return { ...warned, mergeResolveState: done };
     });
-    if (onBase) return prePushSync(db, stepDef, current, ctx, params, state);
-    ctx.logger.warn(
-      { base: state.baseBranch },
-      'pre-push base sync skipped: the checkout is not on the base branch',
-    );
-    const warned = await appendStepWarning(
-      db,
-      current.id,
-      `The checkout is not on ${code(state.baseBranch)}, so ${code(state.baseBranch)} was not synced with origin before the push. If origin has moved on and the push is refused, pull ${code(state.baseBranch)} and push it by hand.`,
-    );
-    return reachDone(db, warned, ctx, params, state);
+    if (skipped) return { resolved: true, current: skipped };
+    return pushRequestedNow
+      ? prePushSync(db, stepDef, current, ctx, params, state)
+      : reachDone(db, current, ctx, params, state);
   }
 
   // phase 'done' → proceed to apply, which reads the terminal state.

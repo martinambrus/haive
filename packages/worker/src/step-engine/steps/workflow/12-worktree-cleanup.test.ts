@@ -38,6 +38,7 @@ import {
   type ProjectRender,
 } from '@haive/shared/project-state';
 import { branchOutcomeParts, worktreeCleanupStep } from './12-worktree-cleanup.js';
+import * as projectStatePush from '../../../project-state/push.js';
 import * as gitPush from '../../../repo/git-push.js';
 import * as gitExec from '../../../repo/git-exec.js';
 import {
@@ -887,12 +888,13 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
-  it.each(['same-branch', 'cross-branch', 'switched'] as const)(
-    'syncs with origin before a push first requested on a Retry of a landed merge (%s)',
+  it.each(['same-branch', 'cross-branch', 'switched', 'resumed'] as const)(
+    'pushes a landed merge on Retry only from a base checkout (%s)',
     async (shape) => {
       const { parent, wt } = await setupWorktree();
+      const commitState = vi.spyOn(projectStatePush, 'commitProjectStatePush');
       try {
-        const { h, run } = passes(parent);
+        const { h, ctx, run } = passes(parent);
         const bare = await pushParentMainToOrigin(parent);
         if (shape === 'cross-branch') await git(parent, ['switch', '-c', 'develop']);
         const detected = det(wt, {
@@ -904,16 +906,32 @@ describe('12 merge choices on Retry', () => {
         );
         expect(h.getState()).toMatchObject({ phase: 'done', merged: true, pushed: false });
         // The root checkout moved to another branch after a same-branch landing.
-        if (shape === 'switched') await git(parent, ['switch', '-c', 'develop']);
-        const otherBefore = shape === 'switched' ? await revOf(parent, 'develop') : null;
+        const switched = shape === 'switched' || shape === 'resumed';
+        if (switched) await git(parent, ['switch', '-c', 'develop']);
+        if (shape === 'resumed')
+          await h.db
+            .update()
+            .set({ mergeResolveState: { ...h.getState(), phase: 'pushing', pushAfterMerge: true } })
+            .where(null);
         await advanceOrigin(bare, 'remote.txt', 'remote\n');
+        const refs = () => git(parent, ['show-ref', '--heads']);
+        const before = switched ? await refs() : null;
+        const remote = switched ? await revOf(bare, 'main') : null;
         h.startRow();
-        const retry = await run(detected, { action: 'merge_remove', pushBase: true });
-        if (shape === 'switched') {
-          // No base checkout to sync in: the base is pushed as it is, and nothing else changes.
-          expect(await revOf(parent, 'develop')).toBe(otherBefore);
-          expect(await revOf(bare, 'main')).not.toBe(await revOf(parent, 'main'));
+        const values = { action: 'merge_remove', pushBase: true };
+        const retry = await run(detected, values);
+        if (switched) {
+          expect(await refs()).toBe(before);
+          expect(await revOf(bare, 'main')).toBe(remote);
+          expect(commitState).not.toHaveBeenCalled();
+          expect(fetchProbe.pushes).toHaveLength(0);
+          expect(retry.resolved).toBe(true);
+          expect(h.getState()).toMatchObject({ phase: 'done', merged: true, pushed: false });
+          expect(claimFake.claims.has(parent)).toBe(false);
           expect(h.getWarning()).toMatch(/not synced with origin.*pull .*main.* by hand/i);
+          const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
+          expect(out.pushed).toBe(false);
+          expect(out.message).toMatch(/requested push .*skipped.*push it manually/i);
           return;
         }
         expect(retry.resolved).toBe(true);
@@ -927,6 +945,7 @@ describe('12 merge choices on Retry', () => {
           );
         }
       } finally {
+        commitState.mockRestore();
         await rm(parent, { recursive: true, force: true });
       }
     },
