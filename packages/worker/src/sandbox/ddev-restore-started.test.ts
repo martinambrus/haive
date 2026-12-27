@@ -1,3 +1,4 @@
+import { schema } from '@haive/database';
 import { EventEmitter } from 'node:events';
 import { beforeEach, expect, it, vi } from 'vitest';
 
@@ -9,6 +10,7 @@ type Restore = {
   probe?: 'started' | 'miss';
 };
 const h = vi.hoisted(() => ({
+  eventId: 'event',
   last: undefined as Restore | undefined,
   atDispatch: undefined as Restore | undefined,
   tables: '4' as string | null,
@@ -21,14 +23,33 @@ vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
   readdirNoFollow: async () => [],
 }));
+vi.mock('./runner-activity.js', async (original) => ({
+  ...(await original<object>()),
+  runnerExecLive: async () => false,
+}));
+vi.mock('../orchestrator/pause.js', () => ({ hasLiveCliInvocation: async () => false }));
+vi.mock('./checkout-identity.js', async (original) => ({
+  ...(await original<object>()),
+  runnerCheckoutMatches: async () => true,
+}));
 vi.mock('../db.js', () => ({
   getDb: () => ({
+    transaction(fn: (tx: unknown) => unknown) {
+      return fn(this);
+    },
+    select: () => ({
+      from: (table: unknown) => ({
+        where: () => ({ for: async () => (table === schema.tasks ? [taskRow] : [stepRow]) }),
+      }),
+    }),
     query: {
       tasks: { findFirst: async () => ({ status: 'running', repositoryId: 'repo' }) },
-      taskEvents: { findFirst: async () => ({ payload: h.last }) },
+      taskSteps: { findFirst: async () => undefined },
+      taskEvents: { findFirst: async () => h.last && { id: h.eventId, payload: h.last } },
     },
     insert: () => ({
-      values: async (row: { payload: Restore }) => {
+      values: async (row: { id: string; payload: Restore }) => {
+        h.eventId = row.id;
         h.last = row.payload;
       },
     }),
@@ -36,7 +57,9 @@ vi.mock('../db.js', () => ({
 }));
 vi.mock('./runner-probe.js', async (original) => ({
   ...(await original<typeof import('./runner-probe.js')>()),
-  taskRunnerId: async ({ container }: { container: string }) => container,
+  findTaskRunner: async () => ({ id: 'immutable', running: true }),
+  taskRunnerId: async ({ container, pinnedId }: { container: string; pinnedId?: string }) =>
+    pinnedId ?? container,
 }));
 vi.mock('node:child_process', async (original) => {
   const { withRestoreInput } = await import('../../test/support/ddev-restore-exec.js');
@@ -196,3 +219,23 @@ it.each(['before', 'after'])(
     expect(h.spawn).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
   },
 );
+
+const taskRow = {
+  id: 'task',
+  userId: 'owner',
+  currentStepId: '07c-ddev-reconcile',
+  currentRound: 0,
+  status: 'failed',
+  orchestrationEpoch: 1,
+  deadAt: null,
+  completedAt: null,
+};
+const stepRow = {
+  id: 'step',
+  taskId: 'task',
+  stepId: taskRow.currentStepId,
+  status: 'failed',
+  round: 0,
+  waitingStartedAt: null,
+  rerunGeneration: 0,
+};

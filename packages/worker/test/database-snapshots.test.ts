@@ -38,7 +38,11 @@ import { ddevEnvStep } from '../src/step-engine/steps/workflow/01c-ddev-env.js';
 import { restoreDatabaseStep } from '../src/step-engine/steps/workflow/01c1-restore-database.js';
 import * as taskMeta from '../src/step-engine/steps/workflow/_task-meta.js';
 import { resetStepAndDownstream } from '../src/queues/_step-reset.js';
-import { oweDatabaseRestore, settleDatabaseRestore } from '../src/repo/database-restore.js';
+import {
+  oweDatabaseRestore,
+  pendingDatabaseRestore,
+  settleDatabaseRestore,
+} from '../src/repo/database-restore.js';
 
 const runtime = vi.hoisted(() => ({ import: vi.fn(), config: vi.fn(), tables: 1 }));
 vi.mock('../src/step-engine/steps/workflow/_app-runtime.js', () => ({
@@ -446,7 +450,9 @@ describe.skipIf(!url)('database snapshot lifecycle on Postgres', () => {
       await expect(access(path.join(root, databaseSnapshotRel(saved)))).resolves.toBeUndefined();
 
       // A restore that ran lifts the refusal.
-      await settleDatabaseRestore(db, b.taskId);
+      await settleDatabaseRestore(db, b.taskId, {
+        eventId: (await pendingDatabaseRestore(db, b.taskId))!.eventId,
+      });
       await expect(saveDatabaseStep.apply(b, saveArgs('save:1'))).resolves.toMatchObject({
         outcome: 'empty database; no snapshot saved',
       });

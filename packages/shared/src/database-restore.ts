@@ -67,3 +67,60 @@ export function decodeRestore(
         : null,
   };
 }
+
+// A failed step and an unanswered park admit recovery, never a submitted form
+// awaiting pickup. Bind the independent job to this exact pass without reopening it.
+export function restoreTarget(
+  task: Pick<
+    typeof schema.tasks.$inferSelect,
+    | 'id'
+    | 'userId'
+    | 'status'
+    | 'currentStepId'
+    | 'currentRound'
+    | 'deadAt'
+    | 'completedAt'
+    | 'orchestrationEpoch'
+  >,
+  step:
+    | Pick<
+        typeof schema.taskSteps.$inferSelect,
+        'id' | 'stepId' | 'round' | 'status' | 'waitingStartedAt' | 'rerunGeneration'
+      >
+    | undefined,
+) {
+  if (
+    !step ||
+    task.deadAt ||
+    task.currentStepId !== step.stepId ||
+    task.currentRound !== step.round
+  )
+    return null;
+  if (
+    !(task.status === 'failed' && step.status === 'failed') &&
+    !(
+      (task.status === 'waiting_user' || task.status === 'waiting_pr') &&
+      step.status === 'waiting_form' &&
+      step.waitingStartedAt
+    )
+  )
+    return null;
+  return {
+    taskId: task.id,
+    userId: task.userId,
+    taskStatus: task.status,
+    stepStatus: step.status,
+    epoch: task.orchestrationEpoch,
+    stepRowId: step.id,
+    stepId: step.stepId,
+    round: step.round,
+    generation: step.rerunGeneration,
+    waitingStartedAt: step.waitingStartedAt?.toISOString() ?? null,
+    completedAt: task.completedAt?.toISOString() ?? null,
+  };
+}
+
+export type RestoreChoice = NonNullable<ReturnType<typeof restoreTarget>> & {
+  action: 'restore' | 'discard_rename';
+  eventId: string;
+};

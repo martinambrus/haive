@@ -46,7 +46,7 @@ vi.mock('../repo/database-restore.js', () => ({
   pendingDatabaseRestore: async () =>
     h.owed === undefined
       ? undefined
-      : { snapshot: h.owed, started: h.started, probeOnly: h.probeOnly },
+      : { eventId: 'receipt', snapshot: h.owed, started: h.started, probeOnly: h.probeOnly },
   owedDatabaseRestore: async () => (h.probeOnly ? null : h.owed),
   oweDatabaseRestore: async (_db: unknown, _task: string, snapshot: string | null) => {
     h.owed = snapshot;
@@ -500,7 +500,11 @@ it.each(['stopped', 'running'])(
     expect(ran('ddev start')).toBe(project === 'stopped');
     h.direct = false;
     await expect(ddevHoldsUnrestoredWork(handle, task)).resolves.toBe(false);
-    expect(h.settle).toHaveBeenCalledExactlyOnceWith(expect.anything(), task);
+    expect(h.settle).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      task,
+      expect.objectContaining({ eventId: 'receipt' }),
+    );
     await retireDdevRunner(task, subpath, remove);
 
     expect(verbs()).toContain('rm');
@@ -718,7 +722,11 @@ it('settles an in-flight snapshot restore even when CLI pickup is cancelled', as
   await restoreExistingDdevDatabase(task, subpath, stop.signal);
   expect(stop.signal.aborted).toBe(true);
   expect(commandSignal).toBeUndefined();
-  expect(h.settle).toHaveBeenCalledExactlyOnceWith(expect.anything(), task);
+  expect(h.settle).toHaveBeenCalledExactlyOnceWith(
+    expect.anything(),
+    task,
+    expect.objectContaining({ eventId: 'receipt' }),
+  );
   expect(verbs()).not.toContain('rm');
 });
 
@@ -1313,7 +1321,11 @@ it.each(['CLI', 'serving', 'warm'])(
     if (mode === 'CLI')
       await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
     else await ensureDdevStarted(task, subpath);
-    expect(h.settle).toHaveBeenCalledExactlyOnceWith(expect.anything(), task);
+    expect(h.settle).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      task,
+      expect.objectContaining({ eventId: 'receipt' }),
+    );
     expect(ran('ddev snapshot restore')).toBe(false);
     expect(verbs()).not.toContain('rm');
   },

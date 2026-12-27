@@ -28,7 +28,7 @@ vi.mock('../repo/database-restore.js', () => ({
   startDatabaseRestore: async () => {},
   recordDatabaseProbeMiss: async () => {},
   pendingDatabaseRestore: async () =>
-    h.owed === undefined ? undefined : { snapshot: h.owed, started: false },
+    h.owed === undefined ? undefined : { eventId: 'receipt', snapshot: h.owed, started: false },
   owedDatabaseRestore: async () => h.owed,
   oweDatabaseRestore: h.owe,
   settleDatabaseRestore: async () => {
@@ -485,7 +485,9 @@ it('records the snapshot a new database is owed before it starts DDEV', async ()
 
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow('ddev start failed');
 
-  expect(h.owe).toHaveBeenCalledWith(expect.anything(), task, `haive-import-${task}`, undefined);
+  expect(h.owe).toHaveBeenCalledWith(expect.anything(), task, `haive-import-${task}`, undefined, {
+    eventId: null,
+  });
 });
 
 it('removes its new runner on a nested dockerd timeout with an earlier restore owed', async () => {

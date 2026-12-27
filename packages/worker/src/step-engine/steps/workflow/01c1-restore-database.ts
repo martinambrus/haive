@@ -1,3 +1,4 @@
+import { isRenameBackup, pendingDatabaseRestore } from '@haive/shared/database-restore';
 import { and, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import type { FormSchema } from '@haive/shared';
 import { schema } from '@haive/database';
@@ -384,6 +385,11 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
             : 'Dump is a PostgreSQL archive — restoring it with pg_restore',
         );
       }
+      const pending = await pendingDatabaseRestore(ctx.db, ctx.taskId);
+      if (isRenameBackup(ctx.taskId, pending?.snapshot ?? null))
+        throw new Error(
+          'Resolve the pre-rename database restore before importing a different dump.',
+        );
       const imp = await withDdevProgress(ctx, 'Importing database dump…', (onLine) =>
         d.databaseSnapshotId
           ? importDdevDatabaseSnapshot(handle, snapshotForImport!, ctx.signal, onLine)
@@ -413,7 +419,7 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
       }
       imported = true;
       // A database still owed a restore holds the chosen dump now.
-      await settleDatabaseRestore(ctx.db, ctx.taskId);
+      await settleDatabaseRestore(ctx.db, ctx.taskId, { eventId: pending?.eventId ?? null });
       // Durability snapshot of the freshly-imported DB. It lives on the repo
       // volume (.ddev/.snapshots), so it survives the worker-boot reaper /
       // daemon / host restart that destroys the runner's nested DB —

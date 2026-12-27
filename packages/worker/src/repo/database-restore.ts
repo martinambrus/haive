@@ -1,59 +1,227 @@
-import { schema, type Database } from '@haive/database';
-import { RESTORE_EVENT } from '@haive/shared/database-restore';
+import { randomUUID } from 'node:crypto';
+import { eq, sql } from 'drizzle-orm';
+import { schema, type Database, type DbTx } from '@haive/database';
+import {
+  RESTORE_EVENT,
+  decodeRestore,
+  isRenameBackup,
+  latestRestoreEvent,
+  restoreTarget,
+  type RestoreChoice,
+} from '@haive/shared/database-restore';
+import { assertPassOwnsStep, currentStepPass } from '../step-engine/step-ownership.js';
 export { owedDatabaseRestore, pendingDatabaseRestore } from '@haive/shared/database-restore';
 
-async function record(
-  db: Database,
-  taskId: string,
-  payload: {
-    snapshot: string | null;
-    restored: boolean;
-    started?: boolean;
-    renameTables?: number | null;
-    probe?: 'started' | 'miss';
-  },
-): Promise<void> {
-  await db.insert(schema.taskEvents).values({ taskId, eventType: RESTORE_EVENT, payload });
+export class RestoreChanged extends Error {
+  readonly code = 'stale_restore';
+  constructor() {
+    super('The task or its database restore changed. Refresh the task before choosing again.');
+  }
 }
 
-/** The database is owed `snapshot`, or one that could not be named. */
+// A command can publish several receipts (including a retry after apt repair).
+// Advance only on commit. An identical snapshot in a newer event is a different decision.
+export interface RestoreCursor {
+  eventId: string | null;
+  choice?: RestoreChoice;
+  cleared?: boolean;
+  beforeSettlement?: () => Promise<void>;
+}
+
+type Observation =
+  | { state: 'absent' }
+  | { state: 'running'; runnerId: string; tables: number | null; omitted: boolean };
+type Receipt = {
+  snapshot: string | null;
+  restored: boolean;
+  started?: boolean;
+  renameTables?: number | null;
+  probe?: 'started' | 'miss';
+  outcome?: 'discard_rename';
+  observed?: Observation;
+};
+
+// Every restore writer takes the task row last, including the independent runtime
+// and CLI paths. No connection is held while a runner is inspected or restored.
+async function lockedRestore(tx: DbTx, taskId: string, choice?: RestoreChoice) {
+  const pass = currentStepPass(taskId);
+  if (pass) await assertPassOwnsStep(tx, pass);
+  const step = choice
+    ? (
+        await tx
+          .select({
+            id: schema.taskSteps.id,
+            stepId: schema.taskSteps.stepId,
+            taskId: schema.taskSteps.taskId,
+            round: schema.taskSteps.round,
+            status: schema.taskSteps.status,
+            waitingStartedAt: schema.taskSteps.waitingStartedAt,
+            rerunGeneration: schema.taskSteps.rerunGeneration,
+          })
+          .from(schema.taskSteps)
+          .where(eq(schema.taskSteps.id, choice.stepRowId))
+          .for('no key update')
+      )[0]
+    : undefined;
+  const [task] = await tx
+    .select({
+      id: schema.tasks.id,
+      userId: schema.tasks.userId,
+      status: schema.tasks.status,
+      currentRound: schema.tasks.currentRound,
+      currentStepId: schema.tasks.currentStepId,
+      orchestrationEpoch: schema.tasks.orchestrationEpoch,
+      deadAt: schema.tasks.deadAt,
+      completedAt: schema.tasks.completedAt,
+    })
+    .from(schema.tasks)
+    .where(eq(schema.tasks.id, taskId))
+    .for('no key update');
+  if (!task) throw new RestoreChanged();
+  if (choice) {
+    const target = restoreTarget(task, step);
+    if (
+      !target ||
+      step?.taskId !== taskId ||
+      Object.entries(target).some(([k, v]) => choice[k as keyof RestoreChoice] !== v)
+    )
+      throw new RestoreChanged();
+  }
+  return latestRestoreEvent(tx, taskId);
+}
+
+export async function readRestoreChoice(db: Database, choice: RestoreChoice) {
+  return db.transaction(async (tx) => {
+    const latest = await lockedRestore(tx, choice.taskId, choice);
+    if (
+      latest?.payload?.priorEventId === choice.eventId &&
+      latest.payload.userId === choice.userId &&
+      (latest.payload.outcome === choice.action ||
+        (choice.action === 'restore' && latest.payload.outcome === 'cleared'))
+    )
+      return { duplicate: true as const, cleared: latest.payload.outcome === 'cleared' };
+    const pending = decodeRestore(latest);
+    if (
+      !pending ||
+      pending.eventId !== choice.eventId ||
+      (choice.action === 'discard_rename' && !isRenameBackup(choice.taskId, pending.snapshot))
+    )
+      throw new RestoreChanged();
+    return { duplicate: false as const, pending };
+  });
+}
+
+async function append(tx: DbTx, taskId: string, payload: Receipt, cursor?: RestoreCursor) {
+  const id = randomUUID();
+  const choice = cursor?.choice;
+  // now() is the start of the transaction, possibly before a lock holder
+  // committed. Give the new receipt a strictly later PostgreSQL timestamp.
+  const createdAt = sql`greatest(clock_timestamp()::timestamp,
+    (select max(created_at) + interval '1 microsecond' from task_events where task_id=${taskId} and event_type=${RESTORE_EVENT}))`;
+  await tx.insert(schema.taskEvents).values({
+    id,
+    taskId,
+    eventType: RESTORE_EVENT,
+    createdAt,
+    payload: {
+      ...payload,
+      ...(choice
+        ? {
+            userId: choice.userId,
+            priorEventId: choice.eventId,
+            ...(payload.restored ? { outcome: cursor?.cleared ? 'cleared' : 'restore' } : {}),
+          }
+        : {}),
+    },
+  });
+  return id;
+}
+
+async function record(db: Database, taskId: string, payload: Receipt, cursor?: RestoreCursor) {
+  if (payload.restored) await cursor?.beforeSettlement?.();
+  const id = await db.transaction(async (tx) => {
+    const latest = await lockedRestore(tx, taskId, cursor?.choice);
+    const pending = decodeRestore(latest);
+    if (cursor && (pending?.eventId ?? null) !== cursor.eventId) throw new RestoreChanged();
+    if (
+      pending &&
+      isRenameBackup(taskId, pending.snapshot) &&
+      !payload.restored &&
+      pending.snapshot !== payload.snapshot
+    )
+      throw new RestoreChanged();
+    return append(tx, taskId, payload, cursor);
+  });
+  if (cursor) cursor.eventId = payload.probe === 'miss' || payload.restored ? null : id;
+}
+
+export function discardRenameRestore(db: Database, choice: RestoreChoice, observed: Observation) {
+  return db.transaction(async (tx) => {
+    const latest = await lockedRestore(tx, choice.taskId, choice);
+    if (choice.action !== 'discard_rename') throw new RestoreChanged();
+    if (
+      latest?.payload?.outcome === 'discard_rename' &&
+      latest.payload.priorEventId === choice.eventId &&
+      latest.payload.userId === choice.userId
+    )
+      return;
+    const pending = decodeRestore(latest);
+    if (
+      !pending ||
+      pending.eventId !== choice.eventId ||
+      !isRenameBackup(choice.taskId, pending.snapshot)
+    )
+      throw new RestoreChanged();
+    await append(
+      tx,
+      choice.taskId,
+      { snapshot: pending.snapshot, restored: false, outcome: 'discard_rename', observed },
+      { eventId: choice.eventId, choice },
+    );
+  });
+}
+
 export function oweDatabaseRestore(
   db: Database,
   taskId: string,
   snapshot: string | null,
   renameTables?: number | null,
-): Promise<void> {
-  return record(db, taskId, { snapshot, restored: false, renameTables });
+  cursor?: RestoreCursor,
+) {
+  return record(db, taskId, { snapshot, restored: false, renameTables }, cursor);
 }
 
-// An obligation recorded before startup is not evidence that the command ever ran.
 export function startDatabaseRestore(
   db: Database,
   taskId: string,
   snapshot: string,
   probeOnly: boolean,
-  renameTables?: number | null,
-): Promise<void> {
-  return record(db, taskId, {
-    snapshot,
-    restored: false,
-    started: true,
-    renameTables,
-    ...(probeOnly ? { probe: 'started' as const } : {}),
-  });
+  renameTables: number | null | undefined,
+  cursor: RestoreCursor,
+) {
+  return record(
+    db,
+    taskId,
+    {
+      snapshot,
+      restored: false,
+      started: true,
+      renameTables,
+      ...(probeOnly ? { probe: 'started' as const } : {}),
+    },
+    cursor,
+  );
 }
 
-// The first-boot fallback tries names even when the listing found no snapshot.
-// A miss ends that speculative attempt without recording a successful restore.
 export function recordDatabaseProbeMiss(
   db: Database,
   taskId: string,
   snapshot: string,
-): Promise<void> {
-  return record(db, taskId, { snapshot, restored: false, probe: 'miss' });
+  cursor: RestoreCursor,
+) {
+  return record(db, taskId, { snapshot, restored: false, probe: 'miss' }, cursor);
 }
 
-/** The database holds what it should again: a restore or an import ran. */
-export function settleDatabaseRestore(db: Database, taskId: string): Promise<void> {
-  return record(db, taskId, { snapshot: null, restored: true });
+export function settleDatabaseRestore(db: Database, taskId: string, cursor: RestoreCursor) {
+  return record(db, taskId, { snapshot: null, restored: true }, cursor);
 }
