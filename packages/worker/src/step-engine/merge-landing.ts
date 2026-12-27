@@ -59,7 +59,9 @@ export async function detachedCommit(state: MergeResolveState, stepId: string): 
       warnLandingRead(err, stepId);
     }
   }
-  return sha ? `merge commit ${sha}` : 'merge commit (SHA unknown, check the Git reflog)';
+  return sha
+    ? `merge commit ${sha}`
+    : 'merge commit (SHA unknown, check the checkout’s HEAD reflog if the checkout still exists)';
 }
 
 export function detachedPushWarning(commit: string): string {

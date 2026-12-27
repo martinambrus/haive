@@ -765,10 +765,14 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         if (st.phase === 'squashing' && st.squashAfterMerge && !st.squashCommitSha) {
           const staged = await gitRun(st.mergeDir, ['diff', '--cached', '--quiet']);
           if (staged.code !== 0) {
-            const note = (base: string) =>
-              staged.code === 1
-                ? `Changes are staged in the ${base} checkout and are not committed.`
-                : UNVERIFIED_MERGE;
+            const note = (base: string) => {
+              if (staged.code !== 1) return UNVERIFIED_MERGE;
+              if (st.baseBranch !== 'HEAD')
+                return `Changes are staged in the ${base} checkout and are not committed.`;
+              const checkout = st.mergeDir === ctx.repoPath ? 'parent checkout' : 'linked worktree';
+              const start = st.baseShaBefore ?? st.preMergeBaseSha;
+              return `Changes are staged in the ${checkout} and are not committed.${start ? ` The squash started at commit ${start}.` : ''}`;
+            };
             await appendStepWarning(ctx.db, ctx.taskStepId, note(code(st.baseBranch)));
             return { ...out, message: `${out.message}; ${note(st.baseBranch)}` };
           }
