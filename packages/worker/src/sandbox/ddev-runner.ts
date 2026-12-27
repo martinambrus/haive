@@ -1,3 +1,4 @@
+import { redactRunnerPipes, redactRunnerText } from './runner-output.js';
 import { cleanupAbsentRunner, removeRuntimeRunner } from './runtime-runner-removal.js';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import { canKeepLive, isRenameBackup, type RestoreChoice } from '@haive/shared/database-restore';
@@ -1238,45 +1239,8 @@ export async function ddevDbAccess(taskId: string, engine: string): Promise<Task
   ];
 }
 
-function redactDdevOutput(output: string): string {
-  if (!output.includes('\0')) return redactCredentialText(output);
-  // A visible marker can split a credential. Scan the joined text as a whole
-  // so a split private-key header also withholds the following lines.
-  // Remove the NULs before stripping ANSI, so a NUL cannot split an escape.
-  const joined = stripAnsi(output.replaceAll('\0', ''));
-  const lines = joined.split('\n');
-  const safe = redactCredentialText(joined).split('\n');
-  const raw = output.split('\n');
-  const marked = redactCredentialText(stripAnsi(output).replaceAll('\0', '[NUL]')).split('\n');
-  // Removing the NULs glues an `env -0` dump's records together. Read each such
-  // line again with a NUL as a space and as a line break; any hit withholds it.
-  const split = (line: string) =>
-    line.includes('\0') &&
-    [' ', '\n'].some((sep) => {
-      const reading = stripAnsi(line.replaceAll('\0', sep));
-      return redactCredentialText(reading) !== reading;
-    });
-  return marked
-    .map((line, i) =>
-      lines[i] !== safe[i] ? safe[i] : split(raw[i] ?? '') ? CREDENTIAL_WITHHELD : line,
-    )
-    .join('\n');
-}
-
-// Scan each pipe independently first, then cover credentials recognizable only
-// where two unfinished words meet. If stdout already hid the start of a value,
-// its marker would mask the flag from that second scan. Withhold the adjoining
-// fragment through the line end. Every joined-pipe reader goes through here.
-function redactDdevPipes(stdout = '', stderr = ''): string {
-  const out = redactDdevOutput(stdout);
-  const err = redactDdevOutput(stderr);
-  if (!out || !err || out.endsWith('\n') || err.startsWith('\n')) return out + err;
-  if (out.endsWith(CREDENTIAL_WITHHELD)) return out + err.replace(/^[^\r\n]*/, '');
-  return redactDdevOutput(out + err);
-}
-
 function ddevOutputTail(stdout: string, stderr = ''): string {
-  return redactDdevPipes(stdout, stderr).slice(-8000);
+  return redactRunnerPipes(stdout, stderr).slice(-8000);
 }
 
 type DdevPipe = 'stdout' | 'stderr';
@@ -1307,7 +1271,7 @@ export function createDdevStreamTail(
 
   function flush(ending = '\n') {
     if (!order.length) return;
-    const scan = (lines: string[]) => redactDdevOutput(lines.join('\n')).split('\n');
+    const scan = (lines: string[]) => redactRunnerText(lines.join('\n')).split('\n');
     const clean = { stdout: scan(pipes.stdout.lines), stderr: scan(pipes.stderr.lines) };
     const index = { stdout: 0, stderr: 0 };
     const merged = order.map(({ source, withheld, continuation }) => {
@@ -1369,7 +1333,7 @@ export function createDdevStreamTail(
     finish(rest: string, extra?: string) {
       if (rest) push(rest, 'stdout', true);
       flush();
-      return extra === undefined ? tail : (tail + '\n' + redactDdevOutput(extra)).slice(-8000);
+      return extra === undefined ? tail : (tail + '\n' + redactRunnerText(extra)).slice(-8000);
     },
   };
 }
@@ -1500,7 +1464,7 @@ async function ddevExecOnce(
   } catch (err) {
     opts.signal?.throwIfAborted();
     const e = err as { stdout?: string; stderr?: string; code?: number };
-    const clean = redactDdevPipes(e.stdout, e.stderr);
+    const clean = redactRunnerPipes(e.stdout, e.stderr);
     const output = ddevArgs.startsWith('snapshot restore ')
       ? scrubBootOutput(clean, handle.projectDir)
       : clean;
@@ -1851,7 +1815,7 @@ export async function ddevContainerFailureLogs(handle: DdevRunnerHandle): Promis
         maxBuffer: 4 * 1024 * 1024,
       }),
     );
-    return budgetContainerLogs(redactDdevPipes(stdout, stderr), CONTAINER_LOG_MAX_CHARS);
+    return budgetContainerLogs(redactRunnerPipes(stdout, stderr), CONTAINER_LOG_MAX_CHARS);
   } catch {
     return '';
   }
@@ -3829,7 +3793,7 @@ async function restoreUnderLock(
       (err: { code?: number; stdout?: string; stderr?: string }) => ({
         exitCode: typeof err.code === 'number' ? err.code : 1,
         output: scrubBootOutput(
-          redactDdevPipes(err.stdout?.replace(/^R/, ''), err.stderr),
+          redactRunnerPipes(err.stdout?.replace(/^R/, ''), err.stderr),
           handle.projectDir,
         ).slice(-8000),
       }),
@@ -4493,12 +4457,12 @@ async function runnerExecOnce(
       ['exec', '-u', 'ddev', ...envArgs, id, 'bash', '-lc', command],
       { timeout: opts.timeoutMs ?? 120_000, maxBuffer: 10 * 1024 * 1024 },
     );
-    return { exitCode: 0, output: redactDdevPipes(stdout, stderr) };
+    return { exitCode: 0, output: redactRunnerPipes(stdout, stderr) };
   } catch (err) {
     const e = err as { stdout?: string; stderr?: string; code?: number };
     return {
       exitCode: e.code ?? 1,
-      output: `${redactDdevPipes(e.stdout, e.stderr)}${await staleHandleNote(handle)}`,
+      output: `${redactRunnerPipes(e.stdout, e.stderr)}${await staleHandleNote(handle)}`,
     };
   }
 }

@@ -297,6 +297,9 @@ progress callbacks or logs see them. On close or child error, the reader flushes
 unfinished line once, clears both buffers and ignores later chunks.
 Buffered commands also redact each pipe on its own, then
 join stdout before stderr (the container-log read still gets every container's output on one pipe).
+For a one-line JSON object or array, `redactRunnerPipes` scans the decoded strings and checks
+named credential fields before the whole-pipe scan. This keeps the browser probe's HTTP
+status and error lists and the login result readable when a page or URL contains a secret.
 One-shot `runnerExec` also redacts each pipe before joining them without a separator. It checks
 the join for split credentials and withholds the rest of a line that ends stdout with a hidden
 value. Callers get the full redacted result and choose their own diagnostic tails. A streamed line longer than
