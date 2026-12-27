@@ -106,22 +106,36 @@ function framePath(text: string, start: number, end: number) {
   return text.slice(start, end);
 }
 
-// Only a single space can join an adjacent path fragment to an unrooted
-// filename. Earlier request paths and PHP namespaces are ordinary prose.
+// Walk only the words between this filename and the previous frame on its line.
+// A path fragment can be several words away in "src/Order API Client.php".
 function followsPathFragment(text: string, start: number, fileStart: number, file: string) {
-  const end = fileStart - 1;
-  if (end <= start || text[end] !== ' ' || /^(?:\/|<root>\/|\.\/|file:\/\/)/i.test(file))
-    return false;
-  let i = end;
-  while (i > start && !/\s/.test(text[i - 1]!)) i--;
-  // A previous line marker can be a URL port. Its attached /route is noise.
-  if (i === start && start > 0) return false;
-  const word = text.slice(i, end);
-  if (/^(?:and\/or|I\/O|N\/A|HTTP\/\d+(?:\.\d+)?)$/i.test(word)) return false;
-  // Capitalized words can split "Order Service.php" or "My Module/handler.php".
-  if (/^\p{Lu}/u.test(file) && (word === '&' || /^\p{Lu}\p{Ll}[\p{L}\p{M}]*$/u.test(word)))
-    return true;
-  return word.includes('/') && /^(?:<root>\/)?[\p{L}\p{M}\d_./+()[\]@-]+$/u.test(word);
+  if (/^(?:\/|<root>\/|\.\/|file:\/\/)/i.test(file)) return false;
+  let end = fileStart;
+  while (end > start && /[ \t]/.test(text[end - 1]!)) {
+    while (end > start && /[ \t]/.test(text[end - 1]!)) end--;
+    let i = end;
+    while (i > start && !/\s/.test(text[i - 1]!)) i--;
+    // A previous line marker can be a URL port. Its attached /route is noise.
+    if (i === start && start > 0) return false;
+    const word = text.slice(i, end);
+    const adjacent = end === fileStart - 1 && text[end] === ' ';
+    if (word.includes('/')) {
+      if (/^(?:and\/or|I\/O|N\/A|HTTP\/\d+(?:\.\d+)?)$/i.test(word)) return false;
+      if (/^[(`"']?https?:\/\//i.test(word)) return false;
+      // An earlier /checkout is request prose. A single space alone is ambiguous.
+      return adjacent || !word.startsWith('/') || projectRoot.test(word);
+    }
+    // Capitalized words can split "Order Service.php" or "My Module/handler.php".
+    if (
+      adjacent &&
+      /^\p{Lu}/u.test(file) &&
+      (word === '&' || /^\p{Lu}\p{Ll}[\p{L}\p{M}]*$/u.test(word))
+    )
+      return true;
+    if (!/^[\p{L}\p{M}\d_.&-]+$/u.test(word)) break;
+    end = i;
+  }
+  return false;
 }
 
 // Find the line marker before validating the path or line. A failed parse

@@ -36,6 +36,8 @@ const citationsInProse = [
   ['I/O src/x.php:40', 'src/x.php:40'],
   ['N/A src/x.php:40', 'src/x.php:40'],
   ['HTTP/1.1 src/x.php:40', 'src/x.php:40'],
+  ['HTTP/1.1 500 at src/x.php:40', 'src/x.php:40'],
+  ['see N/A in src/x.php:40', 'src/x.php:40'],
   ['App\\Foo src/x.php:40', 'src/x.php:40'],
   ['/checkout /var/www/html/src/x.php:40', 'src/x.php:40'],
   ['/checkout <root>/src/x.php:40', 'src/x.php:40'],
@@ -51,6 +53,12 @@ const spacedPaths = [
   ['My Module/handler.php:4', 'Module/handler.php:4'],
   ['src/Order & History.php:4', 'History.php:4'],
   ['src/Commande Étape Service.php:4', 'Service.php:4'],
+  ['src/Order History service.php:4', 'service.php:4'],
+  ['src/Order API Client.php:4', 'Client.php:4'],
+  ['app/views/user profile page.php:4', 'page.php:4'],
+  ['src/Order  Service.php:4', 'Service.php:4'],
+  ['/var/www/html/src/Order History service.php:4', 'service.php:4'],
+  ['<root>/src/Order API Client.php:4', 'Client.php:4'],
 ] as const;
 
 const origin = 'http://localhost:3000';
@@ -212,6 +220,9 @@ describe('browser base reproduction', () => {
     'src/Order Service.php:4',
     'src/Order History Service.php:4',
     'src/Order Service/Checkout.php:4',
+    'GET /checkout src/x.php:40',
+    'read/write src/x.php:40',
+    'pass/fail src/x.php:40',
     'libraries/orders/Order.php:4',
     'src//nested/db.php:5',
   ])('refuses the whole report for an ambiguous source citation %s', (frame) => {
