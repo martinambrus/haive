@@ -371,7 +371,13 @@ export async function startAppRunner(params: {
  *  container is removed and recreated. */
 const inFlightAppRunnerBoots = new Map<
   string,
-  { subpath: string; boot: Promise<AppRunnerHandle> }
+  {
+    subpath: string;
+    boot: Promise<AppRunnerHandle>;
+    // Every caller waiting on this boot hears its progress; a joiner gets the latest line.
+    listeners: Set<(line: string) => void>;
+    last?: string;
+  }
 >();
 
 /** One operation at a time on a task's app runner: checking and replacing it, installing and
@@ -418,6 +424,11 @@ export async function ensureAppRunnerStarted(
     return ensureAppRunnerStarted(taskId, repoSubpath, imageTag, appPort, opts);
   }
   if (inFlight) {
+    const listen = opts.onProgress;
+    if (listen) {
+      inFlight.listeners.add(listen);
+      if (inFlight.last !== undefined) listen(inFlight.last);
+    }
     try {
       return await rejectOnAbort(inFlight.boot, signal, taskId);
     } catch (err) {
@@ -426,18 +437,35 @@ export async function ensureAppRunnerStarted(
         return ensureAppRunnerStarted(taskId, repoSubpath, imageTag, appPort, opts);
       }
       throw err;
+    } finally {
+      if (listen) inFlight.listeners.delete(listen);
     }
   }
+  const listeners = new Set<(line: string) => void>();
+  if (opts.onProgress) listeners.add(opts.onProgress);
+  // The map holds this same object, so a joiner reads the latest line from it.
+  const entry: {
+    subpath: string;
+    boot: Promise<AppRunnerHandle>;
+    listeners: typeof listeners;
+    last?: string;
+  } = { subpath: repoSubpath, boot: Promise.resolve(null as never), listeners };
+  const onProgress = (line: string): void => {
+    entry.last = line;
+    if (listeners.size === 0) log.info({ taskId }, line);
+    for (const listen of listeners) listen(line);
+  };
   const boot: Promise<AppRunnerHandle> = withAppRunnerTurn(appRunnerName(taskId), () => {
     // The wait for a turn takes no signal; a caller stopped meanwhile must not replace or boot.
     if (signal?.aborted) throw new RuntimeSlotAbortedError(taskId);
     return withSubpathInteractiveCheckout(repoSubpath, () =>
-      ensureAppRunnerStartedInner(taskId, repoSubpath, imageTag, appPort, opts),
+      ensureAppRunnerStartedInner(taskId, repoSubpath, imageTag, appPort, { ...opts, onProgress }),
     );
   }).finally(() => {
     if (inFlightAppRunnerBoots.get(taskId)?.boot === boot) inFlightAppRunnerBoots.delete(taskId);
   });
-  inFlightAppRunnerBoots.set(taskId, { subpath: repoSubpath, boot });
+  entry.boot = boot;
+  inFlightAppRunnerBoots.set(taskId, entry);
   return boot;
 }
 

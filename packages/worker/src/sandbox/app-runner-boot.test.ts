@@ -155,6 +155,26 @@ describe('ensureAppRunnerStarted cancellation', () => {
     expect(gate.release).toHaveBeenCalledOnce();
   });
 
+  it('shares boot progress with a joiner, replaying the latest line when it joins', async () => {
+    const owner = vi.fn();
+    const joined = vi.fn();
+    const gate = fullGate();
+    const first = ensureAppRunnerStarted(...args, undefined, { onProgress: owner });
+    await vi.advanceTimersByTimeAsync(0);
+    const wait = mock.acquire.mock.calls[0]![2];
+    wait?.(1200, 1500);
+    const joiner = ensureAppRunnerStarted(...args, undefined, { onProgress: joined });
+    expect(joined).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/free runtime slot.*1200 MB of 1500 MB/),
+    );
+    wait?.(0, 0, 'docker_unavailable');
+    gate.admit();
+    await settled(first);
+    await settled(joiner);
+    expect(joined.mock.calls.map(([line]) => line)).toEqual(owner.mock.calls.map(([line]) => line));
+    expect(joined).toHaveBeenLastCalledWith('starting the app runner');
+  });
+
   it('hands its signal to the slot gate and rejects when it aborts mid-wait', async () => {
     const gate = fullGate();
     const stop = new AbortController();
