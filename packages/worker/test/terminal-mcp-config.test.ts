@@ -1,3 +1,4 @@
+import { volumeReaderFiles } from './support/volume-reader.js';
 import { randomBytes } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import * as path from 'node:path';
@@ -50,10 +51,7 @@ function runNodeScript(
       if (value === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
       return value;
     },
-    constants: { O_RDONLY: 0, O_NOFOLLOW: 1, O_NONBLOCK: 2 },
-    openSync: (p: string) => p,
-    fstatSync: () => ({ isFile: () => true }),
-    closeSync: () => undefined,
+    ...volumeReaderFiles(files),
     renameSync: (from: string, to: string) => {
       renames.push([from, to]);
       files.set(to, files.get(from)!);

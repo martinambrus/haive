@@ -1,3 +1,5 @@
+import { MCP_MARKER_READ_LIMIT } from '../src/sandbox/volume-file-reader.js';
+import { volumeReaderFiles } from './support/volume-reader.js';
 import { CODEX_AUTH_MAX_BYTES } from '../src/sandbox/codex-credentials.js';
 import { withholdsLogin } from '../src/sandbox/login-destinations.js';
 import { withGeminiSettingsLock } from '../src/sandbox/gemini-settings.js';
@@ -8,7 +10,15 @@ import {
 } from '@haive/shared';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1460,6 +1470,14 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  it('T994.58 ignores a linked Grok marker without removing its target names', async () => {
+    const target = join(root, 'external');
+    writeFileSync(target, 'private\n');
+    symlinkSync(target, marker());
+    expect(await merge(shellRunner())).toBe(true);
+    expect(logged('grok.log')).not.toContain('mcp remove private');
+  });
+
   it.each([RAG, CUSTOM])(
     'answers false when the add of $name fails, and records the slot only once the retry lands',
     async (broken) => {
@@ -1556,8 +1574,7 @@ describe('mergeGeminiMcpIntoSettings', () => {
       runHandler: ({ cmd }) => {
         const program = cmd[2]!.split("node -e '")[1]!.split("\n'")[0]!.replaceAll("'\\''", "'");
         const fs = {
-          existsSync: (path: string) => files.has(path),
-          readFileSync: (path: string) => files.get(path),
+          ...volumeReaderFiles(files),
           writeFileSync: (path: string, value: string) => {
             attempts.push(path.startsWith(marker) ? 'write marker' : 'write');
             files.set(path, value);
@@ -1612,6 +1629,87 @@ describe('mergeGeminiMcpIntoSettings', () => {
     const applied = await mergeGeminiMcpIntoSettings('taskgem-0000', incoming, runner, { clear });
     return { applied, files, attempts, stderr };
   }
+
+  it('caps the managed marker at 256 KiB', () => {
+    expect(MCP_MARKER_READ_LIMIT).toBe(256 * 1024);
+  });
+
+  it.each([
+    'settings link',
+    'settings directory',
+    'settings oversized',
+    'marker link',
+    'marker directory',
+    'marker oversized',
+  ])('T994.58 bounds and refuses a Gemini %s', async (kind) => {
+    const dir = mkdtempSync(join(tmpdir(), 'gemini-merge-'));
+    const target = join(dir, 'target');
+    const config = join(dir, 'settings.json');
+    const managed = join(dir, '.haive-mcp-managed');
+    const isMarker = kind.startsWith('marker');
+    const file = isMarker ? managed : config;
+    const original = '{"mcpServers":{"own":{}}}';
+    try {
+      if (isMarker) writeFileSync(config, original);
+      if (kind.endsWith('link')) {
+        writeFileSync(target, isMarker ? 'own' : '{}');
+        symlinkSync(target, file);
+      } else if (kind.endsWith('directory')) {
+        mkdirSync(file);
+        writeFileSync(join(file, 'keep'), 'private');
+      } else writeFileSync(file, isMarker ? 'own\n'.repeat(10) : '{}' + ' '.repeat(32));
+      const runner = makeRunner({
+        preExistingVolumes: [taskVol],
+        runHandler: ({ cmd }) => {
+          const script = cmd[2]!
+            .replaceAll('/vol', dir)
+            .replaceAll('$AS_NODE node', 'node')
+            .replaceAll('chown ', 'true ');
+          const result = spawnSync('sh', ['-c', script], { encoding: 'utf8', timeout: 2000 });
+          return {
+            exitCode: result.status,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            durationMs: 1,
+            timedOut: false,
+          };
+        },
+      });
+      logged.warn.mockClear();
+      const applied = await mergeGeminiMcpIntoSettings('taskgem-0000', servers, runner, {
+        maxBytes: 32,
+      });
+      expect(applied).toBe(isMarker);
+      if (isMarker) {
+        expect(JSON.parse(readFileSync(config, 'utf8')).mcpServers).toEqual({
+          own: {},
+          ...servers,
+        });
+        expect(readFileSync(managed, 'utf8')).toBe('haive-rag');
+        expect(logged.warn).toHaveBeenCalledWith(
+          expect.objectContaining({
+            taskVol,
+            reason: kind.endsWith('oversized') ? 'marker_size_limit' : 'marker_non_regular',
+          }),
+          expect.any(String),
+        );
+      } else {
+        expect(logged.warn).toHaveBeenCalledWith(
+          expect.objectContaining({
+            exitCode: kind.endsWith('oversized') ? 66 : 67,
+            kind: kind.endsWith('oversized')
+              ? 'oversized user settings'
+              : 'non-regular user settings',
+          }),
+          expect.any(String),
+        );
+      }
+      if (kind.endsWith('link')) expect(readFileSync(target, 'utf8')).toBe(isMarker ? 'own' : '{}');
+      expect(JSON.stringify(logged.warn.mock.calls)).not.toContain('private');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   const original = JSON.stringify({ mcpServers: { previous: {}, retired: {}, own: {} } });
   const seeded = () =>
@@ -1688,7 +1786,7 @@ describe('mergeGeminiMcpIntoSettings', () => {
       expect(applied).toBe(false);
       expect(files).toEqual(new Map([['/vol/settings.json', raw]]));
       expect(logged.warn).toHaveBeenCalledWith(
-        { taskId: 'taskgem-0000', exitCode: 65 },
+        { taskId: 'taskgem-0000', exitCode: 65, kind: 'malformed user settings' },
         expect.stringMatching(/malformed.*settings\.json/i),
       );
       expect(output.includes(value)).toBe(false);

@@ -1,3 +1,4 @@
+import { BOUNDED_VOLUME_READ } from './volume-file-reader.js';
 import { logger } from '@haive/shared';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import { CLI_AUTH_PROBE_UNKNOWN, CliAuthRetryableError } from './cli-auth-errors.js';
@@ -288,16 +289,10 @@ function invalidAuth(code) {
   if (code === 92) fs.writeSync(1, "${CODEX_INVALID_LOGIN}");
   process.exit(code);
 }
+${BOUNDED_VOLUME_READ}
 function readAuth(fd, invalid = 91) {
-  const bytes = Buffer.alloc(${scope?.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES} + 1);
-  let length = 0;
-  while (length < bytes.length) {
-    const n = fs.readSync(fd, bytes, length, bytes.length - length);
-    if (!n) break;
-    length += n;
-  }
-  if (length === bytes.length) invalidAuth(invalid);
-  const raw = bytes.toString("utf8", 0, length);
+  const raw = readBounded(fd, ${scope?.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES});
+  if (raw === null) invalidAuth(invalid);
   if (!withinDepth(raw)) invalidAuth(invalid);
   return raw;
 }

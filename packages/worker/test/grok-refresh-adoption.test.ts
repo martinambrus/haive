@@ -432,6 +432,29 @@ it('keeps using a newer in-task login while its source has not changed', async (
   expect(f.removed).toEqual([]);
 });
 
+it.each(['linked', 'oversized'])(
+  'T994.58 treats the %s auth source marker as missing lineage',
+  async (kind) => {
+    const f = fixture();
+    const marker = join(f.dirs.get(f.taskVol)!, '.haive-source');
+    if (kind === 'linked') {
+      const target = join(f.root, 'original');
+      writeFileSync(target, readFileSync(marker));
+      rmSync(marker);
+      symlinkSync(target, marker);
+    } else writeFileSync(marker, 'x'.repeat(33));
+    await expect(f.adopt()).rejects.toMatchObject({ code: 'grok_login_required' });
+    expect(f.removed).toEqual([]);
+    expect(logs.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskVol: f.taskVol,
+        reason: kind === 'linked' ? 'marker_non_regular' : 'marker_size_limit',
+      }),
+      expect.any(String),
+    );
+  },
+);
+
 it.each(['unlabeled', 'unknown-version', 'missing-marker'])(
   'retains and refuses an unverifiable %s copy after rotation',
   async (kind) => {

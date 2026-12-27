@@ -23,9 +23,15 @@ import { watchSupersededRun } from '../queues/cli-exec/run-superseded.js';
 import {
   USER_SETTINGS_READER,
   USER_SETTINGS_WRITER,
-  MALFORMED_SETTINGS_EXIT,
+  geminiUserSettingsError,
+  GEMINI_SETTINGS_READ_LIMIT,
   withGeminiSettingsLock,
 } from './gemini-settings.js';
+import {
+  VOLUME_TEXT_READER,
+  MCP_MARKER_READER,
+  MCP_MARKER_READ_LIMIT,
+} from './volume-file-reader.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { locks } from 'node:worker_threads';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1426,13 +1432,16 @@ async function isTaskVolumeReady(
     `test -f /x/${READY_MARKER} || exit 1`,
     `[ "$(stat -c %u /x)" = "1000" ] || exit 1`,
   ];
+  // A fingerprint is at most 32 hex digits. Both comparisons must use the same
+  // read so a changed marker cannot supply two different baselines.
+  const baseline = `rec=$(node -e ${markerReaderCommand(32)} /x/${SOURCE_MARKER}) || exit ${AUTH_STAT_FAILED}`;
   if (preserveGrokCopy) {
     // Three-way lineage: only an unchanged snapshot may be discarded when its
     // source moved. Different task bytes may be the only newer login. Missing
     // lineage/readiness cannot justify deleting an existing credential either.
     checks.unshift(
       `copy=$(${sourceFingerprintSh('/x', credRelPath)})`,
-      `rec=$(cat /x/${SOURCE_MARKER} 2>/dev/null || echo '')`,
+      baseline,
       `cur=${userVol ? `$(${sourceFingerprintSh('/src', credRelPath)})` : CREDENTIAL_ABSENT}`,
       `if [ ! -f /x/${READY_MARKER} ] && { [ "$copy" = "$cur" ] || [ "$copy" = "$rec" ] || [ "$copy" = '${CREDENTIAL_ABSENT}' ]; }; then exit 1; fi`,
       `if [ "$copy" != '${CREDENTIAL_ABSENT}' ]; then`,
@@ -1446,7 +1455,7 @@ async function isTaskVolumeReady(
       // A volume populated with no source carries NO_SOURCE_SENTINEL here, which can never
       // equal a fingerprint — so the comparison below recreates it the moment a source appears,
       // with no branch of its own.
-      `rec=$(cat /x/${SOURCE_MARKER} 2>/dev/null || echo '')`,
+      ...(preserveGrokCopy ? [] : [baseline]),
       // No record: populated before this existed. Read as fresh rather than recreated, so a
       // deploy does not invalidate every task in flight.
       `if [ -n "$rec" ]; then`,
@@ -1487,13 +1496,14 @@ async function isTaskVolumeReady(
     user: 'root',
     timeoutMs: 15_000,
   });
+  warnMarkerRefusal(taskVol, result.stderr, SOURCE_MARKER);
+  if (!result.timedOut && result.exitCode === AUTH_STAT_FAILED)
+    throw new CliAuthRetryableError('cli_auth_probe_unknown');
   if (bounded && !result.timedOut) {
     if (result.exitCode === AUTH_TOO_LARGE && userVol) throw new VolumeFileLimitError(userVol);
     if (preserveGrokCopy && result.exitCode === VOLUME_FILE_NON_REGULAR_EXIT)
       throw new NonRegularVolumeFileError(taskVol, credRelPath);
     if (result.exitCode === TASK_AUTH_TOO_LARGE) throw new VolumeFileLimitError(taskVol);
-    if (result.exitCode === AUTH_STAT_FAILED)
-      throw new CliAuthRetryableError('cli_auth_probe_unknown');
   }
   if (preserveGrokCopy && (result.timedOut || ![0, 1, 2, 3].includes(result.exitCode ?? -1)))
     throw new CliAuthRetryableError('cli_auth_probe_unknown');
@@ -1812,7 +1822,7 @@ export function mergeGeminiMcpIntoSettings(
   taskId: string,
   mcpServers: Record<string, unknown>,
   runner: DockerRunner = defaultDockerRunner,
-  opts: { clear?: boolean } = {},
+  opts: { clear?: boolean; maxBytes?: number } = {},
 ): Promise<boolean> {
   const content = JSON.stringify(mcpServers);
   const clear = opts.clear === true;
@@ -1824,7 +1834,14 @@ export function mergeGeminiMcpIntoSettings(
     contentKey(`${clear ? 'clear' : 'merge'}|${content}`),
     () =>
       withGeminiSettingsLock(cliAuthTaskVolumeName(taskId, 'gemini', 1), () =>
-        mergeGeminiMcpIntoSettingsUnlocked(taskId, mcpServers, content, clear, runner),
+        mergeGeminiMcpIntoSettingsUnlocked(
+          taskId,
+          mcpServers,
+          content,
+          clear,
+          runner,
+          opts.maxBytes,
+        ),
       ),
   );
 }
@@ -1835,6 +1852,7 @@ async function mergeGeminiMcpIntoSettingsUnlocked(
   mcpJson: string,
   clear: boolean,
   runner: DockerRunner,
+  maxBytes?: number,
 ): Promise<boolean> {
   if (Object.keys(mcpServers).length === 0 && !clear) return true;
   const meta = getCliProviderMetadata('gemini');
@@ -1852,7 +1870,8 @@ const fs = require("fs");
 const path = "/vol/settings.json";
 ${USER_SETTINGS_READER}
 ${USER_SETTINGS_WRITER}
-const cur = readUserSettings(path, true);
+${MCP_MARKER_READER}
+const cur = readUserSettings(path, true, true, ${maxBytes ?? GEMINI_SETTINGS_READ_LIMIT});
 const incoming = ${JSON.stringify(mcpJson)};
 const servers = JSON.parse(incoming);
 // Newline escapes below are written with a DOUBLED backslash: this program is built from a
@@ -1861,7 +1880,7 @@ const servers = JSON.parse(incoming);
 // swallows it, so gemini loses its MCP servers silently.
 const marker = "/vol/${MCP_MANAGED_MARKER}";
 const merged = { ...(cur.mcpServers || {}) };
-const previous = fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").split("\\n").filter(Boolean) : [];
+const previous = readManagedMarker(marker, ${maxBytes ?? MCP_MARKER_READ_LIMIT}).split("\\n").filter(Boolean);
 const names = Object.keys(servers);
 const added = names.filter(name => !Object.hasOwn(merged, name));
 const managed = [...${JSON.stringify(managedMcpServerNames())}, ...previous];
@@ -1872,7 +1891,13 @@ function publishMarker(entries) {
   const nextMarker = marker + ".haive-" + require("node:crypto").randomUUID();
   try {
     fs.writeFileSync(nextMarker, entries.join("\\n"), { flag: "wx", mode: 0o600 });
-    fs.renameSync(nextMarker, marker);
+    try { fs.renameSync(nextMarker, marker); }
+    catch (error) {
+      // A file cannot replace a directory. Preserve its contents outside the marker path.
+      if (error.code !== "EISDIR") throw error;
+      fs.renameSync(marker, nextMarker + ".directory");
+      fs.renameSync(nextMarker, marker);
+    }
   } finally { fs.rmSync(nextMarker, { force: true }); }
 }
 // A retry can harmlessly delete an absent name, but cannot reclaim an unmarked server.
@@ -1899,11 +1924,13 @@ chown 1000:1000 /vol/settings.json /vol/${MCP_MANAGED_MARKER}
     user: 'root',
     timeoutMs: HELPER_TIMEOUT_MS,
   });
+  warnMarkerRefusal(taskVol, result.stderr);
   if (result.timedOut || result.exitCode !== 0) {
+    const error = result.timedOut ? undefined : geminiUserSettingsError(result.exitCode);
     log.warn(
-      { taskId, exitCode: result.exitCode },
-      !result.timedOut && result.exitCode === MALFORMED_SETTINGS_EXIT
-        ? 'Gemini MCP merge refused malformed settings.json'
+      { taskId, exitCode: result.exitCode, kind: error?.kind },
+      error
+        ? `Gemini MCP merge refused ${error.kind} in settings.json`
         : 'gemini mcp merge helper exited non-zero',
     );
     return false;
@@ -1918,6 +1945,25 @@ chown 1000:1000 /vol/settings.json /vol/${MCP_MANAGED_MARKER}
 /** Names Haive wrote into the CLI's own MCP config last time, one per line. Lives in the
  *  per-task auth volume, so it dies with the task. */
 const MCP_MANAGED_MARKER = '.haive-mcp-managed';
+
+function markerReaderCommand(maxBytes = MCP_MARKER_READ_LIMIT): string {
+  return shellQuote(`
+const fs = require("node:fs");
+${VOLUME_TEXT_READER}
+${MCP_MARKER_READER}
+process.stdout.write(readManagedMarker(process.argv[1], ${maxBytes}));
+`);
+}
+
+function warnMarkerRefusal(taskVol: string, stderr = '', marker = MCP_MANAGED_MARKER): void {
+  if (!stderr) return;
+  const lines = new Set(stderr.split('\n'));
+  for (const reason of ['marker_non_regular', 'marker_size_limit']) {
+    if (lines.has(`haive-mcp: ${reason}`)) {
+      log.warn({ taskVol, reason, marker }, 'Ignoring invalid auth volume marker');
+    }
+  }
+}
 
 // One line even for a project name containing a newline. Only the helper emits these lines.
 function mcpAddFailure(name: string): string {
@@ -2040,11 +2086,14 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     ...managedMcpServerNames().map(
       (name) => `${runCli} mcp remove ${shellQuote(name)} </dev/null >/dev/null 2>&1 || true`,
     ),
-    `if [ -f ${quotedMarker} ]; then`,
+    `previous=$(${asSandboxUser('node')} -e ${markerReaderCommand()} ${quotedMarker}) || exit 2`,
+    'if [ -n "$previous" ]; then',
     '  while IFS= read -r name || [ -n "$name" ]; do',
     '    [ -n "$name" ] || continue',
     `    ${runCli} mcp remove "$name" </dev/null >/dev/null 2>&1 || true`,
-    `  done < ${quotedMarker}`,
+    '  done <<HAIVE_MARKER',
+    '$previous',
+    'HAIVE_MARKER',
     'fi',
     ...servers.map((server) => {
       const argv = buildMcpAddArgv(providerName, server).map(shellQuote).join(' ');
@@ -2071,6 +2120,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     user: 'root',
     timeoutMs: HELPER_TIMEOUT_MS,
   });
+  warnMarkerRefusal(taskVol, result.stderr);
   if (result.exitCode !== 0 || result.timedOut || result.error) {
     const lines = new Set(result.stderr.split('\n'));
     const failedNames = servers.map((s) => s.name).filter((name) => lines.has(mcpAddFailure(name)));
