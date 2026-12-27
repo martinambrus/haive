@@ -1,5 +1,6 @@
 import { RestoreChanged } from '../repo/database-restore.js';
 import { discardOnly, RESTORE_RESOLUTION_EVENT } from '@haive/shared/database-restore';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { CheckoutUnavailableError, requireCheckoutAccess } from '@haive/shared/checkout-access';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { randomUUID } from 'node:crypto';
@@ -444,10 +445,15 @@ async function resolveAndRecord(payload: RuntimeEnsurePayload) {
             : { outcome: result.restoreOutcome }),
         },
       });
-  } catch {
+  } catch (error) {
     // History is written after settlement. Failing the job would turn a known result into pending.
     log.error(
-      { taskId, ...ids, ...(refusal && { reason: refusal.reason }) },
+      {
+        taskId,
+        ...ids,
+        ...(refusal && { reason: refusal.reason }),
+        cause: safeErrorDetails(error),
+      },
       'Failed to record DDEV restore resolution',
     );
   }

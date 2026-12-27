@@ -503,11 +503,24 @@ describe('resolve-restore task events', () => {
 
   it('returns a committed Keep when writing its history fails', async () => {
     h.resolve.mockResolvedValueOnce('keep_live');
-    h.writeEvent.mockRejectedValueOnce(new Error('private database details'));
+    class DrizzleQueryError extends Error {
+      params = ['private value'];
+      query = 'insert into task_events values ($1)';
+    }
+    h.writeEvent.mockRejectedValueOnce(
+      new DrizzleQueryError('private database details', {
+        cause: Object.assign(new Error('private driver details'), { code: '23503' }),
+      }),
+    );
     await expect(runner()(job)).resolves.toMatchObject({ ok: true, restoreOutcome: 'keep_live' });
     expect(h.resolve).toHaveBeenCalledOnce();
     expect(h.error).toHaveBeenCalledExactlyOnceWith(
-      { taskId: 'task', restoreEventId: 'attempt', obligationId: 'original' },
+      {
+        taskId: 'task',
+        restoreEventId: 'attempt',
+        obligationId: 'original',
+        cause: { name: 'DrizzleQueryError', code: '23503' },
+      },
       'Failed to record DDEV restore resolution',
     );
   });
@@ -520,7 +533,13 @@ describe('resolve-restore task events', () => {
       restoreRefusal: { reason: 'no-ddev', retryable: true },
     });
     expect(h.error).toHaveBeenCalledExactlyOnceWith(
-      { taskId: 'task', restoreEventId: 'attempt', obligationId: 'original', reason: 'no-ddev' },
+      {
+        taskId: 'task',
+        restoreEventId: 'attempt',
+        obligationId: 'original',
+        reason: 'no-ddev',
+        cause: { name: 'Error' },
+      },
       'Failed to record DDEV restore resolution',
     );
   });
