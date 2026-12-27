@@ -1,3 +1,16 @@
+import { extractReport, type BrowserReport } from './_browser-report.js';
+import { createHash } from 'node:crypto';
+import { claimReplay, finishReplay, type ReplayClaim } from './_browser-base-claim.js';
+import {
+  COMPARISON_VERSION,
+  errorIdentifier,
+  observedPage,
+  replayFailure,
+  taskNamesFailure,
+  testerFrame,
+  namesException,
+  type ReplayOutcome,
+} from './_browser-base-repro.js';
 import { stampVerificationStep } from './_verification-stamps.js';
 import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
@@ -20,7 +33,7 @@ import {
   UNTRUSTED_OPEN,
 } from '../_untrusted-repo.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
-import { hydrateNoSpecBrief, resolveSpecView } from './_spec-artifact.js';
+import { hydrateNoSpecBrief, resolveApprovedSpec, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
 import { hasAnyKey, parseAgentJson } from './_agent-json.js';
 import { PROMPT_DEFECT_INSTRUCTION } from './_prompt-defect.js';
@@ -33,7 +46,12 @@ import {
   type BrowserFileSet,
 } from './_impl-changes.js';
 import { loadClaimChangesBlock } from './_claim-changes.js';
-import { hasDdevConfig, loadAppBootOutput, resolveDdevWorkspace } from './_task-meta.js';
+import {
+  hasDdevConfig,
+  loadAppBootOutput,
+  loadTaskMeta,
+  resolveDdevWorkspace,
+} from './_task-meta.js';
 import {
   browserSetupUrls,
   ensureAgentDesktop,
@@ -85,6 +103,17 @@ const claimChanges = new WeakMap<object, string>();
 
 function roleForIteration(iteration: number): string {
   return iteration % 2 === 0 ? ROLE_TESTER : ROLE_FIXER;
+}
+
+async function recordReplay(ctx: StepContext, claim: ReplayClaim, result: ReplayOutcome) {
+  if (result.kind === 'inconclusive') {
+    const { reason, errorClass = null, receiverStderr } = result;
+    ctx.logger.warn(
+      { taskId: ctx.taskId, attempt: claim.attempt, reason, errorClass, receiverStderr },
+      '08a base replay inconclusive',
+    );
+    if (!claim.previous) await finishReplay(ctx, claim, { kind: 'inconclusive', reason });
+  } else if (!claim.previous) await finishReplay(ctx, claim, result);
 }
 
 interface BrowserVerifyDetect {
@@ -225,6 +254,8 @@ const testerFailureSchema = z.object({
   evidence: z.string().optional(),
   // An unusable hint must not turn a parseable verdict into a parse failure.
   kind: z.enum(['navigation_blocked', 'assertion']).optional().catch(undefined),
+  method: z.literal('GET').optional().catch(undefined),
+  read_only: z.boolean().optional().catch(undefined),
   requested_page: z.string().optional().catch(undefined),
   status: z.number().int().optional().catch(undefined),
 });
@@ -483,22 +514,6 @@ const SCREENSHOT_PROTOCOL = [
   'Report every capture in the `screenshots` array of your final JSON.',
 ] as const;
 
-interface BrowserReport {
-  pageTitle: string | null;
-  /** Rendered text of the page, truncated. Absent on reports from a runner built before the
-   *  probe returned it — the DDEV image BAKES the script while the app-runner docker-cp's it at
-   *  startup, so the two runtimes pick this up at different times. Its absence disables the
-   *  stack-trace trigger and nothing else. */
-  bodyText?: string;
-  /** Null also covers same-document navigation and a timeout waiting for network
-   *  idle after a response. Legacy reports may omit the field entirely. */
-  httpStatus?: number | null;
-  consoleErrors: string[];
-  consoleWarnings: string[];
-  networkErrors: string[];
-  passed: boolean;
-}
-
 /** Failed reads and timeouts yield an empty tail. Keep the HTTP failure even
  * if the log reader rejects before returning its usual empty result. */
 async function browserLogs(runtime: ServingRuntime): Promise<string> {
@@ -539,6 +554,14 @@ function observeNavigation(
     return;
   return {
     httpStatus: Number.isInteger(probe.httpStatus) ? probe.httpStatus! : null,
+    ...(runtime.mode === 'app-runner'
+      ? probe.directGet
+        ? {
+            identifier: errorIdentifier(probe, runtime.handle.projectDir),
+            page: observedPage(probe, runtime.handle.projectDir),
+          }
+        : { identifier: null }
+      : {}),
     referencesProse: [
       url,
       probe.pageTitle,
@@ -548,27 +571,6 @@ function observeNavigation(
       ...(probe.networkErrors ?? []),
     ].some((value) => value && /readme|changelog/i.test(value)),
   };
-}
-
-/** Pull the single-line JSON report the browser check prints, ignoring any
- *  surrounding noise (ddev/docker exec banners, stderr). */
-function extractReport(output: string): BrowserReport | null {
-  const lines = output
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i];
-    if (!l) continue;
-    if (l.startsWith('{') && l.includes('"passed"')) {
-      try {
-        return JSON.parse(l) as BrowserReport;
-      } catch {
-        /* keep looking */
-      }
-    }
-  }
-  return null;
 }
 
 async function servingAppUrl(
@@ -1058,8 +1060,11 @@ const ERROR_TITLE_RE = /\b(error|exception|fatal)\b/i;
 
 /** A source location rendered into the page: `index.php (line 155)` or `index.php(155):`, the
  *  two shapes PHP and most runtimes produce. */
+// The lookbehind starts a match only at a token boundary. The count is the same, since a match
+// that fails from a token's start fails from inside it too, but a long unbroken run (the
+// comparison probe sends up to 64 KiB) is no longer rescanned from every offset.
 const TRACE_LOCATION_RE =
-  /[\w./-]+\.[A-Za-z][A-Za-z0-9]{0,5}\s*(?:\(\s*line\s+\d+\s*\)|\(\d+\)\s*:)/gi;
+  /(?<![\w./-])[\w./-]+\.[A-Za-z][A-Za-z0-9]{0,5}\s*(?:\(\s*line\s+\d+\s*\)|\(\d+\)\s*:)/gi;
 
 /** How many source locations make it a stack trace rather than prose. Two, because a single
  *  incidental "(line 12)" is something a page can legitimately say and a SEQUENCE is not. */
@@ -1075,7 +1080,10 @@ const MIN_TRACE_LOCATIONS = 2;
  *  Two INDEPENDENT triggers rather than a conjunction: the title rule works on every runner
  *  today, the trace rule needs a probe that reports bodyText and is language-independent.
  *  Requiring both would have missed the measured case on any runner without bodyText. */
-function errorPageFailure(probe: BrowserReport, url: string): TestFailure | null {
+function errorPageFailure(
+  probe: Pick<BrowserReport, 'bodyText' | 'httpStatus' | 'pageTitle'>,
+  url: string,
+): TestFailure | null {
   const title = (probe.pageTitle ?? '').trim();
   const body = (probe.bodyText ?? '').trim();
   const titleSays = title.length > 0 && ERROR_TITLE_RE.test(title);
@@ -1156,6 +1164,7 @@ export function appHealthFailures(
  *  than a boolean so they reach BOTH the gate's rendering and buildFixerPrompt's work list —
  *  a failure that is not in `failures` is invisible to both. */
 interface AppHealth {
+  url?: string;
   ok: boolean;
   failures: TestFailure[];
   observation?: BrowserObservation;
@@ -1193,6 +1202,7 @@ async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): 
     const logTail = await browserLogs(runtime);
     failures.push(...appHealthFailures(probe, logTail, url));
     return {
+      url,
       ok: failures.length === 0,
       failures,
       observation: r.exitCode === 0 ? observeNavigation(runtime, url, probe, logTail) : undefined,
@@ -1290,7 +1300,12 @@ async function applyMcp(
   }
   const fixesSoFar = accumulatedFixes(args.previousIterations);
   const shotsSoFar = accumulatedScreenshots(args.previousIterations);
+  // Only a task with an app runtime can ever replay: claim nothing for the others.
+  const replayable = !!(detected.appRunnerMode || detected.ddevMode);
   if (!verdict) {
+    const claim = replayable ? await claimReplay(ctx, args.iteration) : null;
+    if (claim)
+      await recordReplay(ctx, claim, { kind: 'inconclusive', reason: 'unparseable tester report' });
     ctx.logger.warn('browser tester output unparseable — treating as failed');
     // Captions are lost with the unparseable report, but the files it wrote are real —
     // scan anyway so the reviewer still sees what the tester saw.
@@ -1349,7 +1364,7 @@ async function applyMcp(
                 failures: verdict.failures,
               },
         );
-  const environmentFailure =
+  let environmentFailure =
     candidate && files && (await noTrackedProseReferences(detected.workspace, files.files))
       ? candidate
       : null;
@@ -1358,6 +1373,111 @@ async function applyMcp(
     evidence === undefined ? { description } : { description, evidence },
   );
   failures.push(...health.failures);
+  if (!passed) {
+    const evidence = createHash('sha256')
+      .update(
+        JSON.stringify([
+          COMPARISON_VERSION, // Never reuse a verdict from an older comparison on redelivery.
+          detected.appUrl,
+          detected.preparation,
+          verdict.failures,
+          health.url,
+          health.observation,
+          failures,
+        ]),
+      )
+      .digest('hex');
+    const claim = replayable ? await claimReplay(ctx, args.iteration, evidence) : null;
+    if (claim) {
+      let result: ReplayOutcome = {
+        kind: 'inconclusive',
+        reason: 'not eligible',
+      };
+      if (!environmentFailure && detected.ddevMode) {
+        result = await replayFailure(ctx, { ddevMode: true }, claim.attempt);
+      } else if (
+        !environmentFailure &&
+        !visualFail &&
+        verdict.visualVerdict !== 'NEEDS_POLISH' &&
+        !detected.appLogin?.attempted &&
+        failures.length > 0
+      ) {
+        const hint = verdict.failures[0];
+        // Never substitute the landing page for a later failed navigation, or
+        // let a paired HTTP response settle an independent assertion.
+        const tester =
+          !verdict.passed &&
+          hint?.kind === 'navigation_blocked' &&
+          hint.method === 'GET' &&
+          hint.read_only === true &&
+          hint.description.trim() &&
+          verdict.failures.length === 1
+            ? hint
+            : undefined;
+        const measured = verdict.passed && !verdict.failures.length ? health : undefined;
+        const url = measured?.url ?? tester?.requested_page;
+        const status = measured?.observation?.httpStatus ?? tester?.status;
+        const original =
+          measured?.observation ?? (url === detected.appUrl ? detected.preparation : undefined);
+        // A later tester navigation has no preparation sample. Require a specific
+        // identifier in its report and confirm it independently on the task runner:
+        // a cited source frame must appear, and a named exception must agree as well.
+        const citation = tester ? [tester.description, tester.evidence].join('\n') : undefined;
+        const identifier = original
+          ? original.identifier
+          : citation && errorIdentifier({ bodyText: citation });
+        if (
+          detected.appRunnerMode &&
+          url &&
+          status &&
+          status >= 200 &&
+          status <= 599 &&
+          (!original || original.httpStatus === status) &&
+          identifier
+        ) {
+          // The tester may have seen only a section index. Check the complete
+          // acceptance criteria as well as the original brief before any boot.
+          const [meta, spec] = await Promise.all([
+            loadTaskMeta(ctx.db, ctx.taskId),
+            resolveApprovedSpec(ctx),
+          ]);
+          const taskText = [meta.title, meta.description, detected.spec, spec].join('\n');
+          result = taskNamesFailure(taskText, url, identifier, citation)
+            ? { kind: 'inconclusive', reason: 'the task may be meant to fix this failure' }
+            : await replayFailure(
+                ctx,
+                {
+                  url,
+                  status,
+                  ddevMode: false,
+                  identifier,
+                  taskText,
+                  ...(!original && citation
+                    ? {
+                        testerCitations: testerFrame(citation),
+                        citesException: namesException(citation),
+                      }
+                    : { page: original?.page }),
+                  isErrorPage: (probe) =>
+                    errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !==
+                    null,
+                },
+                claim.attempt,
+                claim.previous,
+              );
+        }
+      }
+      await recordReplay(ctx, claim, result);
+      if (result.kind === 'reproduced')
+        environmentFailure = {
+          reason: 'base_reproduced',
+          source: 'replay',
+          httpStatus: result.httpStatus,
+          baseSha: result.baseSha,
+          failureIndices: failures.map((_, i) => i),
+        };
+    }
+  }
   const stop = fullyExplained(environmentFailure, failures.length);
   const shots = [...shotsSoFar, ...verdict.screenshots];
   const artifactPath = await manifest(shots);
@@ -1384,7 +1504,9 @@ async function applyMcp(
     ...base,
     failures,
     ...(environmentFailure ? { environmentFailure } : {}),
-    ...(stop ? { degradedNote: browserEnvironmentNote(environmentFailure) } : {}),
+    ...(stop && environmentFailure
+      ? { degradedNote: browserEnvironmentNote(environmentFailure) }
+      : {}),
     visualVerdict: verdict.visualVerdict,
     checklistMarkdown: null,
     fixesApplied: fixesSoFar,
@@ -1435,10 +1557,12 @@ function buildTesterPrompt(d: BrowserVerifyDetect, appUrl: string, changeUnread 
     ...SEARCH_LADDER,
     '',
     'When finished emit ONE JSON object inside a ```json fenced code block with EXACTLY this shape:',
-    '{ "passed": true|false, "failures": [{ "description": "...", "evidence": "file:line or screenshot path", "kind": "navigation_blocked|assertion", "requested_page": "<requested URL>", "status": 503 }], "visual_verdict": "STYLED|NEEDS_POLISH|UNSTYLED|SKIPPED", "fix_scope": "trivial|implementation", "screenshots": [{ "file": "01-login-page-loaded.webp", "caption": "<what the shot shows>", "test_case": "<the case it evidences>", "result": "pass|fail|info" }], "notes": "" }',
+    '{ "passed": true|false, "failures": [{ "description": "...", "evidence": "file:line or screenshot path", "kind": "navigation_blocked|assertion", "requested_page": "<requested URL>", "status": 503, "method": "GET", "read_only": true }], "visual_verdict": "STYLED|NEEDS_POLISH|UNSTYLED|SKIPPED", "fix_scope": "trivial|implementation", "screenshots": [{ "file": "01-login-page-loaded.webp", "caption": "<what the shot shows>", "test_case": "<the case it evidences>", "result": "pass|fail|info" }], "notes": "" }',
     'The failure fields kind, requested_page and status are optional. Use navigation_blocked only',
     'when the main document request prevented testing. Give the exact requested URL (before redirects)',
     'and the observed numeric HTTP status. Omit unknown values and never include credentials.',
+    'Include method GET and read_only true only for a confirmed read-only GET. Omit both for',
+    'actions, form submissions, signed URLs and requests that require a login or prior state.',
     'Report every independent functional or visual failure separately as an assertion.',
     'Put anything you established about this sandbox, its tooling or the running app into',
     '`notes` (including what you ruled out) — later agents are fresh processes and are given',

@@ -28,6 +28,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   CommittedSnapshotError,
   issueCommittedSnapshot,
+  exportReplayTree,
+  REPLAY_LIMITS,
   resolveCommittedSnapshots,
   resolveTaskCommittedSnapshots,
   shownPath,
@@ -889,5 +891,43 @@ describe('a refused path as messages and logs show it', () => {
     });
     expect(Object.keys(error)).not.toContain('refusal');
     expect(error.refusal).toEqual({ code: 'unsupported_entry', path });
+  });
+});
+
+describe('base replay export', () => {
+  it('exports stored binary and executable files without changing Git state', async () => {
+    const head = git('rev-parse', 'HEAD');
+    const state = () => [
+      git('show-ref'),
+      git('ls-files', '--stage'),
+      git('worktree', 'list', '--porcelain'),
+    ];
+    const before = state();
+    const files = new Map<string, Buffer>();
+    await exportReplayTree(commitOid, options(), async (entry, data) => {
+      files.set(entry.path, data);
+      if (entry.path === 'history') expect(entry.mode).toBe('100755');
+    });
+    expect(files.get('history')?.toString()).toBe('first');
+    expect(files.get('data.bin')).toEqual(binary);
+    expect(state()).toEqual(before);
+    expect(git('rev-parse', 'HEAD')).toBe(head);
+    expect(REPLAY_LIMITS).toMatchObject({ maxBytes: 512 * 1024 * 1024, maxEntries: 50000 });
+  });
+  it('refuses incomplete inventories before writing anything', async () => {
+    const sink = vi.fn();
+    for (const [limits, code] of [
+      [{ maxEntries: 2 }, 'entry_limit'],
+      [{ maxBytes: 2 }, 'byte_limit'],
+    ] as const) {
+      await expect(
+        exportReplayTree(commitOid, { ...options(), limits }, sink),
+      ).rejects.toMatchObject({ refusal: { code } });
+    }
+    for (const mode of ['120000', '160000']) {
+      const bad = rawCommit(repo, rawTree(repo, [{ name: 'link', mode, oid: commitOid }]));
+      await expect(exportReplayTree(bad, options(), sink)).rejects.toThrow(/symlink|submodule/);
+    }
+    expect(sink).not.toHaveBeenCalled();
   });
 });

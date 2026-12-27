@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { activeReplays, sweepReplays } from './replay-sweep.js';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { ConfigUnavailableError, configService, installId } from '@haive/shared';
@@ -10,6 +12,12 @@ import {
 } from './runtime-runner-reaper.js';
 
 // The sweep of mask files lists containers; it has its own tests with the mounts.
+vi.mock('node:child_process', async (orig) => ({
+  ...(await orig<object>()),
+  execFile: vi.fn((...args: unknown[]) => {
+    (args.at(-1) as Function)(null, { stdout: '' });
+  }),
+}));
 vi.mock('./runner-mounts.js', () => ({ sweepRunnerMaskFiles: async () => {} }));
 
 vi.mock('./runner-activity.js', async (importOriginal) => ({
@@ -620,4 +628,58 @@ it('reclaims a settled budget hold on the pause grace and keeps a running call',
   };
   expect(reapDecision(freshRunner, task, GRACE, NOW)).toBe('paused-grace');
   expect(reapDecision(freshRunner, { ...task, settled: false }, GRACE, NOW)).toBeNull();
+});
+
+it('sweeps only expired or abandoned attempts by id, including created and stopped containers', async () => {
+  const task = randomUUID();
+  const row = (
+    n: number,
+    state: string,
+    owner = installId(),
+    attempt = '12345678',
+    expires = NOW + 1,
+  ) =>
+    [
+      String(n).repeat(64),
+      state,
+      owner,
+      task,
+      attempt,
+      expires,
+      'haive-replay-' + task.replaceAll('-', '') + '-' + (n === 7 ? '12345678' : attempt),
+    ].join('|');
+  const listing = [
+    row(1, 'created'),
+    row(2, 'exited'),
+    row(3, 'running', 'other'),
+    row(4, 'running', installId(), ''),
+    row(5, 'running', installId(), '55555555'),
+    row(6, 'running', installId(), '66666666', NOW - 1),
+    row(7, 'running', installId(), 'aaaaaaaa'),
+    row(8, 'running'),
+    // Expired, unowned (a restarted worker) and still busy: abandoned, so it goes.
+    row(9, 'running', installId(), '99999999', NOW - 1),
+  ].join('\n');
+  const remove = vi.fn(async () => {});
+  const live = new AbortController(),
+    expired = new AbortController();
+  const prefix = 'haive-replay-' + task.replaceAll('-', '') + '-';
+  activeReplays.set(prefix + '55555555', live);
+  activeReplays.set(prefix + '66666666', expired);
+  try {
+    await sweepReplays(
+      {
+        list: async () => listing,
+        busy: async (id) => id.startsWith('8') || id.startsWith('9'),
+        remove,
+      },
+      NOW,
+    );
+    expect(expired.signal.aborted).toBe(true);
+    expect(live.signal.aborted).toBe(false);
+    expect(remove.mock.calls).toEqual(['1', '2', '9'].map((n) => [n.repeat(64)]));
+  } finally {
+    activeReplays.delete(prefix + '55555555');
+    activeReplays.delete(prefix + '66666666');
+  }
 });

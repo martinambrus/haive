@@ -144,6 +144,33 @@ A mixed report keeps every failure at the gate. The fixer prompt and diagnosis g
 status as context and list only unresolved failures for repair. A fixer pass keeps all failures
 without exclusions until a re-test establishes a new verdict.
 
+The first failed 08a tester pass in a START can also establish `base_reproduced` on an
+app-runner project. This covers a single blocked read-only GET or the failures from one
+health probe. Before booting the base, the worker checks the first fresh task sample
+against the digest of the original probe's normalized title and body. At the character limit the
+worker compares only the prefix through the last complete token. A missing digest or a
+prefix that cannot be aligned makes replay inconclusive. For a later navigation reported
+only by the tester, the worker checks the cited source frames instead; when the report also
+names an exception, the fresh sample's exception must agree as well as a frame. It resolves the
+fork point from the latest 01 output and the held task tree, with no fallback to HEAD.
+Verified Git blobs and executable bits go into a private directory inside the disposable
+runner. The export refuses links, submodules, missing objects and trees over 50,000 entries
+or 512 MiB of file data. The runner uses the task runner's image ID, recorded install and
+launch commands and internal port. Installs use the same default bridge as the task runner.
+The replay has no sandbox network, published ports, task database or checkout mount.
+Untracked configuration such as `.env` is absent from the base tree, so apps that need
+it end inconclusive.
+
+Two pairs of responses on the same boots must agree on destination, exact status and a
+digest of the whole page body after normalization. A body that reaches the 64 KiB cap
+or any difference between normalized bodies makes the replay inconclusive.
+The failed check and screenshots stay at Gate 2,
+which defaults to Reject and names the short base SHA when automatic repair stops.
+A healthy base keeps the repair path. Inconsistent or generic responses, unavailable
+capacity, DDEV projects and a ten-minute deadline also leave routing unchanged.
+The worker also skips replay when the task text names the request path, an exception name or source
+location on the failing page, or one the tester's report cites.
+
 `08-phase-5-verify`'s lint follows the same rule. A missing `vendor/bin/phpcs` (exit 127, as on a
 site with no composer.json) and a phpcs run that used its whole 600 s cap read as NOT RUN with a
 note, never as a failing check: no fix round can install a linter or speed one up. Gate 2 still

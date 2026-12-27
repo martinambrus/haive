@@ -344,12 +344,25 @@ async function relaunch(
   throwIfStopped(ctx);
   if (!port) return { answered: false };
   if (await waitForPortInRunner(handle, port, 3000, probe)) return { answered: true };
-  if (!bootCommand?.trim()) return { answered: false };
+  return launchRecordedApp(ctx, handle, { port, bootCommand, installCommand }, probe);
+}
+
+/** A fresh base must run the recorded install, even if the image carries a
+ * marker. A failed install cannot establish a matching application failure. */
+export async function launchRecordedApp(
+  ctx: RelaunchCtx,
+  handle: AppRunnerHandle,
+  { port, bootCommand, installCommand }: RecordedApp,
+  probe?: { anyStatus?: boolean; fresh?: boolean },
+): Promise<{ answered: boolean; reason?: string }> {
+  throwIfStopped(ctx);
+  if (!port || !bootCommand?.trim()) return { answered: false };
   let installFailure = '';
-  if (installCommand && !(await isInstalledInRunner(handle))) {
+  if (installCommand && (probe?.fresh || !(await isInstalledInRunner(handle)))) {
     await ctx.emitProgress?.('Installing dependencies in the runner…');
     const { exitCode, output, complete } = await installInRunner(handle, installCommand);
     if (exitCode !== 0) {
+      if (probe?.fresh) return { answered: false };
       // Output cut by a timeout or the buffer limit can split a credential: name the cut instead.
       installFailure = complete === false ? INSTALL_OUTPUT_CUT : output;
       ctx.logger.warn(
@@ -362,17 +375,17 @@ async function relaunch(
   if (ctx.launchStillWanted && !(await ctx.launchStillWanted())) return { answered: true };
   throwIfStopped(ctx);
   const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port, probe);
-  if (!healthy) {
-    ctx.logger.warn(
-      { taskId: ctx.taskId, logTail: scrubAppOutput(logTail) },
-      'app did not respond after relaunch',
-    );
-    // A failed install is advisory if the app still starts. Only surface the
-    // output once silence is confirmed, scrubbing before taking a panel line.
-    const reason = appOutputFailureReason(installFailure.trim() || logTail, handle.projectDir);
-    return { answered: false, reason };
-  }
-  return { answered: true };
+  if (healthy) return { answered: true };
+  // A replay reports only that its base did not answer; its output is never shown.
+  if (probe?.fresh) return { answered: false };
+  ctx.logger.warn(
+    { taskId: ctx.taskId, logTail: scrubAppOutput(logTail) },
+    'app did not respond after relaunch',
+  );
+  // A failed install is advisory if the app still starts. Only surface the
+  // output once silence is confirmed, scrubbing before taking a panel line.
+  const reason = appOutputFailureReason(installFailure.trim() || logTail, handle.projectDir);
+  return { answered: false, reason };
 }
 
 /** Run a long-running DDEV operation while streaming live progress to the step's

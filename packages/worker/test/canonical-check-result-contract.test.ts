@@ -483,6 +483,18 @@ it('keeps an executed browser failure and the host evidence when repair stops', 
       typeof import('../src/step-engine/steps/workflow/08a-browser-verify.js').browserVerifyStep.apply
     >
   >;
+  const environmentFailure = {
+    reason: 'base_reproduced',
+    source: 'replay',
+    httpStatus: 503,
+    baseSha: 'a'.repeat(40),
+    failureIndices: [0],
+  };
+  const replay = finalizeCanonicalCheckResult(legacyStepId, { ...output, environmentFailure }, {});
+  expect(safeParseStepOutput(contract, replay)).toMatchObject({
+    success: true,
+    data: { resultStatus: 'failed', environmentFailure },
+  });
   const finalized = finalizeCanonicalCheckResult(legacyStepId, output, {});
   expect(projectRoleOutput(CHECK_RESULT_ROLES.browser, finalized)).toMatchObject({
     resultStatus: 'failed',

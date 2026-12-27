@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CONFIG_KEYS, ConfigUnavailableError, configService } from '@haive/shared';
+import { randomUUID } from 'node:crypto';
+import { withBaseRunner } from './browser-base-runner.js';
+import { withReplayDeadline } from '../step-engine/steps/workflow/_browser-base-repro.js';
 import { getRedis } from '../redis.js';
 import {
   ADMISSION_TIMEOUT_MS,
@@ -7,6 +10,9 @@ import {
   RuntimeSlotAbortedError,
   acquireRuntimeSlot,
   runtimeAdmission,
+  tryReserveReplay,
+  ReplayCapacityReadError,
+  runtimeOccupancyMb,
   runtimeAdmissionDecision,
   parseRunnerWeights,
   type BrowserSurcharge,
@@ -15,10 +21,18 @@ import {
 
 // docker ps answers nothing and HEXISTS confirms absence; other Redis accounting is unavailable.
 // The gate sees an idle host, so only the config reads steer these tests.
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('@haive/shared', async (original) => {
+  const shared = await original<typeof import('@haive/shared')>();
+  return { ...shared, logger: { ...shared.logger, child: () => ({ warn, info: vi.fn() }) } };
+});
+const listing = vi.hoisted(() => ({ replay: '' }));
 vi.mock('node:child_process', () => ({
   execFile: (...args: unknown[]) => {
     const cb = args[args.length - 1] as (err: null, out: { stdout: string }) => void;
-    cb(null, { stdout: '' });
+    cb(null, {
+      stdout: (args[1] as string[]).includes('label=haive.replay.attempt') ? listing.replay : '',
+    });
   },
 }));
 vi.mock('../redis.js', () => ({
@@ -223,7 +237,7 @@ describe('runtime admission over an unreadable config store', () => {
   beforeEach(() => {
     mode = 'ok';
     maxConcurrent = 0;
-    vi.mocked(getRedis).mockClear();
+    vi.mocked(getRedis).mockReset();
     vi.spyOn(configService, 'getBoolean').mockImplementation(async () => {
       if (mode === 'down') throw down();
       if (mode === 'plain') throw new Error('ConfigService not initialized');
@@ -240,6 +254,169 @@ describe('runtime admission over an unreadable config store', () => {
     vi.restoreAllMocks();
   });
 
+  it('reports a replay capacity read failure separately and logs only its class', async () => {
+    const signal = new AbortController().signal;
+    const run = () =>
+      withReplayDeadline(signal, () =>
+        withBaseRunner(
+          { taskId: randomUUID(), attempt: 'abcdef12', image: 'image', expires: 1234, signal },
+          async () => ({ kind: 'healthy' as const }),
+        ),
+      );
+    vi.mocked(getRedis).mockReturnValue({
+      zrange: vi
+        .fn()
+        .mockRejectedValueOnce(new TypeError('private detail'))
+        .mockResolvedValueOnce(['parked']),
+      mget: async () => ['1'],
+    } as never);
+    warn.mockClear();
+    const result = await run();
+    expect
+      .soft(warn)
+      .toHaveBeenCalledWith(
+        expect.objectContaining({ errorClass: 'TypeError' }),
+        expect.any(String),
+      );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private detail');
+    expect(result).toMatchObject({ kind: 'inconclusive', reason: 'runtime capacity read failed' });
+    expect(await run()).toMatchObject({
+      kind: 'inconclusive',
+      reason: 'insufficient runtime capacity',
+    });
+  });
+  it('reserves one extra allocation, yields on contention and hands off once to the live runner', async () => {
+    maxConcurrent = 1;
+    const redis = {
+      hexists: async () => 0,
+      zrange: async (): Promise<string[]> => [],
+      mget: async () => ['1'],
+      hgetall: async () => ({}),
+      smembers: async () => [],
+    };
+    vi.mocked(getRedis).mockImplementation(() => redis as never);
+    const name = 'haive-replay-a';
+    const pins = async () => ({ memoryLimitMb: 1000 });
+    const [one, two] = await Promise.all([
+      tryReserveReplay('t', name, pins),
+      tryReserveReplay('u', 'haive-replay-b', pins),
+    ]);
+    try {
+      expect(one?.weightMb).toBe(1000);
+      expect(two).toBeNull();
+      expect(await runtimeOccupancyMb()).toBe(1000);
+      expect(await tryReserveReplay('t', 'haive-replay-c', pins)).toBeNull();
+      listing.replay = 't|id|1000|' + name;
+      expect(await runtimeOccupancyMb()).toBe(1000);
+      one!.release();
+      expect(await runtimeOccupancyMb()).toBe(1000);
+      listing.replay = '';
+      expect(await runtimeOccupancyMb()).toBe(0);
+      listing.replay = 'malformed';
+      await expect(tryReserveReplay('t', name, pins)).rejects.toBeInstanceOf(
+        ReplayCapacityReadError,
+      );
+      listing.replay = '';
+      expect(
+        await tryReserveReplay('t', name, async () => ({ memoryLimitMb: Number.MAX_SAFE_INTEGER })),
+      ).toBeNull();
+      redis.zrange = async () => ['parked'];
+      expect(await tryReserveReplay('t', name, pins)).toBeNull();
+      mode = 'down';
+      await expect(tryReserveReplay('t', name, pins)).rejects.toBeInstanceOf(
+        ReplayCapacityReadError,
+      );
+    } finally {
+      one?.release();
+      two?.release();
+      listing.replay = '';
+      vi.mocked(getRedis).mockReset();
+    }
+  });
+  it('ignores a dead park ticket and yields when its alive key exists', async () => {
+    const mget = vi.fn().mockResolvedValueOnce([null]).mockResolvedValueOnce(['1']);
+    vi.mocked(getRedis).mockReturnValue({
+      zrange: async () => ['parked'],
+      mget,
+      hgetall: async () => ({}),
+      smembers: async () => [],
+    } as never);
+    const reserve = () => tryReserveReplay('u', 'replay', async () => ({}));
+    const allowed = await reserve();
+    allowed?.release();
+    expect(allowed).not.toBeNull();
+    expect(mget).toHaveBeenCalledWith('haive:runtime-park-alive:parked');
+    expect(await reserve()).toBeNull();
+  });
+  it('lets normal gates overlap even when one has a stalled read', async () => {
+    const stalled = Promise.withResolvers<boolean>();
+    const gate = vi
+      .mocked(configService.getBoolean)
+      .mockReturnValueOnce(stalled.promise)
+      .mockResolvedValueOnce(false);
+    const first = runtimeAdmission('a', 'app');
+    const second = runtimeAdmission('b', 'app');
+    try {
+      expect(gate).toHaveBeenCalledTimes(2);
+      expect((await second).decision).toBe('proceed');
+      expect(await tryReserveReplay('u', 'replay')).toBeNull();
+    } finally {
+      stalled.resolve(false);
+      await Promise.all([first, second]);
+    }
+  });
+  it('discards a replay snapshot if a normal decision starts during the read', async () => {
+    const stalled = Promise.withResolvers<boolean>();
+    const gate = vi
+      .mocked(configService.getBoolean)
+      .mockReturnValueOnce(stalled.promise)
+      .mockResolvedValueOnce(false);
+    vi.mocked(getRedis).mockReturnValue({
+      zrange: async () => [],
+      hgetall: async () => ({}),
+      smembers: async () => [],
+    } as never);
+    const replay = tryReserveReplay('u', 'replay', async () => ({}));
+    const normal = runtimeAdmission('a', 'app');
+    try {
+      expect(gate).toHaveBeenCalledTimes(2);
+      expect((await normal).decision).toBe('proceed');
+    } finally {
+      stalled.resolve(true);
+      (await replay)?.release();
+      await normal;
+    }
+    expect(await replay).toBeNull();
+  });
+  it('does not wait behind normal admission or assume Redis read failures mean free', async () => {
+    const pending = Promise.withResolvers<boolean>();
+    vi.mocked(configService.getBoolean).mockReturnValueOnce(pending.promise);
+    const normal = runtimeAdmission('t', 'app');
+    try {
+      expect(await tryReserveReplay('u', 'replay')).toBeNull();
+    } finally {
+      pending.resolve(false);
+      await normal;
+    }
+    const hgetall = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('reservation read failed'))
+      .mockResolvedValueOnce({ t: '|1000' })
+      .mockResolvedValueOnce({});
+    vi.mocked(getRedis).mockReturnValue({
+      zrange: async () => [],
+      smembers: async () => [],
+      hgetall,
+      hdel: vi.fn(),
+    } as never);
+    const reserve = () => tryReserveReplay('u', 'replay', async () => ({}));
+    await expect(reserve()).rejects.toBeInstanceOf(ReplayCapacityReadError);
+    expect(hgetall).toHaveBeenCalledWith('haive:runtime-reserve');
+    await expect(reserve()).rejects.toBeInstanceOf(ReplayCapacityReadError);
+    const available = await reserve();
+    available?.release();
+    expect(available).not.toBeNull();
+  });
   describe('runtimeAdmission', () => {
     it('parks, flagged unreadable, and touches no park queue', async () => {
       mode = 'down';

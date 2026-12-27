@@ -77,6 +77,23 @@ made it. A move never counts toward
   complete, and fail with inspect/Retry/Skip guidance when their outcome or durability
   is unknown, rather than executing again.
 
+08a consumes its base replay opportunity on the first failed tester pass, including
+an ineligible failure. `browser.base_replay_claimed` and `browser.base_replay_finished`
+are task events keyed by the latest `task.running` ID. Each write holds
+`assertPassOwnsStep` in a short transaction. The claim commits before replay work.
+An interrupted claim is inconclusive. Retry, redelivery, a fixer re-test and later
+rounds cannot start a second runner. A completed match requires the same step, round,
+generation, iteration, request and failure evidence, fork point and complete change
+digest before reuse.
+
+The worker registers each attempt before container creation. Teardown bounds desktop
+shutdown and removal separately and releases the reservation. Boot before redrive and
+the periodic runtime sweep check all replay containers, including created and stopped
+ones. The single worker per install starts with no active attempts. An expired attempt
+is aborted and an abandoned runner is removed by full ID after checking the install,
+task, attempt, name and exec activity. Removing the container also removes its private
+tree. Failed removals are retried on the next sweep.
+
 Rollback: revert the code and keep the columns (0233 and 0234 are additive). Old Retry paths
 do not clear receipts, so before rolling forward again run
 `UPDATE task_steps SET apply_receipt = NULL`. Never drop the columns: the runner never re-runs a
