@@ -78,9 +78,13 @@ function limitsWith(overrides: Partial<Limits>): Limits {
 function object(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
+function pluginPath(path: string): string | undefined {
+  const match = /(?:^|\/)\.grok\/plugins(?:\/[^/]+)?(?=\/|$)/.exec(path);
+  return match ? path.slice(0, match.index + match[0].length) : undefined;
+}
 function candidate(path: string): Kind | 'claude' | 'gemini' | null {
   // Plugin contents stay path-only even if a nested file resembles another CLI's settings.
-  if (/(?:^|\/)\.grok\/plugins(?:\/|$)/.test(path)) return 'notParsed';
+  if (pluginPath(path)) return 'notParsed';
   if (/(?:^|\/)\.grok\/hooks\/[^/]*\.json$/.test(path)) return 'grok';
   if (
     /(?:^|\/)\.grok\/(?:config\.toml|lsp\.json)$/.test(path) ||
@@ -668,10 +672,18 @@ export function extractAgentConfigReport(
     gemini: new Set<string>(),
     grok: new Set<string>(),
   };
-  // Config sources spend the file and entry caps before path-only ones (stable sort).
-  const ordered = [...inputs].sort(
-    (a, b) => Number(pathOnly(candidate(a.path))) - Number(pathOnly(candidate(b.path))),
-  );
+  // Config sources spend both caps first. A vendored plugin must not displace rules files.
+  const ordered: ToolingInput[] = [];
+  const listed: ToolingInput[] = [];
+  const plugins = new Set<string>();
+  for (const input of inputs) {
+    const plugin = pluginPath(input.path);
+    if (plugin) plugins.add(plugin);
+    else if (pathOnly(candidate(input.path))) listed.push(input);
+    else ordered.push(input);
+  }
+  ordered.push(...listed);
+  for (const path of plugins) ordered.push({ path, bytes: null });
   for (const input of ordered) {
     const kind = candidate(input.path);
     if (!kind) continue;
@@ -974,6 +986,8 @@ export async function scanAgentConfigReport(
   const inputs: ToolingInput[] = [];
   // Held apart so that paths sorting first cannot take a config file's place under maxFiles.
   const listed: ToolingInput[] = [];
+  const plugins: ToolingInput[] = [];
+  let lastPlugin: string | undefined;
   const failures: Array<{ source: string; reason: Reason }> = [];
   let omittedFiles = 0;
   let bytes = 0;
@@ -1012,7 +1026,12 @@ export async function scanAgentConfigReport(
         }
       }
       if (pathOnly(kind)) {
-        if (listed.length < limits.maxFiles) listed.push({ path, bytes: null });
+        // Git emits each directory's files together. Remember even an omitted plugin only once.
+        const plugin = pluginPath(path);
+        if (plugin && plugin === lastPlugin) continue;
+        const bucket = plugin ? plugins : listed;
+        lastPlugin = plugin;
+        if (bucket.length < limits.maxFiles) bucket.push({ path: plugin ?? path, bytes: null });
         else omittedFiles++;
         continue;
       }
@@ -1064,8 +1083,8 @@ export async function scanAgentConfigReport(
   }
   checkCancelled();
   const room = Math.max(0, limits.maxFiles - inputs.length - failures.length);
-  omittedFiles += Math.max(0, listed.length - room);
-  inputs.push(...listed.slice(0, room));
+  omittedFiles += Math.max(0, listed.length + plugins.length - room);
+  inputs.push(...listed.concat(plugins).slice(0, room));
   const report = extractAgentConfigReport(inputs, mirror, limits, failures);
   report.files += failures.filter((f) => f.source !== '').length;
   report.omittedFiles += omittedFiles;

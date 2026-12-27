@@ -1617,6 +1617,24 @@ describe('Grok inventory', () => {
   const source = '.grok/hooks/start.json';
   const hook = { type: 'command', command: 'echo hello', timeout: 3 };
   const config = { hooks: { SessionStart: [{ matcher: 'bash', hooks: [hook] }] } };
+  it('counts each plugin once after other path-only entries under either cap', () => {
+    const inputs = [
+      input('.grok/plugins/sample/.claude/settings.json', {}),
+      input('pkg/.grok/plugins/sample/plugin.json', {}),
+      input('.grok/plugins/sample/src/AGENTS.md', {}),
+      input('CLAUDE.md', {}),
+      input('GEMINI.md', {}),
+      input('.cursor/hooks.json', {}),
+    ];
+    const paths = ['CLAUDE.md', 'GEMINI.md', '.cursor/hooks.json', '.grok/plugins/sample'];
+    const files = extractAgentConfigReport(inputs, undefined, { maxFiles: 4 });
+    expect(files.entries.map((e) => e.source)).toEqual(paths);
+    expect(files).toMatchObject({ files: 4, omittedFiles: 1, partial: true });
+    const capped = extractAgentConfigReport(inputs, undefined, { maxEntries: 4 });
+    expect(capped.entries.map((e) => e.source)).toEqual(paths);
+    expect(capped).toMatchObject({ files: 5, omittedEntries: 1, partial: true });
+  });
+
   it('lists root and nested commands once and preserves the imported hold', () => {
     const definition = { command: 'held' };
     const report = extractAgentConfigReport(
