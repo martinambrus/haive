@@ -271,7 +271,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           if (!value) close();
         }}
       >
-        <DialogContent className="max-w-3xl">
+        <DialogContent className="max-w-3xl [&_form_.haive-md]:max-h-none">
           <DialogHeader>
             <DialogTitle>Review repository tooling</DialogTitle>
           </DialogHeader>
@@ -330,7 +330,9 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
                   <Button onClick={() => void open(review.locator ?? 'root')}>Review again</Button>
                 )}
               </div>
-              {review.reveal && <MarkdownView body={review.reveal} />}
+              {review.reveal && (
+                <MarkdownView body={review.reveal} className="max-h-none overflow-visible" />
+              )}
             </>
           )}
           {review && !review.preview && !review.error && (

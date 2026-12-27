@@ -120,7 +120,11 @@ it('explicit hooks and permissions reveal is ephemeral and disappears when the r
   await screen.findByText('Review configuration');
   h.get.mockResolvedValueOnce({ markdown: 'Ephemeral hooks and permissions: Bash(*)' });
   fireEvent.click(screen.getByRole('button', { name: 'Reveal hooks and permissions' }));
-  await screen.findByText('Ephemeral hooks and permissions: Bash(*)');
+  const revealed = await screen.findByText('Ephemeral hooks and permissions: Bash(*)');
+  const body = revealed.closest('.haive-md')!;
+  expect(body.classList.contains('max-h-none')).toBe(true);
+  expect(body.classList.contains('overflow-visible')).toBe(true);
+  expect(body.closest('.overflow-y-auto')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Close review' }));
   fireEvent.click(screen.getByRole('button', { name: 'Review' }));
   await screen.findByText('Review configuration');
