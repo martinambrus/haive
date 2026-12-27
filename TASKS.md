@@ -1645,12 +1645,18 @@ Leftovers from T1002d (2026-12-27; #1812):
 24. Recovery after an advanced base needs the pinned `tip` object, which only the tracking ref and its reflog hold once the base moved elsewhere; after an origin rewrite plus reflog expiry and gc, `git diff` throws on every attempt and the pin never clears (`claim-landing-sync.ts` ~:373, `git-merge.ts` `differingFrom`). Edge case, minor.
 25. A failed plan landing that finds HEAD on a commit other than `tip` holds with no hand-back although `before..tip` is known (`step-engine/fast-forward.ts` ~:77-80); `openMerge` skips the hand-back on any `refused` result, including a git killed before it wrote `MERGE_HEAD` (`git-merge.ts` ~:193). `mergeBlockerPaths` still skips a whole undecodable name (display only). PRE-EXISTING, minor.
 
-### T1003 · FNF[browser-surcharge-removals] · Runner removals that never clear the browser desktop surcharge (T996) (+1)
+### T1003 · FNF[browser-surcharge-removals] · Runner removals that never clear the browser desktop surcharge (T996) (+4)
 
-status: taken items 1, 2 as T1003 · owner: TASKS_02@ACTIVIT21 · since: 2026-12-27T01:30Z · (on branch `fix/t1003-browser-surcharge-removals`) · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T996 review · kind: fnf · priority: P3
+status: in review (#1814) items 1, 2 as T1003 · owner: TASKS_02@ACTIVIT21 · since: 2026-12-27T01:45Z · (on branch `fix/t1003-browser-surcharge-removals`) · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T996 review · kind: fnf · priority: P3
 
-1. Runner removals that never call `markBrowserDesktopDown`, so a same-named successor is charged for a desktop it has not started: `packages/worker/src/sandbox/runtime-runner-reaper.ts` ~:628 (idle reap), `sandbox/ddev-runner.ts` ~:2414 (checkout mismatch) and `killTaskDdevRunners` (~:3650), `sandbox/app-runner.ts` ~:202 and ~:713. With T996 a boot no longer wipes the set, so a reused name keeps the stale charge. PRE-EXISTING, minor (over-counts at most one browser weight per runner).
-2. (TASKS_01 live batch 73 tester E, 2026-12-26) Cancelling a task does not clear its runner's browser RAM charge in `haive:runtime-browser`; the next worker boot removes it. PRE-EXISTING, minor (same over-count as item 1, until the next boot).
+1. IN REVIEW #1814 · Runner removals that never call `markBrowserDesktopDown`, so a same-named successor is charged for a desktop it has not started: `packages/worker/src/sandbox/runtime-runner-reaper.ts` ~:628 (idle reap), `sandbox/ddev-runner.ts` ~:2414 (checkout mismatch) and `killTaskDdevRunners` (~:3650), `sandbox/app-runner.ts` ~:202 and ~:713. With T996 a boot no longer wipes the set, so a reused name keeps the stale charge. PRE-EXISTING, minor (over-counts at most one browser weight per runner).
+2. IN REVIEW #1814 · (TASKS_01 live batch 73 tester E, 2026-12-26) Cancelling a task does not clear its runner's browser RAM charge in `haive:runtime-browser`; the next worker boot removes it. PRE-EXISTING, minor (same over-count as item 1, until the next boot).
+
+Leftovers from T1003 (2026-12-27; #1814):
+
+3. A listing that times out or exits non-zero hands live app and IDE runners to `rm -f -v`: `sandbox/cli-container-reaper.ts` ~:85-87 and ~:142 protect app and IDE runners only by their own label listings, which return an empty list on failure, and the row-level exclusion covers DDEV only. So the `label=haive.task.id` listing at worker boot or shutdown can kill a live app runtime or a user's editor session. PRE-EXISTING, consequential (needs a Docker listing to fail).
+4. A failed or timed-out `docker ps` gives runtime admission an empty runner map, so that evaluation sees no live runners and no surcharges and can admit more than RAM holds (`sandbox/runtime-admission.ts` ~:114, ~:180). PRE-EXISTING, minor.
+5. Removal counts overstate: the reaper counts a runner as reaped when `docker rm` failed (`runtime-runner-reaper.ts` ~:403-404); `killTaskAppRunners` returns 0 with no log on a failed listing and `ids.length` after a failed `docker rm` (`app-runner.ts` ~:767-773, so `app_runners.destroyed` names a survivor); `killSandboxContainersByTaskLabel` returns its id count whatever `remove()` did. PRE-EXISTING, minor.
 
 ### T1005 · FNF[runner-name-collisions] · Other short names two tasks can share, found while shipping T998 (+9)
 
