@@ -12,15 +12,17 @@ import type {
 } from './types.js';
 import { deliverPrompt } from './prompt-delivery.js';
 
-/** grok loads project skills and project instructions only in a TRUSTED folder, and a headless
- *  run is never trusted: MEASURED on 1.0.34, every grok run listed 0 repo skills and no AGENTS.md.
- *  Turning the gate off (worktrees included; a `--trust` grant would persist into the auth volume
- *  and skip a nested checkout) also ungates the repo's Claude-compat hooks, which stay off: Haive
- *  keeps rtk's `.claude/settings.json` hook off grok on purpose (see _rtk-templates.ts). The gate
- *  exists from 1.0.25; both variables are honoured on every build that can run (0.2.116+). */
+/**
+ * A headless run in an untrusted folder saw no repository skills or AGENTS.md on Grok 1.0.34.
+ * Disabling the folder-trust gate also admits repository MCP servers, hooks and plugins.
+ * The dispatch masks keep those sources inert. The compatibility switches add a second layer
+ * and keep the Claude RTK hook off Grok (see _rtk-templates.ts).
+ */
 const GROK_PROJECT_CONTEXT_ENV: Readonly<Record<string, string>> = {
   GROK_FOLDER_TRUST: '0',
   GROK_CLAUDE_HOOKS_ENABLED: '0',
+  GROK_CURSOR_MCPS_ENABLED: '0',
+  GROK_CURSOR_HOOKS_ENABLED: '0',
 };
 
 /** grok lists its own 23 bundled skills (9,008 chars, one of them steering apps toward xAI) beside
