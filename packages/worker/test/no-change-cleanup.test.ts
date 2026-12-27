@@ -120,6 +120,27 @@ describe('no-change cleanup with real Git', () => {
       throwIfCancelled: () => undefined,
     } as unknown as StepContext;
   });
+  it.each(['before staging', 'after staging', 'without a tree or journal'])(
+    'blocks no-change cleanup for an unnamed restore %s',
+    async (when) => {
+      if (when === 'without a tree or journal') rmSync(tree, { recursive: true });
+      else mkdirSync(join(tree, '.ddev/db_snapshots'), { recursive: true });
+      const latest = vi.spyOn(ctx.db.query.taskEvents, 'findFirst');
+      if (when === 'after staging') latest.mockResolvedValueOnce(undefined);
+      latest.mockResolvedValue({ id: 'owed', payload: { snapshot: null } } as never);
+
+      await expect(run()).rejects.toThrow(
+        /database restore is owed.*Choose Restore.*Keep the live database/,
+      );
+      expect(git(root, 'branch', '--list', 'task')).toContain('task');
+      if (when === 'before staging') expect(existsSync(tree)).toBe(true);
+      if (when === 'after staging') {
+        const journal = events[0]!.payload as { id: string };
+        expect(existsSync(join(root, '.haive/no-change-cleanup', journal.id, 'a'))).toBe(true);
+      }
+    },
+  );
+
   it('rechecks after staging and before the first unlink', async () => {
     vi.spyOn(ctx.db.query.taskEvents, 'findFirst')
       .mockResolvedValueOnce(undefined)

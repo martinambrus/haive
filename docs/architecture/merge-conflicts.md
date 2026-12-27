@@ -548,7 +548,7 @@ that could ask.
 A named DDEV restore protects the entire worktree, including ignored
 `.ddev/db_snapshots/` files. An unnamed restore can follow a failed listing. A speculative
 probe can refer to a legacy snapshot. For either, a bounded, anchored listing that finds
-no task backup allows cleanup unless step 12 or PR finalization would end the task
+no task backup allows cleanup unless workflow cleanup, no-change cleanup or PR finalization would end the task
 that owes the restore. An unreadable directory keeps the tree.
 Workflow cleanup, PR finalization, orphan removal during setup and task worktree removal
 read the latest restore event immediately before removal. No-change cleanup checks before
