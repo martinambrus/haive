@@ -219,7 +219,7 @@ async function refreshGrokVolume(
   runner: DockerRunner,
   assertHeld: () => Promise<void>,
 ): Promise<void> {
-  const raw = await readVolumeFile(vol, GROK_CREDENTIAL_FILE.relPath, runner);
+  const raw = await readVolumeFile(vol, GROK_CREDENTIAL_FILE.relPath, runner, { provider: 'grok' });
   if (!raw) return; // not signed in, or grok already deleted the file
   const cred = parseGrokAuthFile(raw);
   if (!cred) return;

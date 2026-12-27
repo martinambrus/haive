@@ -133,6 +133,12 @@ afterEach(() => {
 });
 
 describe('Grok refresh suppression and retry', () => {
+  it('T994.57 identifies Grok on the best-effort login read', async () => {
+    const { db } = refreshFixture();
+    vi.mocked(readVolumeFile).mockResolvedValueOnce(null);
+    await refreshExpiringCliCredentials(db);
+    expect(vi.mocked(readVolumeFile).mock.calls[0]?.[3]).toMatchObject({ provider: 'grok' });
+  });
   it.each([
     [400, 'invalid_grant in proxy prose'],
     [503, '{"error":"invalid_grant"}'],

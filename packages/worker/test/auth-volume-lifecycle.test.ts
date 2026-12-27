@@ -786,6 +786,7 @@ it.each(
         f.taskVol,
         location === 'shared' ? '.haive-cred/auth.json' : 'auth.json',
         f.runner,
+        { provider: 'codex' },
       ),
     ).toBeNull();
     expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({

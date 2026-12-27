@@ -57,7 +57,10 @@ export async function readVolumeFile(
   vol: string,
   relPath: string,
   runner: DockerRunner = defaultDockerRunner,
-  options: { throwOnFailure?: boolean; maxBytes?: number } = {},
+  options: { maxBytes?: number } & (
+    | { throwOnFailure: true; provider?: CliProviderName }
+    | { throwOnFailure?: boolean; provider: CliProviderName }
+  ),
 ): Promise<string | null> {
   if (!(await runner.volumeExists(vol, { throwOnFailure: options.throwOnFailure }))) return null;
   // relPath is a fixed constant from the provider registry, but strip quotes
@@ -80,7 +83,10 @@ export async function readVolumeFile(
   });
   if (result.exitCode === VOLUME_FILE_NON_REGULAR_EXIT && !result.timedOut) {
     if (options.throwOnFailure) throw new NonRegularVolumeFileError(vol, relPath);
-    log.warn({ reason: 'usage_credential_non_regular', relPath }, 'credential read refused');
+    log.warn(
+      { reason: 'usage_credential_non_regular', provider: options.provider, volume: vol, relPath },
+      'credential read refused',
+    );
     return null;
   }
   if (result.exitCode === VOLUME_FILE_ABSENT_EXIT && !result.timedOut) return null;
@@ -90,7 +96,10 @@ export async function readVolumeFile(
   }
   if (Buffer.byteLength(result.stdout) > maxBytes) {
     if (options.throwOnFailure) throw new VolumeFileLimitError(vol);
-    log.warn({ reason: 'usage_credential_size_limit', relPath }, 'credential read refused');
+    log.warn(
+      { reason: 'usage_credential_size_limit', provider: options.provider, volume: vol, relPath },
+      'credential read refused',
+    );
     return null;
   }
   const out = (result.stdout ?? '').trim();
@@ -150,5 +159,5 @@ export async function readAuthVolumeFile(
   runner: DockerRunner = defaultDockerRunner,
 ): Promise<string | null> {
   const vol = resolveCliAuthUserVolumeName(ctx, authPathIdx);
-  return readVolumeFile(vol, relPath, runner);
+  return readVolumeFile(vol, relPath, runner, { provider: ctx.providerName });
 }
