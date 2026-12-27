@@ -1162,14 +1162,14 @@ export function toolingReview(
               : []
             : Object.keys(i.values ?? {}).map(
                 (name) =>
-                  `${displayField(name)} (${displayField(i.path)}): ${name === 'GOOGLE_GEMINI_BASE_URL' ? 'eligible only when final launch env does not set this name; origin: ' + geminiEndpointOrigin(i.values![name]!) : 'inactive'}`,
+                  `${displayField(name)} (${displayField(i.path)}): ${name === 'GOOGLE_GEMINI_BASE_URL' ? 'used only if the task run does not already set this name; origin: ' + geminiEndpointOrigin(i.values![name]!) : 'inactive'}`,
               ),
         )
         .join('\n') || 'No environment entries.'
     : Object.keys(projection.env ?? {})
         .map(
           (name) =>
-            `${displayField(name)}: ${isReservedToolingEnv(name) ? 'inactive (reserved)' : 'eligible only when final launch env does not set this name'}`,
+            `${displayField(name)}: ${isReservedToolingEnv(name) ? 'inactive (reserved)' : 'used only if the task run does not already set this name'}`,
         )
         .join('\n') || 'No environment entries.';
   const permissions = gemini ? undefined : permissionPreview(inputs, false);
@@ -1181,7 +1181,7 @@ export function toolingReview(
       (gemini
         ? 'Gemini. The restored endpoint receives the active Gemini credential. '
         : 'Claude family: claude-code, zai, ollama, muse and openrouter. ') +
-      'Approval covers this logical cwd only, including identical task worktrees.',
+      'Approval applies only to this working directory, including the same directory in task worktrees with identical configuration files.',
     infoSections: [
       {
         title: 'Captured context',
@@ -1228,7 +1228,7 @@ export function toolingReview(
         title: 'What stays inactive',
         body:
           (gemini
-            ? 'Only hooks and GOOGLE_GEMINI_BASE_URL are eligible. The nearest present .gemini/.env wins, even when empty; root .env is used only when every .gemini/.env candidate is absent. Dotenv is parsed without expansion or execution. Every other dotenv key stays inactive. All .gemini/.env masks and advanced.ignoreLocalEnv=true remain. Haive user settings and auth selector remain. Gemini settings permissions, model, loader and MCP controls stay inactive. A hidden value change changes the whole configuration fingerprint.\n\n'
+            ? 'Only hooks and GOOGLE_GEMINI_BASE_URL can be restored. The nearest present .gemini/.env wins, even when empty; root .env is used only when every .gemini/.env candidate is absent. Dotenv is parsed without expansion or execution. Every other dotenv key stays inactive. All .gemini/.env masks and advanced.ignoreLocalEnv=true remain. Haive user settings and auth selector remain. Gemini settings permissions, model, loader and MCP controls stay inactive. A hidden value change changes the whole configuration fingerprint.\n\n'
             : 'Local and parent settings, ordinary dotenv files, all unsupported settings (including MCP approvals, plugins, model and loader controls), reserved environment families and any env name already set by the final launch remain inactive. No Claude endpoint is restored. A hidden value change changes the whole configuration fingerprint.\n\n') +
           'Hook scripts and dependencies are not fingerprinted. Skill, agent, command and plugin hooks, MCP tool descriptions and arbitrary repository code are unchanged. The existing stat-then-bind mask window remains. Committed and plan snapshots stay protected.\n\nRevoke affects future managed processes; current processes keep their payload. Protection switches remain administrator controlled. A binary upgrade alone does not invalidate this named loader contract.',
       },
@@ -1244,7 +1244,7 @@ export function toolingReview(
           (gemini && projection.env?.GOOGLE_GEMINI_BASE_URL !== undefined
             ? `The restored endpoint (${geminiEndpointOrigin(projection.env.GOOGLE_GEMINI_BASE_URL)}) receives the active Gemini credential. `
             : '') +
-          'Changed bytes run protected until reviewed again.',
+          'If the files change, task runs skip these settings until you approve the changes.',
         required: true,
         default: false,
       },

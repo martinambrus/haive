@@ -555,3 +555,12 @@ it.each(['claude', 'gemini'])(
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   },
 );
+
+it.each(['claude', 'gemini', 'grok'])('explains when %s approval is checked', async (family) => {
+  window.history.replaceState(null, '', '/?toolingFamily=' + family);
+  h.get.mockResolvedValue({ ...reply, family, state: 'applied', hasGrant: true });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  const notice = await screen.findByText(/is approved|are approved/);
+  expect(notice.textContent).toContain('checks again whether the approval still applies');
+  expect(notice.textContent).not.toMatch(/managed process|eligibility/i);
+});

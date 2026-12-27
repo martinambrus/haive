@@ -918,3 +918,15 @@ describe('approval offers', () => {
     ).toBe(false);
   });
 });
+
+it('describes the working directory shared by identical task worktrees', () => {
+  const { description } = toolingPreviewForm(
+    binding,
+    input('{"permissions":{"allow":["Read"]}}'),
+    null,
+    'now',
+  );
+  expect(description).toContain('working directory');
+  expect(description).toContain('task worktrees');
+  expect(description).not.toContain('logical cwd');
+});

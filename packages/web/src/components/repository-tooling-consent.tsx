@@ -45,6 +45,8 @@ function linkedFamily(link: URLSearchParams) {
   const parsed = decisionFamilySchema.safeParse(link.get('toolingFamily') ?? 'claude');
   return parsed.success ? parsed.data : null;
 }
+const approvalCheck =
+  'Each time a task starts a CLI, Haive checks again whether the approval still applies. The files must match the approved versions exactly.';
 function notice(p: Preview, scope = 'root') {
   const name = familyNames[p.family];
   if (p.state === 'unprotected')
@@ -57,21 +59,21 @@ function notice(p: Preview, scope = 'root') {
   if (p.family === 'grok') {
     switch (p.state) {
       case 'applied':
-        return `The current ${scope} Grok hook declarations are approved. Each managed process checks eligibility again. Approval does not prove that a command ran.`;
+        return `The current ${scope} Grok hook declarations are approved. ${approvalCheck} Approval does not prove that a command ran.`;
       case 'changed':
         return `The ${scope} Grok hook declarations changed. The previous approval does not cover these files.`;
       case 'unavailable':
-        return `The ${scope} Grok hook files are unavailable for review. Managed calls remain protected.`;
+        return `The ${scope} Grok hook files are unavailable for review. Task runs remain protected.`;
       case 'unsupported':
-        return `The ${scope} Grok hook files contain unsupported declarations. Managed calls remain protected.`;
+        return `The ${scope} Grok hook files contain unsupported declarations. Task runs remain protected.`;
       default:
         return `There is no approval for the current ${scope} Grok command hooks.`;
     }
   }
   return p.state === 'applied'
-    ? `The current ${scope} ${name} tooling configuration is approved. Every managed process checks its bytes again.`
+    ? `The current ${scope} ${name} tooling configuration is approved. ${approvalCheck}`
     : p.state === 'unavailable'
-      ? 'The current root configuration cannot be reviewed completely. Managed calls remain protected.'
+      ? 'The current root configuration cannot be reviewed completely. Task runs remain protected.'
       : `Repository ${name} tooling is inactive for the current root configuration. Review it to enable the supported subset.`;
 }
 function rootNotice(p: Preview) {

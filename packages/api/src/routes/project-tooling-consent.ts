@@ -194,7 +194,7 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
       ...approval(currentRepo).details,
       state: enabled ? 'unavailable' : 'unprotected',
       reason: enabled
-        ? 'Configuration cannot be completely reviewed now. Managed calls remain protected.'
+        ? 'Configuration cannot be completely reviewed now. Task runs remain protected.'
         : 'The administrator has disabled protection; native configuration loading remains active.',
       previewToken: null,
     });
