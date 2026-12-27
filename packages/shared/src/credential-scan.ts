@@ -25,7 +25,7 @@ const TOKEN_USERINFO = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/([A-Za-z0-9_~.-]{2
 // A credential-named query parameter, which the scheme-as-key assignment match would swallow.
 const QUERY_PARAM = /[?&]([\w-]+)=([^\s&#'"<>]+)/g;
 // A credential-named long flag followed by its value as the next argument.
-const FLAG_VALUE = /(?<![\w-])--([\w-]+)[ \t]+["']?([^\s"'-][^\s"']*)/g;
+const FLAG_VALUE = /(?<![\w-])--([\w-]+)[ \t\r]+["']?([^\s"'-][^\s"']*)/g;
 const FLAG_NAME_END =
   /(?:^|[_-])(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)$/i;
 // UPPER_SNAKE=value prefixing a command, at line start or after a separator.

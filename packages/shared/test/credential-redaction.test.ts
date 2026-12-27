@@ -767,6 +767,11 @@ describe('common secret shapes beyond key=value', () => {
       (v: string) => `run --token ${v} --verbose`,
       'credential assignment',
     ],
+    [
+      'flag separated from its value by a lone carriage return',
+      (v: string) => ['run ', FLAG, 'token', '\r', v].join(''),
+      'credential assignment',
+    ],
     ['api-key flag', (v: string) => `tool --api-key ${v}`, 'credential assignment'],
     ['env prefix', (v: string) => `GITHUB_TOKEN=${v} gh api /user`, 'credential assignment'],
     [
