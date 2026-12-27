@@ -112,7 +112,7 @@ A successful restore can remove its own verified backup earlier.
 
 **Keep the live database** also leaves the original backup in place. Rotation and cold recovery use only
 the new snapshot names. Failed tasks keep both sets. At task end, confirmed runner
-removal permits pruning all access slots. Import and migration backups go with their
+removal permits pruning all access slots except the newest one for the latest committed Keep. Import and migration backups go with their
 worktree when it is removed.
 
 A snapshot is retained only while it is the current project snapshot, a source pinned by a task

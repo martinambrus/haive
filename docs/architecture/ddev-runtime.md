@@ -59,10 +59,10 @@ the new snapshot successfully, then prune
 the superseded backup. Legacy timestamped access snapshots are pruned too. After **Keep the
 live database**, rotation uses only the new pair of slots. Earlier backups stay in place.
 Within each pair, mode changes retain one backup, with at most two during replacement.
-A completed or cancelled task deletes all its access snapshots, including provisional
-ones, once Docker confirms its runners are removed
+A completed or cancelled task retains the newest access slot of the latest committed Keep.
+It deletes all other access snapshots, including provisional ones, once Docker confirms its runners are removed
 (`pruneTaskAccessSnapshots`); a failed listing or removal keeps them. A failed task keeps them for
-recovery. An app reopened on an ended task restores an import or migration snapshot
+recovery. An app reopened on an ended task restores the newest retained access, import or migration snapshot
 from the current set if available, or starts empty. An ensure for an ended task writes
 no snapshot and leaves as it is a
 runner it would have replaced. Port inspection failures fail reconciliation; they never
