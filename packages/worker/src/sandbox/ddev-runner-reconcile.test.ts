@@ -168,7 +168,8 @@ import {
   ddevAccessUrls,
   ddevHoldsUnrestoredWork,
   ddevSafeRename,
-  waitForDdevLifecycleLock,
+  ddevRegisteredProjectName,
+  DDEV_REGISTRY_READ_SCRIPT,
   withDdevBackupOverride,
   ensureDdevStarted,
   retireDdevRunner,
@@ -1781,24 +1782,61 @@ it('logs only identifiers and exit code when Traefik cleanup fails', async () =>
   expect(h.owed).toBeUndefined();
 });
 
-it('waits for the lifecycle lock with a bounded runner wait and a longer host deadline', async () => {
+it('reads the registry inside the lifecycle lock with separate wait and read budgets', async () => {
   const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
-  await expect(waitForDdevLifecycleLock(handle)).resolves.toBe(true);
+  const signal = new AbortController().signal;
+  await expect(ddevRegisteredProjectName(handle, { warn }, signal)).resolves.toBeNull();
   const [, args, options] = h.exec.mock.calls.at(-1)!;
-  expect(args.join(' ')).toContain(
-    'flock --timeout 900 --conflict-exit-code 75 /tmp/haive-ddev-lifecycle.lock true',
+  expect(runnerCommands()).toHaveLength(1);
+  expect(args.at(-1)).toContain(
+    'flock --exclusive --conflict-exit-code 75 --timeout 900 /tmp/haive-ddev-lifecycle.lock ' +
+      `timeout --kill-after=10s 15s bash -c '${DDEV_REGISTRY_READ_SCRIPT}'`,
   );
-  expect(options.timeout).toBeGreaterThan(900_000);
+  expect(options.timeout).toBe(930_000);
+  expect(options.signal).toBe(signal);
 });
 
-it.each([75, 1])('cannot confirm a free lifecycle lock on wait exit %i', async (code) => {
+it('aborts a cancelled registry read before looking up the runner', async () => {
+  const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
+  const signal = AbortSignal.abort();
+  await expect(ddevRegisteredProjectName(handle, { warn }, signal)).rejects.toBe(signal.reason);
+  expect(h.exec).not.toHaveBeenCalled();
+});
+
+it.each(['succeeds', 'fails'])(
+  'preserves cancellation when the registry exec %s',
+  async (result) => {
+    const handle = {
+      taskId: task,
+      container: ddevRunnerName(task),
+      projectDir: '/repos/user/repo',
+    };
+    const stop = new AbortController();
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('project_list.yaml')) {
+        stop.abort();
+        if (result === 'fails') throw Object.assign(new Error('failed'), { code: 1 });
+      }
+      return docker(bin, args);
+    });
+    const read = ddevRegisteredProjectName(handle, { warn }, stop.signal);
+    await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+  },
+);
+
+it('refuses a busy registry read even when the unlocked registry would show the old name', async () => {
   const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {
-    if (args.includes('flock')) throw Object.assign(new Error('failed'), { code });
+    const command = args.at(-1) ?? '';
+    if (command.includes('project_list.yaml')) {
+      if (command.includes('flock')) throw Object.assign(new Error('busy'), { code: 75 });
+      return { stdout: 'before:\n    approot: /repos/user/repo\n', stderr: '' };
+    }
     return docker(bin, args);
   });
-  await expect(waitForDdevLifecycleLock(handle)).resolves.toBe(false);
+  await expect(ddevRegisteredProjectName(handle)).resolves.toBeUndefined();
 });
 
 it.each([
@@ -1807,6 +1845,7 @@ it.each([
   ['runner KILL', { code: 137 }, 'interrupted'],
   ['lock conflict', { code: 75 }, 'lifecycle lock'],
   ['unreadable', { code: 7 }, 'could not verify'],
+  ['busy registry after client exit', { code: 1 }, 'lifecycle lock'],
   ['killed', { code: null, signal: 'SIGKILL' }, 'interrupted'],
   ['killed with exit code', { code: 7, killed: true }, 'interrupted'],
   ['timed out', { killed: true, signal: 'SIGTERM', code: null }, 'timed out'],
@@ -1821,6 +1860,9 @@ it.each([
       const command = args.at(-1) ?? '';
       if (command.includes('ddev stop --unlist')) throw Object.assign(new Error('failed'), failure);
       if (command.includes('project_list.yaml')) {
+        // A transport failure can leave the nested stop running with the old name still visible.
+        if (state === 'busy registry after client exit' && command.includes('flock'))
+          throw Object.assign(new Error('busy'), { code: 75 });
         if (state === 'unreadable') throw Object.assign(new Error('failed'), { code: 1 });
         if (state === 'killed after unlisting') return { stdout: '', stderr: '' };
         return { stdout: 'before:\n    approot: /repos/user/repo\n', stderr: '' };
@@ -1843,6 +1885,12 @@ it.each([
     const backup = `Snapshot "${renameDump}" was kept in .ddev/db_snapshots/`;
     if (state === 'registered') {
       expect(result.output).toContain(`${backup}. Retry the rename.`);
+    } else if (state === 'busy registry after client exit') {
+      expect(ran('project_list.yaml')).toBe(true);
+      expect(result.output).toContain(
+        `${backup} and is still owed to the new name. Retry the step`,
+      );
+      expect(result.output).not.toMatch(/still registered|Discard/);
     } else {
       expect(result.output).toContain(
         `${backup} and is still owed to the new name. Retry the step and follow the choices it names. ` +

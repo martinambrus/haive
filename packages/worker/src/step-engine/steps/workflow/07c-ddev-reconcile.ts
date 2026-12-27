@@ -27,7 +27,6 @@ import {
   ddevMigrateDatabase,
   ddevExec,
   describedProjectName,
-  waitForDdevLifecycleLock,
   ddevRegisteredProjectName,
   ddevSafeRename,
   DDEV_TEMPORARY_OVERRIDES,
@@ -71,14 +70,25 @@ const RESTORE_PREFIX = 'Database restore incomplete. ';
 async function checkRestoreBeforeReconcile(
   ctx: StepContext,
   handle: DdevRunnerHandle,
-  registeredName?: string,
+  // A failed or busy read leaves the name unknown. After ensure, null means no conflict remains.
+  registeredName?: string | null,
 ): Promise<void> {
   // Retry can find the new name already registered even when ensure could
   // not restore its database. A restart would hide that failure.
   const pending = await pendingDatabaseRestore(ctx.db, ctx.taskId);
   const owed = pending?.probeOnly ? null : pending?.snapshot;
+  const rename = isRenameBackup(ctx.taskId, owed ?? null);
+  if (pending && rename && registeredName === undefined)
+    throw new Error(
+      'A database restore is still owed. ' +
+        `Check .ddev/db_snapshots/ for snapshot "${owed}". ` +
+        (pending.detachedVolume
+          ? `The pre-rename database is on Docker volume ${pending.detachedVolume}. `
+          : '') +
+        'DDEV registration is unknown. Retry the step before considering Rebuild DDEV.',
+    );
   const omitted = pending && (await explicitlyOmitsDatabase(handle));
-  if (pending && (isRenameBackup(ctx.taskId, owed ?? null) || !omitted))
+  if (pending && (rename || !omitted))
     throw new Error(
       'A database restore is still owed. ' +
         (registeredName
@@ -555,11 +565,18 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     const handle = await ensureDdevWithProgress(ctx, repoSubpath, {
       beforeProjectStart: async (existing, onLine, onPhase) => {
         ctx.throwIfCancelled();
-        if (!(await waitForDdevLifecycleLock(existing, ctx.signal))) {
+        let registeredName;
+        try {
+          registeredName = await ddevRegisteredProjectName(existing, ctx.logger, ctx.signal);
+        } catch (err) {
+          ctx.throwIfCancelled();
+          await checkRestoreBeforeReconcile(ctx, existing);
+          throw err;
+        }
+        if (registeredName === undefined) {
           await checkRestoreBeforeReconcile(ctx, existing);
           throw new Error('Could not confirm the DDEV lifecycle lock was free. Retry the step.');
         }
-        const registeredName = await ddevRegisteredProjectName(existing, ctx.logger);
         if (!registeredName) return false;
         // A config.*.yaml override can preserve the registration or change it on its own.
         const described = await ddevExec(existing, 'describe -j', { timeoutMs: 30_000 });
@@ -617,7 +634,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         throw new DdevSnapshotRestoreError(RESTORE_PREFIX + safeErrorMessage(err), err.code);
       throw err;
     });
-    await checkRestoreBeforeReconcile(ctx, handle);
+    await checkRestoreBeforeReconcile(ctx, handle, null);
     if (rename) return rename;
 
     // --- DB migration path (MySQL/MariaDB version change) ---
