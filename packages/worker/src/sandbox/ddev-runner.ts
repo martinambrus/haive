@@ -3349,7 +3349,7 @@ async function ensureDdevStartedInner(
   scope.throwIfAborted();
 
   // Recovery can boot or restore a runner without another guarded removal.
-  if (recovery !== 'reuse' || opts.beforeProjectStart) beginRunnerReplacement(taskId);
+  if (recovery !== 'reuse') beginRunnerReplacement(taskId);
   // Only a surviving runner has a registration to reconcile. The new name
   // describes as stopped even while the old project's database is live.
   if (recovery !== 'cold-boot' && opts.beforeProjectStart) {
