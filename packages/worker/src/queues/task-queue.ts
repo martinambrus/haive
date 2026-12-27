@@ -169,6 +169,7 @@ import { killCliSandboxesForTask, listCliSandboxesForTask } from '../sandbox/san
 import { supersedeTaskRuns } from '../sandbox/cli-sandbox-fence.js';
 import { killTaskAppRunners } from '../sandbox/app-runner.js';
 import { killTaskIdeContainers, killRepoIdeRunner } from '../sandbox/ide-runner.js';
+import { cleanupAbsentRunner } from '../sandbox/runtime-runner-removal.js';
 import { ownsTaskRunner } from '../sandbox/runtime-runner-ownership.js';
 import { RunnerProbeError } from '../sandbox/runner-probe.js';
 import {
@@ -1698,7 +1699,7 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
       '--filter',
       `label=haive.task.id=${taskId}`,
       '--format',
-      `{{.ID}}\t{{.Label "${INSTALL_LABEL}"}}\t{{.Label "haive.ddev"}}\t{{.Label "${APP_RUNNER_LABEL}"}}\t{{.Label "${IDE_RUNNER_LABEL}"}}`,
+      `{{.ID}}\t{{.Label "${INSTALL_LABEL}"}}\t{{.Label "haive.ddev"}}\t{{.Label "${APP_RUNNER_LABEL}"}}\t{{.Label "${IDE_RUNNER_LABEL}"}}\t{{.Names}}`,
     ]);
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
@@ -1719,18 +1720,24 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
   });
   const ids: string[] = [];
   const ddevIds: string[] = [];
+  const runtimeNames: string[] = [];
   for (const line of list.split('\n')) {
-    const [id, install, ddev, app, ide] = line.split('\t');
+    const [id, install, ddev, app, ide, name] = line.split('\t');
     if (!id) continue;
     // The task label is daemon-global. Runners need DB proof for a legacy container;
     // CLI sandboxes retain the default install's existing unlabeled compatibility rule.
     const owned =
       ddev || app || ide ? await ownsTaskRunner(id, install, taskId) : ownsLabelValue(install);
-    if (owned) (ddev ? ddevIds : ids).push(id);
+    if (!owned) continue;
+    (ddev ? ddevIds : ids).push(id);
+    if ((ddev || app) && name) runtimeNames.push(name);
   }
   // Cancel discards DDEV. Include its anonymous store here because dedicated cleanup
   // can only remove volumes for containers that survived this first pass.
   await Promise.all([remove(ids, false), remove(ddevIds, true)]);
+  // The dedicated task-end sweeps may now find nothing. Check each name independently
+  // because a batch can succeed only in part, or a successor can already own the name.
+  await Promise.all(runtimeNames.map((name) => cleanupAbsentRunner(name)));
   return ids.length + ddevIds.length;
 
   async function remove(targets: string[], volumes: boolean): Promise<void> {

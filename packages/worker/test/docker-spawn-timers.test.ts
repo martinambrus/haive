@@ -9,8 +9,16 @@ interface Run {
   hang?: boolean;
 }
 
-const h = vi.hoisted(() => ({ spawn: vi.fn(), findTask: vi.fn() }));
+const h = vi.hoisted(() => ({ spawn: vi.fn(), findTask: vi.fn(), down: vi.fn(), probe: vi.fn() }));
 
+vi.mock('../src/sandbox/runtime-admission.js', async (original) => ({
+  ...(await original<typeof import('../src/sandbox/runtime-admission.js')>()),
+  markBrowserDesktopDown: h.down,
+}));
+vi.mock('../src/sandbox/runner-probe.js', async (original) => ({
+  ...(await original<typeof import('../src/sandbox/runner-probe.js')>()),
+  probeRunner: h.probe,
+}));
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
   spawn: h.spawn,
@@ -41,6 +49,8 @@ beforeEach(() => {
   script = null;
   children = [];
   h.spawn.mockReset();
+  h.down.mockClear();
+  h.probe.mockReset().mockResolvedValue({ state: 'absent' });
   h.spawn.mockImplementation((cmd: string, args: string[]) => {
     if (!script || cmd !== 'docker') throw new Error(`unscripted spawn: ${cmd}`);
     const run = script(args);
@@ -142,6 +152,7 @@ describe.each(['haive', 'rio'])('cancel container ownership for install %s', (in
           .map(({ id, labels }) =>
             format
               .replaceAll('{{.ID}}', id)
+              .replaceAll('{{.Names}}', `${install}-${id}`)
               .replace(/\{\{\.Label "([^"]+)"\}\}/g, (_, key: string) => labels[key] ?? ''),
           )
           .join('\n'),
@@ -149,6 +160,30 @@ describe.each(['haive', 'rio'])('cancel container ownership for install %s', (in
     };
   };
   beforeEach(() => vi.stubEnv('HAIVE_INSTALL_ID', install));
+
+  it('clears both owned browser surcharges in the first cancel sweep', async () => {
+    list([
+      fixture('ddev', 'haive.ddev', install),
+      fixture('app', APP_RUNNER_LABEL, install),
+      fixture('foreign', APP_RUNNER_LABEL, 'elsewhere'),
+      fixture('editor', IDE_RUNNER_LABEL, install),
+      fixture('cli', 'sandbox', install),
+    ]);
+    await expect(killSandboxContainersByTaskLabel(TASK)).resolves.toBe(4);
+    expect(h.down).toHaveBeenCalledTimes(2);
+    expect(h.down).toHaveBeenCalledWith(`${install}-ddev`);
+    expect(h.down).toHaveBeenCalledWith(`${install}-app`);
+    await expectNoTimerLeft();
+  });
+
+  it('keeps the charge of a live successor and an unconfirmed removal on cancel', async () => {
+    list([fixture('ddev', 'haive.ddev', install), fixture('app', APP_RUNNER_LABEL, install)]);
+    h.probe
+      .mockResolvedValueOnce({ state: 'present', running: true })
+      .mockResolvedValueOnce({ state: 'unknown' });
+    await expect(killSandboxContainersByTaskLabel(TASK)).resolves.toBe(2);
+    expect(h.down).not.toHaveBeenCalled();
+  });
 
   it('removes only the owned DDEV runner and its volume on cancellation', async () => {
     list([
