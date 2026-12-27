@@ -514,3 +514,29 @@ it('uses the first Escape for a maximized section and the next for the review', 
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(screen.queryByRole('button', { name: 'Close review' })).toBeNull();
 });
+
+it.each([true, false])(
+  'refreshes the card and retains a failed decision (closed early: %s)',
+  async (early) => {
+    const post = Promise.withResolvers<never>();
+    h.get
+      .mockResolvedValueOnce(reply)
+      .mockResolvedValueOnce(reply)
+      .mockResolvedValue({ ...reply, hasGrant: true, state: 'applied' });
+    h.post.mockReturnValue(post.promise);
+    const { container } = render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    fireEvent.click(await screen.findByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    const close = screen.getByRole('button', { name: 'Close review' });
+    if (early) fireEvent.click(close);
+    await act(async () => post.reject(new Error('Approval changed')));
+    expect(h.get).toHaveBeenCalledTimes(3);
+    expect(within(container).getByRole('button', { name: 'Revoke root approval' })).toBeTruthy();
+    if (!early) {
+      expect(screen.getByRole('button', { name: 'Review again' })).toBeTruthy();
+      fireEvent.click(close);
+    }
+    expect(within(container).getByText('Approval changed')).toBeTruthy();
+  },
+);

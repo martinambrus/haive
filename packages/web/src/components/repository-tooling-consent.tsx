@@ -91,6 +91,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
   }, [repositoryId]);
   const [root, setRoot] = useState<Preview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [decisionError, setDecisionError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [context, setContext] = useState('root');
@@ -122,6 +123,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     setReview(null);
     setError(null);
     setSuccess(null);
+    setDecisionError(null);
     request.current = null;
     // A task context link names one family's event; the server refuses it for the others.
     const link = new URLSearchParams(window.location.search);
@@ -144,6 +146,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     const id = {};
     request.current = id;
     setSuccess(null);
+    setDecisionError(null);
     setReview({ request: id, locator });
     try {
       const preview = await api.get<Preview>(
@@ -172,6 +175,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     )
       return;
     setSuccess(null);
+    setDecisionError(null);
     if (r) setReview({ ...r, busy: true, error: undefined });
     try {
       await api.post(
@@ -202,12 +206,10 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     } catch (e) {
       if (activeRepository.current !== `${base}:${family}`) return;
       const message = e instanceof Error ? e.message : 'Configuration changed; review again.';
+      setDecisionError(message);
       if (r && request.current === r.request)
         setReview({ ...r, busy: false, stale: true, reveal: undefined, error: message });
-      else if (!r) {
-        await refresh();
-        if (activeRepository.current === `${base}:${family}`) setError(message);
-      }
+      await refresh();
     }
   }
   async function reveal(r: Review) {
@@ -255,6 +257,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         </div>
       )}
       <FormError message={error} />
+      {!review && <FormError message={decisionError} />}
       <div className="mt-3 flex flex-wrap gap-2">
         <Button disabled={!root} onClick={() => void open('root')}>
           Review
