@@ -9,8 +9,9 @@ import {
   toolingFingerprint,
   sameFingerprint,
   projectToolingConsentSchema,
-  CLAUDE_LOADER_CONTRACT,
-  GEMINI_LOADER_CONTRACT,
+  TOOLING_CONTRACTS,
+  decisionFamilySchema,
+  type DecisionFamily as Family,
   logicalCwdSchema,
   issueToolingPreview,
   verifyToolingPreview,
@@ -37,14 +38,15 @@ const noStore: MiddlewareHandler<AppEnv> = async (c, next) => {
 };
 const changed = () =>
   new HttpError(409, 'Configuration changed; review again.', 'configuration_changed');
-type Family = 'claude' | 'gemini';
 const availableFamily = (family: unknown): Family => {
-  if (family !== 'claude' && family !== 'gemini')
-    throw new HttpError(400, 'Invalid tooling family');
-  return family;
+  const parsed = decisionFamilySchema.safeParse(family);
+  if (!parsed.success) throw new HttpError(400, 'Invalid tooling family');
+  return parsed.data;
 };
-const contract = (family: Family) =>
-  family === 'claude' ? CLAUDE_LOADER_CONTRACT : GEMINI_LOADER_CONTRACT;
+const protection = {
+  claude: CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION,
+  gemini: CONFIG_KEYS.GEMINI_PROJECT_SETTINGS_PROTECTION,
+} as const satisfies Record<Family, string>;
 async function owned(repositoryId: string, ownerId: string) {
   if (!z.uuid().safeParse(repositoryId).success) throw new HttpError(400, 'Invalid repository id');
   const repo = await getDb().query.repositories.findFirst({
@@ -86,7 +88,7 @@ async function context(repositoryId: string, ownerId: string, locator: string, f
     !task ||
     payload?.family !== family ||
     payload.reason === 'snapshot' ||
-    payload.contract !== contract(family) ||
+    payload.contract !== TOOLING_CONTRACTS[family] ||
     !logicalCwdSchema.safeParse(payload.cwdRel).success ||
     typeof treeRel !== 'string' ||
     (treeRel !== '' && !/^\.haive\/worktrees\/[^/\\\0]+$/.test(treeRel))
@@ -110,7 +112,7 @@ async function capture(
     repositoryId,
     family,
     cwdRel: source.cwdRel,
-    loaderContract: contract(family),
+    loaderContract: TOOLING_CONTRACTS[family],
   };
   let inputs;
   try {
@@ -151,7 +153,7 @@ async function checkedPreview(repositoryId: string, ownerId: string, token: stri
     !preview ||
     preview.ownerId !== ownerId ||
     preview.repositoryId !== repositoryId ||
-    preview.loaderContract !== contract(preview.family)
+    preview.loaderContract !== TOOLING_CONTRACTS[preview.family]
   )
     throw changed();
   const captured = await capture(repositoryId, ownerId, preview, preview.family);
@@ -169,12 +171,7 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
   const ownerId = c.get('userId');
   const currentRepo = await owned(repositoryId, ownerId);
   const family = availableFamily(c.req.query('family'));
-  const enabled = await configService.getBoolean(
-    family === 'claude'
-      ? CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION
-      : CONFIG_KEYS.GEMINI_PROJECT_SETTINGS_PROTECTION,
-    true,
-  );
+  const enabled = await configService.getBoolean(protection[family], true);
   const source = await context(repositoryId, ownerId, c.req.query('context') ?? 'root', family);
   let captured: Awaited<ReturnType<typeof capture>>;
   try {
@@ -189,7 +186,7 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
         : 'The administrator has disabled protection; native configuration loading remains active.',
       family,
       cwdRel: source.cwdRel,
-      loaderContract: contract(family),
+      loaderContract: TOOLING_CONTRACTS[family],
       generation: parsed.success ? parsed.data.generation : null,
       hasGrant:
         parsed.success &&
@@ -197,7 +194,7 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
           (g) =>
             g.family === family &&
             g.cwdRel === source.cwdRel &&
-            g.loaderContract === contract(family) &&
+            g.loaderContract === TOOLING_CONTRACTS[family] &&
             g.acceptedBy === ownerId,
         ),
       previewToken: null,
@@ -210,7 +207,7 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
         (g) =>
           g.family === family &&
           g.cwdRel === source.cwdRel &&
-          g.loaderContract === contract(family) &&
+          g.loaderContract === TOOLING_CONTRACTS[family] &&
           g.acceptedBy === ownerId,
       )
     : undefined;
@@ -236,7 +233,7 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
         'The complete supported projection cannot be reviewed within its type or size limits.',
       family,
       cwdRel: source.cwdRel,
-      loaderContract: contract(family),
+      loaderContract: TOOLING_CONTRACTS[family],
       generation,
       previewToken: null,
       hasGrant: Boolean(grant),
@@ -250,7 +247,7 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
     state,
     family,
     cwdRel: source.cwdRel,
-    loaderContract: contract(family),
+    loaderContract: TOOLING_CONTRACTS[family],
     generation,
     hasGrant: Boolean(grant),
     form,

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -26,6 +26,7 @@ import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { configService } from '@haive/shared';
+import { verifyToolingPreview } from '@haive/shared/project-tooling';
 import { projectToolingRoutes } from '../src/routes/project-tooling-consent.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import type { AppEnv } from '../src/context.js';
@@ -482,3 +483,51 @@ it.each([
     expect(h.decide).not.toHaveBeenCalled();
   },
 );
+
+it('reads mixed grants for Claude but refuses Grok review and decisions', async () => {
+  const generation = randomUUID();
+  const grok = { family: 'grok', cwdRel: '.', loaderContract: 'grok-hooks-v1' };
+  const grant = {
+    ...grok,
+    acceptedBy: owner,
+    acceptedAt: new Date().toISOString(),
+    fingerprint: 'a'.repeat(64),
+  };
+  await fake.db
+    .update(schema.repositories)
+    .set({
+      projectToolingConsent: {
+        version: 1,
+        generation,
+        grants: [
+          grant,
+          { ...grant, family: 'gemini', loaderContract: 'gemini-0.73.0-projection-v1' },
+        ],
+      },
+    })
+    .where(eq(schema.repositories.id, repoId));
+  expect(
+    (await app.request('/' + repoId + '/tooling-consent?family=grok&context=root')).status,
+  ).toBe(400);
+  expect((await post({ ...grok, action: 'revoke', expectedGeneration: generation })).status).toBe(
+    400,
+  );
+  const preview = (await (await get()).json()) as any;
+  const key = await configService.getEncryptionKey();
+  const claims = verifyToolingPreview(preview.previewToken, key);
+  expect(claims).toMatchObject({ family: 'claude', generation });
+  // Reproduce the issued token first so a bad signature cannot explain the Grok refusal.
+  const sign = (payload: unknown) => {
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const mac = createHmac('sha256', key)
+      .update('repo-tooling-preview:v1\0' + body)
+      .digest('hex');
+    return body + '.' + mac;
+  };
+  expect(sign(claims)).toBe(preview.previewToken);
+  const previewToken = sign({ ...claims, ...grok });
+  expect(verifyToolingPreview(previewToken, key)).toBeNull();
+  expect((await post({ action: 'approve', acknowledge: true, previewToken })).status).toBe(409);
+  expect(h.decide).not.toHaveBeenCalled();
+  expect(preview).toMatchObject({ family: 'claude', generation, hasGrant: false });
+});

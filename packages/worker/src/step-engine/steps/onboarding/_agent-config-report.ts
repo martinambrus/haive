@@ -7,6 +7,7 @@ import { decodeUtf8Strict, lstatNoFollow, readFileNoFollow } from '@haive/shared
 import {
   captureProjectTooling,
   parseClaudeSettings,
+  parseGrokHooks,
   projectGeminiSettings,
   toolingCode,
   TOOLING_LIMITS,
@@ -30,7 +31,7 @@ type Limits = typeof AGENT_CONFIG_REPORT_LIMITS;
 export const MCP_HOLD_UNAVAILABLE = Symbol('MCP hold unavailable');
 const WITHHELD = '[withheld]';
 const TRUNCATED = ' [preview truncated]';
-const KINDS = ['hooks', 'env', 'permissions', 'mcp', 'rules', 'notParsed'] as const;
+const KINDS = ['hooks', 'grok', 'env', 'permissions', 'mcp', 'rules', 'notParsed'] as const;
 type Kind = (typeof KINDS)[number];
 const REASONS = [
   'malformed',
@@ -77,7 +78,20 @@ function limitsWith(overrides: Partial<Limits>): Limits {
 function object(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
+function pluginPath(path: string): string | undefined {
+  const match = /(?:^|\/)\.grok\/plugins(?:\/[^/]+)?(?=\/|$)/.exec(path);
+  return match ? path.slice(0, match.index + match[0].length) : undefined;
+}
 function candidate(path: string): Kind | 'claude' | 'gemini' | null {
+  // Plugin contents stay path-only even if a nested file resembles another CLI's settings.
+  if (pluginPath(path)) return 'notParsed';
+  if (/(?:^|\/)\.grok\/hooks\/[^/]*\.json$/.test(path)) return 'grok';
+  if (
+    /(?:^|\/)\.grok\/(?:config\.toml|lsp\.json)$/.test(path) ||
+    /(?:^|\/)\.(?:cursor|codex)\/hooks\.json$/.test(path) ||
+    /\/(?:\.mcp\.json|\.cursor\/mcp\.json)$/.test(path)
+  )
+    return 'notParsed';
   const name = posix.basename(path);
   if (
     [
@@ -123,7 +137,11 @@ function boundedJson(bytes: Buffer, limits: Limits): Record<string, unknown> {
   return raw;
 }
 // Which CLI reads a config source; env values are shared across one CLI's sources.
-function cliOf(path: string): 'claude' | 'cursor' | 'gemini' {
+function cliOf(
+  path: string,
+  kind: ReturnType<typeof candidate>,
+): 'claude' | 'cursor' | 'gemini' | 'grok' {
+  if (kind === 'grok') return 'grok';
   if (path === '.cursor/mcp.json') return 'cursor';
   return /(?:^|\/)\.gemini\//.test(path) ? 'gemini' : 'claude';
 }
@@ -652,11 +670,20 @@ export function extractAgentConfigReport(
     claude: new Set<string>(),
     cursor: new Set<string>(),
     gemini: new Set<string>(),
+    grok: new Set<string>(),
   };
-  // Config sources spend the file and entry caps before path-only ones (stable sort).
-  const ordered = [...inputs].sort(
-    (a, b) => Number(pathOnly(candidate(a.path))) - Number(pathOnly(candidate(b.path))),
-  );
+  // Config sources spend both caps first. A vendored plugin must not displace rules files.
+  const ordered: ToolingInput[] = [];
+  const listed: ToolingInput[] = [];
+  const plugins = new Set<string>();
+  for (const input of inputs) {
+    const plugin = pluginPath(input.path);
+    if (plugin) plugins.add(plugin);
+    else if (pathOnly(candidate(input.path))) listed.push(input);
+    else ordered.push(input);
+  }
+  ordered.push(...listed);
+  for (const path of plugins) ordered.push({ path, bytes: null });
   for (const input of ordered) {
     const kind = candidate(input.path);
     if (!kind) continue;
@@ -690,9 +717,13 @@ export function extractAgentConfigReport(
       skipped.push({ source: input.path, reason: tooDeep ? 'depth' : 'malformed' });
       continue;
     }
-    for (const value of envValues(raw)) cliValues[cliOf(input.path)].add(value);
+    const values = cliValues[cliOf(input.path, kind)];
+    for (const value of envValues(raw)) values.add(value);
     sources.push({ input, kind, raw });
   }
+  // Grok also reads Claude settings and compatible MCP sources. Keep the union one-way.
+  for (const values of [cliValues.claude, cliValues.cursor])
+    for (const value of values) cliValues.grok.add(value);
   // A path belongs to no CLI, so it loses the env values of all of them.
   const allValues = new Set(Object.values(cliValues).flatMap((set) => [...set]));
   const pathSafe = sanitizer(report, limits, [...allValues], false, envBudget);
@@ -733,7 +764,7 @@ export function extractAgentConfigReport(
       } else report.entries.push({ kind: kind as Kind, source: pathSafe(input.path), detail: '' });
       continue;
     }
-    const forms = envFormsOf(cliOf(input.path));
+    const forms = envFormsOf(cliOf(input.path, kind));
     const sanitize = sanitizer(report, limits, forms.values, false, envBudget);
     const replaceEnv = envReplacer(forms.values, envBudget);
     const replaceExecution = envReplacer(forms.execution, envBudget);
@@ -765,16 +796,22 @@ export function extractAgentConfigReport(
         if (typeof val !== 'string') unsupported();
       }
     };
-    if (kind === 'claude' || kind === 'gemini') {
+    if (kind === 'claude' || kind === 'gemini' || kind === 'grok') {
       // Reuse PR3 validation, but not its deliberately narrowed launch projection as inventory.
       // Only this settings buffer is passed to Gemini: dotenv is outside this report's scope.
       try {
         if (kind === 'claude') parseClaudeSettings([input], { depth: limits.depth });
-        else projectGeminiSettings([input], {}, { depth: limits.depth });
+        else if (kind === 'gemini') projectGeminiSettings([input], {}, { depth: limits.depth });
+        else
+          parseGrokHooks([input], {
+            depth: limits.depth,
+            fileBytes: limits.fileBytes,
+            totalBytes: limits.totalBytes,
+          });
       } catch {
         unsupported();
       }
-      env(raw.env, { scope: 'settings' });
+      if (kind !== 'grok') env(raw.env, { scope: 'settings' });
       if (raw.hooks !== undefined) {
         if (!object(raw.hooks)) unsupported();
         else
@@ -795,22 +832,34 @@ export function extractAgentConfigReport(
                   unsupported();
                   return;
                 }
-                if (typeof hook.command === 'string')
-                  add('hooks', {
+                // Grok files contribute command hooks only, even when a sibling is unsupported.
+                if (kind === 'grok' && hook.type !== 'command') return;
+                if (typeof hook.command === 'string') {
+                  const detail: Record<string, string | number> = {
                     event: safeEvent,
                     matcher,
                     group: groupIndex,
                     index,
                     command: safe(hook.command),
-                  });
-                else if (hook.type === 'prompt' || hook.type === 'agent')
+                  };
+                  if (
+                    kind === 'grok' &&
+                    typeof hook.timeout === 'number' &&
+                    Number.isSafeInteger(hook.timeout) &&
+                    hook.timeout > 0
+                  )
+                    detail.timeout = hook.timeout;
+                  add(kind === 'grok' ? 'grok' : 'hooks', detail);
+                } else if (hook.type === 'prompt' || hook.type === 'agent')
                   add('hooks', { event: safeEvent, matcher, type: hook.type });
                 else unsupported();
-                env(hook.env, { scope: 'hook', event: safeEvent, group: groupIndex, index });
+                if (kind !== 'grok')
+                  env(hook.env, { scope: 'hook', event: safeEvent, group: groupIndex, index });
               });
             });
           }
       }
+      if (kind === 'grok') continue;
       const allows = (container: unknown, key: string, scope: string) => {
         if (container === undefined) return;
         if (!object(container)) {
@@ -940,6 +989,8 @@ export async function scanAgentConfigReport(
   const inputs: ToolingInput[] = [];
   // Held apart so that paths sorting first cannot take a config file's place under maxFiles.
   const listed: ToolingInput[] = [];
+  const plugins: ToolingInput[] = [];
+  let lastPlugin: string | undefined;
   const failures: Array<{ source: string; reason: Reason }> = [];
   let omittedFiles = 0;
   let bytes = 0;
@@ -978,7 +1029,12 @@ export async function scanAgentConfigReport(
         }
       }
       if (pathOnly(kind)) {
-        if (listed.length < limits.maxFiles) listed.push({ path, bytes: null });
+        // Git emits each directory's files together. Remember even an omitted plugin only once.
+        const plugin = pluginPath(path);
+        if (plugin && plugin === lastPlugin) continue;
+        const bucket = plugin ? plugins : listed;
+        lastPlugin = plugin;
+        if (bucket.length < limits.maxFiles) bucket.push({ path: plugin ?? path, bytes: null });
         else omittedFiles++;
         continue;
       }
@@ -1030,8 +1086,8 @@ export async function scanAgentConfigReport(
   }
   checkCancelled();
   const room = Math.max(0, limits.maxFiles - inputs.length - failures.length);
-  omittedFiles += Math.max(0, listed.length - room);
-  inputs.push(...listed.slice(0, room));
+  omittedFiles += Math.max(0, listed.length + plugins.length - room);
+  inputs.push(...listed.concat(plugins).slice(0, room));
   const report = extractAgentConfigReport(inputs, mirror, limits, failures);
   report.files += failures.filter((f) => f.source !== '').length;
   report.omittedFiles += omittedFiles;
@@ -1086,6 +1142,19 @@ export function sanitizeAgentConfigReport(
           'cwd',
         ]);
         for (const [key, value] of Object.entries(parsed)) {
+          if (entry.kind === 'grok') {
+            if (['group', 'index', 'timeout'].includes(key)) {
+              if (
+                typeof value === 'number' &&
+                Number.isSafeInteger(value) &&
+                value >= (key === 'timeout' ? 1 : 0)
+              )
+                fields[key] = value;
+              else note(out, 'unsupported-shape');
+            } else if (['event', 'matcher', 'command'].includes(key) && typeof value === 'string')
+              fields[key] = safe(value);
+            continue;
+          }
           if (!allowed.has(key)) continue;
           if (key === 'scope') {
             if (
@@ -1143,6 +1212,7 @@ export function agentConfigReportForm(detected: AgentConfigReport): FormSchema |
   if (!report.entries.length && !report.partial) return null;
   const titles: Record<Kind, string> = {
     hooks: 'Hooks by event',
+    grok: 'Grok command hooks',
     env: 'Environment key names',
     permissions: 'Permission allows',
     mcp: 'MCP declarations outside the imported hold',
@@ -1152,7 +1222,7 @@ export function agentConfigReportForm(detected: AgentConfigReport): FormSchema |
   return {
     title: 'Agent configuration report',
     description:
-      'This read-only report authorises nothing. Onboarding continues with or without acknowledgment. Tracked working-tree files only; previews may be redacted. Redaction is not a guarantee of secret-free source. Rules prose and transitive scripts are not interpreted. Re-onboarding can include files previously generated by Haive.',
+      'This read-only report authorises nothing. Onboarding continues with or without acknowledgment. Tracked working-tree files only; previews may be redacted. Grok compatibility sources include the Claude settings and MCP files listed in their own sections. Redaction is not a guarantee of secret-free source. Rules prose and transitive scripts are not interpreted. Re-onboarding can include files previously generated by Haive.',
     infoSections: [
       ...KINDS.flatMap((kind) => {
         const entries = report.entries.filter((e) => e.kind === kind);

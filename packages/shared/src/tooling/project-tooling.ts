@@ -1,5 +1,6 @@
 /** Node-only: never re-export from the root or browser subpaths. Captured bytes are ephemeral. */
 import { createHash, createHmac, timingSafeEqual, randomUUID } from 'node:crypto';
+import type { BigIntStats } from 'node:fs';
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { parse as parseDotenv } from 'dotenv';
@@ -9,7 +10,13 @@ import { insertAuditEvent, logAuditEvent, type AuditEvent } from '../audit.js';
 import { RTK_HOOK_CLAUDE_COMMAND, RTK_HOOK_GEMINI_COMMAND } from '../templates/rtk-settings.js';
 import { redactCredentialText } from '../credential-scan.js';
 import type { FormSchema } from '../schemas/form.js';
-import { decodeUtf8Strict, lstatNoFollow, openFileNoFollow } from '../fs-safe.js';
+import {
+  decodeUtf8Strict,
+  errno,
+  lstatNoFollow,
+  openFileNoFollow,
+  readdirNoFollow,
+} from '../fs-safe.js';
 
 // No image label attests the actual Claude executable (custom binaries/wrappers are supported).
 // This is an explicit behavioral contract, not a version probe. Binary upgrades alone do not re-ask.
@@ -41,7 +48,17 @@ export const logicalCwdSchema = z
         p.split('/').every((s) => s !== '' && s !== '.' && s !== '..') &&
         p.split('/').length <= TOOLING_LIMITS.cwdDepth),
   );
-const familySchema = z.enum(['claude', 'gemini']);
+// Readers must preserve grants before a new family can issue previews or change decisions.
+export const decisionFamilySchema = z.enum(['claude', 'gemini']);
+export type DecisionFamily = z.infer<typeof decisionFamilySchema>;
+const familySchema = z.enum([...decisionFamilySchema.options, 'grok']);
+export type ToolingFamily = z.infer<typeof familySchema>;
+export const GROK_LOADER_CONTRACT = 'grok-hooks-v1';
+export const TOOLING_CONTRACTS = {
+  claude: CLAUDE_LOADER_CONTRACT,
+  gemini: GEMINI_LOADER_CONTRACT,
+  grok: GROK_LOADER_CONTRACT,
+} as const satisfies Record<ToolingFamily, string>;
 const fingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const grantSchema = z
   .object({
@@ -62,10 +79,10 @@ export const projectToolingConsentSchema = z
       r.grants.length,
   );
 export type ProjectToolingConsent = z.infer<typeof projectToolingConsentSchema>;
-export type ToolingBinding = {
+export type ToolingBinding<F extends ToolingFamily = ToolingFamily> = {
   ownerId: string;
   repositoryId: string;
-  family: 'claude' | 'gemini';
+  family: F;
   cwdRel: string;
   loaderContract: string;
 };
@@ -78,7 +95,8 @@ export class ToolingCaptureError extends Error {
 function fail(reason: ToolingCaptureError['reason']): never {
   throw new ToolingCaptureError(reason);
 }
-export function toolingInputPaths(family: ToolingBinding['family'], cwdRel: string): string[] {
+export function toolingInputPaths(family: DecisionFamily, cwdRel: string): string[] {
+  decisionFamilySchema.parse(family);
   logicalCwdSchema.parse(cwdRel);
   const settings = posix.join(cwdRel, `.${family}/settings.json`);
   if (family === 'claude') return [settings];
@@ -91,6 +109,68 @@ export function toolingInputPaths(family: ToolingBinding['family'], cwdRel: stri
     '.env',
   ];
 }
+// This reserved input never names a repository file. Absence and an empty directory
+// have different representations even when there are no JSON bytes to bind.
+export const GROK_MANIFEST = '@grok-hooks/manifest-v1';
+function unchanged(before: BigIntStats, after: BigIntStats | undefined) {
+  for (const field of ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'] as const)
+    if (before[field] !== after?.[field]) fail('changed');
+}
+
+async function grokInventory(
+  anchor: string,
+  treeRel: string,
+  cwdRel: string,
+  limits: ToolingLimits,
+) {
+  if (/[,"\r\n]/.test(cwdRel)) fail('unavailable');
+  const cwd = posix.join(treeRel, cwdRel);
+  const directory = posix.join(cwd, '.grok/hooks');
+  const stat = (path: string) => lstatNoFollow(anchor, path, { strict: true, bigint: true });
+  const parent = await stat(cwd);
+  if (parent?.kind !== 'directory') fail('unavailable');
+  const before = await stat(directory);
+  if (before && before.kind !== 'directory') fail('unavailable');
+  const list = async () => {
+    const entries = await readdirNoFollow(anchor, directory, {
+      strict: true,
+      strictNames: true,
+      maxEntries: limits.entries,
+    }).catch((error: unknown) => {
+      if (errno(error) === 'EDIRENTRYLIMIT') fail('bounds');
+      throw error;
+    });
+    if (!entries) fail('changed');
+    const names: string[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile()) fail('unavailable');
+      if (!entry.name.endsWith('.json')) continue;
+      if (/[,"\r\n]/.test(entry.name)) fail('unavailable');
+      if (names.length >= limits.hooks) fail('bounds');
+      names.push(entry.name);
+    }
+    return names.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  };
+  const names = before ? await list() : [];
+  const paths = names.map((name) => posix.join(cwdRel, '.grok/hooks', name));
+  const manifest: ToolingInput = {
+    path: GROK_MANIFEST,
+    bytes: before ? Buffer.from(JSON.stringify(names)) : null,
+  };
+  const verify = async () => {
+    if (before) {
+      const current = await list();
+      if (current.length !== names.length || current.some((name, i) => name !== names[i]))
+        fail('changed');
+      unchanged(before.stats, (await stat(directory))?.stats);
+    } else if (await stat(directory)) fail('changed');
+    const current = await stat(cwd);
+    if (parent.stats.dev !== current?.stats.dev || parent.stats.ino !== current.stats.ino)
+      fail('changed');
+  };
+  return { paths, manifest, verify };
+}
+
 export async function captureProjectTooling(
   anchor: string,
   treeRel: string,
@@ -103,13 +183,18 @@ export async function captureProjectTooling(
   if (binding.cwdRel.split('/').length > limits.cwdDepth) fail('bounds');
   const root = await lstatNoFollow(anchor, treeRel, { strict: true });
   if (root?.kind !== 'directory') fail('unavailable');
-  const out: ToolingInput[] = [];
+  const { paths, manifest, verify } =
+    binding.family === 'grok'
+      ? await grokInventory(anchor, treeRel, binding.cwdRel, limits)
+      : { paths: toolingInputPaths(binding.family, binding.cwdRel), manifest: null, verify: null };
+  const out: ToolingInput[] = manifest ? [manifest] : [];
+  const checked = verify ? new Map<string, BigIntStats>() : null;
   let total = 0;
-  for (const path of toolingInputPaths(binding.family, binding.cwdRel)) {
+  for (const path of paths) {
     const rel = posix.join(treeRel, path);
     const fh = await openFileNoFollow(anchor, rel, 'read', { strict: true });
     if (!fh) {
-      if (await lstatNoFollow(anchor, rel, { strict: true })) fail('changed');
+      if (manifest || (await lstatNoFollow(anchor, rel, { strict: true }))) fail('changed');
       out.push({ path, bytes: null });
       continue;
     }
@@ -128,14 +213,20 @@ export async function captureProjectTooling(
       await options.afterRead?.(path);
       const after = await fh.stat({ bigint: true });
       const named = await lstatNoFollow(anchor, rel, { strict: true, bigint: true });
-      for (const field of ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'] as const)
-        if (before[field] !== after[field] || before[field] !== named?.stats[field])
-          fail('changed');
+      unchanged(before, after);
+      unchanged(before, named?.stats);
+      checked?.set(rel, before);
       total += bytes.length;
       out.push({ path, bytes });
     } finally {
       await fh.close();
     }
+  }
+  if (verify && checked) {
+    // In-place edits of earlier files do not update the directory timestamps.
+    for (const [rel, before] of checked)
+      unchanged(before, (await lstatNoFollow(anchor, rel, { strict: true, bigint: true }))?.stats);
+    await verify();
   }
   return out;
 }
@@ -176,7 +267,7 @@ const previewSchema = z
   .object({
     ownerId: z.uuid(),
     repositoryId: z.uuid(),
-    family: familySchema,
+    family: decisionFamilySchema,
     cwdRel: logicalCwdSchema,
     treeRel: z.string().refine((p) => p === '' || logicalCwdSchema.safeParse(p).success),
     loaderContract: z.string().min(1).max(128),
@@ -323,9 +414,23 @@ const events = new Set([
 function object(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
+// After JSON.parse has checked the grammar, each colon outside a string declares one
+// object member. Duplicate keys (including escaped spellings) can only lower the number
+// of surviving members, even when the discarded value contains more objects.
+function declaredMembers(text: string) {
+  let quoted = false;
+  let members = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === '"') quoted = !quoted;
+    else if (!quoted && text[i] === ':') members++;
+  }
+  return members;
+}
 function parseCapturedSettings(
   inputs: ToolingInput[],
   limits: ToolingLimits,
+  rejectDuplicates = false,
 ): Record<string, unknown> {
   const bytes = inputs[0]?.bytes;
   if (!bytes) return {};
@@ -338,15 +443,91 @@ function parseCapturedSettings(
     fail('malformed');
   }
   if (!object(raw)) fail('malformed');
+  let members = 0;
   const stack: Array<[unknown, number]> = [[raw, 0]];
   while (stack.length) {
     const [v, d] = stack.pop()!;
     if (d > limits.depth) fail('bounds');
-    if (v && typeof v === 'object')
-      for (const child of Object.values(v)) stack.push([child, d + 1]);
+    if (v && typeof v === 'object') {
+      const children = Object.values(v);
+      if (!Array.isArray(v)) members += children.length;
+      for (const child of children) stack.push([child, d + 1]);
+    }
   }
+  if (rejectDuplicates && members !== declaredMembers(text)) fail('malformed');
   return raw;
 }
+
+const grokEvents = new Set([
+  'SessionStart',
+  'SessionEnd',
+  'UserPromptSubmit',
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'Stop',
+  'SubagentStop',
+  'Notification',
+  'PreCompact',
+]);
+const grokText = z.string().refine((value) => value.isWellFormed() && !value.includes('\0'));
+const grokGroup = z.strictObject({
+  matcher: grokText.optional(),
+  hooks: z.array(
+    z.strictObject({
+      type: z.literal('command'),
+      command: grokText.refine((value) => value.trim().length > 0),
+      timeout: z.int().positive().optional(),
+    }),
+  ),
+});
+export type GrokHookFile = { path: string; hooks: Record<string, z.infer<typeof grokGroup>[]> };
+
+/**
+ * Preserve capture order because Grok 1.0.116 ran hooks in file-name byte order, then
+ * groups and entries in file order, in each of three measured runs.
+ * Onboarding passes one tracked file at a time.
+ */
+export function parseGrokHooks(
+  inputs: ToolingInput[],
+  overrides: Partial<ToolingLimits> = {},
+): GrokHookFile[] {
+  const limits = { ...TOOLING_LIMITS, ...overrides };
+  const files: GrokHookFile[] = [];
+  let total = 0;
+  let count = 0;
+  let sources = 0;
+  for (const input of inputs) {
+    if (input.path === GROK_MANIFEST) continue;
+    if (!input.bytes) fail('unavailable');
+    total += input.bytes.length;
+    if (
+      ++sources > limits.hooks ||
+      input.bytes.length > limits.fileBytes ||
+      total > limits.totalBytes
+    )
+      fail('bounds');
+    const raw = parseCapturedSettings([input], limits, true);
+    if (!object(raw.hooks)) fail('malformed');
+    const hooks: GrokHookFile['hooks'] = Object.create(null);
+    for (const [event, groups] of Object.entries(raw.hooks)) {
+      if (!grokEvents.has(event) || !Array.isArray(groups)) fail('malformed');
+      count += groups.length;
+      if (count > limits.hooks) fail('bounds');
+      for (const group of groups) {
+        if (!object(group) || !Array.isArray(group.hooks)) fail('malformed');
+        count += group.hooks.length;
+        if (count > limits.hooks) fail('bounds');
+        const parsed = grokGroup.safeParse(group);
+        if (!parsed.success) fail('malformed');
+        if (parsed.data.hooks.length) (hooks[event] ??= []).push(parsed.data);
+      }
+    }
+    if (Object.keys(hooks).length) files.push({ path: input.path, hooks });
+  }
+  return files;
+}
+
 export function parseClaudeSettings(
   inputs: ToolingInput[],
   overrides: Partial<ToolingLimits> = {},
@@ -616,7 +797,7 @@ export const toolingDecisionSchema = z.discriminatedUnion('action', [
   z
     .object({
       action: z.literal('revoke'),
-      family: familySchema,
+      family: decisionFamilySchema,
       cwdRel: logicalCwdSchema,
       loaderContract: z.string().min(1).max(128),
       expectedGeneration: z.uuid().nullable(),
@@ -665,7 +846,7 @@ export async function commitToolingDecision(
     action: 'approve' | 'revoke';
     ownerId: string;
     repositoryId: string;
-    family: 'claude' | 'gemini';
+    family: DecisionFamily;
     cwdRel: string;
     loaderContract: string;
     expectedGeneration: string | null;
@@ -676,6 +857,7 @@ export async function commitToolingDecision(
   },
   options: { maxGrants?: number } = {},
 ) {
+  decisionFamilySchema.parse(decision.family);
   let event: AuditEvent | undefined;
   const result = await db.transaction(async (tx) => {
     const [repo] = await boundedLockWait(
@@ -756,11 +938,7 @@ export function toolingCode(text: string): string {
   return `${fence}\n${text}\n${fence}`;
 }
 /** Each string is scanned alone: an unfinished key in one hook cannot hide its neighbors. */
-function hookPreview(
-  inputs: ToolingInput[],
-  reveal: boolean,
-  family: ToolingBinding['family'] = 'claude',
-) {
+function hookPreview(inputs: ToolingInput[], reveal: boolean, family: DecisionFamily = 'claude') {
   const hooks =
     (family === 'gemini' ? projectGeminiSettings(inputs) : parseClaudeSettings(inputs)).hooks ?? {};
   let withheld = false;
@@ -806,7 +984,7 @@ function hookPreview(
 export function toolingHookText(
   inputs: ToolingInput[],
   reveal = false,
-  family: ToolingBinding['family'] = 'claude',
+  family: DecisionFamily = 'claude',
 ): string {
   return toolingCode(hookPreview(inputs, reveal, family).text);
 }
@@ -839,7 +1017,7 @@ function permissionPreview(inputs: ToolingInput[], reveal: boolean) {
 export function toolingRestorableText(
   inputs: ToolingInput[],
   reveal = false,
-  family: ToolingBinding['family'] = 'claude',
+  family: DecisionFamily = 'claude',
 ): string {
   if (family === 'gemini') return '### Hooks\n\n' + toolingHookText(inputs, reveal, family);
   return (
@@ -851,7 +1029,7 @@ export function toolingRestorableText(
 }
 export function toolingPreviewWithheld(
   inputs: ToolingInput[],
-  family: ToolingBinding['family'] = 'claude',
+  family: DecisionFamily = 'claude',
 ): boolean {
   return (
     hookPreview(inputs, false, family).withheld ||
@@ -863,7 +1041,7 @@ export function toolingRevealReceipt(previewToken: string, key: string): string 
   return sign('repo-tooling-reveal:v1', previewToken, key);
 }
 export function toolingPreviewForm(
-  binding: ToolingBinding,
+  binding: ToolingBinding<DecisionFamily>,
   inputs: ToolingInput[],
   fingerprint: string | null,
   capturedAt: string,
