@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import { spawn } from 'node:child_process';
 import { CONTAINER_FAMILY, containerPrefix } from '@haive/shared';
 import { logger, safeErrorMessage } from '@haive/shared/logger';
@@ -130,14 +131,19 @@ async function runDocker(args: string[], timeoutMs: number): Promise<DockerRun> 
         });
         child.kill('SIGKILL');
       }, timeoutMs);
+      // One decoder per pipe keeps a character split between two chunks whole.
+      const outText = new StringDecoder('utf8');
+      const errText = new StringDecoder('utf8');
       child.stdout.on('data', (b: Buffer) => {
-        stdout += b.toString('utf8');
+        stdout += outText.write(b);
       });
       child.stderr.on('data', (b: Buffer) => {
-        stderr += b.toString('utf8');
+        stderr += errText.write(b);
       });
       child.on('close', (code, signal) => {
         clearTimeout(timer);
+        stdout += outText.end();
+        stderr += errText.end();
         const line = stderr.trim().split('\n').pop()?.trim();
         resolve({
           stdout,

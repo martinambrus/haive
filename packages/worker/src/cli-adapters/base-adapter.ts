@@ -1,3 +1,4 @@
+import { onChildText } from '../child-output.js';
 import { spawn } from 'node:child_process';
 import { normalizeCliArgsArray, configArgValue, type AutoCompactLever } from '@haive/shared';
 import { providerPlainEnv } from '../secrets/provider-secrets.js';
@@ -353,11 +354,11 @@ export async function probeVersion(
     let stdout = '';
     let stderr = '';
 
-    proc.stdout?.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString();
+    onChildText(proc, 'stdout', (text) => {
+      stdout += text;
     });
-    proc.stderr?.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString();
+    onChildText(proc, 'stderr', (text) => {
+      stderr += text;
     });
     proc.on('error', (err) => {
       finish({ ok: false, error: err.message });

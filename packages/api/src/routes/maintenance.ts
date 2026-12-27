@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import { assertTaskRootMergeIdle } from '../lib/root-merge-busy.js';
 import { assertExecutionContractUsable } from '../lib/execution-contract-admission.js';
 import { spawn } from 'node:child_process';
@@ -676,14 +677,19 @@ export function runDockerClient(
       child.kill('SIGKILL');
       resolve({ ok: false, containerId: '', stderr: 'docker run timed out' });
     }, 300_000).unref();
+    // One decoder per pipe keeps a character split between two chunks whole.
+    const outText = new StringDecoder('utf8');
+    const errText = new StringDecoder('utf8');
     child.stdout.on('data', (b: Buffer) => {
-      stdout += b.toString('utf8');
+      stdout += outText.write(b);
     });
     child.stderr.on('data', (b: Buffer) => {
-      stderr += b.toString('utf8');
+      stderr += errText.write(b);
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      stdout += outText.end();
+      stderr += errText.end();
       resolve({ ok: code === 0, containerId: stdout.trim().slice(0, 64), stderr: stderr.trim() });
     });
     child.on('error', (err) => {

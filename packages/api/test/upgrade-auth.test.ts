@@ -783,6 +783,96 @@ describe('terminal replay ordering', () => {
   });
 });
 
+describe('terminal output decoding', () => {
+  it('keeps a character split between two attach chunks whole', async () => {
+    const stream = new PassThrough();
+    const char = Buffer.from('č');
+    stream.write(char.subarray(0, 1));
+    vi.spyOn(http, 'request').mockImplementation(((
+      opts: http.RequestOptions,
+      ...args: unknown[]
+    ) => {
+      if (!opts.path?.startsWith('/containers/test-container/attach'))
+        return Reflect.apply(realRequest, http, [opts, ...args]);
+      const req = new EventEmitter();
+      Object.assign(req, {
+        end: () => queueMicrotask(() => req.emit('upgrade', {}, stream, Buffer.alloc(0))),
+      });
+      return req;
+    }) as typeof http.request);
+    // Model a database round trip so buffered data can flow across the await.
+    fake.hooks.beforeUpdate = async (table) => {
+      if (table === schema.containers) await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+    const docker = {
+      modem: { getSocketPath: () => undefined },
+      getContainer: () => ({}),
+    } as never;
+    const port = await start((s) => installTerminalWebSocket(s, { docker }));
+    const client = new WebSocket(`ws://127.0.0.1:${port}/terminal/${ID}`, {
+      headers: { cookie: 'haive_access=user-session' },
+    });
+    clients.add(client);
+    const frames: Array<{ type: string; data?: string }> = [];
+    client.on('message', (raw) => frames.push(JSON.parse(raw.toString())));
+    try {
+      await vi.waitFor(() => expect(frames).toHaveLength(1));
+      stream.write(char.subarray(1));
+      await vi.waitFor(() => expect(frames).toHaveLength(2));
+      expect(frames[1]).toEqual({ type: 'output', data: 'č' });
+    } finally {
+      client.close();
+      await vi.waitFor(() => expect(stream.writableEnded).toBe(true));
+      stream.destroy();
+    }
+  });
+});
+
+describe('terminal output decoding at stream end', () => {
+  it('flushes a character cut off by the end of the attach stream', async () => {
+    const stream = new PassThrough();
+    const char = Buffer.from('č');
+    stream.write(char.subarray(0, 1));
+    vi.spyOn(http, 'request').mockImplementation(((
+      opts: http.RequestOptions,
+      ...args: unknown[]
+    ) => {
+      if (!opts.path?.startsWith('/containers/test-container/attach'))
+        return Reflect.apply(realRequest, http, [opts, ...args]);
+      const req = new EventEmitter();
+      Object.assign(req, {
+        end: () => queueMicrotask(() => req.emit('upgrade', {}, stream, Buffer.alloc(0))),
+      });
+      return req;
+    }) as typeof http.request);
+    // Model a database round trip so buffered data can flow across the await.
+    fake.hooks.beforeUpdate = async (table) => {
+      if (table === schema.containers) await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+    const docker = {
+      modem: { getSocketPath: () => undefined },
+      getContainer: () => ({}),
+    } as never;
+    const port = await start((s) => installTerminalWebSocket(s, { docker }));
+    const client = new WebSocket(`ws://127.0.0.1:${port}/terminal/${ID}`, {
+      headers: { cookie: 'haive_access=user-session' },
+    });
+    clients.add(client);
+    const frames: Array<{ type: string; data?: string }> = [];
+    client.on('message', (raw) => frames.push(JSON.parse(raw.toString())));
+    try {
+      await vi.waitFor(() => expect(frames).toHaveLength(1));
+      stream.end();
+      await vi.waitFor(() => expect(frames.length).toBeGreaterThanOrEqual(2));
+      expect(frames[1]).toEqual({ type: 'output', data: '\ufffd' });
+    } finally {
+      client.close();
+      await vi.waitFor(() => expect(stream.writableEnded).toBe(true));
+      stream.destroy();
+    }
+  });
+});
+
 describe('terminal startup failure cleanup', () => {
   for (const stage of ['attach', 'setup'] as const) {
     it(`cleans up once when the websocket is not OPEN after ${stage}`, async () => {

@@ -1,3 +1,4 @@
+import { onChildText } from '../child-output.js';
 import {
   latestRestoreEvent,
   isRenameBackup,
@@ -1789,8 +1790,8 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
       // Partial output may end inside an install label or before a runner marker.
       resolve(null);
     }, 10_000);
-    child.stdout.on('data', (b: Buffer) => {
-      stdout += b.toString('utf8');
+    onChildText(child, 'stdout', (text) => {
+      stdout += text;
     });
     child.on('close', (code) => {
       clearTimeout(timer);

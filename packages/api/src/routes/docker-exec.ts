@@ -34,11 +34,14 @@ export async function execInContainer(
 
   let stdout = '';
   let stderr = '';
-  stdoutStream.on('data', (c: Buffer) => {
-    stdout += c.toString('utf8');
+  // Decoded per stream, so a character split between two chunks stays whole.
+  stdoutStream.setEncoding('utf8');
+  stderrStream.setEncoding('utf8');
+  stdoutStream.on('data', (c: string) => {
+    stdout += c;
   });
-  stderrStream.on('data', (c: Buffer) => {
-    stderr += c.toString('utf8');
+  stderrStream.on('data', (c: string) => {
+    stderr += c;
   });
 
   await new Promise<void>((resolve, reject) => {

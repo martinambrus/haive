@@ -1,3 +1,4 @@
+import { onChildText } from '../child-output.js';
 import { spawn } from 'node:child_process';
 import type { Database } from '@haive/database';
 import { imageRepo, installLabel, logger } from '@haive/shared';
@@ -31,8 +32,8 @@ function docker(
     let stderr = '';
     const child = spawn('docker', args);
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
-    child.stdout.on('data', (b: Buffer) => (stdout += b.toString('utf8')));
-    child.stderr.on('data', (b: Buffer) => (stderr += b.toString('utf8')));
+    onChildText(child, 'stdout', (text) => (stdout += text));
+    onChildText(child, 'stderr', (text) => (stderr += text));
     child.on('error', (err) => {
       clearTimeout(timer);
       resolve({ ok: false, stdout, stderr: stderr || err.message });
