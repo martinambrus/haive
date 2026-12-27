@@ -1647,7 +1647,7 @@ Leftovers from T1002d (2026-12-27; #1812):
 
 ### T1003 · FNF[browser-surcharge-removals] · Runner removals that never clear the browser desktop surcharge (T996) (+4)
 
-status: taken items 4 and 5 as T1003b · owner: TASKS_02@ACTIVIT21 · since: 2026-12-27T03:31Z · (on branch `fix/t1003b-admission-listing-failures`) · items 1-3 MERGED 2026-12-27T03:29Z as #1814 (`6903f1794`, T1003; a Codex build, a Codex fix round and session fixes, two Sonnet reviews; install: restart the worker) · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T996 review · kind: fnf · priority: P3
+status: in review (#1819) items 4 and 5 as T1003b · owner: TASKS_02@ACTIVIT21 · since: 2026-12-27T03:31Z · (on branch `fix/t1003b-admission-listing-failures`) · items 1-3 MERGED 2026-12-27T03:29Z as #1814 (`6903f1794`, T1003; a Codex build, a Codex fix round and session fixes, two Sonnet reviews; install: restart the worker) · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T996 review · kind: fnf · priority: P3
 
 1. DONE 2026-12-27 #1814 · Runner removals that never call `markBrowserDesktopDown`, so a same-named successor is charged for a desktop it has not started: `packages/worker/src/sandbox/runtime-runner-reaper.ts` ~:628 (idle reap), `sandbox/ddev-runner.ts` ~:2414 (checkout mismatch) and `killTaskDdevRunners` (~:3650), `sandbox/app-runner.ts` ~:202 and ~:713. With T996 a boot no longer wipes the set, so a reused name keeps the stale charge. PRE-EXISTING, minor (over-counts at most one browser weight per runner).
 2. DONE 2026-12-27 #1814 · (TASKS_01 live batch 73 tester E, 2026-12-26) Cancelling a task does not clear its runner's browser RAM charge in `haive:runtime-browser`; the next worker boot removes it. PRE-EXISTING, minor (same over-count as item 1, until the next boot).
@@ -1655,8 +1655,18 @@ status: taken items 4 and 5 as T1003b · owner: TASKS_02@ACTIVIT21 · since: 202
 Leftovers from T1003 (2026-12-27; #1814):
 
 3. DONE 2026-12-27 #1814 · A listing that times out or exits non-zero hands live app and IDE runners to `rm -f -v`: `sandbox/cli-container-reaper.ts` ~:85-87 and ~:142 protect app and IDE runners only by their own label listings, which return an empty list on failure, and the row-level exclusion covers DDEV only. So the `label=haive.task.id` listing at worker boot or shutdown can kill a live app runtime or a user's editor session. PRE-EXISTING, consequential (needs a Docker listing to fail).
-4. A failed or timed-out `docker ps` gives runtime admission an empty runner map, so that evaluation sees no live runners and no surcharges and can admit more than RAM holds (`sandbox/runtime-admission.ts` ~:114, ~:180). PRE-EXISTING, minor.
-5. Removal counts overstate: the reaper counts a runner as reaped when `docker rm` failed (`runtime-runner-reaper.ts` ~:403-404); `killTaskAppRunners` returns 0 with no log on a failed listing and `ids.length` after a failed `docker rm` (`app-runner.ts` ~:767-773, so `app_runners.destroyed` names a survivor); `killSandboxContainersByTaskLabel` returns its id count whatever `remove()` did. PRE-EXISTING, minor.
+4. IN REVIEW #1819 · A failed or timed-out `docker ps` gives runtime admission an empty runner map, so that evaluation sees no live runners and no surcharges and can admit more than RAM holds (`sandbox/runtime-admission.ts` ~:114, ~:180). PRE-EXISTING, minor.
+5. IN REVIEW #1819 · Removal counts overstate: the reaper counts a runner as reaped when `docker rm` failed (`runtime-runner-reaper.ts` ~:403-404); `killTaskAppRunners` returns 0 with no log on a failed listing and `ids.length` after a failed `docker rm` (`app-runner.ts` ~:767-773, so `app_runners.destroyed` names a survivor); `killSandboxContainersByTaskLabel` returns its id count whatever `remove()` did. PRE-EXISTING, minor.
+
+Leftovers from T1003b (2026-12-27; #1819):
+
+6. The agent-reserve waiting copy is written only on the first defer, so it does not follow a change of reason (Docker then holders, or the reverse; `queues/cli-exec/agent-reserve.ts` ~:449-466). Fix: `markWaiting` on every defer with `status_message IS DISTINCT FROM`. Minor.
+7. The cancel sweep's removal warning drops the cause (exit code, spawn error or timeout; `queues/task-queue.ts` ~:1752-1778). Minor.
+8. A listing outage longer than 60 s lets runtime park tickets expire, so the order after recovery is poll order (`sandbox/runtime-admission.ts` ~:870-884, `PARK_ALIVE_TTL_S`). A config-store outage already does this. Fairness only, minor.
+9. App cold boots pass no `onWait`, so they show no reason for a full pool or a Docker outage (`sandbox/app-runner.ts` ~:512). PRE-EXISTING, minor.
+10. `reapAllCliSandboxes` (`sandbox/cli-container-reaper.ts` ~:97) and `killCliSandboxesForTask` (`sandbox/sandbox-kill.ts` ~:68) return attempted counts; callers ignore them. PRE-EXISTING, minor.
+11. Preemption gives up after one failed removal: `reclaimOnePreemptible` returns false instead of trying the next candidate, so one unremovable dead runner blocks the rest (`sandbox/runtime-runner-reaper.ts` ~:491-492). PRE-EXISTING, minor (consequential only with a persistently unremovable runner).
+12. `governor()` returns null (governor off) when sizing fails for a reason other than the config store (`sandbox/runtime-admission.ts` ~:259-264). PRE-EXISTING, minor.
 
 ### T1005 · FNF[runner-name-collisions] · Other short names two tasks can share, found while shipping T998 (+9)
 
