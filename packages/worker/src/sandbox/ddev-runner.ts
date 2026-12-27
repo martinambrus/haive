@@ -1,5 +1,5 @@
 import { cleanupAbsentRunner, removeRuntimeRunner } from './runtime-runner-removal.js';
-import { isRenameBackup } from '@haive/shared/database-restore';
+import { isRenameBackup, type RestoreChoice } from '@haive/shared/database-restore';
 import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -94,6 +94,7 @@ import { getDb } from '../db.js';
 import {
   type RestoreCursor,
   RestoreChanged,
+  readRestoreChoice,
   owedDatabaseRestore,
   oweDatabaseRestore,
   pendingDatabaseRestore,
@@ -2510,6 +2511,99 @@ export class DdevRestoreRefused extends Error {
   ) {
     super(message);
   }
+}
+
+/** Like CLI pickup, this takes the boot turn before blocking independent commands.
+ * Never remove a runner or overwrite live tables on the strength of a Restore click. */
+export function resolveDdevRestore(
+  choice: RestoreChoice,
+  repoSubpath: string,
+  check: () => Promise<void>,
+) {
+  const { taskId } = choice;
+  const db = getDb();
+  return ddevBoots.exclusive(taskId, () =>
+    withRunnerReplacement(taskId, async () => {
+      beginRunnerReplacement(taskId);
+      if (choice.action !== 'restore') throw new RestoreChanged();
+      const decision = await readRestoreChoice(db, choice);
+      if (decision.duplicate)
+        return decision.cleared ? ('cleared' as const) : ('restored' as const);
+      const { pending } = decision;
+      const handle = runnerHandleForTask(taskId, repoSubpath);
+      const requireIdle = async () => {
+        await check();
+        const active = await db.query.taskSteps.findFirst({
+          where: and(
+            eq(schema.taskSteps.taskId, taskId),
+            inArray(schema.taskSteps.status, ['running', 'waiting_cli']),
+          ),
+          columns: { id: true },
+        });
+        if (
+          active ||
+          (await hasLiveCliInvocation(db, taskId)) ||
+          (await runnerExecLive(taskId)) ||
+          taskRunnerBusy(taskId)
+        )
+          throw new DdevRestoreRefused(
+            'busy',
+            'The runner is busy. Wait for its activity to finish.',
+          );
+      };
+      await requireIdle();
+      const runner = await findTaskRunner(handle.container, taskId);
+      if (!runner)
+        throw new DdevRestoreRefused(
+          'rebuild_required',
+          'No runner is present. Use Rebuild DDEV to start recovery from the owed snapshot.',
+        );
+      if (!runner.running)
+        throw new DdevRestoreRefused(
+          'busy',
+          'The runner is stopped. Resume DDEV and retry recovery.',
+        );
+      const pinned = { ...handle, pinnedId: runner.id };
+      const verify = async () => {
+        const current = await findTaskRunner(handle.container, taskId);
+        if (!current?.running || current.id !== runner.id) throw new RestoreChanged();
+        await verifyDdevRunner(pinned, runner.id, repoSubpath, 'running');
+        if (!(await lifecycleLockFree(pinned)))
+          throw new DdevRestoreRefused(
+            'probe-unknown',
+            'Cannot verify the DDEV lifecycle lock. Retry recovery.',
+          );
+        await requireIdle();
+      };
+      await verify();
+      const omitted = await explicitlyOmitsDatabase(pinned);
+      const tables = await countDdevTablesUnknownEngine(pinned);
+      await verify();
+      if (omitted)
+        throw new DdevRestoreRefused(
+          'database_omitted',
+          'The project omits its database. Enable it before restoring.',
+        );
+      if (tables === null)
+        throw new DdevRestoreRefused(
+          'probe-unknown',
+          'Cannot prove the database is empty. Check DDEV and retry.',
+        );
+      if (tables > 0)
+        throw new DdevRestoreRefused(
+          'rebuild_required',
+          'Tables exist. Back up later changes and confirm Rebuild DDEV to replace them.',
+        );
+      const owed = pending.probeOnly ? null : pending.snapshot;
+      const cursor: RestoreCursor = { eventId: pending.eventId, choice, beforeSettlement: verify };
+      await restoreDatabaseSnapshot(pinned, taskId, undefined, {
+        decision: cursor,
+        empty: { owed, eventId: pending.eventId },
+      });
+      if (cursor.eventId !== null) throw new RestoreChanged();
+      return cursor.cleared ? ('cleared' as const) : ('restored' as const);
+    }),
+  );
 }
 
 /** Explicit user-confirmed rebuild. Share the boot entry with ensure, fence new execs,

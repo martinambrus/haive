@@ -1,4 +1,12 @@
 import { schema } from '@haive/database';
+import {
+  INSTALL_LABEL,
+  installId,
+  RUNNER_SUBPATH_LABEL,
+  volumeName,
+  SHARED_VOLUME,
+} from '@haive/shared';
+import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 import { EventEmitter } from 'node:events';
 import { beforeEach, expect, it, vi } from 'vitest';
 
@@ -72,6 +80,7 @@ vi.mock('node:child_process', async (original) => {
 });
 
 import {
+  resolveDdevRestore,
   ddevHoldsUnrestoredWork,
   restoreEmptyDdevDatabase,
   restoreLatestSnapshot,
@@ -239,3 +248,111 @@ const stepRow = {
   waitingStartedAt: null,
   rerunGeneration: 0,
 };
+const name = 'haive-pre-rename-task-backup';
+function choose(action: 'restore' | 'discard_rename') {
+  return resolveDdevRestore(
+    {
+      taskId: 'task',
+      userId: 'owner',
+      action,
+      eventId: 'event',
+      stepRowId: 'step',
+      stepId: stepRow.stepId,
+      epoch: 1,
+      round: 0,
+      generation: 0,
+      taskStatus: 'failed',
+      stepStatus: 'failed',
+      waitingStartedAt: null,
+      completedAt: null,
+    },
+    'user/project',
+    async () => {},
+  );
+}
+function runner(omitted = false, foreign = false) {
+  h.eventId = 'event';
+  h.last = { snapshot: name, restored: false, started: true, renameTables: 2 };
+  const base = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args[0] === 'inspect')
+      return {
+        stdout: JSON.stringify([
+          {
+            Id: 'immutable',
+            State: { Status: 'running' },
+            Config: {
+              Labels: {
+                'haive.task.id': 'task',
+                [INSTALL_LABEL]: foreign ? 'other' : installId(),
+                [RUNNER_SUBPATH_LABEL]: 'user/project',
+                [RUNNER_MOUNTS_LABEL]: RUNNER_MOUNTS_VERSION,
+              },
+            },
+            HostConfig: {
+              Mounts: [
+                {
+                  Type: 'volume',
+                  Source: volumeName(SHARED_VOLUME.repos),
+                  Target: '/repos/user/project',
+                  VolumeOptions: { Subpath: 'user/project' },
+                },
+              ],
+            },
+          },
+        ]),
+      };
+    if (args.at(-1)?.includes('configyaml') && omitted)
+      return {
+        stdout: '# Complete processed project configuration:\nomit_containers: [db]\n',
+        stderr: '',
+      };
+    if (args.join(' ').includes('ddev snapshot restore')) {
+      expect(args).toContain('immutable');
+      expect(args.join(' ')).toContain('ddev snapshot restore ' + name);
+      h.tables = '2';
+    }
+    return base(bin, args);
+  });
+}
+it('retries the exact rename snapshot into a proven empty runner', async () => {
+  runner();
+  h.tables = '0';
+  await choose('restore');
+  expect(h.atDispatch).toMatchObject({ snapshot: name, started: true });
+  expect(h.last?.restored).toBe(true);
+});
+it.each(['populated', 'unknown', 'busy', 'omitted', 'foreign'])(
+  'refuses unsafe restore (%s)',
+  async (fault) => {
+    runner(fault === 'omitted', fault === 'foreign');
+    h.tables = fault === 'unknown' ? null : fault === 'populated' ? '4' : '0';
+    h.locked = fault === 'busy';
+    await expect(choose('restore')).rejects.toThrow(fault === 'populated' ? /Rebuild DDEV/ : /./);
+    expect(h.eventId).toBe('event');
+    expect(h.atDispatch).toBeUndefined();
+  },
+);
+
+it('refuses a newer receipt for the same rename during the count', async () => {
+  runner();
+  h.tables = '0';
+  h.spawn.mockImplementationOnce((...args: unknown[]) => {
+    h.eventId = 'new-event';
+    return h.spawn.getMockImplementation()!(...args);
+  });
+  await expect(choose('restore')).rejects.toMatchObject({ code: 'stale_restore' });
+  expect(h.atDispatch).toBeUndefined();
+  expect(h.eventId).toBe('new-event');
+});
+it('retains the obligation if the checkout changes after the command', async () => {
+  runner();
+  h.tables = '0';
+  const inspect = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (h.atDispatch && args[0] === 'inspect') throw new Error('checkout unavailable');
+    return inspect(bin, args);
+  });
+  await expect(choose('restore')).rejects.toThrow('checkout unavailable');
+  expect(h.last).toMatchObject({ snapshot: name, restored: false, started: true });
+});
