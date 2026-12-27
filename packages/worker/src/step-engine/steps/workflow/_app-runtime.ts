@@ -250,7 +250,7 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
       spec.repoSubpath,
       spec.envImageTag,
       spec.port ?? undefined,
-      { signal: ctx.signal },
+      { signal: ctx.signal, onProgress: (line) => void ctx.emitProgress?.(line) },
     );
     await ensureAppRunnerServing(ctx, handle, spec);
     const url = spec.knownUrl ?? (spec.port ? `http://localhost:${spec.port}` : 'http://localhost');

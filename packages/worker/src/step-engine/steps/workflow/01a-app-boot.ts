@@ -503,7 +503,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           detected.repoSubpath,
           detected.envImageTag,
           port,
-          { signal: ctx.signal },
+          { signal: ctx.signal, onProgress: (line) => void ctx.emitProgress?.(line) },
         );
 
         let installOut = '';

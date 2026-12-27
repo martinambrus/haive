@@ -60,6 +60,7 @@ import {
   markBrowserDesktopDown,
   markBrowserDesktopUp,
 } from './runtime-admission.js';
+import { runtimeWaitProgress } from './runtime-wait.js';
 import { shellQuote } from './shell-quote.js';
 import {
   beginRunnerReplacement,
@@ -386,12 +387,18 @@ export function withAppRunnerTurn<T>(container: string, run: () => Promise<T>): 
   });
 }
 
+interface AppBootOptions {
+  signal?: AbortSignal;
+  removalGuard?: RemovalGuard;
+  onProgress?: (line: string) => void;
+}
+
 export async function ensureAppRunnerStarted(
   taskId: string,
   repoSubpath: string,
   imageTag: string,
   appPort?: number,
-  opts: { signal?: AbortSignal; removalGuard?: RemovalGuard } = {},
+  opts: AppBootOptions = {},
 ): Promise<AppRunnerHandle> {
   const { signal } = opts;
   if (signal?.aborted) throw new RuntimeSlotAbortedError(taskId);
@@ -425,14 +432,7 @@ export async function ensureAppRunnerStarted(
     // The wait for a turn takes no signal; a caller stopped meanwhile must not replace or boot.
     if (signal?.aborted) throw new RuntimeSlotAbortedError(taskId);
     return withSubpathInteractiveCheckout(repoSubpath, () =>
-      ensureAppRunnerStartedInner(
-        taskId,
-        repoSubpath,
-        imageTag,
-        appPort,
-        signal,
-        opts.removalGuard,
-      ),
+      ensureAppRunnerStartedInner(taskId, repoSubpath, imageTag, appPort, opts),
     );
   }).finally(() => {
     if (inFlightAppRunnerBoots.get(taskId)?.boot === boot) inFlightAppRunnerBoots.delete(taskId);
@@ -459,9 +459,8 @@ async function ensureAppRunnerStartedInner(
   taskId: string,
   repoSubpath: string,
   imageTag: string,
-  appPort?: number,
-  signal?: AbortSignal,
-  removalGuard?: RemovalGuard,
+  appPort: number | undefined,
+  { signal, removalGuard, onProgress }: AppBootOptions,
 ): Promise<AppRunnerHandle> {
   const name = appRunnerName(taskId);
   const runner = await findTaskRunner(name, taskId);
@@ -506,7 +505,12 @@ async function ensureAppRunnerStartedInner(
   const debugMode = await isTaskDebugMode(taskId);
   // Cold boot only (the reuse path above already returned): hold an admission slot so
   // at most maxConcurrentRuntimes runtime runners boot at once. Released once up/failed.
-  const releaseSlot = await acquireRuntimeSlot(taskId, 'app', undefined, signal);
+  const releaseSlot = await acquireRuntimeSlot(
+    taskId,
+    'app',
+    runtimeWaitProgress(onProgress ?? ((line) => log.info({ taskId }, line))),
+    signal,
+  );
   try {
     return await startAppRunner({ taskId, repoSubpath, imageTag, appPort, debugMode });
   } catch (err) {

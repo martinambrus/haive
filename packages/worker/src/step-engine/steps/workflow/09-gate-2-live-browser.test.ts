@@ -193,6 +193,7 @@ describe('gate-2 live browser bring-up', () => {
       TaskCancelledError,
     );
     expect(m.ensureAppRunnerStarted).toHaveBeenCalledWith('task-1', 'u/r', 'img:tag', 3000, {
+      onProgress: expect.any(Function),
       signal: stop.signal,
     });
   });

@@ -123,6 +123,23 @@ describe('killTaskAppRunners', () => {
 });
 
 describe('ensureAppRunnerStarted cancellation', () => {
+  it('reports the full pool and a Docker outage through app boot progress', async () => {
+    const onProgress = vi.fn();
+    const stop = new AbortController();
+    fullGate();
+    const boot = ensureAppRunnerStarted(...args, undefined, { signal: stop.signal, onProgress });
+    await vi.advanceTimersByTimeAsync(0);
+    const wait = mock.acquire.mock.calls[0]![2];
+    wait?.(1200, 1500);
+    wait?.(0, 0, 'docker_unavailable');
+    stop.abort();
+    await expect(boot).rejects.toBeInstanceOf(RuntimeSlotAbortedError);
+    expect(onProgress.mock.calls).toEqual([
+      [expect.stringMatching(/free runtime slot.*1200 MB of 1500 MB/)],
+      [expect.stringMatching(/Docker.*list running containers/)],
+    ]);
+  });
+
   it('hands its signal to the slot gate and rejects when it aborts mid-wait', async () => {
     const gate = fullGate();
     const stop = new AbortController();

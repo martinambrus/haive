@@ -130,6 +130,7 @@ describe('01a-app-boot app-runner launch', () => {
 
     expect(err, 'the Stop was recorded as a failed launch').toBeInstanceOf(TaskCancelledError);
     expect(m.ensureAppRunnerStarted).toHaveBeenCalledWith('task-1', 'u/r', 'img:tag', 3000, {
+      onProgress: expect.any(Function),
       signal: stop.signal,
     });
   });

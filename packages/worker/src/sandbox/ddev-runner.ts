@@ -74,6 +74,7 @@ import {
   markBrowserDesktopDown,
   markBrowserDesktopUp,
 } from './runtime-admission.js';
+import { runtimeWaitProgress } from './runtime-wait.js';
 import {
   BUILD_DIRS,
   isBuildDockerfile,
@@ -3169,17 +3170,7 @@ async function ensureDdevStartedInner(
   const existing = runnerHandleForTask(taskId, repoSubpath);
   const presence = await findTaskRunner(existing.container, existing.taskId);
   const admit = () =>
-    acquireRuntimeSlot(
-      taskId,
-      'ddev',
-      (busyMb, budgetMb, reason) =>
-        opts.onProgress?.(
-          reason === 'docker_unavailable'
-            ? 'waiting for Docker to list running containers before starting the runtime'
-            : `waiting for a free runtime slot — ${busyMb} MB of ${budgetMb} MB in use`,
-        ),
-      opts.signal,
-    );
+    acquireRuntimeSlot(taskId, 'ddev', runtimeWaitProgress(opts.onProgress), opts.signal);
   const resume =
     presence && !presence.running && (await ddevHoldsUnrestoredWork(presence.id, taskId));
   if (resume) {
