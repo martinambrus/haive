@@ -1681,9 +1681,9 @@ Leftovers from T1003b (2026-12-27; #1819):
 18. MERGED #1831 · (same, related first-party) The "refusal read as no app" shape item 12 fixed for 01a remains in `09-gate-2-verify-approval.ts` ~:933 (live browser unavailable), `run-app/99-run-app-ready.ts` ~:162 and `08-phase-5-verify.ts` ~:824 (smoke not probed). PRE-EXISTING, consequential.
 
 19. DONE 2026-12-27 #1825 (session fix after a Greptile review) · (same) A caller that joins an in-flight app boot gets no progress lines (`sandbox/app-runner.ts` ~:410-431). PRE-EXISTING, minor.
-20. (T1003d reviews, 2026-12-27) 08a's health probe ignores an admission refusal (PRE-EXISTING, consequential): a refused runtime reads as an unhealthy app.
-21. (same) An app-runner bring-up failure outside the five known classes reads as "not probed", so Skip is accepted (PRE-EXISTING, consequential).
-22. (same) 99 offers the live browser after a desktop failure; 99's config reads sit outside the deferral; 08b's ensure has no progress callback; gate 2 Reject hands a refusal reason over as a runtime error; the final smoke re-ensure can still replay checks. PRE-EXISTING, minor.
+20. TAKEN 2026-12-27T13:20Z by TASKS_02@ACTIVIT21 as T1003g · (T1003d reviews, 2026-12-27) 08a's health probe ignores an admission refusal (PRE-EXISTING, consequential): a refused runtime reads as an unhealthy app.
+21. TAKEN 2026-12-27T13:20Z by TASKS_02@ACTIVIT21 as T1003g · (same) An app-runner bring-up failure outside the five known classes reads as "not probed", so Skip is accepted (PRE-EXISTING, consequential).
+22. TAKEN 2026-12-27T13:20Z by TASKS_02@ACTIVIT21 as T1003g · (same) 99 offers the live browser after a desktop failure; 99's config reads sit outside the deferral; 08b's ensure has no progress callback; gate 2 Reject hands a refusal reason over as a runtime error; the final smoke re-ensure can still replay checks. PRE-EXISTING, minor.
 23. IN REVIEW #1835 · (T1003e reviews, 2026-12-27) `enforceTaskAgentCap` (`queues/cli-exec/handlers.ts` ~:2256) treats a refused `MAX_PARALLEL_AGENTS_PER_TASK` read (a Redis `ReplyError`) as not initialised, so the job runs with no per-task cap. PRE-EXISTING, minor.
 24. IN REVIEW #1835 · OWNER 2026-12-27: hold work on a refused GLOBAL_PAUSE read (fail closed), as built in T1003f · (same) `resolvePause` (`orchestrator/pause.ts` ~:45-53) treats a refused `GLOBAL_PAUSE` read as not paused; only `ConfigUnavailableError` holds, so an admin's global pause is ignored while Redis refuses reads. PRE-EXISTING, consequential if the fail-closed rule is meant to cover pause.
 25. IN REVIEW #1835 · (same) With the switches still in the 30 s config cache, a Redis-wide refusal reaches the reserve's second `try` (`agent-reserve.ts` ~:381-422); a `ReplyError` from the queue scan or the hold read lets the job run. PRE-EXISTING, minor.
@@ -1745,17 +1745,17 @@ Leftovers from T1006e (2026-12-27; #1820):
 21. [parked: diminishing returns] The docker-listing decode sites (`queues/task-queue.ts` ~:1710, the image, CLI-container, composed-image and auth-volume reapers, `sandbox-kill.ts`), the egress gateway, `modules/source-fetch.ts` and `ddev-database-export.ts` have no split-character control; reverting any would stay green. Mostly ASCII docker output. Minor.
 22. [parked: diminishing returns] Test helpers still decode per chunk (`test/repo-extract.test.ts` ~:54, `test/bundle-ingest-clone.test.ts` ~:27). Minor.
 
-23. (T1006f reviews) Redaction gaps that predate T1006f, one bundle (`packages/shared/src/credential-scan.ts`, `sandbox/runner-output.ts`): a lone `\r` between a flag and its value defeats `FLAG_VALUE`; on a non-JSON line `password=<value>` directly before a closing quote is not matched (`UNQUOTED_ASSIGNMENT` wants a terminator); an ANSI colour code between a name and its value hides the assignment (ANSI is stripped only when the text holds a NUL, `runner-output.ts` ~:5-6); the streamed reader emits two unfinished lines separately with no join check (`sandbox/ddev-runner.ts` ~:1387-1388). PRE-EXISTING, minor.
+23. TAKEN 2026-12-27T13:20Z by TASKS_02@ACTIVIT21 as T1006g · (T1006f reviews) Redaction gaps that predate T1006f, one bundle (`packages/shared/src/credential-scan.ts`, `sandbox/runner-output.ts`): a lone `\r` between a flag and its value defeats `FLAG_VALUE`; on a non-JSON line `password=<value>` directly before a closing quote is not matched (`UNQUOTED_ASSIGNMENT` wants a terminator); an ANSI colour code between a name and its value hides the assignment (ANSI is stripped only when the text holds a NUL, `runner-output.ts` ~:5-6); the streamed reader emits two unfinished lines separately with no join check (`sandbox/ddev-runner.ts` ~:1387-1388). PRE-EXISTING, minor.
 
 24. [parked: diminishing returns] (same) Contrived JSON shapes: a password in JSON nested twice inside a string, `["mysql://db:","<value>@db/x"]`, and a key block split by `JSON.stringify` visiting integer-like keys first. No runner report emits them; resume on a measured leak.
 
 25. (T1006f review 3, FYI) The DDEV runtime smoke now judges the whole response, as the app runner always did, not only the last 8,000 characters: an HTTP 200 page with `Uncaught` in an inline script and more than 8,000 characters after it now shows a failed smoke at Gate 2 (no fix round). Intended; documented in ddev-runtime.md.
 
-26. (T1006f reviews, 2026-12-27) Composer's stdout-to-stderr map: a Composer report that moves between the two streams is redacted per stream, so a value split across them is not joined (`sandbox/runner-output.ts` `redactPipe`). PRE-EXISTING, minor.
+26. [parked: diminishing returns] 2026-12-27 by TASKS_02 (minor, PRE-EXISTING, needs a rare combination; resume on a user report or a change in the same code) · (T1006f reviews, 2026-12-27) Composer's stdout-to-stderr map: a Composer report that moves between the two streams is redacted per stream, so a value split across them is not joined (`sandbox/runner-output.ts` `redactPipe`). PRE-EXISTING, minor.
 
-27. (same, review 5 LOW 3) A redaction marker and a sequence within one record are judged as one line, so a hit later in the same record that follows a withheld fragment is withheld with it, not reported separately (`runner-output.ts` `carriedFrom`). Not a regression against main; minor.
+27. [parked: diminishing returns] 2026-12-27 by TASKS_02 (minor, PRE-EXISTING, needs a rare combination; resume on a user report or a change in the same code) · (same, review 5 LOW 3) A redaction marker and a sequence within one record are judged as one line, so a hit later in the same record that follows a withheld fragment is withheld with it, not reported separately (`runner-output.ts` `carriedFrom`). Not a regression against main; minor.
 
-28. (same, review 7 LOW) An `ESC NUL ESC LF` cut-off: when a record ends in a lone escape and a NUL, the line counts agree, so `anyRaw` reads false and the raw line is not checked as carried (`runner-output.ts` `aligned`/`anyRaw`). Contrived; minor.
+28. [parked: diminishing returns] 2026-12-27 by TASKS_02 (minor, PRE-EXISTING, needs a rare combination; resume on a user report or a change in the same code) · (same, review 7 LOW) An `ESC NUL ESC LF` cut-off: when a record ends in a lone escape and a NUL, the line counts agree, so `anyRaw` reads false and the raw line is not checked as carried (`runner-output.ts` `aligned`/`anyRaw`). Contrived; minor.
 
 29. [parked: diminishing returns] (same) A brace split across two records in a contrived JSON report can leave one fragment unmatched. No runner report emits it; resume on a measured leak.
 
@@ -2010,16 +2010,16 @@ Leftovers from T986F part 1 (2026-12-27; #1815):
 48. IN REVIEW #1834 · (same) `reuse` swallows a busy-lock refusal and returns the runner while a restore is still running (`ddev-runner.ts` ~:3148-3156). PRE-EXISTING, consequential but narrow.
 49. INVALID (T986I, 2026-12-27: CLI pickup on a stopped runner is already admitted with the obligation kept, `queues/cli-exec/handlers.ts` ~:499; the owner gets `runner_stopped` guidance) · (same) A genuine obligation on a stopped runner refuses the CLI pickup that would repair it (`ddev-runner.ts` ~:4169). PRE-EXISTING, consequential.
 50. [parked: diminishing returns] 2026-12-27 (unverified whether a restart can return an empty database; resume on a measured case) · (same) A successful in-place `ddev restart` (`07c-ddev-reconcile.ts`, `queues/ddev-control-queue.ts`) does not count tables afterwards; whether a restart can return an empty database is not verified. PRE-EXISTING, minor.
-51. (T986H reviews, 2026-12-27) A completed task whose step 12 ran Keep, Create PR or Remove with no landed merge, while a restore was owed, still completes and loses the runner at task-end teardown (first-time Keep, a retained `remove_only`, a skipped merge; `13-pr-wait` dirty-tree and submodule early returns, ~:218-242). PRE-EXISTING, consequential but narrow (needs a restore owed at cleanup).
-52. (same) A failed history insert after the api waiter expired leaves Activity without the outcome (`queues/runtime-ensure-queue.ts` ~:448). PRE-EXISTING, minor.
+51. TAKEN 2026-12-27T13:20Z by TASKS_02@ACTIVIT21 as T986J · (T986H reviews, 2026-12-27) A completed task whose step 12 ran Keep, Create PR or Remove with no landed merge, while a restore was owed, still completes and loses the runner at task-end teardown (first-time Keep, a retained `remove_only`, a skipped merge; `13-pr-wait` dirty-tree and submodule early returns, ~:218-242). PRE-EXISTING, consequential but narrow (needs a restore owed at cleanup).
+52. [parked: diminishing returns] 2026-12-27 by TASKS_02 (minor, PRE-EXISTING, needs a rare combination; resume on a user report or a change in the same code) · (same) A failed history insert after the api waiter expired leaves Activity without the outcome (`queues/runtime-ensure-queue.ts` ~:448). PRE-EXISTING, minor.
 
-53. (T986I review 2, 2026-12-27) A pending probe receipt with no snapshot listing: after an apt-pin failure records a probe miss, the repaired retry finds `owed === undefined` and returns without a second dispatch or trying the next legacy name (`sandbox/ddev-runner.ts` `restoreWithReceipt`, `failedAttempt`). PRE-EXISTING, minor (needs all three conditions).
+53. [parked: diminishing returns] 2026-12-27 by TASKS_02 (minor, PRE-EXISTING, needs a rare combination; resume on a user report or a change in the same code) · (T986I review 2, 2026-12-27) A pending probe receipt with no snapshot listing: after an apt-pin failure records a probe miss, the repaired retry finds `owed === undefined` and returns without a second dispatch or trying the next legacy name (`sandbox/ddev-runner.ts` `restoreWithReceipt`, `failedAttempt`). PRE-EXISTING, minor (needs all three conditions).
 
-54. (T986I reviews) CLI pickup on a config that omits the database admits the run without a lifecycle-lock probe (`ddev-runner.ts` ~:4238); needs the config edited while a restore runs. PRE-EXISTING, minor.
+54. [parked: diminishing returns] 2026-12-27 by TASKS_02 (minor, PRE-EXISTING, needs a rare combination; resume on a user report or a change in the same code) · (T986I reviews) CLI pickup on a config that omits the database admits the run without a lifecycle-lock probe (`ddev-runner.ts` ~:4238); needs the config edited while a restore runs. PRE-EXISTING, minor.
 
-55. (same) Restore failure logs carry output slices (`ddev-runner.ts` ~:4112, `attempts: failures`) and `queues/cli-exec/handlers.ts` ~:614 logs the raw database-recovery error. PRE-EXISTING, minor.
+55. TAKEN 2026-12-27T13:20Z by TASKS_02@ACTIVIT21 as T986J · (same) Restore failure logs carry output slices (`ddev-runner.ts` ~:4112, `attempts: failures`) and `queues/cli-exec/handlers.ts` ~:614 logs the raw database-recovery error. PRE-EXISTING, minor.
 
-56. (T986I build, Codex) An interrupted warm start can leave an empty database with no prior obligation (`docs/architecture/ddev-runtime.md` ~:640). PRE-EXISTING; not verified by a review. Check before fixing.
+56. DUPLICATE of item 29 (reverted and parked 2026-12-27; ddev-runtime.md already records it) · (T986I build, Codex) An interrupted warm start can leave an empty database with no prior obligation (`docs/architecture/ddev-runtime.md` ~:640). PRE-EXISTING; not verified by a review. Check before fixing.
 
 ### T957 · feature · Deep Project Analysis module: plan re-check, then prerequisites and the read-only scan and report
 
@@ -4966,7 +4966,7 @@ Leftovers from T994b (2026-12-26; #1806):
 32. Item 6 itself: a Codex task terminal needs a credential lifecycle of its own (claim and publication) before it can use a private copy; grok and amp refresh behaviour is unmeasured. PRE-EXISTING, consequential.
 33. A swapped opaque `refresh_token` cannot be seen by the local publication check; the next in-place refresh of the permanent login would move it to the other account. Documented in sandbox.md. PRE-EXISTING, consequential, no local fix.
 34. Unmeasured: that a real refreshed codex `access_token` and `id_token` carry `chatgpt_account_id` (a one-time presence check with no values printed, owner approval needed); and `grok mcp remove`'s default scope (the add passes `-s user`). Minor.
-35. PARTLY DONE 2026-12-27 #1816 (the size bound; the `copyAuthFileBack` flock half stays open) · `retainUnresolvedAuthCopy` reads the codex `auth.json` with no size bound (`task-auth-volume.ts` ~:2126); `copyAuthFileBack` publishes under the advisory lock only, not the login flock. PRE-EXISTING, minor.
+35. TAKEN 2026-12-27T13:20Z by TASKS_02@ACTIVIT21 as T994h · PARTLY DONE 2026-12-27 #1816 (the size bound; the `copyAuthFileBack` flock half stays open) · `retainUnresolvedAuthCopy` reads the codex `auth.json` with no size bound (`task-auth-volume.ts` ~:2126); `copyAuthFileBack` publishes under the advisory lock only, not the login flock. PRE-EXISTING, minor.
 
 Leftovers from T994c (2026-12-27; #1810):
 
@@ -5207,15 +5207,15 @@ T875 — dependency sweep 2026-12-23: security releases of next, hono, @hono/nod
 
 T850 (items 3 and 12) — a budget-held task is listed under Paused, the maintenance list marks it, spent USD cut to six decimals — PR #1591 (`bec52bcca`), 2026-12-23, deployed and checked live with a throwaway held task
 
-56. (T994g reviews, 2026-12-27) A repository server that overwrote a user's Gemini MCP entry of the same name stays untracked if the merge is interrupted between the settings rename and the narrow step; a clear before the next successful merge keeps it (`sandbox/task-auth-volume.ts` Gemini merge). Same as main; minor.
+56. [parked: diminishing returns] 2026-12-27 by TASKS_02 (minor, PRE-EXISTING, needs a rare combination; resume on a user report or a change in the same code) · (T994g reviews, 2026-12-27) A repository server that overwrote a user's Gemini MCP entry of the same name stays untracked if the merge is interrupted between the settings rename and the narrow step; a clear before the next successful merge keeps it (`sandbox/task-auth-volume.ts` Gemini merge). Same as main; minor.
 
-57. (same) The credential-refusal warning (`usage-window/token-source.ts` `readVolumeFile`) does not name the provider, so Codex usage polling and the Grok refresh emit identical lines. PRE-EXISTING shape, minor.
+57. TAKEN 2026-12-27T13:20Z by TASKS_02@ACTIVIT21 as T994h · (same) The credential-refusal warning (`usage-window/token-source.ts` `readVolumeFile`) does not name the provider, so Codex usage polling and the Grok refresh emit identical lines. PRE-EXISTING shape, minor.
 
-58. (same) The Gemini marker and `settings.json` reads in the MCP merge are unbounded and follow symlinks; a directory at the marker path makes every merge fail (`task-auth-volume.ts` ~:1853, `gemini-settings.ts` ~:19-35). PRE-EXISTING, minor.
+58. TAKEN 2026-12-27T13:20Z by TASKS_02@ACTIVIT21 as T994h · (same) The Gemini marker and `settings.json` reads in the MCP merge are unbounded and follow symlinks; a directory at the marker path makes every merge fail (`task-auth-volume.ts` ~:1853, `gemini-settings.ts` ~:19-35). PRE-EXISTING, minor.
 
-59. (same) The CLI-merge marker is written in place after the `mcp add` calls, so an interruption leaves it stale or truncated (`mergeCliMcpIntoTaskVolumeUnlocked`, the `> ${quotedMarker}` redirection). PRE-EXISTING, minor.
+59. TAKEN 2026-12-27T13:20Z by TASKS_02@ACTIVIT21 as T994h · (same) The CLI-merge marker is written in place after the `mcp add` calls, so an interruption leaves it stale or truncated (`mergeCliMcpIntoTaskVolumeUnlocked`, the `> ${quotedMarker}` redirection). PRE-EXISTING, minor.
 
-60. (same) Other auth-volume helpers log raw stderr (`task-auth-volume.ts` ~:1144, ~:1303, ~:3063, ~:3120); content not verified. PRE-EXISTING, minor.
+60. TAKEN 2026-12-27T13:20Z by TASKS_02@ACTIVIT21 as T994h · (same) Other auth-volume helpers log raw stderr (`task-auth-volume.ts` ~:1144, ~:1303, ~:3063, ~:3120); content not verified. PRE-EXISTING, minor.
 
 ### T831 · FNF[ECC-P0b2] · The Gemini adapter ignores the provider's configured model
 
