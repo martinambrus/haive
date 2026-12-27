@@ -49,17 +49,22 @@ export const toolingEventContextSchema = z
       p.reason !== 'snapshot',
   );
 
-// Escape directional and invisible controls even on reveal. JSON already escapes line breaks.
-export function toolingDisplayJson(value: unknown, indent = 2) {
-  return JSON.stringify(value, null, indent).replace(
-    /[\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]/gu,
-    // JSON needs one escape per UTF-16 code unit, including both halves of a tag character.
+// Reports escape raw strings before truncation. Reviews escape serialized JSON, including on reveal.
+export function escapeToolingDisplayText(text: string) {
+  return text.replace(
+    /[\u007f-\u009f\u2028\u2029\p{Default_Ignorable_Code_Point}]/gu,
+    // JSON needs one escape per UTF-16 code unit, including both halves of a tag or variation selector.
     (c) =>
       c
         .split('')
         .map((unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0'))
         .join(''),
   );
+}
+
+export function toolingDisplayJson(value: unknown, indent = 2) {
+  // JSON.stringify already escapes C0 in strings. Its formatting newlines must stay intact.
+  return escapeToolingDisplayText(JSON.stringify(value, null, indent));
 }
 
 /** A content-sized inline code span, so a repository name inside Markdown prose stays literal text. */

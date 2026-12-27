@@ -14,6 +14,9 @@ import {
   type DecisionFamily as Family,
   toolingEventContextSchema,
   ToolingCaptureError,
+  GrokHookSubdirectoryError,
+  toolingDisplayJson,
+  toolingInlineCode,
   issueToolingPreview,
   verifyToolingPreview,
   toolingDecisionSchema,
@@ -85,6 +88,7 @@ async function capture(
   ownerId: string,
   source: { treeRel: string; cwdRel: string },
   family: Family,
+  format: 'markdown' | 'text',
 ) {
   const db = getDb();
   const before = await owned(repositoryId, ownerId);
@@ -101,8 +105,17 @@ async function capture(
   let inputs;
   try {
     inputs = await captureProjectTooling(anchor, source.treeRel, binding);
-  } catch {
+  } catch (error) {
     await requireCheckoutAccess(db, repositoryId, { mode: 'read' });
+    if (error instanceof GrokHookSubdirectoryError) {
+      const path = toolingDisplayJson(error.path);
+      const markdown = format === 'markdown';
+      throw new HttpError(
+        409,
+        `The subdirectory ${markdown ? toolingInlineCode(path) : path} prevents approval of the entire Grok hook set. Move it out of ${markdown ? '`.grok/hooks`' : '".grok/hooks"'} and review again.`,
+        'grok_hook_subdirectory',
+      );
+    }
     throw new HttpError(
       409,
       'Configuration cannot be captured completely; protected mode remains active.',
@@ -140,7 +153,7 @@ async function checkedPreview(repositoryId: string, ownerId: string, token: stri
     preview.loaderContract !== TOOLING_CONTRACTS[preview.family]
   )
     throw changed();
-  const captured = await capture(repositoryId, ownerId, preview, preview.family);
+  const captured = await capture(repositoryId, ownerId, preview, preview.family, 'text');
   const parsed = projectToolingConsentSchema.safeParse(captured.repo.projectToolingConsent);
   if (
     !sameFingerprint(preview.fingerprint, captured.fingerprint) ||
@@ -160,14 +173,10 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
   const source = await context(repositoryId, ownerId, locator, family);
   function approval(repo: typeof currentRepo) {
     const parsed = projectToolingConsentSchema.safeParse(repo.projectToolingConsent);
-    const grants = parsed.success
-      ? parsed.data.grants.filter(
-          (g) =>
-            g.family === family &&
-            g.loaderContract === TOOLING_CONTRACTS[family] &&
-            g.acceptedBy === ownerId,
-        )
-      : [];
+    const stored = parsed.success ? parsed.data.grants.filter((g) => g.family === family) : [];
+    const current = (g: (typeof stored)[number]) =>
+      g.loaderContract === TOOLING_CONTRACTS[family] && g.acceptedBy === ownerId;
+    const grants = stored.filter(current);
     const grant = grants.find((g) => g.cwdRel === source.cwdRel);
     return {
       grant,
@@ -179,17 +188,31 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
         hasGrant: Boolean(grant),
         // A nested worktree grant must remain revocable after its task and files disappear.
         otherGrantCwds:
-          family === 'grok' && locator === 'root'
+          locator === 'root'
             ? grants.filter((g) => g.cwdRel !== source.cwdRel).map((g) => g.cwdRel)
+            : undefined,
+        // Older contracts and former owners still occupy slots, even at a currently approved cwd.
+        inactiveGrants:
+          locator === 'root'
+            ? stored
+                .filter((g) => !current(g))
+                .map(({ cwdRel, loaderContract }) => ({ cwdRel, loaderContract }))
             : undefined,
       },
     };
   }
   let captured: Awaited<ReturnType<typeof capture>>;
   try {
-    captured = await capture(repositoryId, ownerId, source, family);
+    captured = await capture(repositoryId, ownerId, source, family, 'markdown');
   } catch (error) {
     if (!(error instanceof HttpError) || error.status !== 409) throw error;
+    if (enabled && error.code === 'grok_hook_subdirectory')
+      return c.json({
+        ...approval(currentRepo).details,
+        state: 'unsupported',
+        reason: error.message,
+        previewToken: null,
+      });
     return c.json({
       ...approval(currentRepo).details,
       state: enabled ? 'unavailable' : 'unprotected',
@@ -307,8 +330,7 @@ projectToolingRoutes.post('/:id/tooling-consent', noStore, requireAuth, async (c
       ownerId,
       body.data.previewToken,
     );
-    if (preview.family === 'grok' && !(await configService.getBoolean(protection.grok, true)))
-      throw changed();
+    if (!(await configService.getBoolean(protection[preview.family], true))) throw changed();
     // Parsing the full projection is mandatory even if the HTTP caller fabricated acknowledgement.
     const review = toolingReview(
       captured.binding,

@@ -165,21 +165,21 @@ export async function protectGrokProjectSettings(
       launch?.replay === undefined ||
       !taskId ||
       !probe.task?.repositoryId ||
-      probe.cwdRel !== '.' ||
-      !repoMount.subpath ||
-      repoMount.readOnly
+      probe.cwdRel !== '.'
     )
       return baseline;
 
     const { userId, repositoryId } = probe.task;
     const { anchor, rel } = probe.root;
-    if (repoMount.subpath !== posix.join(userId, repositoryId, rel)) return baseline;
     const target = posix.join(cwd, '.grok/hooks');
     const isHookMask = (file: SandboxExtraFile) => file.containerPath.startsWith(target + '/');
     const hookMasks = files.filter(isHookMask);
     // A competing file may be a secret mask. Never drop it to make a directory mount fit.
     if (!hookMasks.length) return baseline;
+    // Snapshots use a scratch subpath and local imports have none. Both still need a masked policy event.
     const eligible =
+      !repoMount.readOnly &&
+      repoMount.subpath === posix.join(userId, repositoryId, rel) &&
       policy !== 'benchmark-managed' &&
       launch.replay &&
       !launch.files.some((f) => overlapsMount(f.containerPath, target)) &&

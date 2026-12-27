@@ -411,6 +411,26 @@ it.each(['claude', 'gemini', 'grok'])(
   },
 );
 
+it('revokes an inactive grant by its own contract while keeping the current root control', async () => {
+  const generation = randomUUID();
+  const inactive = { cwdRel: '.', loaderContract: 'old__loader__' };
+  h.get.mockResolvedValue({ ...reply, generation, hasGrant: true, inactiveGrants: [inactive] });
+  h.post.mockResolvedValue({});
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await screen.findByRole('button', { name: 'Revoke root approval' });
+  fireEvent.click(screen.getByRole('button', { name: /Revoke inactive Claude.*old__loader__/ }));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining(inactive.loaderContract));
+  expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
+    action: 'revoke',
+    family: 'claude',
+    ...inactive,
+    expectedGeneration: generation,
+  });
+  const status = await screen.findByRole('status');
+  expect(status.textContent).toContain(inactive.loaderContract);
+});
+
 it('drops the approved notice once a failed reveal marks the review stale', async () => {
   window.history.replaceState(null, '', '/?toolingFamily=grok');
   const grok = { ...reply, family: 'grok', hasGrant: true, state: 'applied', withheld: true };
@@ -425,6 +445,26 @@ it('drops the approved notice once a failed reveal marks the review stale', asyn
   fireEvent.click(await dialog.findByRole('button', { name: /Reveal hooks/ }));
   await dialog.findByText('Configuration changed; review again.');
   expect(dialog.queryByText(/Grok hook declarations are approved/)).toBeNull();
+});
+
+it.each(['Claude', 'Gemini'])('revokes a nested %s grant from the root card', async (name) => {
+  const family = name.toLowerCase();
+  window.history.replaceState(null, '', '/?toolingFamily=' + family);
+  const generation = randomUUID();
+  h.get.mockResolvedValue({ ...reply, family, generation, otherGrantCwds: ['app/cli'] });
+  h.post.mockResolvedValue({});
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  fireEvent.click(
+    await screen.findByRole('button', { name: `Revoke ${name} approval for "app/cli"` }),
+  );
+  expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
+    action: 'revoke',
+    family,
+    cwdRel: 'app/cli',
+    loaderContract: reply.loaderContract,
+    expectedGeneration: generation,
+  });
 });
 
 it('names a revoked directory as literal text in the success notice', async () => {
@@ -447,6 +487,37 @@ it('names a revoked directory as literal text in the success notice', async () =
   const status = await screen.findByRole('status');
   expect(status.querySelector('code')?.textContent).toBe('"__pkg__"');
   expect(status.querySelector('strong')).toBeNull();
+});
+
+it('shows the Grok subdirectory refusal on the card with the name kept literal', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  h.get.mockResolvedValue({
+    ...reply,
+    family: 'grok',
+    state: 'unsupported',
+    reason:
+      'The subdirectory `".grok/hooks/__extra__"` prevents approval of the entire Grok hook set.',
+    previewToken: null,
+    form: undefined,
+  });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  expect((await screen.findByText('".grok/hooks/__extra__"')).tagName).toBe('CODE');
+  expect(screen.getByText(/Task runs remain protected/)).toBeTruthy();
+});
+
+it('confirms that managed calls remain protected for malformed Grok hooks', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  h.get.mockResolvedValue({
+    ...reply,
+    family: 'grok',
+    state: 'unsupported',
+    reason: 'A Grok hook file is malformed.',
+    previewToken: null,
+    form: undefined,
+  });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await screen.findByText(/A Grok hook file is malformed/);
+  expect(screen.getByText(/Task runs remain protected/)).toBeTruthy();
 });
 
 it('flags reviewable Grok hooks on the card before opening the dialog', async () => {

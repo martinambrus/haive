@@ -107,6 +107,10 @@ describe('gate sensitive-path attention', () => {
     ]);
   });
 
+  it('keeps hidden path characters visible inside the quoted code span', () => {
+    expect(attentionPath('a\n\u00ad\u115f\u{e0061}')).toBe('`"a\\n\\u00ad\\u115f\\udb40\\udc61"`');
+  });
+
   it('escapes bidi controls and truncates by code point without lone surrogates', () => {
     const value = attentionPath('.github/workflows/\u202e\u2066.yml');
     expect(value).toContain('\\u202e\\u2066');

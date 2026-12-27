@@ -532,6 +532,7 @@ describe('mixed v1 grants', () => {
       'repository.tooling.approve',
       'repository.tooling.revoke',
     ]);
+    expect(fake.rows(schema.auditEvents)[0]!.metadata).toMatchObject({ cwdRel: decision.cwdRel });
   });
 
   it('rejects a mismatched Grok approval before opening a transaction', async () => {
@@ -546,6 +547,34 @@ describe('mixed v1 grants', () => {
       }),
     ).rejects.toThrow(ZodError);
     expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('audits the directory and original owner when revoking a former owner’s grant', async () => {
+    const { schema } = await import('@haive/database');
+    const { createFakeDb } = await import('@haive/database/testing');
+    const fake = createFakeDb({
+      repositories: schema.repositories,
+      auditEvents: schema.auditEvents,
+    });
+    const { ownerId, repositoryId, ...stored } = grant();
+    const generation = randomUUID();
+    const removed = { ...stored, cwdRel: 'apps/api', acceptedBy: randomUUID() };
+    fake.insert(schema.repositories, {
+      id: repositoryId,
+      userId: ownerId,
+      name: 'review',
+      projectToolingConsent: { version: 1, generation, grants: [stored, removed] },
+    });
+    await commitToolingDecision(fake.db as never, {
+      ...binding,
+      cwdRel: removed.cwdRel,
+      action: 'revoke',
+      expectedGeneration: generation,
+    });
+    expect(fake.rows(schema.auditEvents)[0]).toMatchObject({
+      actorUserId: ownerId,
+      metadata: { cwdRel: removed.cwdRel, oldAcceptedBy: removed.acceptedBy },
+    });
   });
 
   it('keeps Grok grants on a Claude revoke and rejects duplicate or malformed siblings', async () => {
@@ -723,7 +752,31 @@ describe('Grok hook capture', () => {
 });
 
 describe('tooling display JSON', () => {
+  it('preserves pretty JSON line breaks and round-trips controls inside strings', () => {
+    const value = { a: ['b'] };
+    expect(toolingDisplayJson(value)).toBe(JSON.stringify(value, null, 2));
+    const nested = { 'a\t': ['b\n\u0000\u001f\u202e\u{e0061}', value] };
+    expect(JSON.parse(toolingDisplayJson(nested))).toEqual(nested);
+  });
+
   it.each([
+    ['Hangul fillers', '\u115f\u1160', '\\u115f\\u1160'],
+    ['Khmer vowels', '\u17b4\u17b5', '\\u17b4\\u17b5'],
+    ['Mongolian selectors', '\u180b\u180c\u180d\u180f', '\\u180b\\u180c\\u180d\\u180f'],
+    ['reserved specials', '\ufff0\ufff8', '\\ufff0\\ufff8'],
+    ['shorthand controls', '\u{1bca0}\u{1bca3}', '\\ud82f\\udca0\\ud82f\\udca3'],
+    ['musical controls', '\u{1d173}\u{1d17a}', '\\ud834\\udd73\\ud834\\udd7a'],
+    [
+      'reserved plane 14 characters',
+      '\u{e0080}\u{e00ff}\u{e01f0}\u{e0fff}',
+      '\\udb40\\udc80\\udb40\\udcff\\udb40\\uddf0\\udb43\\udfff',
+    ],
+    ['grapheme joiner and fillers', '\u034f\u3164\uffa0', '\\u034f\\u3164\\uffa0'],
+    [
+      'variation selectors',
+      '\ufe00\ufe0f\u{e0100}\u{e01ef}',
+      '\\ufe00\\ufe0f\\udb40\\udd00\\udb40\\uddef',
+    ],
     ['soft hyphen', '\u00ad', '\\u00ad'],
     ['Mongolian vowel separator', '\u180e', '\\u180e'],
     [

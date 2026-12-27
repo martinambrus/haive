@@ -253,6 +253,37 @@ it('a preview token cannot survive a reset/replacement or generation change', as
   expect(h.decide).not.toHaveBeenCalled();
 });
 
+it.each(['claude', 'gemini', 'grok'] as const)(
+  'refuses a pending %s approval after protection turns off but allows revoke',
+  async (family) => {
+    if (family === 'gemini') {
+      await mkdir(join(root, '.gemini'));
+      await writeFile(
+        join(root, '.gemini/settings.json'),
+        '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo marker"}]}]}}',
+      );
+    }
+    if (family === 'grok') await grokFile();
+    const response = await app.request(`/${repoId}/tooling-consent?family=${family}`);
+    const { previewToken, loaderContract, generation } = (await response.json()) as any;
+    expect(previewToken).toBeTypeOf('string');
+    vi.mocked(configService.getBoolean).mockImplementation(
+      async (key) => key !== `config:sandbox:${family}ProjectSettingsProtection`,
+    );
+    expect((await post({ action: 'approve', acknowledge: true, previewToken })).status).toBe(409);
+    expect(h.decide).not.toHaveBeenCalled();
+    const revoke = {
+      action: 'revoke',
+      family,
+      cwdRel: '.',
+      loaderContract,
+      expectedGeneration: generation,
+    };
+    expect((await post(revoke)).status).toBe(200);
+    expect(h.decide).toHaveBeenCalledWith(h.db, expect.objectContaining(revoke));
+  },
+);
+
 it('switch off is labelled unprotected even if configuration cannot be read', async () => {
   vi.mocked(configService.getBoolean).mockResolvedValue(false);
   await rm(root, { recursive: true, force: true });
@@ -314,6 +345,52 @@ it('does not apply consent middleware to an unrelated later repositories route',
   expect(res.headers.get('cache-control')).toBeNull();
 });
 
+it('keeps inactive contracts revocable separately from a current grant at the same cwd', async () => {
+  const generation = randomUUID();
+  const grant = {
+    family: 'claude',
+    cwdRel: '.',
+    loaderContract: TOOLING_CONTRACTS.claude,
+    acceptedBy: owner,
+    acceptedAt: new Date().toISOString(),
+    fingerprint: randomBytes(32).toString('hex'),
+  };
+  const inactiveGrants = [
+    { cwdRel: '.', loaderContract: 'old' },
+    { cwdRel: 'app', loaderContract: 'older' },
+    { cwdRel: 'other', loaderContract: grant.loaderContract },
+  ];
+  const grants = [
+    grant,
+    { ...grant, ...inactiveGrants[0] },
+    { ...grant, ...inactiveGrants[1] },
+    { ...grant, ...inactiveGrants[2], acceptedBy: randomUUID() },
+    { ...grant, family: 'gemini', loaderContract: 'old' },
+  ];
+  await fake.db
+    .update(schema.repositories)
+    .set({
+      projectToolingConsent: { version: 1, generation, grants },
+    })
+    .where(eq(schema.repositories.id, repoId));
+  const result = (await (await get()).json()) as any;
+  expect(result.inactiveGrants).toEqual(inactiveGrants);
+  expect(result).toMatchObject({
+    generation,
+    hasGrant: true,
+    state: 'changed',
+    otherGrantCwds: [],
+  });
+  const revoke = {
+    action: 'revoke',
+    family: 'claude',
+    ...result.inactiveGrants[0],
+    expectedGeneration: generation,
+  };
+  expect((await post(revoke)).status).toBe(200);
+  expect(h.decide).toHaveBeenCalledWith(h.db, expect.objectContaining(revoke));
+});
+
 it('returns actionable 422 guidance when all 32 grant slots are occupied', async () => {
   const { ToolingGrantLimitError } = await import('@haive/shared/project-tooling');
   h.decide.mockRejectedValue(new ToolingGrantLimitError(32));
@@ -325,7 +402,7 @@ it('returns actionable 422 guidance when all 32 grant slots are occupied', async
   });
   expect(res.status).toBe(422);
   expect(await res.json()).toMatchObject({
-    error: expect.stringContaining('32'),
+    error: expect.stringMatching(/32 tooling grants.*across all CLI families.*revoke/i),
     code: 'tooling_grant_limit',
   });
 });
@@ -489,6 +566,35 @@ it.each([
     expect(preview.previewToken).toBeTypeOf('string');
     expect(JSON.stringify(preview.form)).toContain('echo marker');
     expect(h.decide).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['claude', 'gemini'] as const)(
+  'lists every nested %s grant without a task or checkout',
+  async (family) => {
+    const generation = randomUUID();
+    const grants = ['.', 'app', 'tools/cli'].map((cwdRel) => ({
+      family,
+      cwdRel,
+      loaderContract: TOOLING_CONTRACTS[family],
+      acceptedBy: owner,
+      acceptedAt: new Date().toISOString(),
+      fingerprint: randomBytes(32).toString('hex'),
+    }));
+    await fake.db
+      .update(schema.repositories)
+      .set({
+        projectToolingConsent: { version: 1, generation, grants },
+      })
+      .where(eq(schema.repositories.id, repoId));
+    await rm(root, { recursive: true });
+    const result = await app.request(`/${repoId}/tooling-consent?family=${family}`);
+    expect(await result.json()).toMatchObject({
+      generation,
+      family,
+      hasGrant: true,
+      otherGrantCwds: ['app', 'tools/cli'],
+    });
   },
 );
 
@@ -661,6 +767,35 @@ it('binds Grok review to eligible task events and withdraws approval when protec
       .where(eq(schema.taskEvents.id, eventId));
     expect((await grokReview(eventId)).status).toBe(409);
   }
+});
+
+it('names the subdirectory that prevents approval of the entire Grok hook set', async () => {
+  await grokFile();
+  await mkdir(join(root, '.grok/hooks/__extra__\u202e'));
+  const review = (await (await grokReview()).json()) as any;
+  expect(review).toMatchObject({ state: 'unsupported', previewToken: null });
+  expect(review.reason).toContain('subdirectory');
+  expect(review.reason).toContain('`".grok/hooks/__extra__\\u202e"`');
+  expect(review.reason).toContain('entire Grok hook set');
+  expect(review.reason).not.toContain(root);
+  expect(h.decide).not.toHaveBeenCalled();
+});
+
+it('returns a plain-text 409 if a Grok hook subdirectory appears after review', async () => {
+  await grokFile();
+  const { previewToken } = (await (await grokReview()).json()) as any;
+  await mkdir(join(root, '.grok/hooks/__extra__\u202e'));
+  for (const response of [
+    await app.request('/' + repoId + '/tooling-consent/hooks?previewToken=' + previewToken),
+    await post({ action: 'approve', previewToken, acknowledge: true }),
+  ]) {
+    expect(response.status).toBe(409);
+    const body = (await response.json()) as any;
+    expect(body.code).toBe('grok_hook_subdirectory');
+    expect(body.error).toContain('".grok/hooks/__extra__\\u202e"');
+    expect(body.error).not.toContain('`');
+  }
+  expect(h.decide).not.toHaveBeenCalled();
 });
 
 it('offers no Grok approval for missing, empty or unsupported command sets', async () => {

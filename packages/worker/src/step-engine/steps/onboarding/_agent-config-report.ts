@@ -6,6 +6,7 @@ import { redactCredentialText } from '@haive/shared/credential-scan';
 import { decodeUtf8Strict, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
 import {
   captureProjectTooling,
+  escapeToolingDisplayText,
   parseClaudeSettings,
   parseGrokHooks,
   projectGeminiSettings,
@@ -333,10 +334,10 @@ function sanitizer(
   return (value: string): string => {
     const replaced = replaceEnv.replace(value);
     if (replaced === WITHHELD) return WITHHELD;
-    let safe = redactCredentialText(replaced);
-    safe = safe.replace(
-      /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f]/g,
-      (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    // These are raw strings, so C0 characters still need escaping before truncation.
+    let safe = escapeToolingDisplayText(redactCredentialText(replaced)).replace(
+      /[\u0000-\u001f]/g,
+      (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
     );
     // Replaying a preview must preserve its existing trusted suffix and omission count.
     const alreadyCut =
