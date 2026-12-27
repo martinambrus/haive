@@ -44,12 +44,18 @@ vi.mock('@/components/ddev-rebuild-dialog', async (original) => ({
   ...(await original<typeof import('@/components/ddev-rebuild-dialog')>()),
   DdevRebuildDialog: ({
     taskId,
+    recovery,
     onQueued,
   }: {
     taskId: string | null;
+    recovery?: { eventId: string };
     onQueued: (notice: string, forTaskId: string) => void;
   }) =>
-    taskId ? (
+    taskId && recovery ? (
+      <output>
+        {taskId} recovery {recovery.eventId}
+      </output>
+    ) : taskId ? (
       <>
         <button onClick={() => onQueued('DDEV rebuild requested for this test.', taskId)}>
           Confirm test rebuild
@@ -479,6 +485,29 @@ describe('task page: DDEV rebuild notice', () => {
     vi.advanceTimersByTime(2000);
     for (let i = 0; i < 5; i++) await view.flush();
   }
+  it('binds the open recovery dialog to the obligation across receipt polls', async () => {
+    const step = { ...stepRow(), stepId: '07c-ddev-reconcile', status: 'failed' };
+    const view = await mount({ status: 'failed', currentStepId: step.stepId }, [step]);
+    const pending = {
+      canResolve: true,
+      stepRowId: step.id,
+      obligationId: 'original',
+      eventId: 'original',
+      snapshot: 'saved',
+      rename: true,
+    };
+    net.detail.pendingRestore = pending;
+    await poll(view);
+    fire.click(buttons(view.tree(), /resolve database restore/i)[0]!);
+    await view.flush();
+    expect(textOf(view.tree())).toContain('t1 recovery original');
+    pending.eventId = 'started';
+    await poll(view);
+    expect(textOf(view.tree())).toContain('t1 recovery started');
+    pending.obligationId = 'another';
+    await poll(view);
+    expect(textOf(view.tree())).not.toContain('t1 recovery');
+  });
   it('keeps the notice across unchanged polls and copy-only changes', async () => {
     const view = await requested();
     (net.detail.steps as Record<string, unknown>[])[0]!.statusMessage = 'unrelated display copy';

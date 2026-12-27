@@ -175,8 +175,12 @@ it('keeps the same form through a started receipt and displays the command failu
   h.post.mockReturnValueOnce(request.promise);
   const dialog = (eventId: string) => (
     <DdevRebuildDialog
-      taskId="task"
-      recovery={{ eventId, obligationId: 'owed', snapshot: 'saved', rename: true }}
+      taskId={eventId === 'settled' ? null : eventId}
+      recovery={
+        eventId === 'settled'
+          ? undefined
+          : { eventId, obligationId: 'owed', snapshot: 'saved', rename: true }
+      }
       onClose={() => {}}
       onQueued={vi.fn()}
     />
@@ -187,6 +191,9 @@ it('keeps the same form through a started receipt and displays the command failu
   await waitFor(() => expect(h.post).toHaveBeenCalledOnce());
   rerender(dialog('started'));
   expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+  rerender(dialog('settled'));
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+  rerender(dialog('failure'));
   request.reject(new Error('The restore command failed.'));
   expect(await screen.findByText('The restore command failed.')).toBeTruthy();
 });

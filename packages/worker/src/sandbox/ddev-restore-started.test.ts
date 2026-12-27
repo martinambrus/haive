@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
   eventId: 'event',
   last: undefined as Restore | undefined,
   atDispatch: undefined as Restore | undefined,
+  atSettlement: vi.fn(),
   tables: '4' as string | null,
   locked: false,
   failed: false,
@@ -60,6 +61,7 @@ vi.mock('../db.js', () => ({
     },
     insert: () => ({
       values: async (row: { id: string; payload: Restore }) => {
+        if (row.payload.restored) h.atSettlement();
         h.eventId = row.id;
         h.last = row.payload;
       },
@@ -84,6 +86,7 @@ vi.mock('node:child_process', async (original) => {
 
 import {
   resolveDdevRestore,
+  restoreRunnerBusy,
   ddevHoldsUnrestoredWork,
   restoreEmptyDdevDatabase,
   restoreLatestSnapshot,
@@ -443,7 +446,12 @@ async function queuedPickup(tables: string, pauseOn: string) {
     return exec(bin, args);
   });
   const result = choose('restore');
-  await entered.promise;
+  await Promise.race([
+    entered.promise,
+    result.then(() => {
+      throw new Error('restore ended before pickup');
+    }),
+  ]);
   const pickup = vi.fn(async () => 'ran');
   const waiter = whileTaskRunnersBusy('task', pickup).catch((err) => err);
   expect(pickup).not.toHaveBeenCalled();
@@ -454,8 +462,15 @@ async function queuedPickup(tables: string, pauseOn: string) {
 it.each(['configyaml', 'ddev snapshot restore'])(
   'settles while a CLI pickup is queued on its own fence during %s',
   async (pauseOn) => {
+    const { taskRunnerBusy } = await import('./runner-activity.js');
+    h.atSettlement.mockImplementationOnce(() => {
+      expect(h.atDispatch).toBeDefined();
+      expect(taskRunnerBusy('task')).toBe(true);
+      expect(restoreRunnerBusy('task')).toBe(false);
+    });
     const { result, waiter } = await queuedPickup('0', pauseOn);
     await expect(result).resolves.toBe('restored');
+    expect(h.atSettlement).toHaveBeenCalledOnce();
     expect(h.last?.restored).toBe(true);
     await expect(waiter).resolves.toBe('ran');
   },
