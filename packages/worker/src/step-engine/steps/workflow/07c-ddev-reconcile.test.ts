@@ -1338,6 +1338,29 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevRestart).toHaveBeenCalledOnce();
   });
 
+  it('keeps the marker and stops when the backup label check cannot run', async () => {
+    await writeConfig('10.11');
+    m.runnerExec
+      .mockResolvedValueOnce(source)
+      .mockResolvedValueOnce({ exitCode: 0, output: backup });
+    m.ddevSnapshotWritten.mockResolvedValueOnce({
+      written: null,
+      exitCode: 125,
+      output: 'private probe output',
+    });
+
+    await expect(migrate()).rejects.toThrow(
+      'Could not check the DDEV database backup. Retry the step.',
+    );
+    expect(warn).toHaveBeenCalledWith({ taskId: 'task-1', checkExitCode: 125 }, expect.any(String));
+    expect(m.runnerExec).toHaveBeenCalledTimes(2);
+    expect(m.withDdevBackupOverride).not.toHaveBeenCalled();
+    expect(m.ddevSnapshot).not.toHaveBeenCalled();
+    expect(record).not.toHaveBeenCalled();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
   it('replaces a stale marker only after verifying a new backup under the live override', async () => {
     await writeConfig('10.11');
     m.runnerExec

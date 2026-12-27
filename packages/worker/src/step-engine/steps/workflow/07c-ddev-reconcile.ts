@@ -254,6 +254,7 @@ function versionMatches(live: string, configured: string): boolean {
 }
 
 const MIGRATION_EVENT = 'ddev.database.migration';
+const BACKUP_CHECK_FAILED = 'Could not check the DDEV database backup. Retry the step.';
 const MIGRATION_SKIP = 'After checking the database, choose Skip to accept the database as it is.';
 
 // The form and older migration events predate the live probe or its recorded result.
@@ -717,12 +718,19 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         throw unverified(snapshotName);
       if (!migrated) {
         ctx.throwIfCancelled();
+        const label = snapshotName
+          ? await ddevSnapshotWritten(handle, snapshotName, live)
+          : undefined;
+        if (label?.written === null) {
+          ctx.logger.warn(
+            { taskId: ctx.taskId, checkExitCode: label.exitCode },
+            'Could not check the DDEV database backup label',
+          );
+          throw migrationRefusal(BACKUP_CHECK_FAILED);
+        }
         // Older workers could label a backup with the target series. DDEV refuses
         // that file after rollback, so keep it and take a separately named backup.
-        if (
-          !snapshotName ||
-          (await ddevSnapshotWritten(handle, snapshotName, live)).written !== true
-        ) {
+        if (!snapshotName || label?.written === false) {
           const stale = snapshotName;
           const now = Date.now();
           const name = `${prefix}${now}` === stale ? `${prefix}${now + 1}` : `${prefix}${now}`;
@@ -767,7 +775,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                 );
                 throw migrationRefusal(
                   !checked
-                    ? 'Could not check the DDEV database backup. Retry the step.'
+                    ? BACKUP_CHECK_FAILED
                     : '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. Retry the step.',
                 );
               }
