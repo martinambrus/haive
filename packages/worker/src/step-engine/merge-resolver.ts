@@ -1644,8 +1644,12 @@ async function resolveMergePhaseInMove(
     // Squash recovery journals its normalized state before the reset.
     if (state.phase !== 'squashing') await saveMergeState(db, current.id, state);
   }
+  // A push first requested on a Retry of a finished landing syncs with origin first, as a
+  // push requested with the merge does (finishMerge); a persisted 'pushing' re-runs as is.
+  let pushRequestedNow = false;
   if (state.phase === 'done' && state.merged && state.pushAfterMerge && !state.pushed) {
     state = { ...state, phase: 'pushing' };
+    pushRequestedNow = true;
   }
 
   /** A halt's `beforeRecord` that drops the tip recorded ahead of the merge (see `withoutUnmergedTip`), in the
@@ -2322,7 +2326,9 @@ async function resolveMergePhaseInMove(
   // Crash-recovery: a push persisted as in-flight ('pushing') re-runs idempotently
   // (a completed push reports "up-to-date").
   if (state.phase === 'pushing') {
-    return reachDone(db, current, ctx, params, state);
+    return pushRequestedNow
+      ? prePushSync(db, stepDef, current, ctx, params, state)
+      : reachDone(db, current, ctx, params, state);
   }
 
   // phase 'done' → proceed to apply, which reads the terminal state.

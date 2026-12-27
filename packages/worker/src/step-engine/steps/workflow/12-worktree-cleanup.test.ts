@@ -887,6 +887,27 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('syncs with origin before a push first requested on a Retry of a landed merge', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const detected = det(wt, { hasOrigin: true });
+      const bare = await pushParentMainToOrigin(parent);
+      expect((await run(detected, { action: 'merge_remove', pushBase: false })).resolved).toBe(
+        true,
+      );
+      expect(h.getState()).toMatchObject({ phase: 'done', merged: true, pushed: false });
+      await advanceOrigin(bare, 'remote.txt', 'remote\n');
+      h.startRow();
+      expect((await run(detected, { action: 'merge_remove', pushBase: true })).resolved).toBe(true);
+      expect(h.getState()).toMatchObject({ phase: 'done', pushed: true });
+      expect(await git(parent, ['show', 'main:remote.txt'])).toBe('remote\n');
+      expect(await revOf(bare, 'main')).toBe(await revOf(parent, 'main'));
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it.each([false, true])(
     'retries a failed push only if still requested (push=%s)',
     async (pushBase) => {
