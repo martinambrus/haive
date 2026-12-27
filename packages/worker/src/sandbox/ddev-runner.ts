@@ -1430,9 +1430,11 @@ function describeTail(stdout: string, stderr: string): string {
   );
 }
 
-type DdevExecOptions = { signal?: AbortSignal; timeoutMs?: number } & (
-  { onLine?: DdevLineSink; smoke?: false } | { onLine?: never; smoke: true }
-);
+type DdevExecOptions = {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  onAcquisitionError?: (err: unknown) => never;
+} & ({ onLine?: DdevLineSink; smoke?: false } | { onLine?: never; smoke: true });
 
 /** Run a ddev subcommand inside the runner as the non-root `ddev` user, in the
  *  project dir. Returns combined output + an exit code (0 on success). */
@@ -1723,7 +1725,7 @@ export function ddevExec(
 ): Promise<RunnerExecResult> {
   return whileRunnerBusy(handle.container, () =>
     withAptPinRepair(handle, () => ddevExecOnce(handle, ddevArgs, opts), opts.onLine),
-  ).catch(runnerWaitFailure);
+  ).catch(opts.onAcquisitionError ?? runnerWaitFailure);
 }
 
 /** How much of DDEV's own output a bring-up failure quotes. The TAIL: ddev's verdict lands
@@ -4523,12 +4525,16 @@ export async function runnerExec(
   /** `env` reaches the container as `docker exec -e`, the same way provider secrets
    *  already do (docker-runner.ts). Use it for anything that must not appear in the
    *  command string, which is what a caller passing a credential needs. */
-  opts: { timeoutMs?: number; env?: Record<string, string> } = {},
+  opts: {
+    timeoutMs?: number;
+    env?: Record<string, string>;
+    onAcquisitionError?: (err: unknown) => never;
+  } = {},
 ): Promise<{ exitCode: number; output: string }> {
   const envArgs = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
   return whileRunnerBusy(handle.container, () =>
     runnerExecOnce(handle, command, envArgs, opts),
-  ).catch(runnerWaitFailure);
+  ).catch(opts.onAcquisitionError ?? runnerWaitFailure);
 }
 
 async function runnerExecOnce(

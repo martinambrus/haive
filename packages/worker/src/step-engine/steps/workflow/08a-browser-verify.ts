@@ -68,6 +68,7 @@ import {
 } from './_screenshots.js';
 import { AppDidNotAnswerError, ensureAppServing, type ServingRuntime } from './_app-runtime.js';
 import {
+  deferRunnerWait,
   deferRuntimeRefusal,
   RuntimeAdmissionDeferredError,
 } from '../../../sandbox/runtime-wait.js';
@@ -1192,20 +1193,19 @@ async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): 
     // Only the two modes that own a runner can be probed from inside it. 'host' and 'none'
     // have no container to exec in, so they get no floor — stated here rather than left to a
     // reader to infer from a crash.
+    const options = { timeoutMs: 60_000, onAcquisitionError: deferRunnerWait };
     const r =
       runtime.mode === 'ddev'
         ? await runnerExec(
             runtime.handle,
             `node /opt/browser-probe-connect.js ${shellQuote(url)}`,
-            {
-              timeoutMs: 60_000,
-            },
+            options,
           )
         : runtime.mode === 'app-runner'
           ? await appRunnerExec(
               runtime.handle,
               `node /opt/browser/browser-probe-connect.js ${shellQuote(url)}`,
-              { timeoutMs: 60_000 },
+              options,
             )
           : null;
     if (!r) return { ok: true, failures };

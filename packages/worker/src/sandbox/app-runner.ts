@@ -623,13 +623,19 @@ async function isTaskDebugMode(taskId: string): Promise<boolean> {
 /** Run a command inside the app-runner (as the image's default user, in the
  *  project dir unless the caller cd's elsewhere). Returns combined output + exit
  *  code. Another task's runner (a name collision) rejects before the command can
- *  run; a failed ownership read returns exit code 1 without running it. */
+ *  run; a failed ownership read returns exit code 1 without running it unless the
+ *  caller opts into handling the original error. */
 export async function appRunnerExec(
   handle: AppRunnerHandle,
   command: string,
   /** See runnerExec: `env` becomes `docker exec -e`, for values that must stay out of
    *  the command string. */
-  opts: { timeoutMs?: number; env?: Record<string, string>; smoke?: boolean } = {},
+  opts: {
+    timeoutMs?: number;
+    env?: Record<string, string>;
+    smoke?: boolean;
+    onAcquisitionError?: (err: unknown) => never;
+  } = {},
 ): Promise<RunnerExecResult & { complete?: boolean }> {
   const envArgs = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
   return whileRunnerBusy(handle.container, async () => {
@@ -659,7 +665,7 @@ export async function appRunnerExec(
       if (opts.smoke) return { ...smokeResult(exitCode, e.stdout, e.stderr), complete: !cut };
       return { exitCode, output: redactRunnerPipes(e.stdout, e.stderr), complete: !cut };
     }
-  }).catch(runnerWaitFailure);
+  }).catch(opts.onAcquisitionError ?? runnerWaitFailure);
 }
 
 /** Touched in the runner's own filesystem once the dependencies are installed, so it goes with the

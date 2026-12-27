@@ -40,6 +40,7 @@ import {
 } from './_node-deps.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import {
+  deferRunnerWait,
   deferRuntimeRefusal,
   RuntimeAdmissionDeferredError,
 } from '../../../sandbox/runtime-wait.js';
@@ -802,12 +803,15 @@ export async function runRuntimeSmoke(
     // DDEV's inner shell needs the bare format.
     const marker = `${SMOKE_STATUS_MARKER}%{http_code}`;
     const probeFlags = `-sS -i -m 20 -w ${rt.mode === 'ddev' ? marker : shellQuote('\\n' + marker)}`;
-    const options = { timeoutMs: 30_000, smoke: true } as const;
+    const options = {
+      timeoutMs: 30_000,
+      smoke: true,
+      onAcquisitionError: deferRunnerWait,
+    } as const;
     const result =
       rt.mode === 'ddev'
         ? await ddevExec(rt.handle, `exec curl ${probeFlags} http://127.0.0.1/`, options)
         : await appRunnerExec(rt.handle, `curl ${probeFlags} ${rt.url}`, options);
-    // A runner refusal before exec returns only a diagnostic.
     const parsed = result.smoke ?? parseRuntimeSmokeOutput(result.output);
     ctx.logger.info(
       { mode: rt.mode, httpStatus: parsed.httpStatus, passed: parsed.passed, ran: parsed.ran },
@@ -815,6 +819,7 @@ export async function runRuntimeSmoke(
     );
     return { ...parsed, url: rt.url };
   } catch (err) {
+    if (!opts.preserveChecks && err instanceof RuntimeAdmissionDeferredError) throw err;
     ctx.logger.warn(
       { errorClass: safeErrorDetails(err).name },
       'Runtime smoke could not run the HTTP probe.',

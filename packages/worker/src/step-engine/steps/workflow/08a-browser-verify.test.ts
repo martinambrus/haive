@@ -1,6 +1,8 @@
 import { silentAppFailure, silentHandle } from '../../../../test/support/silent-app.js';
 import { rethrowRelaunchFailure } from '../../../sandbox/app-relaunch-error.js';
+import * as activity from '../../../sandbox/runner-activity.js';
 import * as appRunner from '../../../sandbox/app-runner.js';
+import { RunnerAbsentError, RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -685,6 +687,42 @@ describe('08a app-health probe after a tester pass', () => {
     expect(out.fixScope).toBe('implementation');
     expect(browserVerifyStep.fixLoop!.evaluate(out)?.diagnosis).toContain('HTTP 503');
   });
+
+  it.each([
+    ['app-runner', new RunnerAbsentError('absent')],
+    ['app-runner', new RunnerProbeError('app', new Error())],
+    ['app-runner', new activity.RunnerWaitError('wait')],
+    ['ddev', new RunnerAbsentError('absent')],
+  ] as const)(
+    'handles a refused exec during the health probe (%s, case %#)',
+    async (mode, error) => {
+      m.ensureAppServing.mockResolvedValueOnce({ mode, handle: {}, url: 'http://localhost:3000' });
+      if (mode === 'ddev') {
+        const actual = await vi.importActual<typeof import('../../../sandbox/ddev-runner.js')>(
+          '../../../sandbox/ddev-runner.js',
+        );
+        m.runnerExec.mockImplementationOnce(actual.runnerExec);
+      }
+      const busy = vi.spyOn(activity, 'whileRunnerBusy').mockRejectedValueOnce(error);
+      try {
+        const result = apply();
+        if (error instanceof activity.RunnerWaitError) {
+          await expect(result).rejects.toMatchObject({
+            constructor: RuntimeAdmissionDeferredError,
+            cause: error,
+          });
+          expect(m.recordLedgerEntry).not.toHaveBeenCalled();
+        } else {
+          const out = await result;
+          expect(out).toMatchObject({ passed: false, verificationIncomplete: true, failures: [] });
+          expect(browserVerifyStep.fixLoop!.evaluate(out)).toBeNull();
+        }
+        expect(busy).toHaveBeenCalledOnce();
+      } finally {
+        busy.mockRestore();
+      }
+    },
+  );
 
   it('keeps tester findings without request hints when the health probe throws', async () => {
     m.ensureAppServing.mockResolvedValueOnce({
