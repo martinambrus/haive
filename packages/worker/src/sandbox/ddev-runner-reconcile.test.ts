@@ -1298,6 +1298,42 @@ function renameProject() {
   );
 }
 
+it.each(['stopped', 'running'])(
+  'checks for rename before starting a %s project and still wires the runner',
+  async (status) => {
+    h.project = status;
+    h.direct = false;
+    const beforeProjectStart = vi.fn(async () => true);
+    const onReady = vi.fn();
+    await ensureDdevStarted(task, subpath, { beforeProjectStart, onReady });
+    expect(beforeProjectStart).toHaveBeenCalledWith(
+      expect.objectContaining({ projectDir: '/repos/user/repo' }),
+    );
+    expect(beforeProjectStart).toHaveBeenCalledBefore(onReady);
+    expect(ran('ddev start')).toBe(false);
+  },
+);
+
+it('does not start a stopped project on a failed registry check', async () => {
+  h.project = 'stopped';
+  h.direct = false;
+  const beforeProjectStart = vi.fn().mockRejectedValue(new Error('registry unreadable'));
+  await expect(ensureDdevStarted(task, subpath, { beforeProjectStart })).rejects.toThrow(
+    'registry unreadable',
+  );
+  expect(ran('ddev start')).toBe(false);
+});
+
+it('does not lose the name check by joining a concurrent ordinary ensure', async () => {
+  h.direct = false;
+  const beforeProjectStart = vi.fn(async () => false);
+  await Promise.all([
+    ensureDdevStarted(task, subpath),
+    ensureDdevStarted(task, subpath, { beforeProjectStart }),
+  ]);
+  expect(beforeProjectStart).toHaveBeenCalledOnce();
+});
+
 it('identifies the old project without command output when unlisting fails', async () => {
   counting('2');
   const docker = h.exec.getMockImplementation()!;

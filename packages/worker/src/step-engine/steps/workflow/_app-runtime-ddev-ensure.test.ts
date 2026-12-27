@@ -85,6 +85,20 @@ describe('ensureDdevWithProgress', () => {
     ensureDdevStarted.mockReset();
   });
 
+  it('forwards the project check inside the ensure with its progress callbacks', async () => {
+    const beforeProjectStart = vi.fn(async () => true);
+    ensureDdevStarted.mockImplementationOnce(async (_task, _subpath, opts) => {
+      expect(await opts.beforeProjectStart(HANDLE)).toBe(true);
+      return HANDLE;
+    });
+    await ensureDdevWithProgress(ctx, SUBPATH, { beforeProjectStart });
+    expect(beforeProjectStart).toHaveBeenCalledWith(
+      HANDLE,
+      expect.any(Function),
+      expect.any(Function),
+    );
+  });
+
   it('maps a Stop during the runtime slot wait to a cancel', async () => {
     ensureDdevStarted.mockRejectedValueOnce(new RuntimeSlotAbortedError('task-1'));
 

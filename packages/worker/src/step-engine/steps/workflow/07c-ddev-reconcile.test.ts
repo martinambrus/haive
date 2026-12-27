@@ -754,8 +754,13 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     latest.mockReset().mockImplementation(async () => record.mock.calls.at(-1)?.[0]);
     m.count.mockReset().mockResolvedValue(4);
     m.ddevRegisteredProjectName.mockReset();
+    m.ddevSafeRename.mockReset();
     m.explicitlyOmitsDatabase.mockReset().mockResolvedValue(false);
-    m.ensureDdevWithProgress.mockReset().mockResolvedValue({ container: 'c', projectDir: '/r' });
+    m.ensureDdevWithProgress.mockReset().mockImplementation(async (_ctx, _subpath, opts) => {
+      const handle = { container: 'c', projectDir: '/r' };
+      await opts?.beforeProjectStart?.(handle, vi.fn(), vi.fn());
+      return handle;
+    });
     m.runnerExec
       .mockReset()
       .mockImplementation(async (_handle, cmd: string) =>
@@ -868,6 +873,50 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect((ddevReconcileStep.fixLoopOnError as (message: string) => boolean)(error.message)).toBe(
       false,
     );
+  });
+
+  it('renames a changed registration before a plain start can collide', async () => {
+    await writeConfig('10.4');
+    const handle = { container: 'c', projectDir: '/r' };
+    m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
+    m.ddevSafeRename.mockResolvedValueOnce({ exitCode: 0, output: '' });
+    m.ensureDdevWithProgress.mockImplementationOnce(async (_ctx, _subpath, opts) => {
+      if (!(await opts?.beforeProjectStart?.(handle, vi.fn(), vi.fn())))
+        throw new Error('plain start collided');
+      return handle;
+    });
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).resolves.toMatchObject({
+      action: 'restart',
+      from: 'before',
+      to: 'app',
+    });
+    expect(m.ddevSafeRename).toHaveBeenCalledWith(
+      handle,
+      'before',
+      expect.stringMatching(/^haive-pre-rename-/),
+      expect.anything(),
+    );
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('refuses to replace an outstanding restore with a new rename', async () => {
+    await writeConfig('10.4');
+    m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
+    m.pendingDatabaseRestore.mockResolvedValueOnce({ snapshot: 'haive-pre-rename-task-1-saved' });
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(
+      /restore is still owed/,
+    );
+    expect(m.ddevSafeRename).not.toHaveBeenCalled();
+  });
+
+  it('does not apply a version change through a project rename', async () => {
+    await writeConfig('10.11');
+    m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
+    await expect(
+      ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never),
+    ).rejects.toThrow(/separately/);
+    expect(m.ddevSafeRename).not.toHaveBeenCalled();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
   });
 
   it('shows a rename restore hook failure without routing it back to implementation', async () => {

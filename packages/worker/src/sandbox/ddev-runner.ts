@@ -3048,6 +3048,8 @@ export async function ensureDdevStarted(
     onPhase?: (line: string) => void;
     signal?: AbortSignal;
     onReady?: (handle: DdevRunnerHandle) => Promise<void>;
+    /** A true result means 07c already started and restored the renamed project. */
+    beforeProjectStart?: (handle: DdevRunnerHandle) => Promise<boolean>;
     removalGuard?: RemovalGuard;
   } = {},
 ): Promise<DdevRunnerHandle> {
@@ -3081,7 +3083,8 @@ export async function ensureDdevStarted(
             return handle;
           },
         ),
-      repoSubpath,
+      // A caller with its own registry check cannot join a boot that would skip it.
+      opts.beforeProjectStart ? Symbol(repoSubpath) : repoSubpath,
     );
     // A successful coalesced caller still performs its own optional wiring.
     if (!configured) await opts.onReady?.(handle);
@@ -3208,6 +3211,7 @@ async function ensureDdevStartedInner(
     onProgress?: (line: string) => void;
     signal?: AbortSignal;
     restoreSnapshot?: string | null;
+    beforeProjectStart?: (handle: DdevRunnerHandle) => Promise<boolean>;
   },
   scope: DdevBootScope,
 ): Promise<DdevRunnerHandle> {
@@ -3288,7 +3292,13 @@ async function ensureDdevStartedInner(
   scope.throwIfAborted();
 
   // Recovery can boot or restore a runner without another guarded removal.
-  if (recovery !== 'reuse') beginRunnerReplacement(taskId);
+  if (recovery !== 'reuse' || opts.beforeProjectStart) beginRunnerReplacement(taskId);
+  // Only a surviving runner has a registration to reconcile. The new name
+  // describes as stopped even while the old project's database is live.
+  if (recovery !== 'cold-boot' && opts.beforeProjectStart) {
+    if (await opts.beforeProjectStart(existing)) return existing;
+    scope.throwIfAborted();
+  }
   switch (recovery) {
     case 'reuse':
       // A failed restore can still be repaired by a dump import through this path.

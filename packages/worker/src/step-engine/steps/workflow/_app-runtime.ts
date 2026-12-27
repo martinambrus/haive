@@ -466,6 +466,11 @@ export async function ensureDdevWithProgress(
   repoSubpath: string,
   opts: {
     removalGuard?: RemovalGuard;
+    beforeProjectStart?: (
+      handle: DdevRunnerHandle,
+      onLine: DdevLineSink,
+      onPhase: (line: string) => void,
+    ) => Promise<boolean>;
     /** Overrides for tests; production uses the named constants. */
     fenceWaitMs?: number;
     probeRetries?: number;
@@ -518,12 +523,16 @@ export async function ensureDdevWithProgress(
     ctx,
     bootPhase,
     async (onLine, onPhase) => {
+      const { beforeProjectStart } = opts;
       const ensure = () =>
         ensureDdevStarted(ctx.taskId, repoSubpath, {
           onProgress: onLine,
           onPhase,
           signal: ctx.signal,
           removalGuard: opts.removalGuard,
+          beforeProjectStart: beforeProjectStart
+            ? (handle) => beforeProjectStart(handle, onLine, onPhase)
+            : undefined,
           onReady: async (ready) => {
             ctx.throwIfCancelled?.();
             await maybeWireDdevXdebug(ctx, ready, repoSubpath);
