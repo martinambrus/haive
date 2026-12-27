@@ -539,10 +539,17 @@ it.each([
   async (_why, stdout, code, tables) => {
     h.owed = `haive-import-${task}`;
     counting(tables);
+    // Only the config command fails: a failing lifecycle-lock probe would keep the
+    // runner before the config is read, and the case could no longer fail.
+    let configReads = 0;
     h.exec.mockImplementation(async (_bin, args) => {
       if (args[0] === 'ps') return { stdout: `running|runner-id|${task}` };
-      if (code) throw Object.assign(new Error('config failed'), { code, stdout });
-      return { stdout, stderr: '' };
+      if (args.at(-1)?.includes('configyaml')) {
+        configReads++;
+        if (code) throw Object.assign(new Error('config failed'), { code, stdout });
+        return { stdout, stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
     });
     const handle = {
       taskId: task,
@@ -552,6 +559,7 @@ it.each([
 
     await expect(ddevHoldsUnrestoredWork(handle, task)).resolves.toBe(true);
     expect(h.settle).not.toHaveBeenCalled();
+    expect(configReads).toBe(tables === null ? 1 : 0);
   },
 );
 
