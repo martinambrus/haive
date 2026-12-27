@@ -742,7 +742,7 @@ describe.each(KINDS)('Claude settings at the actual %s spawn', (kind) => {
   });
 });
 
-it('protects a tool-disabled summary at the same final spawn boundary', async () => {
+it('T994.40 protects a tool-disabled summary at the same final spawn boundary', async () => {
   vi.mocked(configService.getBoolean).mockImplementation(
     async (key) => key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION,
   );
@@ -773,7 +773,22 @@ it('protects a tool-disabled summary at the same final spawn boundary', async ()
       '/haive/claude-policy/settings.json',
     ]),
   );
-  expect(spec.extraFiles).toHaveLength(2); // owned settings plus the existing gitfile mask; no settings stub
+  expect(spec.args).toContain('--strict-mcp-config');
+  expect(spec.args[spec.args.indexOf('--mcp-config') + 1]).toBe('/haive/mcp.json');
+  expect(spec.extraFiles).toHaveLength(3); // settings, gitfile mask and empty MCP config
+  const { resolveTransportPolicy } = await import('../src/cli-adapters/transport-policy.js');
+  const { verifyDeliveredPolicy } =
+    await import('../src/queues/cli-exec/transport-policy-verify.js');
+  const { stamp } = resolveTransportPolicy(
+    'claude-code',
+    { model: null, effort: null, nativeWebDenied: false, toolsOff: true, mcp: 'none' },
+    { command: 'claude', effortScale: null },
+  );
+  expect(verifyDeliveredPolicy(stamp, { ...spec, files: spec.extraFiles })).toMatchObject({
+    toolsOff: true,
+    mcpInventory: [],
+    enforcement: 'verified',
+  });
   expect(await readdir(treeDir)).not.toContain('.claude');
 });
 
