@@ -665,10 +665,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         );
       }
       const unverified = (snapshot: unknown, source?: unknown) => {
+        // Older backups can carry the target label even when the baseline was different.
         const original =
-          typeof source === 'string' && /^(mysql|mariadb):\d+\.\d+$/.test(source)
-            ? source
-            : baselineDatabase(baseline);
+          typeof source === 'string' && /^(mysql|mariadb):\d+\.\d+$/.test(source) ? source : null;
         const name =
           typeof snapshot === 'string' && validBackup(snapshot) ? snapshot : '<snapshot-name>';
         return migrationRefusal(

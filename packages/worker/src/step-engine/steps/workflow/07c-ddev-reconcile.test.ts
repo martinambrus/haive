@@ -1109,6 +1109,11 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   const migrate = () =>
     ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never);
   const backup = 'haive-pre-migrate-task-1-1798300560000';
+  const restoreFromLabel =
+    'Read the original type and series from the snapshot filename (`<name>-<type>_<series>.<ext>`). ' +
+    'Run `ddev config --database=<type>:<series>`. ' +
+    'If the server was converted, run `ddev utility migrate-database <type>:<series>`. ' +
+    `Then run \`ddev snapshot restore ${backup}\`.`;
   const absent = { exitCode: 0, output: '' };
 
   it('shows the original series and restore order before the snapshot has a name', async () => {
@@ -1375,9 +1380,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
         .mockResolvedValueOnce(target)
         .mockResolvedValueOnce({ exitCode: 0, output: backup });
       const failure = migrate();
-      await expect(failure).rejects.toThrow(
-        /ddev config --database=mariadb:10\.4.*ddev utility migrate-database mariadb:10\.4.*ddev snapshot restore haive-pre-migrate-task-1-1798300560000/,
-      );
+      await expect(failure).rejects.toThrow(restoreFromLabel);
       await expect(failure).rejects.toThrow(/mariadb:10\.11\.9.*mariadb:10\.11/);
       expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
       expect(m.ddevRestart).not.toHaveBeenCalled();
@@ -1410,15 +1413,13 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevRestart).not.toHaveBeenCalled();
   });
 
-  it('refuses an unverified target without a runner marker', async () => {
+  it('uses the backup filename for an unverified migration event without a source or marker', async () => {
     await writeConfig('10.11');
     latest.mockResolvedValueOnce({
       payload: { snapshot: backup, target: 'mariadb:10.11', verified: false },
     });
     m.runnerExec.mockResolvedValueOnce(target).mockResolvedValueOnce(absent);
-    await expect(migrate()).rejects.toThrow(
-      /ddev config --database=mariadb:10\.4.*ddev utility migrate-database mariadb:10\.4.*ddev snapshot restore haive-pre-migrate-task-1-1798300560000/,
-    );
+    await expect(migrate()).rejects.toThrow(restoreFromLabel);
     expect(m.runnerExec).toHaveBeenCalledOnce();
     expect(m.ddevRestart).not.toHaveBeenCalled();
   });
