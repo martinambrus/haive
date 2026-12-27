@@ -1850,8 +1850,10 @@ available (`HAIVE_LSP_AVAILABLE=1`), so that server's tool text says `LSP + grep
 A server declared earlier leaves the CLI's task volume on the next run that resolves MCP and fails
 the gate, through the same reconcile as every Haive server; for Codex, whose task volume no longer
 holds MCP servers, the run's private copy drops it. A
-`step_summary` run skips that step: a codex summary run gets an empty inventory, and gemini and
-antigravity summary runs boot what the volume holds, so all three mount an empty
+`step_summary` run skips that step. Codex receives an empty inventory. Gemini clears the entire
+`mcpServers` map after copying settings into the run's private home, leaving the task volume
+untouched. Antigravity reads its servers from `~/.gemini/config/mcp_config.json`, which only a
+resolved run binds in, so a summary gets none. All three still mount an empty
 `/haive/serena-off`, which the launcher refuses on.
 
 A server that fails to start during a run. A Claude-family run is discarded and re-dispatched (see

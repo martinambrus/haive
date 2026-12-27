@@ -587,6 +587,13 @@ function codexTomlBlock(
   return lines.join('\n');
 }
 
+/** Shared by registration and the dispatcher's project server list. */
+export function isStdioMcpServer(
+  def: unknown,
+): def is { command: string; args?: unknown; env?: unknown } {
+  return typeof (def as { command?: unknown } | null)?.command === 'string';
+}
+
 /**
  * The stdio servers a TOML-config CLI actually ends up with: user-defined entries first (skipping
  * name collisions with Haive's own, and skipping non-stdio entries — this format renders only
@@ -602,10 +609,8 @@ export function resolveStdioMcpServers(
 ): McpServerSpec[] {
   const haiveNames = new Set(servers.map((s) => s.name));
   const resolved: McpServerSpec[] = [];
-  for (const [name, defRaw] of Object.entries(userServers)) {
-    if (haiveNames.has(name)) continue;
-    const def = defRaw as { command?: unknown; args?: unknown; env?: unknown };
-    if (typeof def?.command !== 'string') continue;
+  for (const [name, def] of Object.entries(userServers)) {
+    if (haiveNames.has(name) || !isStdioMcpServer(def)) continue;
     const args = Array.isArray(def.args)
       ? def.args.filter((a): a is string => typeof a === 'string')
       : [];

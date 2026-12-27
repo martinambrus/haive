@@ -11,7 +11,7 @@ import {
 } from '@haive/shared';
 import { hasLeadingHaiveBlock } from '../repo/ddev-generated-boundary.js';
 import { isSingleLine, survivesFence } from '../step-engine/steps/_untrusted-repo.js';
-import { emittedDefaultServerNames } from './mcp-config.js';
+import { emittedDefaultServerNames, isStdioMcpServer } from './mcp-config.js';
 import { resolveRepoGitDirectory } from './git-mcp-root.js';
 import { SANDBOX_WORKDIR } from './sandbox-runner.js';
 import { ragMcpWired, ragModeFromToolingMirror, ragModeOfToolingOutput } from './rag-mode.js';
@@ -356,14 +356,20 @@ export const MCP_SURFACE_MARKER = '<haive_mcp_surface>';
  *  a second guess here is exactly what made this wrong. It hardcoded `filesystem` and `git` as
  *  always shadowing, which stopped being true once `git` became conditional on the worktree and
  *  rag-only gates, so a repo defining its own `git` was told it was unreachable. */
-function reachableUserServerNames(surface: McpSurface, emitted: ReadonlySet<string>): string[] {
+function reachableUserServerNames(
+  surface: McpSurface,
+  emitted: ReadonlySet<string>,
+  stdioOnly: boolean,
+): string[] {
   const shadowed = new Set<string>(emitted);
   if (surface.rag.enabled) shadowed.add('haive-rag');
   if (surface.chromeDevtools.enabled) shadowed.add('chrome-devtools');
   if (surface.ddevControl.enabled) shadowed.add('ddev-control');
   if (surface.custom?.enabled) shadowed.add('haive-custom');
   if (surface.integrations?.enabled) shadowed.add('haive-integrations');
-  return Object.keys(surface.userServers).filter((name) => !shadowed.has(name));
+  return Object.keys(surface.userServers).filter(
+    (name) => !shadowed.has(name) && (!stdioOnly || isStdioMcpServer(surface.userServers[name])),
+  );
 }
 
 /** Tab discipline for the browser server. Every invocation of a task attaches to the SAME
@@ -463,6 +469,7 @@ export function mcpSurfacePrompt(
   surface: McpSurface | null,
   opts: {
     noBuiltInTools?: boolean;
+    stdioOnly?: boolean;
     noRepo?: boolean;
     /** Whether this invocation targets a linked worktree — the gate that decides whether the
      *  git server is emitted, and so whether a user's own `git` entry survives. */
@@ -512,6 +519,7 @@ export function mcpSurfacePrompt(
           hasWorktree: opts.hasWorktree === true,
           ragOnly: surface.ragOnly,
         }),
+        opts.stdioOnly === true,
       )
     : [];
   // A name is repository text: one that is not a single line, or that the fence would rewrite, is only counted.
@@ -588,13 +596,7 @@ export function mcpSurfacePrompt(
 export function withMcpSurface(
   prompt: string,
   surface: McpSurface | null,
-  opts: {
-    noBuiltInTools?: boolean;
-    noRepo?: boolean;
-    /** Whether this invocation targets a linked worktree — the gate that decides whether the
-     *  git server is emitted, and so whether a user's own `git` entry survives. */
-    hasWorktree?: boolean;
-  } = {},
+  opts: Parameters<typeof mcpSurfacePrompt>[1] = {},
 ): string {
   if (hasLeadingHaiveBlock(prompt, MCP_SURFACE_MARKER)) return prompt;
   return `${mcpSurfacePrompt(surface, opts)}\n\n${prompt}`;

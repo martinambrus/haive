@@ -59,6 +59,8 @@ export interface DockerVolumeMount {
    *  copy is discarded at exit. Only runInSandbox honours it; a helper calling `run` keeps the
    *  volume as `readOnly` says. */
   privateCopy?: true;
+  /** A Gemini summary starts with no MCP servers in its private settings copy. */
+  emptyGeminiMcp?: true;
   /** Codex agent copy links its rotating login into the shared credential subpath. */
   codexSharedCredentials?: true;
   /** Admission metadata only. expandPrivateCopies never passes this to Docker. */

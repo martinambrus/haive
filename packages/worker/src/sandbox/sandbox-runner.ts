@@ -32,7 +32,7 @@ import { ensureSandboxCoreImage } from './sandbox-core-image.js';
 import { OLLAMA_THINKING_PROXY_HOST } from '../cli-adapters/ollama-thinking-proxy.js';
 import { OPENROUTER_COMPAT_PROXY_HOST } from '../cli-adapters/openrouter-proxy.js';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
-import { GeminiSettingsPreparationError } from './gemini-settings.js';
+import { GeminiSettingsPreparationError, geminiSummaryPrelude } from './gemini-settings.js';
 import { resolveRunnerCaps } from './runtime-caps.js';
 
 export { SANDBOX_GID, SANDBOX_UID, SANDBOX_USER_HOME } from './sandbox-identity.js';
@@ -262,6 +262,7 @@ export function expandPrivateCopies(
       `${copy} 2>/dev/null || ` +
       `{ find ${shellQuote(`${m.target}/.`)} ! -name . -prune -exec rm -rf {} + && ${copy}; } || ` +
       `{ echo ${shellQuote(`haive: could not copy private home ${m.target}`)} >&2; exit 97; }; `;
+    if (m.emptyGeminiMcp) seed += geminiSummaryPrelude(m.target);
     if (m.codexSharedCredentials) {
       seed +=
         `rm -rf -- ${shellQuote(`${m.target}/.haive-cred`)} ${shellQuote(`${m.target}/auth.json`)} ${shellQuote(`${m.target}/auth.lock`)} && ` +

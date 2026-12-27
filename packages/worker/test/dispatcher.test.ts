@@ -76,6 +76,32 @@ function surface(ragEnabled: boolean): McpSurface {
   };
 }
 
+it.each(['codex', 'grok', 'claude-code', 'gemini', 'antigravity'] as const)(
+  'T994.30 lists only the project transports registered by %s',
+  (name) => {
+    const userServers = {
+      localTool: { command: 'node' },
+      remoteTool: { url: 'https://example.invalid/mcp' },
+      eventsTool: { type: 'sse', url: 'https://example.invalid/events' },
+    };
+    const plan = resolveDispatch({
+      providers: [makeProvider({ id: 'only', name })],
+      input: { kind: 'prompt', prompt: 'Check the tools.', capabilities: [] },
+      mcpSurface: { ...surface(false), userServers },
+      invokeOpts: {},
+    });
+    const expected =
+      name === 'codex' || name === 'grok'
+        ? '`localTool`'
+        : '`localTool`, `remoteTool`, `eventsTool`';
+    expect(
+      plan.effectivePrompt
+        ?.split('\n')
+        .filter((line) => line.includes('Project-configured servers')),
+    ).toEqual(['- Project-configured servers: ' + expected + '.']);
+  },
+);
+
 /** What every prompt now carries ahead of its own text. Composed here rather than pasted
  *  so the byte-exact assertions below keep testing the dispatcher's own transforms and
  *  not the wording of the surface block. A test that means to exercise the LSP axis must

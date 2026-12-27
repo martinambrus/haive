@@ -617,10 +617,8 @@ export async function resolveMcpExtraFiles(
   const config = buildMcpConfigForCli(providerName, servers, SANDBOX_USER_HOME, userServers);
 
   // Best-effort for every run but one naming custom tools or carrying a stamp, which cannot start without its entry.
-  const requireWritten = (
-    written: boolean,
-    cause = "the CLI's MCP configuration could not be written to its task volume",
-  ): void => {
+  const writeFailure = "the CLI's MCP configuration could not be written to its task volume";
+  const requireWritten = (written: boolean, cause = writeFailure): void => {
     if (written) return;
     if (surface.custom) throw unwired(cause, surface.custom.tools);
     if (integrationsFiles !== null) throw integrationsUnwired(cause);
@@ -676,13 +674,23 @@ export async function resolveMcpExtraFiles(
         undefined,
         diagnostics,
       );
-      const failed = merged ? [] : diagnostics.failedNames;
-      requireWritten(
-        merged,
-        failed.length > 0
-          ? `the CLI's MCP configuration could not be written to its task volume (the \`mcp add\` of ${describeInvalidTools(failed)} failed)`
-          : undefined,
-      );
+      const failed = diagnostics.failedNames;
+      if (!failed.length) {
+        // A missing volume or interrupted helper cannot confirm any required registration.
+        requireWritten(merged);
+      } else if (!merged) {
+        const required = failed.filter(
+          (name) =>
+            (name === 'haive-custom' && surface.custom) ||
+            (name === 'haive-integrations' && integrationsFiles !== null),
+        );
+        if (required.length) {
+          const cause = `${writeFailure} (the \`mcp add\` of ${describeInvalidTools(required)} failed)`;
+          if (surface.custom && required.includes('haive-custom'))
+            throw unwired(cause, surface.custom.tools);
+          throw integrationsUnwired(cause);
+        }
+      }
       return { files: serverFiles, extraArgs: [], ...serena };
     }
     case 'volume-write':

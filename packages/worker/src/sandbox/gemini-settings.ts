@@ -1,9 +1,31 @@
+import { shellQuote } from './shell-quote.js';
 import { buildGeminiSettingsJson, cliAuthTaskVolumeName, logger } from '@haive/shared';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { defaultDockerRunner, type DockerRunner, type DockerVolumeMount } from './docker-runner.js';
 import { SANDBOX_GID, SANDBOX_UID, SANDBOX_USER_HOME } from './sandbox-identity.js';
 
 export const geminiSettingsLog: typeof logger = logger.child({ module: 'gemini-settings' });
+
+export const GEMINI_USER_HOME = `${SANDBOX_USER_HOME}/.gemini`;
+
+/** The shared marker and settings can be copied at different points in a sibling's merge.
+ * A summary needs no servers, so clear the entire map in its private copy only. */
+export function geminiSummaryPrelude(home: string): string {
+  const script = `
+const fs = require('node:fs');
+const file = process.argv[1];
+const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+if (stat) {
+  if (!stat.isFile() || stat.size > ${GEMINI_SETTINGS_READ_LIMIT}) process.exit(1);
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) process.exit(1);
+  settings.mcpServers = {};
+  fs.writeFileSync(file, JSON.stringify(settings));
+}
+`;
+  // A parse error can quote settings. Keep the error out of the invocation log.
+  return `node -e ${shellQuote(script)} ${shellQuote(home + '/settings.json')} 2>/dev/null || { echo 'haive: could not clear Gemini summary MCP servers' >&2; exit 98; }; `;
+}
 
 /** The gemini-cli release whose system policy behaviour was measured. */
 export const MEASURED_GEMINI_CLI_VERSION = '0.73.0';
@@ -152,7 +174,7 @@ export async function prepareGeminiSettings(
   runner: DockerRunner = defaultDockerRunner,
   signal?: AbortSignal,
 ): Promise<string> {
-  const mounts = rtk ? authMounts.filter((m) => m.target === `${SANDBOX_USER_HOME}/.gemini`) : [];
+  const mounts = rtk ? authMounts.filter((m) => m.target === GEMINI_USER_HOME) : [];
   if (rtk && mounts.length !== 1) throw new Error('Gemini user settings mount unavailable');
   const volume = mounts[0]?.source;
   const imageId = await imageIdOf(image, runner);

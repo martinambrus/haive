@@ -4,6 +4,7 @@ import {
   CLI_PROVIDER_LIST,
   resolveCliAuthUserVolumeName,
 } from '@haive/shared';
+import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1265,6 +1266,53 @@ describe('mergeCliMcpIntoTaskVolume', () => {
   });
 });
 
+it('T994.31 logs failed Grok server names without native stderr, URLs, arguments or tokens', async () => {
+  const task = 'task-mcp-log';
+  const token = randomBytes(32).toString('hex');
+  const runner = makeRunner({
+    preExistingVolumes: [resolveTaskAuthMounts('grok', task)[0]!.source],
+    runHandler: () => ({
+      exitCode: 1,
+      stdout: '',
+      stderr: `--key ${token} https://user:${token}@example.invalid\nhaive-mcp: add --key ${token} failed\nhaive-mcp: add project failed\n`,
+      durationMs: 1,
+      timedOut: false,
+    }),
+  });
+  logged.warn.mockClear();
+  await mergeCliMcpIntoTaskVolume(
+    task,
+    'grok',
+    'img:tag',
+    [{ name: 'project', command: 'node', args: ['--key', token] }],
+    runner,
+  );
+  const warnings = JSON.stringify(logged.warn.mock.calls);
+  expect(warnings).toContain('project');
+  expect(warnings.includes(token)).toBe(false);
+  expect(warnings).not.toMatch(/https:|--key|stderr/);
+});
+
+it('does not treat a timeout after one optional add as a completed Grok merge', async () => {
+  const task = 'task-mcp-timeout';
+  const runner = makeRunner({
+    preExistingVolumes: [resolveTaskAuthMounts('grok', task)[0]!.source],
+    runHandler: () => ({
+      exitCode: null,
+      stdout: '',
+      stderr: 'haive-mcp: add project failed\n',
+      durationMs: 1,
+      timedOut: true,
+    }),
+  });
+  const diagnostics: CliMcpMergeDiagnostics = { failedNames: [] };
+  const servers = ['project', 'haive-custom'].map((name) => ({ name, command: 'node', args: [] }));
+  expect(
+    await mergeCliMcpIntoTaskVolume(task, 'grok', 'img:tag', servers, runner, diagnostics),
+  ).toBe(false);
+  expect(diagnostics.failedNames).toEqual([]);
+});
+
 // The helper script under a real sh, the sandbox home on a temp dir, a stub grok failing one add.
 describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
   const TASK = 'task-mcp-shell';
@@ -1367,10 +1415,11 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
     expect(diagnostics.failedNames).toEqual(['haive-rag']);
   });
 
-  it('takes a name only from a line that carries both ends of the failure line', async () => {
+  it('T994.31 ignores a forged failure line from native stderr', async () => {
     stub('grok', [
       'echo "mcp add haive-rag failed badly" >&2',
       'echo "haive-mcp: add haive-rag failed badly" >&2',
+      'echo "haive-mcp: add haive-rag failed" >&2',
       'if [ "$2" = add ]; then',
       '  for arg in "$@"; do',
       '    [ "$arg" = "$STUB_FAIL" ] && exit 1',

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { codexInventoryServers } from './support/codex-mcp-inventory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
@@ -76,7 +77,7 @@ vi.mock('../src/sandbox/mcp-config.js', async (importOriginal) => {
   };
 });
 
-const SECRET = 'custom-mcp-wiring-test-secret';
+const SECRET = randomBytes(32).toString('hex');
 const NOW_MS = 1_800_000_000_000;
 const STEP_ID = 'custom.demo.audit';
 
@@ -549,11 +550,19 @@ describe.each<Provider>(['grok', 'gemini'])(
 describe('a cli-merge CLI whose mcp add failed for a server', () => {
   const db = () => dbFor(pinned([repoStatus, houseRules]));
 
-  it('[C1] names the server whose add failed in the cause', async () => {
+  it('T994.31 keeps custom tools when only an optional Grok add fails', async () => {
     writers.landed = false;
-    writers.failed = ['haive-rag'];
+    writers.failed = ['filesystem'];
+    const { files } = await extra('grok', db(), run());
+    expect(fileAt(files, CUSTOM_MCP_TOKEN_PATH)).toBeDefined();
+  });
+
+  it('T994.31 names the required custom server when its Grok add fails', async () => {
+    writers.landed = false;
+    writers.failed = ['filesystem', 'haive-custom'];
     const message = await notWritten('grok', db(), run());
-    expect(message).toContain('`haive-rag`');
+    expect(message).toContain('`haive-custom`');
+    expect(message).not.toContain('filesystem');
     expect(message).toContain('mcp add');
     expect(message).toContain('repo_status, house_rules');
   });
