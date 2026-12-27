@@ -3210,7 +3210,10 @@ async function ensureDdevStartedInner(
             { taskId },
             'warm start came back to an EMPTY database — restoring the durability snapshot',
           );
-          await restoreLatestSnapshot(existing, taskId, undefined, recovery);
+          await restoreLatestSnapshot(existing, taskId, undefined, {
+            ...recovery,
+            verifyWarmStart: true,
+          });
         }
         return existing;
       }
@@ -3754,7 +3757,13 @@ export async function restoreLatestSnapshot(
   await restoreDatabaseSnapshot(handle, taskId, requested, { empty });
 }
 
-type EmptyRecovery = { owed: string | null | undefined; eventId: string | null };
+type EmptyRecovery = {
+  owed: string | null | undefined;
+  eventId: string | null;
+  // All replays guard against overwriting tables. Only a warm start must also
+  // prove that recovery repopulated a database found empty after startup.
+  verifyWarmStart?: boolean;
+};
 
 // Hold the actual runner flock across the worker's Postgres read, table count
 // and dispatch. EOF or a lost client before authorization cannot start DDEV.
@@ -3965,7 +3974,16 @@ async function restoreDatabaseSnapshot(
     }
     // The exact receipt also covers 07c's unique rename dump. A second listing
     // of cold-boot candidates would miss it and could include unrelated backups.
-    if (!(await settleRestoredSnapshot(handle, taskId, snapshot, renameTables, cursor, !!empty))) {
+    if (
+      !(await settleRestoredSnapshot(
+        handle,
+        taskId,
+        snapshot,
+        renameTables,
+        cursor,
+        empty?.verifyWarmStart,
+      ))
+    ) {
       throw new DdevSnapshotRestoreError(
         `The DDEV database is empty or its tables could not be verified after restoring ${snapshot}. The backup was kept and the restore is still owed.`,
       );
@@ -4202,15 +4220,16 @@ async function settleRestoredSnapshot(
   snapshot: string,
   renameTables: number | null | undefined,
   cursor: RestoreCursor,
-  recoveringEmpty = false,
+  verifyWarmStart = false,
 ): Promise<boolean> {
   const db = getDb();
   const rename = isRenameBackup(taskId, snapshot);
-  const tables =
-    rename || recoveringEmpty ? await countDdevTablesUnknownEngine(handle).catch(() => null) : null;
-  // A rename can preserve a genuinely empty database. Only a recorded zero
-  // before the rename proves this exception.
-  const requiresTables = rename ? renameTables !== 0 : recoveringEmpty;
+  // Ordinary snapshots can contain zero tables. Only warm recovery and
+  // rename need evidence beyond the witnessed exit 0. Retry the count once
+  // if neither client answered, never the restore itself.
+  const count = () => countDdevTablesUnknownEngine(handle).catch(() => null);
+  const tables = rename || verifyWarmStart ? ((await count()) ?? (await count())) : null;
+  const requiresTables = rename ? renameTables !== 0 : verifyWarmStart;
   if (
     warmStartRecoveryVerdict({ recoveredTables: tables, snapshotExists: requiresTables }) ===
     'unrecovered'

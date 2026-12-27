@@ -1681,18 +1681,34 @@ it('explains an unreadable retry count after apt pin repair on recovery', async 
   expect(h.settle).not.toHaveBeenCalled();
 });
 
-it.each(['0', null])(
-  'keeps an unverified ordinary replay owed on reuse (%s tables)',
-  async (tables) => {
-    h.direct = false;
-    h.owed = 'haive-import-' + task;
-    countAfterDispatch(tables);
-    await ensureDdevStarted(task, subpath);
-    expect(ran('ddev snapshot restore ' + h.owed)).toBe(true);
-    expect(h.owed).toBe('haive-import-' + task);
-    expect(h.settle).not.toHaveBeenCalled();
-  },
-);
+it.each(['reuse', 'pickup'])('settles a zero-table ordinary snapshot on %s', async (mode) => {
+  h.direct = false;
+  const snapshot = 'haive-access-' + task + '-0';
+  h.owed = snapshot;
+  counting('0');
+  if (mode === 'reuse') await ensureDdevStarted(task, subpath);
+  else await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  expect(ran('ddev snapshot restore ' + snapshot)).toBe(true);
+  expect(h.owed).toBeUndefined();
+  expect(h.settle).toHaveBeenCalledOnce();
+});
+
+it('retries one unreadable count after a rename exits zero without replaying it', async () => {
+  h.owed = renameDump;
+  const unreadable = counting(null).getMockImplementation()!;
+  const empty = counting('0').getMockImplementation()!;
+  // Two pre-dispatch counts, then neither engine answers the first verification.
+  counting('4')
+    .mockImplementationOnce(empty)
+    .mockImplementationOnce(empty)
+    .mockImplementationOnce(unreadable)
+    .mockImplementationOnce(unreadable);
+  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  expect(h.locked).toHaveBeenCalledOnce();
+  expect(h.spawn).toHaveBeenCalledTimes(5);
+  expect(h.settle).toHaveBeenCalledOnce();
+  expect(h.owed).toBeUndefined();
+});
 
 it('keeps the only rename dump owed after an empty warm restore with a lost baseline', async () => {
   h.direct = false;
