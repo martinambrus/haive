@@ -275,12 +275,7 @@ it('structural mirror refusal is distinct from a transient failure', async () =>
     'structural',
   );
   expect(warnings).toHaveBeenCalledWith(
-    {
-      volume: 'fixture-volume',
-      exitCode: 91,
-      reason: 'codex_credential_helper_failed',
-      timedOut: false,
-    },
+    { volume: 'fixture-volume', exitCode: 91, stderr: 'fixture refusal', timedOut: false },
     'failed to mirror Codex credentials',
   );
 });
@@ -331,12 +326,11 @@ it('E5 ensure logs bounded diagnostics before failing preparation', async () => 
       run: vi.fn().mockResolvedValue({ exitCode: 125, stderr, timedOut: true }),
     } as unknown as DockerRunner),
   ).rejects.toThrow('preparation failed');
-  expect(JSON.stringify(warnings.mock.calls)).not.toContain('xxx');
   expect(warnings).toHaveBeenCalledWith(
     expect.objectContaining({
       volume: 'fixture-volume',
       exitCode: 125,
-      reason: 'codex_credential_helper_failed',
+      stderr: stderr.slice(-500),
       timedOut: true,
     }),
     'failed to prepare Codex credentials',
@@ -379,7 +373,7 @@ it.each(
   expect(script('mirror', root).status, kind).toBe(0);
 });
 
-it('N4 omits stderr on failed mirror exits and reports timeouts', async () => {
+it('N4 bounds stderr on failed mirror exits and reports timeouts', async () => {
   for (const [exitCode, timedOut] of [
     [91, false],
     [125, false],
@@ -392,7 +386,7 @@ it('N4 omits stderr on failed mirror exits and reports timeouts', async () => {
       .mockResolvedValue({ exitCode, timedOut, stderr, stdout: '', durationMs: 0 });
     await mirrorCodexCredentials('fixture-volume', { run } as unknown as DockerRunner);
     expect(warnings).toHaveBeenCalledWith(
-      { volume: 'fixture-volume', exitCode, timedOut, reason: 'codex_credential_helper_failed' },
+      { volume: 'fixture-volume', exitCode, timedOut, stderr: stderr.slice(-500) },
       'failed to mirror Codex credentials',
     );
   }

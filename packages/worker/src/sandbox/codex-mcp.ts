@@ -62,11 +62,13 @@ function cli(args, name, requiredCause, optional = false) {
   if (remaining <= 0) throw new Error('Codex MCP preparation deadline exceeded');
   const result = spawnSync(${JSON.stringify(command)}, args, {
     env, cwd: '/tmp', encoding: 'utf8', timeout: Math.min(${commandTimeoutMs}, remaining),
-    stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1024 * 1024,
   });
   if (result.error || result.status !== 0) {
-    const message = 'haive: codex mcp ' + args[1] + ' failed for server ' + JSON.stringify(name) +
-      ' exited ' + result.status;
+    let tail = result.stderr || '';
+    tail = redact(tail);
+    const message = 'haive: codex mcp ' + args[1] + ' server ' + JSON.stringify(name) +
+      ' exited ' + result.status + ': ' + tail.slice(-500);
     process.stderr.write(redact(message) + '\\n');
     if (!optional || requiredCause) throw new Error(requiredCause || 'Codex MCP configuration failed');
     return null;

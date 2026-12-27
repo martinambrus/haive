@@ -1173,7 +1173,7 @@ async function ensureTaskAuthVolumesUnlocked(
         }
         // `not_ready` is a half-built volume: unusable, so there is nothing to degrade to.
         throw new Error(
-          `Failed to remove stale task auth volume ${taskVol} (exit ${removed.exitCode ?? 'unknown'})`,
+          `Failed to remove stale task auth volume ${taskVol}: ${removed.stderr || 'unknown error'}`,
         );
       }
     }
@@ -1237,7 +1237,7 @@ async function makeTaskCopy(
   });
   if (!created.ok) {
     throw new Error(
-      `Failed to create task auth volume ${taskVol} (exit ${created.exitCode ?? 'unknown'})`,
+      `Failed to create task auth volume ${taskVol}: ${created.stderr || 'unknown error'}`,
     );
   }
   warnedAuthCopies.delete(taskVol);

@@ -403,9 +403,12 @@ describe('ensureTaskAuthVolumes', () => {
     vi.useFakeTimers();
     try {
       const pending = ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-half', runner);
-      const settled = expect(pending).rejects.toThrow(/Failed to remove stale task auth volume/);
-      await vi.advanceTimersByTimeAsync(120_000);
-      await settled;
+      await Promise.all([
+        expect(pending).rejects.toThrow(
+          /Failed to remove stale task auth volume .*: volume is in use/,
+        ),
+        vi.advanceTimersByTimeAsync(120_000),
+      ]);
     } finally {
       vi.useRealTimers();
     }
@@ -638,7 +641,7 @@ describe('ensureTaskAuthVolumes', () => {
     const runner = makeRunner();
     runner.volumeCreate = async () => ({ ok: false, stderr: 'no space' });
     await expect(ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-666', runner)).rejects.toThrow(
-      /Failed to create task auth volume/,
+      /Failed to create task auth volume .*: no space/,
     );
   });
 

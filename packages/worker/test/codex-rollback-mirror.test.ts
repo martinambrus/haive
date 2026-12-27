@@ -67,11 +67,11 @@ describe('release rollback mirror against a failing docker', () => {
     await expect(
       mirrorCodexTaskCredentials(() => real.volumeList!(cliAuthTaskVolumePrefix())),
     ).rejects.toThrow('auth volume listing failed');
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('daemon unreachable');
+    // The operator sees docker's reason in the log; the thrown text stays fixed.
     expect(warn).toHaveBeenCalledWith(
       expect.objectContaining({
         exitCode: 1,
-        reason: 'auth_volume_list_failed',
+        stderr: expect.stringContaining('daemon unreachable'),
       }),
       'auth volume listing failed',
     );

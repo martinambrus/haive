@@ -831,11 +831,13 @@ export const defaultDockerRunner: DockerRunner = {
       { timeoutMs: 15_000 },
     );
     if (result.exitCode !== 0 || result.timedOut || result.error) {
+      // The thrown text stays fixed for callers; the operator running the rollback sweep needs
+      // docker's own reason, which only the log carries.
       logger.warn(
         {
           exitCode: result.exitCode,
           timedOut: result.timedOut,
-          reason: 'auth_volume_list_failed',
+          stderr: result.stderr.slice(-500),
         },
         'auth volume listing failed',
       );

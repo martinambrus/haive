@@ -71,8 +71,7 @@ exit 0
   expect(result.stderr).not.toContain('synthetic-secret');
   if (optional) {
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stderr).not.toContain('invalid name');
-    expect(result.stderr).toContain('remove failed');
+    expect(result.stderr).toContain('invalid name [redacted]');
     expect(readFileSync(join(root, 'config.toml'), 'utf8')).toContain('[mcp_servers.after]');
     expect(readFileSync(join(root, 'config.toml'), 'utf8')).not.toContain('a b');
   } else {
