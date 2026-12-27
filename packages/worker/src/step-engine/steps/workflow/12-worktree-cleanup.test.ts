@@ -1061,6 +1061,25 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('remove_only removes the worktree and keeps newer feature commits after landing', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { ctx, run } = passes(parent);
+      const detected = det(wt);
+      expect((await run(detected, { action: 'merge_remove' })).resolved).toBe(true);
+      await git(wt, ['commit', '--allow-empty', '-m', 'new work']);
+      const tip = await revOf(wt);
+      const values = { action: 'remove_only' };
+      expect((await run(detected, values)).resolved).toBe(true);
+      const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
+      expect(out).toMatchObject({ removed: true, branchDeleted: false });
+      await expect(stat(wt)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await revOf(parent, 'feature/x')).toBe(tip);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it.each([true, false])(
     'Keep distinguishes newer feature commits from the earlier landing (rerun flag: %s)',
     async (flagged) => {

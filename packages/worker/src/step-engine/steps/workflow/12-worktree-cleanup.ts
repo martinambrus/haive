@@ -964,7 +964,8 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     }
     // A direct cleanup Retry keeps its landing, and the branch can move
     // even after a fresh merge. Check again before removing its checkout.
-    const coverage = landed && st ? await featureCoverage(ctx.repoPath, d.branchName, st) : null;
+    const coverage =
+      landed && merge ? await featureCoverage(ctx.repoPath, d.branchName, merge) : null;
     // An absent branch is an idempotent cleanup only if its directory is gone too.
     const retain =
       coverage === 'unmerged' ||
