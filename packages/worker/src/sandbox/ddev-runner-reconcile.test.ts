@@ -576,7 +576,8 @@ it.each(['access', 'mounts'])(
       '-f',
       'runner-id',
     ]);
-    expect(h.settle).toHaveBeenCalledOnce();
+    expect(h.settle).not.toHaveBeenCalled();
+    expect(h.owed).toBe(renameDump);
     expect(ran('--cleanup')).toBe(false);
     expect(ran('ddev snapshot restore')).toBe(false);
   },

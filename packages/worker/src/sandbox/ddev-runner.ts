@@ -3090,8 +3090,7 @@ async function removeDdevRunner(
         'Retaining the old DDEV volume and rename dump because the project omits db',
       );
       await removeRuntimeRunner(handle.container, id, 90_000, 'retain-volume');
-      if ((await owedDatabaseRestore(getDb(), taskId)) === rename)
-        await settleDatabaseRestore(getDb(), taskId);
+      // Detaching the old volume proves nothing about restoration. Keep the receipt live.
       return;
     }
     await removeRuntimeRunner(handle.container, id, 90_000);
