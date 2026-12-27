@@ -88,7 +88,9 @@ function pluginPath(path: string): string | undefined {
 }
 function candidate(path: string): Kind | 'claude' | 'gemini' | null {
   // Plugin contents stay path-only even if a nested file resembles another CLI's settings.
-  if (pluginPath(path)) return 'notParsed';
+  // Only a tracked descendant establishes a directory. A loose file is not a plugin.
+  const plugin = pluginPath(path);
+  if (plugin) return plugin === path ? null : 'notParsed';
   if (/(?:^|\/)\.grok\/hooks\/[^/]*\.json$/.test(path)) return 'grok';
   if (
     /(?:^|\/)\.grok\/(?:config\.toml|lsp\.json)$/.test(path) ||

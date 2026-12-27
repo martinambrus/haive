@@ -1860,6 +1860,19 @@ describe('Grok inventory', () => {
   const source = '.grok/hooks/start.json';
   const hook = { type: 'command', command: 'echo hello', timeout: 3 };
   const config = { hooks: { SessionStart: [{ matcher: 'bash', hooks: [hook] }] } };
+  it('T994 counts only plugin directories, ignoring loose files even with rules names', () => {
+    const inputs = [
+      input('.grok/plugins/README.md', {}),
+      input('pkg/.grok/plugins/AGENTS.md', {}),
+      input('.grok/plugins/sample/plugin.json', {}),
+    ];
+    const report = extractAgentConfigReport(inputs);
+    expect(report.entries.map((entry) => entry.source)).toEqual(['.grok/plugins/sample']);
+    const capped = extractAgentConfigReport(inputs, undefined, { maxEntries: 0 });
+    expect(capped.omittedPaths.plugins).toBe(1);
+    expect(capped.omittedEntries).toBe(1);
+  });
+
   it('counts each plugin once after other path-only entries under either cap', () => {
     const inputs = [
       input('.grok/plugins/sample/.claude/settings.json', {}),
