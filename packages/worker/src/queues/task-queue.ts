@@ -1837,7 +1837,7 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
   async function remove(targets: string[], volumes: boolean): Promise<number> {
     if (!targets.length) return 0;
     let stdout = '';
-    const succeeded = await new Promise<boolean>((resolve) => {
+    const cause = await new Promise<string | null>((resolve, reject) => {
       const child = spawn('docker', ['rm', '-f', ...(volumes ? ['-v'] : []), ...targets]);
       child.stdout.on('data', (b: Buffer) => {
         stdout += b.toString('utf8');
@@ -1845,24 +1845,30 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
       // A DDEV runner's nested Docker store is slow to tear down: most removals of one allow 60-90 s.
       const timer = setTimeout(
         () => {
+          resolve('docker rm timed out');
           child.kill('SIGKILL');
-          resolve(false);
         },
         volumes ? 90_000 : 30_000,
       );
-      child.on('close', (code) => {
+      child.on('close', (code, signal) => {
         clearTimeout(timer);
-        resolve(code === 0);
+        resolve(
+          code === 0
+            ? null
+            : signal
+              ? `docker rm killed by ${signal}`
+              : `docker rm exited with code ${code}`,
+        );
       });
-      child.on('error', () => {
+      child.on('error', (err) => {
         clearTimeout(timer);
-        resolve(false);
+        reject(err);
       });
-    }).catch(() => false);
-    if (succeeded) return targets.length;
+    }).catch((err: unknown) => safeErrorMessage(err));
+    if (cause === null) return targets.length;
     const confirmed = confirmedBatchRemovalIds(targets, stdout);
     const unconfirmedIds = targets.filter((id) => !confirmed.has(id));
-    logger.warn({ taskId, unconfirmedIds }, 'cancel container removal failed');
+    logger.warn({ taskId, unconfirmedIds, cause }, 'cancel container removal failed');
     return confirmed.size;
   }
 }

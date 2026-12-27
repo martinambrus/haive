@@ -52,6 +52,7 @@ beforeEach(() => {
     const child = new FakeChild();
     children.push({ args, child });
     queueMicrotask(() => {
+      child.stderr.emit('data', Buffer.from('private stderr'));
       if (run.error) {
         child.emit('error', new Error('spawn docker ENOENT'));
         return;
@@ -122,7 +123,7 @@ describe('task-queue killSandboxContainersByTaskLabel', () => {
     ['timeout', { stdout: 'abc\n', hang: true }, ['def']],
   ] as const)(
     'warns once with unconfirmed cancel IDs on %s',
-    async (_reason, failure, unconfirmedIds) => {
+    async (reason, failure, unconfirmedIds) => {
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
       script = (args) => (args[0] === 'ps' ? { stdout: 'abc\ndef\n' } : failure);
       const killing = killSandboxContainersByTaskLabel(TASK);
@@ -130,9 +131,20 @@ describe('task-queue killSandboxContainersByTaskLabel', () => {
       await expect(killing).resolves.toBe(2 - unconfirmedIds.length);
       verbs('rm')[0]!.child.emit('close', null);
       expect(warn).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ taskId: TASK, unconfirmedIds }),
+        expect.objectContaining({
+          taskId: TASK,
+          unconfirmedIds,
+          cause: expect.stringMatching(
+            reason === 'timeout'
+              ? /timed out/i
+              : reason === 'spawn error'
+                ? /spawn docker ENOENT/
+                : /exit.*1/i,
+          ),
+        }),
         expect.stringContaining('removal failed'),
       );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private stderr');
       expect(vi.getTimerCount()).toBe(0);
     },
   );
