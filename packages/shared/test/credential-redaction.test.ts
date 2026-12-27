@@ -144,6 +144,12 @@ describe('common secret shapes beyond key=value', () => {
   const flagged = (line: string) => scanTextForCredentials('f', line).map((h) => h.line);
   // Built, not literal: secret scanners read `--flag word` in source as a CLI credential.
   const FLAG = '--';
+  it.each(['"', "'", '`'])('withholds a bare assignment before a closing %s', (quote) => {
+    const line = 'log: ' + quote + 'password=' + secret() + quote;
+    expect(flagged(line)).toEqual([1]);
+    expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+  });
+
   it('bounds Composer scanning on a long run of flags without a key', () => {
     // Isolate synchronous backtracking so a regression cannot hang the test runner.
     const source = new URL('../src/credential-scan.ts', import.meta.url).href;
