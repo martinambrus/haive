@@ -1456,7 +1456,8 @@ describe('mergeGeminiMcpIntoSettings', () => {
 
   beforeEach(() => clearTaskAuthPreparationState('taskgem-0000'));
 
-  async function mergeSettings(raw: string) {
+  async function mergeSettings(raw: string, fail?: 'write' | 'rename') {
+    const attempts: string[] = [];
     logged.warn.mockClear();
     const files = new Map([['/vol/settings.json', raw]]);
     const runner = makeRunner({
@@ -1466,8 +1467,17 @@ describe('mergeGeminiMcpIntoSettings', () => {
         const fs = {
           existsSync: (path: string) => files.has(path),
           readFileSync: (path: string) => files.get(path),
-          writeFileSync: (path: string, value: string) => files.set(path, value),
-          renameSync: (from: string, to: string) => files.set(to, files.get(from)!),
+          writeFileSync: (path: string, value: string) => {
+            attempts.push('write');
+            files.set(path, value);
+            if (fail === 'write') throw Error('partial write');
+          },
+          renameSync: (from: string, to: string) => {
+            attempts.push('rename');
+            if (fail === 'rename') throw Error('rename failed');
+            files.set(to, files.get(from)!);
+            files.delete(from);
+          },
           rmSync: (path: string) => files.delete(path),
         };
         let exitCode = 0;
@@ -1489,8 +1499,19 @@ describe('mergeGeminiMcpIntoSettings', () => {
       },
     });
     const applied = await mergeGeminiMcpIntoSettings('taskgem-0000', servers, runner);
-    return { applied, files };
+    return { applied, files, attempts };
   }
+
+  it.each(['write', 'rename'] as const)(
+    'T994.45 removes the temp after a failed %s',
+    async (fail) => {
+      const raw = '{"theme":"user"}';
+      const { applied, files, attempts } = await mergeSettings(raw, fail);
+      expect(attempts).toEqual(fail === 'write' ? ['write'] : ['write', 'rename']);
+      expect(applied).toBe(false);
+      expect(files).toEqual(new Map([['/vol/settings.json', raw]]));
+    },
+  );
 
   it('T994.43 merges commented settings without losing auth or quoted comment markers', async () => {
     const user = { selectedAuthType: 'oauth-personal', url: 'https://example.invalid/"/*keep*/' };

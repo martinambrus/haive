@@ -742,54 +742,78 @@ describe.each(KINDS)('Claude settings at the actual %s spawn', (kind) => {
   });
 });
 
-it('T994.40 protects a tool-disabled summary at the same final spawn boundary', async () => {
-  vi.mocked(configService.getBoolean).mockImplementation(
-    async (key) => key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION,
+describe.each(['claude-code', 'ollama'] as const)('T994.45 %s summary', (name) => {
+  it.each([true, false])(
+    'T994.40 enforces strict MCP with project settings protection=%s',
+    async (enabled) => {
+      provider.name = name;
+      const timeout = vi.spyOn(configService, 'getNumber').mockResolvedValue(1000);
+      const model = name === 'ollama' ? 'qwen3:8b' : null;
+      try {
+        vi.mocked(configService.getBoolean).mockImplementation(
+          async (key) => enabled && key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION,
+        );
+        stubs.invocation = {
+          repoMount: { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH },
+          hasWorktree: true,
+          hasRepo: true,
+        };
+        const { ClaudeCodeAdapter } = await import('../src/cli-adapters/claude-code.js');
+        const { OllamaAdapter } = await import('../src/cli-adapters/ollama.js');
+        const adapter = name === 'ollama' ? new OllamaAdapter() : new ClaudeCodeAdapter();
+        const payload = {
+          ...payloadFor('cli'),
+          purpose: 'step_summary' as const,
+          toolProfile: 'none' as const,
+          spec: adapter.buildCliInvocation({ ...provider, model } as never, 'summarise', {
+            disableTools: true,
+          }),
+        };
+        await executeByKind(db, payload, {} as never, {});
+        expect(stubs.runInSandbox).toHaveBeenCalledOnce();
+        const [spec] = stubs.runInSandbox.mock.calls[0]!;
+        expect(spec.args).toEqual(expect.arrayContaining(['--tools', '']));
+        if (enabled)
+          expect(spec.args).toEqual(
+            expect.arrayContaining([
+              '--setting-sources',
+              'user,project',
+              '--settings',
+              '/haive/claude-policy/settings.json',
+            ]),
+          );
+        else {
+          expect(spec.args).not.toContain('--settings');
+          expect(spec.args).not.toContain('--setting-sources');
+        }
+        expect(spec.args).toContain('--strict-mcp-config');
+        expect(spec.args[spec.args.indexOf('--mcp-config') + 1]).toBe('/haive/mcp.json');
+        expect(spec.extraFiles).toHaveLength(enabled ? 3 : 2); // optional settings, gitfile mask and empty MCP config
+        const { resolveTransportPolicy } = await import('../src/cli-adapters/transport-policy.js');
+        const { verifyDeliveredPolicy } =
+          await import('../src/queues/cli-exec/transport-policy-verify.js');
+        const { stamp } = resolveTransportPolicy(
+          name === 'ollama' ? 'ollama-claude' : 'claude-code',
+          { model, effort: null, nativeWebDenied: false, toolsOff: true, mcp: 'none' },
+          {
+            command: 'claude',
+            effortScale: null,
+            ownEnv:
+              name === 'ollama' ? { ANTHROPIC_BASE_URL: payload.spec.env.ANTHROPIC_BASE_URL! } : {},
+          },
+        );
+        expect(verifyDeliveredPolicy(stamp, { ...spec, files: spec.extraFiles })).toMatchObject({
+          toolsOff: true,
+          mcpInventory: [],
+          enforcement: 'verified',
+        });
+        expect(await readdir(treeDir)).not.toContain('.claude');
+      } finally {
+        timeout.mockRestore();
+        provider.name = 'claude-code';
+      }
+    },
   );
-  stubs.invocation = {
-    repoMount: { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH },
-    hasWorktree: true,
-    hasRepo: true,
-  };
-  const { ClaudeCodeAdapter } = await import('../src/cli-adapters/claude-code.js');
-  const payload = {
-    ...payloadFor('cli'),
-    purpose: 'step_summary' as const,
-    toolProfile: 'none' as const,
-    spec: new ClaudeCodeAdapter().buildCliInvocation(provider as never, 'summarise', {
-      disableTools: true,
-    }),
-  };
-  await executeByKind(db, payload, {} as never, {});
-  expect(stubs.runInSandbox).toHaveBeenCalledOnce();
-  const [spec] = stubs.runInSandbox.mock.calls[0]!;
-  expect(spec.args).toEqual(
-    expect.arrayContaining([
-      '--tools',
-      '',
-      '--setting-sources',
-      'user,project',
-      '--settings',
-      '/haive/claude-policy/settings.json',
-    ]),
-  );
-  expect(spec.args).toContain('--strict-mcp-config');
-  expect(spec.args[spec.args.indexOf('--mcp-config') + 1]).toBe('/haive/mcp.json');
-  expect(spec.extraFiles).toHaveLength(3); // settings, gitfile mask and empty MCP config
-  const { resolveTransportPolicy } = await import('../src/cli-adapters/transport-policy.js');
-  const { verifyDeliveredPolicy } =
-    await import('../src/queues/cli-exec/transport-policy-verify.js');
-  const { stamp } = resolveTransportPolicy(
-    'claude-code',
-    { model: null, effort: null, nativeWebDenied: false, toolsOff: true, mcp: 'none' },
-    { command: 'claude', effortScale: null },
-  );
-  expect(verifyDeliveredPolicy(stamp, { ...spec, files: spec.extraFiles })).toMatchObject({
-    toolsOff: true,
-    mcpInventory: [],
-    enforcement: 'verified',
-  });
-  expect(await readdir(treeDir)).not.toContain('.claude');
 });
 
 it.each(['gemini', 'grok'] as const)(
