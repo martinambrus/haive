@@ -52,7 +52,7 @@ import {
   signRepoGitCredToken,
 } from '@haive/shared';
 import {
-  PROJECT_STATE_JOURNAL_ASIDE_PREFIX,
+  PROJECT_STATE_JOURNAL_TEMP_PREFIX,
   PROJECT_STATE_JOURNAL_DIR,
 } from '@haive/shared/project-state';
 import { isHaiveOwnedMcpName } from '@haive/shared/stats';
@@ -561,7 +561,7 @@ export async function ensureShellContainer(
       ) {
         skip.push(
           `${target}/${PROJECT_STATE_JOURNAL_DIR}`,
-          `${target}/${PROJECT_STATE_JOURNAL_ASIDE_PREFIX}*`,
+          `${target}/${PROJECT_STATE_JOURNAL_TEMP_PREFIX}*`,
         );
       }
       await chownWorkdir(docker, containerId, target, skip).catch((err) => {

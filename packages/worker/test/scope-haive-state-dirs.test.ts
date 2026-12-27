@@ -132,7 +132,7 @@ describe('mining scope at load', () => {
 });
 
 it('keeps journal asides intact and out of project scans', async () => {
-  const aside = JOURNAL + '.untrusted-test';
+  const aside = JOURNAL + '/untrusted-test';
   const before = await detectFromDirectory(repo);
   await mkdir(join(repo, aside));
   await writeFile(join(repo, aside, 'private.ts'), 'private');

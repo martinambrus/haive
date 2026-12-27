@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, statSync } from 'node:fs';
 import {
   chmod,
   chown,
@@ -446,9 +446,9 @@ describe('writeProjectStateRecord: a column that moved past the writer', () => {
 describe('journal staging parent repair', () => {
   const parent = '.haive-data/.state-writes';
   const asides = async (root: string) =>
-    (await readdir(join(root, '.haive-data')))
-      .filter((name) => name.startsWith('.state-writes.untrusted-'))
-      .map((name) => '.haive-data/' + name);
+    (await readdir(join(root, parent)))
+      .filter((name) => name.startsWith('untrusted-'))
+      .map((name) => parent + '/' + name);
 
   it.each(['directory', 'file', 'symlink'])(
     'keeps the original %s and finishes the write',
@@ -470,6 +470,7 @@ describe('journal staging parent repair', () => {
       expect(s.onDisk()).toEqual(expectedFiles(context()));
       const kept = await asides(s.root);
       expect(kept).toHaveLength(1);
+      expect(kept[0]).toMatch(/\/untrusted-\d{8}T\d{6}Z-[0-9a-f-]{36}$/);
       const moved = join(s.root, kept[0]!);
       expect((await lstat(moved)).ino).toBe(before.ino);
       if (kind === 'symlink') {
@@ -539,13 +540,13 @@ describe('journal staging parent repair', () => {
     const path = join(s.root, parent);
     await mkdir(path, { recursive: true, mode: 0o700 });
     vi.spyOn(logger, 'warn').mockImplementationOnce(() => {
-      mkdirSync(path, { mode: 0o700 });
+      chmodSync(path, 0o700);
     });
     await expect(s.write(context(), true)).rejects.toMatchObject({
       cause: { name: 'JournalStagingParentError' },
     });
     expect(await asides(s.root)).toHaveLength(1);
-    expect(await readdir(path)).toEqual([]);
+    expect(await readdir(path)).toHaveLength(2);
     expect(s.onDisk()).toEqual({ format: null, render: null });
   });
 });

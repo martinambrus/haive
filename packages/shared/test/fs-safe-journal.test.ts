@@ -66,7 +66,7 @@ afterEach(async () => {
 const change = (data: Buffer) => (data.equals(Buffer.from('before')) ? Buffer.from('after') : null);
 describe('journal staging parent', () => {
   const parent = '.haive-data/.state-writes';
-  const aside = parent + '.untrusted-test';
+  const aside = parent + '/untrusted-test';
 
   it.each(['directory', 'file', 'symlink'])('reports the refused %s itself', async (kind) => {
     await mkdir(join(root, '.haive-data'));
@@ -95,16 +95,23 @@ describe('journal staging parent', () => {
     await expect(prepare()).rejects.toThrow('journal staging ignore file changed');
   });
 
-  it('refuses a taken aside and a different inode at the refused name', async () => {
+  it('does not replace a new arrival when publishing the repaired journal', async () => {
     const path = join(root, parent);
     await mkdir(path, { recursive: true, mode: 0o700 });
     const error = await prepare().catch((err: unknown) => err);
     if (!(error instanceof JournalStagingParentError)) throw error;
-    await symlink('missing', join(root, aside));
+    hooks.afterRename = () => symlink('missing', path);
     await expect(moveJournalParentAsideNoFollow(root, error, aside)).rejects.toMatchObject({
       code: 'EEXIST',
     });
-    expect((await lstat(join(root, aside))).isSymbolicLink()).toBe(true);
+    expect((await lstat(path)).isSymbolicLink()).toBe(true);
+  });
+
+  it('refuses a different inode at the refused name', async () => {
+    const path = join(root, parent);
+    await mkdir(path, { recursive: true, mode: 0o700 });
+    const error = await prepare().catch((err: unknown) => err);
+    if (!(error instanceof JournalStagingParentError)) throw error;
     await rename(path, path + '.old');
     await mkdir(path, { mode: 0o755 });
     const replacement = await stat(path);

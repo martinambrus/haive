@@ -52,11 +52,11 @@ it.each(['', '.haive/worktrees/topic'])(
     const data = path.join(tree, '.haive-data');
     const journal = path.join(data, '.state-writes');
     const stage = path.join(journal, 'stage');
-    const retained = path.join(data, '.state-writes.untrusted-dir');
+    const retained = path.join(data, '.state-writes.haive-tmp-dir');
     const files = [
       path.join(stage, 'image'),
       path.join(retained, 'child'),
-      path.join(data, '.state-writes.untrusted-file'),
+      path.join(data, '.state-writes.haive-tmp-file'),
     ];
     const sibling = path.join(data, '.state-writes.other');
     try {

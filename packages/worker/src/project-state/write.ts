@@ -39,7 +39,6 @@ import {
 import {
   PROJECT_STATE_DIR,
   PROJECT_STATE_JOURNAL_DIR,
-  PROJECT_STATE_JOURNAL_ASIDE_PREFIX,
   PROJECT_STATE_LIMITS,
   type ProjectStateLimits,
   RENDER_UNIT,
@@ -1219,7 +1218,8 @@ async function prepareIntentFiles(
     if (!(err instanceof JournalStagingParentError) || err.rel !== PROJECT_STATE_JOURNAL_DIR)
       throw err;
     if (recoveredStage || intent.stage) holdJournalParent(repositoryId, err);
-    const aside = `${PROJECT_STATE_JOURNAL_ASIDE_PREFIX}${randomUUID()}`;
+    const utc = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
+    const aside = `${JOURNAL_STAGE_PREFIX}untrusted-${utc}-${randomUUID()}`;
     await moveJournalParentAsideNoFollow(repoPath, err, aside);
     const { kind, uid, mode } = err;
     logger.warn(

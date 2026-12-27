@@ -108,10 +108,10 @@ describe('buildScopeTree', () => {
     const repo = await mkdtemp(path.join(tmpdir(), 'scope-tree-journal-'));
     try {
       await mkdir(path.join(repo, '.haive-data', '.state-writes', 'stage'), { recursive: true });
-      await mkdir(path.join(repo, '.haive-data/.state-writes.untrusted-test/nested'), {
+      await mkdir(path.join(repo, '.haive-data/.state-writes/untrusted-test/nested'), {
         recursive: true,
       });
-      await writeFile(path.join(repo, '.haive-data/.state-writes.untrusted-file'), 'private');
+      await writeFile(path.join(repo, '.haive-data/.state-writes/untrusted-file'), 'private');
       const tree = await buildScopeTree(repo);
       const data = find(subdirs(tree), '.haive-data');
       expect(data?.fileCount).toBe(0);

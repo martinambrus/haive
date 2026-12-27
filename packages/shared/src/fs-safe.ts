@@ -1577,9 +1577,48 @@ export class JournalStagingParentError extends Error {
 }
 
 /**
- * Move the refused entry itself, including a link. Both names use one held parent, so there
- * is no cross-device copy or unlink fallback. As in renameNoFollow, claim the destination
- * exclusively first. A failed move can leave an empty claim. Never delete a possible replacement.
+ * Open the journal parent itself. O_PATH without O_DIRECTORY identifies even a dangling link
+ * without following it. A repair needs an exclusive new directory for the retained entry.
+ */
+async function journalParent(
+  outer: HeldDir,
+  name: string,
+  anchor: string,
+  parent: string,
+  operation: 'prepare' | 'repair' | 'replay',
+): Promise<FileHandle> {
+  const path = at(outer.fh.fd, name);
+  let made = false;
+  if (operation !== 'replay') {
+    try {
+      await mkdir(path, 0o755);
+      made = true;
+    } catch (err) {
+      if (operation === 'repair' || errno(err) !== 'EEXIST') throw err;
+    }
+  }
+  const dir = await open(path, O_PATH | O_NOFOLLOW);
+  try {
+    await assertHeldAt(dir, below(outer.real, name), anchor, parent, parent);
+    const st = await dir.stat({ bigint: true });
+    if (
+      !st.isDirectory() ||
+      Number(st.uid) !== process.getuid?.() ||
+      (!made && (st.mode & 0o777n) !== 0o755n)
+    )
+      throw new JournalStagingParentError(parent, st);
+    if (made) await chmod(fdPath(dir.fd), 0o755);
+    if (operation !== 'replay') await ensureJournalIgnore(fdPath(dir.fd));
+    return dir;
+  } catch (err) {
+    await closeQuietly(dir);
+    throw err;
+  }
+}
+
+/**
+ * The replacement's ignore file must already protect the refused entry when we move it.
+ * A failed publication leaves both together under the temporary name for inspection.
  */
 export async function moveJournalParentAsideNoFollow(
   anchor: string,
@@ -1591,12 +1630,11 @@ export async function moveJournalParentAsideNoFollow(
   const leaf = segs.pop();
   const dest = segments(toSafeRel(aside));
   const target = dest.pop();
-  if (!leaf || !target || dest.join('/') !== segs.join('/'))
+  if (!leaf || !target?.startsWith('untrusted-') || dest.join('/') !== rel)
     throw new PathContainmentError('invalid-path', anchor, rel, aside);
-  const dir = await walkDir(anchor, rel, segs);
+  const outer = await walkDir(anchor, rel, segs);
   try {
-    const from = at(dir.fh.fd, leaf);
-    const to = at(dir.fh.fd, target);
+    const from = at(outer.fh.fd, leaf);
     const check = async (path: string) => {
       const st = await lstat(path, { bigint: true });
       if (
@@ -1608,21 +1646,29 @@ export async function moveJournalParentAsideNoFollow(
         throw new PathContainmentError('unverifiable', anchor, rel, rel);
     };
     await check(from);
-    if (refused.kind === 'directory') await mkdir(to, 0o700);
-    else await (await open(to, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)).close();
-    await assertHeldAt(dir.fh, dir.real, anchor, rel, segs.join('/'));
-    // The project-state lock excludes other workers. Recheck immediately before the name-based
-    // syscall and verify the result before permitting a retry if an outside writer intervened.
-    await check(from);
-    await rename(from, to);
-    await check(to);
+    const tmp = `${leaf}.haive-tmp-${randomUUID()}`;
+    const fresh = await journalParent(outer, tmp, anchor, [...segs, tmp].join('/'), 'repair');
+    try {
+      const to = at(fresh.fd, target);
+      const real = below(outer.real, tmp);
+      await assertHeldAt(fresh, real, anchor, rel, tmp);
+      // The project-state lock excludes other workers. Recheck immediately before the name-based
+      // syscall and verify the result before permitting a retry if an outside writer intervened.
+      await check(from);
+      await rename(from, to);
+      await check(to);
+      await assertHeldAt(fresh, real, anchor, rel, tmp);
+      await renameNoFollow(fdPath(outer.fh.fd), tmp, leaf, { noReplace: true });
+      await assertHeldAt(fresh, below(outer.real, leaf), anchor, rel, rel);
+    } finally {
+      await closeQuietly(fresh);
+    }
   } finally {
-    await closeQuietly(dir.fh);
+    await closeQuietly(outer.fh);
   }
 }
 
-/** Preparation and replay must both enter the capability through the parent we checked.
- *  O_PATH without O_DIRECTORY lets us identify even a dangling link without following it. */
+/** Preparation and replay both enter the capability through a held parent. */
 async function journalDirectory(anchor: string, safe: string, create: boolean): Promise<HeldDir> {
   const segs = segments(safe);
   const leaf = segs.pop();
@@ -1631,35 +1677,12 @@ async function journalDirectory(anchor: string, safe: string, create: boolean): 
   if (!leaf || !name) throw new PathContainmentError('invalid-path', anchor, safe, safe);
   const outer = await walkDir(anchor, safe, segs, create ? {} : undefined);
   try {
-    const path = at(outer.fh.fd, name);
-    let made = false;
-    if (create) {
-      try {
-        await mkdir(path, 0o755);
-        made = true;
-      } catch (err) {
-        if (errno(err) !== 'EEXIST') throw err;
-      }
-    }
-    const dir = await open(path, O_PATH | O_NOFOLLOW);
+    const dir = await journalParent(outer, name, anchor, parent, create ? 'prepare' : 'replay');
     try {
-      const real = below(outer.real, name);
-      await assertHeldAt(dir, real, anchor, safe, parent);
-      const st = await dir.stat({ bigint: true });
-      if (
-        !st.isDirectory() ||
-        Number(st.uid) !== process.getuid?.() ||
-        (!made && (st.mode & 0o777n) !== 0o755n)
-      )
-        throw new JournalStagingParentError(parent, st);
-      if (made) await chmod(fdPath(dir.fd), 0o755);
-      if (create) {
-        await ensureJournalIgnore(fdPath(dir.fd));
-        await mkdir(at(dir.fd, leaf), 0o700);
-      }
+      if (create) await mkdir(at(dir.fd, leaf), 0o700);
       const cap = await walkDir(fdPath(dir.fd), leaf, [leaf]);
       try {
-        await assertHeldAt(cap.fh, below(real, leaf), anchor, safe, safe);
+        await assertHeldAt(cap.fh, below(below(outer.real, name), leaf), anchor, safe, safe);
         if (create) await chmod(fdPath(cap.fh.fd), 0o700);
         return cap;
       } catch (err) {

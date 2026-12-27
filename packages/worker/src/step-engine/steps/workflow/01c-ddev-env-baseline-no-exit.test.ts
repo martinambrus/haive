@@ -66,7 +66,7 @@ it('excludes the repository journal from the DDEV ownership walk', async () => {
     const [anchor, rel, options] = walk.mock.calls[0]!;
     expect([anchor, rel, options?.owner]).toEqual([repo, '', { uid: 1000, gid: 1000 }]);
     expect(options?.exclude?.('.haive-data/.state-writes')).toBe(true);
-    expect(options?.exclude?.('.haive-data/.state-writes.untrusted-file')).toBe(true);
+    expect(options?.exclude?.('.haive-data/.state-writes.haive-tmp-file')).toBe(true);
     expect(options?.exclude?.('.haive/worktrees/topic/.haive-data/.state-writes')).toBe(false);
     expect(options?.exclude?.('.ddev')).toBe(false);
   } finally {

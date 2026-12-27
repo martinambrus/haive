@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {
   PROJECT_STATE_JOURNAL_DIR,
-  PROJECT_STATE_JOURNAL_ASIDE_PREFIX,
+  PROJECT_STATE_JOURNAL_TEMP_PREFIX,
 } from '../project-state/record.js';
 import { readdirNoFollow, toSafeRel } from '../fs-safe.js';
 import type { TreeNode } from '../schemas/form.js';
@@ -175,7 +175,7 @@ async function buildDirNode(
   let fileCount = 0;
   const subdirs: string[] = [];
   for (const entry of entries) {
-    if (`${rel}/${entry.name}`.startsWith(PROJECT_STATE_JOURNAL_ASIDE_PREFIX)) continue;
+    if (`${rel}/${entry.name}`.startsWith(PROJECT_STATE_JOURNAL_TEMP_PREFIX)) continue;
     if (entry.isFile()) {
       if (!extensions || extensions.has(path.extname(entry.name).toLowerCase())) fileCount += 1;
     } else if (entry.isDirectory()) {

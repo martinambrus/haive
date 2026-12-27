@@ -207,7 +207,7 @@ it.each(['repo', 'task'] as const)(
 
     const root = fake.execs.find(({ cmd }) => cmd[0] === 'find' && cmd[1] === target)?.cmd;
     expect(root).toContain(`${target}/.haive-data/.state-writes`);
-    expect(root).toContain(`${target}/.haive-data/.state-writes.untrusted-*`);
+    expect(root).toContain(`${target}/.haive-data/.state-writes.haive-tmp-*`);
     if (scope === 'task') {
       expect(root).toContain(worktrees);
       expect(fake.execs.map(({ cmd }) => cmd)).toContainEqual(['chown', '-R', 'node:node', topic]);

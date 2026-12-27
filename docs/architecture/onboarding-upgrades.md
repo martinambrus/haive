@@ -1104,8 +1104,9 @@ record bytes: a crash or failed intent transaction may leave an unreferenced pri
 while the public record and database remain unchanged. The worker-controlled staging parent has
 its own exact `*` ignore file so these artifacts are excluded from ordinary Git status and staging.
 If the staging entry is not a worker-owned 0755 directory, the worker rechecks its identity under
-the project-state lock, moves the entry itself to `.haive-data/.state-writes.untrusted-<uuid>` for
-inspection without following links, logs the move and retries preparation once with a fresh parent.
+the project-state lock and moves the entry itself without following links into a fresh, ignored
+journal as `untrusted-<utc>-<uuid>`. It publishes that journal from a temporary sibling without
+replacing a new arrival, logs the move and retries preparation once.
 A pending intent that needs the stage holds the write and leaves the entry in place.
 Sandbox, DDEV and terminal ownership repairs skip the journal and retained entries at the repository root.
 The worker still refuses a different ignore file in a trusted parent. It then reacquires the same ordered locks, checks the checkout,

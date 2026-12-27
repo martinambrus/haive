@@ -11,9 +11,12 @@ it('a root add excludes the atomic projection writer temp names at every depth',
   const fixture = await repoFixture();
   cleanup = fixture.cleanup;
   const { repo } = fixture;
+  await writeFileNoFollow(repo, '.haive-data/.state-writes/.gitignore', '*\n', {
+    createParents: true,
+  });
   const temps = [
-    '.haive-data/.state-writes.untrusted-file',
-    '.haive-data/.state-writes.untrusted-directory/deep/private',
+    '.haive-data/.state-writes/untrusted-file',
+    '.haive-data/.state-writes/untrusted-directory/deep/private',
     '.haive-data/.state-writes/private',
     '.haive-data/.plan.json.haive-tmp-123-abcdef',
     '.haive-data/state/.record.json.haive-tmp-123-abcdef',
@@ -34,6 +37,25 @@ it('a root add excludes the atomic projection writer temp names at every depth',
     'a.txt',
   ]);
 });
+
+it.each(['.gitignore', '.git/info/exclude'])(
+  'stages ordinary edits when %s ignores the journal ancestor',
+  async (ignore) => {
+    const fixture = await repoFixture();
+    cleanup = fixture.cleanup;
+    const { repo } = fixture;
+    await writeFileNoFollow(repo, ignore, '.haive-data/\n');
+    await writeFileNoFollow(repo, '.haive-data/.state-writes/.gitignore', '*\n', {
+      createParents: true,
+    });
+    await writeFileNoFollow(repo, '.haive-data/.state-writes/untrusted-file', 'private');
+    await writeFileNoFollow(repo, 'a.txt', 'ordinary edit\n');
+    await git(repo, stageAllArgs([]));
+    expect((await git(repo, ['diff', '--cached', '--name-only'])).trim().split('\n')).toEqual(
+      ignore === '.gitignore' ? ['.gitignore', 'a.txt'] : ['a.txt'],
+    );
+  },
+);
 
 it('L-b scoped directory adds exclude sweep artifacts at every depth', async () => {
   const { gitStageScopedPaths } = await import('../src/repo/git-commit.js');
