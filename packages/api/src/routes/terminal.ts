@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import { safeErrorMessage } from '@haive/shared/logger';
 import http from 'node:http';
 import type { Server } from 'node:http';
@@ -124,8 +125,11 @@ async function runTerminalSession(
 
   let allowControlChars = false;
 
+  // One decoder per session keeps a character split between two chunks whole.
+  const decoder = new StringDecoder('utf8');
   const onStreamData = (chunk: Buffer) => {
-    const text = chunk.toString('utf8');
+    const text = decoder.write(chunk);
+    if (!text) return;
     logBuffer.append(text);
     if (ws.readyState === WebSocket.OPEN) {
       sendFrame(ws, { type: 'output', data: text });
