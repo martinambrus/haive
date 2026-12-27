@@ -1957,12 +1957,14 @@ function tailFromLineStart(text: string, max: number): string {
 function cleanDdevFailureOutput(output: string): string {
   return (
     stripAnsi(output)
-      // DDEV wraps this prompt across four lines. A later prompt must not swallow intervening errors.
+      // DDEV 1.25.3 prints this prompt as four fixed lines; match only that text, so an error
+      // printed between an unanswered question and a later prompt is kept.
       .replace(
-        /Is it OK to attempt conversion\b(?:[^\r\n]*\r?\n){0,3}?[^\r\n]*?\[Y\/n\][ \t]*\(yes\):[ \t]*(?:\r?\n)?/gi,
+        /Is it OK to attempt conversion\b[^?\r\n]*\?[ \t]*\r?\nThis will export your database, create a snapshot,[ \t]*\r?\nthen destroy your current database and import into the new database type\.[ \t]*\r?\nIt only migrates the 'db' database[ \t]*\[Y\/n\][ \t]*\(yes\):[ \t]*(?:\r?\n)?/gi,
         '',
       )
       .replace(/Is it OK to attempt conversion\b[^?\r\n]*\?[ \t]*(?:\r?\n)?/gi, '')
+      .replace(/^This will export your database, create a snapshot,[ \t]*\r?\n?/gim, '')
       .replace(
         /^then destroy your current database and import into the new database type\.\r?\n?/gim,
         '',
