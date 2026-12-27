@@ -287,12 +287,16 @@ showed permissions from `.claude/settings.json`, project config and a project pl
 Cursor MCP. Neither `GROK_CLAUDE_MCPS_ENABLED=0` nor managed `[compat.*]` settings with
 `mcps=false` stopped native `.mcp.json`. Haive keeps folder trust off for project context
 and disables Cursor MCP and hooks as a second layer.
+With Haive's environment, `grok inspect` listed a project LSP server defined by name
+at the top level of `.grok/lsp.json` with `command`, `args` and `extensionToLanguage`.
+The default environment marked it untrusted. Project entries replace user and plugin
+servers of the same name.
 
 From a subdirectory, Grok also found the Git root's Grok config, hooks and `.mcp.json`.
 Without `.git` it found only cwd sources. Repository-root runs can see the read-only Git
 directory, so `protectGrokProjectSettings` checks every directory from cwd through the
 mount root before each managed launch, including each 01b plugin command. Existing
-`.grok/config.toml` gets a zero-byte mask. Existing `.grok/hooks/*.json`, `.mcp.json`,
+`.grok/config.toml` gets a zero-byte mask. Existing `.grok/lsp.json`, `.grok/hooks/*.json`, `.mcp.json`,
 `.cursor/mcp.json`, `.cursor/hooks.json`, `.codex/hooks.json`, `.claude/settings.json`
 and `.claude/settings.local.json` get empty JSON objects. An existing `.grok/plugins`
 directory gets an empty tmpfs. All masks are read-only. In the fixture, both empty files

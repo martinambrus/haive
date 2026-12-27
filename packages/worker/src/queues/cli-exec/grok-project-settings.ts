@@ -17,6 +17,7 @@ import {
 
 const SOURCES = [
   '.grok/config.toml',
+  '.grok/lsp.json',
   '.mcp.json',
   '.cursor/mcp.json',
   '.cursor/hooks.json',

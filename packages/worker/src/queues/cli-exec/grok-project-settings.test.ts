@@ -60,6 +60,7 @@ it('recognizes custom executables and old Grok specs without treating the shared
 it('masks only existing sources at the cwd, intermediate directory and mount root', async () => {
   const paths = [
     '.grok/config.toml',
+    '.grok/lsp.json',
     '.grok/hooks/start.json',
     '.grok/hooks/second.json',
     '.mcp.json',
@@ -125,19 +126,24 @@ it('adds nothing for absent sources and skips lookup for other families, repo-fr
   });
 });
 
-it.each(['.grok', '.grok/hooks', '.grok/hooks/start.json', '.grok/plugins', '.mcp.json', 'pkg'])(
-  'refuses a link at %s before dispatch',
-  async (path) => {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await symlink('missing', join(root, path));
-    await expect(run(join(target, 'pkg'))).rejects.toMatchObject({
-      name: 'GrokProjectSettingsError',
-      code: 'GROK_PROJECT_SETTINGS_FAILED',
-      kind: 'link',
-      message: expect.stringContaining('GROK_PROJECT_SETTINGS_PROTECTION'),
-    });
-  },
-);
+it.each([
+  '.grok',
+  '.grok/lsp.json',
+  '.grok/hooks',
+  '.grok/hooks/start.json',
+  '.grok/plugins',
+  '.mcp.json',
+  'pkg',
+])('refuses a link at %s before dispatch', async (path) => {
+  await mkdir(dirname(join(root, path)), { recursive: true });
+  await symlink('missing', join(root, path));
+  await expect(run(join(target, 'pkg'))).rejects.toMatchObject({
+    name: 'GrokProjectSettingsError',
+    code: 'GROK_PROJECT_SETTINGS_FAILED',
+    kind: 'link',
+    message: expect.stringContaining('GROK_PROJECT_SETTINGS_PROTECTION'),
+  });
+});
 
 it('refuses an invisible root, an outside cwd or a policy failure without logging their details', async () => {
   await expect(run('/other')).rejects.toMatchObject({ kind: 'outside mount' });
