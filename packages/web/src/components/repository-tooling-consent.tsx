@@ -68,7 +68,7 @@ function notice(p: Preview, scope = 'root') {
     }
   }
   return p.state === 'applied'
-    ? `The current root ${name} tooling configuration is approved. Every managed process checks its bytes again.`
+    ? `The current ${scope} ${name} tooling configuration is approved. Every managed process checks its bytes again.`
     : p.state === 'unavailable'
       ? 'The current root configuration cannot be reviewed completely. Managed calls remain protected.'
       : `Repository ${name} tooling is inactive for the current root configuration. Review it to enable the supported subset.`;
@@ -216,6 +216,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         });
     }
   }
+  const approved = review?.preview?.state === 'applied';
   return (
     <Card className="border-amber-500/40 bg-amber-950/20">
       <h2 className="text-lg font-semibold text-amber-200">Repository tooling consent</h2>
@@ -268,29 +269,33 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           </DialogHeader>
           <Button onClick={close}>Close review</Button>
           <FormError message={review?.error ?? null} />
-          {review?.preview?.family === 'grok' && (
+          {review?.preview && (review.preview.family === 'grok' || approved) && (
             <MarkdownView
               body={notice(review.preview, review.locator === 'root' ? 'root' : 'task')}
             />
           )}
           {review?.preview?.form && (
             <FormRenderer
-              schema={review.preview.form}
+              schema={approved ? { ...review.preview.form, fields: [] } : review.preview.form}
               submitting={review.busy}
               submitDisabled={
                 review.stale ||
                 !review.preview.previewToken ||
                 (review.preview.withheld && !review.revealToken)
               }
-              onSubmit={(values) => {
-                if (
-                  values.acknowledge === true &&
-                  review.preview?.previewToken &&
-                  !review.stale &&
-                  (!review.preview.withheld || review.revealToken)
-                )
-                  return decide('approve', review.preview, review);
-              }}
+              onSubmit={
+                approved
+                  ? undefined
+                  : (values) => {
+                      if (
+                        values.acknowledge === true &&
+                        review.preview?.previewToken &&
+                        !review.stale &&
+                        (!review.preview.withheld || review.revealToken)
+                      )
+                        return decide('approve', review.preview, review);
+                    }
+              }
             />
           )}
           {review?.preview && (

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { RepositoryToolingConsent } from '../src/components/repository-tooling-consent';
 const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('@/lib/api-client', () => ({ api: h }));
@@ -282,6 +282,7 @@ it('keeps Grok root status separate from a linked task and requires its own hook
             ...grok,
             withheld: true,
             state: 'changed',
+            hasGrant: true,
             previewToken: 'task-token',
             reason: 'The command files changed.',
           }
@@ -385,3 +386,20 @@ it('discards a late Grok reveal after switching families and revokes an unavaila
     expectedGeneration: grok.generation,
   });
 });
+
+it.each(['claude', 'gemini', 'grok'])(
+  'keeps an approved %s review readable without asking again',
+  async (family) => {
+    window.history.replaceState(null, '', '/?toolingFamily=' + family);
+    h.get.mockResolvedValue({ ...reply, family, hasGrant: true, state: 'applied' });
+    render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    await screen.findByText('Review configuration');
+    const dialog = within(document.querySelector<HTMLElement>('[data-haive-dialog]')!);
+    expect(dialog.getByText(/approved/i)).toBeTruthy();
+    expect(dialog.queryByRole('checkbox')).toBeNull();
+    expect(dialog.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(dialog.getByRole('button', { name: 'Revoke' })).toBeTruthy();
+    expect(dialog.getByRole('button', { name: /Reveal hooks/ })).toBeTruthy();
+  },
+);

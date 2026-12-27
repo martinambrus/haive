@@ -392,7 +392,7 @@ it('redacts each hook independently and preserves structural lines for hidden co
   expect(text).toContain('SessionStart');
   expect(
     JSON.stringify(toolingPreviewForm(binding, inputs, null, new Date().toISOString())),
-  ).toContain('Approve is disabled until you reveal');
+  ).toContain('To give a new approval, reveal the hidden text first.');
 });
 
 it('reports a distinct grant-capacity error before writing a decision', async () => {
@@ -773,6 +773,8 @@ describe('Grok command projection', () => {
     const fences = scanFences(text.split('\n'));
     expect(fences).toHaveLength(1);
     expect(fences[0]!.close).not.toBeNull();
+    expect(text).toContain('To give a new approval, reveal the hidden text first.');
+    expect(form.description).toContain('Approval covers only');
     expect(text).toContain('.grok/hooks/a.json');
     expect(text).toContain('.grok/hooks/b.json');
     expect(text).toContain('SessionStart');
