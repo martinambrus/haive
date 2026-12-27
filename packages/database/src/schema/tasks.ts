@@ -761,6 +761,8 @@ export interface MergeResolveState {
   recheckFeature?: boolean;
   /** Whether the cleanup form requested a push of the base branch after merging. */
   pushAfterMerge: boolean;
+  /** A push was requested for this landing, even if a later Retry withdrew it. */
+  pushRequested?: boolean;
   /** Whether the merge should be collapsed into ONE commit on the base branch (the
    *  cleanup form's squash checkbox, which is ticked by default). The last submit
    *  before landing decides unless the squash was already skipped.

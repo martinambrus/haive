@@ -871,6 +871,23 @@ describe('12 merge choices on Retry', () => {
   });
 
   it.each([false, true])(
+    'omits a skipped push when none was requested (origin=%s)',
+    async (hasOrigin) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { applyOut } = await mergeThenApply(parent, det(wt, { hasOrigin }), {
+          action: 'merge_remove',
+          pushBase: false,
+        });
+        expect(applyOut?.merged).toBe(true);
+        expect(applyOut?.message).not.toMatch(/push/i);
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([false, true])(
     'retries a failed push only if still requested (push=%s)',
     async (pushBase) => {
       const { parent, wt } = await setupWorktree();
@@ -897,6 +914,7 @@ describe('12 merge choices on Retry', () => {
           pushed: pushBase,
           squashCommitSha: landed,
         });
+        expect(h.getState()).toMatchObject({ pushRequested: true });
         if (pushBase) expect((await run(detected, retry)).resolved).toBe(true);
         expect(fetchProbe.pushes).toHaveLength(pushBase ? 2 : 1);
         expect(await revOf(bare, 'main')).toBe(pushBase ? landed : remote);

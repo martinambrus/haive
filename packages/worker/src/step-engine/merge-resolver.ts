@@ -1508,6 +1508,7 @@ async function resolveMergePhaseInMove(
       conflictRetries: 0,
       pendingQuestion: null,
       pushAfterMerge,
+      ...(spec.squashable && pushAfterMerge ? { pushRequested: true } : {}),
       // Squash is ticked by default, so an ABSENT value opts in (the `setUpstream !==
       // false` reading, not `pushBase === true`): a task whose form_schema was persisted
       // before the checkbox existed carries no key, and the collapsed tree is identical
@@ -1575,6 +1576,7 @@ async function resolveMergePhaseInMove(
       state = {
         ...previous,
         pushAfterMerge: state.pushAfterMerge,
+        pushRequested: state.pushRequested,
         squashAfterMerge: state.squashAfterMerge,
       };
     }
@@ -1615,7 +1617,8 @@ async function resolveMergePhaseInMove(
     state.mode !== 'integration' &&
     state.pushAfterMerge !== pushAfterMerge
   ) {
-    state = { ...state, pushAfterMerge };
+    // Either submit requested a push. Older rows only recorded the current choice.
+    state = { ...state, pushAfterMerge, pushRequested: true };
     // Squash recovery journals its normalized state before the reset.
     if (state.phase !== 'squashing') await saveMergeState(db, current.id, state);
   }

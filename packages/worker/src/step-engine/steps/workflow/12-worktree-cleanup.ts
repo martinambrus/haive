@@ -755,7 +755,15 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       }
       const requested = values.action === 'merge_remove' && values.pushBase === true;
       const pushed = st?.pushed === true;
-      if (!requested && landed && values.action === 'merge_remove' && st?.pushed === false) {
+      if (!pushed && !d.hasOrigin) return out;
+      if (
+        !requested &&
+        landed &&
+        values.action === 'merge_remove' &&
+        st?.pushRequested &&
+        !pushed
+      ) {
+        await appendStepWarning(ctx.db, ctx.taskStepId, 'Push to origin skipped.');
         return { ...out, pushed: false, message: `${out.message}; push to origin skipped` };
       }
       if (!requested && !(landed && (pushed || st?.pushAfterMerge))) return out;
