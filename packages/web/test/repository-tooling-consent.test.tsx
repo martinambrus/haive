@@ -516,6 +516,26 @@ it('uses the first Escape for a maximized section and the next for the review', 
   expect(screen.queryByRole('button', { name: 'Close review' })).toBeNull();
 });
 
+it.each(['Exit fullscreen', 'Download'])(
+  'returns focus to Maximize when Escape leaves fullscreen from %s',
+  async (name) => {
+    h.get.mockResolvedValue({
+      ...reply,
+      form: {
+        ...reply.form,
+        infoSections: [{ title: 'Sources', body: 'Files', defaultOpen: true }],
+      },
+    });
+    render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    fireEvent.click(await screen.findByRole('button', { name: 'Maximize' }));
+    screen.getByRole('button', { name }).focus();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Maximize' }));
+    expect(screen.getByRole('button', { name: 'Close review' })).toBeTruthy();
+  },
+);
+
 it.each([true, false])(
   'refreshes the card and retains a failed decision (closed early: %s)',
   async (early) => {
