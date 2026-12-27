@@ -1598,14 +1598,14 @@ async function journalParent(
   const dir = await open(path, O_PATH | O_NOFOLLOW);
   try {
     await assertHeldAt(dir, below(outer.real, name), anchor, parent, parent);
-    const st = await dir.stat({ bigint: true });
-    if (
-      !st.isDirectory() ||
-      Number(st.uid) !== process.getuid?.() ||
-      (!made && (st.mode & 0o777n) !== 0o755n)
-    )
+    let st = await dir.stat({ bigint: true });
+    if (made && st.isDirectory() && Number(st.uid) === process.getuid?.()) {
+      // A mount can accept chmod without applying it. Verify the mode before committing an intent.
+      await chmod(fdPath(dir.fd), 0o755);
+      st = await dir.stat({ bigint: true });
+    }
+    if (!st.isDirectory() || Number(st.uid) !== process.getuid?.() || (st.mode & 0o777n) !== 0o755n)
       throw new JournalStagingParentError(parent, st);
-    if (made) await chmod(fdPath(dir.fd), 0o755);
     await ensureJournalIgnore(fdPath(dir.fd));
     return dir;
   } catch (err) {

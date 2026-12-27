@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const hooks = vi.hoisted(() => ({
+  ignoreParentChmod: false,
   afterRename: null as null | (() => Promise<void>),
   beforeRename: null as null | (() => Promise<void>),
 }));
@@ -7,6 +8,12 @@ vi.mock('node:fs/promises', async (original) => {
   const real = await original<typeof import('node:fs/promises')>();
   return {
     ...real,
+    mkdir: async (path: string, mode: number) =>
+      real.mkdir(path, hooks.ignoreParentChmod && path.endsWith('/.state-writes') ? 0o700 : mode),
+    chmod: async (path: string, mode: number) => {
+      if (hooks.ignoreParentChmod && mode === 0o755) return;
+      await real.chmod(path, mode);
+    },
     rename: async (...args: Parameters<typeof real.rename>) => {
       const before = hooks.beforeRename;
       hooks.beforeRename = null;
@@ -58,6 +65,7 @@ beforeEach(async () => {
   await writeFile(join(root, 'record'), 'before', { mode: metadata.mode });
 });
 afterEach(async () => {
+  hooks.ignoreParentChmod = false;
   hooks.afterRename = null;
   hooks.beforeRename = null;
   vi.restoreAllMocks();
@@ -83,6 +91,15 @@ describe('journal staging parent', () => {
       uid: Number(st.uid),
       mode: Number(st.mode & 0o777n),
       identity: { dev: st.dev.toString(), ino: st.ino.toString() },
+    });
+  });
+
+  it('refuses a new parent when chmod leaves its mode unchanged', async () => {
+    await mkdir(join(root, '.haive-data'));
+    hooks.ignoreParentChmod = true;
+    await expect(prepare()).rejects.toMatchObject({
+      name: 'JournalStagingParentError',
+      mode: 0o700,
     });
   });
 
