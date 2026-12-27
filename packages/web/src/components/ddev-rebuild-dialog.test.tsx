@@ -171,6 +171,25 @@ it('offers only Restore without Keep eligibility and never submits automatically
   expect(h.post).not.toHaveBeenCalled();
 });
 
+it('shows the startup refusal in the Restore dialog without announcing a request', async () => {
+  const message = 'The task’s runtime is starting. Wait for startup to finish, then retry Restore.';
+  h.post.mockRejectedValueOnce(new Error(message));
+  const queued = vi.fn();
+  render(
+    <DdevRebuildDialog
+      taskId="task"
+      recovery={{ eventId: 'event', snapshot: 'saved', rename: false }}
+      onClose={() => {}}
+      onQueued={queued}
+    />,
+  );
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm choice' }));
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.getByRole('alertdialog')).toBeTruthy();
+  expect(queued).not.toHaveBeenCalled();
+});
+
 it('keeps the same form through a started receipt and displays the command failure', async () => {
   const request = Promise.withResolvers<never>();
   h.post.mockReturnValueOnce(request.promise);

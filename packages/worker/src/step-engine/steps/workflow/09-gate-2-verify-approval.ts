@@ -963,14 +963,16 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       // DDEV also boots the project during acquisition. Reject can report a project
       // failure even when it would not qualify for an automatic repair round.
       const useGenericReason = acquiring === 'app' || err instanceof RunnerProbeError;
-      // A lifecycle lock that stayed busy or unreadable through the ensure's retries is
-      // the machine's refusal too, never the project's output.
-      const lockRefused =
+      // A lifecycle lock that stayed busy or unreadable through the ensure's retries
+      // and a runner whose ownership cannot be verified both block acquisition.
+      const runnerRefused =
         err instanceof DdevRestoreRefused &&
-        (err.reason === 'probe-unknown' || err.reason === 'busy');
+        (err.reason === 'probe-unknown' ||
+          err.reason === 'busy' ||
+          err.reason === 'foreign-runner');
       const acquisitionFailed =
         useGenericReason ||
-        (acquiring === 'ddev' && (err instanceof DdevRunnerStartError || lockRefused));
+        (acquiring === 'ddev' && (err instanceof DdevRunnerStartError || runnerRefused));
       liveBrowser = {
         available: false,
         appUrl: null,

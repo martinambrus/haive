@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { logger, safeErrorDetails } from '@haive/shared/logger';
 import {
   canKeepLive,
   isRenameBackup,
@@ -7,7 +8,7 @@ import {
   restoreTarget,
 } from '@haive/shared/database-restore';
 import { uniqueRunnerName, RUNNER_NAME_COLLISION } from '../../lib/runner-name.js';
-import { boundedAdd } from '../../lib/queue-bounded.js';
+import { addOrRefuse, boundedAdd, QueueUnavailableError } from '../../lib/queue-bounded.js';
 import { readFile } from 'node:fs/promises';
 import { Hono, type Context } from 'hono';
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
@@ -25,7 +26,6 @@ import { ideTarget, ensureIde } from '../../lib/ide-target.js';
 import { getDb } from '../../db.js';
 import { HttpError, type AppEnv } from '../../context.js';
 import { getRuntimeEnsureQueue, getRuntimeEnsureQueueEvents } from '../../queues.js';
-import { addOrRefuse } from '../../lib/queue-bounded.js';
 
 // Direct browser access: the user opens a task's running app in their OWN browser
 // (localhost + *.ddev.site URLs) instead of the VNC pixel stream. The worker
@@ -64,6 +64,27 @@ function bootFailed(c: Context<AppEnv>, reason: string) {
 // but must never absorb a VNC request for a desktop.
 const vncJobId = (taskId: string) => `ensure-${taskId}`;
 const accessJobId = (taskId: string) => `ensure-access-${taskId}`;
+const rebuildJobId = (taskId: string) => `ddev-rebuild-${taskId}`;
+const mailpitJobPrefix = (taskId: string) => `mailpit-${taskId}-`;
+
+async function runtimeEnsureInFlight(taskId: string): Promise<boolean> {
+  // Read both lists together so a job moving from waiting to active cannot slip
+  // between reads. Rebuilds queue a fresh ensure with a unique suffix.
+  const ids = await boundedAdd(() =>
+    getRuntimeEnsureQueue().getRanges(['waiting', 'active'], 0, -1),
+  ).catch((error) => {
+    logger.warn({ taskId, error: safeErrorDetails(error) }, 'DDEV runtime lookup failed');
+    throw new QueueUnavailableError();
+  });
+  return ids.some(
+    (id) =>
+      id === vncJobId(taskId) ||
+      id === accessJobId(taskId) ||
+      id === rebuildJobId(taskId) ||
+      id.startsWith(mailpitJobPrefix(taskId)) ||
+      id.startsWith(`ensure-rebuild-${taskId}-`),
+  );
+}
 
 async function ensureAccess(taskId: string, userId: string): Promise<RuntimeEnsureResult> {
   const job = await boundedAdd(async () => {
@@ -192,7 +213,11 @@ browserAccessRoutes.post('/:id/open-mailpit', async (c) => {
       getRuntimeEnsureQueue().add(
         RUNTIME_ENSURE_JOB_NAMES.NAVIGATE_MAILPIT,
         { taskId, userId } satisfies RuntimeEnsurePayload,
-        { jobId: `mailpit-${taskId}-${Date.now()}`, removeOnComplete: true, removeOnFail: true },
+        {
+          jobId: `${mailpitJobPrefix(taskId)}${Date.now()}`,
+          removeOnComplete: true,
+          removeOnFail: true,
+        },
       ),
     );
     const result = (await job.waitUntilFinished(
@@ -294,6 +319,17 @@ browserAccessRoutes.post('/:id/ddev/resolve-restore', async (c) => {
       },
       409,
     );
+  // Startup can replace the restore receipt while the decision waits for the boot turn.
+  if (action === 'restore' && (await runtimeEnsureInFlight(taskId)))
+    return c.json(
+      {
+        ok: false,
+        reason: 'busy',
+        retryable: true,
+        error: 'The task’s runtime is starting. Wait for startup to finish, then retry Restore.',
+      },
+      409,
+    );
   const job = await addOrRefuse(
     () =>
       getRuntimeEnsureQueue().add(
@@ -367,7 +403,7 @@ browserAccessRoutes.post('/:id/ddev/rebuild', async (c) => {
       getRuntimeEnsureQueue().add(
         RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV,
         { taskId, userId } satisfies RuntimeEnsurePayload,
-        { jobId: `ddev-rebuild-${taskId}`, removeOnComplete: true, removeOnFail: true },
+        { jobId: rebuildJobId(taskId), removeOnComplete: true, removeOnFail: true },
       ),
     'DDEV rebuild',
     { taskId },

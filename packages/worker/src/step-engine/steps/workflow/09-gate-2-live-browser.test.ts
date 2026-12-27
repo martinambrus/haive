@@ -134,6 +134,7 @@ const rejection = (run: () => Promise<unknown>) =>
 
 async function expectAcquisitionFailure() {
   const detected = await detect();
+  expect(detected.liveBrowser).toMatchObject({ available: false, acquisitionFailed: true });
   const green = { ran: true, passed: true, output: '' };
   const form = gate2VerifyApprovalStep.form!(ctx, {
     ...detected,
@@ -469,6 +470,8 @@ describe('gate-2 live browser bring-up', () => {
   it.each([
     'ddev runner nested dockerd did not start',
     'ddev runner failed to start (host-port allocation exhausted)',
+    'Could not resume the exited DDEV runner. Nested Docker did not become ready.',
+    'Bind for 127.0.0.1:32768 failed: port is already allocated',
   ])(
     'holds Gate 2 at Reject without assigning a DDEV infrastructure failure to the app (%s)',
     async (reason) => {
@@ -486,6 +489,13 @@ describe('gate-2 live browser bring-up', () => {
       await expectAcquisitionFailure();
     },
   );
+
+  it('keeps an unverified runner on resume out of the Reject diagnosis', async () => {
+    m.ensureDdevWithProgress.mockRejectedValueOnce(
+      new DdevRestoreRefused('foreign-runner', 'Cannot verify the exited runner and its workspace'),
+    );
+    await expectAcquisitionFailure();
+  });
 
   it('keeps a failed DDEV runner probe out of the Reject diagnosis', async () => {
     m.ensureDdevWithProgress.mockRejectedValueOnce(new RunnerProbeError('ddev', new Error()));

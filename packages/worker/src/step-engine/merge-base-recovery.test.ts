@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { eq } from 'drizzle-orm';
@@ -15,6 +15,7 @@ import type { StepContext, StepDefinition } from './step-definition.js';
 import type { AdvanceStepParams, TaskStepRow } from './step-runner.js';
 
 const h = vi.hoisted(() => ({
+  failAdd: null as 'absent' | 'partial' | null,
   crashAfterMerge: false,
   crashBeforeMerge: false,
   /** The next git call this matches answers with a failed exit, once: a transient read error. */
@@ -61,6 +62,11 @@ vi.mock('../repo/git-push.js', async (original) => {
       return { pushed: true as const, remote: 'origin' as const, branch: args.branch };
     },
     gitRun: async (...args: Parameters<typeof actual.gitRun>) => {
+      if (h.failAdd && args[1][0] === 'worktree' && args[1][1] === 'add') {
+        if (h.failAdd === 'partial') await mkdir(args[1][2]!, { recursive: true });
+        h.failAdd = null;
+        return { stdout: '', stderr: 'injected add failure', code: 128 };
+      }
       if (h.failRead?.(args[1])) {
         h.failRead = null;
         return { stdout: '', stderr: 'injected git failure', code: 128 };
@@ -123,6 +129,7 @@ async function setup(cfg: Config) {
   claimFake.reset();
   h.pushes = [];
   h.crashBeforeMerge = false;
+  h.failAdd = null;
   h.failRead = null;
   aside.setAside.mockReset().mockResolvedValue({ outcome: 'clean' });
   aside.restore.mockReset().mockResolvedValue({ outcome: 'clean' });
@@ -331,6 +338,39 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     await expectLandedOnce(f, cfg, tree, landed);
     expect(await git(f.dir, 'worktree', 'list', '--porcelain')).not.toContain('main--base');
   });
+
+  it.each(['tip', 'open', 'partial', 'pushing'])(
+    'halts a failed worktree add and releases the claim only before landing with no directory (%s)',
+    async (when) => {
+      const pushing = when === 'pushing';
+      const f = await setup({
+        cross: true,
+        squash: false,
+        push: pushing,
+        otherStep: when === 'open',
+      });
+      const { mergeDir } = f.stored();
+      if (pushing) {
+        await f.db
+          .update(schema.taskSteps)
+          .set({ mergeResolveState: { ...f.stored(), phase: 'pushing', merged: true } })
+          .where(eq(schema.taskSteps.id, f.stepId));
+      }
+      h.failAdd = when === 'partial' ? 'partial' : 'absent';
+      expect(await f.run()).toMatchObject({
+        resolved: false,
+        result: {
+          status: 'failed',
+          error: expect.stringContaining('git worktree add (base) failed'),
+        },
+      });
+      expect(h.failAdd).toBeNull();
+      const keep = pushing || when === 'partial';
+      expect(claimFake.claims.has(mergeDir)).toBe(keep);
+      expect(claimFake.released).toEqual(keep ? [] : [{ mergeDir, inSection: true }]);
+      expect(h.pushes).toEqual([]);
+    },
+  );
 
   async function expectLeftAlone(f: Fixture, before: { head: string; reflog: string }) {
     expect((await f.run()).resolved).toBe(true);
