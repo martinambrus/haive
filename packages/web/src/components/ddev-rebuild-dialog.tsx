@@ -1,5 +1,7 @@
 'use client';
 
+import type { FormSchema } from '@haive/shared';
+import { FormRenderer, type FormValues } from './form-renderer';
 import { useState } from 'react';
 import { api } from '@/lib/api-client';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
@@ -28,11 +30,68 @@ export function canRebuildDdev(
   });
 }
 
+export interface DdevRecovery {
+  eventId: string;
+  snapshot: string | null;
+  rename: boolean;
+  probeOnly?: boolean;
+}
+
+function recoveryForm(recovery: DdevRecovery): FormSchema {
+  const snapshot =
+    recovery.probeOnly || !recovery.snapshot
+      ? 'the task’s recovery snapshot'
+      : `\`${recovery.snapshot}\``;
+  return {
+    title: 'Resolve database restore',
+    description:
+      'Restore checks for an empty database. If tables exist, back them up before using Rebuild DDEV. A failed step stays failed until you Retry or Skip it.',
+    fields: [
+      {
+        type: 'radio',
+        id: 'action',
+        label: 'Recovery action',
+        default: 'restore',
+        required: true,
+        options: [
+          { value: 'restore', label: 'Restore' },
+          ...(recovery.rename
+            ? [{ value: 'discard_rename', label: 'Discard rename restore' }]
+            : []),
+        ],
+      },
+      {
+        type: 'checkbox',
+        id: 'confirm',
+        label: 'Confirm restore',
+        default: false,
+        visibleWhen: { field: 'action', equals: 'restore' },
+        description: `Restore ${snapshot} only if the database is empty. Existing tables are protected.${recovery.rename ? ' A verified restore may remove this backup.' : ''}`,
+      },
+      ...(recovery.rename
+        ? [
+            {
+              type: 'checkbox' as const,
+              id: 'discard',
+              label: 'Accept the current database',
+              default: false,
+              visibleWhen: { field: 'action', equals: 'discard_rename' },
+              description: `Stop restoring ${snapshot}. The current database may be empty or incomplete. You give up the pre-rename data when the worktree and its backup are removed at cleanup.`,
+            },
+          ]
+        : []),
+    ],
+    submitLabel: 'Confirm choice',
+  };
+}
+
 export function DdevRebuildDialog({
   taskId,
+  recovery,
   onClose,
   onQueued,
 }: {
+  recovery?: DdevRecovery;
   taskId: string | null;
   onClose: () => void;
   /** `forTaskId` is the task the request was for; the page may have moved on by the reply. */
@@ -43,6 +102,36 @@ export function DdevRebuildDialog({
   function close() {
     setError(null);
     onClose();
+  }
+  async function resolve(values: FormValues) {
+    if (!taskId || !recovery || busy) return;
+    const action = values.action;
+    if (values[action === 'discard_rename' ? 'discard' : 'confirm'] !== true) {
+      setError('Tick the confirmation box for your choice.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await api.post<{ pending?: boolean; outcome?: string }>(
+        `/tasks/${taskId}/ddev/resolve-restore`,
+        { action, confirm: true, eventId: recovery.eventId },
+      );
+      onQueued(
+        response.pending
+          ? 'Database recovery is pending. Check the task again before continuing.'
+          : response.outcome === 'discard_rename'
+            ? 'Rename restore discarded. The backup stays until worktree cleanup. Retry or Skip the failed step.'
+            : response.outcome === 'cleared'
+              ? 'No recovery snapshot was found. Check the database before continuing.'
+              : 'Database restored. Retry the failed step or submit the waiting form.',
+        taskId,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not resolve the database restore.');
+    } finally {
+      setBusy(false);
+    }
   }
   async function confirm() {
     if (!taskId || busy) return;
@@ -71,19 +160,39 @@ export function DdevRebuildDialog({
   return (
     <Dialog open={taskId !== null} onOpenChange={(open) => !open && close()}>
       <DialogContent role="alertdialog" aria-labelledby="ddev-rebuild-title">
-        <DialogHeader>
-          <DialogTitle id="ddev-rebuild-title">Rebuild DDEV?</DialogTitle>
-          <MarkdownView body="The DDEV runner will be removed. The database will be restored from the last snapshot, if one exists; otherwise it starts empty. Every change since that snapshot is lost. A failed step stays failed, so Retry it afterwards." />
-        </DialogHeader>
-        <FormError message={error} />
-        <div className="mt-4 flex justify-end gap-2">
-          <Button variant="secondary" onClick={close}>
-            Cancel
-          </Button>
-          <Button variant="destructive" disabled={busy} onClick={() => void confirm()}>
-            {busy ? 'Queuing...' : 'Rebuild DDEV'}
-          </Button>
-        </div>
+        {recovery ? (
+          <>
+            <DialogTitle id="ddev-rebuild-title">Resolve database restore</DialogTitle>
+            <FormRenderer
+              key={recovery.eventId}
+              schema={recoveryForm(recovery)}
+              hideTitle
+              onSubmit={resolve}
+              disabled={busy}
+              submitting={busy}
+              errorMessage={error}
+            />
+            <Button variant="secondary" onClick={close}>
+              Cancel
+            </Button>
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle id="ddev-rebuild-title">Rebuild DDEV?</DialogTitle>
+              <MarkdownView body="The DDEV runner will be removed. The database will be restored from the last snapshot, if one exists; otherwise it starts empty. Every change since that snapshot is lost. A failed step stays failed, so Retry it afterwards." />
+            </DialogHeader>
+            <FormError message={error} />
+            <div className="mt-4 flex justify-end gap-2">
+              <Button variant="secondary" onClick={close}>
+                Cancel
+              </Button>
+              <Button variant="destructive" disabled={busy} onClick={() => void confirm()}>
+                {busy ? 'Queuing...' : 'Rebuild DDEV'}
+              </Button>
+            </div>
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );
