@@ -66,7 +66,7 @@ export async function discardNoChangeCleanupDirectories(
       await assertWorktreeRestored(
         db,
         taskId,
-        { anchor: split.anchor, rel: stageRel(saved) },
+        { anchor: split.anchor, rel: stageRel(saved), originalWorktreePath: saved.worktreePath },
         { status: task.status },
       );
     await removeNoFollow(split.anchor, stageRel(saved), {

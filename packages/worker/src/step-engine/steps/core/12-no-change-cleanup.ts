@@ -501,7 +501,11 @@ export const noChangeCleanupStep: StepDefinition<
         await assertWorktreeRestored(
           tx,
           ctx.taskId,
-          { anchor: ctx.repoPath, rel: stageRel(journal) },
+          {
+            anchor: ctx.repoPath,
+            rel: stageRel(journal),
+            originalWorktreePath: journal.worktreePath,
+          },
           { inTransaction: true },
         );
         await removeNoFollow(ctx.repoPath, stageRel(journal), {

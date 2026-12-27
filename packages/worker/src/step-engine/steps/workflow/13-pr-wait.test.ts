@@ -451,7 +451,11 @@ describe('finalize: the worktree (real git)', () => {
       taskId: randomUUID(),
       taskStepId: randomUUID(),
       repoPath: parent,
-      db: createFakeDb({ taskEvents: schema.taskEvents, ragQueryLog: schema.ragQueryLog }).db,
+      db: createFakeDb({
+        tasks: schema.tasks,
+        taskEvents: schema.taskEvents,
+        ragQueryLog: schema.ragQueryLog,
+      }).db,
       throwIfCancelled: vi.fn(),
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     } as unknown as StepContext;

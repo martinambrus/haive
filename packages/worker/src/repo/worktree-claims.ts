@@ -50,6 +50,11 @@ export async function findBranchClaimant(
   return row ?? null;
 }
 
+/** Ended tasks release their branch but can still have a backup at this path. */
+export function otherTasksAtPath(worktreePath: string, taskId: string) {
+  return and(eq(schema.tasks.worktreePath, worktreePath), ne(schema.tasks.id, taskId));
+}
+
 /** Any other task, in ANY status, that records `worktreePath`, or a live task claiming the branch.
  *
  *  A Discard on an ended task removes its kept worktree long after the task ended. A cancelled task
@@ -66,10 +71,7 @@ export async function findDeferredCleanupSharer(
   },
 ): Promise<WorktreeClaimant | null> {
   const row = await db.query.tasks.findFirst({
-    where: and(
-      eq(schema.tasks.worktreePath, params.worktreePath),
-      ne(schema.tasks.id, params.taskId),
-    ),
+    where: otherTasksAtPath(params.worktreePath, params.taskId),
     columns: { id: true, title: true, status: true, worktreePath: true },
   });
   if (row) return { id: row.id, title: row.title, status: row.status };
@@ -93,8 +95,7 @@ export async function findWorktreePathClaimant(
 ): Promise<WorktreeClaimant | null> {
   const row = await db.query.tasks.findFirst({
     where: and(
-      eq(schema.tasks.worktreePath, params.worktreePath),
-      ne(schema.tasks.id, params.taskId),
+      otherTasksAtPath(params.worktreePath, params.taskId),
       notInArray(schema.tasks.status, [...RELEASED_STATUSES]),
     ),
     columns: { id: true, title: true, status: true },

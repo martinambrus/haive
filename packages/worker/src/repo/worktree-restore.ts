@@ -1,4 +1,5 @@
-import { eq } from 'drizzle-orm';
+import { join } from 'node:path';
+import { and, eq } from 'drizzle-orm';
 import { schema, type Database, type DbTx } from '@haive/database';
 import {
   discardOnly,
@@ -7,6 +8,7 @@ import {
 } from '@haive/shared/database-restore';
 import { readdirNoFollow } from '@haive/shared/fs-safe';
 import { omittedRestoreOptions, restoreOptions } from '../sandbox/ddev-restore-guidance.js';
+import { otherTasksAtPath } from './worktree-claims.js';
 
 export class WorktreeRefusalWriteError extends Error {}
 
@@ -42,16 +44,51 @@ export class WorktreeRestoreOwed extends Error {
   }
 }
 
-type Location = { anchor: string; rel: string };
+type Location = { anchor: string; rel: string; originalWorktreePath?: string };
+type RestoreOptions = { inTransaction?: boolean; status?: Parameters<typeof discardOnly>[0] };
 
-// A clean git status says nothing about ignored, task-local DDEV backups.
-// A failed listing can leave an unnamed obligation. Legacy probing guesses
-// names after an empty listing. Neither proves a backup exists or is absent.
 export async function assertWorktreeRestored(
   db: Database | DbTx,
   taskId: string,
   location: Location | null,
-  options: { inTransaction?: boolean; status?: Parameters<typeof discardOnly>[0] } = {},
+  options: RestoreOptions = {},
+) {
+  // Check the caller even before setup records the path, or on a legacy step output.
+  await assertTaskRestored(db, taskId, location, options);
+  if (!location) return;
+  const task = await db.query.tasks.findFirst({
+    where: eq(schema.tasks.id, taskId),
+    columns: { repositoryId: true },
+  });
+  if (!task?.repositoryId) return;
+
+  // Match 01-worktree-setup's path.join. Staging moves the files but leaves the
+  // original path on every task row, so only the backup probe uses the staged rel.
+  const worktreePath = location.originalWorktreePath ?? join(location.anchor, location.rel);
+  const sharers = await db.query.tasks.findMany({
+    where: and(
+      eq(schema.tasks.repositoryId, task.repositoryId),
+      otherTasksAtPath(worktreePath, taskId),
+    ),
+    columns: { id: true, status: true },
+  });
+  for (const sharer of sharers) {
+    await assertTaskRestored(db, sharer.id, location, {
+      ...options,
+      status: sharer.status,
+      shared: true,
+    });
+  }
+}
+
+// A clean git status says nothing about ignored, task-local DDEV backups.
+// A failed listing can leave an unnamed obligation. Legacy probing guesses
+// names after an empty listing. Neither proves a backup exists or is absent.
+async function assertTaskRestored(
+  db: Database | DbTx,
+  taskId: string,
+  location: Location | null,
+  options: RestoreOptions & { shared?: boolean },
 ) {
   const pending = await pendingDatabaseRestore(db, taskId);
   if (!pending) return;
@@ -75,13 +112,15 @@ export async function assertWorktreeRestored(
     }
   }
   const status = options.status ?? 'running';
+  const guidance =
+    pending.detachedVolume && !discardOnly(status)
+      ? omittedRestoreOptions(taskId, snapshot, pending.detachedVolume)
+      : restoreOptions(taskId, pending.snapshot, status);
   const refusal = new WorktreeRestoreOwed(
     taskId,
     pending.eventId,
     snapshot,
-    pending.detachedVolume && !discardOnly(status)
-      ? omittedRestoreOptions(taskId, snapshot, pending.detachedVolume)
-      : restoreOptions(taskId, pending.snapshot, status),
+    options.shared ? `Task ${taskId} owes the restore. ${guidance}` : guidance,
     pending.obligationId,
   );
   // Staging records the refusal outside its rolled-back ownership transaction.
