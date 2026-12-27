@@ -106,30 +106,22 @@ function framePath(text: string, start: number, end: number) {
   return text.slice(start, end);
 }
 
-// A space after a path fragment can split "src/Order History Service.php".
-// Never let the suffix alone match on either side of the comparison.
-function followsPathFragment(text: string, start: number, end: number) {
-  const fileStart = end;
-  while (end > start && /[ \t]/.test(text[end - 1]!)) {
-    while (end > start && /[ \t]/.test(text[end - 1]!)) end--;
-    let i = end;
-    while (i > start && !/\s/.test(text[i - 1]!)) i--;
-    // A previous line marker can be a URL port. Its attached /route is noise.
-    if (i === start && start > 0) break;
-    const word = text.slice(i, end);
-    // Adjacent capitalized words can split a filename or directory even
-    // without a slash, as in "Order Service.php" and "My Module/handler.php".
-    if (
-      end === fileStart - 1 &&
-      /^\p{Lu}/u.test(text.slice(fileStart, fileStart + 2)) &&
-      (word === '&' || /^\p{Lu}[\p{L}\p{M}]+$/u.test(word))
-    )
-      return true;
-    if (/[/\\]/.test(word)) return !/^https?:\/\//i.test(word);
-    if (!/^[\w.-]+$/.test(word)) break;
-    end = i;
-  }
-  return false;
+// Only a single space can join an adjacent path fragment to an unrooted
+// filename. Earlier request paths and PHP namespaces are ordinary prose.
+function followsPathFragment(text: string, start: number, fileStart: number, file: string) {
+  const end = fileStart - 1;
+  if (end <= start || text[end] !== ' ' || /^(?:\/|<root>\/|\.\/|file:\/\/)/i.test(file))
+    return false;
+  let i = end;
+  while (i > start && !/\s/.test(text[i - 1]!)) i--;
+  // A previous line marker can be a URL port. Its attached /route is noise.
+  if (i === start && start > 0) return false;
+  const word = text.slice(i, end);
+  if (/^(?:and\/or|I\/O|N\/A|HTTP\/\d+(?:\.\d+)?)$/i.test(word)) return false;
+  // Capitalized words can split "Order Service.php" or "My Module/handler.php".
+  if (/^\p{Lu}/u.test(file) && (word === '&' || /^\p{Lu}\p{Ll}[\p{L}\p{M}]*$/u.test(word)))
+    return true;
+  return word.includes('/') && /^(?:<root>\/)?[\p{L}\p{M}\d_./+()[\]@-]+$/u.test(word);
 }
 
 // Find the line marker before validating the path or line. A failed parse
@@ -141,18 +133,17 @@ function* frameLocations(text: string) {
   for (const match of text.matchAll(pattern)) {
     const end = match.index + match[1]!.length;
     const file = framePath(text, start, end);
-    const splitPath = followsPathFragment(text, start, end - file.length);
+    const splitPath = followsPathFragment(text, start, end - file.length, file);
     start = match.index + match[0].length;
     const line = Number(match[2] ?? match[4]);
     const last = Number(match[3] ?? line);
     const valid =
-      !splitPath &&
       Number.isSafeInteger(line) &&
       line > 0 &&
       Number.isSafeInteger(last) &&
       last >= line &&
       !/^(?:[\w/-]|\.\d)/.test(text.slice(start, start + 2));
-    yield { file, line, valid, extensionAt: match.index };
+    yield { file, line, valid, splitPath, extensionAt: match.index };
   }
 }
 
@@ -164,7 +155,7 @@ const projectRoot =
   /^(?:<root>\/|\/haive\/workdir\/|\/var\/www\/html\/|\/repos\/[\w-]+\/[\w-]+\/(?:\.haive\/worktrees\/[\w.-]+\/)?|\.\/)/;
 
 // Undefined is noise. Null means we cannot account for this possible source frame.
-function projectFrame(file: string, line: number, valid: boolean) {
+function projectFrame(file: string, line: number, valid: boolean, splitPath: boolean) {
   if (!sourceFile.test(file) && !unsupportedSource.test(file)) return;
   if (/^(?:https?:)?\/\/[\w.-]+$/i.test(file)) return;
   file = file.replace(/^file:\/\//i, '');
@@ -175,6 +166,7 @@ function projectFrame(file: string, line: number, valid: boolean) {
   const kind = browserFrameKind(relative);
   if (kind === 'installed') return;
   if (
+    splitPath ||
     !sourceFile.test(file) ||
     kind === 'ambiguous' ||
     !/^[\w./+()[\]-]+$/.test(relative) ||
@@ -218,8 +210,8 @@ function hasUnreadableCitation(text: string, parsed: Set<number>) {
 function projectFrames(text: string, source: 'tester' | 'sample') {
   const frames = new Set<string>();
   const parsed = source === 'tester' ? new Set<number>() : undefined;
-  for (const { file, line, valid, extensionAt } of frameLocations(text)) {
-    const frame = projectFrame(file, line, valid);
+  for (const { file, line, valid, splitPath, extensionAt } of frameLocations(text)) {
+    const frame = projectFrame(file, line, valid, splitPath);
     if (frame === null && source === 'tester') return [];
     parsed?.add(extensionAt);
     if (frame) frames.add(frame);

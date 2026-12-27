@@ -24,6 +24,28 @@ import {
   observedPage,
 } from './_browser-base-repro.js';
 
+const citationsInProse = [
+  ['GET /checkout failed at src/x.php:40', 'src/x.php:40'],
+  [
+    'Clicking through to /admin/orders returns a 500 error in app/Http/Controller.php:40',
+    'app/Http/Controller.php:40',
+  ],
+  ['Uncaught Error: Class "App\\Foo" not found in /var/www/html/src/x.php:40', 'src/x.php:40'],
+  ['Opened (http://localhost:3000/checkout) and saw an error in src/x.php:40', 'src/x.php:40'],
+  ['and/or src/x.php:40', 'src/x.php:40'],
+  ['I/O src/x.php:40', 'src/x.php:40'],
+  ['N/A src/x.php:40', 'src/x.php:40'],
+  ['HTTP/1.1 src/x.php:40', 'src/x.php:40'],
+  ['App\\Foo src/x.php:40', 'src/x.php:40'],
+  ['/checkout /var/www/html/src/x.php:40', 'src/x.php:40'],
+  ['/checkout <root>/src/x.php:40', 'src/x.php:40'],
+  ['/checkout ./src/x.php:40', 'src/x.php:40'],
+  ['/checkout  src/x.php:40', 'src/x.php:40'],
+  ['/checkout\tsrc/x.php:40', 'src/x.php:40'],
+  ['GET /checkout failed at vendor/lib/x.php:1 via src/x.php:40', 'src/x.php:40'],
+  ['/checkout vendor/lib/x.php:1 via src/x.php:40', 'src/x.php:40'],
+] as const;
+
 const spacedPaths = [
   ['Order Service.php:4', 'Service.php:4'],
   ['My Module/handler.php:4', 'Module/handler.php:4'],
@@ -194,6 +216,11 @@ describe('browser base reproduction', () => {
     'src//nested/db.php:5',
   ])('refuses the whole report for an ambiguous source citation %s', (frame) => {
     expect(testerFrame(frame + ' via index.php:3')).toEqual([]);
+  });
+
+  it.each(citationsInProse)('keeps the tester citation in %s', (report, frame) => {
+    expect(testerFrame(report)).toHaveLength(1);
+    expect(testerFrame(report)).toEqual(testerFrame(frame));
   });
 
   it.each(spacedPaths)('refuses a spaced path %s even with another match', (frame) => {
@@ -845,6 +872,10 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     expect(boot).toHaveBeenCalledTimes(4);
     expect((await named('DatabaseException at app/Db.php:12')).kind).toBe('reproduced');
     expect(boot).toHaveBeenCalledTimes(5);
+    for (const [sample, frame] of citationsInProse) {
+      sampleBody = sample;
+      expect.soft((await cite(frame)).kind, sample).toBe('reproduced');
+    }
     for (const [frame, suffix] of spacedPaths) {
       sampleBody = frame + '\nindex.php:3';
       expect.soft((await cite(suffix)).kind, frame).toBe('inconclusive');
