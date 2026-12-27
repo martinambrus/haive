@@ -83,7 +83,8 @@ export class GeminiSettingsPreparationError extends Error {
     const malformed = cause instanceof MalformedGeminiSettingsError;
     super(
       malformed
-        ? 'Gemini refused RTK preparation because of malformed user settings.json. Repair the Gemini user settings and retry.'
+        ? "Haive refused RTK preparation because this task's Gemini settings.json is malformed. " +
+            "Ask an administrator to repair the file in this task's Gemini auth volume."
         : 'Gemini project settings protection refused dispatch: system policy preparation failure. ' +
             'Ask an administrator to check worker Docker access, execution image settings and root ownership permissions, then Retry.',
       { cause: safeErrorDetails(cause) },

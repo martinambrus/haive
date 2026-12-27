@@ -241,8 +241,11 @@ it('T994.47 reports malformed user settings at RTK dispatch without exposing hel
   const secret = randomBytes(16).toString('hex');
   stubs.prepare.mockResolvedValue({ exitCode: 65, stdout: '', stderr: secret, timedOut: false });
   const error = await spawn(undefined, spec(), 'invocation').catch((cause: unknown) => cause);
-  expect(String(error)).toMatch(/malformed.*settings\.json/i);
-  expect(String(error)).not.toMatch(/Docker/i);
+  expect(String(error)).toMatch(
+    /Haive refused RTK preparation.*task's Gemini settings\.json.*malformed/i,
+  );
+  expect(String(error)).toMatch(/administrator.*repair.*task.*volume/i);
+  expect(String(error)).not.toMatch(/Docker|retry/i);
   expect(warn).toHaveBeenCalledWith(
     expect.objectContaining({ kind: 'malformed user settings' }),
     expect.any(String),

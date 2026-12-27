@@ -91,6 +91,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
   const env: Record<string, string> = {};
   const diagnostic = randomBytes(16).toString('hex');
   const errors: string[] = [];
+  const edits: string[] = [];
   const execs: { cmd: string[]; stdin: string }[] = [];
   const writes: string[] = [];
   const renames: string[][] = [];
@@ -104,6 +105,8 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
     exec: async ({ Cmd }: { Cmd: string[] }) => {
       const call = { cmd: Cmd, stdin: '' };
       execs.push(call);
+      const editing = Cmd[0] === 'node' && Cmd[1] === '-e';
+      if (editing) edits.push('exec');
       let code = failing(Cmd.join(' ')) ? 1 : 0;
       return {
         start: async (opts: { stdin?: boolean }) => {
@@ -139,7 +142,10 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
           }
           return stream;
         },
-        inspect: async () => ({ ExitCode: code }),
+        inspect: async () => {
+          if (editing) edits.push('inspect');
+          return { ExitCode: code };
+        },
       };
     },
   };
@@ -181,7 +187,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
       mcpServers: servers,
       providerEnv,
     });
-  return { open, files, execs, errors, diagnostic, writes, renames };
+  return { open, files, execs, errors, diagnostic, writes, renames, edits };
 }
 
 const claudeFamily = ['claude-code', 'zai', 'ollama', 'muse', 'openrouter'] as const;
@@ -235,8 +241,18 @@ describe('MCP servers in a claude-family terminal', () => {
   ] as const)(
     'T994.49 publishes each %s edit under the same lock by sibling rename',
     async (name, key, count) => {
-      const lock = vi.spyOn(settings, 'withGeminiSettingsLock');
-      const { open, files, writes, renames } = harness(name);
+      const { open, files, writes, renames, edits } = harness(name);
+      const lock = settings.withGeminiSettingsLock;
+      vi.spyOn(settings, 'withGeminiSettingsLock').mockImplementation((id, work) =>
+        lock(id, async () => {
+          edits.push(id);
+          try {
+            return await work();
+          } finally {
+            edits.push('unlock');
+          }
+        }),
+      );
       files.delete(key);
       await open('repo');
       expect(writes).toHaveLength(count);
@@ -246,7 +262,11 @@ describe('MCP servers in a claude-family terminal', () => {
         expect(temp).not.toBe(key);
         expect(files.has(temp)).toBe(false);
       }
-      expect(lock.mock.calls.map(([id]) => id)).toEqual(Array(count).fill('shell-id:' + key));
+      expect(edits).toEqual(
+        Array(count)
+          .fill(['shell-id:' + key, 'exec', 'inspect', 'unlock'])
+          .flat(),
+      );
       const result = JSON.parse(files.get(key)!);
       expect(result.mcpServers).toHaveProperty('filesystem');
       if (name === 'zai') expect(result.hasCompletedOnboarding).toBe(true);

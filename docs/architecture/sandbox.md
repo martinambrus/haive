@@ -277,7 +277,7 @@ audits alone are insufficient, especially before the floor. Preserve the volume 
 is complete. With all task invocations stopped and the original scope verified, an operator can
 recover the credential to that scope under its auth lock using the same credential-only parse,
 mtime and atomic-copy guards; never dump credential bytes into logs or attach them to a report.
-For Grok, a completed interactive login now lets admission preserve the old copy in a retired
+After a Grok login, admission can preserve a copy with a regular `auth.json` of at most 256 KiB in a retired
 user-owned volume before preparing a new task copy (below). Other CLIs still require explicit
 operator recovery or retirement. Do not relabel a legacy copy to bypass verification.
 Unknown-version copies stay available for compatible-reader recovery; restarting alone does
@@ -472,10 +472,10 @@ timeout throws, so sync retains the task copy even when Docker recovers before t
 Other volume-existence callers keep their best-effort inspect/false contract.
 Credential reads and mtime reads distinguish a missing file from a failed or timed-out helper:
 transient failures (including Docker exit 125, spawn errors and timeout) retain the copy for a
-later cleanup attempt/boot. Gemini and Grok credential reads use the same 256 KiB limit as Codex.
+later cleanup attempt/boot. Task preparation and sync limit Gemini and Grok credential reads to 256 KiB. Usage polling and Grok refresh do not.
 Task preparation refuses oversized source credentials, and Grok checks the copy before retirement.
-Sync checks both files and rechecks the replacement before rename. An oversized task credential
-permits cleanup, while an oversized permanent credential retains the copy. Warnings identify the
+Sync checks both files and rechecks the replacement before rename. Grok admission rebuilds copies with oversized or non-regular `auth.json` without archiving them.
+Sync allows cleanup for an oversized task credential and retains the copy for an oversized permanent credential. Warnings identify the
 volume without its contents. Before reading, the helper checks file type: a directory, FIFO or
 symlink (including a dangling link) returns the dedicated non-regular exit code, never credential
 bytes. Sync reports `non_regular_credential_file` once per copy in this worker process, naming
