@@ -1,3 +1,4 @@
+import { ddevReconcileStep } from '../src/step-engine/steps/workflow/07c-ddev-reconcile.js';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -333,6 +334,33 @@ describe('a result handed off after a Retry moved the task on', () => {
     );
     expect(reads).toHaveResolvedWith(undefined);
     expect(cleanup).not.toHaveBeenCalled();
+  });
+
+  it('fails a redelivered skipped reconcile before handing off across rename debt', async () => {
+    setContainerCleanupRunner(cleanup);
+    const { db, statements } = taskDb(5, 5, { selectRows: [{ id: 'task-1' }] });
+    Object.assign(db.query, {
+      taskEvents: {
+        findFirst: async () => ({
+          id: 'owed',
+          payload: { snapshot: 'haive-pre-rename-task-1-old' },
+        }),
+      },
+    });
+    stepRegistry.register(ddevReconcileStep);
+    const stepId = '07c-ddev-reconcile';
+    await handleResult(
+      db,
+      ctx,
+      stepId,
+      {
+        status: 'skipped',
+        row: { id: 'ts-1', round: 0, stepId, status: 'skipped', rerunGeneration: 1 },
+      } as never,
+      { redrive: true },
+    );
+    expect(statements.slice(0, 3)).toEqual(['update task_steps', 'select', 'update tasks']);
+    expect(cleanup).toHaveBeenCalledOnce();
   });
 
   it('hands nothing off once the task is at a newer epoch', async () => {

@@ -48,6 +48,7 @@ async function setup(repo: string) {
   m.loadPreviousStepOutput.mockResolvedValue({ output: { started: true, baseline } });
   const chain: Record<string, unknown> = {};
   for (const k of ['select', 'from', 'where', 'orderBy']) chain[k] = () => chain;
+  chain.query = { taskEvents: { findFirst: async () => undefined } };
   chain.limit = async () => [];
   const warn = vi.fn();
   const ctx = {

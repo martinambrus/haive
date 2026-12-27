@@ -1356,6 +1356,18 @@ describe('07c-ddev-reconcile: the baseline a reconcile last applied', () => {
       rows = [{ output: NOOP_OUTPUT }, { output: { action: 'restart', appliedBaseline: B1 } }];
     };
 
+    it.each([true, false])(
+      'refuses a rename debt even without drift (config present %s)',
+      async (present) => {
+        appliedRows();
+        if (!present) await rm(path.join(workspace, '.ddev/config.yaml'));
+        m.owedDatabaseRestore.mockResolvedValueOnce('haive-pre-rename-task-1-backup');
+        await expect(ddevReconcileStep.shouldRun!(ctx)).rejects.toThrow(/restore/i);
+        m.owedDatabaseRestore.mockResolvedValueOnce('haive-pre-rename-task-1-backup');
+        await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(/restore/i);
+      },
+    );
+
     it('is false when .ddev/ is unchanged since the last applied baseline', async () => {
       appliedRows();
       expect(await ddevReconcileStep.shouldRun!(ctx)).toBe(false);

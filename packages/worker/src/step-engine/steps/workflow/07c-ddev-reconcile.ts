@@ -1,3 +1,4 @@
+import { isRenameBackup } from '@haive/shared/database-restore';
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { safeErrorMessage } from '@haive/shared/logger';
@@ -54,6 +55,16 @@ import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js'
 
 // The fix-loop predicate receives only the message. Keep this marker ahead of
 // project names, restore output and logs, any of which may look like a hook failure.
+async function refuseUnrestoredRename(ctx: StepContext): Promise<false> {
+  const snapshot = await owedDatabaseRestore(ctx.db, ctx.taskId);
+  if (isRenameBackup(ctx.taskId, snapshot ?? null))
+    throw new Error(
+      RESTORE_PREFIX +
+        `Snapshot ${snapshot} is still owed. Choose Restore or Discard rename restore before continuing.`,
+    );
+  return false;
+}
+
 const RESTORE_PREFIX = 'Database restore incomplete. ';
 
 type DriftKind = 'none' | 'restart' | 'db-migrate' | 'unsupported';
@@ -369,16 +380,17 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     const apply01c = (row?.output ?? null) as DdevEnvApply | null;
     // Only when 01c actually booted DDEV and recorded a baseline (excludes
     // add-ddev where 01c skipped, and legacy tasks with no baseline).
-    if (!apply01c?.started || !apply01c.baseline) return false;
+    if (!apply01c?.started || !apply01c.baseline) return refuseUnrestoredRename(ctx);
     const ws = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
-    if (!ws) return false;
+    if (!ws) return refuseUnrestoredRename(ctx);
     // `pathExists` was `stat`-based: it followed a link and read a dangling one as absent. A linked
     // config now reads as ABSENT, so this step skips rather than reconciling against a file outside
     // the tree — the same verdict `01c-ddev-env` reaches for the same file.
     const cfg = ddevConfigRef(ws.workspace);
-    if ((await lstatNoFollow(cfg.anchor, cfg.rel))?.kind !== 'file') return false;
+    if ((await lstatNoFollow(cfg.anchor, cfg.rel))?.kind !== 'file')
+      return refuseUnrestoredRename(ctx);
     // No drift needs no runner, so decide it here, before runtime admission; apply keeps its own check.
-    return (await loadReconcileState(ctx)).drift.kind !== 'none';
+    return (await loadReconcileState(ctx)).drift.kind !== 'none' || refuseUnrestoredRename(ctx);
   },
 
   async detect(ctx: StepContext): Promise<ReconcileDetect> {
@@ -454,9 +466,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     });
 
     if (!repoSubpath || !baseline || !target) {
+      await refuseUnrestoredRename(ctx);
       return noop('no DDEV baseline/workspace — nothing to reconcile');
     }
     if (drift.kind === 'none') {
+      await refuseUnrestoredRename(ctx);
       return noop(
         targetHash === null
           ? 'the .ddev/ inputs could not be hashed — DDEV left as booted'
@@ -481,7 +495,10 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // Retry can find the new name already registered even when ensure could
     // not restore its database. A restart would hide that failure.
     const owed = await owedDatabaseRestore(ctx.db, ctx.taskId);
-    if (owed !== undefined && !(await explicitlyOmitsDatabase(handle)))
+    if (
+      owed !== undefined &&
+      (isRenameBackup(ctx.taskId, owed) || !(await explicitlyOmitsDatabase(handle)))
+    )
       throw new Error(
         'A database restore is still owed. ' +
           `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'}. ` +

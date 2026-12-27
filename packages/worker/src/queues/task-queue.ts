@@ -1,3 +1,4 @@
+import { isRenameBackup, owedDatabaseRestore } from '@haive/shared/database-restore';
 import {
   ClaimParkInputError,
   parkForClaims,
@@ -2405,6 +2406,12 @@ async function failStepTransition(
           and(
             taskWriteTarget(ctx.taskId, { epoch: ctx.orchestrationEpoch }),
             eq(schema.tasks.userId, ctx.userId),
+            row.status === 'skipped' && row.stepId === '07c-ddev-reconcile'
+              ? and(
+                  eq(schema.tasks.currentStepId, row.stepId),
+                  eq(schema.tasks.currentRound, row.round),
+                )
+              : undefined,
             isNull(schema.tasks.deadAt),
           ),
         )
@@ -2521,6 +2528,18 @@ export async function handleResult(
     }
     case 'done':
     case 'skipped': {
+      if (result.status === 'skipped' && stepId === '07c-ddev-reconcile') {
+        const snapshot = await owedDatabaseRestore(db, ctx.taskId);
+        if (isRenameBackup(ctx.taskId, snapshot ?? null)) {
+          await failStepTransition(
+            db,
+            ctx,
+            result.row,
+            `Restore ${snapshot} or confirm Discard rename restore before skipping DDEV reconcile.`,
+          );
+          return;
+        }
+      }
       // A fan-out step DEGRADES on a dead agent rather than failing (a reviewer that died
       // is not evidence the code is wrong), so its budget kills would otherwise leave no
       // trace the UI can act on: the hint below is written only on the failed branch, and
