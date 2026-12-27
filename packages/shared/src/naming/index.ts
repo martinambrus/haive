@@ -100,6 +100,8 @@ export const CONTAINER_FAMILY = {
   squid: 'squid',
   /** Plain application runner (no DDEV). */
   app: 'app',
+  /** Disposable app replay of a task's base commit (08a), removed after one comparison. */
+  replay: 'replay',
   /** The one-shot updater, which is deliberately NOT part of the compose project. */
   upgrade: 'upgrade',
   moduleSource: 'module-source',

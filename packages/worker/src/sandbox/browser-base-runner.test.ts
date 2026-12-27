@@ -21,7 +21,14 @@ const caps = { memoryMb: 3000, cpus: 1, pidsLimit: 200 };
 it('uses the default bridge without publishing ports or mounting task storage', () => {
   const name = replayName(taskId, attempt);
   expect(name).toBe('haive-replay-' + taskId.replaceAll('-', '') + '-' + attempt);
-  expect(name.length).toBeLessThanOrEqual(63);
+  vi.stubEnv('HAIVE_INSTALL_ID', 'i'.repeat(32));
+  try {
+    expect(replayName(taskId, attempt)).toBe(
+      'i'.repeat(32) + '-replay-' + taskId.replaceAll('-', '') + '-' + attempt,
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
   expect(name).not.toBe(appRunnerName(taskId));
   expect(() => replayName(taskId.slice(0, 8), attempt)).toThrow();
   expect(() => replayName(taskId, 'not-hex')).toThrow();
