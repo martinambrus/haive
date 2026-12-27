@@ -611,7 +611,15 @@ async function skipOffBasePush(
     pushSkippedOffBase: true,
   };
   if (state.mode === 'cross-branch')
-    current = await warnKeptBase(tx, ctx, current, state, 'it is no longer on the base branch');
+    current = await warnKeptBase(
+      tx,
+      ctx,
+      current,
+      state,
+      baseBranch === 'HEAD'
+        ? 'the merge landed on a detached checkout'
+        : 'it is no longer on the base branch',
+    );
   const warned = await appendStepWarning(
     tx,
     current.id,

@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { MergeResolveState } from '@haive/database';
 import { logger } from '@haive/shared/logger';
 import { openMerge } from './git-merge.js';
-import { featureCoverage, featureLanded, openResolverMerge } from './merge-landing.js';
+import {
+  detachedCommit,
+  featureCoverage,
+  featureLanded,
+  openResolverMerge,
+} from './merge-landing.js';
 
 vi.mock('./git-merge.js', async (original) => ({
   ...(await original<typeof import('./git-merge.js')>()),
@@ -75,6 +80,15 @@ it('appends graft advice to the merge command configuration', async () => {
 });
 
 describe('featureLanded after the base moved', () => {
+  it('qualifies reflog advice for a removed linked checkout', async () => {
+    const note = await detachedCommit(
+      { ...state, baseBranch: 'HEAD', baseShaBefore: undefined },
+      'step',
+    );
+    expect(note).toMatch(/reflog/i);
+    expect(note).toMatch(/removed|still exists/i);
+  });
+
   it('cannot verify a detached retry when the checkout lacks the starting commit', async () => {
     const saved = { ...state, baseBranch: 'HEAD' };
     expect(await featureLanded('repo', saved, '12-worktree-cleanup')).toBeNull();

@@ -1618,6 +1618,74 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('names the parent checkout and starting commit on Keep during a detached squash', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx } = passes(parent);
+      await git(parent, ['switch', '--detach']);
+      const start = await revOf(parent);
+      await git(parent, ['merge', '--squash', 'feature/x']);
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            mode: 'same-branch',
+            phase: 'squashing',
+            baseBranch: 'HEAD',
+            featureBranch: 'feature/x',
+            mergeDir: parent,
+            baseShaBefore: start,
+            squashAfterMerge: true,
+          },
+        })
+        .where(null);
+      const out = await worktreeCleanupStep.apply(
+        ctx,
+        applyArgs(det(wt, { baseBranch: 'HEAD' }), { action: 'keep' }),
+      );
+      for (const note of [out.message, h.getWarning()]) {
+        expect(note).toMatch(/staged.*parent checkout.*not committed/i);
+        expect(note).toContain(start);
+        expect(note).not.toContain('HEAD');
+      }
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('explains why a detached linked checkout was kept on a push Retry', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const mergeDir = path.join(parent, '.haive/worktrees/HEAD--base');
+      await git(parent, ['worktree', 'add', '--detach', mergeDir, 'HEAD']);
+      await git(mergeDir, ['merge', '--no-ff', 'feature/x', '-m', 'legacy landing']);
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            mode: 'cross-branch',
+            phase: 'pushing',
+            baseBranch: 'HEAD',
+            featureBranch: 'feature/x',
+            mergeDir,
+            merged: true,
+            pushAfterMerge: true,
+            pushed: false,
+          },
+        })
+        .where(null);
+      expect(
+        (await run(det(wt, { hasOrigin: true }), { action: 'merge_remove', pushBase: true }))
+          .resolved,
+      ).toBe(true);
+      expect(h.getWarning()).toMatch(/HEAD--base.*kept.*detached/i);
+      expect(h.getWarning()).not.toContain('no longer on the base branch');
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('reports the detached landing on Keep after the checkout moved', async () => {
     const { parent, wt } = await setupWorktree();
     try {
