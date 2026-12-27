@@ -554,7 +554,14 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     const handle = await ensureDdevWithProgress(ctx, repoSubpath, {
       beforeProjectStart: async (existing, onLine, onPhase) => {
         ctx.throwIfCancelled();
-        const registeredName = await ddevRegisteredProjectName(existing, ctx.logger, ctx.signal);
+        let registeredName;
+        try {
+          registeredName = await ddevRegisteredProjectName(existing, ctx.logger, ctx.signal);
+        } catch (err) {
+          ctx.throwIfCancelled();
+          await checkRestoreBeforeReconcile(ctx, existing);
+          throw err;
+        }
         if (registeredName === undefined) {
           await checkRestoreBeforeReconcile(ctx, existing);
           throw new Error('Could not confirm the DDEV lifecycle lock was free. Retry the step.');

@@ -1083,6 +1083,45 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     return m.ddevSafeRename.mock.calls[0]![2];
   }
 
+  it('shows the owed snapshot when the locked registry read fails on Retry', async () => {
+    const snapshot = await timeOutRename();
+    m.ddevRegisteredProjectName.mockRejectedValueOnce(
+      new Error('Could not read the registered DDEV project name. Retry the step.'),
+    );
+    m.ddevExec.mockClear();
+    const retry = ddevReconcileStep.apply(ctx, {} as never);
+    await expect(retry).rejects.toThrow('A database restore is still owed.');
+    await expect(retry).rejects.toThrow(snapshot);
+    expect(m.ddevExec).not.toHaveBeenCalled();
+    expect(m.ddevSafeRename).toHaveBeenCalledOnce();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('preserves the registry read error when no restore is owed', async () => {
+    await writeConfig('10.4');
+    const error = new Error('Could not read the registered DDEV project name. Retry the step.');
+    m.ddevRegisteredProjectName.mockRejectedValueOnce(error);
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toBe(error);
+  });
+
+  it('checks cancellation before looking up a restore after a failed registry read', async () => {
+    await writeConfig('10.4');
+    const stop = new AbortController();
+    const cancelled = {
+      ...(ctx as object),
+      signal: stop.signal,
+      throwIfCancelled: () => stop.signal.throwIfAborted(),
+    };
+    m.ddevRegisteredProjectName.mockImplementationOnce(async () => {
+      stop.abort();
+      throw new Error('Could not read the registered DDEV project name. Retry the step.');
+    });
+    await expect(ddevReconcileStep.apply(cancelled as never, {} as never)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(m.pendingDatabaseRestore).not.toHaveBeenCalled();
+  });
+
   it('refuses Retry without a registration claim when the registry lock is busy', async () => {
     const snapshot = await timeOutRename();
     m.ddevRegisteredProjectName.mockResolvedValueOnce(undefined);
