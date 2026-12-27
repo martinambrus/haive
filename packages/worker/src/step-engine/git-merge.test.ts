@@ -1622,6 +1622,29 @@ describe('handBackAfterMove', () => {
     }
   });
 
+  it('hands back valid parents of a non-UTF-8 incoming name', async () => {
+    const dir = await setupFastForward();
+    const { owners, merge, done } = await loadAsRoot();
+    try {
+      const before = (await git(dir, ['rev-parse', 'HEAD'])).trim();
+      const parent = 'café/sub';
+      await mkdir(path.join(dir, parent), { recursive: true });
+      await writeFile(
+        Buffer.concat([Buffer.from(`${dir}/${parent}/`), Buffer.from([0xff])]),
+        'new',
+      );
+      await git(dir, ['add', 'café']);
+      await git(dir, ['commit', '-m', 'incoming name']);
+      // A lossy decode would hand back this unrelated file too.
+      await writeFile(path.join(dir, parent, '\uFFFD'), 'keep');
+      await merge.handBackAfterMove(dir, before, true, 'HEAD');
+      expect(Object.fromEntries(owners)).toEqual({ café: 1000, [parent]: 1000 });
+    } finally {
+      done();
+      await rm(dir, REMOVE);
+    }
+  });
+
   it('strict fails on a name it cannot hand back, or a listing git refuses, which the default lets pass', async () => {
     const dir = await setupFastForward();
     const asRoot = vi.spyOn(process, 'getuid').mockReturnValue(0);
