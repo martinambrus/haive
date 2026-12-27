@@ -938,18 +938,31 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevRestart).not.toHaveBeenCalled();
   });
 
-  it('keeps the registration when describe cannot identify the effective project', async () => {
-    await writeConfig('10.4');
-    m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
-    m.ddevExec.mockResolvedValueOnce({ exitCode: 0, output: '{}' });
-    m.ddevFailureMessage.mockImplementation(async (_handle, head, output) => head + ': ' + output);
-    m.ddevSafeRename.mockResolvedValueOnce({ exitCode: 0, output: '' });
-    await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(
-      /effective DDEV project name/,
-    );
-    expect(m.ddevSafeRename).not.toHaveBeenCalled();
-    expect(m.ddevRestart).not.toHaveBeenCalled();
-  });
+  it.each([
+    { exitCode: 7, output: described('unreliable').output },
+    { exitCode: 0, output: '{"raw":{"status":"stopped"}}' },
+  ])(
+    'lets ensure continue without renaming when describe has no reliable name (exit $exitCode)',
+    async (result) => {
+      await writeConfig('10.4');
+      m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
+      m.ddevExec.mockResolvedValueOnce(result);
+      m.ensureDdevWithProgress.mockImplementationOnce(async (_ctx, _subpath, opts) => {
+        const handle = { container: 'c', projectDir: '/r' };
+        expect(await opts.beforeProjectStart(handle, vi.fn(), vi.fn())).toBe(false);
+        return handle;
+      });
+      await expect(ddevReconcileStep.apply(ctx, {} as never)).resolves.toMatchObject({
+        action: 'restart',
+      });
+      expect(warn).toHaveBeenCalledWith(
+        { taskId: 'task-1', exitCode: result.exitCode },
+        'Could not read the effective DDEV project name',
+      );
+      expect(m.ddevSafeRename).not.toHaveBeenCalled();
+      expect(m.ddevRestart).toHaveBeenCalledOnce();
+    },
+  );
 
   it('renames a changed registration before a plain start can collide', async () => {
     await writeConfig('10.4');

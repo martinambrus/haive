@@ -531,13 +531,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             { taskId: ctx.taskId, exitCode: described.exitCode },
             'Could not read the effective DDEV project name',
           );
-          throw new Error(
-            await ddevFailureMessage(
-              existing,
-              'Could not read the effective DDEV project name. Check the configuration and Retry',
-              redactCredentialText(described.output),
-            ),
-          );
+          // Warm start can repair a version constraint that prevented describe from running.
+          return false;
         }
         if (registeredName === effectiveName) return false;
         await checkRestoreBeforeReconcile(ctx, existing);
