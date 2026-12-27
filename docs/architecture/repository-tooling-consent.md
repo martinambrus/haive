@@ -7,6 +7,14 @@ protected without a consent park, failure, form or retry. MCP acceptance is a
 revocation for their narrow projections; absent or stale consent leaves protection active.
 Managed Grok runs apply [project protection](sandbox-masking.md#grok-project-settings) by default with no repository approval path.
 
+## Grok (in progress)
+
+Version-1 readers preserve Grok grants alongside Claude and Gemini grants. The `grok-hooks-v1`
+contract binds the exact bytes and names of `.grok/hooks/*.json` at the logical working directory
+and distinguishes a missing directory from an empty one. Onboarding inventories tracked Grok
+command hooks at the root and in nested directories. The report grants no consent. The API
+accepts no Grok decisions yet, and managed runs restore no Grok hooks.
+
 ## Authority and capture
 
 Migration 0260 appends nullable `repositories.project_tooling_consent`, with no default/backfill.
