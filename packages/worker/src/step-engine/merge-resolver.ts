@@ -1573,8 +1573,8 @@ async function resolveMergePhaseInMove(
       : false;
   const unverified = () =>
     haltFailed(db, current, params, null, UNVERIFIED_MERGE, UNVERIFIED_MERGE);
-  if (landed === null) return unverified();
-  const refresh = canRefresh && !landed;
+  if (landed === null && state?.baseBranch !== 'HEAD') return unverified();
+  const refresh = canRefresh && landed === false;
   // The reset precedes the work that may add commits. Only this pass can
   // tell whether the old landing still covers the feature being submitted.
   let newLanding = false;
@@ -1597,6 +1597,18 @@ async function resolveMergePhaseInMove(
     baseBranch?: string | null;
     parentBranch?: string | null;
   };
+  if (
+    spec.squashable &&
+    !params.claimIntegrationSync &&
+    ((state?.baseBranch === 'HEAD' &&
+      (!refresh || !det.parentBranch || det.parentBranch === 'HEAD')) ||
+      ((!state || refresh || newLanding) && !det.baseBranch && det.parentBranch === 'HEAD'))
+  ) {
+    const before = state?.baseShaBefore ?? state?.preMergeBaseSha;
+    const where = before ? ` at ${before}` : '';
+    const reason = `The base checkout was detached. Save any detached work, finish or abort any open merge, then check out the intended base branch${where} and Retry this step.`;
+    return haltFailed(db, current, params, null, reason, reason);
+  }
   const syncBase =
     stepDef.metadata.id === '00a-sync-base' && det.baseBranch
       ? syncBaseChoice(formValues.base, det.baseBranch)
@@ -1611,7 +1623,11 @@ async function resolveMergePhaseInMove(
     const integration = params.claimIntegrationSync;
     const featureBranch =
       integration?.pinnedCommit ?? (syncBase ? `origin/${syncBase}` : (det.branchName ?? ''));
-    const base = integration?.branch ?? syncBase ?? det.baseBranch ?? null;
+    const base =
+      integration?.branch ??
+      syncBase ??
+      (det.baseBranch === 'HEAD' && det.parentBranch !== 'HEAD' ? null : det.baseBranch) ??
+      null;
     // Detection fetched only the original branch. Do not merge a stale tracking ref
     // or let worktree add guess a branch for a misspelled choice.
     if (syncBase && syncBase !== det.baseBranch && previous?.baseBranch !== syncBase) {

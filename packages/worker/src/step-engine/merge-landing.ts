@@ -49,6 +49,10 @@ export async function featureLanded(
   if (!before) return false;
   // The shared base worktree may already have been removed by another task.
   try {
+    // An older task may have recorded the detached parent's HEAD as its branch.
+    // Only the unchanged starting commit proves it safe to retarget that attempt.
+    if (state.baseBranch === 'HEAD')
+      return (await revParse(repo, 'HEAD')) === before ? false : null;
     const head = await revParse(repo, `refs/heads/${state.baseBranch}^{commit}`);
     if (!head) return null;
     if (head === before) return false;
@@ -75,7 +79,7 @@ export async function featureCoverage(
   branch: string | null | undefined,
   state: MergeResolveState,
 ): Promise<'contained' | 'unmerged' | 'unknown' | 'absent'> {
-  if (!branch || !state.baseBranch) return 'unknown';
+  if (!branch || !state.baseBranch || state.baseBranch === 'HEAD') return 'unknown';
   const ref = `refs/heads/${branch}`;
   try {
     const tip = await revParse(repo, ref);

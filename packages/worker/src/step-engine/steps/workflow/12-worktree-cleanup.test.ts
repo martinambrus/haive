@@ -1347,6 +1347,57 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('directs a detached legacy Retry to a named base and accepts the corrected checkout', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      await git(parent, ['switch', '--detach']);
+      const before = await revOf(parent);
+      const values = { action: 'merge_remove', squashMerge: false };
+      expect(await run(det(wt, { baseBranch: null, parentBranch: 'HEAD' }), values)).toMatchObject({
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(/detached.*check out.*branch.*retry/i),
+        },
+      });
+      expect(h.getState()).toBeNull();
+      h.startRow();
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            mode: 'same-branch',
+            phase: 'resolving',
+            baseBranch: 'HEAD',
+            featureBranch: 'feature/x',
+            mergeDir: parent,
+            sandboxMergeDir: parent,
+            baseShaBefore: before,
+            conflictRetries: 0,
+            fixInvocationId: null,
+            pendingQuestion: null,
+            merged: false,
+            pushed: false,
+            pushAfterMerge: false,
+          },
+        })
+        .where(null);
+      expect(await run(det(wt, { baseBranch: null, parentBranch: 'HEAD' }), values)).toMatchObject({
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(/detached.*check out.*branch.*retry/i),
+        },
+      });
+      expect(await revOf(parent)).toBe(before);
+      await git(parent, ['switch', 'main']);
+      h.startRow();
+      expect((await run(det(wt, { baseBranch: null }), values)).resolved).toBe(true);
+      expect(await revOf(parent, 'main^2')).toBe(await revOf(wt));
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('reaches conflict handling when the recorded base is HEAD', async () => {
     const { parent, wt } = await setupWorktree();
     try {
