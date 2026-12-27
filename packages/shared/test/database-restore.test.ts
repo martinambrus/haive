@@ -80,7 +80,7 @@ it('projects only the latest resolution for this task and obligation across atte
   record(task, 'original', { reason: 'runner_stopped' }, 2);
   expect(await read()).toEqual({
     reason: 'runner_stopped',
-    message: expect.stringMatching(/Show URLs.*Show connection.*Try again.*Retry/),
+    message: expect.stringMatching(/reload the task page.*open an access panel.*Try again.*Retry/),
   });
   record(task, 'original', { reason: 'snapshot_failed' }, 3);
   record('10000000-0000-4000-8000-000000000002', 'original', { reason: 'busy' }, 4);

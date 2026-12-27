@@ -1615,13 +1615,14 @@ it('keeps outdated mounts when only the access check sees partial tables', async
   expect(verbs()).not.toContain('rm');
 });
 
-it.each(['settled', 'populated', 'unknown'])(
+it.each(['settled', 'populated', 'unknown', 'replaced'])(
   'rechecks the obligation and table count under the restore lock (%s)',
   async (change) => {
     h.owed = renameDump;
     counting('0');
     h.locked.mockImplementationOnce(() => {
       if (change === 'settled') h.owed = undefined;
+      else if (change === 'replaced') h.owed = 'another-snapshot';
       else counting(change === 'populated' ? '4' : null);
     });
     const result = restoreEmptyDdevDatabase(
@@ -1629,6 +1630,8 @@ it.each(['settled', 'populated', 'unknown'])(
       task,
     );
     if (change === 'settled') await result;
+    else if (change === 'replaced')
+      await expect(result).rejects.toThrow(/changed to another-snapshot/);
     else await expect(result).rejects.toThrow(/tables/);
     expect(h.locked).toHaveBeenCalledOnce();
     expect(ran('ddev snapshot restore')).toBe(false);
