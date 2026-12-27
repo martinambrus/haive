@@ -118,16 +118,28 @@ export function testerFrame(text: string) {
   return frameDigests(text.replace(/\bhttps?:\/\/[^\s/?#]+/gi, ' '));
 }
 
+// Volatile values become placeholders, not nothing: `user '<id>' not found` must stay apart
+// from `user '' not found`.
+function normalized(text: string) {
+  return text
+    .replace(/\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?\b/gi, '<ts>')
+    .replace(/\b(?:[a-f\d]{16,}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})\b/gi, '<id>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function diagnosticsFor(probe: Probe, projectDir?: string, limit = COMPARISON_BODY_BYTES) {
   const body = probe.bodyText ?? '';
   const rooted = projectDir ? body.replaceAll(projectDir + '/', '<root>/') : body;
   if (Buffer.byteLength(rooted) >= limit)
     return { identifier: undefined, signature: null, frames: [] };
-  const text = rooted
-    .replace(/\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?\b/gi, '')
-    .replace(/\b(?:[a-f\d]{16,}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})\b/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const text = normalized(rooted);
+  // The title is compared too: a page can put the detail only there. The probe replaces the
+  // root in the body only, so it is replaced here. The identifier still comes from the body.
+  const rawTitle = probe.pageTitle ?? '';
+  const title = normalized(
+    projectDir ? rawTitle.replaceAll(projectDir + '/', '<root>/') : rawTitle,
+  );
   const frames = frameDigests(text);
   // A generic HTTP error template or identical empty response proves nothing.
   const python = pythonFrame.exec(text);
@@ -136,7 +148,7 @@ function diagnosticsFor(probe: Probe, projectDir?: string, limit = COMPARISON_BO
     (fatal.test(text) ? text.match(fatalName)?.[0] : undefined) ??
     text.match(location)?.[0] ??
     (python ? path.basename(python[1]!) + ':' + python[2] : undefined);
-  return { identifier, signature: identifier ? digest(text) : null, frames };
+  return { identifier, signature: identifier ? digest(title + '\n' + text) : null, frames };
 }
 
 function digest(text: string) {
@@ -173,7 +185,9 @@ export function taskNamesFailure(text: string, url: string, identifier: string, 
     return /^\.?(?:$|[\s?#,;:!`*"'’”)\]}>])/.test(text.slice(end));
   };
   // Only an explicit request or URL can name the root. A slash in prose cannot.
-  for (const prefix of text.matchAll(/\b(?:GET|HEAD)[ \t]+|\bhttps?:\/\/[^\s/?#`*"'<>]+/gi)) {
+  for (const prefix of text.matchAll(
+    /\b(?:GET|HEAD)\**[ \t]+[`*]*|\bhttps?:\/\/[^\s/?#`*"'<>]+/gi,
+  )) {
     const start = prefix.index + prefix[0].length;
     if (route === '/' && prefix[0].includes('://') && endsRoute(start)) return true;
     for (const candidate of paths) {

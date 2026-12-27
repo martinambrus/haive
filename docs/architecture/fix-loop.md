@@ -163,7 +163,8 @@ The failed check and screenshots stay at Gate 2,
 which defaults to Reject and names the short base SHA when automatic repair stops.
 A healthy base keeps the repair path. Inconsistent or generic responses, unavailable
 capacity, DDEV projects and a ten-minute deadline also leave routing unchanged.
-The worker also skips replay when the task text names the request path or the error identifier.
+The worker also skips replay when the task text names the request path, an exception name or source
+location on the failing page, or one the tester's report cites.
 
 `08-phase-5-verify`'s lint follows the same rule. A missing `vendor/bin/phpcs` (exit 127, as on a
 site with no composer.json) and a phpcs run that used its whole 600 s cap read as NOT RUN with a

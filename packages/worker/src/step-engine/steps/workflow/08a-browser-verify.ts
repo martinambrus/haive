@@ -1052,8 +1052,11 @@ const ERROR_TITLE_RE = /\b(error|exception|fatal)\b/i;
 
 /** A source location rendered into the page: `index.php (line 155)` or `index.php(155):`, the
  *  two shapes PHP and most runtimes produce. */
+// The lookbehind starts a match only at a token boundary. The count is the same, since a match
+// that fails from a token's start fails from inside it too, but a long unbroken run (the
+// comparison probe sends up to 64 KiB) is no longer rescanned from every offset.
 const TRACE_LOCATION_RE =
-  /[\w./-]+\.[A-Za-z][A-Za-z0-9]{0,5}\s*(?:\(\s*line\s+\d+\s*\)|\(\d+\)\s*:)/gi;
+  /(?<![\w./-])[\w./-]+\.[A-Za-z][A-Za-z0-9]{0,5}\s*(?:\(\s*line\s+\d+\s*\)|\(\d+\)\s*:)/gi;
 
 /** How many source locations make it a stack trace rather than prose. Two, because a single
  *  incidental "(line 12)" is something a page can legitimately say and a SEQUENCE is not. */

@@ -18,6 +18,7 @@ import {
   replayFailure,
   REPLAY_MS,
   COMPARISON_BODY_BYTES,
+  COMPARISON_VERSION,
   comparisonCommand,
 } from './_browser-base-repro.js';
 
@@ -46,7 +47,7 @@ describe('browser base reproduction', () => {
     const fatal = (root: string, type = 'DatabaseException', message = 'missing table', line = 8) =>
       errorSignature(
         {
-          pageTitle: root === task ? 'Oops' : 'Unavailable',
+          pageTitle: 'Oops',
           bodyText:
             [
               root === task
@@ -138,6 +139,36 @@ describe('browser base reproduction', () => {
     expect(errorSignature({ pageTitle, bodyText: 'missing users' })).toBeNull();
     expect(errorSignature({ pageTitle, bodyText: 'missing roles' })).toBeNull();
   });
+  it('compares the page title as well as the body', () => {
+    const bodyText = 'DatabaseException Something went wrong.';
+    const users = errorSignature({ pageTitle: 'DatabaseException: no such table users', bodyText });
+    expect(users).toBeTruthy();
+    expect(
+      errorSignature({ pageTitle: 'DatabaseException: no such table roles', bodyText }),
+    ).not.toBe(users);
+    expect(
+      errorSignature(
+        { pageTitle: 'Error in /task/app.php', bodyText: 'DatabaseException in /task/app.php' },
+        '/task',
+      ),
+    ).toBe(
+      errorSignature(
+        { pageTitle: 'Error in /base/app.php', bodyText: 'DatabaseException in /base/app.php' },
+        '/base',
+      ),
+    );
+  });
+  it('keeps a placeholder where a volatile value was', () => {
+    const missing = (id: string) =>
+      errorSignature({ bodyText: "DatabaseException: user '" + id + "' not found" });
+    expect(missing('5f3a9c1b8d7e6f50aa')).toBe(missing('6a4b0d2c9e8f7a61bb'));
+    expect(missing('')).not.toBe(missing('5f3a9c1b8d7e6f50aa'));
+  });
+  it('ships the comparison version in the probe script', async () => {
+    const runner = fileURLToPath(new URL('../../../../docker/ddev-runner', import.meta.url));
+    const script = await readFileNoFollow(runner, 'browser-probe-connect.js');
+    expect(script?.data.toString()).toContain(COMPARISON_VERSION);
+  });
   it('normalizes whitespace, long numbers and space-separated timestamps across the body', () => {
     const trace = (text: string) => errorSignature({ bodyText: 'DatabaseException: ' + text });
     const first = trace('2026-12-27 00:00:01\nquery 1234567890123456 failed');
@@ -193,6 +224,9 @@ describe('browser base reproduction', () => {
     ['/install', 'http://127.0.0.1:3000/install'],
     ['/install', '**/install**'],
     ['/install', 'HEAD /install)'],
+    ['/', 'GET `/` returns 500'],
+    ['/', '**GET** `/`'],
+    ['/install', 'GET `/install` returns 500'],
   ])('recognizes %s in %s', (route, text) => {
     expect(taskNamesFailure(text, origin + route, failure.identifier)).toBe(true);
   });
