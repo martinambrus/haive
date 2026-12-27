@@ -162,7 +162,7 @@ Cancel aborts the task's replay even during startup. The owner releases admissio
 bounded teardown. Cancel and the CLI boot and shutdown sweeps exclude replays from
 generic removal. The replay sweep checks the install, task, attempt, expiry and name
 before removing an orphan by full ID with its anonymous volumes (`docker rm -f -v`).
-Cancel uses the same checks to recover a lost create reply.
+If the bounded wait for a create reply times out, cancel checks for the orphan and the periodic sweep catches it if it appears later.
 Untracked configuration such as `.env` is absent from the base tree, so apps that need
 it end inconclusive.
 

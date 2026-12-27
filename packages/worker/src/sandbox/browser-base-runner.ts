@@ -26,7 +26,9 @@ export class ReplayTransferError extends ReplayUnavailable {
     this.receiverStderr = scrubBootOutput(stderr).trim().slice(0, 512);
   }
 }
-type ReplayInput = Omit<Parameters<typeof createReplayApp>[0], 'caps' | 'weightMb'>;
+type ReplayInput = Omit<Parameters<typeof createReplayApp>[0], 'caps' | 'weightMb'> & {
+  signal: AbortSignal;
+};
 type Pinned = AppRunnerHandle & { pinnedId: string; signal: AbortSignal };
 
 export async function pinPrimary(handle: AppRunnerHandle, signal: AbortSignal) {
@@ -55,19 +57,18 @@ const lifecycle = {
   remove: removeReplay,
 };
 const TEARDOWN_MS = 10000;
-async function bounded(action: (id: string) => Promise<void>, id: string, ms: number) {
+async function bounded<T>(action: () => Promise<T>, id: string, ms: number) {
   let timer: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([
-      action(id),
+    return await Promise.race([
+      action(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('cleanup deadline')), ms);
       }),
     ]);
-    return true;
   } catch {
     logger.warn({ id }, 'Replay teardown incomplete, sweep will retry removal');
-    return false;
+    return undefined;
   } finally {
     clearTimeout(timer);
   }
@@ -87,19 +88,20 @@ async function untilAbort<T>(signal: AbortSignal, work: Promise<T>) {
 /** No task runner lookup or ensure on the disposable side. The project is
  * private to the writable layer, removed (including anonymous volumes) by ID. */
 export async function withBaseRunner<T>(
-  input: ReplayInput,
+  { signal: parent, ...input }: ReplayInput,
   use: (handle: Pinned) => Promise<T>,
   io = lifecycle,
   teardownMs = TEARDOWN_MS,
 ) {
   const name = replayName(input.taskId, input.attempt);
-  input.signal.throwIfAborted();
+  parent.throwIfAborted();
   if (activeReplays.has(name)) throw new ReplayUnavailable('replay already active');
   const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, input.signal]);
+  const signal = AbortSignal.any([controller.signal, parent]);
   const removed = Promise.withResolvers<string | undefined>();
   activeReplays.set(name, { taskId: input.taskId, controller, removed: removed.promise });
   let reservation: Awaited<ReturnType<typeof io.reserve>> = null;
+  let creating: Promise<string> | undefined;
   let id: string | undefined;
   try {
     const pending = io.reserve(input.taskId, name, 'app');
@@ -113,8 +115,8 @@ export async function withBaseRunner<T>(
     });
     if (!reservation) throw new ReplayUnavailable('insufficient runtime capacity');
     signal.throwIfAborted();
-    // A lost create reply is recovered by the label sweep, never by name.
-    id = await untilAbort(signal, io.create({ ...input, ...reservation, signal }));
+    creating = io.create({ ...input, ...reservation });
+    id = await untilAbort(signal, creating);
     const handle = {
       container: id,
       pinnedId: id,
@@ -127,15 +129,25 @@ export async function withBaseRunner<T>(
     signal.throwIfAborted();
     return await untilAbort(signal, use(handle));
   } finally {
+    const pending = signal.aborted ? creating : undefined;
     controller.abort();
-    let confirmed = false;
-    if (id) {
-      await bounded(io.close, id, teardownMs);
-      confirmed = await bounded(io.remove, id, teardownMs);
+    // A cancelled create can still return a full ID. It never started a desktop.
+    const target = id ?? (pending && (await bounded(() => pending, name, teardownMs)));
+    let confirmed: string | undefined;
+    if (target) {
+      if (id) await bounded(() => io.close(target), target, teardownMs);
+      confirmed = await bounded(
+        async () => {
+          await io.remove(target);
+          return target;
+        },
+        target,
+        teardownMs,
+      );
     }
     activeReplays.delete(name);
     reservation?.release();
-    removed.resolve(confirmed ? id : undefined);
+    removed.resolve(confirmed);
   }
 }
 
