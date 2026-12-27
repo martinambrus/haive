@@ -78,7 +78,8 @@ it.each(['stream', 'buffer'] as const)(
 );
 
 describe('buffered DDEV pipes', () => {
-  it.each(['logs', 'describe -j', 'failed exec', 'snapshot restore backup', 'container logs'])(
+  // Not the container-log read: its script sends every container's stdout and stderr to one pipe.
+  it.each(['logs', 'describe -j', 'failed exec', 'snapshot restore backup'])(
     'keeps stderr in its own key block in %s',
     async (command) => {
       const first = 'OPENSSH ' + 'PRIVATE KEY-----';
@@ -178,6 +179,26 @@ describe('DDEV stream bounds', () => {
     // The notice comes when the limit is passed, not at close.
     expect(lines).toEqual([notice, 'first', 'done']);
     expect(output).toBe(lines.join('\n') + '\n');
+  });
+
+  it('withholds a line past the limit even when its newline arrives in the same chunk', async () => {
+    streamExit(0, [
+      ['stdout', 'z'.repeat(limit + 1) + '\nlater\n'],
+      ['stderr', 'done\n'],
+    ]);
+    const { lines } = await run();
+    expect(lines).toEqual([notice, 'done']);
+  });
+
+  it('keeps the notice in the tail when the other pipe prints more than the tail holds', async () => {
+    streamExit(0, [
+      ['stdout', 'z'.repeat(limit + 1)],
+      ['stderr', 'y'.repeat(100) + '\n'],
+      ['stderr', ('x'.repeat(99) + '\n').repeat(100)],
+    ]);
+    const { output } = await run();
+    expect(output.endsWith(notice)).toBe(true);
+    expect(output.length).toBeLessThanOrEqual(8000);
   });
 
   it('never shows a value that the limit would cut off from its flag', async () => {

@@ -4050,13 +4050,19 @@ async function runnerShellStreamingOnce(
       if (closed.has(source)) return;
       partial[source] += text;
       let nl: number;
-      while ((nl = partial[source].indexOf('\n')) >= 0) {
+      // A line past the limit is withheld however the chunks fell, even when its
+      // newline arrived in the chunk that crossed the limit.
+      while ((nl = partial[source].indexOf('\n')) >= 0 && nl <= DDEV_STREAM_BUFFER_LIMIT) {
         emit(source, partial[source].slice(0, nl));
         partial[source] = partial[source].slice(nl + 1);
       }
       if (partial[source].length > DDEV_STREAM_BUFFER_LIMIT) {
         partial[source] = '';
         closed.add(source);
+        log.warn(
+          { pipe: source, limit: DDEV_STREAM_BUFFER_LIMIT },
+          'DDEV output line over the stream limit; the rest of the pipe is withheld',
+        );
         emit(source, DDEV_LINE_WITHHELD);
       }
     };
@@ -4077,10 +4083,11 @@ async function runnerShellStreamingOnce(
       // Separate two unterminated lines without adding a trailing newline.
       if (partial.stdout) emit('stdout', partial.stdout, !partial.stderr);
       if (partial.stderr) emit('stderr', partial.stderr, true);
-      resolve({
-        exitCode: inputError ? 1 : (code ?? 1),
-        output: tail.finish('', inputError ? safeErrorMessage(inputError) : undefined),
-      });
+      let output = tail.finish('', inputError ? safeErrorMessage(inputError) : undefined);
+      // Later output on the other pipe can push the notice out of the tail.
+      if (closed.size && !output.includes(DDEV_LINE_WITHHELD))
+        output = (output + '\n' + DDEV_LINE_WITHHELD).slice(-8000);
+      resolve({ exitCode: inputError ? 1 : (code ?? 1), output });
     };
     child.on('close', finish);
     child.on('error', () => {
