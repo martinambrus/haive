@@ -1386,8 +1386,17 @@ function haltRefused(
     reason,
     detail === null ? UNVERIFIED_MERGE : 'merge refused',
     async (tx, canRetireBase) => {
-      if (canRetireBase && state.mode === 'cross-branch')
-        await removeBaseWorktree(tx, ctx, current, state);
+      if (!canRetireBase || state.mode !== 'cross-branch') return;
+      // The cleanup runs in its own savepoint and only warns when it fails, so a failed read or
+      // warning write never rolls back the refusal record or the claim release around it.
+      await tx
+        .transaction((cleanup) => removeBaseWorktree(cleanup, ctx, current, state))
+        .catch((err: unknown) => {
+          ctx.logger.warn(
+            { ...safeErrorDetails(err), stepId: current.id },
+            'could not retire the base worktree after a refused merge',
+          );
+        });
     },
   );
 }

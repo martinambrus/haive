@@ -780,6 +780,52 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('records a refused merge when retiring its base fails', async () => {
+    const { parent, wt } = await setupWorktree();
+    const open = landing.openResolverMerge;
+    const spy = vi.spyOn(landing, 'openResolverMerge').mockImplementationOnce(async (...args) => {
+      await git(wt, ['branch', '-m', 'renamed']);
+      return open(...args);
+    });
+    try {
+      const { h, run } = passes(parent);
+      await git(parent, ['switch', '-c', 'develop']);
+      const base = path.join(parent, '.haive/worktrees/main--base');
+      await git(parent, ['worktree', 'add', base, 'main']);
+      // The kept-base warning is the cleanup's only write here; failing it stands in for any
+      // cleanup failure, which must not undo the refusal record or the claim release.
+      const update = h.db.update;
+      let failed = false;
+      h.db.update = ((table?: unknown) => {
+        const chain = update(table);
+        return {
+          ...chain,
+          set: (patch: Record<string, unknown>) => {
+            if (!failed && patch.warningMessage != null) {
+              failed = true;
+              throw new Error('cleanup write failed');
+            }
+            return chain.set(patch);
+          },
+        };
+      }) as typeof update;
+      const result = await run(det(wt, { parentBranch: 'develop' }), {
+        action: 'merge_remove',
+        squashMerge: false,
+      });
+      expect(failed).toBe(true);
+      expect(result).toMatchObject({
+        resolved: false,
+        result: { status: 'failed', error: expect.stringContaining('git refused to merge') },
+      });
+      expect(claimFake.claims.size).toBe(0);
+      expect(await git(parent, ['worktree', 'list', '--porcelain'])).toContain(base);
+    } finally {
+      spy.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('names the reused temporary base kept after a successful merge', async () => {
     const { parent, wt } = await setupWorktree();
     try {
