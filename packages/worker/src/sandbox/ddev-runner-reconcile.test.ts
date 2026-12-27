@@ -159,6 +159,7 @@ import { DdevBootAbortedError } from './ddev-boot-cancellation.js';
 import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
 import {
   DdevRestoreRefused,
+  DdevRunnerStartError,
   DdevSnapshotRestoreError,
   ddevExec,
   ddevAccessUrls,
@@ -1337,6 +1338,8 @@ it('keeps the original registration if snapshot exited zero without writing a ba
   expect(ran('ddev start')).toBe(false);
 });
 
+const bindFailure = 'Bind for 127.0.0.1:32768 failed: port is already allocated';
+
 function exitedRunner(fault = '') {
   h.acquire.mockClear();
   h.checkout = fault !== 'checkout';
@@ -1379,6 +1382,10 @@ function exitedRunner(fault = '') {
     }
     if (args[0] === 'start') {
       if (fault === 'start') throw new Error('docker start failed');
+      if (fault === 'port')
+        throw Object.assign(new Error('docker start failed'), {
+          stderr: 'Error response from daemon:\n' + bindFailure,
+        });
       h.presence = 'running';
     }
     if (args.at(-1) === 'info' && fault === 'timeout') throw new Error('not ready');
@@ -1435,12 +1442,57 @@ it('clears the interrupted attempt before starting the runner even if start fail
   expect(h.owed).toBe('saved');
 });
 
+it.each(['timeout', 'port', 'dockerd down'])(
+  'reports a resume %s as a runner start failure',
+  async (fault) => {
+    vi.useFakeTimers();
+    exitedRunner(fault);
+    if (fault === 'dockerd down') {
+      h.project = 'stopped';
+      h.dockerd = 'down';
+    }
+    const failure = ensureDdevStarted(task, subpath).catch((error: unknown) => error);
+    await vi.runAllTimersAsync();
+    const error = await failure;
+    expect(error).toBeInstanceOf(DdevRunnerStartError);
+    expect(error).toMatchObject({ message: expect.stringMatching(/runner was kept.*Retry/) });
+    expect(verbs().filter((verb) => verb === 'start')).toHaveLength(1);
+    expect(verbs()).not.toContain('rm');
+    expect(h.owed).toBe('saved');
+  },
+);
+
+it.each([
+  [bindFailure, DdevRunnerStartError],
+  ['Invalid project configuration in .ddev/config.yaml', Error],
+  ['Project hook failed: address already in use', Error],
+] as const)('classifies a DDEV start failure after resume (%s)', async (stderr, expected) => {
+  exitedRunner();
+  h.project = 'stopped';
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.endsWith('ddev start'))
+      throw Object.assign(new Error('ddev start failed'), { code: 1, stderr });
+    return docker(bin, args);
+  });
+  const error = await ensureDdevStarted(task, subpath).catch((cause: Error) => cause);
+  expect(error.constructor).toBe(expected);
+  expect(error).toMatchObject({ message: expect.stringContaining(stderr) });
+  expect(h.exec.mock.calls.filter(([, args]) => args.at(-1)?.endsWith('ddev start'))).toHaveLength(
+    1,
+  );
+  expect(verbs()).not.toContain('rm');
+  expect(h.owed).toBe('saved');
+});
+
 // The initial listing passes. Each mismatch is in the full inspection by immutable ID.
-it.each(['task', 'install', 'version'])(
-  'refuses a resume with a mismatched %s label',
+it.each(['task', 'install', 'version', 'label', 'mount', 'checkout', 'dead'])(
+  'preserves a foreign-runner refusal on a resume %s mismatch',
   async (fault) => {
     exitedRunner(fault);
-    await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+    const failure = ensureDdevStarted(task, subpath);
+    await expect(failure).rejects.toBeInstanceOf(DdevRestoreRefused);
+    await expect(failure).rejects.toMatchObject({ reason: 'foreign-runner' });
     expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['inspect', 'runner-id']);
     expect(verbs()).not.toContain('start');
     expect(verbs()).not.toContain('rm');
@@ -1448,7 +1500,7 @@ it.each(['task', 'install', 'version'])(
   },
 );
 
-it.each(['owner', 'label', 'mount', 'checkout', 'dead', 'start', 'timeout', 'changed'])(
+it.each(['owner', 'start', 'timeout', 'changed'])(
   'keeps an exited runner on %s failure without falling back to replacement',
   async (fault) => {
     vi.useFakeTimers();

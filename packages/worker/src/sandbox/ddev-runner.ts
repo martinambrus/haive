@@ -400,7 +400,7 @@ export async function resolveDumpSubpath(taskId: string): Promise<string | null>
   return upload ? upload.rel : null;
 }
 
-/** The host could not provide a runner before any project configuration ran. */
+/** The runtime could not provide a runner, its Docker daemon or a required port. */
 export class DdevRunnerStartError extends Error {}
 
 export async function startDdevRunner(params: {
@@ -3050,8 +3050,15 @@ async function waitForNestedDocker(
 function resumeFailure(cause: unknown, projectDir: string): Error {
   const reason = bootFailureReason(cause, 800, projectDir);
   const bootHint = 'Retry first. Rebuild DDEV discards later changes.';
+  // Docker can put the bind failure below the first line shown to the owner.
+  const stderr = (cause as { stderr?: unknown } | null)?.stderr;
+  const portCollision =
+    (typeof stderr === 'string' && isHostPortCollision(stderr)) ||
+    (cause instanceof Error && isHostPortCollision(cause.message));
+  const Failure =
+    cause instanceof DdevRunnerStartError || portCollision ? DdevRunnerStartError : Error;
   return Object.assign(
-    new Error(
+    new Failure(
       `Could not resume the exited DDEV runner. ${reason}. The runner was kept. ${bootHint}`,
       { cause },
     ),
@@ -3125,12 +3132,12 @@ async function resumeDdevRunner(
     await exec('docker', ['start', id], { timeout: 60_000 });
     await markBrowserDesktopDown(container);
     if (!(await waitForNestedDocker(container, id, scope)))
-      throw new Error('Nested Docker did not become ready');
+      throw new DdevRunnerStartError('Nested Docker did not become ready');
     const current = await findTaskRunner(container, taskId);
     if (!current?.running || current.id !== id) throw new Error('Runner changed during restart');
   } catch (cause) {
     scope.throwIfAborted();
-    if (cause instanceof RunnerProbeError) throw cause;
+    if (cause instanceof RunnerProbeError || cause instanceof DdevRestoreRefused) throw cause;
     throw resumeFailure(cause, handle.projectDir);
   }
 }
@@ -3187,7 +3194,7 @@ async function ensureDdevStartedInner(
   const admit = () =>
     acquireRuntimeSlot(taskId, 'ddev', runtimeWaitProgress(opts.onProgress), opts.signal);
   const resume =
-    presence && !presence.running && (await ddevHoldsUnrestoredWork(presence.id, taskId));
+    presence !== null && !presence.running && (await ddevHoldsUnrestoredWork(presence.id, taskId));
   if (resume) {
     beginRunnerReplacement(taskId);
     const releaseSlot = await admit();
@@ -3215,7 +3222,10 @@ async function ensureDdevStartedInner(
   }
   const recovery = await probeDdevRecovery(existing, repoSubpath);
   if (resume && recovery === 'cold-boot')
-    throw resumeFailure(new Error('The restarted runner is unavailable'), existing.projectDir);
+    throw resumeFailure(
+      new DdevRunnerStartError('The restarted runner is unavailable'),
+      existing.projectDir,
+    );
   scope.throwIfAborted();
 
   // Recovery can boot or restore a runner without another guarded removal.
@@ -3315,6 +3325,7 @@ async function ensureDdevStartedInner(
         existing.projectDir,
         warm.output,
         'Runner & DB kept. Rebuild DDEV starts over.',
+        resume,
       );
     }
     case 'cold-boot':
@@ -3381,6 +3392,7 @@ function ddevStartError(
   projectDir: string,
   output: string,
   bootHint?: string,
+  resumed = false,
 ): Error {
   const lines = scrubBootOutput(output, projectDir)
     .split(/[\r\n]+/)
@@ -3401,7 +3413,13 @@ function ddevStartError(
     const reason = parser >= 0 ? diagnosis.slice(parser) : diagnosis.replace(/^[.: ]+/, '');
     if (location && reason) cause = `${location}: ${reason}`;
   }
-  return Object.assign(new Error(message), {
+  // A nested container can lose its loopback port after the outer runner starts.
+  // Project hooks can also report an address in use, so require Docker's bind diagnostic.
+  const Failure =
+    resumed && /Bind for 127\.0\.0\.1:\d+ failed: port is already allocated/i.test(output)
+      ? DdevRunnerStartError
+      : Error;
+  return Object.assign(new Failure(message), {
     bootSummary: bootHint ? `${cause}. ${bootHint}` : cause,
     bootHint,
   });
