@@ -2217,7 +2217,7 @@ async function enforcePauseGate(
   if (pause === 'unreadable') {
     log.warn(
       { taskId: payload.taskId, invocationId: payload.invocationId },
-      'pause state unreadable (config store unavailable); deferring invocation',
+      'pause state unreadable; deferring invocation',
     );
   } else {
     log.info(

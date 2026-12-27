@@ -71,7 +71,8 @@ vi.mock('node:child_process', () => ({
     });
   },
 }));
-vi.mock('../redis.js', () => ({
+vi.mock('../redis.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../redis.js')>()),
   getRedis: vi.fn(() => ({ hexists: async () => 0 })),
 }));
 

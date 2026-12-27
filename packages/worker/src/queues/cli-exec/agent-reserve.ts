@@ -360,8 +360,8 @@ async function deferUnreadable(
  *  An uninitialised config does not hold the job. A defer the store keeps refusing past
  *  `deferJob`'s window lets the job run, whether waiting for config, Docker or a holder.
  *  A failed holder listing defers the job until the max hold (always, at 0), and an unavailable
- *  config store, a refused switch read, or a refused or unanswered Redis read of the queue or the
- *  hold defers it. The `!token`
+ *  config store, a refused switch read, a refused queue scan, or a refused or unanswered hold read
+ *  defers it (the queue scan waits for an unreachable store). The `!token`
  *  skip has to stay: moveToDelayed cannot be called without a worker token, so there is no way
  *  to hold the job at all. */
 export async function enforceRuntimeHolderReserve(
@@ -433,8 +433,8 @@ export async function enforceRuntimeHolderReserve(
       }
       return deferForReserve(db, payload, job, token, 'docker', maxHoldMs);
     }
-    // Redis refusing or not answering the queue scan or the hold read is unreadable, as at the
-    // switches.
+    // A Redis error reply on the queue scan or the hold read, or an unanswered hold read, is
+    // unreadable, as at the switches. (The queue scan waits for an unreachable store.)
     if (redisRefused(err)) return deferUnreadable(payload, job, token, err);
     log.warn({ err, taskId: payload.taskId }, 'agent reserve check failed; allowing job');
     return;

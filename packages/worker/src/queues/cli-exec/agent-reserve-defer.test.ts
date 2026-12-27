@@ -195,6 +195,16 @@ describe('a defer the store refuses at the reserve gate', () => {
       expect(moveToDelayed).toHaveBeenCalledTimes(1);
     });
 
+    it('still lets the job run when the vote read fails in the database', async () => {
+      vi.mocked(redisStore.get).mockResolvedValue(null);
+      const select = vi.spyOn(db, 'select').mockImplementation(() => {
+        throw new Error('connection terminated');
+      });
+      expect(await runFor(0)).toBe('ran');
+      expect(moveToDelayed).not.toHaveBeenCalled();
+      select.mockRestore();
+    });
+
     it('holds the job when the worker client cannot reach Redis', async () => {
       const { RedisUnavailableError } = await import('../../redis.js');
       vi.mocked(redisStore.get).mockRejectedValue(

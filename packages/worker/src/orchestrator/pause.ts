@@ -50,7 +50,7 @@ export async function resolvePause(
     // Redis refusing the read (NOAUTH, LOADING) is as unreadable as a store outage: an admin's
     // pause must not be skipped while it lasts.
     if (err instanceof ConfigUnavailableError || err instanceof ReplyError) {
-      log.warn({ err }, 'global pause read failed (config store unavailable); holding');
+      log.warn({ err }, 'global pause read failed; holding');
       return 'unreadable';
     }
     log.warn({ err }, 'global pause read failed; treating as not paused');
