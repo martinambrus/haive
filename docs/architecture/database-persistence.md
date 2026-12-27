@@ -55,7 +55,9 @@ The reopened save form also offers recovery through the task's **Resolve databas
 action. **Restore** retries the exact obligation on an empty database. A rename backup takes
 precedence over a later snapshot or a new import. Only a rename permits **Discard rename
 restore**, which accepts potentially incomplete data and leaves the save decision open.
-A later save reads the committed outcome before exporting.
+A later save reads the committed outcome before exporting. A successful dump import
+answers the restore event read before import even when Stop has since ended the pass.
+The saved checkpoint's own import metadata still requires step ownership.
 
 `exportDdevDatabase` streams binary stdout directly from `ddev export-db --gzip` to a held file
 descriptor. It validates the entire gzip stream with bounded memory, records compressed size and
@@ -98,7 +100,10 @@ uploads are skipped on retry.
 
 The inventory here covers saved project dumps. A task-local rename backup stays in
 `.ddev/db_snapshots/` while owed, including across omitted-database replacement.
-Discarding the rename leaves that file for ordinary worktree cleanup at task end.
+The event records the original Docker volume name when it is detached. A replacement
+runner can be removed without relinquishing the backup. A cancelled, failed or completed
+task permits only confirmed rename discard. Discarding the rename leaves the backup
+for ordinary worktree cleanup.
 A successful restore can remove its own verified backup earlier.
 
 A snapshot is retained only while it is the current project snapshot, a source pinned by a task

@@ -133,7 +133,9 @@ into a database with no tables, behind the replacement fence. If an unnamed rest
 and a successful listing finds no snapshot for the task, recovery logs a warning and clears the
 obligation. This also applies to **Rebuild DDEV**.
 Pickup checks the merged configuration before counting tables. When it explicitly omits the
-database, pickup admits the CLI and leaves the restore owed.
+database, pickup admits the CLI and leaves the restore owed. If the database is still
+running despite that setting, pickup refuses and asks the owner to check the configuration.
+Re-enable the database before restoring, or explicitly discard a rename restore.
 
 Stop, Retry and Cancel can interrupt the wait for the boot turn and the probes. Once the snapshot
 command starts, pickup waits for its result and records it before honouring cancellation and
@@ -415,22 +417,28 @@ of that exact backup. An unreadable count keeps the file. Cleanup failure logs a
 
 While a rename is owed, 07c cannot be skipped, even if the configuration disappears or drift
 clears. **Resolve database restore** appears beside **Rebuild DDEV** and at the current
-failed step or unanswered form. Both choices require a fresh confirmation for that snapshot.
+failed step or unanswered form. A cancelled, failed or completed task shows the pending
+backup and offers only **Discard rename restore** for a rename. Each choice requires fresh
+confirmation. The dialog follows the obligation ID through new attempt receipts so a poll
+during the command leaves the form open to show any error. A probe hides its guessed name.
 The authenticated owner posts the action, confirmation and expected event ID to
 `POST /tasks/:id/ddev/resolve-restore`. The API derives the owner and the worker reads
 the snapshot from the event. The sandbox control token has no such action.
 
 **Restore** retries the owed snapshot before any newer durability snapshot. The worker takes
 the exclusive boot turn, fences runner commands, checks the checkout and the idle runner's
-immutable ID, installation and workspace, then repeats the checks before settlement. It
-requires a zero table count and checks again under the lifecycle lock before dispatch.
+immutable ID, installation and workspace, then repeats the checks before dispatch. It
+requires a zero table count and checks again under the lifecycle lock. A command waiting
+on this fence does not count as running. Refusing the request releases those waiters.
 Unknown counts refuse recovery. Existing tables require the separate destructive **Rebuild
 DDEV** confirmation. A pending job or queued rebuild leaves Skip blocked until settlement.
 
 **Discard rename restore** accepts the current project even if the database is empty,
 partial, omitted or absent. Its event records the actor, prior event ID, snapshot and
 observed runner state with `outcome: discard_rename` and `restored: false`. It leaves the
-backup in place until worktree cleanup. Neither choice advances the task. After settlement
+backup in place until worktree cleanup. A missing, stopped or outdated runner cannot
+prevent discard. The worker reports an unverified observation when it cannot safely inspect
+the database. Neither choice advances the task. After settlement
 the owner can Retry or Skip 07c, or submit the waiting form.
 
 Before 07c migrates a database it needs a backup it can name. `ddev snapshot` exiting 0 is not
@@ -504,8 +512,11 @@ restores the ordinary saved snapshot and loses newer unsnapshotted database chan
 
 When an access or mount change replaces a runner whose configuration omits the database,
 the worker checks the lifecycle lock and verifies that no database is reachable. If a
-rename is owed, it checks the event ID again, detaches the old volume without deleting
-it and logs the volume name. The replacement keeps the obligation and the backup.
+rename is owed, it checks the event ID and records the first volume name in
+`detachedVolume` before detaching it. The log and task banner identify that volume.
+Only a runner mounting it remains protected by this obligation, including after an
+interrupted removal. An empty replacement can finish its access change, be reaped or
+be replaced again without retaining another volume. The backup remains owed.
 
 Cold boot checks the current container by ID, including on a name conflict. If a restore
 is owed, a stopped runner cannot prove its database empty. Haive keeps it and points to
@@ -571,6 +582,8 @@ The existing `ddev.database.restore` task event names the snapshot and records
 `started: true` just before dispatch. An obligation written before project startup lacks
 that flag. A known command failure, including a lock timeout, leaves the snapshot owed
 without the flag. A failed first-boot probe of a speculative name creates no obligation.
+Stop can prevent dispatch. Once the command runs, its result answers the matching
+event even if Stop or Retry superseded the pass while Docker ran.
 
 CLI pickup, warm start, reuse and the access check probe the runner's lifecycle lock with
 `flock -n` before counting tables and again before acting on a readable count. Only the

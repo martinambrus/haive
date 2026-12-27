@@ -652,11 +652,14 @@ Retry.
 Every `ddev.database.restore` writer locks the task for update with `FOR NO KEY UPDATE`
 before comparing the latest event ID and appending a receipt. Each receipt sorts after
 its predecessor even if the transaction began before the previous writer committed.
-Step-owned recovery carries the pass through the runtime helper and calls
-`assertPassOwnsStep` first. The independent `resolve-restore` job is keyed by task,
-event and action. It locks the physical step first and checks owner, generation, epoch,
-pointer, round and the original failure or unanswered park under the task lock. Retry,
-Stop, Cancel, completion and dead marking invalidate an overtaken choice. Runner work
+Step-owned obligations and starts call `assertPassOwnsStep` with the pass's live rerun
+generation. A command result needs only the matching event ID under the task lock.
+This lets a known failure replace `started` after Stop, and a successful restore or
+dump import settle its obligation. The independent `resolve-restore` job is keyed by
+task, event and action. It locks the physical step first when present and checks owner,
+generation, epoch, pointer, round and the original task and step state. An ended task
+can discard a rename even without a current step. Retry, Stop, Cancel, completion
+and dead marking invalidate an overtaken choice. Runner work
 happens outside these transactions. A repeated settlement has no effect, and a newer
 obligation requires a new confirmation even when the name matches.
 
