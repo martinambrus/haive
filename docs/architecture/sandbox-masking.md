@@ -132,7 +132,7 @@ calls for marker checks. No dev-stack or live-provider check was performed for t
 `/admin/config/gemini-project-settings-protection` validates the boolean and audits the save;
 its toggle shares the Execution tab's CLI project settings protection card with Claude's.
 Off leaves project settings, dotenv files and project RTK hooks alone. Task runs still prepare
-the system settings file and allowlist for their MCP servers.
+the system settings file for their MCP servers.
 Task runs only: a Gemini-family benchmark spawn with a repository mount, from a frame carrying
 `projectSettingsPolicy: 'benchmark-managed'`, is protected whatever the switch says, with no task
 lookup, consent replay or RTK hook (see the Claude switch above). The existing config cache means a change takes roughly 30 seconds to reach new processes.

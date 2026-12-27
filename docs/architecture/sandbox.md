@@ -36,8 +36,11 @@ task's lifetime. Grok and amp still mount the task volume writable.
 same-name system definition even with an allowlist. Haive clears only reserved names and
 names recorded in `.haive-mcp-managed` from the shared home. Each run removes conflicting
 names in its private copy and puts its servers in the root-owned file selected by
-`GEMINI_CLI_SYSTEM_SETTINGS_PATH`. Only those names pass `--allowed-mcp-server-names`.
-An empty list allows everything, so a run without servers passes `__haive_no_mcp__`.
+`GEMINI_CLI_SYSTEM_SETTINGS_PATH`. The user's other servers keep loading, even with a
+`none` tool profile or an empty run inventory, unless the provider restricts them.
+Only step summaries clear the entire private server map. Haive adds
+`--allowed-mcp-server-names __haive_no_mcp__` only for those summaries because Gemini
+treats an empty list as unrestricted.
 
 **Codex agents: a private home around a shared login (T907 PR B).** codex rotates its refresh token at
 every refresh and refuses a reused one, so a plain per-run copy would hand the next run a spent token
