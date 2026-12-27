@@ -946,6 +946,76 @@ it('T994.35 bounds the unresolved Codex read and retains an oversized copy', asy
   f.unchanged();
 });
 
+it.each(['gemini', 'grok'] as const)(
+  'T994.48 bounds resolved %s credentials on both volumes and at publication',
+  async (name) => {
+    for (const side of ['task', 'user', 'replacement', 'exact']) {
+      const f = fixture();
+      const provider = { ...f.provider, name, authMode: 'api_key' as const };
+      f.fake.patch(schema.cliProviders, provider.id, provider);
+      const idx = name === 'gemini' ? 1 : 0;
+      const file = name === 'gemini' ? 'oauth_creds.json' : 'auth.json';
+      const userVol = resolveCliAuthUserVolumeName(
+        { ...provider, providerId: provider.id, providerName: name },
+        idx,
+      );
+      const taskVol = cliAuthTaskVolumeName(f.taskId, name, idx);
+      f.labels.set(
+        taskVol,
+        JSON.stringify({ userVolume: userVol, authMode: provider.authMode, isolateAuth: false }),
+      );
+      const secret = randomBytes(16).toString('hex');
+      const raw = (key: string) =>
+        JSON.stringify(name === 'gemini' ? { access_token: key } : { issuer: { key } });
+      const fresh = raw(secret);
+      const old = raw(randomBytes(16).toString('hex'));
+      const maxAuthBytes = Buffer.byteLength(fresh);
+      const oversized = fresh + '  ';
+      const user = join(f.root, userVol, file);
+      const task = join(f.root, taskVol, file);
+      for (const vol of [userVol, taskVol]) {
+        f.dirs.set(vol, join(f.root, vol));
+        mkdirSync(f.dirs.get(vol)!);
+      }
+      const original = side === 'user' ? oversized : old;
+      writeFileSync(user, original);
+      utimesSync(user, 100, 100);
+      writeFileSync(task, side === 'task' ? oversized : fresh);
+      const run = f.runner.run;
+      const reads: number[] = [];
+      f.runner.run = async (opts) => {
+        if (opts.mounts?.length === 2 && side === 'replacement') writeFileSync(task, oversized);
+        const result = await run(opts);
+        if (opts.mounts?.[0]?.target === '/vol' && opts.cmd[2]?.includes('"/vol/' + file + '"'))
+          reads.push(Buffer.byteLength(result.stdout));
+        return result;
+      };
+      const outcome = { retry: false };
+      const copied = await syncProviderAuthBack(
+        f.taskId,
+        provider,
+        f.db,
+        f.runner,
+        30000,
+        outcome,
+        true,
+        { maxAuthBytes },
+      );
+      expect(copied, side).toBe(side === 'exact');
+      expect(readFileSync(user, 'utf8') === (copied ? fresh : original)).toBe(true);
+      expect(f.events).toEqual(side === 'task' || side === 'user' ? [] : ['copy']);
+      if (side === 'user' || side === 'task') expect(reads.at(-1)).toBe(maxAuthBytes + 1);
+      expect(outcome.retry).toBe(side === 'user');
+      if (!copied)
+        expect(logs.warn).toHaveBeenCalledWith(
+          expect.objectContaining({ taskVol, reason: 'credential_size_limit' }),
+          expect.any(String),
+        );
+      expect(JSON.stringify(logs.warn.mock.calls).includes(secret)).toBe(false);
+    }
+  },
+);
+
 it.each([
   ['gemini', 1, 'oauth_creds.json'],
   ['grok', 0, 'auth.json'],

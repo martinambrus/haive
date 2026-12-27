@@ -37,7 +37,7 @@ const docker = vi.hoisted(() => {
       if (opts) commands.push({ cmd: opts.cmd, env: opts.env });
       if (opts?.cmd.includes('--version')) return { ...done, stdout: 'codex-cli 0.180.0' };
       if (opts?.cmd.includes('exec')) return { ...answer, durationMs: 1, timedOut: false };
-      const reads = opts?.cmd[2]?.includes('cat "/vol/') && holders.has(opts.mounts![0]!.source);
+      const reads = opts?.cmd[2]?.includes('"/vol/') && holders.has(opts.mounts![0]!.source);
       const stdout = reads ? '{}' : '';
       return { exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false };
     },

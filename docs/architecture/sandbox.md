@@ -472,7 +472,11 @@ timeout throws, so sync retains the task copy even when Docker recovers before t
 Other volume-existence callers keep their best-effort inspect/false contract.
 Credential reads and mtime reads distinguish a missing file from a failed or timed-out helper:
 transient failures (including Docker exit 125, spawn errors and timeout) retain the copy for a
-later cleanup attempt/boot. Before `cat`, the read helper checks file type: a directory, FIFO or
+later cleanup attempt/boot. Gemini and Grok credential reads use the same 256 KiB limit as Codex.
+Task preparation refuses oversized source credentials, and Grok checks the copy before retirement.
+Sync checks both files and rechecks the replacement before rename. An oversized task credential
+permits cleanup, while an oversized permanent credential retains the copy. Warnings identify the
+volume without its contents. Before reading, the helper checks file type: a directory, FIFO or
 symlink (including a dangling link) returns the dedicated non-regular exit code, never credential
 bytes. Sync reports `non_regular_credential_file` once per copy in this worker process, naming
 the offending volume and path with `retained: false`; this is a structural refusal, so terminal

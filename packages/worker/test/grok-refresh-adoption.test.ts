@@ -32,6 +32,10 @@ vi.mock('@haive/database', async (original) => ({
 vi.mock('../src/sandbox/auth-volume-reaper.js', () => ({ listTaskAuthVolumes: listing.list }));
 vi.mock('../src/sandbox/sandbox-core-image.js', () => ({ ensureSandboxCoreImage: async () => {} }));
 
+vi.mock('../src/sandbox/codex-credentials.js', async (original) => ({
+  ...(await original<typeof import('../src/sandbox/codex-credentials.js')>()),
+  CODEX_AUTH_MAX_BYTES: 512,
+}));
 const roots: string[] = [];
 const held = new Set<string>();
 beforeEach(() => {
@@ -193,7 +197,7 @@ function fixture() {
           durationMs: 0,
           timedOut: probeTimeout,
         };
-      if (failFenceRead && script.includes('cat "/vol/.haive-grok-refresh"'))
+      if (failFenceRead && script.includes('"/vol/.haive-grok-refresh"'))
         return { exitCode: 1, stdout: '', stderr: '', durationMs: 0, timedOut: false };
       if (
         failFenceClear &&
@@ -799,6 +803,28 @@ it('a failed archive leaves no second volume, including on retry', async () => {
     expect(f.credential(f.taskVol) === f.initial).toBe(true);
   }
 });
+
+it.each(['source', 'copy'] as const)(
+  'T994.48 refuses an oversized Grok %s before login replacement',
+  async (side) => {
+    const f = fixture();
+    f.freshLogin();
+    const secret = randomBytes(16).toString('hex');
+    const volume = side === 'source' ? f.userVol : f.taskVol;
+    writeFileSync(join(f.dirs.get(volume)!, 'auth.json'), JSON.stringify({ secret }).padEnd(520));
+    const run = vi.spyOn(f.runner, 'run');
+    await expect(f.adopt()).rejects.toMatchObject({ code: 'cli_auth_probe_unknown' });
+    expect(f.removed).toEqual([]);
+    expect(run.mock.calls.some(([opts]) => opts.cmd[2]?.includes('cp -a'))).toBe(false);
+    if (side === 'source')
+      expect(Buffer.byteLength((await run.mock.results[0]!.value).stdout)).toBe(513);
+    expect(logs.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'credential_size_limit' }),
+      expect.any(String),
+    );
+    expect(JSON.stringify(logs.warn.mock.calls).includes(secret)).toBe(false);
+  },
+);
 
 const untracked = () =>
   logs.warn.mock.calls.filter(([fields]) => fields.reason === 'grok_refresh_untracked');

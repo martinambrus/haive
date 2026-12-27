@@ -1,3 +1,5 @@
+import { CODEX_AUTH_MAX_BYTES } from '../src/sandbox/codex-credentials.js';
+import { withholdsLogin } from '../src/sandbox/login-destinations.js';
 import { withGeminiSettingsLock } from '../src/sandbox/gemini-settings.js';
 import {
   cliAuthTaskVolumeName,
@@ -689,6 +691,29 @@ describe('gemini task auth volumes', () => {
         else expect('privateCopy' in mount, name).toBe(false);
       }
     }
+  });
+
+  it('T994.48 refuses an oversized Gemini source before populating the task copy', async () => {
+    const runner = makeRunner({ preExistingVolumes: ['haive_cli_auth_abc_gemini_1'] });
+    const run = runner.run.bind(runner);
+    runner.run = async (opts) => {
+      const script = opts.cmd[2]!;
+      if (script.includes("md5sum '/src/oauth_creds.json'")) {
+        const guard = script.indexOf(String(CODEX_AUTH_MAX_BYTES));
+        expect(guard).toBeGreaterThanOrEqual(0);
+        expect(guard).toBeLessThan(script.indexOf('md5sum'));
+        expect(guard).toBeLessThan(script.indexOf('cp -a'));
+        return { exitCode: 91, stdout: '', stderr: '', durationMs: 1, timedOut: false };
+      }
+      return run(opts);
+    };
+    await expect(
+      ensureTaskAuthVolumes(ctx('abc', 'gemini'), 'task-g', runner),
+    ).rejects.toMatchObject({ code: 'cli_auth_probe_unknown' });
+    expect(logged.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'credential_size_limit', provider: 'gemini' }),
+      expect.any(String),
+    );
   });
 
   it('are labelled when created', async () => {
@@ -1977,10 +2002,22 @@ describe('a task copy and the addresses its login was made for', () => {
   const holdingLogin = (runner: MockRunner, volume: string) => {
     const run = runner.run.bind(runner);
     runner.run = async (opts) =>
-      opts.cmd[2]?.includes('cat "/vol/auth.json"') && opts.mounts?.[0]?.source === volume
+      opts.cmd[2]?.includes('"/vol/auth.json"') && opts.mounts?.[0]?.source === volume
         ? { exitCode: 0, stdout: '{}', stderr: '', durationMs: 1, timedOut: false }
         : run(opts);
   };
+
+  it('T994.48 bounds the Grok API-key destination check', async () => {
+    const runner = makeRunner({ preExistingVolumes: ['login'] });
+    await withholdsLogin(
+      { name: 'grok', authMode: 'api_key' },
+      ['https://custom.invalid'],
+      'login',
+      0,
+      runner,
+    );
+    expect(runner.runCalls[0]?.cmd[2]).toContain('head -c ' + (CODEX_AUTH_MAX_BYTES + 1));
+  });
 
   it('gives an api_key row connecting elsewhere an empty copy, not a login made for the vendor', async () => {
     const { runner, stored } = labelledRunner({ [keyVol]: vendor });

@@ -1,6 +1,7 @@
 import type { Database } from '@haive/database';
 import {
   getCliProviderMetadata,
+  logger,
   loginDestinations,
   providerKeyDestinations,
   resolveCliAuthUserVolumeName,
@@ -10,9 +11,16 @@ import {
 } from '@haive/shared';
 import { providerPlainEnv, resolveProviderSecrets } from '../secrets/provider-secrets.js';
 import { CLI_CREDENTIAL_FILES } from '../usage-window/credential-files.js';
-import { NonRegularVolumeFileError, readVolumeFile } from '../usage-window/token-source.js';
+import {
+  NonRegularVolumeFileError,
+  VolumeFileLimitError,
+  readVolumeFile,
+} from '../usage-window/token-source.js';
+import { CODEX_AUTH_MAX_BYTES } from './codex-credentials.js';
 import { defaultDockerRunner, type DockerRunner, type DockerVolumeMount } from './docker-runner.js';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
+
+const log = logger.child({ module: 'login-destinations' });
 
 /** CLIs whose subscription login is a file in their auth volume; the claude family's is a secret. */
 const VOLUME_LOGIN_CLIS: ReadonlySet<string> = new Set(['codex', 'amp', 'antigravity', 'grok']);
@@ -149,8 +157,20 @@ export async function withholdsLogin(
   if (!file) return true;
   if (file.authPathIdx !== pathIndex) return false;
   try {
-    return (await readVolumeFile(volume, file.relPath, runner, { throwOnFailure: true })) !== null;
+    return (
+      (await readVolumeFile(volume, file.relPath, runner, {
+        throwOnFailure: true,
+        maxBytes: CODEX_AUTH_MAX_BYTES,
+      })) !== null
+    );
   } catch (err) {
+    if (err instanceof VolumeFileLimitError) {
+      log.warn(
+        { provider: row.name, volume, reason: 'credential_size_limit' },
+        'Withholding a login volume with an oversized credential',
+      );
+      return true;
+    }
     if (err instanceof NonRegularVolumeFileError) return true;
     throw err;
   }
