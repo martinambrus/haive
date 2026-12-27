@@ -552,11 +552,16 @@ describe('Retry with a different cleanup action after a landed merge', () => {
 it.each(['keep', 'create_pr', 'remove_only', 'merge_remove'])(
   'refuses %s before any merge and retries after recovery',
   async (action) => {
-    const skipped = { merged: false, skipReason: 'off base branch' };
-    const { advance, fake, rowId, receipt } = cleanupStepFixture(
+    const skipped = { merged: false, skipReason: 'no base branch' };
+    const { advance, fake, rowId, receipt, detected } = cleanupStepFixture(
       action,
       action === 'merge_remove' ? skipped : false,
     );
+    // A skipped merge remains skipped only while detection still finds no target.
+    if (action === 'merge_remove')
+      fake.patch(schema.taskSteps, rowId, {
+        detectOutput: { ...detected, baseBranch: null, parentBranch: null },
+      });
     receipt(false);
     if (action === 'remove_only')
       vi.mocked(readUncommittedChanges).mockResolvedValue({ count: 1, paths: ['edit'] });

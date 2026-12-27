@@ -754,6 +754,47 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('uses the new choices when an unrelated commit moved the recorded base', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const values = { action: 'merge_remove', squashMerge: false };
+      await run(det(wt), values);
+      const pending = h.stateWrites.find((s) => s.phase === 'pending' && s.preMergeBaseSha)!;
+      await git(parent, ['reset', '--hard', pending.preMergeBaseSha!]);
+      await git(parent, ['commit', '--allow-empty', '-m', 'another task']);
+      const before = await revOf(parent);
+      await h.db.update().set({ mergeResolveState: pending }).where(null);
+      expect((await run(det(wt), { ...values, squashMerge: true })).resolved).toBe(true);
+      expect(h.getState()).toMatchObject({
+        baseShaBefore: before,
+        squashAfterMerge: true,
+        squashCommitSha: await revOf(parent),
+      });
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the recorded choices and explains a missing base checkout', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      await git(parent, ['switch', '-c', 'develop']);
+      const detected = det(wt, { parentBranch: 'develop' });
+      const values = { action: 'merge_remove', squashMerge: false };
+      await run(detected, values);
+      const pending = h.stateWrites.find((s) => s.phase === 'pending' && s.preMergeBaseSha)!;
+      await h.db.update().set({ mergeResolveState: pending }).where(null);
+      await expect(run(detected, { ...values, squashMerge: true })).rejects.toThrow(
+        /cannot.*base.*checkout/i,
+      );
+      expect(h.getState()).toEqual(pending);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('pushes the squash requested after a pre-merge refusal', async () => {
     const { parent, wt } = await setupWorktree();
     try {

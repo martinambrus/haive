@@ -1,5 +1,6 @@
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { featureLanded } from './merge-landing.js';
 import { recordLandedMerge } from './landed-merge.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
 import path from 'node:path';
@@ -1445,15 +1446,13 @@ async function resolveMergePhaseInMove(
   const refresh =
     state &&
     state.mode !== 'integration' &&
-    !state.merged &&
-    state.mergeStage !== 'base-sync' &&
     current.detectOutput != null &&
-    (state.phase === 'pending'
-      ? !state.preMergeBaseSha || (await withoutUnmergedTip(state))
-      : spec.squashable &&
-        (state.phase === 'resolving' || state.phase === 'awaiting-guidance') &&
+    (state.phase === 'pending' ||
+      (state.phase === 'done' && state.skipReason) ||
+      (spec.squashable &&
         state.baseShaBefore &&
-        (await revParse(state.mergeDir, 'HEAD')) === state.baseShaBefore);
+        (state.phase === 'resolving' || state.phase === 'awaiting-guidance'))) &&
+    !(await featureLanded(state));
   if (!state || refresh) {
     const previous = state;
     const det = (current.detectOutput ?? {}) as {
@@ -1553,7 +1552,7 @@ async function resolveMergePhaseInMove(
     }
     // A halt normally released the old directory, but an interrupted pass can still
     // own it. Never strand that claim or forget an open merge when detect moves us.
-    if (previous && (!sameTarget || state.phase === 'done')) {
+    if (previous && previous.phase !== 'done' && (!sameTarget || state.phase === 'done')) {
       const mergeDir = previous.mergeDir;
       const claim = await db.query.mergeDirClaims.findFirst({
         where: eq(schema.mergeDirClaims.mergeDir, mergeDir),
