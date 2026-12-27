@@ -1503,6 +1503,18 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
   let diagnostics: CliMcpMergeDiagnostics;
   const merge = (runner: DockerRunner): Promise<boolean> =>
     mergeCliMcpIntoTaskVolume(TASK, 'grok', 'img:tag', [RAG, CUSTOM], runner, diagnostics);
+  // The bound is injectable; the production value is pinned by 'caps the managed marker at 256 KiB'.
+  const SMALL_LIMIT = 64;
+  const mergeSmall = (runner: DockerRunner): Promise<boolean> =>
+    mergeCliMcpIntoTaskVolume(
+      TASK,
+      'grok',
+      'img:tag',
+      [RAG, CUSTOM],
+      runner,
+      diagnostics,
+      SMALL_LIMIT,
+    );
 
   beforeEach(() => {
     clearTaskAuthPreparationState(TASK);
@@ -1573,19 +1585,25 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
   });
 
   it('ignores a Grok marker one byte over the limit on the busybox fallback', async () => {
-    writeFileSync(marker(), 'private\n'.padEnd(256 * 1024 + 1, '\n'));
+    writeFileSync(marker(), 'private\n'.padEnd(SMALL_LIMIT + 1, '\n'));
     busyboxDd();
-    expect(await merge(shellRunner())).toBe(true);
+    expect(await mergeSmall(shellRunner())).toBe(true);
     expect(results[0]!.stderr).toContain('haive-mcp: marker_size_limit');
     expect(logged('grok.log')).not.toContain('mcp remove private');
   });
 
-  it('ignores a Grok marker one byte over the default 256 KiB limit', async () => {
-    writeFileSync(marker(), 'private\n'.padEnd(256 * 1024 + 1, '\n'));
-    expect(await merge(shellRunner())).toBe(true);
+  it('ignores a Grok marker one byte over the limit', async () => {
+    writeFileSync(marker(), 'private\n'.padEnd(SMALL_LIMIT + 1, '\n'));
+    expect(await mergeSmall(shellRunner())).toBe(true);
     expect(results[0]!.stderr).toContain('haive-mcp: marker_size_limit');
     expect(logged('grok.log')).not.toContain('mcp remove private');
     expect(readFileSync(marker(), 'utf8')).toBe('haive-rag\nhaive-custom\n');
+  });
+
+  it('still reads a Grok marker exactly at the limit', async () => {
+    writeFileSync(marker(), 'retired\n'.padEnd(SMALL_LIMIT, '\n'));
+    expect(await mergeSmall(shellRunner())).toBe(true);
+    expect(logged('grok.log')).toContain('mcp remove retired');
   });
 
   it('moves a Grok marker directory aside intact and publishes the new marker', async () => {

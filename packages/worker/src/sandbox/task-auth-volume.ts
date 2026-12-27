@@ -2026,6 +2026,7 @@ export async function mergeCliMcpIntoTaskVolume(
   servers: McpServerSpec[],
   runner: DockerRunner = defaultDockerRunner,
   diagnostics?: CliMcpMergeDiagnostics,
+  maxMarkerBytes: number = MCP_MARKER_READ_LIMIT,
 ): Promise<boolean> {
   // The surface is the same for siblings of one fan-out. Include it in the key
   // so only byte-equivalent preparations coalesce or skip; a genuinely different
@@ -2037,7 +2038,15 @@ export async function mergeCliMcpIntoTaskVolume(
     cliMcpMergeRuns,
     scope,
     surfaceKey,
-    () => mergeCliMcpIntoTaskVolumeUnlocked(taskId, providerName, image, servers, runner),
+    () =>
+      mergeCliMcpIntoTaskVolumeUnlocked(
+        taskId,
+        providerName,
+        image,
+        servers,
+        runner,
+        maxMarkerBytes,
+      ),
     success,
     (result) => result.applied,
   );
@@ -2051,6 +2060,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
   image: string | null,
   servers: McpServerSpec[],
   runner: DockerRunner,
+  maxMarkerBytes: number,
 ): Promise<CliMcpMergeResult> {
   if (providerName === 'codex')
     throw new Error('Codex MCP must be delivered in its private run home');
@@ -2106,12 +2116,12 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     // nofollow, nonblock and status=none are GNU dd flags that busybox dd refuses. Without them,
     // head reads the file the tests above found regular, as the earlier builtin read did.
     '  if dd if=/dev/null iflag=nofollow,nonblock,count_bytes count=0 status=none 2>/dev/null; then',
-    `    ${asSandboxUser('dd')} if=${quotedMarker} iflag=nofollow,nonblock,count_bytes count=${MCP_MARKER_READ_LIMIT + 1} status=none > "$previous" || exit 2`,
+    `    ${asSandboxUser('dd')} if=${quotedMarker} iflag=nofollow,nonblock,count_bytes count=${maxMarkerBytes + 1} status=none > "$previous" || exit 2`,
     '  else',
-    `    ${asSandboxUser('head')} -c ${MCP_MARKER_READ_LIMIT + 1} -- ${quotedMarker} > "$previous" || exit 2`,
+    `    ${asSandboxUser('head')} -c ${maxMarkerBytes + 1} -- ${quotedMarker} > "$previous" || exit 2`,
     '  fi',
     '  size=$(wc -c < "$previous") || exit 2',
-    `  if [ "$size" -gt ${MCP_MARKER_READ_LIMIT} ]; then`,
+    `  if [ "$size" -gt ${maxMarkerBytes} ]; then`,
     '    echo "haive-mcp: marker_size_limit" >&2',
     '  else',
     '    while IFS= read -r name || [ -n "$name" ]; do',
