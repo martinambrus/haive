@@ -3,14 +3,14 @@ import { lstatNoFollow, type EntryInfo } from '@haive/shared/fs-safe';
 import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import { SANDBOX_WORKDIR, type SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
 import { WORKER_REPO_STORAGE_ROOT } from '../../repo/worktree-git-boundary.js';
-import { splitRepoSubpath } from '../../repo/worktree-paths.js';
+import { splitRepoSubpath, splitWorktreePath } from '../../repo/worktree-paths.js';
 
 /**
- * Read-only empty-file mask over a linked worktree's `.git` gitfile inside the
+ * Read-only file mask over a linked worktree's `.git` gitfile inside the
  * cli-exec sandbox.
  *
  * The task-aware dispatcher pairs this mask with the shared worktree git-boundary
- * prompt: it explains that the zero-byte `.git` entry is an intentional containment
+ * prompt: it explains that the masked `.git` entry is an intentional containment
  * sentinel, forbids repairing it, and says the host stages and commits. Both use the
  * same invocation-target predicate, so a prompt cannot claim this boundary for the
  * repo root and a masked worktree cannot omit it.
@@ -23,7 +23,7 @@ import { splitRepoSubpath } from '../../repo/worktree-paths.js';
  *
  * The read-only bind makes the invariant real rather than incidental: the rewrite
  * fails (read-only mount), the file cannot be unlinked to replace it (mount is
- * busy), and git reports `fatal: invalid gitfile format` — it does not fall back to
+ * busy), and git refuses discovery — it does not fall back to
  * discovering the parent repo. The host's real gitfile is never touched; the mount
  * exists only in the container. The runtime runners (app-runner, DDEV), the browser IDE and the
  * task terminal get the same boundary for the tree they mount (`sandbox/runner-mounts.ts`).
@@ -117,5 +117,71 @@ export async function repoGitDataBoundary(
       },
     ],
     masks: [],
+  };
+}
+
+export type InvocationGitBoundary = {
+  kind: Awaited<
+    ReturnType<typeof import('./resolvers.js').resolveInvocationRepoMount>
+  >['workspaceKind'];
+  gitData: GitDataBoundary;
+};
+
+const GROK_GITDIR = '/haive/grok-policy/gitdir';
+
+export function overlapsMount(a: string, b: string): boolean {
+  const left = posix.resolve(a);
+  const right = posix.resolve(b);
+  return (
+    left === right ||
+    left.startsWith(right + '/') ||
+    right.startsWith(left + '/') ||
+    left === '/' ||
+    right === '/'
+  );
+}
+
+/** Grok discovers hooks through a gitfile naming an existing directory. Git refuses
+ * the empty target even from a child, so no host metadata needs to enter the sandbox. */
+export async function grokWorktreeMarker(
+  repo: DockerVolumeMount,
+  boundary: InvocationGitBoundary,
+  files: readonly SandboxExtraFile[],
+  mounts: readonly DockerVolumeMount[],
+) {
+  const mask = boundary.gitData.masks[0];
+  if (
+    boundary.kind !== 'worktree' ||
+    !repo.subpath ||
+    repo.readOnly ||
+    !mask ||
+    mask.containerPath !== posix.join(repo.target, '.git') ||
+    !files.includes(mask)
+  )
+    return null;
+  const tree = splitWorktreePath(repo.subpath);
+  if (!tree || tree.anchor.split('/').length !== 2 || repo.subpath !== tree.anchor + '/' + tree.rel)
+    return null;
+  // Discovery is optional. If the gitfile cannot be proved regular, retain the
+  // original read-only mask, including on an unprotected plugin install.
+  const gitfile = await lookupInRepoMount(repo.subpath, '.git').catch(() => null);
+  if (gitfile?.entry?.kind !== 'file') return null;
+  // Only the known Git mask can be replaced. A competing claim must survive composition.
+  const conflicts = (target: string) =>
+    overlapsMount(target, mask.containerPath) || overlapsMount(target, GROK_GITDIR);
+  if (
+    overlapsMount(repo.target, GROK_GITDIR) ||
+    files.some((f) => f !== mask && conflicts(f.containerPath)) ||
+    mounts.some((m) => m !== repo && conflicts(m.target))
+  )
+    return null;
+  return {
+    replaced: mask,
+    files: [{ containerPath: mask.containerPath, content: `gitdir: ${GROK_GITDIR}\n` }],
+    mounts: [{ source: '', target: GROK_GITDIR, tmpfs: true, readOnly: true }],
+  } satisfies {
+    replaced: SandboxExtraFile;
+    files: SandboxExtraFile[];
+    mounts: DockerVolumeMount[];
   };
 }

@@ -11,6 +11,7 @@ import { runSequentialSubAgent, type SubAgentRunResult } from '../../cli-executo
 import { unobservedToolUsage } from '../../cli-executor/tool-usage.js';
 import { assembleNativePrompt } from '../../sub-agent-emulator/native-mode.js';
 import { type CliExecDeps, type ExecutionOutcome } from './_shared.js';
+import type { InvocationGitBoundary } from './gitfile-mask.js';
 import { createSandboxSpawner, executeCliSpec } from './exec-core.js';
 import { buildOutputTruncationMessage, isOutputTruncationMessage } from './failure-class.js';
 import { createStreamJsonCollector } from './stream.js';
@@ -40,7 +41,7 @@ export async function executeSubAgentNative(
    *  disagree about whether git is usable here. */
   hasWorktree: boolean,
   hasRepo: boolean,
-  workspaceKind?: 'snapshot' | 'scratch' | 'repository' | 'worktree' | 'none',
+  gitBoundary?: InvocationGitBoundary,
 ): Promise<ExecutionOutcome> {
   if (!payload.cliProviderId) {
     throw new Error('subagent_native requires cliProviderId');
@@ -85,6 +86,7 @@ export async function executeSubAgentNative(
     payload.invocationId,
   );
   authMounts.push(...gitDataMounts);
+  const workspaceKind = gitBoundary?.kind;
   const mcp = await resolveMcpExtraFiles(
     db,
     payload.taskId,
@@ -126,7 +128,7 @@ export async function executeSubAgentNative(
     false,
     appReach,
     undefined,
-    { geminiServers: mcp.geminiServers },
+    { geminiServers: mcp.geminiServers, gitBoundary },
   );
 }
 
@@ -145,7 +147,7 @@ export async function executeSubAgentSequential(
    *  disagree about whether git is usable here. */
   hasWorktree: boolean,
   hasRepo: boolean,
-  workspaceKind?: 'snapshot' | 'scratch' | 'repository' | 'worktree' | 'none',
+  gitBoundary?: InvocationGitBoundary,
 ): Promise<ExecutionOutcome> {
   if (!payload.cliProviderId) {
     throw new Error('subagent_sequential requires cliProviderId');
@@ -175,6 +177,7 @@ export async function executeSubAgentSequential(
     payload.invocationId,
   );
   authMounts.push(...gitDataMounts);
+  const workspaceKind = gitBoundary?.kind;
   const mcp = await resolveMcpExtraFiles(
     db,
     payload.taskId,
@@ -210,6 +213,7 @@ export async function executeSubAgentSequential(
     undefined,
     undefined,
     mcp.geminiServers,
+    gitBoundary,
   );
   const result: SubAgentRunResult = await withCodexSequence(
     authMounts,

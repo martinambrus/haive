@@ -67,7 +67,10 @@ vi.mock('../../../queues/cli-exec/secret-mask.js', async (importOriginal) => ({
 }));
 vi.mock('../../../queues/cli-exec/gitfile-mask.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../queues/cli-exec/gitfile-mask.js')>()),
-  repoGitDataBoundary: async () => ({ mounts: [], masks: [] }),
+  repoGitDataBoundary: async (_mount: unknown, { hasWorktree }: { hasWorktree: boolean }) => ({
+    mounts: [],
+    masks: hasWorktree ? [{ containerPath: '/haive/workdir/.git', content: '' }] : [],
+  }),
 }));
 vi.mock('../../../queues/cli-exec/haive-data-boundary.js', () => ({
   haiveDataBoundary: (...args: unknown[]) => haiveDataBoundary(...args),
@@ -254,6 +257,24 @@ describe('01b-install-plugins: local PHP LSP', () => {
   const apply = (detected: Parameters<typeof installPluginsStep.apply>[1]['detected']) =>
     installPluginsStep.apply(c, { detected, formValues: {}, iteration: 0, previousIterations: [] });
   const commands = () => runInSandbox.mock.calls.map(([spec]) => spec.args);
+
+  it('uses the isolated Git marker on every unprotected Grok plugin command', async () => {
+    await writeFile(join(workspace, '.git'), 'gitdir: /host/metadata');
+    await apply(await installPluginsStep.detect!(c));
+    expect(runInSandbox).toHaveBeenCalledTimes(4);
+    for (const [spec, options] of runInSandbox.mock.calls) {
+      expect(spec.extraFiles).toContainEqual({
+        containerPath: '/haive/workdir/.git',
+        content: 'gitdir: /haive/grok-policy/gitdir\n',
+      });
+      expect(options.extraMounts).toContainEqual({
+        source: '',
+        target: '/haive/grok-policy/gitdir',
+        readOnly: true,
+        tmpfs: true,
+      });
+    }
+  });
 
   it('installs the generated tree with --trust', async () => {
     const out = await apply(await installPluginsStep.detect!(c));

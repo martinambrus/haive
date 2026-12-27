@@ -25,9 +25,11 @@ vi.hoisted(() => {
 });
 
 describe('withWorktreeGitBoundary', () => {
-  it('explains the zero-byte sentinel and the host-side git contract', () => {
+  it('explains both gitfile forms and the host-side git contract', () => {
     const prompt = withWorktreeGitBoundary('Implement the issue.', true);
-    expect(prompt).toContain('zero-byte, read-only file');
+    expect(prompt).toContain('read-only pointer to an empty directory');
+    expect(prompt).toContain('zero-byte');
+    expect(prompt).toContain('do not run git commands');
     expect(prompt).toContain('containment boundary');
     expect(prompt).toContain('not repository corruption or a workspace permission problem');
     expect(prompt).toContain('chmod, chown, repair, or work around `.git`');
@@ -46,6 +48,17 @@ describe('withWorktreeGitBoundary', () => {
   it('adds no second copy to a prompt whose block sits behind one applied after it', () => {
     const stored = `${DDEV_GENERATED_BOUNDARY_PROMPT}\n\n${withWorktreeGitBoundary('Review this.', true)}`;
     expect(withWorktreeGitBoundary(stored, true)).toBe(stored);
+  });
+
+  it('updates a stored worktree boundary in place and preserves quoted copies', () => {
+    const old = WORKTREE_GIT_BOUNDARY_PROMPT.replace(
+      'read-only zero-byte file or a read-only pointer to an empty directory',
+      'zero-byte, read-only file',
+    );
+    const stored = [DDEV_GENERATED_BOUNDARY_PROMPT, old, 'Review this quotation', old];
+    expect(withWorktreeGitBoundary(stored.join('\n\n'), true)).toBe(
+      stored.with(1, WORKTREE_GIT_BOUNDARY_PROMPT).join('\n\n'),
+    );
   });
 
   it('still adds the block when its marker is quoted in the body', () => {

@@ -998,7 +998,7 @@ async function dispatchFixAgent(
 ): Promise<FixAgentDispatch> {
   // Keep this exact value paired between prompt planning and queue payload: an
   // empty override is the repo root (real `.git` directory), while a transient
-  // --base worktree receives the zero-byte gitfile boundary.
+  // --base worktree receives the read-only gitfile mask.
   const worktreeRel = path.relative(SANDBOX_WORKDIR, state.sandboxMergeDir);
   const augmented = await augmentPromptWithTerseness(
     spec.buildFixPrompt({

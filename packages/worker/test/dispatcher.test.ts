@@ -650,7 +650,7 @@ describe('resolveDispatch', () => {
     expect(plan.effectivePrompt).not.toContain('.claude/agents/spec-quality-reviewer.md');
   });
 
-  it('explains the zero-byte gitfile before serializing a masked-worktree prompt', () => {
+  it('explains both gitfile forms before serializing a masked-worktree prompt', () => {
     const provider = makeProvider({ id: 'prov-codex', name: 'codex' });
     const plan = resolveDispatch({
       providers: [provider],
@@ -659,7 +659,7 @@ describe('resolveDispatch', () => {
       invokeOpts: {},
     });
     expect(plan.effectivePrompt).toContain(WORKTREE_GIT_BOUNDARY_MARKER);
-    expect(plan.effectivePrompt).toContain('zero-byte, read-only file');
+    expect(plan.effectivePrompt).toContain('read-only pointer to an empty directory');
     expect(plan.effectivePrompt).toContain('not repository corruption');
     if (plan.invocation?.kind === 'cli') {
       expect(plan.invocation.spec.args.at(-1)).toBe(plan.effectivePrompt);

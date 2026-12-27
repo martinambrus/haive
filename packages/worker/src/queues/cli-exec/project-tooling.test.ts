@@ -233,3 +233,65 @@ it('still matches a Claude grant alongside a Grok grant', async () => {
     .where(eq(schema.repositories.id, repositoryId!));
   expect(await run()).toMatchObject({ env: { EXAMPLE: 'eligible' } });
 });
+
+it('deduplicates Grok admission events per family without losing revocation', async () => {
+  const { emitToolingPolicy } = await import('./project-tooling.js');
+  const payload: ToolingPolicyPayload = {
+    state: 'applied',
+    reason: 'matched',
+    family: 'grok',
+    cwdRel: '.',
+    contract: 'grok-hooks-v1',
+    fingerprint: randomBytes(32).toString('hex'),
+    invocationId: randomUUID(),
+    source: { treeRel: '' },
+  };
+  const emit = (changes: Partial<ToolingPolicyPayload>) =>
+    emitToolingPolicy(() => fake.db as never, taskId, { ...payload, ...changes });
+  await emit({});
+  await emit({ invocationId: randomUUID() });
+  await emit({ state: 'missing', reason: 'no_grant' });
+  expect(fake.rows(schema.taskEvents).map((e) => e.payload)).toEqual([
+    payload,
+    { ...payload, state: 'missing', reason: 'no_grant' },
+  ]);
+});
+
+it('binds a Grok projection to the current repository owner and the captured bytes', async () => {
+  const hooks = { SessionStart: [{ hooks: [{ type: 'command', command: 'echo approved' }] }] };
+  await mkdir(join(root, '.grok/hooks'), { recursive: true });
+  await writeFile(join(root, '.grok/hooks/run.json'), JSON.stringify({ hooks }));
+  const read = () =>
+    replayProjectTooling(() => fake.db as never, taskId, probe, 'grok', undefined, {
+      invocationId: null,
+    });
+  expect(await read()).toBeUndefined();
+  const { fingerprint, contract } = fake.rows(schema.taskEvents)[0]!
+    .payload as ToolingPolicyPayload;
+  const { userId, repositoryId } = probe.task!;
+  const grant = {
+    family: 'grok',
+    cwdRel: '.',
+    loaderContract: contract,
+    acceptedBy: userId,
+    acceptedAt: new Date().toISOString(),
+    fingerprint,
+  };
+  await fake.db
+    .update(schema.repositories)
+    .set({
+      projectToolingConsent: { version: 1, generation: randomUUID(), grants: [grant] },
+    })
+    .where(eq(schema.repositories.id, repositoryId!));
+  expect((await read())?.files).toEqual([{ path: '.grok/hooks/run.json', hooks }]);
+  expect(fake.rows(schema.taskEvents)).toHaveLength(1);
+  await fake.db
+    .update(schema.repositories)
+    .set({ userId: randomUUID() })
+    .where(eq(schema.repositories.id, repositoryId!));
+  expect(await read()).toBeUndefined();
+  expect(fake.rows(schema.taskEvents).at(-1)?.payload).toMatchObject({
+    state: 'missing',
+    reason: 'owner',
+  });
+});

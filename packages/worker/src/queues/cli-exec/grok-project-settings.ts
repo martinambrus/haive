@@ -4,6 +4,9 @@ import { configService, CONFIG_KEYS, RTK_SETTINGS_FILES } from '@haive/shared';
 import { isPathContainmentError, lstatNoFollow, readdirNoFollow } from '@haive/shared/fs-safe';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { TOOLING_LIMITS, type ToolingLimits } from '@haive/shared/project-tooling';
+import { emitToolingPolicy, replayProjectTooling } from './project-tooling.js';
+import type { GrokHookView } from './grok-hook-view.js';
+import { grokWorktreeMarker, overlapsMount, type InvocationGitBoundary } from './gitfile-mask.js';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
 import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
@@ -34,7 +37,7 @@ const SOURCES = [
 export class GrokProjectSettingsError extends Error {
   readonly code = 'GROK_PROJECT_SETTINGS_FAILED';
   constructor(
-    readonly kind: ProjectSettingsRefusal = 'lookup failure',
+    readonly kind: ProjectSettingsRefusal | 'hook view preparation failure' = 'lookup failure',
     cause?: unknown,
     policy?: ProjectSettingsPolicy,
   ) {
@@ -42,7 +45,10 @@ export class GrokProjectSettingsError extends Error {
       policy === 'benchmark-managed'
         ? `Grok benchmark project settings protection refused dispatch: ${kind}. ` +
             'The benchmark repository must be repaired before retrying.'
-        : `Grok project settings protection refused dispatch: ${kind}. ${projectSettingsRemedy(kind)}, ` +
+        : kind === 'hook view preparation failure'
+          ? `Grok project settings protection refused dispatch: ${kind}. ` +
+            'Ask an administrator to check free space and write permissions on the worker wrappers volume, then Retry.'
+          : `Grok project settings protection refused dispatch: ${kind}. ${projectSettingsRemedy(kind)}, ` +
             'or ask an administrator to disable "Grok project settings protection" ' +
             '(GROK_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
       cause === undefined ? undefined : { cause: safeErrorDetails(cause) },
@@ -62,6 +68,14 @@ export function isGrokFamilySpec(spec: CliCommandSpec): boolean {
   );
 }
 
+type GrokLaunch = {
+  /** Direct plugin installs and legacy specs only participate in masking. */
+  replay?: boolean;
+  boundary: InvocationGitBoundary;
+  files: SandboxExtraFile[];
+  mounts: DockerVolumeMount[];
+};
+
 export async function protectGrokProjectSettings(
   database: () => Database,
   taskId: string | null,
@@ -71,7 +85,13 @@ export async function protectGrokProjectSettings(
   invocationId: string | null = null,
   policy?: ProjectSettingsPolicy,
   overrides: Partial<Pick<ToolingLimits, 'cwdDepth' | 'entries' | 'hooks'>> = {},
-): Promise<{ files: SandboxExtraFile[]; mounts: DockerVolumeMount[] }> {
+  launch?: GrokLaunch,
+): Promise<{
+  files: SandboxExtraFile[];
+  mounts: DockerVolumeMount[];
+  replaced?: SandboxExtraFile;
+  view?: GrokHookView;
+}> {
   const mounts: DockerVolumeMount[] = [];
   if (!grokFamily || !repoMount) return { files: [], mounts };
   const refuse = (kind?: ProjectSettingsRefusal, cause?: unknown) =>
@@ -80,8 +100,12 @@ export async function protectGrokProjectSettings(
     if (
       policy !== 'benchmark-managed' &&
       !(await configService.getBoolean(CONFIG_KEYS.GROK_PROJECT_SETTINGS_PROTECTION, true))
-    )
-      return { files: [], mounts };
+    ) {
+      const marker =
+        launch &&
+        (await grokWorktreeMarker(repoMount, launch.boundary, launch.files, launch.mounts));
+      return marker ?? { files: [], mounts };
+    }
 
     const limits = { ...TOOLING_LIMITS, ...overrides };
     const probe = await probeProjectSettings(
@@ -132,12 +156,76 @@ export async function protectGrokProjectSettings(
       refuse,
       policy,
     );
+    const files = probe.files.map(({ containerPath }) => ({
+      containerPath,
+      content: containerPath.endsWith('.toml') ? '' : '{}\n',
+    }));
+    const baseline = { files, mounts };
+    if (
+      launch?.replay === undefined ||
+      !taskId ||
+      !probe.task?.repositoryId ||
+      probe.cwdRel !== '.' ||
+      !repoMount.subpath ||
+      repoMount.readOnly
+    )
+      return baseline;
+
+    const { userId, repositoryId } = probe.task;
+    const { anchor, rel } = probe.root;
+    if (repoMount.subpath !== posix.join(userId, repositoryId, rel)) return baseline;
+    const target = posix.join(cwd, '.grok/hooks');
+    const isHookMask = (file: SandboxExtraFile) => file.containerPath.startsWith(target + '/');
+    const hookMasks = files.filter(isHookMask);
+    // A competing file may be a secret mask. Never drop it to make a directory mount fit.
+    if (!hookMasks.length) return baseline;
+    const eligible =
+      policy !== 'benchmark-managed' &&
+      launch.replay &&
+      !launch.files.some((f) => overlapsMount(f.containerPath, target)) &&
+      !launch.mounts.some((m) => m !== repoMount && overlapsMount(m.target, target));
+
+    const { boundary } = launch;
+    const marker = eligible
+      ? await grokWorktreeMarker(repoMount, boundary, launch.files, launch.mounts)
+      : null;
+    const rootCheckout =
+      boundary.kind === 'repository' &&
+      rel === '' &&
+      boundary.gitData.mounts.some(
+        (m) => m.readOnly && m.target === posix.join(cwd, '.git') && launch.mounts.includes(m),
+      );
+
+    const projection = await replayProjectTooling(
+      database,
+      taskId,
+      { ...probe, files: hookMasks },
+      'grok',
+      undefined,
+      { invocationId, snapshot: !eligible || (!marker && !rootCheckout) },
+    );
+    if (!projection) return baseline;
     return {
-      mounts,
-      files: probe.files.map(({ containerPath }) => ({
-        containerPath,
-        content: containerPath.endsWith('.toml') ? '' : '{}\n',
-      })),
+      mounts: [...mounts, ...(marker?.mounts ?? [])],
+      files: [...files.filter((file) => !isHookMask(file)), ...(marker?.files ?? [])],
+      replaced: marker?.replaced,
+      view: {
+        anchor,
+        rel: posix.join(rel, '.grok/hooks'),
+        target,
+        record: (applied) =>
+          emitToolingPolicy(
+            database,
+            taskId,
+            applied
+              ? projection.payload
+              : { ...projection.payload, state: 'unavailable', reason: 'internal' },
+          ),
+        files: projection.files.map(({ path, hooks }) => ({
+          containerPath: posix.join(cwd, path),
+          content: JSON.stringify({ hooks }) + '\n',
+        })),
+      },
     };
   } catch (cause) {
     const error =
