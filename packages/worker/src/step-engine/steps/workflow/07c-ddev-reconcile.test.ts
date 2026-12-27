@@ -1529,8 +1529,8 @@ describe('07c-ddev-reconcile: the baseline a reconcile last applied', () => {
     it.each(['shouldRun', 'detect', 'apply'])(
       'removes a crashed rename override before %s hashes the inputs',
       async (phase) => {
-        const file = 'config.zz-haive-rename.yaml';
-        await writeFile(path.join(workspace, '.ddev', file), 'name: before\n');
+        for (const file of ['config.zz-haive-rename.yaml', 'config.zz-haive-rename.local.yaml'])
+          await writeFile(path.join(workspace, '.ddev', file), 'name: before\n');
         let files: string[] | undefined;
         m.hashDdevInputs.mockImplementationOnce(async () => {
           files = await readdir(path.join(workspace, '.ddev'));

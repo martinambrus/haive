@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   key: undefined as string | undefined,
   exec: vi.fn(),
   locked: vi.fn(),
+  remove: vi.fn(),
   stat: vi.fn(),
   list: vi.fn(),
   aptPin: false,
@@ -114,6 +115,7 @@ vi.mock('./runner-mounts.js', async (original) => ({
 }));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/fs-safe')>()),
+  removeNoFollow: h.remove,
   lstatNoFollow: h.stat,
   readTextNoFollow: async () =>
     h.aptPin ? 'RUN apt-get install foo=1.2\n' : 'ddev_version_constraint: v1.24.0\n',
@@ -208,6 +210,7 @@ beforeEach(() => {
   h.list
     .mockReset()
     .mockImplementation(async () => [{ name: h.aptPin ? 'Dockerfile' : h.snapshot }]);
+  h.remove.mockReset().mockResolvedValue(false);
   h.stat.mockReset().mockResolvedValue(null);
   h.exec.mockClear();
   h.locked.mockReset();
@@ -1220,7 +1223,7 @@ it('keeps an interrupted rename restore owed when a post-start hook created a ta
   expect(ran('--cleanup')).toBe(false);
 });
 
-const override = '.ddev/config.zz-haive-rename.yaml';
+const override = '.ddev/config.zz-haive-rename.local.yaml';
 const runnerCommands = () =>
   h.exec.mock.calls
     .filter(([, args]) => args[0] === 'exec')
@@ -1371,6 +1374,28 @@ it.each(['stopped', 'running'])(
     );
     expect(beforeProjectStart).toHaveBeenCalledBefore(onReady);
     expect(ran('ddev start')).toBe(false);
+  },
+);
+
+it.each([true, false])(
+  'clears both leftover overrides before probing a surviving runner (hook %s)',
+  async (hook) => {
+    h.direct = false;
+    h.project = 'stopped';
+    const beforeProjectStart = vi.fn(async () => false);
+    await ensureDdevStarted(task, subpath, hook ? { beforeProjectStart } : {});
+    const describe = h.exec.mock.calls.findIndex(([, args]) =>
+      args.at(-1)?.includes('ddev describe -j'),
+    );
+    expect(h.remove.mock.calls.map(([, file]) => file).sort()).toEqual([
+      override,
+      '.ddev/config.zz-haive-rename.yaml',
+    ]);
+    expect(h.remove.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      h.exec.mock.invocationCallOrder[describe]!,
+    );
+    if (hook) expect(h.remove).toHaveBeenCalledBefore(beforeProjectStart);
+    expect(ran('ddev start')).toBe(true);
   },
 );
 

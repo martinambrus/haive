@@ -28,7 +28,7 @@ import {
   describedProjectName,
   ddevRegisteredProjectName,
   ddevSafeRename,
-  DDEV_RENAME_OVERRIDE,
+  DDEV_RENAME_OVERRIDES,
   explicitlyOmitsDatabase,
   ddevFailureMessage,
 } from '../../../sandbox/ddev-runner.js';
@@ -125,7 +125,7 @@ function ddevConfigRef(workspace: string): { anchor: string; rel: string } {
 // before hashing or parsing, including on Retry when detect may be cached.
 async function clearRenameOverride(workspace: string): Promise<void> {
   const { anchor, prefix } = workspaceAnchor(workspace);
-  await removeNoFollow(anchor, prefix + DDEV_RENAME_OVERRIDE);
+  for (const file of DDEV_RENAME_OVERRIDES) await removeNoFollow(anchor, prefix + file);
 }
 
 /** A captured scalar as YAML reads it: one pair of quotes, or a trailing " # comment", removed. */

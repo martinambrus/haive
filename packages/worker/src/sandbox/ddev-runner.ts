@@ -2457,7 +2457,12 @@ export async function ddevSnapshotRestore(
   return ddevExec(handle, `snapshot restore ${name}`, { timeoutMs: 1_800_000 });
 }
 
-export const DDEV_RENAME_OVERRIDE = '.ddev/config.zz-haive-rename.yaml';
+const DDEV_RENAME_OVERRIDE = '.ddev/config.zz-haive-rename.local.yaml';
+// An earlier worker may have left the original, non-ignored filename behind.
+export const DDEV_RENAME_OVERRIDES = [
+  DDEV_RENAME_OVERRIDE,
+  '.ddev/config.zz-haive-rename.yaml',
+] as const;
 const DDEV_PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 // Like the URL probe, tolerate log lines around the describe record. A conflicting
@@ -3329,6 +3334,11 @@ async function ensureDdevStartedInner(
     );
     if (await findTaskRunner(existing.container, taskId))
       throw new RunnerProbeError(existing.container, new Error('Old DDEV runner remains'));
+  }
+  // The boot turn excludes a concurrent rename. Clear its leftovers before
+  // describe can mistake the old project's status for the current one's.
+  if (presence?.running || resume) {
+    for (const file of DDEV_RENAME_OVERRIDES) await removeNoFollow(anchor, joinRel(rel, file));
   }
   const recovery = await probeDdevRecovery(existing, repoSubpath);
   if (resume && recovery === 'cold-boot')
