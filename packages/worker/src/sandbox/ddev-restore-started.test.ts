@@ -26,6 +26,8 @@ const h = vi.hoisted(() => ({
   snapshotBusy: false,
   kept: undefined as Restore | undefined,
   atSnapshot: vi.fn(),
+  remove: vi.fn(),
+  afterInsert: vi.fn(),
   eventId: 'event',
   last: undefined as Restore | undefined,
   atDispatch: undefined as Restore | undefined,
@@ -40,6 +42,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
+  removeNoFollow: h.remove,
   readdirNoFollow: async () => h.files.map((name) => ({ name })),
   lstatNoFollow: async (_anchor: string, rel: string) => ({
     kind: 'file',
@@ -82,7 +85,10 @@ vi.mock('../db.js', () => ({
         if (row.payload.restored) h.atSettlement();
         h.eventId = row.id;
         h.last = row.payload;
-        if (row.payload.outcome === 'keep_live') h.kept = row.payload;
+        if (row.payload.outcome === 'keep_live') {
+          h.kept = row.payload;
+          h.afterInsert();
+        }
       },
     }),
   }),
@@ -119,6 +125,10 @@ beforeEach(() => {
   h.inspect.mockReset().mockResolvedValue({ ExecIDs: [] });
 
   h.kept = undefined;
+  h.remove.mockImplementation(async (_anchor: string, rel: string) => {
+    h.files = h.files.filter((file) => rel !== '.ddev/db_snapshots/' + file);
+    return true;
+  });
   h.absent = false;
   h.files = [];
   h.snapshotSize = 100;
@@ -718,10 +728,46 @@ it.each([
 it('refuses a zero-byte Keep snapshot on the host after the command succeeds', async () => {
   runner();
   h.last = { snapshot: 'saved', restored: false };
+  const previous = 'haive-access-task-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a-0-mysql_8.gz';
+  h.files = [previous];
   h.snapshotSize = 0;
   await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'snapshot_failed' });
   expect(h.atSnapshot).toHaveBeenCalledOnce();
   expect(h.eventId).toBe('event');
+  expect(h.files).toEqual([previous]);
+});
+
+it('removes the unpublished Keep slot when the runner disappears after saving', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.atSnapshot.mockImplementationOnce(() => {
+    h.absent = true;
+  });
+  await expect(choose('keep_live')).rejects.toMatchObject({ code: 'stale_restore' });
+  expect(h.eventId).toBe('event');
+  expect(h.files).toEqual([]);
+});
+
+it('preserves the Keep refusal when snapshot cleanup fails', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.atSnapshot.mockImplementationOnce(() => {
+    h.stopped = true;
+  });
+  h.remove.mockRejectedValueOnce(new Error('cleanup failed'));
+  await expect(choose('keep_live')).rejects.toMatchObject({ code: 'stale_restore' });
+  expect(h.remove).toHaveBeenCalledOnce();
+});
+
+it('retains the Keep slot if the commit acknowledgement is lost', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.afterInsert.mockImplementationOnce(() => {
+    throw new Error('lost acknowledgement');
+  });
+  await expect(choose('keep_live')).rejects.toThrow('lost acknowledgement');
+  expect(h.files).toEqual(['haive-access-' + h.kept?.durabilityKey + '-0-mysql_8.gz']);
+  expect(h.remove).not.toHaveBeenCalled();
 });
 
 it('reports busy when the Keep snapshot command itself exits 75', async () => {
@@ -764,6 +810,7 @@ it.each(['receipt', 'step'])('refuses a changed %s during the Keep snapshot', as
   await expect(choose('keep_live')).rejects.toMatchObject({ code: 'stale_restore' });
   expect(h.last.outcome).toBeUndefined();
   expect(h.atSnapshot).toHaveBeenCalledOnce();
+  expect(h.files).toEqual([]);
 });
 
 it('refuses Keep when the merged database configuration is unreadable', async () => {

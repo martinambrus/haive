@@ -87,6 +87,7 @@ import {
   openFileNoFollow,
   readTextNoFollow,
   readdirNoFollow,
+  removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import { splitRepoSubpath, splitUploadPath } from '../repo/worktree-paths.js';
@@ -2733,6 +2734,7 @@ export function resolveDdevRestore(
               'There are no live tables to keep. Choose Restore instead.',
             );
           const key = taskId + '-live-' + randomUUID();
+          let phase: 'snapshot' | 'verify' | 'commit' = 'snapshot';
           try {
             const result = await runAccessSnapshot(pinned, key, undefined, 0);
             if (result.exitCode === 75) throw ddevLifecycleBusyError();
@@ -2747,16 +2749,24 @@ export function resolveDdevRestore(
               selectLatestDurabilitySnapshot(key, entries) !== next
             )
               throw new Error('Cannot verify the live recovery snapshot');
+            phase = 'verify';
+            await verify();
+            phase = 'commit';
+            await keepLiveDatabase(db, choice, runner.id, tables, key);
           } catch (error) {
-            if (error instanceof DdevRestoreRefused) throw error;
+            // Exit 75 means the command never took the lock or wrote a file.
+            if (phase === 'snapshot' && error instanceof DdevRestoreRefused) throw error;
+            // RestoreChanged precedes the insert. A lost commit reply could mean
+            // this key is already published, so leave it intact on other DB errors.
+            if (phase !== 'commit' || error instanceof RestoreChanged)
+              await removeUnpublishedSnapshot(taskId, key, repoSubpath);
+            if (phase !== 'snapshot') throw error;
             log.warn({ taskId, err: error }, 'Live database snapshot failed');
             throw new DdevRestoreRefused(
               'snapshot_failed',
               'Could not save and verify the live database. The restore is still owed. Check DDEV and retry.',
             );
           }
-          await verify();
-          await keepLiveDatabase(db, choice, runner.id, tables, key);
           return 'keep_live' as const;
         }
         if (tables > 0)
@@ -3628,6 +3638,25 @@ async function cleanupAccessSnapshot(
     throw new Error(
       `Cannot remove superseded DDEV access snapshot ${name}: ${result.output.slice(-1500)}`,
     );
+  }
+}
+
+// A refused Keep may have lost its runner or its command output. Only this
+// attempt's fresh UUID identifies its provisional and promoted files.
+async function removeUnpublishedSnapshot(taskId: string, key: string, repoSubpath: string) {
+  try {
+    const { anchor, rel } = splitRepoSubpath(XDEBUG_REPO_STORAGE_ROOT, repoSubpath);
+    const dir = joinRel(rel, '.ddev/db_snapshots');
+    const entries = await readdirNoFollow(anchor, dir, {
+      maxEntries: DDEV_SNAPSHOT_ENTRY_LIMIT,
+      strict: true,
+    });
+    for (const { name } of entries ?? []) {
+      if (accessSnapshotName(key, name) || name.startsWith(`haive-access-pending-${key}-`))
+        await removeNoFollow(anchor, joinRel(dir, name), { recursive: true });
+    }
+  } catch (err) {
+    log.warn({ taskId, key, err }, 'Could not remove unpublished live database snapshot');
   }
 }
 
