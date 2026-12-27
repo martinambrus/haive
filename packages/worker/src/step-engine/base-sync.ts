@@ -154,7 +154,13 @@ export async function fetchOrigin(
 type BaseMoveTarget =
   | { kind: 'ref' }
   | { kind: 'checkout'; repositoryId: string | null }
-  | { kind: 'landing'; repositoryId: string; tip: string; verify: () => Promise<boolean> };
+  | {
+      kind: 'landing';
+      repositoryId: string;
+      tip: string;
+      verify: () => Promise<boolean>;
+      onRefusal: () => Promise<void>;
+    };
 
 type BaseMoveResult =
   | { kind: 'ff'; reason: null }
@@ -460,6 +466,8 @@ export async function fastForwardBase(
   let out: BaseMoveResult;
   try {
     out = await moveBase();
+    // Settle a refused landing before releasing the checkout's merge-dir claim.
+    if (landing && out.kind === 'git') await landing.onRefusal();
   } catch (err) {
     await releaseMergeDir(db, owner).catch(() => undefined);
     throw err;

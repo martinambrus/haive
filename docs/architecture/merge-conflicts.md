@@ -268,8 +268,10 @@ left. The following rules keep it that way, each MEASURED on git 2.43 and 2.54:
   even if the checkout is clean. A failed plan, 00a or refresh fast-forward can also leave HEAD
   unchanged after writing files. While still inside the move section, `recoverFailedMove`
   checks porcelain status including untracked files, Git operation markers, `index.lock` and the
-  original branch and commit, using the same checks as claim landing. A dirty checkout gets a
-  strict ownership hand-back over the two pinned commits, including paths the index missed.
+  original branch and commit, using the same checks as claim landing. After a failed move,
+  every non-held status, including clean, triggers a strict ownership hand-back over the two
+  pinned commits, including paths the index missed. Claim landing settles a Git refusal after
+  one successful hand-back and project file resync.
   No recovery resets the tree or removes a lock. An uncertain read, lock, open operation or
   failed hand-back refuses the move with a reason. This covers a killed Git child while the
   worker survives. Only claim landing journals its pins across worker death.

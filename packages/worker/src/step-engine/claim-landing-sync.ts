@@ -16,7 +16,7 @@ import {
 import { logger, safeErrorMessage } from '@haive/shared/logger';
 import { claimParkEnvelopeSchema, type ClaimReleaseEvidence } from '@haive/shared/task-claims';
 import { planCheckoutDatabase, withPlanCheckoutAccess } from '../repo/checkout-access-scope.js';
-import { checkoutMatches } from '../repo/checkout-head.js';
+import { checkoutMatches, type NamedCheckout } from '../repo/checkout-head.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
 import { gitRun } from '../repo/git-exec.js';
 import { OriginFetchBusyError, scrubSecret } from '../repo/git-push.js';
@@ -156,6 +156,7 @@ export async function syncClaimLanding(
         // Commit the recovery pins outside the move's transaction. Git can advance
         // HEAD even if that transaction loses its connection before returning.
         await recordMove(tip);
+        let settled = false;
         const result = await withProjectionMove(() =>
           fastForwardBase(ctx, base, {
             kind: 'landing',
@@ -174,15 +175,23 @@ export async function syncClaimLanding(
               assertCheckoutMutationOwner(owner);
               return true;
             },
+            // Git can write ignored files or recreate directories before refusing.
+            // Keep the pin if the checkout changed or recovery could not finish.
+            onRefusal: async () => {
+              const hold = await finishLandingRecovery(
+                ctx,
+                repositoryId,
+                { base, before: local, tip },
+                owner,
+                { ref, sha: local },
+              );
+              settled = !hold;
+            },
           }),
         );
-        // A nonzero exit can still leave files or the index partly written.
-        // Keep the journal unless the checkout is provably untouched.
-        if (
-          result.kind !== 'ff' &&
-          (result.kind !== 'git' ||
-            (await fastForwardStatus(ctx.repoPath, RECOVERY_HELD, { ref, sha: local })) === 'clean')
-        )
+        // Clear a settled refusal's pin only after the merge-dir claim is released: a pin left
+        // behind costs one more idempotent hand-back, a claim left behind holds other tasks out.
+        if ((result.kind !== 'ff' && result.kind !== 'git') || (result.kind === 'git' && settled))
           await recordMove(null);
         // A waiter's hold must not expose another task's identity or raw Git output.
         switch (result.kind) {
@@ -346,21 +355,23 @@ async function finishLandingRecovery(
   repositoryId: string,
   pending: { base: string; before: string; tip: string },
   owner: RootClaimHandle,
+  expected?: NamedCheckout,
 ): Promise<string | null> {
   const { repoPath } = ctx;
   const { base, before, tip } = pending;
-  const unchanged = (await revParse(repoPath, `refs/heads/${base}`)) === before;
-  if (unchanged) {
-    const status = await fastForwardStatus(repoPath, RECOVERY_HELD);
+  // A refusal must still match the original checkout after the status read.
+  // Only a later recovery can find that another writer has advanced the base.
+  const usePinnedTip =
+    expected !== undefined || (await revParse(repoPath, `refs/heads/${base}`)) === before;
+  if (usePinnedTip) {
+    // Even clean status misses ignored files and empty directories written before HEAD moved.
+    const status = await fastForwardStatus(repoPath, RECOVERY_HELD, expected);
     if (typeof status === 'object') return status.hold;
-    if (status === 'clean' && (await revParse(repoPath, 'HEAD')) === before) return null;
   }
   ctx.throwIfCancelled?.();
   assertCheckoutMutationOwner(owner);
-  // A later writer may have advanced the root again. Keep the existing
-  // before-to-worktree hand-back for that case.
   await withProjectionMove(() =>
-    finishBaseMove(ctx, repositoryId, before, new Map(), true, unchanged ? tip : undefined),
+    finishBaseMove(ctx, repositoryId, before, new Map(), true, usePinnedTip ? tip : undefined),
   );
   return null;
 }

@@ -39,7 +39,7 @@ it('clears an unmoved pin before a later writer advances the base', async () => 
   await git(f.repoPath, 'merge', '--ff-only', f.tip);
   await git(f.repoPath, 'commit', '--allow-empty', '-m', 'another writer');
   expect((await f.poll()).status).toBe('merging');
-  expect(handBack).not.toHaveBeenCalled();
+  expect(handBack.mock.calls).toEqual([[f.repoPath, f.base, true, f.tip]]);
   expect(f.fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -107,17 +107,21 @@ it('settles a pending hand-back before disabling claim parking', async () => {
   );
 });
 
-it.each(['clean', 'lock', 'unreadable', 'changed HEAD', 'untracked'])(
-  'clears a Git refusal pin immediately only with proof of an untouched checkout (%s)',
+it.each(['clean', 'lock', 'unreadable', 'changed HEAD', 'untracked', 'ignored'])(
+  'settles a Git refusal only when recovery is safe (%s)',
   async (mode) => {
     const f = await fixture();
+    const handBack = vi.spyOn(merge, 'handBackAfterMove');
     const run = gitExec.gitRun;
+    if (mode === 'ignored')
+      await writeFileNoFollow(f.repoPath, '.git/info/exclude', '/.haive/worktrees/\n/new-file\n');
     let refused = false;
     vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
       if (args[1].includes('--ff-only')) {
         refused = true;
         if (mode === 'lock') await writeFileNoFollow(f.repoPath, '.git/index.lock', 'pending');
-        if (mode === 'untracked') await writeFileNoFollow(f.repoPath, 'new-file', 'partial');
+        if (mode === 'untracked' || mode === 'ignored')
+          await writeFileNoFollow(f.repoPath, 'new-file', 'partial');
         if (mode === 'changed HEAD') await git(f.repoPath, 'switch', '-c', 'other');
         return { code: 1, stdout: '', stderr: 'refused' };
       }
@@ -130,7 +134,12 @@ it.each(['clean', 'lock', 'unreadable', 'changed HEAD', 'untracked'])(
       reason: expect.stringMatching(/Git refused/),
     });
     const park = await f.db.query.taskClaimParks.findFirst();
-    if (mode === 'clean') expect(park?.resumeState?.landingMove).toBeUndefined();
-    else expect(park?.resumeState).toMatchObject({ landingMove: { before: f.base, tip: f.tip } });
+    if (mode === 'lock' || mode === 'unreadable' || mode === 'changed HEAD') {
+      expect(handBack).not.toHaveBeenCalled();
+      expect(park?.resumeState).toMatchObject({ landingMove: { before: f.base, tip: f.tip } });
+    } else {
+      expect(handBack.mock.calls).toEqual([[f.repoPath, f.base, true, f.tip]]);
+      expect(park?.resumeState?.landingMove).toBeUndefined();
+    }
   },
 );
