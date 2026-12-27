@@ -11,7 +11,11 @@ const redisStore = {
   set: async (_key: string, _value: string): Promise<string | null> => 'OK',
   del: async () => 1,
 };
-vi.mock('../../redis.js', () => ({ getRedis: () => redisStore }));
+vi.mock('../../redis.js', async (importOriginal) => ({
+  RedisUnavailableError: (await importOriginal<typeof import('../../redis.js')>())
+    .RedisUnavailableError,
+  getRedis: () => redisStore,
+}));
 // One task holds a runtime runner, with an invocation of its own queued: the case the gate exists for.
 vi.mock('../../sandbox/runtime-admission.js', () => ({
   RuntimeListingError: class extends Error {},
@@ -166,6 +170,12 @@ describe('a defer the store refuses at the reserve gate', () => {
       expect(setStatus).toHaveBeenCalledWith({ statusMessage: expect.stringContaining('Docker') });
     });
 
+    it('holds the job when Redis refuses the hold read while the listing fails', async () => {
+      vi.spyOn(redisStore, 'get').mockRejectedValue(new ReplyError('NOAUTH'));
+      expect(await runFor(0)).toBeInstanceOf(DelayedError);
+      expect(moveToDelayed).toHaveBeenCalledTimes(1);
+    });
+
     it('lets the job run after a refused listing defer exhausts its retries', async () => {
       moveToDelayed.mockRejectedValue(loading());
       expect(await runFor(DEFER_RETRY_WINDOW_MS)).toBe('ran');
@@ -181,6 +191,15 @@ describe('a defer the store refuses at the reserve gate', () => {
     });
 
     it('holds the job instead of letting it past the reserve', async () => {
+      expect(await runFor(0)).toBeInstanceOf(DelayedError);
+      expect(moveToDelayed).toHaveBeenCalledTimes(1);
+    });
+
+    it('holds the job when the worker client cannot reach Redis', async () => {
+      const { RedisUnavailableError } = await import('../../redis.js');
+      vi.mocked(redisStore.get).mockRejectedValue(
+        new RedisUnavailableError(new Error('ECONNREFUSED')),
+      );
       expect(await runFor(0)).toBeInstanceOf(DelayedError);
       expect(moveToDelayed).toHaveBeenCalledTimes(1);
     });

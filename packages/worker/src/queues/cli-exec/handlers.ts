@@ -2232,8 +2232,8 @@ async function enforcePauseGate(
  *  invocations (started, not ended/superseded, with a handler of this worker on them); if at/over
  *  the admin MAX_PARALLEL_AGENTS_PER_TASK cap, move this job back to delayed so its slot frees
  *  for other tasks/users, then throw DelayedError so BullMQ treats it as deferred (not failed) and
- *  redelivers it later. The cap read fails closed on an unavailable config store (the job is
- *  deferred, since the cap cannot be checked); every other error, a missing worker token, or the
+ *  redelivers it later. The cap read fails closed on an unavailable config store or a Redis error
+ *  reply (the job is deferred, since the cap cannot be checked); every other error, a missing worker token, or the
  *  step_summary helper lets the job run rather than block, and so does a defer the store keeps
  *  refusing past `deferJob`'s window.
  *  ended_at is set on every terminal outcome, so a finished agent stops counting. A started row no
@@ -2267,8 +2267,8 @@ async function enforceTaskAgentCap(
       return;
     }
     log.warn(
-      { taskId: payload.taskId, invocationId: payload.invocationId },
-      'per-task agent cap unreadable (config store unavailable); deferring invocation',
+      { err, taskId: payload.taskId, invocationId: payload.invocationId },
+      'per-task agent cap unreadable; deferring invocation',
     );
     throw new DelayedError();
   }
