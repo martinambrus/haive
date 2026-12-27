@@ -21,7 +21,7 @@ import { execFile, spawn } from 'node:child_process';
 import { readFile, type FileHandle } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 import { createGunzip } from 'node:zlib';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
 import { safeErrorMessage } from '@haive/shared/logger';
 import {
@@ -1750,14 +1750,23 @@ const LOG_FAILURE = '@@HAIVE-DDEV-LOG-FAILED@@';
 const NO_DB = '@@HAIVE-DDEV-NO-DB@@';
 export const DDEV_LOG_EVIDENCE_CHARS = 8000;
 
-function containerLogBlocks(raw: string) {
-  return ('\n' + raw)
-    .split('\n' + LOG_BLOCK_SENTINEL)
+function processContainerLogs(raw: string, marker: string, maxChars: number, complete: boolean) {
+  const blocks = ('\n' + raw)
+    .split('\n' + marker)
     .slice(1)
     .map((block) => {
       const end = block.indexOf('\n');
-      return { name: block.slice(0, end).trim(), body: end < 0 ? '' : block.slice(end + 1).trim() };
+      return {
+        name: block.slice(0, end).trim(),
+        body: end < 0 ? '' : redactDdevOutput(block.slice(end + 1)).trim(),
+      };
     });
+  if (!blocks.length)
+    return { tail: redactDdevOutput(raw).trim().slice(-maxChars), complete: false };
+  return {
+    tail: renderContainerLogs(blocks, maxChars),
+    complete: complete && blocks.every((block) => !!block.body),
+  };
 }
 
 /**
@@ -1775,9 +1784,7 @@ function containerLogBlocks(raw: string) {
  * capture order, tails kept — the failing command is the last thing a container logs.
  */
 export function budgetContainerLogs(raw: string, maxChars: number): string {
-  const blocks = containerLogBlocks(raw);
-  if (!blocks.length) return raw.trim().slice(-maxChars);
-  return renderContainerLogs(blocks, maxChars);
+  return processContainerLogs(raw, LOG_BLOCK_SENTINEL, maxChars, true).tail;
 }
 
 function renderContainerLogs(captured: { name: string; body: string }[], maxChars: number) {
@@ -1826,6 +1833,8 @@ export async function ddevContainerLogEvidence(
   handle: DdevRunnerHandle,
   maxChars = DDEV_LOG_EVIDENCE_CHARS,
 ): Promise<{ tail: string; complete: boolean }> {
+  // A log line imitating a separator must not reset an open credential block.
+  const marker = LOG_BLOCK_SENTINEL + randomBytes(16).toString('hex') + ':';
   const script = `
 failed=0
 fail() {
@@ -1841,7 +1850,7 @@ for service in web db; do
     if [ "$service" = web ]; then fail missing web; else echo "${NO_DB}" >&2; fi
   fi
   for c in $names; do
-    printf '\\n%s%s\\n' '${LOG_BLOCK_SENTINEL}' "$c"
+    printf '\\n%s%s\\n' '${marker}' "$c"
     docker logs --tail ${CONTAINER_LOG_TAIL_LINES} "$c" 2>&1
     status=$?
     if [ "$status" -ne 0 ]; then fail read "$c" "$status"; fi
@@ -1867,12 +1876,7 @@ exit "$failed"`;
     if (error instanceof Error && 'stdout' in error && typeof error.stdout === 'string')
       stdout = error.stdout;
   }
-  const clean = redactDdevOutput(stdout);
-  const blocks = containerLogBlocks(clean);
-  if (!blocks.length) return { tail: clean.trim().slice(-maxChars), complete: false };
-  complete &&= blocks.every((block) => !!block.body);
-  const tail = renderContainerLogs(blocks, maxChars);
-  return { tail, complete };
+  return processContainerLogs(stdout, marker, maxChars, complete);
 }
 
 /** Boot diagnostics are best effort and keep their smaller diagnosis budget. */

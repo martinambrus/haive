@@ -586,6 +586,13 @@ describe('budgetContainerLogs', () => {
   const capture = (web: string, db: string) =>
     `${sentinel}ddev-x-web\n${web}\n${sentinel}ddev-x-db\n${db}\n`;
 
+  it('includes the markers in the budget and drops captures with only empty markers', () => {
+    const tail = budgetContainerLogs(capture('x'.repeat(65), 'db ok'), 64);
+    expect(tail).toHaveLength(64);
+    expect(tail).toMatch(/^=== ddev-x-web ===\nx+\n=== ddev-x-db ===\ndb ok$/);
+    expect(budgetContainerLogs(capture('', '  '), 64)).toBe('');
+  });
+
   it('keeps the web block even when db out-logs the whole budget', () => {
     const out = budgetContainerLogs(
       capture('chown: Operation not permitted', 'mysqld noise\n'.repeat(500)),

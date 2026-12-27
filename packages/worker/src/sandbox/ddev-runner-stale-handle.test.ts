@@ -651,6 +651,48 @@ describe('DDEV log evidence', () => {
   });
 });
 
+it('isolates container log redaction across an unfinished block', async () => {
+  const first = 'OPENSSH ' + 'PRIVATE KEY-----';
+  const second = 'RSA ' + 'PRIVATE KEY-----';
+  const body = randomBytes(48).toString('base64');
+  containerLogs({
+    WEB_LOG: 'booting\n-----BEGIN ' + first + '\n',
+    DB_LOG: [
+      'db started',
+      '-----BEGIN ' + second,
+      '-----END ' + first,
+      body,
+      '-----END ' + second,
+      'done',
+    ].join('\n'),
+  });
+  const result = await ddevFailureMessage(handle, 'start failed', 'error');
+  expect.soft(result.includes(body)).toBe(false);
+  expect(result).toContain(
+    [
+      '=== site-web ===',
+      'booting',
+      CREDENTIAL_WITHHELD,
+      '=== site-db ===',
+      'db started',
+      ...Array<string>(4).fill(CREDENTIAL_WITHHELD),
+      'done',
+    ].join('\n'),
+  );
+});
+
+it('cannot reset redaction by printing a container marker in the log', async () => {
+  const first = 'OPENSSH ' + 'PRIVATE KEY-----';
+  const body = randomBytes(48).toString('base64');
+  containerLogs({
+    WEB_LOG: '-----BEGIN ' + first + '\n@@HAIVE-DDEV-LOG@@other\n' + body,
+  });
+  const result = await ddevContainerLogEvidence(handle);
+  expect(result.complete).toBe(true);
+  expect(result.tail.includes(body)).toBe(false);
+  expect(result.tail).toContain('=== site-db ===\ndb online');
+});
+
 it('redacts container logs before cutting a failure message through a credential', async () => {
   const secret = randomBytes(32).toString('hex');
   const stdout =
