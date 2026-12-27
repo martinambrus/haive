@@ -2,7 +2,8 @@ import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { FormSchema } from '@haive/shared';
 import { pendingImportedMcpServers } from '@haive/shared';
-import { redactCredentialText } from '@haive/shared/credential-scan';
+import { redactGitUrl } from '@haive/shared/schemas';
+import { CREDENTIAL_WITHHELD, redactCredentialText } from '@haive/shared/credential-scan';
 import { decodeUtf8Strict, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
 import {
   captureProjectTooling,
@@ -54,6 +55,7 @@ export interface AgentConfigReport {
   files: number;
   held: number;
   omittedFiles: number;
+  omittedPaths: { named: number; cursor: number; plugins: number };
   omittedEntries: number;
   truncatedPreviews: number;
 }
@@ -66,6 +68,7 @@ function emptyReport(): AgentConfigReport {
     files: 0,
     held: 0,
     omittedFiles: 0,
+    omittedPaths: { named: 0, cursor: 0, plugins: 0 },
     omittedEntries: 0,
     truncatedPreviews: 0,
   };
@@ -113,9 +116,54 @@ function candidate(path: string): Kind | 'claude' | 'gemini' | null {
   return null;
 }
 // Listed by path, never read.
-function pathOnly(kind: ReturnType<typeof candidate>): boolean {
+function pathOnly(kind: ReturnType<typeof candidate>): kind is 'rules' | 'notParsed' {
   return kind === 'rules' || kind === 'notParsed';
 }
+// Keep a bounded sample per group until we know how much room settings leave under both caps.
+// Only the fixed set of root filenames can arrive late and still take a nested file's place.
+function pathInventory(maxFiles: number) {
+  type Listed = { path: string; kind: 'rules' | 'notParsed' };
+  const groups = { named: [] as Listed[], cursor: [] as Listed[], plugins: [] as Listed[] };
+  const counts = { named: 0, cursor: 0, plugins: 0 };
+  const root = ({ path, kind }: Listed) =>
+    kind === 'rules' ? !path.includes('/') : /^\.(?:grok|cursor|codex)\/[^/]+$/.test(path);
+  return {
+    add(path: string, kind: Listed['kind']) {
+      const item = { path, kind };
+      const key = pluginPath(path)
+        ? 'plugins'
+        : /(?:^|\/)\.cursor\/rules\//.test(path)
+          ? 'cursor'
+          : 'named';
+      counts[key]++;
+      if (groups[key].length < maxFiles || (key === 'named' && root(item))) groups[key].push(item);
+    },
+    append(
+      report: AgentConfigReport,
+      limits: Limits,
+      safe: (path: string) => string,
+      unread: number,
+    ) {
+      let room = Math.max(0, maxFiles - report.files - unread);
+      const { named } = groups;
+      if (named.length > Math.min(room, limits.maxEntries - report.entries.length))
+        named.sort((a, b) => Number(root(b)) - Number(root(a)));
+      for (const key of ['named', 'cursor', 'plugins'] as const) {
+        const files = Math.min(room, counts[key]);
+        const shown = Math.min(files, limits.maxEntries - report.entries.length);
+        for (const { path, kind } of groups[key].slice(0, shown))
+          report.entries.push({ kind, source: safe(path), detail: '' });
+        room -= files;
+        report.files += files;
+        report.omittedFiles += counts[key] - files;
+        report.omittedEntries += files - shown;
+        report.omittedPaths[key] = counts[key] - shown;
+        if (counts[key] > shown) report.partial = true;
+      }
+    },
+  };
+}
+
 function note(report: AgentConfigReport, reason: Reason, source = '') {
   report.partial = true;
   // One fixed reason per bounded source, never exception or parser text.
@@ -352,6 +400,56 @@ function sanitizer(
     return safe;
   };
 }
+// Keep HTTP hook paths so the owner can identify the receiver. Parsing first separates a
+// pathless URL's query from the authority even when that query contains an @ sign.
+function hookUrlPreview(
+  value: string,
+  env?: { raw: ReturnType<typeof envReplacer>; shown: ReturnType<typeof envReplacer> },
+): string {
+  // On replay the trusted suffix is display copy. Parsing it as a path would encode its spaces
+  // and count a second truncation.
+  const suffix = !env && value.endsWith(TRUNCATED) ? TRUNCATED : '';
+  const text = suffix ? value.slice(0, -suffix.length) : value;
+  if (!env && text === CREDENTIAL_WITHHELD) return value;
+  if (!env && (suffix || text.includes('[env value]'))) {
+    // Stored paths are display text. Recheck the authority separately so the parser cannot
+    // encode a marker's space. Older reports can also have a marker in the host itself.
+    const parts = /^(https?:\/\/[^/\\?#]+)(\/[^?#]*)?/.exec(text);
+    if (parts) {
+      const [, authority = '', path = ''] = parts;
+      if (authority.includes('[env value]') && BARE_ORIGIN.test(authority))
+        return authority + path + suffix;
+      const origin = endpointPreview(authority);
+      if (origin !== WITHHELD) return origin + path + suffix;
+    }
+  }
+  const url = URL.parse(text);
+  if (!url || !['http:', 'https:'].includes(url.protocol)) return WITHHELD;
+  if (!env) return redactGitUrl(url.href) + suffix;
+
+  // The owner needs the destination even when the host itself is an env value. Only
+  // mark the path, but search the whole spelling so a cut at ? or # cannot expose a prefix.
+  const matches = env.raw.find(value);
+  if (!matches) return url.origin + '/[withheld]';
+  if (matches.length) {
+    // HTTP parsing ignores tabs and newlines and accepts backslashes as separators.
+    const start = /^[^:]*:[/\\\t\n\r]*[^/\\?#]*/.exec(value)![0].length;
+    const cut = value.search(/[?#]/);
+    const path = value.slice(start + 1, cut < 0 ? undefined : cut);
+    const inside = clip(matches, start + 1, path.length);
+    // Keep a marked path as written so a literal [env%20value] stays distinct from a marker.
+    if (inside.length) return url.origin + '/' + mark(path, inside);
+  }
+  // Normalization can introduce another match, for example by turning a backslash into a slash.
+  const shown = redactGitUrl(url.href);
+  const normalized = env.shown.find(shown);
+  if (!normalized) return url.origin + '/[withheld]';
+  if (!normalized.length) return shown;
+  const offset = url.origin.length + 1;
+  const path = shown.slice(offset);
+  return url.origin + '/' + mark(path, clip(normalized, offset, path.length));
+}
+
 /** Match Gemini endpoint disclosure: HTTP(S) origin only, never URL suffixes. */
 function endpointPreview(value: string): string {
   try {
@@ -635,7 +733,16 @@ export function extractAgentConfigReport(
   overrides: Partial<Limits> = {},
   unread: AgentConfigReport['notes'] = [],
 ): AgentConfigReport {
-  const limits = limitsWith(overrides);
+  return buildReport(inputs, mirror, limitsWith(overrides), unread);
+}
+
+function buildReport(
+  inputs: ToolingInput[],
+  mirror: unknown,
+  limits: Limits,
+  unread: AgentConfigReport['notes'],
+  paths = pathInventory(limits.maxFiles),
+): AgentConfigReport {
   const report = emptyReport();
   const envBudget: EnvReplacementBudget = {
     remaining: limits.maxEnvReplacementWork,
@@ -665,7 +772,7 @@ export function extractAgentConfigReport(
   const sources: Array<{
     input: ToolingInput;
     kind: Kind | 'claude' | 'gemini';
-    raw?: Record<string, unknown>;
+    raw: Record<string, unknown>;
   }> = [];
   const cliValues = {
     claude: new Set<string>(),
@@ -674,30 +781,23 @@ export function extractAgentConfigReport(
     grok: new Set<string>(),
   };
   // Config sources spend both caps first. A vendored plugin must not displace rules files.
-  const ordered: ToolingInput[] = [];
-  const listed: ToolingInput[] = [];
   const plugins = new Set<string>();
   for (const input of inputs) {
-    const plugin = pluginPath(input.path);
-    if (plugin) plugins.add(plugin);
-    else if (pathOnly(candidate(input.path))) listed.push(input);
-    else ordered.push(input);
-  }
-  ordered.push(...listed);
-  for (const path of plugins) ordered.push({ path, bytes: null });
-  for (const input of ordered) {
     const kind = candidate(input.path);
     if (!kind) continue;
+    if (pathOnly(kind)) {
+      const plugin = pluginPath(input.path);
+      if (plugin && plugins.has(plugin)) continue;
+      if (plugin) plugins.add(plugin);
+      paths.add(plugin ?? input.path, kind);
+      continue;
+    }
     if (report.files >= limits.maxFiles) {
       report.omittedFiles++;
       report.partial = true;
       continue;
     }
     report.files++;
-    if (kind === 'rules' || kind === 'notParsed') {
-      sources.push({ input, kind });
-      continue;
-    }
     if (input.bytes === null) {
       skipped.push({ source: input.path, reason: 'unreadable' });
       continue;
@@ -758,13 +858,6 @@ export function extractAgentConfigReport(
     return forms;
   };
   for (const { input, kind, raw } of sources) {
-    if (!raw) {
-      if (report.entries.length >= limits.maxEntries) {
-        report.omittedEntries++;
-        report.partial = true;
-      } else report.entries.push({ kind: kind as Kind, source: pathSafe(input.path), detail: '' });
-      continue;
-    }
     const forms = envFormsOf(cliOf(input.path, kind));
     const sanitize = sanitizer(report, limits, forms.values, false, envBudget);
     const replaceEnv = envReplacer(forms.values, envBudget);
@@ -835,7 +928,20 @@ export function extractAgentConfigReport(
                 }
                 // Grok files contribute command hooks only, even when a sibling is unsupported.
                 if (kind === 'grok' && hook.type !== 'command') return;
-                if (typeof hook.command === 'string') {
+                if (kind === 'claude' && hook.type === 'http' && typeof hook.url === 'string') {
+                  add('hooks', {
+                    event: safeEvent,
+                    matcher,
+                    group: groupIndex,
+                    index,
+                    type: 'http',
+                    url: full()
+                      ? ''
+                      : fallbackSafe(
+                          hookUrlPreview(hook.url, { raw: replaceRaw, shown: replaceEnv }),
+                        ),
+                  });
+                } else if (typeof hook.command === 'string') {
                   const detail: Record<string, string | number> = {
                     event: safeEvent,
                     matcher,
@@ -948,6 +1054,7 @@ export function extractAgentConfigReport(
         }
     }
   }
+  paths.append(report, limits, pathSafe, unread.length);
   for (const { source, reason } of [...skipped, ...unread])
     note(report, reason, source && pathSafe(source));
   return report;
@@ -989,8 +1096,7 @@ export async function scanAgentConfigReport(
   if (!limits.timeoutMs) controller.abort();
   const inputs: ToolingInput[] = [];
   // Held apart so that paths sorting first cannot take a config file's place under maxFiles.
-  const listed: ToolingInput[] = [];
-  const plugins: ToolingInput[] = [];
+  const paths = pathInventory(limits.maxFiles);
   let lastPlugin: string | undefined;
   const failures: Array<{ source: string; reason: Reason }> = [];
   let omittedFiles = 0;
@@ -1033,10 +1139,8 @@ export async function scanAgentConfigReport(
         // Git emits each directory's files together. Remember even an omitted plugin only once.
         const plugin = pluginPath(path);
         if (plugin && plugin === lastPlugin) continue;
-        const bucket = plugin ? plugins : listed;
         lastPlugin = plugin;
-        if (bucket.length < limits.maxFiles) bucket.push({ path: plugin ?? path, bytes: null });
-        else omittedFiles++;
+        paths.add(plugin ?? path, kind);
         continue;
       }
       if (inputs.length + failures.length >= limits.maxFiles) {
@@ -1086,10 +1190,7 @@ export async function scanAgentConfigReport(
     clearTimeout(timer);
   }
   checkCancelled();
-  const room = Math.max(0, limits.maxFiles - inputs.length - failures.length);
-  omittedFiles += Math.max(0, listed.length + plugins.length - room);
-  inputs.push(...listed.concat(plugins).slice(0, room));
-  const report = extractAgentConfigReport(inputs, mirror, limits, failures);
+  const report = buildReport(inputs, mirror, limits, failures, paths);
   report.files += failures.filter((f) => f.source !== '').length;
   report.omittedFiles += omittedFiles;
   if (omittedFiles) report.partial = true;
@@ -1115,6 +1216,10 @@ export function sanitizeAgentConfigReport(
   ] as const)
     out[key] = Number.isSafeInteger(report[key]) && report[key] >= 0 ? report[key] : 0;
   out.partial = report.partial === true;
+  for (const key of ['named', 'cursor', 'plugins'] as const) {
+    const count = report.omittedPaths?.[key];
+    if (Number.isSafeInteger(count) && count > 0) out.omittedPaths[key] = count;
+  }
   for (const entry of report.entries.slice(0, limits.maxEntries)) {
     if (!KINDS.includes(entry.kind)) {
       note(out, 'unsupported-shape');
@@ -1166,7 +1271,11 @@ export function sanitizeAgentConfigReport(
             else note(out, 'unsupported-shape');
           } else if (typeof value === 'string') {
             const marked = value.includes('[env value]') && MARKED_URL.test(value);
-            let shown = key === 'url' && !marked ? endpointPreview(value) : value;
+            let shown = value;
+            if (key === 'url') {
+              if (entry.kind === 'hooks' && parsed.type === 'http') shown = hookUrlPreview(value);
+              else if (!marked) shown = endpointPreview(value);
+            }
             // Stored args are joined by escaped whitespace, which would otherwise read as URL text.
             if (
               entry.kind === 'mcp' &&
@@ -1243,6 +1352,19 @@ export function agentConfigReportForm(detected: AgentConfigReport): FormSchema |
               title: 'Partial coverage',
               body: [
                 `Partial report: ${report.omittedFiles} omitted files; ${report.omittedEntries} omitted entries; ${report.truncatedPreviews} truncated previews.`,
+                ...(report.omittedPaths.cursor
+                  ? [
+                      `Files omitted from root or nested .cursor/rules/ directories: ${report.omittedPaths.cursor}.`,
+                    ]
+                  : []),
+                ...(report.omittedPaths.plugins
+                  ? [
+                      `Plugin directories omitted from root or nested .grok/plugins/ directories: ${report.omittedPaths.plugins}.`,
+                    ]
+                  : []),
+                ...(report.omittedPaths.named
+                  ? [`${report.omittedPaths.named} other rules or configuration paths omitted.`]
+                  : []),
                 ...report.notes.map(
                   (n) => `${NOTE_TEXT[n.reason]}${n.source ? '\n' + toolingCode(n.source) : ''}`,
                 ),

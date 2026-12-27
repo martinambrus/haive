@@ -112,6 +112,20 @@ describe('agent config report inventory failures', () => {
   });
 });
 
+it('T994 keeps named rules and CLI files ahead of a full Cursor inventory', async () => {
+  const named = ['.codex/config.toml', '.grok/lsp.json', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md'];
+  vi.spyOn(inventory, 'trackedPaths').mockImplementation(async function* () {
+    for (let i = 0; i < 9; i++) yield `.cursor/rules/${i}.mdc`;
+    yield* named;
+  });
+  const report = await scanAgentConfigReport('/unused', undefined, { limits: { maxFiles: 6 } });
+  expect(report.entries.map((entry) => entry.source)).toEqual([...named, '.cursor/rules/0.mdc']);
+  expect(report).toMatchObject({ files: 6, omittedFiles: 8, omittedEntries: 0, partial: true });
+  expect(JSON.stringify(agentConfigReportForm(report))).toContain(
+    'Files omitted from root or nested .cursor/rules/ directories: 8.',
+  );
+});
+
 it('keeps rules ahead of plugins even when tracked plugin files exceed the file cap', async () => {
   vi.spyOn(inventory, 'trackedPaths').mockImplementation(async function* () {
     for (let i = 0; i < 4; i++) yield `.grok/plugins/sample/src/${i}.ts`;
@@ -130,6 +144,9 @@ it('keeps rules ahead of plugins even when tracked plugin files exceed the file 
   expect(report).toMatchObject({ files: 3, omittedFiles: 0, partial: false });
   const capped = await scanAgentConfigReport('/unused', undefined, { limits: { maxFiles: 1 } });
   expect(capped.entries.map((e) => e.source)).toEqual(['AGENTS.md']);
+  expect(JSON.stringify(agentConfigReportForm(capped))).toContain(
+    'Plugin directories omitted from root or nested .grok/plugins/ directories: 2.',
+  );
   expect(capped).toMatchObject({ omittedFiles: 2, partial: true });
 });
 

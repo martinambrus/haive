@@ -9,10 +9,13 @@ import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { getCliProviderMetadata, type FormSchema } from '@haive/shared';
+import { redactGitText } from '@haive/shared/schemas';
+import { redactCredentialText } from '@haive/shared/credential-scan';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { appendStepWarning } from '../../step-ownership.js';
 import { wantsLocalPhpLsp } from '../onboarding/07-generate-files.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
+import { GROK_COMPATIBILITY_ENV } from '../../../cli-adapters/grok.js';
 import { cliAdapterRegistry } from '../../../cli-adapters/registry.js';
 import type {
   CliProviderRecord,
@@ -373,6 +376,8 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
         ...new Set([...runtime.egressDomains, ...(cmd.egressDomains ?? [])]),
       ];
       const wrapperContent = provider.wrapperContent ?? undefined;
+      // Plugin commands need the adapter's compatibility defaults without disabling folder trust.
+      const env = { ...(grok ? GROK_COMPATIBILITY_ENV : {}), ...providerPlainEnv(provider) };
       const policy = await protectClaudeProjectSettings(
         () => ctx.db,
         ctx.taskId,
@@ -381,14 +386,14 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
         ['claude-code', 'zai', 'ollama', 'muse', 'openrouter'].includes(provider.name),
         [],
         sandboxImage,
-        { finalEnv: finalSandboxEnvironmentNames(providerPlainEnv(provider)) },
+        { finalEnv: finalSandboxEnvironmentNames(env) },
       );
       if (policy.image) runnerOptions.image = policy.image;
       const runSpec: Parameters<typeof runInSandbox>[0] = {
         command: cmd.command,
         // Claude root options must precede plugin subcommands.
         args: [...policy.args, ...cmd.args],
-        env: providerPlainEnv(provider),
+        env,
         timeoutMs: 180_000,
       };
       if (wrapperContent) runSpec.wrapperContent = wrapperContent;
@@ -416,8 +421,9 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
       );
       const result = await runInSandbox(runSpec, runnerOptions);
 
-      const stdoutTail = result.stdout.slice(-1000);
-      const stderrTail = result.stderr.slice(-1000);
+      // A tail can start inside a credential, after the part that identifies it.
+      const stdoutTail = redactCredentialText(redactGitText(result.stdout)).slice(-1000);
+      const stderrTail = redactCredentialText(redactGitText(result.stderr)).slice(-1000);
       executed.push({
         description: cmd.description,
         exitCode: result.exitCode ?? -1,
@@ -426,7 +432,7 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
       });
       if (result.exitCode !== 0) {
         ctx.logger.warn(
-          { command: cmd.command, exitCode: result.exitCode, stderrTail },
+          { taskId: ctx.taskId, taskStepId: ctx.taskStepId, exitCode: result.exitCode },
           'plugin install command failed',
         );
         throw new Error(

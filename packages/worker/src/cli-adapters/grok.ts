@@ -25,8 +25,7 @@ import { deliverPrompt } from './prompt-delivery.js';
  * The compatibility switches add a second layer
  * and keep the Claude RTK hook off Grok (see _rtk-templates.ts).
  */
-const GROK_PROJECT_CONTEXT_ENV: Readonly<Record<string, string>> = {
-  GROK_FOLDER_TRUST: '0',
+export const GROK_COMPATIBILITY_ENV: Readonly<Record<string, string>> = {
   GROK_CLAUDE_HOOKS_ENABLED: '0',
   GROK_CURSOR_MCPS_ENABLED: '0',
   GROK_CURSOR_HOOKS_ENABLED: '0',
@@ -89,7 +88,8 @@ export class GrokAdapter extends BaseCliAdapter {
     opts: InvokeOpts,
   ): CliCommandSpec {
     const env = {
-      ...GROK_PROJECT_CONTEXT_ENV,
+      GROK_FOLDER_TRUST: '0',
+      ...GROK_COMPATIBILITY_ENV,
       ...this.autoCompactEnv(provider),
       ...this.mergedEnv(provider, opts),
     };

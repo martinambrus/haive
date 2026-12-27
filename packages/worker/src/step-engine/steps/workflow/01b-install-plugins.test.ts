@@ -258,6 +258,18 @@ describe('01b-install-plugins: local PHP LSP', () => {
     installPluginsStep.apply(c, { detected, formValues: {}, iteration: 0, previousIterations: [] });
   const commands = () => runInSandbox.mock.calls.map(([spec]) => spec.args);
 
+  it('T994 applies Grok compatibility defaults to every marketplace and install spawn', async () => {
+    await apply(await installPluginsStep.detect!(c));
+    expect(runInSandbox).toHaveBeenCalledTimes(4);
+    for (const [spec] of runInSandbox.mock.calls) {
+      expect(spec.env).toEqual({
+        GROK_CLAUDE_HOOKS_ENABLED: '0',
+        GROK_CURSOR_MCPS_ENABLED: '0',
+        GROK_CURSOR_HOOKS_ENABLED: '0',
+      });
+    }
+  });
+
   it('uses the isolated Git marker on every unprotected Grok plugin command', async () => {
     await writeFile(join(workspace, '.git'), 'gitdir: /host/metadata');
     await apply(await installPluginsStep.detect!(c));
@@ -542,6 +554,44 @@ describe('01b-install-plugins apply: what the step records', () => {
     } as unknown as ApplyArgs;
   }
 
+  const remote = 'https://owner:fixture-password@example.test/plugin?token=fixture-secret';
+  const display = 'https://example.test/plugin';
+
+  it('redacts plugin output before taking either stored tail', async () => {
+    const stdout = 'installed ' + remote + '\nghp_' + 'x'.repeat(36);
+    const stderr = 'warning ' + remote + ' ' + 'x'.repeat(960);
+    runInSandbox.mockReset().mockResolvedValue({ exitCode: 0, stdout, stderr });
+    const output = await installPluginsStep.apply(ctx(), detectedWith(null));
+    expect(output).toMatchObject({
+      executed: [
+        {
+          stdoutTail: 'installed ' + display + '\ncontent withheld by secret policy.',
+          stderrTail: 'warning ' + display + ' ' + 'x'.repeat(960),
+        },
+      ],
+    });
+  });
+
+  it.each(['stdout', 'stderr'])(
+    'redacts plugin failures on %s and logs only metadata',
+    async (stream) => {
+      const c = ctx();
+      runInSandbox.mockReset().mockResolvedValue({
+        exitCode: 1,
+        stdout: '',
+        stderr: '',
+        [stream]: 'failed ' + remote,
+      });
+      await expect(installPluginsStep.apply(c, detectedWith(null))).rejects.toThrow(
+        'Plugin install failed (Add marketplace): exit 1. failed ' + display,
+      );
+      expect(c.logger.warn).toHaveBeenCalledExactlyOnceWith(
+        { taskId: c.taskId, taskStepId: c.taskStepId, exitCode: 1 },
+        'plugin install command failed',
+      );
+    },
+  );
+
   it.each([true, false])(
     'protects every direct plugin command at dispatch, enabled=%s',
     async (enabled) => {
@@ -605,7 +655,15 @@ describe('01b-install-plugins apply: what the step records', () => {
       });
       const c = ctx();
       c.db = {
-        query: { ...c.db.query, cliProviders: { findFirst: async () => ({ name: 'grok' }) } },
+        query: {
+          ...c.db.query,
+          cliProviders: {
+            findFirst: async () => ({
+              name: 'grok',
+              envVars: { GROK_CURSOR_MCPS_ENABLED: '1', KEEP: 'yes' },
+            }),
+          },
+        },
       } as never;
       const args = detectedWith(null);
       args.detected.providerName = 'grok';
@@ -623,6 +681,12 @@ describe('01b-install-plugins apply: what the step records', () => {
       expect(runInSandbox).toHaveBeenCalledTimes(2);
       runInSandbox.mock.calls.forEach(([spec, options], i) => {
         expect(spec.args).toEqual(args.detected.commands[i]!.args);
+        expect(spec.env).toMatchObject({
+          GROK_CLAUDE_HOOKS_ENABLED: '0',
+          GROK_CURSOR_MCPS_ENABLED: '1',
+          GROK_CURSOR_HOOKS_ENABLED: '0',
+          KEEP: 'yes',
+        });
         expect(spec.extraFiles).not.toContainEqual(nested);
         expect(spec.extraFiles).toContainEqual(outside);
         expect(spec.extraFiles).toContainEqual({
@@ -1064,6 +1128,7 @@ describe('contract-2 plugin evidence binding', () => {
     expect(Object.keys(env).includes('CLAUDE_USAGE_OAUTH')).toBe(false);
     expect(Object.values(env).includes(grant)).toBe(false);
     expect(env.KEEP_ME).toBe('k');
+    expect(env).not.toHaveProperty('GROK_CLAUDE_HOOKS_ENABLED');
     expect(Object.keys(provider.envVars).includes('CLAUDE_USAGE_OAUTH')).toBe(true);
   });
 });
