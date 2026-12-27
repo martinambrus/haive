@@ -424,6 +424,10 @@ async function resolveAndRecord(payload: RuntimeEnsurePayload) {
   const result = await resolveForTask(payload).catch(restoreFailure);
   const { taskId, restore } = payload;
   const refusal = result.restoreRefusal;
+  const ids = {
+    restoreEventId: restore?.eventId,
+    obligationId: restore?.obligationId ?? restore?.eventId,
+  };
   // The HTTP waiter can expire long before a snapshot finishes. Persist only
   // structural results, never a runner message or the contents of an exception.
   try {
@@ -434,16 +438,18 @@ async function resolveAndRecord(payload: RuntimeEnsurePayload) {
         eventType: RESTORE_RESOLUTION_EVENT,
         payload: {
           action: restore?.action,
-          restoreEventId: restore?.eventId,
-          obligationId: restore?.obligationId ?? restore?.eventId,
+          ...ids,
           ...(refusal
             ? { reason: refusal.reason, retryable: refusal.retryable }
             : { outcome: result.restoreOutcome }),
         },
       });
-  } catch (err) {
-    log.error({ taskId, err }, 'Failed to record DDEV restore resolution');
-    throw err;
+  } catch {
+    // History is written after settlement. Failing the job would turn a known result into pending.
+    log.error(
+      { taskId, ...ids, ...(refusal && { reason: refusal.reason }) },
+      'Failed to record DDEV restore resolution',
+    );
   }
   return result;
 }

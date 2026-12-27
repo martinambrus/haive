@@ -501,15 +501,27 @@ describe('resolve-restore task events', () => {
     });
   });
 
-  it('logs and propagates an outcome write failure', async () => {
-    const err = new Error('write failed');
-    h.writeEvent.mockRejectedValueOnce(err);
-    h.classify.mockResolvedValueOnce({ mode: 'none' });
-    await expect(runner()(job)).rejects.toBe(err);
-    expect(h.error).toHaveBeenCalledWith(
-      expect.objectContaining({ taskId: 'task', err }),
-      expect.any(String),
+  it('returns a committed Keep when writing its history fails', async () => {
+    h.resolve.mockResolvedValueOnce('keep_live');
+    h.writeEvent.mockRejectedValueOnce(new Error('private database details'));
+    await expect(runner()(job)).resolves.toMatchObject({ ok: true, restoreOutcome: 'keep_live' });
+    expect(h.resolve).toHaveBeenCalledOnce();
+    expect(h.error).toHaveBeenCalledExactlyOnceWith(
+      { taskId: 'task', restoreEventId: 'attempt', obligationId: 'original' },
+      'Failed to record DDEV restore resolution',
     );
-    expect(h.writeEvent).toHaveBeenCalledOnce();
+  });
+
+  it('returns the refusal when writing its history fails', async () => {
+    h.classify.mockResolvedValueOnce({ mode: 'none' });
+    h.writeEvent.mockRejectedValueOnce(new Error('private database details'));
+    await expect(runner()(job)).resolves.toMatchObject({
+      ok: false,
+      restoreRefusal: { reason: 'no-ddev', retryable: true },
+    });
+    expect(h.error).toHaveBeenCalledExactlyOnceWith(
+      { taskId: 'task', restoreEventId: 'attempt', obligationId: 'original', reason: 'no-ddev' },
+      'Failed to record DDEV restore resolution',
+    );
   });
 });

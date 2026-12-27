@@ -439,7 +439,9 @@ The authenticated owner posts the action, confirmation and expected event ID to
 the snapshot from the event. The sandbox control token has no such action.
 The API waits 30 seconds, then answers 202 if the result is still unknown. Before
 finishing the job, the worker records the action and outcome or refusal code in
-`ddev.database.restore_resolution`. Activity shows the result. The task banner
+`ddev.database.restore_resolution`. If this history write fails, the worker logs
+the IDs and any refusal code at error level and still returns the known result.
+Activity shows recorded results. The task banner
 shows the latest refusal for the pending obligation across attempt receipts,
 using fixed guidance for its code. A refusal leaves the restore owed.
 
