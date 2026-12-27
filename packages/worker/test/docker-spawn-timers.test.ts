@@ -325,7 +325,7 @@ describe('composed-image-reaper dockerLines', () => {
   });
 });
 
-describe('sandbox-kill runDocker', () => {
+describe('sandbox-kill', () => {
   it('W6a clears the listing timer when the listing exits', async () => {
     script = () => ({ stdout: '' });
     await expect(killCliSandboxesForTask(TASK)).resolves.toBe(0);
@@ -345,9 +345,22 @@ describe('sandbox-kill runDocker', () => {
     await expectNoTimerLeft();
   });
 
+  it.each([false, true])(
+    'counts only complete task sandbox IDs on failure (timeout %s)',
+    async (hang) => {
+      script = (args) =>
+        args[0] === 'ps'
+          ? { stdout: 'abc\ndef\n' }
+          : { stdout: 'abc\nabc\nunknown\ndef', exitCode: 1, hang };
+      const killed = killCliSandboxesForTask(TASK);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(killed).resolves.toBe(1);
+    },
+  );
+
   it('W6d clears the removal timer when the removal cannot spawn', async () => {
     script = (args) => (args[0] === 'ps' ? { stdout: 'abc\n' } : { error: true });
-    await expect(killCliSandboxesForTask(TASK)).resolves.toBe(1);
+    await expect(killCliSandboxesForTask(TASK)).resolves.toBe(0);
     expect(verbs('rm')).toHaveLength(1);
     await expectNoTimerLeft();
   });

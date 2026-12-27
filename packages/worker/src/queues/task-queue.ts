@@ -177,10 +177,8 @@ import { killCliSandboxesForTask, listCliSandboxesForTask } from '../sandbox/san
 import { supersedeTaskRuns } from '../sandbox/cli-sandbox-fence.js';
 import { killTaskAppRunners } from '../sandbox/app-runner.js';
 import { killTaskIdeContainers, killRepoIdeRunner } from '../sandbox/ide-runner.js';
-import {
-  cleanupAbsentRunner,
-  confirmedBatchRemovalIds,
-} from '../sandbox/runtime-runner-removal.js';
+import { cleanupAbsentRunner } from '../sandbox/runtime-runner-removal.js';
+import { removeContainerBatch } from '../sandbox/container-batch-removal.js';
 import { ownsTaskRunner } from '../sandbox/runtime-runner-ownership.js';
 import { RunnerProbeError } from '../sandbox/runner-probe.js';
 import {
@@ -1836,40 +1834,14 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
 
   async function remove(targets: string[], volumes: boolean): Promise<number> {
     if (!targets.length) return 0;
-    let stdout = '';
-    const cause = await new Promise<string | null>((resolve, reject) => {
-      const child = spawn('docker', ['rm', '-f', ...(volumes ? ['-v'] : []), ...targets]);
-      child.stdout.on('data', (b: Buffer) => {
-        stdout += b.toString('utf8');
-      });
-      // A DDEV runner's nested Docker store is slow to tear down: most removals of one allow 60-90 s.
-      const timer = setTimeout(
-        () => {
-          resolve('docker rm timed out');
-          child.kill('SIGKILL');
-        },
-        volumes ? 90_000 : 30_000,
-      );
-      child.on('close', (code, signal) => {
-        clearTimeout(timer);
-        resolve(
-          code === 0
-            ? null
-            : signal
-              ? `docker rm killed by ${signal}`
-              : `docker rm exited with code ${code}`,
-        );
-      });
-      child.on('error', (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-    }).catch((err: unknown) => safeErrorMessage(err));
-    if (cause === null) return targets.length;
-    const confirmed = confirmedBatchRemovalIds(targets, stdout);
-    const unconfirmedIds = targets.filter((id) => !confirmed.has(id));
-    logger.warn({ taskId, unconfirmedIds, cause }, 'cancel container removal failed');
-    return confirmed.size;
+    // A DDEV runner's nested Docker store is slow to tear down.
+    const { removed, unconfirmedIds, cause } = await removeContainerBatch(targets, {
+      volumes,
+      timeoutMs: volumes ? 90_000 : 30_000,
+    });
+    if (cause !== null)
+      logger.warn({ taskId, unconfirmedIds, cause }, 'cancel container removal failed');
+    return removed;
   }
 }
 

@@ -1,30 +1,7 @@
 import { onChildText } from '../child-output.js';
-import { CONTAINER_FAMILY, containerPrefix } from '@haive/shared';
+import { CONTAINER_FAMILY, containerPrefix, logger } from '@haive/shared';
 import { spawn } from 'node:child_process';
-
-/** Run a docker command, collecting stdout. Best-effort: spawn/non-zero errors
- *  resolve to whatever was captured (callers treat docker as fire-and-forget). */
-function runDocker(args: string[], timeoutMs: number): Promise<string> {
-  return new Promise<string>((resolve) => {
-    let stdout = '';
-    const child = spawn('docker', args);
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      resolve(stdout);
-    }, timeoutMs);
-    onChildText(child, 'stdout', (text) => {
-      stdout += text;
-    });
-    child.on('close', () => {
-      clearTimeout(timer);
-      resolve(stdout);
-    });
-    child.on('error', () => {
-      clearTimeout(timer);
-      resolve(stdout);
-    });
-  });
-}
+import { removeContainerBatch } from './container-batch-removal.js';
 
 /** Sandboxes that are running or about to: the runner creates, connects networks, then
  *  starts, and `docker ps` alone lists only running ones. */
@@ -62,11 +39,11 @@ function cliSandboxListArgs(taskId: string): string[] {
  *  sandbox caught alongside is harmless (those runs are non-essential). Best-effort:
  *  docker errors are swallowed. Returns the number of containers removed. */
 export async function killCliSandboxesForTask(taskId: string): Promise<number> {
-  const list = await runDocker(cliSandboxListArgs(taskId), 10_000);
-  const ids = list.split(/\s+/).filter((s) => s.length > 0);
-  if (ids.length === 0) return 0;
-  await runDocker(['rm', '-f', ...ids], 30_000);
-  return ids.length;
+  const ids = await listCliSandboxesForTask(taskId);
+  if (!ids?.length) return 0;
+  const result = await removeContainerBatch(ids, { volumes: false });
+  if (result.cause !== null) logger.warn({ taskId, ...result }, 'task CLI sandbox removal failed');
+  return result.removed;
 }
 
 /** The cli sandboxes still running for a task, or null when docker could not say (a listing that

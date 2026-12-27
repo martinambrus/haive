@@ -14,7 +14,7 @@ const h = vi.hoisted(() => {
     route: (
       _verb: string,
       _filter: string,
-    ): { stdout: string; hang: boolean; error?: boolean; exitCode?: number } => ({
+    ): { stdout: string; hang: boolean; exitCode?: number; error?: boolean } => ({
       stdout: '',
       hang: false,
     }),
@@ -239,6 +239,28 @@ describe('kill timers', () => {
     expect(verbs('rm')).toHaveLength(1);
     await expectNoTimerLeft();
   });
+
+  it.each(['exit', 'timeout', 'shutdown'])(
+    'reports only confirmed sandbox IDs on %s',
+    async (failure) => {
+      h.fake.route = (verb, filter) =>
+        verb === 'rm'
+          ? { stdout: 'abc123\nabc123\nother\ndef', hang: failure !== 'exit', exitCode: 1 }
+          : {
+              stdout: labelListing(verb, filter) ? owned + 'def\t' + installId() + '\n' : '',
+              hang: false,
+            };
+      const shutdown = failure === 'shutdown';
+      const removed = reapAllCliSandboxes('x', shutdown ? BUDGET : undefined);
+      await vi.advanceTimersByTimeAsync(shutdown ? BUDGET : 30_000);
+      await expect(removed).resolves.toBe(1);
+      expect(h.log.warn).toHaveBeenCalledWith(
+        expect.objectContaining(shutdown ? { unremoved: ['def'] } : { unconfirmedIds: ['def'] }),
+        expect.any(String),
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
 
   it('W2b clears the removal timer when the removal cannot spawn', async () => {
     h.fake.route = (verb, filter) => ({
