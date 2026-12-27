@@ -1525,12 +1525,12 @@ it.each(['0', '3', null])(
       })),
     );
     const reap = vi
-      .spyOn(reaper as unknown as { reap(id: string): Promise<void> }, 'reap')
+      .spyOn(reaper as unknown as { reap(c: { id: string }): Promise<void> }, 'reap')
       .mockResolvedValue(undefined);
     const result = await reaper.sweep();
     if (tables === '0') {
       expect(result).toEqual({ scanned: 2, reaped: 1 });
-      expect(reap).toHaveBeenCalledExactlyOnceWith('replacement');
+      expect(reap).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'replacement' }));
     } else {
       expect.soft(result).toEqual({ scanned: 2, reaped: 0 });
       expect.soft(reap).not.toHaveBeenCalled();
