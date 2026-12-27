@@ -107,6 +107,9 @@ vi.mock('./_task-meta.js', async (importOriginal) => ({
   loadAppBootOutput: m.loadAppBootOutput,
 }));
 
+import { ConfigUnavailableError } from '@haive/shared';
+import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
+
 import { errorIdentifier, errorSignature } from './_browser-base-repro.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { StepSupersededError, TaskCancelledError } from '../../step-definition.js';
@@ -416,6 +419,27 @@ describe('08a live browser bring-up in detect', () => {
     warn.mockClear();
   });
 
+  it('defers admission before opening the browser or sending a tester', async () => {
+    const refuse = async (_ctx: unknown, onError?: (err: unknown) => never) => {
+      const refusal = new ConfigUnavailableError('get');
+      if (onError) onError(refusal);
+      throw refusal;
+    };
+    m.ensureAppServing.mockImplementationOnce(refuse);
+    await expect(detect()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+    m.ensureAppServing.mockResolvedValueOnce({ mode: 'none', url: null });
+    const detected = await detect();
+    m.ensureAppServing.mockImplementationOnce(refuse);
+    await expect(
+      browserVerifyStep.llm!.prepare!({ ctx, detected, formValues: {} } as never),
+    ).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+  });
+
+  it('defers a browser access configuration outage', async () => {
+    m.resolveTaskBrowserView.mockRejectedValueOnce(new ConfigUnavailableError('get'));
+    await expect(detect()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+  });
+
   it('keeps the tester and desktop available to diagnose a silent app', async () => {
     const failure = await silentAppFailure();
     m.ensureAppServing.mockRejectedValue(failure);
@@ -546,7 +570,7 @@ describe('08a live browser bring-up in detect', () => {
       probe: null,
       reason: 'task cancelled',
     });
-    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ err: boom }), expect.any(String));
+    expect(warn).toHaveBeenCalledWith({ errorClass: 'Error' }, expect.any(String));
   });
 });
 
@@ -600,6 +624,36 @@ describe('08a app-health probe after a tester pass', () => {
     expect(err, 'the cancel was replaced by another error').toBe(cancel);
   });
 
+  it('defers a health acquisition refusal before recording the tester notes', async () => {
+    m.ensureAppServing.mockImplementationOnce(async (_ctx, onError) => {
+      const refusal = new ConfigUnavailableError('get');
+      if (onError) onError(refusal);
+      throw refusal;
+    });
+    await expect(apply()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+    expect(m.recordLedgerEntry).not.toHaveBeenCalled();
+  });
+
+  it('leaves a refused health check unverified even with screenshots, without requesting a repair', async () => {
+    const failure = Object.assign(new Error('private command'), { stderr: 'private output' });
+    m.ensureAppServing.mockImplementationOnce(async (_ctx, onError) => {
+      if (onError) onError(failure);
+      throw failure;
+    });
+    const out = await apply();
+    expect(out).toMatchObject({
+      passed: false,
+      verificationIncomplete: true,
+      fixScope: null,
+      failures: [],
+      degradedNote: expect.stringMatching(/not verified/i),
+    });
+    expect(out.screenshotsArtifactPath).toBeTruthy();
+    expect(browserVerifyStep.fixLoop!.evaluate(out)).toBeNull();
+    expect(warn).toHaveBeenCalledWith({ errorClass: 'Error' }, expect.any(String));
+    expect(JSON.stringify(out)).not.toContain('private');
+  });
+
   it('overrules a tester pass when the relaunched app never answered', async () => {
     m.ensureAppServing.mockRejectedValueOnce(await silentAppFailure());
     const out = await apply();
@@ -635,15 +689,20 @@ describe('08a app-health probe after a tester pass', () => {
     expect(out.failures[0]?.evidence).toBe('HTTP 503 at https://app.ddev.site:60222');
   });
 
-  it('still leaves the tester verdict alone when an ordinary error only says the task was cancelled', async () => {
-    const boom = new Error('task cancelled');
-    m.ensureAppServing.mockRejectedValueOnce(boom);
+  it('does not defer an error from navigation after acquiring the runtime', async () => {
+    const boom = new ConfigUnavailableError('get');
+    m.ensureAppServing.mockResolvedValueOnce({
+      mode: 'ddev',
+      handle: {},
+      url: 'https://app.ddev.site',
+    });
+    m.runnerExec.mockRejectedValueOnce(boom);
 
     const out = await apply();
 
     expect(m.ensureAppServing).toHaveBeenCalledTimes(1);
     expect(out).toMatchObject({ method: 'mcp', source: 'tester', passed: true, failures: [] });
-    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ err: boom }), expect.any(String));
+    expect(warn).toHaveBeenCalledWith({ errorClass: 'ConfigUnavailableError' }, expect.any(String));
   });
 });
 

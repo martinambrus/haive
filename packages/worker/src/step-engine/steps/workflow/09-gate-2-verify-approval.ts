@@ -235,7 +235,7 @@ interface VerifyGateDetect {
     visualVerdict: string | null;
     checklistMarkdown: string | null;
     skipped: boolean;
-    /** The browser tester claimed a pass but left no evidence it drove a browser.
+    /** The browser test lacks screenshot evidence or could not verify runtime health.
      *  Same contract as codeReview.reviewIncomplete: no fix round, no silent approve. */
     verificationIncomplete: boolean;
     environmentFailure?: BrowserEnvironmentFailure;
@@ -1311,11 +1311,17 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           checklistExcerpt(b.checklistMarkdown),
         );
       } else {
-        lines.push('', `**Result:** ${b.passed ? 'PASS' : 'FAIL'}`);
+        const unverified = b.verificationIncomplete && !b.passed;
+        lines.push('', `**Result:** ${unverified ? 'NOT VERIFIED' : b.passed ? 'PASS' : 'FAIL'}`);
         if (!b.passed && fullyExplained(b.environmentFailure, b.failures.length)) {
           lines.push('', browserEnvironmentNote(b.environmentFailure));
         }
-        if (b.verificationIncomplete) {
+        if (unverified) {
+          lines.push(
+            '',
+            'Verify the running app before approving. The browser check was incomplete.',
+          );
+        } else if (b.verificationIncomplete) {
           lines.push(
             '',
             '> **The browser test reported a pass but captured no screenshots, so there is no',
@@ -1345,7 +1351,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           b.method === 'manual'
             ? 'CHECKLIST'
             : b.verificationIncomplete
-              ? 'NO EVIDENCE'
+              ? b.passed
+                ? 'NO EVIDENCE'
+                : 'NOT VERIFIED'
               : b.passed
                 ? 'PASS'
                 : 'FAIL',

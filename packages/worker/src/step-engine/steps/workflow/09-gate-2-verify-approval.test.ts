@@ -185,6 +185,16 @@ describe('gate-2 status summary', () => {
     skipped: false,
   };
 
+  it('shows incomplete runtime verification without claiming the app failed or screenshots are missing', () => {
+    const d = baseDetect({
+      browser: { ...mcpPass, passed: false, verificationIncomplete: true },
+    });
+    const check = row(d, 'Browser testing');
+    expect(decisionDefault(d)).toBe('reject');
+    expect(check?.body).toContain('NOT VERIFIED');
+    expect(check?.body).not.toMatch(/FAIL|no screenshots/);
+  });
+
   const cleanReview = {
     peerVerdict: 'APPROVE',
     securityVerdict: 'SECURE',

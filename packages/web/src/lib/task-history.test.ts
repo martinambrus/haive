@@ -360,6 +360,15 @@ describe('implementation overview', () => {
       }),
     ).toMatchObject({ tone: 'warning', message: 'The audit found 1 medium-severity finding.' });
   });
+  it('does not count an incomplete browser health check as a failed check', () => {
+    const result = entry({
+      stepId: '08a-browser-verify',
+      output: { ran: true, skipped: false, passed: false, verificationIncomplete: true },
+    });
+    expect(result.tone).toBe('warning');
+    expect(result.message).not.toContain('failing checks');
+  });
+
   it('qualifies manual, incomplete and unknown browser results before claiming a pass', () => {
     const output = { ran: true, skipped: false, passed: true };
     expect(
