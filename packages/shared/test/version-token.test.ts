@@ -39,6 +39,12 @@ it('names the field and shows a bounded JSON-quoted invalid value', () => {
   }
 });
 
+it('shows hidden characters in quoted version previews without changing newline escapes', () => {
+  expect(() => assertVersionToken('1\n\u034f\u180f\u{e0061}')).toThrow(
+    '"1\\n\\u034f\\u180f\\udb40\\udc61"',
+  );
+});
+
 it.each([0x2028, 0x009b, 0x007f, 0x0085, 0x200b, 0x202e, 0x2060, 0x2069, 0xfeff])(
   'escapes invisible and control characters in the refusal preview (codepoint %i)',
   (codepoint) => {

@@ -49,11 +49,13 @@ export class CommittedSnapshotError extends Error {
 }
 /** Repository names reach messages: quoted, escaped onto one line and capped. */
 export function shownPath(value: string): string {
-  const quoted = JSON.stringify(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (found) =>
-    found
-      .split('')
-      .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`)
-      .join(''),
+  const quoted = JSON.stringify(value).replace(
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
+    (found) =>
+      found
+        .split('')
+        .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`)
+        .join(''),
   );
   if (quoted.length <= 300) return quoted;
   return `${quoted.slice(0, 296).replace(/[\uD800-\uDBFF]$/, '')}..."`;

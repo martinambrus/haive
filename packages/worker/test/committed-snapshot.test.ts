@@ -865,6 +865,10 @@ describe('a refused path as messages and logs show it', () => {
     expect(shownPath('a\nb\u2028c\u202ed\u009be')).toBe('"a\\nb\\u2028c\\u202ed\\u009be"');
   });
 
+  it('escapes default-ignorable characters as well as format controls', () => {
+    expect(shownPath('a\u0600\u115f\u{e0100}')).toBe('"a\\u0600\\u115f\\udb40\\udd00"');
+  });
+
   it('leaves a short name whole', () => {
     expect(shownPath('src/app.ts')).toBe('"src/app.ts"');
   });

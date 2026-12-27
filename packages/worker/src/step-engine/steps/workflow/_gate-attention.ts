@@ -1,4 +1,5 @@
 import { CLI_PROVIDER_LIST, type StatusSummaryItem } from '@haive/shared';
+import { toolingDisplayJson } from '@haive/shared/tooling-context';
 import {
   compileSecretMaskPolicy,
   secretMaskPolicy,
@@ -165,10 +166,7 @@ export function truncateAttentionPath(file: string): string {
 }
 
 export function attentionPathText(file: string): string {
-  return JSON.stringify(truncateAttentionPath(file)).replace(
-    /[\u0085\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
-    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
-  );
+  return toolingDisplayJson(truncateAttentionPath(file));
 }
 
 export function attentionPath(file: string): string {
