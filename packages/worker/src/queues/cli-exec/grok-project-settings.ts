@@ -37,7 +37,7 @@ const SOURCES = [
 export class GrokProjectSettingsError extends Error {
   readonly code = 'GROK_PROJECT_SETTINGS_FAILED';
   constructor(
-    readonly kind: ProjectSettingsRefusal = 'lookup failure',
+    readonly kind: ProjectSettingsRefusal | 'hook view preparation failure' = 'lookup failure',
     cause?: unknown,
     policy?: ProjectSettingsPolicy,
   ) {
@@ -45,7 +45,10 @@ export class GrokProjectSettingsError extends Error {
       policy === 'benchmark-managed'
         ? `Grok benchmark project settings protection refused dispatch: ${kind}. ` +
             'The benchmark repository must be repaired before retrying.'
-        : `Grok project settings protection refused dispatch: ${kind}. ${projectSettingsRemedy(kind)}, ` +
+        : kind === 'hook view preparation failure'
+          ? `Grok project settings protection refused dispatch: ${kind}. ` +
+            'Ask an administrator to check free space and write permissions on the worker wrappers volume, then Retry.'
+          : `Grok project settings protection refused dispatch: ${kind}. ${projectSettingsRemedy(kind)}, ` +
             'or ask an administrator to disable "Grok project settings protection" ' +
             '(GROK_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
       cause === undefined ? undefined : { cause: safeErrorDetails(cause) },

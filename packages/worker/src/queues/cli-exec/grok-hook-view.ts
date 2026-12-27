@@ -6,7 +6,7 @@ import {
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
-import { safeErrorDetails } from '@haive/shared/logger';
+import { LOG_DETAILS_ONLY, safeErrorDetails } from '@haive/shared/logger';
 import { SANDBOX_UID, SANDBOX_GID } from '../../sandbox/sandbox-identity.js';
 import { wrapperWorkerRoot, wrapperVolumeName } from '../../sandbox/wrapper-paths.js';
 import {
@@ -17,6 +17,7 @@ import {
   type SandboxRunResult,
 } from '../../sandbox/sandbox-runner.js';
 import { log } from './_shared.js';
+import { logRefusedDispatch } from './project-settings.js';
 import { GrokProjectSettingsError } from './grok-project-settings.js';
 
 export interface GrokHookView {
@@ -38,6 +39,7 @@ export async function runWithGrokHookView(
   const root = wrapperWorkerRoot();
   const parent = randomUUID();
   const subpath = parent + '/hooks';
+  let kind: GrokProjectSettingsError['kind'] = 'hook view preparation failure';
   try {
     try {
       await ensureDirNoFollow(root, parent, { mode: 0o700 });
@@ -54,11 +56,20 @@ export async function runWithGrokHookView(
           },
         );
       }
+      kind = 'lookup failure';
       const destination = await lstatNoFollow(view.anchor, view.rel, { strict: true });
       if (destination?.kind !== 'directory') throw new Error('Grok hook directory unavailable');
     } catch (cause) {
       await view.record(false);
-      throw new GrokProjectSettingsError('lookup failure', cause);
+      const error = new GrokProjectSettingsError(kind, cause);
+      logRefusedDispatch('Grok', {
+        taskId: options.taskId ?? null,
+        invocationId: options.invocationId ?? null,
+        kind,
+        // Keep the errno on an Error without forwarding filesystem paths or content.
+        err: Object.assign(new Error(), error.cause, { [LOG_DETAILS_ONLY]: true }),
+      });
+      throw error;
     }
     await view.record(true);
     const mount = { source: wrapperVolumeName(), subpath, target: view.target, readOnly: true };

@@ -974,6 +974,40 @@ describe('Grok hook consent at process admission', () => {
     expect(await readdir(wrappers)).toEqual([]);
   });
 
+  it('reports a wrappers volume write failure with a sanitized errno and no admission', async () => {
+    await setup();
+    const fs = await import('@haive/shared/fs-safe');
+    const { serializeError } = await import('@haive/shared/logger');
+    const { log } = await import('../src/queues/cli-exec/_shared.js');
+    using warning = vi.spyOn(log, 'warn');
+    using write = vi
+      .spyOn(fs, 'writeFileNoFollow')
+      .mockRejectedValueOnce(Object.assign(new Error('private command'), { code: 'ENOSPC' }));
+    await expect(run()).rejects.toMatchObject({
+      kind: 'hook view preparation failure',
+      message: expect.stringContaining('wrappers volume'),
+      code: 'GROK_PROJECT_SETTINGS_FAILED',
+    });
+    expect(write).toHaveBeenCalled();
+    expect(stubs.runInSandbox).not.toHaveBeenCalled();
+    expect(await readdir(wrappers)).toEqual([]);
+    expect(toolingEvents).toMatchObject([
+      { payload: { family: 'grok', state: 'unavailable', reason: 'internal' } },
+    ]);
+    expect(warning).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: 'task-1',
+        kind: 'hook view preparation failure',
+        err: expect.any(Error),
+      }),
+      'Grok project settings protection refused dispatch',
+    );
+    const fields = warning.mock.calls[0]![0] as { err: Error };
+    const serialized = serializeError(fields.err);
+    expect(serialized).toMatchObject({ code: 'ENOSPC' });
+    expect(JSON.stringify([serialized, fields, toolingEvents])).not.toContain('private command');
+  });
+
   it('keeps masks on a parse refusal and emits only a capture diagnosis', async () => {
     await setup();
     await writeFile(path.join(treeDir, '.grok/hooks/z.json'), '{');
