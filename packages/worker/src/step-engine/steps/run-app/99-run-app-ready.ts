@@ -9,6 +9,11 @@ import {
   type StepDefinition,
 } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
+import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
+import {
+  deferRuntimeRefusal,
+  RuntimeAdmissionDeferredError,
+} from '../../../sandbox/runtime-wait.js';
 import { ensureAppServing } from '../workflow/_app-runtime.js';
 import { ddevMailpitUrls, runnerExec, startBrowserDesktop } from '../../../sandbox/ddev-runner.js';
 import {
@@ -123,13 +128,13 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
 
     // The preceding runtime step (01c-ddev-env / 01a-app-boot) brought the app up;
     // re-ensure here so a worker reload between steps can't leave the user staring
-    // at a dead app. Idempotent; best-effort (a failure still renders the gate).
+    // at a dead app. Admission refusals defer the gate. Other failures still render it.
     let mode: RunAppReadyDetect['mode'] = 'none';
     let runtimeFailed = false;
     let appUrl: string | null = null;
     let mailpitUrl: string | null = null;
     try {
-      const runtime = await ensureAppServing(ctx);
+      const runtime = await ensureAppServing(ctx, deferRuntimeRefusal);
       mode = runtime.mode;
       appUrl = runtime.url;
       // http, not https: opened in the runner's own Chromium, whose trust store is separate
@@ -141,7 +146,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       // only — own-browser mode skips the desktop entirely. Best-effort: a
       // navigation failure must not block the gate from rendering.
       if (!directAccess && runtime.mode === 'ddev') {
-        await startBrowserDesktop(runtime.handle);
+        await startBrowserDesktop(runtime.handle).catch(deferRuntimeRefusal);
         await runnerExec(
           runtime.handle,
           `node /opt/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
@@ -150,7 +155,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           },
         );
       } else if (!directAccess && runtime.mode === 'app-runner') {
-        await startAppBrowserDesktop(runtime.handle);
+        await startAppBrowserDesktop(runtime.handle).catch(deferRuntimeRefusal);
         await appRunnerExec(
           runtime.handle,
           `node /opt/browser/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
@@ -158,7 +163,9 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         );
       }
     } catch (err) {
-      if (err instanceof TaskCancelledError) throw err;
+      if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
+      if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
+        throw err;
       runtimeFailed = mode === 'none';
       ctx.logger.warn(
         { err, taskId: ctx.taskId },

@@ -89,6 +89,11 @@ import {
   launchAppInRunner,
   startBrowserDesktop,
 } from '../../../sandbox/app-runner.js';
+import { ConfigUnavailableError } from '@haive/shared';
+import {
+  deferRuntimeRefusal,
+  RuntimeAdmissionDeferredError,
+} from '../../../sandbox/runtime-wait.js';
 import { appBootStep } from './01a-app-boot.js';
 import { AppDidNotAnswerError, ensureAppServing } from './_app-runtime.js';
 
@@ -264,6 +269,22 @@ describe('the dependencies of a replaced app runner', () => {
     expect(err).toBeInstanceOf(AppDidNotAnswerError);
     expect((err as Error).message.includes(secret.slice(0, 16))).toBe(false);
     expect((err as Error).message).toContain('stopped before it finished');
+  });
+
+  it('defers a refusal only until the runner is acquired', async () => {
+    const refusal = new ConfigUnavailableError('get');
+    vi.mocked(ensureAppRunnerStarted).mockRejectedValueOnce(refusal);
+    await expect(ensureAppServing(ctx, deferRuntimeRefusal)).rejects.toBeInstanceOf(
+      RuntimeAdmissionDeferredError,
+    );
+
+    // The same store error during relaunch must keep the original outcome.
+    h.state.installed = true;
+    emitProgress.mockResolvedValueOnce(undefined).mockRejectedValueOnce(refusal);
+    const failure = await settle(
+      ensureAppServing(ctx, deferRuntimeRefusal).catch((err: unknown) => err),
+    );
+    expect(failure).toBe(refusal);
   });
 
   it('forwards app runner admission progress to the step', async () => {

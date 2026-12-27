@@ -203,7 +203,7 @@ describe('01a-app-boot app-runner launch', () => {
     new ConfigUnavailableError('get'),
   ])('propagates admission refusal for retry: %s', async (error) => {
     m.ensureAppRunnerStarted.mockRejectedValueOnce(error);
-    await expect(appBootStep.apply(ctx, args)).rejects.toBe(error);
+    await expect(appBootStep.apply(ctx, args)).rejects.toMatchObject({ cause: error });
     expect(m.launchAppInRunner).not.toHaveBeenCalled();
   });
 

@@ -146,7 +146,7 @@ import {
   promptStepNamedText,
   promptStepTools,
 } from './steps/custom/prompt-step.js';
-import { appBootWaitReason } from '../sandbox/runtime-wait.js';
+import { RuntimeAdmissionDeferredError } from '../sandbox/runtime-wait.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import { closeRunnerExtraTabs, restoreRunnerBrowserWindow } from '../sandbox/ddev-runner.js';
 import { closeAppRunnerExtraTabs, restoreAppRunnerBrowserWindow } from '../sandbox/app-runner.js';
@@ -4853,17 +4853,6 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           }
           break;
         } catch (applyErr) {
-          // A cold boot can lose admission after the task gate. Re-enter that gate
-          // with the accepted answer, without completing 01a or rerolling its recipe.
-          const waitReason = meta.id === '01a-app-boot' && appBootWaitReason(applyErr);
-          if (waitReason) {
-            throwIfCancelled();
-            ctx.logger.warn({ err: applyErr }, 'app boot deferred');
-            const retry = await updateRow(db, current.id, {
-              statusMessage: `${waitReason} App boot will retry automatically.`,
-            });
-            return { status: 'deferred', row: retry, delayMs: 15_000 };
-          }
           if (applyErr instanceof ReopenStepFormError && applyErr.rerunPreForm) {
             validatePreFormReopen(stepDef, applyErr);
             if (!reenteredPreForm) {
@@ -5407,7 +5396,19 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
 
       return { status: 'done', row: done, output };
     };
-    return await runPipeline();
+    try {
+      return await runPipeline();
+    } catch (err) {
+      // A cold boot can lose admission after the task gate, during detect or apply.
+      // Keep any accepted answer and let the delayed advance re-enter admission.
+      if (!(err instanceof RuntimeAdmissionDeferredError)) throw err;
+      throwIfCancelled();
+      ctx.logger.warn({ err: err.cause }, 'runtime admission deferred');
+      const retry = await updateRow(db, current.id, {
+        statusMessage: `${err.message} ${meta.title} will retry automatically.`,
+      });
+      return { status: 'deferred', row: retry, delayMs: 15_000 };
+    }
   } catch (err) {
     if (cancellation.superseded || err instanceof StepSupersededError) return supersededPass(row);
     // Missing pinned code is a dead task; the queue owns that durable state and its recovery.

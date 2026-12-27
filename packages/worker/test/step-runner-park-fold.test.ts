@@ -3,7 +3,11 @@ import { ConfigUnavailableError } from '@haive/shared';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import { RuntimeListingError } from '../src/sandbox/runtime-admission.js';
 import { RuntimeSizingError } from '../src/sandbox/runtime-caps.js';
+import { deferRuntimeRefusal } from '../src/sandbox/runtime-wait.js';
 import { RedisUnavailableError } from '../src/redis.js';
+import * as taskMeta from '../src/step-engine/steps/workflow/_task-meta.js';
+import * as gitWorkspace from '../src/repo/git-workspace.js';
+import { runAppReadyStep } from '../src/step-engine/steps/run-app/99-run-app-ready.js';
 import type { Database } from '@haive/database';
 import type { StepDefinition } from '../src/step-engine/step-definition.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
@@ -215,7 +219,10 @@ describe('advanceStep park fold on resume', () => {
       };
       const params = runParams(state);
       params.stepDef.metadata.id = stepId;
-      const apply = vi.fn().mockRejectedValueOnce(error).mockResolvedValueOnce({ booted: true });
+      const apply = vi
+        .fn()
+        .mockImplementationOnce(() => deferRuntimeRefusal(error))
+        .mockResolvedValueOnce({ booted: true });
       params.stepDef.apply = apply;
       await expect(advanceStep(params)).resolves.toMatchObject({
         status: 'deferred',
@@ -233,6 +240,42 @@ describe('advanceStep park fold on resume', () => {
       );
     },
   );
+
+  it('defers 99 before saving a session form on a checkout refusal', async () => {
+    vi.useFakeTimers();
+    const workspace = vi
+      .spyOn(taskMeta, 'resolveDdevWorkspace')
+      .mockRejectedValueOnce(new CheckoutUnavailableError())
+      .mockResolvedValue(null);
+    const git = vi.spyOn(gitWorkspace, 'gitWorkspaceStatus').mockResolvedValue('absent');
+    try {
+      const state: MockState = {
+        taskStepRow: {
+          ...stepRow('running', false),
+          stepId: runAppReadyStep.metadata.id,
+          detectOutput: null,
+        },
+        updates: [],
+      };
+      const params = { ...runParams(state), stepDef: runAppReadyStep as StepDefinition };
+      await expect(advanceStep(params)).resolves.toMatchObject({
+        status: 'deferred',
+        delayMs: 15_000,
+      });
+      expect(state.taskStepRow).toMatchObject({
+        detectOutput: null,
+        formSchema: null,
+        output: null,
+      });
+      expect(git).not.toHaveBeenCalled();
+      await expect(advanceStep(params)).resolves.toMatchObject({ status: 'waiting_form' });
+      expect(workspace).toHaveBeenCalledTimes(2);
+    } finally {
+      git.mockRestore();
+      workspace.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 
   it('passes runtimeAdmitted false to apply when the advance took no runtime slot', async () => {
     const state: MockState = { taskStepRow: stepRow('waiting_cli', true), updates: [] };

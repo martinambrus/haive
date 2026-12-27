@@ -49,6 +49,8 @@ vi.mock('../../../repo/git-preview.js', async (original) => ({
   gitPreview: async () => ({ head: 'head', tree: 'tree', paths: [] }),
 }));
 
+import { ConfigUnavailableError } from '@haive/shared';
+import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { TaskCancelledError } from '../../step-definition.js';
 import { runAppReadyStep } from './99-run-app-ready.js';
 
@@ -73,10 +75,40 @@ describe('run-app ready gate runtime bring-up', () => {
   beforeEach(() => {
     m.loadPreviousStepOutput.mockReset().mockResolvedValue(null);
     m.ensureAppServing.mockReset();
+    m.desktop.mockReset().mockResolvedValue(undefined);
+    m.navigate.mockReset();
     m.gitWorkspaceStatus.mockReset().mockResolvedValue('absent');
     m.gitRun.mockReset();
     m.detectOrigin.mockReset().mockResolvedValue(false);
     warn.mockClear();
+  });
+
+  it.each(['ddev', 'app-runner'])(
+    'defers 99 when %s browser acquisition is refused',
+    async (mode) => {
+      const cause = new ConfigUnavailableError('get');
+      m.ensureAppServing.mockResolvedValueOnce({ mode, url: 'http://app.local', handle: {} });
+      m.desktop.mockRejectedValueOnce(cause);
+      await expect(detect()).rejects.toMatchObject({ cause });
+      expect(m.navigate).not.toHaveBeenCalled();
+    },
+  );
+
+  it('defers 99 only during acquisition, never on a navigation error', async () => {
+    m.ensureAppServing.mockResolvedValueOnce({
+      mode: 'app-runner',
+      url: 'http://app.local',
+      handle: {},
+    });
+    m.navigate.mockRejectedValueOnce(new ConfigUnavailableError('get'));
+    await expect(detect()).resolves.toMatchObject({ mode: 'app-runner', runtimeFailed: false });
+    expect(m.navigate).toHaveBeenCalledOnce();
+  });
+
+  it('cancels 99 when a browser slot wait is aborted', async () => {
+    m.ensureAppServing.mockResolvedValueOnce({ mode: 'ddev', url: 'http://app.local', handle: {} });
+    m.desktop.mockRejectedValueOnce(new RuntimeSlotAbortedError('task-1'));
+    await expect(detect()).rejects.toBeInstanceOf(TaskCancelledError);
   });
 
   it('lets a cancel from the app ensure out as that same cancel, whatever its message', async () => {
@@ -215,7 +247,7 @@ describe('run-app ready gate runtime bring-up', () => {
 describe('run-app ready gate app address', () => {
   beforeEach(() => {
     m.resolveTaskDirectAccess.mockReset().mockResolvedValue(true);
-    m.desktop.mockClear();
+    m.desktop.mockReset().mockResolvedValue(undefined);
     m.navigate.mockClear();
     m.loadPreviousStepOutput
       .mockReset()

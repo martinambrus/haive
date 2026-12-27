@@ -21,7 +21,10 @@ import {
   scrubAppOutput,
   scrubBootOutput,
 } from '../../../sandbox/boot-failure.js';
-import { appBootWaitReason } from '../../../sandbox/runtime-wait.js';
+import {
+  deferRuntimeRefusal,
+  RuntimeAdmissionDeferredError,
+} from '../../../sandbox/runtime-wait.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 
 const HOST_EXEC_DISABLED =
@@ -489,7 +492,6 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
 
       // Only a refusal while acquiring the runner can defer this step.
       // Replaying the install or launch after an error could run it twice.
-      let acquiringRunner = false;
       try {
         ctx.logger.info(
           {
@@ -500,15 +502,13 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           'launching app in per-task app-runner',
         );
         await ctx.emitProgress('Starting the app-runner container…');
-        acquiringRunner = true;
         const handle = await ensureAppRunnerStarted(
           ctx.taskId,
           detected.repoSubpath,
           detected.envImageTag,
           port,
           { signal: ctx.signal, onProgress: (line) => void ctx.emitProgress?.(line) },
-        );
-        acquiringRunner = false;
+        ).catch(deferRuntimeRefusal);
 
         let installOut = '';
         // One turn for both, so no replacement of the runner comes between install and launch.
@@ -552,7 +552,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
         };
       } catch (err) {
         if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
-        if (err instanceof TaskCancelledError || (acquiringRunner && appBootWaitReason(err)))
+        if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
           throw err;
         const { projectDir } = appRunnerHandleForTask(ctx.taskId, detected.repoSubpath);
         const message = appLaunchFailure(err, projectDir);
