@@ -361,9 +361,8 @@ export function recordDatabaseProbeMiss(
   taskId: string,
   snapshot: string,
   cursor: RestoreCursor,
-  mode: 'authorize' | 'report' = 'report',
 ) {
-  return record(db, taskId, { snapshot, restored: false, probe: 'miss' }, cursor, mode);
+  return record(db, taskId, { snapshot, restored: false, probe: 'miss' }, cursor, 'report');
 }
 
 // Decisions need a live pass. Only

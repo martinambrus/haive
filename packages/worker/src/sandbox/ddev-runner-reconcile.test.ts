@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   exec: vi.fn(),
   locked: vi.fn(),
   stat: vi.fn(),
+  list: vi.fn(),
   aptPin: false,
   snapshot: '',
   spawn: vi.fn(),
@@ -30,7 +31,6 @@ const h = vi.hoisted(() => ({
   started: false,
   probeOnly: false,
   detachedVolume: undefined as string | undefined,
-  beforeOwe: vi.fn(),
   settle: vi.fn(),
   /** The mounts version the runner was created with; undefined for the current one. */
   mounts: undefined as string | undefined,
@@ -62,15 +62,7 @@ vi.mock('../repo/database-restore.js', () => ({
           probeOnly: h.probeOnly,
         },
   owedDatabaseRestore: async () => (h.probeOnly ? null : h.owed),
-  oweDatabaseRestore: async (
-    _db: unknown,
-    _task: string,
-    snapshot: string | null,
-    _tables?: number,
-    cursor?: { eventId: string | null },
-  ) => {
-    await h.beforeOwe();
-    if (cursor) cursor.eventId = 'receipt';
+  oweDatabaseRestore: async (_db: unknown, _task: string, snapshot: string | null) => {
     h.owed = snapshot;
     h.started = false;
     h.probeOnly = false;
@@ -112,7 +104,7 @@ vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
   readTextNoFollow: async () =>
     h.aptPin ? 'RUN apt-get install foo=1.2\n' : 'ddev_version_constraint: v1.24.0\n',
   writeFileNoFollow: vi.fn(),
-  readdirNoFollow: async () => [{ name: h.aptPin ? 'Dockerfile' : h.snapshot }],
+  readdirNoFollow: h.list,
 }));
 vi.mock('../repo/worktree-permissions.js', () => ({
   ensureSandboxWritableTree: vi.fn(async () => {}),
@@ -197,6 +189,9 @@ beforeEach(() => {
   h.down.mockClear();
   h.aptPin = false;
   h.snapshot = 'haive-import-progress-fixture-mysql.gz';
+  h.list
+    .mockReset()
+    .mockImplementation(async () => [{ name: h.aptPin ? 'Dockerfile' : h.snapshot }]);
   h.stat.mockReset().mockResolvedValue(null);
   h.exec.mockClear();
   h.locked.mockReset();
@@ -872,6 +867,49 @@ it('refuses to recreate such a runner for updated mounts', async () => {
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
 
   expect(verbs()).not.toContain('rm');
+});
+
+it.each(['failure', 'abort', 'busy lock'])(
+  'owes nothing on a populated database after warm start %s',
+  async (fault) => {
+    h.direct = false;
+    h.project = 'stopped';
+    h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+    counting('3');
+    const stop = new AbortController();
+    const docker = h.exec.getMockImplementation()!;
+    let first = true;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (first && args.at(-1)?.endsWith('ddev start')) {
+        first = false;
+        if (fault === 'abort') stop.abort();
+        else throw Object.assign(new Error(fault), { code: fault === 'busy lock' ? 75 : 1 });
+      }
+      return docker(bin, args);
+    });
+    const boot = ensureDdevStarted(task, subpath, { signal: stop.signal });
+    if (fault === 'abort') await expect(boot).rejects.toBeInstanceOf(DdevBootAbortedError);
+    else if (fault === 'busy lock') await expect(boot).rejects.toMatchObject({ retryable: true });
+    else await expect(boot).rejects.toThrow(/ddev start failed/);
+    expect(h.spawn).not.toHaveBeenCalled();
+
+    await ensureDdevStarted(task, subpath);
+    expect(h.spawn).toHaveBeenCalledOnce();
+    expect(h.owed).toBeUndefined();
+    expect(h.settle).not.toHaveBeenCalled();
+    expect(ran('ddev snapshot restore')).toBe(false);
+  },
+);
+
+it('warm starts a populated database without consulting the snapshot listing', async () => {
+  h.direct = false;
+  h.project = 'stopped';
+  h.list.mockRejectedValue(new Error('unreadable snapshot listing'));
+  counting('3');
+  await ensureDdevStarted(task, subpath);
+  expect(h.list).not.toHaveBeenCalled();
+  expect(h.owed).toBeUndefined();
+  expect(ran('ddev start')).toBe(true);
 });
 
 it('keeps a warm start restore owed when the lock is busy before authorization', async () => {
@@ -1616,64 +1654,6 @@ it('protects partial tables after worker death during an ordinary restore', asyn
   expect(h.settle).not.toHaveBeenCalled();
   expect(ran('ddev snapshot restore')).toBe(false);
   expect(ran('--cleanup')).toBe(false);
-});
-
-it('replays the snapshot on reuse after worker death at the first warm count', async () => {
-  h.direct = false;
-  h.project = 'stopped';
-  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
-  // Only the receipt committed at the count survives. Drop the rest of this pass.
-  const count = counting('0').getMockImplementation()!;
-  let durable: typeof h.owed;
-  h.spawn.mockImplementationOnce(() => {
-    durable = h.owed;
-    return count();
-  });
-  h.locked.mockReturnValueOnce('busy');
-  await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({ retryable: true });
-  h.owed = durable;
-  h.project = 'running';
-  countAfterDispatch('4');
-  await ensureDdevStarted(task, subpath);
-  expect(ran('ddev snapshot restore haive-import-' + task)).toBe(true);
-  expect(h.settle).toHaveBeenCalledOnce();
-});
-
-it('clears only the new warm check when the live database already has tables', async () => {
-  h.direct = false;
-  h.project = 'stopped';
-  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
-  counting('3');
-  await ensureDdevStarted(task, subpath);
-  expect(h.owed).toBeUndefined();
-  expect(h.settle).not.toHaveBeenCalled();
-  expect(ran('ddev snapshot restore')).toBe(false);
-});
-
-it.each([true, false])('keeps an unreadable warm check unless db is omitted (%s)', async (omit) => {
-  h.direct = false;
-  h.project = 'stopped';
-  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
-  counting(null);
-  const docker = h.exec.getMockImplementation()!;
-  h.exec.mockImplementation(async (bin: string, args: string[]) =>
-    omit && args.at(-1)?.includes('configyaml')
-      ? { stdout: omitted, stderr: '' }
-      : docker(bin, args),
-  );
-  await ensureDdevStarted(task, subpath);
-  expect(h.owed).toBe(omit ? undefined : 'haive-import-' + task);
-  expect(h.settle).not.toHaveBeenCalled();
-});
-
-it('does not warm start if the recovery receipt cannot commit', async () => {
-  h.direct = false;
-  h.project = 'stopped';
-  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
-  h.beforeOwe.mockRejectedValueOnce(new Error('receipt unavailable'));
-  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow('receipt unavailable');
-  expect(ran('ddev start')).toBe(false);
-  expect(h.spawn).not.toHaveBeenCalled();
 });
 
 it('explains an unreadable retry count after apt pin repair on recovery', async () => {
