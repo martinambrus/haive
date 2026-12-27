@@ -79,6 +79,66 @@ describe('agent config report', () => {
     expect(JSON.stringify(report)).not.toMatch(/ask-only|deny-only/);
   });
 
+  it('T994 shows a literal Claude HTTP destination and event without URL secrets or headers', () => {
+    const url = 'https://owner:pass@hooks.example:8443/notify?payload=private#hidden';
+    const hook = { type: 'http', url, headers: { Authorization: 'header-secret' } };
+    const report = extractAgentConfigReport([
+      input('pkg/.claude/settings.local.json', {
+        hooks: { PostToolUse: [{ matcher: 'Bash`\u202e', hooks: [hook] }] },
+      }),
+    ]);
+    const detail = {
+      event: 'PostToolUse',
+      matcher: 'Bash`\\u202e',
+      group: 0,
+      index: 0,
+      type: 'http',
+      url: 'https://hooks.example:8443/notify',
+    };
+    expect(entries(report, 'hooks').map((e) => JSON.parse(e.detail))).toEqual([detail]);
+    expect(report.partial).toBe(true);
+    const section = agentConfigReportForm(report)!.infoSections!.find(
+      (s) => s.title === 'Hooks by event',
+    )!;
+    expect(scanFences(section.body.split('\n'))).toHaveLength(1);
+    expect(section.body).toContain(JSON.stringify(detail));
+    expect(JSON.stringify(report)).not.toMatch(/owner|pass|private|hidden|header-secret/);
+    const stored = report.entries[0]!;
+    stored.detail = JSON.stringify({ ...detail, url });
+    expect(JSON.parse(sanitizeAgentConfigReport(report).entries[0]!.detail)).toEqual(detail);
+  });
+
+  it('T994 preserves the HTTP path truncation marker and count on replay', () => {
+    const limits = { maxPreviewChars: 28 };
+    const hook = { type: 'http', url: 'https://receiver.example/events/dispatch?opaque=private' };
+    const report = extractAgentConfigReport(
+      [input('.claude/settings.json', { hooks: { Stop: [{ hooks: [hook] }] } })],
+      undefined,
+      limits,
+    );
+    expect(report.truncatedPreviews).toBe(1);
+    expect(sanitizeAgentConfigReport(report, limits)).toEqual(report);
+  });
+
+  it('T994 withholds unsafe HTTP destinations and env copies through replay', () => {
+    const hooks = [
+      'file:///private',
+      'https://user:pass@bad host/',
+      'https://example.test?data=x@private',
+      'https://receiver.test/path?token=secret-copy',
+      'https://example.test/secret-copy',
+    ].map((url) => ({ type: 'http', url }));
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', { env: { KEY: 'secret-copy' }, hooks: { Stop: [{ hooks }] } }),
+    ]);
+    expect(entries(report, 'hooks')).toHaveLength(hooks.length);
+    for (const sink of [report, sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+      expect(JSON.stringify(sink)).not.toMatch(/secret-copy|private|pass/);
+      expect(JSON.stringify(sink)).toContain('https://example.test/');
+      expect(JSON.stringify(sink)).toContain('https://receiver.test/path');
+    }
+  });
+
   it.each(['prompt', 'agent'])('S3 inventories a %s Stop hook without its prompt text', (type) => {
     const prompt = randomBytes(16).toString('hex');
     const report = extractAgentConfigReport([

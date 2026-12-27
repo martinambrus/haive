@@ -2,6 +2,7 @@ import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { FormSchema } from '@haive/shared';
 import { pendingImportedMcpServers } from '@haive/shared';
+import { redactGitUrl } from '@haive/shared/schemas';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import { decodeUtf8Strict, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
 import {
@@ -398,6 +399,24 @@ function sanitizer(
     return safe;
   };
 }
+// Keep HTTP hook paths so the owner can identify the receiver. Parsing first separates a
+// pathless URL's query from the authority even when that query contains an @ sign.
+function hookUrlPreview(value: string, env?: ReturnType<typeof envReplacer>): string {
+  // On replay the trusted suffix is display copy. Parsing it as a path would encode its spaces
+  // and count a second truncation.
+  const suffix = !env && value.endsWith(TRUNCATED) ? TRUNCATED : '';
+  const url = URL.parse(suffix ? value.slice(0, -suffix.length) : value);
+  if (!url || !['http:', 'https:'].includes(url.protocol)) return WITHHELD;
+  if (env) {
+    // A cut through an env value can expose part of it. Values wholly in the query or fragment
+    // disappear anyway, so they need not hide the destination.
+    const cut = value.search(/[?#]/);
+    const matches = env.find(value);
+    if (!matches || matches.some(([from]) => cut < 0 || from < cut)) return WITHHELD;
+  }
+  return redactGitUrl(url.href) + suffix;
+}
+
 /** Match Gemini endpoint disclosure: HTTP(S) origin only, never URL suffixes. */
 function endpointPreview(value: string): string {
   try {
@@ -876,7 +895,16 @@ function buildReport(
                 }
                 // Grok files contribute command hooks only, even when a sibling is unsupported.
                 if (kind === 'grok' && hook.type !== 'command') return;
-                if (typeof hook.command === 'string') {
+                if (kind === 'claude' && hook.type === 'http' && typeof hook.url === 'string') {
+                  add('hooks', {
+                    event: safeEvent,
+                    matcher,
+                    group: groupIndex,
+                    index,
+                    type: 'http',
+                    url: full() ? '' : safe(hookUrlPreview(hook.url, replaceRaw)),
+                  });
+                } else if (typeof hook.command === 'string') {
                   const detail: Record<string, string | number> = {
                     event: safeEvent,
                     matcher,
@@ -1206,7 +1234,11 @@ export function sanitizeAgentConfigReport(
             else note(out, 'unsupported-shape');
           } else if (typeof value === 'string') {
             const marked = value.includes('[env value]') && MARKED_URL.test(value);
-            let shown = key === 'url' && !marked ? endpointPreview(value) : value;
+            let shown = value;
+            if (key === 'url') {
+              if (entry.kind === 'hooks' && parsed.type === 'http') shown = hookUrlPreview(value);
+              else if (!marked) shown = endpointPreview(value);
+            }
             // Stored args are joined by escaped whitespace, which would otherwise read as URL text.
             if (
               entry.kind === 'mcp' &&
