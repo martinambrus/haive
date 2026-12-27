@@ -1013,15 +1013,10 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
       } catch (err) {
         rethrowRuntimeInterruption(err);
         if (ddevMode) throw ddevBootError(err);
+        // The class only: exec, relaunch and no-answer errors carry commands or app output
+        // in their messages. The smoke records the failure itself.
         ctx.logger.warn(
-          {
-            errorClass: err instanceof Error ? err.constructor.name : typeof err,
-            // Node exec errors include the command and stderr in the message.
-            message:
-              err instanceof Error && 'cmd' in err
-                ? 'Runner command failed'
-                : safeErrorMessage(err),
-          },
+          { errorClass: err instanceof Error ? err.constructor.name : typeof err },
           'App runner failed to start before verification. The runtime smoke will retry.',
         );
       }

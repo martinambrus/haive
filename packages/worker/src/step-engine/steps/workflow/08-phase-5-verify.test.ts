@@ -775,8 +775,10 @@ describe('phase5VerifyStep.apply', () => {
     Object.assign(new Error('Command failed: runner start\nprivate output'), {
       cmd: 'runner start',
     }),
+    // AppDidNotAnswerError and AppRelaunchError carry a line of app output in the message.
+    new Error('The app did not answer after relaunch. private output'),
   ])(
-    'warns with only the early app-runner error class and message when smoke succeeds (case %#)',
+    'warns with only the early app-runner error class when smoke succeeds (case %#)',
     async (failure) => {
       const warn = vi.mocked(applyCtx.logger.warn).mockClear();
       ensureAppServing.mockRejectedValueOnce(Object.assign(failure, { stderr: 'private output' }));
@@ -785,10 +787,7 @@ describe('phase5VerifyStep.apply', () => {
       expect(result.test).toMatchObject({ ran: true, passed: true });
       expect(result.runtimeSmoke).toMatchObject({ ran: true, passed: true });
       expect(warn).toHaveBeenCalledWith(
-        {
-          errorClass: failure.constructor.name,
-          message: failure instanceof RunnerProbeError ? failure.message : 'Runner command failed',
-        },
+        { errorClass: failure.constructor.name },
         expect.stringContaining('before verification'),
       );
     },
