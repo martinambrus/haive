@@ -1,4 +1,5 @@
 import { serializeError } from '@haive/shared/logger';
+import { ACCESS_FAILURE_REASON_MAX, bootFailureReason } from './boot-failure.js';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -1493,6 +1494,14 @@ it.each(['task', 'install', 'version', 'label', 'mount', 'checkout', 'dead'])(
     const failure = ensureDdevStarted(task, subpath);
     await expect(failure).rejects.toBeInstanceOf(DdevRestoreRefused);
     await expect(failure).rejects.toMatchObject({ reason: 'foreign-runner' });
+    await expect(failure).rejects.toThrow(/Rebuild DDEV/);
+    const error = await failure.catch((cause: unknown) => cause);
+    const hint = 'Retry first. Rebuild DDEV discards later changes.';
+    expect(bootFailureReason(error, ACCESS_FAILURE_REASON_MAX)).toBe(
+      'Could not resume the exited DDEV runner. Cannot verify the exited runner and its workspace. The runner was kept. ' +
+        hint,
+    );
+    expect(bootFailureReason(error)).toContain(hint);
     expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['inspect', 'runner-id']);
     expect(verbs()).not.toContain('start');
     expect(verbs()).not.toContain('rm');

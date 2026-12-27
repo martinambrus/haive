@@ -3050,6 +3050,9 @@ async function waitForNestedDocker(
 function resumeFailure(cause: unknown, projectDir: string): Error {
   const reason = bootFailureReason(cause, 800, projectDir);
   const bootHint = 'Retry first. Rebuild DDEV discards later changes.';
+  const message = `Could not resume the exited DDEV runner. ${reason}. The runner was kept. ${bootHint}`;
+  if (cause instanceof DdevRestoreRefused)
+    return Object.assign(new DdevRestoreRefused(cause.reason, message), { bootHint });
   // Docker can put the bind failure below the first line shown to the owner.
   const stderr = (cause as { stderr?: unknown } | null)?.stderr;
   const portCollision =
@@ -3057,13 +3060,7 @@ function resumeFailure(cause: unknown, projectDir: string): Error {
     (cause instanceof Error && isHostPortCollision(cause.message));
   const Failure =
     cause instanceof DdevRunnerStartError || portCollision ? DdevRunnerStartError : Error;
-  return Object.assign(
-    new Failure(
-      `Could not resume the exited DDEV runner. ${reason}. The runner was kept. ${bootHint}`,
-      { cause },
-    ),
-    { bootHint },
-  );
+  return Object.assign(new Failure(message, { cause }), { bootHint });
 }
 
 async function verifyDdevRunner(
@@ -3137,7 +3134,7 @@ async function resumeDdevRunner(
     if (!current?.running || current.id !== id) throw new Error('Runner changed during restart');
   } catch (cause) {
     scope.throwIfAborted();
-    if (cause instanceof RunnerProbeError || cause instanceof DdevRestoreRefused) throw cause;
+    if (cause instanceof RunnerProbeError) throw cause;
     throw resumeFailure(cause, handle.projectDir);
   }
 }
