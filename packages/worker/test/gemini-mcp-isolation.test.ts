@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configService } from '@haive/shared';
 import { GeminiAdapter } from '../src/cli-adapters/gemini.js';
+import { log } from '../src/queues/cli-exec/_shared.js';
 import { resolveMcpExtraFiles } from '../src/queues/cli-exec/resolvers.js';
 import { createSandboxSpawner } from '../src/queues/cli-exec/exec-core.js';
 import { GEMINI_OWNED_SETTINGS_PATH } from '../src/queues/cli-exec/gemini-project-settings.js';
@@ -255,4 +256,42 @@ it('checks the summary sentinel independently of the delivered arguments and fil
   ])
     expect(() => verify(tampered)).toThrow();
   expect(() => verify(args, { docs: project })).toThrow();
+});
+
+it('carries literal JSON names and warns by count for unsafe keys before merging', async () => {
+  const logged = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+  const names = ['docs,other', '--option', "@team/a:b c's", sentinel];
+  const entries = Object.fromEntries(names.map((name) => [name, project]));
+  vi.mocked(resolveMcpSurface).mockResolvedValueOnce({
+    ...emptyMcpSurface(),
+    userServers: { ...entries, ['__proto__']: project },
+  });
+  const { system, seed } = await launch(await resolve('full'));
+  expect(system.mcpServers).toMatchObject(entries);
+  expect(Object.hasOwn(system.mcpServers, '__proto__')).toBe(false);
+  expect(logged).toHaveBeenCalledWith(
+    { taskId: 'task', count: 1 },
+    'Skipped unsafe Gemini MCP server names',
+  );
+  const root = mkdtempSync(join(tmpdir(), 'gemini-names-'));
+  try {
+    for (const dir of ['source/0', 'source/1', 'home/.config/gemini', 'home/.gemini'])
+      mkdirSync(join(root, dir), { recursive: true });
+    const personal = { docs: {}, other: {} };
+    writeFileSync(
+      join(root, 'source/1/settings.json'),
+      JSON.stringify({ mcpServers: { ...personal, ...entries } }),
+    );
+    execFileSync('sh', [
+      '-c',
+      seed
+        .replaceAll('/haive/private-copy', join(root, 'source'))
+        .replaceAll('/home/node', join(root, 'home')),
+    ]);
+    expect(
+      JSON.parse(readFileSync(join(root, 'home/.gemini/settings.json'), 'utf8')).mcpServers,
+    ).toEqual(personal);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

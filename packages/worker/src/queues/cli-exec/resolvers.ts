@@ -561,7 +561,17 @@ export async function resolveMcpExtraFiles(
   // the generated --strict-mcp-config bundle doesn't shadow them. Haive's
   // reserved servers win on name collision (see serversToJsonObject). Empty for
   // rag-only invocations so they reach nothing but RAG.
-  const userServers = surface.userServers;
+  let userServers = surface.userServers;
+  if (providerName === 'gemini') {
+    // Count rejected keys before serversToJsonObject assigns them to a plain object.
+    const entries = Object.entries(userServers);
+    const accepted = entries.filter(([name]) => acceptsMcpServerName(providerName, name));
+    const count = entries.length - accepted.length;
+    if (count) {
+      log.warn({ taskId, count }, 'Skipped unsafe Gemini MCP server names');
+      userServers = Object.fromEntries(accepted);
+    }
+  }
 
   if (servers.length === 0 && Object.keys(userServers).length === 0) {
     if (providerName === 'codex') return { files: [codexMcpInventory([])], extraArgs: [] };
@@ -661,11 +671,7 @@ export async function resolveMcpExtraFiles(
         files: serverFiles,
         extraArgs: [],
         ...serena,
-        geminiServers: Object.fromEntries(
-          Object.entries(serversToJsonObject(servers, userServers)).filter(([name]) =>
-            acceptsMcpServerName(providerName, name),
-          ),
-        ),
+        geminiServers: serversToJsonObject(servers, userServers),
       };
     case 'cli-merge': {
       const diagnostics = { failedNames: [] as readonly string[] };

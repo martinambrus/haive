@@ -3,12 +3,8 @@ export const GEMINI_MCP_FLAG = '--allowed-mcp-server-names';
 export const GEMINI_MCP_SENTINEL = '__haive_no_mcp__';
 
 export function acceptsGeminiMcpName(name: string): boolean {
-  // A comma would turn one entry into two. A leading dash can start another option.
-  return (
-    name !== GEMINI_MCP_SENTINEL &&
-    name !== '__proto__' &&
-    /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(name)
-  );
+  // Normal runs use literal JSON keys. Assigning this key would change the merge object's prototype.
+  return name !== '__proto__';
 }
 
 export function geminiMcpArgs(args: string[], summary: boolean): string[] {
