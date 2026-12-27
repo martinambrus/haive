@@ -290,3 +290,45 @@ it.each(['running', 'completed', 'cancelled', 'failed'])(
     expect(f.rows(schema.tasks)[0]?.budgetParkedAt).toEqual(stamp);
   },
 );
+
+it('GET /tasks/:id shows the refusal for the pending obligation until it settles', async () => {
+  const fake = setup({});
+  const detail = async () => {
+    const response = await app.request(`/${TASK}`);
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const attempt = '00000000-0000-4000-8000-000000000002';
+  const receipt = (restored: boolean) =>
+    fake.insert(schema.taskEvents, {
+      id: restored ? '00000000-0000-4000-8000-000000000003' : attempt,
+      taskId: TASK,
+      eventType: 'ddev.database.restore',
+      createdAt: new Date(restored ? 4 : 1),
+      payload: { obligationId: 'original', snapshot: 'saved', restored },
+    });
+  receipt(false);
+  for (const [obligationId, reason, time] of [
+    ['original', 'runner_stopped', 2],
+    ['other', 'busy', 3],
+  ] as const) {
+    fake.insert(schema.taskEvents, {
+      taskId: TASK,
+      eventType: 'ddev.database.restore_resolution',
+      createdAt: new Date(time),
+      payload: { obligationId, reason, message: 'private runner output' },
+    });
+  }
+  expect(await detail()).toMatchObject({
+    pendingRestore: {
+      eventId: attempt,
+      obligationId: 'original',
+      refusal: {
+        reason: 'runner_stopped',
+        message: 'The runner is stopped. Resume DDEV and retry recovery.',
+      },
+    },
+  });
+  receipt(true);
+  expect(await detail()).toMatchObject({ pendingRestore: null });
+});
