@@ -1952,28 +1952,35 @@ function tailFromLineStart(text: string, max: number): string {
   return nl === -1 ? cut : cut.slice(nl + 1);
 }
 
+// DDEV 1.25.3 prints this prompt as four fixed lines. Match only that text, so an error
+// printed between an unanswered question and a later prompt is kept.
+const DDEV_CONVERSION_PROMPT = (() => {
+  const question = /Is it OK to attempt conversion\b[^?\r\n]*\?[ \t]*/.source;
+  const backup = /This will export your database, create a snapshot,[ \t]*/.source;
+  const conversion = /then destroy your current database and import into the new database type\./
+    .source;
+  const scope = /It only migrates the 'db' database[ \t]*/.source;
+  const choice = /\[Y\/n\][ \t]*/.source;
+  const answer = /\(yes\):[ \t]*/.source;
+  const end = /(?:\r?\n)?/.source;
+  return [
+    new RegExp(
+      String.raw`${question}\r?\n${backup}\r?\n${conversion}[ \t]*\r?\n${scope}${choice}${answer}${end}`,
+      'gi',
+    ),
+    new RegExp(question + end, 'gi'),
+    new RegExp(String.raw`^${backup}\r?\n?`, 'gim'),
+    new RegExp(String.raw`^${conversion}\r?\n?`, 'gim'),
+    new RegExp(`(?:${scope})?${choice}(?:${answer})?${end}`, 'gi'),
+  ];
+})();
+
 // DDEV can print the first error immediately after the answer prompt on the
 // same line. Remove just the prompt before taking the diagnostic tail.
 function cleanDdevFailureOutput(output: string): string {
-  return (
-    stripAnsi(output)
-      // DDEV 1.25.3 prints this prompt as four fixed lines; match only that text, so an error
-      // printed between an unanswered question and a later prompt is kept.
-      .replace(
-        /Is it OK to attempt conversion\b[^?\r\n]*\?[ \t]*\r?\nThis will export your database, create a snapshot,[ \t]*\r?\nthen destroy your current database and import into the new database type\.[ \t]*\r?\nIt only migrates the 'db' database[ \t]*\[Y\/n\][ \t]*\(yes\):[ \t]*(?:\r?\n)?/gi,
-        '',
-      )
-      .replace(/Is it OK to attempt conversion\b[^?\r\n]*\?[ \t]*(?:\r?\n)?/gi, '')
-      .replace(/^This will export your database, create a snapshot,[ \t]*\r?\n?/gim, '')
-      .replace(
-        /^then destroy your current database and import into the new database type\.\r?\n?/gim,
-        '',
-      )
-      .replace(
-        /(?:It only migrates the 'db' database[ \t]*)?\[Y\/n\][ \t]*(?:\(yes\):[ \t]*)?(?:\r?\n)?/gi,
-        '',
-      )
-  );
+  let clean = stripAnsi(output);
+  for (const pattern of DDEV_CONVERSION_PROMPT) clean = clean.replace(pattern, '');
+  return clean;
 }
 
 /**
