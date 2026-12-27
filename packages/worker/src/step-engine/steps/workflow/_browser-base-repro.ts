@@ -107,6 +107,15 @@ function framePath(text: string, start: number, end: number) {
   return text.slice(start, end);
 }
 
+const wrappers: Record<string, string> = { '(': ')', '[': ']', '`': '`', '"': '"', "'": "'" };
+// Strip a wrapper only when the same word closes it: an unclosed one is the
+// start of a quoted spaced path, not a quoted route.
+function unwrapRoute(word: string) {
+  const close = wrappers[word[0] ?? ''];
+  const trimmed = word.replace(/[,.;:!?]+$/, '');
+  return close && trimmed.length > 2 && trimmed.endsWith(close) ? trimmed.slice(1, -1) : word;
+}
+
 // Walk only the words between this filename and the previous frame on its line.
 // A path fragment can be several words away in "src/Order API Client.php".
 function followsPathFragment(text: string, start: number, fileStart: number, file: string) {
@@ -123,11 +132,16 @@ function followsPathFragment(text: string, start: number, fileStart: number, fil
     if (word.includes('/')) {
       if (/^(?:and\/or|I\/O|N\/A|HTTP\/\d+(?:\.\d+)?)$/i.test(word)) return false;
       if (/^[(`"']?https?:\/\//i.test(word)) return false;
-      // An earlier /checkout is request prose, quoted or not. A single space alone
-      // is ambiguous, and so is a rooted path under a filesystem directory.
-      const bare = word.replace(/^[(`"'*[]+/, '');
+      // An earlier /checkout is request prose, also inside a wrapper it closes.
+      // A bare file name after it may be the end of a spaced path, and so may
+      // anything after a single space or a filesystem directory.
+      const bare = unwrapRoute(word);
       return (
-        adjacent || !bare.startsWith('/') || projectRoot.test(bare) || fileSystemRoot.test(bare)
+        adjacent ||
+        !file.includes('/') ||
+        !bare.startsWith('/') ||
+        projectRoot.test(bare) ||
+        fileSystemRoot.test(bare)
       );
     }
     // Capitalized words can split "Order Service.php" or "My Module/handler.php".
@@ -170,10 +184,11 @@ const sourceFile =
   /\.(?:php\d?|phtml|inc|module|theme|install|py|[cm]?[jt]sx?|vue|svelte|rb|erb|ex|java|kt|go|rs|cs|c|cpp|h|twig)$/i;
 // Recognize these as possible citations without accepting them as replay evidence.
 const unsupportedSource = /\.(?:cshtml|razor|exs|swift|scala|html|ya?ml)$/i;
-// Directories a server or container keeps code under. A rooted fragment here is a
-// path, never a request route such as /checkout.
+// Directories a server or container keeps code under. A rooted fragment here is
+// read as a path. Routes such as /app/dashboard are given up on purpose: the
+// report then stays inconclusive.
 const fileSystemRoot =
-  /^\/(?:app|srv|home|opt|var|usr|tmp|mnt|workspace|root|data|code|etc|builds|private|Users)\//i;
+  /^\/(?:app|srv|home|opt|var|usr|tmp|mnt|workspaces?|root|data|code|etc|builds|private|Users|src|www|web|vagrant|Volumes|media|codebuild|github|projects?|sites)\//i;
 
 const projectRoot =
   /^(?:<root>\/|\/haive\/workdir\/|\/var\/www\/html\/|\/repos\/[\w-]+\/[\w-]+\/(?:\.haive\/worktrees\/[\w.-]+\/)?|\.\/)/;

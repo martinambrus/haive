@@ -65,6 +65,10 @@ const spacedPaths = [
   ['/app/src/Order History service.php:4', 'service.php:4'],
   ['(/srv/app/Order History service.php:4', 'service.php:4'],
   ['`/home/dev/site/Order Service.php:4', 'Service.php:4'],
+  ['/workspaces/p/src/Order History service.php:4', 'service.php:4'],
+  ['/src/Order History service.php:4', 'service.php:4'],
+  ['"/src/Order History service.php:4"', 'service.php:4'],
+  ['(/www/site/Order History service.php:4', 'service.php:4'],
 ] as const;
 
 const origin = 'http://localhost:3000';
@@ -261,9 +265,11 @@ describe('browser base reproduction', () => {
     'Foo.js 200',
     '/app/Cart.php 404',
     '/srv/app/Cart.php 500',
+    '/src/Cart.php 404',
+    '/workspaces/p/Cart.php 500',
     'app.js?v=0123456789abcdef0123456789abcdef:12:5',
-    'page.html' + ' '.repeat(29) + '200:5',
-    'Node.js v' + '1'.repeat(30) + ':5',
+    'page.html' + ' '.repeat(30) + '200:5',
+    'Node.js v' + '1'.repeat(31) + ':5',
     'App.vue?t=1699:10:5',
     '/index.php?id=5:12:5',
     '/index.php?id=5#L40',
