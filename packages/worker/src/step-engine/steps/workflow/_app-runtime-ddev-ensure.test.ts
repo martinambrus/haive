@@ -137,6 +137,50 @@ describe('ensureDdevWithProgress', () => {
     },
   );
 
+  it.each(['ready', 'stopped', 'persistent'])(
+    'retries an unknown lock probe at most three times during a step (%s)',
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        const controller = new AbortController();
+        const attempted = Promise.withResolvers<void>();
+        const refusal = new DdevRestoreRefused('probe-unknown', 'Cannot verify lock');
+        ensureDdevStarted.mockImplementation(async () => {
+          attempted.resolve();
+          if (outcome === 'ready' && ensureDdevStarted.mock.calls.length === 4) return HANDLE;
+          throw refusal;
+        });
+        const result = ensureDdevWithProgress(
+          { taskId: 'task-1', db: {} as Database, signal: controller.signal },
+          SUBPATH,
+        ).catch((error: unknown) => error);
+        await attempted.promise;
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(ensureDdevStarted).toHaveBeenCalledOnce();
+        if (outcome === 'stopped') controller.abort();
+        await vi.advanceTimersByTimeAsync(15001);
+        if (outcome === 'stopped') {
+          expect(await result).toBeInstanceOf(TaskCancelledError);
+          expect(ensureDdevStarted).toHaveBeenCalledOnce();
+        } else {
+          expect(ensureDdevStarted).toHaveBeenCalledTimes(4);
+          expect(await result).toBe(outcome === 'ready' ? HANDLE : refusal);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('does not retry an unknown lock probe without a step signal', async () => {
+    const refusal = new DdevRestoreRefused('probe-unknown', 'Cannot verify lock');
+    ensureDdevStarted.mockRejectedValueOnce(refusal);
+    await expect(
+      ensureDdevWithProgress({ taskId: 'task-1', db: {} as Database }, SUBPATH),
+    ).rejects.toBe(refusal);
+    expect(ensureDdevStarted).toHaveBeenCalledOnce();
+  });
+
   it('passes any other error through unchanged', async () => {
     const boom = new Error('ddev start failed: boom');
     ensureDdevStarted.mockRejectedValueOnce(boom);

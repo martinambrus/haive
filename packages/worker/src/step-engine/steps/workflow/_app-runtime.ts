@@ -524,18 +524,21 @@ export async function ensureDdevWithProgress(
       // Queue callers have their own retry paths. A step waits outside the boot
       // turn so each retry probes afresh and Stop can interrupt the wait.
       const deadline = Date.now() + RUNNER_FENCE_WAIT_MS;
+      let probeRetriesLeft = 3;
       for (;;) {
         try {
           return await ensure();
         } catch (error) {
-          if (
-            !ctx.signal ||
-            !(error instanceof DdevRestoreRefused) ||
-            error.reason !== 'busy' ||
-            Date.now() >= deadline
-          )
+          if (!ctx.signal || !(error instanceof DdevRestoreRefused) || Date.now() >= deadline)
             throw error;
-          onPhase('Waiting for the previous DDEV operation to finish…');
+          if (error.reason === 'probe-unknown' && probeRetriesLeft > 0) {
+            probeRetriesLeft--;
+            onPhase('Waiting to check the DDEV lifecycle lock again…');
+          } else if (error.reason === 'busy') {
+            onPhase('Waiting for the previous DDEV operation to finish…');
+          } else {
+            throw error;
+          }
           await delay(5000, undefined, { signal: ctx.signal }).catch(() => {
             throw new TaskCancelledError();
           });
