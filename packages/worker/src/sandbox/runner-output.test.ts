@@ -549,4 +549,13 @@ describe('buffered credential boundaries', () => {
       expect(extractReport(output)).toEqual({ ...report, bodyText: masked + ending });
     }
   });
+
+  it.each([log, info, (message: string) => info('PATH=/bin\0' + message)])(
+    'keeps the plain END on stderr after a map opener %#',
+    (record) => {
+      const body = value();
+      const stderr = [body, record(auth + '{'), end].join('\n');
+      expect(redactRunnerPipes(begin + '\n', stderr).includes(body)).toBe(false);
+    },
+  );
 });

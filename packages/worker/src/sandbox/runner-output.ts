@@ -131,8 +131,7 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
       const withheld =
         scanPart(line, record) ||
         (line.includes('\x1b') && isMarker(redactRunnerText(stripAnsi(line))));
-      if (carried) return protect(CREDENTIAL_WITHHELD, line) + cr;
-      return withheld && line ? CREDENTIAL_WITHHELD + cr : line;
+      return carried || (withheld && line) ? protect(CREDENTIAL_WITHHELD, line) + cr : line;
     }
     try {
       const raw: string[] = [];
