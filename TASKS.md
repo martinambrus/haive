@@ -1678,7 +1678,7 @@ status: open · item 9 MERGED 2026-12-26T21:48Z as #1802 (`506533de1`; T1005b; i
 
 ### T1006 · FNF[app-serving-truth] · Run app can report a serving URL for an app that never answered, found while shipping T1004 (+8)
 
-status: taken items 16 and 17 as T1006d · owner: TASKS_02@ACTIVIT21 · since: 2026-12-27T02:58Z · (on branch `fix/t1006d-ddev-output-bounds`) · items 12 and 13 MERGED 2026-12-27T02:57Z as #1813 (`0a07482d3`, T1006c; a Codex build, a Codex fix round and session fixes, two Sonnet reviews; install: `pnpm docker libs`, then restart the worker) · items 14 and 15 parked · items 6-11 MERGED 2026-12-27T01:01Z as #1804 (`74347ab63`, T1006b; item 11's `ddev-runner.ts` lines merged with T986 part E, #1807; a Codex build, Codex fix rounds and session fixes for review, Greptile and a CI failure, Sonnet reviews; install: `pnpm docker libs` then restart the worker and api) · items 1-5 MERGED 2026-12-26T20:14Z as #1794 (`59fe449b0`; one Codex build, two Codex fix rounds plus session fixes for Greptile and CodeQL, three Sonnet reviews; install: `pnpm docker libs` plus worker and api restart) · open: items 6-11 (item 7 a minor regression of #1794; next to fix) · last: 2026-12-26T20:14Z · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T1004's driver and review · kind: fnf · priority: P3
+status: in review (#1817) items 16 and 17 as T1006d · owner: TASKS_02@ACTIVIT21 · since: 2026-12-27T02:58Z · (on branch `fix/t1006d-ddev-output-bounds`) · items 12 and 13 MERGED 2026-12-27T02:57Z as #1813 (`0a07482d3`, T1006c; a Codex build, a Codex fix round and session fixes, two Sonnet reviews; install: `pnpm docker libs`, then restart the worker) · items 14 and 15 parked · items 6-11 MERGED 2026-12-27T01:01Z as #1804 (`74347ab63`, T1006b; item 11's `ddev-runner.ts` lines merged with T986 part E, #1807; a Codex build, Codex fix rounds and session fixes for review, Greptile and a CI failure, Sonnet reviews; install: `pnpm docker libs` then restart the worker and api) · items 1-5 MERGED 2026-12-26T20:14Z as #1794 (`59fe449b0`; one Codex build, two Codex fix rounds plus session fixes for Greptile and CodeQL, three Sonnet reviews; install: `pnpm docker libs` plus worker and api restart) · open: items 6-11 (item 7 a minor regression of #1794; next to fix) · last: 2026-12-26T20:14Z · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T1004's driver and review · kind: fnf · priority: P3
 
 1. FIXED in #1794. `ensureAppServing` discards `relaunchAppIfDown`'s `false` (`packages/worker/src/step-engine/steps/workflow/_app-runtime.ts` ~:251), so an app that never answered still returns a serving URL, and the access ensure (`packages/worker/src/queues/runtime-ensure-queue.ts` ~:138) reports no boot failure. `runtime-access-queue.ts` ~:332-339 does check the same result. PRE-EXISTING, consequential (the panel says the app is up when it is not).
 2. FIXED in #1794. The live DDEV progress line is only ANSI-stripped and cut to 140 characters, with no credential redaction (`_app-runtime.ts` ~:361). PRE-EXISTING; check whether DDEV output can carry a credential there.
@@ -1701,8 +1701,14 @@ Leftovers from T1006b (2026-12-26; after #1804 merges):
 
 Leftovers from T1006c (2026-12-27; #1813):
 
-16. The buffered (non-streamed) DDEV exec still joins stdout and stderr before redaction (`sandbox/ddev-runner.ts`). PRE-EXISTING, minor.
-17. Each DDEV output chunk is decoded alone (`chunk.toString('utf8')`, `ddev-runner.ts` ~:4032), so a multibyte character split across chunks becomes replacement characters; the per-pipe partial-line buffer has no size bound; the child-error path's partial-line emission has no test. PRE-EXISTING, minor.
+16. IN REVIEW #1817 · The buffered (non-streamed) DDEV exec still joins stdout and stderr before redaction (`sandbox/ddev-runner.ts`). PRE-EXISTING, minor.
+17. IN REVIEW #1817 · Each DDEV output chunk is decoded alone (`chunk.toString('utf8')`, `ddev-runner.ts` ~:4032), so a multibyte character split across chunks becomes replacement characters; the per-pipe partial-line buffer has no size bound; the child-error path's partial-line emission has no test. PRE-EXISTING, minor.
+
+Leftovers from T1006d (2026-12-27; #1817):
+
+18. `runnerExecOnce` returns raw `stdout + stderr` and its callers redact the joined text (`ddev-runner.ts` ~:4121-4126, callers ~:2228, ~:4139 `startBrowserDesktop`, `07c-ddev-reconcile.ts` ~:527, ~:579, ~:637). Same class as item 16. PRE-EXISTING, minor.
+19. After a child `error` in the streamed exec, the `data` listeners stay attached and `partial` is not cleared, so a late chunk can reach `onLine` after resolve (`ddev-runner.ts` ~:4084-4087). PRE-EXISTING, minor.
+20. `cli-executor/runner.ts` ~:84-93 and `cli-adapters/base-adapter.ts` ~:356-361 decode each chunk alone, so a split multibyte character breaks (the item 17 defect). PRE-EXISTING, minor.
 
 ### T1007 · design · 08a sends an app failure no code change can repair back to implementation, up to the round cap
 
@@ -1723,6 +1729,8 @@ Leftovers from part 2a reviews (2026-12-27, TASKS_02):
 3. Concurrent normal admissions can both read occupancy before either reserves (`runtime-admission.ts`). PRE-EXISTING, minor.
 4. A cancelled parked task keeps its admission ticket until the 60 s alive key expires (`runtime-admission.ts`). PRE-EXISTING, minor.
 5. Owner question (asked 2026-12-27): the base replay cannot tell an environment failure from a task meant to fix that failure whose fix does not work. Part 2a skips the replay when the task text or the tester's citation names the failing path, exception or location; keep, narrow or widen that guard.
+
+Part 2b plan (2026-12-27, TASKS_02 read-only analysis, `.claude/tmp/TASKS02-1226/T1007c/plan-2b.md`): PR A (both leftovers above, admission prices a DDEV replay at 3072 MB, replay-safe cleanup: cancel removes an unmarked replay without `-v` and the CLI sweep selects task-labelled replays, a part 2a defect; plus per-container redaction of the container-log read from T1006d), then PR B (disposable DinD DDEV runner on a fresh or omitted database, paired probes, 08a wiring). Owner question asked for the morning: which database the base replay gets (recommend fresh or omitted only).
 
 ### T1012 · FNF[dev-libs-stamp] · dev-libs build stamp leftovers after T1009 (+2)
 
