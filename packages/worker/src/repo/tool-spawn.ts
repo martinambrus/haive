@@ -1,3 +1,4 @@
+import { onChildText } from '../child-output.js';
 import { spawn } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
@@ -86,8 +87,8 @@ export function runTool(
         stdout.push(chunk);
       });
     let stderr = '';
-    proc.stderr?.on('data', (chunk: Buffer) => {
-      if (stderr.length < MAX_STDERR) stderr += chunk.toString('utf8');
+    onChildText(proc, 'stderr', (text) => {
+      if (stderr.length < MAX_STDERR) stderr += text;
     });
     // The stream does not own the handle: Node 26 turns a FileHandle reclaimed without an explicit
     // close into a hard ERR_INVALID_STATE, so the caller closes it and the stream only reads.

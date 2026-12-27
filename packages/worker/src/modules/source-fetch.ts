@@ -188,8 +188,8 @@ export async function fetchModuleSource(
     socket.on('close', () => sockets.delete(socket));
     socket.setTimeout(5000, () => socket.destroy());
     let input = '';
-    socket.on('data', (data) => {
-      input += data.toString();
+    socket.setEncoding('utf8').on('data', (text: string) => {
+      input += text;
       if (input.length > 8192) socket.destroy();
     });
     socket.on('end', () => {

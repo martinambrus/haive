@@ -1,3 +1,4 @@
+import { onChildText } from '../child-output.js';
 import { spawn } from 'node:child_process';
 import {
   APP_RUNNER_LABEL,
@@ -127,8 +128,8 @@ function listSandboxIdsByFilter(
       resolve([]);
     }, 10_000);
     signal?.addEventListener('abort', () => child.kill('SIGKILL'), { once: true });
-    child.stdout.on('data', (b: Buffer) => {
-      stdout += b.toString('utf8');
+    onChildText(child, 'stdout', (text) => {
+      stdout += text;
     });
     child.on('close', (code) => {
       clearTimeout(timer);

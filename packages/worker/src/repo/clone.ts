@@ -1,3 +1,4 @@
+import { onChildText } from '../child-output.js';
 import { withPlanCheckoutAccess } from './checkout-access-scope.js';
 import { suspendCheckoutSessions } from './interactive-checkout.js';
 import { RootClaimBusyError } from './root-claim-busy.js';
@@ -437,11 +438,11 @@ export function copyTree(src: string, dest: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const proc = spawn('cp', ['-a', `${src}/.`, dest]);
     let stderr = '';
-    proc.stderr.on('data', (d: Buffer) => {
-      stderr += d.toString();
+    onChildText(proc, 'stderr', (text) => {
+      stderr += text;
     });
     proc.on('error', reject);
-    proc.on('exit', (code) => {
+    proc.on('close', (code) => {
       if (code === 0) {
         resolve();
         return;

@@ -3,6 +3,8 @@ import { FakeChild } from './support/fake-child.js';
 import { defaultCliSpawner } from '../src/cli-executor/runner.js';
 import { probeVersion } from '../src/cli-adapters/base-adapter.js';
 import { createStreamJsonCollector } from '../src/queues/cli-exec/stream.js';
+import { copyTree } from '../src/repo/clone.js';
+import { runTool } from '../src/repo/tool-spawn.js';
 
 const spawn = vi.hoisted(() => vi.fn());
 vi.mock('node:child_process', async (original) => ({
@@ -77,5 +79,27 @@ describe('CLI UTF-8 output', () => {
     child[pipe].emit('data', bytes.subarray(-1));
     child.emit('close', 0);
     expect(await result).toEqual({ ok: true, version: 'v1 β' });
+  });
+});
+
+describe('repository UTF-8 output', () => {
+  it('drains copy errors even when the last bytes arrive after exit', async () => {
+    const result = copyTree('source', 'dest');
+    const bytes = Buffer.from('cannot copy /ž');
+    child.stderr.emit('data', bytes.subarray(0, -1));
+    child.emit('exit', 1);
+    child.stderr.emit('data', bytes.subarray(-1));
+    child.emit('close', 1);
+    await expect(result).rejects.toThrow('cp -a failed (exit 1): cannot copy /ž');
+  });
+
+  it('decodes tool stderr without changing binary stdout', async () => {
+    const result = runTool('tool', [], { maxStdout: 2 });
+    const bytes = Buffer.from('é');
+    child.stderr.emit('data', bytes.subarray(0, 1));
+    child.stdout.emit('data', Buffer.from([255, 0]));
+    child.stderr.emit('data', bytes.subarray(1));
+    child.emit('close', 0);
+    expect(await result).toMatchObject({ stderr: 'é', stdoutBytes: Buffer.from([255, 0]) });
   });
 });

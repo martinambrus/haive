@@ -1,3 +1,4 @@
+import { onChildText } from '../child-output.js';
 import { spawn } from 'node:child_process';
 import { schema, type Database } from '@haive/database';
 import { and, eq, isNotNull, isNull } from 'drizzle-orm';
@@ -62,8 +63,8 @@ function runDocker(args: string[], timeoutMs: number): Promise<string> {
       child.kill('SIGKILL');
       resolve(stdout);
     }, timeoutMs);
-    child.stdout.on('data', (b: Buffer) => {
-      stdout += b.toString('utf8');
+    onChildText(child, 'stdout', (text) => {
+      stdout += text;
     });
     child.on('close', () => {
       clearTimeout(timer);

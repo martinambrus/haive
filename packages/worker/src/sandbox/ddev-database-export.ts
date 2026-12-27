@@ -1,3 +1,4 @@
+import { onChildText } from '../child-output.js';
 import { taskRunnerId } from './runner-probe.js';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -50,8 +51,8 @@ async function exportDdevDatabaseOnce(
       });
       let stderr = '';
       let timedOut = false;
-      child.stderr?.on('data', (bytes: Buffer) => {
-        stderr = (stderr + bytes.toString()).slice(-1500);
+      onChildText(child, 'stderr', (text) => {
+        stderr = (stderr + text).slice(-1500);
       });
       const timeout = setTimeout(() => {
         timedOut = true;
