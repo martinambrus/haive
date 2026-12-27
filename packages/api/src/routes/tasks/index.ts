@@ -1466,6 +1466,7 @@ taskRoutes.get('/:id', async (c) => {
     pendingRestore: pending
       ? {
           ...pending,
+          snapshot: pending.probeOnly ? null : pending.snapshot,
           rename: isRenameBackup(task.id, pending.snapshot),
           discardOnly: discardOnly(task.status),
           canResolve:

@@ -1512,6 +1512,17 @@ describe.skipIf(!url)(
         'cancelled',
       );
     });
+    it('hides the guessed snapshot in task detail during a speculative probe', async () => {
+      const { taskId } = await renameDebt();
+      await db
+        .update(schema.taskEvents)
+        .set({ payload: { snapshot: 'haive-import-' + taskId, probe: 'started', started: true } })
+        .where(eq(schema.taskEvents.taskId, taskId));
+      const response = await app.request('/tasks/' + taskId);
+      expect(await response.json()).toMatchObject({
+        pendingRestore: { snapshot: null, probeOnly: true },
+      });
+    });
     it('refuses a stale reconcile round even after settlement', async () => {
       const { taskId, skip } = await renameDebt();
       await db.delete(schema.taskEvents).where(eq(schema.taskEvents.taskId, taskId));
