@@ -623,7 +623,9 @@ and verifies the result before returning the runner.
 The existing `ddev.database.restore` task event names the snapshot and records
 `started: true` just before dispatch. An obligation written before project startup lacks
 that flag. A known command failure, including a lock timeout, leaves the snapshot owed
-without the flag. A failed first-boot probe of a speculative name creates no obligation.
+without the flag. If apt pin repair succeeds but the retry cannot count tables under
+the lock, the error names the missing version, repair and unreadable count. The restore
+stays owed. A failed first-boot probe of a speculative name creates no obligation.
 Stop can prevent dispatch. Once the command runs, its result answers the matching
 event even if Stop or Retry superseded the pass while Docker ran. Clearing an obligation for
 an omitted database or absent snapshot still requires a live pass.

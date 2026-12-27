@@ -1707,7 +1707,7 @@ async function staleHandleNote(handle: DdevRunnerHandle): Promise<string> {
  */
 async function withAptPinRepair<T extends { exitCode: number; output: string } | null>(
   handle: DdevRunnerHandle,
-  run: () => Promise<T>,
+  run: (repairedBuildError?: string) => Promise<T>,
   onLine?: DdevLineSink,
 ): Promise<T> {
   const result = await run();
@@ -1715,7 +1715,7 @@ async function withAptPinRepair<T extends { exitCode: number; output: string } |
   if (!handle.projectDir.startsWith(RUNNER_PROJECT_PREFIX)) return result;
   const repoSubpath = handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length);
   const repaired = await repairAptVersionPins(handle.container, repoSubpath, result.output, onLine);
-  return repaired ? run() : result;
+  return repaired ? run(result.output) : result;
 }
 
 /** Run a ddev subcommand in the runner, repairing a rolled-off apt pin if one kills it. */
@@ -3910,7 +3910,7 @@ async function restoreWithReceipt(
       if (!probeOnly && !rename && !cursor.choice)
         await oweDatabaseRestore(db, taskId, snapshot, renameTables, cursor);
       const expected = probeOnly || cursor.choice ? empty?.owed : snapshot;
-      const authorize = async (pinned: DdevRunnerHandle) => {
+      const authorize = async (pinned: DdevRunnerHandle, repairedBuildError?: string) => {
         signal?.throwIfAborted();
         // Only the immediate rename may replace tables created by post-start hooks.
         const tables = rename ? undefined : await countDdevTablesUnknownEngine(pinned, signal);
@@ -3919,6 +3919,16 @@ async function restoreWithReceipt(
           if (owed === undefined) return false;
           throw new DdevSnapshotRestoreError(
             `Restore changed to ${owed ?? 'an unnamed snapshot'} while waiting. Kept ${snapshot}. Retry the step.`,
+          );
+        }
+        if (tables === null && repairedBuildError) {
+          const pins = parseUnresolvableAptPins(repairedBuildError)
+            .map((pin) => `${pin.package}=${pin.version}`)
+            .join(', ');
+          throw new DdevSnapshotRestoreError(
+            `The build failed because apt could not find ${scrubBootOutput(pins, handle.projectDir).slice(0, 300)}. ` +
+              `Haive repaired the version pin but could not count tables under the DDEV lifecycle lock. ` +
+              `The retry did not run. The backup ${snapshot} was kept.`,
           );
         }
         if (!rename && tables !== 0)
@@ -3930,8 +3940,10 @@ async function restoreWithReceipt(
       };
       // Each attempt takes a fresh lock and rechecks authorization. Clear the
       // started receipt before repair so a retry cannot look like a lost success.
-      result = await withAptPinRepair(handle, async () => {
-        const attempt = await restoreUnderLock(handle, snapshot, authorize);
+      result = await withAptPinRepair(handle, async (repairedBuildError) => {
+        const attempt = await restoreUnderLock(handle, snapshot, (pinned) =>
+          authorize(pinned, repairedBuildError),
+        );
         if (started && attempt?.exitCode !== 0) await failedAttempt();
         return attempt;
       });

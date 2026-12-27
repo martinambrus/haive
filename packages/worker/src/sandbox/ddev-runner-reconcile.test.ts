@@ -1680,3 +1680,28 @@ it('does not warm start if the recovery receipt cannot commit', async () => {
   expect(ran('ddev start')).toBe(false);
   expect(h.spawn).not.toHaveBeenCalled();
 });
+
+it('explains an unreadable retry count after apt pin repair on recovery', async () => {
+  h.owed = 'saved';
+  h.started = true;
+  h.aptPin = true;
+  counting('0');
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('ddev snapshot restore')) {
+      counting(null);
+      throw Object.assign(new Error('build failed'), {
+        code: 1,
+        stderr: "E: Version '1.2' for 'foo' was not found",
+      });
+    }
+    return docker(bin, args);
+  });
+  await expect(
+    restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
+  ).rejects.toThrow(/foo.*1\.2.*repaired.*could not count.*tables/i);
+  expect(h.locked).toHaveBeenCalledTimes(2);
+  expect(h.owed).toBe('saved');
+  expect(h.started).toBe(false);
+  expect(h.settle).not.toHaveBeenCalled();
+});
