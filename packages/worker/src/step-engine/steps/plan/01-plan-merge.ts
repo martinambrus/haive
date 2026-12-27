@@ -350,15 +350,16 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     let opened = false;
     let unrelated = false;
     let priorRef = recordedPrior;
-    const access = {
-      db: ctx.db,
-      userId: ctx.userId,
-      remoteUrl: repo?.remoteUrl,
-      ...(repo?.credentialsSecretId ? { credentialId: repo.credentialsSecretId } : {}),
-    };
     if (!open) {
-      const originBranch = await fetchOrigin({ ...access, repoPath: ctx.repoPath, branch });
-      const gap = await divergence(ctx.repoPath, branch, originBranch, access);
+      const originBranch = await fetchOrigin({
+        repoPath: ctx.repoPath,
+        branch,
+        db: ctx.db,
+        userId: ctx.userId,
+        remoteUrl: repo?.remoteUrl,
+        ...(repo?.credentialsSecretId ? { credentialId: repo.credentialsSecretId } : {}),
+      });
+      const gap = await divergence(ctx.repoPath, branch, originBranch);
       unrelated = gap.unrelated;
       if (gap.behind > 0) {
         const unlanded =
@@ -390,7 +391,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
         opened = open;
       }
     } else {
-      unrelated = (await divergence(ctx.repoPath, branch, 'present', access)).unrelated;
+      unrelated = (await divergence(ctx.repoPath, branch)).unrelated;
     }
 
     const unmerged = await conflictedPaths(worktreePath);

@@ -268,7 +268,9 @@ async function integrateOriginInMove(args: {
   const db = planCheckoutDatabase(getDb());
   const previousCommit = await headCommit(args.repoPath);
 
-  const access = {
+  const originBranch = await fetchOrigin({
+    repoPath: args.repoPath,
+    branch: args.branch,
     db,
     userId: args.userId,
     remoteUrl: args.credentialId
@@ -280,13 +282,8 @@ async function integrateOriginInMove(args: {
         )?.remoteUrl
       : null,
     ...(args.credentialId ? { credentialId: args.credentialId } : {}),
-  };
-  const originBranch = await fetchOrigin({
-    ...access,
-    repoPath: args.repoPath,
-    branch: args.branch,
   });
-  const gap = await divergence(args.repoPath, args.branch, originBranch, access);
+  const gap = await divergence(args.repoPath, args.branch, originBranch);
   const putBack = () => putBackProjections(db, args.repositoryId, args.repoPath, args.kept);
   if (gap.behind === 0) {
     await putBack();
