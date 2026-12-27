@@ -502,6 +502,22 @@ it('shows the Grok subdirectory refusal on the card with the name kept literal',
   });
   render(<RepositoryToolingConsent repositoryId="repo" />);
   expect((await screen.findByText('".grok/hooks/__extra__"')).tagName).toBe('CODE');
+  expect(screen.getByText(/Task runs remain protected/)).toBeTruthy();
+});
+
+it('confirms that managed calls remain protected for malformed Grok hooks', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  h.get.mockResolvedValue({
+    ...reply,
+    family: 'grok',
+    state: 'unsupported',
+    reason: 'A Grok hook file is malformed.',
+    previewToken: null,
+    form: undefined,
+  });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await screen.findByText(/A Grok hook file is malformed/);
+  expect(screen.getByText(/Task runs remain protected/)).toBeTruthy();
 });
 
 it('flags reviewable Grok hooks on the card before opening the dialog', async () => {
