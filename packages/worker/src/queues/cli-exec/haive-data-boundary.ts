@@ -3,6 +3,7 @@ import { ensureDirNoFollow, lstatNoFollow, readdirNoFollow } from '@haive/shared
 import { HAIVE_DATA_DIR } from '@haive/shared';
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
+import { ensureSandboxWritableTree } from '../../repo/worktree-permissions.js';
 import { lookupInRepoMount } from './gitfile-mask.js';
 
 /** The first protected file with more hard links than names in the read-only part of `.haive-data`. */
@@ -49,7 +50,8 @@ export async function haiveDataBoundary(
   const isDirectory = async (rel: string, create: boolean): Promise<boolean> => {
     const found = await lookupInRepoMount(subpath, rel);
     if (found.entry === null && create) {
-      await ensureDirNoFollow(found.anchor, found.rel, { owner });
+      const options = found.rel === HAIVE_DATA_DIR ? { mode: 0o755 } : { owner };
+      await ensureDirNoFollow(found.anchor, found.rel, options);
       return true;
     }
     return found.entry?.kind === 'directory';
@@ -77,7 +79,11 @@ export async function haiveDataBoundary(
     );
   }
   const mounts = [mountOf(HAIVE_DATA_DIR, true)];
-  if (await isDirectory(KB_DIR, false)) mounts.push(mountOf(KB_DIR, false));
-  if (await isDirectory(LEARNINGS_DIR, true)) mounts.push(mountOf(LEARNINGS_DIR, false));
+  // Repair only the writable mounts, after refusing aliases into the protected record.
+  for (const rel of [KB_DIR, LEARNINGS_DIR]) {
+    if (!(await isDirectory(rel, rel === LEARNINGS_DIR))) continue;
+    if (root.rel === '' && !repoMount.readOnly) await ensureSandboxWritableTree(root.anchor, rel);
+    mounts.push(mountOf(rel, false));
+  }
   return mounts;
 }

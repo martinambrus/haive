@@ -1,13 +1,21 @@
 import { z } from 'zod';
+import { HAIVE_DATA_DIR } from '../types/index.js';
 
 /** Repository-relative directory holding the record, one file per merge unit. */
-export const PROJECT_STATE_DIR = '.haive-data/state';
+export const PROJECT_STATE_DIR = `${HAIVE_DATA_DIR}/state`;
 
 /** Repository-relative directory holding the record writer's private undo journal: one folder per
  *  write that changes the record, kept afterwards. */
-export const PROJECT_STATE_JOURNAL_DIR = '.haive-data/.state-writes';
+export const PROJECT_STATE_JOURNAL_DIR = `${HAIVE_DATA_DIR}/.state-writes`;
 
 export const PROJECT_STATE_JOURNAL_TEMP_PREFIX = `${PROJECT_STATE_JOURNAL_DIR}.haive-tmp-`;
+
+// Owning the parent would let the sandbox rename the journal even if every stage stayed private.
+export const REPO_OWNERSHIP_EXCLUDES = [HAIVE_DATA_DIR] as const;
+
+export function skipRepoOwnership(rel: string): boolean {
+  return REPO_OWNERSHIP_EXCLUDES.some((dir) => rel === dir || rel.startsWith(`${dir}/`));
+}
 
 /** Neither the live journal nor an entry retained for inspection is project content. */
 export function isProjectStateJournalPath(rel: string): boolean {

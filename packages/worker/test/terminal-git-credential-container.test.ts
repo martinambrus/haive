@@ -184,7 +184,7 @@ it.each([
   ['repo', 'u/r'],
   ['task', 'u/r'],
   ['task', 'u/r/.haive/worktrees/topic'],
-] as const)('prunes the journal only on the %s shell root pass (%s)', async (scope, subpath) => {
+] as const)('prunes .haive-data only on the %s shell root pass (%s)', async (scope, subpath) => {
   const fake = fakeDocker({ existing: false });
   const target = '/haive/workdir';
   const worktrees = `${target}/.haive/worktrees`;
@@ -217,8 +217,7 @@ it.each([
     return;
   }
   const root = fake.execs.find(({ cmd }) => cmd[0] === 'find' && cmd[1] === target)?.cmd;
-  expect(root).toContain(`${target}/.haive-data/.state-writes`);
-  expect(root).toContain(`${target}/.haive-data/.state-writes.haive-tmp-*`);
+  expect(root).toContain(`${target}/.haive-data`);
   if (scope === 'task') {
     expect(root).toContain(worktrees);
     expect(fake.execs.map(({ cmd }) => cmd)).toContainEqual(['chown', '-R', 'node:node', topic]);

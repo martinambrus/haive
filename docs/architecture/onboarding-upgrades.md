@@ -1111,7 +1111,8 @@ replacing a new arrival, logs the move and retries preparation once.
 Recovery verifies the recorded stage's identity, worker ownership and 0700 mode through a held
 descriptor even if the parent's owner or mode changed. A new write cannot move a stage still
 needed if its recovery transaction rolls back.
-Sandbox, DDEV and terminal ownership repairs skip the journal and retained entries at the repository root.
+Sandbox, DDEV and terminal ownership walks skip the repository root's `.haive-data` tree.
+Agent sandboxes repair only the separately mounted `knowledge_base` and `learnings` directories inside it.
 The worker still refuses a different ignore file in a trusted parent.
 After preparation the writer reacquires the same ordered locks, checks the checkout,
 reset epoch (including the epoch refresh read with its column, so a completed reset cannot be

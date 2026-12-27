@@ -1,5 +1,6 @@
 import { applyTreeNoFollow, lstatNoFollow } from '@haive/shared/fs-safe';
-import { isProjectStateJournalPath } from '@haive/shared/project-state';
+import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
+import { skipRepoOwnership } from '@haive/shared/project-state';
 import { SANDBOX_GID, SANDBOX_UID } from '../sandbox/sandbox-identity.js';
 
 export type SandboxWritableTreeRepair =
@@ -97,7 +98,8 @@ export async function ensureSandboxWritableTree(anchor: string, rel: string): Pr
     );
   }
 
-  const exclude = isProjectStateJournalPath;
+  // A root walk prunes .haive-data. Only the two writable mounts get their own repair pass.
+  const exclude = rel === KB_DIR || rel === LEARNINGS_DIR ? undefined : skipRepoOwnership;
   try {
     if (repair === 'chown') {
       // Owner and mode in ONE walk, owner first per entry. Ownership alone is not sufficient:

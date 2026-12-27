@@ -45,20 +45,21 @@ describe('isSandboxWritableTreeRoot', () => {
 });
 
 it.each(['', '.haive/worktrees/topic'])(
-  'protects only the repository journal during a repair at "%s"',
+  'protects repository .haive-data during a repair at "%s"',
   async (rel) => {
     const repo = await mkdtemp(path.join(os.tmpdir(), 'haive-journal-owner-'));
     const tree = path.join(repo, rel);
     const data = path.join(tree, '.haive-data');
     const journal = path.join(data, '.state-writes');
     const stage = path.join(journal, 'stage');
-    const retained = path.join(data, '.state-writes.haive-tmp-dir');
+    const retained = path.join(journal, 'untrusted-dir');
     const files = [
       path.join(stage, 'image'),
       path.join(retained, 'child'),
-      path.join(data, '.state-writes.haive-tmp-file'),
+      path.join(journal, 'untrusted-file'),
+      path.join(data, 'plan.json'),
     ];
-    const sibling = path.join(data, '.state-writes.other');
+    const sibling = path.join(tree, 'ordinary');
     try {
       await mkdir(stage, { recursive: true, mode: 0o700 });
       await mkdir(retained);
@@ -67,7 +68,8 @@ it.each(['', '.haive/worktrees/topic'])(
         const { uid, gid, mode } = await stat(file);
         return { uid, gid, mode };
       };
-      const protectedPaths = [journal, stage, retained, ...files];
+      await chmod(data, 0o500);
+      const protectedPaths = [data, journal, stage, retained, ...files];
       const before = await Promise.all(protectedPaths.map(metadata));
       await chmod(tree, 0o500);
 
@@ -81,6 +83,7 @@ it.each(['', '.haive/worktrees/topic'])(
         for (const file of files) expect((await stat(file)).mode & 0o600).toBe(0o600);
       }
     } finally {
+      await chmod(data, 0o700);
       await chmod(tree, 0o700);
       await rm(repo, { recursive: true, force: true });
     }
