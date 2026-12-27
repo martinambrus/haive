@@ -908,7 +908,7 @@ async function editTerminalSettings(
     const p = ${JSON.stringify(targetPath)};
     ${USER_SETTINGS_READER}
     ${USER_SETTINGS_WRITER}
-    const cur = readUserSettings(p, true, ${!claude});
+    const cur = readUserSettings(p, { terminal: true, allowMissing: true, comments: ${!claude} });
     ${edit}
     fs.mkdirSync(require("path").dirname(p), { recursive: true });
     writeUserSettings(p, cur);

@@ -20,12 +20,21 @@ export const GEMINI_SETTINGS_READ_LIMIT = 1_048_576;
  * Only an absent file can start a merge from scratch. */
 export const USER_SETTINGS_READER = String.raw`
 ${VOLUME_TEXT_READER}
-function readUserSettings(file, allowMissing = false, comments = true, maxBytes = ${GEMINI_SETTINGS_READ_LIMIT}) {
-  const raw = readVolumeText(file, maxBytes, reason =>
-    process.exit(reason === "non_regular" ? ${NON_REGULAR_SETTINGS_EXIT} : ${OVERSIZED_SETTINGS_EXIT}));
-  if (raw === null) {
-    if (allowMissing) return {};
-    throw Error("Missing user settings");
+function readUserSettings(file, {
+  allowMissing = false, comments = true, terminal = false, maxBytes = ${GEMINI_SETTINGS_READ_LIMIT},
+} = {}) {
+  let raw;
+  if (terminal) {
+    // Interactive homes can have linked or large settings. Only task helpers restrict the read.
+    try { raw = fs.readFileSync(file, "utf8"); }
+    catch (error) { if (allowMissing && error.code === "ENOENT") return {}; throw error; }
+  } else {
+    raw = readVolumeText(file, maxBytes, reason =>
+      process.exit(reason === "non_regular" ? ${NON_REGULAR_SETTINGS_EXIT} : ${OVERSIZED_SETTINGS_EXIT}));
+    if (raw === null) {
+      if (allowMissing) return {};
+      throw Error("Missing user settings");
+    }
   }
   // Keep quoted strings intact and leave unclosed strings and block comments for JSON.parse to reject.
   const text = comments ? raw.replace(
@@ -171,7 +180,7 @@ system.advanced = { ...system.advanced, ignoreLocalEnv: true };
 if (process.env.HAIVE_GEMINI_RTK === 'true') {
   process.setgid(${SANDBOX_GID}); process.setuid(${SANDBOX_UID});
   const file = path.join(process.env.HOME, '.gemini/settings.json');
-  const user = readUserSettings(file, true, true, ${maxBytes});
+  const user = readUserSettings(file, { allowMissing: true, maxBytes: ${maxBytes} });
   if (user.hooks !== undefined && !object(user.hooks)) process.exit(${MALFORMED_SETTINGS_EXIT});
   user.hooks ??= {};
   if (user.hooks.BeforeTool !== undefined && !Array.isArray(user.hooks.BeforeTool)) process.exit(${MALFORMED_SETTINGS_EXIT});

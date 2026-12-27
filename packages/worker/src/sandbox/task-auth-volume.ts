@@ -1881,7 +1881,7 @@ const path = "/vol/settings.json";
 ${USER_SETTINGS_READER}
 ${USER_SETTINGS_WRITER}
 ${MCP_MARKER_READER}
-const cur = readUserSettings(path, true, true, ${maxBytes ?? GEMINI_SETTINGS_READ_LIMIT});
+const cur = readUserSettings(path, { allowMissing: true, maxBytes: ${maxBytes ?? GEMINI_SETTINGS_READ_LIMIT} });
 const incoming = ${JSON.stringify(mcpJson)};
 const servers = JSON.parse(incoming);
 // Newline escapes below are written with a DOUBLED backslash: this program is built from a
