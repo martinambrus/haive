@@ -1476,23 +1476,6 @@ describe('12 merge choices on Retry', () => {
       await rm(parent, { recursive: true, force: true });
     }
   });
-
-  it('reports the skipped push when no merge target exists and the worktree stays', async () => {
-    const { parent, wt } = await setupWorktree();
-    try {
-      const { h, ctx, run } = passes(parent);
-      const detected = det(wt, { hasOrigin: true, baseBranch: null, parentBranch: null });
-      const values = { action: 'merge_remove', pushBase: true };
-      expect((await run(detected, values)).resolved).toBe(true);
-      const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
-      expect(out.removed).toBe(false);
-      expect(out.pushed).toBe(false);
-      expect.soft(out.message).toMatch(/push .*skipped/i);
-      expect(h.getWarning()).toMatch(/push .*skipped/i);
-    } finally {
-      await rm(parent, { recursive: true, force: true });
-    }
-  });
 });
 
 describe('12 merge phase + apply (real git)', () => {

@@ -5,6 +5,7 @@ import { createFakeDb } from '@haive/database/testing';
 import { findWorktreePathClaimant } from '../../../repo/worktree-claims.js';
 import { readUncommittedChanges } from '../../../repo/worktree-changes.js';
 import { submoduleHistoryAtRisk } from '../../../repo/submodule-history.js';
+import { applyWarningPatch } from '../../../../test/support/step-warning-patch.js';
 import { advanceStep } from '../../step-runner.js';
 import type { StepContext } from '../../step-definition.js';
 import { gitRun, type GitRunResult } from '../../../repo/git-exec.js';
@@ -458,6 +459,21 @@ function cleanupStepFixture(action: string, landed: boolean | Partial<MergeResol
 
   return { fake, rowId, state, receipt, advance, taskId, detected };
 }
+
+it('reports the skipped push when no merge target exists and the worktree stays', async () => {
+  const { advance, fake, rowId, detected } = cleanupStepFixture('merge_remove', false);
+  fake.patch(schema.taskSteps, rowId, {
+    detectOutput: { ...detected, hasOrigin: true, baseBranch: null, parentBranch: null },
+    formValues: { action: 'merge_remove', pushBase: true },
+  });
+  expect(await advance()).toMatchObject({
+    status: 'done',
+    output: { removed: false, pushed: false, message: expect.stringMatching(/push .*skipped/i) },
+  });
+  const row = fake.rows(schema.taskSteps)[0];
+  expect(applyWarningPatch(null, row?.warningMessage)).toMatch(/push .*skipped/i);
+  expect(gitRun).not.toHaveBeenCalled();
+});
 
 it('blocks task completion after a landed merge and retries only cleanup after recovery', async () => {
   const { fake, rowId, state, receipt, advance } = cleanupStepFixture('merge_remove');
