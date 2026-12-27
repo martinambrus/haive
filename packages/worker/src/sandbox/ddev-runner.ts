@@ -2846,9 +2846,11 @@ async function ensureDdevStartedInner(
     acquireRuntimeSlot(
       taskId,
       'ddev',
-      (busyMb, budgetMb) =>
+      (busyMb, budgetMb, reason) =>
         opts.onProgress?.(
-          `waiting for a free runtime slot — ${busyMb} MB of ${budgetMb} MB in use`,
+          reason === 'docker_unavailable'
+            ? 'waiting for Docker to list running containers before starting the runtime'
+            : `waiting for a free runtime slot — ${busyMb} MB of ${budgetMb} MB in use`,
         ),
       opts.signal,
     );

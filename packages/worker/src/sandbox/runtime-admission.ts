@@ -39,9 +39,8 @@ import {
 // runner) commit at once, to the machine-aware runtime budget. The worker is a single process,
 // so an in-process counter + a docker ps of live runners is authoritative. It wraps ONLY the
 // cold-boot (new-container) path; reuse/warm-start never acquire, so steady-state calls are
-// unaffected. When the governor is disabled the gate is a no-op. On timeout a waiter proceeds
-// anyway (never fail a task purely on the gate) — the per-container caps + reaper make that a
-// capped overcommit, not thrash.
+// unaffected. When the governor is disabled the gate is a no-op. A waiter may overcommit a
+// known full pool at its deadline. Unreadable capacity cannot authorize a boot.
 //
 // The budget is in MB rather than a slot count because a slot count prices every runtime at the
 // heaviest one: a ~300 MB app-runner consumed the same slot as a nested dockerd hosting
@@ -51,7 +50,7 @@ import {
 const exec = promisify(execFile);
 const log = logger.child({ module: 'runtime-admission' });
 
-/** How long a cold-boot waits for a free slot before proceeding regardless. */
+/** How long a cold boot waits before overcommitting a known full pool. */
 export const ADMISSION_TIMEOUT_MS = 8 * 60_000;
 /** Re-evaluate waiters periodically so capacity freed OUTSIDE the gate (a runner reaped or
  *  torn down at task end) gets picked up without waiting for the full timeout. */
@@ -73,6 +72,8 @@ export class RuntimeSlotAbortedError extends Error {
 
 interface Waiter {
   done: boolean;
+  /** A timeout may override a known full pool, never an unreadable one. */
+  lastRead?: Error | 'full';
   timer: ReturnType<typeof setTimeout> | null;
   /** This waiter's vote score, so the reclaimer's score tier knows who it is freeing capacity
    *  FOR — it may only take a runner from a strictly lower-voted task. */
@@ -84,8 +85,8 @@ interface Waiter {
   /** Called while this waiter is still queued behind a full pool, with the MB in use (live
    *  runners + in-flight boots) and the budget. Lets a caller surface "waiting for a runtime
    *  slot" instead of a misleading boot-progress line. Fires on the initial pump and each 15s
-   *  repump, so the numbers stay fresh. */
-  onWait?: (busyMb: number, budgetMb: number) => void;
+   *  repump, so the numbers stay fresh. A Docker outage supplies a reason instead of readings. */
+  onWait?: (busyMb: number, budgetMb: number, reason?: 'docker_unavailable') => void;
 }
 
 /** Boots this process has admitted but whose containers do not exist yet, so they are invisible
@@ -109,11 +110,21 @@ export function setRuntimeReclaimer(
   reclaimer = fn;
 }
 
+export class RuntimeListingError extends Error {
+  readonly retryable = true;
+}
+
+async function listRunning(args: string[]): Promise<string> {
+  try {
+    return (await exec('docker', ['ps', ...args], { timeout: 10_000 })).stdout;
+  } catch (cause) {
+    throw new RuntimeListingError('Cannot list running containers', { cause });
+  }
+}
+
 function listRunningIdsByLabels(labels: string[]): Promise<string[]> {
   const filters = labels.flatMap((l) => ['--filter', `label=${l}`]);
-  return exec('docker', ['ps', '-q', ...filters], { timeout: 10_000 })
-    .then(({ stdout }) => stdout.split(/\s+/).filter((s) => s.length > 0))
-    .catch(() => []);
+  return listRunning(['-q', ...filters]).then((stdout) => stdout.split(/\s+/).filter(Boolean));
 }
 
 /** The browser desktop's surcharge for one runner, applied only while that desktop is actually
@@ -167,38 +178,27 @@ export function parseRunnerWeights(
   return weights;
 }
 
-function listRunnerWeightsByLabel(
+async function listRunnerWeightsByLabel(
   label: string,
   fallbackWeightMb: number,
   surcharge?: BrowserSurcharge,
   strict = false,
 ): Promise<Map<string, number>> {
-  return exec(
-    'docker',
-    [
-      'ps',
-      '--filter',
-      `label=${label}`,
-      '--format',
-      `{{.Label "haive.task.id"}}|{{.ID}}|{{.Label "${RUNTIME_WEIGHT_LABEL}"}}|{{.Names}}`,
-    ],
-    { timeout: 10_000 },
+  const stdout = await listRunning([
+    '--filter',
+    `label=${label}`,
+    '--format',
+    `{{.Label "haive.task.id"}}|{{.ID}}|{{.Label "${RUNTIME_WEIGHT_LABEL}"}}|{{.Names}}`,
+  ]);
+  if (
+    strict &&
+    stdout
+      .trim()
+      .split('\n')
+      .some((line) => line && !/^[^|]+\|[^|]+\|[1-9]\d*\|[^|]+$/.test(line))
   )
-    .then(({ stdout }) => {
-      if (
-        strict &&
-        stdout
-          .trim()
-          .split('\n')
-          .some((line) => line && !/^[^|]+\|[^|]+\|[1-9]\d*\|[^|]+$/.test(line))
-      )
-        throw new Error('Unreadable runtime listing');
-      return parseRunnerWeights(stdout, fallbackWeightMb, surcharge, label === REPLAY_LABEL);
-    })
-    .catch((error) => {
-      if (strict) throw error;
-      return new Map<string, number>();
-    });
+    throw new Error('Unreadable runtime listing');
+  return parseRunnerWeights(stdout, fallbackWeightMb, surcharge, label === REPLAY_LABEL);
 }
 
 /** What an unknown weight counts as: the heaviest runner kind, browser desktop included.
@@ -286,8 +286,7 @@ async function taskHasLiveRunner(taskId: string): Promise<boolean> {
  *
  *  The weight is irrelevant here, so the fallback passed to the parser is a placeholder; runners
  *  with no task label (which the parser keys by container id) are dropped, because no invocation
- *  can ever belong to them. Fail-open to an empty set on a docker error, which makes the reserve a
- *  no-op — never block an agent because `docker ps` blinked. */
+ *  can ever belong to them. Either failed listing leaves the holder set unknown. */
 export async function runnerHoldingTaskIds(): Promise<Set<string>> {
   const [ddev, app] = await Promise.all([
     listRunnerWeightsByLabel('haive.ddev', 1),
@@ -506,7 +505,7 @@ export async function runtimeOccupancyMb(): Promise<number> {
 /** Agent sandboxes running right now. `haive.invocation.id` is stamped on every cli-exec sandbox
  *  and on nothing else, so it counts exactly the containers whose RAM the measured pool is about
  *  to reason over — sub-agent sandboxes spawned inside one job included, since those consume the
- *  host the same way. Fails to 0, which only makes the ramp start from the floor. */
+ *  host the same way. A failed read prevents pool growth. */
 async function liveAgentCount(): Promise<number> {
   return (await listRunningIdsByLabels(['haive.invocation.id'])).length;
 }
@@ -557,13 +556,19 @@ export async function resolveAgentConcurrency(fallback: number): Promise<number>
   if (pinned > 0) return Math.floor(pinned);
   const caps = await governor();
   if (!caps) return fallback;
-  const { merged, pendingMb } = await runtimeOccupancySplit(caps);
-  return deriveAgentConcurrency({
-    caps,
-    liveRuntimeWeightMb: sumWeights(merged) + inFlight.weightMb,
-    cpuCount: hostCpuCount(),
-    measured: await agentPoolMeasurement(pendingMb),
-  });
+  try {
+    const { merged, pendingMb } = await runtimeOccupancySplit(caps);
+    return deriveAgentConcurrency({
+      caps,
+      liveRuntimeWeightMb: sumWeights(merged) + inFlight.weightMb,
+      cpuCount: hostCpuCount(),
+      measured: await agentPoolMeasurement(pendingMb),
+    });
+  } catch (err) {
+    if (!(err instanceof RuntimeListingError)) throw err;
+    log.warn({ err }, 'agent pool: container listing failed, using the agent floor');
+    return Math.min(caps.agentFloor, hostCpuCount());
+  }
 }
 
 // --- FIFO park queue -------------------------------------------------------------------
@@ -843,8 +848,9 @@ export interface RuntimeAdmissionResult {
   myWeightMb: number;
   position: number;
   waiting: number;
-  /** Set when the config store could not be read: the park means "not admitted", not "pool full". */
+  /** Set when capacity could not be read: the park means "not admitted", not "pool full". */
   unreadable?: true;
+  listingFailed?: true;
 }
 
 /** Non-blocking, TASK-level runtime admission — the pre-step gate the orchestrator consults
@@ -852,7 +858,7 @@ export interface RuntimeAdmissionResult {
  *  worker, re-drive later) instead of blocking in `acquireRuntimeSlot` and overcommitting the
  *  pool past the budget. Counts in-flight boots so a task mid-cold-boot also occupies capacity
  *  here, closing most of the pre-check -> cold-boot race. The docker count is skipped when the
- *  task already holds a runner (short-circuit to proceed). An unreadable config store parks the
+ *  task already holds a runner (short-circuit to proceed). An unreadable capacity input parks the
  *  task (`unreadable: true`, park queue untouched): a readable "off" proceeds, an unknown state
  *  does not. */
 export async function runtimeAdmission(
@@ -862,11 +868,9 @@ export async function runtimeAdmission(
   try {
     return await duringNormalAdmission(() => decideRuntimeAdmission(taskId, kind));
   } catch (err) {
-    if (!(err instanceof ConfigUnavailableError)) throw err;
-    log.warn(
-      { err, taskId, kind },
-      'runtime admission: config store unreadable; parking (not admitted)',
-    );
+    const listingFailed = err instanceof RuntimeListingError;
+    if (!listingFailed && !(err instanceof ConfigUnavailableError)) throw err;
+    log.warn({ err, taskId, kind }, 'runtime admission: capacity unreadable, parking');
     return {
       decision: 'park',
       busyMb: 0,
@@ -875,6 +879,7 @@ export async function runtimeAdmission(
       position: 1,
       waiting: 0,
       unreadable: true,
+      ...(listingFailed && { listingFailed: true }),
     };
   }
 }
@@ -963,24 +968,29 @@ async function pump(): Promise<void> {
       do {
         pumpAgain = false;
         while (waiters.length > 0) {
+          // A deadline during a read uses the last completed capacity decision.
           let caps: RuntimeCaps | null;
+          let occupancy: Map<string, number>;
           try {
             caps = await governor();
+            if (!caps) {
+              for (const w of waiters.splice(0)) w.admit('disabled');
+              break;
+            }
+            occupancy = await runtimeOccupancy(caps);
           } catch (err) {
-            if (!(err instanceof ConfigUnavailableError)) throw err;
-            // Not readable is not "off": keep every waiter queued. The repump interval retries and
-            // each waiter's own deadline timer is the bound.
+            if (!(err instanceof ConfigUnavailableError || err instanceof RuntimeListingError))
+              throw err;
+            for (const w of waiters) {
+              w.lastRead = err;
+              if (err instanceof RuntimeListingError) w.onWait?.(0, 0, 'docker_unavailable');
+            }
             log.warn(
               { err, waiting: waiters.length },
-              'runtime pump: config store unreadable; waiters stay queued',
+              'runtime pump: capacity unreadable, waiters stay queued',
             );
             break;
           }
-          if (!caps) {
-            for (const w of waiters.splice(0)) w.admit('disabled');
-            break;
-          }
-          const occupancy = await runtimeOccupancy(caps);
           const busyMb = sumWeights(occupancy) + inFlight.weightMb;
           const head = waiters[0];
           if (!head) break;
@@ -994,6 +1004,8 @@ async function pump(): Promise<void> {
             maxCount: caps.maxConcurrentRuntimes,
             busyCount: occupancy.size + inFlight.count,
           });
+          // A completed read replaces every waiter's verdict, a follower's old error included.
+          for (const w of waiters) w.lastRead = 'full';
           if (decision === 'proceed') {
             head.admit('slot');
           } else {
@@ -1081,7 +1093,7 @@ async function awaitReadableGate<T>(
 export async function acquireRuntimeSlot(
   taskId: string,
   kind: RuntimeKind,
-  onWait?: (busyMb: number, budgetMb: number) => void,
+  onWait?: Waiter['onWait'],
   signal?: AbortSignal,
   tuning: RuntimeGateReadTuning = {},
 ): Promise<ReleaseFn> {
@@ -1129,6 +1141,7 @@ export async function acquireRuntimeSlot(
   const weightMb = await resolveRuntimeWeightMb(taskId, kind);
   const voteScore = await taskVoteScore(taskId);
   return new Promise<ReleaseFn>((resolve, reject) => {
+    const waitMs = tuning.readWaitMs ?? ADMISSION_TIMEOUT_MS;
     const w: Waiter = { done: false, timer: null, weightMb, voteScore, admit: () => {}, onWait };
     let onAbort: (() => void) | null = null;
     w.admit = (reason) => {
@@ -1152,11 +1165,18 @@ export async function acquireRuntimeSlot(
         resolve(NOOP_RELEASE);
         return;
       }
+      if (reason === 'timeout' && w.lastRead !== 'full') {
+        reject(
+          w.lastRead ??
+            new RuntimeListingError('Runtime capacity unreadable at the cold-boot deadline'),
+        );
+        return;
+      }
       inFlight.count += 1;
       inFlight.weightMb += w.weightMb;
       if (reason === 'timeout') {
         log.warn(
-          { taskId, kind, weightMb: w.weightMb, waitedMs: ADMISSION_TIMEOUT_MS },
+          { taskId, kind, weightMb: w.weightMb, waitedMs: waitMs },
           'runtime admission timed out; proceeding (capped overcommit, not blocked)',
         );
       }
@@ -1173,7 +1193,7 @@ export async function acquireRuntimeSlot(
       onAbort = () => w.admit('aborted');
       signal.addEventListener('abort', onAbort, { once: true });
     }
-    w.timer = setTimeout(() => w.admit('timeout'), ADMISSION_TIMEOUT_MS);
+    w.timer = setTimeout(() => w.admit('timeout'), waitMs);
     waiters.push(w);
     ensureRepumpTimer();
     void pump();

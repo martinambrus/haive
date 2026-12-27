@@ -395,13 +395,10 @@ export class RuntimeRunnerReaper {
         const removed = await withRunnersFenced(taskId, async (idle) => {
           if (held && !(await runnerSettled(this.db, taskId).catch(() => false))) return false;
           if (!idle() || (await this.keepDatabase(c)) || !idle()) return false;
-          await this.reap(c);
-          return true;
+          return this.reap(c);
         });
         if (!removed) continue;
-      } else {
-        await this.reap(c);
-      }
+      } else if (!(await this.reap(c))) continue;
       log.info({ id: c.id, taskId: c.taskId, reason }, 'reaped leaked runtime runner');
       reaped += 1;
     }
@@ -539,16 +536,11 @@ export class RuntimeRunnerReaper {
         if (!idle()) return false;
         if (await this.keepDatabase(pick)) return 'protected';
         if (!idle()) return false;
-        await this.reap(pick);
-        return true;
+        return this.reap(pick);
       });
       if (reaped !== true) return reaped;
-    } else {
-      await this.reap(pick);
-    }
-    // Confirm the reap actually removed the container. `reap` swallows a failed `docker rm`,
-    // so without this a persistent rm failure would report success — and the gate's pump
-    // re-picks the same runner on its `continue`, spinning forever. If it's still there, park.
+    } else if (!(await this.reap(pick))) return false;
+    // Never let the pump repeatedly pick a runner Docker still reports by ID.
     if (await this.inspect(pick.id)) {
       log.warn({ id: pick.id }, 'preemption reap did not remove the runner; not retrying it');
       return false;
@@ -635,7 +627,10 @@ export class RuntimeRunnerReaper {
   private psIds(label: string): Promise<string[]> {
     return exec('docker', ['ps', '-aq', '--filter', `label=${label}`], { timeout: 10_000 })
       .then(({ stdout }) => stdout.split(/\s+/).filter((s) => s.length > 0))
-      .catch(() => []);
+      .catch((err) => {
+        log.warn({ err, label }, 'runtime reaper listing failed');
+        return [];
+      });
   }
 
   private async inspect(id: string): Promise<RunnerContainer | null> {
@@ -665,14 +660,18 @@ export class RuntimeRunnerReaper {
     }
   }
 
-  private async reap({ id, name }: RunnerContainer): Promise<void> {
+  private async reap({ id, name }: RunnerContainer): Promise<boolean> {
     // -v drops the runner's anon /var/lib/docker volume (1-2 GB of nested DDEV images).
-    await exec('docker', ['rm', '-f', '-v', id], { timeout: 60_000 }).catch((err) => {
+    try {
+      await exec('docker', ['rm', '-f', '-v', id], { timeout: 60_000 });
+    } catch (err) {
       log.warn(
         { id, err: err instanceof Error ? err.message : String(err) },
         'runtime reap rm failed',
       );
-    });
+      return name ? cleanupAbsentRunner(name) : false;
+    }
     if (name) await cleanupAbsentRunner(name);
+    return true;
   }
 }

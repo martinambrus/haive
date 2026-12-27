@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { APP_RUNNER_LABEL, IDE_RUNNER_LABEL, INSTALL_LABEL } from '@haive/shared';
+import { APP_RUNNER_LABEL, IDE_RUNNER_LABEL, INSTALL_LABEL, logger } from '@haive/shared';
 
 interface Run {
   stdout?: string;
@@ -70,6 +70,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
@@ -105,10 +106,41 @@ describe('task-queue killSandboxContainersByTaskLabel', () => {
 
   it('W4b clears the removal timer when the removal cannot spawn', async () => {
     script = (args) => (args[0] === 'ps' ? { stdout: 'abc\n' } : { error: true });
-    await expect(killSandboxContainersByTaskLabel(TASK)).resolves.toBe(1);
+    await expect(killSandboxContainersByTaskLabel(TASK)).resolves.toBe(0);
     expect(verbs('rm')).toHaveLength(1);
     await expectNoTimerLeft();
   });
+
+  it('counts completed IDs in a failed batch alongside a successful DDEV removal', async () => {
+    script = (args) => {
+      if (args[0] === 'ps') return { stdout: 'abc\ndef\nddev\thaive\t1\t\t\thaive-ddev\n' };
+      return args.includes('-v') ? {} : { stdout: 'abc\nabc\nunknown\n', exitCode: 1 };
+    };
+    await expect(killSandboxContainersByTaskLabel(TASK)).resolves.toBe(2);
+    expect(h.down).toHaveBeenCalledWith('haive-ddev');
+    await expectNoTimerLeft();
+  });
+
+  it.each([
+    ['non-zero exit', { stdout: 'abc\nabc\nunknown\ndef', exitCode: 1 }, ['def']],
+    ['spawn error', { error: true }, ['abc', 'def']],
+    ['timeout', { stdout: 'abc\n', hang: true }, ['def']],
+  ] as const)(
+    'warns once with unconfirmed cancel IDs on %s',
+    async (_reason, failure, unconfirmedIds) => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+      script = (args) => (args[0] === 'ps' ? { stdout: 'abc\ndef\n' } : failure);
+      const killing = killSandboxContainersByTaskLabel(TASK);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(killing).resolves.toBe(2 - unconfirmedIds.length);
+      verbs('rm')[0]!.child.emit('close', null);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ taskId: TASK, unconfirmedIds }),
+        expect.stringContaining('removal failed'),
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
 
   it('discards listing output when docker exits unsuccessfully', async () => {
     script = () => ({ stdout: 'abc\thaive\t\t\t\n', exitCode: 1 });

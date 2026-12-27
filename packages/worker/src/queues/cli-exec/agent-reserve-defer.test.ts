@@ -4,14 +4,15 @@ import type { Database } from '@haive/database';
 import { CLI_EXEC_JOB_NAMES, ConfigUnavailableError, configService } from '@haive/shared';
 
 const redisStore = {
-  get: async () => null,
-  set: async () => 'OK',
+  get: async (): Promise<string | null> => null,
+  set: async (_key: string, _value: string): Promise<string | null> => 'OK',
   del: async () => 1,
 };
 vi.mock('../../redis.js', () => ({ getRedis: () => redisStore }));
 // One task holds a runtime runner, with an invocation of its own queued: the case the gate exists for.
 vi.mock('../../sandbox/runtime-admission.js', () => ({
-  runnerHoldingTaskIds: async () => new Set(['holder']),
+  RuntimeListingError: class extends Error {},
+  runnerHoldingTaskIds: vi.fn(async () => new Set(['holder'])),
 }));
 vi.mock('./_shared.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_shared.js')>()),
@@ -20,6 +21,8 @@ vi.mock('./_shared.js', async (importOriginal) => ({
   }),
 }));
 
+const { RuntimeListingError, runnerHoldingTaskIds } =
+  await import('../../sandbox/runtime-admission.js');
 const { enforceRuntimeHolderReserve } = await import('./agent-reserve.js');
 const { DEFER_RETRY_WINDOW_MS } = await import('./defer-job.js');
 const { log } = await import('./_shared.js');
@@ -27,9 +30,10 @@ const { log } = await import('./_shared.js');
 /** Every select ends in the one row the reserve reads, and the status update takes anything. */
 const rows = (value: unknown[]) =>
   Object.assign(Promise.resolve(value), { limit: async () => value });
+const setStatus = vi.fn(() => ({ where: async () => undefined }));
 const db = {
   select: () => ({ from: () => ({ where: () => rows([{ max: 0, voteScore: 0 }]) }) }),
-  update: () => ({ set: () => ({ where: async () => undefined }) }),
+  update: () => ({ set: setStatus }),
 } as unknown as Database;
 
 const payload = { taskId: 't', invocationId: 'inv' } as never;
@@ -83,6 +87,61 @@ describe('a defer the store refuses at the reserve gate', () => {
       moveToDelayed.mockRejectedValue(loading());
 
       expect(await runFor(DEFER_RETRY_WINDOW_MS + 5_000)).toBe('ran');
+      expect(moveToDelayed).toHaveBeenCalledTimes(DEFER_RETRY_WINDOW_MS / 1_000 + 1);
+    });
+  });
+
+  describe('when Docker cannot list holders', () => {
+    beforeEach(() => {
+      vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+      vi.spyOn(configService, 'getNumber').mockResolvedValue(1);
+      vi.mocked(runnerHoldingTaskIds).mockRejectedValue(new RuntimeListingError('docker ps'));
+      setStatus.mockClear();
+      let first: string | null = null;
+      vi.spyOn(redisStore, 'get').mockImplementation(async () => first);
+      vi.spyOn(redisStore, 'set').mockImplementation(async (_key, value) => {
+        if (first !== null) return null;
+        first = value;
+        return 'OK';
+      });
+    });
+    afterEach(() => {
+      vi.mocked(runnerHoldingTaskIds).mockReset();
+    });
+
+    it('releases at the original hold limit while the listing still fails', async () => {
+      const clear = vi.spyOn(redisStore, 'del');
+      expect(await runFor(0)).toBeInstanceOf(DelayedError);
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(await runFor(0)).toBeInstanceOf(DelayedError);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await runFor(0)).toBe('ran');
+      expect(moveToDelayed).toHaveBeenCalledTimes(2);
+      expect(clear).toHaveBeenCalledWith('haive:agent-reserve-hold:inv');
+      expect(setStatus).toHaveBeenCalledExactlyOnceWith({
+        statusMessage: expect.stringContaining('Docker'),
+      });
+    });
+
+    it('keeps the hold marker past a configured hold of an hour or more', async () => {
+      vi.mocked(configService.getNumber).mockResolvedValue(90);
+      const set = vi.mocked(redisStore.set);
+      expect(await runFor(0)).toBeInstanceOf(DelayedError);
+      const ttl = (set.mock.calls[0] as unknown[])[3] as number;
+      expect(ttl).toBeGreaterThan(90 * 60);
+    });
+
+    it('keeps a zero hold limit strict', async () => {
+      vi.mocked(configService.getNumber).mockResolvedValue(0);
+      expect(await runFor(0)).toBeInstanceOf(DelayedError);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(await runFor(0)).toBeInstanceOf(DelayedError);
+      expect(setStatus).toHaveBeenCalledWith({ statusMessage: expect.stringContaining('Docker') });
+    });
+
+    it('lets the job run after a refused listing defer exhausts its retries', async () => {
+      moveToDelayed.mockRejectedValue(loading());
+      expect(await runFor(DEFER_RETRY_WINDOW_MS)).toBe('ran');
       expect(moveToDelayed).toHaveBeenCalledTimes(DEFER_RETRY_WINDOW_MS / 1_000 + 1);
     });
   });

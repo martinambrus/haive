@@ -169,7 +169,10 @@ import { killCliSandboxesForTask, listCliSandboxesForTask } from '../sandbox/san
 import { supersedeTaskRuns } from '../sandbox/cli-sandbox-fence.js';
 import { killTaskAppRunners } from '../sandbox/app-runner.js';
 import { killTaskIdeContainers, killRepoIdeRunner } from '../sandbox/ide-runner.js';
-import { cleanupAbsentRunner } from '../sandbox/runtime-runner-removal.js';
+import {
+  cleanupAbsentRunner,
+  confirmedBatchRemovalIds,
+} from '../sandbox/runtime-runner-removal.js';
 import { ownsTaskRunner } from '../sandbox/runtime-runner-ownership.js';
 import { RunnerProbeError } from '../sandbox/runner-probe.js';
 import {
@@ -1692,7 +1695,7 @@ async function cleanupTaskEnvImage(
 
 export async function killSandboxContainersByTaskLabel(taskId: string): Promise<number> {
   const { spawn } = await import('node:child_process');
-  const list = await new Promise<string>((resolve) => {
+  const list = await new Promise<string | null>((resolve) => {
     let stdout = '';
     const child = spawn('docker', [
       'ps',
@@ -1704,20 +1707,24 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       // Partial output may end inside an install label or before a runner marker.
-      resolve('');
+      resolve(null);
     }, 10_000);
     child.stdout.on('data', (b: Buffer) => {
       stdout += b.toString('utf8');
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve(code === 0 ? stdout : '');
+      resolve(code === 0 ? stdout : null);
     });
     child.on('error', () => {
       clearTimeout(timer);
-      resolve('');
+      resolve(null);
     });
   });
+  if (list === null) {
+    logger.warn({ taskId }, 'cancel container listing failed');
+    return 0;
+  }
   const ids: string[] = [];
   const ddevIds: string[] = [];
   const runtimeNames: string[] = [];
@@ -1734,33 +1741,42 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
   }
   // Cancel discards DDEV. Include its anonymous store here because dedicated cleanup
   // can only remove volumes for containers that survived this first pass.
-  await Promise.all([remove(ids, false), remove(ddevIds, true)]);
+  const [removed, removedDdev] = await Promise.all([remove(ids, false), remove(ddevIds, true)]);
   // The dedicated task-end sweeps may now find nothing. Check each name independently
   // because a batch can succeed only in part, or a successor can already own the name.
   await Promise.all(runtimeNames.map((name) => cleanupAbsentRunner(name)));
-  return ids.length + ddevIds.length;
+  return removed + removedDdev;
 
-  async function remove(targets: string[], volumes: boolean): Promise<void> {
-    if (!targets.length) return;
-    await new Promise<void>((resolve) => {
+  async function remove(targets: string[], volumes: boolean): Promise<number> {
+    if (!targets.length) return 0;
+    let stdout = '';
+    const succeeded = await new Promise<boolean>((resolve) => {
       const child = spawn('docker', ['rm', '-f', ...(volumes ? ['-v'] : []), ...targets]);
+      child.stdout.on('data', (b: Buffer) => {
+        stdout += b.toString('utf8');
+      });
       // A DDEV runner's nested Docker store is slow to tear down: most removals of one allow 60-90 s.
       const timer = setTimeout(
         () => {
           child.kill('SIGKILL');
-          resolve();
+          resolve(false);
         },
         volumes ? 90_000 : 30_000,
       );
-      child.on('close', () => {
+      child.on('close', (code) => {
         clearTimeout(timer);
-        resolve();
+        resolve(code === 0);
       });
       child.on('error', () => {
         clearTimeout(timer);
-        resolve();
+        resolve(false);
       });
-    });
+    }).catch(() => false);
+    if (succeeded) return targets.length;
+    const confirmed = confirmedBatchRemovalIds(targets, stdout);
+    const unconfirmedIds = targets.filter((id) => !confirmed.has(id));
+    logger.warn({ taskId, unconfirmedIds }, 'cancel container removal failed');
+    return confirmed.size;
   }
 }
 
@@ -4465,11 +4481,13 @@ async function handleAdvanceStep(
       // re-runs every RUNTIME_PARK_POLL_MS, so the position counts down as capacity frees. The
       // MB figures say WHY it waits: a light runner queued behind a DDEV reads very differently
       // from one that cannot fit at all.
-      const parkMessage = admission.unreadable
-        ? 'Waiting for the configuration store — the runtime limits cannot be read, so this step is held until they can'
-        : `Waiting for a free runtime slot — #${admission.position} of ${admission.waiting} ` +
-          `waiting (${admission.busyMb} MB of ${admission.budgetMb} MB in use, ` +
-          `this one needs ${admission.myWeightMb} MB)`;
+      const parkMessage = admission.listingFailed
+        ? 'Waiting for Docker to list running containers so runtime capacity can be checked'
+        : admission.unreadable
+          ? 'Waiting for the configuration store — the runtime limits cannot be read, so this step is held until they can'
+          : `Waiting for a free runtime slot — #${admission.position} of ${admission.waiting} ` +
+            `waiting (${admission.busyMb} MB of ${admission.budgetMb} MB in use, ` +
+            `this one needs ${admission.myWeightMb} MB)`;
       // `pending` + a live waiting_started_at is this park's structural signature: every other
       // pending writer nulls the marker, so deriveSlotWait (@haive/shared) reads exactly this
       // row as "queued for a runtime slot" and computeStepContribution bills the open wait as
@@ -4554,7 +4572,7 @@ async function handleAdvanceStep(
       if (admission.unreadable) {
         logger.warn(
           { taskId: ctx.taskId, stepId: payload.stepId, runtimeKind },
-          'runtime admission: parked step (the runtime limits cannot be read)',
+          'runtime admission: parked step (capacity cannot be read)',
         );
         return;
       }

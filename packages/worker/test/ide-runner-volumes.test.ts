@@ -161,7 +161,7 @@ it('sheds every owned editor for PR wait without removing either user-data volum
   h.volumes.set(full, null);
   h.volumes.set(legacy, task);
   h.list.mockResolvedValueOnce(['one', 'two']);
-  await killTaskIdeContainers(task, db, { keepUserData: true });
+  await expect(killTaskIdeContainers(task, db, { keepUserData: true })).resolves.toBe(2);
   expect(h.remove).not.toHaveBeenCalled();
   expect(h.docker).toHaveBeenCalledWith(
     'docker',
@@ -171,11 +171,31 @@ it('sheds every owned editor for PR wait without removing either user-data volum
   expect(h.docker.mock.calls[0]).toContainEqual(['stop', '--time', '10', 'one', 'two']);
 });
 
+it.each([true, false])(
+  'counts only confirmed editor removals with keepUserData=%s',
+  async (keepUserData) => {
+    h.list.mockResolvedValueOnce(['one', 'two']);
+    if (keepUserData) h.docker.mockResolvedValueOnce({ stdout: '', stderr: '' });
+    const err = Object.assign(new Error('rm failed'), { stdout: 'one\none\nother\ntwo' });
+    h.docker.mockRejectedValueOnce(err);
+    await expect(killTaskIdeContainers(task, db, { keepUserData })).resolves.toBe(1);
+    expect(h.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: task, removed: 1, unconfirmedIds: ['two'] }),
+      expect.stringContaining('removal failed'),
+    );
+    expect(h.remove).toHaveBeenCalledTimes(keepUserData ? 0 : 1);
+  },
+);
+
 it('attempts both owned volumes before reporting a failed task editor listing', async () => {
   h.volumes.set(full, null);
   h.volumes.set(legacy, task);
   h.list.mockRejectedValueOnce(new Error('listing timed out'));
   await expect(killTaskIdeContainers(task, db)).rejects.toBeInstanceOf(RunnerProbeError);
+  expect(h.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ taskId: task }),
+    expect.stringContaining('listing failed'),
+  );
   expect(h.docker).not.toHaveBeenCalled();
   expect(h.remove.mock.calls).toEqual([[full], [legacy]]);
 });

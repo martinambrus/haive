@@ -355,13 +355,20 @@ describe('RuntimeRunnerReaper.reclaimOnePreemptible: a dead task', () => {
     const reaper = new RuntimeRunnerReaper({ db });
     const inner = reaper as unknown as {
       listRunnerContainers: () => Promise<RunnerContainer[]>;
-      reap: (runner: RunnerContainer) => Promise<void>;
+      reap: (runner: RunnerContainer) => Promise<boolean>;
       inspect: (id: string) => Promise<RunnerContainer | null>;
     };
     vi.spyOn(inner, 'listRunnerContainers').mockResolvedValue([runner()]);
     vi.spyOn(inner, 'inspect').mockResolvedValue(null);
-    return { reaper, reap: vi.spyOn(inner, 'reap').mockResolvedValue(undefined) };
+    return { reaper, reap: vi.spyOn(inner, 'reap').mockResolvedValue(true) };
   }
+
+  it('refuses preemption when removal failed and inspect has no answer', async () => {
+    const { reaper, reap } = reaperOf(row());
+    reap.mockResolvedValue(false);
+    await expect(reaper.reclaimOnePreemptible()).resolves.toBe(false);
+    expect(reap).toHaveBeenCalledOnce();
+  });
 
   it('reclaims the runner of a settled dead task for a waiting task', async () => {
     const { reaper, reap } = reaperOf(row());
@@ -433,10 +440,10 @@ describe('RuntimeRunnerReaper.sweep: the idle grace and a configuration store ou
     const reaper = new RuntimeRunnerReaper({ db, onSwept });
     const inner = reaper as unknown as {
       listRunnerContainers: () => Promise<RunnerContainer[]>;
-      reap: (runner: RunnerContainer) => Promise<void>;
+      reap: (runner: RunnerContainer) => Promise<boolean>;
     };
     vi.spyOn(inner, 'listRunnerContainers').mockResolvedValue(containers);
-    return { reaper, reap: vi.spyOn(inner, 'reap').mockResolvedValue(undefined) };
+    return { reaper, reap: vi.spyOn(inner, 'reap').mockResolvedValue(true) };
   }
   const graceIs = (minutes: number) =>
     vi.spyOn(configService, 'getNumber').mockResolvedValue(minutes);
@@ -451,6 +458,17 @@ describe('RuntimeRunnerReaper.sweep: the idle grace and a configuration store ou
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+
+  it.each([failedLongAgo, pausedLongAgo])(
+    'counts only confirmed reaps for $status tasks',
+    async (task) => {
+      graceIs(180);
+      const { reaper, reap } = sweeperOf([runner(), runner({ id: 'c2' })], task);
+      reap.mockResolvedValueOnce(false);
+      await expect(reaper.sweep()).resolves.toEqual({ scanned: 2, reaped: 1 });
+      expect(reap).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it('reaps a task failed past the configured grace (the read works)', async () => {
     graceIs(180);

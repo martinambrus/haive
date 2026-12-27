@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CONFIG_KEYS, ConfigUnavailableError, configService } from '@haive/shared';
+import { DelayedError } from 'bullmq';
+import {
+  enforceRuntimeHolderReserve,
+  reserveAllowsAnyOf,
+} from '../queues/cli-exec/agent-reserve.js';
 import { randomUUID } from 'node:crypto';
 import { withBaseRunner } from './browser-base-runner.js';
 import { withReplayDeadline } from '../step-engine/steps/workflow/_browser-base-repro.js';
@@ -9,11 +14,14 @@ import {
   CONFIG_RETRY_MS,
   RuntimeSlotAbortedError,
   acquireRuntimeSlot,
+  setRuntimeReclaimer,
   markBrowserDesktopDown,
   runtimeAdmission,
   tryReserveReplay,
   ReplayCapacityReadError,
   runtimeOccupancyMb,
+  resolveAgentConcurrency,
+  runnerHoldingTaskIds,
   runtimeAdmissionDecision,
   parseRunnerWeights,
   type BrowserSurcharge,
@@ -39,13 +47,17 @@ vi.mock('@haive/shared', async (original) => {
   const shared = await original<typeof import('@haive/shared')>();
   return {
     ...shared,
+    readHostResources: () => ({ totalMemMb: 16_384, cpuCount: 8 }),
+    readHostAvailableMb: () => 12_000,
     logger: { ...shared.logger, child: () => ({ warn, info: vi.fn(), debug: vi.fn() }) },
   };
 });
-const listing = vi.hoisted(() => ({ replay: '' }));
+const listing = vi.hoisted(() => ({ replay: '', fail: '' }));
 vi.mock('node:child_process', () => ({
   execFile: (...args: unknown[]) => {
-    const cb = args[args.length - 1] as (err: null, out: { stdout: string }) => void;
+    const cb = args[args.length - 1] as (err: Error | null, out?: { stdout: string }) => void;
+    if ((args[1] as string[]).includes(listing.fail))
+      return cb(Object.assign(new Error('docker ps failed'), { killed: true }));
     cb(null, {
       stdout: (args[1] as string[]).includes('label=haive.replay.attempt') ? listing.replay : '',
     });
@@ -251,6 +263,7 @@ describe('runtime admission over an unreadable config store', () => {
   const down = () => new ConfigUnavailableError('get');
 
   beforeEach(() => {
+    listing.fail = '';
     mode = 'ok';
     maxConcurrent = 0;
     vi.mocked(getRedis).mockReset();
@@ -433,6 +446,167 @@ describe('runtime admission over an unreadable config store', () => {
     available?.release();
     expect(available).not.toBeNull();
   });
+  describe('Docker listing failures', () => {
+    it.each(['-q', 'label=haive.apprunner', 'label=haive.replay.attempt'])(
+      'parks without a ticket or reservation on a failed %s listing and proceeds on empty',
+      async (fail) => {
+        const hset = vi.fn();
+        const hsetnx = vi.fn();
+        vi.mocked(getRedis).mockReturnValue({ hset, hsetnx } as never);
+        listing.fail = fail;
+        await expect(runtimeAdmission('task-a', 'app')).resolves.toMatchObject({
+          decision: 'park',
+          unreadable: true,
+          listingFailed: true,
+        });
+        expect(hset).not.toHaveBeenCalled();
+        expect(hsetnx).not.toHaveBeenCalled();
+        listing.fail = '';
+        await expect(runtimeAdmission('task-a', 'app')).resolves.toMatchObject({
+          decision: 'proceed',
+        });
+        expect(hset).toHaveBeenCalledWith('haive:runtime-reserve', 'task-a', expect.any(String));
+      },
+    );
+
+    it('never counts a partial listing as free RAM or an empty holder set', async () => {
+      listing.fail = 'label=haive.ddev';
+      vi.mocked(getRedis).mockReturnValue({
+        zrange: async () => [],
+        smembers: async () => [],
+        hgetall: async () => ({}),
+      } as never);
+      await expect(tryReserveReplay('t', 'replay', async () => ({}))).rejects.toBeInstanceOf(
+        ReplayCapacityReadError,
+      );
+      await expect(runtimeOccupancyMb()).rejects.toThrow();
+      await expect(runnerHoldingTaskIds()).rejects.toThrow();
+      listing.fail = '';
+      await expect(runnerHoldingTaskIds()).resolves.toEqual(new Set());
+    });
+
+    it('defers pickup and refuses preemption until the holder list is readable', async () => {
+      listing.fail = 'label=haive.ddev';
+      const db = {} as never;
+      const moveToDelayed = vi.fn();
+      const pickup = () =>
+        enforceRuntimeHolderReserve(
+          db,
+          { taskId: 't', invocationId: 'i' } as never,
+          { moveToDelayed } as never,
+          'tok',
+        );
+      await expect(reserveAllowsAnyOf(db, [{ taskId: 't', voteScore: 0 }])).resolves.toBe(false);
+      await expect(pickup()).rejects.toBeInstanceOf(DelayedError);
+      expect(moveToDelayed).toHaveBeenCalledOnce();
+      listing.fail = '';
+      await expect(pickup()).resolves.toBeUndefined();
+    });
+
+    it.each(['label=haive.apprunner', 'label=haive.invocation.id'])(
+      'sizes the agent pool at its floor when %s fails',
+      async (fail) => {
+        vi.mocked(configService.getNumber).mockImplementation(async (key) =>
+          key === CONFIG_KEYS.AGENT_FLOOR ? 1 : 0,
+        );
+        listing.fail = fail;
+        await expect(resolveAgentConcurrency(3)).resolves.toBe(1);
+      },
+    );
+
+    it('waits on a failed listing until the cold-boot pump reads an empty host', async () => {
+      vi.useFakeTimers();
+      listing.fail = 'label=haive.ddev';
+      const admitted = vi.fn((release: () => void) => release());
+      const onWait = vi.fn();
+      const waiting = acquireRuntimeSlot('recover', 'app', onWait).then(admitted);
+      await vi.advanceTimersByTimeAsync(0);
+      expect.soft(admitted).not.toHaveBeenCalled();
+      expect.soft(onWait).toHaveBeenCalledWith(0, 0, 'docker_unavailable');
+      listing.fail = '';
+      await vi.advanceTimersByTimeAsync(15_000);
+      await waiting;
+      expect(admitted).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+
+    it('keeps the timeout escape for a readable full pool only', async () => {
+      vi.useFakeTimers();
+      maxConcurrent = 1;
+      const release = await acquireRuntimeSlot('first', 'app');
+      const waiting = acquireRuntimeSlot('full', 'app', undefined, undefined, { readWaitMs: 20 });
+      await vi.advanceTimersByTimeAsync(20);
+      (await waiting)();
+      release();
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+
+    it('admits at the deadline while the first full-pool reclaim is pending', async () => {
+      vi.useFakeTimers();
+      maxConcurrent = 1;
+      const release = await acquireRuntimeSlot('first', 'app');
+      const pending = Promise.withResolvers<boolean>();
+      const reclaim = vi.fn(() => pending.promise);
+      setRuntimeReclaimer(reclaim);
+      try {
+        const outcome = acquireRuntimeSlot('full', 'app', undefined, undefined, {
+          readWaitMs: 20,
+        }).then(
+          (done) => done(),
+          (err: unknown) => err,
+        );
+        await vi.advanceTimersByTimeAsync(20);
+        expect(reclaim).toHaveBeenCalledOnce();
+        expect(await outcome).toBeUndefined();
+      } finally {
+        setRuntimeReclaimer(null);
+        pending.resolve(false);
+        release();
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
+    });
+
+    it('retains the full verdict across an in-flight repump at the deadline', async () => {
+      vi.useFakeTimers();
+      maxConcurrent = 1;
+      const release = await acquireRuntimeSlot('first', 'app');
+      const onWait = vi.fn();
+      const outcome = acquireRuntimeSlot('full', 'app', onWait, undefined, {
+        readWaitMs: 15_010,
+      }).then(
+        (done) => done(),
+        (err: unknown) => err,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onWait).toHaveBeenCalledOnce();
+      const pending = Promise.withResolvers<boolean>();
+      vi.mocked(configService.getBoolean).mockReturnValueOnce(pending.promise);
+      try {
+        await vi.advanceTimersByTimeAsync(15_010);
+        expect(onWait).toHaveBeenCalledOnce();
+        expect(await outcome).toBeUndefined();
+      } finally {
+        pending.resolve(true);
+        release();
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
+    });
+
+    it('refuses cold boot at the deadline if the listing stays unreadable', async () => {
+      vi.useFakeTimers();
+      listing.fail = 'label=haive.apprunner';
+      const outcome = acquireRuntimeSlot('deadline', 'app', undefined, undefined, {
+        readWaitMs: 20,
+      }).then(
+        (release) => release(),
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(20);
+      expect(await outcome).toMatchObject({ retryable: true });
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+  });
+
   describe('runtimeAdmission', () => {
     it('parks, flagged unreadable, and touches no park queue', async () => {
       mode = 'down';

@@ -27,9 +27,10 @@ vi.mock('@haive/shared', async (importOriginal) => ({
   logger: h.log,
 }));
 
-vi.mock('node:child_process', async () => {
+vi.mock('node:child_process', async (original) => {
   const { EventEmitter: Emitter } = await import('node:events');
   return {
+    ...(await original<typeof import('node:child_process')>()),
     spawn: (_cmd: string, args: string[]) => {
       const stdout = new Emitter();
       const kill = vi.fn();
@@ -53,6 +54,8 @@ vi.mock('node:child_process', async () => {
 
 const { reapAllCliSandboxes, SHUTDOWN_REAP_BUDGET_MS } =
   await import('../src/sandbox/cli-container-reaper.js');
+
+const { killSandboxContainersByTaskLabel } = await import('../src/queues/task-queue.js');
 
 const BUDGET = 3_000;
 const CUT = 'cli sandbox reap cut at its shutdown budget; the next worker boot reaps the rest';
@@ -187,6 +190,16 @@ describe('kill timers', () => {
     await vi.advanceTimersByTimeAsync(31_000);
     for (const c of h.fake.calls) expect(c.kill).not.toHaveBeenCalled();
   }
+
+  it('logs a failed cancel listing and reports no removals', async () => {
+    h.fake.route = () => ({ stdout: '', hang: false, error: true });
+    await expect(killSandboxContainersByTaskLabel('task')).resolves.toBe(0);
+    expect(h.log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: 'task' }),
+      expect.stringMatching(/list/i),
+    );
+    expect(verbs('rm')).toHaveLength(0);
+  });
 
   it('W1a clears the listing timer when the listing exits', async () => {
     await reapAllCliSandboxes('x');

@@ -5,7 +5,7 @@ vi.mock('./checkout-identity.js', () => ({
 }));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mock = vi.hoisted(() => ({ run: vi.fn(), acquire: vi.fn() }));
+const mock = vi.hoisted(() => ({ run: vi.fn(), acquire: vi.fn(), warn: vi.fn() }));
 vi.mock('node:child_process', async () => {
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
   const { promisify } = await import('node:util');
@@ -32,7 +32,15 @@ vi.mock('./runner-mounts.js', async (original) => ({
   buildRunnerRepoMounts: async () => [],
 }));
 
-import { ensureAppRunnerStarted } from './app-runner.js';
+vi.mock('@haive/shared', async (original) => {
+  const shared = await original<typeof import('@haive/shared')>();
+  return {
+    ...shared,
+    logger: { ...shared.logger, child: () => ({ warn: mock.warn, info: vi.fn(), debug: vi.fn() }) },
+  };
+});
+import { installId } from '@haive/shared';
+import { ensureAppRunnerStarted, killTaskAppRunners } from './app-runner.js';
 import { RuntimeSlotAbortedError } from './runtime-admission.js';
 
 /** A full slot gate: waits until released by the test, rejects the way the real gate does when
@@ -79,6 +87,40 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.useRealTimers());
+
+describe('killTaskAppRunners', () => {
+  it('logs a failed app listing and skips removal', async () => {
+    mock.warn.mockClear();
+    mock.run.mockRejectedValueOnce(new Error('listing failed'));
+    await expect(killTaskAppRunners(args[0])).resolves.toBe(0);
+    expect(mock.run).toHaveBeenCalledOnce();
+    expect(mock.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: args[0] }),
+      expect.stringMatching(/list/i),
+    );
+  });
+
+  it.each([
+    ['', 0],
+    ['first\n', 1],
+  ] as const)('counts confirmed IDs on a failed app batch (%j)', async (stdout, count) => {
+    mock.run
+      .mockResolvedValueOnce({
+        stdout: ['first', 'second'].map((id) => id + '\t' + installId()).join('\n'),
+      })
+      .mockRejectedValueOnce(Object.assign(new Error('rm failed'), { stdout }))
+      .mockResolvedValueOnce({ stdout: 'running' });
+    await expect(killTaskAppRunners(args[0])).resolves.toBe(count);
+    expect(mock.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        removed: count,
+        unconfirmedIds: count ? ['second'] : ['first', 'second'],
+      }),
+      'app runner removal failed',
+    );
+    expect(mock.run.mock.calls.at(-1)?.[1]).toContain('{{.State}}');
+  });
+});
 
 describe('ensureAppRunnerStarted cancellation', () => {
   it('hands its signal to the slot gate and rejects when it aborts mid-wait', async () => {
