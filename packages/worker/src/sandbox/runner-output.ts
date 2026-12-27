@@ -91,15 +91,25 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
   const isMarker = (line: string | undefined) =>
     line === CREDENTIAL_WITHHELD || line === CREDENTIAL_WITHHELD + '\r';
   // In a NUL pipe the raw scan strips ANSI before splitting, which can join
-  // lines. Stripping never adds a line, so an equal count means aligned. When
-  // not aligned, any raw hit counts for every line.
-  const aligned = rawLines.length === text.split('\n').length;
+  // lines, and its three readings strip different text (ESC NUL keeps a newline
+  // that ESC LF drops). Stripping never adds a line, so equal counts in every
+  // reading mean aligned. When not aligned, any raw hit counts for every line.
+  const count = (value: string) => value.split('\n').length;
+  const lineCount = count(text);
+  const aligned =
+    rawLines.length === lineCount &&
+    (!text.includes('\0') ||
+      (count(stripAnsi(text.replaceAll('\0', ''))) === lineCount &&
+        count(stripAnsi(text.replaceAll('\0', ' '))) === lineCount &&
+        count(stripAnsi(text)) === lineCount));
   const anyRaw = rawLines.some(isMarker);
   const rawWithheld = (record: number) => (aligned ? isMarker(rawLines[record]) : anyRaw);
   // A raw hit is carried when the line is clean alone, or when the line before
   // was withheld too: the raw scan may then have had a map, key or command open
   // on entry, and the line can also hold a hit of its own. Overreaching here
-  // only withholds a report line whole.
+  // withholds a report line whole, even after a self-contained hit. A pending
+  // assignment leaves its own line clean; the record scanners cover that
+  // (`hasPendingAssignment` for an object line, the joined scan for the rest).
   const carriedFrom = (line: string, record: number) =>
     rawWithheld(record) &&
     ((record > 0 && rawWithheld(record - 1)) || !isMarker(redactRunnerText(line)));

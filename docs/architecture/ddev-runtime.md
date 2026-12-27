@@ -297,7 +297,8 @@ progress callbacks or logs see them. On close or child error, the reader flushes
 unfinished line once, clears both buffers and ignores later chunks.
 Buffered commands also redact each pipe on its own, then
 join stdout before stderr (the container-log read still gets every container's output on one pipe).
-`redactRunnerPipes` preserves raw cross-line hits on each pipe and tracks maps, continued commands
+`redactRunnerPipes` preserves raw cross-line hits on each pipe (a hit right after a withheld line
+counts as carried, so a report there is withheld whole) and tracks maps, continued commands
 and private keys across decoded records. It masks isolated hits and named credentials of any type
 by field and keeps END labels for the pipe join. Scanning serialized text again
 can turn a URL and an email on separate lines into a credential URL and hide a stack trace

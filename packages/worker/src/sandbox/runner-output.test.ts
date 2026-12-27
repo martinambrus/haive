@@ -576,6 +576,23 @@ describe('buffered credential boundaries', () => {
       'PATH=/bin\0HOME=/root',
       auth + '{',
       log('}'),
+      // Last, so a shifted index reads past the raw verdicts.
+      JSON.stringify({ message: entry(secret), url: 'https://app.test' + query }),
+    ];
+    expect(redactRunnerPipes(lines.join('\n')).includes(secret)).toBe(false);
+  });
+
+  // The NUL path's readings strip different text: ESC NUL keeps the newline in
+  // one and ESC LF drops it in another, so equal counts are not enough.
+  it('withholds a raw-carried line when NUL readings lose different lines', () => {
+    const secret = value();
+    const query = '?to' + 'ken=' + value();
+    const lines = [
+      'a \x1b\0',
+      'a \x1b\0',
+      'a \x1b\0',
+      'COMPOSER_AU\0TH={'.replace('COMPOSER_AU', 'COMPOSER' + '_AU'),
+      log('}'),
       JSON.stringify({ message: entry(secret), url: 'https://app.test' + query }),
       '}',
       'ready',
