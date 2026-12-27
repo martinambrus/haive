@@ -79,6 +79,12 @@ function visitStrings(value: unknown, visit: (text: string, key?: boolean) => vo
 }
 
 function redactPipe(text: string, protect: (clean: string, source?: string) => string) {
+  // Decoding a report can change which braces are quoted or hide a command
+  // fragment. Preserve the raw scan's cross-line hits, but let the replacer
+  // mask self-contained hits without losing the rest of the report.
+  const rawLines = redactRunnerText(text).split('\n');
+  const isMarker = (line: string | undefined) =>
+    line === CREDENTIAL_WITHHELD || line === CREDENTIAL_WITHHELD + '\r';
   const scan = createCredentialStreamScanner();
   // A repeated field name can consume a pending assignment or command
   // continuation. Also read the values alone, with NULs separating env entries.
@@ -112,6 +118,7 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
 
   function redactLine(line: string, record: number): string {
     const cr = line.endsWith('\r') ? '\r' : '';
+    const carried = isMarker(rawLines[record]) && !isMarker(redactRunnerText(line));
     let report: unknown;
     if (/^[ \t]*[\[{]/.test(line)) {
       try {
@@ -120,15 +127,19 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
         // A fragment of a pretty-printed map is still a plain output line.
       }
     }
-    if (!report) return scanPart(line, record) && line ? CREDENTIAL_WITHHELD + cr : line;
+    if (!report) {
+      const withheld = scanPart(line, record);
+      if (carried) return protect(CREDENTIAL_WITHHELD, line) + cr;
+      return withheld && line ? CREDENTIAL_WITHHELD + cr : line;
+    }
     try {
       const raw: string[] = [];
-      let withheld = false;
+      let withheld = carried;
       visitStrings(report, (part, key) => {
         raw.push(part);
         if (scanPart(part, record, key)) withheld = true;
       });
-      if (!raw.length) withheld = scanPart('', record);
+      if (!raw.length && scanPart('', record)) withheld = true;
       const joined = raw.join('\n');
       // Keep the batch comparison too. It can see a command assembled from
       // several pieces, including arguments before a continuation.

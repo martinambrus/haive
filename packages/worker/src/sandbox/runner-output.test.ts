@@ -330,7 +330,11 @@ describe('redactRunnerPipes across report records', () => {
         ),
     ],
     ['a plain value', (s: string) => [log(open), entry(s), log('}')]],
-    ['a plain opener', (s: string) => [open, log(entry(s) + ','), log(entry(s)), log('}')]],
+    [
+      'a plain opener until the raw map also closes',
+      // The decoded brace is quoted in the raw scan, so the next record stays hidden too.
+      (s: string) => [open, log(entry(s) + ','), log(entry(s)), log('}'), log('still inside'), '}'],
+    ],
     [
       'an opener in a masked subtree',
       (s: string) => [JSON.stringify({ token: ['starting\n' + open] }), log(entry(s)), '}'],
@@ -454,5 +458,30 @@ describe('redactRunnerPipes with a name and its value in separate JSON strings',
   it('keeps values that follow an ordinary name or flag', () => {
     const report = { args: ['--verbose', 'plain', 'host:', 'localhost'], 'note:': 'hello' };
     expect(JSON.parse(redactRunnerPipes(JSON.stringify(report)))).toEqual(report);
+  });
+});
+
+describe('buffered credential boundaries', () => {
+  const auth = 'COMPOSER' + '_AUTH=';
+  const label = 'OPENSSH ' + 'PRIVATE' + ' KEY-----';
+  const begin = '-----BEGIN ' + label;
+  const end = '-----END ' + label;
+  const entry = (secret: string) => '"repo.test":"' + secret + '"';
+  const log = (message: string) => JSON.stringify({ message });
+
+  it.each([
+    ['three JSON records', (s: string) => [auth + '{', entry(s), '}'].map(log)],
+    ['a plain map', (s: string) => [auth + '{', entry(s), '}']],
+    ['a plain key', (s: string) => [begin, s, end]],
+    ['a plain continued command', (s: string) => ['composer config bearer.repo.test \\', s]],
+    [
+      'a raw map whose JSON body contains a quoted brace',
+      (s: string) => [auth + '{', log('}'), entry(s), '}'],
+    ],
+  ] as const)('keeps the raw scan protections for %s', (_, make) => {
+    const lines = make(value());
+    expect(redactRunnerPipes([...lines, 'ready'].join('\r\n'))).toBe(
+      [...lines.map(() => CREDENTIAL_WITHHELD), 'ready'].join('\r\n'),
+    );
   });
 });
