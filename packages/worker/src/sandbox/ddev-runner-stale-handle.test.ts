@@ -123,6 +123,53 @@ describe('buffered DDEV pipes', () => {
   });
 });
 
+describe('one-shot runner pipes', () => {
+  it.each([4, 32])('withholds a value split after %i characters across the pipes', async (cut) => {
+    const secret = randomBytes(32).toString('hex');
+    const stdout = 'begin\n--' + 'password ' + secret.slice(0, cut);
+    const stderr = secret.slice(cut) + '\nend';
+    mock.run.mockResolvedValueOnce({ stdout, stderr });
+    const { output } = await runnerExec(handle, 'check');
+    expect(output.includes(secret.slice(0, cut))).toBe(false);
+    expect(output.includes(secret.slice(cut))).toBe(false);
+    expect(output).toBe('begin\n' + CREDENTIAL_WITHHELD + '\nend');
+  });
+
+  it('redacts an unfinished stderr line even when stdout hides the flag boundary', async () => {
+    const secret = randomBytes(24).toString('hex');
+    const stdout = 'still running';
+    const stderr = '--' + 'password ' + secret;
+    runnerLabel('mine');
+    mock.run.mockRejectedValueOnce(Object.assign(new Error('failed'), { code: 3, stdout, stderr }));
+    const result = await runnerExec(handle, 'check');
+    expect(result.output.includes(secret)).toBe(false);
+    expect(result).toEqual({ exitCode: 3, output: stdout + CREDENTIAL_WITHHELD });
+  });
+
+  it('keeps independent key blocks on a failed registry read', async () => {
+    const first = 'OPENSSH ' + 'PRIVATE KEY-----';
+    const second = 'RSA ' + 'PRIVATE KEY-----';
+    const body = randomBytes(48).toString('base64');
+    const stdout = '-----BEGIN ' + first + '\n';
+    const stderr = ['-----BEGIN ' + second, '-----END ' + first, body].join('\n');
+    runnerLabel('mine');
+    mock.run.mockRejectedValueOnce(Object.assign(new Error('failed'), { code: 3, stdout, stderr }));
+    const warn = vi.fn();
+    await expect(ddevRegisteredProjectName(handle, { warn })).rejects.toThrow(/Retry/);
+    expect(warn.mock.calls[0]![0].output.includes(body)).toBe(false);
+    expect(warn.mock.calls[0]![0].output).toBe(
+      Array<string>(4).fill(CREDENTIAL_WITHHELD).join('\n'),
+    );
+  });
+
+  it('preserves the full probe report and joins ordinary output without a separator', async () => {
+    const stdout = JSON.stringify({ passed: true, bodyText: 'x'.repeat(8100) });
+    const stderr = 'diagnostic';
+    mock.run.mockResolvedValueOnce({ stdout, stderr });
+    expect(await runnerExec(handle, 'probe')).toEqual({ exitCode: 0, output: stdout + stderr });
+  });
+});
+
 describe('DDEV stream bounds', () => {
   const limit = 20;
   const noticeFor = (max: number) =>

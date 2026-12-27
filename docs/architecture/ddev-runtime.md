@@ -294,7 +294,10 @@ Repository and workspace lookup errors also return `ok: false`.
 The runner redacts credentials before selecting the last 8,000 characters of command output.
 For streamed commands, stdout and stderr each assemble and redact their own lines before
 progress callbacks or logs see them. Buffered commands also redact each pipe on its own, then
-join stdout before stderr (the container-log read still gets every container's output on one pipe). A streamed line longer than
+join stdout before stderr (the container-log read still gets every container's output on one pipe).
+One-shot `runnerExec` also redacts each pipe before joining them without a separator. It checks
+the join for split credentials and withholds the rest of a line that ends stdout with a hidden
+value. Callers get the full redacted result and choose their own diagnostic tails. A streamed line longer than
 `DDEV_STREAM_BUFFER_LIMIT` characters is not held: a notice replaces it, and the rest of that pipe
 is withheld, since parts of a line cannot be judged apart; the notice stays in the returned tail and the worker logs it. The runner checks for a `COMPOSER_AUTH` map both
 with NULs removed and with NULs separating records. The tail merges the lines in completion
