@@ -18,7 +18,7 @@ it('logs why a sandbox listing failed and still answers null', async () => {
   h.list.mockResolvedValue({ stdout: null, cause: 'docker ps timed out' });
   expect(await listSandboxesForInvocation('inv')).toBeNull();
   expect(h.warn).toHaveBeenCalledWith(
-    { cause: 'docker ps timed out' },
+    { invocationId: 'inv', cause: 'docker ps timed out' },
     'CLI sandbox listing failed',
   );
 });

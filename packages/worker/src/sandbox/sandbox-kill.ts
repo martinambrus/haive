@@ -50,18 +50,23 @@ export async function killCliSandboxesForTask(taskId: string): Promise<number> {
 /** The cli sandboxes still running for a task, or null when docker could not say (a listing that
  *  fails, exits non-zero or times out is not an empty one). */
 export async function listCliSandboxesForTask(taskId: string): Promise<string[] | null> {
-  return listSandboxes(cliSandboxListArgs(taskId));
+  return listSandboxes(cliSandboxListArgs(taskId), { taskId });
 }
 
 /** The sandboxes still running for one cli invocation, with the same null contract. */
 export async function listSandboxesForInvocation(invocationId: string): Promise<string[] | null> {
-  return listSandboxes(sandboxListArgs([`label=haive.invocation.id=${invocationId}`]));
+  return listSandboxes(sandboxListArgs([`label=haive.invocation.id=${invocationId}`]), {
+    invocationId,
+  });
 }
 
-async function listSandboxes(args: string[]): Promise<string[] | null> {
+async function listSandboxes(
+  args: string[],
+  context: { taskId?: string; invocationId?: string },
+): Promise<string[] | null> {
   const { stdout, cause } = await listContainerBatch(args);
   if (stdout !== null) return stdout.split(/\s+/).filter(Boolean);
   // The cause is a short docker status ("timed out", an exit code), never output.
-  logger.warn({ cause }, 'CLI sandbox listing failed');
+  logger.warn({ ...context, cause }, 'CLI sandbox listing failed');
   return null;
 }

@@ -217,6 +217,26 @@ describe('an unreadable config store at the reserve gates', () => {
       return true;
     });
 
+  // Redis refusing every read: the first switch read rejects with the raw reply.
+  const allRefused = () => {
+    vi.spyOn(configService, 'getBoolean').mockRejectedValue(new ReplyError('NOAUTH'));
+    vi.spyOn(configService, 'getNumber').mockRejectedValue(new ReplyError('NOAUTH'));
+  };
+
+  it('reserveAllowsAnyOf holds the candidate when Redis refuses every read', async () => {
+    allRefused();
+    expect(await reserveAllowsAnyOf(db, [{ taskId: 'a', voteScore: 1 }])).toBe(false);
+  });
+
+  it('enforceRuntimeHolderReserve defers the job when Redis refuses every read', async () => {
+    allRefused();
+    const job = holderJob();
+    await expect(
+      enforceRuntimeHolderReserve(db, payload, job as unknown as Job as never, 'tok'),
+    ).rejects.toBeInstanceOf(DelayedError);
+    expect(job.moveToDelayed).toHaveBeenCalledTimes(1);
+  });
+
   it('reserveAllowsAnyOf holds the candidate when the limits switch read is refused', async () => {
     limitsRefused();
     expect(await reserveAllowsAnyOf(db, [{ taskId: 'a', voteScore: 1 }])).toBe(false);

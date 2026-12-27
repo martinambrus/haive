@@ -1,4 +1,5 @@
 import { DelayedError, type Job, type JobType } from 'bullmq';
+import { ReplyError } from 'ioredis';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
@@ -309,11 +310,7 @@ export async function reserveAllowsAnyOf(
         }) === 'allow',
     );
   } catch (err) {
-    if (
-      err instanceof ConfigUnavailableError ||
-      err instanceof RuntimeSizingError ||
-      err instanceof RuntimeListingError
-    ) {
+    if (unreadableSwitch(err) || err instanceof RuntimeListingError) {
       log.warn({ err }, 'reserve pre-check unreadable, holding');
       return false;
     }
@@ -322,12 +319,22 @@ export async function reserveAllowsAnyOf(
   }
 }
 
+// Redis can refuse every read (NOAUTH, LOADING), and the first switch read then
+// rejects with the raw reply before the limits read is wrapped as a sizing error.
+function unreadableSwitch(err: unknown): boolean {
+  return (
+    err instanceof ConfigUnavailableError ||
+    err instanceof RuntimeSizingError ||
+    err instanceof ReplyError
+  );
+}
+
 /** The gate. Resolves to nothing when the job may run; throws DelayedError when it yielded.
  *
  *  An uninitialised config does not hold the job. A defer the store keeps refusing past
  *  `deferJob`'s window lets the job run, whether waiting for config, Docker or a holder.
  *  A failed holder listing defers the job until the max hold (always, at 0), and an unavailable
- *  config store defers it. The `!token`
+ *  config store or a refused switch read defers it. The `!token`
  *  skip has to stay: moveToDelayed cannot be called without a worker token, so there is no way
  *  to hold the job at all. */
 export async function enforceRuntimeHolderReserve(
@@ -349,9 +356,9 @@ export async function enforceRuntimeHolderReserve(
     enabled = reserve && governor;
     maxHoldMs = Math.max(0, Math.floor(holdMinutes)) * 60_000;
   } catch (err) {
-    // A store outage or a refused limits switch read is unreadable, so the job waits.
-    // Any other error means an uninitialised config service: don't hold the job.
-    if (!(err instanceof ConfigUnavailableError || err instanceof RuntimeSizingError)) return;
+    // A store outage or a refused read is unreadable, so the job waits. Any other error
+    // means an uninitialised config service: don't hold the job.
+    if (!unreadableSwitch(err)) return;
     try {
       await deferJob(job, DEFER_MS, token);
     } catch (deferErr) {
@@ -362,7 +369,7 @@ export async function enforceRuntimeHolderReserve(
       return;
     }
     log.warn(
-      { taskId: payload.taskId, invocationId: payload.invocationId },
+      { err, taskId: payload.taskId, invocationId: payload.invocationId },
       'agent reserve switches unreadable; deferring invocation',
     );
     throw new DelayedError();
