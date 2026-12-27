@@ -1462,6 +1462,15 @@ async function resolveMergePhaseInMove(
         state.baseShaBefore &&
         (state.phase === 'resolving' || state.phase === 'awaiting-guidance')));
   const recheck = state?.recheckFeature && spec.squashable && current.detectOutput != null;
+  // An interrupted squash is this landing's own recovery (the base is back at its old tip
+  // with the changes staged). Finish it first, then recheck against the completed landing.
+  if (state && recheck && state.phase === 'squashing') {
+    const finished = await finishMerge(db, stepDef, current, ctx, params, state);
+    if (!finished.resolved) return finished;
+    const after = finished.current.mergeResolveState as MergeResolveState | null;
+    if (after?.phase !== 'done' || !after.recheckFeature) return finished;
+    return resolveMergePhaseInMove(db, stepDef, finished.current, ctx, params);
+  }
   const landed =
     state && (canRefresh || recheck) ? await featureLanded(ctx.repoPath, state) : false;
   const unverified = () =>

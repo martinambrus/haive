@@ -1020,6 +1020,46 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
+  it.each([false, true])(
+    'finishes an interrupted squash before rechecking an earlier-step rerun (new commits: %s)',
+    async (addCommits) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, run } = passes(parent);
+        const values = { action: 'merge_remove' };
+        await run(det(wt), values);
+        const landed = h.getState()!;
+        const squashing = h.stateWrites.find((s) => s.phase === 'squashing' && !s.squashCommitSha)!;
+        await git(parent, ['reset', '--soft', squashing.baseShaBefore!]);
+        if (addCommits) {
+          await writeIn(wt, { 'later.txt': 'later\n' });
+          await git(wt, ['add', 'later.txt']);
+          await git(wt, ['commit', '-m', 'later work']);
+        }
+        await h.db
+          .update()
+          .set({ mergeResolveState: { ...squashing, recheckFeature: true } })
+          .where(null);
+        expect((await run(det(wt), values)).resolved).toBe(true);
+        const state = h.getState()!;
+        expect(state.phase).toBe('done');
+        expect(state.recheckFeature).toBeUndefined();
+        expect(await git(parent, ['show', 'main:feature.txt'])).toBe(
+          await git(parent, ['show', `${landed.squashCommitSha}:feature.txt`]),
+        );
+        expect(await git(parent, ['status', '--porcelain', '--untracked-files=no'])).toBe('');
+        if (addCommits) {
+          expect(await git(parent, ['show', 'main:later.txt'])).toBe('later\n');
+        } else {
+          expect(state.squashMergeSha).toBe(squashing.squashMergeSha);
+          expect(await revOf(parent, 'main^')).toBe(squashing.baseShaBefore);
+        }
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('Keep reports staged changes after the squash reset and before commit', async () => {
     const { parent, wt } = await setupWorktree();
     try {
