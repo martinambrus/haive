@@ -564,7 +564,7 @@ function containerLogs(env: Record<string, string>) {
         '-c',
         `docker() {
       case "$*" in
-        ps*service=web*) printf '%s' "$WEB"; return "$WEB_LIST" ;;
+        ps*service=web*) printf '%s' "$WEB_ERR" >&2; printf '%s' "$WEB"; return "$WEB_LIST" ;;
         ps*service=db*) printf '%s' "$DB"; return "$DB_LIST" ;;
         logs*site-web) printf '%s' "$WEB_LOG" >&2; return "$WEB_READ" ;;
         logs*site-db) printf '%s' "$DB_LOG"; return "$DB_READ" ;;
@@ -650,12 +650,75 @@ describe('DDEV log evidence', () => {
     if ('WEB_LOG' in values && 'DB_LOG' in values) expect(result.tail).toBe('');
   });
 
-  it('refuses a timeout even with partial output', async () => {
-    mock.run.mockRejectedValue(
-      Object.assign(new Error('timeout'), { killed: true, stdout: 'partial' }),
-    );
-    expect((await ddevContainerLogEvidence(handle)).complete).toBe(false);
+  it('appends redacted listing errors to boot diagnostics without script sentinels', async () => {
+    const secret = randomBytes(32).toString('hex');
+    containerLogs({
+      WEB: '',
+      WEB_LIST: '1',
+      WEB_ERR: 'Cannot connect to the Docker daemon\npassword=' + secret + '\n',
+      DB: '',
+    });
+    const message = await ddevFailureMessage(handle, 'start failed', 'error');
+    expect(message).toContain('Cannot connect to the Docker daemon');
+    expect(message).toContain(CREDENTIAL_WITHHELD);
+    expect(message.includes(secret)).toBe(false);
+    expect(message).not.toContain('@@HAIVE');
+    expect((await ddevContainerLogEvidence(handle)).tail).toBe('');
   });
+
+  it('skips the database omission probe for boot diagnostics', async () => {
+    containerLogs({ DB: '' });
+    expect(await ddevFailureMessage(handle, 'start failed', 'error')).toContain('web online');
+    expect(mock.run).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the surviving log and the listing error inside the shared boot budget', async () => {
+    containerLogs({
+      WEB: '',
+      WEB_LIST: '1',
+      WEB_ERR: 'web listing failed',
+      DB_LOG: 'x'.repeat(3000) + '\ndb online',
+    });
+    const message = await ddevFailureMessage(handle, 'start failed', 'error');
+    const tail = message.split('--- DDEV web/db container logs ---\n')[1]!;
+    expect(tail).toContain('=== site-db ===');
+    expect(tail).toMatch(/db online\nweb listing failed$/);
+    expect(tail.length).toBeLessThanOrEqual(3000);
+  });
+
+  function interruptedLogs(error: object, fragment = '') {
+    mock.run.mockImplementation(async (_bin, args: string[]) => {
+      const marker = args.at(-1)!.match(/@@HAIVE-DDEV-LOG@@[a-f0-9]{32}:/)![0];
+      const stdout = marker + 'site-web\nweb online\n' + marker + 'site-db\ndb online\n' + fragment;
+      throw Object.assign(new Error('interrupted'), error, {
+        stdout,
+        stderr: 'daemon stopped\n' + fragment,
+      });
+    });
+  }
+
+  it('refuses a timeout even with two complete marked blocks', async () => {
+    interruptedLogs({ killed: true });
+    expect(await ddevContainerLogEvidence(handle)).toEqual({
+      complete: false,
+      tail: '=== site-web ===\nweb online\n=== site-db ===\ndb online',
+    });
+  });
+
+  it.each([{ killed: true }, { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }])(
+    'discards both unfinished pipe tails after %j',
+    async (error) => {
+      const fragment = randomBytes(12).toString('hex');
+      interruptedLogs(error, fragment);
+      const result = await ddevContainerLogEvidence(handle);
+      expect(result.complete).toBe(false);
+      expect(result.tail).toContain('db online');
+      expect(result.tail.includes(fragment)).toBe(false);
+      const message = await ddevFailureMessage(handle, 'start failed', 'error');
+      expect(message).toContain('db online\ndaemon stopped');
+      expect(message.includes(fragment)).toBe(false);
+    },
+  );
 });
 
 it('isolates container log redaction across an unfinished block', async () => {

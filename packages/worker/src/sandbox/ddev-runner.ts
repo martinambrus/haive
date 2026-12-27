@@ -17,7 +17,7 @@ import {
   taskRunnerId,
   RunnerCollisionError,
 } from './runner-probe.js';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ExecException } from 'node:child_process';
 import { readFile, type FileHandle } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 import { createGunzip } from 'node:zlib';
@@ -1828,16 +1828,17 @@ function renderContainerLogs(captured: { name: string; body: string }[], maxChar
  * The script reports failures on its own stderr. Container stderr goes to the same
  * block as its stdout. Keep collecting after a failure so a sibling can still explain it.
  */
-export async function ddevContainerLogEvidence(
+async function readContainerLogs(
   handle: DdevRunnerHandle,
-  maxChars = CONTAINER_LOG_MAX_CHARS,
+  purpose: 'boot' | 'evidence',
+  maxChars: number,
 ): Promise<{ tail: string; complete: boolean }> {
   // A log line imitating a separator must not reset an open credential block.
   const marker = LOG_BLOCK_SENTINEL + randomBytes(16).toString('hex') + ':';
   const script = `
 failed=0
 fail() {
-  echo "${LOG_FAILURE} $*" >&2
+  printf '\\n%s\\n' "${LOG_FAILURE} $*" >&2
   failed=1
 }
 for service in web db; do
@@ -1846,7 +1847,7 @@ for service in web db; do
   if [ "$listing" -ne 0 ]; then
     fail list "$service" "$listing"
   elif [ -z "$names" ]; then
-    if [ "$service" = web ]; then fail missing web; else echo "${NO_DB}" >&2; fi
+    if [ "$service" = web ]; then fail missing web; else printf '\\n%s\\n' "${NO_DB}" >&2; fi
   fi
   for c in $names; do
     printf '\\n%s%s\\n' '${marker}' "$c"
@@ -1856,31 +1857,62 @@ for service in web db; do
   done
 done
 exit "$failed"`;
-  let stdout = '';
-  let complete = false;
+  let result: { stdout: string; stderr: string };
   try {
-    const result = await whileRunnerBusy(handle.container, async () =>
+    result = await whileRunnerBusy(handle.container, async () =>
       exec('docker', ['exec', await taskRunnerId(handle), 'sh', '-c', script], {
         timeout: 30_000,
         maxBuffer: 4 * 1024 * 1024,
       }),
     );
-    stdout = result.stdout;
-    complete =
-      !result.stderr.includes(LOG_FAILURE) &&
-      (!result.stderr.includes(NO_DB) || (await explicitlyOmitsDatabase(handle)));
   } catch (error) {
-    // execFile rejects on the accumulated failure exit or a timeout. Its stdout can
-    // still include a useful fatal, but can never attest to a clean read.
-    if (error instanceof Error && 'stdout' in error && typeof error.stdout === 'string')
-      stdout = error.stdout;
+    // Either pipe may end inside a credential when execFile stops the reader.
+    // A normal failure exit still has complete pipes, even without a final LF.
+    const failure: Partial<ExecException> = error instanceof Error ? error : {};
+    const interrupted =
+      failure.killed ||
+      failure.signal ||
+      failure.code === 'ETIMEDOUT' ||
+      failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+    const captured = (pipe: unknown) => {
+      if (typeof pipe !== 'string') return '';
+      return interrupted ? pipe.slice(0, pipe.lastIndexOf('\n') + 1) : pipe;
+    };
+    const stdout = captured(failure.stdout);
+    let diagnostics = '';
+    if (purpose === 'boot') {
+      const stderr = captured(failure.stderr)
+        .split('\n')
+        .filter((line) => !line.startsWith(LOG_FAILURE) && !line.startsWith(NO_DB))
+        .join('\n');
+      diagnostics = redactDdevOutput(stderr).trim();
+    }
+    if (!diagnostics) return processContainerLogs(stdout, marker, maxChars, false);
+    // Reserve room before sharing the remaining budget between web and db.
+    const remaining = maxChars - diagnostics.length - 1;
+    const logs = remaining > 0 ? processContainerLogs(stdout, marker, remaining, false).tail : '';
+    return {
+      tail: logs ? logs + '\n' + diagnostics : diagnostics.slice(-maxChars),
+      complete: false,
+    };
   }
-  return processContainerLogs(stdout, marker, maxChars, complete);
+  const complete =
+    purpose === 'evidence' &&
+    !result.stderr.includes(LOG_FAILURE) &&
+    (!result.stderr.includes(NO_DB) || (await explicitlyOmitsDatabase(handle).catch(() => false)));
+  return processContainerLogs(result.stdout, marker, maxChars, complete);
+}
+
+export function ddevContainerLogEvidence(
+  handle: DdevRunnerHandle,
+  maxChars = CONTAINER_LOG_MAX_CHARS,
+) {
+  return readContainerLogs(handle, 'evidence', maxChars);
 }
 
 /** Boot diagnostics are best effort. */
 export async function ddevContainerFailureLogs(handle: DdevRunnerHandle): Promise<string> {
-  return (await ddevContainerLogEvidence(handle)).tail;
+  return (await readContainerLogs(handle, 'boot', CONTAINER_LOG_MAX_CHARS)).tail;
 }
 
 /** Tail of `text` capped at `max` chars, started at a line boundary. A raw cut lands
