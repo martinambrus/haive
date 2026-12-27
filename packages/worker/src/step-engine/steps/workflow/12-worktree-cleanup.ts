@@ -741,17 +741,40 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     const finish = async (out: WorktreeCleanupApply): Promise<WorktreeCleanupApply> => {
       if (landed === null) return { ...out, message: `${out.message}; ${UNVERIFIED_MERGE}` };
       if (out.action === 'keep' && landed && st) {
+        // The resolver journals this phase before the soft reset and keeps it
+        // through the commit. Only the interval between them has staged changes.
+        if (st.phase === 'squashing' && st.squashAfterMerge && !st.squashCommitSha) {
+          const staged = await gitRun(st.mergeDir, ['diff', '--cached', '--quiet']);
+          if (staged.code !== 0) {
+            const note = (base: string) =>
+              staged.code === 1
+                ? `Changes are staged in the ${base} checkout and are not committed.`
+                : UNVERIFIED_MERGE;
+            await appendStepWarning(ctx.db, ctx.taskStepId, note(code(st.baseBranch)));
+            return { ...out, message: `${out.message}; ${note(st.baseBranch)}` };
+          }
+        }
         const commit = st.squashCommitSha
           ? `squashed commit ${st.squashCommitSha.slice(0, 7)}`
           : 'merge commit';
         const outcome = st.pushed ? 'was pushed to origin' : 'was not pushed to origin';
-        const note = `${mergeTarget} holds the ${commit}. It ${outcome}.`;
-        await appendStepWarning(
-          ctx.db,
-          ctx.taskStepId,
-          `${code(st.baseBranch)} holds the ${commit}. It ${outcome}.`,
-        );
-        return { ...out, merged: true, pushed: st.pushed, message: `${out.message}; ${note}` };
+        const coverage = st.recheckFeature
+          ? await featureCoverage(ctx.repoPath, d.branchName, st)
+          : null;
+        const note = (base: string) => {
+          const earlier = `${base} holds the ${commit}. It ${outcome}.`;
+          if (coverage === 'unmerged')
+            return `${earlier} Newer feature commits are not in ${base}.`;
+          if (coverage === 'unknown') return `${earlier} Could not verify the current feature tip.`;
+          return earlier;
+        };
+        await appendStepWarning(ctx.db, ctx.taskStepId, note(code(st.baseBranch)));
+        return {
+          ...out,
+          merged: true,
+          pushed: st.pushed,
+          message: `${out.message}; ${note(st.baseBranch)}`,
+        };
       }
       const requested = values.action === 'merge_remove' && values.pushBase === true;
       const pushed = st?.pushed === true;

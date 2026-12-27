@@ -997,6 +997,51 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('Keep distinguishes newer feature commits from the earlier landing', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, run } = passes(parent);
+      await run(det(wt), { action: 'merge_remove' });
+      const landed = h.getState()!;
+      await git(wt, ['commit', '--allow-empty', '-m', 'rerun']);
+      await h.db
+        .update()
+        .set({ mergeResolveState: { ...landed, recheckFeature: true } })
+        .where(null);
+      const values = { action: 'keep' };
+      await run(det(wt), values);
+      const out = await worktreeCleanupStep.apply(ctx, applyArgs(det(wt), values));
+      for (const note of [out.message, h.getWarning()]) {
+        expect(note).toContain(landed.squashCommitSha!.slice(0, 7));
+        expect(note).toMatch(/newer feature commits are not in .*main/i);
+      }
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('Keep reports staged changes after the squash reset and before commit', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, run } = passes(parent);
+      await run(det(wt), { action: 'merge_remove' });
+      const squashing = h.stateWrites.find((s) => s.phase === 'squashing' && !s.squashCommitSha)!;
+      await git(parent, ['reset', '--soft', squashing.baseShaBefore!]);
+      await h.db.update().set({ mergeResolveState: squashing }).where(null);
+      const values = { action: 'keep' };
+      await run(det(wt), values);
+      const out = await worktreeCleanupStep.apply(ctx, applyArgs(det(wt), values));
+      expect(out).toMatchObject({ merged: false, removed: false });
+      for (const note of [out.message, h.getWarning()]) {
+        expect(note).toMatch(/staged.*main.*not committed/i);
+        expect(note).not.toContain('holds the merge commit');
+      }
+      expect(h.getState()).toEqual(squashing);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('merges reworked lines from a rerun against the feature parent of the previous squash', async () => {
     const { parent, wt } = await setupWorktree();
     try {
