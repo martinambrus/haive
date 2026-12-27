@@ -3304,6 +3304,46 @@ describe("merge of origin/main: Haive's own files merge before any agent", () =>
     }
   });
 
+  it('saves the reopened conflict pin when dispatch finds no provider', async () => {
+    const { parent } = await setupWorktree();
+    try {
+      await originAhead(parent, { 'base.txt': 'remote\n' }, 'remote');
+      await commitIn(parent, { 'base.txt': 'local\n' }, 'local');
+      const h = makeDb();
+      const state: MergeResolveState = {
+        mode: 'same-branch',
+        phase: 'resolving',
+        baseBranch: 'main',
+        featureBranch: 'origin/main',
+        mergeDir: parent,
+        sandboxMergeDir: parent,
+        fixInvocationId: null,
+        conflictRetries: 0,
+        pendingQuestion: null,
+        pushAfterMerge: false,
+        merged: false,
+        skipReason: null,
+        pushed: false,
+        incomingSha: await revOf(parent, 'main^'),
+      };
+      const out = await resolveMergePhase(
+        h.db as never,
+        sync,
+        mkCurrent(det('/unused', { branchName: 'origin/main' }), { syncAction: 'merge' }, state),
+        mkCtx(parent, h.db),
+        mkParams(h.db, { ...dispatching, stepDef: sync, providers: [] }),
+      );
+      expect(out).toMatchObject({
+        result: { error: expect.stringContaining('No CLI provider available') },
+      });
+      expect(h.invocationInserts).toHaveLength(0);
+      expect(h.getState()?.incomingSha).toBe(await revOf(parent, 'origin/main'));
+      expect(await gitCode(parent, ['rev-parse', '--verify', 'MERGE_HEAD'])).not.toBe(0);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('a retry that reopens the merge settles plan.json the same way', async () => {
     const { parent } = await setupWorktree(planFiles('Base'));
     try {
