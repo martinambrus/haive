@@ -390,14 +390,20 @@ function baseWorktreePaths(
   return worktreeDirPaths(ctx.repoPath, ctx.sandboxWorkdir, `${worktreeDirName(base)}--base`);
 }
 
+class BaseWorktreeAddFailed extends Error {
+  constructor(
+    readonly state: MergeResolveState,
+    detail: string,
+  ) {
+    super(`git worktree add (base) failed: ${detail}`);
+  }
+}
+
 /** Add (or reuse) a worktree checked out on the base branch. Safe only when base is
  *  NOT checked out elsewhere — guaranteed here because this runs only when the parent
  *  checkout is on a DIFFERENT branch. Mirrors createIssueWorktree in dag-executor. */
-async function ensureBaseWorktree(
-  ctx: StepContext,
-  worktreePath: string,
-  base: string,
-): Promise<void> {
+async function ensureBaseWorktree(ctx: StepContext, state: MergeResolveState): Promise<void> {
+  const { mergeDir: worktreePath, baseBranch: base } = state;
   await gitRun(ctx.repoPath, ['worktree', 'prune']);
   if (!(await isWorktreeRegistered(ctx.repoPath, worktreePath))) {
     // Split on the repository root, as the `ensureSandboxWritableTree` call below already does.
@@ -406,7 +412,7 @@ async function ensureBaseWorktree(
     }
     const res = await gitRun(ctx.repoPath, ['worktree', 'add', worktreePath, base]);
     if (res.code !== 0) {
-      throw new Error(`git worktree add (base) failed: ${res.stderr || res.stdout}`);
+      throw new BaseWorktreeAddFailed(state, res.stderr || res.stdout);
     }
   }
   await ensureSandboxWritableTree(ctx.repoPath, relUnder(ctx.repoPath, worktreePath));
@@ -548,7 +554,7 @@ async function reachDone(
             state.mode === 'cross-branch' &&
             !(await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, state.mergeDir)))
           )
-            await ensureBaseWorktree(ctx, state.mergeDir, state.baseBranch);
+            await ensureBaseWorktree(ctx, pushing);
           await commitProjectStatePush(tx, {
             repositoryId: pushRepositoryId,
             sourcePath: ctx.repoPath,
@@ -1078,7 +1084,7 @@ async function halt(
   current: TaskStepRow,
   params: AdvanceStepParams,
   state: MergeResolveState | null,
-  message: string,
+  message: string | BaseWorktreeAddFailed,
   beforeRecord?: (tx: DbHandle) => Promise<void>,
 ): Promise<TaskStepRow> {
   const record = async (conn: Tx) => {
@@ -1103,6 +1109,12 @@ async function halt(
     const entry = await lstatNoFollow(anchor, relUnder(anchor, state.mergeDir), {
       strict: true,
     }).catch(() => undefined);
+    // Git in a partially created directory can report the parent checkout's
+    // merge state. Only proven absence permits release after a failed add.
+    if (message instanceof BaseWorktreeAddFailed && entry !== null) {
+      if (beforeRecord) await beforeRecord(tx);
+      return record(tx);
+    }
     if (entry !== null) await sweepPrePushRefs(state.mergeDir, current.id);
     let open =
       entry === null
@@ -1148,7 +1160,7 @@ export async function haltFailed(
   current: TaskStepRow,
   params: AdvanceStepParams,
   state: MergeResolveState | null,
-  message: string,
+  message: string | BaseWorktreeAddFailed,
   fallback: string,
   beforeRecord?: (tx: DbHandle) => Promise<void>,
 ): Promise<MergeResolved> {
@@ -1278,6 +1290,16 @@ export const resolveMergePhase: typeof resolveMergePhaseInMove = (...args) =>
       try {
         return await resolveMergePhaseInMove(...args);
       } catch (error) {
+        // The failed section must release its lock before the halt takes it again.
+        if (error instanceof BaseWorktreeAddFailed)
+          return haltFailed(
+            args[0],
+            args[2],
+            args[4],
+            error.state,
+            error,
+            'base worktree add failed',
+          );
         if (!(error instanceof ForeignIntegrationMerge)) throw error;
         return haltRefused(args[0], args[2], args[4], error.state, error.message);
       }
@@ -1579,7 +1601,7 @@ async function resolveMergePhaseInMove(
     const openPending = async (tx: Tx) => {
       // Every task creates or removes the shared base worktree only in a section.
       if (pending.mode === 'cross-branch') {
-        await ensureBaseWorktree(ctx, pending.mergeDir, pending.baseBranch);
+        await ensureBaseWorktree(ctx, pending);
       }
       // Every task's start and every revival take this lock, so none lands between the fence and the open.
       if (repositoryId) await lockRepositoryTasksKey(tx, repositoryId);
@@ -1662,7 +1684,7 @@ async function resolveMergePhaseInMove(
       const from = pending;
       pending = await mergeSection(repositoryId, from.mergeDir, async (tx) => {
         if (from.mode === 'cross-branch') {
-          await ensureBaseWorktree(ctx, from.mergeDir, from.baseBranch);
+          await ensureBaseWorktree(ctx, from);
         }
         const head = await revParse(from.mergeDir, 'HEAD');
         if (!head || (await mergeStartTip(from, head)) === from.preMergeBaseSha) return from;
