@@ -837,7 +837,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           throw new AdvisedStepError(
             [diagnosis, restore, MIGRATION_SKIP].join('\n'),
             diagnosis,
-            restore,
+            'Keep the database block in `.ddev/config.yaml` as implemented and fix the cause of the failed migration.',
           );
         }
         const result = await runnerExec(handle, probe.shell, { timeoutMs: probe.hostTimeoutMs });

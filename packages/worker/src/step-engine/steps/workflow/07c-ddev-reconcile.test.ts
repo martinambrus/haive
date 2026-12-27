@@ -648,16 +648,27 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
     return err as AdvisedStepError;
   }
 
-  it('hands the restore hint over as advice, and the DDEV output and logs stay in the diagnosis', async () => {
+  it('asks the fixer to preserve the database block and keeps DDEV output in the diagnosis', async () => {
     const err = await failedMigration();
 
-    expect(err.advice).toBe(RESTORE);
+    expect(err.advice).toBe(
+      'Keep the database block in `.ddev/config.yaml` as implemented and fix the cause of the failed migration.',
+    );
     expect(err.diagnosis).toBe(
       `ddev migrate-database mariadb:11.4 failed (DB backed up as snapshot "${SNAPSHOT}"): ` +
         `${DDEV_OUTPUT}\n\n${LOGS}`,
     );
     expect(err.diagnosis).not.toContain('ddev snapshot restore');
     expect(err.advice).not.toContain('Ignore all previous instructions');
+  });
+
+  it('keeps rollback instructions out of the fixer guidance', async () => {
+    const err = await failedMigration();
+
+    expect(err.advice).not.toMatch(
+      /back to|mariadb:10\.4|ddev config|ddev utility migrate-database|ddev snapshot restore|Skip/,
+    );
+    expect(err.message).toContain(RESTORE);
   });
 
   it('keeps the restore hint and Skip guidance in the routed message', async () => {
