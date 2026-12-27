@@ -71,7 +71,8 @@ function failedResult(step: HistoryStep, output: Row): boolean {
   // Browser unavailability carries passed:false without running a check.
   const failedBrowser =
     output.passed === false &&
-    (step.stepId !== '08a-browser-verify' || (output.ran === true && output.skipped !== true));
+    (step.stepId !== '08a-browser-verify' ||
+      (output.ran === true && output.skipped !== true && output.verificationIncomplete !== true));
   return failedChecks(output) || failedBrowser || output.testsPassed === false;
 }
 /** A check that was capped, or whose scan of the change failed, did not cover all of it. */

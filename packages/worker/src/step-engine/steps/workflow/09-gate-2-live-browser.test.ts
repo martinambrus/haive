@@ -98,6 +98,14 @@ vi.mock('./_fix-test-store.js', async (importOriginal) => ({
   loadFixTestRecords: vi.fn(async () => []),
 }));
 
+import { ConfigUnavailableError, configService } from '@haive/shared';
+import { ddevGuardFailure } from '../../../sandbox/ddev-build-guard.js';
+import { DDEV_CONFIG_YAML_PREFIX } from '../../../sandbox/ddev-config-yaml-guard.js';
+import { findDdevHealthcheckBreakage } from '../../../sandbox/ddev-healthcheck-guard.js';
+import { DdevRestoreRefused, DdevRunnerStartError } from '../../../sandbox/ddev-runner.js';
+import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
+import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
+
 import { TaskCancelledError } from '../../step-definition.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
@@ -124,9 +132,26 @@ const rejection = (run: () => Promise<unknown>) =>
     (e: unknown) => e,
   );
 
-// The gate brings the live browser up best-effort: whatever fails there lands in `liveBrowser.reason`
-// and the gate still renders. A Stop is not a failure to degrade around, and the step runner tells it
-// apart only by `instanceof TaskCancelledError`.
+async function expectAcquisitionFailure() {
+  const detected = await detect();
+  const green = { ran: true, passed: true, output: '' };
+  const form = gate2VerifyApprovalStep.form!(ctx, {
+    ...detected,
+    allPassed: true,
+    verify: { test: green, lint: green, typecheck: green },
+  })!;
+  expect.soft(form.fields.find((field) => field.id === 'decision')).toMatchObject({
+    default: 'reject',
+  });
+  const output = await gate2VerifyApprovalStep.apply(ctx, {
+    detected,
+    formValues: { decision: 'reject' },
+  } as never);
+  expect(output.runtimeErrors).toBe('');
+}
+
+// The gate renders ordinary bring-up failures in `liveBrowser.reason`. A Stop or
+// admission wait must reach the step runner with its original class.
 describe('gate-2 live browser bring-up', () => {
   beforeEach(() => {
     m.loadPreviousStepOutput.mockReset().mockResolvedValue(null);
@@ -152,6 +177,32 @@ describe('gate-2 live browser bring-up', () => {
     m.loadTaskSimilarSites.mockReset().mockResolvedValue({ sites: [], omitted: 0 });
     m.loadUnactedInsights.mockReset().mockResolvedValue({ insights: [], omitted: 0 });
     warn.mockClear();
+  });
+
+  it.each([m.resolveTaskBrowserView, m.ensureDdevWithProgress])(
+    'defers a refusal before gate 2 can hand it to the implementer (case %#)',
+    async (read) => {
+      read.mockRejectedValueOnce(new ConfigUnavailableError('get'));
+      await expect(detect()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+      expect(m.startBrowserDesktop).not.toHaveBeenCalled();
+    },
+  );
+
+  it('defers a Gate 2 database access configuration outage', async () => {
+    const read = vi
+      .spyOn(configService, 'getBoolean')
+      .mockRejectedValueOnce(new ConfigUnavailableError('get'));
+    const db = {
+      query: { tasks: { findFirst: async () => ({ exposeDbPort: true }) } },
+      select: noEvents(),
+    };
+    try {
+      await expect(
+        gate2VerifyApprovalStep.detect!({ ...(ctx as object), db } as never),
+      ).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('cannot start a browser enabled after admission skipped the slot', async () => {
@@ -415,9 +466,56 @@ describe('gate-2 live browser bring-up', () => {
     );
   });
 
-  it('preserves the DDEV cause beyond the VNC limit in the form and Reject diagnosis', async () => {
-    const reason = 'DDEV could not load ' + 'project-'.repeat(14) + 'config.yaml: missing webroot';
-    m.ensureDdevWithProgress.mockRejectedValueOnce(new Error(reason));
+  it.each([
+    'ddev runner nested dockerd did not start',
+    'ddev runner failed to start (host-port allocation exhausted)',
+  ])(
+    'holds Gate 2 at Reject without assigning a DDEV infrastructure failure to the app (%s)',
+    async (reason) => {
+      m.ensureDdevWithProgress.mockRejectedValueOnce(new DdevRunnerStartError(reason));
+      await expectAcquisitionFailure();
+    },
+  );
+
+  it.each(['probe-unknown', 'busy'] as const)(
+    'keeps a DDEV lifecycle lock refusal (%s) out of the Reject diagnosis',
+    async (reason) => {
+      m.ensureDdevWithProgress.mockRejectedValueOnce(
+        new DdevRestoreRefused(reason, 'Cannot verify the DDEV lifecycle lock. Retry recovery.'),
+      );
+      await expectAcquisitionFailure();
+    },
+  );
+
+  it('keeps a failed DDEV runner probe out of the Reject diagnosis', async () => {
+    m.ensureDdevWithProgress.mockRejectedValueOnce(new RunnerProbeError('ddev', new Error()));
+    await expectAcquisitionFailure();
+  });
+
+  it('hands the missing /phpstatus guard verdict to the implementer on Reject', async () => {
+    const finding = findDdevHealthcheckBreakage({
+      webserverType: 'nginx-fpm',
+      confs: [{ name: 'nginx-site.conf', content: 'server {}' }],
+    })!;
+    m.ensureDdevWithProgress.mockRejectedValueOnce(ddevGuardFailure(finding));
+    const output = await gate2VerifyApprovalStep.apply(ctx, {
+      detected: await detect(),
+      formValues: { decision: 'reject' },
+    } as never);
+    expect(gate2VerifyApprovalStep.restartLoop!.evaluate(output)?.diagnosis).toContain(
+      'DDEV health check missing',
+    );
+  });
+
+  it('preserves a fixable DDEV config cause beyond the VNC limit in the form and Reject diagnosis', async () => {
+    const reason = 'project-'.repeat(14) + 'config.yaml: invalid YAML at line 5';
+    m.ensureDdevWithProgress.mockRejectedValueOnce(
+      ddevGuardFailure({
+        problem: `${DDEV_CONFIG_YAML_PREFIX} .ddev/config.yaml cannot be parsed`,
+        advice: 'Correct the YAML.',
+        bootSummary: reason,
+      }),
+    );
     const detected = await detect();
     const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
     expect.soft(form.infoSections).toContainEqual(
@@ -444,7 +542,7 @@ describe('gate-2 live browser bring-up', () => {
       appUrl: null,
       reason: 'DDEV cannot start: boom',
     });
-    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ err: boom }), expect.any(String));
+    expect(warn).toHaveBeenCalledWith({ errorClass: 'Error' }, expect.any(String));
     expect(m.startBrowserDesktop).not.toHaveBeenCalled();
     const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
     expect(form.fields.map((f) => f.id)).toContain('decision');
@@ -493,6 +591,20 @@ describe('gate-2 live browser on the app-runner', () => {
     m.appRunnerExec.mockResolvedValue({ exitCode: 0, output: '' });
     m.launchAppInRunner.mockResolvedValue({ healthy: true, logTail: '' });
     warn.mockClear();
+  });
+
+  it.each([new RunnerProbeError('app', new Error()), new Error('docker run failed')])(
+    'keeps a runner acquisition error out of the application diagnosis (case %#)',
+    async (failure) => {
+      m.ensureAppRunnerStarted.mockRejectedValueOnce(failure);
+      await expectAcquisitionFailure();
+    },
+  );
+
+  it('defers an app-runner refusal before offering a decision', async () => {
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(new ConfigUnavailableError('get'));
+    await expect(detect()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+    expect(m.launchAppInRunner).not.toHaveBeenCalled();
   });
 
   it('relaunches the app in a runner that no longer serves it, before pointing the browser at it', async () => {

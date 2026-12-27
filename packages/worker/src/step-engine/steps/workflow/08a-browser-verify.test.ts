@@ -1,6 +1,8 @@
 import { silentAppFailure, silentHandle } from '../../../../test/support/silent-app.js';
 import { rethrowRelaunchFailure } from '../../../sandbox/app-relaunch-error.js';
+import * as activity from '../../../sandbox/runner-activity.js';
 import * as appRunner from '../../../sandbox/app-runner.js';
+import { RunnerAbsentError, RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -106,6 +108,9 @@ vi.mock('./_task-meta.js', async (importOriginal) => ({
   resolveDdevWorkspace: m.resolveDdevWorkspace,
   loadAppBootOutput: m.loadAppBootOutput,
 }));
+
+import { ConfigUnavailableError } from '@haive/shared';
+import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
 
 import { errorIdentifier, errorSignature } from './_browser-base-repro.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
@@ -416,6 +421,27 @@ describe('08a live browser bring-up in detect', () => {
     warn.mockClear();
   });
 
+  it('defers admission before opening the browser or sending a tester', async () => {
+    const refuse = async (_ctx: unknown, onError?: (err: unknown) => never) => {
+      const refusal = new ConfigUnavailableError('get');
+      if (onError) onError(refusal);
+      throw refusal;
+    };
+    m.ensureAppServing.mockImplementationOnce(refuse);
+    await expect(detect()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+    m.ensureAppServing.mockResolvedValueOnce({ mode: 'none', url: null });
+    const detected = await detect();
+    m.ensureAppServing.mockImplementationOnce(refuse);
+    await expect(
+      browserVerifyStep.llm!.prepare!({ ctx, detected, formValues: {} } as never),
+    ).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+  });
+
+  it('defers a browser access configuration outage', async () => {
+    m.resolveTaskBrowserView.mockRejectedValueOnce(new ConfigUnavailableError('get'));
+    await expect(detect()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+  });
+
   it('keeps the tester and desktop available to diagnose a silent app', async () => {
     const failure = await silentAppFailure();
     m.ensureAppServing.mockRejectedValue(failure);
@@ -546,12 +572,11 @@ describe('08a live browser bring-up in detect', () => {
       probe: null,
       reason: 'task cancelled',
     });
-    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ err: boom }), expect.any(String));
+    expect(warn).toHaveBeenCalledWith({ errorClass: 'Error' }, expect.any(String));
   });
 });
 
-// The health probe after a tester pass is best-effort, but a Stop is no probe failure: the step runner
-// tells it apart only by `instanceof TaskCancelledError`.
+// The step runner distinguishes a Stop from a failed probe by the cancellation class.
 describe('08a app-health probe after a tester pass', () => {
   const warn = vi.fn();
   const ctx = {
@@ -563,17 +588,13 @@ describe('08a app-health probe after a tester pass', () => {
     db: {},
     logger: { info: vi.fn(), warn },
   } as never;
-  const TESTER_PASS =
-    '```json\n' +
-    JSON.stringify({ passed: true, failures: [], visual_verdict: 'SKIPPED', notes: '' }) +
-    '\n```';
-  const apply = () =>
+  const apply = (failures: { description: string; evidence: string; kind: string }[] = []) =>
     browserVerifyStep.apply(ctx, {
       detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },
       formValues: {},
       iteration: 0,
       previousIterations: [],
-      llmOutput: TESTER_PASS,
+      llmOutput: JSON.stringify({ passed: true, failures, visual_verdict: 'SKIPPED', notes: '' }),
     } as never);
 
   beforeEach(() => {
@@ -598,6 +619,36 @@ describe('08a app-health probe after a tester pass', () => {
     ).toHaveBeenCalledTimes(1);
     expect(err, 'the cancel was swallowed as a health probe that could not run').not.toBeNull();
     expect(err, 'the cancel was replaced by another error').toBe(cancel);
+  });
+
+  it('defers a health acquisition refusal before recording the tester notes', async () => {
+    m.ensureAppServing.mockImplementationOnce(async (_ctx, onError) => {
+      const refusal = new ConfigUnavailableError('get');
+      if (onError) onError(refusal);
+      throw refusal;
+    });
+    await expect(apply()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+    expect(m.recordLedgerEntry).not.toHaveBeenCalled();
+  });
+
+  it('leaves a refused health check unverified even with screenshots, without requesting a repair', async () => {
+    const failure = Object.assign(new Error('private command'), { stderr: 'private output' });
+    m.ensureAppServing.mockImplementationOnce(async (_ctx, onError) => {
+      if (onError) onError(failure);
+      throw failure;
+    });
+    const out = await apply();
+    expect(out).toMatchObject({
+      passed: false,
+      verificationIncomplete: true,
+      fixScope: null,
+      failures: [],
+      degradedNote: expect.stringMatching(/not verified/i),
+    });
+    expect(out.screenshotsArtifactPath).toBeTruthy();
+    expect(browserVerifyStep.fixLoop!.evaluate(out)).toBeNull();
+    expect(warn).toHaveBeenCalledWith({ errorClass: 'Error' }, expect.any(String));
+    expect(JSON.stringify(out)).not.toContain('private');
   });
 
   it('overrules a tester pass when the relaunched app never answered', async () => {
@@ -633,17 +684,85 @@ describe('08a app-health probe after a tester pass', () => {
 
     expect(out.passed).toBe(false);
     expect(out.failures[0]?.evidence).toBe('HTTP 503 at https://app.ddev.site:60222');
+    expect(out.fixScope).toBe('implementation');
+    expect(browserVerifyStep.fixLoop!.evaluate(out)?.diagnosis).toContain('HTTP 503');
   });
 
-  it('still leaves the tester verdict alone when an ordinary error only says the task was cancelled', async () => {
-    const boom = new Error('task cancelled');
-    m.ensureAppServing.mockRejectedValueOnce(boom);
+  it.each([
+    ['app-runner', new RunnerAbsentError('absent')],
+    ['app-runner', new RunnerProbeError('app', new Error())],
+    ['app-runner', new activity.RunnerWaitError('wait')],
+    ['ddev', new RunnerAbsentError('absent')],
+  ] as const)(
+    'handles a refused exec during the health probe (%s, case %#)',
+    async (mode, error) => {
+      m.ensureAppServing.mockResolvedValueOnce({ mode, handle: {}, url: 'http://localhost:3000' });
+      if (mode === 'ddev') {
+        const actual = await vi.importActual<typeof import('../../../sandbox/ddev-runner.js')>(
+          '../../../sandbox/ddev-runner.js',
+        );
+        m.runnerExec.mockImplementationOnce(actual.runnerExec);
+      }
+      const busy = vi.spyOn(activity, 'whileRunnerBusy').mockRejectedValueOnce(error);
+      try {
+        const result = apply();
+        if (error instanceof activity.RunnerWaitError) {
+          await expect(result).rejects.toMatchObject({
+            constructor: RuntimeAdmissionDeferredError,
+            cause: error,
+          });
+          expect(m.recordLedgerEntry).not.toHaveBeenCalled();
+        } else {
+          const out = await result;
+          expect(out).toMatchObject({ passed: false, verificationIncomplete: true, failures: [] });
+          expect(browserVerifyStep.fixLoop!.evaluate(out)).toBeNull();
+        }
+        expect(busy).toHaveBeenCalledOnce();
+      } finally {
+        busy.mockRestore();
+      }
+    },
+  );
+
+  it('keeps tester findings without request hints when the health probe throws', async () => {
+    m.ensureAppServing.mockResolvedValueOnce({
+      mode: 'ddev',
+      handle: {},
+      url: 'https://app.ddev.site',
+    });
+    m.runnerExec.mockRejectedValueOnce(new Error('probe failed'));
+    const finding = { description: 'Label overlaps', evidence: 'header.webp' };
+    const out = await apply([{ ...finding, kind: 'assertion' }]);
+    expect(out.verificationIncomplete).toBe(true);
+    expect(out.failures).toEqual([finding]);
+    expect(browserVerifyStep.fixLoop!.evaluate(out)).toBeNull();
+  });
+
+  it('leaves a thrown health probe unverified without deferral or repair after acquisition', async () => {
+    const boom = new ConfigUnavailableError('get');
+    m.ensureAppServing.mockResolvedValueOnce({
+      mode: 'ddev',
+      handle: {},
+      url: 'https://app.ddev.site',
+    });
+    m.runnerExec.mockRejectedValueOnce(boom);
 
     const out = await apply();
 
     expect(m.ensureAppServing).toHaveBeenCalledTimes(1);
-    expect(out).toMatchObject({ method: 'mcp', source: 'tester', passed: true, failures: [] });
-    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ err: boom }), expect.any(String));
+    expect(m.runnerExec).toHaveBeenCalled();
+    expect(out).toMatchObject({
+      method: 'mcp',
+      source: 'tester',
+      passed: false,
+      verificationIncomplete: true,
+      fixScope: null,
+      failures: [],
+      degradedNote: expect.stringMatching(/not verified/i),
+    });
+    expect(out.screenshotsArtifactPath).toBeTruthy();
+    expect(browserVerifyStep.fixLoop!.evaluate(out)).toBeNull();
+    expect(warn).toHaveBeenCalledWith({ errorClass: 'ConfigUnavailableError' }, expect.any(String));
   });
 });
 

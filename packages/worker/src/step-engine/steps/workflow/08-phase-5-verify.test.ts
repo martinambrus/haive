@@ -62,7 +62,13 @@ vi.mock('./_impl-changes.js', async (importOriginal) => ({
 
 import { ConfigUnavailableError } from '@haive/shared';
 import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
-import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
+import * as activity from '../../../sandbox/runner-activity.js';
+import * as appRunner from '../../../sandbox/app-runner.js';
+import {
+  RunnerAbsentError,
+  RunnerCollisionError,
+  RunnerProbeError,
+} from '../../../sandbox/runner-probe.js';
 import type { ChangedFileLines, ChangedLineMap } from './_impl-changes.js';
 import type { RunnerLife } from '../../../sandbox/ddev-runner.js';
 import { AdvisedStepError, TaskCancelledError, type StepContext } from '../../step-definition.js';
@@ -353,19 +359,15 @@ describe('runRuntimeSmoke', () => {
     });
   });
 
-  it('keeps non-DDEV runtime boot errors as an advisory smoke result', async () => {
-    ensureAppServing.mockRejectedValueOnce(new Error('host runtime unavailable'));
-
-    await expect(runRuntimeSmoke(smokeCtx)).resolves.toMatchObject({
-      ran: false,
-      passed: false,
-      httpStatus: null,
-      errorExcerpt: 'Runtime smoke could not run: host runtime unavailable',
+  it.each(['host', 'none'])('leaves a %s runtime unprobed', async (mode) => {
+    ensureAppServing.mockResolvedValueOnce({
+      mode,
+      url: mode === 'host' ? 'http://localhost' : null,
     });
+    await expect(runRuntimeSmoke(smokeCtx)).resolves.toMatchObject({ ran: false });
   });
 
-  // Without failOnDdevBootError a boot error is recorded as "not probed", but a Stop is no boot error:
-  // the step runner tells it apart only by `instanceof TaskCancelledError`.
+  // The step runner recognizes a Stop by its class alone.
   describe('without failOnDdevBootError, a Stop during the boot', () => {
     const smoke = () => runRuntimeSmoke(smokeCtx, { failOnDdevBootError: false });
     const rejection = (run: () => Promise<unknown>) =>
@@ -387,15 +389,15 @@ describe('runRuntimeSmoke', () => {
       expect(err, 'the cancel was replaced by another error').toBe(cancel);
     });
 
-    it('still records an ordinary error that only says the task was cancelled as not probed', async () => {
+    it('records a boot error that only says the task was cancelled as unverified', async () => {
       ensureAppServing.mockRejectedValueOnce(new Error('task cancelled'));
 
       await expect(smoke()).resolves.toEqual({
-        ran: false,
-        passed: false,
+        ran: true,
+        passed: null,
         httpStatus: null,
         url: null,
-        errorExcerpt: expect.stringContaining('task cancelled'),
+        errorExcerpt: expect.stringMatching(/not verified/i),
       });
     });
   });
@@ -761,6 +763,18 @@ describe('phase5VerifyStep.apply', () => {
     expect(recordLedgerEntry).not.toHaveBeenCalled();
   });
 
+  it('keeps completed checks when the final app-runner smoke loses admission', async () => {
+    ensureAppServing
+      .mockResolvedValueOnce({ mode: 'app-runner', handle: {}, url: 'http://localhost' })
+      .mockImplementationOnce(async (_ctx, onError) => onError(new ConfigUnavailableError('get')));
+    runStepCommandInSandbox.mockResolvedValue({ ran: true, exitCode: 0, output: 'ok' });
+    const result = await runApply({ ddevMode: false, test: HOST_CHECK }, { runTest: true }, true);
+    expect(result.test).toMatchObject({ ran: true, passed: true });
+    expect(result.runtimeSmoke).toMatchObject({ ran: true, passed: null, httpStatus: null });
+    expect(runStepCommandInSandbox).toHaveBeenCalledOnce();
+    expect(ensureAppServing).toHaveBeenCalledTimes(2);
+  });
+
   it('propagates a Stop while acquiring the app runner before checks', async () => {
     const cancel = new TaskCancelledError();
     ensureAppServing.mockRejectedValueOnce(cancel);
@@ -798,7 +812,8 @@ describe('phase5VerifyStep.apply', () => {
     runStepCommandInSandbox.mockResolvedValue({ ran: true, exitCode: 0, output: 'ok' });
     const result = await runApply({ ddevMode: false, test: HOST_CHECK }, { runTest: true }, true);
     expect(result.test).toMatchObject({ ran: true, passed: true });
-    expect(result.runtimeSmoke).toMatchObject({ ran: false });
+    expect(result.runtimeSmoke).toMatchObject({ ran: true, passed: null, httpStatus: null });
+    expect(recordLedgerEntry.mock.calls[0]![3].text).toContain('runtime smoke: not verified');
     expect(ensureAppServing).toHaveBeenCalledTimes(2);
     const check = runStepCommandInSandbox.mock.invocationCallOrder[0]!;
     expect(ensureAppServing.mock.invocationCallOrder[0]!).toBeLessThan(check);
@@ -1176,16 +1191,108 @@ describe('phase5VerifyStep.apply', () => {
       expect(route(err!.message)).toBe(routed);
     });
 
-    it('keeps an unreadable runner probe advisory outside DDEV', async () => {
-      ensureAppServing.mockRejectedValueOnce(new RunnerProbeError('app', new Error()));
-      const result = await runApply({ ddevMode: false }, {});
-      expect(result.runtimeSmoke).toMatchObject({ ran: false });
+    it('defers a refusal on the only smoke acquisition when no checks ran', async () => {
+      ensureAppServing.mockImplementationOnce(async (_ctx, onError) =>
+        onError(new ConfigUnavailableError('get')),
+      );
+      await expect(runApply({ ddevMode: false }, {}, true)).rejects.toBeInstanceOf(
+        RuntimeAdmissionDeferredError,
+      );
     });
 
-    it('keeps a configuration error from curl on the unprobed path', async () => {
+    it.each([
+      ['app-runner', new RunnerAbsentError('absent')],
+      ['app-runner', new RunnerProbeError('app', new Error())],
+      ['app-runner', new activity.RunnerWaitError('wait')],
+      ['ddev', new RunnerAbsentError('absent')],
+    ] as const)(
+      'handles a refused exec during the smoke probe (%s, case %#)',
+      async (mode, error) => {
+        ensureAppServing.mockResolvedValueOnce({ mode, handle: {}, url: 'http://localhost:3000' });
+        if (mode === 'ddev') {
+          const actual = await vi.importActual<typeof import('../../../sandbox/ddev-runner.js')>(
+            '../../../sandbox/ddev-runner.js',
+          );
+          ddevExec.mockImplementationOnce(actual.ddevExec);
+        }
+        const busy = vi.spyOn(activity, 'whileRunnerBusy').mockRejectedValueOnce(error);
+        try {
+          const result = runApply({ ddevMode: mode === 'ddev' }, {}, true);
+          if (error instanceof activity.RunnerWaitError) {
+            await expect(result).rejects.toMatchObject({
+              constructor: RuntimeAdmissionDeferredError,
+              cause: error,
+            });
+            expect(recordLedgerEntry).not.toHaveBeenCalled();
+          } else {
+            expect((await result).runtimeSmoke).toMatchObject({
+              ran: true,
+              passed: null,
+              httpStatus: null,
+              errorExcerpt: expect.stringMatching(/not verified/i),
+            });
+          }
+          expect(busy).toHaveBeenCalledOnce();
+        } finally {
+          busy.mockRestore();
+        }
+      },
+    );
+
+    it('keeps completed checks on a runner wait during the final smoke', async () => {
+      ensureAppServing.mockResolvedValue({
+        mode: 'app-runner',
+        handle: {},
+        url: 'http://localhost',
+      });
+      runStepCommandInSandbox.mockResolvedValue({ ran: true, exitCode: 0, output: 'ok' });
+      const busy = vi
+        .spyOn(activity, 'whileRunnerBusy')
+        .mockRejectedValueOnce(new activity.RunnerWaitError());
+      try {
+        const out = await runApply({ ddevMode: false, test: HOST_CHECK }, { runTest: true }, true);
+        expect(out.test).toMatchObject({ ran: true, passed: true });
+        expect(out.runtimeSmoke).toMatchObject({ ran: true, passed: null, httpStatus: null });
+        expect(runStepCommandInSandbox).toHaveBeenCalledOnce();
+      } finally {
+        busy.mockRestore();
+      }
+    });
+
+    it('records an unknown smoke when app-runner exec throws after acquisition', async () => {
+      ensureAppServing.mockResolvedValueOnce({
+        mode: 'app-runner',
+        handle: {},
+        url: 'http://localhost:3000',
+      });
+      const exec = vi
+        .spyOn(appRunner, 'appRunnerExec')
+        .mockRejectedValueOnce(new RunnerCollisionError('private-runner'));
+      try {
+        const out = await runApply({ ddevMode: false }, {}, true);
+        expect(exec).toHaveBeenCalledOnce();
+        expect(out.runtimeSmoke).toMatchObject({
+          ran: true,
+          passed: null,
+          httpStatus: null,
+          url: null,
+          errorExcerpt: expect.stringMatching(/not verified/i),
+        });
+        expect(recordLedgerEntry.mock.calls[0]![3].text).toContain('runtime smoke: not verified');
+        expect(applyCtx.logger.warn).toHaveBeenCalledWith(
+          { errorClass: 'RunnerCollisionError' },
+          expect.any(String),
+        );
+        expect(JSON.stringify(out)).not.toContain('private-runner');
+      } finally {
+        exec.mockRestore();
+      }
+    });
+
+    it('records an unknown smoke without deferring when DDEV curl throws', async () => {
       ddevExec.mockRejectedValueOnce(new ConfigUnavailableError('get'));
       const result = await runApply({}, {});
-      expect(result.runtimeSmoke).toMatchObject({ ran: false });
+      expect(result.runtimeSmoke).toMatchObject({ ran: true, passed: null, httpStatus: null });
     });
 
     it('records a silent relaunch as a failed smoke in the result and ledger', async () => {
@@ -1202,16 +1309,19 @@ describe('phase5VerifyStep.apply', () => {
       );
     });
 
-    it('keeps a non-DDEV boot failure advisory', async () => {
-      ensureAppServing.mockRejectedValue(new Error('host runtime unavailable'));
-
-      const out = await runApply({ ddevMode: false }, {});
-
+    it('keeps launch diagnostics out of the unknown smoke, logs and ledger', async () => {
+      const warn = vi.mocked(applyCtx.logger.warn).mockClear();
+      ensureAppServing.mockRejectedValueOnce(
+        Object.assign(new Error('private command'), { stderr: 'private output' }),
+      );
+      const out = await runApply({ ddevMode: false }, {}, true);
       expect(out.runtimeSmoke).toMatchObject({
-        ran: false,
-        passed: false,
-        errorExcerpt: 'Runtime smoke could not run: host runtime unavailable',
+        ran: true,
+        passed: null,
+        errorExcerpt: expect.stringMatching(/not verified/i),
       });
+      expect(warn).toHaveBeenCalledWith({ errorClass: 'Error' }, expect.any(String));
+      expect(JSON.stringify([out, recordLedgerEntry.mock.calls])).not.toContain('private');
     });
 
     it('without a runtime slot ensures once, after the host checks, and execs into no ddev runner', async () => {

@@ -40,6 +40,7 @@ import {
 } from './_node-deps.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import {
+  deferRunnerWait,
   deferRuntimeRefusal,
   RuntimeAdmissionDeferredError,
 } from '../../../sandbox/runtime-wait.js';
@@ -52,7 +53,7 @@ import {
 } from '../../../sandbox/runtime-smoke.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { AppDidNotAnswerError, ensureAppServing, type ServingRuntime } from './_app-runtime.js';
 import {
   ensureDdevPlaywrightBrowsers,
@@ -729,6 +730,17 @@ function notProbed(url: string | null, reason: string): RuntimeSmoke {
   return { ran: false, passed: false, httpStatus: null, url, errorExcerpt: reason };
 }
 
+// An attempted smoke without a probe result must hold Gate 2 at Reject.
+function unverifiedSmoke(): RuntimeSmoke {
+  return {
+    ran: true,
+    passed: null,
+    httpStatus: null,
+    url: null,
+    errorExcerpt: 'Runtime health was not verified because the runner was unavailable.',
+  };
+}
+
 function rethrowRuntimeInterruption(err: unknown): void {
   if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
   if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError) throw err;
@@ -752,15 +764,21 @@ function ddevBootError(err: unknown): Error {
  *  successful boot remain recorded in the smoke result for gate-2 review. */
 export async function runRuntimeSmoke(
   ctx: StepContext,
-  opts: { failOnDdevBootError?: boolean } = {},
+  opts: { failOnDdevBootError?: boolean; preserveChecks?: boolean } = {},
 ): Promise<RuntimeSmoke> {
   let rt: ServingRuntime;
   try {
     rt = await ensureAppServing(ctx, deferRuntimeRefusal);
   } catch (err) {
-    rethrowRuntimeInterruption(err);
+    // Deferring the final app ensure would run the completed project checks again.
+    if (!opts.preserveChecks || !(err instanceof RuntimeAdmissionDeferredError)) {
+      rethrowRuntimeInterruption(err);
+    }
     if (err instanceof AppDidNotAnswerError || err instanceof AppRelaunchError) {
-      ctx.logger.warn({ err }, 'runtime smoke failed during app relaunch');
+      ctx.logger.warn(
+        { errorClass: safeErrorDetails(err).name },
+        'runtime smoke failed during app relaunch',
+      );
       return {
         ran: true,
         passed: false,
@@ -770,8 +788,13 @@ export async function runRuntimeSmoke(
       };
     }
     if (opts.failOnDdevBootError) throw ddevBootError(err);
-    ctx.logger.warn({ err }, 'runtime smoke could not start the app — recording as not probed');
-    return notProbed(null, `Runtime smoke could not run: ${safeErrorMessage(err)}`);
+    // The smoke attempted bring-up, but no HTTP exchange established app health.
+    // A confirmed host or absent runtime still skips the check below.
+    ctx.logger.warn(
+      { errorClass: safeErrorDetails(err).name },
+      'Runtime smoke could not acquire the runner.',
+    );
+    return unverifiedSmoke();
   }
 
   try {
@@ -780,12 +803,15 @@ export async function runRuntimeSmoke(
     // DDEV's inner shell needs the bare format.
     const marker = `${SMOKE_STATUS_MARKER}%{http_code}`;
     const probeFlags = `-sS -i -m 20 -w ${rt.mode === 'ddev' ? marker : shellQuote('\\n' + marker)}`;
-    const options = { timeoutMs: 30_000, smoke: true } as const;
+    const options = {
+      timeoutMs: 30_000,
+      smoke: true,
+      onAcquisitionError: deferRunnerWait,
+    } as const;
     const result =
       rt.mode === 'ddev'
         ? await ddevExec(rt.handle, `exec curl ${probeFlags} http://127.0.0.1/`, options)
         : await appRunnerExec(rt.handle, `curl ${probeFlags} ${rt.url}`, options);
-    // A runner refusal before exec returns only a diagnostic.
     const parsed = result.smoke ?? parseRuntimeSmokeOutput(result.output);
     ctx.logger.info(
       { mode: rt.mode, httpStatus: parsed.httpStatus, passed: parsed.passed, ran: parsed.ran },
@@ -793,8 +819,12 @@ export async function runRuntimeSmoke(
     );
     return { ...parsed, url: rt.url };
   } catch (err) {
-    ctx.logger.warn({ err }, 'runtime smoke could not run — recording as not probed');
-    return notProbed(null, `Runtime smoke could not run: ${safeErrorMessage(err)}`);
+    if (!opts.preserveChecks && err instanceof RuntimeAdmissionDeferredError) throw err;
+    ctx.logger.warn(
+      { errorClass: safeErrorDetails(err).name },
+      'Runtime smoke could not run the HTTP probe.',
+    );
+    return unverifiedSmoke();
   }
 }
 
@@ -1063,6 +1093,7 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
       // not let it be recorded as a benign "not probed" smoke result and allow the
       // workflow to continue; fail this retryable step instead.
       failOnDdevBootError: ddevMode,
+      preserveChecks: hasChecks && !ddevMode,
     });
 
     ctx.logger.info(
@@ -1107,7 +1138,9 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
         slotFact('typecheck', typecheck, 'typecheck'),
         runtimeSmoke.ran
           ? runtimeSmoke.httpStatus === null
-            ? 'runtime smoke: the app did not answer'
+            ? runtimeSmoke.passed === null
+              ? 'runtime smoke: not verified because the runner was unavailable'
+              : 'runtime smoke: the app did not answer'
             : `runtime smoke: ${runtimeSmoke.url} answered ${runtimeSmoke.httpStatus}`
           : 'runtime smoke: no servable runtime',
       ].join('; '),
@@ -1140,6 +1173,9 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
       .join('\n\n');
     const degradedNote = [
       depsFailure?.block,
+      runtimeSmoke.passed === null && runtimeSmoke.httpStatus === null
+        ? runtimeSmoke.errorExcerpt
+        : '',
       buildVerifyDegradedNote(testEnvBlocker, unverified, slotNotes),
     ]
       .filter(Boolean)

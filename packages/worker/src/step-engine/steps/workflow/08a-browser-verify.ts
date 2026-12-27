@@ -68,6 +68,12 @@ import {
 } from './_screenshots.js';
 import { AppDidNotAnswerError, ensureAppServing, type ServingRuntime } from './_app-runtime.js';
 import {
+  deferRunnerWait,
+  deferRuntimeRefusal,
+  RuntimeAdmissionDeferredError,
+} from '../../../sandbox/runtime-wait.js';
+import { safeErrorDetails } from '@haive/shared/logger';
+import {
   browserEnvironmentNote,
   classifyBrowserEnvFailure,
   fullyExplained,
@@ -218,9 +224,9 @@ interface BrowserVerifyApply {
   /** Absolute path of the gallery manifest, or null when no screenshot was written.
    *  The task page reads this off `task_steps.output` to render the 08a gallery. */
   screenshotsArtifactPath: string | null;
-  /** The tester reported a PASS but produced no evidence it ever drove a browser (mcp
-   *  mode, zero screenshot files on disk). The change may well be fine — what failed is
-   *  the VERIFICATION — so this does not flip `passed` and never spends a fix round.
+  /** The runtime could not be acquired for verification, or the tester reported a PASS
+   *  without screenshot evidence. Only the latter keeps the tester's `passed` flag.
+   *  Neither warrants an automatic repair.
    *  Gate 2 reads it the way it reads `reviewIncomplete`: no silent approve.
    *
    *  MEASURED on task de2b313d: method=mcp, passed=true, screenshots=0, with the tester's
@@ -594,8 +600,8 @@ async function servingAppUrl(
 /** Bring up the per-task headed browser + navigate it to the app for the gate,
  *  mirroring 09-gate-2's live-browser bring-up. Idempotent (ensureAppServing +
  *  pgrep-guarded desktop). Returns the probe verdict so the form pre-sets the
- *  approve/reject default and shows the auto-checks. Best-effort: any failure
- *  yields available:false so the gate still renders, just without the panel. */
+ *  approve/reject default and shows the auto-checks. An admission refusal defers
+ *  the step. Other failures leave the gate usable without the panel. */
 async function bringUpLiveBrowser(
   ctx: StepContext,
   detected: Omit<BrowserVerifyDetect, 'liveBrowser'>,
@@ -603,7 +609,7 @@ async function bringUpLiveBrowser(
   if (!detected.available || (!detected.ddevMode && !detected.appRunnerMode)) return null;
   try {
     await ctx.emitProgress('Bringing up the browser for verification…');
-    const runtime = await ensureAgentDesktop(ctx);
+    const runtime = await ensureAgentDesktop(ctx, deferRuntimeRefusal);
     if (!runtime) return { available: true, appDidNotAnswer: true, appUrl: null, probe: null };
     const appUrl = (await servingAppUrl(ctx, runtime, detected)) ?? 'http://localhost';
     detected.appUrl = appUrl;
@@ -631,8 +637,9 @@ async function bringUpLiveBrowser(
     }
     return { available: true, appUrl, mailpitUrl, probe };
   } catch (err) {
-    if (err instanceof TaskCancelledError) throw err;
-    ctx.logger.warn({ err }, '08a live browser bring-up failed');
+    if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
+      throw err;
+    ctx.logger.warn({ errorClass: safeErrorDetails(err).name }, '08a live browser bring-up failed');
     return {
       available: false,
       appUrl: detected.appUrl,
@@ -669,7 +676,7 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
   // observed failures + console/network errors as the diagnosis. Skipped runs pass.
   fixLoop: {
     evaluate: (out) => {
-      if (out.skipped || !out.ran || out.passed) return null;
+      if (out.skipped || !out.ran || out.passed || out.verificationIncomplete) return null;
       const { measured, failures, context } = repairReport(out);
       if (fullyExplained(measured, out.failures.length)) return null;
       const parts = [...context];
@@ -738,7 +745,9 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     const rawMode = ((setupOut?.mode as BrowserMode | undefined) ??
       (rt.ddevMode || rt.appRunnerMode ? 'mcp' : 'skip')) as BrowserMode;
     // The legacy `direct` method folds to interactive. The surface follows the 01d choice.
-    const { directChosen, directAccess } = await resolveTaskBrowserView(ctx.taskId);
+    const { directChosen, directAccess } = await resolveTaskBrowserView(ctx.taskId).catch(
+      deferRuntimeRefusal,
+    );
     const mode: BrowserMode = rawMode === 'direct' ? 'interactive' : rawMode;
     const baseDetect = {
       browserTesting: rt.browserTesting,
@@ -787,7 +796,7 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     const detectedForBringUp = { ...baseDetect, spec, implementationFiles, workspace, planImpact };
 
     // Bring up the live headed browser for the gate (idempotent; mirrors 09-gate-2).
-    // Best-effort — a failure leaves the gate usable, just without the live panel.
+    // After admission, a failure leaves the gate usable without the live panel.
     const liveBrowser = await bringUpLiveBrowser(ctx, detectedForBringUp);
     return { ...detectedForBringUp, liveBrowser };
   },
@@ -883,7 +892,7 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
       // chrome-devtools to write its first screenshot into it.
       await ensureScreenshotsDir(ctx.repoPath, await resolveScreenshotRoot(ctx));
       await ctx.emitProgress('Starting the browser desktop for agent testing…');
-      const runtime = await ensureAgentDesktop(ctx);
+      const runtime = await ensureAgentDesktop(ctx, deferRuntimeRefusal);
       if (!runtime) {
         // Keep the intended URL for the tester, but never reuse a previous login.
         delete d.appLogin;
@@ -1168,7 +1177,8 @@ export function appHealthFailures(
  *  a failure that is not in `failures` is invisible to both. */
 interface AppHealth {
   url?: string;
-  ok: boolean;
+  /** A failed acquisition or probe leaves health unknown and provides no failure to repair. */
+  ok: boolean | null;
   failures: TestFailure[];
   observation?: BrowserObservation;
 }
@@ -1176,27 +1186,26 @@ interface AppHealth {
 async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): Promise<AppHealth> {
   const failures: TestFailure[] = [];
   try {
-    const runtime = await ensureAppServing(ctx);
+    const runtime = await ensureAppServing(ctx, deferRuntimeRefusal);
     const url = await servingAppUrl(ctx, runtime, detected);
     if (!url) return { ok: true, failures };
 
     // Only the two modes that own a runner can be probed from inside it. 'host' and 'none'
     // have no container to exec in, so they get no floor — stated here rather than left to a
     // reader to infer from a crash.
+    const options = { timeoutMs: 60_000, onAcquisitionError: deferRunnerWait };
     const r =
       runtime.mode === 'ddev'
         ? await runnerExec(
             runtime.handle,
             `node /opt/browser-probe-connect.js ${shellQuote(url)}`,
-            {
-              timeoutMs: 60_000,
-            },
+            options,
           )
         : runtime.mode === 'app-runner'
           ? await appRunnerExec(
               runtime.handle,
               `node /opt/browser/browser-probe-connect.js ${shellQuote(url)}`,
-              { timeoutMs: 60_000 },
+              options,
             )
           : null;
     if (!r) return { ok: true, failures };
@@ -1212,15 +1221,17 @@ async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): 
     };
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
+    if (err instanceof RuntimeAdmissionDeferredError) throw err;
+    const details = { errorClass: safeErrorDetails(err).name };
     if (err instanceof AppDidNotAnswerError || err instanceof AppRelaunchError) {
-      ctx.logger.warn({ err }, 'app health check failed during relaunch');
+      ctx.logger.warn(details, 'app health check failed during relaunch');
       failures.push({ description: 'The application was unreachable.', evidence: err.message });
       return { ok: false, failures };
     }
     // A probe that could not run gives us no evidence about the app.
-    ctx.logger.warn({ err }, 'app health check failed; leaving the tester verdict alone');
+    ctx.logger.warn(details, 'Could not complete the browser health check.');
+    return { ok: null, failures };
   }
-  return { ok: failures.length === 0, failures };
 }
 
 // --- MCP tester loop apply -------------------------------------------------
@@ -1294,13 +1305,6 @@ async function applyMcp(
 
   // Tester pass: parse the verdict. A parse miss = FAILED (never silently pass).
   const verdict = parseBrowserTestOutput(args.llmOutput ?? null);
-  if (verdict) {
-    await recordLedgerEntry(ctx.db, ctx.taskId, ctx.taskStepId, {
-      stepId: '08a-browser-verify',
-      round: ctx.round,
-      text: verdict.notes,
-    });
-  }
   const fixesSoFar = accumulatedFixes(args.previousIterations);
   const shotsSoFar = accumulatedScreenshots(args.previousIterations);
   // Only a task with an app runtime can ever replay: claim nothing for the others.
@@ -1335,6 +1339,33 @@ async function applyMcp(
     verdict.passed && !visualFail
       ? await checkAppHealth(ctx, detected)
       : { ok: true, failures: [] as TestFailure[] };
+  // A deferred health check reuses the tester reply. Record its notes only once.
+  await recordLedgerEntry(ctx.db, ctx.taskId, ctx.taskStepId, {
+    stepId: '08a-browser-verify',
+    round: ctx.round,
+    text: verdict.notes,
+  });
+  // Request hints are for matching only. Keep the existing stored failure shape.
+  const failures: TestFailure[] = verdict.failures.map(({ description, evidence }) =>
+    evidence === undefined ? { description } : { description, evidence },
+  );
+  if (health.ok === null) {
+    const shots = [...shotsSoFar, ...verdict.screenshots];
+    return {
+      ...base,
+      passed: false,
+      verificationIncomplete: true,
+      degradedNote: 'Runtime health was not verified because the runner was unavailable.',
+      failures,
+      visualVerdict: verdict.visualVerdict,
+      checklistMarkdown: null,
+      fixesApplied: fixesSoFar,
+      screenshots: shots,
+      screenshotsArtifactPath: await manifest(shots),
+      output: verdict.notes,
+      source: 'tester',
+    };
+  }
   if (!health.ok) {
     ctx.logger.warn(
       { failures: health.failures.length },
@@ -1371,10 +1402,6 @@ async function applyMcp(
     candidate && files && (await noTrackedProseReferences(detected.workspace, files.files))
       ? candidate
       : null;
-  // Request hints are for matching only. Keep the existing stored failure shape.
-  const failures: TestFailure[] = verdict.failures.map(({ description, evidence }) =>
-    evidence === undefined ? { description } : { description, evidence },
-  );
   failures.push(...health.failures);
   if (!passed) {
     const evidence = createHash('sha256')

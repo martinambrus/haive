@@ -75,6 +75,8 @@ import {
 } from './08-phase-5-verify.js';
 import { hasDdevConfig, resolveDdevWorkspace, loadAppBootOutput } from './_task-meta.js';
 import {
+  DdevRestoreRefused,
+  DdevRunnerStartError,
   startBrowserDesktop,
   stopBrowserDesktop as stopDdevBrowserDesktop,
   runnerExec,
@@ -91,6 +93,12 @@ import {
 } from '../../../sandbox/app-runner.js';
 import { ensureAppRunnerServing, ensureDdevWithProgress } from './_app-runtime.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
+import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
+import {
+  deferRuntimeRefusal,
+  RuntimeAdmissionDeferredError,
+} from '../../../sandbox/runtime-wait.js';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { resolveTaskBrowserView } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { resolveScreenshotRoot, SCREENSHOT_MANIFEST_NAME } from './_screenshots.js';
@@ -235,7 +243,7 @@ interface VerifyGateDetect {
     visualVerdict: string | null;
     checklistMarkdown: string | null;
     skipped: boolean;
-    /** The browser tester claimed a pass but left no evidence it drove a browser.
+    /** The browser test lacks screenshot evidence or could not verify runtime health.
      *  Same contract as codeReview.reviewIncomplete: no fix round, no silent approve. */
     verificationIncomplete: boolean;
     environmentFailure?: BrowserEnvironmentFailure;
@@ -291,6 +299,7 @@ interface VerifyGateDetect {
      *  Absent/null on a non-DDEV runtime and on a project reporting no Mailpit. */
     mailpitUrl?: string | null;
     reason?: string;
+    acquisitionFailed?: boolean;
     consoleErrors?: string[];
     networkErrors?: string[];
   } | null;
@@ -306,9 +315,8 @@ interface VerifyGateDetect {
    *  2s task-detail poll never carries the shot list. 08a owns building it; this gate only
    *  reports whether it is there. */
   screenshotsArtifactPath: string | null;
-  /** Mandatory runtime HTTP smoke from 08-phase-5-verify (null when not probed).
-   *  A failure or uncertain response defaults to reject unless browser testing passed,
-   *  but never auto-reroutes to implement. */
+  /** A verified browser pass can outweigh a smoke response, but cannot turn
+   *  a refused acquisition into a recommendation to approve. */
   runtimeSmoke: {
     ran: boolean;
     passed: boolean | null;
@@ -536,6 +544,10 @@ function parseProbeErrors(raw: string | undefined): {
   return { consoleErrors: toList(obj?.consoleErrors), networkErrors: toList(obj?.networkErrors) };
 }
 
+function smokeUnavailable(smoke: VerifyGateDetect['runtimeSmoke']): boolean {
+  return smoke?.ran === true && smoke.passed === null && smoke.httpStatus === null;
+}
+
 function smokeExcerpt(excerpt: string): string {
   const cut = headWithNote(excerpt, 1200, 'response excerpt');
   return cut ? `${cut.head}\n${cut.note}` : excerpt;
@@ -548,7 +560,7 @@ function smokeExcerpt(excerpt: string): string {
 function buildRuntimeErrorsBlock(detected: VerifyGateDetect): string {
   const lines: string[] = [];
   const lb = detected.liveBrowser;
-  if (lb?.available === false && lb.reason) {
+  if (lb?.available === false && !lb.acquisitionFailed && lb.reason) {
     lines.push('Live browser unavailable', scrubBootOutput(lb.reason));
   }
   if (lb?.consoleErrors?.length) {
@@ -558,7 +570,8 @@ function buildRuntimeErrorsBlock(detected: VerifyGateDetect): string {
     lines.push('Browser network errors:', ...lb.networkErrors.slice(0, 20).map((e) => `- ${e}`));
   }
   const rs = detected.runtimeSmoke;
-  if (rs?.ran && runtimeSmokeVerdict(rs) !== 'pass' && rs.errorExcerpt) {
+  // A refused acquisition has no response from the app to give the implementer.
+  if (rs?.ran && !smokeUnavailable(rs) && runtimeSmokeVerdict(rs) !== 'pass' && rs.errorExcerpt) {
     lines.push(
       `Runtime HTTP smoke${rs.httpStatus ? ` (HTTP ${rs.httpStatus})` : ''} at ${rs.url ?? 'the app'} — response excerpt:`,
       smokeExcerpt(rs.errorExcerpt),
@@ -851,14 +864,20 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     // Live in-page browser for this gate: bring up the per-task headed-browser
     // desktop (idempotent) and point it at the app URL so the user tests here,
     // keeping the user-active timer running. Works for both runtimes — the DDEV
-    // runner and the non-DDEV app-runner. Best-effort: any failure leaves the
-    // gate fully functional, just without the browser panel.
+    // runner and the non-DDEV app-runner. Admission waits should retry before
+    // the decision is offered. Other failures leave the gate usable.
     let liveBrowser: VerifyGateDetect['liveBrowser'] = null;
+    let acquiring: 'app' | 'ddev' | null = null;
     let directChosen = false;
     let directAccess = false;
     try {
-      ({ directChosen, directAccess } = await resolveTaskBrowserView(ctx.taskId));
-      const target = ctx.runtimeAdmitted === false ? null : await gateBrowserTarget(ctx);
+      ({ directChosen, directAccess } = await resolveTaskBrowserView(ctx.taskId).catch(
+        deferRuntimeRefusal,
+      ));
+      const target =
+        ctx.runtimeAdmitted === false
+          ? null
+          : await gateBrowserTarget(ctx).catch(deferRuntimeRefusal);
       if (target) {
         const { ws, setup, output: setupOut } = target;
         // These modes skip 08a's test step, so the typed address is only on the setup output.
@@ -875,7 +894,11 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         const recorded = typedUrl || (browserRuntime?.output as Phase5aOutput | null)?.appUrl;
         const setupUrls = browserSetupUrls(setup);
         if (target.kind === 'ddev') {
-          const handle = await ensureDdevWithProgress(ctx, ws.repoSubpath);
+          acquiring = 'ddev';
+          const handle = await ensureDdevWithProgress(ctx, ws.repoSubpath).catch(
+            deferRuntimeRefusal,
+          );
+          acquiring = null;
           await startBrowserDesktop(handle);
           // 08a's screenshot protocol shrinks the window to 1280x800 and nothing in the
           // MCP surface can put it back (browser-restore-window.js). Restore BEFORE the
@@ -901,13 +924,15 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           liveBrowser = { ...liveBrowser, ...parseProbeErrors(nav.output) };
         } else {
           const { boot, imageTag } = target;
+          acquiring = 'app';
           const handle = await ensureAppRunnerStarted(
             ctx.taskId,
             ws.repoSubpath,
             imageTag,
             boot.port ?? undefined,
             { signal: ctx.signal, onProgress: (line) => void ctx.emitProgress?.(line) },
-          );
+          ).catch(deferRuntimeRefusal);
+          acquiring = null;
           // Only a silent port gets the app launched: one answering an error status still
           // serves, and a second dev server could not bind it.
           await ensureAppRunnerServing(ctx, handle, boot);
@@ -928,13 +953,31 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         }
       }
     } catch (err) {
-      if (err instanceof TaskCancelledError) throw err;
+      if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
+        throw err;
       if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
-      ctx.logger.warn({ err }, 'gate-2 live browser bring-up failed');
+      ctx.logger.warn(
+        { errorClass: safeErrorDetails(err).name },
+        'gate-2 live browser bring-up failed',
+      );
+      // DDEV also boots the project during acquisition. Reject can report a project
+      // failure even when it would not qualify for an automatic repair round.
+      const useGenericReason = acquiring === 'app' || err instanceof RunnerProbeError;
+      // A lifecycle lock that stayed busy or unreadable through the ensure's retries is
+      // the machine's refusal too, never the project's output.
+      const lockRefused =
+        err instanceof DdevRestoreRefused &&
+        (err.reason === 'probe-unknown' || err.reason === 'busy');
+      const acquisitionFailed =
+        useGenericReason ||
+        (acquiring === 'ddev' && (err instanceof DdevRunnerStartError || lockRefused));
       liveBrowser = {
         available: false,
         appUrl: null,
-        reason: bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
+        ...(acquisitionFailed && { acquisitionFailed: true }),
+        reason: useGenericReason
+          ? 'The runner was unavailable. Runtime health was not verified.'
+          : bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
       };
     }
 
@@ -957,7 +1000,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     });
     const dbAccess =
       (dbTaskRow?.exposeDbPort ?? false) &&
-      (await configService.getBoolean(CONFIG_KEYS.DB_DIRECT_ACCESS, true));
+      (await configService
+        .getBoolean(CONFIG_KEYS.DB_DIRECT_ACCESS, true)
+        .catch(deferRuntimeRefusal));
 
     // Point at 08a's gallery manifest when it wrote one. Checked on disk rather than read
     // out of 08a's step output, because that column is not durable (_step-reset nulls it)
@@ -1093,7 +1138,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     const smokeFailed = smokeVerdict === 'fail';
     const smokeUnsure = smokeVerdict === 'unsure';
     // A real-browser agent/interactive test that PASSED is a stronger runtime signal
-    // than the crude HTTP smoke, so when present the smoke is ADVISORY: still shown,
+    // than a completed HTTP smoke, so when present that response is ADVISORY: still shown,
     // but it no longer flips the gate default to reject. Manual checklists aren't
     // authoritative (the human confirms at THIS gate), so they don't demote it; a
     // FAILED browser test leaves the smoke a hard fail (both point the same way).
@@ -1107,7 +1152,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       !b.verificationIncomplete &&
       (b.method === 'mcp' || b.method === 'interactive');
     const smokeAdvisory = smokeFailed && browserRuntimeAuthoritative;
-    const runtimeSmokeOk = (!smokeFailed && !smokeUnsure) || browserRuntimeAuthoritative;
+    const runtimeSmokeOk =
+      !smokeUnavailable(rs) && ((!smokeFailed && !smokeUnsure) || browserRuntimeAuthoritative);
     const houseRulesOk = !houseRulesHoldApprove(detected.houseRules);
     // The verification roll-up is a coloured status table (label + pill), each row
     // carrying its evidence as an inline disclosure. Skipped checks are OMITTED (a
@@ -1311,11 +1357,17 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           checklistExcerpt(b.checklistMarkdown),
         );
       } else {
-        lines.push('', `**Result:** ${b.passed ? 'PASS' : 'FAIL'}`);
+        const unverified = b.verificationIncomplete && !b.passed;
+        lines.push('', `**Result:** ${unverified ? 'NOT VERIFIED' : b.passed ? 'PASS' : 'FAIL'}`);
         if (!b.passed && fullyExplained(b.environmentFailure, b.failures.length)) {
           lines.push('', browserEnvironmentNote(b.environmentFailure));
         }
-        if (b.verificationIncomplete) {
+        if (unverified) {
+          lines.push(
+            '',
+            'Verify the running app before approving. The browser check was incomplete.',
+          );
+        } else if (b.verificationIncomplete) {
           lines.push(
             '',
             '> **The browser test reported a pass but captured no screenshots, so there is no',
@@ -1345,7 +1397,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           b.method === 'manual'
             ? 'CHECKLIST'
             : b.verificationIncomplete
-              ? 'NO EVIDENCE'
+              ? b.passed
+                ? 'NO EVIDENCE'
+                : 'NOT VERIFIED'
               : b.passed
                 ? 'PASS'
                 : 'FAIL',
@@ -1496,7 +1550,16 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       });
     }
 
-    if (rs && rs.ran) {
+    if (smokeUnavailable(rs)) {
+      rows.push({
+        label: 'Runtime smoke',
+        status: 'warn',
+        statusLabel: 'UNSURE',
+        detail: 'Runtime health was not verified',
+        body: 'The runner was unavailable for the HTTP check. Verify the app before approving.',
+        defaultOpen: true,
+      });
+    } else if (rs && rs.ran) {
       const smokePassed = smokeVerdict === 'pass';
       const detail = smokeUnsure
         ? `HTTP ${rs.httpStatus} — runtime health could not be verified`
@@ -1613,6 +1676,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             codeReviewOk &&
             !cAudit?.incomplete &&
             adversarialOk &&
+            !detected.liveBrowser?.acquisitionFailed &&
             runtimeSmokeOk &&
             houseRulesOk
               ? 'approve'

@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
 import { CONFIG_KEYS, configService } from '@haive/shared';
+import { safeErrorDetails } from '@haive/shared/logger';
 import {
   TaskCancelledError,
   ReopenStepFormError,
@@ -123,13 +124,15 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     const viewChoice = await loadPreviousStepOutput(ctx.db, ctx.taskId, '98-choose-view');
     const directChosen =
       (viewChoice?.output as { viewMode?: string } | null)?.viewMode === 'direct';
-    const directAccess = directChosen && (await resolveTaskDirectAccess(ctx.taskId));
+    const directAccess =
+      directChosen && (await resolveTaskDirectAccess(ctx.taskId).catch(deferRuntimeRefusal));
 
     // The preceding runtime step (01c-ddev-env / 01a-app-boot) brought the app up;
     // re-ensure here so a worker reload between steps can't leave the user staring
     // at a dead app. Admission refusals defer the gate. Other failures still render it.
     let mode: RunAppReadyDetect['mode'] = 'none';
     let runtimeFailed = false;
+    let desktopReady = false;
     let appUrl: string | null = null;
     let mailpitUrl: string | null = null;
     try {
@@ -146,6 +149,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       // navigation failure must not block the gate from rendering.
       if (!directAccess && runtime.mode === 'ddev') {
         await startBrowserDesktop(runtime.handle);
+        desktopReady = true;
         await runnerExec(
           runtime.handle,
           `node /opt/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
@@ -155,6 +159,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         );
       } else if (!directAccess && runtime.mode === 'app-runner') {
         await startAppBrowserDesktop(runtime.handle);
+        desktopReady = true;
         await appRunnerExec(
           runtime.handle,
           `node /opt/browser/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
@@ -166,7 +171,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         throw err;
       runtimeFailed = mode === 'none';
       ctx.logger.warn(
-        { err, taskId: ctx.taskId },
+        { errorClass: safeErrorDetails(err).name, taskId: ctx.taskId },
         'run-app-ready: runtime/browser bring-up failed',
       );
     }
@@ -179,7 +184,9 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     });
     const dbAccess =
       (dbTaskRow?.exposeDbPort ?? false) &&
-      (await configService.getBoolean(CONFIG_KEYS.DB_DIRECT_ACCESS, true));
+      (await configService
+        .getBoolean(CONFIG_KEYS.DB_DIRECT_ACCESS, true)
+        .catch(deferRuntimeRefusal));
 
     // The runtime live-binds the per-task worktree; commit-back acts on it.
     const prev = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
@@ -278,7 +285,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       // A parked direct form can switch to VNC without another detect.
       liveBrowser:
         mode !== 'none' && (!directAccess || mode !== 'host')
-          ? { available: true, appUrl, mailpitUrl }
+          ? { available: directAccess || mode === 'host' || desktopReady, appUrl, mailpitUrl }
           : null,
       directChosen,
       directAccess,
@@ -317,7 +324,9 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
               ? ['The app runtime failed to start.']
               : [
                   detected.appUrl ? 'The app is running.' : 'The app runtime is starting.',
-                  'Browse or test it in the panels below, or edit it from the Terminal tab — your edits are live in the running app.',
+                  detected.liveBrowser?.available === false
+                    ? 'The in-app browser could not start. Retry this step or use the Terminal tab.'
+                    : 'Browse or test it in the panels below, or edit it from the Terminal tab — your edits are live in the running app.',
                 ]),
             '',
             'When you are done, finish to tear down the environment. Optionally commit your',

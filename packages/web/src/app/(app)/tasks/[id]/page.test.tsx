@@ -386,6 +386,29 @@ it.each([
   },
 );
 
+it('does not offer a failed desktop while the direct choice is disabled', async () => {
+  const stepId = '99-run-app-ready';
+  net.directAccess = false;
+  const view = await mount({ type: 'run_app', pausedAt: null, currentStepId: stepId }, [
+    {
+      ...stepRow(),
+      stepId,
+      status: 'waiting_form',
+      detectOutput: {
+        mode: 'ddev',
+        directChosen: true,
+        directAccess: false,
+        liveBrowser: { available: false },
+      },
+      formSchema: { fields: [], sections: [] },
+    },
+  ]);
+  expect(textOf(view.tree())).not.toContain('VNC view');
+  net.directAccess = true;
+  view.draw();
+  expect(textOf(view.tree())).toContain('Direct view');
+});
+
 it('keeps the caption and VNC choice on an older form without directChosen', async () => {
   const stepId = '99-run-app-ready';
   const view = await mount({ type: 'run_app', pausedAt: null, currentStepId: stepId }, [

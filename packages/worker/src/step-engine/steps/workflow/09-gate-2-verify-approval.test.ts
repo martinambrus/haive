@@ -185,6 +185,16 @@ describe('gate-2 status summary', () => {
     skipped: false,
   };
 
+  it('shows incomplete runtime verification without claiming the app failed or screenshots are missing', () => {
+    const d = baseDetect({
+      browser: { ...mcpPass, passed: false, verificationIncomplete: true },
+    });
+    const check = row(d, 'Browser testing');
+    expect(decisionDefault(d)).toBe('reject');
+    expect(check?.body).toContain('NOT VERIFIED');
+    expect(check?.body).not.toMatch(/FAIL|no screenshots/);
+  });
+
   const cleanReview = {
     peerVerdict: 'APPROVE',
     securityVerdict: 'SECURE',
@@ -758,6 +768,37 @@ describe('gate-2 status summary', () => {
       expect(decisionDefault(d)).toBe('approve');
     });
   });
+
+  it.each([null, mcpPass])(
+    'keeps an unknown launch out of Approve and Reject evidence (case %#)',
+    async (browser) => {
+      const d = baseDetect({
+        browser,
+        runtimeSmoke: {
+          ran: true,
+          passed: null,
+          httpStatus: null,
+          url: null,
+          errorExcerpt: 'Runtime not verified.',
+        },
+      });
+      const smoke = row(d, 'Runtime smoke');
+      expect.soft(decisionDefault(d)).toBe('reject');
+      expect
+        .soft(smoke)
+        .toMatchObject({ status: 'warn', statusLabel: 'UNSURE', defaultOpen: true });
+      expect.soft(smoke?.detail).toMatch(/not verified/i);
+      expect.soft(smoke?.body).not.toMatch(/HTTP null|4xx|did not respond|response excerpt/i);
+      const out = await gate2VerifyApprovalStep.apply(
+        { logger: { info: vi.fn(), warn: vi.fn() } } as never,
+        {
+          detected: d,
+          formValues: { decision: 'reject' },
+        } as never,
+      );
+      expect(out.runtimeErrors).toBe('');
+    },
+  );
 
   it('rejects a saved zero status even if an older smoke marked it passed', () => {
     const d = baseDetect({ runtimeSmoke: { ...failSmoke(0), passed: true } });

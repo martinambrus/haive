@@ -71,10 +71,13 @@ export async function prepareAgentBrowser(ctx: StepContext, detected: { browserT
 
 // The tester and fixer need the runner's desktop even when the app is broken.
 // Only return a serving runtime when navigation and login can actually run.
-export async function ensureAgentDesktop(ctx: StepContext) {
+export async function ensureAgentDesktop(
+  ctx: StepContext,
+  onAcquisitionError?: (err: unknown) => never,
+) {
   let runtime: ServingRuntime;
   try {
-    runtime = await ensureAppServing(ctx);
+    runtime = await ensureAppServing(ctx, onAcquisitionError);
   } catch (err) {
     if (!(err instanceof AppDidNotAnswerError)) throw err;
     await startAppBrowserDesktop(err.handle);

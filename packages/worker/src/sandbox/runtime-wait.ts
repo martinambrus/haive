@@ -1,6 +1,7 @@
 import { ConfigUnavailableError } from '@haive/shared';
 import { REDIS_UNAVAILABLE_CODE } from '@haive/shared/constants';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
+import { RunnerWaitError } from './runner-activity.js';
 import { RuntimeListingError, type acquireRuntimeSlot } from './runtime-admission.js';
 import { RuntimeSizingError } from './runtime-caps.js';
 
@@ -38,5 +39,15 @@ export class RuntimeAdmissionDeferredError extends Error {}
 export function deferRuntimeRefusal(err: unknown): never {
   const reason = appBootWaitReason(err);
   if (reason) throw new RuntimeAdmissionDeferredError(reason, { cause: err });
+  throw err;
+}
+
+/** A probe blocked by runner replacement can retry. Other exec errors leave health unknown. */
+export function deferRunnerWait(err: unknown): never {
+  if (err instanceof RunnerWaitError) {
+    throw new RuntimeAdmissionDeferredError('The runner was not ready for the probe.', {
+      cause: err,
+    });
+  }
   throw err;
 }

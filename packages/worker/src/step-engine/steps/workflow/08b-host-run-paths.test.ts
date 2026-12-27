@@ -17,6 +17,9 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ddevExec: m.ddevExec,
 }));
 
+import { ConfigUnavailableError } from '@haive/shared';
+import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
+
 import { testManagementStep } from './08b-test-management.js';
 
 describe('08b: the reported test paths a selective run is built from, by how the run is made', () => {
@@ -61,6 +64,22 @@ describe('08b: the reported test paths a selective run is built from, by how the
     m.ddevExec.mockReset().mockResolvedValue({ exitCode: 0, output: 'ok' });
     m.ensureAppServing.mockReset();
   });
+
+  it.each([true, false])(
+    'defers before a selective run on refused acquisition (DDEV %s)',
+    async (ddev) => {
+      m.ensureAppServing.mockImplementationOnce(async (_ctx, onError) => {
+        const refusal = new ConfigUnavailableError('get');
+        if (onError) onError(refusal);
+        throw refusal;
+      });
+      await expect(apply(ddev, ['tests/a.test.ts'])).rejects.toBeInstanceOf(
+        RuntimeAdmissionDeferredError,
+      );
+      expect(m.run).not.toHaveBeenCalled();
+      expect(m.ddevExec).not.toHaveBeenCalled();
+    },
+  );
 
   it('runs the sandbox tests even when the app is silent', async () => {
     m.ensureAppServing.mockRejectedValueOnce(await silentAppFailure());

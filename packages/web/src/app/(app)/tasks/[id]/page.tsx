@@ -410,7 +410,7 @@ function RunAppReadyPanels({
   const direct = (det?.directChosen ?? det?.directAccess ?? false) && !nothingRunnable;
   const view = useBrowserView(
     direct,
-    !!det?.liveBrowser?.available || !!failed || (direct && det?.mode !== 'host'),
+    det?.liveBrowser?.available ?? (!!failed || (direct && det?.mode !== 'host')),
   );
 
   return (
