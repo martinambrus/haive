@@ -1232,6 +1232,50 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it.each(['squashing', 'pending'] as const)(
+    'recreates the cross-branch base worktree before checking HEAD on a %s Retry',
+    async (phase) => {
+      const { parent, wt } = await setupWorktree();
+      const bare = await pushParentMainToOrigin(parent);
+      try {
+        const { h, run } = passes(parent);
+        await git(parent, ['switch', '-c', 'develop']);
+        const before = await revOf(parent);
+        const detected = det(wt, { parentBranch: 'develop', hasOrigin: true });
+        const values = { action: 'merge_remove' };
+        expect((await run(detected, values)).resolved).toBe(true);
+        const landed = h.stateWrites.find((s) => s.phase === 'squashing' && s.squashCommitSha)!;
+        expect(await git(parent, ['worktree', 'list', '--porcelain'])).not.toContain(
+          landed.mergeDir,
+        );
+        const retry = { ...landed, pushAfterMerge: true };
+        if (phase === 'pending') {
+          // An empty directory lets Git walk up to the root checkout on develop.
+          await mkdir(landed.mergeDir);
+          await advanceOrigin(bare, 'remote.txt', 'remote\n');
+          await git(parent, ['fetch', 'origin', 'main']);
+          retry.phase = phase;
+          retry.mergeStage = 'base-sync';
+          retry.featureBranch = 'origin/main';
+        }
+        await h.db.update().set({ mergeResolveState: retry }).where(null);
+        h.startRow();
+        expect(await run(detected, { ...values, pushBase: true })).toMatchObject({
+          resolved: true,
+        });
+        expect(h.getState()).toMatchObject({ phase: 'done', pushed: true });
+        expect(await revOf(parent)).toBe(before);
+        expect(await revOf(bare, 'main')).toBe(await revOf(parent, 'main'));
+        expect(await git(bare, ['show', 'main:feature.txt'])).toBe('feature\n');
+        if (phase === 'pending')
+          expect(await git(bare, ['show', 'main:remote.txt'])).toBe('remote\n');
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+        await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+      }
+    },
+  );
+
   it('halts a base sync off the base before fetching after a squash', async () => {
     const { parent, wt } = await setupWorktree();
     try {

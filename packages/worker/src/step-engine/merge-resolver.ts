@@ -670,12 +670,16 @@ async function onBaseBranch(
   const ref = head.stdout.trim();
   if (head.code !== 1 && (head.code !== 0 || !ref)) {
     const reason = (head.stderr || head.stdout).trim().slice(0, 500) || `exit ${head.code}`;
-    throw new BaseCheckoutError(`git symbolic-ref -q HEAD failed: ${reason}. Retry this step.`);
+    throw new BaseCheckoutError(
+      `git symbolic-ref -q HEAD failed in ${mergeDir}: ${reason}. Retry this step.`,
+    );
   }
   if (head.code === 0 && ref === `refs/heads/${baseBranch}`) return true;
   if (offBase === 'skip') return false;
   const where = head.code === 0 ? `on ${ref.replace(/^refs\/heads\//, '')}` : 'detached';
-  throw new BaseCheckoutError(`The checkout is ${where}. Check out ${baseBranch} and Retry.`);
+  throw new BaseCheckoutError(
+    `The checkout at ${mergeDir} is ${where}. Check out ${baseBranch} and Retry.`,
+  );
 }
 
 /** Cap on pre-push base-sync rounds before giving up (origin is a moving target). */
@@ -695,7 +699,12 @@ async function finishMerge(
   // Recovery can resume on another branch even before the squash has finished.
   const sync =
     state.pushAfterMerge && !state.pushed && (state.mergeStage ?? 'feature') === 'feature';
-  if (sync) await onBaseBranch(state);
+  if (sync) {
+    // A squashing Retry can outlive the worktree that received the merge.
+    if (state.mode === 'cross-branch')
+      await inMergeDir(db, current, params, state.mergeDir, () => ensureBaseWorktree(ctx, state));
+    await onBaseBranch(state);
+  }
   const squash = await squashFeatureMerge(db, current, ctx, params, state);
   let squashed = squash.state;
   if ((squashed.mergeStage ?? 'feature') === 'feature' && squashed.phase !== 'squashing') {
@@ -1724,14 +1733,9 @@ async function resolveMergePhaseInMove(
   // --- pending: attempt the merge; clean -> done, conflict -> resolving (live) ---
   if (state.phase === 'pending') {
     let pending = state;
-    // Check before setting files aside or pruning worktrees, then again under the
-    // lock. A missing base worktree can only be checked once it has been recreated.
-    if (
-      syncing &&
-      (pending.mode === 'same-branch' ||
-        (await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, pending.mergeDir))))
-    )
-      await onBaseBranch(pending);
+    // Check the root before setting files aside and again under the lock. Git in an
+    // unregistered base directory would read the root's HEAD until openPending adds it.
+    if (syncing && pending.mode === 'same-branch') await onBaseBranch(pending);
     const putBackFirst = await putBackBeforeFeatureMerge(
       db,
       spec,
@@ -1980,6 +1984,10 @@ async function resolveMergePhaseInMove(
   // --- resolving: drive the fix-agent loop ---
   if (state.phase === 'resolving') {
     if (state.mode === 'integration') await section(state.mergeDir, async () => {});
+    if (syncing && state.mode === 'cross-branch') {
+      const resolving = state;
+      await section(resolving.mergeDir, () => ensureBaseWorktree(ctx, resolving));
+    }
     // A live conflict can resume in place. Once it closes, a different branch
     // could make the ancestry check mistake its own history for a manual resolution.
     if (syncing && !(await mergeOpenFor(state.mergeDir, state.featureBranch)))
@@ -2211,6 +2219,8 @@ async function resolveMergePhaseInMove(
           ...unchanged,
         };
       }
+      if (syncing && reopeningState.mode === 'cross-branch')
+        await ensureBaseWorktree(ctx, reopeningState);
       const wasOpen = await peekOpenMerge(dir);
       const ours = wasOpen !== null && (await mergeOpenFor(dir, feature));
       if (syncing && !ours) await onBaseBranch(reopeningState);
@@ -2376,11 +2386,7 @@ async function resolveMergePhaseInMove(
     // may be on another branch, which a base sync must never merge into.
     const landedState = state;
     const skipped = await inMergeDir(db, current, params, state.mergeDir, async (tx) => {
-      if (
-        landedState.mode === 'cross-branch' &&
-        !(await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, landedState.mergeDir)))
-      )
-        await ensureBaseWorktree(ctx, landedState);
+      if (landedState.mode === 'cross-branch') await ensureBaseWorktree(ctx, landedState);
       if (await onBaseBranch(landedState, 'skip')) {
         if (retryUpdate) await saveMergeState(tx, current.id, retryUpdate);
         return null;
