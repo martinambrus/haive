@@ -887,26 +887,45 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
-  it('syncs with origin before a push first requested on a Retry of a landed merge', async () => {
-    const { parent, wt } = await setupWorktree();
-    try {
-      const { h, run } = passes(parent);
-      const detected = det(wt, { hasOrigin: true });
-      const bare = await pushParentMainToOrigin(parent);
-      expect((await run(detected, { action: 'merge_remove', pushBase: false })).resolved).toBe(
-        true,
-      );
-      expect(h.getState()).toMatchObject({ phase: 'done', merged: true, pushed: false });
-      await advanceOrigin(bare, 'remote.txt', 'remote\n');
-      h.startRow();
-      expect((await run(detected, { action: 'merge_remove', pushBase: true })).resolved).toBe(true);
-      expect(h.getState()).toMatchObject({ phase: 'done', pushed: true });
-      expect(await git(parent, ['show', 'main:remote.txt'])).toBe('remote\n');
-      expect(await revOf(bare, 'main')).toBe(await revOf(parent, 'main'));
-    } finally {
-      await rm(parent, { recursive: true, force: true });
-    }
-  });
+  it.each(['same-branch', 'cross-branch', 'switched'] as const)(
+    'syncs with origin before a push first requested on a Retry of a landed merge (%s)',
+    async (shape) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, run } = passes(parent);
+        const bare = await pushParentMainToOrigin(parent);
+        if (shape === 'cross-branch') await git(parent, ['switch', '-c', 'develop']);
+        const detected = det(wt, {
+          hasOrigin: true,
+          ...(shape === 'cross-branch' && { parentBranch: 'develop' }),
+        });
+        expect((await run(detected, { action: 'merge_remove', pushBase: false })).resolved).toBe(
+          true,
+        );
+        expect(h.getState()).toMatchObject({ phase: 'done', merged: true, pushed: false });
+        // The root checkout moved to another branch after a same-branch landing.
+        if (shape === 'switched') await git(parent, ['switch', '-c', 'develop']);
+        const otherBefore = shape === 'switched' ? await revOf(parent, 'develop') : null;
+        await advanceOrigin(bare, 'remote.txt', 'remote\n');
+        h.startRow();
+        const retry = await run(detected, { action: 'merge_remove', pushBase: true });
+        if (shape === 'switched') {
+          // No base checkout to sync in: the base is pushed as it is, and nothing else changes.
+          expect(await revOf(parent, 'develop')).toBe(otherBefore);
+          expect(await revOf(bare, 'main')).not.toBe(await revOf(parent, 'main'));
+          return;
+        }
+        expect(retry.resolved).toBe(true);
+        expect(h.getState()).toMatchObject({ phase: 'done', pushed: true });
+        expect(await git(parent, ['show', 'main:remote.txt'])).toBe('remote\n');
+        expect(await revOf(bare, 'main')).toBe(await revOf(parent, 'main'));
+        if (shape === 'cross-branch')
+          expect((await git(parent, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim()).toBe('develop');
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.each([false, true])(
     'retries a failed push only if still requested (push=%s)',

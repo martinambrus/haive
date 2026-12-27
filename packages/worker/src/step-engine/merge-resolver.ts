@@ -2326,7 +2326,20 @@ async function resolveMergePhaseInMove(
   // Crash-recovery: a push persisted as in-flight ('pushing') re-runs idempotently
   // (a completed push reports "up-to-date").
   if (state.phase === 'pushing') {
-    return pushRequestedNow
+    if (!pushRequestedNow) return reachDone(db, current, ctx, params, state);
+    // The landing can be long past: its base worktree may be gone, and the root checkout
+    // may be on another branch, which a base sync must never merge into.
+    const landedState = state;
+    const onBase = await inMergeDir(db, current, params, state.mergeDir, async () => {
+      if (
+        landedState.mode === 'cross-branch' &&
+        !(await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, landedState.mergeDir)))
+      )
+        await ensureBaseWorktree(ctx, landedState);
+      const head = await gitRun(landedState.mergeDir, ['symbolic-ref', '-q', 'HEAD']);
+      return head.code === 0 && head.stdout.trim() === `refs/heads/${landedState.baseBranch}`;
+    });
+    return onBase
       ? prePushSync(db, stepDef, current, ctx, params, state)
       : reachDone(db, current, ctx, params, state);
   }
