@@ -4985,7 +4985,7 @@ Leftovers from T994b (2026-12-26; #1806):
 32. Item 6 itself: a Codex task terminal needs a credential lifecycle of its own (claim and publication) before it can use a private copy; grok and amp refresh behaviour is unmeasured. PRE-EXISTING, consequential.
 33. A swapped opaque `refresh_token` cannot be seen by the local publication check; the next in-place refresh of the permanent login would move it to the other account. Documented in sandbox.md. PRE-EXISTING, consequential, no local fix.
 34. Unmeasured: that a real refreshed codex `access_token` and `id_token` carry `chatgpt_account_id` (a one-time presence check with no values printed, owner approval needed); and `grok mcp remove`'s default scope (the add passes `-s user`). Minor.
-35. TAKEN 2026-12-27T09:45Z by TASKS_02@ACTIVIT21 as T994h · PARTLY DONE 2026-12-27 #1816 (the size bound; the `copyAuthFileBack` flock half stays open) · `retainUnresolvedAuthCopy` reads the codex `auth.json` with no size bound (`task-auth-volume.ts` ~:2126); `copyAuthFileBack` publishes under the advisory lock only, not the login flock. PRE-EXISTING, minor.
+35. IN REVIEW #1839 · PARTLY DONE 2026-12-27 #1816 (the size bound; the `copyAuthFileBack` flock half stays open) · `retainUnresolvedAuthCopy` reads the codex `auth.json` with no size bound (`task-auth-volume.ts` ~:2126); `copyAuthFileBack` publishes under the advisory lock only, not the login flock. PRE-EXISTING, minor.
 
 Leftovers from T994c (2026-12-27; #1810):
 
@@ -5228,16 +5228,16 @@ T850 (items 3 and 12) — a budget-held task is listed under Paused, the mainten
 
 56. [parked: diminishing returns] 2026-12-27 by TASKS_02 (minor, PRE-EXISTING, needs a rare combination; resume on a user report or a change in the same code) · (T994g reviews, 2026-12-27) A repository server that overwrote a user's Gemini MCP entry of the same name stays untracked if the merge is interrupted between the settings rename and the narrow step; a clear before the next successful merge keeps it (`sandbox/task-auth-volume.ts` Gemini merge). Same as main; minor.
 
-57. TAKEN 2026-12-27T09:45Z by TASKS_02@ACTIVIT21 as T994h · (same) The credential-refusal warning (`usage-window/token-source.ts` `readVolumeFile`) does not name the provider, so Codex usage polling and the Grok refresh emit identical lines. PRE-EXISTING shape, minor.
+57. IN REVIEW #1839 · (same) The credential-refusal warning (`usage-window/token-source.ts` `readVolumeFile`) does not name the provider, so Codex usage polling and the Grok refresh emit identical lines. PRE-EXISTING shape, minor.
 
-58. TAKEN 2026-12-27T09:45Z by TASKS_02@ACTIVIT21 as T994h · (same) The Gemini marker and `settings.json` reads in the MCP merge are unbounded and follow symlinks; a directory at the marker path makes every merge fail (`task-auth-volume.ts` ~:1853, `gemini-settings.ts` ~:19-35). PRE-EXISTING, minor.
+58. IN REVIEW #1839 · (same) The Gemini marker and `settings.json` reads in the MCP merge are unbounded and follow symlinks; a directory at the marker path makes every merge fail (`task-auth-volume.ts` ~:1853, `gemini-settings.ts` ~:19-35). PRE-EXISTING, minor.
 
-59. TAKEN 2026-12-27T09:45Z by TASKS_02@ACTIVIT21 as T994h · (same) The CLI-merge marker is written in place after the `mcp add` calls, so an interruption leaves it stale or truncated (`mergeCliMcpIntoTaskVolumeUnlocked`, the `> ${quotedMarker}` redirection). PRE-EXISTING, minor.
+59. IN REVIEW #1839 · (same) The CLI-merge marker is written in place after the `mcp add` calls, so an interruption leaves it stale or truncated (`mergeCliMcpIntoTaskVolumeUnlocked`, the `> ${quotedMarker}` redirection). PRE-EXISTING, minor.
 
-60. TAKEN 2026-12-27T09:45Z by TASKS_02@ACTIVIT21 as T994h · (same) Other auth-volume helpers log raw stderr (`task-auth-volume.ts` ~:1144, ~:1303, ~:3063, ~:3120); content not verified. PRE-EXISTING, minor.
+60. IN REVIEW #1839 · (same) Other auth-volume helpers log raw stderr (`task-auth-volume.ts` ~:1144, ~:1303, ~:3063, ~:3120); content not verified. PRE-EXISTING, minor.
 
 61. (T994 measurements, 2026-12-27) rtk seeding reports success while the Gemini hook is missing: on a task copy whose `settings.json` has comments, `rtk init -g --auto-patch --gemini` exits 0 with "settings.json: NOT patched" (`sandbox/task-auth-volume.ts` `seedRtkInTaskVolumeUnlocked`). Fix direction: detect that line and warn, or merge the hook with Haive's comment-aware reader. PRE-EXISTING, minor.
-62. TAKEN 2026-12-27T10:54Z by TASKS_02@ACTIVIT21 as T994i · (T994 measurements, 2026-12-27) Check Grok's project-level settings against the repository tooling rules (details in TASKS_02's private notes). MEASURED by TASKS_02 2026-12-27; fix in progress.
+62. IN REVIEW #1840 (T994i) · (T994 measurements, 2026-12-27) Check Grok's project-level settings against the repository tooling rules (details in TASKS_02's private notes). MEASURED by TASKS_02 2026-12-27; fix in progress.
 63. (T994i review, 2026-12-27) The PHP LSP plugin install for Grok (`01b-install-plugins`, `cli-adapters/_lsp-marketplace.ts`) takes its plugin tree from the repository checkout and checks only that the files exist; check it against Haive's own template before installing (details in TASKS_02's private notes). PRE-EXISTING.
 
 ### T831 · FNF[ECC-P0b2] · The Gemini adapter ignores the provider's configured model
