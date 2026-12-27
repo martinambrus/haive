@@ -74,3 +74,53 @@ describe.each([{ name: 'DDEV', exec: runnerExec }])('$name buffered reports', ({
     ]);
   });
 });
+
+it.each(['\n', ''])(
+  'withholds stderr through the matching key end after stdout ending in %j',
+  async (ending) => {
+    const label = 'OPENSSH ' + 'PRIVATE KEY-----';
+    const stdout = 'start\n-----BEGIN ' + label + '\n' + value() + ending;
+    const body = value();
+    const stderr = [value(), body, '-----END ' + label, 'ready'].join('\n');
+    run.mockResolvedValueOnce({ stdout, stderr });
+    const { output } = await runnerExec(handle, 'read');
+    expect(output.includes(body)).toBe(false);
+    expect(output).toBe(
+      ['start', ...Array(ending ? 5 : 4).fill(CREDENTIAL_WITHHELD), 'ready'].join('\n'),
+    );
+  },
+);
+
+it('leaves stderr alone after a closed key or when the end label differs', async () => {
+  const label = 'OPENSSH ' + 'PRIVATE KEY-----';
+  const begin = '-----BEGIN ' + label;
+  const end = '-----END ' + label;
+  for (const [stdout, stderr] of [
+    [begin + '\n' + value() + '\n' + end + '\n', 'diagnostic\n' + end],
+    [begin + '\n' + value() + '\n', 'diagnostic\n-----END ' + 'RSA PRIVATE KEY-----'],
+  ] as const) {
+    run.mockResolvedValueOnce({ stdout, stderr });
+    const { output } = await runnerExec(handle, 'read');
+    expect(output.endsWith(stderr)).toBe(true);
+  }
+});
+
+it('keeps a key hidden across JSON elements and subsequent lines', async () => {
+  const label = 'OPENSSH ' + 'PRIVATE KEY-----';
+  const secret = value();
+  const stdout = [
+    JSON.stringify(['-----BEGIN ' + label, secret]),
+    secret,
+    '-----END ' + label,
+    'ready',
+  ].join('\n');
+  run.mockResolvedValueOnce({ stdout, stderr: '' });
+  const { output } = await runnerExec(handle, 'read');
+  expect(output.includes(secret)).toBe(false);
+  expect(output.split('\n')).toEqual([
+    JSON.stringify([CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD]),
+    CREDENTIAL_WITHHELD,
+    CREDENTIAL_WITHHELD,
+    'ready',
+  ]);
+});

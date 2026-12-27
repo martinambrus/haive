@@ -300,6 +300,8 @@ join stdout before stderr (the container-log read still gets every container's o
 For a one-line JSON object or array, `redactRunnerPipes` scans the decoded strings and checks
 named credential fields before the whole-pipe scan. This keeps the browser probe's HTTP
 status and error lists and the login result readable when a page or URL contains a secret.
+If stdout ends inside a private key, the runner withholds stderr through the matching
+END when that marker remains visible after stderr's independent scan.
 One-shot `runnerExec` also redacts each pipe before joining them without a separator. It checks
 the join for split credentials and withholds the rest of a line that ends stdout with a hidden
 value. Callers get the full redacted result and choose their own diagnostic tails. A streamed line longer than
