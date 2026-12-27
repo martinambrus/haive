@@ -2566,8 +2566,9 @@ export async function ddevSafeRename(
       cursor,
       renameTables,
     });
-    if (!restore) return start;
-    if (restore.exitCode !== 0) {
+    // A concurrent settlement can make dispatch unnecessary. Only the
+    // caller that witnessed a restore can settle its receipt.
+    if (restore && restore.exitCode !== 0) {
       const tail = tailFromLineStart(
         scrubBootOutput(restore.output, handle.projectDir),
         800,
@@ -2586,13 +2587,31 @@ export async function ddevSafeRename(
         output: `${reason} Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${restoreRetry(opts.taskId, snapshotName)}${tail ? `\n${tail}` : ''}`,
       };
     }
-    if (!(await settleRestoredSnapshot(handle, opts.taskId, snapshotName, renameTables, cursor))) {
+    if (
+      restore &&
+      !(await settleRestoredSnapshot(handle, opts.taskId, snapshotName, renameTables, cursor))
+    ) {
       return {
         exitCode: 1,
         restoreFailed: true,
         output: `Could not verify tables after the database restore. Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${restoreRetry(opts.taskId, snapshotName)}`,
       };
     }
+  }
+  // DDEV rewrites its ignore list for the new name, leaving the old key
+  // and its companion files visible to git. The name was validated above.
+  const dir = `${shellQuote(handle.projectDir)}/.ddev/traefik`;
+  const warning = 'Could not remove the old DDEV Traefik files';
+  try {
+    const cleanup = await runnerExec(
+      handle,
+      `rm -f -- ${dir}/certs/${oldName}.crt ${dir}/certs/${oldName}.key ${dir}/config/${oldName}.yaml`,
+      { timeoutMs: 15_000 },
+    );
+    if (cleanup.exitCode !== 0)
+      log.warn({ taskId: opts.taskId, oldName, exitCode: cleanup.exitCode }, warning);
+  } catch (error) {
+    log.warn({ taskId: opts.taskId, oldName, cause: safeErrorDetails(error) }, warning);
   }
   return start;
 }

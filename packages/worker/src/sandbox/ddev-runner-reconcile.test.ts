@@ -1334,6 +1334,46 @@ it('does not lose the name check by joining a concurrent ordinary ensure', async
   expect(beforeProjectStart).toHaveBeenCalledOnce();
 });
 
+it('removes just the old generated Traefik files after a verified rename', async () => {
+  counting('2');
+  await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+  const commands = runnerCommands();
+  const cleanup = commands.findIndex((cmd) => cmd.includes('traefik'));
+  expect(cleanup).toBeGreaterThan(
+    commands.findIndex((cmd) => cmd.includes('ddev snapshot restore')),
+  );
+  const cmd = commands[cleanup]!;
+  // Inspect the arguments after shell expansion without touching the runner's paths.
+  const result = spawnSync('/bin/sh', ['-c', `rm() { printf '%s\\n' "$@"; }\n${cmd}`], {
+    encoding: 'utf8',
+    env: { PATH: '/nonexistent' },
+  });
+  expect(result.status).toBe(0);
+  expect(result.stdout.trim().split('\n')).toEqual([
+    '-f',
+    '--',
+    '/repos/user/repo/.ddev/traefik/certs/before.crt',
+    '/repos/user/repo/.ddev/traefik/certs/before.key',
+    '/repos/user/repo/.ddev/traefik/config/before.yaml',
+  ]);
+});
+
+it('logs only identifiers and exit code when Traefik cleanup fails', async () => {
+  counting('2');
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('traefik'))
+      throw Object.assign(new Error('failed'), { code: 9, stderr: 'private output' });
+    return docker(bin, args);
+  });
+  await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+  expect(warn).toHaveBeenCalledWith(
+    { taskId: task, oldName: 'before', exitCode: 9 },
+    expect.stringMatching(/traefik/i),
+  );
+  expect(h.owed).toBeUndefined();
+});
+
 it('identifies the old project without command output when unlisting fails', async () => {
   counting('2');
   const docker = h.exec.getMockImplementation()!;
@@ -1404,6 +1444,7 @@ async function renameWithRestoreError(code: number, stderr: string) {
   );
   expect(ran('ddev start')).toBe(true);
   expect(ran('ddev snapshot restore saved')).toBe(true);
+  expect(ran('traefik')).toBe(false);
   expect(result).toMatchObject({ exitCode: code, restoreFailed: true });
   expect(result.output).toContain('.ddev/db_snapshots/');
   expect(result.output).toContain('saved');

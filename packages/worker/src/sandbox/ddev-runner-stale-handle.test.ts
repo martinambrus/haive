@@ -655,6 +655,7 @@ describe('DDEV rename after a failed snapshot', () => {
     await expect(rename()).resolves.toMatchObject({ exitCode: 0 });
     expect(commands()).toContain('utility configyaml');
     expect(commands()).toContain('ddev stop --unlist before');
+    expect(commands()).toContain('traefik/certs/before.key');
     expect(commands()).toContain('ddev start');
     expect(commands()).not.toContain('ddev snapshot restore');
   });
