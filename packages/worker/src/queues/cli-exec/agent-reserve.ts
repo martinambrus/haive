@@ -278,9 +278,9 @@ export async function markWaiting(
  *  the hatch a moment later, and destroying a running agent to hurry that along is the trade
  *  this guard exists to refuse — so only the structural allows (and the vote) can answer yes.
  *
- *  A failed holder listing, an unavailable config store or a refused limits switch read
- *  holds the candidate so the sweeper evicts nothing on a guess. Other read failures
- *  retain the previous fail-open behaviour. */
+ *  A failed holder listing, an unavailable config store or a Redis error reply (a switch
+ *  read or the queue scan) holds the candidate so the sweeper evicts nothing on a guess.
+ *  Only other errors fail open. */
 export async function reserveAllowsAnyOf(
   db: Database,
   candidates: ReadonlyArray<{ taskId: string; voteScore: number }>,
