@@ -9,6 +9,7 @@ import { owedDatabaseRestore, pendingDatabaseRestore } from '../../../repo/datab
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
 import { AdvisedStepError, type StepContext, type StepDefinition } from '../../step-definition.js';
+import { appendStepWarning } from '../../step-ownership.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
 import { ddevConfigUnreadable, parseDdevConfig, type DdevConfigFields } from '../_ddev-config.js';
@@ -257,7 +258,7 @@ const MIGRATION_EVENT = 'ddev.database.migration';
 const BACKUP_CHECK_FAILED = 'Could not check the DDEV database backup. Retry the step.';
 const MIGRATION_SKIP = 'After checking the database, choose Skip to accept the database as it is.';
 
-// The form and older migration events predate the live probe or its recorded result.
+// The form predates the live probe; restore advice uses the recorded source instead.
 function baselineDatabase(baseline: DdevBaseline | null): string | null {
   if (!baseline?.dbVersion) return null;
   const type = baseline.dbType ? yamlScalar(baseline.dbType) : 'mariadb';
@@ -273,9 +274,10 @@ function restoreAdvice(source: string | null, snapshot: string): string {
   return (
     'To restore the backup, use its original database version. ' +
     label +
-    `Run \`ddev config --database=${database}\`. ` +
-    `If the server was converted, run \`ddev utility migrate-database ${database}\`. ` +
-    `Then run \`ddev snapshot restore ${snapshot}\`.`
+    // Measured on DDEV 1.25.3: `ddev config --database` refuses a type the volume does not hold,
+    // so a converted server must be migrated back first.
+    `If the server was converted, first run \`ddev utility migrate-database ${database}\`. ` +
+    `Then run \`ddev config --database=${database}\` and \`ddev snapshot restore ${snapshot}\`.`
   );
 }
 
@@ -841,6 +843,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             `ddev migrate-database ${drift.migrateTarget} failed ` +
             `(DB backed up as snapshot "${snapshotName}")`;
           const diagnosis = await ddevFailureMessage(handle, lead, mig.output);
+          // The fix-loop route stores this row as done, where no failure banner shows; the
+          // warning keeps the restore advice in front of the user.
+          await appendStepWarning(ctx.db, ctx.taskStepId, restore);
           throw new AdvisedStepError(
             [diagnosis, restore, MIGRATION_SKIP].join('\n'),
             diagnosis,
