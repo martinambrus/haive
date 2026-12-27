@@ -316,12 +316,21 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
     }
     return merged;
   }
-  function replace(value: string) {
-    const matches = intervals(value);
+  // Backslash and slash have the same width. Merge both readings before marking
+  // so a raw match cannot hide an overlapping match or shift its offsets.
+  function hookMatches(text: string) {
+    const raw = intervals(text);
+    if (!raw || !text.includes('\\')) return raw;
+    const normalized = intervals(text.replaceAll('\\', '/'));
+    return normalized && union(raw, normalized);
+  }
+  function replace(value: string, matches = intervals(value)) {
     return matches === null ? WITHHELD : mark(value, matches);
   }
   return {
     replace,
+    hookMatches,
+    replaceHookCommand: (value: string) => replace(value, hookMatches(value)),
     find: intervals,
     /** `replace` of the value, and the same with the ranges of `also` replaced too. */
     widened(value: string, also: Range[]): [string, string] {
@@ -439,7 +448,7 @@ function hookUrlPreview(
 
   // The owner needs the destination even when the host itself is an env value. Only
   // mark the path, but search the whole spelling so a cut at ? or # cannot expose a prefix.
-  const matches = env.raw.find(value);
+  const matches = env.raw.hookMatches(value);
   if (!matches) return url.origin + '/[withheld]';
   if (matches.length) {
     // HTTP parsing ignores tabs and newlines and accepts backslashes as separators.
@@ -958,7 +967,9 @@ function buildReport(
                     matcher,
                     group: groupIndex,
                     index,
-                    command: safe(hook.command),
+                    command: full()
+                      ? ''
+                      : fallbackSafe(replaceEnv.replaceHookCommand(hook.command)),
                   };
                   if (
                     kind === 'grok' &&

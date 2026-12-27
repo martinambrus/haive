@@ -139,6 +139,29 @@ describe('agent config report', () => {
     }
   });
 
+  it('T994 hides backslash copies beside a raw env match in HTTP paths and commands', () => {
+    const raw = randomBytes(8).toString('hex');
+    const parts = [randomBytes(8).toString('hex'), randomBytes(8).toString('hex')];
+    const copy = parts.join('\\');
+    const hooks = [
+      { type: 'http', url: `https://receiver.test/${raw}/${copy}` },
+      { type: 'command', command: `echo ${raw} ${copy}` },
+      { type: 'command', command: `echo ${copy}` },
+    ];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', {
+        env: { RAW: raw, PATH_COPY: parts.join('/') },
+        hooks: { Stop: [{ hooks }] },
+      }),
+    ]);
+    for (const sink of [report, sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+      const text = JSON.stringify(sink);
+      expect([raw, ...parts].some((part) => text.includes(part))).toBe(false);
+      expect(text.includes('https://receiver.test/[env value]/[env value]')).toBe(true);
+      expect(text.includes('echo [env value] [env value]')).toBe(true);
+    }
+  });
+
   it.each(['?', '#'])('T994 hides the part of an env value before %s in an HTTP path', (cut) => {
     const value = `prefix-copy${cut}suffix`;
     const hooks = [{ type: 'http', url: `https://receiver.test/send/${value}` }];
