@@ -168,6 +168,16 @@ it.each(['placeholders', 'literal'])(
   },
 );
 
+it('withholds a short literal on the final CRLF line of a continued Composer command', async () => {
+  // Letters only and short, so only the continued command, not a secret-looking value, flags it.
+  const word = randomBytes(8)
+    .toString('hex')
+    .replace(/\d/g, (d) => 'ghijklmnop'[Number(d)]!);
+  streamExit(0, 'composer config http-basic.example.com \\\r\n"user" "' + word + '"\r');
+  const { output } = await ddevExec(handle, 'start', { onLine: () => {} });
+  expect(output).not.toContain(word);
+});
+
 it('withholds a continued Composer value after a buffer cut', () => {
   const tail = createDdevStreamTail(10);
   tail.push('composer config http-basic.example.com \\');

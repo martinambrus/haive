@@ -416,7 +416,9 @@ export function visitCredentials(
   limits: CredentialLineLimits = {},
 ): void {
   if (content.includes('\0')) return;
-  const lines = content.split(/\r?\n/);
+  // A CR that ends the text without a newline still ends its line, or a short value on a
+  // final CRLF line would fail every end-of-command test.
+  const lines = content.split(/\r?\n|\r$/);
   const inAuth = composerAuthLines(limits.composerAuthLines);
   let continuedThrough = -1;
   let composerCredential = false;
