@@ -19,7 +19,29 @@ const owned = (id: string) =>
     notInArray(schema.taskSteps.status, ['pending', 'skipped', 'failed']),
   );
 
-type PassFence = { taskId: string; epoch: number };
+type PassFence = {
+  taskId: string;
+  epoch: number;
+  step?: Pick<
+    StepContext,
+    'taskId' | 'taskStepId' | 'userId' | 'epoch' | 'round' | 'rerunGeneration'
+  >;
+};
+
+// A runtime ensure can be entered from a step or independently. Attach the
+// physical row once it has been resolved, only inside this advance's async scope.
+export function bindStepPass(ctx: StepContext) {
+  const fence = passFence.getStore();
+  if (fence?.taskId === ctx.taskId) {
+    const { taskId, taskStepId, userId, epoch, round, rerunGeneration } = ctx;
+    fence.step = { taskId, taskStepId, userId, epoch, round, rerunGeneration };
+  }
+}
+
+export function currentStepPass(taskId: string) {
+  const fence = passFence.getStore();
+  return fence?.taskId === taskId ? fence.step : undefined;
+}
 
 const passFence = new AsyncLocalStorage<PassFence>();
 

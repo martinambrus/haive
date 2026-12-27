@@ -215,6 +215,7 @@ import {
   assertOwnsStep,
   insertOwnedRun,
   openPendingStep,
+  bindStepPass,
   runFencedPass,
   updateOwnedStep,
   stepWarningAppend,
@@ -4000,6 +4001,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
     return { status: 'superseded', row: current };
   };
   const ctx = buildStepContext(params, row, signal, throwIfCancelled);
+  bindStepPass(ctx);
   let opened = row.status !== 'pending';
 
   try {
