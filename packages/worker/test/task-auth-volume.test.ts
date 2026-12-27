@@ -1284,6 +1284,35 @@ describe('mergeCliMcpIntoTaskVolume', () => {
   // the whole point of the feature. Each case wants a fresh slot.
   beforeEach(() => clearTaskAuthPreparationState('taskmcp-0000'));
 
+  it('T994.42 skips invalid Grok names before adding, marking and coalescing, with one warning per dispatch', async () => {
+    const runner = makeRunner({ preExistingVolumes: [taskVol] });
+    const valid = { name: 'Acme_Tool-2', command: 'node', args: [] };
+    const skipped = ['a.b', 'a b', 'é', '', 'a/b', 'a:b'].map((name) => ({
+      name,
+      command: 'private-command',
+      args: ['private-arg'],
+      env: { KEY: 'private-value' },
+    }));
+    const prepare = (servers: McpServerSpec[]) =>
+      mergeCliMcpIntoTaskVolume('taskmcp-0000', 'grok', 'img:tag', servers, runner);
+    logged.warn.mockClear();
+    expect(await prepare([valid, ...skipped])).toBe(true);
+    const script = runner.runCalls[0]!.cmd[2]!;
+    expect(script).not.toContain('private-');
+    expect(script).toContain("'add' '-s' 'user' 'Acme_Tool-2' 'node'");
+    expect(script).toContain(`printf '%s\\n' 'Acme_Tool-2' > "$next_marker"`);
+    expect(logged.warn).toHaveBeenCalledExactlyOnceWith(
+      { taskId: 'taskmcp-0000', providerName: 'grok', skipped: 6 },
+      expect.any(String),
+    );
+    expect(await prepare([valid, skipped[0]!])).toBe(true);
+    expect(await prepare([valid])).toBe(true);
+    expect(runner.runCalls).toHaveLength(1);
+    expect(logged.warn).toHaveBeenCalledTimes(2);
+    expect(logged.warn.mock.calls[1]![0]).toMatchObject({ skipped: 1 });
+    expect(JSON.stringify(logged.warn.mock.calls)).not.toContain('private-');
+  });
+
   it('repairs ownership as root but runs the CLI as the sandbox user', async () => {
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
     await mergeCliMcpIntoTaskVolume('taskmcp-0000', 'grok', 'img:tag', [RAG], runner);
@@ -1541,6 +1570,12 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
     diagnostics = { failedNames: [] };
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it('T994.42 removes a leading-dash name from the previous Grok marker as a positional argument', async () => {
+    writeFileSync(marker(), '-Tool\n');
+    expect(await merge(shellRunner())).toBe(true);
+    expect(logged('grok.log')).toContain('mcp remove -- -Tool');
+  });
 
   it.each([true, false])(
     'T994.59 a failed marker rename preserves the last complete set (empty=%s)',

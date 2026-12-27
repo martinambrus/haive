@@ -55,7 +55,12 @@ import {
   type DockerVolumeMount,
 } from './docker-runner.js';
 import { expandTildeToSandbox } from './cli-auth-volume.js';
-import { buildMcpAddArgv, managedMcpServerNames, type McpServerSpec } from './mcp-config.js';
+import {
+  acceptsMcpServerName,
+  buildMcpAddArgv,
+  managedMcpServerNames,
+  type McpServerSpec,
+} from './mcp-config.js';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
 import { forgetGeminiSettings } from './gemini-settings.js';
 import { ensureSandboxCoreImage } from './sandbox-core-image.js';
@@ -2023,11 +2028,17 @@ export async function mergeCliMcpIntoTaskVolume(
   taskId: string,
   providerName: CliProviderName,
   image: string | null,
-  servers: McpServerSpec[],
+  requested: McpServerSpec[],
   runner: DockerRunner = defaultDockerRunner,
   diagnostics?: CliMcpMergeDiagnostics,
   maxMarkerBytes: number = MCP_MARKER_READ_LIMIT,
 ): Promise<boolean> {
+  // Warn once per dispatch even when another caller already applied the usable servers.
+  const servers = requested.filter((server) => acceptsMcpServerName(providerName, server.name));
+  const skipped = requested.length - servers.length;
+  if (skipped > 0) {
+    log.warn({ taskId, providerName, skipped }, 'skipped MCP servers with unsupported names');
+  }
   // The surface is the same for siblings of one fan-out. Include it in the key
   // so only byte-equivalent preparations coalesce or skip; a genuinely different
   // surface still runs its own reconciliation.
@@ -2126,7 +2137,9 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     '  else',
     '    while IFS= read -r name || [ -n "$name" ]; do',
     '      [ -n "$name" ] || continue',
-    `      ${runCli} mcp remove "$name" </dev/null >/dev/null 2>&1 || true`,
+    // A name added after the option separator also needs it on removal.
+    '      case "$name" in -*) set -- -- "$name" ;; *) set -- "$name" ;; esac',
+    `      ${runCli} mcp remove "$@" </dev/null >/dev/null 2>&1 || true`,
     '    done < "$previous"',
     '  fi',
     '  rm -f -- "$previous" || exit 2',

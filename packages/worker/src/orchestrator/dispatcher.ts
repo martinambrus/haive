@@ -1097,7 +1097,7 @@ function buildCliSidePlan(
       {
         noBuiltInTools: builtInToolsDisabled(req.invokeOpts, adapter),
         noRepo: req.hasRepo === false,
-        stdioOnly: provider.name === 'codex' || provider.name === 'grok',
+        providerName: provider.name,
         // Same predicate as the boundary above, so the prompt cannot claim a user's own `git`
         // server is shadowed by one the worktree gate stops us from wiring.
         hasWorktree: req.worktreeGitBoundary === true,

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import * as fsSafe from '@haive/shared/fs-safe';
+import { buildMcpConfigForCli } from './mcp-config.js';
 import { WORKER_REPO_STORAGE_ROOT } from '../repo/worktree-git-boundary.js';
 import {
   MCP_SURFACE_MARKER,
@@ -76,6 +77,22 @@ describe('resolveMcpSurface', () => {
     expect(surface.ddevControl.token).not.toBe('');
     expect(surface.rag.enabled).toBe(true);
     expect(Object.keys(surface.userServers)).toEqual(['acme-tickets']);
+  });
+
+  it('T994.42 keeps free onboarding keys for Claude while Grok renders only accepted names', async () => {
+    const db = dbFor(null);
+    const names = ['Acme_Tool-2', 'a.b', 'a b', 'é', ''];
+    const mcpServers = Object.fromEntries(names.map((name) => [name, { command: 'node' }]));
+    vi.spyOn(db.query.taskSteps, 'findFirst').mockResolvedValue({
+      output: { tooling: { mcpSettingsJson: JSON.stringify({ mcpServers }) } },
+    } as never);
+    const surface = await resolveMcpSurface(db, 'task-1', false);
+    const config = (cli: 'claude-code' | 'grok') =>
+      buildMcpConfigForCli(cli, [], undefined, surface.userServers)!.content;
+    expect(config('grok')).toBe(
+      buildMcpConfigForCli('grok', [{ name: 'Acme_Tool-2', command: 'node', args: [] }])!.content,
+    );
+    expect(JSON.parse(config('claude-code'))).toEqual({ mcpServers });
   });
 
   it('drops every runtime server AND the user servers under rag-only, keeping rag', async () => {
