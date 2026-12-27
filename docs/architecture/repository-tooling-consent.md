@@ -104,6 +104,11 @@ These limits are injectable. Seven adversarial shapes at these limits measured b
 per parse on Node 26.5.0 (100 samples each; see `ECC-P0b/pr3b-fix1/dotenv-measurements.json`).
 The parser's literal key capture (`[\w.-]+` in dotenv 17.1.0's `LINE`) cannot escape or expand
 a key: keyless and shadowed candidates skip decoding, dotenv validation and parsing entirely.
+Whether a candidate is present at all (so the review offers an approval and the worker records an
+event) is decided by a name-only copy of that `LINE` pattern (`hasRestorableGeminiTooling`), run
+after the byte, line and whitespace bounds and before any grant: it keeps key names and drops
+values, so a key that appears only in a comment counts as absent. Re-check that copy on a dotenv
+bump.
 Every candidate's bytes still bind the fingerprint and remain subject to capture file-size and
 aggregate bounds. The selected key-bearing candidate is parsed at most once per capture, reused
 by form, hook preview, reveal and replay, with a combined 512-entry bound. Worker launches
