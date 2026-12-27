@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import type { Database } from '@haive/database';
-import { configService, CONFIG_KEYS } from '@haive/shared';
+import { configService, CONFIG_KEYS, RTK_SETTINGS_FILES } from '@haive/shared';
 import { isPathContainmentError, lstatNoFollow, readdirNoFollow } from '@haive/shared/fs-safe';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { TOOLING_LIMITS, type ToolingLimits } from '@haive/shared/project-tooling';
@@ -15,6 +15,11 @@ import {
   type ProjectSettingsRefusal,
 } from './project-settings.js';
 
+/** Claude's project settings file, named once by the RTK template table. */
+const CLAUDE_SETTINGS_REL = RTK_SETTINGS_FILES.find(
+  (file) => file.templateId === 'rtk.claude-settings',
+)!.diskPath;
+
 const SOURCES = [
   '.grok/config.toml',
   '.grok/lsp.json',
@@ -22,7 +27,7 @@ const SOURCES = [
   '.cursor/mcp.json',
   '.cursor/hooks.json',
   '.codex/hooks.json',
-  '.claude/settings.json',
+  CLAUDE_SETTINGS_REL,
   '.claude/settings.local.json',
 ];
 
