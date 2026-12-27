@@ -50,6 +50,17 @@ describe('withWorktreeGitBoundary', () => {
     expect(withWorktreeGitBoundary(stored, true)).toBe(stored);
   });
 
+  it('updates a stored worktree boundary in place and preserves quoted copies', () => {
+    const old = WORKTREE_GIT_BOUNDARY_PROMPT.replace(
+      'read-only zero-byte file or a read-only pointer to an empty directory',
+      'zero-byte, read-only file',
+    );
+    const stored = [DDEV_GENERATED_BOUNDARY_PROMPT, old, 'Review this quotation', old];
+    expect(withWorktreeGitBoundary(stored.join('\n\n'), true)).toBe(
+      stored.with(1, WORKTREE_GIT_BOUNDARY_PROMPT).join('\n\n'),
+    );
+  });
+
   it('still adds the block when its marker is quoted in the body', () => {
     const body = [
       'Review this change:',

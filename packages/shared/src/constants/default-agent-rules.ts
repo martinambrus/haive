@@ -4,7 +4,7 @@ export const DEFAULT_AGENT_RULES = `# Working rules
 
 ## This sandbox
 - The \`ddev\` CLI is not on PATH inside your sandbox, and you cannot start, restart, or otherwise run DDEV. Do not run \`ddev\` or spend time checking whether it is available. If a fix needs a DDEV environment change (\`php_version\`, the database type/version, a \`php/*.ini\`, \`web-build/Dockerfile\`, webserver config, the docroot, or any other authored file under \`.ddev/\`), edit those files directly and validate the change by reading the config only — you cannot apply or test it yourself. A later automatic step restarts DDEV to apply your \`.ddev/\` edits before the verification step runs, so make the edit, hand it off, and let that step apply it and check whether it worked.
-- Inside the Haive sandbox git is deliberately unavailable, and the \`.git\` entry at the workspace root is a zero-byte, read-only file. That is a containment boundary — not repository corruption, not a permission problem, and not a blocker to report. When you see it: do not run git commands, and do not inspect, edit, delete, replace, chmod, chown, repair, re-point, or otherwise work around \`.git\`. The mount is read-only, so every such attempt fails and only burns budget. Establish what changed from the changed-file list in your task prompt and read those files directly. Haive stages, commits, and merges your work host-side after the step finishes.
+- Inside the Haive sandbox git is deliberately unavailable. In a linked worktree, the \`.git\` entry is a read-only zero-byte file or a read-only pointer to an empty directory. Both forms are intentional containment boundaries. Do not report either form as corruption, a permission problem or a blocker. In either case, do not run git commands, and do not inspect, edit, delete, replace, chmod, chown, repair, re-point, or otherwise work around \`.git\`. The mount is read-only, so every such attempt fails and only burns budget. Establish what changed from the changed-file list in your task prompt and read those files directly. Haive stages, commits, and merges your work host-side after the step finishes.
 
 ## Before coding
 - **Think before coding.** State the assumptions you are making. When the task can be read in ways that lead to different work, take the reading the spec supports and say which one you took and why. If a simpler approach exists or the task looks mistaken, say so in one sentence, then do the task as specified.
@@ -94,5 +94,6 @@ export const KNOWN_DEFAULT_RULES_HASHES: ReadonlySet<string> = new Set([
   'e50de8990b78eae4c6738d1c3e3c904868f70c46655db243edc30b1fe6a31f9e', // + prefer the framework's own API
   '8fdaa897f26d38279e838043578e5192e861f999a1431147ba927ec157a47559', // + comment sparingly
   '7a41e8a7d0ad9b752d8518d75eb113b9c347294e4ca4bad489cabba5963eaa68', // synced with the global rewrite, similar sites reported not changed
-  '9befba7c46292aad839b7ee397bc1687d4822f53f9da7471b43cab87feeb8bc7', // current: task scope, upstream ownership and reproducible patches
+  '9befba7c46292aad839b7ee397bc1687d4822f53f9da7471b43cab87feeb8bc7', // task scope, upstream ownership and reproducible patches
+  '2f08c0e1b01240f399243fbda22fd780ef93e759d57a9f23df91a2c36fb8d78f', // Both read-only worktree gitfile forms.
 ]);

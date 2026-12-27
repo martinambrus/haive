@@ -34,12 +34,20 @@ export const DDEV_GENERATED_BOUNDARY_PROMPT = [
 /** Whether `marker` opens one of the `<haive_*>` blocks Haive prepended: they run from the first
  * character, each ending at a closing tag on its own line. A marker quoted later is just text. */
 export function hasLeadingHaiveBlock(prompt: string, marker: string): boolean {
+  return leadingHaiveBlockRange(prompt, marker) !== null;
+}
+
+/** Stored prompts can need a new boundary in place without rewriting a quotation in the body. */
+export function leadingHaiveBlockRange(
+  prompt: string,
+  marker: string,
+): { start: number; end: number } | null {
   const openTag = /<haive_\w+>/y;
   let at = 0;
   for (;;) {
     openTag.lastIndex = at;
     const open = openTag.exec(prompt)?.[0];
-    if (open === undefined) return false;
+    if (open === undefined) return null;
     const close = `\n</${open.slice(1)}`;
     let end = prompt.indexOf(close, at + open.length);
     // A close counts only at a line end: a prompt stored before names were filtered has one mid-line.
@@ -50,8 +58,8 @@ export function hasLeadingHaiveBlock(prompt: string, marker: string): boolean {
     ) {
       end = prompt.indexOf(close, end + 1);
     }
-    if (end === -1) return false;
-    if (open === marker) return true;
+    if (end === -1) return null;
+    if (open === marker) return { start: at, end: end + close.length };
     at = end + close.length;
     while (prompt[at] === '\n') at += 1;
   }

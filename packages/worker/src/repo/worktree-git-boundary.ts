@@ -1,7 +1,7 @@
 import { posix } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
-import { hasLeadingHaiveBlock } from './ddev-generated-boundary.js';
+import { leadingHaiveBlockRange } from './ddev-generated-boundary.js';
 import { loadRepositoryRoot, resolveTaskWorktree } from './task-worktree.js';
 import { worktreeDirName, WORKTREE_SUBDIR } from './worktree-paths.js';
 
@@ -23,13 +23,13 @@ export async function taskHasRepository(db: Database, taskId: string): Promise<b
   return task?.repositoryId != null;
 }
 
-/** Prompt contract paired with the read-only empty-file mask over a linked
+/** Prompt contract paired with the read-only mask over a linked
  * worktree's `.git` gitfile. It explains the boundary before a model can mistake
  * the intentional sentinel for repository corruption and try to repair it. */
 export const WORKTREE_GIT_BOUNDARY_PROMPT = [
   WORKTREE_GIT_BOUNDARY_MARKER,
   'Git/worktree separation boundary:',
-  'The `.git` entry at the workspace root is intentionally presented as a zero-byte, read-only file.',
+  'The `.git` entry at the workspace root is a read-only zero-byte file or a read-only pointer to an empty directory.',
   'This is a Haive containment boundary, not repository corruption or a workspace permission problem.',
   'Do not inspect, edit, delete, replace, chmod, chown, repair, or work around `.git`, and do not run git commands.',
   'Edit only the normal working-tree files needed for this task. Haive keeps the real git metadata outside the sandbox and will stage, commit, and merge your changes host-side.',
@@ -39,7 +39,10 @@ export const WORKTREE_GIT_BOUNDARY_PROMPT = [
 /** Prepend the contract once. The marker makes this safe when nested prompt
  * builders or retry paths apply the same boundary more than once. */
 export function withWorktreeGitBoundary(prompt: string, enabled: boolean): string {
-  if (!enabled || hasLeadingHaiveBlock(prompt, WORKTREE_GIT_BOUNDARY_MARKER)) return prompt;
+  if (!enabled) return prompt;
+  const stored = leadingHaiveBlockRange(prompt, WORKTREE_GIT_BOUNDARY_MARKER);
+  if (stored)
+    return prompt.slice(0, stored.start) + WORKTREE_GIT_BOUNDARY_PROMPT + prompt.slice(stored.end);
   return `${WORKTREE_GIT_BOUNDARY_PROMPT}\n\n${prompt}`;
 }
 
@@ -53,7 +56,7 @@ interface InvocationRepoTarget {
 
 /** The single predicate shared by prompt construction and mount resolution.
  * True means the invocation receives a linked worktree at the mount root and
- * therefore also receives the zero-byte `.git` mask. */
+ * therefore also receives the read-only `.git` mask. */
 export function invocationUsesWorktreeGitBoundary(target: InvocationRepoTarget): boolean {
   const storagePath = target.storagePath ?? target.localPath;
   // Host-path repositories are mounted read-only at their repository root; no
