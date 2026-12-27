@@ -516,9 +516,10 @@ When an access or mount change replaces a runner whose configuration omits the d
 the worker checks the lifecycle lock and verifies that no database is reachable. If a
 rename is owed, it checks the event ID and records the first volume name in
 `detachedVolume` before detaching it. The log and task banner identify that volume.
-Only a runner mounting it remains protected by this obligation, including after an
-interrupted removal. An empty replacement can finish its access change, be reaped or
-be replaced again without retaining another volume. The backup remains owed.
+A runner mounting that volume stays protected even after an interrupted removal.
+On a different volume, a zero table count permits removal. An unknown count protects
+the replacement unless the merged configuration explicitly omits the database.
+A positive count always protects the replacement. The backup remains owed.
 
 Cold boot checks the current container by ID, including on a name conflict. If a restore
 is owed, a stopped runner cannot prove its database empty. Haive keeps it and points to

@@ -1488,34 +1488,47 @@ it('holds the real lifecycle flock through authorization and dispatch, refusing 
   }
 });
 
-it('reaps only the replacement while the named volume still holds unrestored work', async () => {
-  const { RuntimeRunnerReaper } = await import('./runtime-runner-reaper.js');
-  const { getDb } = await import('../db.js');
-  h.detachedVolume = 'first';
-  h.owed = renameDump;
-  h.task = { status: 'failed' };
-  const docker = h.exec.getMockImplementation()!;
-  h.exec.mockImplementation(async (bin: string, args: string[]) =>
-    args.at(-2)?.includes('/var/lib/docker')
-      ? { stdout: args.at(-1), stderr: '' }
-      : docker(bin, args),
-  );
-  const reaper = new RuntimeRunnerReaper({ db: getDb() });
-  vi.spyOn(configService, 'getNumber').mockResolvedValue(1);
-  vi.spyOn(reaper, 'listRunnerContainers').mockResolvedValue(
-    ['first', 'replacement'].map((id) => ({
-      id,
-      taskId: task,
-      install: installId(),
-      running: true,
-      ddev: true,
-      startedAtMs: Date.now() - 120_000,
-    })),
-  );
-  const reap = vi
-    .spyOn(reaper as unknown as { reap(id: string): Promise<void> }, 'reap')
-    .mockResolvedValue(undefined);
-  expect(await reaper.sweep()).toEqual({ scanned: 2, reaped: 1 });
-  expect(reap).toHaveBeenCalledExactlyOnceWith('replacement');
-  expect(h.owed).toBe(renameDump);
-});
+it.each(['0', '3', null])(
+  'checks a re-enabled replacement before reaping or removing it (tables %s)',
+  async (tables) => {
+    counting(tables);
+    const { RuntimeRunnerReaper } = await import('./runtime-runner-reaper.js');
+    const { getDb } = await import('../db.js');
+    h.detachedVolume = 'first';
+    h.owed = renameDump;
+    h.task = { status: 'failed' };
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) =>
+      args.at(-2)?.includes('/var/lib/docker')
+        ? { stdout: args.at(-1), stderr: '' }
+        : docker(bin, args),
+    );
+    const reaper = new RuntimeRunnerReaper({ db: getDb() });
+    vi.spyOn(configService, 'getNumber').mockResolvedValue(1);
+    vi.spyOn(reaper, 'listRunnerContainers').mockResolvedValue(
+      ['first', 'replacement'].map((id) => ({
+        id,
+        taskId: task,
+        install: installId(),
+        running: true,
+        ddev: true,
+        startedAtMs: Date.now() - 120_000,
+      })),
+    );
+    const reap = vi
+      .spyOn(reaper as unknown as { reap(id: string): Promise<void> }, 'reap')
+      .mockResolvedValue(undefined);
+    const result = await reaper.sweep();
+    if (tables === '0') {
+      expect(result).toEqual({ scanned: 2, reaped: 1 });
+      expect(reap).toHaveBeenCalledExactlyOnceWith('replacement');
+    } else {
+      expect.soft(result).toEqual({ scanned: 2, reaped: 0 });
+      expect.soft(reap).not.toHaveBeenCalled();
+      expect.soft(await ddevHoldsUnrestoredWork('replacement', task)).toBe(true);
+      await ensureDdevStarted(task, subpath);
+      expect(h.exec.mock.calls.filter(([, args]) => args[0] === 'rm')).toEqual([]);
+    }
+    expect(h.owed).toBe(renameDump);
+  },
+);

@@ -3860,7 +3860,7 @@ export async function ddevHoldsUnrestoredWork(
   if (!pending || (await taskHasEnded(taskId, db))) return false;
   if (pending.detachedVolume && isRenameBackup(taskId, pending.snapshot)) {
     const id = typeof runner === 'string' ? runner : await taskRunnerId(runner);
-    return (await ddevDataVolume(id)) === pending.detachedVolume;
+    if ((await ddevDataVolume(id)) === pending.detachedVolume) return true;
   }
   let handle: DdevRunnerHandle;
   if (typeof runner === 'string') {
@@ -3890,7 +3890,13 @@ export async function ddevHoldsUnrestoredWork(
   } else handle = runner;
   // Counts describe the new project only. The old project's volume still
   // lives inside the same runner, even when the new database has no tables.
-  if (isRenameBackup(taskId, pending.snapshot)) return true;
+  if (isRenameBackup(taskId, pending.snapshot)) {
+    if (!pending.detachedVolume) return true;
+    // The replacement may have enabled db again. Never infer that its tables
+    // came from the rename, or settle the original debt when db is omitted.
+    const tables = await countDdevTablesUnknownEngine(handle);
+    return tables === null ? !(await explicitlyOmitsDatabase(handle)) : tables !== 0;
+  }
   if (pending.started) {
     // A teardown by ID may be looking at a different checkout. Only a
     // recovery check in the task's workspace may infer completion.
