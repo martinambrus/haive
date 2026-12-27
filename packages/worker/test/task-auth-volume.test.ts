@@ -924,6 +924,34 @@ describe('userAuthVolumeExists', () => {
 });
 
 describe('seedRtkInTaskVolume', () => {
+  it.each([
+    [
+      'removal',
+      RTK_HELPER_INIT_FAILED_EXIT,
+      'rtk removal failed — retrying at the next invocation',
+    ],
+    [
+      'init',
+      RTK_HELPER_INIT_FAILED_EXIT,
+      'rtk init failed — this CLI runs without rtk for the rest of the task',
+    ],
+    ['helper', 125, 'rtk seed helper exited non-zero'],
+  ] as const)('logs only the exit code for an RTK %s failure', async (phase, exitCode, message) => {
+    const runner = makeRunner({
+      runHandler: ({ cmd }) => ({
+        exitCode: cmd[2]?.includes('rtk hook codex --help') ? 2 : exitCode,
+        stdout: '',
+        stderr: randomBytes(16).toString('hex'),
+        durationMs: 1,
+        timedOut: false,
+      }),
+    });
+    logged.warn.mockClear();
+    const image = phase === 'removal' ? 'haive-sandbox:rtk-removal-warning' : null;
+    await seedRtkInTaskVolume(`task-rtk-warn-${phase}`, 'codex', image, runner);
+    expect(logged.warn).toHaveBeenCalledExactlyOnceWith({ exitCode }, message);
+  });
+
   it('emits the missing-binary exit code in the helper script', async () => {
     const runner = makeRunner({
       runHandler: () => ({

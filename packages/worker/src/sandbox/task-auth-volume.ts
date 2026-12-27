@@ -1744,15 +1744,12 @@ async function seedRtkInTaskVolumeUnlocked(
   if (result.exitCode === RTK_HELPER_INIT_FAILED_EXIT && !supported) {
     // Unlike a failed seed, a failed removal can leave a hook that blocks the CLI, so it is
     // not recorded and the next invocation tries again.
-    log.warn(
-      { taskId, providerName, image, stderr: result.stderr.slice(-500) },
-      'rtk removal failed — retrying at the next invocation',
-    );
+    log.warn({ exitCode: result.exitCode }, 'rtk removal failed — retrying at the next invocation');
     return false;
   }
   if (result.exitCode === RTK_HELPER_INIT_FAILED_EXIT) {
     log.warn(
-      { taskId, providerName, args: initArgs, stderr: result.stderr.slice(-500) },
+      { exitCode: result.exitCode },
       'rtk init failed — this CLI runs without rtk for the rest of the task',
     );
     // A rejected flag combination or a broken rtk will not repair itself mid-task, so record
@@ -1760,10 +1757,7 @@ async function seedRtkInTaskVolumeUnlocked(
     return answered;
   }
   if (result.exitCode !== 0) {
-    log.warn(
-      { taskId, providerName, exitCode: result.exitCode, stderr: result.stderr.slice(-500) },
-      'rtk seed helper exited non-zero',
-    );
+    log.warn({ exitCode: result.exitCode }, 'rtk seed helper exited non-zero');
     return false;
   }
   if (!supported) {
