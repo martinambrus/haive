@@ -6,7 +6,7 @@ import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { randomUUID } from 'node:crypto';
 import { safeProcessor } from './safe-processor.js';
 import { Queue, Worker, type Job } from 'bullmq';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import {
   ACCESS_FAILURE_REASON_MAX,
@@ -421,13 +421,29 @@ function restoreFailure(error: unknown): RuntimeEnsureResult {
   );
 }
 
+// A job queued before obligation ids travelled names only its receipt, which
+// can be a retry. Read the obligation from it so the task finds the refusal.
+async function obligationOf(taskId: string, restore: RuntimeEnsurePayload['restore']) {
+  if (restore?.obligationId || !restore?.eventId) return restore?.obligationId ?? restore?.eventId;
+  try {
+    const receipt = await getDb().query.taskEvents.findFirst({
+      where: and(eq(schema.taskEvents.id, restore.eventId), eq(schema.taskEvents.taskId, taskId)),
+      columns: { payload: true },
+    });
+    const id = (receipt?.payload as { obligationId?: unknown } | null | undefined)?.obligationId;
+    return typeof id === 'string' && id ? id : restore.eventId;
+  } catch {
+    return restore.eventId;
+  }
+}
+
 async function resolveAndRecord(payload: RuntimeEnsurePayload) {
   const result = await resolveForTask(payload).catch(restoreFailure);
   const { taskId, restore } = payload;
   const refusal = result.restoreRefusal;
   const ids = {
     restoreEventId: restore?.eventId,
-    obligationId: restore?.obligationId ?? restore?.eventId,
+    obligationId: await obligationOf(taskId, restore),
   };
   // The HTTP waiter can expire long before a snapshot finishes. Persist only
   // structural results, never a runner message or the contents of an exception.

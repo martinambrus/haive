@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   error: vi.fn(),
   info: vi.fn(),
   task: vi.fn(),
+  receipt: vi.fn(),
   ensure: vi.fn(),
   repoStatus: { value: 'ready' },
   repoFail: { value: undefined as Error | undefined },
@@ -37,6 +38,7 @@ vi.mock('../db.js', () => ({
     insert: () => ({ values: h.writeEvent }),
     query: {
       tasks: { findFirst: h.task },
+      taskEvents: { findFirst: h.receipt },
       repositories: {
         findFirst: async () => {
           if (h.repoFail.value) throw h.repoFail.value;
@@ -478,6 +480,29 @@ describe('resolve-restore task events', () => {
     expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
       ...event,
       payload: { ...event.payload, reason: 'snapshot_failed', retryable: true },
+    });
+  });
+
+  // A job queued before obligation ids travelled names only its receipt.
+  it('records an older job under the obligation its receipt names', async () => {
+    h.resolve.mockResolvedValueOnce('keep_live');
+    h.receipt.mockResolvedValueOnce({ payload: { snapshot: 'saved', obligationId: 'original' } });
+    const { obligationId: _omitted, ...legacy } = restore;
+    await runner()({ ...job, data: { ...payload, restore: legacy } });
+    expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+      ...event,
+      payload: { ...event.payload, outcome: 'keep_live' },
+    });
+  });
+
+  it('falls back to the receipt id when an older job’s receipt cannot be read', async () => {
+    h.resolve.mockResolvedValueOnce('keep_live');
+    h.receipt.mockRejectedValueOnce(new Error('private database details'));
+    const { obligationId: _omitted, ...legacy } = restore;
+    await runner()({ ...job, data: { ...payload, restore: legacy } });
+    expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+      ...event,
+      payload: { ...event.payload, obligationId: 'attempt', outcome: 'keep_live' },
     });
   });
 
