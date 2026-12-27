@@ -1392,6 +1392,54 @@ describe.skipIf(!url)(
       };
     }
 
+    it.each(['keep_live', 'restore'])(
+      'serializes competing Keep and Restore when %s wins',
+      async (winner) => {
+        const { taskId, choice: initial } = await renameDebt();
+        h.thrown = undefined;
+        const snapshot = 'haive-import-' + taskId;
+        await db
+          .update(schema.taskEvents)
+          .set({ payload: { snapshot, restored: false } })
+          .where(eq(schema.taskEvents.id, initial.eventId));
+        expect(await (await app.request('/tasks/' + taskId)).json()).toMatchObject({
+          pendingRestore: { canKeepLive: true },
+        });
+        const { keepLiveDatabase, startDatabaseRestore, pendingDatabaseRestore, durabilityKey } =
+          await import(restoreModule);
+        const key = taskId + '-live-' + randomUUID();
+        const keep = async (conn: Database) =>
+          keepLiveDatabase(conn, { ...initial, action: 'keep_live' }, 'runner', 4, key);
+        const restore = (conn: Database) =>
+          startDatabaseRestore(conn, taskId, snapshot, false, undefined, {
+            eventId: initial.eventId,
+            choice: { ...initial, action: 'restore' },
+          });
+        const [first, second] =
+          winner === 'keep_live' ? ([keep, restore] as const) : ([restore, keep] as const);
+        await expect(
+          besidePeer(
+            () => second(db),
+            (tx) => first(tx as unknown as Database),
+          ),
+        ).rejects.toMatchObject({ code: 'stale_restore' });
+        if (winner === 'keep_live') {
+          await keep(db);
+          expect(await pendingDatabaseRestore(db, taskId)).toBeUndefined();
+          expect(await durabilityKey(db, taskId)).toBe(key);
+        } else {
+          expect(await pendingDatabaseRestore(db, taskId)).toMatchObject({
+            snapshot,
+            started: true,
+          });
+          expect(await durabilityKey(db, taskId)).toBe(taskId);
+        }
+        expect(await eventTypes(taskId)).toHaveLength(2);
+        expect(h.jobs).toEqual([]);
+      },
+      TEST_TIMEOUT,
+    );
+
     it('rename debt hides both Skip surfaces and refuses a direct POST before resets', async () => {
       h.thrown = undefined;
       const { taskId, step, choice, snapshot, skip } = await renameDebt();
@@ -1527,7 +1575,7 @@ describe.skipIf(!url)(
         .where(eq(schema.taskEvents.taskId, taskId));
       const response = await app.request('/tasks/' + taskId);
       expect(await response.json()).toMatchObject({
-        pendingRestore: { snapshot: null, probeOnly: true },
+        pendingRestore: { snapshot: null, probeOnly: true, canKeepLive: false },
       });
     });
     it('refuses a stale reconcile round even after settlement', async () => {

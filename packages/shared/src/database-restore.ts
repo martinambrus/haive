@@ -59,6 +59,7 @@ export function decodeRestore(
     !payload ||
     payload.restored ||
     payload.outcome === 'discard_rename' ||
+    payload.outcome === 'keep_live' ||
     payload.probe === 'miss'
   )
     return undefined;

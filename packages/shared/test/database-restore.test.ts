@@ -24,12 +24,14 @@ it('keeps the event identity and legacy unnamed and started states', () => {
   expect(isRenameBackup('task', 'haive-pre-rename-task-backup')).toBe(true);
   expect(isRenameBackup('task', 'haive-pre-rename-other-backup')).toBe(false);
 });
-it.each([{ probe: 'miss' }, { restored: true }, { restored: false, outcome: 'discard_rename' }])(
-  'treats %j as settled',
-  (payload) => {
-    expect(decodeRestore({ id: 'event', payload })).toBeUndefined();
-  },
-);
+it.each([
+  { probe: 'miss' },
+  { restored: true },
+  { restored: false, outcome: 'discard_rename' },
+  { restored: false, outcome: 'keep_live', snapshot: 'old' },
+])('treats %j as settled', (payload) => {
+  expect(decodeRestore({ id: 'event', payload })).toBeUndefined();
+});
 
 it('keeps the obligation id independent of the current attempt', () => {
   expect(

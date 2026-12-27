@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { setTaskSettlementTimeout } from '@haive/shared';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { schema, type Database, type DbTx } from '@haive/database';
 import {
   RESTORE_EVENT,
+  canKeepLive,
   decodeRestore,
   discardOnly,
   isRenameBackup,
@@ -40,7 +41,8 @@ type Receipt = {
   detachedVolume?: string;
   renameTables?: number | null;
   probe?: 'started' | 'miss';
-  outcome?: 'discard_rename';
+  outcome?: 'discard_rename' | 'keep_live';
+  durabilityKey?: string;
   observed?: Observation;
 };
 
@@ -99,24 +101,82 @@ async function lockedRestore(
   return latestRestoreEvent(tx, taskId);
 }
 
-export async function readRestoreChoice(db: Database, choice: RestoreChoice) {
+export function readRestoreChoice(db: Database, choice: RestoreChoice) {
+  return db.transaction((tx) => checkedChoice(tx, choice));
+}
+
+async function checkedChoice(tx: DbTx, choice: RestoreChoice) {
+  const latest = await lockedRestore(tx, choice.taskId, choice);
+  if (
+    latest?.payload?.priorEventId === choice.eventId &&
+    latest.payload.userId === choice.userId &&
+    (latest.payload.outcome === choice.action ||
+      (choice.action === 'restore' && latest.payload.outcome === 'cleared'))
+  )
+    return { duplicate: true as const, cleared: latest.payload.outcome === 'cleared' };
+  const pending = decodeRestore(latest);
+  if (
+    !pending ||
+    pending.eventId !== choice.eventId ||
+    (choice.action === 'keep_live' && !canKeepLive(choice.taskId, pending)) ||
+    (choice.action === 'discard_rename' && !isRenameBackup(choice.taskId, pending.snapshot))
+  )
+    throw new RestoreChanged();
+  return { duplicate: false as const, pending };
+}
+
+// Each Keep starts a fresh set of task-local snapshot names. Only the decision
+// publishes that set, so a failed or superseded Keep cannot change cold recovery.
+// Subsequent restore attempts do not supersede the latest committed Keep.
+export async function durabilityKey(db: Database, taskId: string): Promise<string> {
+  const kept = await db.query.taskEvents.findFirst({
+    where: and(
+      eq(schema.taskEvents.taskId, taskId),
+      eq(schema.taskEvents.eventType, RESTORE_EVENT),
+      sql`${schema.taskEvents.payload}->>'outcome' = 'keep_live'`,
+    ),
+    orderBy: [desc(schema.taskEvents.createdAt), desc(schema.taskEvents.id)],
+    columns: { payload: true },
+  });
+  if (!kept) return taskId;
+  return checkedDurabilityKey(taskId, kept.payload?.durabilityKey);
+}
+
+function checkedDurabilityKey(taskId: string, key: unknown) {
+  const prefix = taskId + '-live-';
+  if (
+    typeof key !== 'string' ||
+    !key.startsWith(prefix) ||
+    !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(key.slice(prefix.length))
+  )
+    throw new Error('Invalid live database snapshot identity');
+  return key;
+}
+
+export function keepLiveDatabase(
+  db: Database,
+  choice: RestoreChoice,
+  runnerId: string,
+  tables: number,
+  key: string,
+) {
+  if (choice.action !== 'keep_live' || !Number.isSafeInteger(tables) || tables <= 0)
+    throw new RestoreChanged();
   return db.transaction(async (tx) => {
-    const latest = await lockedRestore(tx, choice.taskId, choice);
-    if (
-      latest?.payload?.priorEventId === choice.eventId &&
-      latest.payload.userId === choice.userId &&
-      (latest.payload.outcome === choice.action ||
-        (choice.action === 'restore' && latest.payload.outcome === 'cleared'))
-    )
-      return { duplicate: true as const, cleared: latest.payload.outcome === 'cleared' };
-    const pending = decodeRestore(latest);
-    if (
-      !pending ||
-      pending.eventId !== choice.eventId ||
-      (choice.action === 'discard_rename' && !isRenameBackup(choice.taskId, pending.snapshot))
-    )
-      throw new RestoreChanged();
-    return { duplicate: false as const, pending };
+    const decision = await checkedChoice(tx, choice);
+    if (decision.duplicate) return;
+    await append(
+      tx,
+      choice.taskId,
+      {
+        snapshot: decision.pending.snapshot,
+        restored: false,
+        outcome: 'keep_live',
+        observed: { state: 'running', runnerId, tables, omitted: false },
+        durabilityKey: checkedDurabilityKey(choice.taskId, key),
+      },
+      { eventId: choice.eventId, choice },
+    );
   });
 }
 
