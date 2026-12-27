@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormSchema } from '@haive/shared';
 import {
   toolingDisplayJson,
+  toolingInlineCode,
   decisionFamilySchema,
   type DecisionFamily as Family,
 } from '@haive/shared/tooling-context';
@@ -161,6 +162,8 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
   async function decide(action: 'approve' | 'revoke', p: Preview, r: Review | null) {
     const name = familyNames[p.family];
     const location = p.cwdRel === '.' ? 'the repository root' : toolingDisplayJson(p.cwdRel);
+    // The notice is Markdown: a directory such as __pkg__ must not turn into bold text.
+    const shownLocation = p.cwdRel === '.' ? location : toolingInlineCode(location);
     if (
       action === 'revoke' &&
       !window.confirm(
@@ -192,8 +195,8 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
       if (r && request.current === r.request) close();
       setSuccess(
         action === 'approve'
-          ? `${name} tooling approved for ${location}.`
-          : `${name} tooling approval for ${location} revoked.`,
+          ? `${name} tooling approved for ${shownLocation}.`
+          : `${name} tooling approval for ${shownLocation} revoked.`,
       );
       await refresh();
     } catch (e) {

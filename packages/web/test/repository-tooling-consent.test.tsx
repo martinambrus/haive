@@ -426,6 +426,28 @@ it('drops the approved notice once a failed reveal marks the review stale', asyn
   expect(dialog.queryByText(/Grok hook declarations are approved/)).toBeNull();
 });
 
+it('names a revoked directory as literal text in the success notice', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  h.get.mockResolvedValue({
+    ...reply,
+    family: 'grok',
+    loaderContract: 'grok-hooks-v1',
+    hasGrant: true,
+    generation: randomUUID(),
+    state: 'unavailable',
+    previewToken: null,
+    form: undefined,
+    otherGrantCwds: ['__pkg__'],
+  });
+  h.post.mockResolvedValue({});
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  fireEvent.click(await screen.findByRole('button', { name: /Revoke.*__pkg__/ }));
+  const status = await screen.findByRole('status');
+  expect(status.querySelector('code')?.textContent).toBe('"__pkg__"');
+  expect(status.querySelector('strong')).toBeNull();
+});
+
 it('flags reviewable Grok hooks on the card before opening the dialog', async () => {
   window.history.replaceState(null, '', '/?toolingFamily=grok');
   h.get.mockResolvedValue({ ...reply, family: 'grok', withheld: true });

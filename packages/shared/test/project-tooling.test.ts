@@ -7,6 +7,7 @@ import { ZodError } from 'zod';
 import {
   captureProjectTooling,
   toolingDisplayJson,
+  toolingInlineCode,
   toolingFingerprint,
   sameFingerprint,
   projectClaudeSettings,
@@ -853,5 +854,13 @@ describe('Grok command projection', () => {
         expect.objectContaining({ reason: 'bounds' }),
       );
     expect(parseGrokHooks(inputs, { hooks: 6 })).toHaveLength(2);
+  });
+});
+
+describe('toolingInlineCode', () => {
+  it('sizes the span past any backtick run and pads an edge backtick', () => {
+    expect(toolingInlineCode('"__pkg__"')).toBe('`"__pkg__"`');
+    expect(toolingInlineCode('a``b')).toBe('```a``b```');
+    expect(toolingInlineCode('`x')).toBe('`` `x ``');
   });
 });

@@ -61,3 +61,13 @@ export function toolingDisplayJson(value: unknown, indent = 2) {
         .join(''),
   );
 }
+
+/** A content-sized inline code span, so a repository name inside Markdown prose stays literal text. */
+export function toolingInlineCode(text: string): string {
+  const flat = text.replace(/[\r\n]+/g, ' ');
+  let width = 1;
+  for (const match of flat.matchAll(/`+/g)) width = Math.max(width, match[0].length + 1);
+  const fence = '`'.repeat(width);
+  const pad = flat.startsWith('`') || flat.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${flat}${pad}${fence}`;
+}
