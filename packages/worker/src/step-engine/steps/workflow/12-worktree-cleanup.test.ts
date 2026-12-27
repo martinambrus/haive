@@ -894,6 +894,64 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it.each([true, false])(
+    'rechecks the feature after an earlier step reruns (new work=%s)',
+    async (changed) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, ctx, run } = passes(parent);
+        const values = { action: 'merge_remove' };
+        await run(det(wt), values);
+        const landed = h.getState()!;
+        expect(landed.squashCommitSha).toBe(await revOf(parent));
+        await h.db
+          .update()
+          .set({ mergeResolveState: { ...landed, conflictRetries: 0, recheckFeature: true } })
+          .where(null);
+        if (changed) {
+          await writeFile(path.join(wt, 'later.txt'), 'new work');
+          await git(wt, ['add', 'later.txt']);
+          await git(wt, ['commit', '-m', 'new work']);
+        }
+        const retry = { ...values, squashMerge: false };
+        expect((await run(det(wt), retry)).resolved).toBe(true);
+        if (changed) {
+          expect(await revOf(parent, 'main^2')).toBe(await revOf(wt));
+          expect(h.getState()?.squashCommitSha).toBeUndefined();
+          expect(h.getState()?.baseShaBefore).toBe(landed.squashCommitSha);
+        } else {
+          expect(await revOf(parent)).toBe(landed.squashCommitSha);
+          expect(h.getState()).toMatchObject(landed);
+        }
+        expect(h.getState()).not.toHaveProperty('recheckFeature');
+        expect((await worktreeCleanupStep.apply(ctx, applyArgs(det(wt), retry))).removed).toBe(
+          true,
+        );
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('keeps new work outside an ordinary cleanup Retry without merging it', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, run } = passes(parent);
+      const values = { action: 'merge_remove', squashMerge: false };
+      await run(det(wt), values);
+      const landed = h.getState();
+      await git(wt, ['commit', '--allow-empty', '-m', 'personal work']);
+      expect((await run(det(wt), values)).resolved).toBe(true);
+      expect(h.getState()).toEqual(landed);
+      const out = await worktreeCleanupStep.apply(ctx, applyArgs(det(wt), values));
+      expect(out.removed).toBe(false);
+      expect(out.message).toMatch(/unmerged/i);
+      expect(await revOf(wt)).not.toBe(await revOf(parent, 'main^2'));
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('pushes the squash requested after a pre-merge refusal', async () => {
     const { parent, wt } = await setupWorktree();
     try {
@@ -4358,7 +4416,7 @@ it.each(['rebase-merge', 'rebase-apply', 'bisect', 'broken-ref', 'symbolic-ref']
       const main = await git(parent, ['rev-parse', 'main']);
       const applied = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
       expect(applied).toMatchObject({
-        removed: true,
+        removed: kind !== 'broken-ref',
         merged: true,
         branchDeleted: false,
         branchLeftovers: [{ branch: 'feature/x', reason }],
@@ -4409,7 +4467,8 @@ it('T316 keeps feature and DAG branches advanced after the recorded squash', asy
     // This DAG branch is contained in today's feature, but not in the recorded merge.
     await git(parent, ['branch', 'feature/x--later', personal]);
     const applied = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
-    expect(applied.removed).toBe(true);
+    expect(applied.removed).toBe(false);
+    expect(await revOf(wt)).toBe(personal);
     expect.soft(applied.branchDeleted).toBe(false);
     expect.soft(await gitCode(parent, ['show-ref', '--verify', 'refs/heads/feature/x'])).toBe(0);
     expect.soft(await gitCode(parent, ['reflog', 'exists', 'refs/heads/feature/x'])).toBe(0);

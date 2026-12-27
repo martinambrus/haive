@@ -22,7 +22,7 @@ export type { StepIterationEntry, MergeResolveState } from './schema/index.js';
 export type { StepGuidanceScope, StepGuidanceCause, StepGuidanceStatus } from './schema/index.js';
 export { waitForDatabaseReady, type WaitForDatabaseOptions } from './wait-for-ready.js';
 export { hasDagBatchJournal, resetDagCurrentLevelForRetry } from './dag-reset.js';
-export { ZERO_MERGE_RETRIES } from './merge-retry-reset.js';
+export { ZERO_MERGE_RETRIES, mergeStateForReset } from './merge-retry-reset.js';
 export { CLOSED_GAP_INTO_IDLE_MS } from './closed-gap.js';
 export { OPEN_WAIT_INTO_IDLE_MS } from './open-wait.js';
 export { CLEAR_STEP_USAGE_STAMP } from './step-usage-stamp.js';

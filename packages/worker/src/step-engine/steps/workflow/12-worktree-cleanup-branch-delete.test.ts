@@ -214,6 +214,8 @@ function applyFixture(
       return sha ? reply(0, sha) : reply(1);
     }
     if (args[0] === 'show-ref') return reply(1);
+    if (args[0] === 'merge-base' && args[3] === 'refs/heads/main')
+      return reply(state.squashCommitSha && args[2] !== state.squashCommitSha ? 1 : 0);
     if (args[0] === 'merge-base') return reply(opts.contained === false ? 1 : 0);
     if (args[0] === 'worktree' && args[1] === 'list') return reply();
     if (args[0] === 'update-ref' && args[1] === '-d') {
@@ -290,7 +292,7 @@ describe('T316 cleanup reporting and command selection (faked seams)', () => {
     async (evidence) => {
       const h = applyFixture({ evidence });
       expect(await h.apply()).toMatchObject({
-        removed: true,
+        removed: false,
         merged: true,
         branchDeleted: false,
         branchLeftovers: [{ branch, reason: 'unreadable-squash' }],
@@ -545,7 +547,7 @@ describe('Retry with a different cleanup action after a landed merge', () => {
       },
     });
     expect(removeWorktreeDir).toHaveBeenCalledTimes(action === 'remove_only' ? 1 : 0);
-    expect(gitRun).not.toHaveBeenCalled();
+    if (action !== 'remove_only') expect(gitRun).not.toHaveBeenCalled();
   });
 });
 

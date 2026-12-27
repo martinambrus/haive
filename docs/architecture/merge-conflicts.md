@@ -528,7 +528,8 @@ file; `docs/plans/blastloop-lessons.md` says what the event's data would reopen.
 The resolver checks for a committed merge before its budget halt, so a merge finished by hand after
 a halt finishes the step on a Retry.
 
-After a pre-merge refusal, step 12 takes the branches and checkout from fresh detection and the push and squash choices from the retried form, while a landed merge keeps its recorded choices.
+Until the feature lands, step 12 takes the branches and checkout from fresh detection and the squash choice from the retried form, preserving a recorded squash skip and refusing to change targets during an open merge.
+The latest submit decides whether to push until a push succeeds, and a Retry of an earlier step starts a fresh merge only if the feature has commits outside the previous landing.
 Step 12 reports the outcome of a requested push in its output and appends a step warning if the push was skipped.
 
 A worktree that holds uncommitted work is never removed without an explicit choice. Merging takes

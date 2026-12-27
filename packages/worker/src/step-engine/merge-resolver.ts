@@ -1,6 +1,6 @@
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { featureLanded } from './merge-landing.js';
+import { featureCoverage, featureLanded } from './merge-landing.js';
 import { recordLandedMerge } from './landed-merge.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
 import path from 'node:path';
@@ -1446,6 +1446,25 @@ async function resolveMergePhaseInMove(
   // The push is a separate effect. Even a completed local landing can still
   // be pushed, but a successful push belongs to that landing across retries.
   const pushAfterMerge = formValues.pushBase === true;
+  // The reset precedes the work that may add commits. Only this pass can
+  // tell whether the old landing still covers the feature being submitted.
+  let newLanding = false;
+  if (state?.recheckFeature && spec.squashable && current.detectOutput != null) {
+    if (await featureLanded(state)) {
+      const { branchName } = current.detectOutput as { branchName?: string };
+      const coverage = await featureCoverage(ctx.repoPath, branchName, state);
+      if (coverage === 'unknown')
+        throw new Error(
+          'Cannot verify the earlier merge. Check the feature and base branches and Retry.',
+        );
+      newLanding = coverage === 'unmerged';
+    }
+    if (!newLanding) {
+      state = { ...state };
+      delete state.recheckFeature;
+      await saveMergeState(db, current.id, state);
+    }
+  }
   // The same phase can describe an aborted conflict, a live fixer or a clean
   // merge saved just before squashing. Only the first two can take new choices.
   const refresh =
@@ -1458,7 +1477,7 @@ async function resolveMergePhaseInMove(
         state.baseShaBefore &&
         (state.phase === 'resolving' || state.phase === 'awaiting-guidance'))) &&
     !(await featureLanded(state));
-  if (!state || refresh) {
+  if (!state || refresh || newLanding) {
     const previous = state;
     const det = (current.detectOutput ?? {}) as {
       branchName?: string | null;
@@ -1542,6 +1561,7 @@ async function resolveMergePhaseInMove(
     // A continuation must still ingest its fixer and relocate its edits. A closed
     // conflict with a refunded budget can open afresh without a provider.
     if (
+      !newLanding &&
       previous &&
       sameTarget &&
       previous.phase !== 'pending' &&
@@ -1555,13 +1575,17 @@ async function resolveMergePhaseInMove(
         squashAfterMerge: state.squashAfterMerge,
       };
     }
-    if (sameTarget && previous?.squashSkipReason) {
+    if (!newLanding && sameTarget && previous?.squashSkipReason) {
       state = { ...state, squashAfterMerge: false, squashSkipReason: previous.squashSkipReason };
       current = await appendStepWarning(db, current.id, literal(previous.squashSkipReason));
     }
     // A halt normally released the old directory, but an interrupted pass can still
     // own it. Never strand that claim or forget an open merge when detect moves us.
-    if (previous && previous.phase !== 'done' && (!sameTarget || state.phase === 'done')) {
+    if (
+      previous &&
+      previous.phase !== 'done' &&
+      (newLanding || !sameTarget || state.phase === 'done')
+    ) {
       const mergeDir = previous.mergeDir;
       const claim = await db.query.mergeDirClaims.findFirst({
         where: eq(schema.mergeDirClaims.mergeDir, mergeDir),

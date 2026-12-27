@@ -19,7 +19,7 @@ import {
   CLOSED_GAP_INTO_IDLE_MS,
   type Database,
   type DbTx,
-  ZERO_MERGE_RETRIES,
+  mergeStateForReset,
 } from '@haive/database';
 import { computeFoldContribution } from '@haive/shared/timing';
 import { isProviderOutage } from './cli-exec/failure-class.js';
@@ -109,7 +109,8 @@ export async function resetStepAndDownstream(
         // Save decisions are stored outside task_steps, without an apply receipt.
         // Resetting a pristine save row too is harmless and avoids a cross-table race.
         (!recovery &&
-          (r.applyReceipt != null ||
+          ((r.stepId === '12-worktree-cleanup' && r.mergeResolveState != null) ||
+            r.applyReceipt != null ||
             r.guardState != null ||
             r.claimWaitId != null ||
             r.stepId === '11g-save-database')),
@@ -290,7 +291,7 @@ export async function resetStepAndDownstream(
             degradedNote: null,
             iterations: [],
             iterationCount: 0,
-            mergeResolveState: ZERO_MERGE_RETRIES,
+            mergeResolveState: mergeStateForReset(r, recovery ? undefined : target),
             statusMessage: null,
             // Describes attempts superseded above, and rejectedReplyCount (which gates the "re-ran
             // automatically" card) goes back to 0 with them — so the note has to go too, or it

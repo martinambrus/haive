@@ -1,3 +1,4 @@
+import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { splitWorktreePath } from '../../../repo/worktree-paths.js';
 import {
   assertWorktreeRestored,
@@ -21,7 +22,7 @@ import {
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { gitRemoteIdentity, redactGitUrl } from '@haive/shared/schemas';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
-import { featureLanded } from '../../merge-landing.js';
+import { featureCoverage, featureLanded } from '../../merge-landing.js';
 import { buildMergeFixPrompt } from '../../git-merge.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { OriginUrlError, getOriginUrl, pushBranch, taskRemoteUrl } from '../../../repo/git-push.js';
@@ -106,10 +107,12 @@ export async function deleteSquashedBranch(
   repoPath: string,
   branch: string,
   mergedFeature: string | null,
+  inspectOnly = false,
 ): Promise<{ reason: BranchLeftover['reason'] | null; tip: string | null }> {
   let sha: string | null = null;
   const result = (reason: BranchLeftover['reason'] | null) => ({ reason, tip: sha });
   const cleanConfig = async () => {
+    if (inspectOnly) return result(null);
     const config = await gitRun(repoPath, ['config', '--remove-section', `branch.${branch}`]);
     // Git exits 128 when there is no section, including Retry after config cleanup.
     return result(config.code === 0 || config.code === 128 ? null : 'config-cleanup-refused');
@@ -133,6 +136,7 @@ export async function deleteSquashedBranch(
   const contained = await gitRun(repoPath, ['merge-base', '--is-ancestor', sha, mergedFeature]);
   if (contained.code === 1) return result('not-contained-in-squash');
   if (contained.code !== 0) return result('unreadable-branch');
+  if (inspectOnly) return result(null);
   // update-ref has no branch -D holder checks, including detached rebase/bisect state.
   try {
     if ((await worktreesHoldingBranch(repoPath, ref, true)).length) return result('checked-out');
@@ -926,8 +930,20 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
           : kept.message,
       });
     }
-    const removal = await removeWorktreeDir(ctx.repoPath, d.worktreePath);
-    if (!removal.removed) {
+    // A direct cleanup Retry keeps its landing, and the branch can move
+    // even after a fresh merge. Check again before removing its checkout.
+    const coverage = landed && st ? await featureCoverage(ctx.repoPath, d.branchName, st) : null;
+    // An absent branch is an idempotent cleanup only if its directory is gone too.
+    const retain =
+      coverage === 'unmerged' ||
+      coverage === 'unknown' ||
+      (coverage === 'absent' &&
+        (!location ||
+          (await lstatNoFollow(location.anchor, location.rel, { strict: true })) !== null));
+    if (retain && !squashCommitSha)
+      return keepWorktree('worktree kept because the feature may have unmerged commits.');
+    const removal = retain ? null : await removeWorktreeDir(ctx.repoPath, d.worktreePath);
+    if (removal && !removal.removed) {
       ctx.logger.error({ err: removal.error }, 'worktree removal failed');
       throw new Error(
         `${merged ? `merged ${d.branchName} into ${mergeTarget}, but ` : ''}removing the worktree at ${d.worktreePath} failed: ${removal.error ?? 'unknown error'}`,
@@ -950,12 +966,17 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     const branchTips: Record<string, string | null> = Object.create(null);
     const deleteBranch = async (branch: string): Promise<boolean> => {
       if (squashCommitSha) {
-        const { reason, tip } = await deleteSquashedBranch(ctx.repoPath, branch, mergedFeature);
+        const { reason, tip } = await deleteSquashedBranch(
+          ctx.repoPath,
+          branch,
+          mergedFeature,
+          retain,
+        );
         if (reason) {
           branchLeftovers.push({ branch, reason });
           branchTips[branch] = tip;
         }
-        return reason === null;
+        return !retain && reason === null;
       }
       const del = await gitRun(ctx.repoPath, ['branch', '-d', branch]);
       if (del.code !== 0)
@@ -1041,22 +1062,28 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     for (const { branch, reason } of branchLeftovers) {
       if (branch !== d.branchName) parts.push(branchLeftoverMessage(branch, reason));
     }
-    parts.push(`removed worktree ${d.worktreePath}`);
     parts.push(
-      ...branchOutcomeParts({
-        action,
-        branchName: d.branchName,
-        deleteRequested: !!values.deleteBranch,
-        branchDeleted,
-        issueBranchesDeleted,
-        branchLeftoverReason: branchLeftovers.find(({ branch }) => branch === d.branchName)?.reason,
-      }),
+      retain
+        ? `worktree kept at ${d.worktreePath} because the feature may have unmerged commits`
+        : `removed worktree ${d.worktreePath}`,
     );
+    if (!retain || branchLeftovers.some(({ branch }) => branch === d.branchName))
+      parts.push(
+        ...branchOutcomeParts({
+          action,
+          branchName: d.branchName,
+          deleteRequested: !!values.deleteBranch,
+          branchDeleted,
+          issueBranchesDeleted,
+          branchLeftoverReason: branchLeftovers.find(({ branch }) => branch === d.branchName)
+            ?.reason,
+        }),
+      );
 
     ctx.logger.info({ action, merged, branchDeleted }, 'worktree cleanup complete');
     return finish({
       action,
-      removed: true,
+      removed: !retain,
       merged,
       branchDeleted,
       mode: 'worktree',

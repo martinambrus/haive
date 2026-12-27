@@ -757,11 +757,13 @@ export interface MergeResolveState {
   /** Set while phase==='awaiting-guidance': the agent's stated uncertainty + when it
    *  was asked, so the clarification form can be rebuilt deterministically. */
   pendingQuestion: { uncertainty: string; askedAt: string } | null;
+  /** A rerun upstream of cleanup can add feature commits after an earlier landing. */
+  recheckFeature?: boolean;
   /** Whether the cleanup form requested a push of the base branch after merging. */
   pushAfterMerge: boolean;
   /** Whether the merge should be collapsed into ONE commit on the base branch (the
-   *  cleanup form's squash checkbox, which is ticked by default). Read from the form
-   *  once at init and carried here, like pushAfterMerge, so every re-entry agrees.
+   *  cleanup form's squash checkbox, which is ticked by default). The last submit
+   *  before landing decides unless the squash was already skipped.
    *  Absent on rows written before this existed → treated as false, since those merges
    *  already landed as a merge commit. */
   squashAfterMerge?: boolean;
