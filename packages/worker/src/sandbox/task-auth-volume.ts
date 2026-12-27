@@ -2946,6 +2946,7 @@ export async function syncProviderAuthBack(
       userVol,
       source.relPath,
       runner,
+      lockWaitMs,
       limits.maxAuthBytes,
       codex,
     );
@@ -3002,6 +3003,7 @@ export async function syncProviderAuthBack(
       outcome.retry = true;
       if (err instanceof CodexLoginBusyError) outcome.busy = true;
     }
+    if (lockWaitMs === 0 && err instanceof CodexLoginBusyError) return false;
     log.warn(
       { err, taskId, provider: provider.name, relPath: source.relPath },
       'auth sync-back failed; user volume left as-is',
@@ -3073,6 +3075,7 @@ async function copyAuthFileBack(
   userVol: string,
   relPath: string,
   runner: DockerRunner,
+  lockWaitMs: number,
   maxBytes = CODEX_AUTH_MAX_BYTES,
   codex?: CodexAuthLimits,
 ): Promise<boolean | 'refused'> {
@@ -3083,7 +3086,10 @@ async function copyAuthFileBack(
   const parent = `/dst/${relPath.substring(0, relPath.lastIndexOf('/') + 1)}`;
   const prefix = `${relPath.split('/').at(-1)}.haive-tmp-*`;
   const script = [
-    codex ? lockCodexLoginForPublication(userVol) : 'set -e',
+    // Leave at least half the helper budget for validation and publication after the wait.
+    codex
+      ? lockCodexLoginForPublication(userVol, Math.min(lockWaitMs, HELPER_TIMEOUT_MS / 2))
+      : 'set -e',
     `if [ -e "/dst/${safeRel}" ] && [ ! "/src/${safeRel}" -nt "/dst/${safeRel}" ]; then exit ${SYNC_SKIPPED_NOT_NEWER_EXIT}; fi`,
     `mkdir -p "$(dirname "/dst/${safeRel}")"`,
     `if ! find ${shellQuote(parent)} -maxdepth 1 -type f -name ${shellQuote(prefix)} -mmin +10 -delete; then echo AUTH_TEMP_SWEEP_FAILED >&2; fi`,

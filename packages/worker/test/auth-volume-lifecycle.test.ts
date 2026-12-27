@@ -442,6 +442,22 @@ it('boot keeps a busy copy and syncs it on the next pass', async () => {
   expect(await f.reap()).toBe(1);
   expect(f.events).toEqual(['copy', 'remove']);
 });
+it.each([undefined, 1500, 90_000])(
+  'T994.35 waits for the permanent login flock within the helper timeout (waitMs=%s)',
+  async (waitMs) => {
+    const f = fixture();
+    const calls = vi.spyOn(f.runner, 'run');
+    expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner, waitMs)).toEqual({
+      retainTaskCopy: false,
+    });
+    const [copy] = calls.mock.calls.find(([opts]) => opts.mounts?.length === 2)!;
+    const wait = Number(copy.cmd[2]!.match(/flock -x -w ([\d.]+) -E/)?.[1]) * 1000;
+    expect(wait).toBeGreaterThan(0);
+    expect(wait).toBeLessThan(copy.timeoutMs!);
+    if (waitMs !== 90_000) expect(wait).toBe(waitMs ?? 30_000);
+  },
+);
+
 it('T994.35 keeps a rotated copy while the permanent login flock is busy, then retries', async () => {
   const f = fixture();
   const login = f.dirs.get(f.userVol)!;
@@ -466,6 +482,7 @@ exec /bin/mv "$@"
   const outcome = { retry: false, busy: false };
   expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner, 0, outcome)).toBe(false);
   expect(outcome).toEqual({ retry: true, busy: true });
+  expect(logs.warn).not.toHaveBeenCalled();
   f.unchanged();
   busy.mockRestore();
   expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner)).toBe(true);

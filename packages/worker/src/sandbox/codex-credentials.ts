@@ -139,8 +139,8 @@ function credentialMounts(volume: string, target: string, scope?: CodexScope): D
 
 // Harvest has already released the task mirror's flock. A bad permanent path must
 // retain the task copy, so it cannot share the exit for invalid task credentials.
-export function lockCodexLoginForPublication(volume: string): string {
-  return lockCredentials('/dst', { volume }, true, false, 92).trimEnd();
+export function lockCodexLoginForPublication(volume: string, waitMs: number): string {
+  return lockCredentials('/dst', { volume, waitMs }, true, false, 92).trimEnd();
 }
 
 // One order everywhere: cliAuthScope advisory lock, permanent login flock
