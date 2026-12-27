@@ -691,8 +691,11 @@ function geminiDotenv(inputs: ToolingInput[], limits: ToolingLimits) {
     return { ...input, values };
   });
 }
-/** Conservative launch eligibility without dotenv parsing. A matching grant is required before
- * projectGeminiSettings may parse values. A literal in a comment may yield a harmless notice. */
+// Before a grant matches we can inspect keys, but must not parse dotenv values.
+// Follow dotenv 17.1.0's LINE boundaries so a quoted multiline value cannot
+// introduce a key. Only the name is captured.
+const dotenvKey =
+  /^\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(?:\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?$/gm;
 export function hasRestorableGeminiTooling(
   inputs: ToolingInput[],
   finalEnv: Record<string, string> = {},
@@ -702,11 +705,11 @@ export function hasRestorableGeminiTooling(
   const hooks = projectGeminiHooks(inputs, limits).out.hooks;
   const selected = inputs.slice(1).find((input) => input.bytes !== null);
   const text = selected ? geminiDotenvText(selected, limits) : null;
-  return Boolean(
-    hooks ||
-    (text?.includes('GOOGLE_GEMINI_BASE_URL') &&
-      !toolingLaunchSetsEnv(finalEnv, 'GOOGLE_GEMINI_BASE_URL')),
-  );
+  if (hooks) return true;
+  if (!text || toolingLaunchSetsEnv(finalEnv, 'GOOGLE_GEMINI_BASE_URL')) return false;
+  for (const [, name] of text.replace(/\r\n?/g, '\n').matchAll(dotenvKey))
+    if (name === 'GOOGLE_GEMINI_BASE_URL') return true;
+  return false;
 }
 export function projectGeminiSettings(
   inputs: ToolingInput[],
@@ -1138,7 +1141,18 @@ export function toolingReview(
     return { form, withheld: preview.withheld, empty: preview.empty ?? false };
   }
   const gemini = binding.family === 'gemini';
-  const projection = gemini ? projectGeminiSettings(inputs) : parseClaudeSettings(inputs);
+  const projection: ClaudeProjection | GeminiProjection = gemini
+    ? projectGeminiSettings(inputs)
+    : parseClaudeSettings(inputs);
+  // A launch may already set a name, but only reserved names are known to be
+  // inactive at review time.
+  const hasEnv = Object.keys(projection.env ?? {}).some((name) => !isReservedToolingEnv(name));
+  const hasPermissions =
+    'permissions' in projection &&
+    Object.values(projection.permissions ?? {}).some((entries) => entries.length > 0);
+  const empty = gemini
+    ? !hasRestorableGeminiTooling(inputs)
+    : !projection.hooks && !hasEnv && !hasPermissions;
   const candidates = gemini ? geminiDotenv(inputs, TOOLING_LIMITS) : [];
   const selected = candidates.find((i) => i.values !== null);
   const envText = gemini
@@ -1151,14 +1165,14 @@ export function toolingReview(
               : []
             : Object.keys(i.values ?? {}).map(
                 (name) =>
-                  `${displayField(name)} (${displayField(i.path)}): ${name === 'GOOGLE_GEMINI_BASE_URL' ? 'eligible only when final launch env does not set this name; origin: ' + geminiEndpointOrigin(i.values![name]!) : 'inactive'}`,
+                  `${displayField(name)} (${displayField(i.path)}): ${name === 'GOOGLE_GEMINI_BASE_URL' ? 'used only if the task run does not already set this name; origin: ' + geminiEndpointOrigin(i.values![name]!) : 'inactive'}`,
               ),
         )
         .join('\n') || 'No environment entries.'
     : Object.keys(projection.env ?? {})
         .map(
           (name) =>
-            `${displayField(name)}: ${isReservedToolingEnv(name) ? 'inactive (reserved)' : 'eligible only when final launch env does not set this name'}`,
+            `${displayField(name)}: ${isReservedToolingEnv(name) ? 'inactive (reserved)' : 'used only if the task run does not already set this name'}`,
         )
         .join('\n') || 'No environment entries.';
   const permissions = gemini ? undefined : permissionPreview(inputs, false);
@@ -1170,7 +1184,7 @@ export function toolingReview(
       (gemini
         ? 'Gemini. The restored endpoint receives the active Gemini credential. '
         : 'Claude family: claude-code, zai, ollama, muse and openrouter. ') +
-      'Approval covers this logical cwd only, including identical task worktrees.',
+      'Approval applies only to this working directory, including the same directory in task worktrees with identical configuration files.',
     infoSections: [
       {
         title: 'Captured context',
@@ -1196,7 +1210,7 @@ export function toolingReview(
           (withheld
             ? '\nA new approval, when one is offered, needs the hidden text revealed first. '
             : '\n') +
-          'Redaction is incomplete by nature. Reveal hooks and permissions only if needed. The exact managed RTK entry is excluded; live RTK policy still applies.',
+          'Redaction can miss secrets. The exact managed RTK entry is excluded; live RTK policy still applies.',
         defaultOpen: true,
       },
       { title: 'Environment key names only', body: toolingCode(envText) },
@@ -1217,9 +1231,9 @@ export function toolingReview(
         title: 'What stays inactive',
         body:
           (gemini
-            ? 'Only hooks and GOOGLE_GEMINI_BASE_URL are eligible. The nearest present .gemini/.env wins, even when empty; root .env is used only when every .gemini/.env candidate is absent. Dotenv is parsed without expansion or execution. Every other dotenv key stays inactive. All .gemini/.env masks and advanced.ignoreLocalEnv=true remain. Haive user settings and auth selector remain. Gemini settings permissions, model, loader and MCP controls stay inactive. A hidden value change changes the whole configuration fingerprint.\n\n'
-            : 'Local and parent settings, ordinary dotenv files, all unsupported settings (including MCP approvals, plugins, model and loader controls), reserved environment families and any env name already set by the final launch remain inactive. No Claude endpoint is restored. A hidden value change changes the whole configuration fingerprint.\n\n') +
-          'Hook scripts and dependencies are not fingerprinted. Skill, agent, command and plugin hooks, MCP tool descriptions and arbitrary repository code are unchanged. The existing stat-then-bind mask window remains. Committed and plan snapshots stay protected.\n\nRevoke affects future managed processes; current processes keep their payload. Protection switches remain administrator controlled. A binary upgrade alone does not invalidate this named loader contract.',
+            ? 'Only hooks and GOOGLE_GEMINI_BASE_URL can be restored. The nearest present .gemini/.env wins, even when empty; root .env is used only when every .gemini/.env candidate is absent. Dotenv is parsed without expansion or execution. Every other dotenv key stays inactive. All .gemini/.env masks and advanced.ignoreLocalEnv=true remain. Haive user settings and auth selector remain. Gemini settings permissions, model, loader and MCP controls stay inactive. A hidden value change changes the whole configuration fingerprint.\n\n'
+            : 'Local and parent settings, ordinary dotenv files, all unsupported settings (including MCP approvals, plugins, model and loader controls), reserved environment families and any env name already set by the task run remain inactive. No Claude endpoint is restored. A hidden value change changes the whole configuration fingerprint.\n\n') +
+          'Hook scripts and dependencies are not fingerprinted. Skill, agent, command and plugin hooks, MCP tool descriptions and arbitrary repository code are unchanged. The existing stat-then-bind mask window remains. Committed and plan snapshots stay protected.\n\nProtection switches remain administrator controlled. A binary upgrade alone does not invalidate this named loader contract.',
       },
     ],
     fields: [
@@ -1227,19 +1241,19 @@ export function toolingReview(
         id: 'acknowledge',
         type: 'checkbox',
         label:
-          (gemini
-            ? 'I understand that these Gemini repository hooks run with the task’s credentials, including startup hooks on tool-disabled calls. ' +
-              (projection.env?.GOOGLE_GEMINI_BASE_URL !== undefined
-                ? `The restored endpoint (${geminiEndpointOrigin(projection.env.GOOGLE_GEMINI_BASE_URL)}) receives the active Gemini credential. `
-                : '')
-            : 'I understand that these repository hooks run with the task’s credentials, including startup hooks on tool-disabled calls. ') +
-          'Changed bytes run protected until reviewed again.',
+          (projection.hooks
+            ? 'I understand that these repository hooks run with the task’s credentials, including startup hooks on tool-disabled calls. '
+            : 'I understand that task runs can use these repository settings. ') +
+          (gemini && projection.env?.GOOGLE_GEMINI_BASE_URL !== undefined
+            ? `The restored endpoint (${geminiEndpointOrigin(projection.env.GOOGLE_GEMINI_BASE_URL)}) receives the active Gemini credential. `
+            : '') +
+          'If the files change, task runs skip these settings until you approve the changes.',
         required: true,
         default: false,
       },
     ],
   };
-  return { form, withheld, empty: false };
+  return { form, withheld, empty };
 }
 
 export function managedClaudeSettingsDenies(cwd: string): string[] {

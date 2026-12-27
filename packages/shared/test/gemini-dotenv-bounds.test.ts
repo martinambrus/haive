@@ -125,3 +125,27 @@ it.each(['', prefix])(
     if (nearest) expect(parser.parse).toHaveBeenCalledWith(nearest);
   },
 );
+
+it.each([
+  ['# GOOGLE_GEMINI_BASE_URL=https://example.test\n', false],
+  ['OTHER="first\nGOOGLE_GEMINI_BASE_URL=inside\nlast"', false],
+  ['OTHER=GOOGLE_GEMINI_BASE_URL', false],
+  ['export GOOGLE_GEMINI_BASE_URL=', true],
+  ['# comment\r\nGOOGLE_GEMINI_BASE_URL: https://example.test', true],
+] as const)(
+  'agrees on Gemini endpoint presence before and after review for %j',
+  (text, present) => {
+    const inputs = source(text);
+    const binding = {
+      ownerId: '',
+      repositoryId: '',
+      family: 'gemini' as const,
+      cwdRel: '.',
+      loaderContract: core.GEMINI_LOADER_CONTRACT,
+    };
+    expect(core.hasRestorableGeminiTooling(inputs)).toBe(present);
+    expect(parser.parse).not.toHaveBeenCalled();
+    expect(core.toolingReview(binding, inputs, null, 'now').empty).toBe(!present);
+    expect(Boolean(core.projectGeminiSettings(inputs).env)).toBe(present);
+  },
+);

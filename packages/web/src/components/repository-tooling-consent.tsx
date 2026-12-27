@@ -45,6 +45,10 @@ function linkedFamily(link: URLSearchParams) {
   const parsed = decisionFamilySchema.safeParse(link.get('toolingFamily') ?? 'claude');
   return parsed.success ? parsed.data : null;
 }
+const revokeNotice =
+  'Revoke affects future runs only. CLI runs already in progress keep their settings.';
+const approvalCheck =
+  'Each time a task starts a CLI, Haive checks again whether the approval still applies. The files must match the approved versions exactly.';
 function notice(p: Preview, scope = 'root') {
   const name = familyNames[p.family];
   if (p.state === 'unprotected')
@@ -57,29 +61,32 @@ function notice(p: Preview, scope = 'root') {
   if (p.family === 'grok') {
     switch (p.state) {
       case 'applied':
-        return `The current ${scope} Grok hook declarations are approved. Each managed process checks eligibility again. Approval does not prove that a command ran.`;
+        return `The current ${scope} Grok hook declarations are approved. ${approvalCheck} Approval does not prove that a command ran.`;
       case 'changed':
         return `The ${scope} Grok hook declarations changed. The previous approval does not cover these files.`;
       case 'unavailable':
-        return `The ${scope} Grok hook files are unavailable for review. Managed calls remain protected.`;
+        return `The ${scope} Grok hook files are unavailable for review. Task runs remain protected.`;
       case 'unsupported':
-        return `The ${scope} Grok hook files contain unsupported declarations. Managed calls remain protected.`;
+        return `The ${scope} Grok hook files contain unsupported declarations. Task runs remain protected.`;
       default:
         return `There is no approval for the current ${scope} Grok command hooks.`;
     }
   }
   return p.state === 'applied'
-    ? `The current ${scope} ${name} tooling configuration is approved. Every managed process checks its bytes again.`
+    ? `The current ${scope} ${name} tooling configuration is approved. ${approvalCheck}`
     : p.state === 'unavailable'
-      ? 'The current root configuration cannot be reviewed completely. Managed calls remain protected.'
+      ? 'The current root configuration cannot be reviewed completely. Task runs remain protected.'
       : `Repository ${name} tooling is inactive for the current root configuration. Review it to enable the supported subset.`;
 }
+function emptyReason(p: Preview) {
+  if (!p.previewToken && (p.state === 'missing' || p.state === 'changed' || p.state === 'applied'))
+    return p.reason;
+}
 function rootNotice(p: Preview) {
-  if (p.family === 'grok' && p.state === 'missing') {
-    if (p.previewToken)
-      return 'This repository has Grok command hooks to review. None are approved for the repository root.';
-    if (p.reason) return p.reason;
-  }
+  const reason = emptyReason(p);
+  if (reason) return reason;
+  if (p.family === 'grok' && p.state === 'missing' && p.previewToken)
+    return 'This repository has Grok command hooks to review. None are approved for the repository root.';
   return notice(p);
 }
 export function RepositoryToolingConsent({ repositoryId }: { repositoryId: string }) {
@@ -91,6 +98,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
   }, [repositoryId]);
   const [root, setRoot] = useState<Preview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [decisionError, setDecisionError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [context, setContext] = useState('root');
@@ -122,6 +130,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     setReview(null);
     setError(null);
     setSuccess(null);
+    setDecisionError(null);
     request.current = null;
     // A task context link names one family's event; the server refuses it for the others.
     const link = new URLSearchParams(window.location.search);
@@ -144,6 +153,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     const id = {};
     request.current = id;
     setSuccess(null);
+    setDecisionError(null);
     setReview({ request: id, locator });
     try {
       const preview = await api.get<Preview>(
@@ -166,12 +176,11 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     const shownLocation = p.cwdRel === '.' ? location : toolingInlineCode(location);
     if (
       action === 'revoke' &&
-      !window.confirm(
-        `Revoke ${name} tooling approval for ${location}? This affects future runs only.`,
-      )
+      !window.confirm(`Revoke ${name} tooling approval for ${location}? ${revokeNotice}`)
     )
       return;
     setSuccess(null);
+    setDecisionError(null);
     if (r) setReview({ ...r, busy: true, error: undefined });
     try {
       await api.post(
@@ -202,12 +211,10 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     } catch (e) {
       if (activeRepository.current !== `${base}:${family}`) return;
       const message = e instanceof Error ? e.message : 'Configuration changed; review again.';
+      setDecisionError(message);
       if (r && request.current === r.request)
         setReview({ ...r, busy: false, stale: true, reveal: undefined, error: message });
-      else if (!r) {
-        await refresh();
-        if (activeRepository.current === `${base}:${family}`) setError(message);
-      }
+      await refresh();
     }
   }
   async function reveal(r: Review) {
@@ -255,6 +262,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         </div>
       )}
       <FormError message={error} />
+      {!review && <FormError message={decisionError} />}
       <div className="mt-3 flex flex-wrap gap-2">
         <Button disabled={!root} onClick={() => void open('root')}>
           Review
@@ -271,22 +279,26 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         ))}
       </div>
       <Dialog
+        className="max-w-3xl"
         open={review !== null}
         onOpenChange={(value) => {
           if (!value) close();
         }}
       >
-        <DialogContent className="max-w-3xl [&_form_.haive-md]:max-h-none">
+        <DialogContent className="[&_form_.haive-md]:max-h-none">
           <DialogHeader>
             <DialogTitle>Review repository tooling</DialogTitle>
           </DialogHeader>
           <Button onClick={close}>Close review</Button>
           <FormError message={review?.error ?? null} />
-          {review?.preview && !review.stale && (review.preview.family === 'grok' || approved) && (
-            <MarkdownView
-              body={notice(review.preview, review.locator === 'root' ? 'root' : 'task')}
-            />
-          )}
+          {review?.preview &&
+            !review.stale &&
+            !emptyReason(review.preview) &&
+            (review.preview.family === 'grok' || approved) && (
+              <MarkdownView
+                body={notice(review.preview, review.locator === 'root' ? 'root' : 'task')}
+              />
+            )}
           {review?.preview?.form && (
             <FormRenderer
               hideTitle
@@ -315,14 +327,17 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           {review?.preview && (
             <>
               {review.preview.reason && <MarkdownView body={review.preview.reason} />}
-              <MarkdownView body="Revoke affects future managed processes; current processes are unaffected. Environment values are never revealed." />
+              {review.preview.hasGrant && <MarkdownView body={revokeNotice} />}
+              <MarkdownView body="Environment values are never revealed." />
               <div className="flex gap-2">
-                <Button
-                  disabled={review.busy || review.stale || !review.preview.previewToken}
-                  onClick={() => void reveal(review)}
-                >
-                  {family === 'claude' ? 'Reveal hooks and permissions' : 'Reveal hooks'}
-                </Button>
+                {review.preview.withheld && review.preview.previewToken && !review.reveal && (
+                  <Button
+                    disabled={review.busy || review.stale}
+                    onClick={() => void reveal(review)}
+                  >
+                    {family === 'claude' ? 'Reveal hooks and permissions' : 'Reveal hooks'}
+                  </Button>
+                )}
                 {review.preview.hasGrant && (
                   <Button
                     disabled={review.busy}

@@ -128,7 +128,9 @@ function MarkdownViewImpl({
   toolbar?: boolean;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const maximizeRef = useRef<HTMLButtonElement>(null);
   const [maximized, setMaximized] = useState(false);
+  const wasMaximized = useRef(false);
   const segments = useMemo<Segment[]>(
     () => (enhanced ? segmentMarkdownBody(body) : [{ kind: 'markdown', text: body }]),
     [body, enhanced],
@@ -152,6 +154,17 @@ function MarkdownViewImpl({
     });
   };
 
+  // Leaving fullscreen unmounts the header buttons. If one of them held focus, the
+  // browser drops it to the body and a keyboard user loses their place, so it goes
+  // back to Maximize. Focus anywhere else is left where it is.
+  useEffect(() => {
+    if (wasMaximized.current && !maximized) {
+      const active = document.activeElement;
+      if (!active || active === document.body || !active.isConnected) maximizeRef.current?.focus();
+    }
+    wasMaximized.current = maximized;
+  }, [maximized]);
+
   // Esc exits fullscreen (mirrors commit-diff-viewer).
   useEffect(() => {
     if (!maximized) return;
@@ -171,14 +184,14 @@ function MarkdownViewImpl({
           <button
             type="button"
             onClick={() => setAll(true)}
-            className="text-[11px] text-neutral-500 hover:text-neutral-200"
+            className="text-[11px] text-neutral-400 hover:text-neutral-200"
           >
             Expand all
           </button>
           <button
             type="button"
             onClick={() => setAll(false)}
-            className="text-[11px] text-neutral-500 hover:text-neutral-200"
+            className="text-[11px] text-neutral-400 hover:text-neutral-200"
           >
             Collapse all
           </button>
@@ -236,7 +249,12 @@ function MarkdownViewImpl({
             <button type="button" onClick={onDownload} className={btnClass}>
               Download
             </button>
-            <button type="button" onClick={() => setMaximized(false)} className={btnClass}>
+            <button
+              type="button"
+              data-haive-exit-fullscreen
+              onClick={() => setMaximized(false)}
+              className={btnClass}
+            >
               Exit fullscreen
             </button>
           </div>
@@ -245,6 +263,7 @@ function MarkdownViewImpl({
       {!maximized && (
         <div className="pointer-events-none absolute right-2 top-2 z-10 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
           <button
+            ref={maximizeRef}
             type="button"
             onClick={() => setMaximized(true)}
             className={cn(btnClass, 'pointer-events-auto bg-neutral-950/80')}

@@ -31,3 +31,22 @@ describe('MarkdownView whole-body JSON', () => {
     expect(render('{"version":1,"blocks":[')).not.toContain('haive-json-tree');
   });
 });
+
+it('uses readable neutral text for JSON metadata and both disclosure controls', () => {
+  const json = render('{"items":[null,{}]}');
+  expect(json).toContain('1 key');
+  expect(json).toContain('2 items');
+  expect(json).not.toMatch(/text-neutral-[56]00/);
+  const html = renderToStaticMarkup(
+    <MarkdownView body={['~~~', ...Array(14).fill('example'), '~~~'].join('\n')} />,
+  );
+  for (const label of ['Expand all', 'Collapse all']) {
+    expect(html).toMatch(new RegExp('<button[^>]*text-neutral-400[^>]*>' + label));
+  }
+});
+
+it('uses readable text while a Mermaid diagram renders', () => {
+  expect(render('~~~mermaid\ngraph TD\nA-->B\n~~~')).toMatch(
+    /<p[^>]*text-neutral-400[^>]*>rendering diagram…/,
+  );
+});

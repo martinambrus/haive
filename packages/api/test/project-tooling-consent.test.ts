@@ -26,7 +26,15 @@ import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { configService } from '@haive/shared';
-import { verifyToolingPreview } from '@haive/shared/project-tooling';
+import {
+  captureProjectTooling,
+  issueToolingPreview,
+  TOOLING_CONTRACTS,
+  type ToolingRepository,
+  toolingCheckoutFacts,
+  toolingFingerprint,
+  verifyToolingPreview,
+} from '@haive/shared/project-tooling';
 import { projectToolingRoutes } from '../src/routes/project-tooling-consent.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import type { AppEnv } from '../src/context.js';
@@ -671,3 +679,83 @@ it('offers no Grok approval for missing, empty or unsupported command sets', asy
     reason: expect.any(String),
   });
 });
+
+it.each(['claude', 'gemini'])('offers no approval for absent %s settings', async (family) => {
+  await rm(join(root, '.claude/settings.json'));
+  const res = await app.request(`/${repoId}/tooling-consent?family=${family}&context=root`);
+  const body = await res.json();
+  expect(body).toMatchObject({
+    family,
+    state: 'missing',
+    previewToken: null,
+    reason: expect.stringMatching(new RegExp(family, 'i')),
+  });
+  expect(body).not.toHaveProperty('form');
+  expect(h.decide).not.toHaveBeenCalled();
+});
+
+it.each(['claude', 'gemini'] as const)(
+  'honors an unexpired older %s preview for empty settings and keeps the grant revocable',
+  async (family) => {
+    await rm(join(root, '.claude/settings.json'));
+    const binding = {
+      ownerId: owner,
+      repositoryId: repoId,
+      family,
+      cwdRel: '.',
+      loaderContract: TOOLING_CONTRACTS[family],
+    };
+    const key = await configService.getEncryptionKey();
+    const fingerprint = toolingFingerprint(
+      binding,
+      await captureProjectTooling(root, '', binding),
+      key,
+    );
+    const previewToken = issueToolingPreview(
+      {
+        ...binding,
+        treeRel: '',
+        generation: null,
+        checkout: toolingCheckoutFacts(fake.rows(schema.repositories)[0] as ToolingRepository),
+        fingerprint,
+      },
+      key,
+      () => Date.now() - 60_000,
+    );
+    expect((await post({ action: 'approve', acknowledge: true, previewToken })).status).toBe(200);
+    expect(h.decide).toHaveBeenCalledWith(
+      h.db,
+      expect.objectContaining({ action: 'approve', family, fingerprint }),
+    );
+
+    const generation = randomUUID();
+    await fake.db
+      .update(schema.repositories)
+      .set({
+        projectToolingConsent: {
+          version: 1,
+          generation,
+          grants: [
+            {
+              family,
+              cwdRel: binding.cwdRel,
+              loaderContract: binding.loaderContract,
+              acceptedBy: owner,
+              acceptedAt: new Date().toISOString(),
+              fingerprint,
+            },
+          ],
+        },
+      })
+      .where(eq(schema.repositories.id, repoId));
+    const res = await app.request(`/${repoId}/tooling-consent?family=${family}&context=root`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      family,
+      generation,
+      state: 'applied',
+      hasGrant: true,
+      previewToken: null,
+    });
+  },
+);

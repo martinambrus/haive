@@ -62,7 +62,7 @@ export function QuizBlock({ quiz }: { quiz: ParsedQuiz }) {
         return (
           <div key={qIdx} className="flex flex-col gap-1.5">
             <p className="text-sm text-neutral-100">
-              <span className="mr-1.5 font-mono text-xs text-neutral-500">Q{qIdx + 1}</span>
+              <span className="mr-1.5 font-mono text-xs text-neutral-400">Q{qIdx + 1}</span>
               <InlineMarkdown text={question.prompt} />
             </p>
             <div className="flex flex-col gap-1">

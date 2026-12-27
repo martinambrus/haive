@@ -116,7 +116,7 @@ it('a decision finishing after navigation cannot replace the new repository noti
 });
 
 it('explicit hooks and permissions reveal is ephemeral and disappears when the review closes', async () => {
-  h.get.mockResolvedValue(reply);
+  h.get.mockResolvedValue({ ...reply, withheld: true });
   render(<RepositoryToolingConsent repositoryId="repo" />);
   await openReview();
   await screen.findByText('Review configuration');
@@ -332,6 +332,7 @@ it('discards a late Grok reveal after switching families and revokes an unavaila
     family: 'grok',
     loaderContract: 'grok-hooks-v1',
     hasGrant: true,
+    withheld: true,
     generation: randomUUID(),
   };
   const pending = Promise.withResolvers<unknown>();
@@ -397,7 +398,7 @@ it.each(['claude', 'gemini', 'grok'])(
   'keeps an approved %s review readable without asking again',
   async (family) => {
     window.history.replaceState(null, '', '/?toolingFamily=' + family);
-    h.get.mockResolvedValue({ ...reply, family, hasGrant: true, state: 'applied' });
+    h.get.mockResolvedValue({ ...reply, family, hasGrant: true, state: 'applied', withheld: true });
     render(<RepositoryToolingConsent repositoryId="repo" />);
     await openReview();
     await screen.findByText('Review configuration');
@@ -412,7 +413,7 @@ it.each(['claude', 'gemini', 'grok'])(
 
 it('drops the approved notice once a failed reveal marks the review stale', async () => {
   window.history.replaceState(null, '', '/?toolingFamily=grok');
-  const grok = { ...reply, family: 'grok', hasGrant: true, state: 'applied' };
+  const grok = { ...reply, family: 'grok', hasGrant: true, state: 'applied', withheld: true };
   h.get.mockImplementation(async (url: string) => {
     if (url.includes('/hooks?')) throw new Error('Configuration changed; review again.');
     return grok;
@@ -477,4 +478,193 @@ it.each(['claude', 'gemini', 'grok'])('shows one review title for %s', async (fa
   await openReview();
   await screen.findByRole('checkbox');
   expect(screen.getAllByRole('heading', { name: 'Review repository tooling' })).toHaveLength(1);
+});
+
+it('names the modal with its single review heading', async () => {
+  h.get.mockResolvedValue(reply);
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  await screen.findByRole('checkbox');
+  const dialog = screen.getByRole('dialog', { name: 'Review repository tooling' });
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  expect(dialog.getAttribute('aria-modal')).toBe('true');
+  expect(dialog.getAttribute('aria-labelledby')).toBe(within(dialog).getByRole('heading').id);
+});
+
+it('gives the scrolling review panel the full review width', async () => {
+  h.get.mockResolvedValue(reply);
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  const panel = (await screen.findByRole('checkbox')).closest('.overflow-y-auto')!;
+  expect(panel.classList.contains('max-w-3xl')).toBe(true);
+  expect(panel.classList.contains('max-w-lg')).toBe(false);
+});
+
+it('uses the first Escape for a maximized section and the next for the review', async () => {
+  h.get.mockResolvedValue({
+    ...reply,
+    form: { ...reply.form, infoSections: [{ title: 'Sources', body: 'Files', defaultOpen: true }] },
+  });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  fireEvent.click(await screen.findByRole('button', { name: 'Maximize' }));
+  expect(screen.getByRole('button', { name: 'Exit fullscreen' })).toBeTruthy();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('button', { name: 'Exit fullscreen' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Maximize' })).toBeTruthy();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('button', { name: 'Close review' })).toBeNull();
+});
+
+it.each(['Exit fullscreen', 'Download'])(
+  'returns focus to Maximize when Escape leaves fullscreen from %s',
+  async (name) => {
+    h.get.mockResolvedValue({
+      ...reply,
+      form: {
+        ...reply.form,
+        infoSections: [{ title: 'Sources', body: 'Files', defaultOpen: true }],
+      },
+    });
+    render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    fireEvent.click(await screen.findByRole('button', { name: 'Maximize' }));
+    screen.getByRole('button', { name }).focus();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Maximize' }));
+    expect(screen.getByRole('button', { name: 'Close review' })).toBeTruthy();
+  },
+);
+
+it.each([true, false])(
+  'refreshes the card and retains a failed decision (closed early: %s)',
+  async (early) => {
+    const post = Promise.withResolvers<never>();
+    h.get
+      .mockResolvedValueOnce(reply)
+      .mockResolvedValueOnce(reply)
+      .mockResolvedValue({ ...reply, hasGrant: true, state: 'applied' });
+    h.post.mockReturnValue(post.promise);
+    const { container } = render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    fireEvent.click(await screen.findByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    const close = screen.getByRole('button', { name: 'Close review' });
+    if (early) fireEvent.click(close);
+    await act(async () => post.reject(new Error('Approval changed')));
+    expect(h.get).toHaveBeenCalledTimes(3);
+    expect(within(container).getByRole('button', { name: 'Revoke root approval' })).toBeTruthy();
+    if (!early) {
+      expect(screen.getByRole('button', { name: 'Review again' })).toBeTruthy();
+      fireEvent.click(close);
+    }
+    expect(within(container).getByText('Approval changed')).toBeTruthy();
+  },
+);
+
+it.each(['claude', 'gemini'])(
+  'explains empty %s settings on the card and in review',
+  async (family) => {
+    window.history.replaceState(null, '', '/?toolingFamily=' + family);
+    const reason = 'No supported settings in this directory.';
+    h.get.mockResolvedValue({ ...reply, family, previewToken: null, form: undefined, reason });
+    const { container } = render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    await waitFor(() => expect(screen.getAllByText(reason)).toHaveLength(2));
+    expect(within(container).queryByText(/Review it to enable/)).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+  },
+);
+
+it.each([
+  ['claude', 'applied', 'There are no Claude settings to approve in this directory.'],
+  ['gemini', 'applied', 'There are no Gemini settings to approve in this directory.'],
+  ['grok', 'changed', 'No Grok command hooks were found in this directory.'],
+] as const)(
+  'shows only the empty %s notice on the card and in review',
+  async (family, state, reason) => {
+    window.history.replaceState(null, '', '/?toolingFamily=' + family);
+    h.get.mockResolvedValue({
+      ...reply,
+      family,
+      state,
+      hasGrant: true,
+      previewToken: null,
+      form: undefined,
+      reason,
+    });
+    const { container } = render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    const dialog = within(screen.getByRole('dialog'));
+    await dialog.findByText(reason);
+    for (const view of [within(container), dialog]) {
+      expect(view.getAllByText(reason)).toHaveLength(1);
+      expect(
+        view.queryByText(/configuration is approved|previous approval does not cover/i),
+      ).toBeNull();
+    }
+  },
+);
+
+it.each(['claude', 'gemini', 'grok'])('explains when %s approval is checked', async (family) => {
+  window.history.replaceState(null, '', '/?toolingFamily=' + family);
+  h.get.mockResolvedValue({ ...reply, family, state: 'applied', hasGrant: true });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  const notice = await screen.findByText(/is approved|are approved/);
+  expect(notice.textContent).toContain('checks again whether the approval still applies');
+  expect(notice.textContent).not.toMatch(/managed process|eligibility/i);
+});
+
+it.each([true, false])(
+  'matches revoke guidance to the action and confirmation (grant: %s)',
+  async (hasGrant) => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    h.get.mockResolvedValue({ ...reply, hasGrant });
+    render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    await screen.findByRole('checkbox');
+    expect(screen.getByText(/Environment values are never revealed/)).toBeTruthy();
+    const guidance = screen.queryByText(/Revoke affects/);
+    if (!hasGrant) {
+      expect(guidance).toBeNull();
+      return;
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    expect(guidance?.textContent).toContain('Revoke affects future runs only.');
+    expect(confirm).toHaveBeenCalledWith(
+      expect.stringContaining('Revoke affects future runs only.'),
+    );
+  },
+);
+
+it.each(['claude', 'gemini', 'grok'])(
+  'omits Reveal when all %s text is already visible',
+  async (family) => {
+    window.history.replaceState(null, '', '/?toolingFamily=' + family);
+    h.get.mockResolvedValue({ ...reply, family, withheld: false });
+    render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    await screen.findByRole('checkbox');
+    expect(screen.queryByRole('button', { name: /Reveal hooks/ })).toBeNull();
+  },
+);
+
+it.each(['claude', 'gemini'])('keeps Revoke available for an empty %s grant', async (family) => {
+  window.history.replaceState(null, '', '/?toolingFamily=' + family);
+  h.get.mockResolvedValue({
+    ...reply,
+    family,
+    state: 'applied',
+    hasGrant: true,
+    previewToken: null,
+    form: undefined,
+    reason: 'No supported settings in this directory.',
+  });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  expect(await screen.findByRole('button', { name: 'Revoke root approval' })).toBeTruthy();
+  await openReview();
+  const dialog = within(screen.getByRole('dialog'));
+  expect(await dialog.findByRole('button', { name: 'Revoke' })).toBeTruthy();
+  expect(dialog.queryByRole('button', { name: 'Approve' })).toBeNull();
 });

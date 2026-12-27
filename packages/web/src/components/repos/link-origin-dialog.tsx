@@ -38,6 +38,7 @@ export function LinkOriginDialog({
   onClose: () => void;
   onLinked: () => void;
 }) {
+  const title = currentUrl ? 'Change the origin remote' : 'Link this repository to an origin';
   const [url, setUrl] = useState(currentUrl ?? '');
   // Fixed when the dialog opens: the list keeps polling, and a binding that vanishes
   // mid-edit must not turn the selected Keep option into a credential id. Keep sends no
@@ -109,15 +110,14 @@ export function LinkOriginDialog({
     // the way it closes every other modal — it owns the key handling, the portal
     // and the backdrop.
     <Dialog
+      aria-label={title}
       open
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
     >
       <div className="flex w-full flex-col gap-3 rounded-md border border-neutral-800 bg-neutral-950 p-5">
-        <h2 className="text-base font-semibold text-neutral-100">
-          {currentUrl ? 'Change the origin remote' : 'Link this repository to an origin'}
-        </h2>
+        <h2 className="text-base font-semibold text-neutral-100">{title}</h2>
         <p className="text-xs text-neutral-500">
           Sets <code>origin</code> on the checkout. Nothing is pushed or pulled now — this only
           gives the repository somewhere to push to, and Save &amp; push does the rest.

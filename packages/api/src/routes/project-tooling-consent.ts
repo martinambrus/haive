@@ -194,7 +194,7 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
       ...approval(currentRepo).details,
       state: enabled ? 'unavailable' : 'unprotected',
       reason: enabled
-        ? 'Configuration cannot be completely reviewed now. Managed calls remain protected.'
+        ? 'Configuration cannot be completely reviewed now. Task runs remain protected.'
         : 'The administrator has disabled protection; native configuration loading remains active.',
       previewToken: null,
     });
@@ -215,15 +215,19 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
       captured.fingerprint,
       new Date().toISOString(),
     );
-    if (review.empty)
+    if (review.empty) {
+      const name = { claude: 'Claude', gemini: 'Gemini', grok: 'Grok' }[family];
       return c.json({
         ...details,
         state,
         previewToken: null,
-        reason: enabled
-          ? 'No Grok command hooks were found in this directory.'
-          : 'Protection is disabled. Grok loads native settings.',
+        reason: !enabled
+          ? `Protection is disabled. ${name} loads native settings.`
+          : family === 'grok'
+            ? 'No Grok command hooks were found in this directory.'
+            : `There are no ${name} settings to approve in this directory.`,
       });
+    }
   } catch (error) {
     const unsupported =
       family === 'grok' && error instanceof ToolingCaptureError && error.reason === 'malformed';
@@ -312,7 +316,9 @@ projectToolingRoutes.post('/:id/tooling-consent', noStore, requireAuth, async (c
       captured.fingerprint,
       new Date().toISOString(),
     );
-    if (review.empty) throw changed();
+    // Only Grok refused empty sets at submission. Honor previously issued
+    // Claude and Gemini previews until their normal expiry.
+    if (preview.family === 'grok' && review.empty) throw changed();
     if (
       review.withheld &&
       !sameFingerprint(

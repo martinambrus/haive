@@ -23,13 +23,14 @@ import {
   toolingInputPaths,
   TOOLING_LIMITS,
   toolingPreviewForm,
+  toolingReview,
   toolingHookText,
   toolingRestorableText,
   toolingPreviewWithheld,
   ToolingDecisionConflict,
 } from '../src/tooling/project-tooling.js';
 import { scanFences } from '../src/markdown-fences.js';
-import { buildClaudeSettingsJson } from '../src/templates/rtk-settings.js';
+import { buildClaudeSettingsJson, buildGeminiSettingsJson } from '../src/templates/rtk-settings.js';
 
 const key = randomBytes(32).toString('hex');
 const binding = {
@@ -863,4 +864,90 @@ describe('toolingInlineCode', () => {
     expect(toolingInlineCode('a``b')).toBe('```a``b```');
     expect(toolingInlineCode('`x')).toBe('`` `x ``');
   });
+});
+
+describe('approval offers', () => {
+  it('counts only Claude hooks, nonempty permissions and usable environment names', () => {
+    const review = (json: string | null) => toolingReview(binding, input(json), null, 'now');
+    for (const json of [
+      null,
+      '{}',
+      buildClaudeSettingsJson(),
+      '{"permissions":{"ask":[]},"env":{"PATH":"reserved"}}',
+    ]) {
+      expect(review(json).empty).toBe(true);
+    }
+    for (const json of ['{"permissions":{"ask":["Read"]}}', '{"env":{"CUSTOM":"value"}}']) {
+      const offer = review(json);
+      expect(offer.empty).toBe(false);
+      expect(offer.form.fields[0]!.label).not.toContain('these repository hooks');
+    }
+  });
+
+  it('counts Gemini hooks and the selected endpoint, ignoring shadowed values and generated hooks', () => {
+    const gemini = {
+      ...binding,
+      family: 'gemini' as const,
+      loaderContract: GEMINI_LOADER_CONTRACT,
+    };
+    const review = (settings: string | null, env: string | null) =>
+      toolingReview(
+        gemini,
+        [
+          {
+            path: '.gemini/settings.json',
+            bytes: settings === null ? null : Buffer.from(settings),
+          },
+          { path: '.gemini/.env', bytes: env === null ? null : Buffer.from(env) },
+          { path: '.env', bytes: Buffer.from('GOOGLE_GEMINI_BASE_URL=https://example.test') },
+        ],
+        null,
+        'now',
+      );
+    expect(review(null, 'OTHER=1').empty).toBe(true);
+    expect(review(buildGeminiSettingsJson(), '').empty).toBe(true);
+    const endpoint = review(null, null);
+    expect(endpoint.empty).toBe(false);
+    expect(endpoint.form.fields[0]!.label).toContain('active Gemini credential');
+    expect(endpoint.form.fields[0]!.label).not.toContain('these Gemini repository hooks');
+    expect(
+      review(
+        '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo test"}]}]}}',
+        '',
+      ).empty,
+    ).toBe(false);
+  });
+});
+
+it('describes the working directory shared by identical task worktrees', () => {
+  const { description } = toolingPreviewForm(
+    binding,
+    input('{"permissions":{"allow":["Read"]}}'),
+    null,
+    'now',
+  );
+  expect(description).toContain('working directory');
+  expect(description).toContain('task worktrees');
+  expect(description).not.toContain('logical cwd');
+});
+
+it('leaves revoke guidance to the review that knows whether a grant exists', () => {
+  const form = toolingPreviewForm(binding, input('{"env":{"A":"v"}}'), null, 'now');
+  expect(JSON.stringify(form.infoSections)).not.toContain('Revoke affects');
+});
+
+it('does not suggest revealing already visible entries', () => {
+  const form = toolingPreviewForm(
+    binding,
+    input('{"permissions":{"allow":["Read"]}}'),
+    null,
+    'now',
+  );
+  expect(JSON.stringify(form.infoSections)).not.toContain('Reveal hooks');
+});
+
+it('uses task run consistently for env names that stay inactive', () => {
+  const form = toolingPreviewForm(binding, input('{"env":{"CUSTOM":"v"}}'), null, 'now');
+  const inactive = form.infoSections?.find((section) => section.title === 'What stays inactive');
+  expect(inactive?.body).toContain('already set by the task run');
 });

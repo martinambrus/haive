@@ -48,8 +48,8 @@ function DiffHalf({ cell, side }: { cell: DiffCell; side: 'before' | 'after' }) 
   const marker = cell.kind === 'remove' ? '-' : cell.kind === 'add' ? '+' : ' ';
   return (
     <div className={`flex ${divider} ${tint}`}>
-      <span className="w-8 shrink-0 select-none px-1 text-right text-neutral-600">{cell.num}</span>
-      <span className="w-3 shrink-0 select-none text-center text-neutral-500">{marker}</span>
+      <span className="w-8 shrink-0 select-none px-1 text-right text-neutral-400">{cell.num}</span>
+      <span className="w-3 shrink-0 select-none text-center text-neutral-400">{marker}</span>
       <pre className="flex-1 overflow-x-auto whitespace-pre px-1">{cell.text || ' '}</pre>
     </div>
   );

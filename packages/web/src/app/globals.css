@@ -4,6 +4,7 @@
 @source "../../../web-kit/src";
 
 :root {
+  color-scheme: dark;
   --background: #0a0a0a;
   --foreground: #fafafa;
 }
@@ -124,7 +125,7 @@ body {
  * code (no .hljs) keeps its amber style above. */
 .haive-md .hljs { color: rgb(229 229 229); }
 .haive-md .hljs-comment,
-.haive-md .hljs-quote { color: rgb(115 115 115); font-style: italic; }
+.haive-md .hljs-quote { color: rgb(163 163 163); font-style: italic; }
 .haive-md .hljs-keyword,
 .haive-md .hljs-selector-tag,
 .haive-md .hljs-literal,

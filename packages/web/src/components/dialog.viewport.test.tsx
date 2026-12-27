@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
-import { Dialog } from './dialog';
+import { Dialog, DialogContent, DialogTitle } from './dialog';
 
 afterEach(cleanup);
 
@@ -15,6 +15,7 @@ it('bounds the shared panel to the viewport and lets long content scroll', () =>
   const panel = screen.getByRole('dialog');
   expect(panel.className.split(' ')).toContain('max-h-[calc(100dvh-2rem)]');
   expect(panel.className.split(' ')).toContain('overflow-y-auto');
+  expect(panel.classList.contains('max-w-lg')).toBe(true);
   expect(panel.contains(screen.getByRole('button', { name: 'Continue' }))).toBe(true);
 });
 
@@ -38,4 +39,51 @@ it('preserves callers that provide their own height, positioning and scrolling',
   expect(classes).toContain('overflow-y-hidden');
   expect(classes).not.toContain('max-h-[calc(100dvh-2rem)]');
   expect(classes).not.toContain('overflow-y-auto');
+});
+
+it('focuses the title-labelled card without drawing a default outline', () => {
+  render(
+    <Dialog open onOpenChange={() => {}}>
+      <DialogContent>
+        <DialogTitle>Review</DialogTitle>
+      </DialogContent>
+    </Dialog>,
+  );
+  const card = screen.getByRole('dialog', { name: 'Review' });
+  expect(document.activeElement).toBe(card);
+  expect(card.classList.contains('outline-none')).toBe(true);
+});
+
+it('names each modal independently and keeps explicit panel and alert names', () => {
+  render(
+    <>
+      <Dialog open onOpenChange={() => {}}>
+        <DialogContent>
+          <DialogTitle>First</DialogTitle>
+        </DialogContent>
+      </Dialog>
+      <Dialog open onOpenChange={() => {}}>
+        <DialogContent>
+          <DialogTitle>Second</DialogTitle>
+        </DialogContent>
+      </Dialog>
+      <Dialog open onOpenChange={() => {}} aria-label="Custom">
+        <DialogContent>
+          <DialogTitle>Heading</DialogTitle>
+        </DialogContent>
+      </Dialog>
+      <Dialog open onOpenChange={() => {}}>
+        <DialogContent role="alertdialog" aria-labelledby="warning">
+          <DialogTitle id="warning">Warning</DialogTitle>
+        </DialogContent>
+      </Dialog>
+    </>,
+  );
+  for (const name of ['First', 'Second', 'Custom']) {
+    expect(screen.getByRole('dialog', { name }).getAttribute('aria-modal')).toBe('true');
+  }
+  expect(screen.getAllByRole('dialog')).toHaveLength(3);
+  expect(screen.getByRole('alertdialog', { name: 'Warning' }).getAttribute('aria-labelledby')).toBe(
+    'warning',
+  );
 });
