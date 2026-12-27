@@ -1,3 +1,4 @@
+import { isRenameBackup, pendingDatabaseRestore } from '@haive/shared/database-restore';
 import {
   assertClaimRevivalPrepared,
   claimParkingEnabled,
@@ -243,7 +244,7 @@ async function sweepRunsOf(
   tx: DbHandle,
   ids: string[],
   now: Date,
-  opts: { lockFirst?: boolean } = {},
+  opts: { lockFirst?: boolean; lockOnly?: boolean } = {},
 ): Promise<void> {
   // Both halves of the step's spend: its own invocations AND the recap pass, whose
   // task_step_id is deliberately NULL. Without the second arm a re-run leaves the prior
@@ -263,7 +264,7 @@ async function sweepRunsOf(
       .where(runs)
       .for('no key update');
   }
-  await tx.update(schema.cliInvocations).set({ supersededAt: now }).where(runs);
+  if (!opts.lockOnly) await tx.update(schema.cliInvocations).set({ supersededAt: now }).where(runs);
   const minings = inArray(schema.taskStepAgentMinings.taskStepId, ids);
   if (opts.lockFirst) {
     await tx
@@ -272,7 +273,7 @@ async function sweepRunsOf(
       .where(minings)
       .for('update');
   }
-  await tx.delete(schema.taskStepAgentMinings).where(minings);
+  if (!opts.lockOnly) await tx.delete(schema.taskStepAgentMinings).where(minings);
 }
 
 /** Blank a set of step rows so the worker re-runs them from detect: supersede their live
@@ -2220,12 +2221,23 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
       // The clicked row joins the rows it resets in one id-ordered batch.
-      await lockRowsForMove(tx, id, leftActive, now, partialClaims);
+      // For reconcile take the same run → agent → step locks without sweeping.
+      // moveTaskToStep performs the reset only after the restore check passes.
+      const reconcile = stepId === '07c-ddev-reconcile';
+      if (reconcile && leftActive.length) {
+        await sweepRunsOf(
+          tx,
+          leftActive.map((r) => r.id),
+          now,
+          { lockFirst: true, lockOnly: true },
+        );
+        await lockStepRows(tx, eq(schema.taskSteps.taskId, id));
+      } else await lockRowsForMove(tx, id, leftActive, now, partialClaims);
       // A pass can activate the clicked row between the handler's read of its status and this lock. This
       // read waited for the pass, so it sees it: the row is neither in `leftActive` nor among the rows
       // activated meanwhile, so a Skip that marked it skipped would leave its sandbox running.
       const [held] = await tx
-        .select({ status: schema.taskSteps.status })
+        .select({ status: schema.taskSteps.status, generation: schema.taskSteps.rerunGeneration })
         .from(schema.taskSteps)
         .where(eq(schema.taskSteps.id, step.id))
         .for('no key update');
@@ -2233,12 +2245,38 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       refuseSkipOutsideParked(held);
       const [heldTask] = await tx
         .select({
+          round: schema.tasks.currentRound,
+          epoch: schema.tasks.orchestrationEpoch,
+          owner: schema.tasks.userId,
+          status: schema.tasks.status,
+          completedAt: schema.tasks.completedAt,
+          deadAt: schema.tasks.deadAt,
           executionPath: schema.tasks.executionPath,
           hasDerivedRunPlan: sql<boolean>`${schema.tasks.derivedRunPlan} IS NOT NULL`,
         })
         .from(schema.tasks)
         .where(eq(schema.tasks.id, id))
         .for('no key update');
+      if (reconcile) {
+        const pending = await pendingDatabaseRestore(tx, id);
+        if (isRenameBackup(task.id, pending?.snapshot ?? null))
+          throw new HttpError(
+            409,
+            'Restore the pre-rename database or confirm Discard rename restore before skipping.',
+            'ddev_rename_restore_owed',
+          );
+        if (
+          !heldTask ||
+          heldTask.owner !== userId ||
+          held.generation !== step.rerunGeneration ||
+          heldTask.status !== task.status ||
+          heldTask.completedAt?.getTime() !== task.completedAt?.getTime() ||
+          heldTask.deadAt ||
+          heldTask.epoch !== task.orchestrationEpoch ||
+          heldTask.round !== step.round
+        )
+          throw new HttpError(409, 'The task changed. Refresh before skipping.', 'step_changed');
+      }
       if (stepId === '00-triage' && heldTask?.hasDerivedRunPlan && heldTask.executionPath === null)
         throw new HttpError(
           409,

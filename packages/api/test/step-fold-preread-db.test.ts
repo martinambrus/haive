@@ -69,6 +69,7 @@ vi.mock('@haive/shared', async (importOriginal) => {
     configService: {
       get: async () => null,
       getBoolean: async () => false,
+      getNumber: async () => 0,
       getFresh: async (key: string) =>
         key === shared.CONFIG_KEYS.MAINTENANCE_STATE ? 'normal' : null,
       set: async () => undefined,
@@ -1347,6 +1348,119 @@ describe.skipIf(!url)(
       TEST_TIMEOUT,
     );
 
+    const reconcile = '07c-ddev-reconcile';
+    async function renameDebt() {
+      const taskId = await seedTask('failed', { currentStepId: reconcile });
+      const step = await seedStep(taskId, {
+        stepId: reconcile,
+        status: 'failed',
+        errorMessage: 'unrelated',
+      });
+      const snapshot = 'haive-pre-rename-' + taskId + '-' + randomUUID();
+      const [event] = await db
+        .insert(schema.taskEvents)
+        .values({
+          taskId,
+          eventType: 'ddev.database.restore',
+          payload: { snapshot, restored: false, started: true },
+        })
+        .returning();
+      const choice = {
+        taskId,
+        userId: USER,
+        action: 'discard_rename' as const,
+        eventId: event!.id,
+        epoch: 3,
+        stepRowId: step.id,
+        stepId: reconcile,
+        round: 0,
+        generation: 0,
+        taskStatus: 'failed' as const,
+        stepStatus: 'failed' as const,
+        waitingStartedAt: null,
+        completedAt: null,
+      };
+      return {
+        taskId,
+        step,
+        choice,
+        snapshot,
+        skip: () =>
+          post(`/tasks/${taskId}/steps/${reconcile}/action`, { action: 'skip', round: 0 }),
+      };
+    }
+
+    it('rename debt hides both Skip surfaces and refuses a direct POST before resets', async () => {
+      h.thrown = undefined;
+      const { taskId, step, skip } = await renameDebt();
+      await seedStep(taskId, { status: 'waiting_form' }, SKIPPABLE);
+      for (const path of ['', '/steps']) {
+        const res = await app.request('/tasks/' + taskId + path);
+        if (h.thrown) throw h.thrown;
+        const body = (await res.json()) as { steps: { stepId: string; canSkip: boolean }[] };
+        expect(body.steps.find((s) => s.stepId === reconcile)?.canSkip).toBe(false);
+        expect(body.steps.find((s) => s.stepId === SKIPPABLE.stepId)?.canSkip).toBe(true);
+      }
+      const other = await seedStep(taskId, { status: 'waiting_cli' }, OTHER);
+      const [run] = await db
+        .insert(schema.cliInvocations)
+        .values({ taskId, taskStepId: other.id, mode: 'cli', prompt: 'busy' })
+        .returning();
+      await expect(skip()).rejects.toMatchObject({ status: 409, code: 'ddev_rename_restore_owed' });
+      expect(await wholeRow()).toEqual(step);
+      expect(await wholeRow(other.id)).toEqual(other);
+      expect(
+        await db.query.cliInvocations.findFirst({ where: eq(schema.cliInvocations.id, run!.id) }),
+      ).toEqual(run);
+      expect(await eventTypes(taskId)).toEqual(['ddev.database.restore']);
+      expect(await db.query.tasks.findFirst({ where: eq(schema.tasks.id, taskId) })).toMatchObject({
+        status: 'failed',
+        orchestrationEpoch: 3,
+      });
+      expect([h.jobs, h.kills]).toEqual([[], []]);
+    });
+    it.each(['Retry', 'Stop', 'Cancel', 'stale round'] as const)(
+      'Skip refuses an overtaking %s without a handoff',
+      async (move) => {
+        const { taskId, skip } = await renameDebt();
+        const result = await settle(
+          besidePeer(skip, async (tx) => {
+            await tx.execute(
+              sql`select id from task_steps where task_id=${taskId} for no key update`,
+            );
+            if (move === 'Retry')
+              await tx.execute(
+                sql`update task_steps set status='pending',rerun_generation=1 where task_id=${taskId}`,
+              );
+            await tx
+              .update(schema.tasks)
+              .set(
+                move === 'Retry'
+                  ? { orchestrationEpoch: 4, status: 'running' }
+                  : move === 'Stop'
+                    ? { completedAt: new Date() }
+                    : move === 'stale round'
+                      ? { currentRound: 1 }
+                      : { status: 'cancelled' },
+              )
+              .where(eq(schema.tasks.id, taskId));
+          }),
+        );
+        expect(result).toMatchObject({ ok: false, error: { status: 409 } });
+        expect((await wholeRow()).status).toBe(move === 'Retry' ? 'pending' : 'failed');
+        expect(await eventTypes(taskId)).toEqual(['ddev.database.restore']);
+        expect(h.jobs).toEqual([]);
+      },
+      TEST_TIMEOUT,
+    );
+    it('refuses a stale reconcile round even after settlement', async () => {
+      const { taskId, skip } = await renameDebt();
+      await db.delete(schema.taskEvents).where(eq(schema.taskEvents.taskId, taskId));
+      await db.update(schema.tasks).set({ currentRound: 1 }).where(eq(schema.tasks.id, taskId));
+      await expect(skip()).rejects.toMatchObject({ status: 409, code: 'step_changed' });
+      expect((await wholeRow()).status).toBe('failed');
+      expect(h.jobs).toEqual([]);
+    });
     // S1 and S2: a pass activates the clicked row between Skip's read of its status and the row lock. Skip
     // decides from its first read that the row is failed or parked, and marked it skipped by id: the pass's row
     // became skipped, and as the clicked row is in neither `leftActive` nor the rows activated meanwhile, nobody

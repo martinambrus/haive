@@ -1,3 +1,8 @@
+import {
+  isRenameBackup,
+  pendingDatabaseRestore,
+  type PendingDatabaseRestore,
+} from '@haive/shared/database-restore';
 import { claimParkStateSql } from '@haive/shared/task-claims';
 import { loadStepRagQueryCounts } from './_rag-queries.js';
 import {
@@ -1431,6 +1436,7 @@ export async function enrichStepsWithSkipFlag<
   flags: StepFlagMap,
   taskId: string,
   steps: T[],
+  restore?: PendingDatabaseRestore | null,
 ): Promise<
   (T & {
     manuallySkipped: boolean;
@@ -1444,6 +1450,7 @@ export async function enrichStepsWithSkipFlag<
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
     columns: {
+      id: true,
       type: true,
       runListSnapshot: true,
       derivedRunPlan: true,
@@ -1452,13 +1459,20 @@ export async function enrichStepsWithSkipFlag<
     },
   });
   const fixTarget = fixTargetStepIdOrNull(task?.executionContract);
+  const pending =
+    restore === undefined && steps.some((s) => s.stepId === '07c-ddev-reconcile')
+      ? await pendingDatabaseRestore(db, taskId)
+      : restore;
+  const renameOwed = isRenameBackup(task?.id ?? taskId, pending?.snapshot ?? null);
   const withFlags = (s: T, manuallySkipped: boolean) => ({
     ...s,
     ...(fixTarget !== FIX_LOOP_TARGET_STEP_ID && s.stepId === fixTarget
       ? { isPinnedFixTarget: true as const }
       : {}),
     manuallySkipped,
-    canSkip: isStepSkippable(flags, s.stepId, task ?? {}),
+    canSkip:
+      !(renameOwed && s.stepId === '07c-ddev-reconcile') &&
+      isStepSkippable(flags, s.stepId, task ?? {}),
     // A guard-skipped span ENTRY looks auto-skipped, yet Retry on it is the one way to
     // re-run the span (members are refused by isGuardOwnedSkip).
     guardEntryRetryable:
