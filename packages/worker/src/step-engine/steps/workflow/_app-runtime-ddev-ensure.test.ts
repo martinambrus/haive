@@ -17,6 +17,22 @@ const { ensureDdevStarted, ddevPrimaryUrl, passThrough } = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('node:timers/promises', async (original) => ({
+  ...(await original<typeof import('node:timers/promises')>()),
+  setTimeout: (ms: number, _: undefined, { signal }: { signal: AbortSignal }) =>
+    new Promise<void>((resolve, reject) => {
+      signal.throwIfAborted();
+      const timer = setTimeout(resolve, ms);
+      signal.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          reject(signal.reason);
+        },
+        { once: true },
+      );
+    }),
+}));
 vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/ddev-runner.js')>()),
   ensureDdevStarted,
@@ -81,6 +97,7 @@ describe('ensureDdevWithProgress', () => {
       try {
         const controller = new AbortController();
         const attempted = Promise.withResolvers<void>();
+        const emitProgress = vi.fn(async (_line: string) => {});
         const busy = Object.assign(new DdevRestoreRefused('busy', 'Restore running'), {
           retryable: true,
         });
@@ -89,14 +106,22 @@ describe('ensureDdevWithProgress', () => {
             attempted.resolve();
             throw busy;
           })
-          .mockResolvedValueOnce(HANDLE);
+          .mockImplementationOnce(async () => {
+            expect(emitProgress).toHaveBeenLastCalledWith(
+              expect.stringMatching(/^Ensuring the DDEV environment is up… /),
+            );
+            return HANDLE;
+          });
         const result = ensureDdevWithProgress(
-          { taskId: 'task-1', db: {} as Database, signal: controller.signal },
+          { taskId: 'task-1', db: {} as Database, signal: controller.signal, emitProgress },
           SUBPATH,
         ).catch((error: unknown) => error);
         await attempted.promise;
         await vi.advanceTimersByTimeAsync(0);
         expect(ensureDdevStarted).toHaveBeenCalledOnce();
+        expect(emitProgress).toHaveBeenLastCalledWith(
+          expect.stringContaining('Waiting for the previous DDEV operation to finish…'),
+        );
         if (outcome === 'stopped') controller.abort();
         await vi.advanceTimersByTimeAsync(5000);
         if (outcome === 'stopped') {

@@ -502,9 +502,10 @@ export async function ensureDdevWithProgress(
   const entrypointBreakage = await checkDdevWebEntrypoints(workspace);
   if (entrypointBreakage) throw ddevGuardFailure(entrypointBreakage);
 
+  const bootPhase = 'Ensuring the DDEV environment is up…';
   const handle = await withDdevProgress(
     ctx,
-    'Ensuring the DDEV environment is up…',
+    bootPhase,
     async (onLine, onPhase) => {
       const ensure = () =>
         ensureDdevStarted(ctx.taskId, repoSubpath, {
@@ -539,6 +540,7 @@ export async function ensureDdevWithProgress(
             throw new TaskCancelledError();
           });
           ctx.throwIfCancelled?.();
+          onPhase(bootPhase);
         }
       }
     },
