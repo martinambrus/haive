@@ -219,7 +219,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
       </div>
       <MarkdownView body={root ? notice(root) : 'Checking the current root configuration…'} />
       <FormError message={error} />
-      <div className="mt-3 flex gap-2">
+      <div className="mt-3 flex flex-wrap gap-2">
         <Button disabled={!root} onClick={() => void open('root')}>
           Review
         </Button>
@@ -228,12 +228,12 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           <Button onClick={() => void decide('revoke', root, null)}>Revoke root approval</Button>
         )}
         {!root && <Button onClick={() => void refresh()}>Refresh status</Button>}
+        {root?.otherGrantCwds?.map((cwdRel) => (
+          <Button key={cwdRel} onClick={() => void decide('revoke', { ...root, cwdRel }, null)}>
+            Revoke Grok approval for {toolingDisplayJson(cwdRel)}
+          </Button>
+        ))}
       </div>
-      {root?.otherGrantCwds?.map((cwdRel) => (
-        <Button key={cwdRel} onClick={() => void decide('revoke', { ...root, cwdRel }, null)}>
-          Revoke Grok approval for {toolingDisplayJson(cwdRel)}
-        </Button>
-      ))}
       <Dialog
         open={review !== null}
         onOpenChange={(value) => {

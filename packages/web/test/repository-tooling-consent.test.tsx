@@ -337,7 +337,7 @@ it('discards a late Grok reveal after switching families and revokes an unavaila
     state: 'unavailable',
     previewToken: null,
     form: undefined,
-    otherGrantCwds: ['pkg'],
+    otherGrantCwds: ['pkg', 'tools'],
   });
   fireEvent.change(select, { target: { value: 'grok' } });
   fireEvent.click(await screen.findByRole('button', { name: 'Revoke root approval' }));
@@ -349,7 +349,12 @@ it('discards a late Grok reveal after switching families and revokes an unavaila
     expectedGeneration: grok.generation,
   });
 
-  fireEvent.click(await screen.findByRole('button', { name: /Revoke.*pkg/ }));
+  const nested = await screen.findByRole('button', { name: /Revoke.*pkg/ });
+  const row = nested.parentElement!;
+  expect(screen.getByRole('button', { name: /Revoke.*tools/ }).parentElement).toBe(row);
+  expect(row.classList.contains('flex')).toBe(true);
+  expect(row.classList.contains('gap-2')).toBe(true);
+  fireEvent.click(nested);
   expect(h.post).toHaveBeenLastCalledWith('/repositories/repo/tooling-consent', {
     action: 'revoke',
     family: 'grok',
