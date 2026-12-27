@@ -186,6 +186,7 @@ import {
 import { readUncommittedChanges } from '../repo/worktree-changes.js';
 import { WorktreeRestoreOwed, WorktreeRefusalWriteError } from '../repo/worktree-restore.js';
 import { removeTaskWorktree } from '../repo/worktree-remove.js';
+import { findDeferredCleanupSharer } from '../repo/worktree-claims.js';
 import { splitRepoStoragePath } from '../repo/worktree-paths.js';
 import { decidedWorktreePath, loadTaskWorktreeDecision } from '../repo/task-worktree.js';
 import { pinsEnvTemplate } from '../step-engine/steps/env-replicate/_shared.js';
@@ -1429,6 +1430,26 @@ async function cleanupDiscardedRestore(db: Database, data: RestoreCleanup) {
     return task.status;
   });
   if (!reason) return;
+  // Days may have passed since the task ended: a later task may have adopted the directory.
+  const tree = await db.query.tasks.findFirst({
+    where: eq(schema.tasks.id, taskId),
+    columns: { worktreePath: true, worktreeBranch: true, repositoryId: true },
+  });
+  if (tree?.worktreePath) {
+    const sharer = await findDeferredCleanupSharer(db, {
+      worktreePath: tree.worktreePath,
+      taskId,
+      repositoryId: tree.repositoryId,
+      branchName: tree.worktreeBranch,
+    });
+    if (sharer) {
+      logger.warn(
+        { taskId, worktreePath: tree.worktreePath, sharerTaskId: sharer.id },
+        'deferred worktree cleanup skipped: another task records the same worktree',
+      );
+      return;
+    }
+  }
   if ((await listCliSandboxesForTask(taskId))?.length !== 0)
     throw new Error('Cannot verify sandbox teardown for worktree cleanup.');
   await reapTaskTerminals(db, taskId);

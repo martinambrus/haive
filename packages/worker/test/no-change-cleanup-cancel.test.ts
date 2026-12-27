@@ -22,6 +22,7 @@ import {
 
 const h = vi.hoisted(() => ({
   worktree: '',
+  sharer: false,
   failRefusal: false,
   retainAuth: false,
   authReadThrows: false,
@@ -193,6 +194,7 @@ vi.mock('../src/step-engine/steps/_global-kb-promote.js', async (importOriginal)
 const job = { name: TASK_JOB_NAMES.CANCEL, data: { taskId: 'task', userId: 'user' } } as Job;
 beforeEach(() => {
   h.worktree = '';
+  h.sharer = false;
   h.failRefusal = false;
   h.calls = [];
   h.retainAuth = false;
@@ -233,9 +235,20 @@ beforeEach(() => {
   const db = {
     query: {
       tasks: {
-        findFirst: async ({ columns }: { columns?: { title?: boolean } } = {}) =>
+        // Only the deferred cleanup's own lookup reads ended rows (and asks for the path):
+        // the ordinary claimant lookup filters out completed tasks.
+        findFirst: async ({
+          columns,
+        }: { columns?: { title?: boolean; worktreePath?: boolean } } = {}) =>
           columns?.title
-            ? undefined
+            ? h.sharer && columns.worktreePath
+              ? {
+                  id: 'successor',
+                  title: 'Successor',
+                  status: 'completed',
+                  worktreePath: h.worktree,
+                }
+              : undefined
             : {
                 ...task,
                 status: h.completing ? 'completed' : 'cancelled',
@@ -448,7 +461,7 @@ it('honors injected terminal reap attempt and delay bounds', async () => {
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it.each(['worktree', 'staged', 'write failure', 'queue failure', 'completed'])(
+it.each(['worktree', 'staged', 'write failure', 'queue failure', 'completed', 'successor'])(
   'Cancel retains an owed backup and Discard retries cleanup (%s)',
   async (mode) => {
     const root = await mkdtemp(join(tmpdir(), 'cancel-restore-'));
@@ -522,7 +535,13 @@ it.each(['worktree', 'staged', 'write failure', 'queue failure', 'completed'])(
       const [name, data] = add.mock.calls[0]!;
       await processTaskJob({ name, data: { ...data, receiptId: 'rolled-back' } } as Job);
       await access(backup);
+      // A later task that adopted the directory, even an ended one, keeps it.
+      h.sharer = mode === 'successor';
       await processTaskJob({ name, data } as Job);
+      if (h.sharer) {
+        await access(backup);
+        return;
+      }
       await expect(access(dir)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(h.calls.filter((c) => c === 'task.cancel_finished')).toHaveLength(
         h.completing ? 0 : 1,
