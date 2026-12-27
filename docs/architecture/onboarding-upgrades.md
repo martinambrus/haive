@@ -1103,8 +1103,9 @@ state tree. The intent records the directory and image identities. Preparation n
 record bytes: a crash or failed intent transaction may leave an unreferenced private directory,
 while the public record and database remain unchanged. The worker-controlled staging parent has
 its own exact `*` ignore file so these artifacts are excluded from ordinary Git status and staging.
-If the staging entry is not a worker-owned 0755 directory, the worker rechecks its identity under
-the project-state lock and moves the entry itself without following links into a fresh, ignored
+The worker verifies ownership and mode after creating a parent and removes a refused new folder
+only if it is still empty. If an existing entry is not a worker-owned 0755 directory, the worker
+rechecks its identity under the project-state lock and moves it without following links into a fresh, ignored
 journal as `untrusted-<utc>-<uuid>`. It publishes that journal from a temporary sibling without
 replacing a new arrival, logs the move and retries preparation once.
 Recovery verifies the recorded stage's identity, worker ownership and 0700 mode through a held

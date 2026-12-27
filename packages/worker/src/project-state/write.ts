@@ -1215,7 +1215,11 @@ async function prepareIntentFiles(
   try {
     return await prepare();
   } catch (err) {
-    if (!(err instanceof JournalStagingParentError) || err.rel !== PROJECT_STATE_JOURNAL_DIR)
+    if (
+      !(err instanceof JournalStagingParentError) ||
+      err.created ||
+      err.rel !== PROJECT_STATE_JOURNAL_DIR
+    )
       throw err;
     if (recoveredStage || intent.stage) holdJournalParent(repositoryId, err);
     const utc = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';

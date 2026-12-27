@@ -1566,6 +1566,7 @@ export class JournalStagingParentError extends Error {
   constructor(
     readonly rel: string,
     stats: BigIntStats,
+    readonly created = false,
   ) {
     super('journal staging parent is not private-worker controlled');
     this.name = 'JournalStagingParentError';
@@ -1604,8 +1605,17 @@ async function journalParent(
       await chmod(fdPath(dir.fd), 0o755);
       st = await dir.stat({ bigint: true });
     }
-    if (!st.isDirectory() || Number(st.uid) !== process.getuid?.() || (st.mode & 0o777n) !== 0o755n)
-      throw new JournalStagingParentError(parent, st);
+    if (
+      !st.isDirectory() ||
+      Number(st.uid) !== process.getuid?.() ||
+      (st.mode & 0o777n) !== 0o755n
+    ) {
+      // Repeated sweeps must not accumulate a fresh refused folder on a mount that forces ownership.
+      // The held identity protects a replacement and rmdir leaves any new contents intact.
+      if (made && st.isDirectory())
+        await removeEmptyDirectoryIfNoFollow(fdPath(outer.fh.fd), name, st);
+      throw new JournalStagingParentError(parent, st, made);
+    }
     await ensureJournalIgnore(fdPath(dir.fd));
     return dir;
   } catch (err) {

@@ -103,6 +103,16 @@ describe('journal staging parent', () => {
     });
   });
 
+  it('removes only the empty folder it just made when ownership is refused', async () => {
+    await mkdir(join(root, '.haive-data'));
+    vi.spyOn(process, 'getuid').mockReturnValue(metadata.uid + 1);
+    await expect(prepare()).rejects.toMatchObject({
+      name: 'JournalStagingParentError',
+      created: true,
+    });
+    await expect(lstat(join(root, parent))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('does not classify a linked ancestor or changed ignore file as a bad parent', async () => {
     await symlink(root, join(root, '.haive-data'));
     await expect(prepare()).rejects.toMatchObject({ code: 'EPATHCONTAINMENT' });
