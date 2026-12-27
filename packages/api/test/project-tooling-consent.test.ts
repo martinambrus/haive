@@ -482,3 +482,46 @@ it.each([
     expect(h.decide).not.toHaveBeenCalled();
   },
 );
+
+it('reads mixed grants for Claude but refuses Grok review and decisions', async () => {
+  const generation = randomUUID();
+  const grok = { family: 'grok', cwdRel: '.', loaderContract: 'grok-hooks-v1' };
+  const grant = {
+    ...grok,
+    acceptedBy: owner,
+    acceptedAt: new Date().toISOString(),
+    fingerprint: 'a'.repeat(64),
+  };
+  await fake.db
+    .update(schema.repositories)
+    .set({
+      projectToolingConsent: {
+        version: 1,
+        generation,
+        grants: [
+          grant,
+          { ...grant, family: 'gemini', loaderContract: 'gemini-0.73.0-projection-v1' },
+        ],
+      },
+    })
+    .where(eq(schema.repositories.id, repoId));
+  expect(
+    (await app.request('/' + repoId + '/tooling-consent?family=grok&context=root')).status,
+  ).toBe(400);
+  expect((await post({ ...grok, action: 'revoke', expectedGeneration: generation })).status).toBe(
+    400,
+  );
+  const preview = (await (await get()).json()) as any;
+  expect(
+    (
+      await post({
+        action: 'approve',
+        family: 'grok',
+        acknowledge: true,
+        previewToken: preview.previewToken,
+      })
+    ).status,
+  ).toBe(400);
+  expect(h.decide).not.toHaveBeenCalled();
+  expect(preview).toMatchObject({ family: 'claude', generation, hasGrant: false });
+});

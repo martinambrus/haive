@@ -111,3 +111,31 @@ describe('agent config report inventory failures', () => {
     );
   });
 });
+
+it('reads only tracked Grok hook buffers and lists other Grok and compatibility sources by path', async () => {
+  const listed = [
+    '.grok/config.toml',
+    'pkg/.grok/lsp.json',
+    '.grok/plugins/sample/.claude/settings.json',
+    'pkg/.grok/plugins/example/plugin.json',
+    '.cursor/hooks.json',
+    'pkg/.codex/hooks.json',
+    'pkg/.mcp.json',
+    'pkg/.cursor/mcp.json',
+  ];
+  const hooks = ['.grok/hooks/root.json', 'pkg/.grok/hooks/nested.json'];
+  vi.spyOn(inventory, 'trackedPaths').mockImplementation(async function* () {
+    yield* [...listed, ...hooks, '.grok/hooks/readme.txt', '.grok/hooks/sub/unrelated.json'];
+  });
+  const data = Buffer.from(
+    '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}',
+  );
+  const read = vi
+    .spyOn(fsSafe, 'readFileNoFollow')
+    .mockResolvedValue({ data, size: data.length, truncated: false });
+  const report = await scanAgentConfigReport('/unused');
+  expect(read.mock.calls.map((call) => call[1])).toEqual(hooks);
+  expect(report.partial).toBe(false);
+  expect(report.entries.filter((e) => e.kind === 'notParsed').map((e) => e.source)).toEqual(listed);
+  expect(report.entries.filter((e) => e.kind === 'grok').map((e) => e.source)).toEqual(hooks);
+});

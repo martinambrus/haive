@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -12,6 +12,10 @@ import {
   issueToolingPreview,
   verifyToolingPreview,
   CLAUDE_LOADER_CONTRACT,
+  GEMINI_LOADER_CONTRACT,
+  GROK_LOADER_CONTRACT,
+  parseGrokHooks,
+  toolingInputPaths,
   TOOLING_LIMITS,
   toolingPreviewForm,
   toolingHookText,
@@ -400,4 +404,265 @@ it('redacts permission entries independently without hiding later allow, ask or 
   expect(text).not.toContain(hidden);
   expect(text.match(/entryHash/g)).toHaveLength(5);
   expect(text).toContain('entryLength');
+});
+
+describe('mixed v1 grants', () => {
+  it.each([
+    [
+      'claude',
+      CLAUDE_LOADER_CONTRACT,
+      'a9ed80ece98c90f8e1b73e58db3376f63e20c66df9c43d2109649fcc206fe12a',
+    ],
+    [
+      'gemini',
+      GEMINI_LOADER_CONTRACT,
+      '9e1b296ba66c24bdd29bd77563d790c144606e1d271ba2986f18e9f7b462a364',
+    ],
+  ] as const)(
+    'keeps the %s fingerprint and contract stable',
+    (family, loaderContract, expected) => {
+      const inputs = toolingInputPaths(family, 'pkg').map((path, i) => ({
+        path,
+        bytes: i === 0 ? Buffer.from('{}') : null,
+      }));
+      expect(
+        toolingFingerprint(
+          { ownerId: 'owner', repositoryId: 'repo', family, cwdRel: 'pkg', loaderContract },
+          inputs,
+          'fixture',
+        ),
+      ).toBe(expected);
+    },
+  );
+
+  it('keeps Grok grants on a Claude revoke and rejects duplicate or malformed siblings', async () => {
+    const { schema } = await import('@haive/database');
+    const { createFakeDb } = await import('@haive/database/testing');
+    const { commitToolingDecision } = await import('../src/tooling/project-tooling.js');
+    const fake = createFakeDb(
+      { repositories: schema.repositories, auditEvents: schema.auditEvents },
+      { rowLocks: true },
+    );
+    const { ownerId, repositoryId, ...claude } = grant();
+    const gemini = { ...claude, family: 'gemini', loaderContract: GEMINI_LOADER_CONTRACT };
+    const grok = { ...claude, family: 'grok', loaderContract: 'grok-hooks-v1' };
+    const record = { version: 1, generation: randomUUID(), grants: [claude, gemini, grok] };
+    expect(projectToolingConsentSchema.parse(record)).toEqual(record);
+    for (const bad of [grok, { ...grok, family: 'other' }, { ...grok, cwdRel: 'x', extra: true }])
+      expect(
+        projectToolingConsentSchema.safeParse({ ...record, grants: [...record.grants, bad] })
+          .success,
+      ).toBe(false);
+    fake.insert(schema.repositories, {
+      id: repositoryId,
+      userId: ownerId,
+      name: 'test',
+      projectToolingConsent: record,
+    });
+    const { generation } = await commitToolingDecision(fake.db as never, {
+      ...binding,
+      action: 'revoke',
+      expectedGeneration: record.generation,
+    });
+    expect(fake.rows(schema.repositories)[0]!.projectToolingConsent).toEqual({
+      version: 1,
+      generation,
+      grants: [gemini, grok],
+    });
+  });
+});
+
+const grokBinding = { ...binding, family: 'grok' as const, loaderContract: 'grok-hooks-v1' };
+const grokDir = '.grok/hooks';
+const file = (name: string, text: string) => ({
+  path: join(grokDir, name),
+  bytes: Buffer.from(text),
+});
+const command = { type: 'command', command: 'echo first', timeout: 3 };
+const group = { matcher: 'bash', hooks: [command, { type: 'command', command: 'echo second' }] };
+const hooksJson = (value: unknown = group, event = 'SessionStart') =>
+  JSON.stringify({ hooks: { [event]: [value] } });
+describe('Grok hook capture', () => {
+  it('binds directory presence, names in byte order and exact bytes only at the logical cwd', async () => {
+    expect(GROK_LOADER_CONTRACT).toBe('grok-hooks-v1');
+    const root = await tree();
+    const b = { ...grokBinding, cwdRel: 'app' };
+    const capture = (prefix = '') => captureProjectTooling(root, prefix, b);
+    const fp = async () => toolingFingerprint(b, await capture(), key);
+    await mkdir(join(root, 'app'));
+    const absent = await fp();
+    const dir = join(root, 'app', grokDir);
+    await mkdir(dir, { recursive: true });
+    const empty = await fp();
+    expect(empty).not.toBe(absent);
+    await writeFile(join(dir, 'ignored.txt'), 'other');
+    expect(await fp()).toBe(empty);
+    const names = ['\uE000.json', '\u{10000}.json'];
+    const wt = '.haive/worktrees/t';
+    for (const prefix of ['', wt]) {
+      const target = join(root, prefix, 'app', grokDir);
+      await mkdir(target, { recursive: true });
+      for (const name of [...names].reverse()) await writeFile(join(target, name), hooksJson());
+    }
+    const inputs = await capture();
+    expect(inputs.slice(1).map((i) => i.path)).toEqual(names.map((n) => join('app', grokDir, n)));
+    expect(parseGrokHooks(inputs).map((f) => f.path)).toEqual(inputs.slice(1).map((i) => i.path));
+    const full = await fp();
+    expect(full).not.toBe(empty);
+    expect(toolingFingerprint(b, await capture(wt), key)).toBe(full);
+    for (const field of ['ownerId', 'repositoryId', 'cwdRel', 'loaderContract'])
+      expect(toolingFingerprint({ ...b, [field]: randomUUID() }, inputs, key)).not.toBe(full);
+    expect(toolingFingerprint(b, inputs, 'different')).not.toBe(full);
+    for (const path of [
+      '.grok/config.toml',
+      '.grok/lsp.json',
+      '.grok/plugins/plugin.json',
+      '.mcp.json',
+      '.cursor/mcp.json',
+      '.cursor/hooks.json',
+      '.codex/hooks.json',
+      '.claude/settings.json',
+      '.claude/settings.local.json',
+    ]) {
+      await mkdir(join(root, 'app', path, '..'), { recursive: true });
+      await writeFile(join(root, 'app', path), 'inactive');
+    }
+    await mkdir(join(root, grokDir), { recursive: true });
+    await writeFile(join(root, grokDir, 'parent.json'), '{}');
+    expect(await fp()).toBe(full);
+    const original = join(dir, names[0]!);
+    await writeFile(original, hooksJson() + ' ');
+    expect(await fp()).not.toBe(full);
+    await writeFile(original, hooksJson());
+    await rename(original, join(dir, 'other.json'));
+    expect(await fp()).not.toBe(full);
+    await rm(join(dir, 'other.json'));
+    expect(await fp()).not.toBe(full);
+    await expect(capture('missing')).rejects.toThrow();
+  });
+
+  it('refuses incomplete listings, unsafe names, non-files and byte or count overflow', async () => {
+    expect(TOOLING_LIMITS).toMatchObject({
+      cwdDepth: 32,
+      depth: 64,
+      entries: 512,
+      hooks: 256,
+      fileBytes: 262144,
+      totalBytes: 1048576,
+    });
+    const root = await tree();
+    const dir = join(root, grokDir);
+    await mkdir(dir, { recursive: true });
+    const read = (limits = {}) => captureProjectTooling(root, '', grokBinding, { limits });
+    await writeFile(join(dir, 'a.json'), '{}');
+    await writeFile(join(dir, 'b.json'), '{}');
+    await writeFile(join(dir, 'notes'), '');
+    for (const limit of [{ fileBytes: 1 }, { totalBytes: 3 }, { entries: 2 }, { hooks: 1 }])
+      await expect(read(limit)).rejects.toMatchObject({ reason: 'bounds' });
+    await expect(read({ fileBytes: 2, totalBytes: 4, entries: 3, hooks: 2 })).resolves.toHaveLength(
+      3,
+    );
+    const bad = join(dir, 'a,b.json');
+    await writeFile(bad, '{}');
+    await expect(read()).rejects.toThrow();
+    await rm(bad);
+    const leaf = join(dir, 'extra.json');
+    await symlink('a.json', leaf);
+    await expect(read()).rejects.toThrow();
+    await rm(leaf);
+    await mkdir(leaf);
+    await expect(read()).rejects.toThrow();
+    await rename(dir, dir + '-old');
+    await symlink(dir + '-old', dir);
+    await expect(read()).rejects.toThrow();
+  });
+
+  it.each(['add', 'swap', 'edit'] as const)(
+    'refuses a concurrent %s even with the read inode intact',
+    async (change) => {
+      const root = await tree();
+      const dir = join(root, grokDir);
+      await mkdir(dir, { recursive: true });
+      const a = join(dir, 'a.json');
+      await writeFile(a, '{}');
+      await writeFile(join(dir, 'b.json'), '{}');
+      if (change === 'swap') {
+        await mkdir(dir + '-new');
+        for (const name of ['a.json', 'b.json'])
+          await link(join(dir, name), join(dir + '-new', name));
+      }
+      await expect(
+        captureProjectTooling(root, '', grokBinding, {
+          afterRead: async (path) => {
+            if (!path.endsWith('b.json')) return;
+            if (change === 'add') await writeFile(join(dir, 'c.json'), '{}');
+            if (change === 'edit') await writeFile(a, '{ }');
+            if (change === 'swap') {
+              await rename(dir, dir + '-old');
+              await rename(dir + '-new', dir);
+            }
+          },
+        }),
+      ).rejects.toMatchObject({ reason: 'changed' });
+    },
+  );
+});
+
+describe('Grok command projection', () => {
+  it('keeps measured event, group, item and file order with optional fields', () => {
+    const events = [
+      'SessionStart',
+      'SessionEnd',
+      'UserPromptSubmit',
+      'PreToolUse',
+      'PostToolUse',
+      'PostToolUseFailure',
+      'Stop',
+      'SubagentStop',
+      'Notification',
+      'PreCompact',
+    ];
+    const hooks = Object.fromEntries(events.map((event) => [event, [group, { hooks: [command] }]]));
+    const inputs = [file('a.json', JSON.stringify({ hooks })), file('b.json', hooksJson())];
+    expect(parseGrokHooks(inputs)).toEqual([
+      { path: inputs[0]!.path, hooks },
+      { path: inputs[1]!.path, hooks: { SessionStart: [group] } },
+    ]);
+    expect(parseGrokHooks([file('empty.json', '{"hooks":{}}')])).toEqual([]);
+  });
+  const first = file('a.json', hooksJson());
+  it.each([
+    ['event', hooksJson(group, 'Unknown')],
+    ['prompt', hooksJson({ hooks: [command, { type: 'prompt', prompt: 'private' }] })],
+    ['extra group key', hooksJson({ ...group, extra: true })],
+    ['extra hook key', hooksJson({ hooks: [{ ...command, env: {} }] })],
+    ['matcher', hooksJson({ ...group, matcher: 1 })],
+    ['command', hooksJson({ hooks: [{ ...command, command: '' }] })],
+    ...[0, -1, 1.2, '1', Number.MAX_SAFE_INTEGER + 1].map(
+      (timeout) => ['timeout', hooksJson({ hooks: [{ ...command, timeout }] })] as const,
+    ),
+    ['duplicate top key', '{"hooks":{},"ho\\u006fks":{}}'],
+    ['duplicate nested key', hooksJson().replace('"timeout":', '"timeout":4,"timeout":')],
+    ['syntax', '{'],
+  ])('refuses the whole set for %s', (_label, text) => {
+    expect(() => parseGrokHooks([first, file('b.json', text)])).toThrow(
+      expect.objectContaining({ reason: 'malformed' }),
+    );
+  });
+  it('refuses invalid UTF-8 and bounds the pure parser across files', () => {
+    expect(() => parseGrokHooks([{ ...first, bytes: Buffer.from([255]) }])).toThrow(
+      expect.objectContaining({ reason: 'malformed' }),
+    );
+    const inputs = [first, file('b.json', hooksJson())];
+    for (const limits of [
+      { hooks: 5 },
+      { depth: 3 },
+      { fileBytes: first.bytes.length - 1 },
+      { totalBytes: first.bytes.length * 2 - 1 },
+    ])
+      expect(() => parseGrokHooks(inputs, limits)).toThrow(
+        expect.objectContaining({ reason: 'bounds' }),
+      );
+    expect(parseGrokHooks(inputs, { hooks: 6 })).toHaveLength(2);
+  });
 });

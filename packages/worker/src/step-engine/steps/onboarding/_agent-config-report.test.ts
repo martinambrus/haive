@@ -1612,3 +1612,86 @@ describe('agent config report', () => {
     expect(JSON.parse(entries(report, 'mcp')[0]!.detail).cwd).toBe('https://h.example.com');
   });
 });
+
+describe('Grok inventory', () => {
+  const source = '.grok/hooks/start.json';
+  const hook = { type: 'command', command: 'echo hello', timeout: 3 };
+  const config = { hooks: { SessionStart: [{ matcher: 'bash', hooks: [hook] }] } };
+  it('lists root and nested commands once and preserves the imported hold', () => {
+    const definition = { command: 'held' };
+    const report = extractAgentConfigReport(
+      [
+        input(source, config),
+        input('pkg/' + source, config),
+        input('.mcp.json', { mcpServers: { demo: definition, other: { command: 'visible' } } }),
+        input('.claude/settings.json', { env: { EXAMPLE: 'value' } }),
+      ],
+      hold({ demo: definition }),
+    );
+    expect(report).toMatchObject({ partial: false, held: 1, files: 4 });
+    expect(entries(report, 'grok').map((e) => e.source)).toEqual([source, 'pkg/' + source]);
+    expect(JSON.parse(entries(report, 'grok')[0]!.detail)).toEqual({
+      event: 'SessionStart',
+      group: 0,
+      index: 0,
+      matcher: 'bash',
+      command: hook.command,
+      timeout: 3,
+    });
+    expect(entries(report, 'mcp')).toHaveLength(1);
+    expect(entries(report, 'env')).toHaveLength(1);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+    expect(agentConfigReportForm(report)?.infoSections?.map((s) => s.title)).toContain(
+      'Grok command hooks',
+    );
+  });
+  it('marks unsupported and duplicate declarations partial while retaining safe command siblings', () => {
+    const value = randomBytes(16).toString('hex');
+    const report = extractAgentConfigReport([
+      input(source, {
+        env: { TOKEN: value },
+        hooks: { Stop: [{ hooks: [hook, { type: 'prompt', prompt: value }] }] },
+      }),
+      input('pkg/' + source, {
+        hooks: { Stop: [{ matcher: value, hooks: [{ ...hook, command: 'echo ' + value }] }] },
+      }),
+      { path: '.grok/hooks/duplicate.json', bytes: Buffer.from('{"hooks":{},"hooks":{}}') },
+      { path: '.grok/hooks/invalid.json', bytes: Buffer.from([255]) },
+    ]);
+    expect(report.partial).toBe(true);
+    expect(report.notes.map((n) => n.source)).toEqual(
+      expect.arrayContaining([source, '.grok/hooks/duplicate.json', '.grok/hooks/invalid.json']),
+    );
+    expect(entries(report, 'grok')).toHaveLength(2);
+    expect(JSON.stringify(report)).not.toContain(value);
+    expect(JSON.stringify(report)).toContain('[env value]');
+    report.entries[0]!.detail = JSON.stringify({
+      command: 'echo -----BEGIN PRIVATE KEY-----',
+      prompt: value,
+      env: { TOKEN: value },
+      args: value,
+    });
+    expect(JSON.stringify(agentConfigReportForm(report))).not.toMatch(
+      new RegExp(value + '|BEGIN PRIVATE KEY'),
+    );
+  });
+  it('shares file, entry, byte and preview budgets', () => {
+    const inputs = [
+      input('.grok/config.toml', {}),
+      input(source, config),
+      input('pkg/' + source, config),
+    ];
+    const capped = extractAgentConfigReport(inputs, undefined, {
+      maxFiles: 2,
+      maxEntries: 1,
+      maxPreviewChars: 4,
+    });
+    expect(capped).toMatchObject({ partial: true, omittedFiles: 1, omittedEntries: 1 });
+    expect(capped.truncatedPreviews).toBeGreaterThan(0);
+    expect(entries(capped, 'grok')).toHaveLength(1);
+    const small = extractAgentConfigReport(inputs, undefined, {
+      totalBytes: inputs[1]!.bytes.length,
+    });
+    expect(small.notes).toContainEqual({ source: 'pkg/' + source, reason: 'oversized' });
+  });
+});

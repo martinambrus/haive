@@ -205,3 +205,31 @@ it('emits no Gemini event when image ENV shadows the sole restorable endpoint wi
   ).toEqual({});
   expect(fake.rows(schema.taskEvents)).toHaveLength(0);
 });
+
+it('still matches a Claude grant alongside a Grok grant', async () => {
+  const { eq } = await import('drizzle-orm');
+  await writeFile(join(root, '.claude/settings.json'), '{"env":{"EXAMPLE":"eligible"}}');
+  await run();
+  const { contract, fingerprint } = fake.rows(schema.taskEvents)[0]!
+    .payload as ToolingPolicyPayload;
+  const repo = fake.rows(schema.repositories)[0]!;
+  const grant = {
+    family: 'claude',
+    cwdRel: '.',
+    loaderContract: contract,
+    fingerprint,
+    acceptedBy: repo.userId,
+    acceptedAt: new Date().toISOString(),
+  };
+  await fake.db
+    .update(schema.repositories)
+    .set({
+      projectToolingConsent: {
+        version: 1,
+        generation: randomUUID(),
+        grants: [{ ...grant, family: 'grok', loaderContract: 'grok-hooks-v1' }, grant],
+      },
+    })
+    .where(eq(schema.repositories.id, repo.id));
+  expect(await run()).toMatchObject({ env: { EXAMPLE: 'eligible' } });
+});
