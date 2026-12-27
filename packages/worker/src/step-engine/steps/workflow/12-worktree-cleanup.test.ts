@@ -789,6 +789,36 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('releases a claim taken only to retire a base with an open merge', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, run } = passes(parent);
+      await divergeBase(parent, wt);
+      await git(parent, ['switch', '-c', 'develop']);
+      const values = { action: 'merge_remove', squashMerge: false };
+      expect((await run(det(wt, { parentBranch: 'develop' }), values)).resolved).toBe(false);
+      const prior = h.getState()!;
+      expect(prior.baseWorktreeId).toBeTruthy();
+      expect(await gitCode(prior.mergeDir, ['merge', '--no-ff', 'feature/x'])).toBe(1);
+      const row = mkCurrent(
+        det(wt, { baseBranch: 'develop', parentBranch: 'develop' }),
+        values,
+        prior,
+      );
+      // The abort released the old claim before someone opened a different merge.
+      claimFake.claims.delete(prior.mergeDir);
+      h.startRow();
+      await expect(
+        resolveMergePhase(h.db as never, step, row, ctx, mkParams(h.db)),
+      ).rejects.toThrow('Cannot change the merge target');
+      expect(claimFake.claims.has(prior.mergeDir)).toBe(false);
+      expect(h.getState()).toEqual(prior);
+      expect(await revOf(prior.mergeDir, 'MERGE_HEAD')).toBe(await revOf(wt));
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it.each(['release', 'main'])(
     'names the open checkout before retargeting to %s',
     async (baseBranch) => {

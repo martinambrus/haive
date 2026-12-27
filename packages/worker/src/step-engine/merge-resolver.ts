@@ -1815,12 +1815,6 @@ async function resolveMergePhaseInMove(
         where: eq(schema.mergeDirClaims.mergeDir, mergeDir),
         columns: { taskStepId: true },
       });
-      const requireClosed = async () => {
-        if (await mergeStateHeld(mergeDir))
-          throw new Error(
-            `Cannot change the merge target. ${checkoutName(ctx, mergeDir)} may have an open merge into ${previous.baseBranch}. Check it and Retry.`,
-          );
-      };
       // A clean abort released the claim. Reacquire it before touching the old checkout.
       const changingBase =
         previous.mode === 'cross-branch' &&
@@ -1828,13 +1822,21 @@ async function resolveMergePhaseInMove(
       const retiring = changingBase && !!previous.baseWorktreeId;
       const reclaimed =
         !claim && retiring && (await claimMergeDir(db, mergeDirOwner(mergeDir))).kind === 'claimed';
+      let open = false;
       if (claim?.taskStepId === current.id || reclaimed) {
-        await inMergeDir(db, current, params, mergeDir, async (tx) => {
-          await requireClosed();
-          if (retiring) current = await removeBaseWorktree(tx, ctx, current, previous);
-          await releaseMergeDir(tx, { mergeDir, stepId: current.id });
+        open = await inMergeDir(db, current, params, mergeDir, async (tx) => {
+          const held = await mergeStateHeld(mergeDir);
+          if (!held && retiring) current = await removeBaseWorktree(tx, ctx, current, previous);
+          // Throwing inside this transaction would roll back the temporary claim's
+          // release. An existing claim still protects this step's unfinished merge.
+          if (!held || reclaimed) await releaseMergeDir(tx, { mergeDir, stepId: current.id });
+          return held;
         });
-      } else if (!claim && !retiring) await requireClosed();
+      } else if (!claim && !retiring) open = await mergeStateHeld(mergeDir);
+      if (open)
+        throw new Error(
+          `Cannot change the merge target. ${checkoutName(ctx, mergeDir)} may have an open merge into ${previous.baseBranch}. Check it and Retry.`,
+        );
       if (changingBase && !previous.baseWorktreeId)
         current = await warnKeptBase(db, ctx, current, previous, UNVERIFIED_BASE_WORKTREE);
     }
