@@ -474,7 +474,7 @@ Other volume-existence callers keep their best-effort inspect/false contract.
 Credential reads and mtime reads distinguish a missing file from a failed or timed-out helper:
 transient failures (including Docker exit 125, spawn errors and timeout) retain the copy for a
 later cleanup attempt/boot. Task preparation, sync, usage polling and Grok refresh limit credential
-reads to 256 KiB. An oversized or non-regular Grok fence skips refresh for that volume this tick.
+reads to 256 KiB. If the Grok fence is oversized or non-regular, the worker skips refresh for that volume until the file is repaired.
 Task preparation refuses oversized source credentials, and Grok checks the copy before retirement.
 Sync checks both files and rechecks the replacement before rename. Grok admission rebuilds copies with oversized or non-regular `auth.json` without archiving them.
 Sync allows cleanup for an oversized task credential and retains the copy for an oversized permanent credential. Warnings identify the
