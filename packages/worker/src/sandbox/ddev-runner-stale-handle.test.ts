@@ -123,6 +123,28 @@ describe('buffered DDEV pipes', () => {
   });
 });
 
+describe('buffered DDEV pipe boundary', () => {
+  it.each(['logs', 'failed exec'])(
+    'withholds a value split across the pipes in %s',
+    async (command) => {
+      const secret = randomBytes(32).toString('hex');
+      const stdout = 'begin\n--' + 'password ' + secret.slice(0, 8);
+      const stderr = secret.slice(8) + '\nend';
+      runnerLabel('mine');
+      if (command === 'failed exec') {
+        mock.run.mockRejectedValueOnce(
+          Object.assign(new Error('failed'), { code: 3, stdout, stderr }),
+        );
+      } else {
+        mock.run.mockResolvedValueOnce({ stdout, stderr });
+      }
+      const { output } = await ddevExec(handle, command);
+      expect(output.includes(secret.slice(0, 8))).toBe(false);
+      expect(output.includes(secret.slice(8))).toBe(false);
+    },
+  );
+});
+
 describe('one-shot runner pipes', () => {
   it.each([4, 32])('withholds a value split after %i characters across the pipes', async (cut) => {
     const secret = randomBytes(32).toString('hex');

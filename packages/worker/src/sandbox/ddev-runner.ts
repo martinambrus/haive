@@ -1263,15 +1263,11 @@ function redactDdevOutput(output: string): string {
     .join('\n');
 }
 
+// Scan each pipe independently first, then cover credentials recognizable only
+// where two unfinished words meet. If stdout already hid the start of a value,
+// its marker would mask the flag from that second scan. Withhold the adjoining
+// fragment through the line end. Every joined-pipe reader goes through here.
 function redactDdevPipes(stdout = '', stderr = ''): string {
-  return redactDdevOutput(stdout) + redactDdevOutput(stderr);
-}
-
-// One-shot callers parse the full result. Scan each pipe independently first,
-// then cover credentials recognizable only where two unfinished words meet.
-// If stdout already hid the start of a value, its marker would mask the flag
-// from that second scan. Withhold the adjoining fragment through the line end.
-function runnerExecOutput(stdout = '', stderr = ''): string {
   const out = redactDdevOutput(stdout);
   const err = redactDdevOutput(stderr);
   if (!out || !err || out.endsWith('\n') || err.startsWith('\n')) return out + err;
@@ -4497,12 +4493,12 @@ async function runnerExecOnce(
       ['exec', '-u', 'ddev', ...envArgs, id, 'bash', '-lc', command],
       { timeout: opts.timeoutMs ?? 120_000, maxBuffer: 10 * 1024 * 1024 },
     );
-    return { exitCode: 0, output: runnerExecOutput(stdout, stderr) };
+    return { exitCode: 0, output: redactDdevPipes(stdout, stderr) };
   } catch (err) {
     const e = err as { stdout?: string; stderr?: string; code?: number };
     return {
       exitCode: e.code ?? 1,
-      output: `${runnerExecOutput(e.stdout, e.stderr)}${await staleHandleNote(handle)}`,
+      output: `${redactDdevPipes(e.stdout, e.stderr)}${await staleHandleNote(handle)}`,
     };
   }
 }
