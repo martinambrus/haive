@@ -997,27 +997,28 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
     const phpLintCmd = ddevSlot(args.detected.phpLint ?? null, ddevMode);
     const typeCmd = ddevSlot(args.detected.typecheck, ddevMode);
 
-    // A runner gone since 01c reads as a failing check and spends a fix round on "No such
-    // container", so DDEV mode ensures it first, with the boot-failure routing the smoke has.
+    const checks = [
+      [values.runTest, testCmd],
+      [values.runLint, lintCmd],
+      [values.runLint, phpLintCmd],
+      [values.runTypecheck, typeCmd],
+    ] as const;
+    // Admission also identifies app runners. Acquire before recording any checks so
+    // a refusal here cannot replay them. The smoke re-ensures after potentially long
+    // checks and owns non-DDEV boot failures. DDEV checks need a working runner now.
+    const hasChecks = checks.some(([selected, cmd]) => selected && cmd);
     let runtime: ServingRuntime | undefined;
-    if (ddevMode) {
+    if (ddevMode || (ctx.runtimeAdmitted !== false && hasChecks)) {
       try {
         runtime = await ensureAppServing(ctx, deferRuntimeRefusal);
       } catch (err) {
         rethrowRuntimeInterruption(err);
-        throw ddevBootError(err);
+        if (ddevMode) throw ddevBootError(err);
       }
     }
-    const ddevHandle = runtime?.mode === 'ddev' ? runtime.handle : null;
+    const ddevHandle = ddevMode && runtime?.mode === 'ddev' ? runtime.handle : null;
 
-    const needsNode = (
-      [
-        [values.runTest, testCmd],
-        [values.runLint, lintCmd],
-        [values.runLint, phpLintCmd],
-        [values.runTypecheck, typeCmd],
-      ] as const
-    ).find(([selected, cmd]) => selected && cmd && slotNeedsNode(cmd))?.[1];
+    const needsNode = checks.find(([selected, cmd]) => selected && cmd && slotNeedsNode(cmd))?.[1];
     const depsFailure = needsNode
       ? await installNodeDeps(ctx, workspacePath, needsNode.kind, ddevHandle)
       : null;

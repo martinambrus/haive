@@ -62,10 +62,11 @@ vi.mock('./_impl-changes.js', async (importOriginal) => ({
 
 import { ConfigUnavailableError } from '@haive/shared';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
+import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
 import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import type { ChangedFileLines, ChangedLineMap } from './_impl-changes.js';
 import type { RunnerLife } from '../../../sandbox/ddev-runner.js';
-import { AdvisedStepError, TaskCancelledError } from '../../step-definition.js';
+import { AdvisedStepError, TaskCancelledError, type StepContext } from '../../step-definition.js';
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
 import { rethrowRelaunchFailure } from '../../../sandbox/app-relaunch-error.js';
 import { ddevGuardFailure } from '../../../sandbox/ddev-build-guard.js';
@@ -663,7 +664,7 @@ describe('phase5VerifyStep.apply', () => {
     round: 0,
     db: {},
     logger: { info: vi.fn(), warn: vi.fn() },
-  } as never;
+  } as unknown as StepContext;
   const route = (msg: string) => (phase5VerifyStep.fixLoopOnError as (m: string) => boolean)(msg);
 
   const execFileP = promisify(execFile);
@@ -695,9 +696,13 @@ describe('phase5VerifyStep.apply', () => {
     }
   }
 
-  function runApply(detected: Record<string, unknown>, formValues: Record<string, boolean>) {
+  function runApply(
+    detected: Record<string, unknown>,
+    formValues: Record<string, boolean>,
+    runtimeAdmitted = detected.ddevMode !== false,
+  ) {
     sandboxRoot = (detected.workspacePath as string | undefined) ?? '/repos/u/r';
-    return phase5VerifyStep.apply(applyCtx, {
+    return phase5VerifyStep.apply({ ...applyCtx, runtimeAdmitted }, {
       detected: {
         workspacePath: '/repos/u/r',
         ddevMode: true,
@@ -732,6 +737,50 @@ describe('phase5VerifyStep.apply', () => {
     killStalePlaywrightRuns.mockReset().mockResolvedValue(0);
     recordLedgerEntry.mockReset().mockResolvedValue(undefined);
     collectChangedLineMap.mockReset().mockResolvedValue(null);
+  });
+
+  it('runs no project check when app-runner acquisition defers', async () => {
+    const refusal = new ConfigUnavailableError('get');
+    ensureAppServing.mockImplementationOnce(async (_ctx, onAcquisitionError) =>
+      onAcquisitionError(refusal),
+    );
+    runStepCommandInSandbox.mockResolvedValue({ ran: true, exitCode: 0, output: 'ok' });
+    await expect(
+      runApply(
+        {
+          ddevMode: false,
+          test: HOST_CHECK,
+          lint: HOST_CHECK,
+          phpLint: HOST_CHECK,
+          typecheck: HOST_CHECK,
+        },
+        { runTest: true, runLint: true, runTypecheck: true },
+        true,
+      ),
+    ).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+    expect(runStepCommandInSandbox).not.toHaveBeenCalled();
+    expect(recordLedgerEntry).not.toHaveBeenCalled();
+  });
+
+  it('propagates a Stop while acquiring the app runner before checks', async () => {
+    const cancel = new TaskCancelledError();
+    ensureAppServing.mockRejectedValueOnce(cancel);
+    await expect(
+      runApply({ ddevMode: false, test: HOST_CHECK }, { runTest: true }, true),
+    ).rejects.toBe(cancel);
+    expect(runStepCommandInSandbox).not.toHaveBeenCalled();
+  });
+
+  it('leaves an ordinary app-runner failure for the smoke after the checks', async () => {
+    ensureAppServing.mockRejectedValue(new RunnerProbeError('app', new Error()));
+    runStepCommandInSandbox.mockResolvedValue({ ran: true, exitCode: 0, output: 'ok' });
+    const result = await runApply({ ddevMode: false, test: HOST_CHECK }, { runTest: true }, true);
+    expect(result.test).toMatchObject({ ran: true, passed: true });
+    expect(result.runtimeSmoke).toMatchObject({ ran: false });
+    expect(ensureAppServing).toHaveBeenCalledTimes(2);
+    const check = runStepCommandInSandbox.mock.invocationCallOrder[0]!;
+    expect(ensureAppServing.mock.invocationCallOrder[0]!).toBeLessThan(check);
+    expect(ensureAppServing.mock.invocationCallOrder[1]!).toBeGreaterThan(check);
   });
 
   describe('in DDEV mode, ensures the runtime before a check execs into it', () => {
@@ -1152,7 +1201,7 @@ describe('phase5VerifyStep.apply', () => {
       });
     });
 
-    it('in non-DDEV mode ensures once, after the host checks, and execs into no ddev runner', async () => {
+    it('without a runtime slot ensures once, after the host checks, and execs into no ddev runner', async () => {
       ensureAppServing.mockResolvedValue({ mode: 'host', url: 'http://localhost' });
 
       const out = await runApply(
