@@ -2104,9 +2104,14 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     // Written by the root shell (the redirection is the shell's, not the CLI's) and owned
     // back by the trailing repair. Nothing but this module reads it, so the sub-second
     // window in which it is root-owned reaches no CLI.
+    // Exit 1 is reserved for completed merges with failed adds.
+    `next_marker=$(mktemp ${quotedMarker}.XXXXXX) || exit 2`,
+    `trap 'rm -f -- "$next_marker"' EXIT`,
     servers.length > 0
-      ? `printf '%s\\n' ${servers.map((s) => shellQuote(s.name)).join(' ')} > ${quotedMarker}`
-      : `: > ${quotedMarker}`,
+      ? `printf '%s\\n' ${servers.map((s) => shellQuote(s.name)).join(' ')} > "$next_marker" || exit 2`
+      : ': > "$next_marker" || exit 2',
+    `if [ ! -L ${quotedMarker} ] && [ -d ${quotedMarker} ]; then mv -T -- ${quotedMarker} "$next_marker.directory" || exit 2; fi`,
+    `mv -fT -- "$next_marker" ${quotedMarker} || exit 2`,
     repairOwnership(home),
     // Exits last, so the marker and the repair above still run when an add failed.
     'exit "$add_failed"',

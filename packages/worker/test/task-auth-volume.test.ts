@@ -15,6 +15,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -1260,14 +1261,15 @@ describe('mergeCliMcpIntoTaskVolume', () => {
 
     expect(script).toContain("mcp remove 'git'");
     expect(script).toContain('done <');
-    expect(script).toContain(`printf '%s\\n' 'haive-rag' > '/home/node/.grok/.haive-mcp-managed'`);
+    expect(script).toContain(`printf '%s\\n' 'haive-rag' > "$next_marker"`);
+    expect(script).toContain(`mv -fT -- "$next_marker" '/home/node/.grok/.haive-mcp-managed'`);
   });
 
-  it('truncates the marker when the surface drops to no servers', async () => {
+  it('publishes an empty marker when the surface drops to no servers', async () => {
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
     await mergeCliMcpIntoTaskVolume('taskmcp-0000', 'grok', 'img:tag', [], runner);
     const script = runner.runCalls[0]!.cmd[2]!;
-    expect(script).toContain(`: > '/home/node/.grok/.haive-mcp-managed'`);
+    expect(script).toContain(`: > "$next_marker"`);
     expect(script).not.toContain('mcp add');
   });
 
@@ -1470,12 +1472,27 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  it.each([true, false])(
+    'T994.59 a failed marker rename preserves the last complete set (empty=%s)',
+    async (empty) => {
+      writeFileSync(marker(), 'previous\n');
+      stub('mv', ['exit 1']);
+      const runner = shellRunner();
+      expect(
+        await mergeCliMcpIntoTaskVolume(TASK, 'grok', 'img:tag', empty ? [] : [RAG], runner),
+      ).toBe(false);
+      expect(readFileSync(marker(), 'utf8')).toBe('previous\n');
+      expect(readdirSync(join(root, 'home', '.grok'))).toEqual(['.haive-mcp-managed']);
+    },
+  );
+
   it('T994.58 ignores a linked Grok marker without removing its target names', async () => {
     const target = join(root, 'external');
     writeFileSync(target, 'private\n');
     symlinkSync(target, marker());
     expect(await merge(shellRunner())).toBe(true);
     expect(logged('grok.log')).not.toContain('mcp remove private');
+    expect(readFileSync(target, 'utf8')).toBe('private\n');
   });
 
   it.each([RAG, CUSTOM])(
