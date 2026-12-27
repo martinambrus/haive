@@ -494,11 +494,18 @@ function privateKeyLines(mode: 'progress' | 'evidence', limit = KEY_PROGRESS_LIN
 /** One instance per output stream. Until a credential key appears, resume
  * parsing on the next line without hiding unrelated Composer commands. */
 export function createCredentialLineRedactor(limits: CredentialLineLimits = {}) {
+  const scan = createCredentialStreamScanner(limits);
+  return (line: string) => scan(line).progress;
+}
+
+/** A buffered sink can check a complete Composer command once its values
+ * arrive. Report multiline blocks separately so they survive buffer cuts. */
+export function createCredentialStreamScanner(limits: CredentialLineLimits = {}) {
   const inKey = privateKeyLines('progress', limits.keyProgressLines);
   const inAuth = composerAuthLines(limits.composerAuthLines);
   let continuing = false;
   const state: ComposerContinuation = { prefix: '' };
-  return (line: string): string => {
+  return (line: string) => {
     const more = continues(line);
     const prefix = state.prefix;
     state.prefix = '';
@@ -507,8 +514,9 @@ export function createCredentialLineRedactor(limits: CredentialLineLimits = {}) 
       ((more || !!prefix) && hasComposerAuth(prefix + line, more ? state : undefined));
     continuing = composer && more;
     const auth = inAuth(line);
-    if (inKey(line) || auth || composer) return CREDENTIAL_WITHHELD;
-    return redactCredentialText(line, limits);
+    const block = inKey(line) || auth;
+    const progress = block || composer ? CREDENTIAL_WITHHELD : redactCredentialText(line, limits);
+    return { progress, block, composer, more };
   };
 }
 

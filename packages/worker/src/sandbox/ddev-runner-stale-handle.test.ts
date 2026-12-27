@@ -152,6 +152,29 @@ it.each(['map', 'key'])('carries a NUL-split %s header across a buffer cut', (ki
   expect(tail.finish('')).toBe([CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, ''].join('\n'));
 });
 
+it.each(['placeholders', 'literal'])(
+  'checks the value of a continued Composer command with %s in the tail',
+  async (kind) => {
+    const command = 'composer config http-basic.example.com \\';
+    const args =
+      kind === 'literal' ? '"$USER" "' + randomBytes(24).toString('hex') + '"' : '"$USER" "$TOKEN"';
+    const input = [command, args, 'ready'];
+    streamExit(0, input.join('\n'));
+    const lines: string[] = [];
+    const { output } = await ddevExec(handle, 'start', { onLine: (line) => lines.push(line) });
+    const hidden = [CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, 'ready'];
+    expect(lines).toEqual(hidden);
+    expect(output).toBe((kind === 'literal' ? hidden : input).join('\n'));
+  },
+);
+
+it('withholds a continued Composer value after a buffer cut', () => {
+  const tail = createDdevStreamTail(10);
+  tail.push('composer config http-basic.example.com \\');
+  tail.push('"$USER" "' + randomBytes(24).toString('hex') + '"');
+  expect(tail.finish('ready')).toBe([CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, 'ready'].join('\n'));
+});
+
 it('keeps an open map on its own pipe across tail cuts', () => {
   const tail = createDdevStreamTail(10);
   tail.push('COMPOSER_AUTH={', 'stderr');

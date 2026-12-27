@@ -287,8 +287,10 @@ The runner redacts credentials before selecting the last 8,000 characters of com
 For streamed commands, stdout and stderr each assemble and redact their own lines before
 progress callbacks or logs see them. The runner checks for a `COMPOSER_AUTH` map both
 with NULs removed and with NULs separating records. The tail merges the lines in completion
-order. Only the pipe that opened a private key can close it, even across a buffer cut. An
-unfinished key stays hidden through the end of that pipe.
+order. Progress withholds a continued Composer command as soon as it names an auth key.
+When the batch scan sees the full command, the tail can show it if it uses only placeholders.
+Only the pipe that opened a private key can close it, even across a buffer cut. An unfinished
+key stays hidden through the end of that pipe.
 If redaction hides the whole describe record, it keeps the project status and URLs separately.
 Desktop startup errors also remove paths before taking the last 1,000 characters.
 

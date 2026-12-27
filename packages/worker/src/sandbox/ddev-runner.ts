@@ -24,7 +24,7 @@ import { safeErrorMessage } from '@haive/shared/logger';
 import {
   CREDENTIAL_WITHHELD,
   composerAuthLines,
-  createCredentialLineRedactor,
+  createCredentialStreamScanner,
   redactCredentialText,
 } from '@haive/shared/credential-scan';
 import { fileURLToPath } from 'node:url';
@@ -1267,13 +1267,15 @@ export const DDEV_STREAM_BUFFER_LIMIT = 200_000;
  *  earlier lines of a continued Composer command once its value has arrived.
  *  Merge only the safe lines, in the order they completed. */
 export function createDdevStreamTail(limit = DDEV_STREAM_BUFFER_LIMIT) {
+  type Continuation = { intact: boolean; complete: boolean };
   const pipe = () => ({
-    joined: createCredentialLineRedactor({ keyProgressLines: Infinity }),
+    joined: createCredentialStreamScanner({ keyProgressLines: Infinity }),
     recordMap: composerAuthLines(),
+    continuation: undefined as Continuation | undefined,
     lines: [] as string[],
   });
   const pipes = { stdout: pipe(), stderr: pipe() };
-  const order: { source: DdevPipe; withheld: boolean }[] = [];
+  const order: { source: DdevPipe; withheld: boolean; continuation?: Continuation }[] = [];
   let size = 0;
   let tail = '';
 
@@ -1282,13 +1284,16 @@ export function createDdevStreamTail(limit = DDEV_STREAM_BUFFER_LIMIT) {
     const scan = (lines: string[]) => redactDdevOutput(lines.join('\n')).split('\n');
     const clean = { stdout: scan(pipes.stdout.lines), stderr: scan(pipes.stderr.lines) };
     const index = { stdout: 0, stderr: 0 };
-    const merged = order.map(({ source, withheld }) => {
+    const merged = order.map(({ source, withheld, continuation }) => {
       const line = clean[source][index[source]++];
-      return withheld || line === undefined ? CREDENTIAL_WITHHELD : line;
+      if (withheld || (continuation && !continuation.complete)) return CREDENTIAL_WITHHELD;
+      return line ?? CREDENTIAL_WITHHELD;
     });
     tail = (tail + merged.join('\n') + ending).slice(-8000);
-    pipes.stdout.lines.length = 0;
-    pipes.stderr.lines.length = 0;
+    for (const stream of Object.values(pipes)) {
+      stream.lines.length = 0;
+      if (stream.continuation) stream.continuation.intact = false;
+    }
     order.length = 0;
     size = 0;
   }
@@ -1302,9 +1307,31 @@ export function createDdevStreamTail(limit = DDEV_STREAM_BUFFER_LIMIT) {
     const recordMap = stream.recordMap(
       line.includes('\0') ? stripAnsi(line.replaceAll('\0', ' ')).trim() : text,
     );
-    const safe = recordMap ? CREDENTIAL_WITHHELD : joined;
+    const safe = recordMap ? CREDENTIAL_WITHHELD : joined.progress;
     stream.lines.push(line);
-    order.push({ source, withheld: safe === CREDENTIAL_WITHHELD });
+
+    // All parts share a verdict. Only defer to the batch scan if it has
+    // the whole command, including the same backslash boundaries.
+    const more = joined.more;
+    if (more) stream.continuation ??= { intact: true, complete: false };
+    const command = stream.continuation;
+    if (command) {
+      if (line.includes('\0') || line.includes('\x1b') || (more && !/\\\r?$/.test(line))) {
+        command.intact = false;
+      }
+      if (!more) {
+        command.complete = command.intact;
+        stream.continuation = undefined;
+      }
+    }
+    order.push({
+      source,
+      withheld:
+        joined.block ||
+        recordMap ||
+        (text !== line && !joined.composer && joined.progress === CREDENTIAL_WITHHELD),
+      continuation: joined.composer ? command : undefined,
+    });
     size += line.length + 1;
     if (final) flush('');
     else if (size > limit) flush();
