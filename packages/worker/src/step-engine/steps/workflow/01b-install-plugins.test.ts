@@ -20,6 +20,7 @@ const worktreesBoundary = vi.fn();
 const providerImage = vi.fn();
 const imageRunsRtkHook = vi.fn();
 const resolveAuthMounts = vi.fn();
+const resolveSecretMasks = vi.fn().mockResolvedValue([]);
 
 vi.mock('../../../sandbox/sandbox-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/sandbox-runner.js')>()),
@@ -50,7 +51,7 @@ vi.mock('../../../sandbox/task-auth-volume.js', async (importOriginal) => ({
 }));
 vi.mock('../../../queues/cli-exec/secret-mask.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../queues/cli-exec/secret-mask.js')>()),
-  resolveSecretMasks: async () => [],
+  resolveSecretMasks: (...args: unknown[]) => resolveSecretMasks(...args),
 }));
 vi.mock('../../../queues/cli-exec/gitfile-mask.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../queues/cli-exec/gitfile-mask.js')>()),
@@ -287,6 +288,9 @@ describe('01b-install-plugins apply: what the step records', () => {
   it('rechecks Grok masks before each marketplace and trusted install command', async () => {
     const root = await mkdtemp(join(tmpdir(), 'grok-plugin-settings-'));
     try {
+      const nested = { containerPath: '/haive/workdir/.grok/plugins/example/.env', content: '' };
+      const outside = { containerPath: '/haive/workdir/.env', content: '' };
+      resolveSecretMasks.mockResolvedValueOnce([nested, outside]);
       await mkdir(join(root, '.grok/plugins'), { recursive: true });
       await writeFile(join(root, '.mcp.json'), 'marker');
       vi.mocked(configService.getBoolean).mockImplementation(
@@ -317,11 +321,13 @@ describe('01b-install-plugins apply: what the step records', () => {
       expect(runInSandbox).toHaveBeenCalledTimes(2);
       runInSandbox.mock.calls.forEach(([spec, options], i) => {
         expect(spec.args).toEqual(args.detected.commands[i]!.args);
+        expect(spec.extraFiles).not.toContainEqual(nested);
+        expect(spec.extraFiles).toContainEqual(outside);
         expect(spec.extraFiles).toContainEqual({
           containerPath: '/haive/workdir/.mcp.json',
           content: '{}\n',
         });
-        expect(spec.extraFiles).toHaveLength(i + 1);
+        expect(spec.extraFiles).toHaveLength(i + 2);
         expect(options.extraMounts).toContainEqual({
           source: '',
           target: '/haive/workdir/.grok/plugins',

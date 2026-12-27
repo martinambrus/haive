@@ -39,6 +39,7 @@ const stubs = vi.hoisted(() => ({
   },
   ensureRepoMountWritable: vi.fn(),
   mcp: vi.fn(async (..._args: unknown[]) => ({ files: [], extraArgs: [] })),
+  secretMasks: vi.fn().mockResolvedValue([]),
   agentMasks: vi.fn(async (..._args: unknown[]) => ({
     mounts: [] as unknown[],
     records: [] as unknown[],
@@ -92,15 +93,15 @@ vi.mock('../src/queues/cli-exec/resolvers.js', async () => ({
 }));
 vi.mock('../src/queues/cli-exec/images.js', () => ({ resolveSandboxImageTag: async () => null }));
 vi.mock('../src/queues/cli-exec/secret-mask.js', () => ({
-  resolveSecretMasks: async () => [],
+  resolveSecretMasks: stubs.secretMasks,
   assertPastedPersonasStillAllowed: async () => undefined,
 }));
 vi.mock('../src/queues/cli-exec/ddev-generated-mask.js', () => ({
   resolveDdevGeneratedMasks: async () => [],
 }));
-vi.mock('../src/queues/cli-exec/agent-definition-mask.js', () => ({
+vi.mock('../src/queues/cli-exec/agent-definition-mask.js', async (original) => ({
+  ...(await original<typeof import('../src/queues/cli-exec/agent-definition-mask.js')>()),
   resolveAgentDefinitionMasks: stubs.agentMasks,
-  dropMasksUnderAgentDirs: (files: unknown[]) => files,
   removeAgentMaskStubs: async () => undefined,
 }));
 vi.mock('../src/queues/cli-exec/app-reach.js', () => ({
@@ -653,6 +654,9 @@ describe.each(KINDS)('Grok settings at the actual %s spawn', (kind) => {
     try {
       const repoMount = { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH };
       stubs.invocation = { repoMount, hasWorktree: true, hasRepo: true };
+      const nested = { containerPath: `${WORKDIR}/.grok/plugins/example/.env`, content: '' };
+      const outside = { containerPath: `${WORKDIR}/.env`, content: '' };
+      stubs.secretMasks.mockResolvedValueOnce([nested, outside]);
       await mkdir(path.join(treeDir, '.grok/plugins'), { recursive: true });
       await writeFile(path.join(treeDir, '.mcp.json'), 'worktree marker');
       const payload = payloadFor(kind);
@@ -662,6 +666,8 @@ describe.each(KINDS)('Grok settings at the actual %s spawn', (kind) => {
       await executeByKind(db, payload, {} as never, {});
       expect(stubs.runInSandbox).toHaveBeenCalledTimes(kind === 'subagent_sequential' ? 2 : 1);
       for (const [spec, options] of stubs.runInSandbox.mock.calls) {
+        expect(spec.extraFiles).not.toContainEqual(nested);
+        expect(spec.extraFiles).toContainEqual(outside);
         expect(spec.extraFiles).toContainEqual({
           containerPath: `${WORKDIR}/.mcp.json`,
           content: '{}\n',
