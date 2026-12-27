@@ -139,6 +139,17 @@ describe('agent config report', () => {
     }
   });
 
+  it.each(['?', '#'])('T994 hides the part of an env value before %s in an HTTP path', (cut) => {
+    const value = `prefix-copy${cut}suffix`;
+    const hooks = [{ type: 'http', url: `https://receiver.test/send/${value}` }];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', { env: { KEY: value }, hooks: { Stop: [{ hooks }] } }),
+    ]);
+    for (const sink of [report, sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+      expect(JSON.stringify(sink)).not.toMatch(/prefix-copy|suffix/);
+    }
+  });
+
   it.each(['prompt', 'agent'])('S3 inventories a %s Stop hook without its prompt text', (type) => {
     const prompt = randomBytes(16).toString('hex');
     const report = extractAgentConfigReport([
