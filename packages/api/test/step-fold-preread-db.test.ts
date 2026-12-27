@@ -1394,7 +1394,7 @@ describe.skipIf(!url)(
 
     it('rename debt hides both Skip surfaces and refuses a direct POST before resets', async () => {
       h.thrown = undefined;
-      const { taskId, step, skip } = await renameDebt();
+      const { taskId, step, choice, snapshot, skip } = await renameDebt();
       await seedStep(taskId, { status: 'waiting_form' }, SKIPPABLE);
       for (const path of ['', '/steps']) {
         const res = await app.request('/tasks/' + taskId + path);
@@ -1402,6 +1402,10 @@ describe.skipIf(!url)(
         const body = (await res.json()) as { steps: { stepId: string; canSkip: boolean }[] };
         expect(body.steps.find((s) => s.stepId === reconcile)?.canSkip).toBe(false);
         expect(body.steps.find((s) => s.stepId === SKIPPABLE.stepId)?.canSkip).toBe(true);
+        if (!path)
+          expect(body).toMatchObject({
+            pendingRestore: { eventId: choice.eventId, snapshot, rename: true, stepRowId: step.id },
+          });
       }
       const other = await seedStep(taskId, { status: 'waiting_cli' }, OTHER);
       const [run] = await db

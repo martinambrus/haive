@@ -6,6 +6,7 @@ import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import type { AppEnv } from '../src/context.js';
 const h = vi.hoisted(() => ({
   task: vi.fn(),
+  event: vi.fn(),
   step: vi.fn(),
   cli: vi.fn(),
   add: vi.fn(),
@@ -15,6 +16,7 @@ vi.mock('../src/db.js', () => ({
   getDb: () => ({
     query: {
       tasks: { findFirst: h.task },
+      taskEvents: { findFirst: h.event },
       taskSteps: { findFirst: h.step },
       cliInvocations: { findFirst: h.cli },
     },
@@ -175,4 +177,121 @@ it('refuses when the rebuild could not be queued', async () => {
   expect(response.status).toBe(503);
   expect(await response.json()).toMatchObject({ code: 'queue_unavailable' });
   expect(h.wait).not.toHaveBeenCalled();
+});
+
+const eventId = 'c4b397bc-1fa2-4607-99c8-62a395d5522d';
+const resolve = (body: Record<string, unknown>) =>
+  app.request('/tasks/task/ddev/resolve-restore', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+const decision = { eventId, action: 'discard_rename', confirm: true };
+function recovery() {
+  h.task.mockResolvedValue({
+    id: 'task',
+    userId: 'owner',
+    currentStepId: '07c-ddev-reconcile',
+    currentRound: 2,
+    status: 'failed',
+    orchestrationEpoch: 4,
+    deadAt: null,
+    completedAt: null,
+  });
+  h.step.mockResolvedValue({
+    id: 'step',
+    stepId: '07c-ddev-reconcile',
+    round: 2,
+    rerunGeneration: 1,
+    status: 'failed',
+    waitingStartedAt: null,
+  });
+  h.event.mockResolvedValue({
+    id: eventId,
+    payload: { snapshot: 'haive-pre-rename-task-backup', restored: false },
+  });
+}
+it.each([
+  {},
+  { confirm: false },
+  { confirm: 1 },
+  { confirm: 'true' },
+  { confirm: true, action: 'keep' },
+  { confirm: true, snapshot: 'other' },
+])('requires explicit confirmation and a strict decision %j', async (patch) => {
+  recovery();
+  expect((await resolve({ eventId, action: 'discard_rename', ...patch })).status).toBe(400);
+  expect(h.add).not.toHaveBeenCalled();
+});
+it('refuses another owner, stale event and non-rename discard', async () => {
+  h.task.mockResolvedValue(undefined);
+  expect((await resolve(decision)).status).toBe(404);
+  recovery();
+  expect(
+    (await resolve({ ...decision, eventId: 'f4b397bc-1fa2-4607-99c8-62a395d5522d' })).status,
+  ).toBe(409);
+  h.event.mockResolvedValue({ id: eventId, payload: { snapshot: 'plain', restored: false } });
+  expect((await resolve(decision)).status).toBe(409);
+  expect(h.add).not.toHaveBeenCalled();
+});
+it.each(['restore', 'discard_rename'])(
+  'queues an owner decision bound to the task, event and action %s',
+  async (action) => {
+    recovery();
+    h.wait.mockRejectedValueOnce(new Error('timeout'));
+    const res = await resolve({ ...decision, action });
+    expect(res.status).toBe(202);
+    expect(await res.json()).toMatchObject({ pending: true });
+    expect(h.add).toHaveBeenCalledWith(
+      'resolve-restore',
+      expect.objectContaining({
+        taskId: 'task',
+        userId: 'owner',
+        restore: expect.objectContaining({ eventId, action, epoch: 4, round: 2, generation: 1 }),
+      }),
+      expect.objectContaining({ jobId: `resolve-task-${eventId}-${action}` }),
+    );
+    expect(h.wait.mock.calls[0]?.[1]).toBe(30000);
+  },
+);
+
+it('carries a typed worker refusal back to the owner', async () => {
+  recovery();
+  h.wait.mockResolvedValueOnce({
+    ok: false,
+    restoreRefusal: {
+      reason: 'rebuild_required',
+      message: 'Confirm Rebuild DDEV',
+      retryable: true,
+    },
+  });
+  const res = await resolve({ ...decision, action: 'restore' });
+  expect(res.status).toBe(409);
+  expect(await res.json()).toMatchObject({ reason: 'rebuild_required', retryable: true });
+});
+it('admits a parked save but refuses a submitted form awaiting pickup', async () => {
+  recovery();
+  h.task.mockResolvedValue({
+    id: 'task',
+    userId: 'owner',
+    status: 'waiting_user',
+    currentStepId: '11g-save-database',
+    currentRound: 2,
+    orchestrationEpoch: 4,
+  });
+  const save = {
+    id: 'step',
+    stepId: '11g-save-database',
+    round: 2,
+    rerunGeneration: 1,
+    status: 'waiting_form',
+  };
+  h.step
+    .mockResolvedValueOnce({ ...save, waitingStartedAt: null })
+    .mockResolvedValueOnce({ ...save, waitingStartedAt: new Date() });
+  expect((await resolve(decision)).status).toBe(409);
+  h.wait.mockResolvedValueOnce({ ok: true, restoreOutcome: 'discard_rename' });
+  const res = await resolve(decision);
+  expect(await res.json()).toEqual({ ok: true, outcome: 'discard_rename' });
+  expect(h.add).toHaveBeenCalledOnce();
 });

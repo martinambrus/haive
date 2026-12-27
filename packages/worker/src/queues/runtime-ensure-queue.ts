@@ -1,3 +1,5 @@
+import { RestoreChanged } from '../repo/database-restore.js';
+import { resolveDdevWorkspace } from '../step-engine/steps/workflow/_task-meta.js';
 import { CheckoutUnavailableError, requireCheckoutAccess } from '@haive/shared/checkout-access';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { randomUUID } from 'node:crypto';
@@ -35,6 +37,8 @@ import {
   startBrowserDesktop as startDdevBrowserDesktop,
   ddevAccessUrls,
   rebuildDdevRunner,
+  resolveDdevRestore,
+  DdevRestoreRefused,
   DdevRebuildRefusedError,
   ddevMailpitUrls,
   runnerExec,
@@ -44,7 +48,7 @@ import {
   appRunnerAccessUrls,
   appRunnerExec,
 } from '../sandbox/app-runner.js';
-import { RunnerProbeError } from '../sandbox/runner-probe.js';
+import { RunnerProbeError, RunnerCollisionError } from '../sandbox/runner-probe.js';
 import { shellQuote } from '../sandbox/shell-quote.js';
 
 // Access panels and rebuilds only need the app. For VNC the api enqueues a job
@@ -332,6 +336,67 @@ export async function rebuildDdevForTask(
 // at most three ensures waiting here, even when both panels ask for a boot.
 const RUNTIME_ENSURE_CONCURRENCY = 3;
 
+async function resolveForTask(
+  payload: RuntimeEnsurePayload,
+  check: () => Promise<void>,
+): Promise<RuntimeEnsureResult> {
+  const choice = payload.restore;
+  if (
+    !choice ||
+    choice.taskId !== payload.taskId ||
+    choice.userId !== payload.userId ||
+    !['restore', 'discard_rename'].includes(choice.action)
+  )
+    throw new RestoreChanged();
+  const ctx = await runtimeContext(choice.taskId);
+  if (!ctx) throw new RestoreChanged();
+  // A deleted config can be the very reason 07c failed. Discard addresses the
+  // recorded workspace even when no config currently selects DDEV.
+  const workspace =
+    choice.action === 'discard_rename'
+      ? await resolveDdevWorkspace(ctx.db, choice.taskId, ctx.repoPath)
+      : await classifyRuntime(ctx);
+  if (!workspace?.repoSubpath || ('mode' in workspace && workspace.mode !== 'ddev'))
+    return {
+      ok: false,
+      mode: 'none',
+      url: null,
+      restoreRefusal: {
+        reason: 'no-ddev',
+        message: 'No DDEV workspace. Repair the project configuration first.',
+        retryable: true,
+      },
+    };
+  const restoreOutcome = await resolveDdevRestore(choice, workspace.repoSubpath, check);
+  return { ok: true, mode: 'ddev', url: null, restoreOutcome };
+}
+
+function restoreFailure(error: unknown): RuntimeEnsureResult {
+  const refusal = (
+    reason: NonNullable<RuntimeEnsureResult['restoreRefusal']>['reason'],
+    message: string,
+    retryable = true,
+  ): RuntimeEnsureResult => ({
+    ok: false,
+    mode: 'ddev',
+    url: null,
+    restoreRefusal: { reason, message, retryable },
+  });
+  if (error instanceof RestoreChanged) return refusal(error.code, error.message, false);
+  if (error instanceof CheckoutUnavailableError)
+    return refusal('checkout-unavailable', error.message);
+  if (error instanceof DdevRestoreRefused)
+    return refusal(error.reason, error.message, error.reason !== 'foreign-runner');
+  if (error instanceof RunnerProbeError) return refusal('probe-unknown', error.message);
+  if (error instanceof RunnerCollisionError)
+    return refusal('foreign-runner', 'The runner belongs to another task.', false);
+  log.warn({ err: error }, 'DDEV recovery failed');
+  return refusal(
+    'restore_failed',
+    'Could not finish database recovery. Check DDEV and refresh the task before retrying.',
+  );
+}
+
 export function startRuntimeEnsureWorker(
   concurrency = RUNTIME_ENSURE_CONCURRENCY,
 ): Worker<RuntimeEnsurePayload, RuntimeEnsureResult> {
@@ -344,6 +409,8 @@ export function startRuntimeEnsureWorker(
       });
       return withInteractiveCheckout(getDb(), task?.repositoryId, async (check) => {
         await check();
+        if (job.name === RUNTIME_ENSURE_JOB_NAMES.RESOLVE_RESTORE)
+          return resolveForTask(job.data, check);
         if (job.name === RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV) {
           return rebuildDdevForTask(job.data);
         }
@@ -367,6 +434,7 @@ export function startRuntimeEnsureWorker(
         await check();
         return result;
       }).catch((error: unknown) => {
+        if (job.name === RUNTIME_ENSURE_JOB_NAMES.RESOLVE_RESTORE) return restoreFailure(error);
         // BullMQ hands the api a failed job as a message string, never its class, so the api could
         // only mistake this refusal of an explicit rebuild for an outcome-unknown wait. It comes
         // from the opens' checks, before anything is removed, and completes as a typed result.

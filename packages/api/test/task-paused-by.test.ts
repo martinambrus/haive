@@ -35,6 +35,7 @@ function stubDb() {
       from: (table: unknown) => chain(table, fields),
     }),
     query: {
+      taskEvents: { findFirst: async () => undefined },
       tasks: {
         findMany: async (opts: { where?: unknown }) => (opts.where ? h.tasks : []),
         findFirst: async () => h.tasks[0],

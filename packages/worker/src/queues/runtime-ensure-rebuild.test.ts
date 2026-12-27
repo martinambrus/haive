@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   classify: vi.fn(),
   rebuild: vi.fn(),
+  resolve: vi.fn(),
   add: vi.fn(),
   close: vi.fn(),
   worker: vi.fn(),
@@ -50,6 +51,7 @@ vi.mock('../step-engine/steps/workflow/_app-runtime.js', () => ({
 vi.mock('../sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../sandbox/ddev-runner.js')>()),
   rebuildDdevRunner: h.rebuild,
+  resolveDdevRestore: h.resolve,
 }));
 vi.mock('../sandbox/app-runner.js', async (original) => ({
   ...(await original<typeof import('../sandbox/app-runner.js')>()),
@@ -75,6 +77,26 @@ beforeEach(() => {
   });
   h.add.mockResolvedValue({});
   h.close.mockResolvedValue(undefined);
+});
+it('dispatches owner recovery without enqueuing a rebuild or starting a runtime', async () => {
+  startRuntimeEnsureWorker();
+  const run = h.worker.mock.calls[0]![0] as (job: unknown) => Promise<unknown>;
+  const restore = { ...payload, action: 'restore', eventId: 'event' };
+  h.resolve.mockResolvedValueOnce('restored');
+  await expect(
+    run({ name: 'resolve-restore', data: { ...payload, restore } }),
+  ).resolves.toMatchObject({ ok: true, restoreOutcome: 'restored' });
+  expect(h.resolve).toHaveBeenCalledWith(restore, 'user/repo', expect.any(Function));
+  await expect(
+    run({
+      name: 'resolve-restore',
+      data: { ...payload, restore: { ...restore, userId: 'other' } },
+    }),
+  ).resolves.toMatchObject({ ok: false, restoreRefusal: { reason: 'stale_restore' } });
+  expect(h.resolve).toHaveBeenCalledOnce();
+  expect(h.rebuild).not.toHaveBeenCalled();
+  expect(h.ensure).not.toHaveBeenCalled();
+  expect(h.add).not.toHaveBeenCalled();
 });
 it('dispatches the dedicated rebuild job and enqueues ordinary ensure without joining an older ensure', async () => {
   startRuntimeEnsureWorker();
