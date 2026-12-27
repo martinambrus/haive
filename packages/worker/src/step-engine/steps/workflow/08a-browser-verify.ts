@@ -1345,6 +1345,10 @@ async function applyMcp(
     round: ctx.round,
     text: verdict.notes,
   });
+  // Request hints are for matching only. Keep the existing stored failure shape.
+  const failures: TestFailure[] = verdict.failures.map(({ description, evidence }) =>
+    evidence === undefined ? { description } : { description, evidence },
+  );
   if (health.ok === null) {
     const shots = [...shotsSoFar, ...verdict.screenshots];
     return {
@@ -1352,7 +1356,7 @@ async function applyMcp(
       passed: false,
       verificationIncomplete: true,
       degradedNote: 'Runtime health was not verified because the runner was unavailable.',
-      failures: [],
+      failures,
       visualVerdict: verdict.visualVerdict,
       checklistMarkdown: null,
       fixesApplied: fixesSoFar,
@@ -1398,10 +1402,6 @@ async function applyMcp(
     candidate && files && (await noTrackedProseReferences(detected.workspace, files.files))
       ? candidate
       : null;
-  // Request hints are for matching only. Keep the existing stored failure shape.
-  const failures: TestFailure[] = verdict.failures.map(({ description, evidence }) =>
-    evidence === undefined ? { description } : { description, evidence },
-  );
   failures.push(...health.failures);
   if (!passed) {
     const evidence = createHash('sha256')

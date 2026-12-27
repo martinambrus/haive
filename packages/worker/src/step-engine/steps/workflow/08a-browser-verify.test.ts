@@ -586,17 +586,13 @@ describe('08a app-health probe after a tester pass', () => {
     db: {},
     logger: { info: vi.fn(), warn },
   } as never;
-  const TESTER_PASS =
-    '```json\n' +
-    JSON.stringify({ passed: true, failures: [], visual_verdict: 'SKIPPED', notes: '' }) +
-    '\n```';
-  const apply = () =>
+  const apply = (failures: { description: string; evidence: string; kind: string }[] = []) =>
     browserVerifyStep.apply(ctx, {
       detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },
       formValues: {},
       iteration: 0,
       previousIterations: [],
-      llmOutput: TESTER_PASS,
+      llmOutput: JSON.stringify({ passed: true, failures, visual_verdict: 'SKIPPED', notes: '' }),
     } as never);
 
   beforeEach(() => {
@@ -688,6 +684,20 @@ describe('08a app-health probe after a tester pass', () => {
     expect(out.failures[0]?.evidence).toBe('HTTP 503 at https://app.ddev.site:60222');
     expect(out.fixScope).toBe('implementation');
     expect(browserVerifyStep.fixLoop!.evaluate(out)?.diagnosis).toContain('HTTP 503');
+  });
+
+  it('keeps tester findings without request hints when the health probe throws', async () => {
+    m.ensureAppServing.mockResolvedValueOnce({
+      mode: 'ddev',
+      handle: {},
+      url: 'https://app.ddev.site',
+    });
+    m.runnerExec.mockRejectedValueOnce(new Error('probe failed'));
+    const finding = { description: 'Label overlaps', evidence: 'header.webp' };
+    const out = await apply([{ ...finding, kind: 'assertion' }]);
+    expect(out.verificationIncomplete).toBe(true);
+    expect(out.failures).toEqual([finding]);
+    expect(browserVerifyStep.fixLoop!.evaluate(out)).toBeNull();
   });
 
   it('leaves a thrown health probe unverified without deferral or repair after acquisition', async () => {
