@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   step: vi.fn(),
   cli: vi.fn(),
   add: vi.fn(),
+  getRanges: vi.fn(),
   wait: vi.fn(),
 }));
 vi.mock('../src/db.js', () => ({
@@ -23,7 +24,7 @@ vi.mock('../src/db.js', () => ({
   }),
 }));
 vi.mock('../src/queues.js', () => ({
-  getRuntimeEnsureQueue: () => ({ add: h.add }),
+  getRuntimeEnsureQueue: () => ({ add: h.add, getRanges: h.getRanges }),
   getRuntimeEnsureQueueEvents: vi.fn(),
 }));
 import { browserAccessRoutes } from '../src/routes/tasks/browser-access.js';
@@ -42,6 +43,7 @@ beforeEach(() => {
   h.task.mockResolvedValue({ id: 'task' });
   h.step.mockResolvedValue(undefined);
   h.cli.mockResolvedValue(undefined);
+  h.getRanges.mockResolvedValue([]);
   h.add.mockResolvedValue({ waitUntilFinished: h.wait });
   h.wait.mockResolvedValue({ ok: true, mode: 'ddev', url: null, removed: true });
 });
@@ -239,6 +241,43 @@ it('refuses another owner, stale event and non-rename discard', async () => {
   expect((await resolve(decision)).status).toBe(409);
   expect(h.add).not.toHaveBeenCalled();
 });
+it.each(['ensure-task', 'ensure-access-task', 'ensure-rebuild-task-uuid'])(
+  'refuses Restore before queueing while %s is in flight',
+  async (id) => {
+    recovery();
+    h.getRanges.mockResolvedValue([id]);
+    const response = await resolve({ ...decision, action: 'restore' });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      ok: false,
+      reason: 'busy',
+      retryable: true,
+      error: 'The task’s runtime is starting. Wait for startup to finish, then retry Restore.',
+    });
+    expect(h.getRanges).toHaveBeenCalledWith(expect.arrayContaining(['active', 'waiting']), 0, -1);
+    expect(h.add).not.toHaveBeenCalled();
+  },
+);
+
+it('allows Restore during another task’s ensure and ignores other recovery choices', async () => {
+  recovery();
+  h.getRanges.mockResolvedValue([
+    'ensure-other',
+    'ensure-access-other',
+    'resolve-task-event-restore',
+  ]);
+  h.wait.mockResolvedValueOnce({ ok: true, restoreOutcome: 'restored' });
+  expect((await resolve({ ...decision, action: 'restore' })).status).toBe(200);
+  expect(h.add).toHaveBeenCalledOnce();
+});
+
+it('does not queue Restore if the ensure lookup fails', async () => {
+  recovery();
+  h.getRanges.mockRejectedValueOnce(new Error('unavailable'));
+  expect((await resolve({ ...decision, action: 'restore' })).status).toBe(503);
+  expect(h.add).not.toHaveBeenCalled();
+});
+
 it.each(['restore', 'discard_rename'])(
   'queues an owner decision bound to the task, event and action %s',
   async (action) => {
@@ -247,6 +286,7 @@ it.each(['restore', 'discard_rename'])(
       id: eventId,
       payload: { snapshot: 'haive-pre-rename-task-backup', obligationId: 'original' },
     });
+    if (action === 'discard_rename') h.getRanges.mockResolvedValue(['ensure-task']);
     h.wait.mockRejectedValueOnce(new Error('timeout'));
     const res = await resolve({ ...decision, action });
     expect(res.status).toBe(202);
@@ -363,6 +403,7 @@ it.each(['plain', 'haive-pre-rename-task-backup'])(
 
 const keep = { ...decision, action: 'keep_live' };
 it('accepts confirmed Keep for a started ordinary restore', async () => {
+  h.getRanges.mockResolvedValue(['ensure-task']);
   recovery();
   h.event.mockResolvedValue({ id: eventId, payload: { snapshot: 'saved', started: true } });
   expect((await resolve({ ...keep, confirm: false })).status).toBe(400);

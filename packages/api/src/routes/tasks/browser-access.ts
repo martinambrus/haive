@@ -7,7 +7,7 @@ import {
   restoreTarget,
 } from '@haive/shared/database-restore';
 import { uniqueRunnerName, RUNNER_NAME_COLLISION } from '../../lib/runner-name.js';
-import { boundedAdd } from '../../lib/queue-bounded.js';
+import { addOrRefuse, boundedAdd, QueueUnavailableError } from '../../lib/queue-bounded.js';
 import { readFile } from 'node:fs/promises';
 import { Hono, type Context } from 'hono';
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
@@ -25,7 +25,6 @@ import { ideTarget, ensureIde } from '../../lib/ide-target.js';
 import { getDb } from '../../db.js';
 import { HttpError, type AppEnv } from '../../context.js';
 import { getRuntimeEnsureQueue, getRuntimeEnsureQueueEvents } from '../../queues.js';
-import { addOrRefuse } from '../../lib/queue-bounded.js';
 
 // Direct browser access: the user opens a task's running app in their OWN browser
 // (localhost + *.ddev.site URLs) instead of the VNC pixel stream. The worker
@@ -64,6 +63,22 @@ function bootFailed(c: Context<AppEnv>, reason: string) {
 // but must never absorb a VNC request for a desktop.
 const vncJobId = (taskId: string) => `ensure-${taskId}`;
 const accessJobId = (taskId: string) => `ensure-access-${taskId}`;
+
+async function runtimeEnsureInFlight(taskId: string): Promise<boolean> {
+  // Read both lists together so a job moving from waiting to active cannot slip
+  // between reads. Rebuilds queue a fresh ensure with a unique suffix.
+  const ids = await boundedAdd(() =>
+    getRuntimeEnsureQueue().getRanges(['waiting', 'active'], 0, -1),
+  ).catch(() => {
+    throw new QueueUnavailableError();
+  });
+  return ids.some(
+    (id) =>
+      id === vncJobId(taskId) ||
+      id === accessJobId(taskId) ||
+      id.startsWith(`ensure-rebuild-${taskId}-`),
+  );
+}
 
 async function ensureAccess(taskId: string, userId: string): Promise<RuntimeEnsureResult> {
   const job = await boundedAdd(async () => {
@@ -291,6 +306,17 @@ browserAccessRoutes.post('/:id/ddev/resolve-restore', async (c) => {
         error: discardOnly(task.status)
           ? 'Only Discard rename restore is available for an ended task.'
           : 'Recovery needs a failed step or a step waiting for input.',
+      },
+      409,
+    );
+  // Startup can replace the restore receipt while the decision waits for the boot turn.
+  if (action === 'restore' && (await runtimeEnsureInFlight(taskId)))
+    return c.json(
+      {
+        ok: false,
+        reason: 'busy',
+        retryable: true,
+        error: 'The task’s runtime is starting. Wait for startup to finish, then retry Restore.',
       },
       409,
     );
