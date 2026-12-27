@@ -1,7 +1,6 @@
 import { isRenameBackup } from '@haive/shared/database-restore';
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { redactCredentialText } from '@haive/shared/credential-scan';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatNoFollow, readTextNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
@@ -651,7 +650,6 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           {
             taskId: ctx.taskId,
             exitCode: seen.exitCode,
-            output: redactCredentialText(seen.output).slice(-300),
           },
           'Could not read the live DDEV database version',
         );
@@ -711,7 +709,6 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           {
             taskId: ctx.taskId,
             exitCode: saved.exitCode,
-            output: redactCredentialText(saved.output).slice(-300),
           },
           'Could not read the DDEV backup marker',
         );
@@ -755,7 +752,6 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                   {
                     taskId: ctx.taskId,
                     exitCode: snap.exitCode,
-                    output: redactCredentialText(snap.output).slice(-500),
                   },
                   'DDEV snapshot failed before migration',
                 );
@@ -772,9 +768,6 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                   {
                     taskId: ctx.taskId,
                     checkExitCode: stored.exitCode,
-                    ...(checked
-                      ? { snapshotOutput: redactCredentialText(snap.output).slice(-500) }
-                      : { checkOutput: redactCredentialText(stored.output).slice(-300) }),
                   },
                   'DDEV snapshot left no backup before migration',
                 );
@@ -799,7 +792,6 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                   {
                     taskId: ctx.taskId,
                     exitCode: written.exitCode,
-                    output: redactCredentialText(written.output).slice(-300),
                   },
                   'Could not write the DDEV backup marker',
                 );

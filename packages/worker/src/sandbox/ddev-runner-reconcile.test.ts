@@ -1603,6 +1603,48 @@ it.each([true, false])(
   },
 );
 
+it.each([false, true])(
+  'logs the cold start failure without command output before retrying (streaming %s)',
+  async (streaming) => {
+    h.direct = false;
+    h.presence = '';
+    h.list.mockResolvedValue([]);
+    const docker = h.exec.getMockImplementation()!;
+    let starts = 0;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args[0] === 'run') {
+        h.presence = 'running';
+        return { stdout: 'runner-id', stderr: '' };
+      }
+      if (args.at(-1)?.endsWith('ddev start') && ++starts === 1)
+        throw Object.assign(new Error('private'), { code: 124, stderr: 'private output' });
+      return docker(bin, args);
+    });
+    if (streaming) {
+      h.spawn.mockImplementationOnce(() => {
+        const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter() });
+        queueMicrotask(() => {
+          child.stderr.emit('data', Buffer.from('private output'));
+          child.emit('close', null, 'SIGKILL');
+        });
+        return child;
+      });
+    }
+    await ensureDdevStarted(task, subpath, { onProgress: streaming ? vi.fn() : undefined });
+    expect(streaming ? h.spawn.mock.calls.length : starts).toBe(2);
+    expect(warn).toHaveBeenCalledWith(
+      {
+        taskId: task,
+        exitCode: streaming ? 1 : 124,
+        timedOut: !streaming,
+        signal: streaming ? 'SIGKILL' : null,
+        errorClass: 'Error',
+      },
+      'ddev start failed; retrying once',
+    );
+  },
+);
+
 it('clears leftover overrides before the first cold start', async () => {
   h.direct = false;
   h.presence = '';

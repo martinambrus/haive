@@ -36,7 +36,6 @@ import {
   composerAuthLines,
   type CredentialLineLimits,
   createCredentialStreamScanner,
-  redactCredentialText,
 } from '@haive/shared/credential-scan';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -298,19 +297,13 @@ async function pruneOldRunnerImages(currentTag: string, signal?: AbortSignal): P
       signal?.throwIfAborted();
       await exec('docker', ['image', 'rm', '-f', t], { timeout: 30_000, signal }).catch((err) => {
         signal?.throwIfAborted();
-        log.warn(
-          { tag: t, err: err instanceof Error ? err.message : String(err) },
-          'prune stale runner image failed',
-        );
+        log.warn({ tag: t, cause: safeErrorDetails(err) }, 'prune stale runner image failed');
       });
     }
     if (stale.length > 0) log.info({ removed: stale.length }, 'pruned stale runner images');
   } catch (err) {
     signal?.throwIfAborted();
-    log.warn(
-      { err: err instanceof Error ? err.message : String(err) },
-      'runner image prune failed',
-    );
+    log.warn({ cause: safeErrorDetails(err) }, 'runner image prune failed');
   }
 }
 
@@ -677,7 +670,7 @@ export async function startDdevRunner(params: {
     ),
   ).catch((err) => {
     log.warn(
-      { name, err: err instanceof Error ? err.message : String(err) },
+      { name, cause: safeErrorDetails(err) },
       'ddev router config failed; the app may be unreachable from sandboxed CLIs',
     );
   });
@@ -1023,9 +1016,12 @@ export async function ensureDdevRegistryCache(): Promise<void> {
       await exec('docker', ['network', 'connect', sandboxNetwork, DDEV_REGISTRY_CONTAINER], {
         timeout: 15_000,
       }).catch((err) => {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = safeErrorMessage(err);
         if (!/already exists in network/.test(msg)) {
-          log.warn({ err: msg, sandboxNetwork }, 'ddev registry cache network connect failed');
+          log.warn(
+            { cause: safeErrorDetails(err), sandboxNetwork },
+            'ddev registry cache network connect failed',
+          );
         }
       });
     }
@@ -1036,7 +1032,7 @@ export async function ensureDdevRegistryCache(): Promise<void> {
     );
   } catch (err) {
     log.warn(
-      { err: err instanceof Error ? err.message : String(err) },
+      { cause: safeErrorDetails(err) },
       'ddev registry cache ensure failed (runners will pull direct from Docker Hub)',
     );
   }
@@ -1449,6 +1445,33 @@ function describeTail(stdout: string, stderr: string): string {
   );
 }
 
+type DdevCommandResult = RunnerExecResult & {
+  signal?: NodeJS.Signals;
+  timedOut?: boolean;
+  errorClass?: string;
+};
+
+// Preserve host failures that an exit code alone cannot distinguish from an ordinary exit.
+function execFailure(err: Error & Partial<ExecException>) {
+  const { name } = safeErrorDetails(err);
+  const timedOut =
+    err.code === 'ETIMEDOUT' || (err.code == null && err.killed && err.signal === 'SIGTERM');
+  return {
+    ...(name !== 'Error' && { errorClass: name }),
+    ...(err.signal && { signal: err.signal }),
+    ...(timedOut && { timedOut }),
+  };
+}
+
+function commandFailureDetails(result: DdevCommandResult) {
+  return {
+    exitCode: result.exitCode,
+    timedOut: result.timedOut ?? result.exitCode === 124,
+    signal: result.signal ?? null,
+    errorClass: result.errorClass ?? 'Error',
+  };
+}
+
 type DdevExecOptions = {
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -1461,7 +1484,7 @@ async function ddevExecOnce(
   handle: DdevRunnerHandle,
   ddevArgs: string,
   opts: DdevExecOptions = {},
-): Promise<RunnerExecResult> {
+): Promise<DdevCommandResult> {
   opts.signal?.throwIfAborted();
   // Live progress requested: stream line-by-line rather than buffering (the
   // buffered path below returns nothing until a multi-minute op completes).
@@ -1506,16 +1529,14 @@ async function ddevExecOnce(
     }
     // A host timeout kills the describe client without an exit code. Use the same
     // timeout code as the runner so both override checks can report it accurately.
-    const failure = err as ExecException;
-    const describeTimeout =
-      ddevArgs === 'describe -j' &&
-      (failure.code === 'ETIMEDOUT' ||
-        (failure.code == null && failure.killed && failure.signal === 'SIGTERM'));
+    const failure = execFailure(err as ExecException);
+    const describeTimeout = ddevArgs === 'describe -j' && failure.timedOut;
     const clean = redactRunnerPipes(e.stdout, e.stderr);
     const output = ddevArgs.startsWith('snapshot restore ')
       ? scrubBootOutput(clean, handle.projectDir)
       : clean;
     return {
+      ...failure,
       exitCode: describeTimeout ? 124 : (e.code ?? 1),
       output: `${output.slice(-8000)}${await staleHandleNote(handle)}`,
     };
@@ -1748,7 +1769,7 @@ export function ddevExec(
   handle: DdevRunnerHandle,
   ddevArgs: string,
   opts: DdevExecOptions = {},
-): Promise<RunnerExecResult> {
+): Promise<DdevCommandResult> {
   return whileRunnerBusy(handle.container, () =>
     withAptPinRepair(handle, () => ddevExecOnce(handle, ddevArgs, opts), opts.onLine),
   ).catch(opts.onAcquisitionError ?? runnerWaitFailure);
@@ -2421,10 +2442,7 @@ export async function ddevRegisteredProjectName(
 ): Promise<string | null> {
   const res = await runnerExec(handle, DDEV_REGISTRY_READ_SCRIPT, { timeoutMs: 15_000 });
   if (res.exitCode !== 0) {
-    stepLogger.warn(
-      { exitCode: res.exitCode, output: redactCredentialText(res.output).slice(-300) },
-      'Could not read the registered DDEV project name',
-    );
+    stepLogger.warn(commandFailureDetails(res), 'Could not read the registered DDEV project name');
     throw new Error('Could not read the registered DDEV project name. Retry the step.');
   }
   return parseDdevProjectListForApproot(res.output, handle.projectDir);
@@ -2497,7 +2515,7 @@ export function ddevSnapshotWrittenScript(
  *  MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming
  *  MySQL 8.0: the snapshot printed "Failed to snapshot <project>: exit status 127", wrote nothing
  *  and exited 0. A version change within MariaDB (10.11 to 11.4) wrote its file. Null when the
- *  check itself could not run; the check's own exit code and output come back for the log. */
+ *  check itself could not run; the check's own exit code comes back for the log. */
 export async function ddevSnapshotWritten(
   handle: DdevRunnerHandle,
   name: string,
@@ -3695,10 +3713,7 @@ async function ensureDdevStartedInner(
       // A cold first boot builds the project's custom web image, so container
       // readiness can land right at DDEV's default 120s timeout and fail
       // transiently. The images are built now, so one retry usually clears it.
-      log.warn(
-        { taskId, output: scrubBootOutput(start.output, handle.projectDir).slice(-800) },
-        'ddev start failed; retrying once',
-      );
+      log.warn({ taskId, ...commandFailureDetails(start) }, 'ddev start failed; retrying once');
       start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
       scope.throwIfAborted();
     }
@@ -4825,7 +4840,7 @@ function ddevExecStreaming(
   onLine?: DdevLineSink,
   timeoutMs = 900_000,
   signal?: AbortSignal,
-): Promise<{ exitCode: number; output: string }> {
+): Promise<DdevCommandResult> {
   const command = buildDdevCommand(handle.projectDir, ddevArgs, timeoutMs);
   return runnerShellStreaming(
     handle,
@@ -4846,7 +4861,7 @@ function runnerShellStreaming(
   timeoutMs = 900_000,
   stdin?: FileHandle,
   signal?: AbortSignal,
-): Promise<{ exitCode: number; output: string }> {
+): Promise<DdevCommandResult> {
   return whileRunnerBusy(handle.container, () =>
     runnerShellStreamingOnce(handle, cmd, onLine, timeoutMs, stdin, signal).catch(
       runnerWaitFailure,
@@ -4861,7 +4876,7 @@ async function runnerShellStreamingOnce(
   timeoutMs: number,
   stdin: FileHandle | undefined,
   signal: AbortSignal | undefined,
-): Promise<{ exitCode: number; output: string }> {
+): Promise<DdevCommandResult> {
   const id = await taskRunnerId(handle);
   signal?.throwIfAborted();
   return new Promise((resolve) => {
@@ -4886,23 +4901,31 @@ async function runnerShellStreamingOnce(
     const reader = createDdevStreamReader(onLine);
     child.stdout?.on('data', (chunk: Buffer) => reader.write('stdout', chunk));
     child.stderr?.on('data', (chunk: Buffer) => reader.write('stderr', chunk));
+    let timedOut = false;
     const timer = setTimeout(() => {
+      timedOut = true;
       try {
         child.kill('SIGKILL');
       } catch {
         /* already exited */
       }
     }, timeoutMs);
-    const finish = (code: number | null) => {
+    const finish = (code: number | null, signal?: NodeJS.Signals | null, error?: Error) => {
       clearTimeout(timer);
       input?.destroy();
       const output = reader.finish(inputError ? safeErrorMessage(inputError) : undefined);
-      resolve({ exitCode: inputError ? 1 : (code ?? 1), output });
+      resolve({
+        exitCode: inputError ? 1 : (code ?? 1),
+        output,
+        ...(signal && { signal }),
+        ...(timedOut && { timedOut }),
+        ...(error && execFailure(error)),
+      });
     };
     child.on('close', finish);
-    child.on('error', () => {
+    child.on('error', (err) => {
       child.off('close', finish);
-      finish(1);
+      finish(1, null, err);
     });
   });
 }
@@ -4921,7 +4944,7 @@ export async function runnerExec(
     env?: Record<string, string>;
     onAcquisitionError?: (err: unknown) => never;
   } = {},
-): Promise<{ exitCode: number; output: string }> {
+): Promise<DdevCommandResult> {
   const envArgs = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
   return whileRunnerBusy(handle.container, () =>
     runnerExecOnce(handle, command, envArgs, opts),
@@ -4933,7 +4956,7 @@ async function runnerExecOnce(
   command: string,
   envArgs: string[],
   opts: { timeoutMs?: number },
-): Promise<{ exitCode: number; output: string }> {
+): Promise<DdevCommandResult> {
   const id = await taskRunnerId(handle);
   try {
     const { stdout, stderr } = await exec(
@@ -4945,6 +4968,7 @@ async function runnerExecOnce(
   } catch (err) {
     const e = err as { stdout?: string; stderr?: string; code?: number };
     return {
+      ...execFailure(err as ExecException),
       exitCode: e.code ?? 1,
       output: `${redactRunnerPipes(e.stdout, e.stderr)}${await staleHandleNote(handle)}`,
     };
@@ -4993,7 +5017,10 @@ export async function stopBrowserDesktop(taskId: string): Promise<void> {
     );
     await markBrowserDesktopDown(container);
   } catch (err) {
-    logger.debug({ err, taskId }, 'stopBrowserDesktop (ddev) best-effort failed');
+    logger.debug(
+      { cause: safeErrorDetails(err), taskId },
+      'stopBrowserDesktop (ddev) best-effort failed',
+    );
   }
 }
 
@@ -5128,7 +5155,7 @@ async function startRunnerForward(
     timeout: 15_000,
   }).catch((err) => {
     log.warn(
-      { runner, listenPort, target, err: err instanceof Error ? err.message : String(err) },
+      { runner, listenPort, target, cause: safeErrorDetails(err) },
       'runner TCP forward start failed',
     );
   });
@@ -5174,7 +5201,7 @@ export async function ensureDdevXdebug(
   const preOn = await ddevExec(handle, 'xdebug on', { timeoutMs: 120_000 });
   if (preOn.exitCode !== 0) {
     log.warn(
-      { container: handle.container, output: preOn.output.slice(-300) },
+      { container: handle.container, ...commandFailureDetails(preOn) },
       'xdebug: initial `ddev xdebug on` non-zero (continuing; version probe may default to 3)',
     );
   }
@@ -5222,7 +5249,7 @@ export async function ensureDdevXdebug(
     });
     if (restart.exitCode !== 0) {
       log.warn(
-        { container: handle.container, output: restart.output.slice(-500) },
+        { container: handle.container, ...commandFailureDetails(restart) },
         'xdebug: ddev restart after ini write non-zero (continuing to xdebug on)',
       );
     }
@@ -5232,7 +5259,7 @@ export async function ensureDdevXdebug(
   const on = await ddevExec(handle, 'xdebug on', { timeoutMs: 120_000 });
   if (on.exitCode !== 0) {
     log.warn(
-      { container: handle.container, output: on.output.slice(-300) },
+      { container: handle.container, ...commandFailureDetails(on) },
       'xdebug: `ddev xdebug on` non-zero',
     );
     return;

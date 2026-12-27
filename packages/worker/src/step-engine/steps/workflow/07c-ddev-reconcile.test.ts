@@ -1138,11 +1138,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never),
     ).rejects.toThrow(/live database.*unknown.*mariadb:10\.4.*mariadb:10\.11.*Retry/i);
     expect(warn).toHaveBeenCalledWith(
-      {
-        taskId: 'task-1',
-        exitCode: probe.exitCode,
-        output: probe.exitCode === 125 ? 'content withheld by secret policy.' : probe.output,
-      },
+      { taskId: 'task-1', exitCode: probe.exitCode },
       expect.any(String),
     );
     expect(m.runnerExec).toHaveBeenCalledOnce();
@@ -1239,10 +1235,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     await expect(migrate()).rejects.toThrow(
       /^Could not back up the DDEV database .*Retry the step\..*Skip.*accept the database as it is\.$/,
     );
-    expect(warn).toHaveBeenCalledWith(
-      { taskId: 'task-1', exitCode, output: 'content withheld by secret policy.' },
-      expect.any(String),
-    );
+    expect(warn).toHaveBeenCalledWith({ taskId: 'task-1', exitCode }, expect.any(String));
     expect(m.ddevSnapshot).toHaveBeenCalledOnce();
     expect(m.runnerExec).toHaveBeenCalledTimes(2);
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
@@ -1276,9 +1269,6 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
         {
           taskId: 'task-1',
           checkExitCode: code,
-          ...(written === null
-            ? { checkOutput: 'probe failed' }
-            : { snapshotOutput: 'x'.repeat(485) + 'snapshot failed' }),
         },
         expect.any(String),
       );
@@ -1318,7 +1308,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce(probe);
     await expect(migrate()).rejects.toThrow(/backup marker.*Retry/);
     expect(warn).toHaveBeenCalledWith(
-      { taskId: 'task-1', exitCode: probe.exitCode, output: probe.output },
+      { taskId: 'task-1', exitCode: probe.exitCode },
       expect.any(String),
     );
     expect(m.ddevSnapshot).not.toHaveBeenCalled();
@@ -1333,10 +1323,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       .mockResolvedValueOnce(absent)
       .mockResolvedValueOnce({ exitCode: 1, output: 'full' });
     await expect(migrate()).rejects.toThrow(/backup marker.*Retry/);
-    expect(warn).toHaveBeenCalledWith(
-      { taskId: 'task-1', exitCode: 1, output: 'full' },
-      expect.any(String),
-    );
+    expect(warn).toHaveBeenCalledWith({ taskId: 'task-1', exitCode: 1 }, expect.any(String));
     expect(m.ddevSnapshot).toHaveBeenCalledOnce();
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
   });

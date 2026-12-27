@@ -1,7 +1,6 @@
 import { beginApplyEffect, finishApplyEffect } from '../../apply-receipt.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { redactCredentialText } from '@haive/shared/credential-scan';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
@@ -222,7 +221,7 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
       });
       if (probe.exitCode !== 0) {
         ctx.logger.warn(
-          { exitCode: probe.exitCode, output: redactCredentialText(probe.output).slice(-300) },
+          { taskId: ctx.taskId, exitCode: probe.exitCode },
           'Drupal database connection probe failed',
         );
         throw new Error(
@@ -232,7 +231,7 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
       }
       if (!/connected/i.test(probe.output)) {
         ctx.logger.warn(
-          { taskId: ctx.taskId, probe: redactCredentialText(probe.output).slice(-300) },
+          { taskId: ctx.taskId, exitCode: probe.exitCode },
           '06a-db-migrate: Drupal has no live DB connection — skipping migration (site not installed / DB not wired)',
         );
         return {
@@ -294,7 +293,7 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     );
     if (snap.exitCode !== 0) {
       ctx.logger.warn(
-        { taskId: ctx.taskId, output: snap.output.slice(-500) },
+        { taskId: ctx.taskId, exitCode: snap.exitCode },
         'ddev post-migrate snapshot non-zero (continuing)',
       );
     } else if (effect) {
