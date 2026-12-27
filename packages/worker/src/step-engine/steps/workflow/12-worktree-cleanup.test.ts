@@ -320,6 +320,7 @@ const logger = { info: () => {}, warn: () => {}, error: () => {} };
 // (undefined -> fallback identity).
 function makeDb(
   opts: {
+    restore?: string | null;
     invocation?: {
       id: string;
       endedAt: Date | null;
@@ -372,6 +373,10 @@ function makeDb(
     query: {
       taskClaims: { findFirst: async () => undefined },
       taskEvents: {
+        findFirst: async () =>
+          opts.restore === undefined
+            ? undefined
+            : { id: 'receipt', payload: { snapshot: opts.restore, restored: false } },
         findMany: async () =>
           events
             .filter((e) => e.eventType === 'worktree.branch_leftovers')
@@ -2730,6 +2735,25 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
     });
   });
 
+  it.each([null, 'haive-pre-rename-t1-backup'])(
+    'retains the ignored backup when restore %s is owed',
+    async (restore) => {
+      const { parent, wt } = await setupWorktree({ '.gitignore': '.ddev/db_snapshots/\n' });
+      try {
+        const dir = path.join(wt, '.ddev/db_snapshots');
+        await mkdir(dir, { recursive: true });
+        const file = path.join(dir, 'haive-pre-rename-t1-backup.gz');
+        await writeFile(file, 'only copy');
+        await expect(keepPass(parent, wt, makeDb({ restore }), 'remove_only')).rejects.toThrow(
+          /restore/i,
+        );
+        expect(await readFile(file, 'utf8')).toBe('only copy');
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each(['keep', 'remove_only'])(
     'C11 %s leaves the branch with the files put back',
     async (action) => {
@@ -3096,6 +3120,7 @@ describe('12 worktree cleanup apply (non-merge actions)', () => {
             findFirst: async (opts: { columns?: { role?: boolean } }) =>
               opts?.columns?.role ? { role: 'admin' } : undefined,
           },
+          taskEvents: { findFirst: async () => undefined },
           // findWorktreePathClaimant: no sharer unless the test supplies one.
           tasks: { findFirst: async () => sharer },
         },

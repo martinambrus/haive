@@ -1,3 +1,4 @@
+import { assertWorktreeRestored } from './worktree-restore.js';
 import { and, desc, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
@@ -113,6 +114,7 @@ export async function removeTaskWorktree(
     );
     return { removed: false, worktreePath, method: null, branch, branchDeleted: false };
   }
+  await assertWorktreeRestored(db, taskId);
   const removal = await removeWorktreeDir(repoRoot, worktreePath);
 
   // Safe delete only: `-d` refuses a branch with unmerged commits, so a task

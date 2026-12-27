@@ -1,3 +1,4 @@
+import { assertWorktreeRestored } from '../../../repo/worktree-restore.js';
 import {
   runProjectStatePush,
   commitProjectStatePush,
@@ -844,6 +845,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     // sites/default). Failing here must be loud: returning `done` with removed:false
     // reported success while the worktree and its branch survived. The merge commit
     // is already durable, so a Retry re-enters with mergeResolve short-circuiting.
+    await assertWorktreeRestored(ctx.db, ctx.taskId);
     const removal = await removeWorktreeDir(ctx.repoPath, d.worktreePath);
     if (!removal.removed) {
       ctx.logger.error({ err: removal.error }, 'worktree removal failed');

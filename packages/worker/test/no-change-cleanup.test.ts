@@ -91,7 +91,7 @@ describe('no-change cleanup with real Git', () => {
     events = [];
     const query = {
       tasks: { findFirst: async () => null },
-      taskEvents: { findMany: async () => [...events].reverse() },
+      taskEvents: { findFirst: async () => undefined, findMany: async () => [...events].reverse() },
     };
     const select = () => {
       const builder = {
@@ -119,6 +119,14 @@ describe('no-change cleanup with real Git', () => {
       db,
       throwIfCancelled: () => undefined,
     } as unknown as StepContext;
+  });
+  it('keeps an ignored backup in the mounted worktree before staging', async () => {
+    vi.spyOn(ctx.db.query.taskEvents, 'findFirst').mockResolvedValue({
+      id: 'owed',
+      payload: { snapshot: 'haive-pre-rename-task-backup' },
+    } as never);
+    await expect(run()).rejects.toThrow(/database restore is owed/);
+    expect(existsSync(tree)).toBe(true);
   });
   afterEach(() => {
     vi.restoreAllMocks();

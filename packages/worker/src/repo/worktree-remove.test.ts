@@ -184,6 +184,7 @@ function mkDb(
   let taskCalls = 0;
   return {
     query: {
+      taskEvents: { findFirst: async () => undefined },
       tasks: {
         findFirst: async () => {
           taskCalls += 1;

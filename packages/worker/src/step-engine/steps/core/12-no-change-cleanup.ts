@@ -1,3 +1,4 @@
+import { assertWorktreeRestored } from '../../../repo/worktree-restore.js';
 import { randomUUID } from 'node:crypto';
 import { relative, resolve } from 'node:path';
 import { and, desc, eq } from 'drizzle-orm';
@@ -442,6 +443,7 @@ export const noChangeCleanupStep: StepDefinition<
           return refuse('the worktree directory changed before removal');
         // A fresh host UUID names the destination. Avoid noReplace's mkdir-then-rename
         // reservation, which a crash between syscalls could leave as an unowned dir.
+        await assertWorktreeRestored(tx, ctx.taskId);
         await renameNoFollow(ctx.repoPath, split.rel, stageRel(journal), { createParents: true });
       }
       if (journal?.phase === 'staging' && (source || hasStaged)) {
@@ -482,7 +484,7 @@ export const noChangeCleanupStep: StepDefinition<
     });
     // Commit authorization before the first unlink. A crash/failed removal can then
     // resume a partial tree, while an unverified move must still pass the clean check.
-    await ownedCleanup(ctx, async () => {
+    await ownedCleanup(ctx, async (tx) => {
       ctx.throwIfCancelled();
       if (journal) {
         const current = await lstatNoFollow(ctx.repoPath, stageRel(journal), {
@@ -491,6 +493,7 @@ export const noChangeCleanupStep: StepDefinition<
         });
         if (current && !sameIdentity(current, journal))
           return refuse('the cleanup recovery directory changed');
+        await assertWorktreeRestored(tx, ctx.taskId);
         await removeNoFollow(ctx.repoPath, stageRel(journal), {
           recursive: true,
           repairPermissions: true,
