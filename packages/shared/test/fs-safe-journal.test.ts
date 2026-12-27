@@ -20,6 +20,7 @@ vi.mock('node:fs/promises', async (original) => {
 });
 import {
   chmod,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
@@ -33,6 +34,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
+  JournalStagingParentError,
+  moveJournalParentAsideNoFollow,
   inspectJournalFilesNoFollow,
   prepareJournalFilesNoFollow,
   rewriteFileIfNoFollow,
@@ -61,6 +64,58 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 const change = (data: Buffer) => (data.equals(Buffer.from('before')) ? Buffer.from('after') : null);
+describe('journal staging parent', () => {
+  const parent = '.haive-data/.state-writes';
+  const aside = parent + '.untrusted-test';
+
+  it.each(['directory', 'file', 'symlink'])('reports the refused %s itself', async (kind) => {
+    await mkdir(join(root, '.haive-data'));
+    const path = join(root, parent);
+    if (kind === 'directory') await mkdir(path, { mode: 0o700 });
+    else if (kind === 'file') await writeFile(path, 'keep');
+    else await symlink('missing', path);
+    const st = await lstat(path, { bigint: true });
+    const error = await prepare().catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(JournalStagingParentError);
+    expect(error).toMatchObject({
+      message: 'journal staging parent is not private-worker controlled',
+      kind,
+      uid: Number(st.uid),
+      mode: Number(st.mode & 0o777n),
+      identity: { dev: st.dev.toString(), ino: st.ino.toString() },
+    });
+  });
+
+  it('does not classify a linked ancestor or changed ignore file as a bad parent', async () => {
+    await symlink(root, join(root, '.haive-data'));
+    await expect(prepare()).rejects.toMatchObject({ code: 'EPATHCONTAINMENT' });
+    await rm(join(root, '.haive-data'));
+    await prepare();
+    await writeFile(join(root, parent, '.gitignore'), 'keep');
+    await expect(prepare()).rejects.toThrow('journal staging ignore file changed');
+  });
+
+  it('refuses a taken aside and a different inode at the refused name', async () => {
+    const path = join(root, parent);
+    await mkdir(path, { recursive: true, mode: 0o700 });
+    const error = await prepare().catch((err: unknown) => err);
+    if (!(error instanceof JournalStagingParentError)) throw error;
+    await symlink('missing', join(root, aside));
+    await expect(moveJournalParentAsideNoFollow(root, error, aside)).rejects.toMatchObject({
+      code: 'EEXIST',
+    });
+    expect((await lstat(join(root, aside))).isSymbolicLink()).toBe(true);
+    await rename(path, path + '.old');
+    await mkdir(path, { mode: 0o755 });
+    const replacement = await stat(path);
+    await expect(moveJournalParentAsideNoFollow(root, error, aside + '-new')).rejects.toThrow();
+    expect((await stat(path)).ino).toBe(replacement.ino);
+    await chmod(path, 0o700);
+    await expect(moveJournalParentAsideNoFollow(root, error, aside + '-new')).rejects.toThrow();
+    expect((await stat(path)).ino).toBe(replacement.ino);
+  });
+});
+
 describe('prepared journal filesystem operations', () => {
   it('does not classify disappearance of the private rename destination as public absence', async () => {
     const prepared = await prepare();

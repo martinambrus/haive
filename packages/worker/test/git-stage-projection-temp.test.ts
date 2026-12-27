@@ -12,6 +12,9 @@ it('a root add excludes the atomic projection writer temp names at every depth',
   cleanup = fixture.cleanup;
   const { repo } = fixture;
   const temps = [
+    '.haive-data/.state-writes.untrusted-file',
+    '.haive-data/.state-writes.untrusted-directory/deep/private',
+    '.haive-data/.state-writes/private',
     '.haive-data/.plan.json.haive-tmp-123-abcdef',
     '.haive-data/state/.record.json.haive-tmp-123-abcdef',
     '.root.haive-tmp-123-abcdef',

@@ -1,10 +1,12 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Database } from '@haive/database';
 import { logger, type FormSchema } from '@haive/shared';
+import { listFilesMatching } from '../src/step-engine/steps/onboarding/_helpers.js';
+import { detectFromDirectory } from '../src/repo/framework-detect.js';
 import { scopeSelectionStep } from '../src/step-engine/steps/onboarding/06_7-scope-selection.js';
 import { ragSourceSelectionStep } from '../src/step-engine/steps/onboarding/09_7-rag-source-selection.js';
 import { loadMiningScopeExcludeGlobs } from '../src/step-engine/steps/onboarding/_scope.js';
@@ -127,4 +129,16 @@ describe('mining scope at load', () => {
     expect(out).toEqual(expect.arrayContaining(['src', ...STATE_DIRS]));
     expect(out).not.toContain('.haive-data');
   });
+});
+
+it('keeps journal asides intact and out of project scans', async () => {
+  const aside = JOURNAL + '.untrusted-test';
+  const before = await detectFromDirectory(repo);
+  await mkdir(join(repo, aside));
+  await writeFile(join(repo, aside, 'private.ts'), 'private');
+  await writeFile(join(repo, aside + '-file'), 'private');
+  const files = await listFilesMatching(repo, (rel) => rel.startsWith(JOURNAL));
+  expect(files).toEqual([]);
+  expect(await detectFromDirectory(repo)).toEqual(before);
+  expect(await readFile(join(repo, aside, 'private.ts'), 'utf8')).toBe('private');
 });
