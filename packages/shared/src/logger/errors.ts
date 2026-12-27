@@ -32,6 +32,21 @@ export function boundQueryError(err: unknown): Record<string, unknown> | undefin
   return undefined;
 }
 
+// A tool error may carry a redacted diagnosis for the owner that must still
+// stay out of logs. Pino also appends nested cause messages to a wrapper.
+export const LOG_DETAILS_ONLY = Symbol.for('haive.log-details-only');
+
+function detailsOnly(err: unknown): boolean {
+  for (const current of errorChain(err)) {
+    if (current instanceof Error && LOG_DETAILS_ONLY in current) return true;
+  }
+  return false;
+}
+
+export function needsSafeLog(err: unknown): boolean {
+  return !!boundQueryError(err) || detailsOnly(err);
+}
+
 /** Keep diagnostics without serializing query messages, bound params or stacks. */
 export function safeErrorDetails(err: unknown): { name: string; code?: string | number } {
   const name = err instanceof Error ? err.constructor.name : 'UnknownError';
@@ -60,17 +75,17 @@ function causeSerializer(err: unknown): (() => unknown) | undefined {
 export function serializeError(err: unknown): unknown {
   if (err !== null && typeof err === 'object' && sanitizedErrors.has(err)) return err;
   const queryError = boundQueryError(err);
-  const serializeCause = queryError ? undefined : causeSerializer(err);
-  if (serializeCause) {
+  if (!queryError && !detailsOnly(err)) {
+    const serializeCause = causeSerializer(err);
+    if (!serializeCause) return pino.stdSerializers.err(err as Error);
     const { message, stack } = err as Error;
     return { type: (err as Error).constructor.name, message, stack, cause: serializeCause() };
   }
-  if (!queryError) return pino.stdSerializers.err(err as Error);
   const { name, code } = safeErrorDetails(err);
   const sanitized = {
     type: name,
     ...(code === undefined ? {} : { code }),
-    ...(typeof queryError.query === 'string' ? { query: queryError.query } : {}),
+    ...(typeof queryError?.query === 'string' ? { query: queryError.query } : {}),
   };
   sanitizedErrors.add(sanitized);
   return sanitized;

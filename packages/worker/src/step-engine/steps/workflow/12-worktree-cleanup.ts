@@ -281,6 +281,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       // the task would tear down the runner needed for recovery.
       if (worktreePath)
         await assertWorktreeRestored(ctx.db, ctx.taskId, splitWorktreePath(worktreePath), {
+          finishingTask: true,
           withoutRemoval: true,
           status: 'failed',
         });
@@ -720,6 +721,11 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     };
 
     if (d.mode !== 'worktree' || !d.worktreePath) {
+      await assertWorktreeRestored(ctx.db, ctx.taskId, null, {
+        finishingTask: true,
+        withoutRemoval: true,
+        status: 'failed',
+      });
       return {
         action: 'none',
         removed: false,
@@ -756,20 +762,22 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     const checkRestore = async (disposition: 'keep' | 'remove') => {
       try {
         await assertWorktreeRestored(ctx.db, ctx.taskId, location, {
+          finishingTask: true,
           withoutRemoval: disposition === 'keep',
           status: 'failed',
         });
       } catch (error) {
         if (landed && error instanceof WorktreeRestoreOwed)
-          throw new Error(
-            `Merged ${d.branchName} into ${mergeTarget}. ${error.message} After resolving the restore, Retry this step to finish cleanup.`,
-            { cause: error },
-          );
+          throw new Error(`Merged ${d.branchName} into ${mergeTarget}. ${error.message}`, {
+            cause: error,
+          });
         return keptForSharer(error);
       }
     };
 
-    if (landed && action !== 'merge_remove') await checkRestore('keep');
+    // Check before changing projections or opening a PR. A skipped merge
+    // also finishes without reaching the removal guard.
+    if (action !== 'merge_remove' || !st?.merged) await checkRestore('keep');
     await noteHaiveFiles(ctx, d, action);
 
     if (action === 'keep') {
@@ -814,7 +822,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
 
     const keepWorktree = async (message: string): Promise<WorktreeCleanupApply> => {
       // Even if the directory stays, completing the task removes its runner.
-      if (merged) await checkRestore('keep');
+      await checkRestore('keep');
       return {
         action,
         removed: false,

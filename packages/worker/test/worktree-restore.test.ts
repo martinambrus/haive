@@ -1,6 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { schema } from '@haive/database';
@@ -113,6 +121,36 @@ async function fixture(orphan = false, kind: 'import' | 'rename' = 'import') {
   };
   return { ctx, fake, owner, tree, snapshot, file, owe, setup, noChange, finalize, kept };
 }
+
+it.each(['13-pr-wait', '12-worktree-cleanup'])(
+  '%s refuses late removal for its own unnamed restore without a backup',
+  async (route) => {
+    const { ctx, fake, file, owe, setup, finalize } = await fixture();
+    unlinkSync(file);
+    owe(ctx.taskId, null);
+    if (route === '13-pr-wait') {
+      await expect(finalize()).rejects.toThrow(/database restore is owed/);
+    } else {
+      fake.insert(schema.taskSteps, {
+        taskId: ctx.taskId,
+        id: ctx.taskStepId,
+        stepId: route,
+        mergeResolveState: { merged: true, baseBranch: 'main' },
+      });
+      await expect(
+        worktreeCleanupStep.apply(ctx, {
+          detected: setup,
+          formValues: { action: 'merge_remove', deleteBranch: true },
+        } as never),
+      ).rejects.toThrow(/Merged feat into main.*database restore is owed.*Retry this step/);
+    }
+    expect(existsSync(setup.worktreePath)).toBe(true);
+    expect(git(ctx.repoPath, 'branch', '--list', 'feat')).toContain('feat');
+    expect(fake.rows(schema.taskEvents)).toContainEqual(
+      expect.objectContaining({ taskId: ctx.taskId, eventType: 'worktree.removal_refused' }),
+    );
+  },
+);
 
 it.each(['removeTaskWorktree', '12-worktree-cleanup', '13-pr-wait', '12-no-change-cleanup'])(
   '%s finishes and keeps a cancelled sharer’s import backup and branch',

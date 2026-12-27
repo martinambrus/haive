@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   worker: vi.fn(),
   desktop: vi.fn(),
   error: vi.fn(),
+  warn: vi.fn(),
   info: vi.fn(),
   task: vi.fn(),
   receipt: vi.fn(),
@@ -18,7 +19,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('@haive/shared', async (original) => ({
   ...(await original<typeof import('@haive/shared')>()),
-  logger: { child: () => ({ error: h.error, info: h.info, warn: vi.fn(), debug: vi.fn() }) },
+  logger: { child: () => ({ error: h.error, info: h.info, warn: h.warn, debug: vi.fn() }) },
 }));
 vi.mock('bullmq', () => ({
   Queue: class {
@@ -516,10 +517,16 @@ describe('resolve-restore task events', () => {
   });
 
   it('records a refusal even if the workspace lookup throws', async () => {
-    h.task.mockRejectedValueOnce(new Error('private database details'));
+    h.task.mockRejectedValueOnce(
+      Object.assign(new Error('private database details'), { code: '08006' }),
+    );
     await expect(runner()(job)).resolves.toMatchObject({
       restoreRefusal: { reason: 'restore_failed' },
     });
+    expect(h.warn).toHaveBeenCalledWith(
+      { taskId: 'task', cause: { name: 'Error', code: '08006' } },
+      'DDEV recovery failed',
+    );
     expect(h.writeEvent).toHaveBeenCalledWith({
       ...event,
       payload: { ...event.payload, reason: 'restore_failed', retryable: true },

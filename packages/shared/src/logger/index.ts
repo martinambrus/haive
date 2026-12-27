@@ -1,7 +1,14 @@
 import pino from 'pino';
-import { boundQueryError, serializeError, safeErrorDetails, safeErrorMessage } from './errors.js';
+import {
+  boundQueryError,
+  needsSafeLog,
+  serializeError,
+  safeErrorDetails,
+  safeErrorMessage,
+} from './errors.js';
 
 export {
+  LOG_DETAILS_ONLY,
   SERIALIZE_CAUSE,
   boundQueryError,
   safeErrorDetails,
@@ -14,18 +21,17 @@ export const logger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
   serializers: {
     err: serializeError,
-    // Existing `error` fields use ordinary JSON serialization for non-DB errors.
-    error: (err: unknown) => (boundQueryError(err) ? serializeError(err) : err),
+    // Ordinary errors under `error` retain their existing JSON serialization.
+    error: (err: unknown) => (needsSafeLog(err) ? serializeError(err) : err),
   },
   hooks: {
     logMethod(args, method) {
-      // Pino copies err.message into msg BEFORE running serializers. Replace only
-      // bound-query errors here so bare error calls and { err } cannot bypass it.
+      // Pino copies err.message into msg before running serializers, even for bare errors.
       const [first, ...rest] = args;
-      if (first instanceof Error && boundQueryError(first)) {
+      if (first instanceof Error && needsSafeLog(first)) {
         return method.apply(this, [{ err: serializeError(first) }, ...rest] as typeof args);
       }
-      if (first && typeof first === 'object' && 'err' in first && boundQueryError(first.err)) {
+      if (first && typeof first === 'object' && 'err' in first && needsSafeLog(first.err)) {
         return method.apply(this, [
           { ...first, err: serializeError(first.err) },
           ...rest,

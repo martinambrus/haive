@@ -454,7 +454,7 @@ function cleanupStepFixture(action: string, landed: boolean | Partial<MergeResol
       moduleDeactivation: null,
     });
 
-  return { fake, rowId, state, receipt, advance };
+  return { fake, rowId, state, receipt, advance, taskId, detected };
 }
 
 it('blocks task completion after a landed merge and retries only cleanup after recovery', async () => {
@@ -517,14 +517,17 @@ describe('Retry with a different cleanup action after a landed merge', () => {
     expect(removeWorktreeDir).not.toHaveBeenCalled();
   });
 
-  it('keeps an integration merge that has not landed on the first-time Keep path', async () => {
+  it('refuses Keep without claiming an integration merge landed', async () => {
     const { advance, receipt } = cleanupStepFixture('keep', {
       mode: 'integration',
       phase: 'squashing',
       merged: false,
     });
     receipt(false);
-    expect(await advance()).toMatchObject({ status: 'done', output: { action: 'keep' } });
+    expect(await advance()).toMatchObject({
+      status: 'failed',
+      error: expect.stringMatching(/^This task cannot finish.*Choose Restore.*Retry this step\./),
+    });
   });
 
   it.each(actions)('honours %s after recovery', async (action) => {
@@ -546,12 +549,64 @@ describe('Retry with a different cleanup action after a landed merge', () => {
   });
 });
 
-it('still allows a first-time Keep with an owed restore and no merge', async () => {
-  const { advance, receipt } = cleanupStepFixture('keep', false);
-  receipt(false);
+it.each(['keep', 'create_pr', 'remove_only', 'merge_remove'])(
+  'refuses %s before any merge and retries after recovery',
+  async (action) => {
+    const skipped = { merged: false, skipReason: 'off base branch' };
+    const { advance, fake, rowId, receipt } = cleanupStepFixture(
+      action,
+      action === 'merge_remove' ? skipped : false,
+    );
+    receipt(false);
+    if (action === 'remove_only')
+      vi.mocked(readUncommittedChanges).mockResolvedValue({ count: 1, paths: ['edit'] });
+    expect(await advance()).toMatchObject({
+      status: 'failed',
+      row: { status: 'failed' },
+      error: expect.stringMatching(
+        /^This task cannot finish.*Choose Restore.*Keep the live database.*Retry this step\./,
+      ),
+    });
+    expect(removeWorktreeDir).not.toHaveBeenCalled();
+    expect(gitRun).not.toHaveBeenCalled();
+    expect(putBackProjections).not.toHaveBeenCalled();
+
+    receipt(true);
+    fake.patch(schema.taskSteps, rowId, { status: 'running', errorMessage: null, endedAt: null });
+    expect(await advance()).toMatchObject({
+      status: 'done',
+      output: { action, removed: false, merged: false, branchDeleted: false },
+    });
+  },
+);
+
+it('protects the runner when an unnamed restore has no backup in the tree', async () => {
+  const { advance, fake, taskId } = cleanupStepFixture('remove_only', false);
+  fake.insert(schema.taskEvents, {
+    taskId,
+    eventType: 'ddev.database.restore',
+    payload: { snapshot: null },
+  });
   expect(await advance()).toMatchObject({
-    status: 'done',
-    output: { action: 'keep', removed: false, merged: false, branchDeleted: false },
+    status: 'failed',
+    error: expect.stringContaining('Choose Restore'),
   });
   expect(removeWorktreeDir).not.toHaveBeenCalled();
 });
+
+it.each(['inplace', 'no-git'])(
+  'refuses %s completion without claiming a worktree was retained',
+  async (mode) => {
+    const { advance, fake, rowId, detected, receipt } = cleanupStepFixture('keep', false);
+    fake.patch(schema.taskSteps, rowId, {
+      detectOutput: { ...detected, mode, worktreePath: null },
+    });
+    receipt(false);
+    expect(await advance()).toMatchObject({
+      status: 'failed',
+      error: expect.stringMatching(
+        /^This task cannot finish.*Choose Restore.*Keep the live database.*Retry this step\.$/,
+      ),
+    });
+  },
+);

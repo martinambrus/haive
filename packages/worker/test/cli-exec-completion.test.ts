@@ -1162,6 +1162,30 @@ describe('runner replacement before CLI execution', () => {
     },
   );
 
+  it('logs only identifiers and safe error details when CLI recovery throws', async () => {
+    const { db, writes } = fakeDb({ owed: 'saved' });
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+    const err = Object.assign(new DdevSnapshotRestoreError('private output'), {
+      code: 42,
+      stderr: 'private stderr',
+    });
+    stubs.restore.mockRejectedValueOnce(err);
+    try {
+      await handleCliExecJob(db, base);
+      expect(warn).toHaveBeenCalledWith(
+        {
+          taskId: base.taskId,
+          invocationId: base.invocationId,
+          cause: { name: 'DdevSnapshotRestoreError', code: 42 },
+        },
+        'database recovery before CLI execution failed',
+      );
+      expect(runWrites(writes).at(-1)?.set.errorMessage).toContain('Choose Restore');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it.each([
     ['rename backup', `haive-pre-rename-${base.taskId}-saved`],
     ['surviving partial database', 'snapshot'],

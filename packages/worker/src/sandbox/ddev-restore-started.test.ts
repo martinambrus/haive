@@ -10,6 +10,12 @@ import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 import { EventEmitter } from 'node:events';
 import { beforeEach, expect, it, vi } from 'vitest';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('@haive/shared', async (original) => {
+  const shared = await original<typeof import('@haive/shared')>();
+  return { ...shared, logger: { child: () => ({ warn, info: vi.fn() }) } };
+});
+
 type Restore = {
   snapshot: string | null;
   restored: boolean;
@@ -841,6 +847,10 @@ it('refuses a zero-byte Keep snapshot on the host after the command succeeds', a
   h.files = [previous];
   h.snapshotSize = 0;
   await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'snapshot_failed' });
+  expect(warn).toHaveBeenCalledWith(
+    { taskId: 'task', exitCode: 0, cause: { name: 'Error' } },
+    'Live database snapshot failed',
+  );
   expect(h.atSnapshot).toHaveBeenCalledOnce();
   expect(h.eventId).toBe('event');
   expect(h.files).toEqual([previous]);
@@ -863,6 +873,10 @@ it('removes the provisional file a failed Keep snapshot command leaves behind', 
   h.failed = true;
   h.leavePending = true;
   await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'snapshot_failed' });
+  expect(warn).toHaveBeenCalledWith(
+    { taskId: 'task', exitCode: 1, cause: { name: 'Error' } },
+    'Live database snapshot failed',
+  );
   expect(h.atSnapshot).toHaveBeenCalledOnce();
   expect(h.eventId).toBe('event');
   expect(h.files).toEqual([]);

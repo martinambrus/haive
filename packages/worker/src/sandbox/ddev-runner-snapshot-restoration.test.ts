@@ -1,6 +1,13 @@
+import { serializeError } from '@haive/shared/logger';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('@haive/shared', async (original) => {
+  const shared = await original<typeof import('@haive/shared')>();
+  return { ...shared, logger: { child: () => ({ warn, info: vi.fn() }) } };
+});
 
 const { run, listing, stat, spawned, restore } = vi.hoisted(() => ({
   run: vi.fn(),
@@ -182,6 +189,16 @@ describe('a database that came back empty from an interrupted replacement', () =
 });
 
 describe('a restore the database is still owed', () => {
+  it('logs only the attempt count and exit codes for failed legacy probes', async () => {
+    listing.mockResolvedValue([]);
+    database(() => true);
+    await restoreLatestSnapshot(handle, 'task');
+    expect(warn).toHaveBeenCalledWith(
+      { taskId: 'task', attempts: 2, exitCodes: [1, 1] },
+      expect.stringContaining('no DDEV DB snapshot'),
+    );
+  });
+
   it('scrubs restore diagnostics before choosing the tail', async () => {
     const secret = randomBytes(16).toString('hex');
     run.mockImplementation(async (_bin, args) => {
@@ -197,6 +214,7 @@ describe('a restore the database is still owed', () => {
     expect(String(err)).toContain('Disk full');
     expect(String(err)).not.toContain('/private/');
     expect(String(err)).not.toContain(secret);
+    expect(serializeError(err)).toEqual({ type: 'DdevSnapshotRestoreError', code: 1 });
   });
 
   it('keeps stderr in its own key block when the locked restore fails', async () => {
@@ -359,6 +377,20 @@ it('leaves an owed database that has tables as it is', async () => {
   expect(
     run.mock.calls.some(([, args]) => (args as string[]).at(-1)?.includes('ddev snapshot restore')),
   ).toBe(false);
+});
+
+it('distinguishes a restore changed during the table count without logging snapshot names', async () => {
+  database();
+  restore.owed.mockResolvedValue('new-snapshot');
+  const result = restoreLatestSnapshot(handle, 'task', undefined, {
+    owed: 'old-snapshot',
+    eventId: 'old-receipt',
+  });
+  await expect(result).rejects.toThrow(/changed to new-snapshot/);
+  expect(serializeError(await result.catch((error) => error))).toEqual({
+    type: 'DdevSnapshotRestoreError',
+    code: 'restore_changed_during_count',
+  });
 });
 
 it('does not fall back to a durability snapshot if the rename settled after the empty count', async () => {

@@ -506,9 +506,9 @@ After discard a failed step still needs Retry or Skip. A waiting form still need
 its answer. Only an ended task warns that cleanup removes the worktree and backup.
 Before opening a feature merge, `12-worktree-cleanup` checks this task's restore.
 If it would prevent removal, the step stops with recovery guidance while the
-runner is still available. Cleanup checks again before removal. If the merge
-has already landed and this task still owes a restore, the step fails with recovery
-guidance, even when another check keeps the worktree. Retry keeps the merge
+runner is still available. Cleanup checks again before removal. If this task still
+owes a restore, step 12 and PR finalization fail with recovery guidance even
+when no merge landed or another check keeps the worktree. Retry keeps the merge
 record, so the same check applies if the owner switches to keeping the worktree,
 opening a pull request or removing only the worktree. This preserves the runner,
 worktree and branch. Retry after recovery resumes cleanup without merging again.

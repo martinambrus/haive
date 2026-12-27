@@ -1,3 +1,4 @@
+import { serializeError } from '@haive/shared/logger';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -5,6 +6,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('@haive/shared', async (original) => {
+  const shared = await original<typeof import('@haive/shared')>();
+  return { ...shared, logger: { child: () => ({ warn, info: vi.fn() }) } };
+});
 
 const h = vi.hoisted(() => ({
   key: undefined as string | undefined,
@@ -1115,9 +1122,9 @@ it.each(['0', null])(
   async (tables) => {
     h.owed = renameDump;
     countAfterDispatch(tables);
-    await expect(
-      restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
-    ).rejects.toThrow(/still owed/);
+    const result = restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+    await expect(result).rejects.toThrow(/still owed/);
+    await expect(result).rejects.toMatchObject({ code: 'restore_unverified' });
     expect(h.owed).toBe(renameDump);
     expect(h.settle).not.toHaveBeenCalled();
     expect(h.started).toBe(false);
@@ -1200,6 +1207,21 @@ function renameProject() {
   );
 }
 
+it('identifies the old project without command output when unlisting fails', async () => {
+  counting('2');
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('ddev stop --unlist'))
+      throw Object.assign(new Error('failed'), { code: 7, stderr: 'private output' });
+    return docker(bin, args);
+  });
+  await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+  expect(warn).toHaveBeenCalledWith(
+    { taskId: task, oldName: 'before', exitCode: 7 },
+    'ddev stop --unlist non-zero (continuing to start under the new name)',
+  );
+});
+
 it('restores over post-start tables during a rename', async () => {
   counting('2');
   await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
@@ -1274,6 +1296,10 @@ it('explains a rename restore failure with a scrubbed tail and keeps the snapsho
     `early output\n${'x'.repeat(1600)}\npassword=privateCredential\nCannot read /private/backup.sql\nDisk full`,
   );
   expect(output).toMatch(/restore.*failed.*42/i);
+  expect(warn).toHaveBeenCalledWith(
+    { taskId: task, snapshotName: 'saved', exitCode: 42 },
+    'ddev snapshot restore after rename non-zero',
+  );
   expect(output).toContain('Disk full');
   expect(output).not.toMatch(/early output|privateCredential|\/private/);
 });
@@ -1303,6 +1329,10 @@ it('keeps the original registration if snapshot exited zero without writing a ba
     { taskId: task },
   );
   expect(result.exitCode).not.toBe(0);
+  expect(warn).toHaveBeenCalledWith(
+    { taskId: task, oldName: 'before', snapshotName: 'missing', exitCode: 0 },
+    'DDEV snapshot failed before rename',
+  );
   expect(ran('stop --unlist')).toBe(false);
   expect(ran('ddev start')).toBe(false);
 });
@@ -1633,6 +1663,13 @@ it.each(['settled', 'populated', 'unknown', 'replaced'])(
     else if (change === 'replaced')
       await expect(result).rejects.toThrow(/changed to another-snapshot/);
     else await expect(result).rejects.toThrow(/tables/);
+    if (change !== 'settled') {
+      expect(serializeError(await result.catch((error) => error))).toEqual({
+        type: 'DdevSnapshotRestoreError',
+        code:
+          change === 'replaced' ? 'restore_changed_under_lock' : 'database_not_empty_or_unknown',
+      });
+    }
     expect(h.locked).toHaveBeenCalledOnce();
     expect(ran('ddev snapshot restore')).toBe(false);
     expect(h.settle).not.toHaveBeenCalled();
@@ -1794,9 +1831,9 @@ it('explains an unreadable retry count after apt pin repair on recovery', async 
     }
     return docker(bin, args);
   });
-  await expect(
-    restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
-  ).rejects.toThrow(/foo.*1\.2.*repaired.*could not count.*tables/i);
+  const result = restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  await expect(result).rejects.toThrow(/foo.*1\.2.*repaired.*could not count.*tables/i);
+  await expect(result).rejects.toMatchObject({ code: 'table_count_failed_after_repair' });
   expect(h.locked).toHaveBeenCalledTimes(2);
   expect(h.owed).toBe('saved');
   expect(h.started).toBe(false);

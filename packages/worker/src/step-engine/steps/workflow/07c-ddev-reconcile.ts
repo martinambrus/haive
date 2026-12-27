@@ -489,7 +489,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // applies the new config, so the `ddevRestart` below becomes an idempotent re-apply.
     const handle = await ensureDdevWithProgress(ctx, repoSubpath).catch((err: unknown) => {
       if (err instanceof DdevSnapshotRestoreError)
-        throw new Error(RESTORE_PREFIX + safeErrorMessage(err));
+        throw new DdevSnapshotRestoreError(RESTORE_PREFIX + safeErrorMessage(err), err.code);
       throw err;
     });
     // Retry can find the new name already registered even when ensure could
@@ -784,7 +784,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           `ddev rename ${registeredName} → ${configName} failed`,
           renamed.output,
         );
-        throw new Error(renamed.restoreFailed ? RESTORE_PREFIX + message : message);
+        if (renamed.restoreFailed)
+          throw new DdevSnapshotRestoreError(RESTORE_PREFIX + message, renamed.exitCode);
+        throw new Error(message);
       }
       return {
         action: 'restart',

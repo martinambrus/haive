@@ -438,6 +438,7 @@ export const noChangeCleanupStep: StepDefinition<
         await record(ctx, journal);
       }
     }
+    const restoreCheck = { inTransaction: true, finishingTask: true, status: 'failed' } as const;
     const keptBeforeMove = await ownedCleanup(ctx, async (tx) => {
       if (source && journal) {
         // The journal transaction can wait on locks. Check again after it, immediately
@@ -454,7 +455,7 @@ export const noChangeCleanupStep: StepDefinition<
           return refuse('the worktree directory changed before removal');
         // A fresh host UUID names the destination. Avoid noReplace's mkdir-then-rename
         // reservation, which a crash between syscalls could leave as an unowned dir.
-        await assertWorktreeRestored(tx, ctx.taskId, split, { inTransaction: true });
+        await assertWorktreeRestored(tx, ctx.taskId, split, restoreCheck);
         await renameNoFollow(ctx.repoPath, split.rel, stageRel(journal), { createParents: true });
       }
       if (journal?.phase === 'staging' && (source || hasStaged)) {
@@ -494,6 +495,13 @@ export const noChangeCleanupStep: StepDefinition<
       }
     }).catch(keptForSharer);
     if (keptBeforeMove) return keptBeforeMove;
+    // A missing tree without a journal still leaves the runner at risk on completion.
+    if (!journal)
+      await assertWorktreeRestored(ctx.db, ctx.taskId, null, {
+        finishingTask: true,
+        withoutRemoval: true,
+        status: 'failed',
+      });
     // Commit authorization before the first unlink. A crash/failed removal can then
     // resume a partial tree, while an unverified move must still pass the clean check.
     const keptBeforeRemoval = await ownedCleanup(ctx, async (tx) => {
@@ -513,7 +521,7 @@ export const noChangeCleanupStep: StepDefinition<
             rel: stageRel(journal),
             originalWorktreePath: journal.worktreePath,
           },
-          { inTransaction: true },
+          restoreCheck,
         );
         await removeNoFollow(ctx.repoPath, stageRel(journal), {
           recursive: true,
