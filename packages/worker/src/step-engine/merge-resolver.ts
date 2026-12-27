@@ -1550,6 +1550,10 @@ async function resolveMergePhaseInMove(
         squashAfterMerge: state.squashAfterMerge,
       };
     }
+    if (sameTarget && previous?.squashSkipReason) {
+      state = { ...state, squashAfterMerge: false, squashSkipReason: previous.squashSkipReason };
+      current = await appendStepWarning(db, current.id, literal(previous.squashSkipReason));
+    }
     // A halt normally released the old directory, but an interrupted pass can still
     // own it. Never strand that claim or forget an open merge when detect moves us.
     if (previous && previous.phase !== 'done' && (!sameTarget || state.phase === 'done')) {

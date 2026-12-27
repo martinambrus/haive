@@ -795,6 +795,35 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
+  it('keeps a recorded squash skip and explains it after Retry cleared the warning', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, run } = passes(parent);
+      const values = { action: 'merge_remove', squashMerge: true };
+      await run(det(wt), { ...values, squashMerge: false });
+      const pending = h.stateWrites.find((s) => s.phase === 'pending' && s.preMergeBaseSha);
+      const reason = 'Squash skipped because the base already holds the feature.';
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            ...pending,
+            preMergeBaseSha: await revOf(parent),
+            squashSkipReason: reason,
+          },
+        })
+        .where(null);
+      h.clearWarning();
+      expect((await run(det(wt), values)).resolved).toBe(true);
+      expect(h.getState()).toMatchObject({ squashSkipReason: reason, squashAfterMerge: false });
+      const out = await worktreeCleanupStep.apply(ctx, applyArgs(det(wt), values));
+      expect(out.message).toContain(reason);
+      expect(h.getWarning()).toContain(reason);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('pushes the squash requested after a pre-merge refusal', async () => {
     const { parent, wt } = await setupWorktree();
     try {
