@@ -194,8 +194,9 @@ rolls back the decision; logging happens after commit. Stale/racing decisions re
 cannot overwrite newer choices or unrelated repository settings.
 
 The tooling page uses a fresh root GET for its notice, a separate task-context review, existing
-Dialog and FormRenderer, with unchecked acknowledgement and MarkdownView throughout. The form
-lists every source candidate (present/absent/selected/shadowed), hooks, env **names only**,
+Dialog and FormRenderer, with unchecked acknowledgement and MarkdownView throughout. Grok lists
+only present hook files and their hooks, with no env names. The Claude and Gemini forms list
+every source candidate (present/absent/selected/shadowed), hooks, env **names only**,
 Claude permission lists/managed denies and inactive scope. Gemini shows the endpoint’s parsed
 HTTP(S) origin only (scheme, host, port), never credentials, path, query or fragment; unsafe
 values say “value hidden.” It explicitly warns that this endpoint receives the active Gemini
@@ -217,9 +218,10 @@ Deletion/re-import/fork or owner/key changes cannot reuse it. Reset is not revoc
 Deploying the pinned dotenv dependency requires `pnpm docker rebuild` after the normal drain.
 Apply migration 0260 before loading the new database barrel and deploy shared/database,
 API/worker/web together through the supported scripts after the normal drain.
-Drain older writers before enabling Grok decisions. Roll back only to readers that preserve
-all three families, with protection on, replay and new approvals disabled, and revocation
-available. Keep migration 0260 and its
+Drain older writers before enabling Grok decisions. Revoke Grok grants before rolling back
+to a build that can only read them. Part A refuses Grok revocations. Roll back only to readers
+that preserve all three families, with protection on and replay and new approvals disabled.
+Keep migration 0260 and its
 column. Revoke first if grants must not resume on later redeploy; never delete an applied
 migration or turn protection off as this feature's rollback.
 
