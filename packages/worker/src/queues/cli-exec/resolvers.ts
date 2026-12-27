@@ -228,10 +228,20 @@ async function resolveRunnerBrowserCdpUrl(taskId: string): Promise<string | unde
   return undefined;
 }
 
-/**
- * A Grok run with no tools still has to remove the previous run's servers.
- * Gemini only needs to retire entries written by older workers.
- */
+/** Clear Haive's volume-backed MCP entries for `toolProfile: 'none'`.
+ *
+ *  Wiring nothing is not the same as leaving nothing wired. The Claude family and
+ *  Antigravity use `bind` delivery, which is self-clearing because its file is written
+ *  per invocation. Grok writes into the per-task auth volume, which is destroyed with
+ *  the TASK and not with the invocation. So an earlier full-surface dispatch leaves its
+ *  servers on disk and the CLI still loads them, while this invocation's prompt states
+ *  that nothing is wired. With `00-model-health` at step index 0, that earlier dispatch
+ *  is the normal case for Grok. Gemini only needs to retire entries written by older workers.
+ *
+ *  Each mode clears the way its writer allows. Both merges remove Haive's reserved names
+ *  and the marker's names and keep every other entry. `cli-merge` takes an empty server
+ *  list. Gemini needs `clear` to say "run even though the map is empty".
+ *  Clearing is best-effort throughout, like the writers themselves. */
 async function clearVolumeBackedMcp(
   taskId: string,
   providerName: CliProviderName,
