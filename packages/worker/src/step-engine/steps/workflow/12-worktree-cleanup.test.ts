@@ -794,8 +794,22 @@ describe('12 merge choices on Retry', () => {
       await git(parent, ['worktree', 'add', base, 'main']);
       // The kept-base warning is the cleanup's only write here; failing it stands in for any
       // cleanup failure, which must not undo the refusal record or the claim release.
+      // Depth tells a savepoint from a bare catch: on Postgres a failed write outside a nested
+      // transaction aborts the halt's own transaction, so the refusal record would be lost.
+      const transaction = h.db.transaction;
+      let depth = 0;
+      h.db.transaction = (async (fn: Parameters<typeof transaction>[0]) => {
+        depth += 1;
+        try {
+          return await transaction(fn);
+        } finally {
+          depth -= 1;
+        }
+      }) as typeof transaction;
       const update = h.db.update;
       let failed = false;
+      let failedDepth = 0;
+      let recordDepth = 0;
       h.db.update = ((table?: unknown) => {
         const chain = update(table);
         return {
@@ -803,8 +817,10 @@ describe('12 merge choices on Retry', () => {
           set: (patch: Record<string, unknown>) => {
             if (!failed && patch.warningMessage != null) {
               failed = true;
+              failedDepth = depth;
               throw new Error('cleanup write failed');
             }
+            if (patch.status === 'failed') recordDepth = depth;
             return chain.set(patch);
           },
         };
@@ -814,6 +830,7 @@ describe('12 merge choices on Retry', () => {
         squashMerge: false,
       });
       expect(failed).toBe(true);
+      expect(failedDepth).toBeGreaterThan(recordDepth);
       expect(result).toMatchObject({
         resolved: false,
         result: { status: 'failed', error: expect.stringContaining('git refused to merge') },
