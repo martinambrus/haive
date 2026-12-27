@@ -1092,6 +1092,8 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     const retry = ddevReconcileStep.apply(ctx, {} as never);
     await expect(retry).rejects.toThrow('A database restore is still owed.');
     await expect(retry).rejects.toThrow(snapshot);
+    await expect(retry).rejects.toThrow('Retry');
+    await expect(retry).rejects.not.toThrow(/still registered|Discard/);
     expect(m.ddevExec).not.toHaveBeenCalled();
     expect(m.ddevSafeRename).toHaveBeenCalledOnce();
     expect(m.ddevRestart).not.toHaveBeenCalled();
@@ -1130,10 +1132,23 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     const retry = ddevReconcileStep.apply(ctx, {} as never);
     await expect(retry).rejects.toThrow(/A database restore is still owed\. Check .*Rebuild DDEV/);
     await expect(retry).rejects.toThrow(snapshot);
-    await expect(retry).rejects.not.toThrow('still registered');
+    await expect(retry).rejects.toThrow('Retry');
+    await expect(retry).rejects.not.toThrow(/still registered|Discard/);
     expect(m.ddevExec).not.toHaveBeenCalled();
     expect(m.ddevSafeRename).toHaveBeenCalledOnce();
     expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('asks for Retry when the registry is busy and the rename database is omitted', async () => {
+    const snapshot = await timeOutRename();
+    m.ddevRegisteredProjectName.mockResolvedValueOnce(undefined);
+    m.pendingDatabaseRestore.mockResolvedValueOnce({ snapshot, detachedVolume: 'old-db' });
+    m.explicitlyOmitsDatabase.mockResolvedValueOnce(true);
+    const retry = ddevReconcileStep.apply(ctx, {} as never);
+    await expect(retry).rejects.toThrow(snapshot);
+    await expect(retry).rejects.toThrow('Docker volume old-db');
+    await expect(retry).rejects.toThrow('Retry');
+    await expect(retry).rejects.not.toThrow(/still registered|Discard/);
   });
 
   it('refuses a busy registry read even without a pending restore', async () => {
