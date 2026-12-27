@@ -2426,24 +2426,33 @@ export function parseDdevProjectListForApproot(yamlText: string, approot: string
   return null;
 }
 
-/** The DDEV project name currently REGISTERED for this runner's approot, read from the
- *  per-runner registry (`~/.ddev/project_list.yaml`), or null when none is registered there.
- *  07c uses it to detect a project rename: when the config `name:` no longer matches this, a
- *  bare `ddev restart` would collide ("already contains a project named <old>") and a
- *  data-safe rename is needed instead. NOTE: read the registry, NOT `ddev list` — list
- *  reports each project's CURRENT config name, so after a rename it already shows the NEW
- *  name and the drift is invisible. */
 /** The runner-side read behind `ddevRegisteredProjectName`. A missing registry prints nothing
  *  and exits 0 (no project registered yet); a registry that exists but cannot be read exits
  *  nonzero, so 07c reports the failed probe instead of reading it as "nothing registered". */
 export const DDEV_REGISTRY_READ_SCRIPT =
   'f="$HOME/.ddev/project_list.yaml"; if [ -e "$f" ] || [ -L "$f" ]; then cat -- "$f"; fi';
 
+/** The DDEV project name currently REGISTERED for this runner's approot, read from the
+ *  per-runner registry (`~/.ddev/project_list.yaml`), or null when none is registered there.
+ *  07c uses it to detect a project rename: when the config `name:` no longer matches this, a
+ *  bare `ddev restart` would collide ("already contains a project named <old>") and a
+ *  data-safe rename is needed instead. NOTE: read the registry, NOT `ddev list` — list
+ *  reports each project's CURRENT config name, so after a rename it already shows the NEW
+ *  name and the drift is invisible.
+ *  A busy lock returns undefined. Never treat it as an empty registry. */
 export async function ddevRegisteredProjectName(
   handle: DdevRunnerHandle,
   stepLogger: Pick<typeof logger, 'warn'> = log,
-): Promise<string | null> {
-  const res = await runnerExec(handle, DDEV_REGISTRY_READ_SCRIPT, { timeoutMs: 15_000 });
+  signal?: AbortSignal,
+): Promise<string | null | undefined> {
+  // A queued stop could take the lock between a standalone wait and the registry read.
+  const command = buildDdevLockedCommand(
+    shellQuote(handle.projectDir),
+    `bash -c ${shellQuote(DDEV_REGISTRY_READ_SCRIPT)}`,
+    15_000,
+  );
+  const res = await runnerExec(handle, command.shell, { timeoutMs: command.hostTimeoutMs, signal });
+  if (res.exitCode === 75) return undefined;
   if (res.exitCode !== 0) {
     stepLogger.warn(commandFailureDetails(res), 'Could not read the registered DDEV project name');
     throw new Error('Could not read the registered DDEV project name. Retry the step.');
@@ -4667,16 +4676,7 @@ export function restoreExistingDdevDatabase(
   });
 }
 
-/** A previous worker's stop can still unlist the project until it releases this lock. */
-export function waitForDdevLifecycleLock(handle: DdevRunnerHandle, signal?: AbortSignal) {
-  return lifecycleLockFree(handle, signal, DDEV_LIFECYCLE_WAIT_SECONDS);
-}
-
-async function lifecycleLockFree(
-  handle: DdevRunnerHandle,
-  signal?: AbortSignal,
-  waitSeconds = 0,
-): Promise<boolean> {
+async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal): Promise<boolean> {
   signal?.throwIfAborted();
   try {
     await whileRunnerBusy(handle.container, async () =>
@@ -4688,13 +4688,13 @@ async function lifecycleLockFree(
           'ddev',
           await taskRunnerId(handle),
           'flock',
-          ...(waitSeconds ? ['--timeout', String(waitSeconds)] : ['-n']),
+          '-n',
           '--conflict-exit-code',
           '75',
           DDEV_LIFECYCLE_LOCK,
           'true',
         ],
-        { timeout: waitSeconds * 1000 + 10_000, signal },
+        { timeout: 10_000, signal },
       ),
     );
     return true;
@@ -4702,8 +4702,7 @@ async function lifecycleLockFree(
     signal?.throwIfAborted();
     if (err instanceof RunnerCollisionError) throw err;
     // Docker itself exits 1 for an unavailable runner. Only flock can report contention.
-    if (!waitSeconds && err instanceof Error && 'code' in err && err.code === 75)
-      throw ddevLifecycleBusyError();
+    if (err instanceof Error && 'code' in err && err.code === 75) throw ddevLifecycleBusyError();
     return false;
   }
 }
@@ -4973,6 +4972,7 @@ export async function runnerExec(
    *  command string, which is what a caller passing a credential needs. */
   opts: {
     timeoutMs?: number;
+    signal?: AbortSignal;
     env?: Record<string, string>;
     onAcquisitionError?: (err: unknown) => never;
   } = {},
@@ -4987,17 +4987,20 @@ async function runnerExecOnce(
   handle: DdevRunnerHandle,
   command: string,
   envArgs: string[],
-  opts: { timeoutMs?: number },
+  opts: { timeoutMs?: number; signal?: AbortSignal },
 ): Promise<DdevCommandResult> {
+  opts.signal?.throwIfAborted();
   const id = await taskRunnerId(handle);
   try {
     const { stdout, stderr } = await exec(
       'docker',
       ['exec', '-u', 'ddev', ...envArgs, id, 'bash', '-lc', command],
-      { timeout: opts.timeoutMs ?? 120_000, maxBuffer: 10 * 1024 * 1024 },
+      { signal: opts.signal, timeout: opts.timeoutMs ?? 120_000, maxBuffer: 10 * 1024 * 1024 },
     );
+    opts.signal?.throwIfAborted();
     return { exitCode: 0, output: redactRunnerPipes(stdout, stderr) };
   } catch (err) {
+    opts.signal?.throwIfAborted();
     const e = err as { stdout?: string; stderr?: string; code?: number };
     return {
       ...execFailure(err as ExecException),

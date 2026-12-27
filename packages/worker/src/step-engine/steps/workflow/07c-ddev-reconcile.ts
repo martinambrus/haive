@@ -27,7 +27,6 @@ import {
   ddevMigrateDatabase,
   ddevExec,
   describedProjectName,
-  waitForDdevLifecycleLock,
   ddevRegisteredProjectName,
   ddevSafeRename,
   DDEV_TEMPORARY_OVERRIDES,
@@ -555,11 +554,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     const handle = await ensureDdevWithProgress(ctx, repoSubpath, {
       beforeProjectStart: async (existing, onLine, onPhase) => {
         ctx.throwIfCancelled();
-        if (!(await waitForDdevLifecycleLock(existing, ctx.signal))) {
+        const registeredName = await ddevRegisteredProjectName(existing, ctx.logger, ctx.signal);
+        if (registeredName === undefined) {
           await checkRestoreBeforeReconcile(ctx, existing);
           throw new Error('Could not confirm the DDEV lifecycle lock was free. Retry the step.');
         }
-        const registeredName = await ddevRegisteredProjectName(existing, ctx.logger);
         if (!registeredName) return false;
         // A config.*.yaml override can preserve the registration or change it on its own.
         const described = await ddevExec(existing, 'describe -j', { timeoutMs: 30_000 });

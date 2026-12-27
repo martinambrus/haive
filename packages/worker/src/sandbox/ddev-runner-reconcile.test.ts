@@ -168,7 +168,8 @@ import {
   ddevAccessUrls,
   ddevHoldsUnrestoredWork,
   ddevSafeRename,
-  waitForDdevLifecycleLock,
+  ddevRegisteredProjectName,
+  DDEV_REGISTRY_READ_SCRIPT,
   withDdevBackupOverride,
   ensureDdevStarted,
   retireDdevRunner,
@@ -1781,24 +1782,32 @@ it('logs only identifiers and exit code when Traefik cleanup fails', async () =>
   expect(h.owed).toBeUndefined();
 });
 
-it('waits for the lifecycle lock with a bounded runner wait and a longer host deadline', async () => {
+it('reads the registry inside the lifecycle lock with separate wait and read budgets', async () => {
   const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
-  await expect(waitForDdevLifecycleLock(handle)).resolves.toBe(true);
+  const signal = new AbortController().signal;
+  await expect(ddevRegisteredProjectName(handle, { warn }, signal)).resolves.toBeNull();
   const [, args, options] = h.exec.mock.calls.at(-1)!;
-  expect(args.join(' ')).toContain(
-    'flock --timeout 900 --conflict-exit-code 75 /tmp/haive-ddev-lifecycle.lock true',
+  expect(runnerCommands()).toHaveLength(1);
+  expect(args.at(-1)).toContain(
+    'flock --exclusive --conflict-exit-code 75 --timeout 900 /tmp/haive-ddev-lifecycle.lock ' +
+      `timeout --kill-after=10s 15s bash -c '${DDEV_REGISTRY_READ_SCRIPT}'`,
   );
-  expect(options.timeout).toBeGreaterThan(900_000);
+  expect(options.timeout).toBe(930_000);
+  expect(options.signal).toBe(signal);
 });
 
-it.each([75, 1])('cannot confirm a free lifecycle lock on wait exit %i', async (code) => {
+it('refuses a busy registry read even when the unlocked registry would show the old name', async () => {
   const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {
-    if (args.includes('flock')) throw Object.assign(new Error('failed'), { code });
+    const command = args.at(-1) ?? '';
+    if (command.includes('project_list.yaml')) {
+      if (command.includes('flock')) throw Object.assign(new Error('busy'), { code: 75 });
+      return { stdout: 'before:\n    approot: /repos/user/repo\n', stderr: '' };
+    }
     return docker(bin, args);
   });
-  await expect(waitForDdevLifecycleLock(handle)).resolves.toBe(false);
+  await expect(ddevRegisteredProjectName(handle)).resolves.toBeUndefined();
 });
 
 it.each([
