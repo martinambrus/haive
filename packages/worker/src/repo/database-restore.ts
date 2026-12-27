@@ -365,7 +365,7 @@ export function recordDatabaseProbeMiss(
   return record(db, taskId, { snapshot, restored: false, probe: 'miss' }, cursor, 'report');
 }
 
-// Decisions and interrupted-restore inferences need a live pass. Only
+// Decisions need a live pass. Only
 // a completed snapshot command or import can report after Stop.
 export function settleDatabaseRestore(
   db: Database,

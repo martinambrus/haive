@@ -351,6 +351,16 @@ it.each(['plain', 'haive-pre-rename-task-backup'])(
 );
 
 const keep = { ...decision, action: 'keep_live' };
+it('accepts confirmed Keep for a started ordinary restore', async () => {
+  recovery();
+  h.event.mockResolvedValue({ id: eventId, payload: { snapshot: 'saved', started: true } });
+  expect((await resolve({ ...keep, confirm: false })).status).toBe(400);
+  expect(h.add).not.toHaveBeenCalled();
+  h.wait.mockResolvedValueOnce({ ok: true, restoreOutcome: 'keep_live' });
+  expect(await (await resolve(keep)).json()).toEqual({ ok: true, outcome: 'keep_live' });
+  expect(h.add).toHaveBeenCalledOnce();
+});
+
 it.each(['saved', null])('requires explicit owner confirmation for Keep (%s)', async (snapshot) => {
   recovery();
   h.event.mockResolvedValue({ id: eventId, payload: { snapshot, restored: false } });
@@ -380,16 +390,15 @@ it.each(['saved', null])('requires explicit owner confirmation for Keep (%s)', a
   expect(h.add).toHaveBeenCalledOnce();
 });
 
-it.each([
-  { snapshot: 'haive-pre-rename-task-backup' },
-  { snapshot: 'saved', started: true },
-  { snapshot: 'guess', probe: 'started' },
-])('refuses Keep for %j', async (payload) => {
-  recovery();
-  h.event.mockResolvedValue({ id: eventId, payload });
-  expect((await resolve(keep)).status).toBe(409);
-  expect(h.add).not.toHaveBeenCalled();
-});
+it.each([{ snapshot: 'haive-pre-rename-task-backup' }, { snapshot: 'guess', probe: 'started' }])(
+  'refuses Keep for %j',
+  async (payload) => {
+    recovery();
+    h.event.mockResolvedValue({ id: eventId, payload });
+    expect((await resolve(keep)).status).toBe(409);
+    expect(h.add).not.toHaveBeenCalled();
+  },
+);
 it.each(['completed', 'cancelled', 'running'])('refuses Keep for %s tasks', async (status) => {
   recovery();
   h.task.mockResolvedValue({ id: 'task', userId: 'owner', status, currentStepId: null });

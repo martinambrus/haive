@@ -133,7 +133,7 @@ first pass could have caused.
 `08a-browser-verify` keeps an executed browser check failed when the worker measures a main
 document HTTP 5xx on the selected runner page and the complete change consists of ordinary
 edits to root README or CHANGELOG prose. `_browser-env-guard.ts` checks the evidence. Both paths
-check DDEV logs for a 5xx. Before accepting a match, 08a searches tracked files in the task tree
+require complete, nonempty DDEV logs for a 5xx, except for an explicitly omitted database. A partial read still supplies fatal diagnostics. Before accepting a match, 08a searches tracked files in the task tree
 for the changed basenames, excluding those files and Markdown, text and reStructuredText files
 (`.md`, `.txt`, `.rst`). Only a clean no-match permits the verdict. A tester's blocked navigation must match the request
 and status measured during preparation. On a tester pass the health probe supplies its own
@@ -150,14 +150,21 @@ health probe. Before booting the base, the worker checks the first fresh task sa
 against the digest of the original probe's normalized title and body. At the character limit the
 worker compares only the prefix through the last complete token. A missing digest or a
 prefix that cannot be aligned makes replay inconclusive. For a later navigation reported
-only by the tester, the worker checks the cited source frames instead; when the report also
-names an exception, the fresh sample's exception must agree as well as a frame. It resolves the
+only by the tester, every sample must contain all distinct cited project paths and positive line numbers, with exact case.
+At least one must remain after excluding hosts, URLs and installed code. An unknown absolute root,
+an unsupported source path or an ambiguous Drupal layout makes confirmation inconclusive.
+A named exception must also agree. The worker resolves the
 fork point from the latest 01 output and the held task tree, with no fallback to HEAD.
 Verified Git blobs and executable bits go into a private directory inside the disposable
 runner. The export refuses links, submodules, missing objects and trees over 50,000 entries
 or 512 MiB of file data. The runner uses the task runner's image ID, recorded install and
 launch commands and internal port. Installs use the same default bridge as the task runner.
 The replay has no sandbox network, published ports, task database or checkout mount.
+Cancel aborts the task's replay even during startup. The owner releases admission after
+bounded teardown. Cancel and the CLI boot and shutdown sweeps exclude replays from
+generic removal. The replay sweep checks the install, task, attempt, expiry and name
+before removing an orphan by full ID with its anonymous volumes (`docker rm -f -v`).
+If the bounded wait for a create reply times out, cancel checks for the orphan and the periodic sweep catches it if it appears later.
 Untracked configuration such as `.env` is absent from the base tree, so apps that need
 it end inconclusive.
 

@@ -199,7 +199,6 @@ interface ReplayCreate {
   attempt: string;
   expires: number;
   image: string;
-  signal: AbortSignal;
   caps: EffectiveRuntimeCaps;
   weightMb: number;
 }
@@ -232,10 +231,8 @@ export function replayCreateArgs(input: ReplayCreate) {
 }
 
 export async function createReplayApp(input: ReplayCreate) {
-  const { stdout } = await exec('docker', replayCreateArgs(input), {
-    signal: input.signal,
-    timeout: 30000,
-  });
+  // Killing the client on cancel can lose the ID of a create the daemon still completes.
+  const { stdout } = await exec('docker', replayCreateArgs(input), { timeout: 30000 });
   const id = stdout.trim();
   if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid replay container id');
   return id;

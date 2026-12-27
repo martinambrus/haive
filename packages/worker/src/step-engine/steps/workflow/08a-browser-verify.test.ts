@@ -1,6 +1,7 @@
 import { silentAppFailure, silentHandle } from '../../../../test/support/silent-app.js';
 import { rethrowRelaunchFailure } from '../../../sandbox/app-relaunch-error.js';
 import * as appRunner from '../../../sandbox/app-runner.js';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -31,7 +32,7 @@ const m = vi.hoisted(() => ({
   resolveDdevWorkspace: vi.fn(),
   loadAppBootOutput: vi.fn(),
   runnerExec: vi.fn(),
-  failureLogs: vi.fn(async () => ''),
+  failureLogs: vi.fn(async () => ({ tail: '', complete: false })),
 }));
 
 vi.mock('./_browser-base-claim.js', () => ({ claimReplay: m.claim, finishReplay: m.finish }));
@@ -77,7 +78,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   runnerExec: m.runnerExec,
   startBrowserDesktop: vi.fn(),
   ddevMailpitUrls: vi.fn(),
-  ddevContainerFailureLogs: m.failureLogs,
+  ddevContainerLogEvidence: m.failureLogs,
 }));
 vi.mock('./_claim-changes.js', () => ({ loadClaimChangesBlock: async () => '' }));
 vi.mock('./_app-auth.js', async (importOriginal) => ({
@@ -265,8 +266,7 @@ describe('appHealthFailures', () => {
   });
 
   it('does not fail on an empty log tail', () => {
-    // ddevContainerFailureLogs returns '' on ANY failure, and app-runner mode passes '' by
-    // design. Neither may read as a fatal.
+    // An unavailable log or an app runner without DDEV logs cannot establish a fatal.
     expect(appHealthFailures(probe(), '', URL)).toEqual([]);
   });
 
@@ -1124,7 +1124,9 @@ describe('08a automatic repair for a measured environment failure', () => {
       .mockReset()
       .mockResolvedValue({ mode: 'ddev', handle: {}, url: 'https://app.ddev.site' });
     m.runnerExec.mockReset().mockResolvedValue(response(503));
-    m.failureLogs.mockReset().mockResolvedValue('GET /install HTTP/1.1 503');
+    m.failureLogs
+      .mockReset()
+      .mockResolvedValue({ tail: 'GET /install HTTP/1.1 503', complete: true });
     m.buildScreenshotManifest.mockResolvedValue({ artifactPath: '/shots.json', count: 1 });
   });
 
@@ -1337,6 +1339,64 @@ describe('08a automatic repair for a measured environment failure', () => {
     expect(m.replay).not.toHaveBeenCalled();
     expect(repair(result)).not.toBeNull();
   });
+  it.each([url, url.replace('app.', 'APP.').replace('#start', '#other')])(
+    'never substitutes citations for missing selected-page evidence at %s',
+    async (requested_page) => {
+      m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+      m.replay.mockClear().mockResolvedValue({ kind: 'healthy' });
+      const result = await apply(
+        { ...eligible(), preparation: undefined },
+        {
+          ...failed,
+          failures: [{ ...request, requested_page, evidence: 'db.php:5' }],
+        },
+      );
+      expect(m.replay).not.toHaveBeenCalled();
+      expect(repair(result)).not.toBeNull();
+    },
+  );
+  it.each(['app.ddev.site:8443', 'vendor/shared.php:1', 'core/lib/Db.php:2'])(
+    'refuses later navigation with only a weak tester citation %s',
+    async (evidence) => {
+      m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+      m.replay.mockClear().mockResolvedValue({ kind: 'healthy' });
+      const result = await apply(eligible(), {
+        ...failed,
+        failures: [{ ...request, requested_page: 'http://localhost:3000/later', evidence }],
+      });
+      expect(m.replay).not.toHaveBeenCalled();
+      expect(repair(result)).not.toBeNull();
+    },
+  );
+  it('versions the replay claim independently of the baked comparison protocol', async () => {
+    const d = eligible();
+    const hint = {
+      description: request.description,
+      evidence: 'app/Db.php:12',
+      kind: request.kind,
+      method: 'GET',
+      read_only: true,
+      requested_page: 'http://localhost:3000/later',
+      status: 503,
+    };
+    m.claim.mockClear();
+    const out = await apply(d, { ...failed, failures: [hint] });
+    const hash = createHash('sha256')
+      .update(
+        JSON.stringify([
+          'HAIVE_COMPARE_V3',
+          'project-frames-v3',
+          d.appUrl,
+          d.preparation,
+          [hint],
+          null,
+          null,
+          out.failures,
+        ]),
+      )
+      .digest('hex');
+    expect(m.claim).toHaveBeenCalledWith(ctx, 0, hash);
+  });
   it('passes a later tester navigation citation for confirmation against task frames', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });
@@ -1353,6 +1413,16 @@ describe('08a automatic repair for a measured environment failure', () => {
       testerCitations: [expect.stringMatching(/^[a-f0-9]{64}$/)],
       citesException: false,
     });
+  });
+  it('keeps the preparation sample when the reported page differs only by fragment', async () => {
+    m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });
+    await apply(eligible(), {
+      ...failed,
+      failures: [{ ...request, requested_page: url.replace('#start', '#other') }],
+    });
+    expect(m.replay).toHaveBeenCalledOnce();
+    expect(m.replay.mock.calls[0]?.[1]).toMatchObject({ identifier: 'a'.repeat(64) });
   });
   it('accepts the unmodified read-only navigation fixture', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
@@ -1443,7 +1513,10 @@ describe('08a automatic repair for a measured environment failure', () => {
       expect(files.browserScan?.ordinaryEdits).toBe(true);
       const d = { ...detect(files), workspace: dir };
       m.runnerExec.mockResolvedValue(response(500));
-      m.failureLogs.mockResolvedValueOnce('PHP Fatal error in src/Version.php');
+      m.failureLogs.mockResolvedValueOnce({
+        tail: 'PHP Fatal error in src/Version.php',
+        complete: true,
+      });
       await prepare(d);
       const out = await apply(d, { ...failed, failures: [{ ...blocked, status: 500 }] });
       expect(out.environmentFailure?.reason).toBe(reads ? undefined : 'prose_only_5xx');
@@ -1532,19 +1605,31 @@ describe('08a automatic repair for a measured environment failure', () => {
   );
 
   it.each([
+    ['prepare', 'partial'],
+    ['health', 'partial'],
     ['prepare', 'empty'],
     ['prepare', 'failed'],
     ['health', 'empty'],
     ['health', 'failed'],
   ])('keeps the %s 503 actionable when the DDEV log read is %s', async (source, result) => {
     const d = detect();
-    if (result === 'empty') m.failureLogs.mockResolvedValueOnce('');
+    if (result === 'empty') m.failureLogs.mockResolvedValueOnce({ tail: ' ', complete: true });
+    else if (result === 'partial')
+      m.failureLogs.mockResolvedValueOnce({ tail: 'PHP Fatal error: aborted', complete: false });
     else m.failureLogs.mockRejectedValueOnce(new Error('log read timed out'));
     if (source === 'prepare') {
       await prepare(d);
       expect(d).not.toHaveProperty('preparation');
     }
     const out = await apply(d, source === 'prepare' ? failed : { passed: true });
+    if (source === 'health' && result === 'partial') {
+      expect(out.failures).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ evidence: expect.stringContaining('HTTP 503') }),
+          expect.objectContaining({ evidence: 'PHP Fatal error: aborted' }),
+        ]),
+      );
+    }
     expect(out.passed).toBe(false);
     expect(out.environmentFailure).toBeUndefined();
     expect(repair(out)).toMatchObject({ blocking: true });
@@ -1553,9 +1638,10 @@ describe('08a automatic repair for a measured environment failure', () => {
   it('keeps a tester-first 500 actionable when the DDEV parse error names README.md', async () => {
     const d = detect();
     m.runnerExec.mockResolvedValueOnce(response(500));
-    m.failureLogs.mockResolvedValueOnce(
-      'PHP Parse error: unexpected token in /var/www/html/README.md on line 4',
-    );
+    m.failureLogs.mockResolvedValueOnce({
+      tail: 'PHP Parse error: unexpected token in /var/www/html/README.md on line 4',
+      complete: true,
+    });
     await prepare(d);
     const out = await apply(d, { ...failed, failures: [{ ...blocked, status: 500 }] });
     expect(out.environmentFailure).toBeUndefined();
@@ -1767,8 +1853,8 @@ describe('08a automatic repair for a measured environment failure', () => {
 
   it('does not settle a DDEV log alone, but keeps it beside the measured failure', async () => {
     m.failureLogs
-      .mockResolvedValueOnce('PHP Fatal error: aborted')
-      .mockResolvedValueOnce('PHP Fatal error: aborted');
+      .mockResolvedValueOnce({ tail: 'PHP Fatal error: aborted', complete: true })
+      .mockResolvedValueOnce({ tail: 'PHP Fatal error: aborted', complete: true });
     m.runnerExec.mockResolvedValueOnce({
       exitCode: 0,
       output: JSON.stringify({ passed: true, httpStatus: 200 }),

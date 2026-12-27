@@ -78,7 +78,7 @@ import { gitRun } from '../../../repo/git-exec.js';
 import { ROOT_CAUSE_LINES } from './_fix-loop.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 import {
-  ddevContainerFailureLogs,
+  ddevContainerLogEvidence,
   ddevMailpitUrls,
   runnerExec,
 } from '../../../sandbox/ddev-runner.js';
@@ -514,15 +514,16 @@ const SCREENSHOT_PROTOCOL = [
   'Report every capture in the `screenshots` array of your final JSON.',
 ] as const;
 
-/** Failed reads and timeouts yield an empty tail. Keep the HTTP failure even
- * if the log reader rejects before returning its usual empty result. */
-async function browserLogs(runtime: ServingRuntime): Promise<string> {
-  if (runtime.mode !== 'ddev') return '';
+type BrowserLogs = Awaited<ReturnType<typeof ddevContainerLogEvidence>>;
+
+/** A failed read cannot clear the HTTP failure. Keep any partial fatal for the gate. */
+async function browserLogs(runtime: ServingRuntime): Promise<BrowserLogs> {
+  if (runtime.mode !== 'ddev') return { tail: '', complete: true };
   try {
-    return await ddevContainerFailureLogs(runtime.handle);
+    return await ddevContainerLogEvidence(runtime.handle);
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
-    return '';
+    return { tail: '', complete: false };
   }
 }
 
@@ -532,7 +533,7 @@ function observeNavigation(
   runtime: ServingRuntime,
   url: string,
   probe: BrowserReport | null,
-  logTail: string,
+  logs?: BrowserLogs,
 ): BrowserObservation | undefined {
   if (!runtime.url || !probe || typeof probe.passed !== 'boolean') return;
   if (
@@ -540,7 +541,7 @@ function observeNavigation(
     probe.httpStatus != null &&
     probe.httpStatus >= 500 &&
     probe.httpStatus <= 599 &&
-    !logTail.trim()
+    (!logs?.complete || !logs.tail.trim())
   )
     return;
   const page = URL.parse(url);
@@ -566,7 +567,7 @@ function observeNavigation(
       url,
       probe.pageTitle,
       probe.bodyText,
-      logTail,
+      logs?.tail,
       ...(probe.consoleErrors ?? []),
       ...(probe.networkErrors ?? []),
     ].some((value) => value && /readme|changelog/i.test(value)),
@@ -912,9 +913,11 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
         if (nav?.exitCode === 0) {
           const probe = extractReport(nav.output);
           const status = probe?.httpStatus;
-          const logTail =
-            status != null && status >= 500 && status <= 599 ? await browserLogs(runtime) : '';
-          const observation = observeNavigation(runtime, appUrl, probe, logTail);
+          const logs =
+            status != null && status >= 500 && status <= 599
+              ? await browserLogs(runtime)
+              : undefined;
+          const observation = observeNavigation(runtime, appUrl, probe, logs);
           if (observation) d.preparation = observation;
         }
       } catch (err) {
@@ -1199,13 +1202,13 @@ async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): 
     if (!r) return { ok: true, failures };
     const probe = extractReport(r.output);
 
-    const logTail = await browserLogs(runtime);
-    failures.push(...appHealthFailures(probe, logTail, url));
+    const logs = await browserLogs(runtime);
+    failures.push(...appHealthFailures(probe, logs.tail, url));
     return {
       url,
       ok: failures.length === 0,
       failures,
-      observation: r.exitCode === 0 ? observeNavigation(runtime, url, probe, logTail) : undefined,
+      observation: r.exitCode === 0 ? observeNavigation(runtime, url, probe, logs) : undefined,
     };
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
@@ -1377,7 +1380,8 @@ async function applyMcp(
     const evidence = createHash('sha256')
       .update(
         JSON.stringify([
-          COMPARISON_VERSION, // Never reuse a verdict from an older comparison on redelivery.
+          COMPARISON_VERSION,
+          'project-frames-v3', // Older claims could silently drop conflicting source citations.
           detected.appUrl,
           detected.preparation,
           verdict.failures,
@@ -1417,15 +1421,23 @@ async function applyMcp(
         const measured = verdict.passed && !verdict.failures.length ? health : undefined;
         const url = measured?.url ?? tester?.requested_page;
         const status = measured?.observation?.httpStatus ?? tester?.status;
-        const original =
-          measured?.observation ?? (url === detected.appUrl ? detected.preparation : undefined);
+        // A fragment change does not make a new HTTP request. Missing evidence on
+        // the selected request must never fall back to the tester's citation.
+        const selected = detected.appUrl && URL.parse(detected.appUrl);
+        const requested = url && URL.parse(url);
+        // A fragment never reaches the server, so it does not change the request.
+        const same =
+          selected && requested && selected.href.split('#')[0] === requested.href.split('#')[0];
+        const later = selected && requested && !same;
+        const original = measured ? measured.observation : same ? detected.preparation : undefined;
         // A later tester navigation has no preparation sample. Require a specific
-        // identifier in its report and confirm it independently on the task runner:
-        // a cited source frame must appear, and a named exception must agree as well.
+        // project location and confirm every such citation on the task runner.
+        // A named exception must agree as well.
         const citation = tester ? [tester.description, tester.evidence].join('\n') : undefined;
+        const citations = later && citation ? testerFrame(citation) : undefined;
         const identifier = original
           ? original.identifier
-          : citation && errorIdentifier({ bodyText: citation });
+          : citations?.length && errorIdentifier({ bodyText: citation });
         if (
           detected.appRunnerMode &&
           url &&
@@ -1452,9 +1464,9 @@ async function applyMcp(
                   ddevMode: false,
                   identifier,
                   taskText,
-                  ...(!original && citation
+                  ...(citations && citation
                     ? {
-                        testerCitations: testerFrame(citation),
+                        testerCitations: citations,
                         citesException: namesException(citation),
                       }
                     : { page: original?.page }),

@@ -163,10 +163,13 @@ describe('a database that came back empty from an interrupted replacement', () =
       });
       return child;
     });
-    run.mockImplementation(async (_bin: string, args: string[]) => ({
-      stdout: args.at(-1)?.includes('configyaml') ? config('omit_containers: []\n') : '',
-      stderr: '',
-    }));
+    run.mockImplementation(async (_bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('ddev snapshot restore')) tables = 4;
+      return {
+        stdout: args.at(-1)?.includes('configyaml') ? config('omit_containers: []\n') : '',
+        stderr: '',
+      };
+    });
 
     await restoreEmptyDdevDatabase(handle, 'task');
 

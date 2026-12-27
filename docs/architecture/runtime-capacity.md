@@ -30,8 +30,10 @@ An 08a base replay costs a second allocation even while its task holds a live ru
 `tryReserveReplay` declines if another replay is checking capacity or its reads overlap
 normal admission or the cold-boot pump. Normal decisions can proceed concurrently.
 It immediately declines on live queued demand, unknown capacity or a RAM
-or count limit. It never parks or preempts. The reservation includes the app and browser
-weights up front, bounded by the runner cap, with a task memory pin charged in full.
+or count limit. It never parks or preempts. Admission reserves the runtime and browser
+weights together, bounded by the runner cap, with a task memory pin charged in full.
+Defaults are 2,560 MB for app and 3,072 MB for DDEV. Only app replay is enabled.
+An unknown live replay weight counts as the heavier combined class.
 The replay's Docker weight already includes its desktop. Occupancy uses the unique
 attempt name for both reservation and live listing, so the agent pool counts it once
 and only subtracts pending weight from measured free RAM. A leaked live runner keeps

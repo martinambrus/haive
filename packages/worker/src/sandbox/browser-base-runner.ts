@@ -14,7 +14,7 @@ import {
   replayName,
   type AppRunnerHandle,
 } from './app-runner.js';
-import { activeReplays, removeReplay } from './replay-sweep.js';
+import { activeReplays, removeReplay, replayShutdown } from './replay-sweep.js';
 import { ReplayCapacityReadError, tryReserveReplay } from './runtime-admission.js';
 
 const exec = promisify(execFile);
@@ -26,7 +26,9 @@ export class ReplayTransferError extends ReplayUnavailable {
     this.receiverStderr = scrubBootOutput(stderr).trim().slice(0, 512);
   }
 }
-type ReplayInput = Omit<Parameters<typeof createReplayApp>[0], 'caps' | 'weightMb'>;
+type ReplayInput = Omit<Parameters<typeof createReplayApp>[0], 'caps' | 'weightMb'> & {
+  signal: AbortSignal;
+};
 type Pinned = AppRunnerHandle & { pinnedId: string; signal: AbortSignal };
 
 export async function pinPrimary(handle: AppRunnerHandle, signal: AbortSignal) {
@@ -55,17 +57,18 @@ const lifecycle = {
   remove: removeReplay,
 };
 const TEARDOWN_MS = 10000;
-async function bounded(action: (id: string) => Promise<void>, id: string, ms: number) {
+async function bounded<T>(action: () => Promise<T>, id: string, ms: number) {
   let timer: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([
-      action(id),
+    return await Promise.race([
+      action(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('cleanup deadline')), ms);
       }),
     ]);
   } catch {
     logger.warn({ id }, 'Replay teardown incomplete, sweep will retry removal');
+    return undefined;
   } finally {
     clearTimeout(timer);
   }
@@ -85,31 +88,36 @@ async function untilAbort<T>(signal: AbortSignal, work: Promise<T>) {
 /** No task runner lookup or ensure on the disposable side. The project is
  * private to the writable layer, removed (including anonymous volumes) by ID. */
 export async function withBaseRunner<T>(
-  input: ReplayInput,
+  { signal: parent, ...input }: ReplayInput,
   use: (handle: Pinned) => Promise<T>,
   io = lifecycle,
   teardownMs = TEARDOWN_MS,
 ) {
   const name = replayName(input.taskId, input.attempt);
-  input.signal.throwIfAborted();
-  const pending = io.reserve(input.taskId, name);
-  const reservation = await untilAbort(input.signal, pending).catch((error) => {
-    void pending.then(
-      (late) => late?.release(),
-      () => {},
-    );
-    if (error instanceof ReplayCapacityReadError) throw new ReplayUnavailable(error.message);
-    throw error;
-  });
-  if (!reservation) throw new ReplayUnavailable('insufficient runtime capacity');
+  parent.throwIfAborted();
+  replayShutdown.throwIfAborted();
+  if (activeReplays.has(name)) throw new ReplayUnavailable('replay already active');
   const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, input.signal]);
+  const signal = AbortSignal.any([controller.signal, parent]);
+  const removed = Promise.withResolvers<string | undefined>();
+  activeReplays.set(name, { taskId: input.taskId, controller, removed: removed.promise });
+  let reservation: Awaited<ReturnType<typeof io.reserve>> = null;
+  let creating: Promise<string> | undefined;
   let id: string | undefined;
   try {
+    const pending = io.reserve(input.taskId, name, 'app');
+    reservation = await untilAbort(signal, pending).catch((error) => {
+      void pending.then(
+        (late) => late?.release(),
+        () => {},
+      );
+      if (error instanceof ReplayCapacityReadError) throw new ReplayUnavailable(error.message);
+      throw error;
+    });
+    if (!reservation) throw new ReplayUnavailable('insufficient runtime capacity');
     signal.throwIfAborted();
-    activeReplays.set(name, controller);
-    // A lost create reply is recovered by the label sweep, never by name.
-    id = await untilAbort(signal, io.create({ ...input, ...reservation, signal }));
+    creating = io.create({ ...input, ...reservation });
+    id = await untilAbort(signal, creating);
     const handle = {
       container: id,
       pinnedId: id,
@@ -122,13 +130,31 @@ export async function withBaseRunner<T>(
     signal.throwIfAborted();
     return await untilAbort(signal, use(handle));
   } finally {
+    const pending = signal.aborted ? creating : undefined;
     controller.abort();
-    if (id) {
-      await bounded(io.close, id, teardownMs);
-      await bounded(io.remove, id, teardownMs);
+    // A cancelled create can still return a full ID. It never started a desktop.
+    const target = id ?? (pending && (await bounded(() => pending, name, teardownMs)));
+    // A reply later than the wait is removed when it arrives, not a sweep later.
+    if (pending && !target) void pending.then(io.remove).catch(() => {});
+    let confirmed: string | undefined;
+    if (target) {
+      // The desktop stop alone can exceed the shutdown budget. Go straight
+      // to forced removal, even if shutdown arrives during a normal close.
+      if (id && !replayShutdown.aborted) {
+        await bounded(() => untilAbort(replayShutdown, io.close(target)), target, teardownMs);
+      }
+      confirmed = await bounded(
+        async () => {
+          await io.remove(target);
+          return target;
+        },
+        target,
+        teardownMs,
+      );
     }
     activeReplays.delete(name);
-    reservation.release();
+    reservation?.release();
+    removed.resolve(confirmed);
   }
 }
 

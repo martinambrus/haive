@@ -14,7 +14,7 @@ const h = vi.hoisted(() => {
     route: (
       _verb: string,
       _filter: string,
-    ): { stdout: string; hang: boolean; error?: boolean } => ({
+    ): { stdout: string; hang: boolean; error?: boolean; exitCode?: number } => ({
       stdout: '',
       hang: false,
     }),
@@ -41,10 +41,10 @@ vi.mock('node:child_process', async (original) => {
       const plan = h.fake.route(verb, filter);
       if (plan.error) {
         Promise.resolve().then(() => child.emit('error', new Error('spawn docker ENOENT')));
-      } else if (!plan.hang) {
+      } else {
         Promise.resolve().then(() => {
           if (plan.stdout) stdout.emit('data', Buffer.from(plan.stdout));
-          child.emit('close', 0);
+          if (!plan.hang) child.emit('close', plan.exitCode ?? 0);
         });
       }
       return child;
@@ -145,6 +145,22 @@ describe('reapAllCliSandboxes shutdown budget', () => {
     expect(rm[0]!.kill).toHaveBeenCalledWith('SIGKILL');
   });
 
+  it('reports the confirmed subset when shutdown interrupts a batch', async () => {
+    h.fake.route = (verb, filter) => ({
+      stdout:
+        verb === 'rm'
+          ? 'one\none\ntwo'
+          : filter === 'label=haive.task.id'
+            ? 'one\thaive\ntwo\thaive\n'
+            : '',
+      hang: verb === 'rm',
+    });
+    const result = reapAllCliSandboxes('worker SIGTERM', BUDGET);
+    await vi.advanceTimersByTimeAsync(BUDGET);
+    expect(await result).toBe(1);
+    expect(cutLogs()[0]?.[0]).toMatchObject({ unremoved: ['two'] });
+  });
+
   it('C3 keeps the boot reap unbounded: no budget, no cut', async () => {
     h.fake.route = (verb) => ({ stdout: '', hang: verb === 'ps' });
     const r = track(reapAllCliSandboxes('worker boot'));
@@ -230,7 +246,7 @@ describe('kill timers', () => {
       hang: false,
       error: verb === 'rm',
     });
-    await expect(reapAllCliSandboxes('x')).resolves.toBe(1);
+    await expect(reapAllCliSandboxes('x')).resolves.toBe(0);
     expect(verbs('rm')).toHaveLength(1);
     await expectNoTimerLeft();
   });
@@ -323,4 +339,35 @@ it.each([
   });
   await expect(reapAllCliSandboxes('worker boot')).resolves.toBe(0);
   expect(verbs('rm')).toEqual([]);
+});
+
+it.each(['worker boot', 'worker SIGTERM'])(
+  'excludes replay markers in the victim row at %s',
+  async (reason) => {
+    h.fake.route = (verb, filter) => ({
+      stdout:
+        verb === 'ps' && filter === 'label=haive.task.id'
+          ? 'cli\thaive\nbase\thaive\t\t\t\t12345678\nbad\thaive\t\t\t\tinvalid\n'
+          : '',
+      hang: false,
+    });
+    const count = await reapAllCliSandboxes(reason, reason === 'worker boot' ? undefined : BUDGET);
+    expect(verbs('ps')[0]?.args.at(-1)).toContain('haive.replay.attempt');
+    expect(verbs('rm').map((c) => c.args)).toEqual([['rm', '-f', '-v', 'cli']]);
+    expect(count).toBe(1);
+  },
+);
+
+it('counts only complete, targeted IDs from a failed CLI removal', async () => {
+  h.fake.route = (verb, filter) => ({
+    stdout:
+      verb === 'rm'
+        ? 'one\none\nunknown\ntwo'
+        : filter === 'label=haive.task.id'
+          ? 'one\thaive\ntwo\thaive\n'
+          : '',
+    exitCode: verb === 'rm' ? 1 : 0,
+    hang: false,
+  });
+  expect(await reapAllCliSandboxes('worker boot')).toBe(1);
 });

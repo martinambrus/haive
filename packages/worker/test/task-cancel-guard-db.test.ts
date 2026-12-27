@@ -122,6 +122,13 @@ vi.mock('../src/sandbox/task-auth-volume.js', async (importOriginal) => ({
     return { removed: [], failed: [] };
   },
 }));
+vi.mock('../src/sandbox/replay-sweep.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  cancelTaskReplays: async (taskId: string) => {
+    h.seen('cancelTaskReplays', taskId);
+    return 0;
+  },
+}));
 vi.mock('../src/sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   killTaskDdevRunners: async (taskId: string) => {

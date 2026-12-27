@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { CREDENTIAL_WITHHELD } from '@haive/shared/credential-scan';
@@ -21,6 +22,7 @@ import {
   createDdevStreamTail,
   ddevExec,
   ddevFailureMessage,
+  ddevContainerLogEvidence,
   ddevRegisteredProjectName,
   ddevSafeRename,
   ddevProjectServing,
@@ -79,7 +81,6 @@ it.each(['stream', 'buffer'] as const)(
 );
 
 describe('buffered DDEV pipes', () => {
-  // Not the container-log read: its script sends every container's stdout and stderr to one pipe.
   it.each(['logs', 'describe -j', 'failed exec', 'snapshot restore backup'])(
     'keeps stderr in its own key block in %s',
     async (command) => {
@@ -634,6 +635,228 @@ describe('DDEV rename after a failed snapshot', () => {
     expect(commands()).toContain('ddev start');
     expect(commands()).not.toContain('ddev snapshot restore');
   });
+});
+
+// Exercise the runner script with no executable on PATH and docker a shell function.
+function containerLogs(env: Record<string, string>) {
+  const captures: { status: number | null; stderr: string }[] = [];
+  mock.run.mockImplementation(async (_bin, args: string[]) => {
+    const script = args.at(-1)!;
+    if (script.includes('utility configyaml')) {
+      return { stdout: '# Complete processed project configuration:\n' + env.CONFIG, stderr: '' };
+    }
+    const result = spawnSync(
+      '/bin/sh',
+      [
+        '-c',
+        `docker() {
+      case "$*" in
+        ps*service=web*) printf '%s' "$WEB_ERR" >&2; printf '%s' "$WEB"; return "$WEB_LIST" ;;
+        ps*service=db*) printf '%s' "$DB"; return "$DB_LIST" ;;
+        logs*site-web) printf '%s' "$WEB_LOG" >&2; return "$WEB_READ" ;;
+        logs*site-db) printf '%s' "$DB_LOG"; return "$DB_READ" ;;
+        *) return 99 ;;
+      esac
+    }
+    ${script}`,
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          PATH: '/nonexistent',
+          WEB: 'site-web',
+          DB: 'site-db',
+          WEB_LOG: 'web online\n',
+          DB_LOG: 'db online\n',
+          WEB_LIST: '0',
+          DB_LIST: '0',
+          WEB_READ: '0',
+          DB_READ: '0',
+          ...env,
+        },
+      },
+    );
+    captures.push(result);
+    if (result.status !== 0) throw Object.assign(new Error('log read failed'), result);
+    return result;
+  });
+  return captures;
+}
+
+describe('DDEV log evidence', () => {
+  it.each(['WEB_READ', 'DB_READ', 'WEB_LIST', 'DB_LIST'])(
+    'records %s even with other output',
+    async (failure) => {
+      const captures = containerLogs({ [failure]: '1' });
+      await ddevFailureMessage(handle, 'start failed', 'error');
+      expect(captures[0]?.status).toBe(1);
+      expect(captures[0]?.stderr).toContain('@@HAIVE-DDEV-LOG-FAILED@@');
+      const evidence = await ddevContainerLogEvidence(handle);
+      expect(evidence.complete).toBe(false);
+      expect(evidence.tail).toContain(failure.startsWith('WEB') ? 'db online' : 'web online');
+    },
+  );
+
+  it('keeps older fatals and README references outside the 3000-character browser log tail', async () => {
+    containerLogs({ WEB_LOG: 'PHP Fatal error: README.md\n' + 'x'.repeat(3100) + '\nweb online' });
+    const result = await ddevContainerLogEvidence(handle);
+    expect(result.complete).toBe(true);
+    expect(result.tail).not.toMatch(/PHP Fatal error|README/);
+    expect(result.tail).toHaveLength(3000);
+    expect(result.tail).toContain('web online');
+  });
+
+  it('records each failure separately and preserves a fatal before the cut', async () => {
+    const captures = containerLogs({
+      WEB_READ: '1',
+      DB_READ: '1',
+      WEB_LOG: 'PHP Fatal error: aborted',
+      DB_LOG: 'x'.repeat(120),
+    });
+    const result = await ddevContainerLogEvidence(handle, 96);
+    expect(captures[0]?.stderr.match(/@@HAIVE-DDEV-LOG-FAILED@@/g)).toHaveLength(2);
+    expect(result.complete).toBe(false);
+    expect(result.tail).toContain('PHP Fatal error: aborted');
+    expect(result.tail).not.toContain('LOG-FAILED');
+    expect(result.tail.length).toBeLessThanOrEqual(96);
+  });
+
+  it.each([
+    [{ WEB: '' }, false],
+    [{ DB: '' }, false],
+    [{ DB: '', CONFIG: 'omit_containers: [db]' }, true],
+    [{ WEB_LOG: '', DB_LOG: '  ' }, false],
+    [{ WEB_LOG: '' }, false],
+    [{ DB_LOG: '' }, false],
+    [{}, true],
+  ] as const)('checks required nonempty logs for %j', async (values, complete) => {
+    containerLogs(values);
+    const result = await ddevContainerLogEvidence(handle);
+    expect(result.complete).toBe(complete);
+    if ('DB' in values) expect(result.tail).not.toContain('site-db');
+    if ('WEB_LOG' in values && 'DB_LOG' in values) expect(result.tail).toBe('');
+  });
+
+  it('appends redacted listing errors to boot diagnostics without script sentinels', async () => {
+    const secret = randomBytes(32).toString('hex');
+    containerLogs({
+      WEB: '',
+      WEB_LIST: '1',
+      WEB_ERR: 'Cannot connect to the Docker daemon\npassword=' + secret + '\n',
+      DB: '',
+    });
+    const message = await ddevFailureMessage(handle, 'start failed', 'error');
+    expect(message).toContain('Cannot connect to the Docker daemon');
+    expect(message).toContain(CREDENTIAL_WITHHELD);
+    expect(message.includes(secret)).toBe(false);
+    expect(message).not.toContain('@@HAIVE');
+    expect((await ddevContainerLogEvidence(handle)).tail).toBe('');
+  });
+
+  it('skips the database omission probe for boot diagnostics', async () => {
+    containerLogs({ DB: '' });
+    expect(await ddevFailureMessage(handle, 'start failed', 'error')).toContain('web online');
+    expect(mock.run).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the surviving log and the listing error inside the shared boot budget', async () => {
+    containerLogs({
+      WEB: '',
+      WEB_LIST: '1',
+      WEB_ERR: 'web listing failed',
+      DB_LOG: 'x'.repeat(3000) + '\ndb online',
+    });
+    const message = await ddevFailureMessage(handle, 'start failed', 'error');
+    const tail = message.split('--- DDEV web/db container logs ---\n')[1]!;
+    expect(tail).toContain('=== site-db ===');
+    expect(tail).toMatch(/db online\nweb listing failed$/);
+    expect(tail.length).toBeLessThanOrEqual(3000);
+  });
+
+  it('keeps both container headings and the last 1000 characters of a 5000-character boot stderr', async () => {
+    const diagnostics = 'x'.repeat(4000) + 'y'.repeat(1000);
+    containerLogs({ WEB_ERR: diagnostics, DB_READ: '1', WEB_LOG: 'w'.repeat(3000) });
+    const message = await ddevFailureMessage(handle, 'start failed', 'error');
+    const tail = message.split('--- DDEV web/db container logs ---\n')[1]!;
+    expect(tail).toMatch(/^=== site-web ===\nw+\n=== site-db ===\ndb online\ny{1000}$/);
+    expect(tail).toHaveLength(3000);
+  });
+
+  function interruptedLogs(error: object, fragment = '') {
+    mock.run.mockImplementation(async (_bin, args: string[]) => {
+      const marker = args.at(-1)!.match(/@@HAIVE-DDEV-LOG@@[a-f0-9]{32}:/)![0];
+      const stdout = marker + 'site-web\nweb online\n' + marker + 'site-db\ndb online\n' + fragment;
+      throw Object.assign(new Error('interrupted'), error, {
+        stdout,
+        stderr: 'daemon stopped\n' + fragment,
+      });
+    });
+  }
+
+  it('refuses a timeout even with two complete marked blocks', async () => {
+    interruptedLogs({ killed: true });
+    expect(await ddevContainerLogEvidence(handle)).toEqual({
+      complete: false,
+      tail: '=== site-web ===\nweb online\n=== site-db ===\ndb online',
+    });
+  });
+
+  it.each([{ killed: true }, { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }])(
+    'discards both unfinished pipe tails after %j',
+    async (error) => {
+      const fragment = randomBytes(12).toString('hex');
+      interruptedLogs(error, fragment);
+      const result = await ddevContainerLogEvidence(handle);
+      expect(result.complete).toBe(false);
+      expect(result.tail).toContain('db online');
+      expect(result.tail.includes(fragment)).toBe(false);
+      const message = await ddevFailureMessage(handle, 'start failed', 'error');
+      expect(message).toContain('db online\ndaemon stopped');
+      expect(message.includes(fragment)).toBe(false);
+    },
+  );
+});
+
+it('isolates container log redaction across an unfinished block', async () => {
+  const first = 'OPENSSH ' + 'PRIVATE KEY-----';
+  const second = 'RSA ' + 'PRIVATE KEY-----';
+  const body = randomBytes(48).toString('base64');
+  containerLogs({
+    WEB_LOG: 'booting\n-----BEGIN ' + first + '\n',
+    DB_LOG: [
+      'db started',
+      '-----BEGIN ' + second,
+      '-----END ' + first,
+      body,
+      '-----END ' + second,
+      'done',
+    ].join('\n'),
+  });
+  const result = await ddevFailureMessage(handle, 'start failed', 'error');
+  expect.soft(result.includes(body)).toBe(false);
+  expect(result).toContain(
+    [
+      '=== site-web ===',
+      'booting',
+      CREDENTIAL_WITHHELD,
+      '=== site-db ===',
+      'db started',
+      ...Array<string>(4).fill(CREDENTIAL_WITHHELD),
+      'done',
+    ].join('\n'),
+  );
+});
+
+it('cannot reset redaction by printing a container marker in the log', async () => {
+  const first = 'OPENSSH ' + 'PRIVATE KEY-----';
+  const body = randomBytes(48).toString('base64');
+  containerLogs({
+    WEB_LOG: '-----BEGIN ' + first + '\n@@HAIVE-DDEV-LOG@@other\n' + body,
+  });
+  const result = await ddevContainerLogEvidence(handle);
+  expect(result.complete).toBe(true);
+  expect(result.tail.includes(body)).toBe(false);
+  expect(result.tail).toContain('=== site-db ===\ndb online');
 });
 
 it('redacts container logs before cutting a failure message through a credential', async () => {

@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { activeReplays, sweepReplays } from './replay-sweep.js';
+import { execFile } from 'node:child_process';
+import { createReplayApp } from './app-runner.js';
+import { withBaseRunner } from './browser-base-runner.js';
+import { replayName } from './replay-identity.js';
+import { activeReplays, sweepReplays, cancelTaskReplays, removeReplay } from './replay-sweep.js';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { ConfigUnavailableError, configService, installId } from '@haive/shared';
@@ -657,15 +661,15 @@ it('sweeps only expired or abandoned attempts by id, including created and stopp
     attempt = '12345678',
     expires = NOW + 1,
   ) =>
-    [
+    JSON.stringify([
       String(n).repeat(64),
       state,
       owner,
       task,
       attempt,
-      expires,
+      String(expires),
       'haive-replay-' + task.replaceAll('-', '') + '-' + (n === 7 ? '12345678' : attempt),
-    ].join('|');
+    ]);
   const listing = [
     row(1, 'created'),
     row(2, 'exited'),
@@ -675,6 +679,9 @@ it('sweeps only expired or abandoned attempts by id, including created and stopp
     row(6, 'running', installId(), '66666666', NOW - 1),
     row(7, 'running', installId(), 'aaaaaaaa'),
     row(8, 'running'),
+    row(0, 'running', installId(), '00000000'),
+    row(1, 'running').slice(1),
+    row(3, 'running').replace(String(NOW + 1), 'invalid'),
     // Expired, unowned (a restarted worker) and still busy: abandoned, so it goes.
     row(9, 'running', installId(), '99999999', NOW - 1),
   ].join('\n');
@@ -682,10 +689,18 @@ it('sweeps only expired or abandoned attempts by id, including created and stopp
   const live = new AbortController(),
     expired = new AbortController();
   const prefix = 'haive-replay-' + task.replaceAll('-', '') + '-';
-  activeReplays.set(prefix + '55555555', live);
-  activeReplays.set(prefix + '66666666', expired);
+  activeReplays.set(prefix + '55555555', {
+    taskId: task,
+    controller: live,
+    removed: Promise.resolve(undefined),
+  });
+  activeReplays.set(prefix + '66666666', {
+    taskId: task,
+    controller: expired,
+    removed: Promise.resolve(undefined),
+  });
   try {
-    await sweepReplays(
+    const removed = await sweepReplays(
       {
         list: async () => listing,
         busy: async (id) => id.startsWith('8') || id.startsWith('9'),
@@ -695,9 +710,225 @@ it('sweeps only expired or abandoned attempts by id, including created and stopp
     );
     expect(expired.signal.aborted).toBe(true);
     expect(live.signal.aborted).toBe(false);
-    expect(remove.mock.calls).toEqual(['1', '2', '9'].map((n) => [n.repeat(64)]));
+    expect(remove.mock.calls).toEqual(['1', '2', '0', '9'].map((n) => [n.repeat(64)]));
+    expect(removed).toBe(4);
   } finally {
     activeReplays.delete(prefix + '55555555');
     activeReplays.delete(prefix + '66666666');
   }
+});
+
+describe('replay cancellation', () => {
+  const taskId = randomUUID();
+  const attempt = 'abababab';
+  const id = 'a'.repeat(64);
+  const input = { taskId, attempt, expires: NOW + 100, image: 'image' };
+  const row = (target: string, task = taskId, owner = installId()) =>
+    JSON.stringify([
+      target,
+      'created',
+      owner,
+      task,
+      attempt,
+      String(input.expires),
+      replayName(task, attempt),
+    ]);
+
+  it('recovers a lost create reply by full ID with volumes, never by task label or name alone', async () => {
+    const other = randomUUID();
+    const listing = [
+      row(id),
+      row('b'.repeat(64), other),
+      row('c'.repeat(64), taskId, 'foreign'),
+      row('d'.repeat(12)),
+      row('e'.repeat(64)).replace(replayName(taskId, attempt), 'wrong'),
+      row('b'.repeat(64), taskId, 'foreign\n' + row('e'.repeat(64))),
+      row('f'.repeat(64), taskId, ''),
+    ].join('\n');
+    const run = vi.mocked(execFile);
+    run.mockClear();
+    run.mockImplementationOnce((...args: unknown[]) => {
+      (args.at(-1) as Function)(null, { stdout: listing });
+      return {} as never;
+    });
+    expect(await cancelTaskReplays(taskId)).toBe(1);
+    expect(run.mock.calls.map((call) => call[1])).toEqual([
+      expect.arrayContaining(['ps', '-a', '--no-trunc', 'label=haive.replay.attempt']),
+      ['rm', '-f', '-v', id],
+    ]);
+  });
+
+  it('counts only confirmed removals and retries a failed orphan on the next sweep', async () => {
+    const remove = vi.fn(async () => {}).mockRejectedValueOnce(new Error('busy'));
+    const io = { list: async () => row(id), busy: async () => false, remove };
+    expect(await sweepReplays(io, NOW)).toBe(0);
+    expect(await sweepReplays(io, NOW)).toBe(1);
+    expect(remove.mock.calls).toEqual([[id], [id]]);
+  });
+
+  it('removes a late create reply with volumes before releasing admission on cancel', async () => {
+    vi.useFakeTimers();
+    try {
+      const run = vi.mocked(execFile).mockClear();
+      const entered = Promise.withResolvers<void>();
+      const events: string[] = [];
+      run.mockImplementationOnce((...args: unknown[]) => {
+        entered.resolve();
+        setTimeout(() => (args.at(-1) as Function)(null, { stdout: id }), 2);
+        return {} as never;
+      });
+      run.mockImplementationOnce((...args: unknown[]) => {
+        setTimeout(() => {
+          if ((args[1] as string[])[0] === 'rm') events.push('removed');
+          (args.at(-1) as Function)(null, { stdout: id });
+        }, 1);
+        return {} as never;
+      });
+      const start = vi.fn(async () => {});
+      const work = withBaseRunner(
+        { ...input, image: 'sha256:' + id, signal: new AbortController().signal },
+        async () => true,
+        {
+          reserve: async () => ({
+            caps: { cpus: 1, memoryMb: 4096, pidsLimit: 8192 },
+            weightMb: 2560,
+            release: () => events.push('released'),
+          }),
+          create: createReplayApp,
+          start,
+          close: async () => {},
+          remove: removeReplay,
+        },
+        5,
+      ).catch((error: Error) => error.name);
+      await entered.promise;
+      const count = cancelTaskReplays(taskId);
+      await vi.advanceTimersByTimeAsync(3);
+      expect(await work).toBe('AbortError');
+      expect(events).toEqual(['removed', 'released']);
+      expect(await count).toBe(1);
+      expect(start).not.toHaveBeenCalled();
+      expect(run.mock.calls[0]![2]).toEqual({ timeout: 30000 });
+      expect(run.mock.calls.map((call) => call[1])).toEqual([
+        expect.arrayContaining(['create']),
+        ['rm', '-f', '-v', id],
+        expect.arrayContaining(['ps', '-a']),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('removes a create reply that arrives after the cancel wait', async () => {
+    vi.useFakeTimers();
+    try {
+      const run = vi.mocked(execFile).mockClear();
+      const entered = Promise.withResolvers<void>();
+      const events: string[] = [];
+      run.mockImplementationOnce((...args: unknown[]) => {
+        entered.resolve();
+        setTimeout(() => (args.at(-1) as Function)(null, { stdout: id }), 50);
+        return {} as never;
+      });
+      run.mockImplementation((...args: unknown[]) => {
+        const rm = (args[1] as string[])[0] === 'rm';
+        if (rm) events.push('removed');
+        (args.at(-1) as Function)(null, { stdout: rm ? id : '' });
+        return {} as never;
+      });
+      const work = withBaseRunner(
+        { ...input, image: 'sha256:' + id, signal: new AbortController().signal },
+        async () => true,
+        {
+          reserve: async () => ({
+            caps: { cpus: 1, memoryMb: 4096, pidsLimit: 8192 },
+            weightMb: 2560,
+            release: () => events.push('released'),
+          }),
+          create: createReplayApp,
+          start: async () => {},
+          close: async () => {},
+          remove: removeReplay,
+        },
+        5,
+      ).catch((error: Error) => error.name);
+      await entered.promise;
+      const count = cancelTaskReplays(taskId);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await work).toBe('AbortError');
+      expect(events).toEqual(['released']);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(events).toEqual(['released', 'removed']);
+      expect(run.mock.calls.map((call) => call[1])).toContainEqual(['rm', '-f', '-v', id]);
+      await count;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['reserve', 'create', 'start'] as const)(
+    'aborts during %s and releases once',
+    async (phase) => {
+      vi.useFakeTimers();
+      const parent = new AbortController();
+      const entered = Promise.withResolvers<void>();
+      const block = Promise.withResolvers<void>();
+      const release = vi.fn();
+      const pause = async (stage: string) => {
+        if (stage === phase) {
+          entered.resolve();
+          await block.promise;
+        }
+      };
+      const create = vi.fn(async () => {
+        await pause('create');
+        return id;
+      });
+      const remove = vi.fn(async () => {});
+      const use = vi.fn(async () => true);
+      const reserve = vi.fn(async () => {
+        await pause('reserve');
+        return { caps: { cpus: 1, memoryMb: 4096, pidsLimit: 8192 }, weightMb: 2560, release };
+      });
+      const work = withBaseRunner(
+        { ...input, signal: parent.signal },
+        use,
+        {
+          reserve,
+          create,
+          start: async () => pause('start'),
+          close: async () => {},
+          remove,
+        },
+        5,
+      );
+      const result = work.catch((error: Error) => error.name);
+      await entered.promise;
+      try {
+        await cancelTaskReplays(randomUUID());
+        expect(activeReplays.has(replayName(taskId, attempt))).toBe(true);
+        const cancellation = cancelTaskReplays(taskId);
+        if (phase === 'create') {
+          await vi.advanceTimersByTimeAsync(4);
+          expect(release).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        const count = await cancellation;
+        expect(count).toBe(phase === 'start' ? 1 : 0);
+        expect(activeReplays.has(replayName(taskId, attempt))).toBe(false);
+        expect(await result).toBe('AbortError');
+        expect(remove.mock.calls).toEqual(phase === 'start' ? [[id]] : []);
+      } finally {
+        vi.useRealTimers();
+        parent.abort();
+        block.resolve();
+        await result;
+        // A reservation that arrives after abort is released by its own continuation.
+        await reserve.mock.results[0]!.value;
+      }
+      expect(create).toHaveBeenCalledTimes(phase === 'reserve' ? 0 : 1);
+      expect(release).toHaveBeenCalledOnce();
+      expect(use).not.toHaveBeenCalled();
+    },
+  );
 });
