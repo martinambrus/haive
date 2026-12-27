@@ -17,6 +17,7 @@ import {
 } from './runner-probe.js';
 import { execFile, spawn } from 'node:child_process';
 import { readFile, type FileHandle } from 'node:fs/promises';
+import { StringDecoder } from 'node:string_decoder';
 import { createGunzip } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
@@ -1251,8 +1252,12 @@ function redactDdevOutput(output: string): string {
     .join('\n');
 }
 
-function ddevOutputTail(output: string): string {
-  return redactDdevOutput(output).slice(-8000);
+function redactDdevPipes(stdout = '', stderr = ''): string {
+  return redactDdevOutput(stdout) + redactDdevOutput(stderr);
+}
+
+function ddevOutputTail(stdout: string, stderr = ''): string {
+  return redactDdevPipes(stdout, stderr).slice(-8000);
 }
 
 type DdevPipe = 'stdout' | 'stderr';
@@ -1350,11 +1355,67 @@ export function createDdevStreamTail(
   };
 }
 
+/** Both pipes of one streamed command: whole characters, bounded lines and the
+ *  redacted tail. */
+export function createDdevStreamReader(onLine?: DdevLineSink, limit = DDEV_STREAM_BUFFER_LIMIT) {
+  const notice = `DDEV output line over ${limit} characters; the rest of this stream is withheld by secret policy.`;
+  const tail = createDdevStreamTail(limit);
+  const partial = { stdout: '', stderr: '' };
+  // One decoder per pipe keeps a character split between two chunks whole.
+  const decoder = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
+  // A line past the limit is not held. Its parts cannot be judged apart, and it
+  // may open a block, so nothing more from that pipe is shown.
+  const closed = new Set<DdevPipe>();
+  const emit = (source: DdevPipe, line: string, final = false) => {
+    const safe = tail.push(line, source, final);
+    if (line.trim() && safe) onLine?.(safe, source);
+  };
+  const read = (source: DdevPipe, text: string) => {
+    if (closed.has(source)) return;
+    partial[source] += text;
+    let nl: number;
+    // A line past the limit is withheld however the chunks fell, even when its
+    // newline arrived in the chunk that crossed the limit.
+    while ((nl = partial[source].indexOf('\n')) >= 0 && nl <= limit) {
+      emit(source, partial[source].slice(0, nl));
+      partial[source] = partial[source].slice(nl + 1);
+    }
+    if (partial[source].length > limit) {
+      partial[source] = '';
+      closed.add(source);
+      log.warn(
+        { pipe: source, limit },
+        'DDEV output line over the stream limit; the rest of the pipe is withheld',
+      );
+      emit(source, notice);
+    }
+  };
+
+  return {
+    notice,
+    write(source: DdevPipe, chunk: Buffer) {
+      read(source, decoder[source].write(chunk));
+    },
+    finish(extra?: string): string {
+      read('stdout', decoder.stdout.end());
+      read('stderr', decoder.stderr.end());
+      // Separate two unterminated lines without adding a trailing newline.
+      if (partial.stdout) emit('stdout', partial.stdout, !partial.stderr);
+      if (partial.stderr) emit('stderr', partial.stderr, true);
+      let output = tail.finish('', extra);
+      // Later output on the other pipe can push the notice out of the tail.
+      if (closed.size && !output.includes(notice)) output = (output + '\n' + notice).slice(-8000);
+      return output;
+    },
+  };
+}
+
 // A password in dbinfo can cause redaction to withhold the entire JSON
 // line. Preserve the fields the status and URL probes read in that case.
-function describeTail(output: string): string {
-  const clean = ddevOutputTail(output);
+function describeTail(stdout: string, stderr: string): string {
+  const clean = ddevOutputTail(stdout, stderr);
   if (parseDdevProjectStatus(clean)) return clean;
+  const output = stdout + stderr;
   const status = parseDdevProjectStatus(output);
   if (!status) return clean;
   const mailpit = parseDdevMailpitUrls(output);
@@ -1405,20 +1466,23 @@ async function ddevExecOnce(
     // Keep the TAIL: ddev's result/error lands at the END, after verbose
     // image-pull progress. Slicing the head drops the actual failure line (e.g.
     // a `ddev start` container-readiness timeout), leaving only pull noise.
-    const output = stdout + stderr;
     // The merged configuration is parsed internally. Never cut the YAML
     // or replace entire lines of it before checking database omission.
-    if (ddevArgs === 'utility configyaml --full-yaml') return { exitCode: 0, output };
-    if (ddevArgs === 'describe -j') return { exitCode: 0, output: describeTail(output) };
-    return { exitCode: 0, output: ddevOutputTail(output) };
+    if (ddevArgs === 'utility configyaml --full-yaml')
+      return { exitCode: 0, output: stdout + stderr };
+    if (ddevArgs === 'describe -j') return { exitCode: 0, output: describeTail(stdout, stderr) };
+    return { exitCode: 0, output: ddevOutputTail(stdout, stderr) };
   } catch (err) {
     opts.signal?.throwIfAborted();
     const e = err as { stdout?: string; stderr?: string; code?: number };
-    const raw = (e.stdout ?? '') + (e.stderr ?? '');
+    const clean = redactDdevPipes(e.stdout, e.stderr);
     const output = ddevArgs.startsWith('snapshot restore ')
-      ? scrubBootOutput(redactDdevOutput(raw), handle.projectDir).slice(-8000)
-      : ddevOutputTail(raw);
-    return { exitCode: e.code ?? 1, output: `${output}${await staleHandleNote(handle)}` };
+      ? scrubBootOutput(clean, handle.projectDir)
+      : clean;
+    return {
+      exitCode: e.code ?? 1,
+      output: `${output.slice(-8000)}${await staleHandleNote(handle)}`,
+    };
   }
 }
 
@@ -1762,7 +1826,7 @@ export async function ddevContainerFailureLogs(handle: DdevRunnerHandle): Promis
         maxBuffer: 4 * 1024 * 1024,
       }),
     );
-    return budgetContainerLogs(redactDdevOutput(stdout + stderr), CONTAINER_LOG_MAX_CHARS);
+    return budgetContainerLogs(redactDdevPipes(stdout, stderr), CONTAINER_LOG_MAX_CHARS);
   } catch {
     return '';
   }
@@ -3449,11 +3513,11 @@ async function restoreUnderLock(
     const ready = Promise.withResolvers<boolean>();
     stdout!.once('data', (data: Buffer) => ready.resolve(data.toString() === 'R'));
     const finished = running.then(
-      ({ stdout, stderr }) => ({ exitCode: 0, output: ddevOutputTail(stdout.slice(1) + stderr) }),
+      ({ stdout, stderr }) => ({ exitCode: 0, output: ddevOutputTail(stdout.slice(1), stderr) }),
       (err: { code?: number; stdout?: string; stderr?: string }) => ({
         exitCode: typeof err.code === 'number' ? err.code : 1,
         output: scrubBootOutput(
-          redactDdevOutput((err.stdout ?? '').replace(/^R/, '') + (err.stderr ?? '')),
+          redactDdevPipes(err.stdout?.replace(/^R/, ''), err.stderr),
           handle.projectDir,
         ).slice(-8000),
       }),
@@ -4024,22 +4088,9 @@ async function runnerShellStreamingOnce(
       child.kill('SIGKILL');
     });
     if (input && child.stdin) input.pipe(child.stdin);
-    const tail = createDdevStreamTail();
-    const partial = { stdout: '', stderr: '' };
-    const emit = (source: DdevPipe, line: string, final = false) => {
-      const safe = tail.push(line, source, final);
-      if (line.trim() && safe) onLine?.(safe, source);
-    };
-    const onData = (source: DdevPipe) => (chunk: Buffer) => {
-      partial[source] += chunk.toString('utf8');
-      let nl: number;
-      while ((nl = partial[source].indexOf('\n')) >= 0) {
-        emit(source, partial[source].slice(0, nl));
-        partial[source] = partial[source].slice(nl + 1);
-      }
-    };
-    child.stdout?.on('data', onData('stdout'));
-    child.stderr?.on('data', onData('stderr'));
+    const reader = createDdevStreamReader(onLine);
+    child.stdout?.on('data', (chunk: Buffer) => reader.write('stdout', chunk));
+    child.stderr?.on('data', (chunk: Buffer) => reader.write('stderr', chunk));
     const timer = setTimeout(() => {
       try {
         child.kill('SIGKILL');
@@ -4050,13 +4101,8 @@ async function runnerShellStreamingOnce(
     const finish = (code: number | null) => {
       clearTimeout(timer);
       input?.destroy();
-      // Separate two unterminated lines without adding a trailing newline.
-      if (partial.stdout) emit('stdout', partial.stdout, !partial.stderr);
-      if (partial.stderr) emit('stderr', partial.stderr, true);
-      resolve({
-        exitCode: inputError ? 1 : (code ?? 1),
-        output: tail.finish('', inputError ? safeErrorMessage(inputError) : undefined),
-      });
+      const output = reader.finish(inputError ? safeErrorMessage(inputError) : undefined);
+      resolve({ exitCode: inputError ? 1 : (code ?? 1), output });
     };
     child.on('close', finish);
     child.on('error', () => {

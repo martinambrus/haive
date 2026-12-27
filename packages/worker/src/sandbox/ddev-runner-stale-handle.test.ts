@@ -17,6 +17,7 @@ vi.mock('node:child_process', async () => {
 
 import {
   DDEV_STREAM_BUFFER_LIMIT,
+  createDdevStreamReader,
   createDdevStreamTail,
   ddevExec,
   ddevFailureMessage,
@@ -39,8 +40,8 @@ function runnerLabel(label: string): void {
 }
 
 function streamExit(
-  code: number,
-  output: string | ['stdout' | 'stderr', string][] = 'streamed line\n',
+  code: number | 'error',
+  output: string | ['stdout' | 'stderr', string | Buffer][] = 'streamed line\n',
 ): void {
   mock.spawn.mockImplementation(() => {
     const child = Object.assign(new EventEmitter(), {
@@ -52,7 +53,8 @@ function streamExit(
     queueMicrotask(() => {
       if (typeof output === 'string') child.stdout.emit('data', Buffer.from(output));
       else for (const [stream, chunk] of output) child[stream].emit('data', Buffer.from(chunk));
-      child.emit('close', code);
+      if (code === 'error') child.emit('error', new Error('child failed'));
+      child.emit('close', code === 'error' ? null : code);
     });
     return child;
   });
@@ -75,6 +77,173 @@ it.each(['stream', 'buffer'] as const)(
     expect(result.output).toContain('last line');
   },
 );
+
+describe('buffered DDEV pipes', () => {
+  // Not the container-log read: its script sends every container's stdout and stderr to one pipe.
+  it.each(['logs', 'describe -j', 'failed exec', 'snapshot restore backup'])(
+    'keeps stderr in its own key block in %s',
+    async (command) => {
+      const first = 'OPENSSH ' + 'PRIVATE KEY-----';
+      const second = 'RSA ' + 'PRIVATE KEY-----';
+      const body = randomBytes(48).toString('base64');
+      const stdout = 'booting\n-----BEGIN ' + first + '\n';
+      // With a shared scanner the first end marker closes the only tracked key.
+      const stderr = [
+        '-----BEGIN ' + second,
+        '-----END ' + first,
+        body,
+        '-----END ' + second,
+        'done',
+      ].join('\n');
+      runnerLabel('mine');
+      if (command === 'failed exec' || command.startsWith('snapshot restore')) {
+        mock.run.mockRejectedValueOnce(
+          Object.assign(new Error('failed'), { code: 3, stdout, stderr }),
+        );
+      } else {
+        mock.run.mockResolvedValueOnce({ stdout, stderr });
+      }
+      const output =
+        command === 'container logs'
+          ? await ddevFailureMessage(handle, 'start failed', 'error')
+          : (await ddevExec(handle, command)).output;
+      expect(output.includes(body)).toBe(false);
+      expect(output).toContain(
+        ['booting', ...Array<string>(5).fill(CREDENTIAL_WITHHELD), 'done'].join('\n'),
+      );
+    },
+  );
+
+  it('preserves the combined tail and full internal YAML without inserting a newline', async () => {
+    const stdout = 'password=' + randomBytes(24).toString('hex') + '\n' + 'z'.repeat(8000);
+    const stderr = 'done';
+    mock.run.mockResolvedValue({ stdout, stderr });
+    expect((await ddevExec(handle, 'logs')).output).toBe((stdout + stderr).slice(-8000));
+    expect((await ddevExec(handle, 'utility configyaml --full-yaml')).output).toBe(stdout + stderr);
+  });
+});
+
+describe('DDEV stream bounds', () => {
+  const limit = 20;
+  const noticeFor = (max: number) =>
+    `DDEV output line over ${max} characters; the rest of this stream is withheld by secret policy.`;
+  const notice = noticeFor(limit);
+  const run = (chunks: (readonly ['stdout' | 'stderr', string])[], max = limit) => {
+    const lines: string[] = [];
+    const reader = createDdevStreamReader((line) => lines.push(line), max);
+    for (const [pipe, chunk] of chunks) reader.write(pipe, Buffer.from(chunk));
+    return { lines, output: reader.finish() };
+  };
+
+  it.each([0, 'error'] as const)(
+    'keeps split characters whole and emits both partial lines once on %s',
+    async (code) => {
+      runnerLabel('mine');
+      const out = Buffer.from('ok 🚀');
+      const err = Buffer.from('č');
+      streamExit(code, [
+        ['stdout', out.subarray(0, -2)],
+        ['stderr', err.subarray(0, 1)],
+        ['stdout', out.subarray(-2)],
+        ['stderr', err.subarray(1)],
+        // Cut off mid-character: the decoder flushes a replacement character.
+        ['stderr', Buffer.from([0xe2, 0x82])],
+      ]);
+      const onLine = vi.fn();
+      const result = await ddevExec(handle, 'logs', { onLine });
+      expect.soft(onLine.mock.calls).toEqual([
+        ['ok 🚀', 'stdout'],
+        ['č\ufffd', 'stderr'],
+      ]);
+      expect(result).toEqual({ exitCode: code === 'error' ? 1 : 0, output: 'ok 🚀\nč\ufffd' });
+    },
+  );
+
+  it('keeps a line of exactly the limit', () => {
+    const { lines } = run([
+      ['stdout', 'z'.repeat(limit)],
+      ['stdout', '\nready\n'],
+    ]);
+    expect(lines.map((line) => line.length)).toEqual([limit, 5]);
+  });
+
+  it('drops an endless line at the limit and leaves the other pipe alone', () => {
+    const chunk = 'z '.repeat(limit / 2);
+    const { lines, output } = run([
+      ['stdout', chunk],
+      ['stdout', 'z'],
+      ['stderr', 'first\n'],
+      ['stdout', chunk],
+      ['stdout', '\nlater\n'],
+      ['stderr', 'done\n'],
+    ]);
+    // The notice comes when the limit is passed, not at close.
+    expect(lines).toEqual([notice, 'first', 'done']);
+    expect(output).toBe(lines.join('\n') + '\n');
+  });
+
+  it('withholds a line past the limit even when its newline arrives in the same chunk', () => {
+    const { lines } = run([
+      ['stdout', 'z'.repeat(limit + 1) + '\nlater\n'],
+      ['stderr', 'done\n'],
+    ]);
+    expect(lines).toEqual([notice, 'done']);
+  });
+
+  it('keeps the notice in the tail when the other pipe prints more than the tail holds', () => {
+    // Lines of the other pipe stay under the limit, and together pass the 8000-character tail.
+    const { output } = run(
+      [
+        ['stdout', 'z'.repeat(101)],
+        ['stderr', 'y'.repeat(100) + '\n'],
+        ['stderr', ('x'.repeat(99) + '\n').repeat(100)],
+      ],
+      100,
+    );
+    expect(output.endsWith(noticeFor(100))).toBe(true);
+    expect(output.length).toBeLessThanOrEqual(8000);
+  });
+
+  it('never shows a value that the limit would cut off from its flag', () => {
+    // A limit above the secret's length, so only the closed pipe keeps it hidden.
+    const max = 200;
+    const secret = randomBytes(48).toString('hex');
+    const { lines, output } = run(
+      [
+        ['stdout', 'z '.repeat(max / 2) + '--' + 'password '],
+        ['stdout', secret + '\nready\n'],
+      ],
+      max,
+    );
+    expect(output.includes(secret.slice(-16))).toBe(false);
+    expect(lines.some((line) => line.includes(secret.slice(-16)))).toBe(false);
+  });
+
+  it.each(['key', 'map'])('keeps the body of a %s opened around the limit hidden', (kind) => {
+    // Room for the header that opens the block, and above the body's length.
+    const max = 200;
+    const label = 'OPENSSH ' + 'PRIVATE KEY-----';
+    const begin = kind === 'key' ? '-----BEGIN ' + label : 'COMPOSER_AUTH={';
+    const body = randomBytes(48).toString('hex');
+    const long = 'z '.repeat(max / 2 + 1);
+    for (const [chunks, expected] of [
+      // Already open when an endless line arrives.
+      [
+        [begin + '\n' + long, '\n' + body + '\n'],
+        [CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD],
+      ],
+      // Opened by the line that passes the limit.
+      [[long + begin, '\n' + body + '\n'], [noticeFor(max)]],
+    ] as const) {
+      const { lines, output } = run(
+        chunks.map((chunk) => ['stdout', chunk] as const),
+        max,
+      );
+      expect(output.includes(body)).toBe(false);
+      expect(lines).toEqual(expected);
+    }
+  });
+});
 
 it('isolates DDEV streams in progress, callbacks and the output tail through EOF', async () => {
   const kind = 'OPENSSH ' + 'PRIVATE KEY-----';
@@ -221,6 +390,7 @@ it('keeps an open map on its own pipe across tail cuts', () => {
 
 it('withholds a private key body that arrives after the stream buffer cut its header', () => {
   expect(DDEV_STREAM_BUFFER_LIMIT).toBe(200_000);
+  expect(createDdevStreamReader().notice).toContain('over 200000 characters');
   const kind = 'OPENSSH ' + 'PRIVATE';
   const body = Array.from({ length: 4 }, () => randomBytes(48).toString('base64'));
   const tail = createDdevStreamTail(100);
