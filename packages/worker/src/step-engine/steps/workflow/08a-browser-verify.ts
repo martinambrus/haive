@@ -8,6 +8,7 @@ import {
   replayFailure,
   taskNamesFailure,
   testerFrame,
+  namesException,
   type ReplayOutcome,
 } from './_browser-base-repro.js';
 import { stampVerificationStep } from './_verification-stamps.js';
@@ -1420,8 +1421,7 @@ async function applyMcp(
           measured?.observation ?? (url === detected.appUrl ? detected.preparation : undefined);
         // A later tester navigation has no preparation sample. Require a specific
         // identifier in its report and confirm it independently on the task runner:
-        // only cited source frames can confirm it, so a report naming an exception stays
-        // inconclusive (`testerFrame`).
+        // a cited source frame must appear, and a named exception must agree as well.
         const citation = tester ? [tester.description, tester.evidence].join('\n') : undefined;
         const identifier = original
           ? original.identifier
@@ -1453,7 +1453,10 @@ async function applyMcp(
                   identifier,
                   taskText,
                   ...(!original && citation
-                    ? { testerCitations: testerFrame(citation) }
+                    ? {
+                        testerCitations: testerFrame(citation),
+                        citesException: namesException(citation),
+                      }
                     : { page: original?.page }),
                   isErrorPage: (probe) =>
                     errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !==

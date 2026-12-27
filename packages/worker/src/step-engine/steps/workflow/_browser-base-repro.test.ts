@@ -9,6 +9,7 @@ import { TaskCancelledError, StepSupersededError } from '@haive/shared/step';
 import {
   taskNamesFailure,
   testerFrame,
+  namesException,
   resolveBase,
   errorIdentifier,
   errorSignature,
@@ -603,10 +604,25 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     expect((await cite(description + 'other/db.php:5')).kind).toBe('inconclusive');
     expect((await cite(description + 'app/Db.php:12')).kind).toBe('reproduced');
     expect((await cite('other/db.php:5 then app/Db.php:12')).kind).toBe('reproduced');
-    expect((await cite('LogicException at app/Db.php:12')).kind).toBe('inconclusive');
-    // Even the original exception name: only a cited frame can confirm a tester-only report.
-    expect((await cite('DatabaseException at app/Db.php:12')).kind).toBe('inconclusive');
+    // A named exception must agree as well as a cited frame, and a name alone never replays.
+    const named = (file: string) =>
+      replayFailure(
+        ctx,
+        {
+          ...input,
+          identifier: errorIdentifier({ bodyText: file })!,
+          page: undefined,
+          testerCitations: testerFrame(file),
+          citesException: namesException(file),
+        },
+        'fedcba98',
+      );
+    expect((await named('LogicException at app/Db.php:12')).kind).toBe('inconclusive');
+    expect((await named('DatabaseException at other/db.php:5')).kind).toBe('inconclusive');
+    expect((await named('DatabaseException')).kind).toBe('inconclusive');
     expect(boot).toHaveBeenCalledTimes(4);
+    expect((await named('DatabaseException at app/Db.php:12')).kind).toBe('reproduced');
+    expect(boot).toHaveBeenCalledTimes(5);
     boot.mockClear();
     if (result.kind !== 'reproduced') throw new Error('expected a match');
     expect(await replayFailure(ctx, input, '01234567', result)).toEqual(result);

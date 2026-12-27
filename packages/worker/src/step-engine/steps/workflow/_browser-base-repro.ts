@@ -111,13 +111,15 @@ function* failureIdentifiers(text: string) {
   for (const frame of frameLocations(text)) yield digest(path.basename(frame).toLowerCase());
 }
 
+/** A tester report that names an exception or fatal error, not only a source location. */
+export function namesException(text: string) {
+  return exception.test(text) || fatal.test(text);
+}
+
 export function testerFrame(text: string) {
-  // A named exception must still agree. Only a location used as the
-  // identifier can be confirmed by a later frame. A tester report that names an exception
-  // has no original page to confirm it against, so it never replays: an exception name alone
-  // cannot tell this failure from another with the same class.
-  if (exception.test(text) || fatal.test(text)) return undefined;
-  // A URL's host and port cannot confirm a source location.
+  // A URL's host and port cannot confirm a source location. A report that names an
+  // exception still needs a cited frame: the name alone cannot tell this failure from
+  // another of the same class, so `comparePairs` requires both (`citesException`).
   return frameDigests(text.replace(/\bhttps?:\/\/[^\s/?#]+/gi, ' '));
 }
 
@@ -274,6 +276,8 @@ type Request = {
   identifier: string;
   page?: BrowserObservation['page'];
   testerCitations?: string[];
+  /** The tester's report names an exception, so its identifier must agree as well as a frame. */
+  citesException?: boolean;
 };
 type Decision = { kind: 'reproduced' } | { kind: 'healthy' } | ReturnType<typeof inconclusive>;
 
@@ -298,7 +302,7 @@ export async function comparePairs(
   if (
     !matches(first) ||
     !first?.identifier ||
-    (!citations && first.identifier !== expected.identifier)
+    ((!citations || expected.citesException) && first.identifier !== expected.identifier)
   )
     return inconclusive('task probe unavailable or original failure not confirmed');
   if (
