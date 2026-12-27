@@ -610,6 +610,10 @@ leave the default database empty. Only that default database counts when
 database before export. On PostgreSQL both checks and recovery include every
 non-system schema in the connected database.
 
+Before a warm start can make the project reusable, Haive records the latest durability
+snapshot as owed if one exists and no restore is already pending. Only the same pass
+can dismiss that check without a restore when it finds live tables or an explicitly
+omitted database. An interrupted check remains owed for reuse.
 A warm start that succeeds after repairing `ddev_version_constraint` runs the same
 table count as the first attempt. If the database is empty, recovery restores the snapshot
 and verifies the result before returning the runner.

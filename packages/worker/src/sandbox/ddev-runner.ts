@@ -3162,6 +3162,10 @@ async function ensureDdevStartedInner(
       // php/db image would). Its 300s execution budget starts AFTER taking the
       // runner-local lifecycle lock, which separately allows an orphaned cold boot
       // up to 900s to finish. Waiting must not consume this command's execution time.
+      // A worker can die as soon as start makes the project reusable, even before
+      // the first count. Never replace an existing obligation with this check.
+      const warmCheck = await prepareWarmRecovery(taskId, repoSubpath);
+      scope.throwIfAborted();
       let warm = await ddevExec(existing, 'start', {
         onLine: opts.onProgress,
         timeoutMs: 300_000,
@@ -3202,9 +3206,21 @@ async function ensureDdevStartedInner(
         //
         // So verify the assumption instead of trusting it. Restoring over a PROVABLY
         // EMPTY database cannot clobber a live one, which is the whole reason the skip
-        // exists — and an unreadable count (null) is not evidence of emptiness, so it
-        // keeps today's behaviour.
+        // exists. An unreadable count leaves a configured database protected.
         const recovery = await recoveryTableCount(existing, taskId);
+        if (
+          warmCheck &&
+          (recovery.tables === null ? await explicitlyOmitsDatabase(existing) : recovery.tables > 0)
+        ) {
+          // No restore was attempted. Only this pass can dismiss its own check.
+          await recordDatabaseProbeMiss(
+            getDb(),
+            taskId,
+            warmCheck.snapshot,
+            warmCheck.cursor,
+            'authorize',
+          );
+        }
         if (recovery.tables === 0) {
           log.warn(
             { taskId },
@@ -3723,6 +3739,16 @@ export function selectLatestDurabilitySnapshot(
   });
   // A later import/migration snapshot wins over an older access-change snapshot.
   return candidates.sort((a, b) => b.modified - a.modified)[0]?.name ?? null;
+}
+
+async function prepareWarmRecovery(taskId: string, repoSubpath: string) {
+  const db = getDb();
+  if (await pendingDatabaseRestore(db, taskId)) return;
+  const snapshot = await latestDurabilitySnapshot(taskId, repoSubpath);
+  if (!snapshot) return;
+  const cursor: RestoreCursor = { eventId: null };
+  await oweDatabaseRestore(db, taskId, snapshot, undefined, cursor);
+  return { snapshot, cursor };
 }
 
 /** A new runner's database is owed the task's snapshot until `restoreLatestSnapshot` restores it. */

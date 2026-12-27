@@ -30,6 +30,7 @@ const h = vi.hoisted(() => ({
   started: false,
   probeOnly: false,
   detachedVolume: undefined as string | undefined,
+  beforeOwe: vi.fn(),
   settle: vi.fn(),
   /** The mounts version the runner was created with; undefined for the current one. */
   mounts: undefined as string | undefined,
@@ -61,7 +62,15 @@ vi.mock('../repo/database-restore.js', () => ({
           probeOnly: h.probeOnly,
         },
   owedDatabaseRestore: async () => (h.probeOnly ? null : h.owed),
-  oweDatabaseRestore: async (_db: unknown, _task: string, snapshot: string | null) => {
+  oweDatabaseRestore: async (
+    _db: unknown,
+    _task: string,
+    snapshot: string | null,
+    _tables?: number,
+    cursor?: { eventId: string | null },
+  ) => {
+    await h.beforeOwe();
+    if (cursor) cursor.eventId = 'receipt';
     h.owed = snapshot;
     h.started = false;
     h.probeOnly = false;
@@ -1612,4 +1621,62 @@ it('protects partial tables after worker death during an ordinary restore', asyn
   expect(h.settle).not.toHaveBeenCalled();
   expect(ran('ddev snapshot restore')).toBe(false);
   expect(ran('--cleanup')).toBe(false);
+});
+
+it('replays the snapshot on reuse after worker death at the first warm count', async () => {
+  h.direct = false;
+  h.project = 'stopped';
+  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  // Only the receipt committed at the count survives. Drop the rest of this pass.
+  const count = counting('0').getMockImplementation()!;
+  let durable: typeof h.owed;
+  h.spawn.mockImplementationOnce(() => {
+    durable = h.owed;
+    return count();
+  });
+  h.locked.mockReturnValueOnce('busy');
+  await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({ retryable: true });
+  h.owed = durable;
+  h.project = 'running';
+  countAfterDispatch('4');
+  await ensureDdevStarted(task, subpath);
+  expect(ran('ddev snapshot restore haive-import-' + task)).toBe(true);
+  expect(h.settle).toHaveBeenCalledOnce();
+});
+
+it('clears only the new warm check when the live database already has tables', async () => {
+  h.direct = false;
+  h.project = 'stopped';
+  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  counting('3');
+  await ensureDdevStarted(task, subpath);
+  expect(h.owed).toBeUndefined();
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(ran('ddev snapshot restore')).toBe(false);
+});
+
+it.each([true, false])('keeps an unreadable warm check unless db is omitted (%s)', async (omit) => {
+  h.direct = false;
+  h.project = 'stopped';
+  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  counting(null);
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) =>
+    omit && args.at(-1)?.includes('configyaml')
+      ? { stdout: omitted, stderr: '' }
+      : docker(bin, args),
+  );
+  await ensureDdevStarted(task, subpath);
+  expect(h.owed).toBe(omit ? undefined : 'haive-import-' + task);
+  expect(h.settle).not.toHaveBeenCalled();
+});
+
+it('does not warm start if the recovery receipt cannot commit', async () => {
+  h.direct = false;
+  h.project = 'stopped';
+  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  h.beforeOwe.mockRejectedValueOnce(new Error('receipt unavailable'));
+  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow('receipt unavailable');
+  expect(ran('ddev start')).toBe(false);
+  expect(h.spawn).not.toHaveBeenCalled();
 });
