@@ -4,14 +4,13 @@ import { and, eq, sql } from 'drizzle-orm';
 import { createDatabase, schema } from '@haive/database';
 import {
   commitToolingDecision,
-  CLAUDE_LOADER_CONTRACT,
-  GEMINI_LOADER_CONTRACT,
+  TOOLING_CONTRACTS,
   ToolingDecisionConflict,
 } from '@haive/shared/project-tooling';
 const url = process.env.PROJECT_TOOLING_CONSENT_TEST_URL;
 if (url && !new URL(url).pathname.endsWith('/project_tooling_consent_test'))
   throw new Error('Isolated consent test database required');
-const families = ['claude', 'gemini'] as const;
+const families = ['claude', 'gemini', 'grok'] as const;
 describe.skipIf(!url).each(families)('PostgreSQL tooling consent (%s)', (family) => {
   let db: ReturnType<typeof createDatabase>;
   let ownerId: string;
@@ -46,7 +45,7 @@ describe.skipIf(!url).each(families)('PostgreSQL tooling consent (%s)', (family)
     repositoryId,
     family,
     cwdRel: '.',
-    loaderContract: family === 'claude' ? CLAUDE_LOADER_CONTRACT : GEMINI_LOADER_CONTRACT,
+    loaderContract: TOOLING_CONTRACTS[family],
     expectedGeneration,
     fingerprint: randomBytes(32).toString('hex'),
   });
@@ -79,6 +78,24 @@ describe.skipIf(!url).each(families)('PostgreSQL tooling consent (%s)', (family)
       'repository.tooling.approve',
       'repository.tooling.revoke',
     ]);
+  });
+  it('fences approvals across families sharing a repository generation', async () => {
+    const other = family === 'grok' ? 'gemini' : 'grok';
+    const race = await Promise.allSettled([
+      commitToolingDecision(db, decision()),
+      commitToolingDecision(db, {
+        ...decision(),
+        family: other,
+        loaderContract: TOOLING_CONTRACTS[other],
+      }),
+    ]);
+    expect(race.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(race.find((r) => r.status === 'rejected')?.reason).toBeInstanceOf(
+      ToolingDecisionConflict,
+    );
+    expect((await stored())!.projectToolingConsent).toMatchObject({
+      grants: [expect.objectContaining({ family: expect.any(String) })],
+    });
   });
   it('an approve racing revoke at the same generation cannot replay either losing decision', async () => {
     const seed = await commitToolingDecision(db, decision());
