@@ -7,7 +7,22 @@ import {
 } from '@haive/shared/credential-scan';
 
 export function redactRunnerText(output: string): string {
-  if (!output.includes('\0')) return redactCredentialText(output);
+  if (!output.includes('\0')) {
+    const raw = redactCredentialText(output);
+    if (!output.includes('\x1b')) return raw;
+    // Colour can interrupt a name, but removing an escape can also hide a
+    // raw match. Keep both verdicts and preserve the stream's line indices.
+    const plain = stripAnsi(output);
+    const safe = redactCredentialText(plain);
+    if (safe === plain) return raw;
+    const lines = plain.split('\n');
+    const original = raw.split('\n');
+    if (lines.length !== original.length) return original.map(() => CREDENTIAL_WITHHELD).join('\n');
+    return safe
+      .split('\n')
+      .map((line, i) => (line === lines[i] ? original[i] : line))
+      .join('\n');
+  }
   // A visible marker can split a credential. Scan the joined text as a whole
   // so a split private-key header also withholds the following lines.
   // Remove the NULs before stripping ANSI, so a NUL cannot split an escape.
