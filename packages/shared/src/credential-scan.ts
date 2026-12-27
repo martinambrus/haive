@@ -18,6 +18,10 @@ const UNQUOTED_ASSIGNMENT =
 // A log message can end in a bare name=value just inside its closing quote.
 // Restrict this terminator to assignments so comparisons, arrows and type
 // annotations cannot supply an operator as the value.
+// The lookahead cannot tell a closing quote from the next opening one, so a string
+// prefix (f"…"), a bind marker (=?, =:name) or a format (=%s) would read as a value;
+// the caller therefore also requires a secret-looking value, as for the other
+// next-value shapes.
 const QUOTE_TERMINATED_ASSIGNMENT =
   /(?<![\w-])([\w-]+)[ \t\r]*=[ \t\r]*(?![=>])([^\s"'`#,;{}\[\]()\\]{1,4096})(?=["'`])/gi;
 const PROVIDER_KEY =
@@ -474,7 +478,7 @@ export function visitCredentials(
     else if (auth || hasLiteralAssignment(text, ASSIGNMENT, 3)) kind = 'credential assignment';
     else if (
       hasLiteralAssignment(text, UNQUOTED_ASSIGNMENT, 2) ||
-      hasLiteralAssignment(text, QUOTE_TERMINATED_ASSIGNMENT, 2)
+      hasLiteralAssignment(text, QUOTE_TERMINATED_ASSIGNMENT, 2, CREDENTIAL_NAME, secretLooking)
     )
       kind = 'credential assignment';
     else if (hasLiteralAssignment(text, FLAG_VALUE, 2, FLAG_NAME_END, secretLooking))

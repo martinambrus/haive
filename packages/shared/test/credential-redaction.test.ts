@@ -896,6 +896,14 @@ describe('common secret shapes beyond key=value', () => {
     'Set the header Authorization: Bearer token for each call.',
     'See https://docs.example.test/page?token=see-below for details',
     'MY_TOKEN=foo some-command',
+    // A quote that opens the next string, or a format or bind marker, is not a value.
+    'connect(password=f"{prefix}-{suffix}")',
+    'SECRET_PATTERN=r"^[a-z]+$"',
+    'client(token=b"")',
+    'var secret=@"c:\\x";',
+    'cur.execute("SELECT id FROM s WHERE token=?", (t,))',
+    'log.info("token=%s", t)',
+    'q = "UPDATE u SET password=:password"',
   ])('keeps clean: %s', (line) => {
     expect(flagged(line)).toEqual([]);
   });
