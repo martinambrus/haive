@@ -1981,6 +1981,16 @@ describe('a park or a step start that a Retry or a Stop overtakes', () => {
       parkQueued(15_000);
     });
 
+    it('identifies a failed Docker listing while polling for runtime admission', async () => {
+      h.state.readsAnswer = true;
+      h.state.admission = { ...full, waiting: 0, unreadable: true, listingFailed: true };
+      h.state.parkRow = unparked;
+      await processTaskJob(job('epoch-chain-runtime'), 'tok');
+      const park = h.state.stepPatches.find((p) => p.waitingStartedAt instanceof Date);
+      expect(String(park?.statusMessage)).toMatch(/Docker/);
+      parkQueued(15_000);
+    });
+
     it('says the runtime limits cannot be read, not that the pool is full, when admission is unreadable', async () => {
       h.state.readsAnswer = true;
       h.state.admission = { ...full, waiting: 0, unreadable: true };

@@ -9,7 +9,7 @@ import {
   type CliExecJobPayload,
 } from '@haive/shared';
 import { getRedis } from '../../redis.js';
-import { runnerHoldingTaskIds } from '../../sandbox/runtime-admission.js';
+import { runnerHoldingTaskIds, RuntimeListingError } from '../../sandbox/runtime-admission.js';
 import { resourceLimitsEnabled } from '../../sandbox/runtime-caps.js';
 import { getCliExecQueue, log, type CliExecQueuePayload } from './_shared.js';
 import { deferJob } from './defer-job.js';
@@ -32,7 +32,7 @@ import { deferJob } from './defer-job.js';
  * idle time is billed in RAM.
  *
  * Enforced at job PICKUP, as a third sibling to enforcePauseGate and enforceTaskAgentCap and by the
- * same mechanism (moveToDelayed + DelayedError, fail-open on everything). Pickup rather than
+ * same mechanism (moveToDelayed + DelayedError). Pickup rather than
  * enqueue priority because BullMQ freezes priority at `queue.add` while runner-holding is state
  * that changes: a task that owned no runner when its job was queued may own one by the time the
  * job runs, and the reverse. The fair-scheduling composite priority is untouched — it orders
@@ -271,11 +271,8 @@ export async function markWaiting(
  *  the hatch a moment later, and destroying a running agent to hurry that along is the trade
  *  this guard exists to refuse — so only the structural allows (and the vote) can answer yes.
  *
- *  Fail-open (true) on a read failure, preserving the sweeper's own previous behaviour: a
- *  docker or config hiccup must not quietly disable preemption. The exception is an unavailable
- *  config store: then the reserve cannot be evaluated, so the answer is false (hold) and the
- *  sweeper evicts nothing on a guess. Every other eviction guard —
- *  strict outscoring, the min-run age, one victim per pass — still applies. */
+ *  A failed holder listing or unavailable config store holds the candidate so the sweeper
+ *  evicts nothing on a guess. Other read failures retain the previous fail-open behaviour. */
 export async function reserveAllowsAnyOf(
   db: Database,
   candidates: ReadonlyArray<{ taskId: string; voteScore: number }>,
@@ -305,8 +302,8 @@ export async function reserveAllowsAnyOf(
         }) === 'allow',
     );
   } catch (err) {
-    if (err instanceof ConfigUnavailableError) {
-      log.warn({ err }, 'reserve pre-check failed (config store unavailable); holding');
+    if (err instanceof ConfigUnavailableError || err instanceof RuntimeListingError) {
+      log.warn({ err }, 'reserve pre-check unreadable, holding');
       return false;
     }
     log.warn({ err }, 'reserve pre-check failed; assuming a candidate can take the slot');
@@ -316,10 +313,7 @@ export async function reserveAllowsAnyOf(
 
 /** The gate. Resolves to nothing when the job may run; throws DelayedError when it yielded.
  *
- *  Fail-open on every error but one, matching its siblings — a docker hiccup or an uninitialised
- *  config must not stop an agent from running. An unavailable config store (the reserve and
- *  governor switches cannot be read) defers the job instead, like the other gates. A defer the
- *  store keeps refusing past `deferJob`'s window lets the job run as well. The `!token`
+ *  A failed holder listing or unavailable config store defers the job. The `!token`
  *  skip has to stay: moveToDelayed cannot be called without a worker token, so there is no way
  *  to hold the job at all. */
 export async function enforceRuntimeHolderReserve(
@@ -378,6 +372,14 @@ export async function enforceRuntimeHolderReserve(
     voteScore = await readTaskVoteScore(db, payload.taskId);
     heldForMs = await readHoldAgeMs(payload.invocationId, now);
   } catch (err) {
+    if (err instanceof RuntimeListingError) {
+      log.warn(
+        { err, taskId: payload.taskId },
+        'agent reserve: holder listing failed, deferring invocation',
+      );
+      await deferJob(job, DEFER_MS, token);
+      throw new DelayedError();
+    }
     log.warn({ err, taskId: payload.taskId }, 'agent reserve check failed; allowing job');
     return;
   }
