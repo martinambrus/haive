@@ -741,8 +741,11 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     // recorded outcome even when cleanup keeps the worktree or the merge was skipped.
     const finish = async (out: WorktreeCleanupApply): Promise<WorktreeCleanupApply> => {
       const requested = values.action === 'merge_remove' && values.pushBase === true;
-      if (!requested && !(landed && st?.pushAfterMerge)) return out;
       const pushed = st?.pushed === true;
+      if (!requested && landed && values.action === 'merge_remove' && st?.pushed === false) {
+        return { ...out, pushed: false, message: `${out.message}; push to origin skipped` };
+      }
+      if (!requested && !(landed && (pushed || st?.pushAfterMerge))) return out;
       const note = pushed
         ? `pushed ${mergeTarget} to origin`
         : landed

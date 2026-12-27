@@ -824,6 +824,45 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
+  it.each([false, true])(
+    'retries a failed push only if still requested (push=%s)',
+    async (pushBase) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, ctx, run } = passes(parent);
+        const detected = det(wt, { hasOrigin: true });
+        const first = { action: 'merge_remove', pushBase: true };
+        const bare = await pushParentMainToOrigin(parent);
+        const remote = await revOf(bare, 'main');
+        await git(parent, ['remote', 'remove', 'origin']);
+        expect((await run(detected, first)).resolved).toBe(false);
+        const landed = await revOf(parent);
+        expect(h.getState()).toMatchObject({
+          phase: 'pushing',
+          squashCommitSha: landed,
+          pushed: false,
+        });
+        await git(parent, ['remote', 'add', 'origin', httpOrigin(bare)]);
+        h.startRow();
+        const retry = { ...first, pushBase, squashMerge: false };
+        expect((await run(detected, retry)).resolved).toBe(true);
+        expect(h.getState()).toMatchObject({
+          pushAfterMerge: pushBase,
+          pushed: pushBase,
+          squashCommitSha: landed,
+        });
+        if (pushBase) expect((await run(detected, retry)).resolved).toBe(true);
+        expect(fetchProbe.pushes).toHaveLength(pushBase ? 2 : 1);
+        expect(await revOf(bare, 'main')).toBe(pushBase ? landed : remote);
+        const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, retry));
+        expect(out.pushed).toBe(pushBase);
+        expect(out.message).toMatch(pushBase ? /; pushed main to origin/ : /; push .*skipped/i);
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('pushes the squash requested after a pre-merge refusal', async () => {
     const { parent, wt } = await setupWorktree();
     try {
@@ -903,11 +942,12 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
-  it('preserves the choices when Git landed the merge before the worker saved it', async () => {
+  it('preserves squash but accepts a new push when Git landed the merge before the worker saved it', async () => {
     const { parent, wt } = await setupWorktree();
     try {
       const { h, run } = passes(parent);
-      const detected = det(wt);
+      const detected = det(wt, { hasOrigin: true });
+      const bare = await pushParentMainToOrigin(parent);
       const base = (await git(parent, ['rev-parse', 'main'])).trim();
       const first = { action: 'merge_remove', squashMerge: false };
       expect((await run(detected, first)).resolved).toBe(true);
@@ -924,20 +964,22 @@ describe('12 merge choices on Retry', () => {
       expect(h.getState()).toMatchObject({
         baseShaBefore: base,
         squashAfterMerge: false,
-        pushed: false,
+        pushed: true,
       });
       expect(await git(parent, ['rev-parse', 'main'])).toBe(tip);
-      expect(fetchProbe.pushes).toHaveLength(0);
+      expect(await git(bare, ['rev-parse', 'main'])).toBe(tip);
+      expect(fetchProbe.pushes).toHaveLength(1);
     } finally {
       await rm(parent, { recursive: true, force: true });
     }
   });
 
-  it('keeps a landed merge after a late restore refusal and warns about a newly requested push', async () => {
+  it('keeps a landed merge after a late restore refusal and runs a newly requested push', async () => {
     const { parent, wt } = await setupWorktree();
     try {
       const { h, ctx, opts, run } = passes(parent);
       const detected = det(wt, { hasOrigin: true });
+      const bare = await pushParentMainToOrigin(parent);
       const first = { action: 'merge_remove', squashMerge: false, pushBase: false };
       expect((await run(detected, first)).resolved).toBe(true);
       const landed = h.getState();
@@ -952,13 +994,14 @@ describe('12 merge choices on Retry', () => {
       h.clearWarning();
       const values = { action: 'merge_remove', pushBase: true, squashMerge: true };
       expect((await run(detected, values)).resolved).toBe(true);
-      expect(h.getState()).toEqual(landed);
-      expect(fetchProbe.pushes).toHaveLength(0);
+      expect(h.getState()).toMatchObject({ ...landed, pushAfterMerge: true, pushed: true });
+      expect(fetchProbe.pushes).toHaveLength(1);
+      expect(await revOf(bare, 'main')).toBe(await revOf(parent));
       const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
       expect(out.removed).toBe(true);
-      expect(out.pushed).toBe(false);
-      expect.soft(out.message).toMatch(/push .*skipped/i);
-      expect(h.getWarning()).toMatch(/push .*skipped/i);
+      expect(out.pushed).toBe(true);
+      expect(out.message).toMatch(/; pushed main to origin/);
+      expect(h.getWarning()).toBeNull();
     } finally {
       await rm(parent, { recursive: true, force: true });
     }
@@ -4788,7 +4831,7 @@ it.each(['origin-keeps-advancing', 'origin-keeps-advancing without squash', 'pus
       const out = await resolveMergePhase(
         h.db as never,
         step,
-        mkCurrent(det(wt), { action: 'merge_remove' }, state),
+        mkCurrent(det(wt), { action: 'merge_remove', pushBase: true }, state),
         mkCtx(parent, h.db),
         mkParams(h.db),
       );
@@ -4806,7 +4849,7 @@ it.each(['origin-keeps-advancing', 'origin-keeps-advancing without squash', 'pus
       const retried = await resolveMergePhase(
         h.db as never,
         step,
-        mkCurrent(det(wt), { action: 'merge_remove' }, h.getState() ?? state),
+        mkCurrent(det(wt), { action: 'merge_remove', pushBase: true }, h.getState() ?? state),
         mkCtx(parent, h.db),
         mkParams(h.db),
       );
@@ -4863,7 +4906,7 @@ describe('#280 fix1 claims and push', () => {
       const out = await resolveMergePhase(
         h.db as never,
         step,
-        mkCurrent(det(wt), { action: 'merge_remove' }, landed(parent)),
+        mkCurrent(det(wt), { action: 'merge_remove', pushBase: true }, landed(parent)),
         mkCtx(parent, h.db),
         mkParams(h.db),
       );
@@ -4879,7 +4922,7 @@ describe('#280 fix1 claims and push', () => {
       const retried = await resolveMergePhase(
         h.db as never,
         step,
-        mkCurrent(det(wt), { action: 'merge_remove' }, h.getState()),
+        mkCurrent(det(wt), { action: 'merge_remove', pushBase: true }, h.getState()),
         mkCtx(parent, h.db),
         mkParams(h.db),
       );
@@ -5071,7 +5114,7 @@ describe('#280 fix1 squash warnings and halt', () => {
           await resolveMergePhase(
             h.db as never,
             step,
-            mkCurrent(det(wt), { action: 'merge_remove' }, state),
+            mkCurrent(det(wt), { action: 'merge_remove', pushBase: true }, state),
             mkCtx(parent, h.db),
             mkParams(h.db),
           )
@@ -5165,7 +5208,7 @@ it('#280 fix2 retries a pushing halt after its cross-branch base worktree vanish
     const out = await resolveMergePhase(
       h.db as never,
       step,
-      mkCurrent(det(wt), { action: 'merge_remove' }, state),
+      mkCurrent(det(wt), { action: 'merge_remove', pushBase: true }, state),
       mkCtx(parent, h.db),
       mkParams(h.db),
     );
@@ -5179,7 +5222,7 @@ it('#280 fix2 retries a pushing halt after its cross-branch base worktree vanish
     const retried = await resolveMergePhase(
       h.db as never,
       step,
-      mkCurrent(det(wt), { action: 'merge_remove' }, h.getState()),
+      mkCurrent(det(wt), { action: 'merge_remove', pushBase: true }, h.getState()),
       mkCtx(parent, h.db),
       mkParams(h.db),
     );
@@ -5488,7 +5531,7 @@ describe('#280 fix6 pre-push ref lifetime', () => {
         skipReason: null,
         pushed: false,
       };
-      const current = mkCurrent(det(wt), { action: 'merge_remove' }, state);
+      const current = mkCurrent(det(wt), { action: 'merge_remove', pushBase: true }, state);
       const params = mkParams(h.db, {
         providers: [{ id: 'p1', enabled: true }],
         deps: { enqueueCliInvocation: async () => {} },

@@ -609,6 +609,9 @@ async function reachDone(
         result: { status: 'failed', row, error: row.errorMessage ?? 'push failed' },
       };
     }
+    // A warning or cleanup failure after a successful push must not send it again.
+    state = { ...pushing, pushed: true };
+    await saveMergeState(db, current.id, state);
     if (upstreamError) {
       ctx.logger.warn(
         { branch: state.baseBranch, upstreamError },
@@ -620,7 +623,6 @@ async function reachDone(
         `${code(state.baseBranch)} was pushed, but git could not set its upstream: ${literal(upstreamError)}`,
       );
     }
-    state = { ...pushing, pushed: true };
   }
   const done: MergeResolveState = {
     ...state,
@@ -1441,6 +1443,9 @@ async function resolveMergePhaseInMove(
       await saveMergeState(db, current.id, adoptKept(row!.mergeResolveState!, kept));
     });
 
+  // The push is a separate effect. Even a completed local landing can still
+  // be pushed, but a successful push belongs to that landing across retries.
+  const pushAfterMerge = formValues.pushBase === true;
   // The same phase can describe an aborted conflict, a live fixer or a clean
   // merge saved just before squashing. Only the first two can take new choices.
   const refresh =
@@ -1480,7 +1485,7 @@ async function resolveMergePhaseInMove(
       fixInvocationId: null,
       conflictRetries: 0,
       pendingQuestion: null,
-      pushAfterMerge: formValues.pushBase === true,
+      pushAfterMerge,
       // Squash is ticked by default, so an ABSENT value opts in (the `setUpstream !==
       // false` reading, not `pushBase === true`): a task whose form_schema was persisted
       // before the checkbox existed carries no key, and the collapsed tree is identical
@@ -1576,6 +1581,19 @@ async function resolveMergePhaseInMove(
       } else if (!claim) await requireClosed();
     }
     await saveMergeState(db, current.id, state);
+  } else if (
+    spec.squashable &&
+    current.formValues != null &&
+    !state.pushed &&
+    state.mode !== 'integration' &&
+    state.pushAfterMerge !== pushAfterMerge
+  ) {
+    state = { ...state, pushAfterMerge };
+    // Squash recovery journals its normalized state before the reset.
+    if (state.phase !== 'squashing') await saveMergeState(db, current.id, state);
+  }
+  if (state.phase === 'done' && state.merged && state.pushAfterMerge && !state.pushed) {
+    state = { ...state, phase: 'pushing' };
   }
 
   /** A halt's `beforeRecord` that drops the tip recorded ahead of the merge (see `withoutUnmergedTip`), in the
