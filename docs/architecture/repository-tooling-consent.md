@@ -5,6 +5,7 @@ exactly the captured bytes named by a current installation-local grant. Everythi
 protected without a consent park, failure, form or retry. MCP acceptance is a
 [separate decision](mcp-consent.md). Claude and Gemini each support owner review, approval and
 revocation for their narrow projections; absent or stale consent leaves protection active.
+Managed Grok runs apply [project protection](sandbox-masking.md#grok-project-settings) by default with no repository approval path.
 
 ## Authority and capture
 

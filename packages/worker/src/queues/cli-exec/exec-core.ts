@@ -11,6 +11,7 @@ export {
 } from './invocation-format.js';
 import type { McpResolution } from './resolvers.js';
 import { recordNavigationEvent, serenaOffFiles } from '../../sandbox/serena-navigation.js';
+import { isGrokFamilySpec, protectGrokProjectSettings } from './grok-project-settings.js';
 import { protectGeminiProjectSettings } from './gemini-project-settings.js';
 import { isClaudeFamilySpec, protectClaudeProjectSettings } from './claude-project-settings.js';
 import { recheckInvocationToolchain } from './toolchain-audit.js';
@@ -1022,7 +1023,24 @@ export function createSandboxSpawner(
     allMounts.push(...mirrors.mounts);
     const runnerOptions: Parameters<typeof runInSandbox>[1] = { workdir: sandboxWorkdir };
     if (executionImage) runnerOptions.image = executionImage;
+    const grokPolicy = await bound(() =>
+      protectGrokProjectSettings(
+        getDb,
+        taskId,
+        repoMount,
+        sandboxWorkdir,
+        isGrokFamilySpec(spec),
+        invocationId,
+        projectSettingsPolicy,
+      ),
+    );
+    allMounts.push(...grokPolicy.mounts);
     if (allMounts.length > 0) runnerOptions.extraMounts = allMounts;
+    // The empty plugin directory already hides any secret files beneath it.
+    const maskedFiles = [
+      ...grokPolicy.files,
+      ...dropMasksUnderAgentDirs(extraFiles, grokPolicy.mounts),
+    ];
     if (networkPolicy) runnerOptions.networkPolicy = networkPolicy;
     if (egressDomains.length > 0) runnerOptions.egressDomains = egressDomains;
     if (resources) runnerOptions.resources = resources;
@@ -1091,7 +1109,7 @@ export function createSandboxSpawner(
           files: [
             ...policy.files,
             ...geminiPolicy.files,
-            ...extraFiles,
+            ...maskedFiles,
             ...(spec.configFiles ?? []),
             ...mirrors.files,
           ].map(({ containerPath, content }) => ({ containerPath, content })),
@@ -1142,7 +1160,7 @@ export function createSandboxSpawner(
           const all = [
             ...policy.files,
             ...geminiPolicy.files,
-            ...extraFiles,
+            ...maskedFiles,
             ...(forward ? [forward.file] : []),
             ...(spec.configFiles ?? []),
             ...mirrors.files,

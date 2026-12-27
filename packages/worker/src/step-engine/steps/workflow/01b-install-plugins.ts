@@ -1,3 +1,5 @@
+import { dropMasksUnderAgentDirs } from '../../../queues/cli-exec/agent-definition-mask.js';
+import { protectGrokProjectSettings } from '../../../queues/cli-exec/grok-project-settings.js';
 import { protectClaudeProjectSettings } from '../../../queues/cli-exec/claude-project-settings.js';
 import { currentPhpPluginFilesHash, lspProviderIdentity } from '../../../lsp/composed-evidence.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
@@ -302,7 +304,15 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
         taskId: ctx.taskId,
       };
       if (sandboxImage) runnerOptions.image = sandboxImage;
-      if (mounts.length > 0) runnerOptions.extraMounts = mounts;
+      const grokPolicy = await protectGrokProjectSettings(
+        () => ctx.db,
+        ctx.taskId,
+        repoMount,
+        sandboxWorkdir,
+        provider.name === 'grok' || detected.providerName === 'grok',
+      );
+      if (mounts.length || grokPolicy.mounts.length)
+        runnerOptions.extraMounts = [...mounts, ...grokPolicy.mounts];
       if (runtime.networkPolicy) runnerOptions.networkPolicy = runtime.networkPolicy;
       runnerOptions.egressDomains = [
         ...new Set([...runtime.egressDomains, ...(cmd.egressDomains ?? [])]),
@@ -327,7 +337,11 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
         timeoutMs: 180_000,
       };
       if (wrapperContent) runSpec.wrapperContent = wrapperContent;
-      const files = [...policy.files, ...maskFiles];
+      const files = [
+        ...policy.files,
+        ...grokPolicy.files,
+        ...dropMasksUnderAgentDirs(maskFiles, grokPolicy.mounts),
+      ];
       if (files.length > 0) runSpec.extraFiles = files;
       const result = await runInSandbox(runSpec, runnerOptions);
 

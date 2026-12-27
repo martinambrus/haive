@@ -118,6 +118,8 @@ describe('grok: project skills in, bundled skills out', () => {
     const spec = new GrokAdapter().buildCliInvocation(provider(), 'do x', {});
     expect(spec.env.GROK_FOLDER_TRUST).toBe('0');
     expect(spec.env.GROK_CLAUDE_HOOKS_ENABLED).toBe('0');
+    expect(spec.env.GROK_CURSOR_MCPS_ENABLED).toBe('0');
+    expect(spec.env.GROK_CURSOR_HOOKS_ENABLED).toBe('0');
   });
 
   it('lets a provider env var override either', () => {

@@ -294,6 +294,8 @@ function AdminPageInner() {
   const [savingClaudeSettings, setSavingClaudeSettings] = useState(false);
   const [geminiSettingsProtected, setGeminiSettingsProtected] = useState<boolean | null>(null);
   const [savingGeminiSettings, setSavingGeminiSettings] = useState(false);
+  const [grokSettingsProtected, setGrokSettingsProtected] = useState<boolean | null>(null);
+  const [savingGrokSettings, setSavingGrokSettings] = useState(false);
   const [modelIdentityStrict, setModelIdentityStrict] = useState<boolean | null>(null);
   const [savingModelIdentityStrict, setSavingModelIdentityStrict] = useState(false);
   const [promptCaching1hEnabled, setPromptCaching1hEnabled] = useState<boolean | null>(null);
@@ -551,6 +553,14 @@ function AdminPageInner() {
         '/admin/config/gemini-project-settings-protection',
         (geminiSettingsProtectionData) => {
           setGeminiSettingsProtected(geminiSettingsProtectionData.enabled);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'execution',
+        'Grok project settings protection',
+        '/admin/config/grok-project-settings-protection',
+        (grokSettingsProtectionData) => {
+          setGrokSettingsProtected(grokSettingsProtectionData.enabled);
         },
       ),
       settingRead<{ enabled: boolean }>(
@@ -1626,6 +1636,22 @@ function AdminPageInner() {
       setError((err as Error).message ?? 'Failed to update Gemini project settings protection');
     } finally {
       setSavingGeminiSettings(false);
+    }
+  }
+
+  async function setGrokSettingsProtectionSwitch(next: boolean) {
+    setSavingGrokSettings(true);
+    try {
+      const result = await api.put<{ enabled: boolean }>(
+        '/admin/config/grok-project-settings-protection',
+        { enabled: next },
+      );
+      setGrokSettingsProtected(result.enabled);
+      setError(null);
+    } catch (err) {
+      setError((err as Error).message ?? 'Failed to update Grok project settings protection');
+    } finally {
+      setSavingGrokSettings(false);
     }
   }
 
@@ -3497,7 +3523,9 @@ function AdminPageInner() {
       )}
 
       {tab === 'execution' &&
-        (claudeSettingsProtected !== null || geminiSettingsProtected !== null) && (
+        (claudeSettingsProtected !== null ||
+          geminiSettingsProtected !== null ||
+          grokSettingsProtected !== null) && (
           <Card>
             <CardHeader>
               <CardTitle>CLI project settings protection</CardTitle>
@@ -3548,6 +3576,28 @@ function AdminPageInner() {
                   its RTK hook in user settings. Repository context, skills and commands remain
                   available; agents follow the image’s settings. Turning this off restores previous
                   settings and dotenv loading. Interactive terminals are outside this protection.
+                </CardDescription>
+              </div>
+            )}
+            {grokSettingsProtected !== null && (
+              <div className="mt-4 space-y-2">
+                <label className="flex items-center gap-2 text-sm text-neutral-200">
+                  <input
+                    type="checkbox"
+                    checked={grokSettingsProtected}
+                    disabled={savingGrokSettings}
+                    onChange={(e) => void setGrokSettingsProtectionSwitch(e.target.checked)}
+                    className="h-4 w-4"
+                  />
+                  Grok project settings protection: {grokSettingsProtected ? 'Enabled' : 'Disabled'}
+                  {savingGrokSettings && <span className="text-xs text-neutral-500">saving…</span>}
+                </label>
+                <CardDescription>
+                  Enabled by default. Managed Grok calls mask repository hook files, project
+                  settings and MCP, LSP and plugin sources from the working directory up to the
+                  mount root. Skills, agents and AGENTS.md stay available. Agent frontmatter hooks
+                  remain outside this protection. Turning this off removes the masks for new task
+                  runs. Interactive terminals are outside this protection.
                 </CardDescription>
               </div>
             )}

@@ -20,6 +20,7 @@ const worktreesBoundary = vi.fn();
 const providerImage = vi.fn();
 const imageRunsRtkHook = vi.fn();
 const resolveAuthMounts = vi.fn();
+const resolveSecretMasks = vi.fn().mockResolvedValue([]);
 
 vi.mock('../../../sandbox/sandbox-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/sandbox-runner.js')>()),
@@ -50,7 +51,7 @@ vi.mock('../../../sandbox/task-auth-volume.js', async (importOriginal) => ({
 }));
 vi.mock('../../../queues/cli-exec/secret-mask.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../queues/cli-exec/secret-mask.js')>()),
-  resolveSecretMasks: async () => [],
+  resolveSecretMasks: (...args: unknown[]) => resolveSecretMasks(...args),
 }));
 vi.mock('../../../queues/cli-exec/gitfile-mask.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../queues/cli-exec/gitfile-mask.js')>()),
@@ -283,6 +284,61 @@ describe('01b-install-plugins apply: what the step records', () => {
       }
     },
   );
+
+  it('rechecks Grok masks before each marketplace and trusted install command', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'grok-plugin-settings-'));
+    try {
+      const nested = { containerPath: '/haive/workdir/.grok/plugins/example/.env', content: '' };
+      const outside = { containerPath: '/haive/workdir/.env', content: '' };
+      resolveSecretMasks.mockResolvedValueOnce([nested, outside]);
+      await mkdir(join(root, '.grok/plugins'), { recursive: true });
+      await writeFile(join(root, '.mcp.json'), 'marker');
+      vi.mocked(configService.getBoolean).mockImplementation(
+        async (key) => key === 'config:sandbox:grokProjectSettingsProtection',
+      );
+      resolveInvocationRepoMount.mockResolvedValue({
+        repoMount: { source: root, target: '/haive/workdir' },
+        hasWorktree: false,
+        hasRepo: false,
+      });
+      const c = ctx();
+      c.db = {
+        query: { ...c.db.query, cliProviders: { findFirst: async () => ({ name: 'grok' }) } },
+      } as never;
+      const args = detectedWith(null);
+      args.detected.providerName = 'grok';
+      args.detected.commands[0]!.command = 'custom-grok';
+      args.detected.commands.push({
+        description: 'Install plugin',
+        command: 'custom-grok',
+        args: ['plugin', 'install', 'x', '--trust'],
+      });
+      runInSandbox.mockReset().mockImplementation(async () => {
+        await writeFile(join(root, '.grok/config.toml'), 'marker');
+        return { exitCode: 0, stdout: '', stderr: '' };
+      });
+      await installPluginsStep.apply(c, args);
+      expect(runInSandbox).toHaveBeenCalledTimes(2);
+      runInSandbox.mock.calls.forEach(([spec, options], i) => {
+        expect(spec.args).toEqual(args.detected.commands[i]!.args);
+        expect(spec.extraFiles).not.toContainEqual(nested);
+        expect(spec.extraFiles).toContainEqual(outside);
+        expect(spec.extraFiles).toContainEqual({
+          containerPath: '/haive/workdir/.mcp.json',
+          content: '{}\n',
+        });
+        expect(spec.extraFiles).toHaveLength(i + 2);
+        expect(options.extraMounts).toContainEqual({
+          source: '',
+          target: '/haive/workdir/.grok/plugins',
+          tmpfs: true,
+          readOnly: true,
+        });
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
   it("asks the RTK guard about the provider's own image", async () => {
     const root = await mkdtemp(join(tmpdir(), 'haive-plugin-image-'));

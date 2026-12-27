@@ -275,6 +275,45 @@ in the external operator evidence. A bind-worktree trailing-slash capture refusa
 there is covered by a regression and fixed at the shared probe. This leaves PR1/PR2's live
 rollout, runtime executable attestation and actual RTK tool-event rewrite verification outstanding.
 
+## Grok project settings
+
+Measured on Grok 1.0.116, `GROK_FOLDER_TRUST=0` or `false` disables the folder-trust gate.
+With Haive's environment, `grok -p` started MCP servers from project `.grok/config.toml`,
+`.mcp.json` and `.cursor/mcp.json`, and ran a SessionStart command from `.grok/hooks/*.json`.
+With the variable unset or set to `1`, none started in the untrusted fixture.
+`GROK_CLAUDE_HOOKS_ENABLED=0` disabled Claude settings hooks alone. `grok inspect` still
+showed permissions from `.claude/settings.json`, project config and a project plugin under
+`.grok/plugins` (disabled until enabled by config). `GROK_CURSOR_MCPS_ENABLED=0` stopped
+Cursor MCP. Neither `GROK_CLAUDE_MCPS_ENABLED=0` nor managed `[compat.*]` settings with
+`mcps=false` stopped native `.mcp.json`. Haive keeps folder trust off for project context
+and disables Cursor MCP and hooks as a second layer.
+With Haive's environment, `grok inspect` listed a project LSP server defined by name
+at the top level of `.grok/lsp.json` with `command`, `args` and `extensionToLanguage`.
+The default environment marked it untrusted. Grok's bundled guide says project entries
+replace user and plugin servers of the same name (not measured).
+
+From a subdirectory, Grok also found the Git root's Grok config, hooks and `.mcp.json`.
+Without `.git` it found only cwd sources. Repository-root runs can see the read-only Git
+directory, so `protectGrokProjectSettings` checks every directory from cwd through the
+mount root before each managed launch, including each 01b plugin command. Existing
+`.grok/config.toml` gets a zero-byte mask. Existing `.grok/lsp.json`, `.grok/hooks/*.json`, `.mcp.json`,
+`.cursor/mcp.json`, `.cursor/hooks.json`, `.codex/hooks.json`, `.claude/settings.json`
+and `.claude/settings.local.json` get empty JSON objects. An existing `.grok/plugins`
+directory gets an empty tmpfs. All masks are read-only. In the fixture, both empty files
+and `{}` for the Grok hook and the two MCP JSON files worked with empty TOML without
+startup errors or marker commands. Inspection under masks still listed `.grok/skills`,
+`.agents/skills`, `.grok/agents` and AGENTS.md.
+
+The shared strict project-settings probe refuses links and lookup failures. The scan
+allows 32 cwd levels, 512 hook directory entries and 256 hook files across the walk.
+A failed or incomplete scan refuses dispatch with `GROK_PROJECT_SETTINGS_FAILED`.
+Absent sources get no mount. The same stat-then-bind window and same-run file creation
+limits as Gemini apply. Interactive terminals and the IDE keep their own mounts.
+`GROK_PROJECT_SETTINGS_PROTECTION` defaults on. Admin GET/PUT
+`/admin/config/grok-project-settings-protection` and the Execution tab switch control
+the masks for new task launches after the config cache refreshes. Benchmark-managed
+repository launches always apply the masks.
+
 ## Git-data and host Git
 
 Git-data masking (always on): every agent prompt states that git is unavailable inside the sandbox and that the host stages and commits (`10-gate-3-commit`, `completeMergeHostSide`). That invariant is enforced, not incidental, and `repoGitDataBoundary` (`packages/worker/src/queues/cli-exec/gitfile-mask.ts`) is the one place that decides the shape it takes. It rides the same `SandboxExtraFile` mechanism as secret masking but is an integrity control, so `SECRET_MASK_ENABLED` never disables it and it has no switch of its own.

@@ -5,6 +5,7 @@ import type { DockerVolumeMount } from '../src/sandbox/docker-runner.js';
 import { buildMountArgs, defaultDockerRunner } from '../src/sandbox/docker-runner.js';
 import { forgetGeminiSettings } from '../src/sandbox/gemini-settings.js';
 import * as taskAuth from '../src/sandbox/task-auth-volume.js';
+import { GrokAdapter } from '../src/cli-adapters/grok.js';
 import { GeminiAdapter } from '../src/cli-adapters/gemini.js';
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -38,6 +39,7 @@ const stubs = vi.hoisted(() => ({
   },
   ensureRepoMountWritable: vi.fn(),
   mcp: vi.fn(async (..._args: unknown[]) => ({ files: [], extraArgs: [] })),
+  secretMasks: vi.fn().mockResolvedValue([]),
   agentMasks: vi.fn(async (..._args: unknown[]) => ({
     mounts: [] as unknown[],
     records: [] as unknown[],
@@ -91,15 +93,15 @@ vi.mock('../src/queues/cli-exec/resolvers.js', async () => ({
 }));
 vi.mock('../src/queues/cli-exec/images.js', () => ({ resolveSandboxImageTag: async () => null }));
 vi.mock('../src/queues/cli-exec/secret-mask.js', () => ({
-  resolveSecretMasks: async () => [],
+  resolveSecretMasks: stubs.secretMasks,
   assertPastedPersonasStillAllowed: async () => undefined,
 }));
 vi.mock('../src/queues/cli-exec/ddev-generated-mask.js', () => ({
   resolveDdevGeneratedMasks: async () => [],
 }));
-vi.mock('../src/queues/cli-exec/agent-definition-mask.js', () => ({
+vi.mock('../src/queues/cli-exec/agent-definition-mask.js', async (original) => ({
+  ...(await original<typeof import('../src/queues/cli-exec/agent-definition-mask.js')>()),
   resolveAgentDefinitionMasks: stubs.agentMasks,
-  dropMasksUnderAgentDirs: (files: unknown[]) => files,
   removeAgentMaskStubs: async () => undefined,
 }));
 vi.mock('../src/queues/cli-exec/app-reach.js', () => ({
@@ -617,6 +619,71 @@ describe('committed snapshot execution admission', () => {
       expect(stubs.runInSandbox).not.toHaveBeenCalled();
     },
   );
+});
+
+it('refuses the Grok launch on a linked hook before starting the sandbox', async () => {
+  vi.mocked(configService.getBoolean).mockImplementation(
+    async (key) => key === CONFIG_KEYS.GROK_PROJECT_SETTINGS_PROTECTION,
+  );
+  stubs.invocation = {
+    repoMount: { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH },
+    hasWorktree: true,
+    hasRepo: true,
+  };
+  await mkdir(path.join(treeDir, '.grok/hooks'), { recursive: true });
+  await symlink('missing', path.join(treeDir, '.grok/hooks/start.json'));
+  const payload = payloadFor('cli');
+  payload.spec = new GrokAdapter().buildCliInvocation(
+    { ...provider, name: 'grok' } as never,
+    'hello',
+    {},
+  );
+  await expect(executeByKind(db, payload, {} as never, {})).rejects.toMatchObject({
+    name: 'GrokProjectSettingsError',
+    kind: 'link',
+  });
+  expect(stubs.runInSandbox).not.toHaveBeenCalled();
+});
+
+describe.each(KINDS)('Grok settings at the actual %s spawn', (kind) => {
+  it('masks the mounted worktree at every launch without replaying consent', async () => {
+    vi.mocked(configService.getBoolean).mockImplementation(
+      async (key) => key === 'config:sandbox:grokProjectSettingsProtection',
+    );
+    provider.name = 'grok';
+    try {
+      const repoMount = { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH };
+      stubs.invocation = { repoMount, hasWorktree: true, hasRepo: true };
+      const nested = { containerPath: `${WORKDIR}/.grok/plugins/example/.env`, content: '' };
+      const outside = { containerPath: `${WORKDIR}/.env`, content: '' };
+      stubs.secretMasks.mockResolvedValueOnce([nested, outside]);
+      await mkdir(path.join(treeDir, '.grok/plugins'), { recursive: true });
+      await writeFile(path.join(treeDir, '.mcp.json'), 'worktree marker');
+      const payload = payloadFor(kind);
+      if (kind === 'cli' || kind === 'agent_mining') {
+        payload.spec = new GrokAdapter().buildCliInvocation(provider as never, 'hello', {});
+      }
+      await executeByKind(db, payload, {} as never, {});
+      expect(stubs.runInSandbox).toHaveBeenCalledTimes(kind === 'subagent_sequential' ? 2 : 1);
+      for (const [spec, options] of stubs.runInSandbox.mock.calls) {
+        expect(spec.extraFiles).not.toContainEqual(nested);
+        expect(spec.extraFiles).toContainEqual(outside);
+        expect(spec.extraFiles).toContainEqual({
+          containerPath: `${WORKDIR}/.mcp.json`,
+          content: '{}\n',
+        });
+        expect(options.extraMounts).toContainEqual({
+          source: '',
+          target: `${WORKDIR}/.grok/plugins`,
+          tmpfs: true,
+          readOnly: true,
+        });
+      }
+      expect(toolingEvents).toEqual([]);
+    } finally {
+      provider.name = 'claude-code';
+    }
+  });
 });
 
 describe.each(KINDS)('Gemini settings at the actual %s spawn', (kind) => {

@@ -90,6 +90,7 @@ const GETS: Record<string, unknown> = {
   '/admin/config/model-identity-strict': on,
   '/admin/config/claude-project-settings-protection': on,
   '/admin/config/gemini-project-settings-protection': on,
+  '/admin/config/grok-project-settings-protection': on,
   '/admin/config/claude-usage-profile-scope-only': { enabled: false },
   '/admin/config/max-agents-per-task': { maxAgentsPerTask: 4 },
   '/admin/config/attachment-max-bytes': { maxBytes: 10_485_760 },
@@ -549,6 +550,36 @@ describe('admin page: Gemini project settings protection', () => {
     view.draw();
     await view.flush();
     expect(findSwitch(view, /Gemini project settings protection/).props.checked).toBe(true);
+    expect(textOf(view.tree())).toContain('save refused');
+  });
+});
+
+describe('admin page: Grok project settings protection', () => {
+  it('renders the enabled switch and saves both directions', async () => {
+    const view = await mount(on);
+    expect(findSwitch(view, /Grok project settings protection/).props.checked).toBe(true);
+    expect(textOf(view.tree())).toContain(
+      'Agent frontmatter hooks remain outside this protection.',
+    );
+    for (const enabled of [false, true]) {
+      fire.check(findSwitch(view, /Grok project settings protection/), enabled);
+      view.draw();
+      await view.flush();
+      expect(net.calls).toContainEqual({
+        method: 'PUT',
+        path: '/admin/config/grok-project-settings-protection',
+        body: { enabled },
+      });
+      expect(findSwitch(view, /Grok project settings protection/).props.checked).toBe(enabled);
+    }
+  });
+  it('keeps the previous value and reports a failed save', async () => {
+    net.refused['/admin/config/grok-project-settings-protection'] = 'save refused';
+    const view = await mount(on);
+    fire.check(findSwitch(view, /Grok project settings protection/), false);
+    view.draw();
+    await view.flush();
+    expect(findSwitch(view, /Grok project settings protection/).props.checked).toBe(true);
     expect(textOf(view.tree())).toContain('save refused');
   });
 });

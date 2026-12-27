@@ -100,6 +100,8 @@ export interface CliCommandSpec {
   claudeFamily?: true;
   /** Uses Gemini, including a provider-selected executable path. */
   geminiFamily?: true;
+  /** Uses Grok, including a provider-selected executable path. */
+  grokFamily?: true;
   /** Adapter capability at build time, for recording final env/args after raw overrides.
    * Queued specs from before the setting existed have no declaration. */
   autoCompactLever?: import('@haive/shared').AutoCompactLever | null;
