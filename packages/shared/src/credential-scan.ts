@@ -13,7 +13,12 @@ const ASSIGNMENT = /(?<![\w-])([\w-]+)["']?(?:[ \t]*\])?\s*(?:=>|[:=])\s*(["'`])
 // .env and YAML commonly use bare scalars. Require a scalar terminator rather
 // than matching the prefix of a function call or another compound expression.
 const UNQUOTED_ASSIGNMENT =
-  /(?<![\w-])([\w-]+)["']?(?:[ \t]*\])?[ \t]*(?:=>|[:=])[ \t]*([^\s"'`#,;{}\[\]()\\]{1,4096})(?=[ \t]*(?:[,;#}"'`\r\n]|$))/gi;
+  /(?<![\w-])([\w-]+)["']?(?:[ \t]*\])?[ \t]*(?:=>|[:=])[ \t]*([^\s"'`#,;{}\[\]()\\]{1,4096})(?=[ \t]*(?:[,;#}\r\n]|$))/gi;
+// A log message can end in a bare name=value just inside its closing quote.
+// Restrict this terminator to assignments so comparisons, arrows and type
+// annotations cannot supply an operator as the value.
+const QUOTE_TERMINATED_ASSIGNMENT =
+  /(?<![\w-])([\w-]+)[ \t]*=[ \t]*(?![=>])([^\s"'`#,;{}\[\]()\\]{1,4096})(?=["'`])/gi;
 const PROVIDER_KEY =
   /\b(?:(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|sk_live_[A-Za-z0-9]{20,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}|AIza[A-Za-z0-9_-]{35}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{20,})\b/;
 const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
@@ -466,7 +471,11 @@ export function visitCredentials(
     else if (PROVIDER_KEY.test(text) && !text.includes('AKIAIOSFODNN7EXAMPLE'))
       kind = 'provider key';
     else if (auth || hasLiteralAssignment(text, ASSIGNMENT, 3)) kind = 'credential assignment';
-    else if (hasLiteralAssignment(text, UNQUOTED_ASSIGNMENT, 2)) kind = 'credential assignment';
+    else if (
+      hasLiteralAssignment(text, UNQUOTED_ASSIGNMENT, 2) ||
+      hasLiteralAssignment(text, QUOTE_TERMINATED_ASSIGNMENT, 2)
+    )
+      kind = 'credential assignment';
     else if (hasLiteralAssignment(text, FLAG_VALUE, 2, FLAG_NAME_END, secretLooking))
       kind = 'credential assignment';
     else if (hasLiteralAssignment(text, ENV_PREFIX, 2, CREDENTIAL_NAME, secretLooking))
