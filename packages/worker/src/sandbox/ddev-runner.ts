@@ -2773,9 +2773,9 @@ export function resolveDdevRestore(
           throw new DdevRestoreRefused(
             'rebuild_required',
             (canKeepLive(taskId, pending)
-              ? 'Tables exist. Choose Keep the live database to accept them as they are. '
-              : 'Tables exist. ') +
-              'Back up later changes and confirm Rebuild DDEV to replace them.',
+              ? 'Tables exist. Choose Keep the live database to accept them as they are. Or back up '
+              : 'Tables exist. Back up ') +
+              'later changes and confirm Rebuild DDEV to replace them.',
           );
         const owed = pending.probeOnly ? null : pending.snapshot;
         const cursor: RestoreCursor = { eventId: pending.eventId, choice };
@@ -4028,9 +4028,9 @@ export async function keepDdevDatabase(taskId: string, db = getDb()) {
   return (
     'The DDEV database is still owed a restore and may hold later work, so its runner was kept. ' +
     (pending && canKeepLive(taskId, pending)
-      ? 'If tables exist, choose Keep the live database on a failed or waiting task to accept them as they are. '
-      : '') +
-    'Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.' +
+      ? 'If tables exist, choose Keep the live database on a failed or waiting task to accept them as they are. Or use '
+      : 'Use ') +
+    'Rebuild DDEV in the task action menu to restore the saved database, losing that work.' +
     (rename
       ? ' Or confirm Discard rename restore to accept the current database, even if incomplete.'
       : '')

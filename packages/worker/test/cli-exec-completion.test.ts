@@ -1186,7 +1186,7 @@ describe('runner replacement before CLI execution', () => {
           errorMessage: expect.stringMatching(
             owed?.startsWith('haive-pre-rename-')
               ? /Choose Restore.*Rebuild DDEV.*Discard rename restore/
-              : /^The task's runtime was being replaced .*Choose Restore.*Keep the live database.*Rebuild DDEV.*import a database/i,
+              : /^The task's runtime was being replaced .*Choose Restore.*Keep the live database.*\. Or .*Rebuild DDEV.*import a database/i,
           ),
         },
       },

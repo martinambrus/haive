@@ -111,6 +111,7 @@ vi.mock('node:child_process', async (original) => {
 
 import {
   ddevSnapshot,
+  keepDdevDatabase,
   resolveDdevRestore,
   restoreRunnerBusy,
   ddevHoldsUnrestoredWork,
@@ -857,3 +858,10 @@ it.each(['import', 'migrated'])(
     );
   },
 );
+
+it('presents Keep and Rebuild as alternatives when tables prevent Restore or removal', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  await expect(choose('restore')).rejects.toThrow(/Keep the live database.*\. Or .*Rebuild DDEV/);
+  expect(await keepDdevDatabase('task')).toMatch(/Keep the live database.*\. Or .*Rebuild DDEV/);
+});
