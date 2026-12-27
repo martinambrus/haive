@@ -109,6 +109,11 @@ describe('browser base reproduction', () => {
   });
 
   it.each([
+    ['INCONCLUSIVE', 'localhost:3000', 'localhost:3000 src/other.php:2'],
+    ['INCONCLUSIVE', 'vendor/shared.php:1', 'vendor/shared.php:1 src/other.php:2'],
+    ['INCONCLUSIVE', 'localhost:3000 src/x.php:40', 'localhost:3000 src/other.php:2'],
+    ['INCONCLUSIVE', 'vendor/shared.php:1 src/x.php:40', 'vendor/shared.php:1 src/other.php:2'],
+    ['CONFIRMS', 'src/x.php:40', '<root>/src/x.php:40'],
     ['INCONCLUSIVE', 'modules/x.php:40 via index.php:3', 'index.php:3'],
     ['CONFIRMS', 'src/Core/Router.php:12', '<root>/src/Core/Router.php:12'],
     ['CONFIRMS', 'app/core/App.php:9', '/repos/user/repo/app/core/App.php:9'],
