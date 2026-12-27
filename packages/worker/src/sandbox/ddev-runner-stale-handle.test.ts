@@ -229,6 +229,24 @@ describe('DDEV stream bounds', () => {
     },
   );
 
+  it.each([0, 4, 32])(
+    'checks unfinished pipes before publishing a flag value split at %i',
+    (cut) => {
+      const secret = randomBytes(32).toString('hex');
+      const flag = '--' + 'password';
+      const { lines, output } = run(
+        [
+          ['stdout', 'ready\n' + flag + (cut ? ' ' + secret.slice(0, cut) : '')],
+          ['stderr', secret.slice(cut)],
+        ],
+        80,
+      );
+      const expected = ['ready', CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD];
+      expect.soft(lines.join('\n') === expected.join('\n')).toBe(true);
+      expect(output === expected.join('\n')).toBe(true);
+    },
+  );
+
   it('ignores late data on both pipes after a child error', async () => {
     runnerLabel('mine');
     streamExit('error', [
