@@ -80,7 +80,7 @@ left. The following rules keep it that way, each MEASURED on git 2.43 and 2.54:
   release, so it also covers a claim that committed after the release read the task's claims; a
   cancelled task without it still holds, since its fixer may still be running, until the stalled sweep gives its teardown up and writes the event with `abandoned: true` ([worker restarts](worker-restarts.md)). A
   failed task keeps the claim while its own merge is open (`MERGE_HEAD` is the step's) or has landed
-  and is not yet pushed. It also keeps the claim on a failed Git read unless the worker confirms the
+  and is not yet pushed, since its Retry resumes it. It also keeps the claim on a failed Git read unless the worker confirms the
   directory is absent. A crashed worker's claim stays held until boot re-drives the step.
   A Retry takes the claim again at every phase but `done`.
   Every host-side write to the dir in `merge-resolver.ts` runs in `withMergeDirSection` except the
