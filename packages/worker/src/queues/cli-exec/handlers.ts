@@ -1740,12 +1740,15 @@ export async function handleLoginCreateJob(
       });
       if (chownRes.exitCode !== 0) {
         log.warn(
-          { vol, exitCode: chownRes.exitCode, stderr: chownRes.stderr.slice(-200) },
+          { vol, exitCode: chownRes.exitCode, reason: 'auth_volume_chown_failed' },
           'login auth volume chown exited non-zero',
         );
       }
     } catch (err) {
-      log.warn({ err, vol }, 'login auth volume chown failed');
+      log.warn(
+        { cause: safeErrorDetails(err), vol, exitCode: null, reason: 'auth_volume_chown_failed' },
+        'login auth volume chown failed',
+      );
     }
   }
 
@@ -1911,7 +1914,11 @@ export async function handleSignOutJob(
         const containerCleanup = await runner.removeStoppedContainersUsingVolume?.(name);
         if (containerCleanup && !containerCleanup.ok) {
           log.warn(
-            { volume: name, stderr: containerCleanup.stderr },
+            {
+              volume: name,
+              exitCode: containerCleanup.exitCode ?? null,
+              reason: 'auth_helper_cleanup_failed',
+            },
             'stopped auth helper container cleanup failed',
           );
         } else if (containerCleanup && containerCleanup.removed.length > 0) {

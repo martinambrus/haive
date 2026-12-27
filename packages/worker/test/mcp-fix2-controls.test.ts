@@ -1,5 +1,6 @@
+import { volumeReaderFiles } from './support/volume-reader.js';
 import { afterEach, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, symlinkSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -51,6 +52,17 @@ it('D5 Codex preserves a user server and removes inherited terminal git', () => 
   expect(calls).not.toContain('remove user-own');
   expect(calls).not.toContain('remove postgres');
 });
+it('T994.58 ignores linked Codex marker names in the private home', () => {
+  const { root, run } = fixture();
+  writeFileSync(join(root, 'target'), 'private\n');
+  symlinkSync('target', join(root, '.haive-mcp-managed'));
+  writeFileSync(
+    join(root, 'bin/codex'),
+    '#!/bin/sh\nif [ "$2" = list ]; then echo \'[{"name":"private"}]\'; else exit 1; fi\n',
+    { mode: 0o755 },
+  );
+  expect(run().status).toBe(0);
+});
 it('D5 T994.37 Gemini removes managed servers atomically and preserves user-own', async () => {
   let script = '';
   const task = 'fix2-gemini';
@@ -71,9 +83,12 @@ it('D5 T994.37 Gemini removes managed servers atomically and preserves user-own'
   const pending = new Map<string, string>();
   const renamed: string[] = [];
   const fs = {
-    existsSync: () => true,
-    readFileSync: (p: string) =>
-      p.endsWith('settings.json') ? JSON.stringify(settings) : 'prior-repo\n',
+    ...volumeReaderFiles(
+      new Map([
+        ['/vol/settings.json', JSON.stringify(settings)],
+        ['/vol/.haive-mcp-managed', 'prior-repo\n'],
+      ]),
+    ),
     writeFileSync: (p: string, v: string) => {
       expect(p).not.toBe('/vol/settings.json');
       pending.set(p, v);

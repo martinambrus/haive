@@ -1,3 +1,4 @@
+import { volumeReaderFiles } from '../../test/support/volume-reader.js';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -47,6 +48,7 @@ function prepare({
   const setuid = vi.fn();
   const setgid = vi.fn();
   const fs = {
+    ...volumeReaderFiles(files),
     lstatSync: (file: string) => {
       if (!files.has(file)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
       if (userStat && file === '/home/node/.gemini/settings.json') return userStat;
@@ -69,6 +71,7 @@ function prepare({
     rmSync: (file: string) => files.delete(file),
   };
   runInNewContext(GEMINI_SETTINGS_PREPARE_SCRIPT, {
+    Buffer,
     require: (name: string) =>
       name === 'node:fs' ? fs : name === 'node:path' ? posix : { randomUUID: () => 'test' },
     process: {

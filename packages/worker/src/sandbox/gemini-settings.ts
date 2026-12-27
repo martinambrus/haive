@@ -1,3 +1,4 @@
+import { VOLUME_TEXT_READER } from './volume-file-reader.js';
 import { shellQuote } from './shell-quote.js';
 import { buildGeminiSettingsJson, cliAuthTaskVolumeName, logger } from '@haive/shared';
 import { safeErrorDetails } from '@haive/shared/logger';
@@ -13,14 +14,28 @@ export const GEMINI_USER_HOME = `${SANDBOX_USER_HOME}/.gemini`;
 export const MALFORMED_SETTINGS_EXIT = 65;
 const OVERSIZED_SETTINGS_EXIT = 66;
 const NON_REGULAR_SETTINGS_EXIT = 67;
+export const GEMINI_SETTINGS_READ_LIMIT = 1_048_576;
 
 /** Embedded in the settings helpers. Claude requires strict JSON, Gemini allows comments.
  * Only an absent file can start a merge from scratch. */
 export const USER_SETTINGS_READER = String.raw`
-function readUserSettings(file, allowMissing = false, comments = true) {
+${VOLUME_TEXT_READER}
+function readUserSettings(file, {
+  allowMissing = false, comments = true, terminal = false, maxBytes = ${GEMINI_SETTINGS_READ_LIMIT},
+} = {}) {
   let raw;
-  try { raw = fs.readFileSync(file, "utf8"); }
-  catch (error) { if (allowMissing && error.code === "ENOENT") return {}; throw error; }
+  if (terminal) {
+    // Interactive homes can have linked or large settings. Only task helpers restrict the read.
+    try { raw = fs.readFileSync(file, "utf8"); }
+    catch (error) { if (allowMissing && error.code === "ENOENT") return {}; throw error; }
+  } else {
+    raw = readVolumeText(file, maxBytes, reason =>
+      process.exit(reason === "non_regular" ? ${NON_REGULAR_SETTINGS_EXIT} : ${OVERSIZED_SETTINGS_EXIT}));
+    if (raw === null) {
+      if (allowMissing) return {};
+      throw Error("Missing user settings");
+    }
+  }
   // Keep quoted strings intact and leave unclosed strings and block comments for JSON.parse to reject.
   const text = comments ? raw.replace(
     /"(?:[^"\\]|\\[\s\S])*"?|\/\/[^\r\n]*|\/\*[\s\S]*?(\*\/|$)/g,
@@ -91,6 +106,17 @@ class GeminiUserSettingsError extends Error {
   }
 }
 
+export function geminiUserSettingsError(
+  exitCode: number | null,
+): GeminiUserSettingsError | undefined {
+  if (exitCode === MALFORMED_SETTINGS_EXIT)
+    return new GeminiUserSettingsError('malformed user settings');
+  if (exitCode === OVERSIZED_SETTINGS_EXIT)
+    return new GeminiUserSettingsError('oversized user settings');
+  if (exitCode === NON_REGULAR_SETTINGS_EXIT)
+    return new GeminiUserSettingsError('non-regular user settings');
+}
+
 /** Image/helper and owned-file failures need worker repair, not repository edits. */
 export class GeminiSettingsPreparationError extends Error {
   readonly code = 'GEMINI_PROJECT_SETTINGS_FAILED';
@@ -113,22 +139,16 @@ export class GeminiSettingsPreparationError extends Error {
 /** Runs without a repository or network. Read the actual execution image's system settings,
  * then drop privileges before merging Haive's hook into the existing user settings. Never
  * read project settings or copy their keys into either trusted settings layer. */
-export const GEMINI_SETTINGS_READ_LIMIT = 1_048_576;
 export function buildGeminiSettingsPrepareScript(maxBytes = GEMINI_SETTINGS_READ_LIMIT): string {
   return String.raw`
 const fs = require('node:fs');
 ${USER_SETTINGS_READER}
 const path = require('node:path');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-function read(file, required, trusted) {
+function readSystemSettings(file, required) {
   let stat;
   try { stat = fs.lstatSync(file); }
   catch (error) { if (!required && error.code === 'ENOENT') return {}; throw error; }
-  if (!trusted) {
-    if (!stat.isFile()) process.exit(${NON_REGULAR_SETTINGS_EXIT});
-    if (stat.size > ${maxBytes}) process.exit(${OVERSIZED_SETTINGS_EXIT});
-    return readUserSettings(file);
-  }
   if (!stat.isFile() || stat.size > ${maxBytes} || stat.uid !== 0 || (stat.mode & 0o022)) throw Error('Invalid settings file');
   const value = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (!object(value)) throw Error('Invalid settings object');
@@ -154,13 +174,13 @@ function cliVersion() {
 const managedHook = ${buildGeminiSettingsJson().trim()}.hooks.BeforeTool[0];
 const hookCommand = managedHook.hooks[0].command;
 const selected = process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
-const system = read(selected || '/etc/gemini-cli/settings.json', Boolean(selected), true);
+const system = readSystemSettings(selected || '/etc/gemini-cli/settings.json', Boolean(selected));
 if (system.advanced !== undefined && !object(system.advanced)) throw Error('Invalid advanced settings');
 system.advanced = { ...system.advanced, ignoreLocalEnv: true };
 if (process.env.HAIVE_GEMINI_RTK === 'true') {
   process.setgid(${SANDBOX_GID}); process.setuid(${SANDBOX_UID});
   const file = path.join(process.env.HOME, '.gemini/settings.json');
-  const user = read(file, false, false);
+  const user = readUserSettings(file, { allowMissing: true, maxBytes: ${maxBytes} });
   if (user.hooks !== undefined && !object(user.hooks)) process.exit(${MALFORMED_SETTINGS_EXIT});
   user.hooks ??= {};
   if (user.hooks.BeforeTool !== undefined && !Array.isArray(user.hooks.BeforeTool)) process.exit(${MALFORMED_SETTINGS_EXIT});
@@ -277,12 +297,8 @@ export async function prepareGeminiSettings(
       signal?.throwIfAborted();
     }
     if (rtk && !result.timedOut) {
-      if (result.exitCode === MALFORMED_SETTINGS_EXIT)
-        throw new GeminiUserSettingsError('malformed user settings');
-      if (result.exitCode === OVERSIZED_SETTINGS_EXIT)
-        throw new GeminiUserSettingsError('oversized user settings');
-      if (result.exitCode === NON_REGULAR_SETTINGS_EXIT)
-        throw new GeminiUserSettingsError('non-regular user settings');
+      const error = geminiUserSettingsError(result.exitCode);
+      if (error) throw error;
     }
     if (result.timedOut || result.exitCode !== 0)
       throw new Error('Gemini settings preparation failed');

@@ -1,6 +1,10 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import * as path from 'node:path';
+import { volumeReaderFiles } from './support/volume-reader.js';
 import type Docker from 'dockerode';
 import type { Database } from '@haive/database';
 import type { CliProviderName } from '@haive/shared';
@@ -39,6 +43,7 @@ afterEach(() => {
 function runNodeScript(
   script: string,
   files: Map<string, string>,
+  reader: ReturnType<typeof volumeReaderFiles>,
   env: Record<string, string>,
   writes: string[],
   renames: string[][],
@@ -50,10 +55,7 @@ function runNodeScript(
       if (value === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
       return value;
     },
-    constants: { O_RDONLY: 0, O_NOFOLLOW: 1, O_NONBLOCK: 2 },
-    openSync: (p: string) => p,
-    fstatSync: () => ({ isFile: () => true }),
-    closeSync: () => undefined,
+    ...reader,
     renameSync: (from: string, to: string) => {
       renames.push([from, to]);
       files.set(to, files.get(from)!);
@@ -88,6 +90,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
   // No login volume: an amp shell looks for one before it opens.
   vi.spyOn(defaultDockerRunner, 'volumeExists').mockResolvedValue(false);
   const files = new Map([[CLAUDE_JSON, '{"hasCompletedOnboarding":true,"theme":"dark"}']]);
+  const reader = volumeReaderFiles(files);
   const env: Record<string, string> = {};
   const diagnostic = randomBytes(16).toString('hex');
   const errors: string[] = [];
@@ -115,7 +118,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
           else {
             if (code === 0 && Cmd[0] === 'node' && Cmd[1] === '-e') {
               try {
-                runNodeScript(Cmd[2]!, files, env, writes, renames, {
+                runNodeScript(Cmd[2]!, files, reader, env, writes, renames, {
                   exit: (status) => {
                     code = status;
                     throw Error('exit');
@@ -187,7 +190,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
       mcpServers: servers,
       providerEnv,
     });
-  return { open, files, execs, errors, diagnostic, writes, renames, edits };
+  return { open, files, reader, execs, errors, diagnostic, writes, renames, edits };
 }
 
 const claudeFamily = ['claude-code', 'zai', 'ollama', 'muse', 'openrouter'] as const;
@@ -370,6 +373,45 @@ describe('MCP servers in the other terminals', () => {
     await open('repo', SERVERS, { CODEX_HOME: '~/.codex' });
     expect(files.get('/home/node/.codex/config.toml')).toContain('[mcp_servers.filesystem]');
     expect([...files.keys()].some((key) => key.startsWith('~'))).toBe(false);
+  });
+
+  it('preserves a large Claude terminal config during trust and MCP edits', async () => {
+    const { open, files, reader } = harness('claude-code');
+    files.set(CLAUDE_JSON, '{"theme":"dark"}');
+    vi.spyOn(reader, 'lstatSync').mockReturnValue({ isFile: () => true, size: 1024 * 1024 + 1 });
+    await open('task');
+    const config = JSON.parse(files.get(CLAUDE_JSON)!);
+    expect(config.theme).toBe('dark');
+    expect(config.hasCompletedOnboarding).toBe(true);
+    expect(Object.keys(config.mcpServers)).toEqual(SERVERS.map((s) => s.name));
+    expect(logs.warn).not.toHaveBeenCalled();
+  });
+
+  it('reads linked Gemini terminal settings before replacing the link by rename', async () => {
+    const { open, execs } = harness('gemini');
+    await open('task');
+    const script = execs.find(
+      ({ cmd }) => cmd[0] === 'node' && cmd[2]?.includes('readUserSettings'),
+    )!.cmd[2]!;
+    const root = mkdtempSync(path.join(tmpdir(), 'terminal-settings-'));
+    try {
+      const file = path.join(root, 'settings.json');
+      const target = path.join(root, 'original');
+      const original = '{"theme":"dark"}';
+      writeFileSync(target, original);
+      symlinkSync(target, file);
+      const result = spawnSync(process.execPath, [
+        '-e',
+        script.replace('/home/node/.gemini/settings.json', file),
+      ]);
+      expect(result.status).toBe(0);
+      const config = JSON.parse(readFileSync(file, 'utf8'));
+      expect(config.theme).toBe('dark');
+      expect(Object.keys(config.mcpServers)).toEqual(SERVERS.map((s) => s.name));
+      expect(readFileSync(target, 'utf8')).toBe(original);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('T994.43 preserves auth in a commented Gemini terminal home', async () => {

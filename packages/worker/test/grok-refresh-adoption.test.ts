@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { cliAuthTaskVolumeName, resolveCliAuthUserVolumeName } from '@haive/shared';
@@ -230,7 +230,7 @@ function fixture() {
       const result = spawnSync(opts.cmd[0]!, ['-c', script], {
         encoding: 'utf8',
         timeout: 500,
-        env: { PATH: `${root}/bin:/usr/bin:/bin` },
+        env: { PATH: `${root}/bin:${dirname(process.execPath)}:/usr/bin:/bin` },
       });
       return {
         exitCode: result.status,
@@ -305,9 +305,9 @@ function fixture() {
   };
 }
 
-function expectCredentialRefusal(reason: string) {
+function expectCredentialRefusal(volume: string, reason: string) {
   expect(logs.warn).toHaveBeenCalledExactlyOnceWith(
-    { reason, relPath: 'auth.json' },
+    { provider: 'grok', volume, reason, relPath: 'auth.json' },
     'credential read refused',
   );
   logs.warn.mockClear();
@@ -327,6 +327,7 @@ it.each(['oversized', 'directory'])(
     else writeFileSync(file, f.initial.padEnd(513));
     expect((await read()) === null).toBe(true);
     expectCredentialRefusal(
+      f.userVol,
       kind === 'directory' ? 'usage_credential_non_regular' : 'usage_credential_size_limit',
     );
     expect(run.mock.calls.at(-1)![0].cmd[2]).toContain('head -c 513');
@@ -343,13 +344,13 @@ it.each(['auth.json', '.haive-grok-refresh'])(
     await refreshExpiringCliCredentials(f.db, f.runner);
     expect(f.fetchMock.mock.calls.length).toBe(0);
     expect(run.mock.calls.at(-1)![0].cmd[2]).toContain('head -c 513 "/vol/' + name + '"');
-    if (name === 'auth.json') expectCredentialRefusal('usage_credential_size_limit');
+    if (name === 'auth.json') expectCredentialRefusal(f.userVol, 'usage_credential_size_limit');
     rmSync(file);
     mkdirSync(file);
     await refreshExpiringCliCredentials(f.db, f.runner);
     expect(f.fetchMock.mock.calls.length).toBe(0);
     expect((await run.mock.results.at(-1)!.value).exitCode).toBe(VOLUME_FILE_NON_REGULAR_EXIT);
-    if (name === 'auth.json') expectCredentialRefusal('usage_credential_non_regular');
+    if (name === 'auth.json') expectCredentialRefusal(f.userVol, 'usage_credential_non_regular');
     expect(run.mock.calls.every(([opts]) => opts.mounts?.[0]?.readOnly)).toBe(true);
     rmSync(file, { recursive: true });
     if (name === 'auth.json') writeFileSync(file, f.initial);
@@ -430,6 +431,29 @@ it('keeps using a newer in-task login while its source has not changed', async (
   expect(f.credential(f.taskVol) === newer).toBe(true);
   expect(f.removed).toEqual([]);
 });
+
+it.each(['linked', 'oversized'])(
+  'T994.58 treats the %s auth source marker as missing lineage',
+  async (kind) => {
+    const f = fixture();
+    const marker = join(f.dirs.get(f.taskVol)!, '.haive-source');
+    if (kind === 'linked') {
+      const target = join(f.root, 'original');
+      writeFileSync(target, readFileSync(marker));
+      rmSync(marker);
+      symlinkSync(target, marker);
+    } else writeFileSync(marker, 'x'.repeat(33));
+    await expect(f.adopt()).rejects.toMatchObject({ code: 'grok_login_required' });
+    expect(f.removed).toEqual([]);
+    expect(logs.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskVol: f.taskVol,
+        reason: kind === 'linked' ? 'marker_non_regular' : 'marker_size_limit',
+      }),
+      expect.any(String),
+    );
+  },
+);
 
 it.each(['unlabeled', 'unknown-version', 'missing-marker'])(
   'retains and refuses an unverifiable %s copy after rotation',

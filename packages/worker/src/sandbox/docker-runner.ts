@@ -248,12 +248,14 @@ export interface DockerRemoveResult {
 }
 
 export interface DockerVolumeOpResult {
+  exitCode?: number | null;
   ok: boolean;
   stderr: string;
   error?: string;
 }
 
 export interface DockerContainerCleanupResult {
+  exitCode?: number | null;
   ok: boolean;
   removed: string[];
   stderr: string;
@@ -782,7 +784,12 @@ export const defaultDockerRunner: DockerRunner = {
     const result = await spawnAndCollect('docker', ['volume', 'create', ...args, name], {
       timeoutMs: 15_000,
     });
-    return { ok: result.exitCode === 0, stderr: result.stderr, error: result.error };
+    return {
+      ok: result.exitCode === 0,
+      exitCode: result.exitCode,
+      stderr: result.stderr,
+      error: result.error,
+    };
   },
 
   async volumeLabel(name, key, kind = 'auth') {
@@ -843,7 +850,12 @@ export const defaultDockerRunner: DockerRunner = {
     const result = await spawnAndCollect('docker', ['volume', 'rm', '--force', name], {
       timeoutMs: 30_000,
     });
-    return { ok: result.exitCode === 0, stderr: result.stderr, error: result.error };
+    return {
+      ok: result.exitCode === 0,
+      exitCode: result.exitCode,
+      stderr: result.stderr,
+      error: result.error,
+    };
   },
 
   async volumeHasContainers(name) {
@@ -879,12 +891,13 @@ export const defaultDockerRunner: DockerRunner = {
       return {
         ok: false,
         removed: [],
+        exitCode: listed.exitCode,
         stderr: listed.stderr,
         error: listed.error,
       };
     }
     const ids = listed.stdout.split(/\s+/).filter((id) => id.length > 0);
-    if (ids.length === 0) return { ok: true, removed: [], stderr: '' };
+    if (ids.length === 0) return { ok: true, removed: [], exitCode: 0, stderr: '' };
     // No `-f`. The status filter selects stopped containers, but listing and removing are
     // two calls: a `created` helper can reach `running` in between, and `-f` would then kill
     // exactly the in-flight work the filter exists to spare. Plain `rm` refuses a running
@@ -898,6 +911,7 @@ export const defaultDockerRunner: DockerRunner = {
     return {
       ok: removed.exitCode === 0,
       removed: removed.exitCode === 0 ? ids : [],
+      exitCode: removed.exitCode,
       stderr: removed.stderr,
       error: removed.error,
     };

@@ -297,7 +297,13 @@ describe('sync-back temporary files', () => {
       writeFileSync(join(root, 'bin/chown'), `#!/bin/sh\nexit ${exit}\n`, { mode: 0o755 });
       const result = spawnSync(
         'sh',
-        ['-c', script!.replaceAll('/src/', `${root}/src/`).replaceAll('/dst/', `${root}/dst/`)],
+        [
+          '-c',
+          script!
+            .replaceAll("'/dst'", "'" + root + "/dst'")
+            .replaceAll('/src/', `${root}/src/`)
+            .replaceAll('/dst/', `${root}/dst/`),
+        ],
         {
           env: { PATH: `${root}/bin:${dirname(process.execPath)}:/usr/bin:/bin` },
           encoding: 'utf8',
@@ -309,7 +315,7 @@ describe('sync-back temporary files', () => {
       );
       if (exit === 0)
         expect(readFileSync(join(root, 'dst/auth.json'), 'utf8') === token).toBe(true);
-      else expect(readdirSync(join(root, 'dst'))).toEqual([]);
+      else expect(readdirSync(join(root, 'dst'))).toEqual(['.auth-mirror.lock']);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

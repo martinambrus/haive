@@ -1,3 +1,4 @@
+import { VOLUME_TEXT_READER, MCP_MARKER_READER } from './volume-file-reader.js';
 import { SECRET_LIKE_ENV_NAME } from '@haive/shared';
 import {
   buildMcpAddArgv,
@@ -43,7 +44,10 @@ export function codexMcpPrelude(
   const preparationMs = limits.preparationMs ?? CODEX_MCP_PREPARATION_MS;
   const commandTimeoutMs = limits.commandTimeoutMs ?? CODEX_MCP_COMMAND_TIMEOUT_MS;
   const script = `
-const { readFileSync, existsSync, appendFileSync } = require('node:fs');
+const fs = require('node:fs');
+const { readFileSync, appendFileSync } = fs;
+${VOLUME_TEXT_READER}
+${MCP_MARKER_READER}
 const { spawnSync } = require('node:child_process');
 const env = { ...process.env, CODEX_HOME: ${JSON.stringify(home)} };
 const secretName = ${SECRET_LIKE_ENV_NAME.toString()};
@@ -71,8 +75,13 @@ function cli(args, name, requiredCause, optional = false) {
   }
   return result.stdout;
 }
+// A parser exception can quote a credential from the inventory or native stdout.
+function parseInventory(text) {
+  try { return JSON.parse(text); }
+  catch { throw new Error('Invalid Codex MCP inventory'); }
+}
 try {
-  const inventory = JSON.parse(readFileSync(${JSON.stringify(CODEX_MCP_INVENTORY_PATH)}, 'utf8'));
+  const inventory = parseInventory(readFileSync(${JSON.stringify(CODEX_MCP_INVENTORY_PATH)}, 'utf8'));
   for (const server of inventory) {
     // Only the leading \`--env K=V\` options are Codex's; arguments after the name belong to the server.
     for (let i = 2; server.argv[i] === '--env' && typeof server.argv[i + 1] === 'string'; i += 2) {
@@ -85,9 +94,9 @@ try {
   const reserved = new Set(${JSON.stringify(managedMcpServerNames())});
   const managed = new Set(reserved);
   const marker = ${JSON.stringify(home + '/.haive-mcp-managed')};
-  if (existsSync(marker)) for (const name of readFileSync(marker, 'utf8').split('\\n').filter(Boolean)) managed.add(name);
+  for (const name of readManagedMarker(marker).split('\\n').filter(Boolean)) managed.add(name);
   if (${JSON.stringify(admitted)}) {
-    const inherited = JSON.parse(cli(['mcp', 'list', '--json'], '<inventory>'));
+    const inherited = parseInventory(cli(['mcp', 'list', '--json'], '<inventory>'));
     if (!Array.isArray(inherited)) throw new Error('Invalid Codex MCP inventory');
     for (const server of inherited) {
       if (typeof server.name !== 'string') throw new Error('Invalid Codex MCP name');

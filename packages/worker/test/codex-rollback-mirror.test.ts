@@ -76,5 +76,8 @@ describe('release rollback mirror against a failing docker', () => {
       'auth volume listing failed',
     );
     warn.mockRestore();
+    expect((await real.volumeRemove('fixture')).exitCode).toBe(1);
+    expect((await real.volumeCreate('fixture')).exitCode).toBe(1);
+    expect((await real.removeStoppedContainersUsingVolume!('fixture')).exitCode).toBe(1);
   });
 });

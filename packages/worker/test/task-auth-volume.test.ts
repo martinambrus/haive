@@ -1,3 +1,5 @@
+import { MCP_MARKER_READ_LIMIT } from '../src/sandbox/volume-file-reader.js';
+import { volumeReaderFiles } from './support/volume-reader.js';
 import { CODEX_AUTH_MAX_BYTES } from '../src/sandbox/codex-credentials.js';
 import { withholdsLogin } from '../src/sandbox/login-destinations.js';
 import { withGeminiSettingsLock } from '../src/sandbox/gemini-settings.js';
@@ -8,7 +10,17 @@ import {
 } from '@haive/shared';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -392,9 +404,12 @@ describe('ensureTaskAuthVolumes', () => {
     vi.useFakeTimers();
     try {
       const pending = ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-half', runner);
-      const settled = expect(pending).rejects.toThrow(/Failed to remove stale task auth volume/);
-      await vi.advanceTimersByTimeAsync(120_000);
-      await settled;
+      await Promise.all([
+        expect(pending).rejects.toThrow(
+          /Failed to remove stale task auth volume .*: volume is in use/,
+        ),
+        vi.advanceTimersByTimeAsync(120_000),
+      ]);
     } finally {
       vi.useRealTimers();
     }
@@ -595,11 +610,39 @@ describe('ensureTaskAuthVolumes', () => {
     ]);
   });
 
+  it('T994.60 omits stderr from population failures and source replacement warnings', async () => {
+    const stderr = randomBytes(16).toString('hex');
+    const login = ctx('abc', 'codex');
+    const runner = makeRunner({
+      runHandler: () => ({ exitCode: 17, stderr, stdout: '', durationMs: 1, timedOut: false }),
+    });
+    logged.warn.mockClear();
+    await expect(ensureTaskAuthVolumes(login, 'populate', runner)).rejects.toThrow(/copy failed/);
+    const stale = makeRunner({
+      preExistingVolumes: ['haive_cli_auth_abc_codex_0', 'haive_cli_auth_task_stale_codex_0'],
+      runHandler: (o) => ({
+        exitCode: o.cmd[2]?.includes('/x/.haive-ready') ? 2 : 0,
+        stderr,
+        stdout: '',
+        durationMs: 1,
+        timedOut: false,
+      }),
+    });
+    stale.volumeRemove = async () => ({ ok: false, exitCode: 19, stderr });
+    await ensureTaskAuthVolumes(login, 'stale', stale);
+    expect(JSON.stringify(logged.warn.mock.calls)).not.toContain(stderr);
+    for (const exitCode of [17, 19])
+      expect(logged.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ exitCode, reason: expect.any(String) }),
+        expect.any(String),
+      );
+  });
+
   it('throws when volumeCreate fails', async () => {
     const runner = makeRunner();
     runner.volumeCreate = async () => ({ ok: false, stderr: 'no space' });
     await expect(ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-666', runner)).rejects.toThrow(
-      /Failed to create task auth volume/,
+      /Failed to create task auth volume .*: no space/,
     );
   });
 
@@ -872,6 +915,23 @@ describe('cleanupTaskAuthVolumes', () => {
     expect(result.removed).toEqual([]);
     expect(runner.removeCalls).toEqual([]);
     expect(runner.stoppedContainerCleanupCalls).toEqual([]);
+  });
+
+  it('T994.60 logs cleanup exit codes without helper or daemon text', async () => {
+    const runner = makeRunner();
+    const stderr = randomBytes(16).toString('hex');
+    runner.removeStoppedContainersUsingVolume = async () => ({
+      ok: false,
+      exitCode: 17,
+      removed: [],
+      stderr,
+    });
+    runner.volumeRemove = async () => ({ ok: false, exitCode: 18, stderr });
+    logged.warn.mockClear();
+    await cleanupTaskAuthVolumes('task', runner, ['volume']);
+    expect(JSON.stringify(logged.warn.mock.calls)).not.toContain(stderr);
+    expect(logged.warn.mock.calls.map(([fields]) => fields.exitCode)).toEqual([17, 18]);
+    expect(logged.warn.mock.calls.every(([fields]) => !!fields.reason)).toBe(true);
   });
 
   it('reports failures without throwing', async () => {
@@ -1250,14 +1310,15 @@ describe('mergeCliMcpIntoTaskVolume', () => {
 
     expect(script).toContain("mcp remove 'git'");
     expect(script).toContain('done <');
-    expect(script).toContain(`printf '%s\\n' 'haive-rag' > '/home/node/.grok/.haive-mcp-managed'`);
+    expect(script).toContain(`printf '%s\\n' 'haive-rag' > "$next_marker"`);
+    expect(script).toContain(`mv -fT -- "$next_marker" '/home/node/.grok/.haive-mcp-managed'`);
   });
 
-  it('truncates the marker when the surface drops to no servers', async () => {
+  it('publishes an empty marker when the surface drops to no servers', async () => {
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
     await mergeCliMcpIntoTaskVolume('taskmcp-0000', 'grok', 'img:tag', [], runner);
     const script = runner.runCalls[0]!.cmd[2]!;
-    expect(script).toContain(`: > '/home/node/.grok/.haive-mcp-managed'`);
+    expect(script).toContain(`: > "$next_marker"`);
     expect(script).not.toContain('mcp add');
   });
 
@@ -1416,10 +1477,15 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
       preExistingVolumes: [taskVol],
       runHandler: (call) => {
         const done = spawnSync(
-          'sh',
+          '/bin/sh',
           ['-c', call.cmd[2]!.replaceAll('/home/node', join(root, 'home'))],
           {
-            env: { PATH: `${join(root, 'bin')}:/usr/bin:/bin`, STUB_DIR: root, STUB_FAIL: failing },
+            env: {
+              PATH: `${root}/bin:${root}/tools`,
+              TMPDIR: root,
+              STUB_DIR: root,
+              STUB_FAIL: failing,
+            },
             encoding: 'utf8',
           },
         );
@@ -1437,12 +1503,28 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
   let diagnostics: CliMcpMergeDiagnostics;
   const merge = (runner: DockerRunner): Promise<boolean> =>
     mergeCliMcpIntoTaskVolume(TASK, 'grok', 'img:tag', [RAG, CUSTOM], runner, diagnostics);
+  // The bound is injectable; the production value is pinned by 'caps the managed marker at 256 KiB'.
+  const SMALL_LIMIT = 64;
+  const mergeSmall = (runner: DockerRunner): Promise<boolean> =>
+    mergeCliMcpIntoTaskVolume(
+      TASK,
+      'grok',
+      'img:tag',
+      [RAG, CUSTOM],
+      runner,
+      diagnostics,
+      SMALL_LIMIT,
+    );
 
   beforeEach(() => {
     clearTaskAuthPreparationState(TASK);
     root = mkdtempSync(join(tmpdir(), 'haive-mcp-merge-'));
     mkdirSync(join(root, 'bin'));
     mkdirSync(join(root, 'home', '.grok'), { recursive: true });
+    // Grok can run on a base image without Node. Expose only the shell utilities it needs.
+    mkdirSync(join(root, 'tools'));
+    for (const tool of ['env', 'dd', 'head', 'wc', 'mktemp', 'mv', 'rm'])
+      symlinkSync('/usr/bin/' + tool, join(root, 'tools', tool));
     stub('runuser', ['shift 3', 'exec "$@"']);
     stub('chown', ['echo "$@" >> "$STUB_DIR/chown.log"']);
     stub('grok', [
@@ -1459,6 +1541,90 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
     diagnostics = { failedNames: [] };
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it.each([true, false])(
+    'T994.59 a failed marker rename preserves the last complete set (empty=%s)',
+    async (empty) => {
+      writeFileSync(marker(), 'previous\n');
+      stub('mv', ['exit 1']);
+      const runner = shellRunner();
+      expect(
+        await mergeCliMcpIntoTaskVolume(TASK, 'grok', 'img:tag', empty ? [] : [RAG], runner),
+      ).toBe(false);
+      expect(readFileSync(marker(), 'utf8')).toBe('previous\n');
+      expect(readdirSync(join(root, 'home', '.grok'))).toEqual(['.haive-mcp-managed']);
+    },
+  );
+
+  it('reconciles an existing Grok marker without Node on PATH', async () => {
+    writeFileSync(marker(), 'retired\n');
+    // GNU dd passes the probe, so the read keeps nofollow and nonblock and never falls back.
+    stub('head', ['echo "$@" >> "$STUB_DIR/head.log"', 'exec /usr/bin/head "$@"']);
+    expect(await merge(shellRunner())).toBe(true);
+    expect(existsSync(join(root, 'head.log'))).toBe(false);
+    expect(logged('grok.log')).toContain('mcp remove retired');
+    expect(logged('grok.log').filter((line) => line.startsWith('mcp add'))).toHaveLength(2);
+    expect(readFileSync(marker(), 'utf8')).toBe('haive-rag\nhaive-custom\n');
+  });
+
+  // Busybox dd accepts only skip_bytes, count_bytes, fullblock and direct as iflag values.
+  const busyboxDd = (): void =>
+    stub('dd', [
+      'for arg in "$@"; do',
+      '  case "$arg" in iflag=*nofollow*|iflag=*nonblock*|status=*) echo "dd: invalid iflag" >&2; exit 1;; esac',
+      'done',
+      'exec /usr/bin/dd "$@"',
+    ]);
+
+  it('reconciles an existing Grok marker with a busybox dd that has no nofollow flag', async () => {
+    writeFileSync(marker(), 'retired\n');
+    busyboxDd();
+    expect(await merge(shellRunner())).toBe(true);
+    expect(logged('grok.log')).toContain('mcp remove retired');
+    expect(readFileSync(marker(), 'utf8')).toBe('haive-rag\nhaive-custom\n');
+  });
+
+  it('ignores a Grok marker one byte over the limit on the busybox fallback', async () => {
+    writeFileSync(marker(), 'private\n'.padEnd(SMALL_LIMIT + 1, '\n'));
+    busyboxDd();
+    expect(await mergeSmall(shellRunner())).toBe(true);
+    expect(results[0]!.stderr).toContain('haive-mcp: marker_size_limit');
+    expect(logged('grok.log')).not.toContain('mcp remove private');
+  });
+
+  it('ignores a Grok marker one byte over the limit', async () => {
+    writeFileSync(marker(), 'private\n'.padEnd(SMALL_LIMIT + 1, '\n'));
+    expect(await mergeSmall(shellRunner())).toBe(true);
+    expect(results[0]!.stderr).toContain('haive-mcp: marker_size_limit');
+    expect(logged('grok.log')).not.toContain('mcp remove private');
+    expect(readFileSync(marker(), 'utf8')).toBe('haive-rag\nhaive-custom\n');
+  });
+
+  it('still reads a Grok marker exactly at the limit', async () => {
+    writeFileSync(marker(), 'retired\n'.padEnd(SMALL_LIMIT, '\n'));
+    expect(await mergeSmall(shellRunner())).toBe(true);
+    expect(logged('grok.log')).toContain('mcp remove retired');
+  });
+
+  it('moves a Grok marker directory aside intact and publishes the new marker', async () => {
+    mkdirSync(marker());
+    writeFileSync(join(marker(), 'keep'), 'private');
+    expect(await merge(shellRunner())).toBe(true);
+    expect(results[0]!.stderr).toContain('haive-mcp: marker_non_regular');
+    expect(readFileSync(marker(), 'utf8')).toBe('haive-rag\nhaive-custom\n');
+    const dir = join(root, 'home', '.grok');
+    const saved = readdirSync(dir).find((name) => name.endsWith('.directory'));
+    expect(readFileSync(join(dir, saved!, 'keep'), 'utf8')).toBe('private');
+  });
+
+  it('T994.58 ignores a linked Grok marker without removing its target names', async () => {
+    const target = join(root, 'external');
+    writeFileSync(target, 'private\n');
+    symlinkSync(target, marker());
+    expect(await merge(shellRunner())).toBe(true);
+    expect(logged('grok.log')).not.toContain('mcp remove private');
+    expect(readFileSync(target, 'utf8')).toBe('private\n');
+  });
 
   it.each([RAG, CUSTOM])(
     'answers false when the add of $name fails, and records the slot only once the retry lands',
@@ -1556,8 +1722,7 @@ describe('mergeGeminiMcpIntoSettings', () => {
       runHandler: ({ cmd }) => {
         const program = cmd[2]!.split("node -e '")[1]!.split("\n'")[0]!.replaceAll("'\\''", "'");
         const fs = {
-          existsSync: (path: string) => files.has(path),
-          readFileSync: (path: string) => files.get(path),
+          ...volumeReaderFiles(files),
           writeFileSync: (path: string, value: string) => {
             attempts.push(path.startsWith(marker) ? 'write marker' : 'write');
             files.set(path, value);
@@ -1612,6 +1777,87 @@ describe('mergeGeminiMcpIntoSettings', () => {
     const applied = await mergeGeminiMcpIntoSettings('taskgem-0000', incoming, runner, { clear });
     return { applied, files, attempts, stderr };
   }
+
+  it('caps the managed marker at 256 KiB', () => {
+    expect(MCP_MARKER_READ_LIMIT).toBe(256 * 1024);
+  });
+
+  it.each([
+    'settings link',
+    'settings directory',
+    'settings oversized',
+    'marker link',
+    'marker directory',
+    'marker oversized',
+  ])('T994.58 bounds and refuses a Gemini %s', async (kind) => {
+    const dir = mkdtempSync(join(tmpdir(), 'gemini-merge-'));
+    const target = join(dir, 'target');
+    const config = join(dir, 'settings.json');
+    const managed = join(dir, '.haive-mcp-managed');
+    const isMarker = kind.startsWith('marker');
+    const file = isMarker ? managed : config;
+    const original = '{"mcpServers":{"own":{}}}';
+    try {
+      if (isMarker) writeFileSync(config, original);
+      if (kind.endsWith('link')) {
+        writeFileSync(target, isMarker ? 'own' : '{}');
+        symlinkSync(target, file);
+      } else if (kind.endsWith('directory')) {
+        mkdirSync(file);
+        writeFileSync(join(file, 'keep'), 'private');
+      } else writeFileSync(file, isMarker ? 'own\n'.repeat(10) : '{}' + ' '.repeat(32));
+      const runner = makeRunner({
+        preExistingVolumes: [taskVol],
+        runHandler: ({ cmd }) => {
+          const script = cmd[2]!
+            .replaceAll('/vol', dir)
+            .replaceAll('$AS_NODE node', 'node')
+            .replaceAll('chown ', 'true ');
+          const result = spawnSync('sh', ['-c', script], { encoding: 'utf8', timeout: 2000 });
+          return {
+            exitCode: result.status,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            durationMs: 1,
+            timedOut: false,
+          };
+        },
+      });
+      logged.warn.mockClear();
+      const applied = await mergeGeminiMcpIntoSettings('taskgem-0000', servers, runner, {
+        maxBytes: 32,
+      });
+      expect(applied).toBe(isMarker);
+      if (isMarker) {
+        expect(JSON.parse(readFileSync(config, 'utf8')).mcpServers).toEqual({
+          own: {},
+          ...servers,
+        });
+        expect(readFileSync(managed, 'utf8')).toBe('haive-rag');
+        expect(logged.warn).toHaveBeenCalledWith(
+          expect.objectContaining({
+            taskVol,
+            reason: kind.endsWith('oversized') ? 'marker_size_limit' : 'marker_non_regular',
+          }),
+          expect.any(String),
+        );
+      } else {
+        expect(logged.warn).toHaveBeenCalledWith(
+          expect.objectContaining({
+            exitCode: kind.endsWith('oversized') ? 66 : 67,
+            kind: kind.endsWith('oversized')
+              ? 'oversized user settings'
+              : 'non-regular user settings',
+          }),
+          expect.any(String),
+        );
+      }
+      if (kind.endsWith('link')) expect(readFileSync(target, 'utf8')).toBe(isMarker ? 'own' : '{}');
+      expect(JSON.stringify(logged.warn.mock.calls)).not.toContain('private');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   const original = JSON.stringify({ mcpServers: { previous: {}, retired: {}, own: {} } });
   const seeded = () =>
@@ -1688,7 +1934,7 @@ describe('mergeGeminiMcpIntoSettings', () => {
       expect(applied).toBe(false);
       expect(files).toEqual(new Map([['/vol/settings.json', raw]]));
       expect(logged.warn).toHaveBeenCalledWith(
-        { taskId: 'taskgem-0000', exitCode: 65 },
+        { taskId: 'taskgem-0000', exitCode: 65, kind: 'malformed user settings' },
         expect.stringMatching(/malformed.*settings\.json/i),
       );
       expect(output.includes(value)).toBe(false);

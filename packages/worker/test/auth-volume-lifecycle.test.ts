@@ -442,6 +442,61 @@ it('boot keeps a busy copy and syncs it on the next pass', async () => {
   expect(await f.reap()).toBe(1);
   expect(f.events).toEqual(['copy', 'remove']);
 });
+it.each([undefined, 1500, 90_000])(
+  'T994.35 waits for the permanent login flock within the helper timeout (waitMs=%s)',
+  async (waitMs) => {
+    const f = fixture();
+    const calls = vi.spyOn(f.runner, 'run');
+    expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner, waitMs)).toEqual({
+      retainTaskCopy: false,
+    });
+    const [copy] = calls.mock.calls.find(([opts]) => opts.mounts?.length === 2)!;
+    const wait = Number(copy.cmd[2]!.match(/flock -x -w ([\d.]+) -E/)?.[1]) * 1000;
+    expect(wait).toBeGreaterThan(0);
+    expect(wait).toBeLessThan(copy.timeoutMs!);
+    if (waitMs !== 90_000) expect(wait).toBe(waitMs ?? 30_000);
+  },
+);
+
+it('T994.35 keeps a rotated copy while the permanent login flock is busy, then retries', async () => {
+  const f = fixture();
+  const login = f.dirs.get(f.userVol)!;
+  // A second open of the same inode must conflict throughout publication.
+  writeFileSync(
+    join(f.root, 'bin/mv'),
+    `#!/bin/sh
+flock -n "${login}/.auth-mirror.lock" true && exit 77
+exec /bin/mv "$@"
+`,
+    { mode: 0o755 },
+  );
+  const held = join(login, '.auth-mirror.lock');
+  const run = f.runner.run;
+  const busy = vi.spyOn(f.runner, 'run').mockImplementation(async (opts) => {
+    if (opts.mounts?.length !== 2) return run(opts);
+    return run({
+      ...opts,
+      cmd: ['sh', '-c', `exec 7>>"${held}" && flock -x 7 || exit 78\n${opts.cmd[2]}`],
+    });
+  });
+  const outcome = { retry: false, busy: false };
+  expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner, 0, outcome)).toBe(false);
+  expect(outcome).toEqual({ retry: true, busy: true });
+  expect(logs.warn).not.toHaveBeenCalled();
+  f.unchanged();
+  busy.mockRestore();
+  expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner)).toBe(true);
+});
+
+it('T994.35 retains a rotated copy when the permanent lock path is a link', async () => {
+  const f = fixture();
+  symlinkSync('auth.json', join(f.dirs.get(f.userVol)!, '.auth-mirror.lock'));
+  expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({
+    retainTaskCopy: true,
+  });
+  f.unchanged();
+});
+
 it('sweeps only old credential temps inside the copy helper', async () => {
   const f = fixture();
   const dir = f.dirs.get(f.userVol)!;
@@ -457,6 +512,7 @@ it('sweeps only old credential temps inside the copy helper', async () => {
   const run = vi.spyOn(f.runner, 'run');
   await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner);
   expect(readdirSync(dir).sort()).toEqual([
+    '.auth-mirror.lock',
     'auth.json',
     'auth.json.haive-tmp-new',
     'other.haive-tmp-old',
@@ -471,6 +527,20 @@ it('starts boot auth reaping after the task and CLI queues', () => {
   expect(source.slice(call - 10, call)).not.toContain('await');
 });
 
+it('T994.60 keeps sync-back helper stderr out of warnings', async () => {
+  const f = fixture();
+  const privateText = randomBytes(16).toString('hex');
+  writeFileSync(join(f.root, 'bin/chown'), '#!/bin/sh\necho ' + privateText + ' >&2\nexit 17\n', {
+    mode: 0o755,
+  });
+  expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner)).toBe(false);
+  f.unchanged();
+  expect(JSON.stringify(logs.warn.mock.calls)).not.toContain(privateText);
+  expect(logs.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ exitCode: 17, reason: expect.any(String) }),
+    expect.any(String),
+  );
+});
 it('a failed temp sweep logs and still carries the rotated credential', async () => {
   const f = fixture();
   writeFileSync(join(f.root, 'bin/find'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -747,6 +817,7 @@ it.each(
         f.taskVol,
         location === 'shared' ? '.haive-cred/auth.json' : 'auth.json',
         f.runner,
+        { provider: 'codex' },
       ),
     ).toBeNull();
     expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({

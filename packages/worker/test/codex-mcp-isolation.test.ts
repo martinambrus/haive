@@ -209,7 +209,7 @@ it.each([false, true])('reports a failed add and only stops required entries (%s
   expect(result.stderr).toContain('haive-custom');
   expect(result.stderr).toContain('mcp add');
   expect(result.stderr).toContain('7');
-  expect(result.stderr).toContain('add failed');
+  expect(result.stderr).toContain('add failed [redacted]');
   expect(result.stderr).not.toContain('PRIVATE_SENTINEL');
   if (required) expect(result.stderr).toContain('custom-tools-unwired');
 });

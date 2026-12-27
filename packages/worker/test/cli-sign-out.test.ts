@@ -12,6 +12,7 @@ vi.mock('@haive/database', async (original) => ({
   tryCliAuthLock: lock.acquire,
 }));
 import { CLI_SIGN_OUT_AUTH_WAIT_MS } from '@haive/shared/constants';
+import { log } from '../src/queues/cli-exec/_shared.js';
 import { handleSignOutJob } from '../src/queues/cli-exec-queue.js';
 import type { Database } from '@haive/database';
 import type {
@@ -249,10 +250,15 @@ describe('handleSignOutJob', () => {
     const volName = `haive_cli_auth_${'aaaabbbbccccee'.replace(/-/g, '').slice(0, 12)}_gemini_1`;
     const calls: DbCalls = { updateSet: null };
     const db = makeDb(makeProviderRow({ userId, isolateAuth: false }), calls);
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
     const runner = makeRunner({ existing: [volName], sweep: true, sweepFails: true });
     const result = await handleSignOutJob(db, { providerId: 'prov-default', userId }, runner);
     expect(result.ok).toBe(true);
     expect(result.removed).toEqual([volName]);
+    const output = JSON.stringify(warn.mock.calls);
+    warn.mockRestore();
+    expect(output).not.toContain('docker ps failed');
+    expect(output).toContain('exitCode');
   });
 
   it('isolated provider removes ONLY per-provider volume, not user-shared', async () => {
