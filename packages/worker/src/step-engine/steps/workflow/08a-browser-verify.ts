@@ -1425,13 +1425,11 @@ async function applyMcp(
         // the selected request must never fall back to the tester's citation.
         const selected = detected.appUrl && URL.parse(detected.appUrl);
         const requested = url && URL.parse(url);
-        const later =
-          selected && requested && selected.href.split('#')[0] !== requested.href.split('#')[0];
-        const original = measured
-          ? measured.observation
-          : selected && requested && selected.href === requested.href
-            ? detected.preparation
-            : undefined;
+        // A fragment never reaches the server, so it does not change the request.
+        const same =
+          selected && requested && selected.href.split('#')[0] === requested.href.split('#')[0];
+        const later = selected && requested && !same;
+        const original = measured ? measured.observation : same ? detected.preparation : undefined;
         // A later tester navigation has no preparation sample. Require a specific
         // project location and confirm every such citation on the task runner.
         // A named exception must agree as well.

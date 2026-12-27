@@ -1414,6 +1414,16 @@ describe('08a automatic repair for a measured environment failure', () => {
       citesException: false,
     });
   });
+  it('keeps the preparation sample when the reported page differs only by fragment', async () => {
+    m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });
+    await apply(eligible(), {
+      ...failed,
+      failures: [{ ...request, requested_page: url.replace('#start', '#other') }],
+    });
+    expect(m.replay).toHaveBeenCalledOnce();
+    expect(m.replay.mock.calls[0]?.[1]).toMatchObject({ identifier: 'a'.repeat(64) });
+  });
   it('accepts the unmodified read-only navigation fixture', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });

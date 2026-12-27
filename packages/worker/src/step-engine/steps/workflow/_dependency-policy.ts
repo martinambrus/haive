@@ -123,7 +123,15 @@ export function upstreamKind(
 /** A trace has no repository policy. A conventional Drupal root might contain
  * project code, while an installed package is noise even under an unknown root. */
 export function browserFrameKind(relative: string): 'installed' | 'ambiguous' | 'project' {
-  const file = relative.toLowerCase();
+  const exact = installedFrameKind(relative);
+  if (exact === 'installed') return 'installed';
+  // Linux paths are case-sensitive: src/Vendor/ is not vendor/, but not provably project code either.
+  const folded = installedFrameKind(relative.toLowerCase());
+  if (folded === 'installed') return 'ambiguous';
+  return exact === 'ambiguous' || folded === 'ambiguous' ? 'ambiguous' : 'project';
+}
+
+function installedFrameKind(file: string): 'installed' | 'ambiguous' | 'project' {
   if (
     /^(?:(?:web|docroot)\/)?libraries\//.test(file) ||
     /(?:^|\/)sites\/[^/]+\/libraries\//.test(file) ||

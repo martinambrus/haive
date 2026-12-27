@@ -130,6 +130,7 @@ describe('browser base reproduction', () => {
     ['INCONCLUSIVE', 'file:///repos/u/r/src/a.ts:3:1 via index.php:3', 'index.php:3'],
     ['CONFIRMS', 'file:///repos/u/r/src/a.ts:3:1 via index.php:3', '<root>/src/a.ts:3 index.php:3'],
     ['INCONCLUSIVE', 'application/libraries/Auth.php:40 via index.php:3', 'index.php:3'],
+    ['INCONCLUSIVE', 'src/Vendor/Adapter.php:9 via index.php:3', 'index.php:3'],
     ['CONFIRMS', 'src/libraries/x.php:4', '<root>/src/libraries/x.php:4'],
     ['IGNORED', 'http://web.ddev.site:8080/x via src/a.ts:3', 'src/a.ts:3'],
     ['IGNORED', 'https://db.php:8443/x via src/a.ts:3', 'src/a.ts:3'],
