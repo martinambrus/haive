@@ -52,7 +52,11 @@ import {
 import { Badge, Button, Card, Input } from '@/components/ui';
 import { CliPickerGrid } from '@/components/cli-picker-grid';
 import { ActionMenu } from '@/components/action-menu';
-import { DdevRebuildDialog, canRebuildDdev } from '@/components/ddev-rebuild-dialog';
+import {
+  DdevRebuildDialog,
+  canRebuildDdev,
+  type DdevRecovery,
+} from '@/components/ddev-rebuild-dialog';
 import { StepPortView } from '@/components/step-port-view';
 import { TaskHistoryBell, TaskHistoryPanel, useTaskHistory } from '@/components/task-history';
 import { activityEvents } from '@/lib/activity-events';
@@ -678,6 +682,8 @@ interface LinkedTask {
 }
 
 interface TaskDetailResponse {
+  pendingRestore?:
+    (DdevRecovery & { obligationId: string; canResolve: boolean; stepRowId: string | null }) | null;
   budget?: TaskBudget | null;
   warnings?: import('@/lib/derived-diagnostics').DerivedTaskWarning[];
   testChecks?: ReturnType<typeof import('@haive/shared/stats').summarizeTestChecks>;
@@ -824,6 +830,8 @@ export default function TaskDetailPage() {
   const [testChecks, setTestChecks] = useState<TaskDetailResponse['testChecks']>();
   const [loggedCallCount, setLoggedCallCount] = useState(0);
   const [runningCallCount, setRunningCallCount] = useState(0);
+  const [pendingRestore, setPendingRestore] = useState<TaskDetailResponse['pendingRestore']>();
+  const [resolveObligation, setResolveObligation] = useState<string | null>(null);
   const [rebuildDdevOpen, setRebuildDdevOpen] = useState(false);
   const [rebuildDdevNotice, setRebuildDdevNotice] = useState<string | null>(null);
   const currentTaskId = useRef(id);
@@ -989,6 +997,7 @@ export default function TaskDetailPage() {
       const data = await api.get<TaskDetailResponse>(`/tasks/${id}`);
       if (!current()) return;
       scope.applied = request;
+      setPendingRestore(data.pendingRestore);
       setDerivedWarnings(data.warnings);
       setTask((prev) => ({
         ...data.task,
@@ -1430,6 +1439,11 @@ export default function TaskDetailPage() {
   // visible time is tracked as "user active time"; everything else pauses.
   // A terminal task can leave a step parked in waiting_form (e.g. cancelled
   // mid-gate) — nothing waits on the user anymore, so don't count or post. A dead task likewise.
+  const recovery = task?.id === id && pendingRestore?.canResolve ? pendingRestore : undefined;
+  const openRecovery = useCallback(
+    () => setResolveObligation(recovery?.obligationId ?? null),
+    [recovery?.obligationId],
+  );
   const taskDead = task != null && isTaskDead(task);
   const taskEnded =
     task?.status === 'completed' || task?.status === 'failed' || task?.status === 'cancelled';
@@ -2247,6 +2261,12 @@ export default function TaskDetailPage() {
                   title:
                     'Stop the current step. Keeps the environment; the task stays open and restartable.',
                 },
+                recovery && {
+                  key: 'resolve-restore',
+                  label: 'Resolve database restore',
+                  icon: RefreshCw,
+                  onClick: openRecovery,
+                },
                 canRebuildDdev(steps) && {
                   key: 'rebuild-ddev',
                   label: 'Rebuild DDEV',
@@ -2273,6 +2293,30 @@ export default function TaskDetailPage() {
             {!titleStripVisible && <TaskHistoryBell history={history} />}
           </div>
         </div>
+        {pendingRestore && task.id === id && (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-amber-300">
+            <MarkdownView
+              body={
+                pendingRestore.rename
+                  ? 'Pre-rename database restore pending.'
+                  : 'Database restore pending.'
+              }
+            />
+            {pendingRestore.detachedVolume && (
+              <MarkdownView
+                body={`The pre-rename database is on Docker volume \`${pendingRestore.detachedVolume}\`.`}
+              />
+            )}
+            {pendingRestore.snapshot && (
+              <code className="break-all">{pendingRestore.snapshot}</code>
+            )}
+            {recovery && (
+              <Button size="sm" variant="secondary" onClick={openRecovery}>
+                Resolve database restore
+              </Button>
+            )}
+          </div>
+        )}
         {rebuildDdevNotice && (
           <div role="status" className="flex items-start gap-2">
             <MarkdownView body={rebuildDdevNotice} />
@@ -2518,6 +2562,7 @@ export default function TaskDetailPage() {
                     isPastStep={isPastStep}
                     taskId={task.id}
                     taskStatus={task.status}
+                    onResolveRestore={recovery?.stepRowId === step.id ? openRecovery : undefined}
                     taskDead={taskDead}
                     repositoryDeleted={taskRepositoryDeleted(task)}
                     pauseLocked={task.pauseLocked === true}
@@ -2766,12 +2811,23 @@ export default function TaskDetailPage() {
       )}
 
       <DdevRebuildDialog
-        taskId={rebuildDdevOpen ? id : null}
-        onClose={() => setRebuildDdevOpen(false)}
+        key={rebuildDdevOpen ? 'rebuild' : (resolveObligation ?? 'closed')}
+        taskId={
+          rebuildDdevOpen || (recovery && resolveObligation === recovery.obligationId) ? id : null
+        }
+        recovery={
+          !rebuildDdevOpen && resolveObligation === recovery?.obligationId ? recovery : undefined
+        }
+        onClose={() => {
+          setResolveObligation(null);
+          setRebuildDdevOpen(false);
+        }}
         onQueued={(notice, forTaskId) => {
           // The reply can arrive after the page moved to another task.
           if (forTaskId !== currentTaskId.current) return;
           setRebuildDdevOpen(false);
+          setResolveObligation(null);
+          void reload();
           setRebuildDdevNotice(notice);
         }}
       />
@@ -3099,6 +3155,7 @@ interface StepCardProps {
   taskId: string;
   taskStatus: TaskStatus;
   /** Dead (see isTaskDead): nothing runs on it, so the card offers no way to advance it. */
+  onResolveRestore?: () => void;
   taskDead: boolean;
   repositoryDeleted?: boolean;
   /** An administrator's pause the viewer cannot lift: no copy on the card may tell them to resume. */
@@ -3921,6 +3978,7 @@ function StepCardImpl({
   isPastStep,
   taskId,
   taskStatus,
+  onResolveRestore,
   taskDead,
   repositoryDeleted = false,
   pauseLocked,
@@ -4381,6 +4439,16 @@ function StepCardImpl({
                   title={RESUME_TITLE}
                 >
                   {actionBusy ? 'Resuming…' : resumeButtonLabel(step)}
+                </Button>
+              )}
+              {onResolveRestore && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={onResolveRestore}
+                  disabled={actionBusy}
+                >
+                  Resolve database restore
                 </Button>
               )}
               {(step.status === 'failed' || step.status === 'waiting_form') && step.canSkip && (

@@ -120,3 +120,108 @@ it('keeps a finished rebuild failure visible in the dialog', async () => {
   expect(screen.getByRole('alertdialog')).toBeTruthy();
   expect(screen.queryByText(/still pending/i)).toBeNull();
 });
+
+it.each([true, false])(
+  'confirms discard with status-specific next steps (failed %s)',
+  async (failed) => {
+    h.post.mockResolvedValue({ ok: true, outcome: 'discard_rename' });
+    const recovery = {
+      eventId: 'event',
+      snapshot: 'haive-pre-rename-task-backup',
+      rename: true,
+      failed,
+    };
+    const queued = vi.fn();
+    render(
+      <DdevRebuildDialog taskId="task" recovery={recovery} onClose={() => {}} onQueued={queued} />,
+    );
+    const checkbox = screen.getByRole('checkbox') as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    expect(screen.getByRole('alertdialog').textContent).toContain(recovery.snapshot);
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole('radio', { name: /discard rename/i }));
+    expect(screen.getByRole('alertdialog').textContent).not.toMatch(/removed at cleanup/i);
+    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm choice' }));
+    expect(h.post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm choice' }));
+    await waitFor(() => expect(queued).toHaveBeenCalledOnce());
+    expect(h.post).toHaveBeenCalledWith('/tasks/task/ddev/resolve-restore', {
+      eventId: 'event',
+      action: 'discard_rename',
+      confirm: true,
+    });
+    expect(queued.mock.calls[0]?.[0]).toMatch(/discard/i);
+    expect(queued.mock.calls[0]?.[0].includes('Retry or Skip the failed step')).toBe(failed);
+  },
+);
+it('offers only Restore for a plain obligation and never submits automatically', () => {
+  render(
+    <DdevRebuildDialog
+      taskId="task"
+      recovery={{ eventId: 'event', snapshot: 'saved', rename: false }}
+      onClose={() => {}}
+      onQueued={() => {}}
+    />,
+  );
+  expect(screen.queryByRole('radio', { name: /discard/i })).toBeNull();
+  expect(screen.getByRole('checkbox')).toBeTruthy();
+  expect(h.post).not.toHaveBeenCalled();
+});
+
+it('keeps the same form through a started receipt and displays the command failure', async () => {
+  const request = Promise.withResolvers<never>();
+  h.post.mockReturnValueOnce(request.promise);
+  const dialog = (eventId: string) => (
+    <DdevRebuildDialog
+      taskId={eventId === 'settled' ? null : eventId}
+      recovery={
+        eventId === 'settled'
+          ? undefined
+          : { eventId, obligationId: 'owed', snapshot: 'saved', rename: true }
+      }
+      onClose={() => {}}
+      onQueued={vi.fn()}
+    />
+  );
+  const { rerender } = render(dialog('owed'));
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm choice' }));
+  await waitFor(() => expect(h.post).toHaveBeenCalledOnce());
+  rerender(dialog('started'));
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+  rerender(dialog('settled'));
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+  rerender(dialog('failure'));
+  request.reject(new Error('The restore command failed.'));
+  expect(await screen.findByText('The restore command failed.')).toBeTruthy();
+});
+
+it('only offers confirmed discard on an ended task and explains cleanup', async () => {
+  const recovery = {
+    eventId: 'event',
+    rename: true,
+    snapshot: 'haive-pre-rename-task-backup',
+    discardOnly: true,
+  };
+  h.post.mockResolvedValueOnce({ ok: true, outcome: 'discard_rename' });
+  render(
+    <DdevRebuildDialog taskId="task" recovery={recovery} onClose={() => {}} onQueued={vi.fn()} />,
+  );
+  expect(screen.queryByRole('radio', { name: /^restore$/i })).toBeNull();
+  expect(screen.getByRole('alertdialog').textContent).toMatch(
+    /worktree.*backup.*removed at cleanup/i,
+  );
+  const checkbox = screen.getByRole('checkbox') as HTMLInputElement;
+  expect(checkbox.checked).toBe(false);
+  fireEvent.click(checkbox);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm choice' }));
+  await waitFor(() =>
+    expect(h.post).toHaveBeenCalledWith('/tasks/task/ddev/resolve-restore', {
+      eventId: 'event',
+      action: 'discard_rename',
+      confirm: true,
+    }),
+  );
+});

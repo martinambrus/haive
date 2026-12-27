@@ -788,7 +788,9 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       const retry = ddevReconcileStep.apply(ctx, {} as never);
       await expect(retry).rejects.toThrow(/restore is still owed.*\.ddev\/db_snapshots\/.*Retry/i);
       await expect(retry).rejects.toThrow(
-        /Retry restores only into an empty database.*Rebuild DDEV.*discard.*import a database/i,
+        snapshot
+          ? /Retry restores only into an empty database.*Rebuild DDEV.*Discard rename restore/
+          : /Retry restores only into an empty database.*Rebuild DDEV.*discard.*import a database/i,
       );
       if (snapshot) await expect(retry).rejects.toThrow(snapshot);
       expect(m.ensureDdevWithProgress).toHaveBeenCalledBefore(m.owedDatabaseRestore);
@@ -1355,6 +1357,18 @@ describe('07c-ddev-reconcile: the baseline a reconcile last applied', () => {
     const appliedRows = () => {
       rows = [{ output: NOOP_OUTPUT }, { output: { action: 'restart', appliedBaseline: B1 } }];
     };
+
+    it.each([true, false])(
+      'refuses a rename debt even without drift (config present %s)',
+      async (present) => {
+        appliedRows();
+        if (!present) await rm(path.join(workspace, '.ddev/config.yaml'));
+        m.owedDatabaseRestore.mockResolvedValueOnce('haive-pre-rename-task-1-backup');
+        await expect(ddevReconcileStep.shouldRun!(ctx)).rejects.toThrow(/restore/i);
+        m.owedDatabaseRestore.mockResolvedValueOnce('haive-pre-rename-task-1-backup');
+        await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(/restore/i);
+      },
+    );
 
     it('is false when .ddev/ is unchanged since the last applied baseline', async () => {
       appliedRows();

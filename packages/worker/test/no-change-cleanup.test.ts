@@ -90,8 +90,8 @@ describe('no-change cleanup with real Git', () => {
     state.setup = { mode: 'worktree', worktreePath: tree, branchName: 'task', baseBranch: 'main' };
     events = [];
     const query = {
-      tasks: { findFirst: async () => null },
-      taskEvents: { findMany: async () => [...events].reverse() },
+      tasks: { findFirst: async () => null, findMany: async () => [] },
+      taskEvents: { findFirst: async () => undefined, findMany: async () => [...events].reverse() },
     };
     const select = () => {
       const builder = {
@@ -119,6 +119,24 @@ describe('no-change cleanup with real Git', () => {
       db,
       throwIfCancelled: () => undefined,
     } as unknown as StepContext;
+  });
+  it('rechecks after staging and before the first unlink', async () => {
+    vi.spyOn(ctx.db.query.taskEvents, 'findFirst')
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ id: 'owed', payload: { snapshot: 'saved' } } as never);
+    await expect(run()).rejects.toThrow(/database restore is owed/);
+    const journal = events[0]!.payload as { id: string };
+    expect(readFileSync(join(root, '.haive/no-change-cleanup', journal.id, 'a'), 'utf8')).toBe(
+      'base\n',
+    );
+  });
+  it('keeps an ignored backup in the mounted worktree before staging', async () => {
+    vi.spyOn(ctx.db.query.taskEvents, 'findFirst').mockResolvedValue({
+      id: 'owed',
+      payload: { snapshot: 'haive-pre-rename-task-backup' },
+    } as never);
+    await expect(run()).rejects.toThrow(/database restore is owed/);
+    expect(existsSync(tree)).toBe(true);
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -275,9 +293,21 @@ describe('no-change cleanup with real Git', () => {
     const cancelledDb = {
       query: {
         ...db.query,
-        tasks: { findFirst: async () => ({ status: 'cancelled', runListSnapshot: [ID] }) },
+        tasks: {
+          findFirst: async () => ({ status: 'cancelled', runListSnapshot: [ID] }),
+          findMany: async () => [],
+        },
       },
     } as unknown as typeof db;
+    Object.assign(cancelledDb, { insert: () => ({ values: async () => {} }) });
+    vi.spyOn(cancelledDb.query.taskEvents, 'findFirst').mockResolvedValueOnce({
+      id: 'owed',
+      payload: { snapshot: 'saved' },
+    } as never);
+    await expect(discardNoChangeCleanupDirectories(cancelledDb, ctx.taskId)).rejects.toThrow(
+      /database restore is owed/,
+    );
+    expect(existsSync(staged)).toBe(true);
     await discardNoChangeCleanupDirectories(cancelledDb, ctx.taskId);
     await discardNoChangeCleanupDirectories(cancelledDb, ctx.taskId);
     expect(existsSync(staged)).toBe(false);

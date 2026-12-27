@@ -1,3 +1,4 @@
+import { assertWorktreeRestored, keptForSharer } from './worktree-restore.js';
 import { and, desc, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
@@ -17,6 +18,7 @@ export interface WorktreeRemovalResult {
 }
 
 export interface TaskWorktreeRemoval extends WorktreeRemovalResult {
+  message?: string;
   branch: string | null;
   /** True only when `git branch -d` succeeded — it refuses an unmerged branch, so a
    *  cancel that happened after a commit keeps the work recoverable. */
@@ -45,7 +47,7 @@ export async function removeTaskWorktree(
 ): Promise<TaskWorktreeRemoval> {
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
-    columns: { repositoryId: true, worktreePath: true, worktreeBranch: true },
+    columns: { status: true, repositoryId: true, worktreePath: true, worktreeBranch: true },
   });
 
   // Prefer the durable task-row record. A Retry that cascades over 01-worktree-setup
@@ -112,6 +114,13 @@ export async function removeTaskWorktree(
       'worktree kept: removing it could lose submodule commits',
     );
     return { removed: false, worktreePath, method: null, branch, branchDeleted: false };
+  }
+  const kept = await assertWorktreeRestored(db, taskId, splitWorktreePath(worktreePath), {
+    status: task?.status,
+  }).catch(keptForSharer);
+  if (kept) {
+    logger.warn({ taskId, worktreePath }, kept.message);
+    return { ...kept, worktreePath, method: null, branch };
   }
   const removal = await removeWorktreeDir(repoRoot, worktreePath);
 

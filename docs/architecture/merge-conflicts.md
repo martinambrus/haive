@@ -545,6 +545,18 @@ while clean. Ignored files are not counted. `run_app`'s
 Finish and Cancel still remove the worktree: Cancel is the discard action, and `run_app` has no step
 that could ask.
 
+A named DDEV restore protects the entire worktree, including ignored
+`.ddev/db_snapshots/` files. An unnamed restore can follow a failed listing. A speculative
+probe can refer to a legacy snapshot. For either, a bounded, anchored listing that finds
+no task backup allows cleanup. An unreadable directory keeps the tree.
+Workflow cleanup, PR finalization, orphan removal during setup and task worktree removal
+read the latest restore event immediately before removal. No-change cleanup checks before
+staging and before deleting the staged tree, including on Cancel. A refusal records
+`worktree.removal_refused` with the restore event ID, obligation ID and snapshot.
+Cancel retains the tree and writes `task.cancel_finished`. A later confirmed rename
+discard on an ended task queues the refused cleanup on the existing task queue.
+The sharing, dirty-tree and submodule checks still apply.
+
 ## Empty issue branches under partial DAG completion
 
 An opt-in `record-and-continue` DAG leaves an accepted issue with no host-created

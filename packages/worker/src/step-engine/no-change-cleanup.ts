@@ -1,3 +1,4 @@
+import { assertWorktreeRestored, keptForSharer } from '../repo/worktree-restore.js';
 import type { BigIntStats } from 'node:fs';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -37,10 +38,18 @@ export const sameIdentity = (info: EntryInfo<BigIntStats>, journal: Journal) =>
 
 /** Cancel is a discard action. Called only after the task's sandbox listing is empty;
  * failures keep cancellation unfinished so its ordinary redrive retries this removal. */
-export async function discardNoChangeCleanupDirectories(
-  db: Database,
-  taskId: string,
-): Promise<void> {
+/** Whether the task staged a no-change cleanup, so a cancel must check that directory before it
+ *  releases the worktree: the staged tree looks absent at the original path. */
+export async function hasNoChangeCleanupJournal(db: Database, taskId: string): Promise<boolean> {
+  const events = await db.query.taskEvents.findMany({
+    where: and(eq(schema.taskEvents.taskId, taskId), eq(schema.taskEvents.eventType, EVENT)),
+    columns: { id: true },
+    limit: 1,
+  });
+  return events.length > 0;
+}
+
+export async function discardNoChangeCleanupDirectories(db: Database, taskId: string) {
   const events = await db.query.taskEvents.findMany({
     where: and(eq(schema.taskEvents.taskId, taskId), eq(schema.taskEvents.eventType, EVENT)),
   });
@@ -61,6 +70,15 @@ export async function discardNoChangeCleanupDirectories(
     });
     if (current && !sameIdentity(current, saved))
       return refuse('the cleanup recovery directory changed');
+    if (current) {
+      const kept = await assertWorktreeRestored(
+        db,
+        taskId,
+        { anchor: split.anchor, rel: stageRel(saved), originalWorktreePath: saved.worktreePath },
+        { status: task.status },
+      ).catch(keptForSharer);
+      if (kept) return kept;
+    }
     await removeNoFollow(split.anchor, stageRel(saved), {
       recursive: true,
       repairPermissions: true,

@@ -275,6 +275,7 @@ export const RUNTIME_ENSURE_JOB_NAMES = {
   ENSURE: 'ensure-runtime',
   /** Explicit, user-confirmed removal followed by the ordinary runtime ensure. */
   REBUILD_DDEV: 'rebuild-ddev',
+  RESOLVE_RESTORE: 'resolve-restore',
   /** Point the task's headed-browser desktop at the DDEV project's Mailpit UI. Its own
    *  job name rather than a field on ENSURE because BullMQ coalesces by jobId:
    *  a second add for the same kind of ensure returns the
@@ -304,6 +305,8 @@ export interface RuntimeAccessPayload {
 export interface RuntimeEnsurePayload {
   taskId: string;
   userId: string;
+  /** RESOLVE_RESTORE only. Captured by the API from the owner's task and current step. */
+  restore?: import('../database-restore.js').RestoreChoice;
   /** ENSURE only. Older jobs may have a VNC waiter, so omission still requests a desktop. */
   needsDesktop?: boolean;
 }
@@ -337,6 +340,17 @@ export interface RuntimeEnsureResult {
    *  published ports. Empty/absent when direct access is disabled or no port is
    *  published. See `TaskAccessEndpoint`. */
   accessUrls?: TaskAccessEndpoint[];
+  restoreRefusal?: {
+    reason:
+      | DdevRebuildRefusal['reason']
+      | 'stale_restore'
+      | 'rebuild_required'
+      | 'database_omitted'
+      | 'restore_failed';
+    message: string;
+    retryable: boolean;
+  };
+  restoreOutcome?: 'restored' | 'discard_rename' | 'cleared';
   rebuildRefusal?: DdevRebuildRefusal;
   /** The boot threw, so unlike a wait whose outcome is unknown this is finished; `mode` is
    *  'none' then. */

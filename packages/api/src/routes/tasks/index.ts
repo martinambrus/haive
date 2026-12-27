@@ -1,4 +1,10 @@
 import {
+  isRenameBackup,
+  pendingDatabaseRestore,
+  discardOnly,
+  restoreTarget,
+} from '@haive/shared/database-restore';
+import {
   assertClaimRevivalPrepared,
   withClaimRevival,
   withClaimParkStates,
@@ -1280,7 +1286,12 @@ taskRoutes.get('/:id', async (c) => {
     id,
     task.ignoreSavedStepClis,
   );
-  const withSkip = await enrichStepsWithSkipFlag(db, flags, id, enriched);
+  const pending = await pendingDatabaseRestore(db, task.id);
+  const target = restoreTarget(
+    task,
+    stepRows.find((row) => row.stepId === task.currentStepId && row.round === task.currentRound),
+  );
+  const withSkip = await enrichStepsWithSkipFlag(db, flags, id, enriched, pending ?? null);
   const withStats = await enrichStepsWithCliStats(db, id, withSkip);
   const withActiveRole = await enrichStepsWithActiveRole(db, flags, id, withStats);
   const withAgentCounts = await enrichStepsWithAgentCounts(db, id, withActiveRole);
@@ -1452,6 +1463,18 @@ taskRoutes.get('/:id', async (c) => {
 
   return c.json({
     task: taskWithActive,
+    pendingRestore: pending
+      ? {
+          ...pending,
+          snapshot: pending.probeOnly ? null : pending.snapshot,
+          rename: isRenameBackup(task.id, pending.snapshot),
+          discardOnly: discardOnly(task.status),
+          failed: task.status === 'failed',
+          canResolve:
+            !!target && (!discardOnly(task.status) || isRenameBackup(task.id, pending.snapshot)),
+          stepRowId: target?.stepRowId ?? null,
+        }
+      : null,
     ...(warnings !== null ? { warnings } : {}),
     testChecks,
     dead: await loadTaskDead(db, task),

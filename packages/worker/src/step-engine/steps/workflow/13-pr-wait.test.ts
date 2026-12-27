@@ -451,7 +451,11 @@ describe('finalize: the worktree (real git)', () => {
       taskId: randomUUID(),
       taskStepId: randomUUID(),
       repoPath: parent,
-      db: createFakeDb({ ragQueryLog: schema.ragQueryLog }).db,
+      db: createFakeDb({
+        tasks: schema.tasks,
+        taskEvents: schema.taskEvents,
+        ragQueryLog: schema.ragQueryLog,
+      }).db,
       throwIfCancelled: vi.fn(),
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     } as unknown as StepContext;
@@ -489,6 +493,21 @@ describe('finalize: the worktree (real git)', () => {
         expect.objectContaining({ worktreePath: wt, uncommitted: 2 }),
         expect.any(String),
       );
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a clean worktree at PR finalization while a restore is pending', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const ctx = finalizeCtx(parent);
+      vi.spyOn(ctx.db.query.taskEvents, 'findFirst').mockResolvedValue({
+        id: 'owed',
+        payload: { snapshot: 'saved' },
+      } as never);
+      await expect(finalize(ctx, wt)).rejects.toThrow(/database restore is owed/);
+      expect(await exists(wt)).toBe(true);
     } finally {
       await rm(parent, { recursive: true, force: true });
     }

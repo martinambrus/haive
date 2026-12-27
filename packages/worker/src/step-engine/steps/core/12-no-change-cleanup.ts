@@ -1,3 +1,9 @@
+import {
+  assertWorktreeRestored,
+  keptForSharer,
+  WorktreeKeptForSharer,
+  WorktreeRestoreOwed,
+} from '../../../repo/worktree-restore.js';
 import { randomUUID } from 'node:crypto';
 import { relative, resolve } from 'node:path';
 import { and, desc, eq } from 'drizzle-orm';
@@ -45,17 +51,23 @@ const command = async (
  * no pool reads or writes may be made by fn while this transaction holds those rows. */
 async function ownedCleanup<T>(ctx: StepContext, fn: (tx: DbTx) => Promise<T>): Promise<T> {
   ctx.throwIfCancelled();
-  return ctx.db.transaction(async (tx) => {
-    await assertOwnsStep(tx, ctx.taskStepId);
-    const [task] = await tx
-      .select({ id: schema.tasks.id })
-      .from(schema.tasks)
-      .where(taskWriteTarget(ctx.taskId, ctx.epoch == null ? undefined : { epoch: ctx.epoch }))
-      .for('share');
-    if (!task) throw new StepSupersededError(ctx.taskStepId);
-    ctx.throwIfCancelled();
-    return fn(tx);
-  });
+  return ctx.db
+    .transaction(async (tx) => {
+      await assertOwnsStep(tx, ctx.taskStepId);
+      const [task] = await tx
+        .select({ id: schema.tasks.id })
+        .from(schema.tasks)
+        .where(taskWriteTarget(ctx.taskId, ctx.epoch == null ? undefined : { epoch: ctx.epoch }))
+        .for('share');
+      if (!task) throw new StepSupersededError(ctx.taskStepId);
+      ctx.throwIfCancelled();
+      return fn(tx);
+    })
+    .catch(async (err: unknown) => {
+      if (err instanceof WorktreeKeptForSharer) await err.refusal.record(ctx.db);
+      if (err instanceof WorktreeRestoreOwed) await err.record(ctx.db);
+      throw err;
+    });
 }
 
 async function record(ctx: StepContext, journal: Journal): Promise<void> {
@@ -305,7 +317,7 @@ async function checkTree(
 /** Explicit-composition only: the built-in workflow still finishes through step 12. */
 export const noChangeCleanupStep: StepDefinition<
   Setup,
-  { removed: true; branchDeleted: true; message: string }
+  { removed: true; branchDeleted: true; message: string } | ReturnType<typeof keptForSharer>
 > = {
   metadata: {
     id: '12-no-change-cleanup',
@@ -426,7 +438,7 @@ export const noChangeCleanupStep: StepDefinition<
         await record(ctx, journal);
       }
     }
-    await ownedCleanup(ctx, async (tx) => {
+    const keptBeforeMove = await ownedCleanup(ctx, async (tx) => {
       if (source && journal) {
         // The journal transaction can wait on locks. Check again after it, immediately
         // before the identity probe and move, rather than relying on the earlier read.
@@ -442,6 +454,7 @@ export const noChangeCleanupStep: StepDefinition<
           return refuse('the worktree directory changed before removal');
         // A fresh host UUID names the destination. Avoid noReplace's mkdir-then-rename
         // reservation, which a crash between syscalls could leave as an unowned dir.
+        await assertWorktreeRestored(tx, ctx.taskId, split, { inTransaction: true });
         await renameNoFollow(ctx.repoPath, split.rel, stageRel(journal), { createParents: true });
       }
       if (journal?.phase === 'staging' && (source || hasStaged)) {
@@ -479,10 +492,11 @@ export const noChangeCleanupStep: StepDefinition<
           payload: journal,
         });
       }
-    });
+    }).catch(keptForSharer);
+    if (keptBeforeMove) return keptBeforeMove;
     // Commit authorization before the first unlink. A crash/failed removal can then
     // resume a partial tree, while an unverified move must still pass the clean check.
-    await ownedCleanup(ctx, async () => {
+    const keptBeforeRemoval = await ownedCleanup(ctx, async (tx) => {
       ctx.throwIfCancelled();
       if (journal) {
         const current = await lstatNoFollow(ctx.repoPath, stageRel(journal), {
@@ -491,6 +505,16 @@ export const noChangeCleanupStep: StepDefinition<
         });
         if (current && !sameIdentity(current, journal))
           return refuse('the cleanup recovery directory changed');
+        await assertWorktreeRestored(
+          tx,
+          ctx.taskId,
+          {
+            anchor: ctx.repoPath,
+            rel: stageRel(journal),
+            originalWorktreePath: journal.worktreePath,
+          },
+          { inTransaction: true },
+        );
         await removeNoFollow(ctx.repoPath, stageRel(journal), {
           recursive: true,
           repairPermissions: true,
@@ -519,7 +543,8 @@ export const noChangeCleanupStep: StepDefinition<
         );
         if (result.code !== 0) return refuse('the branch or base changed before branch removal');
       }
-    });
+    }).catch(keptForSharer);
+    if (keptBeforeRemoval) return keptBeforeRemoval;
     return {
       removed: true,
       branchDeleted: true,

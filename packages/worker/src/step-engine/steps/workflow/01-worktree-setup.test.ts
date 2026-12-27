@@ -258,3 +258,30 @@ it.each([false, true])(
     }
   },
 );
+
+it('keeps an orphan directory while a named snapshot is owed', async () => {
+  const root = await setupRepo();
+  try {
+    const ctx = mkCtx(root);
+    const dir = path.join(root, '.haive/worktrees/feat/.ddev/db_snapshots');
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'saved'), 'backup');
+    Object.assign(ctx.db.query, {
+      taskEvents: { findFirst: async () => ({ id: 'owed', payload: { snapshot: 'saved' } }) },
+    });
+    Object.assign(ctx.db, { insert: () => ({ values: async () => {} }) });
+    await expect(
+      worktreeSetupStep.apply(ctx, {
+        detected: { hasGit: true, currentBranch: 'main', syncedBase: 'main' },
+        formValues: { branchName: 'feat' },
+        iteration: 0,
+        previousIterations: [],
+      } as never),
+    ).rejects.toThrow(/database restore is owed/);
+    await expect(
+      writeFile(path.join(dir, 'saved'), 'overwrite', { flag: 'wx' }),
+    ).rejects.toMatchObject({ code: 'EEXIST' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

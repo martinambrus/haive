@@ -36,6 +36,7 @@ const h = vi.hoisted(() => {
     cliStamp: undefined as string | undefined,
     /** The DDEV database is owed a restore and may hold later work. */
     unrestored: false,
+    detachedVolume: undefined as string | undefined,
     restoreOwed: undefined as string | null | undefined,
     /** What happens while a replacement is under way, before its removal. */
     meanwhile: null as null | (() => unknown),
@@ -155,7 +156,13 @@ vi.mock('../db.js', () => ({
         findFirst: async () =>
           h.state.restoreOwed === undefined
             ? undefined
-            : { payload: { restored: false, snapshot: h.state.restoreOwed } },
+            : {
+                payload: {
+                  restored: false,
+                  snapshot: h.state.restoreOwed,
+                  detachedVolume: h.state.detachedVolume,
+                },
+              },
       },
       taskSteps: {
         findFirst: async ({ where }: { where: SQL }) => {
@@ -235,6 +242,7 @@ vi.mock('../sandbox/app-runner.js', async (original) => ({
 vi.mock('../sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../sandbox/ddev-runner.js')>()),
   ddevHoldsUnrestoredWork: async () => h.state.unrestored,
+  explicitlyOmitsDatabase: async () => !!h.state.detachedVolume,
   retireDdevRunner: async (taskId: string, subpath: string, removalGuard: Guard) => {
     h.state.calls.push(['retireDdevRunner', taskId, subpath]);
     await h.state.meanwhile?.();
@@ -370,6 +378,7 @@ beforeEach(() => {
   h.state.ranSince = undefined;
   h.state.stepStamp = undefined;
   h.state.cliStamp = undefined;
+  h.state.detachedVolume = undefined;
   h.state.unrestored = false;
   h.state.restoreOwed = undefined;
   h.state.meanwhile = null;
@@ -832,6 +841,14 @@ describe('a database save still ahead', () => {
 
 // The worker dies after the old runner is gone: the redelivered job still has to bring it back.
 describe('a replacement a restart interrupted', () => {
+  it('finishes runtime access for a replacement whose old volume was detached', async () => {
+    ddevRunner(false);
+    h.state.owed.set(TASK, JSON.stringify(DDEV_PLAN));
+    h.state.restoreOwed = 'haive-pre-rename-' + TASK + '-saved';
+    h.state.detachedVolume = 'old-volume';
+    await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
+    expect(h.state.owed.has(TASK)).toBe(false);
+  });
   const owe = (plan: unknown) => h.state.owed.set(TASK, JSON.stringify(plan));
   /** Runs one job until the new runner fails to come up, as a restart cuts it off. */
   const interrupted = async () => {

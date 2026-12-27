@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   classify: vi.fn(),
   rebuild: vi.fn(),
+  resolve: vi.fn(),
   add: vi.fn(),
   close: vi.fn(),
   worker: vi.fn(),
@@ -50,6 +51,7 @@ vi.mock('../step-engine/steps/workflow/_app-runtime.js', () => ({
 vi.mock('../sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../sandbox/ddev-runner.js')>()),
   rebuildDdevRunner: h.rebuild,
+  resolveDdevRestore: h.resolve,
 }));
 vi.mock('../sandbox/app-runner.js', async (original) => ({
   ...(await original<typeof import('../sandbox/app-runner.js')>()),
@@ -75,6 +77,26 @@ beforeEach(() => {
   });
   h.add.mockResolvedValue({});
   h.close.mockResolvedValue(undefined);
+});
+it('dispatches owner recovery without enqueuing a rebuild or starting a runtime', async () => {
+  startRuntimeEnsureWorker();
+  const run = h.worker.mock.calls[0]![0] as (job: unknown) => Promise<unknown>;
+  const restore = { ...payload, action: 'restore', taskStatus: 'failed', eventId: 'event' };
+  h.resolve.mockResolvedValueOnce('restored');
+  await expect(
+    run({ name: 'resolve-restore', data: { ...payload, restore } }),
+  ).resolves.toMatchObject({ ok: true, restoreOutcome: 'restored' });
+  expect(h.resolve).toHaveBeenCalledWith(restore, 'user/repo', expect.any(Function));
+  await expect(
+    run({
+      name: 'resolve-restore',
+      data: { ...payload, restore: { ...restore, userId: 'other' } },
+    }),
+  ).resolves.toMatchObject({ ok: false, restoreRefusal: { reason: 'stale_restore' } });
+  expect(h.resolve).toHaveBeenCalledOnce();
+  expect(h.rebuild).not.toHaveBeenCalled();
+  expect(h.ensure).not.toHaveBeenCalled();
+  expect(h.add).not.toHaveBeenCalled();
 });
 it('dispatches the dedicated rebuild job and enqueues ordinary ensure without joining an older ensure', async () => {
   startRuntimeEnsureWorker();
@@ -332,4 +354,92 @@ describe('the ensure job reports runtime progress on the job', () => {
     await expect(runEnsure(updateProgress)).resolves.toMatchObject({ ok: false });
     expect(updateProgress).toHaveBeenCalled();
   });
+});
+
+it('reports a failed restore command without exposing runner output', async () => {
+  const { DdevSnapshotRestoreError } = await import('../sandbox/ddev-runner.js');
+  startRuntimeEnsureWorker();
+  const run = h.worker.mock.calls[0]![0];
+  const restore = { ...payload, action: 'restore', eventId: 'event' };
+  h.resolve.mockRejectedValueOnce(new DdevSnapshotRestoreError('private output'));
+  const result = await run({ name: 'resolve-restore', data: { ...payload, restore } });
+  expect(result.restoreRefusal).toMatchObject({
+    reason: 'restore_failed',
+    message: expect.stringMatching(/restore command failed/i),
+  });
+  expect(result.restoreRefusal.message).not.toContain('private output');
+});
+
+it('discards an ended rename without a workspace or runtime lookup', async () => {
+  startRuntimeEnsureWorker();
+  const run = h.worker.mock.calls[0]![0];
+  const restore = {
+    ...payload,
+    action: 'discard_rename',
+    taskStatus: 'cancelled',
+    eventId: 'event',
+  };
+  h.resolve.mockResolvedValueOnce('discard_rename');
+  await expect(
+    run({ name: 'resolve-restore', data: { ...payload, restore } }),
+  ).resolves.toMatchObject({
+    ok: true,
+    restoreOutcome: 'discard_rename',
+  });
+  expect(h.classify).not.toHaveBeenCalled();
+  expect(h.resolve).toHaveBeenCalledWith(restore, null, expect.any(Function));
+});
+
+it('returns a retryable refusal when discard meets an executing restore', async () => {
+  const { DdevRestoreRefused } = await import('../sandbox/ddev-runner.js');
+  startRuntimeEnsureWorker();
+  const run = h.worker.mock.calls[0]![0];
+  const restore = { ...payload, action: 'discard_rename', taskStatus: 'failed', eventId: 'event' };
+  h.resolve.mockRejectedValueOnce(new DdevRestoreRefused('busy', 'Restore running'));
+  await expect(
+    run({ name: 'resolve-restore', data: { ...payload, restore } }),
+  ).resolves.toMatchObject({
+    ok: false,
+    restoreRefusal: { reason: 'busy', retryable: true },
+  });
+});
+
+it.each(['cancelled', 'completed', 'failed'])(
+  'discards without observing the runner on an error checkout (%s)',
+  async (taskStatus) => {
+    h.repoStatus.value = 'error';
+    const restore = { ...payload, action: 'discard_rename', taskStatus, eventId: 'event' };
+    h.resolve.mockImplementationOnce(async (_choice, _subpath, check) => {
+      await check();
+      return 'discard_rename';
+    });
+    await expect(
+      runner()({ name: 'resolve-restore', data: { ...payload, restore } }),
+    ).resolves.toMatchObject({ ok: true, restoreOutcome: 'discard_rename' });
+    expect(h.resolve).toHaveBeenCalledExactlyOnceWith(restore, null, expect.any(Function));
+    expect(h.classify).not.toHaveBeenCalled();
+  },
+);
+
+it('still requires checkout admission for Restore and observes a ready checkout for Discard', async () => {
+  const run = runner();
+  const resolve = (action: string) =>
+    run({
+      name: 'resolve-restore',
+      data: { ...payload, restore: { ...payload, taskStatus: 'failed', eventId: 'event', action } },
+    });
+  h.repoStatus.value = 'error';
+  await expect(resolve('restore')).resolves.toMatchObject({
+    ok: false,
+    restoreRefusal: { reason: 'checkout-unavailable', retryable: true },
+  });
+  expect(h.resolve).not.toHaveBeenCalled();
+  h.repoStatus.value = 'ready';
+  h.resolve.mockResolvedValueOnce('discard_rename');
+  await expect(resolve('discard_rename')).resolves.toMatchObject({ ok: true });
+  expect(h.resolve).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ action: 'discard_rename' }),
+    'user/repo',
+    expect.any(Function),
+  );
 });

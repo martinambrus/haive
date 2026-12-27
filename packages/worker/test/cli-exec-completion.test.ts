@@ -1128,29 +1128,35 @@ describe('runner replacement before CLI execution', () => {
     },
   );
 
-  it('shows the omitted but running database refusal at CLI admission', async () => {
-    const { db, writes } = fakeDb({ owed: 'saved' });
-    const entered = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
-    stubs.restore.mockImplementationOnce(async () => {
-      entered.resolve();
-      await finish.promise;
-      return 'database-omitted-running';
-    });
-    const pickup = handleCliExecJob(db, base);
-    await entered.promise;
-    const run = vi.fn(async () => {});
-    const waiting = runners.whileTaskRunnersBusy(base.taskId, run);
-    finish.resolve();
-    await Promise.all([pickup, expect(waiting).rejects.toBeInstanceOf(runners.RunnerWaitError)]);
-    expect(run).not.toHaveBeenCalled();
-    expect(stubs.executeByKind).not.toHaveBeenCalled();
-    const reason = runWrites(writes).at(-1)!.set.errorMessage;
-    expect(reason).toMatch(/omits db.*still running/i);
-    expect(stubs.resumeStepIfLinked).toHaveBeenCalledWith(base, false, reason);
-  });
+  it.each(['saved', `haive-pre-rename-${base.taskId}-saved`])(
+    'shows the omitted but running database refusal at CLI admission for %s',
+    async (owed) => {
+      const { db, writes } = fakeDb({ owed });
+      const entered = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      stubs.restore.mockImplementationOnce(async () => {
+        entered.resolve();
+        await finish.promise;
+        return 'database-omitted-running';
+      });
+      const pickup = handleCliExecJob(db, base);
+      await entered.promise;
+      const run = vi.fn(async () => {});
+      const waiting = runners.whileTaskRunnersBusy(base.taskId, run);
+      finish.resolve();
+      await Promise.all([pickup, expect(waiting).rejects.toBeInstanceOf(runners.RunnerWaitError)]);
+      expect(run).not.toHaveBeenCalled();
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+      const reason = runWrites(writes).at(-1)!.set.errorMessage;
+      expect(reason).toMatch(/omits db.*still running/i);
+      expect(reason).not.toMatch(/Choose Restore/i);
+      expect(String(reason).includes('Discard rename restore')).toBe(owed !== 'saved');
+      expect(stubs.resumeStepIfLinked).toHaveBeenCalledWith(base, false, reason);
+    },
+  );
 
   it.each([
+    ['rename backup', `haive-pre-rename-${base.taskId}-saved`],
     ['surviving partial database', 'snapshot'],
     ['step restarted a runner with an unnamed obligation', null],
     ['restore fails again after restart', 'broken'],
@@ -1171,7 +1177,9 @@ describe('runner replacement before CLI execution', () => {
           exitCode: -1,
           endedAt: expect.any(Date),
           errorMessage: expect.stringMatching(
-            /^The task's runtime was being replaced .*Rebuild DDEV.*import a database/i,
+            owed?.startsWith('haive-pre-rename-')
+              ? /Choose Restore.*Rebuild DDEV.*Discard rename restore/
+              : /^The task's runtime was being replaced .*Choose Restore.*Rebuild DDEV.*import a database/i,
           ),
         },
       },
@@ -1671,3 +1679,16 @@ it('T994a D5 restores the login wait when a Codex pickup passes but launch loses
     check.mockRestore();
   }
 });
+
+it.each(['completed', 'cancelled'] as const)(
+  'limits restore guidance on a %s task',
+  async (status) => {
+    const { restoreOptions } = await import('../src/sandbox/ddev-restore-guidance.js');
+    const rename = restoreOptions('task', 'haive-pre-rename-task-original', status);
+    expect(rename).toContain('Discard rename restore');
+    expect(rename).not.toMatch(/Choose Restore|Rebuild DDEV|import a database/);
+    expect(restoreOptions('task', 'plain', status)).not.toMatch(
+      /Choose Restore|Rebuild DDEV|import a database|Discard rename/,
+    );
+  },
+);

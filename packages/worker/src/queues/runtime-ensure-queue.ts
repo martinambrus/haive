@@ -1,3 +1,5 @@
+import { RestoreChanged } from '../repo/database-restore.js';
+import { discardOnly } from '@haive/shared/database-restore';
 import { CheckoutUnavailableError, requireCheckoutAccess } from '@haive/shared/checkout-access';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { randomUUID } from 'node:crypto';
@@ -35,6 +37,9 @@ import {
   startBrowserDesktop as startDdevBrowserDesktop,
   ddevAccessUrls,
   rebuildDdevRunner,
+  resolveDdevRestore,
+  DdevRestoreRefused,
+  DdevSnapshotRestoreError,
   DdevRebuildRefusedError,
   ddevMailpitUrls,
   runnerExec,
@@ -44,7 +49,7 @@ import {
   appRunnerAccessUrls,
   appRunnerExec,
 } from '../sandbox/app-runner.js';
-import { RunnerProbeError } from '../sandbox/runner-probe.js';
+import { RunnerProbeError, RunnerCollisionError } from '../sandbox/runner-probe.js';
 import { shellQuote } from '../sandbox/shell-quote.js';
 
 // Access panels and rebuilds only need the app. For VNC the api enqueues a job
@@ -332,6 +337,83 @@ export async function rebuildDdevForTask(
 // at most three ensures waiting here, even when both panels ask for a boot.
 const RUNTIME_ENSURE_CONCURRENCY = 3;
 
+async function resolveForTask(
+  payload: RuntimeEnsurePayload,
+  repositoryId: string | null | undefined,
+): Promise<RuntimeEnsureResult> {
+  const choice = payload.restore;
+  if (
+    !choice ||
+    choice.taskId !== payload.taskId ||
+    choice.userId !== payload.userId ||
+    !['restore', 'discard_rename'].includes(choice.action)
+  )
+    throw new RestoreChanged();
+  // Only the optional observation needs a checkout for Discard. Never
+  // classify a workspace outside the barrier or bypass it for Restore.
+  const discard = choice.action === 'discard_rename';
+  const unverified = () => resolveDdevRestore(choice, null, async () => {});
+  const resolve = async () => {
+    if (discard && discardOnly(choice.taskStatus)) return unverified();
+    try {
+      return await withInteractiveCheckout(getDb(), repositoryId, async (check) => {
+        const ctx = discardOnly(choice.taskStatus) ? null : await runtimeContext(choice.taskId);
+        const workspace = ctx ? await classifyRuntime(ctx) : null;
+        const subpath = workspace?.mode === 'ddev' ? workspace.repoSubpath : null;
+        if (!discard && !subpath) return null;
+        return resolveDdevRestore(choice, subpath, check);
+      });
+    } catch (error) {
+      if (discard && error instanceof CheckoutUnavailableError) return unverified();
+      throw error;
+    }
+  };
+  const restoreOutcome = await resolve();
+  if (!restoreOutcome)
+    return {
+      ok: false,
+      mode: 'none',
+      url: null,
+      restoreRefusal: {
+        reason: 'no-ddev',
+        message: 'No DDEV workspace. Repair the project configuration first.',
+        retryable: true,
+      },
+    };
+  return { ok: true, mode: 'ddev', url: null, restoreOutcome };
+}
+
+function restoreFailure(error: unknown): RuntimeEnsureResult {
+  const refusal = (
+    reason: NonNullable<RuntimeEnsureResult['restoreRefusal']>['reason'],
+    message: string,
+    retryable = true,
+  ): RuntimeEnsureResult => ({
+    ok: false,
+    mode: 'ddev',
+    url: null,
+    restoreRefusal: { reason, message, retryable },
+  });
+  if (error instanceof RestoreChanged) return refusal(error.code, error.message, false);
+  if (error instanceof CheckoutUnavailableError)
+    return refusal('checkout-unavailable', error.message);
+  if (error instanceof DdevRestoreRefused)
+    return refusal(error.reason, error.message, error.reason !== 'foreign-runner');
+  if (error instanceof DdevSnapshotRestoreError)
+    return refusal(
+      'restore_failed',
+      'The DDEV snapshot restore command failed. The backup was kept. Check the DDEV logs and retry recovery.',
+    );
+  if (error instanceof RunnerProbeError) return refusal('probe-unknown', error.message);
+  if (error instanceof RunnerCollisionError)
+    return refusal('foreign-runner', 'The runner belongs to another task.', false);
+  log.warn({ err: error }, 'DDEV recovery failed');
+  return refusal(
+    'restore_failed',
+    'Could not finish database recovery. Check DDEV and refresh the task before retrying.',
+  );
+}
+
 export function startRuntimeEnsureWorker(
   concurrency = RUNTIME_ENSURE_CONCURRENCY,
 ): Worker<RuntimeEnsurePayload, RuntimeEnsureResult> {
@@ -342,6 +424,8 @@ export function startRuntimeEnsureWorker(
         where: eq(schema.tasks.id, job.data.taskId),
         columns: { repositoryId: true },
       });
+      if (job.name === RUNTIME_ENSURE_JOB_NAMES.RESOLVE_RESTORE)
+        return resolveForTask(job.data, task?.repositoryId).catch(restoreFailure);
       return withInteractiveCheckout(getDb(), task?.repositoryId, async (check) => {
         await check();
         if (job.name === RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV) {

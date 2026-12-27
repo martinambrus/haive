@@ -1,4 +1,6 @@
 import { cleanupAbsentRunner, removeRuntimeRunner } from './runtime-runner-removal.js';
+import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
+import { isRenameBackup, type RestoreChoice } from '@haive/shared/database-restore';
 import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -92,15 +94,21 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { getDb } from '../db.js';
 import {
+  type RestoreCursor,
+  RestoreChanged,
+  readRestoreChoice,
+  discardRenameRestore,
   owedDatabaseRestore,
   oweDatabaseRestore,
   pendingDatabaseRestore,
   startDatabaseRestore,
   recordDatabaseProbeMiss,
+  recordDatabaseRestoreFailure,
+  recordDetachedVolume,
   settleDatabaseRestore,
 } from '../repo/database-restore.js';
 import { buildMountArgs, type DockerVolumeMount } from './docker-runner.js';
-import { DDEV_RESTORE_RETRY } from './ddev-restore-guidance.js';
+import { omittedRestoreOptions, restoreRetry } from './ddev-restore-guidance.js';
 import { runnerSubpathVerdict } from './app-runner.js';
 import {
   RUNNER_MOUNTS_LABEL,
@@ -2374,6 +2382,10 @@ export async function ddevSafeRename(
     };
   }
   const renameTables = hadSnapshot ? await countDdevTablesUnknownEngine(handle) : undefined;
+  // The new name starts an empty database, which is owed the snapshot until it restores.
+  const cursor: RestoreCursor = { eventId: null };
+  if (hadSnapshot)
+    await oweDatabaseRestore(getDb(), opts.taskId, snapshotName, renameTables, cursor);
   const stop = await ddevExec(handle, `stop --unlist ${oldName}`, { timeoutMs: 120_000 });
   if (stop.exitCode !== 0) {
     log.warn(
@@ -2381,13 +2393,12 @@ export async function ddevSafeRename(
       'ddev stop --unlist non-zero (continuing to start under the new name)',
     );
   }
-  // The new name starts an empty database, which is owed the snapshot until it restores.
-  if (hadSnapshot) await oweDatabaseRestore(getDb(), opts.taskId, snapshotName, renameTables);
   const start = await ddevExec(handle, 'start', { timeoutMs: 900_000, onLine: opts.onLine });
   if (start.exitCode !== 0) return start;
   if (hadSnapshot) {
     const restore = await restoreWithReceipt(handle, opts.taskId, snapshotName, {
       rename: true,
+      cursor,
       renameTables,
     });
     if (!restore) return start;
@@ -2411,14 +2422,14 @@ export async function ddevSafeRename(
       return {
         exitCode: restore.exitCode,
         restoreFailed: true,
-        output: `${reason} Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${DDEV_RESTORE_RETRY}${tail ? `\n${tail}` : ''}`,
+        output: `${reason} Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${restoreRetry(opts.taskId, snapshotName)}${tail ? `\n${tail}` : ''}`,
       };
     }
-    if (!(await settleRestoredSnapshot(handle, opts.taskId, snapshotName, renameTables))) {
+    if (!(await settleRestoredSnapshot(handle, opts.taskId, snapshotName, renameTables, cursor))) {
       return {
         exitCode: 1,
         restoreFailed: true,
-        output: `The database restore finished but the database is empty, though it held ${renameTables} tables before the rename. Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${DDEV_RESTORE_RETRY}`,
+        output: `The database restore finished but the database is empty, though it held ${renameTables} tables before the rename. Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${restoreRetry(opts.taskId, snapshotName)}`,
       };
     }
   }
@@ -2558,6 +2569,164 @@ export class DdevRebuildRefusedError extends Error {
     super(refusal.message);
     this.name = 'DdevRebuildRefusedError';
   }
+}
+
+export class DdevRestoreRefused extends Error {
+  constructor(
+    readonly reason:
+      'busy' | 'foreign-runner' | 'rebuild_required' | 'database_omitted' | 'probe-unknown',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function observeRenameRunner(taskId: string, repoSubpath: string) {
+  const handle = runnerHandleForTask(taskId, repoSubpath);
+  const runner = await findTaskRunner(handle.container, taskId);
+  if (!runner) return { state: 'absent' } as const;
+  if (!runner.running) return { state: 'unverified' } as const;
+  const pinned = { ...handle, pinnedId: runner.id };
+  await verifyDdevRunner(pinned, runner.id, repoSubpath, 'running');
+  return {
+    state: 'running' as const,
+    runnerId: runner.id,
+    omitted: await explicitlyOmitsDatabase(pinned),
+    tables: await countDdevTablesUnknownEngine(pinned),
+  };
+}
+
+// A queued command waits for this decision's own fence.
+export function restoreRunnerBusy(taskId: string) {
+  return taskRunnerBusy(taskId, 'executing');
+}
+
+/** Like CLI pickup, this takes the boot turn before blocking independent commands.
+ * Never remove a runner or overwrite live tables on the strength of a Restore click. */
+export function resolveDdevRestore(
+  choice: RestoreChoice,
+  repoSubpath: string | null,
+  check: () => Promise<void>,
+) {
+  const { taskId } = choice;
+  const db = getDb();
+  return ddevBoots.exclusive(taskId, () =>
+    withRunnerReplacement(
+      taskId,
+      async () => {
+        beginRunnerReplacement(taskId);
+        const decision = await readRestoreChoice(db, choice);
+        if (decision.duplicate)
+          return decision.cleared
+            ? ('cleared' as const)
+            : choice.action === 'discard_rename'
+              ? ('discard_rename' as const)
+              : ('restored' as const);
+        const { pending } = decision;
+        if (choice.action === 'discard_rename') {
+          // An attached restore can outlive the worker that started it.
+          // Docker must confirm idleness even when observation is skipped.
+          const requireIdle = async () => {
+            if (restoreRunnerBusy(taskId) || (await runnerExecLive(taskId)))
+              throw new DdevRestoreRefused(
+                'busy',
+                'The runner is busy or Docker cannot verify it is idle. Retry when Docker responds and the command has finished.',
+              );
+          };
+          await requireIdle();
+          const observed = repoSubpath
+            ? await observeRenameRunner(taskId, repoSubpath).catch(() => ({
+                state: 'unverified' as const,
+              }))
+            : { state: 'unverified' as const };
+          await check();
+          if (repoSubpath) await requireIdle();
+          await discardRenameRestore(db, choice, observed);
+          return 'discard_rename' as const;
+        }
+        if (!repoSubpath) throw new RestoreChanged();
+        const handle = runnerHandleForTask(taskId, repoSubpath);
+        const requireIdle = async () => {
+          await check();
+          const active = await db.query.taskSteps.findFirst({
+            where: and(
+              eq(schema.taskSteps.taskId, taskId),
+              inArray(schema.taskSteps.status, ['running', 'waiting_cli']),
+            ),
+            columns: { id: true },
+          });
+          if (
+            active ||
+            (await hasLiveCliInvocation(db, taskId)) ||
+            (await runnerExecLive(taskId)) ||
+            restoreRunnerBusy(taskId)
+          )
+            throw new DdevRestoreRefused(
+              'busy',
+              'The runner is busy. Wait for its activity to finish.',
+            );
+        };
+        await requireIdle();
+        const runner = await findTaskRunner(handle.container, taskId);
+        if (!runner)
+          throw new DdevRestoreRefused(
+            'rebuild_required',
+            'No runner is present. Use Rebuild DDEV to start recovery from the owed snapshot.',
+          );
+        if (!runner.running)
+          throw new DdevRestoreRefused(
+            'busy',
+            'The runner is stopped. Resume DDEV and retry recovery.',
+          );
+        const pinned = { ...handle, pinnedId: runner.id };
+        const verify = async () => {
+          const current = await findTaskRunner(handle.container, taskId);
+          if (!current?.running || current.id !== runner.id) throw new RestoreChanged();
+          await verifyDdevRunner(pinned, runner.id, repoSubpath, 'running');
+          if (!(await lifecycleLockFree(pinned)))
+            throw new DdevRestoreRefused(
+              'probe-unknown',
+              'Cannot verify the DDEV lifecycle lock. Retry recovery.',
+            );
+          await requireIdle();
+        };
+        await verify();
+        const omitted = await explicitlyOmitsDatabase(pinned);
+        const tables = await countDdevTablesUnknownEngine(pinned);
+        await verify();
+        if (omitted)
+          throw new DdevRestoreRefused(
+            'database_omitted',
+            'The project omits its database. ' +
+              omittedRestoreOptions(taskId, pending.snapshot, pending.detachedVolume),
+          );
+        if (tables === null)
+          throw new DdevRestoreRefused(
+            'probe-unknown',
+            'Cannot prove the database is empty. Check DDEV and retry.',
+          );
+        if (tables > 0)
+          throw new DdevRestoreRefused(
+            'rebuild_required',
+            'Tables exist. Back up later changes and confirm Rebuild DDEV to replace them.',
+          );
+        const owed = pending.probeOnly ? null : pending.snapshot;
+        const cursor: RestoreCursor = { eventId: pending.eventId, choice };
+        await restoreDatabaseSnapshot(pinned, taskId, undefined, {
+          decision: cursor,
+          empty: { owed, eventId: pending.eventId },
+        });
+        if (cursor.eventId !== null) throw new RestoreChanged();
+        return cursor.cleared ? ('cleared' as const) : ('restored' as const);
+      },
+      (error) =>
+        error instanceof CheckoutUnavailableError ||
+        error instanceof DdevRestoreRefused ||
+        error instanceof RestoreChanged ||
+        error instanceof RunnerProbeError ||
+        error instanceof RunnerCollisionError,
+    ),
+  );
 }
 
 /** Explicit user-confirmed rebuild. Share the boot entry with ensure, fence new execs,
@@ -2734,6 +2903,44 @@ function resumeFailure(cause: unknown, projectDir: string): Error {
   );
 }
 
+async function verifyDdevRunner(
+  handle: DdevRunnerHandle,
+  id: string,
+  repoSubpath: string,
+  status: 'running' | 'exited',
+) {
+  const { taskId } = handle;
+  const { stdout } = await exec('docker', ['inspect', id], { timeout: 15_000 });
+  const [info] = JSON.parse(stdout);
+  const labels = info?.Config?.Labels;
+  const mounts: {
+    Type: string;
+    Source: string;
+    Target: string;
+    VolumeOptions?: { Subpath?: string };
+  }[] = info?.HostConfig?.Mounts ?? [];
+  if (
+    info?.Id !== id ||
+    info.State?.Status !== status ||
+    labels?.['haive.task.id'] !== taskId ||
+    !(await ownsTaskRunner(id, labels[INSTALL_LABEL], taskId)) ||
+    labels[RUNNER_SUBPATH_LABEL] !== repoSubpath ||
+    labels[RUNNER_MOUNTS_LABEL] !== RUNNER_MOUNTS_VERSION ||
+    !mounts.some(
+      (m) =>
+        m.Type === 'volume' &&
+        m.Source === REPO_VOLUME &&
+        m.Target === handle.projectDir &&
+        m.VolumeOptions?.Subpath === repoSubpath,
+    ) ||
+    !(await runnerCheckoutMatches(id, repoSubpath, { onUnknown: 'retry' }))
+  )
+    throw new DdevRestoreRefused(
+      'foreign-runner',
+      `Cannot verify the ${status} runner and its workspace`,
+    );
+}
+
 // An exited runner can still hold later work in its anonymous Docker volume.
 // Never register it as a new boot: even a cancelled or failed resume must keep it.
 async function resumeDdevRunner(
@@ -2745,39 +2952,18 @@ async function resumeDdevRunner(
   const { taskId, container } = handle;
   try {
     scope.throwIfAborted();
-    const { stdout } = await exec('docker', ['inspect', id], { timeout: 15_000 });
-    const [info] = JSON.parse(stdout);
-    const labels = info?.Config?.Labels;
-    const mounts: {
-      Type: string;
-      Source: string;
-      Target: string;
-      VolumeOptions?: { Subpath?: string };
-    }[] = info?.HostConfig?.Mounts ?? [];
-    if (
-      info?.Id !== id ||
-      info.State?.Status !== 'exited' ||
-      labels?.['haive.task.id'] !== taskId ||
-      !(await ownsTaskRunner(id, labels[INSTALL_LABEL], taskId)) ||
-      labels[RUNNER_SUBPATH_LABEL] !== repoSubpath ||
-      labels[RUNNER_MOUNTS_LABEL] !== RUNNER_MOUNTS_VERSION ||
-      !mounts.some(
-        (m) =>
-          m.Type === 'volume' &&
-          m.Source === REPO_VOLUME &&
-          m.Target === handle.projectDir &&
-          m.VolumeOptions?.Subpath === repoSubpath,
-      ) ||
-      !(await runnerCheckoutMatches(id, repoSubpath, { onUnknown: 'retry' }))
-    )
-      throw new Error('Cannot verify the exited runner and its workspace');
+    await verifyDdevRunner(handle, id, repoSubpath, 'exited');
     // A restore cannot outlive its runner. Even a free lock and visible tables
     // after restart would not prove the import finished.
     const db = getDb();
     const pending = await pendingDatabaseRestore(db, taskId);
     if (pending?.started && pending.snapshot !== null) {
-      if (pending.probeOnly) await recordDatabaseProbeMiss(db, taskId, pending.snapshot);
-      else await oweDatabaseRestore(db, taskId, pending.snapshot, pending.renameTables);
+      if (pending.probeOnly)
+        await recordDatabaseProbeMiss(db, taskId, pending.snapshot, { eventId: pending.eventId });
+      else
+        await oweDatabaseRestore(db, taskId, pending.snapshot, pending.renameTables, {
+          eventId: pending.eventId,
+        });
     }
     scope.throwIfAborted();
     await exec('docker', ['start', id], { timeout: 60_000 });
@@ -3090,7 +3276,8 @@ function ddevStartError(
 /** `retryable`: the operation holding the lock finishes, so nothing has failed to boot. */
 function ddevLifecycleBusyError(): Error {
   return Object.assign(
-    new Error(
+    new DdevRestoreRefused(
+      'busy',
       'An earlier DDEV operation is still running. The existing runner and database were kept; retry after it finishes.',
     ),
     { retryable: true },
@@ -3110,6 +3297,21 @@ async function taskHasEnded(taskId: string, db = getDb()): Promise<boolean> {
   );
 }
 
+async function ddevDataVolume(id: string): Promise<string> {
+  const { stdout } = await exec(
+    'docker',
+    [
+      'inspect',
+      '-f',
+      '{{range .Mounts}}{{if eq .Destination "/var/lib/docker"}}{{.Name}}{{end}}{{end}}',
+      id,
+    ],
+    { timeout: 8000 },
+  );
+  if (!stdout.trim()) throw new Error('Cannot identify the DDEV data volume. The runner was kept.');
+  return stdout.trim();
+}
+
 /** Removes the runner by immutable ID, through the guard where there is one. False when kept. */
 async function removeDdevRunner(
   taskId: string,
@@ -3119,45 +3321,32 @@ async function removeDdevRunner(
   databaseOmitted = false,
 ): Promise<boolean> {
   const id = await taskRunnerId(handle);
-  const rename = databaseOmitted ? await owedDatabaseRestore(getDb(), taskId) : undefined;
-  const retain = rename && isRenameBackup(taskId, rename);
-  if (!retain) await assertDdevRemovalSafe(id, taskId);
+  const receipt = databaseOmitted ? await pendingDatabaseRestore(getDb(), taskId) : undefined;
+  const rename = receipt && isRenameBackup(taskId, receipt.snapshot) ? receipt : undefined;
+  if (!rename) await assertDdevRemovalSafe(id, taskId);
   scope.throwIfAborted();
   // The removal guard fences execs, so do all runner probes before entering it.
-  if (retain) {
+  if (rename) {
     const pinned = { ...handle, pinnedId: id };
     if (!(await lifecycleLockFree(pinned)) || (await countDdevTablesUnknownEngine(pinned)) !== null)
       throw new Error(
-        `DDEV omits the database but a database or lifecycle operation is still active. Kept ${rename} and its runner.`,
+        `DDEV omits the database but a database or lifecycle operation is still active. Kept ${rename.snapshot} and its runner.`,
       );
   }
   const remove = async () => {
-    if (retain) {
-      // The old project's database is inside the runner's anonymous Docker volume.
-      // Detach it without -v and log its name so the operator can recover it.
-      const { stdout } = await exec(
-        'docker',
-        [
-          'inspect',
-          '-f',
-          '{{range .Mounts}}{{if eq .Destination "/var/lib/docker"}}{{.Name}}{{end}}{{end}}',
-          id,
-        ],
-        { timeout: 8000 },
-      );
-      if (!stdout.trim() || (await owedDatabaseRestore(getDb(), taskId)) !== rename)
-        throw new Error(
-          `Cannot confirm the old volume and restore obligation for ${rename}. The runner was kept.`,
-        );
+    if (rename) {
+      const current = await ddevDataVolume(id);
+      const volume = rename.detachedVolume ?? current;
+      await recordDetachedVolume(getDb(), taskId, rename.eventId, volume);
       scope.throwIfAborted();
       log.warn(
-        { taskId, snapshot: rename, volume: stdout.trim() },
-        'Retaining the old DDEV volume and rename dump because the project omits db',
+        { taskId, snapshot: rename.snapshot, volume },
+        'The pre-rename database remains on the retained DDEV volume because the project omits db',
       );
-      await removeRuntimeRunner(handle.container, id, 90_000, 'retain-volume');
-      if ((await owedDatabaseRestore(getDb(), taskId)) === rename)
-        await settleDatabaseRestore(getDb(), taskId);
-      return;
+      if (current === volume) {
+        await removeRuntimeRunner(handle.container, id, 90_000, 'retain-volume');
+        return;
+      }
     }
     await removeRuntimeRunner(handle.container, id, 90_000);
   };
@@ -3256,9 +3445,9 @@ async function reconcileDdevAccess(
     if (await ddevHoldsUnrestoredWork(handle, taskId)) {
       if (outdated)
         throw new Error(
-          `Cannot recreate the DDEV runner with updated mounts. ${KEEP_DDEV_DATABASE}`,
+          `Cannot recreate the DDEV runner with updated mounts. ${await keepDdevDatabase(taskId)}`,
         );
-      log.warn({ taskId }, KEEP_DDEV_DATABASE);
+      log.warn({ taskId }, await keepDdevDatabase(taskId));
       return handle;
     }
     scope.throwIfAborted();
@@ -3449,6 +3638,7 @@ async function oweNewDatabase(
       taskId,
       snapshot,
       pending?.snapshot === snapshot ? pending.renameTables : undefined,
+      { eventId: pending?.eventId ?? null },
     );
 }
 
@@ -3472,15 +3662,15 @@ export async function restoreLatestSnapshot(
   const db = getDb();
   if (await explicitlyOmitsDatabase(handle)) {
     // A cold boot can record a retained snapshot before start reveals there is no DB to restore.
-    const owed = await owedDatabaseRestore(db, taskId);
-    if (owed !== undefined && !isRenameBackup(taskId, owed))
-      await settleDatabaseRestore(db, taskId);
+    const pending = await pendingDatabaseRestore(db, taskId);
+    if (pending && !isRenameBackup(taskId, pending.snapshot))
+      await settleDatabaseRestore(db, taskId, { eventId: pending.eventId });
     return;
   }
   await restoreDatabaseSnapshot(handle, taskId, requested, { empty });
 }
 
-type EmptyRecovery = { owed: string | null | undefined };
+type EmptyRecovery = { owed: string | null | undefined; eventId: string | null };
 
 // Hold the actual runner flock across the worker's Postgres read, table count
 // and dispatch. EOF or a lost client before authorization cannot start DDEV.
@@ -3552,28 +3742,30 @@ async function restoreWithReceipt(
     signal,
     probeOnly = false,
     empty,
+    cursor,
     rename = false,
     renameTables,
   }: {
     signal?: AbortSignal;
     probeOnly?: boolean;
     empty?: EmptyRecovery;
+    cursor: RestoreCursor;
     rename?: boolean;
     renameTables?: number | null;
-  } = {},
+  },
 ) {
   const db = getDb();
   let started = false;
   async function start() {
     signal?.throwIfAborted();
-    await startDatabaseRestore(db, taskId, snapshot, probeOnly, renameTables);
+    await startDatabaseRestore(db, taskId, snapshot, probeOnly, renameTables, cursor);
     started = true;
     signal?.throwIfAborted();
   }
   async function failedAttempt() {
     // A speculative miss must never become an obligation on first boot.
-    if (probeOnly) await recordDatabaseProbeMiss(db, taskId, snapshot);
-    else await oweDatabaseRestore(db, taskId, snapshot, renameTables);
+    if (probeOnly) await recordDatabaseProbeMiss(db, taskId, snapshot, cursor);
+    else await recordDatabaseRestoreFailure(db, taskId, snapshot, renameTables, cursor);
     started = false;
   }
   let success = false;
@@ -3583,8 +3775,9 @@ async function restoreWithReceipt(
       // Warm start can discover a snapshot without an existing obligation.
       // Keep it owed even if the runner never grants the lock.
       // A rename already recorded its obligation before starting the new project.
-      if (!probeOnly && !rename) await oweDatabaseRestore(db, taskId, snapshot, renameTables);
-      const expected = probeOnly ? empty?.owed : snapshot;
+      if (!probeOnly && !rename && !cursor.choice)
+        await oweDatabaseRestore(db, taskId, snapshot, renameTables, cursor);
+      const expected = probeOnly || cursor.choice ? empty?.owed : snapshot;
       const authorize = async (pinned: DdevRunnerHandle) => {
         signal?.throwIfAborted();
         // Only the immediate rename may replace tables created by post-start hooks.
@@ -3626,16 +3819,23 @@ async function restoreDatabaseSnapshot(
   handle: DdevRunnerHandle,
   taskId: string,
   requested?: string | null,
-  { signal, empty }: { signal?: AbortSignal; empty?: EmptyRecovery } = {},
+  {
+    signal,
+    empty,
+    decision,
+  }: { signal?: AbortSignal; empty?: EmptyRecovery; decision?: RestoreCursor } = {},
 ): Promise<void> {
   const db = getDb();
   const repoSubpath = handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length);
   // An owed restore comes first: a snapshot taken since may hold the empty database it left.
-  const pending =
-    requested == null || isRenameBackup(taskId, requested)
-      ? await pendingDatabaseRestore(db, taskId)
-      : undefined;
-  if (empty && (pending?.probeOnly ? null : pending?.snapshot) !== empty.owed) {
+  const pending = await pendingDatabaseRestore(db, taskId);
+  const cursor = decision ?? { eventId: pending?.eventId ?? null };
+  if (decision && pending?.eventId !== decision.eventId) throw new RestoreChanged();
+  if (
+    empty &&
+    ((pending?.eventId ?? null) !== empty.eventId ||
+      (pending?.probeOnly ? null : pending?.snapshot) !== empty.owed)
+  ) {
     if (!pending) return; // It settled during the count. Never fall back to another snapshot.
     throw new DdevSnapshotRestoreError(
       `The restore changed to ${pending.snapshot ?? 'an unnamed snapshot'} during the table count. Retry the step.`,
@@ -3646,13 +3846,14 @@ async function restoreDatabaseSnapshot(
   try {
     snapshot = wanted ?? (await latestDurabilitySnapshot(taskId, repoSubpath));
   } catch (err) {
-    await oweDatabaseRestore(db, taskId, null);
+    if (!decision) await oweDatabaseRestore(db, taskId, null, undefined, cursor);
     throw err;
   }
   signal?.throwIfAborted();
   if (snapshot) {
     const renameTables = pending?.snapshot === snapshot ? pending.renameTables : undefined;
     const restored = await restoreWithReceipt(handle, taskId, snapshot, {
+      cursor,
       signal,
       empty,
       renameTables,
@@ -3666,7 +3867,7 @@ async function restoreDatabaseSnapshot(
         `DDEV database snapshot ${snapshot} could not be restored: ${scrubBootOutput(restored.output, handle.projectDir).slice(-1500)}`,
       );
     }
-    if (!(await settleRestoredSnapshot(handle, taskId, snapshot, renameTables))) {
+    if (!(await settleRestoredSnapshot(handle, taskId, snapshot, renameTables, cursor))) {
       throw new DdevSnapshotRestoreError(
         `DDEV database snapshot ${snapshot} restored into an empty database, though it held ${renameTables} tables before the rename. The restore is still owed.`,
       );
@@ -3674,20 +3875,26 @@ async function restoreDatabaseSnapshot(
     log.info({ taskId, snapshot }, 'restored DDEV DB snapshot after cold boot');
     return;
   }
-  if (wanted === null) {
+  if (wanted === null || decision) {
+    if (decision) decision.cleared = true;
     // An earlier listing failed. A successful listing now proves there is nothing to restore.
-    await settleDatabaseRestore(db, taskId);
+    await settleDatabaseRestore(db, taskId, cursor);
     log.warn({ taskId }, 'cleared an unnamed DDEV restore because the task has no snapshot');
     return;
   }
   const failures: string[] = [];
   for (const name of [ddevMigratedSnapshotName(taskId), ddevImportSnapshotName(taskId)]) {
     signal?.throwIfAborted();
-    const res = await restoreWithReceipt(handle, taskId, name, { signal, probeOnly: true, empty });
+    const res = await restoreWithReceipt(handle, taskId, name, {
+      signal,
+      probeOnly: true,
+      empty,
+      cursor,
+    });
     if (!res) return;
-    if (empty) empty = { owed: undefined };
+    if (empty) empty = { owed: undefined, eventId: null };
     if (res.exitCode === 0) {
-      await settleDatabaseRestore(db, taskId);
+      await settleDatabaseRestore(db, taskId, cursor, 'report');
       log.info({ taskId, snapshot: name }, 'restored DDEV DB snapshot after cold boot');
       return;
     }
@@ -3705,15 +3912,21 @@ async function restoreDatabaseSnapshot(
   );
 }
 
-const KEEP_DDEV_DATABASE =
-  'The DDEV database is still owed a restore and may hold later work, so its runner was kept. Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.';
-
-async function assertDdevRemovalSafe(id: string, taskId: string): Promise<void> {
-  if (await ddevHoldsUnrestoredWork(id, taskId)) throw new Error(KEEP_DDEV_DATABASE);
+export async function keepDdevDatabase(taskId: string, db = getDb()) {
+  const pending = await pendingDatabaseRestore(db, taskId);
+  const rename = isRenameBackup(taskId, pending?.snapshot ?? null);
+  if (pending?.detachedVolume)
+    return omittedRestoreOptions(taskId, pending.snapshot, pending.detachedVolume);
+  return (
+    'The DDEV database is still owed a restore and may hold later work, so its runner was kept. Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.' +
+    (rename
+      ? ' Or confirm Discard rename restore to accept the current database, even if incomplete.'
+      : '')
+  );
 }
 
-function isRenameBackup(taskId: string, snapshot: string | null): boolean {
-  return snapshot?.startsWith(`haive-pre-rename-${taskId}-`) === true;
+async function assertDdevRemovalSafe(id: string, taskId: string): Promise<void> {
+  if (await ddevHoldsUnrestoredWork(id, taskId)) throw new Error(await keepDdevDatabase(taskId));
 }
 
 /** A database still owed a restore may hold work done since, unless it provably has no tables.
@@ -3725,6 +3938,11 @@ export async function ddevHoldsUnrestoredWork(
 ): Promise<boolean> {
   const pending = await pendingDatabaseRestore(db, taskId);
   if (!pending || (await taskHasEnded(taskId, db))) return false;
+  const rename = isRenameBackup(taskId, pending.snapshot);
+  if (rename && pending.detachedVolume) {
+    const id = typeof runner === 'string' ? runner : await taskRunnerId(runner);
+    if ((await ddevDataVolume(id)) === pending.detachedVolume) return true;
+  }
   let handle: DdevRunnerHandle;
   if (typeof runner === 'string') {
     // Cleanup has an immutable container ID, sometimes for a different checkout.
@@ -3753,23 +3971,36 @@ export async function ddevHoldsUnrestoredWork(
   } else handle = runner;
   // Counts describe the new project only. The old project's volume still
   // lives inside the same runner, even when the new database has no tables.
-  if (isRenameBackup(taskId, pending.snapshot)) return true;
-  if (pending.started) {
+  if (rename && !pending.detachedVolume) return true;
+  if (!rename && pending.started) {
     // A teardown by ID may be looking at a different checkout. Only a
     // recovery check in the task's workspace may infer completion.
     const tables = await countAfterRestore(handle);
     if (tables !== null && tables > 0 && typeof runner !== 'string') {
-      await settleInterruptedRestore(taskId, pending.snapshot, tables, db);
+      await settleInterruptedRestore(taskId, pending.snapshot, tables, db, pending.eventId);
       return false;
     }
     return tables !== 0;
   }
+  // The runner can hold the lock before the started receipt is written.
+  // An unreadable lock must also block the omitted-database exception.
+  const lockFree = async () => {
+    try {
+      return await lifecycleLockFree(handle);
+    } catch (error) {
+      if (error instanceof DdevRestoreRefused && error.reason === 'busy') return false;
+      throw error;
+    }
+  };
+  if (!(await lockFree())) return true;
   const tables = await countDdevTablesUnknownEngine(handle);
+  const omitted = tables === null && (await explicitlyOmitsDatabase(handle));
+  if (!(await lockFree())) return true;
   if (tables !== null) return tables !== 0;
+  if (!omitted) return true;
   // A cold boot interrupted before restoreLatestSnapshot can leave an obligation even
-  // on a project without a DB. Warm start and reuse never see a zero count there.
-  if (!(await explicitlyOmitsDatabase(handle))) return true;
-  await settleDatabaseRestore(db, taskId);
+  // on a project without a DB. A detached rename remains owed on its replacement.
+  if (!rename) await settleDatabaseRestore(db, taskId, { eventId: pending.eventId });
   return false;
 }
 
@@ -3873,19 +4104,21 @@ async function settleRestoredSnapshot(
   handle: DdevRunnerHandle,
   taskId: string,
   snapshot: string,
-  renameTables?: number | null,
+  renameTables: number | null | undefined,
+  cursor: RestoreCursor,
 ): Promise<boolean> {
   const db = getDb();
   const rename = isRenameBackup(taskId, snapshot);
   const tables = rename ? await countDdevTablesUnknownEngine(handle).catch(() => null) : null;
   if (rename && tables === 0 && (renameTables ?? 0) > 0) {
+    await recordDatabaseRestoreFailure(db, taskId, snapshot, renameTables, cursor);
     log.warn(
       { taskId, snapshot, renameTables },
       'DDEV rename restore exited 0 into an empty database',
     );
     return false;
   }
-  await settleDatabaseRestore(db, taskId);
+  await settleDatabaseRestore(db, taskId, cursor, 'report');
   if (!rename) return true;
   const suffix = snapshot.slice(`haive-pre-rename-${taskId}-`.length);
   if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(suffix)) return true;
@@ -3922,9 +4155,10 @@ async function settleInterruptedRestore(
   snapshot: string | null,
   tables: number,
   db: Database,
+  eventId: string,
 ) {
   // A post-start hook alone may explain the tables. Never delete the dump on inference.
-  await settleDatabaseRestore(db, taskId);
+  await settleDatabaseRestore(db, taskId, { eventId });
   log.info(
     { taskId, snapshot, tables },
     'settled a DDEV snapshot restore that outlived its worker',
@@ -3936,14 +4170,18 @@ async function recoveryTableCount(handle: DdevRunnerHandle, taskId: string, sign
   const pending = await pendingDatabaseRestore(db, taskId);
   const owed = pending?.probeOnly ? null : pending?.snapshot;
   if (!pending?.started)
-    return { tables: await countDdevTablesUnknownEngine(handle, signal), owed };
+    return {
+      tables: await countDdevTablesUnknownEngine(handle, signal),
+      owed,
+      eventId: pending?.eventId ?? null,
+    };
   const tables = await countAfterRestore(handle, signal);
   // A rename restore is dispatched over the tables a post-start hook created, so
   // a positive count says nothing about it: it stays owed (Rebuild restores it).
   const rename = pending.snapshot !== null && isRenameBackup(taskId, pending.snapshot);
   if (tables !== null && tables > 0 && !rename)
-    await settleInterruptedRestore(taskId, pending.snapshot, tables, db);
-  return { tables, owed };
+    await settleInterruptedRestore(taskId, pending.snapshot, tables, db, pending.eventId);
+  return { tables, owed, eventId: pending.eventId };
 }
 
 /** Only an empty database can be restored over. A plain obligation with tables

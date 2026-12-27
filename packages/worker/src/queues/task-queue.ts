@@ -1,4 +1,9 @@
 import {
+  latestRestoreEvent,
+  isRenameBackup,
+  owedDatabaseRestore,
+} from '@haive/shared/database-restore';
+import {
   ClaimParkInputError,
   parkForClaims,
   pollClaimPark,
@@ -182,7 +187,9 @@ import {
   taskWasCreatedRepoLess,
 } from '../repo/scratch-workspace.js';
 import { readUncommittedChanges } from '../repo/worktree-changes.js';
+import { WorktreeRestoreOwed, WorktreeRefusalWriteError } from '../repo/worktree-restore.js';
 import { removeTaskWorktree } from '../repo/worktree-remove.js';
+import { findDeferredCleanupSharer } from '../repo/worktree-claims.js';
 import { splitRepoStoragePath } from '../repo/worktree-paths.js';
 import { decidedWorktreePath, loadTaskWorktreeDecision } from '../repo/task-worktree.js';
 import { pinsEnvTemplate } from '../step-engine/steps/env-replicate/_shared.js';
@@ -245,7 +252,10 @@ import { enqueueCliInvocation, readQueuedInvocationIds } from './cli-invocation-
 export { readQueuedInvocationIds } from './cli-invocation-jobs.js';
 import { releaseTaskMergeClaims } from '../step-engine/merge-dir-claim.js';
 import { abortLeftMerge, recordLeftOpenMerges } from '../step-engine/left-open-merge.js';
-import { discardNoChangeCleanupDirectories } from '../step-engine/no-change-cleanup.js';
+import {
+  discardNoChangeCleanupDirectories,
+  hasNoChangeCleanupJournal,
+} from '../step-engine/no-change-cleanup.js';
 import { undoLeftMerge, recordUndoFailure } from '../step-engine/undo-left-merge.js';
 import {
   StepSupersededError,
@@ -1391,9 +1401,66 @@ export async function releaseTaskWorktree(
         );
       }
     } catch (err) {
+      if (err instanceof WorktreeRefusalWriteError) throw err;
       logger.warn({ err, taskId, reason }, 'cleanup-task-worktree failed');
     }
   }
+}
+
+const RESTORE_CLEANUP = 'cleanup-discarded-restore';
+type RestoreCleanup = TaskJobPayload & { receiptId: string };
+
+export async function enqueueRestoreCleanup(data: RestoreCleanup) {
+  await getTaskQueue().add(RESTORE_CLEANUP, data, {
+    jobId: 'cleanup-restore-' + data.receiptId,
+    attempts: 3,
+    backoff: { type: 'exponential', delay: 5000 },
+    removeOnComplete: true,
+    removeOnFail: true,
+  });
+}
+
+async function cleanupDiscardedRestore(db: Database, data: RestoreCleanup) {
+  const { taskId, userId, receiptId } = data;
+  // The job may arrive before the discard commits. Wait for the writer and
+  // reject an orphaned enqueue after rollback or a superseded receipt.
+  const reason = await db.transaction(async (tx) => {
+    const [task] = await tx
+      .select({ status: schema.tasks.status })
+      .from(schema.tasks)
+      .where(and(eq(schema.tasks.id, taskId), eq(schema.tasks.userId, userId)))
+      .for('share');
+    if (!task || (task.status !== 'cancelled' && task.status !== 'completed')) return;
+    const latest = await latestRestoreEvent(tx, taskId);
+    if (latest?.id !== receiptId || latest.payload?.outcome !== 'discard_rename') return;
+    return task.status;
+  });
+  if (!reason) return;
+  // Days may have passed since the task ended: a later task may have adopted the directory.
+  const tree = await db.query.tasks.findFirst({
+    where: eq(schema.tasks.id, taskId),
+    columns: { worktreePath: true, worktreeBranch: true, repositoryId: true },
+  });
+  if (tree?.worktreePath) {
+    const sharer = await findDeferredCleanupSharer(db, {
+      worktreePath: tree.worktreePath,
+      taskId,
+      repositoryId: tree.repositoryId,
+      branchName: tree.worktreeBranch,
+    });
+    if (sharer) {
+      logger.warn(
+        { taskId, worktreePath: tree.worktreePath, sharerTaskId: sharer.id },
+        'deferred worktree cleanup skipped: another task records the same worktree',
+      );
+      return;
+    }
+  }
+  if ((await listCliSandboxesForTask(taskId))?.length !== 0)
+    throw new Error('Cannot verify sandbox teardown for worktree cleanup.');
+  await reapTaskTerminals(db, taskId);
+  if (reason === 'cancelled') await releaseCancelledWorktree(db, taskId);
+  else await releaseTaskWorktree(db, taskId, reason);
 }
 
 export const TASK_TERMINAL_REAP_ATTEMPTS = 3;
@@ -1426,7 +1493,7 @@ async function cleanupTaskContainers(
   db: Database,
   taskId: string,
   reason: 'completed' | 'failed' | 'cancelled',
-): Promise<void> {
+): Promise<boolean> {
   if (reason === 'cancelled') {
     try {
       const killed = await killSandboxContainersByTaskLabel(taskId);
@@ -1631,11 +1698,24 @@ async function cleanupTaskContainers(
         logger.error({ err: eventError, taskId }, 'retained worktree event not recorded');
       }
     }
-    return;
+    return false;
   }
 
   // After the reap, so no live shell can write into the tree between the clean check and removal.
+  // Before the left-open merge report, which would otherwise name a merge in a removed directory.
+  // Only a cancel with a staged no-change cleanup waits: releaseCancelledWorktree checks the
+  // staged backups after sandbox teardown, before releasing the branch.
+  if (reason === 'cancelled' && (await hasNoChangeCleanupJournal(db, taskId))) return false;
   await releaseTaskWorktree(db, taskId, reason);
+  return true;
+}
+
+async function releaseCancelledWorktree(db: Database, taskId: string) {
+  // A staged tree looks absent at the original path. Ordinary removal would
+  // prune its registration and could delete its branch before the staged check.
+  const kept = await discardNoChangeCleanupDirectories(db, taskId);
+  if (kept) logger.warn({ taskId }, kept.message);
+  else await releaseTaskWorktree(db, taskId, 'cancelled');
 }
 
 async function cleanupTaskEnvImage(
@@ -2421,6 +2501,12 @@ async function failStepTransition(
           and(
             taskWriteTarget(ctx.taskId, { epoch: ctx.orchestrationEpoch }),
             eq(schema.tasks.userId, ctx.userId),
+            row.status === 'skipped' && row.stepId === '07c-ddev-reconcile'
+              ? and(
+                  eq(schema.tasks.currentStepId, row.stepId),
+                  eq(schema.tasks.currentRound, row.round),
+                )
+              : undefined,
             isNull(schema.tasks.deadAt),
           ),
         )
@@ -2537,6 +2623,18 @@ export async function handleResult(
     }
     case 'done':
     case 'skipped': {
+      if (result.status === 'skipped' && stepId === '07c-ddev-reconcile') {
+        const snapshot = await owedDatabaseRestore(db, ctx.taskId);
+        if (isRenameBackup(ctx.taskId, snapshot ?? null)) {
+          await failStepTransition(
+            db,
+            ctx,
+            result.row,
+            `Restore ${snapshot} or confirm Discard rename restore before skipping DDEV reconcile.`,
+          );
+          return;
+        }
+      }
       // A fan-out step DEGRADES on a dead agent rather than failing (a reviewer that died
       // is not evidence the code is wrong), so its budget kills would otherwise leave no
       // trace the UI can act on: the hint below is written only on the failed branch, and
@@ -5381,8 +5479,9 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
   await supersedeTaskRuns(db, payload.taskId);
   let terminalCleanupFailed = false;
   let terminalCleanupFailure: unknown;
+  let worktreeReleased = false;
   try {
-    await cleanupTaskContainers(db, payload.taskId, 'cancelled');
+    worktreeReleased = await cleanupTaskContainers(db, payload.taskId, 'cancelled');
   } catch (err) {
     terminalCleanupFailed = true;
     terminalCleanupFailure = err;
@@ -5404,10 +5503,14 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
       logger.warn({ err, taskId: payload.taskId }, 'cleanup-scratch-workspace failed');
     }
     try {
-      await discardNoChangeCleanupDirectories(db, payload.taskId);
+      if (!worktreeReleased) await releaseCancelledWorktree(db, payload.taskId);
     } catch (err) {
-      discardFailed = true;
-      discardFailure = err;
+      // A recorded restore refusal retains the staged backup until Discard.
+      // Other failures (including writing that refusal) still need redelivery.
+      if (!(err instanceof WorktreeRestoreOwed)) {
+        discardFailed = true;
+        discardFailure = err;
+      }
     }
   }
   await maybeUnloadTaskEmbedModel(db, payload.taskId);
@@ -5704,6 +5807,10 @@ async function runTaskJob(job: Job<TaskWorkerPayload>): Promise<void> {
   const held: HeldTask = {};
   held.lastAttempt = (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts ?? 1);
   try {
+    if (job.name === RESTORE_CLEANUP) {
+      await cleanupDiscardedRestore(db, job.data as RestoreCleanup);
+      return;
+    }
     if (job.name === TASK_JOB_NAMES.CLEANUP_REPO_RAG) {
       await handleCleanupRepoRag(db, job.data as RepoRagCleanupPayload);
       return;
@@ -5766,6 +5873,7 @@ async function runTaskJob(job: Job<TaskWorkerPayload>): Promise<void> {
     logger.error({ taskId, jobName: job.name, err }, 'task job failed');
     if (
       taskId &&
+      job.name !== RESTORE_CLEANUP &&
       job.name !== TASK_JOB_NAMES.CLEANUP_REPO_RAG &&
       job.name !== TASK_JOB_NAMES.CLEANUP_REPO_RESOURCES &&
       job.name !== TASK_JOB_NAMES.ABORT_LEFT_MERGE &&

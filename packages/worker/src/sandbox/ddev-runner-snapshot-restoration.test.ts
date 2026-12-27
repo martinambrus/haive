@@ -14,9 +14,10 @@ vi.mock('../repo/database-restore.js', () => ({
   recordDatabaseProbeMiss: async () => {},
   pendingDatabaseRestore: async () => {
     const snapshot = await restore.owed();
-    return snapshot === undefined ? undefined : { snapshot, started: false };
+    return snapshot === undefined ? undefined : { eventId: 'receipt', snapshot, started: false };
   },
   owedDatabaseRestore: restore.owed,
+  recordDatabaseRestoreFailure: restore.owe,
   oweDatabaseRestore: restore.owe,
   settleDatabaseRestore: restore.settle,
 }));
@@ -91,7 +92,11 @@ describe('database restoration after no-DB access replacement and later cold rec
 
     await restoreLatestSnapshot(handle, 'task');
 
-    expect(restore.settle).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'task');
+    expect(restore.settle).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      'task',
+      expect.any(Object),
+    );
     expect(run).toHaveBeenCalledTimes(1);
     expect(listing).not.toHaveBeenCalled();
   });
@@ -225,11 +230,17 @@ describe('a restore the database is still owed', () => {
       'task',
       'haive-import-task',
       undefined,
+      expect.any(Object),
     );
     expect(restore.settle).not.toHaveBeenCalled();
     failing = false;
     await restoreLatestSnapshot(handle, 'task');
-    expect(restore.settle).toHaveBeenCalledWith(expect.anything(), 'task');
+    expect(restore.settle).toHaveBeenCalledWith(
+      expect.anything(),
+      'task',
+      expect.any(Object),
+      'report',
+    );
   });
 
   it('restores the owed snapshot ahead of a newer one', async () => {
@@ -246,7 +257,12 @@ describe('a restore the database is still owed', () => {
       expect.anything(),
     );
     expect(listing).not.toHaveBeenCalled();
-    expect(restore.settle).toHaveBeenCalledWith(expect.anything(), 'task');
+    expect(restore.settle).toHaveBeenCalledWith(
+      expect.anything(),
+      'task',
+      expect.any(Object),
+      'report',
+    );
   });
 
   it('keeps the restore owed and says retry when the lifecycle lock is busy', async () => {
@@ -269,6 +285,7 @@ describe('a restore the database is still owed', () => {
       'task',
       'haive-import-task',
       undefined,
+      expect.any(Object),
     );
     expect(restore.settle).not.toHaveBeenCalled();
   });
@@ -292,7 +309,11 @@ describe('a restore the database is still owed', () => {
     listing.mockResolvedValue([{ name: 'haive-import-other-postgres_17.zst' }]);
     database(() => true);
     await restoreLatestSnapshot(handle, 'task');
-    expect(restore.settle).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'task');
+    expect(restore.settle).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      'task',
+      expect.any(Object),
+    );
     expect(run).toHaveBeenCalledTimes(1); // Only the config read.
   });
 
@@ -302,7 +323,13 @@ describe('a restore the database is still owed', () => {
 
     await expect(restoreLatestSnapshot(handle, 'task')).rejects.toThrow('directory unreadable');
 
-    expect(restore.owe).toHaveBeenCalledWith(expect.anything(), 'task', null);
+    expect(restore.owe).toHaveBeenCalledWith(
+      expect.anything(),
+      'task',
+      null,
+      undefined,
+      expect.any(Object),
+    );
   });
 });
 

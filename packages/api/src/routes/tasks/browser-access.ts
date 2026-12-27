@@ -1,3 +1,10 @@
+import { z } from 'zod';
+import {
+  isRenameBackup,
+  pendingDatabaseRestore,
+  discardOnly,
+  restoreTarget,
+} from '@haive/shared/database-restore';
 import { uniqueRunnerName, RUNNER_NAME_COLLISION } from '../../lib/runner-name.js';
 import { boundedAdd } from '../../lib/queue-bounded.js';
 import { readFile } from 'node:fs/promises';
@@ -200,6 +207,120 @@ browserAccessRoutes.post('/:id/open-mailpit', async (c) => {
   } catch {
     return c.json({ ok: false, pending: true }, 202);
   }
+});
+
+const restoreRequest = z
+  .object({
+    eventId: z.string().uuid(),
+    action: z.enum(['restore', 'discard_rename']),
+    confirm: z.literal(true),
+  })
+  .strict();
+
+browserAccessRoutes.post('/:id/ddev/resolve-restore', async (c) => {
+  const db = getDb();
+  const userId = c.get('userId');
+  const task = await db.query.tasks.findFirst({
+    where: and(eq(schema.tasks.id, c.req.param('id')), eq(schema.tasks.userId, userId)),
+    columns: {
+      id: true,
+      userId: true,
+      currentStepId: true,
+      currentRound: true,
+      deadAt: true,
+      completedAt: true,
+      status: true,
+      orchestrationEpoch: true,
+    },
+  });
+  if (!task) throw new HttpError(404, 'Task not found');
+  const parsed = restoreRequest.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success)
+    return c.json(
+      {
+        ok: false,
+        reason: 'invalid_restore_choice',
+        error: 'Choose and confirm the current recovery action.',
+        retryable: false,
+      },
+      400,
+    );
+  const { eventId, action } = parsed.data;
+  const taskId = task.id;
+  const pending = await pendingDatabaseRestore(db, taskId);
+  if (
+    !pending ||
+    pending.eventId !== eventId ||
+    (action === 'discard_rename' && !isRenameBackup(taskId, pending.snapshot))
+  )
+    return c.json(
+      {
+        ok: false,
+        reason: 'stale_restore',
+        retryable: false,
+        error: 'The restore changed. Refresh the task before choosing.',
+      },
+      409,
+    );
+  const step = task.currentStepId
+    ? await db.query.taskSteps.findFirst({
+        where: and(
+          eq(schema.taskSteps.taskId, taskId),
+          eq(schema.taskSteps.stepId, task.currentStepId),
+          eq(schema.taskSteps.round, task.currentRound),
+        ),
+        columns: {
+          id: true,
+          stepId: true,
+          round: true,
+          status: true,
+          rerunGeneration: true,
+          waitingStartedAt: true,
+        },
+      })
+    : undefined;
+  const target = restoreTarget(task, step);
+  if (!target || (discardOnly(target.taskStatus) && action !== 'discard_rename'))
+    return c.json(
+      {
+        ok: false,
+        reason: 'busy',
+        retryable: true,
+        error: discardOnly(task.status)
+          ? 'Only Discard rename restore is available for an ended task.'
+          : 'Recovery needs a failed step or a step waiting for input.',
+      },
+      409,
+    );
+  const job = await addOrRefuse(
+    () =>
+      getRuntimeEnsureQueue().add(
+        RUNTIME_ENSURE_JOB_NAMES.RESOLVE_RESTORE,
+        { taskId, userId, restore: { ...target, eventId, action } } satisfies RuntimeEnsurePayload,
+        {
+          jobId: `resolve-${taskId}-${eventId}-${action}`,
+          removeOnComplete: true,
+          removeOnFail: true,
+        },
+      ),
+    'DDEV restore decision',
+    { taskId },
+  );
+  try {
+    const result = (await job.waitUntilFinished(
+      getRuntimeEnsureQueueEvents(),
+      DDEV_REBUILD_WAIT_MS,
+    )) as RuntimeEnsureResult;
+    if (result?.restoreRefusal) {
+      const { reason, message, retryable } = result.restoreRefusal;
+      return c.json({ ok: false, error: message, reason, retryable }, 409);
+    }
+    if (result?.ok && result.restoreOutcome)
+      return c.json({ ok: true, outcome: result.restoreOutcome });
+  } catch {
+    // An expired BullMQ wait is not evidence that recovery finished.
+  }
+  return c.json({ ok: false, pending: true }, 202);
 });
 
 /** An explicit destructive rebuild. Ownership is checked before reading activity, and the

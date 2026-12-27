@@ -179,12 +179,14 @@ function mkDb(
   sharer: { id: string; title: string; status: string } | null = null,
   stepStatus = 'done',
 ): Database {
-  // removeTaskWorktree reads `tasks` twice: its own row first, then (via
+  // The two findFirst calls read the task itself, then (via
   // findWorktreePathClaimant) any other live task pointing at the same path.
   let taskCalls = 0;
   return {
     query: {
+      taskEvents: { findFirst: async () => undefined },
       tasks: {
+        findMany: async () => [],
         findFirst: async () => {
           taskCalls += 1;
           return taskCalls === 1 ? { repositoryId: 'r1', ...task } : (sharer ?? undefined);
@@ -344,3 +346,74 @@ describe('removeTaskWorktree and submodule history', () => {
     },
   );
 });
+
+it('retains a cancelled task backup, records the refusal, and removes it after discard', async () => {
+  const { root, wt } = await setupRepoWithWorktree();
+  try {
+    const snapshot = 'haive-pre-rename-task-backup';
+    const dir = path.join(wt, '.ddev/db_snapshots');
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, snapshot + '-mysql.gz');
+    await writeFile(file, 'data');
+    const events: unknown[] = [];
+    const database = (payload: Record<string, unknown>) => {
+      const db = mkDb({ worktreePath: wt, worktreeBranch: 'feat' }, root);
+      Object.assign(db.query.taskEvents, { findFirst: async () => ({ id: 'owed', payload }) });
+      Object.assign(db, {
+        insert: () => ({ values: async (event: unknown) => events.push(event) }),
+      });
+      return db;
+    };
+    await expect(removeTaskWorktree(database({ snapshot }), 'task')).rejects.toThrow(
+      /database restore is owed/,
+    );
+    expect(await exists(file)).toBe(true);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        eventType: 'worktree.removal_refused',
+        payload: expect.objectContaining({ snapshot }),
+      }),
+    );
+    expect(
+      (await removeTaskWorktree(database({ snapshot, outcome: 'discard_rename' }), 'task')).removed,
+    ).toBe(true);
+    expect(await exists(file)).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each([{ snapshot: 'haive-import-task', probe: 'started', started: true }, { snapshot: null }])(
+  'allows cleanup when no file exists for %j',
+  async (payload) => {
+    const { root, wt } = await setupRepoWithWorktree();
+    try {
+      const db = mkDb({ worktreePath: wt, worktreeBranch: 'feat' }, root);
+      Object.assign(db.query.taskEvents, { findFirst: async () => ({ id: 'probe', payload }) });
+      expect((await removeTaskWorktree(db, 'task')).removed).toBe(true);
+      expect(await exists(wt)).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each([{ snapshot: 'haive-import-task', probe: 'started', started: true }, { snapshot: null }])(
+  'protects a real legacy file despite an uncertain receipt %j',
+  async (payload) => {
+    const { root, wt } = await setupRepoWithWorktree();
+    try {
+      const db = mkDb({ worktreePath: wt, worktreeBranch: 'feat' }, root);
+      const dir = path.join(wt, '.ddev/db_snapshots');
+      await mkdir(dir, { recursive: true });
+      const backup = path.join(dir, 'haive-import-task');
+      await writeFile(backup, 'data');
+      Object.assign(db.query.taskEvents, { findFirst: async () => ({ id: 'probe', payload }) });
+      Object.assign(db, { insert: () => ({ values: async () => {} }) });
+      await expect(removeTaskWorktree(db, 'task')).rejects.toThrow(/database restore is owed/);
+      expect(await exists(backup)).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

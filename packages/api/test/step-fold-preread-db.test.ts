@@ -69,6 +69,7 @@ vi.mock('@haive/shared', async (importOriginal) => {
     configService: {
       get: async () => null,
       getBoolean: async () => false,
+      getNumber: async () => 0,
       getFresh: async (key: string) =>
         key === shared.CONFIG_KEYS.MAINTENANCE_STATE ? 'normal' : null,
       set: async () => undefined,
@@ -1343,6 +1344,319 @@ describe.skipIf(!url)(
         expect(await eventTypes(taskId)).toContain(
           route === 'submit' ? 'step.form_submitted' : 'step.clarified',
         );
+      },
+      TEST_TIMEOUT,
+    );
+
+    const restoreModule = new URL('../../worker/src/repo/database-restore.ts', import.meta.url)
+      .pathname;
+    const reconcile = '07c-ddev-reconcile';
+    async function renameDebt() {
+      const taskId = await seedTask('failed', { currentStepId: reconcile });
+      const step = await seedStep(taskId, {
+        stepId: reconcile,
+        status: 'failed',
+        errorMessage: 'unrelated',
+      });
+      const snapshot = 'haive-pre-rename-' + taskId + '-' + randomUUID();
+      const [event] = await db
+        .insert(schema.taskEvents)
+        .values({
+          taskId,
+          eventType: 'ddev.database.restore',
+          payload: { snapshot, restored: false, started: true },
+        })
+        .returning();
+      const choice = {
+        taskId,
+        userId: USER,
+        action: 'discard_rename' as const,
+        eventId: event!.id,
+        epoch: 3,
+        stepRowId: step.id,
+        stepId: reconcile,
+        round: 0,
+        generation: 0,
+        taskStatus: 'failed' as const,
+        stepStatus: 'failed' as const,
+        waitingStartedAt: null,
+        completedAt: null,
+      };
+      return {
+        taskId,
+        step,
+        choice,
+        snapshot,
+        skip: () =>
+          post(`/tasks/${taskId}/steps/${reconcile}/action`, { action: 'skip', round: 0 }),
+      };
+    }
+
+    it('rename debt hides both Skip surfaces and refuses a direct POST before resets', async () => {
+      h.thrown = undefined;
+      const { taskId, step, choice, snapshot, skip } = await renameDebt();
+      await seedStep(taskId, { status: 'waiting_form' }, SKIPPABLE);
+      for (const path of ['', '/steps']) {
+        const res = await app.request('/tasks/' + taskId + path);
+        if (h.thrown) throw h.thrown;
+        const body = (await res.json()) as { steps: { stepId: string; canSkip: boolean }[] };
+        expect(body.steps.find((s) => s.stepId === reconcile)?.canSkip).toBe(false);
+        expect(body.steps.find((s) => s.stepId === SKIPPABLE.stepId)?.canSkip).toBe(true);
+        if (!path)
+          expect(body).toMatchObject({
+            pendingRestore: {
+              eventId: choice.eventId,
+              snapshot,
+              rename: true,
+              stepRowId: step.id,
+              canResolve: true,
+              discardOnly: false,
+            },
+          });
+      }
+      const other = await seedStep(taskId, { status: 'waiting_cli' }, OTHER);
+      const [run] = await db
+        .insert(schema.cliInvocations)
+        .values({ taskId, taskStepId: other.id, mode: 'cli', prompt: 'busy' })
+        .returning();
+      await expect(skip()).rejects.toMatchObject({ status: 409, code: 'ddev_rename_restore_owed' });
+      expect(await wholeRow()).toEqual(step);
+      expect(await wholeRow(other.id)).toEqual(other);
+      expect(
+        await db.query.cliInvocations.findFirst({ where: eq(schema.cliInvocations.id, run!.id) }),
+      ).toEqual(run);
+      expect(await eventTypes(taskId)).toEqual(['ddev.database.restore']);
+      expect(await db.query.tasks.findFirst({ where: eq(schema.tasks.id, taskId) })).toMatchObject({
+        status: 'failed',
+        orchestrationEpoch: 3,
+      });
+      expect([h.jobs, h.kills]).toEqual([[], []]);
+    });
+    it.each(['Retry', 'Stop', 'Cancel', 'stale round'] as const)(
+      'Skip refuses an overtaking %s without a handoff',
+      async (move) => {
+        const { taskId, skip } = await renameDebt();
+        const result = await settle(
+          besidePeer(skip, async (tx) => {
+            await tx.execute(
+              sql`select id from task_steps where task_id=${taskId} for no key update`,
+            );
+            if (move === 'Retry')
+              await tx.execute(
+                sql`update task_steps set status='pending',rerun_generation=1 where task_id=${taskId}`,
+              );
+            await tx
+              .update(schema.tasks)
+              .set(
+                move === 'Retry'
+                  ? { orchestrationEpoch: 4, status: 'running' }
+                  : move === 'Stop'
+                    ? { completedAt: new Date() }
+                    : move === 'stale round'
+                      ? { currentRound: 1 }
+                      : { status: 'cancelled' },
+              )
+              .where(eq(schema.tasks.id, taskId));
+          }),
+        );
+        expect(result).toMatchObject({ ok: false, error: { status: 409 } });
+        expect((await wholeRow()).status).toBe(move === 'Retry' ? 'pending' : 'failed');
+        expect(await eventTypes(taskId)).toEqual(['ddev.database.restore']);
+        expect(h.jobs).toEqual([]);
+      },
+      TEST_TIMEOUT,
+    );
+    it('rejects a step-owned start from the prior generation even at the same epoch', async () => {
+      const { taskId, step, choice, snapshot } = await renameDebt();
+      const ownershipModule = new URL(
+        '../../worker/src/step-engine/step-ownership.ts',
+        import.meta.url,
+      ).pathname;
+      const { runFencedPass, bindStepPass, StepSupersededError } = await import(ownershipModule);
+      const { startDatabaseRestore } = await import(restoreModule);
+      await db.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, taskId));
+      await db
+        .update(schema.taskSteps)
+        .set({ status: 'running', rerunGeneration: 1 })
+        .where(eq(schema.taskSteps.id, step.id));
+      const startPass = (rerunGeneration: number) =>
+        runFencedPass(taskId, 3, async () => {
+          bindStepPass({
+            taskId,
+            taskStepId: step.id,
+            userId: USER,
+            epoch: 3,
+            round: 0,
+            rerunGeneration,
+          });
+          await startDatabaseRestore(db, taskId, snapshot, false, undefined, {
+            eventId: choice.eventId,
+          });
+        });
+      await expect(startPass(0)).rejects.toBeInstanceOf(StepSupersededError);
+      expect(await eventTypes(taskId)).toHaveLength(1);
+      await startPass(1);
+      expect(await eventTypes(taskId)).toHaveLength(2);
+    });
+    it('settles a cancelled rename without a current step, preserving cancellation', async () => {
+      const { taskId, choice } = await renameDebt();
+      const { restoreTarget } = await import('@haive/shared/database-restore');
+      const { discardRenameRestore, pendingDatabaseRestore } = await import(restoreModule);
+      const [task] = await db
+        .update(schema.tasks)
+        .set({ status: 'cancelled', currentStepId: null, completedAt: new Date() })
+        .where(eq(schema.tasks.id, taskId))
+        .returning();
+      const target = restoreTarget(task!, undefined);
+      expect(target).toMatchObject({ taskStatus: 'cancelled', stepRowId: null });
+      await discardRenameRestore(
+        db,
+        { ...target, eventId: choice.eventId, action: 'discard_rename' },
+        { state: 'absent' },
+      );
+      expect(await pendingDatabaseRestore(db, taskId)).toBeUndefined();
+      expect((await db.query.tasks.findFirst({ where: eq(schema.tasks.id, taskId) }))?.status).toBe(
+        'cancelled',
+      );
+    });
+    it('hides the guessed snapshot in task detail during a speculative probe', async () => {
+      const { taskId } = await renameDebt();
+      await db
+        .update(schema.taskEvents)
+        .set({ payload: { snapshot: 'haive-import-' + taskId, probe: 'started', started: true } })
+        .where(eq(schema.taskEvents.taskId, taskId));
+      const response = await app.request('/tasks/' + taskId);
+      expect(await response.json()).toMatchObject({
+        pendingRestore: { snapshot: null, probeOnly: true },
+      });
+    });
+    it('refuses a stale reconcile round even after settlement', async () => {
+      const { taskId, skip } = await renameDebt();
+      await db.delete(schema.taskEvents).where(eq(schema.taskEvents.taskId, taskId));
+      await db.update(schema.tasks).set({ currentRound: 1 }).where(eq(schema.tasks.id, taskId));
+      await expect(skip()).rejects.toMatchObject({ status: 409, code: 'step_changed' });
+      expect((await wholeRow()).status).toBe('failed');
+      expect(h.jobs).toEqual([]);
+    });
+    it(
+      'Skip reads the settlement committed while it waits on the task',
+      async () => {
+        const { taskId, skip, choice } = await renameDebt();
+        const { settleDatabaseRestore } = await import(restoreModule);
+        expect(
+          await besidePeer(skip, (tx) =>
+            settleDatabaseRestore(tx as unknown as Database, taskId, { eventId: choice.eventId }),
+          ),
+        ).toMatchObject({ status: 200 });
+        expect(h.jobs).toHaveLength(1);
+      },
+      TEST_TIMEOUT,
+    );
+    it(
+      'Skip sees a rename receipt published under the task lock after its first read',
+      async () => {
+        const { taskId, skip, snapshot } = await renameDebt();
+        await db.delete(schema.taskEvents).where(eq(schema.taskEvents.taskId, taskId));
+        const { oweDatabaseRestore } = await import(restoreModule);
+        await expect(
+          besidePeer(skip, (tx) => oweDatabaseRestore(tx as unknown as Database, taskId, snapshot)),
+        ).rejects.toMatchObject({ status: 409, code: 'ddev_rename_restore_owed' });
+        expect(h.jobs).toEqual([]);
+      },
+      TEST_TIMEOUT,
+    );
+    it.each(['Retry', 'Stop', 'Cancel', 'dead', 'completion', 'new event'] as const)(
+      'rejects a decision overtaken by %s',
+      async (move) => {
+        const { taskId, choice, snapshot } = await renameDebt();
+        const { discardRenameRestore, oweDatabaseRestore } = await import(restoreModule);
+        await expect(
+          besidePeer(
+            async () => discardRenameRestore(db, choice, { state: 'absent' }),
+            async (tx) => {
+              await tx.execute(
+                sql`select id from task_steps where task_id=${taskId} for no key update`,
+              );
+              if (move === 'new event')
+                return oweDatabaseRestore(tx as unknown as Database, taskId, snapshot);
+              if (move === 'Retry')
+                await tx.execute(
+                  sql`update task_steps set status='pending',rerun_generation=1 where task_id=${taskId}`,
+                );
+              await tx
+                .update(schema.tasks)
+                .set(
+                  move === 'Retry'
+                    ? { orchestrationEpoch: 4, status: 'running' }
+                    : move === 'Stop'
+                      ? { completedAt: new Date() }
+                      : move === 'dead'
+                        ? { deadAt: new Date() }
+                        : { status: move === 'Cancel' ? 'cancelled' : 'completed' },
+                )
+                .where(eq(schema.tasks.id, taskId));
+            },
+          ),
+        ).rejects.toMatchObject({ code: 'stale_restore' });
+        const events = await db.query.taskEvents.findMany({
+          where: eq(schema.taskEvents.taskId, taskId),
+        });
+        expect(events.every((e) => e.payload?.restored === false && !e.payload.outcome)).toBe(true);
+        expect(h.jobs).toEqual([]);
+      },
+      TEST_TIMEOUT,
+    );
+    it(
+      'serializes competing choices and makes discard redelivery harmless',
+      async () => {
+        const { taskId, choice: initial, snapshot } = await renameDebt();
+        // Both contenders must be independently eligible before serialization.
+        const waitingStartedAt = new Date();
+        await db
+          .update(schema.tasks)
+          .set({ status: 'waiting_user' })
+          .where(eq(schema.tasks.id, taskId));
+        const [step] = await db
+          .update(schema.taskSteps)
+          .set({ status: 'waiting_form', waitingStartedAt })
+          .where(eq(schema.taskSteps.id, initial.stepRowId))
+          .returning();
+        const choice = {
+          ...initial,
+          taskStatus: 'waiting_user',
+          stepStatus: 'waiting_form',
+          waitingStartedAt: waitingStartedAt.toISOString(),
+        };
+        const { discardRenameRestore, startDatabaseRestore, pendingDatabaseRestore } = await import(
+          restoreModule
+        );
+        const observed = { state: 'absent' } as const;
+        const discard = () => discardRenameRestore(db, choice, observed);
+        const restore = () =>
+          startDatabaseRestore(db, taskId, snapshot, false, undefined, {
+            eventId: choice.eventId,
+            choice: { ...choice, action: 'restore' },
+          });
+        await expect(
+          besidePeer(restore, (tx) =>
+            discardRenameRestore(tx as unknown as Database, choice, observed),
+          ),
+        ).rejects.toMatchObject({ code: 'stale_restore' });
+        await discard();
+        expect(await pendingDatabaseRestore(db, taskId)).toBeUndefined();
+        expect(await wholeRow()).toEqual(step);
+        const events = await db.query.taskEvents.findMany({
+          where: eq(schema.taskEvents.taskId, taskId),
+        });
+        expect(events).toHaveLength(2);
+        expect(events.find((e) => e.id !== choice.eventId)?.payload).toMatchObject({
+          outcome: 'discard_rename',
+          restored: false,
+          userId: USER,
+          priorEventId: choice.eventId,
+          snapshot,
+          observed,
+        });
       },
       TEST_TIMEOUT,
     );

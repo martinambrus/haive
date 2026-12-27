@@ -50,6 +50,39 @@ export async function findBranchClaimant(
   return row ?? null;
 }
 
+/** Ended tasks release their branch but can still have a backup at this path. */
+export function otherTasksAtPath(worktreePath: string, taskId: string) {
+  return and(eq(schema.tasks.worktreePath, worktreePath), ne(schema.tasks.id, taskId));
+}
+
+/** Any other task, in ANY status, that records `worktreePath`, or a live task claiming the branch.
+ *
+ *  A Discard on an ended task removes its kept worktree long after the task ended. A cancelled task
+ *  no longer claims its branch, so a later task can adopt the same directory and end with `keep`;
+ *  `findWorktreePathClaimant` skips ended rows, so it would not see that task. Fail towards keeping
+ *  the directory. */
+export async function findDeferredCleanupSharer(
+  db: Database,
+  params: {
+    worktreePath: string;
+    taskId: string;
+    repositoryId?: string | null;
+    branchName?: string | null;
+  },
+): Promise<WorktreeClaimant | null> {
+  const row = await db.query.tasks.findFirst({
+    where: otherTasksAtPath(params.worktreePath, params.taskId),
+    columns: { id: true, title: true, status: true, worktreePath: true },
+  });
+  if (row) return { id: row.id, title: row.title, status: row.status };
+  if (!params.repositoryId || !params.branchName) return null;
+  return findBranchClaimant(db, {
+    repositoryId: params.repositoryId,
+    branchName: params.branchName,
+    taskId: params.taskId,
+  });
+}
+
 /** The other task, if any, still pointing at `worktreePath`.
  *
  *  Guards the two destructive paths (cancel's removeTaskWorktree, step 12's cleanup) against
@@ -62,8 +95,7 @@ export async function findWorktreePathClaimant(
 ): Promise<WorktreeClaimant | null> {
   const row = await db.query.tasks.findFirst({
     where: and(
-      eq(schema.tasks.worktreePath, params.worktreePath),
-      ne(schema.tasks.id, params.taskId),
+      otherTasksAtPath(params.worktreePath, params.taskId),
       notInArray(schema.tasks.status, [...RELEASED_STATUSES]),
     ),
     columns: { id: true, title: true, status: true },

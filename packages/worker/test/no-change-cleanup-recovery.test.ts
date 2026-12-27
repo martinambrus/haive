@@ -104,6 +104,7 @@ describe('no-change cleanup race and recovery controls', () => {
     onRecord = () => {};
     const query = {
       tasks: {
+        findMany: async () => [],
         findFirst: async () =>
           claimant
             ? { id: 'other', status: 'running' }
@@ -111,7 +112,7 @@ describe('no-change cleanup race and recovery controls', () => {
               ? { status: 'cancelled', runListSnapshot: ['12-no-change-cleanup'] }
               : null,
       },
-      taskEvents: { findMany: async () => [...events].reverse() },
+      taskEvents: { findFirst: async () => undefined, findMany: async () => [...events].reverse() },
     };
     const select = () => {
       let table: unknown;

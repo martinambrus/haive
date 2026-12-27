@@ -1,3 +1,12 @@
+import { schema } from '@haive/database';
+import {
+  INSTALL_LABEL,
+  installId,
+  RUNNER_SUBPATH_LABEL,
+  volumeName,
+  SHARED_VOLUME,
+} from '@haive/shared';
+import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 import { EventEmitter } from 'node:events';
 import { beforeEach, expect, it, vi } from 'vitest';
 
@@ -9,11 +18,15 @@ type Restore = {
   probe?: 'started' | 'miss';
 };
 const h = vi.hoisted(() => ({
+  eventId: 'event',
   last: undefined as Restore | undefined,
   atDispatch: undefined as Restore | undefined,
+  atSettlement: vi.fn(),
   tables: '4' as string | null,
   locked: false,
   failed: false,
+  stopped: false,
+  inspect: vi.fn(),
   exec: vi.fn(),
   spawn: vi.fn(),
 }));
@@ -21,14 +34,38 @@ vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
   readdirNoFollow: async () => [],
 }));
+vi.mock('dockerode', () => ({
+  default: class {
+    getContainer = () => ({ inspect: h.inspect });
+    getExec = () => ({ inspect: async () => ({ Running: true, OpenStdout: true }) });
+  },
+}));
+vi.mock('../orchestrator/pause.js', () => ({ hasLiveCliInvocation: async () => false }));
+vi.mock('./checkout-identity.js', async (original) => ({
+  ...(await original<object>()),
+  runnerCheckoutMatches: async () => true,
+}));
 vi.mock('../db.js', () => ({
   getDb: () => ({
+    transaction(fn: (tx: unknown) => unknown) {
+      return fn(this);
+    },
+    select: () => ({
+      from: (table: unknown) => ({
+        where: () => ({
+          for: async () => (table === schema.tasks ? [taskRow] : h.stopped ? [] : [stepRow]),
+        }),
+      }),
+    }),
     query: {
       tasks: { findFirst: async () => ({ status: 'running', repositoryId: 'repo' }) },
-      taskEvents: { findFirst: async () => ({ payload: h.last }) },
+      taskSteps: { findFirst: async () => undefined },
+      taskEvents: { findFirst: async () => h.last && { id: h.eventId, payload: h.last } },
     },
     insert: () => ({
-      values: async (row: { payload: Restore }) => {
+      values: async (row: { id: string; payload: Restore }) => {
+        if (row.payload.restored) h.atSettlement();
+        h.eventId = row.id;
         h.last = row.payload;
       },
     }),
@@ -36,7 +73,9 @@ vi.mock('../db.js', () => ({
 }));
 vi.mock('./runner-probe.js', async (original) => ({
   ...(await original<typeof import('./runner-probe.js')>()),
-  taskRunnerId: async ({ container }: { container: string }) => container,
+  findTaskRunner: async () => ({ id: 'immutable', running: true }),
+  taskRunnerId: async ({ container, pinnedId }: { container: string; pinnedId?: string }) =>
+    pinnedId ?? container,
 }));
 vi.mock('node:child_process', async (original) => {
   const { withRestoreInput } = await import('../../test/support/ddev-restore-exec.js');
@@ -49,6 +88,8 @@ vi.mock('node:child_process', async (original) => {
 });
 
 import {
+  resolveDdevRestore,
+  restoreRunnerBusy,
   ddevHoldsUnrestoredWork,
   restoreEmptyDdevDatabase,
   restoreLatestSnapshot,
@@ -58,9 +99,10 @@ const handle = { taskId: 'task', container: 'runner', projectDir: '/repos/user/p
 const started = { snapshot: 'saved', restored: false, started: true };
 beforeEach(() => {
   vi.clearAllMocks();
+  h.inspect.mockReset().mockResolvedValue({ ExecIDs: [] });
   h.last = { ...started };
   h.atDispatch = undefined;
-  h.locked = h.failed = false;
+  h.stopped = h.locked = h.failed = false;
   h.tables = '4';
   h.exec.mockImplementation(async (_bin: string, args: string[]) => {
     const command = args.join(' ');
@@ -196,3 +238,376 @@ it.each(['before', 'after'])(
     expect(h.spawn).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
   },
 );
+
+const taskRow = {
+  id: 'task',
+  userId: 'owner',
+  currentStepId: '07c-ddev-reconcile',
+  currentRound: 0,
+  status: 'failed',
+  orchestrationEpoch: 1,
+  deadAt: null,
+  completedAt: null,
+};
+const stepRow = {
+  id: 'step',
+  taskId: 'task',
+  stepId: taskRow.currentStepId,
+  status: 'failed',
+  round: 0,
+  waitingStartedAt: null,
+  rerunGeneration: 0,
+};
+const name = 'haive-pre-rename-task-backup';
+function choose(action: 'restore' | 'discard_rename') {
+  return resolveDdevRestore(
+    {
+      taskId: 'task',
+      userId: 'owner',
+      action,
+      eventId: 'event',
+      stepRowId: 'step',
+      stepId: stepRow.stepId,
+      epoch: 1,
+      round: 0,
+      generation: 0,
+      taskStatus: 'failed',
+      stepStatus: 'failed',
+      waitingStartedAt: null,
+      completedAt: null,
+    },
+    'user/project',
+    async () => {},
+  );
+}
+function runner(omitted = false, foreign = false) {
+  h.eventId = 'event';
+  h.last = { snapshot: name, restored: false, started: true, renameTables: 2 };
+  const base = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args[0] === 'inspect')
+      return {
+        stdout: JSON.stringify([
+          {
+            Id: 'immutable',
+            State: { Status: 'running' },
+            Config: {
+              Labels: {
+                'haive.task.id': 'task',
+                [INSTALL_LABEL]: foreign ? 'other' : installId(),
+                [RUNNER_SUBPATH_LABEL]: 'user/project',
+                [RUNNER_MOUNTS_LABEL]: RUNNER_MOUNTS_VERSION,
+              },
+            },
+            HostConfig: {
+              Mounts: [
+                {
+                  Type: 'volume',
+                  Source: volumeName(SHARED_VOLUME.repos),
+                  Target: '/repos/user/project',
+                  VolumeOptions: { Subpath: 'user/project' },
+                },
+              ],
+            },
+          },
+        ]),
+      };
+    if (args.at(-1)?.includes('configyaml') && omitted)
+      return {
+        stdout: '# Complete processed project configuration:\nomit_containers: [db]\n',
+        stderr: '',
+      };
+    if (args.join(' ').includes('ddev snapshot restore')) {
+      expect(args).toContain('immutable');
+      expect(args.join(' ')).toContain('ddev snapshot restore ' + name);
+      h.tables = '2';
+    }
+    return base(bin, args);
+  });
+}
+it.each(['4', '0', null])(
+  'discard records the observed table count %s once without importing or deleting',
+  async (count) => {
+    runner();
+    h.tables = count;
+    await choose('discard_rename');
+    const settled = h.eventId;
+    await choose('discard_rename');
+    expect(h.eventId).toBe(settled);
+    expect(h.last).toMatchObject({
+      snapshot: name,
+      restored: false,
+      outcome: 'discard_rename',
+      userId: 'owner',
+      priorEventId: 'event',
+      observed: { tables: count === null ? null : Number(count) },
+    });
+    expect(h.exec.mock.calls.flat(2).join(' ')).not.toMatch(/snapshot restore|--cleanup/);
+  },
+);
+it('retries the exact rename snapshot into a proven empty runner', async () => {
+  runner();
+  h.tables = '0';
+  await choose('restore');
+  expect(h.atDispatch).toMatchObject({ snapshot: name, started: true });
+  expect(h.last?.restored).toBe(true);
+});
+it.each(['populated', 'unknown', 'busy', 'omitted', 'foreign'])(
+  'refuses unsafe restore (%s)',
+  async (fault) => {
+    runner(fault === 'omitted', fault === 'foreign');
+    h.tables = fault === 'unknown' ? null : fault === 'populated' ? '4' : '0';
+    h.locked = fault === 'busy';
+    await expect(choose('restore')).rejects.toThrow(fault === 'populated' ? /Rebuild DDEV/ : /./);
+    expect(h.eventId).toBe('event');
+    expect(h.atDispatch).toBeUndefined();
+  },
+);
+
+it('refuses a newer receipt for the same rename during the count', async () => {
+  runner();
+  h.tables = '0';
+  h.spawn.mockImplementationOnce((...args: unknown[]) => {
+    h.eventId = 'new-event';
+    return h.spawn.getMockImplementation()!(...args);
+  });
+  await expect(choose('restore')).rejects.toMatchObject({ code: 'stale_restore' });
+  expect(h.atDispatch).toBeUndefined();
+  expect(h.eventId).toBe('new-event');
+});
+it('records the dispatched outcome even if the checkout becomes unavailable afterwards', async () => {
+  runner();
+  h.tables = '0';
+  const inspect = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (h.atDispatch && args[0] === 'inspect') throw new Error('checkout unavailable');
+    return inspect(bin, args);
+  });
+  await expect(choose('restore')).resolves.toBe('restored');
+  expect(h.last?.restored).toBe(true);
+});
+
+it.each([true, false])('records a dispatched restore after Stop (failure %s)', async (failed) => {
+  const { bindStepPass, runFencedPass } = await import('../step-engine/step-ownership.js');
+  h.failed = failed;
+  h.last = { snapshot: 'saved', restored: false };
+  const exec = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.join(' ').includes('ddev snapshot restore')) h.stopped = true;
+    return exec(bin, args);
+  });
+  const result = runFencedPass('task', 1, async () => {
+    bindStepPass({
+      taskId: 'task',
+      taskStepId: 'step',
+      userId: 'owner',
+      round: 0,
+      epoch: 1,
+      rerunGeneration: 0,
+    } as never);
+    return restoreLatestSnapshot(handle, 'task');
+  });
+  if (failed) await expect(result).rejects.toThrow('could not be restored');
+  else await result;
+  expect(h.atDispatch).toMatchObject(started);
+  expect(h.last?.started).not.toBe(true);
+  expect(h.last?.restored).toBe(!failed);
+  if (failed) {
+    await restoreEmptyDdevDatabase(handle, 'task');
+    expect(await ddevHoldsUnrestoredWork(handle, 'task')).toBe(true);
+    expect(h.last?.restored).toBe(false);
+  }
+});
+
+it('refuses a failed command receipt if another obligation overtook dispatch', async () => {
+  h.failed = true;
+  const exec = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.join(' ').includes('ddev snapshot restore')) {
+      h.eventId = 'new';
+      h.last = { snapshot: 'newer', restored: false };
+    }
+    return exec(bin, args);
+  });
+  await expect(restoreLatestSnapshot(handle, 'task')).rejects.toMatchObject({
+    code: 'stale_restore',
+  });
+  expect(h.last?.snapshot).toBe('newer');
+});
+
+async function queuedPickup(tables: string, pauseOn: string) {
+  const { whileTaskRunnersBusy } = await import('./runner-activity.js');
+  runner();
+  h.tables = tables;
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const exec = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.join(' ').includes(pauseOn)) {
+      entered.resolve();
+      await resume.promise;
+    }
+    return exec(bin, args);
+  });
+  const result = choose('restore');
+  await Promise.race([
+    entered.promise,
+    result.then(() => {
+      throw new Error('restore ended before pickup');
+    }),
+  ]);
+  const pickup = vi.fn(async () => 'ran');
+  const waiter = whileTaskRunnersBusy('task', pickup).catch((err) => err);
+  expect(pickup).not.toHaveBeenCalled();
+  resume.resolve();
+  return { result, waiter };
+}
+
+it.each(['configyaml', 'ddev snapshot restore'])(
+  'settles while a CLI pickup is queued on its own fence during %s',
+  async (pauseOn) => {
+    const { taskRunnerBusy } = await import('./runner-activity.js');
+    h.atSettlement.mockImplementationOnce(() => {
+      expect(h.atDispatch).toBeDefined();
+      expect(taskRunnerBusy('task')).toBe(true);
+      expect(restoreRunnerBusy('task')).toBe(false);
+    });
+    const { result, waiter } = await queuedPickup('0', pauseOn);
+    await expect(result).resolves.toBe('restored');
+    expect(h.atSettlement).toHaveBeenCalledOnce();
+    expect(h.last?.restored).toBe(true);
+    await expect(waiter).resolves.toBe('ran');
+  },
+);
+
+it('still refuses a command already running in the runner', async () => {
+  const { whileTaskRunnersBusy } = await import('./runner-activity.js');
+  runner();
+  h.tables = '0';
+  await whileTaskRunnersBusy('task', async () => {
+    await expect(choose('restore')).rejects.toMatchObject({ reason: 'busy' });
+  });
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it('keeps the first detached volume through a later failed restore', async () => {
+  const { recordDetachedVolume, pendingDatabaseRestore } =
+    await import('../repo/database-restore.js');
+  const { getDb } = await import('../db.js');
+  runner();
+  await recordDetachedVolume(getDb(), 'task', h.eventId, 'old-volume');
+  h.failed = true;
+  await expect(restoreLatestSnapshot(handle, 'task')).rejects.toThrow(/could not be restored/);
+  expect(await pendingDatabaseRestore(getDb(), 'task')).toMatchObject({
+    detachedVolume: 'old-volume',
+    snapshot: name,
+  });
+});
+
+it('can discard a rename despite an unverifiable runner without touching its database', async () => {
+  runner(false, true);
+  await expect(choose('discard_rename')).resolves.toBe('discard_rename');
+  expect(h.last).toMatchObject({ restored: false, outcome: 'discard_rename' });
+  expect(h.spawn).not.toHaveBeenCalled();
+});
+
+it('uses the live generation after an in-pass reset', async () => {
+  const { bindStepPass, currentStepPass, runFencedPass } =
+    await import('../step-engine/step-ownership.js');
+  await runFencedPass('task', 1, async () => {
+    const ctx = { taskId: 'task', rerunGeneration: 1 };
+    bindStepPass(ctx as never);
+    ctx.rerunGeneration = 2;
+    expect(currentStepPass('task')?.rerunGeneration).toBe(2);
+  });
+});
+
+it('releases queued commands after a resolve refusal', async () => {
+  const { result, waiter } = await queuedPickup('4', 'configyaml');
+  await expect(result).rejects.toMatchObject({ reason: 'rebuild_required' });
+  await expect(waiter).resolves.toBe('ran');
+});
+
+it('records manual failure against the same obligation even after Stop changes the target', async () => {
+  runner();
+  h.tables = '0';
+  h.failed = true;
+  const exec = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.join(' ').includes('ddev snapshot restore')) h.stopped = true;
+    return exec(bin, args);
+  });
+  await expect(choose('restore')).rejects.toThrow('could not be restored');
+  expect(h.atDispatch).toMatchObject({ obligationId: 'event', started: true });
+  expect(h.last).toMatchObject({ obligationId: 'event', snapshot: name, restored: false });
+  expect(h.last?.started).not.toBe(true);
+});
+
+it.each(['omitted database', 'interrupted restore'])(
+  'keeps the pass fence after Stop for %s',
+  async (kind) => {
+    const { bindStepPass, runFencedPass, StepSupersededError } =
+      await import('../step-engine/step-ownership.js');
+    if (kind === 'omitted database') {
+      runner(true);
+      h.last = { snapshot: 'saved', restored: false };
+    }
+    const prior = h.last;
+    await expect(
+      runFencedPass('task', 1, async () => {
+        bindStepPass({
+          taskId: 'task',
+          taskStepId: 'step',
+          userId: 'owner',
+          round: 0,
+          epoch: 1,
+          rerunGeneration: 0,
+        } as never);
+        h.stopped = true;
+        if (kind === 'omitted database') await restoreLatestSnapshot(handle, 'task');
+        else await ddevHoldsUnrestoredWork(handle, 'task');
+      }),
+    ).rejects.toBeInstanceOf(StepSupersededError);
+    expect(h.last).toBe(prior);
+    expect(h.atDispatch).toBeUndefined();
+  },
+);
+
+it('refuses discard during a running restore and leaves the receipt for its result', async () => {
+  const { whileRunnerBusy } = await import('./runner-activity.js');
+  const { ddevRunnerName } = await import('@haive/shared');
+  runner();
+  const prior = h.last;
+  await whileRunnerBusy(ddevRunnerName('task'), async () => {
+    await expect(choose('discard_rename')).rejects.toMatchObject({ reason: 'busy' });
+    expect(h.last).toBe(prior);
+  });
+  await expect(choose('discard_rename')).resolves.toBe('discard_rename');
+});
+
+it.each(['surviving exec', 'unreadable Docker'])(
+  'refuses discard after worker restart with %s and permits retry after runner removal',
+  async (fault) => {
+    runner();
+    if (fault === 'surviving exec') h.inspect.mockResolvedValue({ ExecIDs: ['previous-restore'] });
+    else h.inspect.mockRejectedValue(new Error('daemon unavailable'));
+    expect(restoreRunnerBusy('task')).toBe(false);
+    await expect(choose('discard_rename')).rejects.toMatchObject({
+      reason: 'busy',
+      message: expect.stringMatching(/retry.*Docker/i),
+    });
+    expect(h.eventId).toBe('event');
+    expect(h.spawn).not.toHaveBeenCalled();
+    h.inspect.mockRejectedValue(Object.assign(new Error('absent'), { statusCode: 404 }));
+    await expect(choose('discard_rename')).resolves.toBe('discard_rename');
+  },
+);
+
+it('keeps the rename owed if Docker stops answering during observation', async () => {
+  runner();
+  h.inspect.mockResolvedValueOnce({ ExecIDs: [] }).mockResolvedValueOnce({ ExecIDs: [] });
+  h.inspect.mockRejectedValue(new Error('daemon unavailable'));
+  await expect(choose('discard_rename')).rejects.toMatchObject({ reason: 'busy' });
+  expect(h.spawn).toHaveBeenCalledOnce();
+  expect(h.eventId).toBe('event');
+});
