@@ -3,17 +3,23 @@
 While a family's protection is on, a managed process can replay only the supported projection of
 exactly the captured bytes named by a current installation-local grant. Everything else runs
 protected without a consent park, failure, form or retry. MCP acceptance is a
-[separate decision](mcp-consent.md). Claude and Gemini each support owner review, approval and
+[separate decision](mcp-consent.md). Claude, Gemini and Grok support owner review, approval and
 revocation for their narrow projections; absent or stale consent leaves protection active.
 Managed Grok runs apply [project protection](sandbox-masking.md#grok-project-settings) by default and can replay approved repository command hooks.
 
-## Grok (in progress)
+## Grok command hooks
 
 Version-1 readers preserve Grok grants alongside Claude and Gemini grants. The `grok-hooks-v1`
 contract binds the exact bytes and names of `.grok/hooks/*.json` at the logical working directory
 and distinguishes a missing directory from an empty one. Onboarding inventories tracked Grok
-command hooks at the root and in nested directories. The report grants no consent. The API
-accepts no Grok decisions yet. With protection on, each standard, unwrapped Grok task process
+command hooks at the root and in nested directories. The report grants no consent. The owner can
+review, approve or revoke Grok command hooks only. Review lists source paths, events, matchers
+and ordered commands with lengths and redacted literals. Reveal shows only hook declarations.
+Empty or unsupported sets offer no approval. Approval covers only the declarations. Scripts
+can change independently, and approval does not prove a command ran. Root and worktree
+approvals replace each other for the same logical directory. Root review also offers revocation
+for nested grants after a task or checkout disappears. Disabling protection suspends approvals
+and allows native loading. Matching grants can take effect again when protection returns. With protection on, each standard, unwrapped Grok task process
 at a checkout or isolated worktree root captures the hooks again and reads the current grant.
 A match replaces only `.grok/hooks` with a private read-only directory of projected JSON files
 in filename byte order, preserving group and command order and hiding all other entries.
@@ -25,7 +31,7 @@ The same `repository.tooling_policy` event records admission, which does not pro
 Migration 0260 appends nullable `repositories.project_tooling_consent`, with no default/backfill.
 The strict version-1 object has a UUID `generation` and at most 32 grants, unique by
 `(family, cwdRel, loaderContract)`. Each grant holds an opaque fingerprint, accepting owner and
-ISO acceptance time. Both Claude and Gemini grant shapes are understood; unknown versions,
+ISO acceptance time. Claude, Gemini and Grok grant shapes are understood; unknown versions,
 extra fields, malformed records and former owners confer nothing. Every approve **and** revoke
 replaces the repository generation, even when revoking an empty list. Runtime requires accepting
 owner = current repository owner = task owner. Generic repository responses omit the column.
@@ -58,7 +64,7 @@ owner/repository/install/key/cwd/contract cannot. Comparisons are timing-safe. K
 
 ## Projection and spawn map
 
-The named contracts are `claude-2.1.332-projection-v1` and
+The Claude and Gemini contracts are `claude-2.1.332-projection-v1` and
 `gemini-0.73.0-projection-v1`. No existing image label, worker build
 stamp or provider/model identity attests the actual executable selected by arbitrary wrappers
 and custom executable paths. This explicit constant records the measured loader behavior;
@@ -155,7 +161,7 @@ concurrent duplicates are acceptable.
 Events are only for present inputs, containing typed
 state/reason, family, cwd, contract, opaque fingerprint (null when unavailable), invocation and
 validated source locator. Failure to record one never grants authority or fails a protected run.
-The timeline links both families’ events to the corresponding owner-only review context.
+The timeline links eligible Claude, Gemini and Grok events to the corresponding owner-only review context.
 
 ## Gemini system policy helper
 
@@ -168,7 +174,7 @@ policy path, plus the task volume for the RTK merge; recreating or dropping that
 
 The authenticated repository tooling router exposes:
 
-- Passive, no-store `GET /repositories/:id/tooling-consent?family=claude|gemini&context=root|<eventId>`.
+- Passive, no-store `GET /repositories/:id/tooling-consent?family=claude|gemini|grok&context=root|<eventId>`.
 - Owner-only, no-store `GET /repositories/:id/tooling-consent/hooks?previewToken=…` for explicit
   hooks and permission-entry reveal. Environment values are never revealed.
 - Strict `POST /repositories/:id/tooling-consent`: approve takes `action`, signed `previewToken`
@@ -196,7 +202,7 @@ values say “value hidden.” It explicitly warns that this endpoint receives t
 credential. Hook-local env values are hidden even on reveal. A family selector loads a fresh
 root status and clears stale requests/reveals when changed.
 Commands are fenced with content-sized CommonMark fences. Each hook string and permission entry is redacted
-independently, with a structural line per hook recording event, matcher, type, command length
+independently, with a structural record per hook showing event, matcher, type, command length
 and a short hash, and per permission recording list, index, length and a short hash. Reveal
 returns both hooks and permission entries, never environment values. Withheld preview text disables Approve until the owner opens reveal for that
 preview; the route also requires its signed, preview-bound reveal receipt. Redaction is not
@@ -211,7 +217,9 @@ Deletion/re-import/fork or owner/key changes cannot reuse it. Reset is not revoc
 Deploying the pinned dotenv dependency requires `pnpm docker rebuild` after the normal drain.
 Apply migration 0260 before loading the new database barrel and deploy shared/database,
 API/worker/web together through the supported scripts after the normal drain.
-Rollback to PR2 behavior **with both protection switches on**, keeping migration 0260 and its
+Drain older writers before enabling Grok decisions. Roll back only to readers that preserve
+all three families, with protection on, replay and new approvals disabled, and revocation
+available. Keep migration 0260 and its
 column. Revoke first if grants must not resume on later redeploy; never delete an applied
 migration or turn protection off as this feature's rollback.
 
