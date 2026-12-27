@@ -1,0 +1,144 @@
+import { posix } from 'node:path';
+import type { Database } from '@haive/database';
+import { configService, CONFIG_KEYS } from '@haive/shared';
+import { isPathContainmentError, lstatNoFollow, readdirNoFollow } from '@haive/shared/fs-safe';
+import { safeErrorDetails } from '@haive/shared/logger';
+import { TOOLING_LIMITS, type ToolingLimits } from '@haive/shared/project-tooling';
+import type { CliCommandSpec } from '../../cli-adapters/types.js';
+import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
+import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
+import {
+  logRefusedDispatch,
+  probeProjectSettings,
+  projectSettingsRemedy,
+  type ProjectSettingsPolicy,
+  type ProjectSettingsRefusal,
+} from './project-settings.js';
+
+const SOURCES = [
+  '.grok/config.toml',
+  '.mcp.json',
+  '.cursor/mcp.json',
+  '.cursor/hooks.json',
+  '.codex/hooks.json',
+  '.claude/settings.json',
+  '.claude/settings.local.json',
+];
+
+export class GrokProjectSettingsError extends Error {
+  readonly code = 'GROK_PROJECT_SETTINGS_FAILED';
+  constructor(
+    readonly kind: ProjectSettingsRefusal = 'lookup failure',
+    cause?: unknown,
+    policy?: ProjectSettingsPolicy,
+  ) {
+    super(
+      policy === 'benchmark-managed'
+        ? `Grok benchmark project settings protection refused dispatch: ${kind}. ` +
+            'The benchmark repository must be repaired before retrying.'
+        : `Grok project settings protection refused dispatch: ${kind}. ${projectSettingsRemedy(kind)}, ` +
+            'or ask an administrator to disable "Grok project settings protection" ' +
+            '(GROK_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
+      cause === undefined ? undefined : { cause: safeErrorDetails(cause) },
+    );
+    this.name = 'GrokProjectSettingsError';
+  }
+}
+
+/** Older queued custom executables share Claude's output parser but use Grok's wire flag. */
+export function isGrokFamilySpec(spec: CliCommandSpec): boolean {
+  return (
+    spec.grokFamily === true ||
+    posix.basename(spec.command) === 'grok' ||
+    (spec.outputFormat === 'claude-stream-json' &&
+      spec.args.includes('streaming-messages-json') &&
+      Object.hasOwn(spec.env, 'GROK_FOLDER_TRUST'))
+  );
+}
+
+export async function protectGrokProjectSettings(
+  database: () => Database,
+  taskId: string | null,
+  repoMount: DockerVolumeMount | null,
+  cwd: string,
+  grokFamily: boolean,
+  invocationId: string | null = null,
+  policy?: ProjectSettingsPolicy,
+  overrides: Partial<Pick<ToolingLimits, 'cwdDepth' | 'entries' | 'hooks'>> = {},
+): Promise<{ files: SandboxExtraFile[]; mounts: DockerVolumeMount[] }> {
+  const mounts: DockerVolumeMount[] = [];
+  if (!grokFamily || !repoMount) return { files: [], mounts };
+  const refuse = (kind?: ProjectSettingsRefusal, cause?: unknown) =>
+    new GrokProjectSettingsError(kind, cause, policy);
+  try {
+    if (
+      policy !== 'benchmark-managed' &&
+      !(await configService.getBoolean(CONFIG_KEYS.GROK_PROJECT_SETTINGS_PROTECTION, true))
+    )
+      return { files: [], mounts };
+
+    const limits = { ...TOOLING_LIMITS, ...overrides };
+    const probe = await probeProjectSettings(
+      database,
+      taskId,
+      repoMount,
+      cwd,
+      async ({ anchor, rel }, cwdRel) => {
+        const depth = cwdRel ? cwdRel.split('/').length : 0;
+        if (depth > limits.cwdDepth || /[,"\r\n]/.test(cwd)) throw refuse();
+        const paths: string[] = [];
+        let remaining = limits.entries;
+        let hooks = 0;
+        // A visible .git lets Grok discover sources above cwd. Stop at this mount's root,
+        // even when the worker sees a larger checkout around the mounted worktree.
+        for (let i = 0; i <= depth; i++) {
+          const prefix = '../'.repeat(i);
+          const directory = posix.join(rel, cwdRel, prefix);
+          for (const source of SOURCES) paths.push(prefix + source);
+          const entries = await readdirNoFollow(anchor, posix.join(directory, '.grok/hooks'), {
+            strict: true,
+            strictNames: true,
+            maxEntries: remaining,
+          });
+          remaining -= entries?.length ?? 0;
+          for (const entry of entries ?? []) {
+            if (!entry.name.endsWith('.json')) continue;
+            // Docker's --mount uses comma-separated fields. Never admit a second field
+            // from a repository-controlled destination.
+            if (++hooks > limits.hooks || /[,"\r\n]/.test(entry.name)) throw refuse();
+            paths.push(prefix + '.grok/hooks/' + entry.name);
+          }
+          const plugins = await lstatNoFollow(anchor, posix.join(directory, '.grok/plugins'), {
+            strict: true,
+          });
+          if (!plugins) continue;
+          if (plugins.kind !== 'directory')
+            throw refuse(plugins.kind === 'symlink' ? 'link' : 'non-regular settings entry');
+          mounts.push({
+            source: '',
+            target: posix.join(cwd, prefix, '.grok/plugins'),
+            tmpfs: true,
+            readOnly: true,
+          });
+        }
+        return paths;
+      },
+      refuse,
+      policy,
+    );
+    return {
+      mounts,
+      files: probe.files.map(({ containerPath }) => ({
+        containerPath,
+        content: containerPath.endsWith('.toml') ? '' : '{}\n',
+      })),
+    };
+  } catch (cause) {
+    const error =
+      cause instanceof GrokProjectSettingsError
+        ? cause
+        : refuse(isPathContainmentError(cause, 'link') ? 'link' : 'lookup failure', cause);
+    logRefusedDispatch('Grok', { taskId, invocationId, kind: error.kind, cause: error.cause });
+    throw error;
+  }
+}

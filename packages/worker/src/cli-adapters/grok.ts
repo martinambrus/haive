@@ -143,6 +143,7 @@ export class GrokAdapter extends BaseCliAdapter {
     else args.push('-p', ...delivery.argv);
 
     return {
+      grokFamily: true,
       command: this.resolveExecutable(provider),
       args: this.mergedArgs(provider, args),
       ...(delivery.promptFile ? { promptFile: delivery.promptFile } : {}),

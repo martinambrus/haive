@@ -27,7 +27,7 @@ const warnedRefusals = new Set<string>();
 /** One warning per family, task and kind in this worker process: a mining fan-out is refused
  * once per agent. A benchmark dispatch has no task and always warns. */
 export function logRefusedDispatch(
-  family: 'Claude' | 'Gemini',
+  family: 'Claude' | 'Gemini' | 'Grok',
   fields: { taskId: string | null; kind: string; [name: string]: unknown },
 ): void {
   const key = `${family}|${fields.taskId}|${fields.kind}`;
@@ -50,7 +50,9 @@ export async function probeProjectSettings(
   taskId: string | null,
   repoMount: DockerVolumeMount,
   cwd: string,
-  paths: readonly string[],
+  paths:
+    | readonly string[]
+    | ((root: { anchor: string; rel: string }, cwdRel: string) => Promise<string[]>),
   refuse: (kind?: ProjectSettingsRefusal, cause?: unknown) => Error,
   policy?: ProjectSettingsPolicy,
 ) {
@@ -106,7 +108,9 @@ export async function probeProjectSettings(
       }),
     );
   const entries = [];
-  for (const path of paths) {
+  // Some CLIs discover hooks by filename. Enumerate only after validating the mounted tree.
+  const candidates = typeof paths === 'function' ? await paths(root, cwdRel) : paths;
+  for (const path of candidates) {
     const entry = await lstatNoFollow(root.anchor, posix.join(root.rel, cwdRel, path), {
       strict: true,
     });
