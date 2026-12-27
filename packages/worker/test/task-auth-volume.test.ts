@@ -1478,7 +1478,7 @@ describe('mergeGeminiMcpIntoSettings', () => {
     ).toBe(false);
     expect(JSON.stringify(logged.warn.mock.calls).includes(value)).toBe(false);
     expect(logged.warn).toHaveBeenCalledWith(
-      { exitCode: 1 },
+      { taskId: expect.any(String), exitCode: 1 },
       'gemini mcp merge helper exited non-zero',
     );
   });

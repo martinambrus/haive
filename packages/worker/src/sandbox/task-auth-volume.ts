@@ -1765,7 +1765,7 @@ chown 1000:1000 /vol/settings.json /vol/${MCP_MANAGED_MARKER}
     timeoutMs: HELPER_TIMEOUT_MS,
   });
   if (result.exitCode !== 0) {
-    log.warn({ exitCode: result.exitCode }, 'gemini mcp merge helper exited non-zero');
+    log.warn({ taskId, exitCode: result.exitCode }, 'gemini mcp merge helper exited non-zero');
     return false;
   }
   log.info(
