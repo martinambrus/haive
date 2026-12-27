@@ -2136,7 +2136,8 @@ async function retainUnresolvedAuthCopy(
     try {
       const raw = await readVolumeFile(taskVol, relPath, runner, {
         throwOnFailure: true,
-        maxBytes: provider === 'codex' ? CODEX_AUTH_MAX_BYTES : undefined,
+        // This probe only proves emptiness. Larger files stay on the volume for recovery.
+        maxBytes: CODEX_AUTH_MAX_BYTES,
       });
       if (raw === null) return false;
     } catch (err) {
