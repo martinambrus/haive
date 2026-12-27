@@ -302,9 +302,11 @@ named credential fields before the whole-pipe scan. This keeps the browser probe
 status and error lists and the login result readable when a page or URL contains a secret.
 If stdout ends inside a private key, the runner withholds stderr through the matching
 END when that marker remains visible after stderr's independent scan.
-One-shot `runnerExec` also redacts each pipe before joining them without a separator. It checks
-the join for split credentials and withholds the rest of a line that ends stdout with a hidden
-value. Callers get the full redacted result and choose their own diagnostic tails. A streamed line longer than
+One-shot `runnerExec` and `appRunnerExec` use the same redaction on success and failure.
+They check the join both with and without a space for split credentials, withhold the rest
+of a line that ends stdout with a hidden value and join ordinary output without a separator.
+The app runner's curl smoke writes its status on a separate line so redacting a response body
+preserves the code. Callers get the full redacted result and choose their own diagnostic tails. A streamed line longer than
 `DDEV_STREAM_BUFFER_LIMIT` characters is not held: a notice replaces it, and the rest of that pipe
 is withheld, since parts of a line cannot be judged apart; the notice stays in the returned tail and the worker logs it. The runner checks for a `COMPOSER_AUTH` map both
 with NULs removed and with NULs separating records. The tail merges the lines in completion

@@ -61,6 +61,7 @@ import {
   markBrowserDesktopUp,
 } from './runtime-admission.js';
 import { shellQuote } from './shell-quote.js';
+import { redactRunnerPipes } from './runner-output.js';
 import {
   beginRunnerReplacement,
   runnerWaitFailure,
@@ -608,7 +609,7 @@ export async function appRunnerExec(
         ['exec', ...envArgs, id, 'bash', '-lc', command],
         { signal: handle.signal, timeout: opts.timeoutMs ?? 120_000, maxBuffer: 10 * 1024 * 1024 },
       );
-      return { exitCode: 0, output: `${stdout}${stderr}`, complete: true };
+      return { exitCode: 0, output: redactRunnerPipes(stdout, stderr), complete: true };
     } catch (err) {
       handle.signal?.throwIfAborted();
       const e = err as {
@@ -623,7 +624,7 @@ export async function appRunnerExec(
       const cut = !!e.killed || !!e.signal || e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
       return {
         exitCode: typeof e.code === 'number' ? e.code : 1,
-        output: `${e.stdout ?? ''}${e.stderr ?? ''}`,
+        output: redactRunnerPipes(e.stdout, e.stderr),
         complete: !cut,
       };
     }

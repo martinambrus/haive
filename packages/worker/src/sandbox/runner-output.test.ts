@@ -4,6 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseLoginOutput } from '../step-engine/steps/workflow/_app-auth.js';
 import { extractReport } from '../step-engine/steps/workflow/_browser-report.js';
 import { appHealthFailures } from '../step-engine/steps/workflow/08a-browser-verify.js';
+import { probeIndicatesReachable } from '../queues/cli-exec/app-reach.js';
+import { runRuntimeSmoke } from '../step-engine/steps/workflow/08-phase-5-verify.js';
+import * as runtime from '../step-engine/steps/workflow/_app-runtime.js';
+import { appRunnerExec } from './app-runner.js';
 import { runnerExec } from './ddev-runner.js';
 
 const run = vi.hoisted(() => vi.fn());
@@ -23,7 +27,10 @@ const handle = { taskId: 'task', container: 'runner', projectDir: '/repos/mine' 
 const url = 'https://app.test';
 const value = () => randomBytes(24).toString('hex');
 
-describe.each([{ name: 'DDEV', exec: runnerExec }])('$name buffered reports', ({ exec }) => {
+describe.each([
+  { name: 'DDEV', exec: runnerExec },
+  { name: 'app', exec: appRunnerExec },
+])('$name buffered reports', ({ exec }) => {
   it('keeps the HTTP 500 health failure and error lists when the probe includes credentials', async () => {
     const secret = value();
     const report = {
@@ -131,4 +138,41 @@ it('withholds a flag and value with no blank on either side of the join', async 
   const { output } = await runnerExec(handle, 'read');
   expect(output.includes(secret)).toBe(false);
   expect(output).toBe('start\n' + CREDENTIAL_WITHHELD + '\nready');
+});
+
+it('redacts both pipes on app command failure without losing its exit or completeness', async () => {
+  const secret = value();
+  const stdout = 'password=' + secret + '\n--' + 'password';
+  const stderr =
+    secret + '\n' + JSON.stringify({ ok: false, reason: 'failed', url: url + '?token=' + secret });
+  run.mockRejectedValueOnce(Object.assign(new Error('failed'), { code: 7, stdout, stderr }));
+  const result = await appRunnerExec(handle, 'login');
+  expect(result.output.includes(secret)).toBe(false);
+  expect(result).toMatchObject({ exitCode: 7, complete: true });
+  expect(parseLoginOutput(result.output)).toEqual({ ok: false, reason: 'failed' });
+});
+
+it('keeps curl status codes readable alongside redacted diagnostics', async () => {
+  const secret = value();
+  const ensure = vi
+    .spyOn(runtime, 'ensureAppServing')
+    .mockResolvedValueOnce({ mode: 'app-runner', handle, url, port: 80 });
+  try {
+    run.mockImplementationOnce((_bin, args: string[]) => {
+      // curl appends its write-out format immediately after a body with no final LF.
+      const newline = args.at(-1)?.includes('\\nHAIVE_HTTP_CODE=') ? '\n' : '';
+      return { stdout: url + '?token=' + secret + newline + 'HAIVE_HTTP_CODE=500', stderr: '' };
+    });
+    const smoke = await runRuntimeSmoke({
+      logger: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as Parameters<typeof runRuntimeSmoke>[0]);
+    expect(smoke.errorExcerpt?.includes(secret)).toBe(false);
+    expect(smoke).toMatchObject({ httpStatus: 500, passed: false });
+  } finally {
+    ensure.mockRestore();
+  }
+  run.mockResolvedValueOnce({ stdout: 'password=' + secret + '\n200', stderr: '' });
+  const reach = await appRunnerExec(handle, 'reach');
+  expect(reach.output.includes(secret)).toBe(false);
+  expect(probeIndicatesReachable(reach.exitCode, reach.output)).toBe(true);
 });

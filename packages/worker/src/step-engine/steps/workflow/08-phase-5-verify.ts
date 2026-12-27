@@ -827,10 +827,10 @@ export async function runRuntimeSmoke(
   try {
     if (rt.mode === 'none') return notProbed(null, 'No servable runtime recorded for this task.');
     if (rt.mode === 'host') return notProbed(rt.url, 'Host runtime is not smoke-probed.');
-    // `-w …%{http_code}` appends the tail-safe status marker AFTER the body (see
-    // SMOKE_STATUS_MARKER). No spaces/quotes/backslashes in the format so it survives
-    // `ddev exec`'s inner shell intact.
-    const probeFlags = `-sS -i -m 20 -w ${SMOKE_STATUS_MARKER}%{http_code}`;
+    // Keep the app runner's status on its own line even if redaction hides
+    // the body's last line. DDEV's inner shell needs the bare format.
+    const marker = `${SMOKE_STATUS_MARKER}%{http_code}`;
+    const probeFlags = `-sS -i -m 20 -w ${rt.mode === 'ddev' ? marker : shellQuote('\\n' + marker)}`;
     const output =
       rt.mode === 'ddev'
         ? (
