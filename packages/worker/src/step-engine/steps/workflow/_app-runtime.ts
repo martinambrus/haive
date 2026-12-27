@@ -32,11 +32,8 @@ import {
   withAppRunnerTurn,
   type AppRunnerHandle,
 } from '../../../sandbox/app-runner.js';
-import {
-  appOutputFailureReason,
-  rethrowRelaunchFailure,
-  scrubAppOutput,
-} from '../../../sandbox/boot-failure.js';
+import { appOutputFailureReason, scrubAppOutput } from '../../../sandbox/boot-failure.js';
+import { rethrowRelaunchFailure } from '../../../sandbox/app-relaunch-error.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { DdevBootAbortedError } from '../../../sandbox/ddev-boot-cancellation.js';
 import { checkDdevHealthcheckConfig } from '../../../sandbox/ddev-healthcheck-guard.js';

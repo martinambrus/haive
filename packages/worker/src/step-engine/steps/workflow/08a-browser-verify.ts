@@ -66,10 +66,10 @@ import {
 } from '../../../sandbox/ddev-runner.js';
 import {
   ACCESS_FAILURE_REASON_MAX,
-  AppRelaunchError,
   bootFailureReason,
   scrubBootOutput,
 } from '../../../sandbox/boot-failure.js';
+import { AppRelaunchError } from '../../../sandbox/app-relaunch-error.js';
 import { appAuthPromptLines, loginAppBrowser, type AppLoginOutcome } from './_app-auth.js';
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';

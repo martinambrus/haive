@@ -2,7 +2,7 @@ import pino from 'pino';
 import { boundQueryError, serializeError, safeErrorDetails, safeErrorMessage } from './errors.js';
 
 export {
-  RedactedCauseError,
+  SERIALIZE_CAUSE,
   boundQueryError,
   safeErrorDetails,
   safeErrorMessage,

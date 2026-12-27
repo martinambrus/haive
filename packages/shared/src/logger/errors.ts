@@ -44,22 +44,26 @@ export function safeErrorDetails(err: unknown): { name: string; code?: string | 
 }
 
 /** Pino normally appends the entire cause to the message and stack. Errors that
- * retain sensitive diagnostics must supply their own safe representation instead. */
-export abstract class RedactedCauseError extends Error {
-  abstract serializeCause(): unknown;
+ * retain sensitive diagnostics must supply their own safe representation instead,
+ * as a method under this registered symbol. A symbol rather than a base class: the
+ * error's module then needs nothing from the logger when it loads, so a test that
+ * mocks the logger can still import it. */
+export const SERIALIZE_CAUSE = Symbol.for('haive.serialize-cause');
+
+function causeSerializer(err: unknown): (() => unknown) | undefined {
+  if (!(err instanceof Error)) return undefined;
+  const serialize = (err as unknown as Record<symbol, unknown>)[SERIALIZE_CAUSE];
+  return typeof serialize === 'function' ? (serialize as () => unknown).bind(err) : undefined;
 }
 
 /** Allow-list DB diagnostics: even the driver's detail/stack can quote a failing row. */
 export function serializeError(err: unknown): unknown {
   if (err !== null && typeof err === 'object' && sanitizedErrors.has(err)) return err;
   const queryError = boundQueryError(err);
-  if (!queryError && err instanceof RedactedCauseError) {
-    return {
-      type: err.constructor.name,
-      message: err.message,
-      stack: err.stack,
-      cause: err.serializeCause(),
-    };
+  const serializeCause = queryError ? undefined : causeSerializer(err);
+  if (serializeCause) {
+    const { message, stack } = err as Error;
+    return { type: (err as Error).constructor.name, message, stack, cause: serializeCause() };
   }
   if (!queryError) return pino.stdSerializers.err(err as Error);
   const { name, code } = safeErrorDetails(err);

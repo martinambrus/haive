@@ -15,7 +15,7 @@ import { getBullRedis, getRedis } from '../redis.js';
 import { owedDatabaseRestore } from '../repo/database-restore.js';
 import { DATABASE_SAVE_STEP_ID } from '../repo/database-snapshots.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { rethrowRelaunchFailure } from '../sandbox/boot-failure.js';
+import { rethrowRelaunchFailure } from '../sandbox/app-relaunch-error.js';
 import { resolveTaskDirectAccess } from '../sandbox/_browser-access.js';
 import {
   ensureAppRunnerStarted,

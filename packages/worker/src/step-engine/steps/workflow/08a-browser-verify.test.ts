@@ -1,5 +1,5 @@
 import { silentAppFailure, silentHandle } from '../../../../test/support/silent-app.js';
-import { rethrowRelaunchFailure } from '../../../sandbox/boot-failure.js';
+import { rethrowRelaunchFailure } from '../../../sandbox/app-relaunch-error.js';
 import * as appRunner from '../../../sandbox/app-runner.js';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';

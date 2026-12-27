@@ -38,7 +38,7 @@ import {
   type SlotCommand,
   type SlotRun,
 } from './_node-deps.js';
-import { AppRelaunchError } from '../../../sandbox/boot-failure.js';
+import { AppRelaunchError } from '../../../sandbox/app-relaunch-error.js';
 import { appRunnerExec } from '../../../sandbox/app-runner.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';

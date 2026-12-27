@@ -64,7 +64,7 @@ import type { ChangedFileLines, ChangedLineMap } from './_impl-changes.js';
 import type { RunnerLife } from '../../../sandbox/ddev-runner.js';
 import { AdvisedStepError, TaskCancelledError } from '../../step-definition.js';
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
-import { rethrowRelaunchFailure } from '../../../sandbox/boot-failure.js';
+import { rethrowRelaunchFailure } from '../../../sandbox/app-relaunch-error.js';
 import { ddevGuardFailure } from '../../../sandbox/ddev-build-guard.js';
 import { DDEV_CONFIG_YAML_PREFIX } from '../../../sandbox/ddev-config-yaml-guard.js';
 import {
