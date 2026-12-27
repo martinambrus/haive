@@ -888,6 +888,52 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it.each([
+    { phase: 'done', code: 128 },
+    { phase: 'pushing', code: 1 },
+    { phase: 'pushing', code: 128 },
+    { phase: 'pushing', code: 124 },
+    { phase: 'pushing', code: -1 },
+  ] as const)('handles symbolic-ref exit $code on a push from $phase', async ({ phase, code }) => {
+    const { h, run } = passes(fixtureBase);
+    const saved: MergeResolveState = {
+      mode: 'same-branch',
+      phase,
+      baseBranch: 'main',
+      featureBranch: 'feature/x',
+      mergeDir: fixtureBase,
+      sandboxMergeDir: fixtureBase,
+      fixInvocationId: null,
+      conflictRetries: 0,
+      pendingQuestion: null,
+      pushAfterMerge: phase === 'pushing',
+      merged: true,
+      skipReason: null,
+      pushed: false,
+    };
+    await h.db.update().set({ mergeResolveState: saved }).where(null);
+    fetchProbe.intercept = (args) => {
+      expect(args).toEqual(['symbolic-ref', '-q', 'HEAD']);
+      return { code, stdout: '', stderr: code === 1 ? '' : 'fatal: cannot read HEAD' };
+    };
+    const result = await run(det(fixtureBase), { action: 'merge_remove', pushBase: true });
+    expect(fetchProbe.pushes).toEqual([]);
+    if (code === 1) {
+      expect(result.resolved).toBe(true);
+      expect(h.getState()).toMatchObject({ phase: 'done', pushed: false });
+      expect(h.getWarning()).toMatch(/not synced with origin/);
+      expect(claimFake.claims.has(fixtureBase)).toBe(false);
+      return;
+    }
+    expect(result).toMatchObject({
+      resolved: false,
+      result: { status: 'failed', error: expect.stringContaining('fatal: cannot read HEAD') },
+    });
+    expect(h.stateWrites).toEqual([saved]);
+    expect(h.getWarning()).toBeNull();
+    expect(claimFake.claims.has(fixtureBase)).toBe(true);
+  });
+
   it.each(['same-branch', 'cross-branch', 'switched', 'resumed'] as const)(
     'pushes a landed merge on Retry only from a base checkout (%s)',
     async (shape) => {

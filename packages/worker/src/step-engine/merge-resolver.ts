@@ -668,6 +668,10 @@ async function onBaseBranch(
 ): Promise<boolean> {
   const head = await gitRun(mergeDir, ['symbolic-ref', '-q', 'HEAD']);
   const ref = head.stdout.trim();
+  if (head.code !== 1 && (head.code !== 0 || !ref)) {
+    const reason = (head.stderr || head.stdout).trim().slice(0, 500) || `exit ${head.code}`;
+    throw new BaseCheckoutError(`git symbolic-ref -q HEAD failed: ${reason}. Retry this step.`);
+  }
   if (head.code === 0 && ref === `refs/heads/${baseBranch}`) return true;
   if (offBase === 'skip') return false;
   const where = head.code === 0 ? `on ${ref.replace(/^refs\/heads\//, '')}` : 'detached';
@@ -1509,6 +1513,7 @@ async function resolveMergePhaseInMove(
   // The reset precedes the work that may add commits. Only this pass can
   // tell whether the old landing still covers the feature being submitted.
   let newLanding = false;
+  let retryUpdate: MergeResolveState | undefined;
   if (state && recheck) {
     if (landed) {
       const { branchName } = current.detectOutput as { branchName?: string };
@@ -1519,7 +1524,7 @@ async function resolveMergePhaseInMove(
     if (!newLanding) {
       state = { ...state };
       delete state.recheckFeature;
-      await saveMergeState(db, current.id, state);
+      if (!refresh) retryUpdate = state;
     }
   }
   if (!state || refresh || newLanding) {
@@ -1673,7 +1678,7 @@ async function resolveMergePhaseInMove(
     // Either submit requested a push. Older rows only recorded the current choice.
     state = { ...state, pushAfterMerge, pushRequested: true };
     // Squash recovery journals its normalized state before the reset.
-    if (state.phase !== 'squashing') await saveMergeState(db, current.id, state);
+    if (state.phase !== 'squashing') retryUpdate = state;
   }
   // A push first requested on a Retry of a finished landing syncs with origin first, as a
   // push requested with the merge does (finishMerge); a persisted 'pushing' re-runs as is.
@@ -1682,6 +1687,9 @@ async function resolveMergePhaseInMove(
     state = { ...state, phase: 'pushing' };
     pushRequestedNow = true;
   }
+  // A failed HEAD read must leave both the saved push choice and the rerun marker intact.
+  const checkPush = state.phase === 'pushing' && state.pushAfterMerge && !state.pushed;
+  if (retryUpdate && !checkPush) await saveMergeState(db, current.id, retryUpdate);
 
   /** A halt's `beforeRecord` that drops the tip recorded ahead of the merge (see `withoutUnmergedTip`), in the
    *  halt's own transaction: its status write fences out every write of this pass that follows it. */
@@ -2363,7 +2371,7 @@ async function resolveMergePhaseInMove(
   // Crash-recovery: a push persisted as in-flight ('pushing') re-runs idempotently
   // (a completed push reports "up-to-date").
   if (state.phase === 'pushing') {
-    if (!state.pushAfterMerge || state.pushed) return reachDone(db, current, ctx, params, state);
+    if (!checkPush) return reachDone(db, current, ctx, params, state);
     // The landing can be long past: its base worktree may be gone, and the root checkout
     // may be on another branch, which a base sync must never merge into.
     const landedState = state;
@@ -2373,7 +2381,10 @@ async function resolveMergePhaseInMove(
         !(await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, landedState.mergeDir)))
       )
         await ensureBaseWorktree(ctx, landedState);
-      if (await onBaseBranch(landedState, 'skip')) return null;
+      if (await onBaseBranch(landedState, 'skip')) {
+        if (retryUpdate) await saveMergeState(tx, current.id, retryUpdate);
+        return null;
+      }
       const { baseBranch, mergeDir } = landedState;
 
       // Even a push without a sync commits project state in this checkout.
