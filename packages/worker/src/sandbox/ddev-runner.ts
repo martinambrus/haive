@@ -2795,8 +2795,11 @@ export async function ddevSafeRename(
     await oweDatabaseRestore(getDb(), opts.taskId, snapshotName, renameTables, cursor);
   const stop = await ddevExec(handle, `stop --unlist ${oldName}`, { timeoutMs: 120_000 });
   if (stop.exitCode !== 0 || stop.timedOut || stop.signal) {
+    const backup = hadSnapshot
+      ? ` Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/.`
+      : '';
     const refuseUnlist = (reason: string) =>
-      refuse(`ddev stop --unlist ${oldName} failed: ${reason}. Retry the step.`, stop);
+      refuse(`ddev stop --unlist ${oldName} failed: ${reason}.${backup} Retry the rename.`, stop);
     // Losing the host client can leave the stop running inside the runner.
     // Even a positive registry read could precede a late unlist.
     if (stop.timedOut) return refuseUnlist('the stop timed out');

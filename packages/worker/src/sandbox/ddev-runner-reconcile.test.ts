@@ -1799,10 +1799,30 @@ it.each([
     expect(ran('snapshot --cleanup')).toBe(false);
     expect(h.owed).toBe(state === 'registered' ? undefined : renameDump);
     expect(h.settle).toHaveBeenCalledTimes(state === 'registered' ? 1 : 0);
-    expect(result.output).toMatch(/stop --unlist before.*Retry/);
+    expect(result.output).toMatch(/stop --unlist before.*Retry the rename/);
     expect(result.output).toContain(reason);
+    expect(result.output).toContain(`Snapshot "${renameDump}" was kept`);
   },
 );
+
+it('offers Retry without claiming a backup when unlisting fails with db omitted', async () => {
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    const command = args.at(-1) ?? '';
+    if (command.includes('configyaml')) return { stdout: omitted, stderr: '' };
+    if (command.includes('ddev stop --unlist'))
+      throw Object.assign(new Error('failed'), { code: 7 });
+    if (command.includes('project_list.yaml'))
+      return { stdout: 'before:\n    approot: /repos/user/repo\n', stderr: '' };
+    return docker(bin, args);
+  });
+  const result = await renameProject();
+  expect(result.exitCode).toBe(7);
+  expect(result.output).toContain('Retry the rename');
+  expect(result.output).not.toContain(renameDump);
+  expect(ran('ddev snapshot')).toBe(false);
+  expect(h.settle).not.toHaveBeenCalled();
+});
 
 it('identifies the old project without command output when unlisting fails', async () => {
   counting('2');
