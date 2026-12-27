@@ -1248,7 +1248,7 @@ describe('08a automatic repair for a measured environment failure', () => {
       url: later,
       taskText: expect.stringContaining('Fix QueryException'),
       identifier: errorIdentifier({ bodyText: 'db.php:5' }),
-      testerCitation: expect.stringMatching(/^[a-f0-9]{64}$/),
+      testerCitations: [expect.stringMatching(/^[a-f0-9]{64}$/)],
     });
   });
   it('accepts the unmodified read-only navigation fixture', async () => {

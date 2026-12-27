@@ -1426,7 +1426,7 @@ async function applyMcp(
                   ddevMode: false,
                   identifier,
                   taskText,
-                  ...(!original && citation ? { testerCitation: testerFrame(citation) } : {}),
+                  ...(!original && citation ? { testerCitations: testerFrame(citation) } : {}),
                   isErrorPage: (probe) =>
                     errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !==
                     null,

@@ -488,7 +488,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
           ...input,
           taskText,
           identifier: errorIdentifier({ bodyText: file })!,
-          testerCitation: testerFrame(file),
+          testerCitations: testerFrame(file),
         },
         'fedcba98',
       );
@@ -507,6 +507,12 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     expect((await cite('app/Db.php:12')).kind).toBe('reproduced');
     expect((await cite('db.php:5')).kind).toBe('reproduced');
     expect(boot).toHaveBeenCalledTimes(2);
+    const description = 'GET http://127.0.0.1:3000/x failed at ';
+    expect((await cite(description + 'other/db.php:5')).kind).toBe('inconclusive');
+    expect((await cite(description + 'app/Db.php:12')).kind).toBe('reproduced');
+    expect((await cite('other/db.php:5 then app/Db.php:12')).kind).toBe('reproduced');
+    expect((await cite('LogicException at app/Db.php:12')).kind).toBe('inconclusive');
+    expect(boot).toHaveBeenCalledTimes(4);
     boot.mockClear();
     if (result.kind !== 'reproduced') throw new Error('expected a match');
     expect(await replayFailure(ctx, input, '01234567', result)).toEqual(result);

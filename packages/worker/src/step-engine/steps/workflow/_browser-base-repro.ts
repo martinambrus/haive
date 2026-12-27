@@ -114,7 +114,8 @@ export function testerFrame(text: string) {
   // A named exception must still agree. Only a location used as the
   // identifier can be confirmed by a later frame.
   if (exception.test(text) || fatal.test(text)) return undefined;
-  return frameDigests(text)[0];
+  // A URL's host and port cannot confirm a source location.
+  return frameDigests(text.replace(/\bhttps?:\/\/[^\s/?#]+/gi, ' '));
 }
 
 function diagnosticsFor(probe: Probe, projectDir?: string, limit = COMPARISON_BODY_BYTES) {
@@ -207,7 +208,7 @@ type Request = {
   url: string;
   status: number;
   identifier: string;
-  testerCitation?: string;
+  testerCitations?: string[];
 };
 type Decision = { kind: 'reproduced' } | { kind: 'healthy' } | ReturnType<typeof inconclusive>;
 
@@ -217,19 +218,20 @@ export async function comparePairs(
   boot: (use: (base: Read) => Promise<Decision>) => Promise<Decision>,
 ): Promise<Decision> {
   const first = await task();
+  const citations = expected.testerCitations && new Set(expected.testerCitations);
   const direct = (s: Sample | null) => s?.comparison === 1 && s.finalUrl === expected.url;
   const matches = (s: Sample | null) =>
     direct(s) &&
     !!s &&
     !s.healthy &&
     s.httpStatus === expected.status &&
-    (!expected.testerCitation || s.frames?.includes(expected.testerCitation)) &&
+    (!citations || s.frames?.some((frame) => citations.has(frame))) &&
     !!s.signature &&
     s.signature === first?.signature;
   if (
     !matches(first) ||
     !first?.identifier ||
-    (!expected.testerCitation && first.identifier !== expected.identifier)
+    (!citations && first.identifier !== expected.identifier)
   )
     return inconclusive('task probe unavailable or original failure not confirmed');
   if (
