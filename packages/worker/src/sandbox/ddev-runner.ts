@@ -2502,6 +2502,16 @@ export class DdevRebuildRefusedError extends Error {
   }
 }
 
+export class DdevRestoreRefused extends Error {
+  constructor(
+    readonly reason:
+      'busy' | 'foreign-runner' | 'rebuild_required' | 'database_omitted' | 'probe-unknown',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 /** Explicit user-confirmed rebuild. Share the boot entry with ensure, fence new execs,
  * prove presence and ownership, and remove by immutable ID. The callback only enqueues
  * the existing cold-boot path; it must not await that boot while this entry is held. */
@@ -2676,6 +2686,44 @@ function resumeFailure(cause: unknown, projectDir: string): Error {
   );
 }
 
+async function verifyDdevRunner(
+  handle: DdevRunnerHandle,
+  id: string,
+  repoSubpath: string,
+  status: 'running' | 'exited',
+) {
+  const { taskId } = handle;
+  const { stdout } = await exec('docker', ['inspect', id], { timeout: 15_000 });
+  const [info] = JSON.parse(stdout);
+  const labels = info?.Config?.Labels;
+  const mounts: {
+    Type: string;
+    Source: string;
+    Target: string;
+    VolumeOptions?: { Subpath?: string };
+  }[] = info?.HostConfig?.Mounts ?? [];
+  if (
+    info?.Id !== id ||
+    info.State?.Status !== status ||
+    labels?.['haive.task.id'] !== taskId ||
+    !(await ownsTaskRunner(id, labels[INSTALL_LABEL], taskId)) ||
+    labels[RUNNER_SUBPATH_LABEL] !== repoSubpath ||
+    labels[RUNNER_MOUNTS_LABEL] !== RUNNER_MOUNTS_VERSION ||
+    !mounts.some(
+      (m) =>
+        m.Type === 'volume' &&
+        m.Source === REPO_VOLUME &&
+        m.Target === handle.projectDir &&
+        m.VolumeOptions?.Subpath === repoSubpath,
+    ) ||
+    !(await runnerCheckoutMatches(id, repoSubpath, { onUnknown: 'retry' }))
+  )
+    throw new DdevRestoreRefused(
+      'foreign-runner',
+      `Cannot verify the ${status} runner and its workspace`,
+    );
+}
+
 // An exited runner can still hold later work in its anonymous Docker volume.
 // Never register it as a new boot: even a cancelled or failed resume must keep it.
 async function resumeDdevRunner(
@@ -2687,32 +2735,7 @@ async function resumeDdevRunner(
   const { taskId, container } = handle;
   try {
     scope.throwIfAborted();
-    const { stdout } = await exec('docker', ['inspect', id], { timeout: 15_000 });
-    const [info] = JSON.parse(stdout);
-    const labels = info?.Config?.Labels;
-    const mounts: {
-      Type: string;
-      Source: string;
-      Target: string;
-      VolumeOptions?: { Subpath?: string };
-    }[] = info?.HostConfig?.Mounts ?? [];
-    if (
-      info?.Id !== id ||
-      info.State?.Status !== 'exited' ||
-      labels?.['haive.task.id'] !== taskId ||
-      !(await ownsTaskRunner(id, labels[INSTALL_LABEL], taskId)) ||
-      labels[RUNNER_SUBPATH_LABEL] !== repoSubpath ||
-      labels[RUNNER_MOUNTS_LABEL] !== RUNNER_MOUNTS_VERSION ||
-      !mounts.some(
-        (m) =>
-          m.Type === 'volume' &&
-          m.Source === REPO_VOLUME &&
-          m.Target === handle.projectDir &&
-          m.VolumeOptions?.Subpath === repoSubpath,
-      ) ||
-      !(await runnerCheckoutMatches(id, repoSubpath, { onUnknown: 'retry' }))
-    )
-      throw new Error('Cannot verify the exited runner and its workspace');
+    await verifyDdevRunner(handle, id, repoSubpath, 'exited');
     // A restore cannot outlive its runner. Even a free lock and visible tables
     // after restart would not prove the import finished.
     const db = getDb();
@@ -3034,7 +3057,8 @@ function ddevStartError(
 /** `retryable`: the operation holding the lock finishes, so nothing has failed to boot. */
 function ddevLifecycleBusyError(): Error {
   return Object.assign(
-    new Error(
+    new DdevRestoreRefused(
+      'busy',
       'An earlier DDEV operation is still running. The existing runner and database were kept; retry after it finishes.',
     ),
     { retryable: true },
