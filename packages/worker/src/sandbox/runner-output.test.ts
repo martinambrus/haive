@@ -9,7 +9,7 @@ import { runRuntimeSmoke } from '../step-engine/steps/workflow/08-phase-5-verify
 import * as runtime from '../step-engine/steps/workflow/_app-runtime.js';
 import { appRunnerExec } from './app-runner.js';
 import { ddevExec, runnerExec } from './ddev-runner.js';
-import { redactRunnerPipes } from './runner-output.js';
+import { redactRunnerPipes, redactRunnerText } from './runner-output.js';
 
 const run = vi.hoisted(() => vi.fn());
 vi.mock('./runner-probe.js', async (original) => ({
@@ -29,6 +29,35 @@ const url = 'https://app.test';
 const value = () => randomBytes(24).toString('hex');
 const tokenUrl = (secret: string) => url + '?token' + '=' + secret;
 const contact = ['http://localhost:8080', 'admin@example.com'];
+
+it('withholds a coloured assignment in plain runner text without a NUL', () => {
+  const line = '\x1b[32mpassword\x1b[0m=' + value();
+  const expected = ['starting', CREDENTIAL_WITHHELD, 'ready'].join('\n');
+  expect(redactRunnerText(['starting', line, 'ready'].join('\n')) === expected).toBe(true);
+});
+
+it('keeps a raw assignment hidden when an escape consumes its preceding newline', () => {
+  const secret = value();
+  const text = 'ok\x1b\npassword=' + secret;
+  expect(redactRunnerText(text).includes(secret)).toBe(false);
+  expect(redactRunnerPipes(text).includes(secret)).toBe(false);
+});
+
+it('preserves line endings when an escape joins a split assignment', () => {
+  const stdout = 'pass\x1b\nword=' + value() + '\r\n';
+  const expected = CREDENTIAL_WITHHELD + '\n' + CREDENTIAL_WITHHELD + '\r\n';
+  expect(redactRunnerText(stdout)).toBe(expected);
+  expect(redactRunnerText(stdout + 'password=' + value() + '\r')).toBe(
+    expected + CREDENTIAL_WITHHELD + '\r',
+  );
+});
+
+it('keeps the first stderr line after a withheld newline-terminated batch', () => {
+  const stdout = 'pass\x1b\nword=' + value() + '\n';
+  expect(redactRunnerPipes(stdout, 'warning\n')).toBe(
+    CREDENTIAL_WITHHELD + '\n' + CREDENTIAL_WITHHELD + '\nwarning\n',
+  );
+});
 
 describe.each([
   { name: 'DDEV', exec: runnerExec },

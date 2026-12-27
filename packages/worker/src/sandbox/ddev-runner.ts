@@ -1295,7 +1295,12 @@ export function createDdevStreamTail(
     size = 0;
   }
 
-  function push(line: string, source: DdevPipe = 'stdout', final = false): string {
+  function push(
+    line: string,
+    source: DdevPipe = 'stdout',
+    final = false,
+    hideJoin = false,
+  ): string {
     const stream = pipes[source];
     // A NUL can split a key header or separate env records. Advance both
     // readings on every line so either can withhold a multiline body.
@@ -1324,6 +1329,7 @@ export function createDdevStreamTail(
     order.push({
       source,
       withheld:
+        hideJoin ||
         joined.block ||
         recordMap ||
         (text !== line && !joined.composer && joined.progress === CREDENTIAL_WITHHELD),
@@ -1332,7 +1338,7 @@ export function createDdevStreamTail(
     size += line.length + 1;
     if (final) flush('');
     else if (size > limit) flush();
-    return line.includes('\0') ? CREDENTIAL_WITHHELD : safe;
+    return hideJoin || line.includes('\0') ? CREDENTIAL_WITHHELD : safe;
   }
 
   return {
@@ -1357,8 +1363,8 @@ export function createDdevStreamReader(onLine?: DdevLineSink, limit = DDEV_STREA
   // A line past the limit is not held. Its parts cannot be judged apart, and it
   // may open a block, so nothing more from that pipe is shown.
   const closed = new Set<DdevPipe>();
-  const emit = (source: DdevPipe, line: string, final = false) => {
-    const safe = tail.push(line, source, final);
+  const emit = (source: DdevPipe, line: string, final = false, hideJoin = false) => {
+    const safe = tail.push(line, source, final, hideJoin);
     if (line.trim() && safe) onLine?.(safe, source);
   };
   const read = (source: DdevPipe, text: string) => {
@@ -1393,9 +1399,19 @@ export function createDdevStreamReader(onLine?: DdevLineSink, limit = DDEV_STREA
       finished = true;
       read('stdout', decoder.stdout.end());
       read('stderr', decoder.stderr.end());
+      // A value can straddle the pipes, even if its first part already
+      // matches alone. Check both joins before either callback, but let
+      // each pipe's batch scanner see its original continuation.
+      const { stdout, stderr } = partial;
+      const hideJoin =
+        !!stdout &&
+        !!stderr &&
+        [stdout, stdout + stderr, stdout + ' ' + stderr].some((text) =>
+          redactRunnerText(text).includes(CREDENTIAL_WITHHELD),
+        );
       // Separate two unterminated lines without adding a trailing newline.
-      if (partial.stdout) emit('stdout', partial.stdout, !partial.stderr);
-      if (partial.stderr) emit('stderr', partial.stderr, true);
+      if (stdout) emit('stdout', stdout, !stderr, hideJoin);
+      if (stderr) emit('stderr', stderr, true, hideJoin);
       partial.stdout = '';
       partial.stderr = '';
       let output = tail.finish('', extra);
