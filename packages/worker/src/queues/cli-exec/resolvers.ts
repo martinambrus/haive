@@ -666,7 +666,10 @@ export async function resolveMcpExtraFiles(
     case 'volume-merge':
       // Earlier workers wrote reserved and marker-owned names here. The cleanup is
       // identical for every sibling and never receives a run's servers.
-      requireWritten(await mergeGeminiMcpIntoSettings(taskId, {}, undefined, { clear: true }));
+      requireWritten(
+        await mergeGeminiMcpIntoSettings(taskId, {}, undefined, { clear: true }),
+        'legacy Gemini MCP entries could not be cleared from the task volume',
+      );
       return {
         files: serverFiles,
         extraArgs: [],

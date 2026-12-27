@@ -531,7 +531,9 @@ describe.each<Provider>(['grok', 'gemini'])(
       writers.landed = false;
       const message = await notWritten(provider, db(), run());
       expect(message).toContain(
-        "the CLI's MCP configuration could not be written to its task volume",
+        provider === 'gemini'
+          ? 'legacy Gemini MCP entries could not be cleared from the task volume'
+          : "the CLI's MCP configuration could not be written to its task volume",
       );
       expect(message).toContain('repo_status, house_rules');
     });

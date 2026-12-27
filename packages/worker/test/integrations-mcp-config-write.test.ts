@@ -92,11 +92,13 @@ afterEach(() => {
 });
 
 describe.each(['gemini'] as const)(
-  'a stamped run, through the real writer of its CLI configuration, for %s',
+  'a stamped run, through the real legacy cleanup helper, for %s',
   (provider) => {
-    it('[W3] fails when the helper cannot write the configuration, and the retry writes it', async () => {
+    it('[W3] fails when legacy cleanup fails and retries the cleanup', async () => {
       helper.exitCode = 1;
-      await failure(resolve(stampedDatabase(), provider, run));
+      expect(await failure(resolve(stampedDatabase(), provider, run))).toContain(
+        'legacy Gemini MCP entries could not be cleared from the task volume',
+      );
 
       helper.exitCode = 0;
       const { files } = await resolve(stampedDatabase(), provider, { ...run, invocationId: INV_2 });
