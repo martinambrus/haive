@@ -1004,10 +1004,11 @@ async function pump(): Promise<void> {
             maxCount: caps.maxConcurrentRuntimes,
             busyCount: occupancy.size + inFlight.count,
           });
+          // A completed read replaces every waiter's verdict, a follower's old error included.
+          for (const w of waiters) w.lastRead = 'full';
           if (decision === 'proceed') {
             head.admit('slot');
           } else {
-            for (const w of waiters) w.lastRead = 'full';
             // Pool full. Before parking the waiters, try to reclaim capacity by preempting a
             // runner whose task is no longer running (a dead task's grace-runner) — a live
             // waiter's demand outranks a retry-cache. A reclaim frees a running runner, so loop

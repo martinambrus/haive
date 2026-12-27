@@ -116,7 +116,7 @@ export const QUEUED_STATES: readonly JobType[] = ['waiting', 'prioritized'];
 
 /** First-defer timestamp per invocation, so the escape hatch measures the whole hold rather than
  *  the current 10s slice. Self-expiring, so nothing has to prune it; the TTL only has to outlast a
- *  plausible hold. */
+ *  plausible hold, and outlasts the configured one: a marker that expired first would restart it. */
 const HOLD_KEY_PREFIX = 'haive:agent-reserve-hold:';
 const HOLD_TTL_S = 3600;
 
@@ -134,8 +134,9 @@ async function readHoldAgeMs(invocationId: string, now: number): Promise<number>
 
 /** Start the hold clock. NX, so re-defers keep the ORIGINAL timestamp — otherwise every 10s slice
  *  would reset the escape hatch and the hold could never expire. Returns true on the first defer. */
-async function markHeld(invocationId: string, now: number): Promise<boolean> {
-  const res = await getRedis().set(holdKey(invocationId), String(now), 'EX', HOLD_TTL_S, 'NX');
+async function markHeld(invocationId: string, now: number, maxHoldMs: number): Promise<boolean> {
+  const ttl = Math.max(HOLD_TTL_S, Math.ceil(maxHoldMs / 1000) + 600);
+  const res = await getRedis().set(holdKey(invocationId), String(now), 'EX', ttl, 'NX');
   return res === 'OK';
 }
 
@@ -319,7 +320,8 @@ export async function reserveAllowsAnyOf(
  *
  *  An uninitialised config does not hold the job. A defer the store keeps refusing past
  *  `deferJob`'s window lets the job run, whether waiting for config, Docker or a holder.
- *  A failed holder listing or unavailable config store defers the job. The `!token`
+ *  A failed holder listing defers the job until the max hold (always, at 0), and an unavailable
+ *  config store defers it. The `!token`
  *  skip has to stay: moveToDelayed cannot be called without a worker token, so there is no way
  *  to hold the job at all. */
 export async function enforceRuntimeHolderReserve(
@@ -391,11 +393,15 @@ export async function enforceRuntimeHolderReserve(
           return;
         }
         if (holdExpired(heldForMs, maxHoldMs)) {
+          log.info(
+            { taskId: payload.taskId, invocationId: payload.invocationId, heldForMs, maxHoldMs },
+            'agent reserve released invocation while the holder listing fails',
+          );
           void clearHold(payload.invocationId);
           return;
         }
       }
-      return deferForReserve(db, payload, job, token, 'docker');
+      return deferForReserve(db, payload, job, token, 'docker', maxHoldMs);
     }
     log.warn({ err, taskId: payload.taskId }, 'agent reserve check failed; allowing job');
     return;
@@ -433,7 +439,14 @@ export async function enforceRuntimeHolderReserve(
     return;
   }
 
-  return deferForReserve(db, payload, job, token, { holders: holders.size, waitingHolderJobs });
+  return deferForReserve(
+    db,
+    payload,
+    job,
+    token,
+    { holders: holders.size, waitingHolderJobs },
+    maxHoldMs,
+  );
 }
 
 async function deferForReserve(
@@ -442,13 +455,14 @@ async function deferForReserve(
   job: Job<CliExecQueuePayload>,
   token: string,
   reason: 'docker' | { holders: number; waitingHolderJobs: number },
+  maxHoldMs: number,
 ): Promise<void> {
   // The hold marker only dates the escape hatch, so a refused SET must not decide the defer: the
   // store that refuses it (OOM, LOADING) refuses the defer too, and deferJob waits that out. A
   // marker not written here is tried again on the next slice, so the hold clock starts late.
   let first = false;
   try {
-    first = await markHeld(payload.invocationId, Date.now());
+    first = await markHeld(payload.invocationId, Date.now(), maxHoldMs);
   } catch (err) {
     log.warn({ err, invocationId: payload.invocationId }, 'agent reserve hold mark failed');
   }

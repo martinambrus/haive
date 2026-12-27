@@ -123,6 +123,14 @@ describe('a defer the store refuses at the reserve gate', () => {
       });
     });
 
+    it('keeps the hold marker past a configured hold of an hour or more', async () => {
+      vi.mocked(configService.getNumber).mockResolvedValue(90);
+      const set = vi.mocked(redisStore.set);
+      expect(await runFor(0)).toBeInstanceOf(DelayedError);
+      const ttl = (set.mock.calls[0] as unknown[])[3] as number;
+      expect(ttl).toBeGreaterThan(90 * 60);
+    });
+
     it('keeps a zero hold limit strict', async () => {
       vi.mocked(configService.getNumber).mockResolvedValue(0);
       expect(await runFor(0)).toBeInstanceOf(DelayedError);
