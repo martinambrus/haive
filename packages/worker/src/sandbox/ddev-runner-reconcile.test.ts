@@ -252,6 +252,16 @@ it('keeps the saving and recreating phases in the status while DDEV output arriv
   expect(h.down).toHaveBeenCalledExactlyOnceWith(ddevRunnerName(task));
 });
 
+it('explains a Docker listing outage without reporting a full pool', async () => {
+  h.acquire.mockImplementationOnce(async (_task, _kind, onWait) => {
+    onWait(0, 0, 'docker_unavailable');
+    throw reached;
+  });
+  const onProgress = vi.fn();
+  await expect(ensureDdevStarted(task, subpath, { onProgress })).rejects.toBe(reached);
+  expect(onProgress).toHaveBeenCalledWith(expect.stringMatching(/waiting for Docker to list/));
+});
+
 it('saves the database but keeps the runner a removal guard refuses', async () => {
   const removalGuard = vi.fn(async () => false);
 

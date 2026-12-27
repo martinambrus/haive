@@ -14,6 +14,7 @@ import {
   CONFIG_RETRY_MS,
   RuntimeSlotAbortedError,
   acquireRuntimeSlot,
+  setRuntimeReclaimer,
   markBrowserDesktopDown,
   runtimeAdmission,
   tryReserveReplay,
@@ -517,9 +518,11 @@ describe('runtime admission over an unreadable config store', () => {
       vi.useFakeTimers();
       listing.fail = 'label=haive.ddev';
       const admitted = vi.fn((release: () => void) => release());
-      const waiting = acquireRuntimeSlot('recover', 'app').then(admitted);
+      const onWait = vi.fn();
+      const waiting = acquireRuntimeSlot('recover', 'app', onWait).then(admitted);
       await vi.advanceTimersByTimeAsync(0);
       expect.soft(admitted).not.toHaveBeenCalled();
+      expect.soft(onWait).toHaveBeenCalledWith(0, 0, 'docker_unavailable');
       listing.fail = '';
       await vi.advanceTimersByTimeAsync(15_000);
       await waiting;
@@ -536,6 +539,57 @@ describe('runtime admission over an unreadable config store', () => {
       (await waiting)();
       release();
       await vi.advanceTimersByTimeAsync(15_000);
+    });
+
+    it('admits at the deadline while the first full-pool reclaim is pending', async () => {
+      vi.useFakeTimers();
+      maxConcurrent = 1;
+      const release = await acquireRuntimeSlot('first', 'app');
+      const pending = Promise.withResolvers<boolean>();
+      const reclaim = vi.fn(() => pending.promise);
+      setRuntimeReclaimer(reclaim);
+      try {
+        const outcome = acquireRuntimeSlot('full', 'app', undefined, undefined, {
+          readWaitMs: 20,
+        }).then(
+          (done) => done(),
+          (err: unknown) => err,
+        );
+        await vi.advanceTimersByTimeAsync(20);
+        expect(reclaim).toHaveBeenCalledOnce();
+        expect(await outcome).toBeUndefined();
+      } finally {
+        setRuntimeReclaimer(null);
+        pending.resolve(false);
+        release();
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
+    });
+
+    it('retains the full verdict across an in-flight repump at the deadline', async () => {
+      vi.useFakeTimers();
+      maxConcurrent = 1;
+      const release = await acquireRuntimeSlot('first', 'app');
+      const onWait = vi.fn();
+      const outcome = acquireRuntimeSlot('full', 'app', onWait, undefined, {
+        readWaitMs: 15_010,
+      }).then(
+        (done) => done(),
+        (err: unknown) => err,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onWait).toHaveBeenCalledOnce();
+      const pending = Promise.withResolvers<boolean>();
+      vi.mocked(configService.getBoolean).mockReturnValueOnce(pending.promise);
+      try {
+        await vi.advanceTimersByTimeAsync(15_010);
+        expect(onWait).toHaveBeenCalledOnce();
+        expect(await outcome).toBeUndefined();
+      } finally {
+        pending.resolve(true);
+        release();
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
     });
 
     it('refuses cold boot at the deadline if the listing stays unreadable', async () => {

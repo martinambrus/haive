@@ -85,8 +85,8 @@ interface Waiter {
   /** Called while this waiter is still queued behind a full pool, with the MB in use (live
    *  runners + in-flight boots) and the budget. Lets a caller surface "waiting for a runtime
    *  slot" instead of a misleading boot-progress line. Fires on the initial pump and each 15s
-   *  repump, so the numbers stay fresh. */
-  onWait?: (busyMb: number, budgetMb: number) => void;
+   *  repump, so the numbers stay fresh. A Docker outage supplies a reason instead of readings. */
+  onWait?: (busyMb: number, budgetMb: number, reason?: 'docker_unavailable') => void;
 }
 
 /** Boots this process has admitted but whose containers do not exist yet, so they are invisible
@@ -968,9 +968,7 @@ async function pump(): Promise<void> {
       do {
         pumpAgain = false;
         while (waiters.length > 0) {
-          // Clear the previous decision while Docker is answering. Only a known full pool
-          // can time out into capped overcommit.
-          for (const w of waiters) delete w.lastRead;
+          // A deadline during a read uses the last completed capacity decision.
           let caps: RuntimeCaps | null;
           let occupancy: Map<string, number>;
           try {
@@ -983,7 +981,10 @@ async function pump(): Promise<void> {
           } catch (err) {
             if (!(err instanceof ConfigUnavailableError || err instanceof RuntimeListingError))
               throw err;
-            for (const w of waiters) w.lastRead = err;
+            for (const w of waiters) {
+              w.lastRead = err;
+              if (err instanceof RuntimeListingError) w.onWait?.(0, 0, 'docker_unavailable');
+            }
             log.warn(
               { err, waiting: waiters.length },
               'runtime pump: capacity unreadable, waiters stay queued',
@@ -1006,6 +1007,7 @@ async function pump(): Promise<void> {
           if (decision === 'proceed') {
             head.admit('slot');
           } else {
+            for (const w of waiters) w.lastRead = 'full';
             // Pool full. Before parking the waiters, try to reclaim capacity by preempting a
             // runner whose task is no longer running (a dead task's grace-runner) — a live
             // waiter's demand outranks a retry-cache. A reclaim frees a running runner, so loop
@@ -1016,10 +1018,7 @@ async function pump(): Promise<void> {
             // Nothing to preempt: tell every still-queued waiter WHY it's blocked (a resource
             // queue, not a slow boot) so its caller's progress line can say so. Fires on the
             // initial pump and each repump, refreshing the numbers as runners come/go.
-            for (const w of waiters) {
-              w.lastRead = 'full';
-              w.onWait?.(busyMb, caps.runtimeBudgetMb);
-            }
+            for (const w of waiters) w.onWait?.(busyMb, caps.runtimeBudgetMb);
             break;
           }
         }
@@ -1093,7 +1092,7 @@ async function awaitReadableGate<T>(
 export async function acquireRuntimeSlot(
   taskId: string,
   kind: RuntimeKind,
-  onWait?: (busyMb: number, budgetMb: number) => void,
+  onWait?: Waiter['onWait'],
   signal?: AbortSignal,
   tuning: RuntimeGateReadTuning = {},
 ): Promise<ReleaseFn> {
