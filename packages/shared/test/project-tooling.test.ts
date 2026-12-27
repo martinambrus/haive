@@ -724,6 +724,12 @@ describe('Grok hook capture', () => {
 
 describe('tooling display JSON', () => {
   it.each([
+    ['grapheme joiner and fillers', '\u034f\u3164\uffa0', '\\u034f\\u3164\\uffa0'],
+    [
+      'variation selectors',
+      '\ufe00\ufe0f\u{e0100}\u{e01ef}',
+      '\\ufe00\\ufe0f\\udb40\\udd00\\udb40\\uddef',
+    ],
     ['soft hyphen', '\u00ad', '\\u00ad'],
     ['Mongolian vowel separator', '\u180e', '\\u180e'],
     [

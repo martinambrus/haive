@@ -595,6 +595,18 @@ describe('agent config report', () => {
     expect(db.delete).not.toHaveBeenCalled();
   });
 
+  it('shows invisible characters in onboarding and replay as UTF-16 escapes', () => {
+    const controls = '\u00ad\u034f\u180e\u3164\ufe00\ufe0f\ufeff\uffa0\u{e0061}\u{e0100}\u{e01ef}';
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', { permissions: { allow: ['echo 🐝' + controls] } }),
+    ]);
+    const permission = JSON.parse(report.entries[0]!.detail!);
+    expect(permission.allow).toBe(
+      'echo 🐝\\u00ad\\u034f\\u180e\\u3164\\ufe00\\ufe0f\\ufeff\\uffa0\\udb40\\udc61\\udb40\\udd00\\udb40\\uddef',
+    );
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
   it('C6 keeps hostile text literal with a single enclosing CommonMark fence and visible controls', () => {
     const invisibles = [
       0x061c,
