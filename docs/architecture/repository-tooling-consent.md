@@ -5,7 +5,7 @@ exactly the captured bytes named by a current installation-local grant. Everythi
 protected without a consent park, failure, form or retry. MCP acceptance is a
 [separate decision](mcp-consent.md). Claude and Gemini each support owner review, approval and
 revocation for their narrow projections; absent or stale consent leaves protection active.
-Managed Grok runs apply [project protection](sandbox-masking.md#grok-project-settings) by default with no repository approval path.
+Managed Grok runs apply [project protection](sandbox-masking.md#grok-project-settings) by default and can replay approved repository command hooks.
 
 ## Grok (in progress)
 
@@ -13,7 +13,12 @@ Version-1 readers preserve Grok grants alongside Claude and Gemini grants. The `
 contract binds the exact bytes and names of `.grok/hooks/*.json` at the logical working directory
 and distinguishes a missing directory from an empty one. Onboarding inventories tracked Grok
 command hooks at the root and in nested directories. The report grants no consent. The API
-accepts no Grok decisions yet, and managed runs restore no Grok hooks.
+accepts no Grok decisions yet. With protection on, each standard, unwrapped Grok task process
+at a checkout or isolated worktree root captures the hooks again and reads the current grant.
+A match replaces only `.grok/hooks` with a private read-only directory of projected JSON files
+in filename byte order, preserving group and command order and hiding all other entries.
+The worker awaits removal after the run. Plugin installation and benchmarks never replay grants.
+The same `repository.tooling_policy` event records admission, which does not prove a hook ran.
 
 ## Authority and capture
 
