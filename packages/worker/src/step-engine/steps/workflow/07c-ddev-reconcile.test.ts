@@ -987,10 +987,13 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
 
   it('does not apply a version change through a project rename', async () => {
     await writeConfig('10.11');
-    m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
-    await expect(
-      ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never),
-    ).rejects.toThrow(/separately/);
+    await localName('before');
+    const result = ddevReconcileStep.apply(ctx, {
+      formValues: { confirmDbMigration: true },
+    } as never);
+    await expect(result).rejects.toThrow(/separately/);
+    await expect(result).rejects.toThrow(/before.*local.*10\.4.*10\.11/);
+    await expect(result).rejects.toThrow(/\.ddev\/config\.yaml.*task workspace.*Retry/);
     expect(m.ddevSafeRename).not.toHaveBeenCalled();
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
   });

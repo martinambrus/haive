@@ -545,7 +545,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         // migration's live version check and its separate backup.
         if (drift.kind === 'db-migrate')
           throw new Error(
-            'Apply the DDEV project rename and database migration separately. Retry with one change at a time.',
+            `Apply the DDEV project rename (${registeredName} → ${effectiveName}) and database migration ` +
+              `(${baseline.dbType ? yamlScalar(baseline.dbType) : 'mariadb'}:${baseline.dbVersion ? yamlScalar(baseline.dbVersion) : '(default)'} → ${drift.migrateTarget}) separately. ` +
+              'Revert either the project name or the database version in .ddev/config.yaml in the task workspace and Retry.',
           );
         ctx.throwIfCancelled();
         // Never overwrite the recovery point left by an earlier rename.
