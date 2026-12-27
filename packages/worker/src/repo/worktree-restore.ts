@@ -47,8 +47,11 @@ export class WorktreeRestoreOwed extends Error {
 // Only the owing task can resolve its restore. Other tasks can finish cleanup
 // by keeping the tree, but setup must still refuse to overwrite it.
 export class WorktreeKeptForSharer extends Error {
-  constructor(readonly refusal: WorktreeRestoreOwed) {
-    super(`worktree kept: task ${refusal.taskId} owes a restore`);
+  constructor(
+    readonly refusal: WorktreeRestoreOwed,
+    readonly directory: string,
+  ) {
+    super(`worktree kept at ${directory}: task ${refusal.taskId} owes a restore`);
   }
 }
 
@@ -129,7 +132,11 @@ async function assertTaskRestored(
     guidance,
     pending.obligationId,
   );
-  const error = options.shared ? new WorktreeKeptForSharer(refusal) : refusal;
+  // A shared check always has a location: it names the directory that stays, staged or not.
+  const error =
+    options.shared && location
+      ? new WorktreeKeptForSharer(refusal, join(location.anchor, location.rel))
+      : refusal;
   // Staging records the refusal outside its rolled-back ownership transaction.
   if (options.inTransaction) throw error;
   if (discardOnly(status) && isRenameBackup(taskId, pending.snapshot)) {

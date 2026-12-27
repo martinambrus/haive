@@ -267,8 +267,9 @@ beforeEach(() => {
           columns?.payload
             ? h.events.findLast((e) => e.eventType === RESTORE_EVENT)
             : h.events.findLast((e) => e.eventType === 'worktree.removal_refused'),
-        findMany: async () => {
-          h.seen('discardJournalRead');
+        // The cancel's journal presence check selects ids; only the discard reads the journal.
+        findMany: async (query?: { columns?: unknown }) => {
+          if (!query?.columns) h.seen('discardJournalRead');
           return h.journal;
         },
       },
@@ -323,8 +324,20 @@ it('runs merge, scratch, model and KB cleanup before rethrowing a refused discar
     'reconcileKbAuthorEntryOnTaskEnd',
   ]);
   expect(h.calls).not.toContain('task.cancel_finished');
+  // A staged cleanup keeps the original path until its directory is checked.
+  expect(h.calls).not.toContain('removeTaskWorktree');
   h.journal = [];
   await processTaskJob(job);
+  expect(h.calls.at(-1)).toBe('task.cancel_finished');
+});
+
+it('removes an unstaged worktree before reporting merges left open in it', async () => {
+  h.journal = [];
+  await processTaskJob(job);
+  expect(h.calls.filter((call) => call === 'removeTaskWorktree')).toHaveLength(1);
+  expect(h.calls.indexOf('removeTaskWorktree')).toBeLessThan(
+    h.calls.indexOf('recordLeftOpenMerges'),
+  );
   expect(h.calls.at(-1)).toBe('task.cancel_finished');
 });
 it('does not discard or release claims while sandbox absence is unknown', async () => {

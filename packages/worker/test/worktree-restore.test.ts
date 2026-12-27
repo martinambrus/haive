@@ -9,7 +9,7 @@ import { RESTORE_EVENT } from '@haive/shared/database-restore';
 import * as fsSafe from '@haive/shared/fs-safe';
 import * as claims from '../src/repo/worktree-claims.js';
 import { removeTaskWorktree } from '../src/repo/worktree-remove.js';
-import { WorktreeRestoreOwed } from '../src/repo/worktree-restore.js';
+import { assertWorktreeRestored, WorktreeRestoreOwed } from '../src/repo/worktree-restore.js';
 import { discardNoChangeCleanupDirectories, EVENT } from '../src/step-engine/no-change-cleanup.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { noChangeCleanupStep } from '../src/step-engine/steps/core/12-no-change-cleanup.js';
@@ -106,7 +106,10 @@ async function fixture(orphan = false, kind: 'import' | 'rename' = 'import') {
     });
   const kept = {
     removed: false,
-    message: expect.stringContaining(`worktree kept: task ${owner} owes a restore`),
+    // Names the directory that stays: the worktree, or its staged copy.
+    message: expect.stringMatching(
+      new RegExp(`worktree kept at /\\S+: task ${owner} owes a restore$`),
+    ),
   };
   return { ctx, fake, owner, tree, snapshot, file, owe, setup, noChange, finalize, kept };
 }
@@ -184,6 +187,10 @@ it('keeps the failed owner’s detached-volume backup at PR finalization', async
   });
   expect(await finalize()).toMatchObject({ ...kept, finalized: true });
   expect(readFileSync(file, 'utf8')).toBe('only copy');
+  // The owner's own refusal carries the detached-volume guidance.
+  await expect(
+    assertWorktreeRestored(fake.db as never, owner, null, { status: 'failed' }),
+  ).rejects.toThrow('Docker volume old-db');
 });
 
 it.each(['different repository', 'deleted repository'])(

@@ -249,7 +249,10 @@ import { enqueueCliInvocation, readQueuedInvocationIds } from './cli-invocation-
 export { readQueuedInvocationIds } from './cli-invocation-jobs.js';
 import { releaseTaskMergeClaims } from '../step-engine/merge-dir-claim.js';
 import { abortLeftMerge, recordLeftOpenMerges } from '../step-engine/left-open-merge.js';
-import { discardNoChangeCleanupDirectories } from '../step-engine/no-change-cleanup.js';
+import {
+  discardNoChangeCleanupDirectories,
+  hasNoChangeCleanupJournal,
+} from '../step-engine/no-change-cleanup.js';
 import { undoLeftMerge, recordUndoFailure } from '../step-engine/undo-left-merge.js';
 import {
   StepSupersededError,
@@ -1487,7 +1490,7 @@ async function cleanupTaskContainers(
   db: Database,
   taskId: string,
   reason: 'completed' | 'failed' | 'cancelled',
-): Promise<void> {
+): Promise<boolean> {
   if (reason === 'cancelled') {
     try {
       const killed = await killSandboxContainersByTaskLabel(taskId);
@@ -1692,12 +1695,16 @@ async function cleanupTaskContainers(
         logger.error({ err: eventError, taskId }, 'retained worktree event not recorded');
       }
     }
-    return;
+    return false;
   }
 
   // After the reap, so no live shell can write into the tree between the clean check and removal.
-  // Cancel checks staged backups after sandbox teardown, before releasing the branch.
-  if (reason !== 'cancelled') await releaseTaskWorktree(db, taskId, reason);
+  // Before the left-open merge report, which would otherwise name a merge in a removed directory.
+  // Only a cancel with a staged no-change cleanup waits: releaseCancelledWorktree checks the
+  // staged backups after sandbox teardown, before releasing the branch.
+  if (reason === 'cancelled' && (await hasNoChangeCleanupJournal(db, taskId))) return false;
+  await releaseTaskWorktree(db, taskId, reason);
+  return true;
 }
 
 async function releaseCancelledWorktree(db: Database, taskId: string) {
@@ -5454,8 +5461,9 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
   await supersedeTaskRuns(db, payload.taskId);
   let terminalCleanupFailed = false;
   let terminalCleanupFailure: unknown;
+  let worktreeReleased = false;
   try {
-    await cleanupTaskContainers(db, payload.taskId, 'cancelled');
+    worktreeReleased = await cleanupTaskContainers(db, payload.taskId, 'cancelled');
   } catch (err) {
     terminalCleanupFailed = true;
     terminalCleanupFailure = err;
@@ -5477,7 +5485,7 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
       logger.warn({ err, taskId: payload.taskId }, 'cleanup-scratch-workspace failed');
     }
     try {
-      await releaseCancelledWorktree(db, payload.taskId);
+      if (!worktreeReleased) await releaseCancelledWorktree(db, payload.taskId);
     } catch (err) {
       // A recorded restore refusal retains the staged backup until Discard.
       // Other failures (including writing that refusal) still need redelivery.

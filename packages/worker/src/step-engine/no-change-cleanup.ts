@@ -38,6 +38,17 @@ export const sameIdentity = (info: EntryInfo<BigIntStats>, journal: Journal) =>
 
 /** Cancel is a discard action. Called only after the task's sandbox listing is empty;
  * failures keep cancellation unfinished so its ordinary redrive retries this removal. */
+/** Whether the task staged a no-change cleanup, so a cancel must check that directory before it
+ *  releases the worktree: the staged tree looks absent at the original path. */
+export async function hasNoChangeCleanupJournal(db: Database, taskId: string): Promise<boolean> {
+  const events = await db.query.taskEvents.findMany({
+    where: and(eq(schema.taskEvents.taskId, taskId), eq(schema.taskEvents.eventType, EVENT)),
+    columns: { id: true },
+    limit: 1,
+  });
+  return events.length > 0;
+}
+
 export async function discardNoChangeCleanupDirectories(db: Database, taskId: string) {
   const events = await db.query.taskEvents.findMany({
     where: and(eq(schema.taskEvents.taskId, taskId), eq(schema.taskEvents.eventType, EVENT)),
