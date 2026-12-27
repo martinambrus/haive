@@ -729,6 +729,17 @@ function notProbed(url: string | null, reason: string): RuntimeSmoke {
   return { ran: false, passed: false, httpStatus: null, url, errorExcerpt: reason };
 }
 
+// An attempted smoke without a probe result must hold Gate 2 at Reject.
+function unverifiedSmoke(): RuntimeSmoke {
+  return {
+    ran: true,
+    passed: null,
+    httpStatus: null,
+    url: null,
+    errorExcerpt: 'Runtime health was not verified because the runner was unavailable.',
+  };
+}
+
 function rethrowRuntimeInterruption(err: unknown): void {
   if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
   if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError) throw err;
@@ -782,13 +793,7 @@ export async function runRuntimeSmoke(
       { errorClass: safeErrorDetails(err).name },
       'Runtime smoke could not acquire the runner.',
     );
-    return {
-      ran: true,
-      passed: null,
-      httpStatus: null,
-      url: null,
-      errorExcerpt: 'Runtime health was not verified because the runner was unavailable.',
-    };
+    return unverifiedSmoke();
   }
 
   try {
@@ -812,9 +817,9 @@ export async function runRuntimeSmoke(
   } catch (err) {
     ctx.logger.warn(
       { errorClass: safeErrorDetails(err).name },
-      'runtime smoke could not run — recording as not probed',
+      'Runtime smoke could not run the HTTP probe.',
     );
-    return notProbed(null, `Runtime smoke could not run: ${safeErrorMessage(err)}`);
+    return unverifiedSmoke();
   }
 }
 

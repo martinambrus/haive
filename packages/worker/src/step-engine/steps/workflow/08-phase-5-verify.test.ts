@@ -62,7 +62,8 @@ vi.mock('./_impl-changes.js', async (importOriginal) => ({
 
 import { ConfigUnavailableError } from '@haive/shared';
 import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
-import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
+import * as appRunner from '../../../sandbox/app-runner.js';
+import { RunnerCollisionError, RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import type { ChangedFileLines, ChangedLineMap } from './_impl-changes.js';
 import type { RunnerLife } from '../../../sandbox/ddev-runner.js';
 import { AdvisedStepError, TaskCancelledError, type StepContext } from '../../step-definition.js';
@@ -1194,10 +1195,40 @@ describe('phase5VerifyStep.apply', () => {
       );
     });
 
-    it('keeps a configuration error from curl on the unprobed path', async () => {
+    it('records an unknown smoke when app-runner exec throws after acquisition', async () => {
+      ensureAppServing.mockResolvedValueOnce({
+        mode: 'app-runner',
+        handle: {},
+        url: 'http://localhost:3000',
+      });
+      const exec = vi
+        .spyOn(appRunner, 'appRunnerExec')
+        .mockRejectedValueOnce(new RunnerCollisionError('private-runner'));
+      try {
+        const out = await runApply({ ddevMode: false }, {}, true);
+        expect(exec).toHaveBeenCalledOnce();
+        expect(out.runtimeSmoke).toMatchObject({
+          ran: true,
+          passed: null,
+          httpStatus: null,
+          url: null,
+          errorExcerpt: expect.stringMatching(/not verified/i),
+        });
+        expect(recordLedgerEntry.mock.calls[0]![3].text).toContain('runtime smoke: not verified');
+        expect(applyCtx.logger.warn).toHaveBeenCalledWith(
+          { errorClass: 'RunnerCollisionError' },
+          expect.any(String),
+        );
+        expect(JSON.stringify(out)).not.toContain('private-runner');
+      } finally {
+        exec.mockRestore();
+      }
+    });
+
+    it('records an unknown smoke without deferring when DDEV curl throws', async () => {
       ddevExec.mockRejectedValueOnce(new ConfigUnavailableError('get'));
       const result = await runApply({}, {});
-      expect(result.runtimeSmoke).toMatchObject({ ran: false });
+      expect(result.runtimeSmoke).toMatchObject({ ran: true, passed: null, httpStatus: null });
     });
 
     it('records a silent relaunch as a failed smoke in the result and ledger', async () => {
