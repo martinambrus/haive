@@ -104,6 +104,49 @@ it.each(['locked', 'dirty', 'killed', 'unreadable'] as const)(
   },
 );
 
+it.each(['unchanged', 'advanced'])(
+  'returns an ignored file and empty directory after interruption with the base %s',
+  async (base) => {
+    const f = await fixture();
+    const dir = f.repoPath;
+    const seed = dir + '/../seed';
+    // Leave only new-file and d/leaf in the pinned diff.
+    await git(seed, 'restore', '--source', f.base, 'file');
+    await ensureDirNoFollow(seed, 'd');
+    await writeFileNoFollow(seed, 'd/leaf', 'incoming');
+    await git(seed, 'add', '-A');
+    await git(seed, 'commit', '-m', 'incoming directory');
+    const tip = await git(seed, 'rev-parse', 'HEAD');
+    await git(dir + '/../bare', 'fetch', seed, 'main:main');
+    await writeFileNoFollow(dir, '.git/info/exclude', '/.haive/worktrees/\n/new-file\n');
+
+    const run = gitExec.gitRun;
+    vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+      if (!args[1].includes('--ff-only')) return run(...args);
+      await writeFileNoFollow(dir, 'new-file', 'new');
+      await ensureDirNoFollow(dir, 'd');
+      throw new Error('interrupted before updating the index');
+    });
+    const pin = async () => (await f.db.query.taskClaimParks.findFirst())?.resumeState?.landingMove;
+    expect((await f.poll()).status).toBe('held');
+    expect(await pin()).toMatchObject({ before: f.base, tip });
+    expect(await f.main()).toBe(f.base);
+    if (base === 'advanced') {
+      await writeFileNoFollow(dir, 'personal', 'another writer');
+      await git(dir, 'commit', '-am', 'unrelated change');
+    }
+    const head = await f.main();
+    expect(await git(dir, 'status', '--porcelain')).toBe('');
+    vi.mocked(configService.getBoolean).mockResolvedValue(false);
+    vi.spyOn(process, 'getuid').mockReturnValue(0);
+    vi.mocked(chownNoFollow).mockClear();
+    expect((await f.poll()).status).toBe('disabled');
+    expect(await pin()).toBeUndefined();
+    expect(vi.mocked(chownNoFollow).mock.calls.map(([, rel]) => rel)).toEqual(['d', 'new-file']);
+    expect(await f.main()).toBe(head);
+  },
+);
+
 it('keeps a lock hint found by the recovery status check through the cooldown', async () => {
   const f = await fixture();
   vi.spyOn(merge, 'handBackAfterMove');

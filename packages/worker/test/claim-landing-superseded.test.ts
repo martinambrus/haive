@@ -19,7 +19,7 @@ it('recovers the superseded move when Retry reaches the next park without a pin'
     await recoverClaimLanding({ ...f.ctx, epoch: 1 }, f.repositoryId, undefined, {}),
   ).toBeNull();
   expect(f.handBack).toHaveBeenCalledTimes(2);
-  expect(f.handBack).toHaveBeenLastCalledWith(f.repoPath, f.base, true);
+  expect(f.handBack).toHaveBeenLastCalledWith(f.repoPath, f.base, true, f.tip);
   expect(f.sync).toHaveBeenCalledTimes(2);
   expect((await f.db.query.taskClaimParks.findFirst())?.resumeState).not.toHaveProperty(
     'landingMove',
