@@ -1,3 +1,4 @@
+import { originTrackingArgs } from '../../../repo/git-fetch.js';
 import { originGitRun, scrubSecret } from '../../../repo/git-push.js';
 import { bundleGitAuth, type BundleGitBinding } from '../../../repo/bundle-git.js';
 import { eq } from 'drizzle-orm';
@@ -39,8 +40,7 @@ async function fetchRemoteHead(
   branch: string | null,
 ): Promise<string> {
   const cwd = bundle.storageRoot;
-  const fetchArgs = ['fetch', '--quiet', 'origin'];
-  if (branch) fetchArgs.push(branch);
+  const fetchArgs = ['fetch', '--quiet', ...(branch ? originTrackingArgs(branch) : ['origin'])];
   const auth = await bundleGitAuth(db, bundle);
   const fetched = await originGitRun(
     cwd,

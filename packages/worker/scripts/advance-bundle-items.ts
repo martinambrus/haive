@@ -16,8 +16,10 @@ import { pathToFileURL } from 'node:url';
 import { eq } from 'drizzle-orm';
 import { createDatabase, schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
+import { isBranchName } from '@haive/shared/git-args';
 import { parseBundle, persistBundleItems } from '../src/bundle-parser/index.js';
 import { gitRun } from '../src/repo/git-exec.js';
+import { originTrackingArgs } from '../src/repo/git-fetch.js';
 import { originGitRun } from '../src/repo/git-push.js';
 
 export async function runGit(cwd: string, args: string[]): Promise<string> {
@@ -26,6 +28,26 @@ export async function runGit(cwd: string, args: string[]): Promise<string> {
     throw new Error(`git ${args.join(' ')} failed (exit ${result.code}): ${result.stderr.trim()}`);
   }
   return result.stdout.trim();
+}
+
+export async function fetchBundleTarget(
+  db: Database,
+  bundle: Pick<typeof schema.customBundles.$inferSelect, 'storageRoot' | 'userId' | 'gitBranch'>,
+  targetArg: string | null,
+): Promise<string> {
+  const target = targetArg ?? `origin/${bundle.gitBranch ?? 'main'}`;
+
+  // A commit or revision expression still needs the ordinary configured fetch.
+  const branch = /^(?:refs\/remotes\/)?origin\/(.+)$/.exec(target)?.[1];
+  const args = branch && isBranchName(branch) ? originTrackingArgs(branch) : ['origin'];
+  const fetched = await originGitRun(bundle.storageRoot, ['fetch', ...args], {
+    db,
+    userId: bundle.userId,
+  });
+  if (fetched.code !== 0) {
+    throw new Error(`git fetch origin failed (exit ${fetched.noExit ?? fetched.code})`);
+  }
+  return target;
 }
 
 async function main() {
@@ -46,16 +68,8 @@ async function main() {
   if (!bundle) throw new Error(`bundle ${bundleId} not found`);
   if (bundle.sourceType !== 'git') throw new Error('only git-sourced bundles supported');
 
-  const target = targetArg ?? `origin/${bundle.gitBranch ?? 'main'}`;
-
-  log.info({ target }, 'fetch + reset to target');
-  const fetched = await originGitRun(bundle.storageRoot, ['fetch', 'origin'], {
-    db,
-    userId: bundle.userId,
-  });
-  if (fetched.code !== 0) {
-    throw new Error(`git fetch origin failed (exit ${fetched.code}): ${fetched.stderr.trim()}`);
-  }
+  const target = await fetchBundleTarget(db, bundle, targetArg);
+  log.info({ target }, 'reset to target');
   await runGit(bundle.storageRoot, ['reset', '--hard', target]);
   const localHead = await runGit(bundle.storageRoot, ['rev-parse', 'HEAD']);
   log.info({ localHead }, 'local clone advanced');

@@ -679,21 +679,17 @@ describe('00a-sync-base detect + apply (real git)', () => {
   it('a commit count that fails after a good fetch → skipped, never noop', async () => {
     const { bare, seed } = await seedOrigin();
     const local = await cloneLocal(bare);
+    const shim = await failGit(['rev-list', '--count', 'main..origin/main']);
     try {
-      await git(local, [
-        'config',
-        'remote.origin.fetch',
-        '+refs/heads/other:refs/remotes/origin/other',
-      ]);
-      await git(local, ['update-ref', '-d', 'refs/remotes/origin/main']);
       const ctx = mkCtx(local);
       const d = await syncBaseStep.detect!(ctx);
       expect(d.fetchOk).toBe(true);
-      expect(d.compareError).toContain('origin/main');
+      expect(d.compareError).toContain('simulated failure');
       const out = await syncBaseStep.apply(ctx, applyArgs(d, { base: 'main' }));
       expect(out).toMatchObject({ synced: false, base: 'main', strategy: 'skipped' });
       expect(out.reason).toContain('could not compare main with origin/main');
     } finally {
+      await shim.restore();
       await rm(bare, { recursive: true, force: true, maxRetries: 5 });
       await rm(seed, { recursive: true, force: true });
       await rm(local, { recursive: true, force: true });
@@ -703,19 +699,17 @@ describe('00a-sync-base detect + apply (real git)', () => {
   it('a failed commit count does not skip a base the user typed instead', async () => {
     const { bare, seed } = await seedOrigin();
     const local = await cloneLocal(bare);
+    const shim = await failGit(['rev-list', '--count', 'main..origin/main']);
     try {
       await git(local, ['branch', 'other']);
-      await git(local, [
-        'config',
-        'remote.origin.fetch',
-        '+refs/heads/other:refs/remotes/origin/other',
-      ]);
-      await git(local, ['update-ref', '-d', 'refs/remotes/origin/main']);
       const ctx = mkCtx(local);
       const d = await syncBaseStep.detect!(ctx);
+      expect(d.fetchOk).toBe(true);
+      expect(d.compareError).toContain('simulated failure');
       const out = await syncBaseStep.apply(ctx, applyArgs(d, { base: 'other' }));
       expect(out.reason ?? '').not.toContain('could not compare');
     } finally {
+      await shim.restore();
       await rm(bare, { recursive: true, force: true, maxRetries: 5 });
       await rm(seed, { recursive: true, force: true });
       await rm(local, { recursive: true, force: true });
