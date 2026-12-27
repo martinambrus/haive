@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest';
 import { configService } from '@haive/shared';
 import { TOOLING_LIMITS } from '@haive/shared/project-tooling';
 import { GrokAdapter } from '../../cli-adapters/grok.js';
@@ -145,7 +145,7 @@ it.each([
   });
 });
 
-it('refuses an invisible root, an outside cwd or a policy failure without logging their details', async () => {
+it('refuses an invisible root, an outside cwd or a policy failure without exposing their details', async () => {
   await expect(run('/other')).rejects.toMatchObject({ kind: 'outside mount' });
   await rm(root, { recursive: true });
   await expect(run()).rejects.toMatchObject({ kind: 'root-invisible' });
@@ -153,12 +153,13 @@ it('refuses an invisible root, an outside cwd or a policy failure without loggin
     Object.assign(new Error('private data'), { code: 'EIO' }),
   );
   const error = await run().catch((cause: Error) => cause);
+  assert.instanceOf(error, Error);
   expect(error).toMatchObject({
     name: 'GrokProjectSettingsError',
     kind: 'lookup failure',
-    cause: { code: 'EIO' },
   });
-  expect(JSON.stringify(error)).not.toContain('private data');
+  expect(error.message).not.toContain('private data');
+  expect(error.cause).toStrictEqual({ name: 'Error', code: 'EIO' });
 });
 
 it('refuses partial scans, unsafe mount names and non-regular settings', async () => {
