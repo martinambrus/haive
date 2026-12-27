@@ -1,6 +1,11 @@
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { featureCoverage, featureLanded, UNVERIFIED_MERGE } from './merge-landing.js';
+import {
+  featureCoverage,
+  featureLanded,
+  openResolverMerge,
+  UNVERIFIED_MERGE,
+} from './merge-landing.js';
 import { recordLandedMerge } from './landed-merge.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
 import path from 'node:path';
@@ -48,7 +53,6 @@ import {
   landedFeatureMerge,
   mergeCommitted,
   mergeOpenFor,
-  openMerge,
   openClaimSync,
   recordFixerLeftovers,
   relocateFixerChanges,
@@ -1562,6 +1566,16 @@ async function resolveMergePhaseInMove(
       previous.mergeDir === state.mergeDir &&
       previous.baseBranch === state.baseBranch &&
       previous.featureBranch === state.featureBranch;
+    if (
+      newLanding &&
+      previous?.squashCommitSha &&
+      previous.squashMergeSha &&
+      previous.baseBranch === state.baseBranch
+    ) {
+      state.priorSquash = { commit: previous.squashCommitSha, merge: previous.squashMergeSha };
+    } else if (!newLanding && sameTarget && previous?.priorSquash) {
+      state.priorSquash = previous.priorSquash;
+    }
     // A continuation must still ingest its fixer and relocate its edits. A closed
     // conflict with a refunded budget can open afresh without a provider.
     if (
@@ -1757,12 +1771,7 @@ async function resolveMergePhaseInMove(
       const opened =
         armed.mode === 'integration'
           ? await openClaimSync(armed.mergeDir, armed.featureBranch, commitEnv)
-          : await openMerge(
-              armed.mergeDir,
-              armed.featureBranch,
-              ['-m', `Merge ${armed.featureBranch}`],
-              commitEnv,
-            );
+          : await openResolverMerge(armed, commitEnv);
       const settled =
         opened.kind === 'conflict'
           ? await settleOwnFiles(armed.mergeDir, armed.featureBranch, commitEnv)
@@ -2158,7 +2167,7 @@ async function resolveMergePhaseInMove(
       if (!(await mergeOpenFor(dir, feature))) {
         const again = await beforeOpen(tx, repositoryId, dir);
         if (again) return { kind: 'aside' as const, again, staleOpen, adopted };
-        const opened = await openMerge(dir, feature, ['-m', `Merge ${feature}`], commitEnv);
+        const opened = await openResolverMerge(reopeningState, commitEnv);
         if (opened.kind === 'merged') {
           await saveLandedState(tx, current, ctx, params, reopeningState);
           return { kind: 'merged' as const, staleOpen, warnings: [], adopted };

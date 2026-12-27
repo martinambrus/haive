@@ -1,6 +1,10 @@
+import { randomUUID } from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
 import type { MergeResolveState } from '@haive/database';
+import { removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { gitRun } from '../repo/git-exec.js';
-import { isCommitAncestor, revParse } from './git-merge.js';
+import { isCommitAncestor, openMerge, revParse, type MergeOpen } from './git-merge.js';
 
 export const UNVERIFIED_MERGE =
   'Cannot verify the earlier merge. The recorded state was kept. Check the feature and base branches and Retry.';
@@ -63,5 +67,30 @@ export async function featureCoverage(
     return (await isCommitAncestor(repo, tip, parent)) ? 'contained' : 'unmerged';
   } catch {
     return 'unknown';
+  }
+}
+
+/** Restore the squash's missing parent edge for this Git command alone. Git still
+ * records the real base and feature tips, including in a conflict's MERGE_HEAD. */
+export async function openResolverMerge(
+  state: MergeResolveState,
+  env: Record<string, string>,
+): Promise<MergeOpen> {
+  const { mergeDir: dir, featureBranch: ref, priorSquash } = state;
+  const open = (mergeEnv = env) => openMerge(dir, ref, ['-m', `Merge ${ref}`], mergeEnv);
+  if (!priorSquash || state.mergeStage === 'base-sync') return open();
+  const { commit, merge } = priorSquash;
+  if (!(await isCommitAncestor(dir, commit, 'HEAD'))) return open();
+  const feature = await revParse(dir, `${merge}^2^{commit}`);
+  const base = await revParse(dir, `${commit}^1^{commit}`);
+  if (!feature || !base) return { kind: 'refused', detail: UNVERIFIED_MERGE };
+  if (!(await isCommitAncestor(dir, feature, `${ref}^{commit}`))) return open();
+
+  const name = `haive-merge-graft-${randomUUID()}`;
+  try {
+    await writeFileNoFollow(os.tmpdir(), name, `${commit} ${base} ${feature}\n`);
+    return await open({ ...env, GIT_GRAFT_FILE: path.join(os.tmpdir(), name) });
+  } finally {
+    await removeNoFollow(os.tmpdir(), name).catch(() => false);
   }
 }

@@ -997,6 +997,32 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('merges reworked lines from a rerun against the feature parent of the previous squash', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, run } = passes(parent);
+      const values = { action: 'merge_remove' };
+      await run(det(wt), values);
+      const landed = h.getState()!;
+      expect(await revOf(parent, `${landed.squashMergeSha}^2`)).toBe(await revOf(wt));
+      await git(parent, ['commit', '--allow-empty', '-m', 'another task']);
+      const before = await revOf(parent);
+      await writeIn(wt, { 'feature.txt': 'reworked\n' });
+      await git(wt, ['commit', '-am', 'rework the first landing']);
+      await h.db
+        .update()
+        .set({ mergeResolveState: { ...landed, recheckFeature: true } })
+        .where(null);
+      expect((await run(det(wt), values)).resolved).toBe(true);
+      expect(await git(parent, ['show', 'main:feature.txt'])).toBe('reworked\n');
+      expect(await revOf(parent, 'main^')).toBe(before);
+      expect(await revOf(parent, `${h.getState()!.squashMergeSha}^2`)).toBe(await revOf(wt));
+      expect((await worktreeCleanupStep.apply(ctx, applyArgs(det(wt), values))).removed).toBe(true);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('keeps new work outside an ordinary cleanup Retry without merging it', async () => {
     const { parent, wt } = await setupWorktree();
     try {

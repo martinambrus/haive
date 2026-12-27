@@ -785,6 +785,8 @@ export interface MergeResolveState {
    *  reachable from the base tip. */
   squashCommitSha?: string | null;
   squashMergeSha?: string;
+  /** A rerun needs the previous squash and its original merge across retries of the new merge. */
+  priorSquash?: { commit: string; merge: string };
   /** Why the merge history was kept instead of squashed. */
   squashSkipReason?: string;
   /** Terminal outcome (set when phase==='done'): whether a merge commit landed. */
