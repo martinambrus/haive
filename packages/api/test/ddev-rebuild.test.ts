@@ -243,6 +243,10 @@ it.each(['restore', 'discard_rename'])(
   'queues an owner decision bound to the task, event and action %s',
   async (action) => {
     recovery();
+    h.event.mockResolvedValueOnce({
+      id: eventId,
+      payload: { snapshot: 'haive-pre-rename-task-backup', obligationId: 'original' },
+    });
     h.wait.mockRejectedValueOnce(new Error('timeout'));
     const res = await resolve({ ...decision, action });
     expect(res.status).toBe(202);
@@ -252,7 +256,14 @@ it.each(['restore', 'discard_rename'])(
       expect.objectContaining({
         taskId: 'task',
         userId: 'owner',
-        restore: expect.objectContaining({ eventId, action, epoch: 4, round: 2, generation: 1 }),
+        restore: expect.objectContaining({
+          eventId,
+          obligationId: 'original',
+          action,
+          epoch: 4,
+          round: 2,
+          generation: 1,
+        }),
       }),
       expect.objectContaining({ jobId: `resolve-task-${eventId}-${action}` }),
     );

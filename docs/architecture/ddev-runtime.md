@@ -437,6 +437,11 @@ during the command leaves the form open to show any error. A probe hides its gue
 The authenticated owner posts the action, confirmation and expected event ID to
 `POST /tasks/:id/ddev/resolve-restore`. The API derives the owner and the worker reads
 the snapshot from the event. The sandbox control token has no such action.
+The API waits 30 seconds, then answers 202 if the result is still unknown. Before
+finishing the job, the worker records the action and outcome or refusal code in
+`ddev.database.restore_resolution`. Activity shows the result. The task banner
+shows the latest refusal for the pending obligation across attempt receipts,
+using fixed guidance for its code. A refusal leaves the restore owed.
 
 **Restore** retries the owed snapshot before any newer durability snapshot. The worker takes
 the exclusive boot turn, fences runner commands, checks the checkout and the idle runner's

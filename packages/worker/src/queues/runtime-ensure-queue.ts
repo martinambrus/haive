@@ -1,5 +1,5 @@
 import { RestoreChanged } from '../repo/database-restore.js';
-import { discardOnly } from '@haive/shared/database-restore';
+import { discardOnly, RESTORE_RESOLUTION_EVENT } from '@haive/shared/database-restore';
 import { CheckoutUnavailableError, requireCheckoutAccess } from '@haive/shared/checkout-access';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { randomUUID } from 'node:crypto';
@@ -337,10 +337,15 @@ export async function rebuildDdevForTask(
 // at most three ensures waiting here, even when both panels ask for a boot.
 const RUNTIME_ENSURE_CONCURRENCY = 3;
 
-async function resolveForTask(
-  payload: RuntimeEnsurePayload,
-  repositoryId: string | null | undefined,
-): Promise<RuntimeEnsureResult> {
+async function runtimeRepositoryId(taskId: string) {
+  const task = await getDb().query.tasks.findFirst({
+    where: eq(schema.tasks.id, taskId),
+    columns: { repositoryId: true },
+  });
+  return task?.repositoryId;
+}
+
+async function resolveForTask(payload: RuntimeEnsurePayload): Promise<RuntimeEnsureResult> {
   const choice = payload.restore;
   if (
     !choice ||
@@ -355,6 +360,7 @@ async function resolveForTask(
   const unverified = () => resolveDdevRestore(choice, null, async () => {});
   const resolve = async () => {
     if (discard && discardOnly(choice.taskStatus)) return unverified();
+    const repositoryId = await runtimeRepositoryId(payload.taskId);
     try {
       return await withInteractiveCheckout(getDb(), repositoryId, async (check) => {
         const ctx = discardOnly(choice.taskStatus) ? null : await runtimeContext(choice.taskId);
@@ -414,19 +420,43 @@ function restoreFailure(error: unknown): RuntimeEnsureResult {
   );
 }
 
+async function resolveAndRecord(payload: RuntimeEnsurePayload) {
+  const result = await resolveForTask(payload).catch(restoreFailure);
+  const { taskId, restore } = payload;
+  const refusal = result.restoreRefusal;
+  // The HTTP waiter can expire long before a snapshot finishes. Persist only
+  // structural results, never a runner message or the contents of an exception.
+  try {
+    await getDb()
+      .insert(schema.taskEvents)
+      .values({
+        taskId,
+        eventType: RESTORE_RESOLUTION_EVENT,
+        payload: {
+          action: restore?.action,
+          restoreEventId: restore?.eventId,
+          obligationId: restore?.obligationId ?? restore?.eventId,
+          ...(refusal
+            ? { reason: refusal.reason, retryable: refusal.retryable }
+            : { outcome: result.restoreOutcome }),
+        },
+      });
+  } catch (err) {
+    log.error({ taskId, err }, 'Failed to record DDEV restore resolution');
+    throw err;
+  }
+  return result;
+}
+
 export function startRuntimeEnsureWorker(
   concurrency = RUNTIME_ENSURE_CONCURRENCY,
 ): Worker<RuntimeEnsurePayload, RuntimeEnsureResult> {
   const worker = new Worker<RuntimeEnsurePayload, RuntimeEnsureResult>(
     QUEUE_NAMES.RUNTIME_ENSURE,
     safeProcessor(async (job: Job<RuntimeEnsurePayload>) => {
-      const task = await getDb().query.tasks.findFirst({
-        where: eq(schema.tasks.id, job.data.taskId),
-        columns: { repositoryId: true },
-      });
-      if (job.name === RUNTIME_ENSURE_JOB_NAMES.RESOLVE_RESTORE)
-        return resolveForTask(job.data, task?.repositoryId).catch(restoreFailure);
-      return withInteractiveCheckout(getDb(), task?.repositoryId, async (check) => {
+      if (job.name === RUNTIME_ENSURE_JOB_NAMES.RESOLVE_RESTORE) return resolveAndRecord(job.data);
+      const repositoryId = await runtimeRepositoryId(job.data.taskId);
+      return withInteractiveCheckout(getDb(), repositoryId, async (check) => {
         await check();
         if (job.name === RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV) {
           return rebuildDdevForTask(job.data);

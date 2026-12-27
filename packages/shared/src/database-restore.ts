@@ -1,10 +1,47 @@
 import { TERMINAL_TASK_STATUSES } from './task-fence.js';
-import { and, desc, eq } from 'drizzle-orm';
+import type { RuntimeEnsureResult } from './constants/index.js';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { schema, type Database, type DbTx } from '@haive/database';
 
 /** A task event for every restore a DDEV database is owed, and for every one it got. The latest says
  *  whether the task's database holds what the task had. */
 export const RESTORE_EVENT = 'ddev.database.restore';
+
+// Decisions are history only. A refusal must never supersede a restore receipt.
+export const RESTORE_RESOLUTION_EVENT = 'ddev.database.restore_resolution';
+
+type RefusalReason = NonNullable<RuntimeEnsureResult['restoreRefusal']>['reason'];
+const refusalMessages: Record<RefusalReason, string> = {
+  busy: 'DDEV was busy or unavailable. Check the runner and retry when it is idle.',
+  'probe-unknown': 'Haive could not verify the runner or database. Check DDEV and retry.',
+  'foreign-runner': 'Haive could not verify that the runner belongs to this task and workspace.',
+  'workspace-mismatch': 'The runner belongs to another workspace. Check the task configuration.',
+  'no-ddev': 'No DDEV workspace was found. Repair the project configuration first.',
+  'checkout-unavailable': 'The repository checkout was unavailable. Retry when it is ready.',
+  stale_restore: 'The task or its database restore changed. Review the current choices.',
+  rebuild_required:
+    'A safe restore was unavailable. Back up later changes before using Rebuild DDEV.',
+  database_omitted: 'The project omits its database. Enable it before retrying recovery.',
+  database_empty: 'There were no live tables to keep. Choose Restore instead.',
+  snapshot_failed:
+    'Could not save and verify the live database. The restore is still owed. Check DDEV and retry.',
+  restore_failed: 'Database recovery failed. Check the DDEV logs and retry recovery.',
+};
+
+export async function latestRestoreRefusal(db: Database, taskId: string, obligationId: string) {
+  const latest = await db.query.taskEvents.findFirst({
+    where: and(
+      eq(schema.taskEvents.taskId, taskId),
+      eq(schema.taskEvents.eventType, RESTORE_RESOLUTION_EVENT),
+      sql`${schema.taskEvents.payload} ->> 'obligationId' = ${obligationId}`,
+    ),
+    orderBy: [desc(schema.taskEvents.createdAt), desc(schema.taskEvents.id)],
+    columns: { payload: true },
+  });
+  const reason = latest?.payload?.reason;
+  if (typeof reason !== 'string' || !Object.hasOwn(refusalMessages, reason)) return;
+  return { reason, message: refusalMessages[reason as RefusalReason] };
+}
 
 export function isRenameBackup(taskId: string, snapshot: string | null): boolean {
   return snapshot?.startsWith(`haive-pre-rename-${taskId}-`) === true;
@@ -137,4 +174,6 @@ export function restoreTarget(
 export type RestoreChoice = NonNullable<ReturnType<typeof restoreTarget>> & {
   action: 'restore' | 'discard_rename' | 'keep_live';
   eventId: string;
+  /** Stable across attempts. Absent on jobs queued before resolution events. */
+  obligationId?: string;
 };

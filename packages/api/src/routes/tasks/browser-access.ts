@@ -298,7 +298,11 @@ browserAccessRoutes.post('/:id/ddev/resolve-restore', async (c) => {
     () =>
       getRuntimeEnsureQueue().add(
         RUNTIME_ENSURE_JOB_NAMES.RESOLVE_RESTORE,
-        { taskId, userId, restore: { ...target, eventId, action } } satisfies RuntimeEnsurePayload,
+        {
+          taskId,
+          userId,
+          restore: { ...target, eventId, action, obligationId: pending.obligationId },
+        } satisfies RuntimeEnsurePayload,
         {
           jobId: `resolve-${taskId}-${eventId}-${action}`,
           removeOnComplete: true,
