@@ -1524,8 +1524,9 @@ describe('12 merge choices on Retry', () => {
             },
           })
           .where(null);
-        const detected = det(wt, { baseBranch: null, parentBranch: 'HEAD' });
-        const result = await run(detected, { action: 'merge_remove', pushBase: push });
+        const detected = det(wt, { baseBranch: null, parentBranch: 'HEAD', hasOrigin: push });
+        const values = { action: 'merge_remove', pushBase: push, deleteBranch: true };
+        const result = await run(detected, values);
         expect(result).toMatchObject({
           resolved: true,
           current: {
@@ -1542,16 +1543,53 @@ describe('12 merge choices on Retry', () => {
         expect(fetchProbe.pushes).toHaveLength(0);
         if (phase === 'squashing') expect(await revOf(parent)).toBe(h.getState()?.squashCommitSha);
         else expect(await revOf(parent)).toBe(landed);
-        const out = await worktreeCleanupStep.apply(
-          ctx,
-          applyArgs(detected, { action: 'merge_remove', deleteBranch: true }),
-        );
+        const commit = h.getState()?.squashCommitSha ?? landed;
+        if (push) expect(h.getWarning()).toContain(commit);
+        const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
         expect(out).toMatchObject({ merged: true, removed: false, branchDeleted: false });
+        expect(out.message).toContain(commit);
+        expect(out.message).not.toMatch(/base branch|into HEAD/i);
+        if (push) expect(out.message).toMatch(/push.*skipped/i);
       } finally {
         await rm(parent, { recursive: true, force: true });
       }
     },
   );
+
+  it('reports the detached landing on Keep after the checkout moved', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx } = passes(parent);
+      await git(parent, ['switch', '--detach']);
+      await git(parent, ['merge', '--no-ff', 'feature/x', '-m', 'legacy landing']);
+      const commit = await revOf(parent);
+      await git(parent, ['switch', 'main']);
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            mode: 'same-branch',
+            phase: 'done',
+            baseBranch: 'HEAD',
+            featureBranch: 'feature/x',
+            mergeDir: parent,
+            squashMergeSha: commit,
+            merged: true,
+            pushed: false,
+          },
+        })
+        .where(null);
+      const detected = det(wt, { baseBranch: 'HEAD' });
+      const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, { action: 'keep' }));
+      for (const note of [out.message, h.getWarning()]) {
+        expect(note).toContain(commit);
+        expect(note).toMatch(/detached/i);
+        expect(note).not.toMatch(/holds the|newer feature/i);
+      }
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
 
   it.each(['HEAD', 'main'])(
     'names the starting commit required for a detached Retry on %s',

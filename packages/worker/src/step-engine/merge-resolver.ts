@@ -2,6 +2,8 @@ import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   detachedBaseRequirement,
+  detachedCommit,
+  detachedPushWarning,
   featureCoverage,
   featureLanded,
   openResolverMerge,
@@ -604,7 +606,7 @@ async function skipOffBasePush(
     tx,
     current.id,
     baseBranch === 'HEAD'
-      ? 'The merge landed on a detached checkout. Project state was not committed and the merge was not synced with origin or pushed. Save the merge on a branch before pushing it by hand.'
+      ? `The merge landed on a detached checkout. Project state was not committed and the merge was not synced with origin. ${detachedPushWarning(await detachedCommit(state, current.id))}`
       : `The checkout is not on ${code(baseBranch)}. Project state was not committed and ${code(baseBranch)} was not synced with origin or pushed. Check out ${code(baseBranch)}, pull ${code(baseBranch)} and push it by hand.`,
   );
   await saveMergeState(tx, current.id, done);

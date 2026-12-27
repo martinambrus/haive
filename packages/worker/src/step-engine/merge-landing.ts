@@ -8,6 +8,7 @@ import { gitRun } from '../repo/git-exec.js';
 import {
   GitReadError,
   isCommitAncestor,
+  landedFeatureMerge,
   openMerge,
   revParse,
   type MergeOpen,
@@ -44,6 +45,25 @@ function warnLandingRead(err: unknown, stepId?: string, stepKey?: string): void 
     { ...safeErrorDetails(failure), stepId, stepKey },
     `Could not verify the merge landing${reason}`,
   );
+}
+
+/** Older rows have no merge SHA. Only name the current tip if its parents prove the landing. */
+export async function detachedCommit(state: MergeResolveState, stepId: string): Promise<string> {
+  if (state.squashCommitSha) return `squashed commit ${state.squashCommitSha}`;
+  let sha = state.squashMergeSha;
+  const before = state.baseShaBefore ?? state.preMergeBaseSha;
+  if (!sha && before) {
+    try {
+      sha = (await landedFeatureMerge(state.mergeDir, before, state.featureBranch)) ?? undefined;
+    } catch (err) {
+      warnLandingRead(err, stepId);
+    }
+  }
+  return sha ? `merge commit ${sha}` : 'merge commit (SHA unknown, check the Git reflog)';
+}
+
+export function detachedPushWarning(commit: string): string {
+  return `Requested push to origin was skipped. Save the detached ${commit} on a branch before pushing it by hand.`;
 }
 
 /** The merge section saves clean landings and live conflicts under the same phase.
