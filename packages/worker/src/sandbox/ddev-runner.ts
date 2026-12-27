@@ -104,7 +104,7 @@ import {
   settleDatabaseRestore,
 } from '../repo/database-restore.js';
 import { buildMountArgs, type DockerVolumeMount } from './docker-runner.js';
-import { DDEV_RESTORE_RETRY } from './ddev-restore-guidance.js';
+import { restoreRetry } from './ddev-restore-guidance.js';
 import { runnerSubpathVerdict } from './app-runner.js';
 import {
   RUNNER_MOUNTS_LABEL,
@@ -2355,14 +2355,14 @@ export async function ddevSafeRename(
       return {
         exitCode: restore.exitCode,
         restoreFailed: true,
-        output: `${reason} Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${DDEV_RESTORE_RETRY}${tail ? `\n${tail}` : ''}`,
+        output: `${reason} Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${restoreRetry(opts.taskId, snapshotName)}${tail ? `\n${tail}` : ''}`,
       };
     }
     if (!(await settleRestoredSnapshot(handle, opts.taskId, snapshotName, renameTables, cursor))) {
       return {
         exitCode: 1,
         restoreFailed: true,
-        output: `The database restore finished but the database is empty, though it held ${renameTables} tables before the rename. Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${DDEV_RESTORE_RETRY}`,
+        output: `The database restore finished but the database is empty, though it held ${renameTables} tables before the rename. Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${restoreRetry(opts.taskId, snapshotName)}`,
       };
     }
   }

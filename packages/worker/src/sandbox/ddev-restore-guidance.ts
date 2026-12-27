@@ -1,6 +1,20 @@
-export const DDEV_RESTORE_OPTIONS =
+import { isRenameBackup } from '@haive/shared/database-restore';
+const DDEV_RESTORE_OPTIONS =
   'Use Rebuild DDEV in the task action menu to restore the saved database and discard later changes, or import a database.';
 
-export const DDEV_RESTORE_RETRY =
-  'Retry restores only into an empty database. If tables exist, back up any later changes first. ' +
-  DDEV_RESTORE_OPTIONS;
+export function restoreRetry(taskId: string, snapshot: string | null) {
+  return 'Retry restores only into an empty database. ' + recoveryAlternatives(taskId, snapshot);
+}
+
+export function restoreOptions(taskId: string, snapshot: string | null | undefined) {
+  return (
+    'Choose Restore on the task to retry into an empty database. ' +
+    recoveryAlternatives(taskId, snapshot)
+  );
+}
+
+function recoveryAlternatives(taskId: string, snapshot: string | null | undefined) {
+  return isRenameBackup(taskId, snapshot ?? null)
+    ? 'If tables exist, back up later changes and confirm Rebuild DDEV to replace them. Or confirm Discard rename restore to accept the current database, even if it is empty or incomplete.'
+    : DDEV_RESTORE_OPTIONS;
+}

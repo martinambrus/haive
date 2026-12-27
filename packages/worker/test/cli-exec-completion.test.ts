@@ -1146,11 +1146,12 @@ describe('runner replacement before CLI execution', () => {
     expect(run).not.toHaveBeenCalled();
     expect(stubs.executeByKind).not.toHaveBeenCalled();
     const reason = runWrites(writes).at(-1)!.set.errorMessage;
-    expect(reason).toMatch(/omits db.*still running/i);
+    expect(reason).toMatch(/omits db.*still running.*Choose Restore/i);
     expect(stubs.resumeStepIfLinked).toHaveBeenCalledWith(base, false, reason);
   });
 
   it.each([
+    ['rename backup', `haive-pre-rename-${base.taskId}-saved`],
     ['surviving partial database', 'snapshot'],
     ['step restarted a runner with an unnamed obligation', null],
     ['restore fails again after restart', 'broken'],
@@ -1171,7 +1172,9 @@ describe('runner replacement before CLI execution', () => {
           exitCode: -1,
           endedAt: expect.any(Date),
           errorMessage: expect.stringMatching(
-            /^The task's runtime was being replaced .*Rebuild DDEV.*import a database/i,
+            owed?.startsWith('haive-pre-rename-')
+              ? /Choose Restore.*Rebuild DDEV.*Discard rename restore/
+              : /^The task's runtime was being replaced .*Choose Restore.*Rebuild DDEV.*import a database/i,
           ),
         },
       },

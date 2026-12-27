@@ -428,38 +428,49 @@ describe.skipIf(!url)('database snapshot lifecycle on Postgres', () => {
 
   // A replacement whose restore failed leaves the runner with an empty database, which is not the
   // task's database.
-  it('refuses to save a database that was never restored, keeping the saved dump', async () => {
-    const a = await task('saved first');
-    const saved = await candidate(a);
-    expect((await saveDatabaseStep.apply(a, saveArgs('save:0'))).outcome).toBe('saved');
-    const b = await task('lost restore');
-    await oweDatabaseRestore(db, b.taskId, 'haive-access-lost-0');
-    runtime.tables = 0;
-    const workspace = vi
-      .spyOn(taskMeta, 'resolveDdevWorkspace')
-      .mockResolvedValue({ workspace: root, repoSubpath: 'test' });
-    try {
-      await expect(saveDatabaseStep.apply(b, saveArgs('save:1'))).rejects.toThrow(
-        'Database export failed',
+  it.each([true, false])(
+    'refuses to save a database that was never restored, keeping the saved dump (rename %s)',
+    async (rename) => {
+      const a = await task('saved first');
+      const saved = await candidate(a);
+      expect((await saveDatabaseStep.apply(a, saveArgs('save:0'))).outcome).toBe('saved');
+      const b = await task('lost restore');
+      await oweDatabaseRestore(
+        db,
+        b.taskId,
+        rename ? `haive-pre-rename-${b.taskId}-saved` : 'haive-access-lost-0',
       );
-      expect((await loadDatabaseSnapshotState(b))!.state).toMatchObject({
-        outcome: 'pending',
-        exportError: expect.stringContaining('never restored'),
-      });
-      expect(await head()).toMatchObject({ revision: 1, snapshotId: saved.id });
-      await expect(access(path.join(root, databaseSnapshotRel(saved)))).resolves.toBeUndefined();
+      runtime.tables = 0;
+      const workspace = vi
+        .spyOn(taskMeta, 'resolveDdevWorkspace')
+        .mockResolvedValue({ workspace: root, repoSubpath: 'test' });
+      try {
+        await expect(saveDatabaseStep.apply(b, saveArgs('save:1'))).rejects.toThrow(
+          'Database export failed',
+        );
+        expect((await loadDatabaseSnapshotState(b))!.state).toMatchObject({
+          outcome: 'pending',
+          exportError: expect.stringMatching(
+            rename
+              ? /never restored.*Choose Restore.*Discard rename restore/
+              : /never restored.*Choose Restore.*import a database/,
+          ),
+        });
+        expect(await head()).toMatchObject({ revision: 1, snapshotId: saved.id });
+        await expect(access(path.join(root, databaseSnapshotRel(saved)))).resolves.toBeUndefined();
 
-      // A restore that ran lifts the refusal.
-      await settleDatabaseRestore(db, b.taskId, {
-        eventId: (await pendingDatabaseRestore(db, b.taskId))!.eventId,
-      });
-      await expect(saveDatabaseStep.apply(b, saveArgs('save:1'))).resolves.toMatchObject({
-        outcome: 'empty database; no snapshot saved',
-      });
-    } finally {
-      workspace.mockRestore();
-    }
-  });
+        // A restore that ran lifts the refusal.
+        await settleDatabaseRestore(db, b.taskId, {
+          eventId: (await pendingDatabaseRestore(db, b.taskId))!.eventId,
+        });
+        await expect(saveDatabaseStep.apply(b, saveArgs('save:1'))).resolves.toMatchObject({
+          outcome: 'empty database; no snapshot saved',
+        });
+      } finally {
+        workspace.mockRestore();
+      }
+    },
+  );
 
   it('requires explicit approval before saving even with a ready candidate', async () => {
     const a = await task('manual decision');

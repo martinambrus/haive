@@ -157,7 +157,7 @@ import {
   syncRefreshedAuthToUserVolumes,
 } from '../../sandbox/task-auth-volume.js';
 import { prepareLoginVolumes } from '../../sandbox/login-destinations.js';
-import { DDEV_RESTORE_OPTIONS } from '../../sandbox/ddev-restore-guidance.js';
+import { restoreOptions } from '../../sandbox/ddev-restore-guidance.js';
 import { owedDatabaseRestore } from '../../repo/database-restore.js';
 import {
   classifyRuntime,
@@ -413,9 +413,11 @@ function needsRuntime(payload: CliExecJobPayload, status: string): boolean {
   return payload.purpose !== 'step_summary' && status !== 'completed' && status !== 'cancelled';
 }
 
-const RESTORE_RETRY = `${CLI_RUNNER_WAIT_HEADLINE} and its database could not be checked. Retry the step when the runtime is ready. If that still fails, Rebuild DDEV restores the saved database and discards later changes.`;
+const restoreRetry = (taskId: string, owed: string | null) =>
+  `${CLI_RUNNER_WAIT_HEADLINE} and its database could not be checked. Retry the step when the runtime is ready. If that still fails, check DDEV. ${restoreOptions(taskId, owed)}`;
 const OMITTED_DB_RUNNING = `${CLI_RUNNER_WAIT_HEADLINE}. DDEV configuration omits db but the database is still running. Check the project and its database before retrying. The restore is still owed.`;
-const RESTORE_REFUSAL = `${CLI_RUNNER_WAIT_HEADLINE} and its database is still owed a restore. ${DDEV_RESTORE_OPTIONS}`;
+const restoreRefusal = (taskId: string, owed: string | null | undefined) =>
+  `${CLI_RUNNER_WAIT_HEADLINE} and its database is still owed a restore. ${restoreOptions(taskId, owed)}`;
 
 async function admitCliExecJob(
   db: Database,
@@ -440,12 +442,13 @@ async function admitCliExecJob(
   } catch (err) {
     // A delayed invocation would keep the step in waiting_cli and block the restore retry.
     if (entered || before.row.startedAt || !(err instanceof RunnerWaitError)) throw err;
+    const owed = await owedDatabaseRestore(db, payload.taskId);
     return recordCliFailure(
       db,
       payload,
       err,
-      (await owedDatabaseRestore(db, payload.taskId)) !== undefined
-        ? RESTORE_RETRY
+      owed !== undefined
+        ? restoreRetry(payload.taskId, owed)
         : `${CLI_RUNNER_WAIT_HEADLINE} and did not become ready. Retry the step when the runtime is ready.`,
     );
   }
@@ -612,12 +615,13 @@ async function runCliExecJob(
       after.row.task.status === 'cancelled' ||
       after.row.task.orchestrationEpoch > row.task.orchestrationEpoch
     ) {
+      const owed = await owedDatabaseRestore(db, payload.taskId);
       const failure = new RunnerWaitError(
         ready === 'database-omitted-running'
-          ? OMITTED_DB_RUNNING
+          ? `${OMITTED_DB_RUNNING} ${restoreOptions(payload.taskId, owed)}`
           : ready === false
-            ? RESTORE_REFUSAL
-            : RESTORE_RETRY,
+            ? restoreRefusal(payload.taskId, owed)
+            : restoreRetry(payload.taskId, owed ?? null),
       );
       // A redelivery cannot finalize a run another pickup already owns.
       if (row.startedAt || after.row.startedAt) throw failure;
