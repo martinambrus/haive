@@ -1251,6 +1251,50 @@ async function expectUntouched(local: string, head: string) {
   expect(await git(local, ['status', '--porcelain'])).toBe('');
 }
 
+it('halts a sync Retry with AI on develop and finishes back on main', async () => {
+  const { local, cleanup } = await conflictingCheckout();
+  try {
+    const ctx = mkCtx(local);
+    const step = syncBaseStep as unknown as StepDefinition;
+    const detectOutput = await syncBaseStep.detect!(ctx);
+    const formValues = { base: 'main', syncAction: 'merge' };
+    const exhausted = { ...resolvingIn(local), conflictRetries: 4 };
+    const h = makeMergeDb(null, exhausted);
+    const run = (mergeResolveState: unknown) =>
+      resolveMergePhase(
+        h.db as never,
+        step,
+        { id: 'step1', status: 'running', detectOutput, formValues, mergeResolveState } as never,
+        ctx,
+        { db: h.db, taskId: 't1', stepDef: step, providers: [{}], deps: {} } as never,
+      );
+    expect(await gitCode(local, ['merge', '--no-ff', 'origin/main'])).toBe(1);
+    expect(await run(exhausted)).toMatchObject({
+      result: { status: 'failed', error: expect.stringContaining('exhausted') },
+    });
+
+    // Reverting the conflicting edit leaves a clean merge available on either branch.
+    await git(local, ['revert', '--no-edit', 'HEAD']);
+    await git(local, ['switch', '-c', 'develop']);
+    const before = (await git(local, ['rev-parse', 'HEAD'])).trim();
+    const retry = { ...exhausted, conflictRetries: 0 };
+    await h.db.update().set({ mergeResolveState: retry }).where();
+    const halted = await run(retry);
+    await expectUntouched(local, before);
+    expect(halted).toMatchObject({
+      result: { status: 'failed', error: expect.stringMatching(/develop.*check out main.*Retry/i) },
+    });
+
+    await git(local, ['switch', 'main']);
+    expect((await run(h.getState())).resolved).toBe(true);
+    expect(h.getState()).toMatchObject({ phase: 'done', merged: true });
+    expect((await git(local, ['rev-parse', 'develop'])).trim()).toBe(before);
+    expect(await git(local, ['show', 'main:a.txt'])).toBe('origin\n');
+  } finally {
+    await cleanup();
+  }
+});
+
 const keptPaths = (call: unknown[] | undefined) => [...(call?.[3] as Map<string, unknown>).keys()];
 
 describe('a same-branch merge while other tasks work in the checkout itself', () => {

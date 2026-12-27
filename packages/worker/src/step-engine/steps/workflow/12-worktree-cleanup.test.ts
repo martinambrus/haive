@@ -1276,6 +1276,21 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('reaches conflict handling when the recorded base is HEAD', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { run } = passes(parent);
+      await divergeBase(parent, wt);
+      await git(parent, ['switch', '--detach']);
+      const detected = det(wt, { baseBranch: 'HEAD', parentBranch: 'HEAD' });
+      expect(await run(detected, { action: 'merge_remove', squashMerge: false })).toMatchObject({
+        result: { status: 'failed', error: expect.stringContaining('requires a CLI provider') },
+      });
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('halts a base sync off the base before fetching after a squash', async () => {
     const { parent, wt } = await setupWorktree();
     try {
@@ -2322,6 +2337,56 @@ describe('12 merge fix-agent dispatch', () => {
     skipReason: null,
     pushed: false,
     ...over,
+  });
+
+  it('halts a feature Retry with AI on develop and finishes back on main', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      await divergeBase(parent, wt);
+      const h = makeDb();
+      const detected = det(wt);
+      const values = { action: 'merge_remove', squashMerge: false };
+      const run = (state: MergeResolveState | null) =>
+        resolveMergePhase(
+          h.db as never,
+          step,
+          mkCurrent(detected, values, state),
+          mkCtx(parent, h.db),
+          mkParams(h.db, dispatching),
+        );
+      const exhausted = resolving(parent, {
+        baseShaBefore: await revOf(parent),
+        conflictRetries: 4,
+        fixInvocationId: null,
+        mergeStage: 'feature',
+      });
+      expect(await gitCode(parent, ['merge', '--no-ff', 'feature/x'])).toBe(1);
+      expect(await run(exhausted)).toMatchObject({
+        result: { status: 'failed', error: expect.stringContaining('exhausted') },
+      });
+
+      // The author fixed the conflict on the feature. Retry with AI reuses the original detection.
+      await git(wt, ['revert', '--no-edit', 'HEAD']);
+      await git(parent, ['switch', '-c', 'develop']);
+      const before = await revOf(parent);
+      h.startRow();
+      const halted = await run({ ...exhausted, conflictRetries: 0 });
+      expect(await revOf(parent, 'develop')).toBe(before);
+      expect(halted).toMatchObject({
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(/develop.*check out main.*Retry/i),
+        },
+      });
+
+      await git(parent, ['switch', 'main']);
+      h.startRow();
+      expect((await run(h.getState())).resolved).toBe(true);
+      expect(await revOf(parent, 'main^2')).toBe(await revOf(wt));
+      expect(await revOf(parent, 'develop')).toBe(before);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
   });
 
   it('keeps the truncation notice when Retry refreshes the same aborted merge', async () => {

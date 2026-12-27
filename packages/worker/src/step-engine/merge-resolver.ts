@@ -661,7 +661,7 @@ async function reachDone(
 
 class BaseCheckoutError extends Error {}
 
-/** A push Retry may skip a switched checkout. An unfinished sync must keep its claim for Retry. */
+/** A push Retry may skip a switched checkout. An unfinished merge must keep its claim for Retry. */
 async function onBaseBranch(
   { mergeDir, baseBranch }: MergeResolveState,
   offBase: 'halt' | 'skip' = 'halt',
@@ -1729,13 +1729,21 @@ async function resolveMergePhaseInMove(
     }
   }
 
-  const syncing = state.mergeStage === 'base-sync' && state.mode !== 'integration';
+  // Retry with AI keeps the original detection even if the root checkout has switched.
+  // A detached checkout recorded as HEAD has no branch name to compare.
+  const checkBase =
+    state.baseBranch !== 'HEAD' &&
+    (state.mode === 'same-branch' ||
+      (state.mode === 'cross-branch' && state.mergeStage === 'base-sync'));
+  // A conflict opened below has just passed the locked check. Only a resumed
+  // conflict needs another read before we look for a manual resolution.
+  const checkOnResume = checkBase && state.phase !== 'pending';
   // --- pending: attempt the merge; clean -> done, conflict -> resolving (live) ---
   if (state.phase === 'pending') {
     let pending = state;
     // Check the root before setting files aside and again under the lock. Git in an
     // unregistered base directory would read the root's HEAD until openPending adds it.
-    if (syncing && pending.mode === 'same-branch') await onBaseBranch(pending);
+    if (checkBase && pending.mode === 'same-branch') await onBaseBranch(pending);
     const putBackFirst = await putBackBeforeFeatureMerge(
       db,
       spec,
@@ -1790,7 +1798,7 @@ async function resolveMergePhaseInMove(
       }
       // Every task's start and every revival take this lock, so none lands between the fence and the open.
       if (repositoryId) await lockRepositoryTasksKey(tx, repositoryId);
-      if (syncing) await onBaseBranch(pending);
+      if (checkBase) await onBaseBranch(pending);
       // The base tip before ANY merge round: the squash resets back to it, and it is the
       // documented undo point, measured in the dir the merge runs in.
       let armed = withKept(pending);
@@ -1984,13 +1992,13 @@ async function resolveMergePhaseInMove(
   // --- resolving: drive the fix-agent loop ---
   if (state.phase === 'resolving') {
     if (state.mode === 'integration') await section(state.mergeDir, async () => {});
-    if (syncing && state.mode === 'cross-branch') {
+    if (checkOnResume && state.mode === 'cross-branch') {
       const resolving = state;
       await section(resolving.mergeDir, () => ensureBaseWorktree(ctx, resolving));
     }
     // A live conflict can resume in place. Once it closes, a different branch
     // could make the ancestry check mistake its own history for a manual resolution.
-    if (syncing && !(await mergeOpenFor(state.mergeDir, state.featureBranch)))
+    if (checkOnResume && !(await mergeOpenFor(state.mergeDir, state.featureBranch)))
       await onBaseBranch(state);
     let truncatedOnce = false;
     // (1) Ingest an in-flight fix agent.
@@ -2219,11 +2227,11 @@ async function resolveMergePhaseInMove(
           ...unchanged,
         };
       }
-      if (syncing && reopeningState.mode === 'cross-branch')
+      if (checkBase && reopeningState.mode === 'cross-branch')
         await ensureBaseWorktree(ctx, reopeningState);
       const wasOpen = await peekOpenMerge(dir);
       const ours = wasOpen !== null && (await mergeOpenFor(dir, feature));
-      if (syncing && !ours) await onBaseBranch(reopeningState);
+      if (checkBase && !ours) await onBaseBranch(reopeningState);
       // Clearing a merge for another ref moves the tree as opening one does.
       const crowded = wasOpen && !ours && repositoryId ? await othersIn(tx, repositoryId) : 0;
       if (crowded > 0) {
