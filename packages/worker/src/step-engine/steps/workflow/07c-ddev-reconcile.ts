@@ -53,8 +53,6 @@ import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js'
 // Gated on 01c having booted + recorded a baseline, so add-ddev tasks (01c skipped,
 // 08/08a fresh-boot the new config) and legacy tasks (no baseline) are left alone.
 
-// The fix-loop predicate receives only the message. Keep this marker ahead of
-// project names, restore output and logs, any of which may look like a hook failure.
 async function refuseUnrestoredRename(ctx: StepContext): Promise<false> {
   const snapshot = await owedDatabaseRestore(ctx.db, ctx.taskId);
   if (isRenameBackup(ctx.taskId, snapshot ?? null))
@@ -65,6 +63,8 @@ async function refuseUnrestoredRename(ctx: StepContext): Promise<false> {
   return false;
 }
 
+// The fix-loop predicate receives only the message. Keep this marker ahead of
+// project names, restore output and logs, any of which may look like a hook failure.
 const RESTORE_PREFIX = 'Database restore incomplete. ';
 
 type DriftKind = 'none' | 'restart' | 'db-migrate' | 'unsupported';
