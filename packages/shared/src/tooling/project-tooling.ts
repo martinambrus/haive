@@ -691,8 +691,11 @@ function geminiDotenv(inputs: ToolingInput[], limits: ToolingLimits) {
     return { ...input, values };
   });
 }
-/** Conservative launch eligibility without dotenv parsing. A matching grant is required before
- * projectGeminiSettings may parse values. A literal in a comment may yield a harmless notice. */
+// Before a grant matches we can inspect keys, but must not parse dotenv values.
+// Follow dotenv 17.1.0's LINE boundaries so a quoted multiline value cannot
+// introduce a key. Only the name is captured.
+const dotenvKey =
+  /^\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(?:\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?$/gm;
 export function hasRestorableGeminiTooling(
   inputs: ToolingInput[],
   finalEnv: Record<string, string> = {},
@@ -702,11 +705,11 @@ export function hasRestorableGeminiTooling(
   const hooks = projectGeminiHooks(inputs, limits).out.hooks;
   const selected = inputs.slice(1).find((input) => input.bytes !== null);
   const text = selected ? geminiDotenvText(selected, limits) : null;
-  return Boolean(
-    hooks ||
-    (text?.includes('GOOGLE_GEMINI_BASE_URL') &&
-      !toolingLaunchSetsEnv(finalEnv, 'GOOGLE_GEMINI_BASE_URL')),
-  );
+  if (hooks) return true;
+  if (!text || toolingLaunchSetsEnv(finalEnv, 'GOOGLE_GEMINI_BASE_URL')) return false;
+  for (const [, name] of text.replace(/\r\n?/g, '\n').matchAll(dotenvKey))
+    if (name === 'GOOGLE_GEMINI_BASE_URL') return true;
+  return false;
 }
 export function projectGeminiSettings(
   inputs: ToolingInput[],
@@ -1142,14 +1145,14 @@ export function toolingReview(
     ? projectGeminiSettings(inputs)
     : parseClaudeSettings(inputs);
   // A launch may already set a name, but only reserved names are known to be
-  // inactive at review time. Gemini has already selected its one allowed key.
-  const hasEnv = Object.keys(projection.env ?? {}).some(
-    (name) => gemini || !isReservedToolingEnv(name),
-  );
+  // inactive at review time.
+  const hasEnv = Object.keys(projection.env ?? {}).some((name) => !isReservedToolingEnv(name));
   const hasPermissions =
     'permissions' in projection &&
     Object.values(projection.permissions ?? {}).some((entries) => entries.length > 0);
-  const empty = !projection.hooks && !hasEnv && !hasPermissions;
+  const empty = gemini
+    ? !hasRestorableGeminiTooling(inputs)
+    : !projection.hooks && !hasEnv && !hasPermissions;
   const candidates = gemini ? geminiDotenv(inputs, TOOLING_LIMITS) : [];
   const selected = candidates.find((i) => i.values !== null);
   const envText = gemini
