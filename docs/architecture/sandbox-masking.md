@@ -131,8 +131,8 @@ calls for marker checks. No dev-stack or live-provider check was performed for t
 `CONFIG_KEYS.GEMINI_PROJECT_SETTINGS_PROTECTION` defaults on. Admin GET/PUT
 `/admin/config/gemini-project-settings-protection` validates the boolean and audits the save;
 its toggle shares the Execution tab's CLI project settings protection card with Claude's.
-Off contributes no arguments, environment changes, preparation or mounts: new dispatches use
-previous argv/env/mounts byte for byte, including the previous project RTK hook loading.
+Off leaves project settings, dotenv files and project RTK hooks alone. Task runs still prepare
+the system settings file and allowlist for their MCP servers.
 Task runs only: a Gemini-family benchmark spawn with a repository mount, from a frame carrying
 `projectSettingsPolicy: 'benchmark-managed'`, is protected whatever the switch says, with no task
 lookup, consent replay or RTK hook (see the Claude switch above). The existing config cache means a change takes roughly 30 seconds to reach new processes.
@@ -173,8 +173,9 @@ is used, and `--yolo` and workspace trust retain their previous values.
 
 Before launch a network-free, repository-free root helper reads the actual execution image's
 selected system settings (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`, including image ENV, otherwise
-`/etc/gemini-cli/settings.json`). It preserves every existing key and changes only
-`advanced.ignoreLocalEnv`. Missing default settings start from `{}`; a missing explicitly
+`/etc/gemini-cli/settings.json`). Project protection sets `advanced.ignoreLocalEnv`.
+Task runs replace `mcpServers` after reading the cached policy. All other keys survive.
+Missing default settings start from `{}`; a missing explicitly
 selected file, malformed/oversized/non-regular settings, or a file not owned by root or writable
 by group/other refuses preparation. Haive already writes `experimental.enableAgents=false`,
 `general.enableAutoUpdate=false`, `general.enableAutoUpdateNotification=false` and

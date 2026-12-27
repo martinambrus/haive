@@ -27,10 +27,17 @@ and a token one refreshes in a run is not synced back to the login volume:
 The image entrypoint (`restore-claude.sh`) runs before the copy, so a `_haive_saved.json` in the
 volume is no longer restored to `~/.claude.json`.
 
-Haive's helpers (populate, RTK seed, the MCP merge of every CLI but Codex, settings preparation) still write the volume, and so
+Haive's helpers (populate, RTK seed, Grok MCP registration, Gemini cleanup, settings preparation) still write the volume, and so
 does step 01b, whose plugin installs must reach later runs: its container mounts the volume writable
 while it runs third-party plugin code against the repo, so that path can still leave state for the
 task's lifetime. Grok and amp still mount the task volume writable.
+
+**Gemini agent runs.** Gemini CLI 0.74.1 preferred the user's server definition over a
+same-name system definition even with an allowlist. Haive clears only reserved names and
+names recorded in `.haive-mcp-managed` from the shared home. Each run removes conflicting
+names in its private copy and puts its servers in the root-owned file selected by
+`GEMINI_CLI_SYSTEM_SETTINGS_PATH`. Only those names pass `--allowed-mcp-server-names`.
+An empty list allows everything, so a run without servers passes `__haive_no_mcp__`.
 
 **Codex agents: a private home around a shared login (T907 PR B).** codex rotates its refresh token at
 every refresh and refuses a reused one, so a plain per-run copy would hand the next run a spent token
@@ -1860,10 +1867,10 @@ A declared run also gets the tool names added to its retrieval block at launch (
 available (`HAIVE_LSP_AVAILABLE=1`), so that server's tool text says `LSP + grep`.
 
 A server declared earlier leaves the CLI's task volume on the next run that resolves MCP and fails
-the gate, through the same reconcile as every Haive server; for Codex, whose task volume no longer
-holds MCP servers, the run's private copy drops it. A
-`step_summary` run skips that step. Codex receives an empty inventory. Gemini MCP merges
-publish settings by same-directory rename. Gemini task and terminal MCP merges, RTK preparation
+the gate, through the same reconcile as every Haive server. Codex and Gemini omit it from the
+run's inventory. A `step_summary` run skips reconciliation. Codex and Gemini receive empty
+inventories. Gemini publishes settings by same-directory rename during legacy cleanup.
+Gemini task cleanup, terminal MCP merges, RTK preparation
 and summaries accept line and block comments in user settings. Rewrites may drop comments.
 Malformed settings stay untouched. The helper signals malformed user settings with exit 65,
 so the worker can name the file without logging stderr. RTK preparation refuses dispatch
