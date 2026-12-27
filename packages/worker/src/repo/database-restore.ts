@@ -4,6 +4,7 @@ import { schema, type Database, type DbTx } from '@haive/database';
 import {
   RESTORE_EVENT,
   decodeRestore,
+  discardOnly,
   isRenameBackup,
   latestRestoreEvent,
   restoreTarget,
@@ -28,7 +29,7 @@ export interface RestoreCursor {
 }
 
 type Observation =
-  | { state: 'absent' }
+  | { state: 'absent' | 'unverified' }
   | { state: 'running'; runnerId: string; tables: number | null; omitted: boolean };
 type Receipt = {
   snapshot: string | null;
@@ -52,7 +53,7 @@ async function lockedRestore(
 ) {
   const pass = mode === 'authorize' && currentStepPass(taskId);
   if (pass) await assertPassOwnsStep(tx, pass);
-  const step = choice
+  const step = choice?.stepRowId
     ? (
         await tx
           .select({
@@ -88,7 +89,8 @@ async function lockedRestore(
     const target = restoreTarget(task, step);
     if (
       !target ||
-      step?.taskId !== taskId ||
+      (step && step.taskId !== taskId) ||
+      (discardOnly(task.status) && choice.action !== 'discard_rename') ||
       Object.entries(target).some(([k, v]) => choice[k as keyof RestoreChoice] !== v)
     )
       throw new RestoreChanged();

@@ -1,5 +1,5 @@
 import { RestoreChanged } from '../repo/database-restore.js';
-import { resolveDdevWorkspace } from '../step-engine/steps/workflow/_task-meta.js';
+import { discardOnly } from '@haive/shared/database-restore';
 import { CheckoutUnavailableError, requireCheckoutAccess } from '@haive/shared/checkout-access';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { randomUUID } from 'node:crypto';
@@ -349,15 +349,11 @@ async function resolveForTask(
     !['restore', 'discard_rename'].includes(choice.action)
   )
     throw new RestoreChanged();
-  const ctx = await runtimeContext(choice.taskId);
-  if (!ctx) throw new RestoreChanged();
-  // A deleted config can be the very reason 07c failed. Discard addresses the
-  // recorded workspace even when no config currently selects DDEV.
-  const workspace =
-    choice.action === 'discard_rename'
-      ? await resolveDdevWorkspace(ctx.db, choice.taskId, ctx.repoPath)
-      : await classifyRuntime(ctx);
-  if (!workspace?.repoSubpath || ('mode' in workspace && workspace.mode !== 'ddev'))
+  // Ended tasks can release a backup even after their workspace is gone.
+  const ctx = discardOnly(choice.taskStatus) ? null : await runtimeContext(choice.taskId);
+  const workspace = ctx ? await classifyRuntime(ctx) : null;
+  const subpath = workspace?.mode === 'ddev' ? workspace.repoSubpath : null;
+  if (choice.action === 'restore' && !subpath)
     return {
       ok: false,
       mode: 'none',
@@ -368,7 +364,7 @@ async function resolveForTask(
         retryable: true,
       },
     };
-  const restoreOutcome = await resolveDdevRestore(choice, workspace.repoSubpath, check);
+  const restoreOutcome = await resolveDdevRestore(choice, subpath, check);
   return { ok: true, mode: 'ddev', url: null, restoreOutcome };
 }
 

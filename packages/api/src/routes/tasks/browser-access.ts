@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   isRenameBackup,
   pendingDatabaseRestore,
+  discardOnly,
   restoreTarget,
 } from '@haive/shared/database-restore';
 import { uniqueRunnerName, RUNNER_NAME_COLLISION } from '../../lib/runner-name.js';
@@ -279,13 +280,15 @@ browserAccessRoutes.post('/:id/ddev/resolve-restore', async (c) => {
       })
     : undefined;
   const target = restoreTarget(task, step);
-  if (!target)
+  if (!target || (discardOnly(target.taskStatus) && action !== 'discard_rename'))
     return c.json(
       {
         ok: false,
         reason: 'busy',
         retryable: true,
-        error: 'Recovery needs a failed step or a step waiting for input.',
+        error: discardOnly(task.status)
+          ? 'Only Discard rename restore is available for an ended task.'
+          : 'Recovery needs a step waiting for input.',
       },
       409,
     );

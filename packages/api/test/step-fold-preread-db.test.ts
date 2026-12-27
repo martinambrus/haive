@@ -1491,6 +1491,27 @@ describe.skipIf(!url)(
       await startPass(1);
       expect(await eventTypes(taskId)).toHaveLength(2);
     });
+    it('settles a cancelled rename without a current step, preserving cancellation', async () => {
+      const { taskId, choice } = await renameDebt();
+      const { restoreTarget } = await import('@haive/shared/database-restore');
+      const { discardRenameRestore, pendingDatabaseRestore } = await import(restoreModule);
+      const [task] = await db
+        .update(schema.tasks)
+        .set({ status: 'cancelled', currentStepId: null, completedAt: new Date() })
+        .where(eq(schema.tasks.id, taskId))
+        .returning();
+      const target = restoreTarget(task!, undefined);
+      expect(target).toMatchObject({ taskStatus: 'cancelled', stepRowId: null });
+      await discardRenameRestore(
+        db,
+        { ...target, eventId: choice.eventId, action: 'discard_rename' },
+        { state: 'absent' },
+      );
+      expect(await pendingDatabaseRestore(db, taskId)).toBeUndefined();
+      expect((await db.query.tasks.findFirst({ where: eq(schema.tasks.id, taskId) }))?.status).toBe(
+        'cancelled',
+      );
+    });
     it('refuses a stale reconcile round even after settlement', async () => {
       const { taskId, skip } = await renameDebt();
       await db.delete(schema.taskEvents).where(eq(schema.taskEvents.taskId, taskId));
@@ -1570,7 +1591,24 @@ describe.skipIf(!url)(
     it(
       'serializes competing choices and makes discard redelivery harmless',
       async () => {
-        const { taskId, choice, snapshot, step } = await renameDebt();
+        const { taskId, choice: initial, snapshot } = await renameDebt();
+        // Both contenders must be independently eligible before serialization.
+        const waitingStartedAt = new Date();
+        await db
+          .update(schema.tasks)
+          .set({ status: 'waiting_user' })
+          .where(eq(schema.tasks.id, taskId));
+        const [step] = await db
+          .update(schema.taskSteps)
+          .set({ status: 'waiting_form', waitingStartedAt })
+          .where(eq(schema.taskSteps.id, initial.stepRowId))
+          .returning();
+        const choice = {
+          ...initial,
+          taskStatus: 'waiting_user',
+          stepStatus: 'waiting_form',
+          waitingStartedAt: waitingStartedAt.toISOString(),
+        };
         const { discardRenameRestore, startDatabaseRestore, pendingDatabaseRestore } = await import(
           restoreModule
         );

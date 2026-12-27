@@ -369,3 +369,23 @@ it('reports a failed restore command without exposing runner output', async () =
   });
   expect(result.restoreRefusal.message).not.toContain('private output');
 });
+
+it('discards an ended rename without a workspace or runtime lookup', async () => {
+  startRuntimeEnsureWorker();
+  const run = h.worker.mock.calls[0]![0];
+  const restore = {
+    ...payload,
+    action: 'discard_rename',
+    taskStatus: 'cancelled',
+    eventId: 'event',
+  };
+  h.resolve.mockResolvedValueOnce('discard_rename');
+  await expect(
+    run({ name: 'resolve-restore', data: { ...payload, restore } }),
+  ).resolves.toMatchObject({
+    ok: true,
+    restoreOutcome: 'discard_rename',
+  });
+  expect(h.classify).not.toHaveBeenCalled();
+  expect(h.resolve).toHaveBeenCalledWith(restore, null, expect.any(Function));
+});

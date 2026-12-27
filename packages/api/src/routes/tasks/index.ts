@@ -1,6 +1,7 @@
 import {
   isRenameBackup,
   pendingDatabaseRestore,
+  discardOnly,
   restoreTarget,
 } from '@haive/shared/database-restore';
 import {
@@ -1466,6 +1467,9 @@ taskRoutes.get('/:id', async (c) => {
       ? {
           ...pending,
           rename: isRenameBackup(task.id, pending.snapshot),
+          discardOnly: discardOnly(task.status),
+          canResolve:
+            !!target && (!discardOnly(task.status) || isRenameBackup(task.id, pending.snapshot)),
           stepRowId: target?.stepRowId ?? null,
         }
       : null,

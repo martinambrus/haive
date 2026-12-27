@@ -120,6 +120,16 @@ describe('no-change cleanup with real Git', () => {
       throwIfCancelled: () => undefined,
     } as unknown as StepContext;
   });
+  it('rechecks after staging and before the first unlink', async () => {
+    vi.spyOn(ctx.db.query.taskEvents, 'findFirst')
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ id: 'owed', payload: { snapshot: 'saved' } } as never);
+    await expect(run()).rejects.toThrow(/database restore is owed/);
+    const journal = events[0]!.payload as { id: string };
+    expect(readFileSync(join(root, '.haive/no-change-cleanup', journal.id, 'a'), 'utf8')).toBe(
+      'base\n',
+    );
+  });
   it('keeps an ignored backup in the mounted worktree before staging', async () => {
     vi.spyOn(ctx.db.query.taskEvents, 'findFirst').mockResolvedValue({
       id: 'owed',

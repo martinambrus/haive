@@ -180,3 +180,31 @@ it('keeps the same form through a started receipt and displays the command failu
   request.reject(new Error('The restore command failed.'));
   expect(await screen.findByText('The restore command failed.')).toBeTruthy();
 });
+
+it('only offers confirmed discard on an ended task and explains cleanup', async () => {
+  const recovery = {
+    eventId: 'event',
+    rename: true,
+    snapshot: 'haive-pre-rename-task-backup',
+    discardOnly: true,
+  };
+  h.post.mockResolvedValueOnce({ ok: true, outcome: 'discard_rename' });
+  render(
+    <DdevRebuildDialog taskId="task" recovery={recovery} onClose={() => {}} onQueued={vi.fn()} />,
+  );
+  expect(screen.queryByRole('radio', { name: /^restore$/i })).toBeNull();
+  expect(screen.getByRole('alertdialog').textContent).toMatch(
+    /worktree.*backup.*removed at cleanup/i,
+  );
+  const checkbox = screen.getByRole('checkbox') as HTMLInputElement;
+  expect(checkbox.checked).toBe(false);
+  fireEvent.click(checkbox);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm choice' }));
+  await waitFor(() =>
+    expect(h.post).toHaveBeenCalledWith('/tasks/task/ddev/resolve-restore', {
+      eventId: 'event',
+      action: 'discard_rename',
+      confirm: true,
+    }),
+  );
+});

@@ -682,7 +682,8 @@ interface LinkedTask {
 }
 
 interface TaskDetailResponse {
-  pendingRestore?: (DdevRecovery & { obligationId: string; stepRowId: string | null }) | null;
+  pendingRestore?:
+    (DdevRecovery & { obligationId: string; canResolve: boolean; stepRowId: string | null }) | null;
   budget?: TaskBudget | null;
   warnings?: import('@/lib/derived-diagnostics').DerivedTaskWarning[];
   testChecks?: ReturnType<typeof import('@haive/shared/stats').summarizeTestChecks>;
@@ -1438,7 +1439,7 @@ export default function TaskDetailPage() {
   // visible time is tracked as "user active time"; everything else pauses.
   // A terminal task can leave a step parked in waiting_form (e.g. cancelled
   // mid-gate) — nothing waits on the user anymore, so don't count or post. A dead task likewise.
-  const recovery = task?.id === id && pendingRestore?.stepRowId ? pendingRestore : undefined;
+  const recovery = task?.id === id && pendingRestore?.canResolve ? pendingRestore : undefined;
   const openRecovery = useCallback(
     () => setResolveObligation(recovery?.obligationId ?? null),
     [recovery?.obligationId],
@@ -2292,7 +2293,7 @@ export default function TaskDetailPage() {
             {!titleStripVisible && <TaskHistoryBell history={history} />}
           </div>
         </div>
-        {pendingRestore && task.id === id && !['completed', 'cancelled'].includes(task.status) && (
+        {pendingRestore && task.id === id && (
           <div className="flex flex-wrap items-center gap-2 text-sm text-amber-300">
             <MarkdownView
               body={

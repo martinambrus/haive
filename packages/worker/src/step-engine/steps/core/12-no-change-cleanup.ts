@@ -1,4 +1,4 @@
-import { assertWorktreeRestored } from '../../../repo/worktree-restore.js';
+import { assertWorktreeRestored, WorktreeRestoreOwed } from '../../../repo/worktree-restore.js';
 import { randomUUID } from 'node:crypto';
 import { relative, resolve } from 'node:path';
 import { and, desc, eq } from 'drizzle-orm';
@@ -46,17 +46,22 @@ const command = async (
  * no pool reads or writes may be made by fn while this transaction holds those rows. */
 async function ownedCleanup<T>(ctx: StepContext, fn: (tx: DbTx) => Promise<T>): Promise<T> {
   ctx.throwIfCancelled();
-  return ctx.db.transaction(async (tx) => {
-    await assertOwnsStep(tx, ctx.taskStepId);
-    const [task] = await tx
-      .select({ id: schema.tasks.id })
-      .from(schema.tasks)
-      .where(taskWriteTarget(ctx.taskId, ctx.epoch == null ? undefined : { epoch: ctx.epoch }))
-      .for('share');
-    if (!task) throw new StepSupersededError(ctx.taskStepId);
-    ctx.throwIfCancelled();
-    return fn(tx);
-  });
+  return ctx.db
+    .transaction(async (tx) => {
+      await assertOwnsStep(tx, ctx.taskStepId);
+      const [task] = await tx
+        .select({ id: schema.tasks.id })
+        .from(schema.tasks)
+        .where(taskWriteTarget(ctx.taskId, ctx.epoch == null ? undefined : { epoch: ctx.epoch }))
+        .for('share');
+      if (!task) throw new StepSupersededError(ctx.taskStepId);
+      ctx.throwIfCancelled();
+      return fn(tx);
+    })
+    .catch(async (err: unknown) => {
+      if (err instanceof WorktreeRestoreOwed) await err.record(ctx.db);
+      throw err;
+    });
 }
 
 async function record(ctx: StepContext, journal: Journal): Promise<void> {
@@ -443,7 +448,7 @@ export const noChangeCleanupStep: StepDefinition<
           return refuse('the worktree directory changed before removal');
         // A fresh host UUID names the destination. Avoid noReplace's mkdir-then-rename
         // reservation, which a crash between syscalls could leave as an unowned dir.
-        await assertWorktreeRestored(tx, ctx.taskId);
+        await assertWorktreeRestored(tx, ctx.taskId, split, { inTransaction: true });
         await renameNoFollow(ctx.repoPath, split.rel, stageRel(journal), { createParents: true });
       }
       if (journal?.phase === 'staging' && (source || hasStaged)) {
@@ -493,7 +498,12 @@ export const noChangeCleanupStep: StepDefinition<
         });
         if (current && !sameIdentity(current, journal))
           return refuse('the cleanup recovery directory changed');
-        await assertWorktreeRestored(tx, ctx.taskId);
+        await assertWorktreeRestored(
+          tx,
+          ctx.taskId,
+          { anchor: ctx.repoPath, rel: stageRel(journal) },
+          { inTransaction: true },
+        );
         await removeNoFollow(ctx.repoPath, stageRel(journal), {
           recursive: true,
           repairPermissions: true,

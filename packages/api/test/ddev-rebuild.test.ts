@@ -193,7 +193,7 @@ function recovery() {
     userId: 'owner',
     currentStepId: '07c-ddev-reconcile',
     currentRound: 2,
-    status: 'failed',
+    status: 'waiting_user',
     orchestrationEpoch: 4,
     deadAt: null,
     completedAt: null,
@@ -203,8 +203,8 @@ function recovery() {
     stepId: '07c-ddev-reconcile',
     round: 2,
     rerunGeneration: 1,
-    status: 'failed',
-    waitingStartedAt: null,
+    status: 'waiting_form',
+    waitingStartedAt: new Date(0),
   });
   h.event.mockResolvedValue({
     id: eventId,
@@ -294,4 +294,56 @@ it('admits a parked save but refuses a submitted form awaiting pickup', async ()
   const res = await resolve(decision);
   expect(await res.json()).toEqual({ ok: true, outcome: 'discard_rename' });
   expect(h.add).toHaveBeenCalledOnce();
+});
+
+it.each(['cancelled', 'completed', 'failed'])(
+  'allows only rename discard on an ended %s task without a current step',
+  async (status) => {
+    recovery();
+    h.task.mockResolvedValue({
+      id: 'task',
+      userId: 'owner',
+      currentStepId: null,
+      currentRound: 2,
+      status,
+      orchestrationEpoch: 4,
+      deadAt: null,
+      completedAt: new Date(),
+    });
+    expect((await resolve({ ...decision, action: 'restore' })).status).toBe(409);
+    expect(h.add).not.toHaveBeenCalled();
+    h.wait.mockResolvedValueOnce({ ok: true, restoreOutcome: 'discard_rename' });
+    expect((await resolve(decision)).status).toBe(200);
+    expect(h.add).toHaveBeenCalledWith(
+      'resolve-restore',
+      expect.objectContaining({
+        restore: expect.objectContaining({ taskStatus: status, stepRowId: null }),
+      }),
+      expect.anything(),
+    );
+  },
+);
+
+it('refuses Restore on a failed task even with a failed current step', async () => {
+  recovery();
+  h.task.mockResolvedValue({
+    id: 'task',
+    userId: 'owner',
+    currentStepId: '07c-ddev-reconcile',
+    currentRound: 2,
+    status: 'failed',
+    orchestrationEpoch: 4,
+    deadAt: null,
+    completedAt: new Date(),
+  });
+  h.step.mockResolvedValue({
+    id: 'step',
+    stepId: '07c-ddev-reconcile',
+    round: 2,
+    rerunGeneration: 1,
+    status: 'failed',
+    waitingStartedAt: null,
+  });
+  expect((await resolve({ ...decision, action: 'restore' })).status).toBe(409);
+  expect(h.add).not.toHaveBeenCalled();
 });

@@ -75,8 +75,12 @@ export function decodeRestore(
   };
 }
 
-// A failed step and an unanswered park admit recovery, never a submitted form
-// awaiting pickup. Bind the independent job to this exact pass without reopening it.
+export function discardOnly(status: (typeof schema.tasks.$inferSelect)['status']) {
+  return status === 'failed' || status === 'completed' || status === 'cancelled';
+}
+
+// Only an unanswered park admits a restore. An ended task can relinquish
+// a rename even if its current step has already been cleared.
 export function restoreTarget(
   task: Pick<
     typeof schema.tasks.$inferSelect,
@@ -96,18 +100,13 @@ export function restoreTarget(
       >
     | undefined,
 ) {
+  if (task.deadAt) return null;
+  if (step && (step.stepId !== task.currentStepId || step.round !== task.currentRound)) return null;
   if (
-    !step ||
-    task.deadAt ||
-    task.currentStepId !== step.stepId ||
-    task.currentRound !== step.round
-  )
-    return null;
-  if (
-    !(task.status === 'failed' && step.status === 'failed') &&
+    !discardOnly(task.status) &&
     !(
       (task.status === 'waiting_user' || task.status === 'waiting_pr') &&
-      step.status === 'waiting_form' &&
+      step?.status === 'waiting_form' &&
       step.waitingStartedAt
     )
   )
@@ -116,13 +115,13 @@ export function restoreTarget(
     taskId: task.id,
     userId: task.userId,
     taskStatus: task.status,
-    stepStatus: step.status,
+    stepStatus: step?.status ?? null,
     epoch: task.orchestrationEpoch,
-    stepRowId: step.id,
-    stepId: step.stepId,
-    round: step.round,
-    generation: step.rerunGeneration,
-    waitingStartedAt: step.waitingStartedAt?.toISOString() ?? null,
+    stepRowId: step?.id ?? null,
+    stepId: task.currentStepId,
+    round: task.currentRound,
+    generation: step?.rerunGeneration ?? null,
+    waitingStartedAt: step?.waitingStartedAt?.toISOString() ?? null,
     completedAt: task.completedAt?.toISOString() ?? null,
   };
 }

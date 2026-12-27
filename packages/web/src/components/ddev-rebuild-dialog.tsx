@@ -37,6 +37,7 @@ export interface DdevRecovery {
   rename: boolean;
   probeOnly?: boolean;
   detachedVolume?: string;
+  discardOnly?: boolean;
 }
 
 function recoveryForm(recovery: DdevRecovery): FormSchema {
@@ -44,6 +45,20 @@ function recoveryForm(recovery: DdevRecovery): FormSchema {
     recovery.probeOnly || !recovery.snapshot
       ? 'the task’s recovery snapshot'
       : `\`${recovery.snapshot}\``;
+  if (recovery.discardOnly)
+    return {
+      title: 'Discard rename restore',
+      fields: [
+        {
+          type: 'checkbox',
+          id: 'discard',
+          label: 'Discard rename restore',
+          default: false,
+          description: `Stop restoring ${snapshot}. The worktree and the backup inside it will be removed at cleanup. You will lose the pre-rename data.`,
+        },
+      ],
+      submitLabel: 'Confirm choice',
+    };
   return {
     title: 'Resolve database restore',
     description:
@@ -111,7 +126,7 @@ export function DdevRebuildDialog({
   }
   async function resolve(values: FormValues) {
     if (!taskId || !recovery || busy) return;
-    const action = values.action;
+    const action = recovery.discardOnly ? 'discard_rename' : values.action;
     if (values[action === 'discard_rename' ? 'discard' : 'confirm'] !== true) {
       setError('Tick the confirmation box for your choice.');
       return;
@@ -128,7 +143,9 @@ export function DdevRebuildDialog({
         response.pending
           ? 'Database recovery is pending. Check the task again before continuing.'
           : response.outcome === 'discard_rename'
-            ? 'Rename restore discarded. The backup stays until worktree cleanup. Retry or Skip the failed step.'
+            ? recovery.discardOnly
+              ? 'Rename restore discarded. The backup stays until worktree cleanup.'
+              : 'Rename restore discarded. The backup stays until worktree cleanup. Retry or Skip the failed step.'
             : response.outcome === 'cleared'
               ? 'No recovery snapshot was found. Check the database before continuing.'
               : 'Database restored. Retry the failed step or submit the waiting form.',
@@ -172,7 +189,7 @@ export function DdevRebuildDialog({
           <>
             <DialogTitle id="ddev-rebuild-title">Resolve database restore</DialogTitle>
             <FormRenderer
-              key={recovery.obligationId ?? recovery.eventId}
+              key={`${recovery.obligationId ?? recovery.eventId}-${!!recovery.discardOnly}`}
               schema={recoveryForm(recovery)}
               hideTitle
               onSubmit={resolve}

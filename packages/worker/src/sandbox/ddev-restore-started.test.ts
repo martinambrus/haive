@@ -237,7 +237,7 @@ const taskRow = {
   userId: 'owner',
   currentStepId: '07c-ddev-reconcile',
   currentRound: 0,
-  status: 'failed',
+  status: 'waiting_user',
   orchestrationEpoch: 1,
   deadAt: null,
   completedAt: null,
@@ -246,9 +246,9 @@ const stepRow = {
   id: 'step',
   taskId: 'task',
   stepId: taskRow.currentStepId,
-  status: 'failed',
+  status: 'waiting_form',
   round: 0,
-  waitingStartedAt: null,
+  waitingStartedAt: new Date(0),
   rerunGeneration: 0,
 };
 const name = 'haive-pre-rename-task-backup';
@@ -264,9 +264,9 @@ function choose(action: 'restore' | 'discard_rename') {
       epoch: 1,
       round: 0,
       generation: 0,
-      taskStatus: 'failed',
-      stepStatus: 'failed',
-      waitingStartedAt: null,
+      taskStatus: 'waiting_user',
+      stepStatus: 'waiting_form',
+      waitingStartedAt: stepRow.waitingStartedAt.toISOString(),
       completedAt: null,
     },
     'user/project',
@@ -483,6 +483,13 @@ it('keeps the first detached volume through a later failed restore', async () =>
     detachedVolume: 'old-volume',
     snapshot: name,
   });
+});
+
+it('can discard a rename despite an unverifiable runner without touching its database', async () => {
+  runner(false, true);
+  await expect(choose('discard_rename')).resolves.toBe('discard_rename');
+  expect(h.last).toMatchObject({ restored: false, outcome: 'discard_rename' });
+  expect(h.spawn).not.toHaveBeenCalled();
 });
 
 it('records manual failure against the same obligation even after Stop changes the target', async () => {

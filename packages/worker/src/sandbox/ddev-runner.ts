@@ -2516,11 +2516,26 @@ export class DdevRestoreRefused extends Error {
   }
 }
 
+async function observeRenameRunner(taskId: string, repoSubpath: string) {
+  const handle = runnerHandleForTask(taskId, repoSubpath);
+  const runner = await findTaskRunner(handle.container, taskId);
+  if (!runner) return { state: 'absent' } as const;
+  if (!runner.running) return { state: 'unverified' } as const;
+  const pinned = { ...handle, pinnedId: runner.id };
+  await verifyDdevRunner(pinned, runner.id, repoSubpath, 'running');
+  return {
+    state: 'running' as const,
+    runnerId: runner.id,
+    omitted: await explicitlyOmitsDatabase(pinned),
+    tables: await countDdevTablesUnknownEngine(pinned),
+  };
+}
+
 /** Like CLI pickup, this takes the boot turn before blocking independent commands.
  * Never remove a runner or overwrite live tables on the strength of a Restore click. */
 export function resolveDdevRestore(
   choice: RestoreChoice,
-  repoSubpath: string,
+  repoSubpath: string | null,
   check: () => Promise<void>,
 ) {
   const { taskId } = choice;
@@ -2536,6 +2551,19 @@ export function resolveDdevRestore(
             ? ('discard_rename' as const)
             : ('restored' as const);
       const { pending } = decision;
+      if (choice.action === 'discard_rename') {
+        // Observations are best effort. Never exec into an unverified runner
+        // or make a data-only decision depend on Docker being available.
+        const observed = repoSubpath
+          ? await observeRenameRunner(taskId, repoSubpath).catch(() => ({
+              state: 'unverified' as const,
+            }))
+          : { state: 'unverified' as const };
+        await check();
+        await discardRenameRestore(db, choice, observed);
+        return 'discard_rename' as const;
+      }
+      if (!repoSubpath) throw new RestoreChanged();
       const handle = runnerHandleForTask(taskId, repoSubpath);
       const requireIdle = async () => {
         await check();
@@ -2559,17 +2587,11 @@ export function resolveDdevRestore(
       };
       await requireIdle();
       const runner = await findTaskRunner(handle.container, taskId);
-      if (!runner) {
-        if (choice.action === 'restore')
-          throw new DdevRestoreRefused(
-            'rebuild_required',
-            'No runner is present. Use Rebuild DDEV to start recovery from the owed snapshot.',
-          );
-        await requireIdle();
-        if (await findTaskRunner(handle.container, taskId)) throw new RestoreChanged();
-        await discardRenameRestore(db, choice, { state: 'absent' });
-        return 'discard_rename' as const;
-      }
+      if (!runner)
+        throw new DdevRestoreRefused(
+          'rebuild_required',
+          'No runner is present. Use Rebuild DDEV to start recovery from the owed snapshot.',
+        );
       if (!runner.running)
         throw new DdevRestoreRefused(
           'busy',
@@ -2591,15 +2613,6 @@ export function resolveDdevRestore(
       const omitted = await explicitlyOmitsDatabase(pinned);
       const tables = await countDdevTablesUnknownEngine(pinned);
       await verify();
-      if (choice.action === 'discard_rename') {
-        await discardRenameRestore(db, choice, {
-          state: 'running',
-          runnerId: runner.id,
-          omitted,
-          tables,
-        });
-        return 'discard_rename' as const;
-      }
       if (omitted)
         throw new DdevRestoreRefused(
           'database_omitted',

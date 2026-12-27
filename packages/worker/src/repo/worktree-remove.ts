@@ -114,7 +114,7 @@ export async function removeTaskWorktree(
     );
     return { removed: false, worktreePath, method: null, branch, branchDeleted: false };
   }
-  await assertWorktreeRestored(db, taskId);
+  await assertWorktreeRestored(db, taskId, splitWorktreePath(worktreePath));
   const removal = await removeWorktreeDir(repoRoot, worktreePath);
 
   // Safe delete only: `-d` refuses a branch with unmerged commits, so a task

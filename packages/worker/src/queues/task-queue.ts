@@ -180,6 +180,7 @@ import {
   taskWasCreatedRepoLess,
 } from '../repo/scratch-workspace.js';
 import { readUncommittedChanges } from '../repo/worktree-changes.js';
+import { WorktreeRestoreOwed, WorktreeRefusalWriteError } from '../repo/worktree-restore.js';
 import { removeTaskWorktree } from '../repo/worktree-remove.js';
 import { splitRepoStoragePath } from '../repo/worktree-paths.js';
 import { decidedWorktreePath, loadTaskWorktreeDecision } from '../repo/task-worktree.js';
@@ -1389,6 +1390,9 @@ export async function releaseTaskWorktree(
         );
       }
     } catch (err) {
+      if (err instanceof WorktreeRefusalWriteError) throw err;
+      // A refused Cancel must remain eligible for ordinary cleanup redelivery.
+      if (reason === 'cancelled' && err instanceof WorktreeRestoreOwed) throw err;
       logger.warn({ err, taskId, reason }, 'cleanup-task-worktree failed');
     }
   }
@@ -5394,7 +5398,12 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
   const sandboxesGone = (await listCliSandboxesForTask(payload.taskId))?.length === 0;
   let discardFailed = false;
   let discardFailure: unknown;
-  if (sandboxesGone && !terminalCleanupFailed) {
+  // A restore refusal comes after terminal teardown. Keep unrelated cleanup
+  // moving, but leave the finish record for a successful cleanup retry.
+  if (
+    sandboxesGone &&
+    (!terminalCleanupFailed || terminalCleanupFailure instanceof WorktreeRestoreOwed)
+  ) {
     await recordLeftOpenMerges(db, payload.taskId);
     await releaseTaskMergeClaims(db, payload.taskId);
     await discardPlanMerge(db, payload.taskId);

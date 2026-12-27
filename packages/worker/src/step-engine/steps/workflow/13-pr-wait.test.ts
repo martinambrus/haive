@@ -500,7 +500,7 @@ describe('finalize: the worktree (real git)', () => {
       const ctx = finalizeCtx(parent);
       vi.spyOn(ctx.db.query.taskEvents, 'findFirst').mockResolvedValue({
         id: 'owed',
-        payload: { snapshot: null },
+        payload: { snapshot: 'saved' },
       } as never);
       await expect(finalize(ctx, wt)).rejects.toThrow(/database restore is owed/);
       expect(await exists(wt)).toBe(true);
