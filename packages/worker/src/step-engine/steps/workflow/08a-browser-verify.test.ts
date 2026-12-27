@@ -574,8 +574,7 @@ describe('08a live browser bring-up in detect', () => {
   });
 });
 
-// The health probe after a tester pass is best-effort, but a Stop is no probe failure: the step runner
-// tells it apart only by `instanceof TaskCancelledError`.
+// The step runner distinguishes a Stop from a failed probe by the cancellation class.
 describe('08a app-health probe after a tester pass', () => {
   const warn = vi.fn();
   const ctx = {
@@ -687,9 +686,11 @@ describe('08a app-health probe after a tester pass', () => {
 
     expect(out.passed).toBe(false);
     expect(out.failures[0]?.evidence).toBe('HTTP 503 at https://app.ddev.site:60222');
+    expect(out.fixScope).toBe('implementation');
+    expect(browserVerifyStep.fixLoop!.evaluate(out)?.diagnosis).toContain('HTTP 503');
   });
 
-  it('does not defer an error from navigation after acquiring the runtime', async () => {
+  it('leaves a thrown health probe unverified without deferral or repair after acquisition', async () => {
     const boom = new ConfigUnavailableError('get');
     m.ensureAppServing.mockResolvedValueOnce({
       mode: 'ddev',
@@ -701,7 +702,18 @@ describe('08a app-health probe after a tester pass', () => {
     const out = await apply();
 
     expect(m.ensureAppServing).toHaveBeenCalledTimes(1);
-    expect(out).toMatchObject({ method: 'mcp', source: 'tester', passed: true, failures: [] });
+    expect(m.runnerExec).toHaveBeenCalled();
+    expect(out).toMatchObject({
+      method: 'mcp',
+      source: 'tester',
+      passed: false,
+      verificationIncomplete: true,
+      fixScope: null,
+      failures: [],
+      degradedNote: expect.stringMatching(/not verified/i),
+    });
+    expect(out.screenshotsArtifactPath).toBeTruthy();
+    expect(browserVerifyStep.fixLoop!.evaluate(out)).toBeNull();
     expect(warn).toHaveBeenCalledWith({ errorClass: 'ConfigUnavailableError' }, expect.any(String));
   });
 });

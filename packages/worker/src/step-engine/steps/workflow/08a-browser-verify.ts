@@ -1176,7 +1176,7 @@ export function appHealthFailures(
  *  a failure that is not in `failures` is invisible to both. */
 interface AppHealth {
   url?: string;
-  /** A refused acquisition leaves health unknown and provides no failure to repair. */
+  /** A failed acquisition or probe leaves health unknown and provides no failure to repair. */
   ok: boolean | null;
   failures: TestFailure[];
   observation?: BrowserObservation;
@@ -1184,9 +1184,8 @@ interface AppHealth {
 
 async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): Promise<AppHealth> {
   const failures: TestFailure[] = [];
-  let runtime: ServingRuntime | undefined;
   try {
-    runtime = await ensureAppServing(ctx, deferRuntimeRefusal);
+    const runtime = await ensureAppServing(ctx, deferRuntimeRefusal);
     const url = await servingAppUrl(ctx, runtime, detected);
     if (!url) return { ok: true, failures };
 
@@ -1229,14 +1228,10 @@ async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): 
       failures.push({ description: 'The application was unreachable.', evidence: err.message });
       return { ok: false, failures };
     }
-    if (!runtime) {
-      ctx.logger.warn(details, 'Could not acquire the runtime for the browser health check.');
-      return { ok: null, failures };
-    }
     // A probe that could not run gives us no evidence about the app.
-    ctx.logger.warn(details, 'app health check failed; leaving the tester verdict alone');
+    ctx.logger.warn(details, 'Could not complete the browser health check.');
+    return { ok: null, failures };
   }
-  return { ok: failures.length === 0, failures };
 }
 
 // --- MCP tester loop apply -------------------------------------------------
