@@ -230,7 +230,7 @@ are retained read-only (labeled, unlabeled and unknown-version alike), with one 
 `unresolved_auth_source` warning per copy in this worker process. A provider deleted while
 sync waits for its auth lock follows the same rule. A surviving sibling on the shared user volume
 does not establish the deleted row's source. Only an empty Grok copy, another CLI's `none` label or a provably absent/empty
-registered credential permits disposal. Unparseable bytes, non-regular paths and Codex files
+registered credential permits disposal. Unparseable bytes, non-regular paths and credential files
 over the 256 KiB read limit remain unknown.
 An inspection failure retains the copies with `unresolved_auth_source_lookup_failed`.
 
@@ -1852,8 +1852,9 @@ A server declared earlier leaves the CLI's task volume on the next run that reso
 the gate, through the same reconcile as every Haive server; for Codex, whose task volume no longer
 holds MCP servers, the run's private copy drops it. A
 `step_summary` run skips that step. Codex receives an empty inventory. Gemini MCP merges
-publish settings by same-directory rename. A Gemini summary's own settings reader accepts line and block comments (the
-RTK project-settings preparation, when it runs first, still parses strictly) and clears the entire
+publish settings by same-directory rename. Gemini task and terminal MCP merges, RTK preparation
+and summaries accept line and block comments in user settings. Rewrites may drop comments.
+Malformed settings stay untouched and the worker reports the failure. A summary clears the entire
 `mcpServers` map after copying settings into the run's private home, leaving the task volume
 untouched. Antigravity reads its servers from `~/.gemini/config/mcp_config.json`, which only a
 resolved run binds in, so a summary gets none. All three still mount an empty

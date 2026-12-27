@@ -946,6 +946,38 @@ it('T994.35 bounds the unresolved Codex read and retains an oversized copy', asy
   f.unchanged();
 });
 
+it.each([
+  ['gemini', 1, 'oauth_creds.json'],
+  ['grok', 0, 'auth.json'],
+] as const)(
+  'T994.44 bounds the unresolved %s read and retains an oversized copy',
+  async (provider, idx, file) => {
+    const f = fixture();
+    await deleteLastLedgerProvider(f);
+    f.dirs.delete(f.taskVol);
+    const taskVol = cliAuthTaskVolumeName(f.taskId, provider, idx);
+    f.dirs.set(taskVol, f.root);
+    // An unbounded read would trim this to empty and authorize deletion.
+    writeFileSync(join(f.root, file), ' '.repeat(CODEX_AUTH_MAX_BYTES + 2));
+    const run = vi.spyOn(f.runner, 'run');
+    const result = await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner);
+    expect(run).toHaveBeenCalledOnce();
+    const read = await run.mock.results[0]!.value;
+    expect(Buffer.byteLength(read.stdout)).toBe(CODEX_AUTH_MAX_BYTES + 1);
+    expect(result.retainTaskCopy).toBe(true);
+    expect(logs.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskVol,
+        provider,
+        reason: 'unresolved_auth_source',
+        retained: true,
+      }),
+      expect.any(String),
+    );
+    f.unchanged();
+  },
+);
+
 it('does not treat an unresolved credential link as an empty copy', async () => {
   const f = fixture();
   await deleteLastLedgerProvider(f);

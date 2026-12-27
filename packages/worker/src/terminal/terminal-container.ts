@@ -23,6 +23,7 @@ import {
   tmpfsExecOptions,
   type DockerVolumeMount,
 } from '../sandbox/docker-runner.js';
+import { GEMINI_SETTINGS_READER } from '../sandbox/gemini-settings.js';
 import { imageCarriesGitMcp } from '../sandbox/git-mcp-pin.js';
 import { resolveSandboxImageTag } from '../queues/cli-exec-queue.js';
 import {
@@ -583,7 +584,13 @@ export async function ensureShellContainer(
       'sandbox image carries no baked git MCP server, so it is not declared',
     );
   const servers = gitDeclared ? mcpServers : mcpServers.filter((s) => s.name !== 'git');
-  await writeMcpConfigInto(docker, containerId, provider.name, servers).catch((err) => {
+  await writeMcpConfigInto(
+    docker,
+    containerId,
+    provider.name,
+    servers,
+    scope === 'task' ? scopeId : undefined,
+  ).catch((err) => {
     log.warn({ err, containerName }, 'failed to write mcp config into shell container');
   });
 
@@ -817,6 +824,7 @@ async function writeMcpConfigInto(
   containerName: string,
   cliName: CliProviderRecord['name'],
   servers: McpServerSpec[],
+  taskId: string | undefined,
 ): Promise<void> {
   // Even an empty inventory must clear stale Haive-specific entries.
   const reconcile = cliName === 'codex' || cliName === 'grok';
@@ -842,7 +850,7 @@ async function writeMcpConfigInto(
     return;
   }
   if (config.delivery === 'volume-merge') {
-    await mergeMcpServersIntoJson(docker, containerName, config.path, servers);
+    await mergeMcpServersIntoJson(docker, containerName, config.path, servers, taskId);
     return;
   }
 
@@ -881,28 +889,32 @@ async function addMcpServersViaCli(
 }
 
 /** Deep-merge `mcpServers` into a JSON config the CLI shares with its own settings (gemini's
- *  settings.json holds `selectedAuthType`, claude's user config its first-run state). Mirrors the
- *  per-task merge in task-auth-volume.ts; a parse failure replaces rather than throws, since a
- *  corrupt settings file would otherwise wedge every terminal for that provider. */
+ *  settings.json holds `selectedAuthType`, claude's user config its first-run state). Gemini uses the
+ *  task merge's reader so a malformed file survives and the shell can still open. The claude config
+ *  is still replaced on a parse failure, since a corrupt settings file would otherwise wedge every
+ *  terminal for that provider. */
 async function mergeMcpServersIntoJson(
   docker: Docker,
   containerName: string,
   targetPath: string,
   servers: McpServerSpec[],
+  taskId?: string,
 ): Promise<void> {
   const incoming = JSON.stringify(JSON.stringify(serversToJsonObject(servers)));
   const script = [
     'const fs = require("fs");',
     `const p = ${JSON.stringify(targetPath)};`,
-    'let cur = {};',
-    'try { cur = JSON.parse(fs.readFileSync(p, "utf8")) || {}; } catch (err) { cur = {}; }',
+    targetPath === CLAUDE_USER_CONFIG_PATH
+      ? 'let cur = {}; try { cur = JSON.parse(fs.readFileSync(p, "utf8")) || {}; } catch (err) { cur = {}; }'
+      : `${GEMINI_SETTINGS_READER}
+const cur = readGeminiSettings(p, true);`,
     `cur.mcpServers = { ...(cur.mcpServers || {}), ...JSON.parse(${incoming}) };`,
     'fs.mkdirSync(require("path").dirname(p), { recursive: true });',
     'fs.writeFileSync(p, JSON.stringify(cur, null, 2));',
   ].join('\n');
   const code = await execDrain(docker, containerName, ['node', '-e', script]);
   if (code !== 0) {
-    log.warn({ containerName, targetPath, code }, 'mcp json merge exited non-zero');
+    log.warn({ taskId, containerName, targetPath, code }, 'mcp json merge exited non-zero');
   }
 }
 

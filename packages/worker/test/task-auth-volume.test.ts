@@ -1456,6 +1456,67 @@ describe('mergeGeminiMcpIntoSettings', () => {
 
   beforeEach(() => clearTaskAuthPreparationState('taskgem-0000'));
 
+  async function mergeSettings(raw: string) {
+    logged.warn.mockClear();
+    const files = new Map([['/vol/settings.json', raw]]);
+    const runner = makeRunner({
+      preExistingVolumes: [taskVol],
+      runHandler: ({ cmd }) => {
+        const program = cmd[2]!.split("node -e '")[1]!.split("\n'")[0]!.replaceAll("'\\''", "'");
+        const fs = {
+          existsSync: (path: string) => files.has(path),
+          readFileSync: (path: string) => files.get(path),
+          writeFileSync: (path: string, value: string) => files.set(path, value),
+          renameSync: (from: string, to: string) => files.set(to, files.get(from)!),
+          rmSync: (path: string) => files.delete(path),
+        };
+        let exitCode = 0;
+        let stderr = '';
+        try {
+          new Function('require', 'console', program)(
+            (name: string) => (name === 'fs' ? fs : { randomUUID: () => 'fixture' }),
+            {
+              error: (message: string) => {
+                stderr = message;
+              },
+            },
+          );
+        } catch (error) {
+          exitCode = 1;
+          stderr = String(error);
+        }
+        return { exitCode, stdout: '', stderr, durationMs: 1, timedOut: false };
+      },
+    });
+    const applied = await mergeGeminiMcpIntoSettings('taskgem-0000', servers, runner);
+    return { applied, files };
+  }
+
+  it('T994.43 merges commented settings without losing auth or quoted comment markers', async () => {
+    const user = { selectedAuthType: 'oauth-personal', url: 'https://example.invalid/"/*keep*/' };
+    const { applied, files } = await mergeSettings(
+      '// user\n' + JSON.stringify(user) + ' /* end */',
+    );
+    expect(applied).toBe(true);
+    expect(JSON.parse(files.get('/vol/settings.json')!)).toEqual({ ...user, mcpServers: servers });
+  });
+
+  it.each(['{', '{} /* unclosed', 'null', '[]'])(
+    'T994.43 refuses %s before publishing settings or marker',
+    async (invalid) => {
+      const value = randomBytes(16).toString('hex');
+      const raw = '/* ' + value + ' */\n' + invalid;
+      const { applied, files } = await mergeSettings(raw);
+      expect(applied).toBe(false);
+      expect(files).toEqual(new Map([['/vol/settings.json', raw]]));
+      expect(logged.warn).toHaveBeenCalledWith(
+        { taskId: 'taskgem-0000', exitCode: 1 },
+        'gemini mcp merge helper exited non-zero',
+      );
+      expect(JSON.stringify(logged.warn.mock.calls).includes(value)).toBe(false);
+    },
+  );
+
   it('T994.41 keeps helper stderr containing arbitrary server env out of logs', async () => {
     const value = randomBytes(32).toString('hex');
     const runner = makeRunner({
