@@ -212,13 +212,13 @@ it('still matches a Claude grant alongside a Grok grant', async () => {
   await run();
   const { contract, fingerprint } = fake.rows(schema.taskEvents)[0]!
     .payload as ToolingPolicyPayload;
-  const repo = fake.rows(schema.repositories)[0]!;
+  const { userId, repositoryId } = probe.task!;
   const grant = {
     family: 'claude',
     cwdRel: '.',
     loaderContract: contract,
     fingerprint,
-    acceptedBy: repo.userId,
+    acceptedBy: userId,
     acceptedAt: new Date().toISOString(),
   };
   await fake.db
@@ -230,6 +230,6 @@ it('still matches a Claude grant alongside a Grok grant', async () => {
         grants: [{ ...grant, family: 'grok', loaderContract: 'grok-hooks-v1' }, grant],
       },
     })
-    .where(eq(schema.repositories.id, repo.id));
+    .where(eq(schema.repositories.id, repositoryId!));
   expect(await run()).toMatchObject({ env: { EXAMPLE: 'eligible' } });
 });
