@@ -17,7 +17,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 import { WorktreeRestoreOwed } from '../repo/worktree-restore.js';
 import {
@@ -459,7 +459,7 @@ async function warnKeptBase(
 
 const UNVERIFIED_BASE_WORKTREE = 'Haive could not verify that it created this checkout';
 
-/** Never forced: a base worktree holding changes git will not discard stays, and why comes back. */
+/** Only remove a clean checkout we created. A failed check keeps it and warns on the step. */
 async function removeBaseWorktree(
   tx: Tx,
   ctx: StepContext,
@@ -477,16 +477,26 @@ async function removeBaseWorktree(
     return warnKeptBase(tx, ctx, current, state, UNVERIFIED_BASE_WORKTREE);
 
   let reason = 'Haive could not confirm a clean checkout of the base branch';
-  if (
-    (await onBaseBranch(ctx, state, 'skip')) &&
-    !(await gitOperationInProgress(mergeDir, repoPath)) &&
-    (await readUncommittedChanges(mergeDir))?.count === 0
-  ) {
+  let clean = false;
+  try {
+    clean =
+      (await onBaseBranch(ctx, state, 'skip')) &&
+      !(await gitOperationInProgress(mergeDir, repoPath)) &&
+      (await readUncommittedChanges(mergeDir))?.count === 0;
+  } catch (err) {
+    ctx.logger.warn(
+      { ...safeErrorDetails(err), stepId: current.id },
+      'could not check the base worktree before removal',
+    );
+  }
+  if (clean) {
     if ((await baseWorktreeId(repoPath, mergeDir)) !== created)
       return warnKeptBase(tx, ctx, current, state, UNVERIFIED_BASE_WORKTREE);
     const res = await gitRun(repoPath, ['worktree', 'remove', mergeDir]);
     if (res.code === 0) return current;
-    reason = `Git refused to remove it (exit ${res.code})`;
+    const first = safeErrorMessage(res.stderr).split(/[\r\n]/, 1)[0] ?? '';
+    const detail = scrubErrorPaths(scrubSecret(first, null)).trim().slice(0, 500);
+    reason = `Git refused to remove it (exit ${res.code})${detail ? ` — ${literal(detail)}` : ''}`;
     ctx.logger.warn(
       { stepId: current.id, code: res.code },
       'git refused to remove the base worktree',

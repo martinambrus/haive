@@ -41,6 +41,7 @@ import { branchOutcomeParts, worktreeCleanupStep } from './12-worktree-cleanup.j
 import * as projectStatePush from '../../../project-state/push.js';
 import * as gitPush from '../../../repo/git-push.js';
 import * as gitExec from '../../../repo/git-exec.js';
+import * as gitOperation from '../../../repo/git-operation.js';
 import {
   haltFailed,
   loadOutstandingMergeGuidance,
@@ -873,6 +874,67 @@ describe('12 merge choices on Retry', () => {
         expect(h.getState()).toEqual(prior);
         expect(claimFake.claims.get(parent)?.stepId).toBe('step1');
       } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(['symbolic-ref', 'operation', 'remove'])(
+    'keeps the base with a safe warning after a successful push (%s)',
+    async (failure) => {
+      const { parent, wt } = await setupWorktree();
+      const warn = vi.spyOn(logger, 'warn');
+      const read = vi.spyOn(gitOperation, 'gitOperationInProgress');
+      try {
+        const { h, run } = passes(parent);
+        await git(parent, ['switch', '-c', 'develop']);
+        const mergeDir = path.join(parent, '.haive/worktrees/main--base');
+        await git(parent, ['worktree', 'add', mergeDir, 'main']);
+        const { dev, ino, ctimeNs } = await lstat(path.join(mergeDir, '.git'), { bigint: true });
+        await h.db
+          .update()
+          .set({
+            mergeResolveState: {
+              mode: 'cross-branch',
+              phase: 'pushing',
+              baseBranch: 'main',
+              featureBranch: 'feature/x',
+              mergeDir,
+              baseWorktreeId: `${dev}:${ino}:${ctimeNs}`,
+              merged: true,
+              pushAfterMerge: true,
+              pushed: true,
+            },
+          })
+          .where(null);
+        const refused = {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: locked /private/tree https://user:secret@example.org/repo\nprivate line',
+        };
+        if (failure === 'operation')
+          read.mockRejectedValueOnce(new gitOperation.GitOperationUnreadableError(refused.stderr));
+        fetchProbe.intercept = (args) => {
+          if (args[0] === 'symbolic-ref' && failure === 'symbolic-ref') return refused;
+          if (args[0] === 'worktree' && args[1] === 'remove') return refused;
+          return null;
+        };
+        const result = await run(det(wt, { parentBranch: 'develop' }), {
+          action: 'merge_remove',
+          pushBase: true,
+        });
+        expect(result.resolved).toBe(true);
+        expect(h.getState()).toMatchObject({ phase: 'done', pushed: true });
+        expect(claimFake.claims.size).toBe(0);
+        expect(fetchProbe.pushes).toHaveLength(0);
+        expect(h.getWarning()).toMatch(/main--base.*kept/i);
+        if (failure === 'remove') expect(h.getWarning()).toMatch(/exit 128.*locked.*\[path\]/);
+        else expect(h.getWarning()).not.toContain('locked');
+        expect(h.getWarning()).not.toMatch(/private|secret/);
+        expect(JSON.stringify(warn.mock.calls)).not.toMatch(/locked|private|secret/);
+      } finally {
+        read.mockRestore();
+        warn.mockRestore();
         await rm(parent, { recursive: true, force: true });
       }
     },
