@@ -241,29 +241,34 @@ it('refuses another owner, stale event and non-rename discard', async () => {
   expect((await resolve(decision)).status).toBe(409);
   expect(h.add).not.toHaveBeenCalled();
 });
-it.each(['ensure-task', 'ensure-access-task', 'ensure-rebuild-task-uuid'])(
-  'refuses Restore before queueing while %s is in flight',
-  async (id) => {
-    recovery();
-    h.getRanges.mockResolvedValue([id]);
-    const response = await resolve({ ...decision, action: 'restore' });
-    expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({
-      ok: false,
-      reason: 'busy',
-      retryable: true,
-      error: 'The task’s runtime is starting. Wait for startup to finish, then retry Restore.',
-    });
-    expect(h.getRanges).toHaveBeenCalledWith(expect.arrayContaining(['active', 'waiting']), 0, -1);
-    expect(h.add).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  'ensure-task',
+  'ensure-access-task',
+  'ensure-rebuild-task-uuid',
+  'ddev-rebuild-task',
+  'mailpit-task-123',
+])('refuses Restore before queueing while %s is in flight', async (id) => {
+  recovery();
+  h.getRanges.mockResolvedValue([id]);
+  const response = await resolve({ ...decision, action: 'restore' });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({
+    ok: false,
+    reason: 'busy',
+    retryable: true,
+    error: 'The task’s runtime is starting. Wait for startup to finish, then retry Restore.',
+  });
+  expect(h.getRanges).toHaveBeenCalledWith(expect.arrayContaining(['active', 'waiting']), 0, -1);
+  expect(h.add).not.toHaveBeenCalled();
+});
 
 it('allows Restore during another task’s ensure and ignores other recovery choices', async () => {
   recovery();
   h.getRanges.mockResolvedValue([
     'ensure-other',
     'ensure-access-other',
+    'ddev-rebuild-other',
+    'mailpit-other-123',
     'resolve-task-event-restore',
   ]);
   h.wait.mockResolvedValueOnce({ ok: true, restoreOutcome: 'restored' });

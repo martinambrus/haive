@@ -63,6 +63,8 @@ function bootFailed(c: Context<AppEnv>, reason: string) {
 // but must never absorb a VNC request for a desktop.
 const vncJobId = (taskId: string) => `ensure-${taskId}`;
 const accessJobId = (taskId: string) => `ensure-access-${taskId}`;
+const rebuildJobId = (taskId: string) => `ddev-rebuild-${taskId}`;
+const mailpitJobPrefix = (taskId: string) => `mailpit-${taskId}-`;
 
 async function runtimeEnsureInFlight(taskId: string): Promise<boolean> {
   // Read both lists together so a job moving from waiting to active cannot slip
@@ -76,6 +78,8 @@ async function runtimeEnsureInFlight(taskId: string): Promise<boolean> {
     (id) =>
       id === vncJobId(taskId) ||
       id === accessJobId(taskId) ||
+      id === rebuildJobId(taskId) ||
+      id.startsWith(mailpitJobPrefix(taskId)) ||
       id.startsWith(`ensure-rebuild-${taskId}-`),
   );
 }
@@ -207,7 +211,11 @@ browserAccessRoutes.post('/:id/open-mailpit', async (c) => {
       getRuntimeEnsureQueue().add(
         RUNTIME_ENSURE_JOB_NAMES.NAVIGATE_MAILPIT,
         { taskId, userId } satisfies RuntimeEnsurePayload,
-        { jobId: `mailpit-${taskId}-${Date.now()}`, removeOnComplete: true, removeOnFail: true },
+        {
+          jobId: `${mailpitJobPrefix(taskId)}${Date.now()}`,
+          removeOnComplete: true,
+          removeOnFail: true,
+        },
       ),
     );
     const result = (await job.waitUntilFinished(
@@ -393,7 +401,7 @@ browserAccessRoutes.post('/:id/ddev/rebuild', async (c) => {
       getRuntimeEnsureQueue().add(
         RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV,
         { taskId, userId } satisfies RuntimeEnsurePayload,
-        { jobId: `ddev-rebuild-${taskId}`, removeOnComplete: true, removeOnFail: true },
+        { jobId: rebuildJobId(taskId), removeOnComplete: true, removeOnFail: true },
       ),
     'DDEV rebuild',
     { taskId },
