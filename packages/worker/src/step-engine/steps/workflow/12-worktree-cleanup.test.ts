@@ -863,6 +863,37 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it.each([false, true])(
+    'Keep reports a landed squash and persists its push outcome (pushed=%s)',
+    async (pushed) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, ctx, run } = passes(parent);
+        if (pushed) await pushParentMainToOrigin(parent);
+        const detected = det(wt, { hasOrigin: true });
+        expect((await run(detected, { action: 'merge_remove', pushBase: true })).resolved).toBe(
+          pushed,
+        );
+        const sha = await revOf(parent);
+        h.startRow();
+        h.clearWarning();
+        const values = { action: 'keep' };
+        await run(detected, values);
+        const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
+        expect(out).toMatchObject({ merged: true, removed: false, pushed });
+        for (const note of [out.message, h.getWarning()]) {
+          expect(note).toContain('main');
+          expect(note).toContain(sha.slice(0, 7));
+          expect(note).toMatch(/squash/i);
+          expect(note).toContain(pushed ? 'pushed to origin' : 'not pushed');
+        }
+        expect(fetchProbe.pushes).toHaveLength(1);
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('pushes the squash requested after a pre-merge refusal', async () => {
     const { parent, wt } = await setupWorktree();
     try {

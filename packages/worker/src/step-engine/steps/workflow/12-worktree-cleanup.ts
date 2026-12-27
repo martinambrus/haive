@@ -21,6 +21,7 @@ import {
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { gitRemoteIdentity, redactGitUrl } from '@haive/shared/schemas';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
+import { featureLanded } from '../../merge-landing.js';
 import { buildMergeFixPrompt } from '../../git-merge.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { OriginUrlError, getOriginUrl, pushBranch, taskRemoteUrl } from '../../../repo/git-push.js';
@@ -729,17 +730,24 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       columns: { mergeResolveState: true },
     });
     const st = row?.mergeResolveState;
-    // `merged` is set only once the merge finishes. A squash, push or base sync after the
-    // landing may still be open, which the resolver also treats as landed (`landedUnpushed`).
-    const landed =
-      !!st &&
-      (st.merged ||
-        (st.mode !== 'integration' &&
-          (st.phase === 'squashing' || st.phase === 'pushing' || st.mergeStage === 'base-sync')));
+    const landed = st && (await featureLanded(st));
     const mergeTarget = st?.baseBranch || null;
     // A Retry can request a push after the merge already finished locally. Report the
     // recorded outcome even when cleanup keeps the worktree or the merge was skipped.
     const finish = async (out: WorktreeCleanupApply): Promise<WorktreeCleanupApply> => {
+      if (out.action === 'keep' && landed && st) {
+        const commit = st.squashCommitSha
+          ? `squashed commit ${st.squashCommitSha.slice(0, 7)}`
+          : 'merge commit';
+        const outcome = st.pushed ? 'was pushed to origin' : 'was not pushed to origin';
+        const note = `${mergeTarget} holds the ${commit}. It ${outcome}.`;
+        await appendStepWarning(
+          ctx.db,
+          ctx.taskStepId,
+          `${code(st.baseBranch)} holds the ${commit}. It ${outcome}.`,
+        );
+        return { ...out, merged: true, pushed: st.pushed, message: `${out.message}; ${note}` };
+      }
       const requested = values.action === 'merge_remove' && values.pushBase === true;
       const pushed = st?.pushed === true;
       if (!requested && landed && values.action === 'merge_remove' && st?.pushed === false) {

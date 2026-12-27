@@ -538,7 +538,7 @@ describe('Retry with a different cleanup action after a landed merge', () => {
       status: 'done',
       output: {
         action,
-        merged: false,
+        merged: action === 'keep',
         removed: action === 'remove_only',
         branchDeleted: false,
         ...(action === 'create_pr' && { prUrl: 'https://example.test/pr/1' }),
