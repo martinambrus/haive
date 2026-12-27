@@ -52,6 +52,7 @@ it('reopens an initially empty preview to review edits made during the session',
   await expect(finish(ctx, detected)).rejects.toMatchObject({
     constructor: ReopenStepFormError,
     notice: true,
+    reuseFormValues: true,
     message:
       'The edits changed since the commit preview. Review the refreshed preview before finishing.',
   });

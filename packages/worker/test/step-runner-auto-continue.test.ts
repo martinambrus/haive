@@ -18,6 +18,8 @@ import { restoreDatabaseStep } from '../src/step-engine/steps/workflow/01c1-rest
 import { insightsTriageStep } from '../src/step-engine/steps/workflow/08e-insights-triage.js';
 import { browserSetupStep } from '../src/step-engine/steps/workflow/08a-browser-setup.js';
 import * as browserRuntime from '../src/step-engine/steps/workflow/_browser-runtime.js';
+import { RuntimeAdmissionDeferredError } from '../src/sandbox/runtime-wait.js';
+import { runAppReadyStep } from '../src/step-engine/steps/run-app/99-run-app-ready.js';
 import { runConfigStep } from '../src/step-engine/steps/workflow/06-run-config.js';
 import { staleSubmitAction } from '../src/queues/_advance-guards.js';
 import * as activation from '../src/modules/activation.js';
@@ -59,6 +61,7 @@ interface MockState {
     };
   };
   workspaceResumeEvent?: MockState['continuationEvent'];
+  appSessionEvent?: MockState['continuationEvent'];
 }
 
 /** What the insight-gate predicates read: events and the task's other step rows. */
@@ -221,6 +224,7 @@ function makeMockDb(state: MockState): Database {
       const task = state.taskRow && { ...state.taskRow };
       const event = state.continuationEvent;
       const resumeEvent = state.workspaceResumeEvent;
+      const appSessionEvent = state.appSessionEvent;
       const invocation = state.invocation && { ...state.invocation };
       try {
         return await fn(db);
@@ -229,6 +233,7 @@ function makeMockDb(state: MockState): Database {
         state.taskRow = task;
         state.continuationEvent = event;
         state.workspaceResumeEvent = resumeEvent;
+        state.appSessionEvent = appSessionEvent;
         if (invocation && state.invocation) Object.assign(state.invocation, invocation);
         state.updates.length = writes;
         throw err;
@@ -310,6 +315,7 @@ function makeMockDb(state: MockState): Database {
                 eventType: v.eventType as string,
                 payload: v.payload as { version: number; rerunGeneration: number },
               };
+              if (v.eventType === 'step.app_session_reopen') state.appSessionEvent = event;
               if (v.eventType === 'step.pre_form_continuation') state.continuationEvent = event;
               if (v.eventType === 'step.pre_form_workspace_resume_deferred')
                 state.workspaceResumeEvent = event;
@@ -406,6 +412,7 @@ function makeMockDb(state: MockState): Database {
         findMany: async () => state.gate?.continuations ?? [],
         findFirst: async ({ where }: { where: unknown }) => {
           const values = conditionValues(where);
+          if (values.includes('step.app_session_reopen')) return state.appSessionEvent;
           if (values.includes('step.pre_form_workspace_resume_deferred'))
             return state.workspaceResumeEvent;
           const columns = conditionColumns(where);
@@ -1653,6 +1660,60 @@ const copiedForms = (state: MockState) =>
       output: patch.output,
     })),
   );
+it('keeps the App session notice and choices when reopening defers during detection', async () => {
+  const state = freshState();
+  const answers = { commit: true, commitMessage: 'Keep my edits', push: false };
+  Object.assign(state.taskStepRow, {
+    stepId: runAppReadyStep.metadata.id,
+    rerunGeneration: 2,
+    status: 'running',
+    detectOutput: { hasGit: true, commitPreview: { tree: 'old' } },
+    formValues: answers,
+  });
+  const notice = 'The edits changed. Review the refreshed preview.';
+  const apply = vi.fn(async () => {
+    throw new ReopenStepFormError(notice, { notice: true, reuseFormValues: true });
+  });
+  const detect = vi
+    .fn()
+    .mockRejectedValueOnce(new RuntimeAdmissionDeferredError('Waiting for admission'))
+    .mockResolvedValue({ hasGit: true, commitPreview: { tree: 'fresh' } });
+  const step = { ...runAppReadyStep, detect, apply } as StepDefinition;
+  await expect(run(state, step)).resolves.toMatchObject({ status: 'deferred', delayMs: 15_000 });
+  expect(state.taskStepRow).toMatchObject({
+    pauseFormOnRetry: true,
+    formValues: null,
+    formSchema: null,
+    detectOutput: null,
+  });
+
+  const retry = structuredClone(state);
+  retry.taskStepRow.rerunGeneration = 3;
+  const retried = await run(retry, step);
+  expect(retried.status).toBe('waiting_form');
+  if (retried.status === 'waiting_form') {
+    expect(retried.formSchema.fields.some((f) => f.id === 'reopenedFormNotice')).toBe(false);
+    expect(extractFormDefaults(retried.formSchema).commit).toBe(false);
+  }
+
+  // Even a redelivered submit cannot approve the new preview.
+  const result = await run(state, step, answers);
+  expect(result.status).toBe('waiting_form');
+  expect(apply).toHaveBeenCalledOnce();
+  expect(state.taskStepRow).toMatchObject({
+    waitingStartedAt: expect.any(Date),
+    formValues: null,
+    detectOutput: { commitPreview: { tree: 'fresh' } },
+    formSchema: {
+      fields: expect.arrayContaining([
+        expect.objectContaining({ id: 'reopenedFormNotice', body: notice }),
+        expect.objectContaining({ id: 'commit', default: true }),
+        expect.objectContaining({ id: 'commitMessage', default: answers.commitMessage }),
+      ]),
+    },
+  });
+});
+
 it.each([false, true])(
   'reopened form newAttempt=%s preserves or advances the durable generation before detect',
   async (newAttempt) => {

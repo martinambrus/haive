@@ -437,7 +437,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       if (!preview?.ref) {
         throw new ReopenStepFormError(
           'The edits need a fresh commit preview. Review the refreshed preview before finishing.',
-          { notice: true },
+          { notice: true, reuseFormValues: true },
         );
       }
       let current: GitPreview;
@@ -469,7 +469,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       } catch {
         throw new ReopenStepFormError(
           'The edits changed or could not be read. Review the refreshed preview before finishing.',
-          { notice: true },
+          { notice: true, reuseFormValues: true },
         );
       }
       if (
@@ -479,7 +479,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       ) {
         throw new ReopenStepFormError(
           'The edits changed since the commit preview. Review the refreshed preview before finishing.',
-          { notice: true },
+          { notice: true, reuseFormValues: true },
         );
       }
       if (alreadyCommitted) {
