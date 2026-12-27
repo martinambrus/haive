@@ -427,3 +427,46 @@ it('refuses a failed command receipt if another obligation overtook dispatch', a
   });
   expect(h.last?.snapshot).toBe('newer');
 });
+
+async function queuedPickup(tables: string, pauseOn: string) {
+  const { whileTaskRunnersBusy } = await import('./runner-activity.js');
+  runner();
+  h.tables = tables;
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const exec = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.join(' ').includes(pauseOn)) {
+      entered.resolve();
+      await resume.promise;
+    }
+    return exec(bin, args);
+  });
+  const result = choose('restore');
+  await entered.promise;
+  const pickup = vi.fn(async () => 'ran');
+  const waiter = whileTaskRunnersBusy('task', pickup).catch((err) => err);
+  expect(pickup).not.toHaveBeenCalled();
+  resume.resolve();
+  return { result, waiter };
+}
+
+it.each(['configyaml', 'ddev snapshot restore'])(
+  'settles while a CLI pickup is queued on its own fence during %s',
+  async (pauseOn) => {
+    const { result, waiter } = await queuedPickup('0', pauseOn);
+    await expect(result).resolves.toBe('restored');
+    expect(h.last?.restored).toBe(true);
+    await expect(waiter).resolves.toBe('ran');
+  },
+);
+
+it('still refuses a command already running in the runner', async () => {
+  const { whileTaskRunnersBusy } = await import('./runner-activity.js');
+  runner();
+  h.tables = '0';
+  await whileTaskRunnersBusy('task', async () => {
+    await expect(choose('restore')).rejects.toMatchObject({ reason: 'busy' });
+  });
+  expect(h.atDispatch).toBeUndefined();
+});

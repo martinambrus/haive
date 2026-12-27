@@ -2549,7 +2549,7 @@ export function resolveDdevRestore(
           active ||
           (await hasLiveCliInvocation(db, taskId)) ||
           (await runnerExecLive(taskId)) ||
-          taskRunnerBusy(taskId)
+          taskRunnerBusy(taskId, 'executing')
         )
           throw new DdevRestoreRefused(
             'busy',

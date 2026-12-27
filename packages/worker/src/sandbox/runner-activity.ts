@@ -11,6 +11,9 @@ const runnerNames = (taskId: string): string[] => [ddevRunnerName(taskId), appRu
 /** Execs in flight in each runtime runner, by container name. The reaper and every runner exec
  *  run in the worker process, so this count is what the reaper sees. */
 const inFlight = new Map<string, number>();
+// Removal yields to queued callers as well. A manual restore owns the fence
+// those callers are waiting on, so only an executing command competes with it.
+const executing = new Map<string, number>();
 /** A new exec waits for every removal decision and replacement on its runner. A failed
  *  replacement reports the error to waiters even when no container survived to exec into. */
 type Fence = Promise<void | Error>;
@@ -110,7 +113,14 @@ export async function whileRunnerBusy<T>(
         clearTimeout(timer);
       }
     }
-    return await run();
+    executing.set(container, (executing.get(container) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      const remaining = executing.get(container)! - 1;
+      if (remaining) executing.set(container, remaining);
+      else executing.delete(container);
+    }
   } finally {
     const left = (inFlight.get(container) ?? 1) - 1;
     if (left > 0) inFlight.set(container, left);
@@ -125,8 +135,9 @@ export function whileTaskRunnersBusy<T>(taskId: string, run: () => Promise<T>): 
 }
 
 /** Whether either runtime runner of the task has an exec in flight in this process. */
-export function taskRunnerBusy(taskId: string): boolean {
-  return runnerNames(taskId).some((name) => inFlight.has(name));
+export function taskRunnerBusy(taskId: string, scope: 'all' | 'executing' = 'all'): boolean {
+  const commands = scope === 'all' ? inFlight : executing;
+  return runnerNames(taskId).some((name) => commands.has(name));
 }
 
 /** Runs `remove` only if the task's runners may still be taken, and says whether it did. Passed to
