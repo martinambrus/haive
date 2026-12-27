@@ -42,6 +42,10 @@ const h = vi.hoisted(() => ({
   journal: [] as { payload: unknown }[],
 }));
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
+vi.mock('../src/sandbox/runner-activity.js', async (original) => ({
+  ...(await original<object>()),
+  runnerExecLive: async () => false,
+}));
 vi.mock('bullmq', async (original) => ({
   ...(await original<object>()),
   Queue: class {

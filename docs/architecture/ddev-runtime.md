@@ -438,8 +438,10 @@ DDEV** confirmation. A pending job or queued rebuild leaves Skip blocked until s
 partial, omitted or absent. Its event records the actor, prior event ID, snapshot and
 observed runner state with `outcome: discard_rename` and `restored: false`. It leaves the
 backup in place until worktree cleanup. A missing, stopped or outdated runner cannot
-prevent discard. A command executing for the task causes a retryable refusal. A command
-queued behind the fence can wait. The worker reports an unverified observation when
+prevent discard. Docker must confirm that no attached command is running, including
+one that survived a worker restart. A busy runner or an unanswered Docker probe
+causes a retryable refusal. A command queued behind the fence can wait.
+The worker reports an unverified observation when
 it cannot safely inspect the database. Neither choice advances the task.
 After discard a failed step still needs Retry or Skip. A waiting form still needs
 its answer. Only an ended task warns that cleanup removes the worktree and backup.

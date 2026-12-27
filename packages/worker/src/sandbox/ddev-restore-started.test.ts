@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
   locked: false,
   failed: false,
   stopped: false,
+  inspect: vi.fn(),
   exec: vi.fn(),
   spawn: vi.fn(),
 }));
@@ -33,9 +34,11 @@ vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
   readdirNoFollow: async () => [],
 }));
-vi.mock('./runner-activity.js', async (original) => ({
-  ...(await original<object>()),
-  runnerExecLive: async () => false,
+vi.mock('dockerode', () => ({
+  default: class {
+    getContainer = () => ({ inspect: h.inspect });
+    getExec = () => ({ inspect: async () => ({ Running: true, OpenStdout: true }) });
+  },
 }));
 vi.mock('../orchestrator/pause.js', () => ({ hasLiveCliInvocation: async () => false }));
 vi.mock('./checkout-identity.js', async (original) => ({
@@ -96,6 +99,7 @@ const handle = { taskId: 'task', container: 'runner', projectDir: '/repos/user/p
 const started = { snapshot: 'saved', restored: false, started: true };
 beforeEach(() => {
   vi.clearAllMocks();
+  h.inspect.mockReset().mockResolvedValue({ ExecIDs: [] });
   h.last = { ...started };
   h.atDispatch = undefined;
   h.stopped = h.locked = h.failed = false;
@@ -579,4 +583,31 @@ it('refuses discard during a running restore and leaves the receipt for its resu
     expect(h.last).toBe(prior);
   });
   await expect(choose('discard_rename')).resolves.toBe('discard_rename');
+});
+
+it.each(['surviving exec', 'unreadable Docker'])(
+  'refuses discard after worker restart with %s and permits retry after runner removal',
+  async (fault) => {
+    runner();
+    if (fault === 'surviving exec') h.inspect.mockResolvedValue({ ExecIDs: ['previous-restore'] });
+    else h.inspect.mockRejectedValue(new Error('daemon unavailable'));
+    expect(restoreRunnerBusy('task')).toBe(false);
+    await expect(choose('discard_rename')).rejects.toMatchObject({
+      reason: 'busy',
+      message: expect.stringMatching(/retry.*Docker/i),
+    });
+    expect(h.eventId).toBe('event');
+    expect(h.spawn).not.toHaveBeenCalled();
+    h.inspect.mockRejectedValue(Object.assign(new Error('absent'), { statusCode: 404 }));
+    await expect(choose('discard_rename')).resolves.toBe('discard_rename');
+  },
+);
+
+it('keeps the rename owed if Docker stops answering during observation', async () => {
+  runner();
+  h.inspect.mockResolvedValueOnce({ ExecIDs: [] }).mockResolvedValueOnce({ ExecIDs: [] });
+  h.inspect.mockRejectedValue(new Error('daemon unavailable'));
+  await expect(choose('discard_rename')).rejects.toMatchObject({ reason: 'busy' });
+  expect(h.spawn).toHaveBeenCalledOnce();
+  expect(h.eventId).toBe('event');
 });

@@ -2559,20 +2559,24 @@ export function resolveDdevRestore(
               ? ('discard_rename' as const)
               : ('restored' as const);
         const { pending } = decision;
-        if (choice.action === 'discard_rename' && restoreRunnerBusy(taskId))
-          throw new DdevRestoreRefused(
-            'busy',
-            'The runner is busy. Wait for its activity to finish.',
-          );
         if (choice.action === 'discard_rename') {
-          // Observations are best effort. Never exec into an unverified runner
-          // or make a data-only decision depend on Docker being available.
+          // An attached restore can outlive the worker that started it.
+          // Docker must confirm idleness even when observation is skipped.
+          const requireIdle = async () => {
+            if (restoreRunnerBusy(taskId) || (await runnerExecLive(taskId)))
+              throw new DdevRestoreRefused(
+                'busy',
+                'The runner is busy or Docker cannot verify it is idle. Retry when Docker responds and the command has finished.',
+              );
+          };
+          await requireIdle();
           const observed = repoSubpath
             ? await observeRenameRunner(taskId, repoSubpath).catch(() => ({
                 state: 'unverified' as const,
               }))
             : { state: 'unverified' as const };
           await check();
+          if (repoSubpath) await requireIdle();
           await discardRenameRestore(db, choice, observed);
           return 'discard_rename' as const;
         }
