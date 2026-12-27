@@ -258,6 +258,18 @@ describe('01b-install-plugins: local PHP LSP', () => {
     installPluginsStep.apply(c, { detected, formValues: {}, iteration: 0, previousIterations: [] });
   const commands = () => runInSandbox.mock.calls.map(([spec]) => spec.args);
 
+  it('T994 applies Grok compatibility defaults to every marketplace and install spawn', async () => {
+    await apply(await installPluginsStep.detect!(c));
+    expect(runInSandbox).toHaveBeenCalledTimes(4);
+    for (const [spec] of runInSandbox.mock.calls) {
+      expect(spec.env).toEqual({
+        GROK_CLAUDE_HOOKS_ENABLED: '0',
+        GROK_CURSOR_MCPS_ENABLED: '0',
+        GROK_CURSOR_HOOKS_ENABLED: '0',
+      });
+    }
+  });
+
   it('uses the isolated Git marker on every unprotected Grok plugin command', async () => {
     await writeFile(join(workspace, '.git'), 'gitdir: /host/metadata');
     await apply(await installPluginsStep.detect!(c));
@@ -605,7 +617,15 @@ describe('01b-install-plugins apply: what the step records', () => {
       });
       const c = ctx();
       c.db = {
-        query: { ...c.db.query, cliProviders: { findFirst: async () => ({ name: 'grok' }) } },
+        query: {
+          ...c.db.query,
+          cliProviders: {
+            findFirst: async () => ({
+              name: 'grok',
+              envVars: { GROK_CURSOR_MCPS_ENABLED: '1', KEEP: 'yes' },
+            }),
+          },
+        },
       } as never;
       const args = detectedWith(null);
       args.detected.providerName = 'grok';
@@ -623,6 +643,12 @@ describe('01b-install-plugins apply: what the step records', () => {
       expect(runInSandbox).toHaveBeenCalledTimes(2);
       runInSandbox.mock.calls.forEach(([spec, options], i) => {
         expect(spec.args).toEqual(args.detected.commands[i]!.args);
+        expect(spec.env).toMatchObject({
+          GROK_CLAUDE_HOOKS_ENABLED: '0',
+          GROK_CURSOR_MCPS_ENABLED: '1',
+          GROK_CURSOR_HOOKS_ENABLED: '0',
+          KEEP: 'yes',
+        });
         expect(spec.extraFiles).not.toContainEqual(nested);
         expect(spec.extraFiles).toContainEqual(outside);
         expect(spec.extraFiles).toContainEqual({
@@ -1064,6 +1090,7 @@ describe('contract-2 plugin evidence binding', () => {
     expect(Object.keys(env).includes('CLAUDE_USAGE_OAUTH')).toBe(false);
     expect(Object.values(env).includes(grant)).toBe(false);
     expect(env.KEEP_ME).toBe('k');
+    expect(env).not.toHaveProperty('GROK_CLAUDE_HOOKS_ENABLED');
     expect(Object.keys(provider.envVars).includes('CLAUDE_USAGE_OAUTH')).toBe(true);
   });
 });
