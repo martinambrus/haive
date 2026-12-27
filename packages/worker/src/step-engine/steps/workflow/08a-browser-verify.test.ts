@@ -106,7 +106,7 @@ vi.mock('./_task-meta.js', async (importOriginal) => ({
   loadAppBootOutput: m.loadAppBootOutput,
 }));
 
-import { errorIdentifier } from './_browser-base-repro.js';
+import { errorIdentifier, errorSignature } from './_browser-base-repro.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { StepSupersededError, TaskCancelledError } from '../../step-definition.js';
 import { CHANGE_UNREAD_AFTER_FIX_LEAD, collectChangeSet } from './_impl-changes.js';
@@ -1158,6 +1158,62 @@ describe('08a automatic repair for a measured environment failure', () => {
     }
     expect(m.replay).toHaveBeenCalledOnce();
   });
+  it.each(['short', 'cut', 'split root', 'legacy probe'])(
+    'keeps only digests of the original page in preparation (%s)',
+    async (kind) => {
+      const d = { ...detect(scan('bootstrap.php')), appRunnerMode: true };
+      const projectDir = '/repos/task';
+      const pageTitle = 'Private title in /repos/task/index.php';
+      const prefix = 'DatabaseException: private detail in /repos/task/db.php:5 ';
+      const bodyText = prefix + (kind === 'split root' ? '/repos/ta' : '123456789');
+      const bodyTextLimit =
+        kind === 'legacy probe' ? undefined : bodyText.length + Number(kind === 'short');
+      const probe = {
+        directGet: true,
+        passed: false,
+        httpStatus: 503,
+        pageTitle,
+        bodyText,
+        bodyTextLimit,
+      };
+      m.ensureAppServing.mockResolvedValue({
+        mode: 'app-runner',
+        handle: { projectDir },
+        url: 'http://localhost:3000',
+      });
+      const desktop = vi.spyOn(appRunner, 'startBrowserDesktop').mockResolvedValue();
+      const nav = vi.spyOn(appRunner, 'appRunnerExec').mockResolvedValue({
+        exitCode: 0,
+        output: JSON.stringify(probe),
+      });
+      try {
+        await prepare(d);
+        const rooted = (kind === 'cut' ? prefix : bodyText).replace('/repos/task/', '<root>/');
+        const page = {
+          digest: errorSignature({ pageTitle, bodyText: rooted }, projectDir),
+          length: rooted.length,
+          cut: kind === 'cut',
+        };
+        const aligned = kind === 'short' || kind === 'cut';
+        expect(d).toHaveProperty('preparation', {
+          httpStatus: 503,
+          referencesProse: false,
+          identifier: errorIdentifier(probe, projectDir),
+          ...(aligned ? { page } : {}),
+        });
+        expect(JSON.stringify(d)).not.toMatch(/Private title|private detail|DatabaseException/);
+        if (aligned) {
+          m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+          m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });
+          await apply(d, { ...failed, failures: [{ ...request, requested_page: d.appUrl }] });
+          expect(m.replay.mock.calls[0]?.[1]).toMatchObject({ page });
+        }
+      } finally {
+        desktop.mockRestore();
+        nav.mockRestore();
+      }
+    },
+  );
   it('replays the worker health request with a digest and preserves repair on a healthy base', async () => {
     const appUrl = 'http://localhost:3000/install?step=2';
     const d = { ...detect(scan('bootstrap.php')), appUrl, appRunnerMode: true };
@@ -1176,6 +1232,7 @@ describe('08a automatic repair for a measured environment failure', () => {
         httpStatus: 503,
         pageTitle: 'Error',
         bodyText: 'DatabaseException',
+        bodyTextLimit: 100,
       }),
     });
     try {
@@ -1187,6 +1244,11 @@ describe('08a automatic repair for a measured environment failure', () => {
         url: appUrl,
         status: 503,
         identifier: expect.stringMatching(/^[a-f0-9]{64}$/),
+        page: {
+          digest: errorSignature({ pageTitle: 'Error', bodyText: 'DatabaseException' }),
+          length: 'DatabaseException'.length,
+          cut: false,
+        },
       });
     } finally {
       nav.mockRestore();

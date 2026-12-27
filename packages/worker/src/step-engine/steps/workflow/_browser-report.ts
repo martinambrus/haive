@@ -8,6 +8,8 @@ export interface BrowserReport {
    *  startup, so the two runtimes pick this up at different times. Its absence disables the
    *  stack-trace trigger and nothing else. */
   bodyText?: string;
+  /** Character limit used by the default probe, absent on older runners. */
+  bodyTextLimit?: number;
   /** Null also covers same-document navigation and a timeout waiting for network
    *  idle after a response. Legacy reports may omit the field entirely. */
   httpStatus?: number | null;

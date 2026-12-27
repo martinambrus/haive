@@ -8,6 +8,8 @@
 const puppeteer = require('puppeteer-core');
 const { recordHumanTab } = require('./browser-human-tab.js');
 
+const bodyTextLimit = 4000;
+
 async function run() {
   const url = process.argv[2];
   if (!url) {
@@ -110,7 +112,7 @@ async function run() {
       const normalized = bodyText.replaceAll(projectDir, '<root>');
       if (Buffer.byteLength(normalized) < comparisonBytes) reportedBody = normalized;
     } else {
-      reportedBody = (bodyText || '').slice(0, 4000);
+      reportedBody = (bodyText || '').slice(0, bodyTextLimit);
     }
     const errors = consoleMessages.filter((m) => m.level === 'error').map((m) => m.text);
     const warnings = consoleMessages.filter((m) => m.level === 'warning').map((m) => m.text);
@@ -118,7 +120,7 @@ async function run() {
     console.log(
       JSON.stringify({
         directGet,
-        ...(comparison ? { comparison: 1, finalUrl: page.url() } : {}),
+        ...(comparison ? { comparison: 1, finalUrl: page.url() } : { bodyTextLimit }),
         pageTitle: title,
         bodyText: reportedBody,
         httpStatus: httpStatus,

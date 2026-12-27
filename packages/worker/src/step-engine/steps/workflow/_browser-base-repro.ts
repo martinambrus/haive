@@ -1,3 +1,4 @@
+import type { BrowserObservation } from './_browser-env-guard.js';
 import { extractReport } from './_browser-report.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -128,18 +129,62 @@ function normalized(text: string) {
     .trim();
 }
 
+function rootedPage(probe: Probe, projectDir?: string) {
+  const replaceRoot = (value: string) =>
+    projectDir ? value.replaceAll(projectDir + '/', '<root>/') : value;
+  return {
+    pageTitle: replaceRoot(probe.pageTitle ?? ''),
+    bodyText: replaceRoot(probe.bodyText ?? ''),
+  };
+}
+
+function pageDigest(title: string, normalizedBody: string) {
+  return digest(normalized(title) + '\n' + normalizedBody);
+}
+
+// The scripted tab slices before replacing the root. Keep the aligned length
+// before normalization so the fresh tab can hash the same complete tokens.
+export function observedPage(
+  probe: Probe & { bodyTextLimit?: number },
+  projectDir?: string,
+): BrowserObservation['page'] {
+  const { bodyText, bodyTextLimit } = probe;
+  if (
+    !bodyText ||
+    !bodyTextLimit ||
+    !Number.isSafeInteger(bodyTextLimit) ||
+    bodyText.length > bodyTextLimit
+  )
+    return;
+  const cut = bodyText.length === bodyTextLimit;
+  if (cut && projectDir) {
+    // Dropping a split path as a partial token would hide a failed root substitution.
+    for (let i = 1; i <= projectDir.length; i++) {
+      if (bodyText.endsWith(projectDir.slice(0, i))) return;
+    }
+  }
+  const rooted = rootedPage(probe, projectDir);
+  const text = cut ? rooted.bodyText.replace(/(?<!\S)\S+$/, '') : rooted.bodyText;
+  if (!text.trim()) return;
+  return { digest: pageDigest(rooted.pageTitle, normalized(text)), length: text.length, cut };
+}
+
+function confirmsPage(page: BrowserObservation['page'], sample: Probe | null) {
+  if (!page || !sample?.bodyText) return false;
+  const { length, cut } = page;
+  const body = sample.bodyText;
+  if (body.length < length || (!cut && body.length !== length)) return false;
+  const prefix = body.slice(0, length);
+  // A cut observation already ends at the whitespace before its partial token.
+  if (cut && !/\s$/.test(prefix)) return false;
+  return pageDigest(sample.pageTitle ?? '', normalized(prefix)) === page.digest;
+}
+
 function diagnosticsFor(probe: Probe, projectDir?: string, limit = COMPARISON_BODY_BYTES) {
-  const body = probe.bodyText ?? '';
-  const rooted = projectDir ? body.replaceAll(projectDir + '/', '<root>/') : body;
-  if (Buffer.byteLength(rooted) >= limit)
+  const { bodyText, pageTitle } = rootedPage(probe, projectDir);
+  if (Buffer.byteLength(bodyText) >= limit)
     return { identifier: undefined, signature: null, frames: [] };
-  const text = normalized(rooted);
-  // The title is compared too: a page can put the detail only there. The probe replaces the
-  // root in the body only, so it is replaced here. The identifier still comes from the body.
-  const rawTitle = probe.pageTitle ?? '';
-  const title = normalized(
-    projectDir ? rawTitle.replaceAll(projectDir + '/', '<root>/') : rawTitle,
-  );
+  const text = normalized(bodyText);
   const frames = frameDigests(text);
   // A generic HTTP error template or identical empty response proves nothing.
   const python = pythonFrame.exec(text);
@@ -148,7 +193,7 @@ function diagnosticsFor(probe: Probe, projectDir?: string, limit = COMPARISON_BO
     (fatal.test(text) ? text.match(fatalName)?.[0] : undefined) ??
     text.match(location)?.[0] ??
     (python ? path.basename(python[1]!) + ':' + python[2] : undefined);
-  return { identifier, signature: identifier ? digest(title + '\n' + text) : null, frames };
+  return { identifier, signature: identifier ? pageDigest(pageTitle, text) : null, frames };
 }
 
 function digest(text: string) {
@@ -159,7 +204,6 @@ export function errorSignature(probe: Probe, projectDir?: string, limit = COMPAR
   return diagnosticsFor(probe, projectDir, limit).signature;
 }
 
-// Only this digest crosses from the default, scripted tab to the isolated probe.
 export function errorIdentifier(probe: Probe, projectDir?: string) {
   const { identifier } = diagnosticsFor(probe, projectDir);
   return identifier ? digest(identifier.toLowerCase()) : null;
@@ -222,6 +266,7 @@ type Request = {
   url: string;
   status: number;
   identifier: string;
+  page?: BrowserObservation['page'];
   testerCitations?: string[];
 };
 type Decision = { kind: 'reproduced' } | { kind: 'healthy' } | ReturnType<typeof inconclusive>;
@@ -232,7 +277,9 @@ export async function comparePairs(
   boot: (use: (base: Read) => Promise<Decision>) => Promise<Decision>,
 ): Promise<Decision> {
   const first = await task();
-  const citations = expected.testerCitations && new Set(expected.testerCitations);
+  const citations = !expected.page && expected.testerCitations && new Set(expected.testerCitations);
+  if (!citations && !confirmsPage(expected.page, first))
+    return inconclusive('original failure not confirmed');
   const direct = (s: Sample | null) => s?.comparison === 1 && s.finalUrl === expected.url;
   const matches = (s: Sample | null) =>
     direct(s) &&
@@ -350,6 +397,9 @@ export async function replayFailure(
 ): Promise<ReplayOutcome> {
   const ddev = inconclusive('base replay is not available for DDEV projects yet');
   if (input.ddevMode) return ddev;
+  // Redelivery can reuse a finished match without taking another sample.
+  if (!input.page && !input.testerCitations?.length)
+    return inconclusive('original failure not confirmed');
   const expires = Date.now() + timeoutMs;
   let runner: Promise<Decision> | undefined;
   try {
@@ -396,9 +446,11 @@ export async function replayFailure(
               page.httpStatus > 599
             )
               return null;
-            const { identifier, signature, frames } = diagnosticsFor(page, handle.projectDir);
+            const rooted = rootedPage(page, handle.projectDir);
+            const { identifier, signature, frames } = diagnosticsFor(rooted);
             return {
               ...page,
+              ...rooted,
               identifier: identifier ? digest(identifier.toLowerCase()) : null,
               signature,
               frames,

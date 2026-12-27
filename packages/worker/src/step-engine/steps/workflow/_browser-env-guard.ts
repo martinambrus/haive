@@ -6,6 +6,7 @@ export interface BrowserObservation {
   referencesProse: boolean;
   /** Digest only. A redirect or legacy probe cannot attest to a direct GET. */
   identifier?: string | null;
+  page?: { digest: string; length: number; cut: boolean };
 }
 
 export type BrowserEnvironmentFailure = NonNullable<

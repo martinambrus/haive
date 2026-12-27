@@ -146,7 +146,11 @@ without exclusions until a re-test establishes a new verdict.
 
 The first failed 08a tester pass in a START can also establish `base_reproduced` on an
 app-runner project. This covers a single blocked read-only GET or the failures from one
-health probe. The worker first confirms the failure on the task runner. It resolves the
+health probe. Before booting the base, the worker checks the first fresh task sample
+against the digest of the original probe's normalized title and body. At the character limit the
+worker compares only the prefix through the last complete token. A missing digest or a
+prefix that cannot be aligned makes replay inconclusive. For a later navigation reported
+only by the tester, the worker checks the cited source frames instead. It resolves the
 fork point from the latest 01 output and the held task tree, with no fallback to HEAD.
 Verified Git blobs and executable bits go into a private directory inside the disposable
 runner. The export refuses links, submodules, missing objects and trees over 50,000 entries

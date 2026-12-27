@@ -4,6 +4,7 @@ import { claimReplay, finishReplay, type ReplayClaim } from './_browser-base-cla
 import {
   COMPARISON_VERSION,
   errorIdentifier,
+  observedPage,
   replayFailure,
   taskNamesFailure,
   testerFrame,
@@ -553,7 +554,12 @@ function observeNavigation(
   return {
     httpStatus: Number.isInteger(probe.httpStatus) ? probe.httpStatus! : null,
     ...(runtime.mode === 'app-runner'
-      ? { identifier: probe.directGet ? errorIdentifier(probe, runtime.handle.projectDir) : null }
+      ? probe.directGet
+        ? {
+            identifier: errorIdentifier(probe, runtime.handle.projectDir),
+            page: observedPage(probe, runtime.handle.projectDir),
+          }
+        : { identifier: null }
       : {}),
     referencesProse: [
       url,
@@ -1444,7 +1450,9 @@ async function applyMcp(
                   ddevMode: false,
                   identifier,
                   taskText,
-                  ...(!original && citation ? { testerCitations: testerFrame(citation) } : {}),
+                  ...(!original && citation
+                    ? { testerCitations: testerFrame(citation) }
+                    : { page: original?.page }),
                   isErrorPage: (probe) =>
                     errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !==
                     null,

@@ -24,12 +24,29 @@ import {
 
 const origin = 'http://localhost:3000';
 const url = origin + '/install?step=1#start';
-const expectedRequest = { url, status: 503, identifier: 'DatabaseException', taskText: '' };
+const bodyText = 'DatabaseException: missing session table';
+const pageTitle = 'Database error';
+function originalPage(text: string, title = pageTitle, cut = false) {
+  return {
+    digest: errorSignature({ bodyText: text, pageTitle: title })!,
+    length: text.length,
+    cut,
+  };
+}
+const expectedRequest = {
+  url,
+  status: 503,
+  identifier: 'DatabaseException',
+  taskText: '',
+  page: originalPage(bodyText),
+};
 const failure = {
   finalUrl: url,
   httpStatus: 503,
   identifier: 'DatabaseException',
-  signature: 'comparison digest',
+  bodyText,
+  pageTitle,
+  signature: expectedRequest.page.digest,
   comparison: 1,
   healthy: false,
 };
@@ -279,14 +296,38 @@ describe('browser base reproduction', () => {
     expect(replayUrl(url, origin, origin, 'POST')).toBeNull();
     expect(comparisonCommand(url, '/repos/task')).toMatch(/grep .*&& node .* --compare/);
   });
-  it('confirms only status and identifier across render modes before boot', async () => {
-    const original = {
-      taskText: '',
-      url,
-      status: 503,
-      identifier: failure.identifier,
-      signature: 'default digest',
-    };
+  it.each([
+    [
+      'different message with the same exception and status',
+      originalPage('DatabaseException: missing column'),
+    ],
+    ['different message of equal length', originalPage('DatabaseException: missing column userId')],
+    ['different title', originalPage(bodyText, 'New failure')],
+    ['legacy observation', undefined],
+    ['extra text in the fresh context', originalPage('DatabaseException: missing')],
+    ['shorter comparison body', originalPage(bodyText + ' ', pageTitle, true)],
+  ] as const)('rejects an unconfirmed original page before boot (%s)', async (_, page) => {
+    const boot = vi.fn(async () => ({ kind: 'reproduced' as const }));
+    expect(await comparePairs({ ...expectedRequest, page }, async () => failure, boot)).toEqual({
+      kind: 'inconclusive',
+      reason: 'original failure not confirmed',
+    });
+    expect(boot).not.toHaveBeenCalled();
+  });
+  it.each([false, true])(
+    'confirms the original page against the full pair (cut %s)',
+    async (cut) => {
+      const page = originalPage(cut ? 'DatabaseException: missing ' : bodyText, pageTitle, cut);
+      const read = async () => failure;
+      expect(
+        await comparePairs({ ...expectedRequest, page }, read, async (use) => use(read)),
+      ).toEqual({
+        kind: 'reproduced',
+      });
+    },
+  );
+  it('also confirms status and identifier across render modes before boot', async () => {
+    const original = expectedRequest;
     const read = async () => failure;
     const boot = vi.fn(async () => ({ kind: 'healthy' as const }));
     expect((await comparePairs(original, read, boot)).kind).toBe('healthy');
@@ -446,7 +487,16 @@ it('drives the exact installer request on two pinned runners and refuses stale e
       },
     },
   } as never;
+  const trace = (root: string) =>
+    'DatabaseException: failed in ' +
+    root +
+    '/app.php:2\n at ' +
+    root +
+    '/db.php:5\nQueryException at ' +
+    root +
+    '/app/Db.php(12)';
   const input = {
+    page: originalPage(trace('<root>'), 'Error in <root>/app.php'),
     url,
     status: 503,
     identifier: errorIdentifier({ bodyText: 'DatabaseException' })!,
@@ -485,14 +535,8 @@ it('drives the exact installer request on two pinned runners and refuses stale e
             finalUrl: url,
             httpStatus: 503,
             comparison: 1,
-            bodyText:
-              'DatabaseException: failed in ' +
-              handle.projectDir +
-              '/app.php:2\n at ' +
-              handle.projectDir +
-              '/db.php:5\nQueryException at ' +
-              handle.projectDir +
-              '/app/Db.php(12)',
+            pageTitle: 'Error in ' + handle.projectDir + '/app.php',
+            bodyText: trace(handle.projectDir),
           }),
       };
     });
@@ -522,6 +566,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
           ...input,
           taskText,
           identifier: errorIdentifier({ bodyText: file })!,
+          page: undefined,
           testerCitations: testerFrame(file),
         },
         'fedcba98',
@@ -550,6 +595,10 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     boot.mockClear();
     if (result.kind !== 'reproduced') throw new Error('expected a match');
     expect(await replayFailure(ctx, input, '01234567', result)).toEqual(result);
+    expect(await replayFailure(ctx, { ...input, page: undefined }, '01234567', result)).toEqual({
+      kind: 'inconclusive',
+      reason: 'original failure not confirmed',
+    });
     snapshot.mockResolvedValue({ 'bootstrap.php': 'two' });
     expect((await replayFailure(ctx, input, '01234567', result)).kind).toBe('inconclusive');
     vi.mocked(fork.resolveForkPoint).mockResolvedValue(null);

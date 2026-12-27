@@ -258,7 +258,10 @@ it.each([true, false])(
       expect((await run('/task', bytes)).bodyText).toBeUndefined();
     } else {
       bodyText = '/repos/task' + 'x'.repeat(4000);
-      expect((await run('/repos/task', 10)).bodyText).toBe(bodyText.slice(0, 4000));
+      expect(await run('/repos/task', 10)).toMatchObject({
+        bodyText: bodyText.slice(0, 4000),
+        bodyTextLimit: 4000,
+      });
     }
   },
 );
