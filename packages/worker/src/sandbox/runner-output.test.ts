@@ -527,4 +527,26 @@ describe('buffered credential boundaries', () => {
     const output = redactRunnerPipes([record(auth), map, 'ready'].join('\n'));
     expect(output.split('\n').slice(1)).toEqual([CREDENTIAL_WITHHELD, 'ready']);
   });
+
+  it.each([
+    ['complete key', (s: string) => [begin, s, end].join('\n')],
+    ['NUL-separated key label', (s: string) => [begin.replace(' ', '\0'), s, end].join('\n')],
+    ['complete map', (s: string) => auth + '{' + entry(s) + '}'],
+    ['NUL-separated map', (s: string) => ['PATH=/bin\0' + auth + '{', entry(s), '}'].join('\n')],
+    ['continued command', (s: string) => ['composer config bearer.repo.test \\', s].join('\n')],
+    ['ANSI assignment', (s: string) => 'pass\x1b[31mword\x1b[0m=' + s],
+  ] as const)('keeps the HTTP failure alongside a masked %s', (_, make) => {
+    const secret = value();
+    const body = make(secret);
+    const masked = body
+      .split('\n')
+      .map(() => CREDENTIAL_WITHHELD)
+      .join('\n');
+    for (const ending of ['', '\n']) {
+      const report = { level: 'info', passed: false, httpStatus: 500, bodyText: body + ending };
+      const output = redactRunnerPipes(JSON.stringify(report) + '\n');
+      expect(output.includes(secret)).toBe(false);
+      expect(extractReport(output)).toEqual({ ...report, bodyText: masked + ending });
+    }
+  });
 });

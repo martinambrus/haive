@@ -505,9 +505,13 @@ export function scanTextForCredentials(
 export const KEY_PROGRESS_LINES = 200;
 
 function privateKeyLines(mode: 'progress' | 'evidence', limit = KEY_PROGRESS_LINES) {
+  return createKeyTracker(mode, limit).scan;
+}
+
+function createKeyTracker(mode: 'progress' | 'evidence', limit = KEY_PROGRESS_LINES) {
   let end: string | undefined;
   let withheld = 0;
-  return (line: string): boolean => {
+  function scan(line: string): boolean {
     if (PRIVATE_KEY.test(line)) withheld = 0;
     end ??= PRIVATE_KEY.exec(line)?.[0].replace('-----BEGIN ', '-----END ');
     if (!end) return false;
@@ -516,7 +520,8 @@ function privateKeyLines(mode: 'progress' | 'evidence', limit = KEY_PROGRESS_LIN
       withheld = 0;
     }
     return true;
-  };
+  }
+  return { scan, isOpen: () => !!end };
 }
 
 /** One instance per output stream. Until a credential key appears, resume
@@ -556,7 +561,7 @@ export function createCredentialStreamScanner(limits: CredentialLineLimits = {})
  * state and contribute independently to the following record. */
 export function createCredentialRecordScanner(limits: CredentialLineLimits = {}) {
   const map = createAuthMap(limits.composerAuthLines);
-  const inKey = privateKeyLines('evidence');
+  const key = createKeyTracker('evidence');
   let previous: number | undefined;
   const empty = () => ({
     pending: undefined as typeof map.pending,
@@ -582,13 +587,18 @@ export function createCredentialRecordScanner(limits: CredentialLineLimits = {})
         next.pending = undefined;
       }
     }
-    let block = false;
-    let composer = false;
+    // A block or command entirely inside one string can be masked there.
+    // An opening brace supplied for an earlier assignment crosses strings
+    // even if its matching brace is in the very same field.
+    const pending = !!map.pending;
+    let block = map.open || key.isOpen();
+    let composer = entry.continuing;
     let active = entry.continuing;
     let candidates = entry.prefixes;
     for (const line of lines) {
       const auth = map.scan(line, record);
-      if (inKey(line) || auth) block = true;
+      key.scan(line);
+      if (pending && auth) block = true;
       const more = continues(line);
       const following = new Set<string>();
       // Only fixed parser prefixes can survive a continuation, so the set
@@ -600,14 +610,14 @@ export function createCredentialRecordScanner(limits: CredentialLineLimits = {})
         }
         if (state.prefix) following.add(state.prefix);
       }
+      if (active && entry.prefixes.size) composer = true;
       candidates = following;
-      if (active) composer = true;
       active &&= more;
     }
     next.continuing ||= active;
     for (const prefix of candidates) next.prefixes.add(prefix);
     next.pending ??= map.pending;
-    return { block, composer };
+    return { block: block || map.open || key.isOpen(), composer: composer || active };
   }
 
   return { scan, hasPendingAssignment: () => !!next.pending };

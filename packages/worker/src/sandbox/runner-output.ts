@@ -16,18 +16,22 @@ export function redactRunnerText(output: string): string {
   const safe = redactCredentialText(joined).split('\n');
   const raw = output.split('\n');
   const marked = redactCredentialText(stripAnsi(output).replaceAll('\0', '[NUL]')).split('\n');
-  // Removing the NULs glues an `env -0` dump's records together. Read each such
-  // line again with a NUL as a space and as a line break; any hit withholds it.
-  const split = (line: string) =>
-    line.includes('\0') &&
-    [' ', '\n'].some((sep) => {
-      const reading = stripAnsi(line.replaceAll('\0', sep));
-      return redactCredentialText(reading) !== reading;
-    });
+  // A NUL can stand for a space inside a key label or command. Scan this
+  // reading across lines too, so masking a single field covers its body.
+  const spaced = stripAnsi(output.replaceAll('\0', ' '));
+  const spacedLines = spaced.split('\n');
+  const spacedSafe = redactCredentialText(spaced).split('\n');
   return marked
-    .map((line, i) =>
-      lines[i] !== safe[i] ? safe[i] : split(raw[i] ?? '') ? CREDENTIAL_WITHHELD : line,
-    )
+    .map((line, i) => {
+      if (lines[i] !== safe[i]) return safe[i];
+      if (spacedLines[i] !== spacedSafe[i]) return spacedSafe[i];
+      // An env -0 dump can also contain several records on one line.
+      if (raw[i]?.includes('\0')) {
+        const reading = stripAnsi(raw[i].replaceAll('\0', '\n'));
+        if (redactCredentialText(reading) !== reading) return CREDENTIAL_WITHHELD;
+      }
+      return line;
+    })
     .join('\n');
 }
 
@@ -58,8 +62,9 @@ function credentialField(key: string): boolean {
 // ["password=", value] or ["--password", value].
 function namesNextElement(item: unknown): boolean {
   if (typeof item !== 'string') return false;
-  const assigned = /(?:^|[\s,;&?])-{0,2}([A-Za-z_][\w.-]*)\s*[:=]\s*$/.exec(item);
-  const flag = /^\s*-{1,2}([A-Za-z_][\w-]*)\s*$/.exec(item);
+  const stripped = stripAnsi(item);
+  const assigned = /(?:^|[\s,;&?])-{0,2}([A-Za-z_][\w.-]*)\s*[:=]\s*$/.exec(stripped);
+  const flag = /^\s*-{1,2}([A-Za-z_][\w-]*)\s*$/.exec(stripped);
   const name = assigned?.[1] ?? flag?.[1];
   return !!name && credentialField(name);
 }
@@ -98,7 +103,6 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
       const raw = piece.replace(/\r$/, '');
       const line = stripAnsi(raw.replaceAll('\0', ''));
       end = pendingKeyEnd(line, end);
-      if (line !== raw && redactCredentialText(line) === CREDENTIAL_WITHHELD) withheld = true;
       return line;
     });
     const joined = joinedScan.scan(lines, record);
@@ -109,7 +113,7 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
       const value = valueScan.scan(values, record);
       if (value.block || value.composer) withheld = true;
     }
-    return withheld || joined.block || joined.composer;
+    return withheld || !!end || joined.block || joined.composer;
   }
 
   function redactLine(line: string, record: number): string {
@@ -124,7 +128,9 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
       }
     }
     if (!report) {
-      const withheld = scanPart(line, record);
+      const withheld =
+        scanPart(line, record) ||
+        (line.includes('\x1b') && isMarker(redactRunnerText(stripAnsi(line))));
       if (carried) return protect(CREDENTIAL_WITHHELD, line) + cr;
       return withheld && line ? CREDENTIAL_WITHHELD + cr : line;
     }
@@ -137,7 +143,7 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
         (!Array.isArray(report) &&
           (joinedScan.hasPendingAssignment() || valueScan.hasPendingAssignment()));
       visitStrings(report, (part, key) => {
-        raw.push(part);
+        raw.push(stripAnsi(part));
         if (scanPart(part, record, key)) withheld = true;
       });
       if (!raw.length && scanPart('', record)) withheld = true;
@@ -152,14 +158,15 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
       }
       const clean = JSON.stringify(report, (key, value: unknown) => {
         // A key can itself contain a credential. A replacer can only omit it.
-        if (redactRunnerText(key) !== key) return undefined;
-        if (key && credentialField(key)) return '***';
+        const name = stripAnsi(key);
+        if (redactRunnerText(name) !== name) return undefined;
+        if (key && credentialField(name)) return '***';
         if (Array.isArray(value)) {
           return value.map((item: unknown, i) =>
             i > 0 && namesNextElement(value[i - 1]) ? '***' : item,
           );
         }
-        return typeof value === 'string' ? redactRunnerText(value) : value;
+        return typeof value === 'string' ? redactRunnerText(stripAnsi(value)) : value;
       });
       return protect(clean, joined) + cr;
     } catch {
