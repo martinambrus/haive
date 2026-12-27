@@ -532,6 +532,7 @@ describe('mixed v1 grants', () => {
       'repository.tooling.approve',
       'repository.tooling.revoke',
     ]);
+    expect(fake.rows(schema.auditEvents)[0]!.metadata).toMatchObject({ cwdRel: decision.cwdRel });
   });
 
   it('rejects a mismatched Grok approval before opening a transaction', async () => {
@@ -546,6 +547,34 @@ describe('mixed v1 grants', () => {
       }),
     ).rejects.toThrow(ZodError);
     expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('audits the directory and original owner when revoking a former owner’s grant', async () => {
+    const { schema } = await import('@haive/database');
+    const { createFakeDb } = await import('@haive/database/testing');
+    const fake = createFakeDb({
+      repositories: schema.repositories,
+      auditEvents: schema.auditEvents,
+    });
+    const { ownerId, repositoryId, ...stored } = grant();
+    const generation = randomUUID();
+    const removed = { ...stored, cwdRel: 'apps/api', acceptedBy: randomUUID() };
+    fake.insert(schema.repositories, {
+      id: repositoryId,
+      userId: ownerId,
+      name: 'review',
+      projectToolingConsent: { version: 1, generation, grants: [stored, removed] },
+    });
+    await commitToolingDecision(fake.db as never, {
+      ...binding,
+      cwdRel: removed.cwdRel,
+      action: 'revoke',
+      expectedGeneration: generation,
+    });
+    expect(fake.rows(schema.auditEvents)[0]).toMatchObject({
+      actorUserId: ownerId,
+      metadata: { cwdRel: removed.cwdRel, oldAcceptedBy: removed.acceptedBy },
+    });
   });
 
   it('keeps Grok grants on a Claude revoke and rejects duplicate or malformed siblings', async () => {

@@ -917,6 +917,8 @@ export async function commitToolingDecision(
       metadata: {
         family: decision.family,
         contract: decision.loaderContract,
+        cwdRel: decision.cwdRel,
+        oldAcceptedBy: old?.acceptedBy ?? null,
         oldFingerprint: old?.fingerprint ?? null,
         newFingerprint: decision.action === 'approve' ? decision.fingerprint : null,
         generation: next.generation,
