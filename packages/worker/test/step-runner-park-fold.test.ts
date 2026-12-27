@@ -193,6 +193,35 @@ describe('advanceStep park fold on resume', () => {
     expect(result.status).toBe('done');
   });
 
+  it('retries 01a after admission refusal with the accepted answer intact', async () => {
+    const stepId = '01a-app-boot';
+    const formValues = { bootCommand: 'npm run dev' };
+    const state: MockState = {
+      taskStepRow: { ...stepRow('running', false), stepId, formValues },
+      updates: [],
+    };
+    const params = runParams(state);
+    params.stepDef.metadata.id = stepId;
+    const apply = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error('runtime sizing failed'), { retryable: true }))
+      .mockResolvedValueOnce({ booted: true });
+    params.stepDef.apply = apply;
+    await expect(advanceStep(params)).resolves.toMatchObject({
+      status: 'deferred',
+      delayMs: 15_000,
+    });
+    expect(state.taskStepRow).toMatchObject({ status: 'running', output: null, formValues });
+    await expect(advanceStep(params)).resolves.toMatchObject({
+      status: 'done',
+      output: { booted: true },
+    });
+    expect(apply).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ formValues }),
+    );
+  });
+
   it('passes runtimeAdmitted false to apply when the advance took no runtime slot', async () => {
     const state: MockState = { taskStepRow: stepRow('waiting_cli', true), updates: [] };
     const params = runParams(state);

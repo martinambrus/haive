@@ -18,6 +18,7 @@ import {
 } from '../../../sandbox/app-runner.js';
 import {
   appLaunchFailure,
+  isNotABootFailure,
   scrubAppOutput,
   scrubBootOutput,
 } from '../../../sandbox/boot-failure.js';
@@ -486,8 +487,8 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
         };
       }
 
-      // The app-runner launch is best-effort, like the legacy host boot: a
-      // failure records booted:false rather than failing the whole task.
+      // Actual launch failures are best-effort. An admission refusal must
+      // reach the step runner so it can retry with the saved recipe.
       try {
         ctx.logger.info(
           {
@@ -547,8 +548,8 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
             .join('\n\n'),
         };
       } catch (err) {
-        if (err instanceof TaskCancelledError) throw err;
         if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
+        if (isNotABootFailure(err)) throw err;
         const { projectDir } = appRunnerHandleForTask(ctx.taskId, detected.repoSubpath);
         const message = appLaunchFailure(err, projectDir);
         ctx.logger.warn({ err: message }, 'app-runner launch failed');

@@ -13,7 +13,11 @@ vi.mock('../../../sandbox/app-runner.js', async (importOriginal) => ({
 }));
 
 import { withAppRunnerTurn } from '../../../sandbox/app-runner.js';
-import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
+import { ConfigUnavailableError } from '@haive/shared';
+import {
+  RuntimeListingError,
+  RuntimeSlotAbortedError,
+} from '../../../sandbox/runtime-admission.js';
 import { TaskCancelledError } from '../../step-definition.js';
 import { appBootStep } from './01a-app-boot.js';
 
@@ -187,6 +191,16 @@ describe('01a-app-boot app-runner launch', () => {
     expect(res.output).toBe(
       'app-runner launch failed: A command failed or timed out without saying why.',
     );
+  });
+
+  it.each([
+    Object.assign(new Error('unreadable sizing'), { retryable: true }),
+    new RuntimeListingError('listing failed'),
+    new ConfigUnavailableError('get'),
+  ])('propagates admission refusal for retry: %s', async (error) => {
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(error);
+    await expect(appBootStep.apply(ctx, args)).rejects.toBe(error);
+    expect(m.launchAppInRunner).not.toHaveBeenCalled();
   });
 
   it('still records any other launch failure as booted:false', async () => {
