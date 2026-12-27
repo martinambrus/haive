@@ -716,8 +716,8 @@ follows an http(s) remote's host.
   task volume did not take, a CLI with no MCP configuration such as amp) fails `integrations-unwired`
   before its CLI starts, rather than running
   without the tools its prompt names. For Grok, the failure names the required servers whose
-  `mcp add` failed. The worker logs failed optional adds by server name only and lets the run
-  continue when all required servers registered.
+  `mcp add` failed. When only optional adds fail, the worker warns the step, logs the server
+  names with the invocation id and lets the run continue.
 - **Tool names** (`integrationTools`): a tool is named by its operation id; when two declared tools
   share one, every holder becomes `<requirementId>_<opId>` (other characters replaced by `_`), and such
   a name longer than 40 characters keeps its first 31, then `_` and the first 8 hex characters of the

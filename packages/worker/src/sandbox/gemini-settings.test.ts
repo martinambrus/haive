@@ -1,8 +1,12 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
 import { posix } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
 import {
+  geminiSummaryPrelude,
   GEMINI_SETTINGS_PREPARE_SCRIPT,
   withGeminiSettingsLock,
   buildGeminiSettingsPrepareScript,
@@ -167,4 +171,26 @@ it('bounds settings reads before parsing with an injectable limit', () => {
       process: { env: {} },
     }),
   ).toThrow('Invalid settings file');
+});
+
+it('T994.37 clears a commented Gemini summary copy and still refuses malformed settings', () => {
+  const home = mkdtempSync(posix.join(tmpdir(), 'gemini-summary-'));
+  const file = posix.join(home, 'settings.json');
+  const run = () => spawnSync('sh', ['-c', geminiSummaryPrelude(home)], { encoding: 'utf8' });
+  try {
+    const value = 'https://example.invalid/"/*keep*/';
+    writeFileSync(
+      file,
+      '{ // user\n "url": ' + JSON.stringify(value) + ', /* local */ "mcpServers": {"own":{}} }',
+    );
+    expect(run().status).toBe(0);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ url: value, mcpServers: {} });
+    for (const invalid of ['{"mcpServers":', '{} /* unclosed']) {
+      writeFileSync(file, invalid);
+      expect(run().status).toBe(98);
+      expect(readFileSync(file, 'utf8')).toBe(invalid);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

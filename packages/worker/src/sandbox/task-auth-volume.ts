@@ -1739,7 +1739,11 @@ if (fs.existsSync(marker)) managed.push(...fs.readFileSync(marker, "utf8").split
 for (const name of managed) delete merged[name];
 Object.assign(merged, servers);
 cur.mcpServers = merged;
-fs.writeFileSync(path, JSON.stringify(cur, null, 2));
+const temp = path + ".haive-" + require("node:crypto").randomUUID();
+try {
+  fs.writeFileSync(temp, JSON.stringify(cur, null, 2), { flag: "wx", mode: 0o600 });
+  fs.renameSync(temp, path);
+} finally { fs.rmSync(temp, { force: true }); }
 fs.writeFileSync(marker, Object.keys(servers).join("\\n"));
 `;
   const script = `
@@ -1761,10 +1765,7 @@ chown 1000:1000 /vol/settings.json /vol/${MCP_MANAGED_MARKER}
     timeoutMs: HELPER_TIMEOUT_MS,
   });
   if (result.exitCode !== 0) {
-    log.warn(
-      { taskId, exitCode: result.exitCode, stderr: result.stderr.slice(-500) },
-      'gemini mcp merge helper exited non-zero',
-    );
+    log.warn({ taskId, exitCode: result.exitCode }, 'gemini mcp merge helper exited non-zero');
     return false;
   }
   log.info(
@@ -2136,11 +2137,15 @@ async function retainUnresolvedAuthCopy(
   const relPath = credentialRelPath(provider, idx);
   if (relPath) {
     try {
-      if ((await readVolumeFile(taskVol, relPath, runner, { throwOnFailure: true })) === null)
-        return false;
+      const raw = await readVolumeFile(taskVol, relPath, runner, {
+        throwOnFailure: true,
+        maxBytes: provider === 'codex' ? CODEX_AUTH_MAX_BYTES : undefined,
+      });
+      if (raw === null) return false;
     } catch (err) {
-      // With no source, even a non-regular path cannot prove the copy empty.
-      if (!(err instanceof NonRegularVolumeFileError)) throw err;
+      // With no source, neither a non-regular path nor an oversized file proves the copy empty.
+      if (!(err instanceof NonRegularVolumeFileError || err instanceof VolumeFileLimitError))
+        throw err;
     }
   }
   warnAuthCopyOnce(

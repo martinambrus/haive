@@ -11,13 +11,18 @@ export const GEMINI_USER_HOME = `${SANDBOX_USER_HOME}/.gemini`;
 /** The shared marker and settings can be copied at different points in a sibling's merge.
  * A summary needs no servers, so clear the entire map in its private copy only. */
 export function geminiSummaryPrelude(home: string): string {
-  const script = `
+  const script = String.raw`
 const fs = require('node:fs');
 const file = process.argv[1];
 const stat = fs.lstatSync(file, { throwIfNoEntry: false });
 if (stat) {
   if (!stat.isFile() || stat.size > ${GEMINI_SETTINGS_READ_LIMIT}) process.exit(1);
-  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  // Keep quoted strings intact and leave unclosed strings and block comments for JSON.parse to reject.
+  const text = fs.readFileSync(file, 'utf8').replace(
+    /"(?:[^"\\]|\\[\s\S])*"?|\/\/[^\r\n]*|\/\*[\s\S]*?(\*\/|$)/g,
+    (part, end) => part.startsWith('/') && end !== '' ? ' ' : part,
+  );
+  const settings = JSON.parse(text);
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) process.exit(1);
   settings.mcpServers = {};
   fs.writeFileSync(file, JSON.stringify(settings));

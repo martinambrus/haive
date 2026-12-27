@@ -1,3 +1,4 @@
+import { appendInvocationStepWarning } from '../../step-engine/step-ownership.js';
 import { codexMcpInventory } from '../../sandbox/codex-mcp.js';
 import { enqueueClaimParkPoll } from '@haive/shared/task-claims';
 import { lspProviderIdentity } from '../../lsp/composed-evidence.js';
@@ -689,6 +690,20 @@ export async function resolveMcpExtraFiles(
           if (surface.custom && required.includes('haive-custom'))
             throw unwired(cause, surface.custom.tools);
           throw integrationsUnwired(cause);
+        }
+        // The prompt was built at dispatch. Attribute a shared merge failure to each affected run.
+        if (run?.invocationId) {
+          const { invocationId, taskStepId } = run;
+          log.warn(
+            { taskId, invocationId, failedNames: failed },
+            'Grok optional MCP registration failed',
+          );
+          if (taskStepId) {
+            const note = `Grok could not register ${describeInvalidTools(failed)}. This run continued without the associated MCP tools.`;
+            await appendInvocationStepWarning(db, invocationId, taskStepId, note).catch((err) => {
+              log.warn({ err, invocationId }, 'could not add the MCP step warning');
+            });
+          }
         }
       }
       return { files: serverFiles, extraArgs: [], ...serena };

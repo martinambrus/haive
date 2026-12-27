@@ -18,6 +18,7 @@ import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { cliAuthTaskVolumeName, resolveCliAuthUserVolumeName } from '@haive/shared';
 import { eq, type SQL } from 'drizzle-orm';
+import { CODEX_AUTH_MAX_BYTES } from '../src/sandbox/codex-credentials.js';
 import { readVolumeFile } from '../src/usage-window/token-source.js';
 import { harvestInTaskCredentials } from '../src/usage-window/credential-harvest.js';
 import { reapOrphanedAuthVolumes } from '../src/sandbox/auth-volume-reaper.js';
@@ -923,6 +924,27 @@ it.each(['existence', 'label', 'credential'] as const)(
     f.unchanged();
   },
 );
+
+it('T994.35 bounds the unresolved Codex read and retains an oversized copy', async () => {
+  const f = fixture();
+  await deleteLastLedgerProvider(f);
+  writeFileSync(join(f.dirs.get(f.taskVol)!, 'auth.json'), ' '.repeat(CODEX_AUTH_MAX_BYTES + 2));
+  const run = f.runner.run.bind(f.runner);
+  let bytes = 0;
+  vi.spyOn(f.runner, 'run').mockImplementation(async (opts) => {
+    const result = await run(opts);
+    if (opts.mounts?.[0]?.target === '/vol') bytes = Buffer.byteLength(result.stdout);
+    return result;
+  });
+  const result = await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner);
+  expect(bytes).toBe(CODEX_AUTH_MAX_BYTES + 1);
+  expect(result.retainTaskCopy).toBe(true);
+  expect(logs.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ reason: 'unresolved_auth_source', retained: true }),
+    expect.any(String),
+  );
+  f.unchanged();
+});
 
 it('does not treat an unresolved credential link as an empty copy', async () => {
   const f = fixture();

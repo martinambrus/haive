@@ -138,7 +138,9 @@ or append guidance to the prompt again. A task whose recaps were turned off
 the step card reports no failed recap. Normal dispatch and recovery share
 `queues/cli-invocation-jobs.ts` for enqueue options, including the current backlog/vote
 priority and fair-scheduling switch. That module also owns the live-job reader and its
-MEASURED BullMQ state rationale. The recap keeps its no-MCP/tool-disable preference,
+MEASURED BullMQ state rationale. Claude-family recaps pass `--mcp-config /haive/mcp.json`
+with an empty server map and `--strict-mcp-config` to exclude user and project servers.
+The recap keeps its no-MCP/tool-disable preference,
 shared 60-second timeout and existing completion handler. A target that is no longer done, or
 whose completion is newer than the invocation, ends the old recap instead of applying
 its prompt to the replacement. New summary reservations atomically record a version-1

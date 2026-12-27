@@ -89,7 +89,7 @@ import {
   resolveInvocationRepoMount,
   WORKER_REPO_STORAGE_ROOT,
 } from './resolvers.js';
-import { emittedDefaultServerNames } from '../../sandbox/mcp-config.js';
+import { buildMcpConfigForCli, emittedDefaultServerNames } from '../../sandbox/mcp-config.js';
 import { executeSubAgentNative, executeSubAgentSequential } from './sub-agent.js';
 import { resolveRepoMirrors } from './repo-mirrors.js';
 import { assertPastedPersonasStillAllowed, resolveSecretMasks } from './secret-mask.js';
@@ -573,6 +573,12 @@ export async function executeByKind(
                   : [],
               extraArgs: [],
             };
+      // Disabling built-in tools alone leaves Claude's user and project servers enabled.
+      if (payload.purpose === 'step_summary' && isClaudeFamilySpec(judged.spec)) {
+        const config = buildMcpConfigForCli('claude-code', [], undefined, {}, true)!;
+        mcp.files.push({ containerPath: config.path, content: config.content });
+        mcp.extraArgs = config.cliArgs!;
+      }
       // Pre-warm the shared npm cache for the MCP servers that are fetched from npm.
       // chrome-devtools-mcp's cold fetch (MEASURED 111-146s) outran the agent's ~50s
       // wait for its tools, so 08a silently fell back to static analysis while still
