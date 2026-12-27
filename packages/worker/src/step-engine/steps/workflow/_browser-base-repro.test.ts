@@ -20,6 +20,7 @@ import {
   COMPARISON_BODY_BYTES,
   COMPARISON_VERSION,
   comparisonCommand,
+  observedPage,
 } from './_browser-base-repro.js';
 
 const origin = 'http://localhost:3000';
@@ -326,6 +327,18 @@ describe('browser base reproduction', () => {
       });
     },
   );
+  it('confirms an original page that prints the project root without a trailing slash', async () => {
+    const root = '/repos/u/r';
+    const page = observedPage(
+      { bodyText: bodyText + ' (cwd ' + root + ')', pageTitle, bodyTextLimit: 4000 },
+      root,
+    );
+    // The comparison probe replaces the bare root itself.
+    const read = async () => ({ ...failure, bodyText: bodyText + ' (cwd <root>)' });
+    expect(
+      await comparePairs({ ...expectedRequest, page }, read, async (use) => use(read)),
+    ).toEqual({ kind: 'reproduced' });
+  });
   it('also confirms status and identifier across render modes before boot', async () => {
     const original = expectedRequest;
     const read = async () => failure;
@@ -591,6 +604,8 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     expect((await cite(description + 'app/Db.php:12')).kind).toBe('reproduced');
     expect((await cite('other/db.php:5 then app/Db.php:12')).kind).toBe('reproduced');
     expect((await cite('LogicException at app/Db.php:12')).kind).toBe('inconclusive');
+    // Even the original exception name: only a cited frame can confirm a tester-only report.
+    expect((await cite('DatabaseException at app/Db.php:12')).kind).toBe('inconclusive');
     expect(boot).toHaveBeenCalledTimes(4);
     boot.mockClear();
     if (result.kind !== 'reproduced') throw new Error('expected a match');

@@ -113,7 +113,9 @@ function* failureIdentifiers(text: string) {
 
 export function testerFrame(text: string) {
   // A named exception must still agree. Only a location used as the
-  // identifier can be confirmed by a later frame.
+  // identifier can be confirmed by a later frame. A tester report that names an exception
+  // has no original page to confirm it against, so it never replays: an exception name alone
+  // cannot tell this failure from another with the same class.
   if (exception.test(text) || fatal.test(text)) return undefined;
   // A URL's host and port cannot confirm a source location.
   return frameDigests(text.replace(/\bhttps?:\/\/[^\s/?#]+/gi, ' '));
@@ -132,9 +134,13 @@ function normalized(text: string) {
 function rootedPage(probe: Probe, projectDir?: string) {
   const replaceRoot = (value: string) =>
     projectDir ? value.replaceAll(projectDir + '/', '<root>/') : value;
+  // The comparison probe replaces the bare root in the body (`browser-probe-connect.js`), so a
+  // root printed without a trailing slash must read the same on the original page.
   return {
     pageTitle: replaceRoot(probe.pageTitle ?? ''),
-    bodyText: replaceRoot(probe.bodyText ?? ''),
+    bodyText: projectDir
+      ? (probe.bodyText ?? '').replaceAll(projectDir, '<root>')
+      : (probe.bodyText ?? ''),
   };
 }
 

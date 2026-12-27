@@ -1419,7 +1419,9 @@ async function applyMcp(
         const original =
           measured?.observation ?? (url === detected.appUrl ? detected.preparation : undefined);
         // A later tester navigation has no preparation sample. Require a specific
-        // identifier in its report and confirm it independently on the task runner.
+        // identifier in its report and confirm it independently on the task runner:
+        // only cited source frames can confirm it, so a report naming an exception stays
+        // inconclusive (`testerFrame`).
         const citation = tester ? [tester.description, tester.evidence].join('\n') : undefined;
         const identifier = original
           ? original.identifier
