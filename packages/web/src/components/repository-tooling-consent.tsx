@@ -10,6 +10,7 @@ import { api } from '@/lib/api-client';
 import { Button, Card, FormError, Label } from '@/components/ui';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
 import { FormRenderer } from '@/components/form-renderer';
+import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { MarkdownView } from '@/components/markdown/markdown-view';
 
 type Preview = {
@@ -81,6 +82,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
   }, [repositoryId]);
   const [root, setRoot] = useState<Preview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [context, setContext] = useState('root');
   const request = useRef<object | null>(null);
@@ -110,6 +112,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     setRoot(null);
     setReview(null);
     setError(null);
+    setSuccess(null);
     request.current = null;
     // A task context link names one family's event; the server refuses it for the others.
     const link = new URLSearchParams(window.location.search);
@@ -131,6 +134,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
   async function open(locator = context) {
     const id = {};
     request.current = id;
+    setSuccess(null);
     setReview({ request: id, locator });
     try {
       const preview = await api.get<Preview>(
@@ -147,6 +151,16 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     }
   }
   async function decide(action: 'approve' | 'revoke', p: Preview, r: Review | null) {
+    const name = familyNames[p.family];
+    const location = p.cwdRel === '.' ? 'the repository root' : toolingDisplayJson(p.cwdRel);
+    if (
+      action === 'revoke' &&
+      !window.confirm(
+        `Revoke ${name} tooling approval for ${location}? This affects future runs only.`,
+      )
+    )
+      return;
+    setSuccess(null);
     if (r) setReview({ ...r, busy: true, error: undefined });
     try {
       await api.post(
@@ -168,6 +182,9 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
       );
       if (activeRepository.current !== `${base}:${family}`) return;
       if (r && request.current === r.request) close();
+      setSuccess(
+        action === 'approve' ? `${name} tooling approved.` : `${name} tooling approval revoked.`,
+      );
       await refresh();
     } catch (e) {
       if (activeRepository.current !== `${base}:${family}`) return;
@@ -218,6 +235,11 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         </select>
       </div>
       <MarkdownView body={root ? notice(root) : 'Checking the current root configuration…'} />
+      {success && (
+        <div role="status" className="text-sm text-emerald-300">
+          <InlineMarkdown body={success} />
+        </div>
+      )}
       <FormError message={error} />
       <div className="mt-3 flex flex-wrap gap-2">
         <Button disabled={!root} onClick={() => void open('root')}>
