@@ -336,9 +336,7 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
     )
       throw new Error('LSP plugin inputs changed since detection; Retry 01b');
     const grok = provider.name === 'grok' || detected.providerName === 'grok';
-    // Grok checks the exact template at install time. A separate strict hash read
-    // would fail the whole step on an unreadable copy before it could warn.
-    const hashPhpFiles = composed && !grok && detected.drupalLspPath;
+    const hashPhpFiles = composed && detected.drupalLspPath;
     const initialFilesHash = hashPhpFiles
       ? await currentPhpPluginFilesHash(ctx.db, ctx.taskId)
       : null;
