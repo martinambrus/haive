@@ -38,6 +38,12 @@ vi.mock('react', async (importOriginal) => ({
     if (!(at in hooks.slots)) hooks.slots[at] = { current: initial };
     return hooks.slots[at];
   },
+  // The shared Dialog names its panel by its title through useId; a slot keeps the id stable.
+  useId: () => {
+    const at = hooks.next++;
+    if (!(at in hooks.slots)) hooks.slots[at] = `fixture-id-${at}`;
+    return hooks.slots[at];
+  },
   useEffect: (effect: () => void) => {
     if (hooks.mounting) effect();
   },
