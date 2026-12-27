@@ -8,6 +8,7 @@ import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
+import { WorktreeRestoreOwed } from '../repo/worktree-restore.js';
 import {
   lockRepositoryTasksKey,
   schema,
@@ -1190,9 +1191,12 @@ async function putBackBeforeFeatureMerge(
       baseBranch: state.baseBranch,
     });
   } catch (err) {
+    const restoreOwed = err instanceof WorktreeRestoreOwed;
     ctx.logger.error(
       { err, taskId: params.taskId, taskStepId: current.id },
-      'failed to put back Haive files before merge',
+      restoreOwed
+        ? 'DDEV restore owed before merge'
+        : 'failed to put back Haive files before merge',
     );
     const message = `Nothing was merged: ${safeErrorMessage(err)}`;
     return {
@@ -1202,7 +1206,7 @@ async function putBackBeforeFeatureMerge(
         params,
         state,
         message,
-        'haive files not put back',
+        restoreOwed ? 'DDEV restore owed' : 'haive files not put back',
         beforeHalt,
       ),
     };

@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MergeResolveState } from '@haive/database';
 import type { StepContext } from '../../step-definition.js';
 import { gitRun, type GitRunResult } from '../../../repo/git-exec.js';
-import { warnStep } from '../../../project-state/branch-revert.js';
+import { removeWorktreeDir } from '../../../repo/worktree-remove.js';
+import { putBackProjections, warnStep } from '../../../project-state/branch-revert.js';
 import { deleteSquashedBranch, worktreeCleanupStep } from './12-worktree-cleanup.js';
 
 vi.mock('../../../repo/git-exec.js', async (original) => ({
@@ -22,6 +23,7 @@ vi.mock('../../../repo/worktree-claims.js', async (original) => ({
 }));
 vi.mock('../../../project-state/branch-revert.js', async (original) => ({
   ...(await original<typeof import('../../../project-state/branch-revert.js')>()),
+  putBackProjections: vi.fn(async () => []),
   projectionRevertNotes: vi.fn(async () => []),
   warnStep: vi.fn(),
 }));
@@ -162,7 +164,12 @@ describe('T316 squashed-branch delete decisions (faked Git)', () => {
 
 /** Apply only consumes persisted merge evidence here; no merge or filesystem fixture is needed. */
 function applyFixture(
-  opts: { squash?: boolean; evidence?: 'missing' | 'pruned'; contained?: boolean } = {},
+  opts: {
+    restore?: boolean;
+    squash?: boolean;
+    evidence?: 'missing' | 'pruned';
+    contained?: boolean;
+  } = {},
 ) {
   const state: MergeResolveState = {
     mode: 'same-branch',
@@ -210,7 +217,11 @@ function applyFixture(
     query: {
       tasks: { findFirst: async () => undefined, findMany: async () => [] },
       taskSteps: { findFirst: async () => ({ mergeResolveState: state }) },
-      taskEvents: { findFirst: async () => undefined, findMany: async () => events },
+      taskEvents: {
+        findFirst: async () =>
+          opts.restore ? { id: 'receipt', payload: { snapshot: 'saved' } } : undefined,
+        findMany: async () => events,
+      },
     },
     insert: () => ({ values: async (event: (typeof events)[number]) => void events.push(event) }),
   };
@@ -240,6 +251,13 @@ function applyFixture(
   return {
     events,
     refs,
+    beforeMerge: () =>
+      worktreeCleanupStep.mergeResolve!.putBackBeforeMerge!({
+        ctx,
+        worktreePath: detected.worktreePath,
+        featureBranch: branch,
+        baseBranch: 'main',
+      }),
     addIssue: (name: string) => {
       issueBranches = [name];
       refs.set(`refs/heads/${name}`, tip);
@@ -322,4 +340,35 @@ describe('T316 cleanup reporting and command selection (faked seams)', () => {
       payload: { tips: { [branch]: 'c'.repeat(40) } },
     });
   });
+});
+
+it('refuses an owed restore before preparing the feature merge and explains recovery', async () => {
+  const h = applyFixture({ restore: true });
+  await expect(h.beforeMerge()).rejects.toThrow(
+    /restore is owed.*Resolve database restore.*Keep the live database/i,
+  );
+  expect(putBackProjections).not.toHaveBeenCalled();
+  expect(h.events).toEqual([]);
+});
+
+it('reports a landed merge as successful when the task owes a DDEV restore at removal', async () => {
+  const opts = { restore: false };
+  const h = applyFixture(opts);
+  await h.beforeMerge();
+  expect(putBackProjections).toHaveBeenCalledOnce();
+  opts.restore = true;
+  expect(await h.apply()).toMatchObject({
+    merged: true,
+    removed: false,
+    branchDeleted: false,
+    message: expect.stringMatching(/merged feature\/x into main.*worktree kept.*DDEV restore/i),
+  });
+  expect(removeWorktreeDir).not.toHaveBeenCalled();
+  expect(h.refs.get(ref)).toBe(tip);
+  expect(h.events).toMatchObject([
+    {
+      eventType: 'worktree.removal_refused',
+      payload: { reason: 'ddev_restore_owed', restoreEventId: 'receipt' },
+    },
+  ]);
 });

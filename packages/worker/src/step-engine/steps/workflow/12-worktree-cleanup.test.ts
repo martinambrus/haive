@@ -2744,6 +2744,16 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
         await mkdir(dir, { recursive: true });
         const file = path.join(dir, 'haive-pre-rename-t1-backup.gz');
         await writeFile(file, 'only copy');
+        const base = await revOf(parent);
+        const { out } = await mergePass(parent, wt, makeDb({ restore }));
+        expect(out).toMatchObject({
+          resolved: false,
+          result: {
+            status: 'failed',
+            error: expect.stringMatching(/Nothing was merged.*Resolve database restore/i),
+          },
+        });
+        expect(await revOf(parent)).toBe(base);
         await expect(keepPass(parent, wt, makeDb({ restore }), 'remove_only')).rejects.toThrow(
           /restore/i,
         );

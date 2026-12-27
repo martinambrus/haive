@@ -1,5 +1,9 @@
 import { splitWorktreePath } from '../../../repo/worktree-paths.js';
-import { assertWorktreeRestored, keptForSharer } from '../../../repo/worktree-restore.js';
+import {
+  assertWorktreeRestored,
+  keptForSharer,
+  WorktreeRestoreOwed,
+} from '../../../repo/worktree-restore.js';
 import {
   runProjectStatePush,
   commitProjectStatePush,
@@ -272,13 +276,20 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     // the only one whose history may be collapsed. The form's squashMerge checkbox is the
     // per-task opt-out on top of this.
     squashable: true,
-    putBackBeforeMerge: ({ ctx, worktreePath, featureBranch, baseBranch }) =>
-      putBackProjections({
+    putBackBeforeMerge: async ({ ctx, worktreePath, featureBranch, baseBranch }) => {
+      // Check after form submission, before changing either branch. Completing
+      // the task would tear down the runner needed for recovery.
+      if (worktreePath)
+        await assertWorktreeRestored(ctx.db, ctx.taskId, splitWorktreePath(worktreePath), {
+          beforeMerge: true,
+        });
+      return putBackProjections({
         ctx,
         worktree: worktreePath,
         branch: featureBranch,
         target: baseBranch,
-      }),
+      });
+    },
     buildFixPrompt: ({ featureBranch, guidance }) =>
       buildMergeFixPrompt(featureBranch, undefined, guidance, true),
     buildClarificationForm: ({ baseBranch, featureBranch, uncertainty }) => ({
@@ -850,7 +861,17 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       ctx.db,
       ctx.taskId,
       splitWorktreePath(d.worktreePath),
-    ).catch(keptForSharer);
+    ).catch((error: unknown) => {
+      // A restore may become owed during the merge, or a retry may be
+      // resuming a merge that already landed. Keep remove_only strict.
+      if (merged && error instanceof WorktreeRestoreOwed)
+        return {
+          removed: false,
+          branchDeleted: false,
+          message: `worktree kept at ${d.worktreePath} because a DDEV restore is owed.`,
+        } as const;
+      return keptForSharer(error);
+    });
     if (kept) {
       ctx.logger.warn({ worktreePath: d.worktreePath }, kept.message);
       return {
