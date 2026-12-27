@@ -5238,6 +5238,7 @@ T850 (items 3 and 12) — a budget-held task is listed under Paused, the mainten
 
 61. (T994 measurements, 2026-12-27) rtk seeding reports success while the Gemini hook is missing: on a task copy whose `settings.json` has comments, `rtk init -g --auto-patch --gemini` exits 0 with "settings.json: NOT patched" (`sandbox/task-auth-volume.ts` `seedRtkInTaskVolumeUnlocked`). Fix direction: detect that line and warn, or merge the hook with Haive's comment-aware reader. PRE-EXISTING, minor.
 62. TAKEN 2026-12-27T10:54Z by TASKS_02@ACTIVIT21 as T994i · (T994 measurements, 2026-12-27) Check Grok's project-level settings against the repository tooling rules (details in TASKS_02's private notes). MEASURED by TASKS_02 2026-12-27; fix in progress.
+63. (T994i review, 2026-12-27) The PHP LSP plugin install for Grok (`01b-install-plugins`, `cli-adapters/_lsp-marketplace.ts`) takes its plugin tree from the repository checkout and checks only that the files exist; check it against Haive's own template before installing (details in TASKS_02's private notes). PRE-EXISTING.
 
 ### T831 · FNF[ECC-P0b2] · The Gemini adapter ignores the provider's configured model
 
