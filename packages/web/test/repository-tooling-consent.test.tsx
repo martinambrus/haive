@@ -403,3 +403,25 @@ it.each(['claude', 'gemini', 'grok'])(
     expect(dialog.getByRole('button', { name: /Reveal hooks/ })).toBeTruthy();
   },
 );
+
+it('flags reviewable Grok hooks on the card before opening the dialog', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  h.get.mockResolvedValue({ ...reply, family: 'grok', withheld: true });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await screen.findByText(/Grok command hooks to review/);
+  expect(h.get).toHaveBeenCalledTimes(1);
+});
+
+it('does not advertise a review when Grok found no hooks', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  h.get.mockResolvedValue({
+    ...reply,
+    family: 'grok',
+    form: undefined,
+    previewToken: null,
+    reason: 'No Grok command hooks were found in this directory.',
+  });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await screen.findByText(/No Grok command hooks were found/);
+  expect(screen.queryByText(/Grok command hooks to review/)).toBeNull();
+});

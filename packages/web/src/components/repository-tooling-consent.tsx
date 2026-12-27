@@ -73,6 +73,14 @@ function notice(p: Preview, scope = 'root') {
       ? 'The current root configuration cannot be reviewed completely. Managed calls remain protected.'
       : `Repository ${name} tooling is inactive for the current root configuration. Review it to enable the supported subset.`;
 }
+function rootNotice(p: Preview) {
+  if (p.family === 'grok' && p.state === 'missing') {
+    if (p.previewToken)
+      return 'This repository has Grok command hooks to review. None are approved for the repository root.';
+    if (p.reason) return p.reason;
+  }
+  return notice(p);
+}
 export function RepositoryToolingConsent({ repositoryId }: { repositoryId: string }) {
   // Null until the URL is read: the server renders without it, and a request made before would
   // ask for the wrong family.
@@ -235,7 +243,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           ))}
         </select>
       </div>
-      <MarkdownView body={root ? notice(root) : 'Checking the current root configuration…'} />
+      <MarkdownView body={root ? rootNotice(root) : 'Checking the current root configuration…'} />
       {success && (
         <div role="status" className="text-sm text-emerald-300">
           <InlineMarkdown body={success} />
