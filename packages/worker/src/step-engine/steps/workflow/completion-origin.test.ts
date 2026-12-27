@@ -85,6 +85,8 @@ async function setup(kind: string) {
       query: {
         tasks: { findFirst: async () => ({ repositoryId: null }) },
         taskSteps: { findFirst: async () => ({ mergeResolveState: null }) },
+        // No database restore is owed, so step 12's completion check lets the task finish.
+        taskEvents: { findFirst: async () => undefined },
         repoCredentials: { findMany: async () => [] },
       },
     },
