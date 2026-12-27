@@ -188,7 +188,7 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
         hasGrant: Boolean(grant),
         // A nested worktree grant must remain revocable after its task and files disappear.
         otherGrantCwds:
-          family === 'grok' && locator === 'root'
+          locator === 'root'
             ? grants.filter((g) => g.cwdRel !== source.cwdRel).map((g) => g.cwdRel)
             : undefined,
       },

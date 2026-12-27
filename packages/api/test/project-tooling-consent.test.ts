@@ -492,6 +492,35 @@ it.each([
   },
 );
 
+it.each(['claude', 'gemini'] as const)(
+  'lists every nested %s grant without a task or checkout',
+  async (family) => {
+    const generation = randomUUID();
+    const grants = ['.', 'app', 'tools/cli'].map((cwdRel) => ({
+      family,
+      cwdRel,
+      loaderContract: TOOLING_CONTRACTS[family],
+      acceptedBy: owner,
+      acceptedAt: new Date().toISOString(),
+      fingerprint: randomBytes(32).toString('hex'),
+    }));
+    await fake.db
+      .update(schema.repositories)
+      .set({
+        projectToolingConsent: { version: 1, generation, grants },
+      })
+      .where(eq(schema.repositories.id, repoId));
+    await rm(root, { recursive: true });
+    const result = await app.request(`/${repoId}/tooling-consent?family=${family}`);
+    expect(await result.json()).toMatchObject({
+      generation,
+      family,
+      hasGrant: true,
+      otherGrantCwds: ['app', 'tools/cli'],
+    });
+  },
+);
+
 it('keeps mixed grants separate and revokes Grok without a live tree', async () => {
   const generation = randomUUID();
   const grok = { family: 'grok', cwdRel: '.', loaderContract: 'grok-hooks-v1' };

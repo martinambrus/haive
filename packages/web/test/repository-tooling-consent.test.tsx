@@ -427,6 +427,26 @@ it('drops the approved notice once a failed reveal marks the review stale', asyn
   expect(dialog.queryByText(/Grok hook declarations are approved/)).toBeNull();
 });
 
+it.each(['Claude', 'Gemini'])('revokes a nested %s grant from the root card', async (name) => {
+  const family = name.toLowerCase();
+  window.history.replaceState(null, '', '/?toolingFamily=' + family);
+  const generation = randomUUID();
+  h.get.mockResolvedValue({ ...reply, family, generation, otherGrantCwds: ['app/cli'] });
+  h.post.mockResolvedValue({});
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  fireEvent.click(
+    await screen.findByRole('button', { name: `Revoke ${name} approval for "app/cli"` }),
+  );
+  expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
+    action: 'revoke',
+    family,
+    cwdRel: 'app/cli',
+    loaderContract: reply.loaderContract,
+    expectedGeneration: generation,
+  });
+});
+
 it('names a revoked directory as literal text in the success notice', async () => {
   window.history.replaceState(null, '', '/?toolingFamily=grok');
   h.get.mockResolvedValue({

@@ -275,7 +275,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         {!root && <Button onClick={() => void refresh()}>Refresh status</Button>}
         {root?.otherGrantCwds?.map((cwdRel) => (
           <Button key={cwdRel} onClick={() => void decide('revoke', { ...root, cwdRel }, null)}>
-            Revoke Grok approval for {toolingDisplayJson(cwdRel)}
+            Revoke {familyNames[root.family]} approval for {toolingDisplayJson(cwdRel)}
           </Button>
         ))}
       </div>
