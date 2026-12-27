@@ -197,8 +197,9 @@ it('keeps a key hidden across JSON elements and subsequent lines', async () => {
   run.mockResolvedValueOnce({ stdout, stderr: '' });
   const { output } = await runnerExec(handle, 'read');
   expect(output.includes(secret)).toBe(false);
+  // The key spans the report's strings, so the whole report line is withheld.
   expect(output.split('\n')).toEqual([
-    JSON.stringify([CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD]),
+    CREDENTIAL_WITHHELD,
     CREDENTIAL_WITHHELD,
     CREDENTIAL_WITHHELD,
     'ready',
@@ -323,6 +324,24 @@ describe('redactRunnerPipes with a name and its value in separate JSON strings',
     const out = redactRunnerPipes(JSON.stringify(shape(secret)));
     expect(out).not.toContain(secret);
     expect(() => JSON.parse(out)).not.toThrow();
+  });
+
+  it('withholds a COMPOSER_AUTH map split across report strings', () => {
+    const secret = value();
+    const report = {
+      consoleErrors: ['COMPOSER' + '_AUTH={', `"repo.test":"${secret}"`, '}'],
+      httpStatus: 200,
+    };
+    expect(redactRunnerPipes(JSON.stringify(report))).not.toContain(secret);
+  });
+
+  it('withholds a private key split across report strings', () => {
+    const secret = value();
+    const label = 'OPENSSH ' + 'PRIVATE KEY';
+    const report = {
+      consoleErrors: [`-----BEGIN ${label}-----`, secret, `-----END ${label}-----`],
+    };
+    expect(redactRunnerPipes(JSON.stringify(report))).not.toContain(secret);
   });
 
   it('keeps values that follow an ordinary name or flag', () => {

@@ -89,8 +89,12 @@ function redactPipe(text: string, protect: (clean: string) => string) {
     } catch {
       return line;
     }
+    // Every key and string in visit order, decoded, for the cross-string check.
+    const raw: string[] = [];
     try {
       const clean = JSON.stringify(report, (key, value: unknown) => {
+        if (key) raw.push(key);
+        if (typeof value === 'string') raw.push(value);
         // A key can itself contain a credential. A replacer can only omit it.
         const omit = redactRunnerText(key) !== key;
         if (omit) end = pendingKeyEnd(key, end);
@@ -111,6 +115,13 @@ function redactPipe(text: string, protect: (clean: string) => string) {
         if (inside) return CREDENTIAL_WITHHELD;
         return redactRunnerText(value);
       });
+      // A credential can span strings (a COMPOSER_AUTH map or a key block across
+      // console lines), where each string's own scan sees only a piece. If the
+      // strings scanned as consecutive lines redact differently, withhold the line.
+      const joined = raw.join('\n');
+      if (redactRunnerText(joined) !== raw.map((part) => redactRunnerText(part)).join('\n')) {
+        return CREDENTIAL_WITHHELD + (line.endsWith('\r') ? '\r' : '');
+      }
       return protect(clean) + (line.endsWith('\r') ? '\r' : '');
     } catch {
       // A deeply nested value can exceed the serializer's call stack.
