@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
   events: [] as { eventType: string; payload: unknown }[],
   db: {} as unknown,
   runnerRemovalFails: false,
+  cancelReplays: vi.fn(async () => 0),
   killIde: vi.fn(async () => 0),
   del: vi.fn(async () => 0),
   syncAuth: vi.fn(async () => ({ retainTaskCopy: false })),
@@ -63,6 +64,10 @@ vi.mock('../src/sandbox/task-auth-volume.js', async (original) => ({
   clearTaskAuthPreparationState: () => {},
   findTaskAuthVolumes: async () => [],
   cleanupTaskAuthVolumes: async () => ({ removed: [], failed: [] }),
+}));
+vi.mock('../src/sandbox/replay-sweep.js', async (original) => ({
+  ...(await original<object>()),
+  cancelTaskReplays: h.cancelReplays,
 }));
 vi.mock('../src/sandbox/ddev-runner.js', async (original) => ({
   ...(await original<object>()),
@@ -158,6 +163,7 @@ beforeEach(async () => {
   h.completing = false;
   h.events = [];
   h.runnerRemovalFails = false;
+  h.cancelReplays.mockClear();
   h.killIde.mockClear();
   h.del.mockClear();
   h.syncAuth.mockClear();
@@ -265,6 +271,7 @@ it('a failed task keeps its snapshots for recovery', async () => {
 
 it('a missing repository root does not fail the cancel', async () => {
   await cancel();
+  expect(h.cancelReplays).toHaveBeenCalledExactlyOnceWith(TASK);
   expect(h.events.map((e) => e.eventType)).toContain('task.cancel_finished');
   expect(pruned()).toEqual([]);
 });
