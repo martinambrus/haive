@@ -554,6 +554,44 @@ describe('01b-install-plugins apply: what the step records', () => {
     } as unknown as ApplyArgs;
   }
 
+  const remote = 'https://owner:fixture-password@example.test/plugin?token=fixture-secret';
+  const display = 'https://example.test/plugin';
+
+  it('redacts plugin output before taking either stored tail', async () => {
+    const stdout = 'installed ' + remote + '\nghp_' + 'x'.repeat(36);
+    const stderr = 'warning ' + remote + ' ' + 'x'.repeat(960);
+    runInSandbox.mockReset().mockResolvedValue({ exitCode: 0, stdout, stderr });
+    const output = await installPluginsStep.apply(ctx(), detectedWith(null));
+    expect(output).toMatchObject({
+      executed: [
+        {
+          stdoutTail: 'installed ' + display + '\ncontent withheld by secret policy.',
+          stderrTail: 'warning ' + display + ' ' + 'x'.repeat(960),
+        },
+      ],
+    });
+  });
+
+  it.each(['stdout', 'stderr'])(
+    'redacts plugin failures on %s and logs only metadata',
+    async (stream) => {
+      const c = ctx();
+      runInSandbox.mockReset().mockResolvedValue({
+        exitCode: 1,
+        stdout: '',
+        stderr: '',
+        [stream]: 'failed ' + remote,
+      });
+      await expect(installPluginsStep.apply(c, detectedWith(null))).rejects.toThrow(
+        'Plugin install failed (Add marketplace): exit 1. failed ' + display,
+      );
+      expect(c.logger.warn).toHaveBeenCalledExactlyOnceWith(
+        { taskId: c.taskId, taskStepId: c.taskStepId, exitCode: 1 },
+        'plugin install command failed',
+      );
+    },
+  );
+
   it.each([true, false])(
     'protects every direct plugin command at dispatch, enabled=%s',
     async (enabled) => {
