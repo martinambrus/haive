@@ -623,6 +623,7 @@ describe('DDEV rename after a failed snapshot', () => {
   const rename = () => ddevSafeRename(handle, 'before', 'backup', { taskId: 'task' });
   const commands = () => mock.run.mock.calls.map(([, args]) => args.at(-1)).join('\n');
   function failSnapshot(config: string, exitCode = 0) {
+    streamExit(1);
     mock.run.mockImplementation(async (_bin: string, args: string[]) => {
       if (args[0] === 'inspect') return { stdout: 'mine', stderr: '' };
       const command = args.at(-1)!;

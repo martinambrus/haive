@@ -2500,7 +2500,7 @@ export async function ddevSafeRename(
   const file = `${shellQuote(handle.projectDir)}/${DDEV_RENAME_OVERRIDE}`;
   let removalCode: number;
   let hadSnapshot: boolean;
-  let renameTables: number | null | undefined;
+  let renameTables: number | null;
   try {
     const write = await runnerExec(handle, `set -C; printf '%s\\n' 'name: ${oldName}' > ${file}`, {
       timeoutMs: 15_000,
@@ -2519,6 +2519,21 @@ export async function ddevSafeRename(
         output:
           'Could not confirm the old DDEV project name. The old project was kept. Check the configuration overrides and retry.',
       };
+    // A rename bypasses warm-start recovery. Do not make an empty database
+    // authoritative when the task has a durability snapshot to recover from.
+    renameTables = await countDdevTablesUnknownEngine(handle);
+    if (
+      renameTables === 0 &&
+      (await latestDurabilitySnapshot(
+        opts.taskId,
+        handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length),
+      ))
+    )
+      return {
+        exitCode: 1,
+        output:
+          "The old DDEV project's database is empty while a saved snapshot exists. Revert the name change and Retry, or use Rebuild DDEV.",
+      };
     const snap = await ddevSnapshot(handle, snapshotName);
     hadSnapshot =
       snap.exitCode === 0 && (await ddevSnapshotWritten(handle, snapshotName)).written === true;
@@ -2532,7 +2547,6 @@ export async function ddevSafeRename(
         output: 'Could not confirm a database snapshot. The old project was kept. Retry the step.',
       };
     }
-    renameTables = hadSnapshot ? await countDdevTablesUnknownEngine(handle) : undefined;
   } finally {
     removalCode = (await runnerExec(handle, `rm -f -- ${file}`, { timeoutMs: 15_000 })).exitCode;
     if (removalCode !== 0)

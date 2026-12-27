@@ -1161,6 +1161,32 @@ it('keeps a rename restore owed when a populated database comes back empty', asy
   expect(ran('--cleanup')).toBe(false);
 });
 
+it('refuses to snapshot an empty old project over a saved durability snapshot', async () => {
+  counting('0');
+  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  const result = await renameProject();
+  expect(result.exitCode).not.toBe(0);
+  expect(result.output).toBe(
+    "The old DDEV project's database is empty while a saved snapshot exists. Revert the name change and Retry, or use Rebuild DDEV.",
+  );
+  expect(ran('ddev snapshot')).toBe(false);
+  expect(ran('stop --unlist')).toBe(false);
+  expect(h.owed).toBeUndefined();
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(runnerCommands().some((cmd) => cmd.includes(override) && cmd.includes('rm -f'))).toBe(
+    true,
+  );
+});
+
+it('still snapshots an unknown table count without checking for an empty database', async () => {
+  countAfterDispatch('3');
+  counting(null);
+  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+  expect(ran('ddev snapshot --name=')).toBe(true);
+  expect(h.list).not.toHaveBeenCalled();
+});
+
 it('keeps the rename dump when another restore is owed after settlement', async () => {
   h.owed = renameDump;
   countAfterDispatch('3');
