@@ -230,7 +230,8 @@ are retained read-only (labeled, unlabeled and unknown-version alike), with one 
 `unresolved_auth_source` warning per copy in this worker process. A provider deleted while
 sync waits for its auth lock follows the same rule. A surviving sibling on the shared user volume
 does not establish the deleted row's source. Only an empty Grok copy, another CLI's `none` label or a provably absent/empty
-registered credential permits disposal; unparseable bytes and non-regular paths remain unknown.
+registered credential permits disposal. Unparseable bytes, non-regular paths and Codex files
+over the 256 KiB read limit remain unknown.
 An inspection failure retains the copies with `unresolved_auth_source_lookup_failed`.
 
 For a copy from before labels, task-end, summary and non-terminal mid-task harvest use a guarded

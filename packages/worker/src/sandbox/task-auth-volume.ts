@@ -2136,11 +2136,15 @@ async function retainUnresolvedAuthCopy(
   const relPath = credentialRelPath(provider, idx);
   if (relPath) {
     try {
-      if ((await readVolumeFile(taskVol, relPath, runner, { throwOnFailure: true })) === null)
-        return false;
+      const raw = await readVolumeFile(taskVol, relPath, runner, {
+        throwOnFailure: true,
+        maxBytes: provider === 'codex' ? CODEX_AUTH_MAX_BYTES : undefined,
+      });
+      if (raw === null) return false;
     } catch (err) {
-      // With no source, even a non-regular path cannot prove the copy empty.
-      if (!(err instanceof NonRegularVolumeFileError)) throw err;
+      // With no source, neither a non-regular path nor an oversized file proves the copy empty.
+      if (!(err instanceof NonRegularVolumeFileError || err instanceof VolumeFileLimitError))
+        throw err;
     }
   }
   warnAuthCopyOnce(
