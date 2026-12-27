@@ -233,3 +233,26 @@ it('still matches a Claude grant alongside a Grok grant', async () => {
     .where(eq(schema.repositories.id, repositoryId!));
   expect(await run()).toMatchObject({ env: { EXAMPLE: 'eligible' } });
 });
+
+it('deduplicates Grok admission events per family without losing revocation', async () => {
+  const { emitToolingPolicy } = await import('./project-tooling.js');
+  const payload: ToolingPolicyPayload = {
+    state: 'applied',
+    reason: 'matched',
+    family: 'grok',
+    cwdRel: '.',
+    contract: 'grok-hooks-v1',
+    fingerprint: randomBytes(32).toString('hex'),
+    invocationId: randomUUID(),
+    source: { treeRel: '' },
+  };
+  const emit = (changes: Partial<ToolingPolicyPayload>) =>
+    emitToolingPolicy(() => fake.db as never, taskId, { ...payload, ...changes });
+  await emit({});
+  await emit({ invocationId: randomUUID() });
+  await emit({ state: 'missing', reason: 'no_grant' });
+  expect(fake.rows(schema.taskEvents).map((e) => e.payload)).toEqual([
+    payload,
+    { ...payload, state: 'missing', reason: 'no_grant' },
+  ]);
+});

@@ -165,37 +165,45 @@ export async function replayProjectTooling(
         'Repository tooling replay unavailable',
       );
   } finally {
-    if (present && taskId) {
-      try {
-        const db = database();
-        // Best effort only: never serialize observational events on a task-row lock.
-        const previous = await db.query.taskEvents.findMany({
-          where: and(
-            eq(schema.taskEvents.taskId, taskId),
-            eq(schema.taskEvents.eventType, 'repository.tooling_policy'),
-            sql`${schema.taskEvents.payload} ->> 'family' = ${payload.family}`,
-            sql`${schema.taskEvents.payload} ->> 'cwdRel' = ${payload.cwdRel}`,
-          ),
-          columns: { payload: true },
-          orderBy: [desc(schema.taskEvents.createdAt), desc(schema.taskEvents.id)],
-          limit: 1,
-        });
-        const latest = previous[0]?.payload as Partial<ToolingPolicyPayload> | null | undefined;
-        if (
-          latest?.state !== payload.state ||
-          latest.reason !== payload.reason ||
-          latest.fingerprint !== payload.fingerprint
-        )
-          await db
-            .insert(schema.taskEvents)
-            .values({ taskId, eventType: 'repository.tooling_policy', payload });
-      } catch {
-        log.warn(
-          { taskId, family, state: payload.state },
-          'Repository tooling policy event unavailable',
-        );
-      }
-    }
+    if (present && taskId) await emitToolingPolicy(database, taskId, payload);
   }
   return settings;
+}
+
+/** Record admission only after the family has selected the complete policy for this process. */
+export async function emitToolingPolicy(
+  database: () => Database,
+  taskId: string,
+  payload: ToolingPolicyPayload,
+): Promise<void> {
+  const { family } = payload;
+  try {
+    const db = database();
+    // Best effort only: never serialize observational events on a task-row lock.
+    const previous = await db.query.taskEvents.findMany({
+      where: and(
+        eq(schema.taskEvents.taskId, taskId),
+        eq(schema.taskEvents.eventType, 'repository.tooling_policy'),
+        sql`${schema.taskEvents.payload} ->> 'family' = ${payload.family}`,
+        sql`${schema.taskEvents.payload} ->> 'cwdRel' = ${payload.cwdRel}`,
+      ),
+      columns: { payload: true },
+      orderBy: [desc(schema.taskEvents.createdAt), desc(schema.taskEvents.id)],
+      limit: 1,
+    });
+    const latest = previous[0]?.payload as Partial<ToolingPolicyPayload> | null | undefined;
+    if (
+      latest?.state !== payload.state ||
+      latest.reason !== payload.reason ||
+      latest.fingerprint !== payload.fingerprint
+    )
+      await db
+        .insert(schema.taskEvents)
+        .values({ taskId, eventType: 'repository.tooling_policy', payload });
+  } catch {
+    log.warn(
+      { taskId, family, state: payload.state },
+      'Repository tooling policy event unavailable',
+    );
+  }
 }
