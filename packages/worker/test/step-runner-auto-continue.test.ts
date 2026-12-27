@@ -19,6 +19,9 @@ import { insightsTriageStep } from '../src/step-engine/steps/workflow/08e-insigh
 import { browserSetupStep } from '../src/step-engine/steps/workflow/08a-browser-setup.js';
 import * as browserRuntime from '../src/step-engine/steps/workflow/_browser-runtime.js';
 import { RuntimeAdmissionDeferredError } from '../src/sandbox/runtime-wait.js';
+import * as gitPush from '../src/repo/git-push.js';
+import * as preview from '../src/repo/git-preview.js';
+import * as gitlinks from '../src/step-engine/steps/workflow/_gitlink-registration.js';
 import { runAppReadyStep } from '../src/step-engine/steps/run-app/99-run-app-ready.js';
 import { runConfigStep } from '../src/step-engine/steps/workflow/06-run-config.js';
 import { staleSubmitAction } from '../src/queues/_advance-guards.js';
@@ -1660,58 +1663,81 @@ const copiedForms = (state: MockState) =>
       output: patch.output,
     })),
   );
-it('keeps the App session notice and choices when reopening defers during detection', async () => {
-  const state = freshState();
-  const answers = { commit: true, commitMessage: 'Keep my edits', push: false };
-  Object.assign(state.taskStepRow, {
-    stepId: runAppReadyStep.metadata.id,
-    rerunGeneration: 2,
-    status: 'running',
-    detectOutput: { hasGit: true, commitPreview: { tree: 'old' } },
-    formValues: answers,
-  });
-  const notice = 'The edits changed. Review the refreshed preview.';
-  const apply = vi.fn(async () => {
-    throw new ReopenStepFormError(notice, { notice: true, reuseFormValues: true });
-  });
-  const detect = vi
-    .fn()
-    .mockRejectedValueOnce(new RuntimeAdmissionDeferredError('Waiting for admission'))
-    .mockResolvedValue({ hasGit: true, commitPreview: { tree: 'fresh' } });
-  const step = { ...runAppReadyStep, detect, apply } as StepDefinition;
-  await expect(run(state, step)).resolves.toMatchObject({ status: 'deferred', delayMs: 15_000 });
-  expect(state.taskStepRow).toMatchObject({
-    pauseFormOnRetry: true,
-    formValues: null,
-    formSchema: null,
-    detectOutput: null,
-  });
+describe('App session stale preview', () => {
+  afterEach(() => vi.restoreAllMocks());
 
-  const retry = structuredClone(state);
-  retry.taskStepRow.rerunGeneration = 3;
-  const retried = await run(retry, step);
-  expect(retried.status).toBe('waiting_form');
-  if (retried.status === 'waiting_form') {
-    expect(retried.formSchema.fields.some((f) => f.id === 'reopenedFormNotice')).toBe(false);
-    expect(extractFormDefaults(retried.formSchema).commit).toBe(false);
-  }
+  it.each([false, true])(
+    'shows the notice with Commit and Push unticked (deferred=%s)',
+    async (deferred) => {
+      const state = freshState();
+      const answers = { commit: true, commitMessage: 'Keep my edits', push: true };
+      const old = { head: 'head', ref: 'refs/heads/main', tree: 'old', paths: ['a.txt'] };
+      const fresh = { ...old, tree: 'fresh' };
+      const detected = { hasGit: true, hasOrigin: true, commitPreview: old };
+      Object.assign(state.taskStepRow, {
+        stepId: runAppReadyStep.metadata.id,
+        rerunGeneration: 2,
+        status: 'running',
+        detectOutput: detected,
+        formValues: answers,
+      });
+      vi.spyOn(gitPush, 'gitRun').mockResolvedValue({ code: 0, stdout: '', stderr: '' });
+      vi.spyOn(gitlinks, 'unregisteredGitlinks').mockResolvedValue([]);
+      vi.spyOn(preview, 'gitPreview').mockResolvedValue(fresh);
+      const apply = vi.fn(runAppReadyStep.apply);
+      const detect = vi.fn().mockResolvedValue({ ...detected, commitPreview: fresh });
+      const step = { ...runAppReadyStep, detect, apply } as StepDefinition;
+      if (deferred) {
+        detect.mockRejectedValueOnce(new RuntimeAdmissionDeferredError('Waiting for admission'));
+        await expect(run(state, step)).resolves.toMatchObject({
+          status: 'deferred',
+          delayMs: 15_000,
+        });
+        expect(state.taskStepRow).toMatchObject({
+          pauseFormOnRetry: true,
+          formValues: null,
+          formSchema: null,
+          detectOutput: null,
+        });
 
-  // Even a redelivered submit cannot approve the new preview.
-  const result = await run(state, step, answers);
-  expect(result.status).toBe('waiting_form');
-  expect(apply).toHaveBeenCalledOnce();
-  expect(state.taskStepRow).toMatchObject({
-    waitingStartedAt: expect.any(Date),
-    formValues: null,
-    detectOutput: { commitPreview: { tree: 'fresh' } },
-    formSchema: {
-      fields: expect.arrayContaining([
-        expect.objectContaining({ id: 'reopenedFormNotice', body: notice }),
-        expect.objectContaining({ id: 'commit', default: true }),
-        expect.objectContaining({ id: 'commitMessage', default: answers.commitMessage }),
-      ]),
+        const retry = structuredClone(state);
+        retry.taskStepRow.rerunGeneration = 3;
+        const retried = await run(retry, step);
+        expect(retried.status).toBe('waiting_form');
+        if (retried.status === 'waiting_form') {
+          expect(retried.formSchema.fields.some((f) => f.id === 'reopenedFormNotice')).toBe(false);
+          expect(extractFormDefaults(retried.formSchema).commit).toBe(false);
+        }
+
+        // A task preset must not approve changed edits on recovery either.
+        state.taskRow = { id: 'task-1', preAnswers: { [step.metadata.id]: answers } };
+      }
+
+      // Even a redelivered submit cannot approve the new preview.
+      const result = await run(state, step, answers);
+      expect(result.status).toBe('waiting_form');
+      expect(apply).toHaveBeenCalledOnce();
+      expect(state.taskStepRow).toMatchObject({
+        waitingStartedAt: expect.any(Date),
+        formValues: null,
+        detectOutput: { commitPreview: fresh },
+        formSchema: {
+          fields: expect.arrayContaining([
+            expect.objectContaining({
+              id: 'reopenedFormNotice',
+              body: expect.stringContaining('The edits changed'),
+            }),
+          ]),
+        },
+      });
+      expect(extractFormDefaults(state.taskStepRow.formSchema as FormSchema)).toMatchObject({
+        commit: false,
+        push: false,
+        commitMessage: 'chore: run-app session edits',
+      });
+      expect(state.appSessionEvent?.payload).not.toHaveProperty('defaults');
     },
-  });
+  );
 });
 
 it.each([false, true])(

@@ -2506,14 +2506,10 @@ function reopenFormNotice(err: ReopenStepFormError): string | undefined {
 }
 
 // A runtime refusal can interrupt the refresh after the old preview was consumed.
-// Only a held App session in the same generation can recover these defaults.
+// Only the warning survives. The refreshed preview needs fresh choices.
 const APP_SESSION_REOPEN_EVENT = 'step.app_session_reopen';
-type AppSessionReopen = { notice: string; defaults: FormValues };
 
-async function heldAppSessionReopen(
-  db: Database,
-  row: TaskStepRow,
-): Promise<AppSessionReopen | undefined> {
+async function heldAppSessionNotice(db: Database, row: TaskStepRow): Promise<string | undefined> {
   if (
     row.stepId !== '99-run-app-ready' ||
     !row.pauseFormOnRetry ||
@@ -2530,8 +2526,8 @@ async function heldAppSessionReopen(
     orderBy: desc(schema.taskEvents.createdAt),
     columns: { payload: true },
   });
-  const held = event?.payload as (AppSessionReopen & { rerunGeneration: number }) | undefined;
-  return held && held.rerunGeneration === row.rerunGeneration ? held : undefined;
+  const held = event?.payload as { notice: string; rerunGeneration: number } | undefined;
+  return held && held.rerunGeneration === row.rerunGeneration ? held.notice : undefined;
 }
 
 const PRE_FORM_CONTINUATION_EVENT = 'step.pre_form_continuation';
@@ -2929,7 +2925,7 @@ export async function holdReopenedForm(
   at: Date,
   nextGeneration?: number,
   ctx?: StepContext,
-  appSession?: AppSessionReopen,
+  appSessionNotice?: string,
 ): Promise<void> {
   const pin =
     nextGeneration == null
@@ -2967,12 +2963,12 @@ export async function holdReopenedForm(
       },
       nextGeneration == null ? undefined : nextGeneration - 1,
     );
-    if (appSession) {
+    if (appSessionNotice) {
       await tx.insert(schema.taskEvents).values({
         taskId: held.taskId,
         taskStepId: held.id,
         eventType: APP_SESSION_REOPEN_EVENT,
-        payload: { ...appSession, rerunGeneration: held.rerunGeneration },
+        payload: { notice: appSessionNotice, rerunGeneration: held.rerunGeneration },
       });
     }
   });
@@ -4197,8 +4193,8 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
 
     let heldAtStart = await heldPreFormContinuation(db, stepDef, current);
     let reenteredPreForm = false;
-    const heldSession = await heldAppSessionReopen(db, current);
-    let reopenNotice = heldAtStart?.notice ?? heldSession?.notice;
+    const heldSessionNotice = await heldAppSessionNotice(db, current);
+    let reopenNotice = heldAtStart?.notice ?? heldSessionNotice;
     const runPipeline = async (): Promise<AdvanceStepResult> => {
       // The checkpoint atomically cleared the old schema. An unanswered schema
       // saved while its generation-bound hold remains is this pass's completed
@@ -4439,12 +4435,13 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       if (insightApprovalRequired && !insightHumanSubmission && current.formValues) {
         current = await updateRow(db, current.id, { formValues: null });
       }
-      const rawPreAnswer = insightApprovalRequired
-        ? undefined
-        : withoutHumanOnlyFields(
-            (taskFlags?.preAnswers ?? {})[meta.id],
-            stepDef.humanOnlyFormFields,
-          );
+      const rawPreAnswer =
+        insightApprovalRequired || heldSessionNotice
+          ? undefined
+          : withoutHumanOnlyFields(
+              (taskFlags?.preAnswers ?? {})[meta.id],
+              stepDef.humanOnlyFormFields,
+            );
       const normalizedPreAnswer = rawPreAnswer && normalizeStepFormValues(meta.id, rawPreAnswer);
       if (normalizedPreAnswer && !normalizedPreAnswer.success)
         throw new Error(normalizedPreAnswer.issues.join('; '));
@@ -4488,9 +4485,6 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           persistedSchema = overlayPreAnswerDefaults(persistedSchema, stepPreAnswer);
         }
         persistedSchema = normalizeStepSchemaDefaults(meta.id, persistedSchema);
-        if (persistedSchema && heldSession) {
-          persistedSchema = overlayPreAnswerDefaults(persistedSchema, heldSession.defaults);
-        }
         if (persistedSchema && reopenNotice) {
           persistedSchema.fields.unshift({
             type: 'note',
@@ -4936,16 +4930,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
               new Date(),
               nextGeneration,
               ctx,
-              meta.id === '99-run-app-ready' && notice && applyErr.reuseFormValues
-                ? {
-                    notice,
-                    defaults: {
-                      commit: formValues?.commit,
-                      commitMessage: formValues?.commitMessage,
-                      push: formValues?.push,
-                    },
-                  }
-                : undefined,
+              meta.id === '99-run-app-ready' ? notice : undefined,
             );
             if (nextGeneration != null) {
               current = { ...current, rerunGeneration: nextGeneration };
