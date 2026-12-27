@@ -599,3 +599,22 @@ it.each(['claude', 'gemini', 'grok'])(
     expect(screen.queryByRole('button', { name: /Reveal hooks/ })).toBeNull();
   },
 );
+
+it.each(['claude', 'gemini'])('keeps Revoke available for an empty %s grant', async (family) => {
+  window.history.replaceState(null, '', '/?toolingFamily=' + family);
+  h.get.mockResolvedValue({
+    ...reply,
+    family,
+    state: 'applied',
+    hasGrant: true,
+    previewToken: null,
+    form: undefined,
+    reason: 'No supported settings in this directory.',
+  });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  expect(await screen.findByRole('button', { name: 'Revoke root approval' })).toBeTruthy();
+  await openReview();
+  const dialog = within(screen.getByRole('dialog'));
+  expect(await dialog.findByRole('button', { name: 'Revoke' })).toBeTruthy();
+  expect(dialog.queryByRole('button', { name: 'Approve' })).toBeNull();
+});
