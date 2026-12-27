@@ -102,6 +102,26 @@ it('retains quoted URL boundaries, adjacent prose and independent URLs', () => {
   expect(redactGitText(input)).toBe(input);
 });
 
+it.each([
+  'https://example.test?data=x@private',
+  'https://example.test#data=x@private',
+  'https://user:pass@example.test?data=x@private/path',
+])('keeps the pathless host when the query or fragment contains @: case %#', (raw) => {
+  expect(redactGitUrl(raw)).toBe('https://example.test/');
+  expect(redactGitText('failed ' + raw)).toBe('failed https://example.test/');
+});
+
+it('drops query and fragment text before stripping schemeless or opaque userinfo', () => {
+  expect(redactGitUrl('git@example.test:repo?data=x@private')).toBe('example.test:repo');
+  expect(redactGitUrl('custom:prefix://host?data=x@private')).toBe('custom:prefix://host');
+});
+
+it('does not expose malformed schemeless credentials split by a query', () => {
+  expect(redactGitUrl('git:fixture-password?data=x@example.test:repo')).not.toContain(
+    'fixture-password',
+  );
+});
+
 it('does not mistake a query @ for transport userinfo', () => {
   const raw = 'https://example.test?contact=user@other.test';
   expect(redactGitUrl(raw, true)).toBe(raw);
