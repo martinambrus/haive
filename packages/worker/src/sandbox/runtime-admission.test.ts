@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CONFIG_KEYS, ConfigUnavailableError, configService } from '@haive/shared';
+import { ReplyError } from 'ioredis';
 import { DelayedError } from 'bullmq';
 import {
   enforceRuntimeHolderReserve,
@@ -59,6 +60,8 @@ vi.mock('node:child_process', () => ({
     if ((args[1] as string[]).includes(listing.fail))
       return cb(Object.assign(new Error('docker ps failed'), { killed: true }));
     const argv = args[1] as string[];
+    if ((args[1] as string[]).includes('label=haive.task.id=holder'))
+      return cb(null, { stdout: 'running-id' });
     cb(null, {
       stdout: argv.includes('label=haive.replay.attempt')
         ? listing.replay
@@ -554,6 +557,30 @@ describe('runtime admission over an unreadable config store', () => {
         return 0;
       });
     }
+
+    it('lets a live runner drain without reading broken sizing', async () => {
+      failSizing();
+      await expect(runtimeAdmission('holder', 'app')).resolves.toMatchObject({
+        decision: 'proceed',
+        myWeightMb: 0,
+      });
+      expect(configService.getBoolean).toHaveBeenCalledWith(
+        CONFIG_KEYS.RESOURCE_LIMITS_ENABLED,
+        true,
+      );
+      expect(configService.getNumber).not.toHaveBeenCalled();
+    });
+
+    it('fails closed on a Redis refusal of the switch even before checking for reuse', async () => {
+      vi.mocked(configService.getBoolean).mockRejectedValue(new ReplyError('LOADING'));
+      await expect.soft(runtimeAdmission('holder', 'app')).resolves.toMatchObject({
+        decision: 'park',
+        unreadable: true,
+        sizingFailed: true,
+      });
+      await expect(resolveAgentConcurrency(6)).resolves.toBe(1);
+      expect(getRedis).not.toHaveBeenCalled();
+    });
 
     it('parks without a ticket when limits are on but sizing fails', async () => {
       failSizing();

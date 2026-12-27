@@ -12,7 +12,8 @@ vi.mock('node:child_process', () => ({
     cb(null, { stdout: '' });
   },
 }));
-vi.mock('../src/sandbox/runtime-caps.js', () => ({
+vi.mock('../src/sandbox/runtime-caps.js', async (original) => ({
+  ...(await original<typeof import('../src/sandbox/runtime-caps.js')>()),
   RUNTIME_WEIGHT_LABEL: 'haive.runtime.weight.mb',
   resourceLimitsEnabled: async () => true,
   resolveRuntimeCaps: async () => deriveRuntimeCaps({ totalMemMb: 16_384, cpuCount: 8 }),

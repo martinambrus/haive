@@ -26,6 +26,7 @@ import { getDb } from '../db.js';
 import { getRedis, RedisUnavailableError } from '../redis.js';
 import {
   RUNTIME_WEIGHT_LABEL,
+  RuntimeSizingError,
   hostCpuCount,
   hostTotalMemMb,
   replayWeightMb,
@@ -255,14 +256,14 @@ async function liveRuntimeWeights(caps: RuntimeCaps, strict = false): Promise<Ma
   return merged;
 }
 
-class RuntimeSizingError extends Error {
-  readonly retryable = true;
+/** A disabled switch or an uninitialized service skips admission.
+ * Strict reads propagate config outages and Redis refusals. */
+async function governor(): Promise<RuntimeCaps | null> {
+  return (await resourceLimitsEnabled({ strict: true })) ? sizeGovernor() : null;
 }
 
-/** Only a disabled governor removes the budget. A failed sizing read has no
- * safe default: the host is cached, but the operator's limits can change. */
-async function governor(): Promise<RuntimeCaps | null> {
-  if (!(await resourceLimitsEnabled({ strict: true }))) return null;
+/** The host is cached, but the operator's limits can change between reads. */
+async function sizeGovernor(): Promise<RuntimeCaps> {
   try {
     return await resolveRuntimeCaps();
   } catch (cause) {
@@ -908,15 +909,12 @@ async function decideRuntimeAdmission(
   kind: RuntimeKind,
 ): Promise<RuntimeAdmissionResult> {
   const idle = { decision: 'proceed' as const, busyMb: 0, budgetMb: 0, position: 1, waiting: 0 };
-  const caps = await governor();
-  if (!caps) {
+  // A holder needs no new capacity and can finish even if sizing is broken.
+  if (!(await resourceLimitsEnabled({ strict: true })) || (await taskHasLiveRunner(taskId))) {
     await leaveParkQueue(taskId);
     return { ...idle, myWeightMb: 0 };
   }
-  if (await taskHasLiveRunner(taskId)) {
-    await leaveParkQueue(taskId);
-    return { ...idle, budgetMb: caps.runtimeBudgetMb, myWeightMb: 0 };
-  }
+  const caps = await sizeGovernor();
   const myWeightMb = await resolveRuntimeWeightMb(taskId, kind, caps);
   const myVoteScore = await taskVoteScore(taskId);
   let occupancy = await runtimeOccupancy(caps);

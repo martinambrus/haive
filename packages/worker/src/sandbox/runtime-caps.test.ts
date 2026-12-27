@@ -1,3 +1,4 @@
+import { ReplyError } from 'ioredis';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfigUnavailableError, configService } from '@haive/shared';
 import { resolveRunnerCaps, resourceLimitsEnabled } from './runtime-caps.js';
@@ -11,7 +12,13 @@ describe('runtime caps with an unreadable config store', () => {
     await expect(resourceLimitsEnabled()).resolves.toBe(false);
   });
 
-  it('resolves null on any other enable-read failure', async () => {
+  it('keeps a switch refusal retryable if it occurs at spawn after admission', async () => {
+    vi.spyOn(configService, 'getBoolean').mockRejectedValue(new ReplyError('LOADING'));
+    await expect(resolveRunnerCaps('t')).rejects.toMatchObject({ retryable: true });
+    await expect(resourceLimitsEnabled()).resolves.toBe(false);
+  });
+
+  it('resolves null when config has not been initialized', async () => {
     vi.spyOn(configService, 'getBoolean').mockRejectedValue(
       new Error('ConfigService not initialized'),
     );

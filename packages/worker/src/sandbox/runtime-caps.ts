@@ -8,6 +8,7 @@ import {
   type HostResources,
   type RuntimeCaps,
 } from '@haive/shared';
+import { ReplyError } from 'ioredis';
 import { getDb } from '../db.js';
 import { loadTaskResourceLimits } from './container-manager.js';
 
@@ -65,14 +66,22 @@ function formatCpus(cpus: number): string {
   return Number.isInteger(cpus) ? String(cpus) : cpus.toFixed(3);
 }
 
+export class RuntimeSizingError extends Error {
+  readonly retryable = true;
+}
+
 /** Master kill-switch. Fail-open to false (no caps) when config is unavailable — a
- *  focused smoke without Redis must still spawn. With `strict`, an unreadable config store
- *  (ConfigUnavailableError) is rethrown instead, for the spawn path that stamps caps for life. */
+ *  focused smoke without Redis must still spawn. Strict callers propagate both config
+ *  outages and Redis refusals, while an uninitialized service still disables limits. */
 export async function resourceLimitsEnabled(opts: { strict?: boolean } = {}): Promise<boolean> {
   try {
     return await configService.getBoolean(CONFIG_KEYS.RESOURCE_LIMITS_ENABLED, true);
   } catch (err) {
-    if (opts.strict) rethrowIfConfigUnavailable(err);
+    if (opts.strict) {
+      rethrowIfConfigUnavailable(err);
+      if (err instanceof ReplyError)
+        throw new RuntimeSizingError('Could not read the runtime limits switch', { cause: err });
+    }
     return false;
   }
 }
