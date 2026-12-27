@@ -640,8 +640,8 @@ export class TerminalSessionManager {
 
     // Pipe PTY output -> out channel. Tty:true gives a raw stream (no
     // multiplexing header) so chunks pass straight through.
-    ptyStream.on('data', (chunk: Buffer) => {
-      void this.redis.publish(outChannel, chunk.toString('utf8'));
+    ptyStream.setEncoding('utf8').on('data', (text: string) => {
+      void this.redis.publish(outChannel, text);
     });
     ptyStream.on('end', () => {
       // Revocation owns its exit reason; a late PTY end must not overwrite it.
@@ -757,8 +757,8 @@ export class TerminalSessionManager {
     });
     const stream = (await exec.start({ hijack: true, stdin: false, Tty: true })) as Duplex;
     let output = '';
-    stream.on('data', (chunk: Buffer) => {
-      output += chunk.toString('utf8');
+    stream.setEncoding('utf8').on('data', (text: string) => {
+      output += text;
     });
     await new Promise<void>((resolve, reject) => {
       stream.on('end', () => resolve());

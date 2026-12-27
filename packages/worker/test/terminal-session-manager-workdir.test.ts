@@ -1,4 +1,5 @@
 import { interactiveCheckouts } from '../src/repo/interactive-checkout.js';
+import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import {
@@ -83,7 +84,12 @@ function harness(probe: string | null, killExit: number | number[] = 0): Harness
             if (isAttach) attaches.push(stream);
             if (!isAttach) {
               setImmediate(() => {
-                if (isProbe && probe !== null) stream.write(`${probe}\r\n`);
+                if (isProbe && probe !== null) {
+                  const bytes = Buffer.from(probe);
+                  stream.write(bytes.subarray(0, -1));
+                  stream.write(bytes.subarray(-1));
+                  stream.write('\r\n');
+                }
                 stream.end();
               });
             }
@@ -184,6 +190,36 @@ function harness(probe: string | null, killExit: number | number[] = 0): Harness
 
 const killCalls = (execs: ExecCall[]) => execs.filter((e) => e.cmd[1] === 'kill-session');
 const probeCalls = (execs: ExecCall[]) => execs.filter((e) => e.cmd[1] === 'display-message');
+
+describe('terminal UTF-8 output', () => {
+  it('publishes split characters independently for each PTY, with no empty frames', async () => {
+    const h = harness(null);
+    await h.openRepo();
+    await h.openRepo();
+    const bytes = Buffer.from('🌍');
+    h.attaches[0]!.write(bytes.subarray(0, 2));
+    h.attaches[1]!.write('č');
+    h.attaches[0]!.write(bytes.subarray(2));
+    expect(h.published()).toEqual(['č', '🌍']);
+  });
+
+  it('flushes an incomplete character once before publishing the exit', async () => {
+    const h = harness(null);
+    await h.openRepo();
+    const stream = h.attaches[0]!;
+    const ended = once(stream, 'end');
+    const bytes = Buffer.from('🌍');
+    stream.write(bytes.subarray(0, 1));
+    stream.end(bytes.subarray(1, 3));
+    await ended;
+    expect(h.published()).toEqual(['\ufffd', JSON.stringify({ type: 'exit' })]);
+  });
+
+  it('preserves a split character in the tmux session path', async () => {
+    const h = harness('/repo/č');
+    expect(await h.openTask()).toMatchObject({ workdirMismatch: { sessionPath: '/repo/č' } });
+  });
+});
 
 describe('task shell start directory', () => {
   beforeEach(() => {
