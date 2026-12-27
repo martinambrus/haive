@@ -88,8 +88,8 @@ export async function fetchOrigin(
     }
   }
   argv.push('fetch');
-  // No fetch follows a configured refmap into a local branch (`originTrackingArgs`), and a
-  // polling fetch must not mistake a stale tracking ref for the branch it just fetched.
+  // This fetch never follows a configured refmap into a local branch (`originTrackingArgs`), and
+  // a polling fetch must not mistake a stale tracking ref for the branch it just fetched.
   if (landing)
     argv.push(
       '--no-write-fetch-head',
