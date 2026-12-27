@@ -80,6 +80,7 @@ if (!endpoint || !token) process.exit(0);
 
 // Forward the credential challenge, never an origin inferred by the container.
 let input = '';
+process.stdin.setEncoding('utf8');
 for await (const chunk of process.stdin) {
   input += chunk;
   if (input.length > 8192) process.exit(0);
