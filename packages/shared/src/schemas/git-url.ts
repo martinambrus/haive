@@ -186,17 +186,12 @@ export function redactGitUrl(url: string, forTransport = false): string {
   if (safe.includes('://')) {
     try {
       const start = safe.indexOf('://') + 3;
-      const rest = safe.slice(start);
-      const authority = rest.split(/[/?#]/, 1)[0]!;
-      let at = authority.lastIndexOf('@');
-      // Git diagnostics can contain an unescaped ? or # in a password. Recover the host
-      // only when the prefix cannot be a valid authority and a path follows the userinfo.
-      if (at < 0 && authority.includes(':') && !URL.canParse(safe)) {
-        const slash = rest.indexOf('/');
-        if (slash >= 0) at = rest.lastIndexOf('@', slash);
-      }
+      const end = safe.indexOf('/', start);
+      const authority = safe.slice(start, end < 0 ? undefined : end);
+      const at = authority.lastIndexOf('@');
       // file URLs cannot carry userinfo; retain the scheme-only malformed fallback.
       if (at >= 0 && /^file:/i.test(safe)) return 'file:';
+      // Remove userinfo before interpreting a ? or # inside malformed credentials.
       const parsed = new URL(at >= 0 ? safe.slice(0, start) + safe.slice(start + at + 1) : safe);
       parsed.username = '';
       parsed.password = '';
@@ -204,9 +199,10 @@ export function redactGitUrl(url: string, forTransport = false): string {
       parsed.hash = '';
       if (!parsed.hostname && !parsed.pathname.startsWith('/')) {
         // Opaque URLs have no authority for URL to separate from userinfo.
+        const start = safe.indexOf('://') + 3;
+        const at = safe.lastIndexOf('@');
+        if (at >= start) safe = safe.slice(0, start) + safe.slice(at + 1);
         safe = safe.split(/[?#]/)[0]!;
-        const lastAt = safe.lastIndexOf('@');
-        if (lastAt >= start) safe = safe.slice(0, start) + safe.slice(lastAt + 1);
       } else {
         safe = parsed.toString();
       }
@@ -215,16 +211,7 @@ export function redactGitUrl(url: string, forTransport = false): string {
       safe = safe.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:/)?.[0] ?? '(unparseable URL)';
     }
   } else {
-    const address = safe.split(/[?#]/, 1)[0]!;
-    // An ambiguous user:password prefix can look like an address after the cut.
-    if (
-      safe.includes('@') &&
-      !address.includes('@') &&
-      address.includes(':') &&
-      !parseScpLikeGitUrl(address)
-    )
-      return '(unparseable URL)';
-    safe = address.slice(address.lastIndexOf('@') + 1);
+    safe = safe.slice(safe.lastIndexOf('@') + 1).split(/[?#]/)[0]!;
   }
   return safe;
 }
