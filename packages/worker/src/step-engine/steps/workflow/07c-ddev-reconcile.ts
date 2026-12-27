@@ -255,6 +255,28 @@ function versionMatches(live: string, configured: string): boolean {
 const MIGRATION_EVENT = 'ddev.database.migration';
 const MIGRATION_SKIP = 'After checking the database, choose Skip to accept the database as it is.';
 
+// The form and older migration events predate the live probe or its recorded result.
+function baselineDatabase(baseline: DdevBaseline | null): string | null {
+  if (!baseline?.dbVersion) return null;
+  const type = baseline.dbType ? yamlScalar(baseline.dbType) : 'mariadb';
+  const series = /^(\d+\.\d+)(?:\.\d+)?$/.exec(yamlScalar(baseline.dbVersion))?.[1];
+  return series && (type === 'mysql' || type === 'mariadb') ? `${type}:${series}` : null;
+}
+
+function restoreAdvice(source: string | null, snapshot: string): string {
+  const database = source ?? '<type>:<series>';
+  const label = source
+    ? ''
+    : 'Read the original type and series from the snapshot filename (`<name>-<type>_<series>.<ext>`). ';
+  return (
+    'To restore the backup, use its original database version. ' +
+    label +
+    `Set \`database\` in \`.ddev/config.yaml\` back to \`${database}\`. ` +
+    `If the server was converted, run \`ddev utility migrate-database ${database}\`. ` +
+    `Then run \`ddev snapshot restore ${snapshot}\`.`
+  );
+}
+
 function migrationRefusal(reason: string): Error {
   return new Error(reason + ' ' + MIGRATION_SKIP);
 }
@@ -452,7 +474,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         description: [
           `The implementation changed the database to ${detected.migrateTarget}.`,
           `This runs "ddev utility migrate-database ${detected.migrateTarget}" on the imported database`,
-          'after backing it up as `haive-pre-migrate-<task>-<timestamp>`. Retry on the same runner reuses that snapshot. Restore it with `ddev snapshot restore <snapshot-name>`.',
+          'after backing it up as `haive-pre-migrate-<task>-<timestamp>`. Retry on the same runner can reuse that snapshot.',
+          restoreAdvice(baselineDatabase(detected.baseline), '<snapshot-name>'),
           'Uncheck to leave the database unchanged — DDEV stays as booted and the new database config is not applied.',
         ].join('\n'),
         fields: [
@@ -604,6 +627,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       }
 
       const prefix = `haive-pre-migrate-${ctx.taskId}-`;
+      const validBackup = (name: string) =>
+        name.startsWith(prefix) && /^\d{13}$/.test(name.slice(prefix.length));
       const backupMarker = `/tmp/haive-db-backup-${ctx.taskId}`;
       // The target server starts before import. Its version alone cannot prove completion.
       const probe = buildDdevVersionProbe(handle.projectDir);
@@ -634,11 +659,19 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           `Live database ${live.type}:${live.version}, ${expected}. Check the database before retrying.`,
         );
       }
-      const unverified = (snapshot: unknown) =>
-        migrationRefusal(
+      const unverified = (snapshot: unknown, source?: unknown) => {
+        const original =
+          typeof source === 'string' && /^(mysql|mariadb):\d+\.\d+$/.test(source)
+            ? source
+            : baselineDatabase(baseline);
+        const name =
+          typeof snapshot === 'string' && validBackup(snapshot) ? snapshot : '<snapshot-name>';
+        return migrationRefusal(
           `Live database ${live.type}:${live.version} matches the target ${drift.migrateTarget}, but the import was not verified. ` +
-            `Check the database against backup ${snapshot} before continuing.`,
+            `Check the database against backup ${name} before continuing. ` +
+            restoreAdvice(original, name),
         );
+      };
       // A replacement runner loses /tmp even when it restores a partial import.
       const { taskEvents } = schema;
       const latest = migrated
@@ -653,7 +686,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           })
         : undefined;
       const receipt = latest?.payload;
-      if (latest && receipt?.verified !== true) throw unverified(receipt?.snapshot);
+      if (latest && receipt?.verified !== true)
+        throw unverified(receipt?.snapshot, receipt?.source);
       // A retry can find a partially migrated database. Keep the original backup even
       // then, and accept only a name we could have written for this task as restore advice.
       const saved = await runnerExec(
@@ -662,11 +696,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         { timeoutMs: 15_000 },
       );
       let snapshotName = saved.output === '' ? null : saved.output.trim();
-      if (
-        saved.exitCode !== 0 ||
-        (snapshotName !== null &&
-          (!snapshotName.startsWith(prefix) || !/^\d{13}$/.test(snapshotName.slice(prefix.length))))
-      ) {
+      if (saved.exitCode !== 0 || (snapshotName !== null && !validBackup(snapshotName))) {
         ctx.logger.warn(
           { taskId: ctx.taskId, exitCode: saved.exitCode },
           'Could not read the DDEV backup marker',
@@ -744,12 +774,15 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           throw migrationRefusal(
             `Cannot count tables on ${live.type}:${live.version} before migrating to ${drift.migrateTarget}. Backup ${snapshotName} was kept.`,
           );
+        // Once the target is running, a retry can no longer probe the original series.
+        const source = `${live.type}:${live.version.replace(/\.\d+$/, '')}`;
+        const restore = restoreAdvice(source, snapshotName);
         // Invalidate an earlier success if another attempt reuses this runner's backup.
         const record = (verified: boolean) =>
           ctx.db.insert(schema.taskEvents).values({
             taskId: ctx.taskId,
             eventType: MIGRATION_EVENT,
-            payload: { snapshot: snapshotName, target: drift.migrateTarget, verified },
+            payload: { snapshot: snapshotName, source, target: drift.migrateTarget, verified },
           });
         await record(false);
         ctx.throwIfCancelled();
@@ -764,16 +797,13 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           );
         }
         if (mig.exitCode !== 0) {
-          const restore = `restore with: ddev snapshot restore ${snapshotName}`;
           const lead =
             `ddev migrate-database ${drift.migrateTarget} failed ` +
-            `(DB backed up as snapshot "${snapshotName}"`;
-          const head = `${lead}; ${restore})`;
-          const message = await ddevFailureMessage(handle, head, mig.output);
-          // The message opens with the head it was given: the output and the logs follow it.
+            `(DB backed up as snapshot "${snapshotName}")`;
+          const diagnosis = await ddevFailureMessage(handle, lead, mig.output);
           throw new AdvisedStepError(
-            message + '\n' + MIGRATION_SKIP,
-            `${lead})${message.slice(head.length)}`,
+            [diagnosis, restore, MIGRATION_SKIP].join('\n'),
+            diagnosis,
             restore,
           );
         }
@@ -789,7 +819,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         ) {
           throw migrationRefusal(
             `Could not verify the import. Live database ${after ? after.type + ':' + after.version : 'unknown'} has ${tables ?? 'unknown'} tables, ` +
-              `expected ${drift.migrateTarget} with at least ${before} tables. Check backup ${snapshotName} before continuing.`,
+              `expected ${drift.migrateTarget} with at least ${before} tables. Check backup ${snapshotName} before continuing. ${restore}`,
           );
         }
         await record(true);
