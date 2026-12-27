@@ -1293,7 +1293,7 @@ describe('12 merge choices on Retry', () => {
         expect(h.getState()).toMatchObject({ phase: 'done' });
         expect(h.getState()).not.toHaveProperty('recheckFeature');
         expect(await revOf(parent, 'develop')).toBe(before);
-        expect(await git(parent, ['show', 'main:remote.txt'])).toBe('remote\n');
+        expect(await gitCode(parent, ['show', 'main:remote.txt'])).not.toBe(0);
         expect(await git(parent, ['show', 'main:feature.txt'])).toBe(
           rerun ? 'rerun\n' : 'feature\n',
         );
@@ -1391,6 +1391,82 @@ describe('12 merge choices on Retry', () => {
       await rm(parent, { recursive: true, force: true });
     }
   });
+
+  it.each(['closed', 'untouched', 'edited', 'foreign'])(
+    'withdraws a push during a base sync without losing work (%s)',
+    async (shape) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, ctx, run, opts } = passes(parent);
+        await originAhead(parent, { 'base.txt': 'remote\n' }, 'remote');
+        await commitIn(wt, { 'base.txt': 'feature\n' }, 'feature');
+        const values = { action: 'merge_remove', squashMerge: false, pushBase: false };
+        expect((await run(det(wt), values)).resolved).toBe(true);
+        const landed = h.getState()!;
+        const tip = await revOf(parent);
+        const sync: MergeResolveState = {
+          ...landed,
+          phase: 'resolving',
+          merged: false,
+          featureBranch: 'origin/main',
+          mergeStage: 'base-sync',
+          pushAfterMerge: true,
+        };
+        if (shape === 'closed') {
+          await h.db.update().set({ mergeResolveState: sync }).where(null);
+        } else {
+          const dispatch = await resolveMergePhase(
+            h.db as never,
+            step,
+            mkCurrent(det(wt), { ...values, pushBase: true }, sync),
+            ctx,
+            mkParams(h.db, { providers: [{}], deps: { enqueueCliInvocation: async () => {} } }),
+          );
+          expect(dispatch).toMatchObject({ result: { status: 'waiting_cli' } });
+          opts.invocation = { id: 'inv1', endedAt: new Date(), exitCode: 0 };
+          if (shape === 'edited') {
+            await writeIn(parent, { 'base.txt': 'hand resolved\n' });
+            await git(parent, ['add', 'base.txt']);
+          }
+          if (shape === 'foreign') {
+            await git(parent, ['merge', '--abort']);
+            await git(parent, ['branch', 'foreign', 'origin/main']);
+            await git(parent, ['switch', 'foreign']);
+            await git(parent, ['commit', '--allow-empty', '-m', 'other merge']);
+            await git(parent, ['switch', 'main']);
+            expect(await gitCode(parent, ['merge', '--no-ff', 'foreign'])).toBe(1);
+          }
+        }
+        h.startRow();
+        const result = await run(det(wt), values);
+        expect(await revOf(parent)).toBe(tip);
+        if (shape === 'edited' || shape === 'foreign') {
+          expect(result).toMatchObject({
+            result: { status: 'failed', error: expect.stringMatching(/finish or abort/i) },
+          });
+          expect(await revOf(parent, 'MERGE_HEAD')).toBe(
+            await revOf(parent, shape === 'edited' ? 'origin/main' : 'foreign'),
+          );
+          if (shape === 'edited')
+            expect(await git(parent, ['show', ':base.txt'])).toBe('hand resolved\n');
+          expect(claimFake.claims.has(parent)).toBe(true);
+          return;
+        }
+        expect(result.resolved).toBe(true);
+        expect(await gitCode(parent, ['rev-parse', '--verify', 'MERGE_HEAD'])).not.toBe(0);
+        expect(h.getState()).toMatchObject({
+          phase: 'done',
+          merged: true,
+          pushed: false,
+          featureBranch: 'feature/x',
+          mergeStage: 'feature',
+        });
+        expect(claimFake.claims.has(parent)).toBe(false);
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('finishes an open cross-branch base sync before rechecking a rerun', async () => {
     const { parent, wt } = await setupWorktree();
@@ -6204,7 +6280,7 @@ describe('#280 fix3 base-sync exhaustion', () => {
       const result = await resolveMergePhase(
         h.db as never,
         step,
-        mkCurrent(det(wt), { action: 'merge_remove' }, state),
+        mkCurrent(det(wt), { action: 'merge_remove', pushBase: true }, state),
         mkCtx(parent, h.db),
         mkParams(h.db),
       );

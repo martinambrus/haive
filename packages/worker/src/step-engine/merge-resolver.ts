@@ -1818,6 +1818,83 @@ async function resolveMergePhaseInMove(
     }
   }
 
+  // Only step 12 starts a sync solely for a requested push. The feature already
+  // landed, and an upstream rerun still gets its normal coverage check after done.
+  if (
+    spec.squashable &&
+    state.mergeStage === 'base-sync' &&
+    state.mode !== 'integration' &&
+    !state.pushAfterMerge &&
+    state.pushRequested &&
+    (state.phase === 'pending' ||
+      state.phase === 'resolving' ||
+      state.phase === 'awaiting-guidance')
+  ) {
+    const sync = state;
+    if (sync.fixInvocationId) {
+      const inv = await db.query.cliInvocations.findFirst({
+        where: eq(schema.cliInvocations.id, sync.fixInvocationId),
+      });
+      if (!inv || runIsLive(inv))
+        return { resolved: false, result: { status: 'waiting_cli', row: current } };
+      if (inv.supersededAt != null) await assertOwnsStep(db, current.id);
+    }
+    const repositoryId =
+      sync.mode === 'same-branch' ? await taskRepositoryId(db, params.taskId) : null;
+    const mask = sync.fixBaseline ? await maskSourceOnce(db, params.taskId) : null;
+    const aborted = await section(sync.mergeDir, async (tx) => {
+      if (sync.mode === 'cross-branch') await ensureBaseWorktree(ctx, sync);
+      await onBaseBranch(ctx, sync);
+      if (!(await mergeStateHeld(sync.mergeDir))) return { ok: true as const };
+      if (repositoryId) {
+        await lockRepositoryTasksKey(tx, repositoryId);
+        const holding = await othersIn(tx, repositoryId);
+        if (holding) return { held: asideHalt({ outcome: 'held', holding }) };
+      }
+      // A tracking ref can move or a person can start another merge. An exact
+      // baseline also protects resolutions that were staged or edited by hand.
+      const saved = sync.fixBaseline;
+      const live = await peekOpenMerge(sync.mergeDir);
+      if (
+        live &&
+        saved &&
+        'tree' in saved &&
+        mask &&
+        saved.head === live.head &&
+        saved.mergeHead === live.mergeHead
+      ) {
+        const now = await captureFixBaseline(sync.mergeDir, mask);
+        if (
+          now &&
+          'tree' in now &&
+          now.tree === saved.tree &&
+          now.index === saved.index &&
+          now.head === saved.head &&
+          now.mergeHead === saved.mergeHead &&
+          now.resolving.length === saved.resolving.length &&
+          now.resolving.every((file, i) => file === saved.resolving[i])
+        )
+          return abortMerge(sync.mergeDir);
+      }
+      return {
+        held: `${checkoutName(ctx, sync.mergeDir)} may contain a different merge or edited resolutions. Save your changes, then finish or abort that merge and Retry. Nothing was discarded.`,
+      };
+    });
+    if ('held' in aborted)
+      return haltFailed(db, current, params, sync, aborted.held, 'base sync still open');
+    if (!aborted.ok) return haltUnaborted(db, current, params, sync, aborted);
+    if (sync.fixInvocationId) await consumeMergeRun(db, sync.fixInvocationId);
+    return reachDone(db, current, ctx, params, {
+      ...sync,
+      mergeStage: 'feature',
+      featureBranch: det.branchName ?? sync.featureBranch,
+      fixInvocationId: null,
+      fixBaseline: null,
+      pendingQuestion: null,
+      conflictRetries: 0,
+    });
+  }
+
   // Retry with AI keeps the original detection even if the root checkout has switched.
   // A detached checkout recorded as HEAD has no branch name to compare.
   const checkBase = state.baseBranch !== 'HEAD' && state.mode !== 'integration';
