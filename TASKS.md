@@ -1923,6 +1923,12 @@ status: IN REVIEW #1849 (items 1-4; TASKS_02) · TAKEN by TASKS_02 as T1019a (20
 
 18. (review 12 of T1019a, narrow, small harm) A step 13 merge that git landed but whose state save was lost (stop between the two) is `pending` with no pre-merge tip, because only squashable steps save it ahead of the merge (`merge-resolver.ts` ~:1897). If the root was switched, the root-branch halt releases the claim although the merge is landed and unpushed. A Retry on the base still merges as a no-op and pushes. Fix direction: record the pre-merge tip for any step with `pushAfterMerge`, or keep the claim on a `pending` halt where landing cannot be ruled out (without bringing back a held claim on a first open over a switched root).
 
+19. (review 14 of T1019a, minor, exotic, traced only) 00a and 13 now merge the recorded remote-tracking commit, but `mergeOpenFor` (`git-merge.ts` ~:133-136), `mergeCommitted` (~:68) and `abortOtherMerge` (~:468-479) still resolve `origin/<base>` by name, and git tries `refs/heads` first: a local branch literally named `origin/<base>` makes the resolver treat its own conflict as another merge (abort and reopen; a host checkout halts) and can spend an attempt. Fix direction: compare with the recorded `incomingSha`.
+
+20. (review 14 of T1019a, minor) Conflict markers in 00a and 13 now name the incoming commit id instead of `origin/<base>`, because the merge is of the recorded commit. Fix direction: set `GITHEAD_<sha>=origin/<base>` in the merge's environment so git labels the side by name.
+
+21. (review 14 of T1019a, minor, test gap) No test fails if the reopen-conflict save of `incomingSha` (`merge-resolver.ts` ~:2289-2290) is removed; the dispatch hook saves the same state later. It matters when dispatch returns `no_provider` or the worker stops between the section and the dispatch.
+
 ### T997 · FNF[tailwind-module-sources] · Tailwind does not scan registry modules' web parts either
 
 status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 (latent: no registry module ships classes of its own yet; resume when one with a web part is published or a channel build shows an unstyled module page) · filed: 2026-12-26T15:05Z by TASKS_02@ACTIVIT21 · found: T995 review (PR 1777) · kind: fix · priority: P4 · PRE-EXISTING
