@@ -571,7 +571,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           throw new Error(
             `Apply the DDEV project rename (${registeredName} → ${effectiveName}) and database migration ` +
               `(${baseline.dbType ? yamlScalar(baseline.dbType) : 'mariadb'}:${baseline.dbVersion ? yamlScalar(baseline.dbVersion) : '(default)'} → ${drift.migrateTarget}) separately. ` +
-              'Revert either the project name or the database version in .ddev/config.yaml in the task workspace and Retry.',
+              'In the DDEV config for this task workspace, revert either the project name or the database version and Retry.',
           );
         ctx.throwIfCancelled();
         // Never overwrite the recovery point left by an earlier rename.

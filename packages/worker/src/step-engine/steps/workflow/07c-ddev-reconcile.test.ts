@@ -1086,7 +1086,8 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     } as never);
     await expect(result).rejects.toThrow(/separately/);
     await expect(result).rejects.toThrow(/before.*local.*10\.4.*10\.11/);
-    await expect(result).rejects.toThrow(/\.ddev\/config\.yaml.*task workspace.*Retry/);
+    await expect(result).rejects.toThrow(/the DDEV config.*task workspace.*Retry/);
+    await expect(result).rejects.not.toThrow(/\.ddev\/config\.yaml/);
     expect(m.ddevSafeRename).not.toHaveBeenCalled();
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
   });
