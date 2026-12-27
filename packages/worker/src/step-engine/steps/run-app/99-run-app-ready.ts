@@ -9,7 +9,6 @@ import {
   type StepDefinition,
 } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
-import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import {
   deferRuntimeRefusal,
   RuntimeAdmissionDeferredError,
@@ -146,7 +145,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       // only — own-browser mode skips the desktop entirely. Best-effort: a
       // navigation failure must not block the gate from rendering.
       if (!directAccess && runtime.mode === 'ddev') {
-        await startBrowserDesktop(runtime.handle).catch(deferRuntimeRefusal);
+        await startBrowserDesktop(runtime.handle);
         await runnerExec(
           runtime.handle,
           `node /opt/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
@@ -155,7 +154,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           },
         );
       } else if (!directAccess && runtime.mode === 'app-runner') {
-        await startAppBrowserDesktop(runtime.handle).catch(deferRuntimeRefusal);
+        await startAppBrowserDesktop(runtime.handle);
         await appRunnerExec(
           runtime.handle,
           `node /opt/browser/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
@@ -163,7 +162,6 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         );
       }
     } catch (err) {
-      if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
       if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
         throw err;
       runtimeFailed = mode === 'none';
