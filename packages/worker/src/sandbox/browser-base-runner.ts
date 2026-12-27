@@ -64,8 +64,10 @@ async function bounded(action: (id: string) => Promise<void>, id: string, ms: nu
         timer = setTimeout(() => reject(new Error('cleanup deadline')), ms);
       }),
     ]);
+    return true;
   } catch {
     logger.warn({ id }, 'Replay teardown incomplete, sweep will retry removal');
+    return false;
   } finally {
     clearTimeout(timer);
   }
@@ -92,22 +94,25 @@ export async function withBaseRunner<T>(
 ) {
   const name = replayName(input.taskId, input.attempt);
   input.signal.throwIfAborted();
-  const pending = io.reserve(input.taskId, name, 'app');
-  const reservation = await untilAbort(input.signal, pending).catch((error) => {
-    void pending.then(
-      (late) => late?.release(),
-      () => {},
-    );
-    if (error instanceof ReplayCapacityReadError) throw new ReplayUnavailable(error.message);
-    throw error;
-  });
-  if (!reservation) throw new ReplayUnavailable('insufficient runtime capacity');
+  if (activeReplays.has(name)) throw new ReplayUnavailable('replay already active');
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, input.signal]);
+  const removed = Promise.withResolvers<string | undefined>();
+  activeReplays.set(name, { taskId: input.taskId, controller, removed: removed.promise });
+  let reservation: Awaited<ReturnType<typeof io.reserve>> = null;
   let id: string | undefined;
   try {
+    const pending = io.reserve(input.taskId, name, 'app');
+    reservation = await untilAbort(signal, pending).catch((error) => {
+      void pending.then(
+        (late) => late?.release(),
+        () => {},
+      );
+      if (error instanceof ReplayCapacityReadError) throw new ReplayUnavailable(error.message);
+      throw error;
+    });
+    if (!reservation) throw new ReplayUnavailable('insufficient runtime capacity');
     signal.throwIfAborted();
-    activeReplays.set(name, controller);
     // A lost create reply is recovered by the label sweep, never by name.
     id = await untilAbort(signal, io.create({ ...input, ...reservation, signal }));
     const handle = {
@@ -123,12 +128,14 @@ export async function withBaseRunner<T>(
     return await untilAbort(signal, use(handle));
   } finally {
     controller.abort();
+    let confirmed = false;
     if (id) {
       await bounded(io.close, id, teardownMs);
-      await bounded(io.remove, id, teardownMs);
+      confirmed = await bounded(io.remove, id, teardownMs);
     }
     activeReplays.delete(name);
-    reservation.release();
+    reservation?.release();
+    removed.resolve(confirmed ? id : undefined);
   }
 }
 

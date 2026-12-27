@@ -171,6 +171,8 @@ import {
 } from '../sandbox/task-auth-volume.js';
 import { killTaskDdevRunners } from '../sandbox/ddev-runner.js';
 import { pruneTaskAccessSnapshots } from '../sandbox/ddev-access-prune.js';
+import { REPLAY_MARKER } from '../sandbox/replay-identity.js';
+import { cancelTaskReplays } from '../sandbox/replay-sweep.js';
 import { killCliSandboxesForTask, listCliSandboxesForTask } from '../sandbox/sandbox-kill.js';
 import { supersedeTaskRuns } from '../sandbox/cli-sandbox-fence.js';
 import { killTaskAppRunners } from '../sandbox/app-runner.js';
@@ -1497,7 +1499,11 @@ async function cleanupTaskContainers(
 ): Promise<boolean> {
   if (reason === 'cancelled') {
     try {
-      const killed = await killSandboxContainersByTaskLabel(taskId);
+      const [replays, others] = await Promise.all([
+        cancelTaskReplays(taskId),
+        killSandboxContainersByTaskLabel(taskId),
+      ]);
+      const killed = replays + others;
       if (killed > 0) {
         await appendEvent(db, taskId, null, 'sandbox_containers.killed', { reason, count: killed });
       }
@@ -1783,7 +1789,7 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
       '--filter',
       `label=haive.task.id=${taskId}`,
       '--format',
-      `{{.ID}}\t{{.Label "${INSTALL_LABEL}"}}\t{{.Label "haive.ddev"}}\t{{.Label "${APP_RUNNER_LABEL}"}}\t{{.Label "${IDE_RUNNER_LABEL}"}}\t{{.Names}}`,
+      `{{.ID}}\t{{.Label "${INSTALL_LABEL}"}}\t{{.Label "haive.ddev"}}\t{{.Label "${APP_RUNNER_LABEL}"}}\t{{.Label "${IDE_RUNNER_LABEL}"}}\t{{.Names}}\t${REPLAY_MARKER}`,
     ]);
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
@@ -1810,8 +1816,8 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
   const ddevIds: string[] = [];
   const runtimeNames: string[] = [];
   for (const line of list.split('\n')) {
-    const [id, install, ddev, app, ide, name] = line.split('\t');
-    if (!id) continue;
+    const [id, install, ddev, app, ide, name, replay] = line.split('\t');
+    if (!id || replay) continue;
     // The task label is daemon-global. Runners need DB proof for a legacy container;
     // CLI sandboxes retain the default install's existing unlabeled compatibility rule.
     const owned =

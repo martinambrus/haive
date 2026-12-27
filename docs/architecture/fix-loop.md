@@ -158,6 +158,11 @@ runner. The export refuses links, submodules, missing objects and trees over 50,
 or 512 MiB of file data. The runner uses the task runner's image ID, recorded install and
 launch commands and internal port. Installs use the same default bridge as the task runner.
 The replay has no sandbox network, published ports, task database or checkout mount.
+Cancel aborts the task's replay even during startup. The owner releases admission after
+bounded teardown. Cancel and the CLI boot and shutdown sweeps exclude replays from
+generic removal. The replay sweep checks the install, task, attempt, expiry and name
+before removing an orphan by full ID with its anonymous volumes (`docker rm -f -v`).
+Cancel uses the same checks to recover a lost create reply.
 Untracked configuration such as `.env` is absent from the base tree, so apps that need
 it end inconclusive.
 

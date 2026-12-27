@@ -109,6 +109,13 @@ vi.mock('../src/sandbox/task-auth-volume.js', async (importOriginal) => ({
     return { removed: [], failed: [] };
   },
 }));
+vi.mock('../src/sandbox/replay-sweep.js', async (original) => ({
+  ...(await original<object>()),
+  cancelTaskReplays: async (taskId: string) => {
+    h.seen('cancelReplays:' + taskId);
+    return 1;
+  },
+}));
 vi.mock('../src/sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   killTaskDdevRunners: async (taskId: string) => {
@@ -302,6 +309,7 @@ it('runs merge, scratch, model and KB cleanup before rethrowing a refused discar
   await expect(processTaskJob(job)).rejects.toMatchObject({ name: 'ZodError' });
   expect(h.calls).toEqual(
     expect.arrayContaining([
+      'cancelReplays:task',
       'recordLeftOpenMerges',
       'releaseTaskMergeClaims',
       'discardPlanMerge',
