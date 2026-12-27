@@ -38,6 +38,11 @@ import {
   type SlotCommand,
   type SlotRun,
 } from './_node-deps.js';
+import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
+import {
+  deferRuntimeRefusal,
+  RuntimeAdmissionDeferredError,
+} from '../../../sandbox/runtime-wait.js';
 import { AppRelaunchError } from '../../../sandbox/app-relaunch-error.js';
 import { appRunnerExec } from '../../../sandbox/app-runner.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
@@ -783,10 +788,14 @@ function notProbed(url: string | null, reason: string): RuntimeSmoke {
   return { ran: false, passed: false, httpStatus: null, url, errorExcerpt: reason };
 }
 
+function rethrowRuntimeInterruption(err: unknown): void {
+  if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
+  if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError) throw err;
+}
+
 /** What a failed DDEV boot leaves this step as: its own error, which `fixLoopOnError` classifies by
- *  message. A Stop is no boot failure and stays the cancel the step runner knows by its class. */
+ *  message. Callers propagate cancellation and admission refusals before wrapping. */
 function ddevBootError(err: unknown): Error {
-  if (err instanceof TaskCancelledError) return err;
   const lead = 'DDEV environment could not start for runtime verification: ';
   if (err instanceof AdvisedStepError) {
     return new AdvisedStepError(`${lead}${err.message}`, `${lead}${err.diagnosis}`, err.advice);
@@ -806,9 +815,9 @@ export async function runRuntimeSmoke(
 ): Promise<RuntimeSmoke> {
   let rt: ServingRuntime;
   try {
-    rt = await ensureAppServing(ctx);
+    rt = await ensureAppServing(ctx, deferRuntimeRefusal);
   } catch (err) {
-    if (err instanceof TaskCancelledError) throw err;
+    rethrowRuntimeInterruption(err);
     if (err instanceof AppDidNotAnswerError || err instanceof AppRelaunchError) {
       ctx.logger.warn({ err }, 'runtime smoke failed during app relaunch');
       return {
@@ -847,6 +856,7 @@ export async function runRuntimeSmoke(
     );
     return { ...parsed, url: rt.url };
   } catch (err) {
+    rethrowRuntimeInterruption(err);
     ctx.logger.warn({ err }, 'runtime smoke could not run — recording as not probed');
     return notProbed(null, `Runtime smoke could not run: ${safeErrorMessage(err)}`);
   }
@@ -992,8 +1002,9 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
     let runtime: ServingRuntime | undefined;
     if (ddevMode) {
       try {
-        runtime = await ensureAppServing(ctx);
+        runtime = await ensureAppServing(ctx, deferRuntimeRefusal);
       } catch (err) {
+        rethrowRuntimeInterruption(err);
         throw ddevBootError(err);
       }
     }

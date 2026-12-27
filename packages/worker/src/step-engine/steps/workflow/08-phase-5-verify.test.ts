@@ -60,6 +60,9 @@ vi.mock('./_impl-changes.js', async (importOriginal) => ({
   collectChangedLineMap,
 }));
 
+import { ConfigUnavailableError } from '@haive/shared';
+import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
+import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import type { ChangedFileLines, ChangedLineMap } from './_impl-changes.js';
 import type { RunnerLife } from '../../../sandbox/ddev-runner.js';
 import { AdvisedStepError, TaskCancelledError } from '../../step-definition.js';
@@ -1101,6 +1104,27 @@ describe('phase5VerifyStep.apply', () => {
       );
       expect(route(err!.message)).toBe(routed);
     });
+
+    it('keeps an unreadable runner probe advisory outside DDEV', async () => {
+      ensureAppServing.mockRejectedValueOnce(new RunnerProbeError('app', new Error()));
+      const result = await runApply({ ddevMode: false }, {});
+      expect(result.runtimeSmoke).toMatchObject({ ran: false });
+    });
+
+    it('keeps a configuration error from curl on the unprobed path', async () => {
+      ddevExec.mockRejectedValueOnce(new ConfigUnavailableError('get'));
+      const result = await runApply({}, {});
+      expect(result.runtimeSmoke).toMatchObject({ ran: false });
+    });
+
+    it.each([new TaskCancelledError(), new RuntimeSlotAbortedError('task-1')])(
+      'cancels 08 during the smoke probe on %s',
+      async (cancel) => {
+        ddevExec.mockRejectedValueOnce(cancel);
+        await expect(runApply({}, {})).rejects.toBeInstanceOf(TaskCancelledError);
+        expect(recordLedgerEntry).not.toHaveBeenCalled();
+      },
+    );
 
     it('records a silent relaunch as a failed smoke in the result and ledger', async () => {
       ensureAppServing.mockRejectedValueOnce(await silentAppFailure());

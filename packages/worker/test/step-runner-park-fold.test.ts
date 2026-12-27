@@ -8,6 +8,7 @@ import { RedisUnavailableError } from '../src/redis.js';
 import * as taskMeta from '../src/step-engine/steps/workflow/_task-meta.js';
 import * as gitWorkspace from '../src/repo/git-workspace.js';
 import { runAppReadyStep } from '../src/step-engine/steps/run-app/99-run-app-ready.js';
+import { phase5VerifyStep } from '../src/step-engine/steps/workflow/08-phase-5-verify.js';
 import type { Database } from '@haive/database';
 import type { StepDefinition } from '../src/step-engine/step-definition.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
@@ -71,12 +72,14 @@ function makeMockDb(state: MockState): Database {
           where: () => {
             const chain = Promise.resolve(rows) as Promise<unknown[]> & Record<string, unknown>;
             chain.limit = async () => rows;
+            chain.for = async () => rows;
             chain.orderBy = () => ({ limit: async () => rows });
             return chain;
           },
         };
       },
     }),
+    insert: () => ({ values: async () => {} }),
     update: (table: unknown) => ({
       set: (v: Record<string, unknown>) => ({
         where: () => ({
@@ -103,6 +106,7 @@ function makeMockDb(state: MockState): Database {
         }),
       },
       cliInvocations: { findFirst: async () => undefined },
+      taskEvents: { findMany: async () => [] },
     },
   } as unknown as Database;
   return db;
@@ -276,6 +280,63 @@ describe('advanceStep park fold on resume', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    ['app smoke', false, false],
+    ['initial DDEV ensure', true, false],
+    ['DDEV smoke', true, true],
+  ] as const)(
+    'defers 08 with its accepted checks on refusal during %s',
+    async (_phase, ddevMode, secondEnsure) => {
+      vi.useFakeTimers();
+      const workspace = vi.spyOn(taskMeta, 'resolveDdevWorkspace').mockResolvedValue(null);
+      if (secondEnsure) workspace.mockResolvedValueOnce(null);
+      workspace.mockRejectedValueOnce(new CheckoutUnavailableError());
+      try {
+        const formValues = { runTest: false, runLint: false, runTypecheck: false };
+        const detectOutput = {
+          workspacePath: '/repos/u/r',
+          ddevMode,
+          test: null,
+          lint: null,
+          typecheck: null,
+        };
+        const state: MockState = {
+          taskStepRow: {
+            ...stepRow('running', false),
+            stepId: phase5VerifyStep.metadata.id,
+            formValues,
+            detectOutput,
+          },
+          updates: [],
+        };
+        const apply = vi.fn(phase5VerifyStep.apply);
+        const params = {
+          ...runParams(state),
+          stepDef: { ...phase5VerifyStep, apply } as StepDefinition,
+        };
+        await expect(advanceStep(params)).resolves.toMatchObject({
+          status: 'deferred',
+          delayMs: 15_000,
+        });
+        expect(state.taskStepRow).toMatchObject({
+          formValues,
+          detectOutput,
+          output: null,
+          endedAt: null,
+        });
+        await expect(advanceStep(params)).resolves.toMatchObject({ status: 'done' });
+        expect(apply).toHaveBeenCalledTimes(2);
+        expect(apply).toHaveBeenLastCalledWith(
+          expect.anything(),
+          expect.objectContaining({ formValues }),
+        );
+      } finally {
+        workspace.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('passes runtimeAdmitted false to apply when the advance took no runtime slot', async () => {
     const state: MockState = { taskStepRow: stepRow('waiting_cli', true), updates: [] };
