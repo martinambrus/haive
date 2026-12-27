@@ -1603,7 +1603,8 @@ with it.
   the token (`/haive/haive-custom.token`) — never an environment variable. A run naming custom tools
   fails (`custom-tools-unwired`) when their server could not be added to the CLI, a CLI with no MCP
   configuration included. For Grok, the failure names the required servers whose `mcp add` failed.
-  A failed optional add leaves the run free to continue and the worker logs the server name only.
+  A failed optional add lets the run continue. The worker warns the step and logs the server
+  names with the invocation id. The prompt was built before registration.
   If the helper cannot confirm registration, the run still fails with the general cause.
 
 - **Start gate** (api). `assertCustomToolsUsable` (`lib/custom-tools-start-check.ts`) runs in

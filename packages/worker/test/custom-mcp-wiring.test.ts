@@ -1,3 +1,5 @@
+import * as ownership from '../src/step-engine/step-ownership.js';
+import { log } from '../src/queues/cli-exec/_shared.js';
 import { randomBytes } from 'node:crypto';
 import { codexInventoryServers } from './support/codex-mcp-inventory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -550,10 +552,23 @@ describe.each<Provider>(['grok', 'gemini'])(
 describe('a cli-merge CLI whose mcp add failed for a server', () => {
   const db = () => dbFor(pinned([repoStatus, houseRules]));
 
-  it('T994.31 keeps custom tools when only an optional Grok add fails', async () => {
+  it('T994.31 T994.36 keeps custom tools and warns the step when an optional Grok add fails', async () => {
+    const warning = vi.spyOn(ownership, 'appendInvocationStepWarning').mockResolvedValue();
+    const logged = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+    const database = db();
     writers.landed = false;
     writers.failed = ['filesystem'];
-    const { files } = await extra('grok', db(), run());
+    const { files } = await extra('grok', database, run());
+    expect(warning).toHaveBeenCalledWith(
+      database,
+      'inv-1',
+      'ts-1',
+      expect.stringMatching(/Grok.*filesystem/),
+    );
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({ invocationId: 'inv-1', failedNames: ['filesystem'] }),
+      expect.any(String),
+    );
     expect(fileAt(files, CUSTOM_MCP_TOKEN_PATH)).toBeDefined();
   });
 
