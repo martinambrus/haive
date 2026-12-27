@@ -296,6 +296,15 @@ describe('no-change cleanup with real Git', () => {
         tasks: { findFirst: async () => ({ status: 'cancelled', runListSnapshot: [ID] }) },
       },
     } as unknown as typeof db;
+    Object.assign(cancelledDb, { insert: () => ({ values: async () => {} }) });
+    vi.spyOn(cancelledDb.query.taskEvents, 'findFirst').mockResolvedValueOnce({
+      id: 'owed',
+      payload: { snapshot: 'saved' },
+    } as never);
+    await expect(discardNoChangeCleanupDirectories(cancelledDb, ctx.taskId)).rejects.toThrow(
+      /database restore is owed/,
+    );
+    expect(existsSync(staged)).toBe(true);
     await discardNoChangeCleanupDirectories(cancelledDb, ctx.taskId);
     await discardNoChangeCleanupDirectories(cancelledDb, ctx.taskId);
     expect(existsSync(staged)).toBe(false);

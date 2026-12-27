@@ -1,3 +1,4 @@
+import { assertWorktreeRestored } from '../repo/worktree-restore.js';
 import type { BigIntStats } from 'node:fs';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -61,6 +62,8 @@ export async function discardNoChangeCleanupDirectories(
     });
     if (current && !sameIdentity(current, saved))
       return refuse('the cleanup recovery directory changed');
+    if (current)
+      await assertWorktreeRestored(db, taskId, { anchor: split.anchor, rel: stageRel(saved) });
     await removeNoFollow(split.anchor, stageRel(saved), {
       recursive: true,
       repairPermissions: true,
