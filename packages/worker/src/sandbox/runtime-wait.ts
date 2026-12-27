@@ -1,4 +1,5 @@
 import { ConfigUnavailableError } from '@haive/shared';
+import { REDIS_UNAVAILABLE_CODE } from '@haive/shared/constants';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import { RuntimeListingError, type acquireRuntimeSlot } from './runtime-admission.js';
 import { RuntimeSizingError } from './runtime-caps.js';
@@ -23,5 +24,10 @@ export function appBootWaitReason(err: unknown): string | undefined {
   if (err instanceof ConfigUnavailableError) return 'The configuration store is unavailable.';
   if (err instanceof RuntimeListingError) return 'Docker could not list running containers.';
   if (err instanceof RuntimeSizingError) return 'Runtime limits could not be determined.';
+  // The reservation gate's Redis outage (RedisUnavailableError). Matched by its
+  // code, not its class, so the many test mocks of redis.js need not export it.
+  if (err instanceof Error && (err as { code?: unknown }).code === REDIS_UNAVAILABLE_CODE) {
+    return 'Worker Redis is unavailable.';
+  }
   return undefined;
 }

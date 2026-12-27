@@ -3,6 +3,7 @@ import { ConfigUnavailableError } from '@haive/shared';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import { RuntimeListingError } from '../src/sandbox/runtime-admission.js';
 import { RuntimeSizingError } from '../src/sandbox/runtime-caps.js';
+import { RedisUnavailableError } from '../src/redis.js';
 import type { Database } from '@haive/database';
 import type { StepDefinition } from '../src/step-engine/step-definition.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
@@ -202,6 +203,7 @@ describe('advanceStep park fold on resume', () => {
     [new RuntimeSizingError('sizing failed'), /limits/i],
     [new RuntimeListingError('listing failed'), /Docker/i],
     [new ConfigUnavailableError('get'), /configuration/i],
+    [new RedisUnavailableError(new Error('connection lost')), /Redis/i],
   ] as const)(
     'retries 01a with the accepted answer and the cause of the wait: %s',
     async (error, cause) => {
