@@ -7,7 +7,7 @@ import {
   pendingDatabaseRestore,
 } from '@haive/shared/database-restore';
 import { readdirNoFollow } from '@haive/shared/fs-safe';
-import { omittedRestoreOptions, restoreOptions } from '../sandbox/ddev-restore-guidance.js';
+import { restoreOptions } from '../sandbox/ddev-restore-guidance.js';
 import { otherTasksAtPath } from './worktree-claims.js';
 
 export class WorktreeRefusalWriteError extends Error {}
@@ -127,10 +127,7 @@ async function assertTaskRestored(
     }
   }
   const status = options.status ?? 'running';
-  const guidance =
-    pending.detachedVolume && !discardOnly(status)
-      ? omittedRestoreOptions(taskId, snapshot, pending.detachedVolume)
-      : restoreOptions(taskId, pending, status);
+  const guidance = restoreOptions(taskId, pending, status);
   const refusal = new WorktreeRestoreOwed(
     taskId,
     pending.eventId,

@@ -63,6 +63,7 @@ vi.mock('../src/routes/tasks/_call-log.js', async (importOriginal) => ({
 import { Hono } from 'hono';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
+import { STOPPED_RUNNER_RESTORE_MESSAGE } from '@haive/shared/database-restore';
 import { createFakeDb, type FakeDbHandle } from '@haive/database/testing';
 import { taskRoutes } from '../src/routes/tasks/index.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
@@ -325,7 +326,7 @@ it('GET /tasks/:id shows the refusal for the pending obligation until it settles
       obligationId: 'original',
       refusal: {
         reason: 'runner_stopped',
-        message: 'The runner is stopped. Resume DDEV and retry recovery.',
+        message: STOPPED_RUNNER_RESTORE_MESSAGE,
       },
     },
   });

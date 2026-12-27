@@ -190,7 +190,7 @@ it('keeps the failed owner’s detached-volume backup at PR finalization', async
   // The owner's own refusal carries the detached-volume guidance.
   await expect(
     assertWorktreeRestored(fake.db as never, owner, null, { status: 'failed' }),
-  ).rejects.toThrow('Docker volume old-db');
+  ).rejects.toThrow(/Docker volume old-db.*Rebuild DDEV.*Discard rename restore/);
 });
 
 it.each(['different repository', 'deleted repository'])(

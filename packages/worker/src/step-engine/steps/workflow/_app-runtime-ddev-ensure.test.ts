@@ -17,6 +17,22 @@ const { ensureDdevStarted, ddevPrimaryUrl, passThrough } = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('node:timers/promises', async (original) => ({
+  ...(await original<typeof import('node:timers/promises')>()),
+  setTimeout: (ms: number, _: undefined, { signal }: { signal: AbortSignal }) =>
+    new Promise<void>((resolve, reject) => {
+      signal.throwIfAborted();
+      const timer = setTimeout(resolve, ms);
+      signal.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          reject(signal.reason);
+        },
+        { once: true },
+      );
+    }),
+}));
 vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/ddev-runner.js')>()),
   ensureDdevStarted,
@@ -28,6 +44,7 @@ vi.mock('../../../sandbox/ddev-build-guard.js', passThrough('checkDdevBuildInput
 vi.mock('../../../sandbox/ddev-nginx-include-guard.js', passThrough('checkDdevNginxIncludes'));
 vi.mock('../../../sandbox/ddev-entrypoint-guard.js', passThrough('checkDdevWebEntrypoints'));
 
+import { DdevRestoreRefused } from '../../../sandbox/ddev-runner.js';
 import {
   deferRuntimeRefusal,
   RuntimeAdmissionDeferredError,
@@ -43,7 +60,13 @@ import { checkDdevBuildInputs } from '../../../sandbox/ddev-build-guard.js';
 import { checkDdevNginxIncludes } from '../../../sandbox/ddev-nginx-include-guard.js';
 import { checkDdevWebEntrypoints } from '../../../sandbox/ddev-entrypoint-guard.js';
 import { AdvisedStepError, TaskCancelledError } from '../../step-definition.js';
-import { ensureAppServing, ensureDdevWithProgress, withDdevProgress } from './_app-runtime.js';
+import {
+  DDEV_LOCK_PROBE_RETRIES,
+  DDEV_LOCK_RETRY_DELAY_MS,
+  ensureAppServing,
+  ensureDdevWithProgress,
+  withDdevProgress,
+} from './_app-runtime.js';
 
 const SUBPATH = 'haive-test-user/haive-test-repo';
 const HANDLE = { container: 'haive-ddev-ensured', projectDir: `/repos/${SUBPATH}` };
@@ -71,6 +94,130 @@ describe('ensureDdevWithProgress', () => {
     );
 
     expect(err, 'the slot wait abort escaped as itself').toBeInstanceOf(TaskCancelledError);
+  });
+
+  it.each(['ready', 'stopped'])(
+    'retries a busy restore during a step until %s',
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        const controller = new AbortController();
+        const attempted = Promise.withResolvers<void>();
+        const emitProgress = vi.fn(async (_line: string) => {});
+        const busy = Object.assign(new DdevRestoreRefused('busy', 'Restore running'), {
+          retryable: true,
+        });
+        ensureDdevStarted
+          .mockImplementationOnce(async () => {
+            attempted.resolve();
+            throw busy;
+          })
+          .mockImplementationOnce(async () => {
+            expect(emitProgress).toHaveBeenLastCalledWith(
+              expect.stringMatching(/^Ensuring the DDEV environment is up… /),
+            );
+            return HANDLE;
+          });
+        const result = ensureDdevWithProgress(
+          { taskId: 'task-1', db: {} as Database, signal: controller.signal, emitProgress },
+          SUBPATH,
+        ).catch((error: unknown) => error);
+        await attempted.promise;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(ensureDdevStarted).toHaveBeenCalledOnce();
+        expect(emitProgress).toHaveBeenLastCalledWith(
+          expect.stringContaining('Waiting for the previous DDEV operation to finish…'),
+        );
+        if (outcome === 'stopped') controller.abort();
+        await vi.advanceTimersByTimeAsync(5000);
+        if (outcome === 'stopped') {
+          expect(await result).toBeInstanceOf(TaskCancelledError);
+          expect(ensureDdevStarted).toHaveBeenCalledOnce();
+        } else {
+          expect(await result).toBe(HANDLE);
+          expect(ensureDdevStarted).toHaveBeenCalledTimes(2);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(['ready', 'stopped', 'persistent'])(
+    'retries an unknown lock probe at most three times during a step (%s)',
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        const controller = new AbortController();
+        const attempted = Promise.withResolvers<void>();
+        const refusal = new DdevRestoreRefused('probe-unknown', 'Cannot verify lock');
+        ensureDdevStarted.mockImplementation(async () => {
+          attempted.resolve();
+          if (outcome === 'ready' && ensureDdevStarted.mock.calls.length === 4) return HANDLE;
+          throw refusal;
+        });
+        const result = ensureDdevWithProgress(
+          { taskId: 'task-1', db: {} as Database, signal: controller.signal },
+          SUBPATH,
+        ).catch((error: unknown) => error);
+        await attempted.promise;
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(ensureDdevStarted).toHaveBeenCalledOnce();
+        if (outcome === 'stopped') controller.abort();
+        await vi.advanceTimersByTimeAsync(15001);
+        if (outcome === 'stopped') {
+          expect(await result).toBeInstanceOf(TaskCancelledError);
+          expect(ensureDdevStarted).toHaveBeenCalledOnce();
+        } else {
+          expect(ensureDdevStarted).toHaveBeenCalledTimes(4);
+          expect(await result).toBe(outcome === 'ready' ? HANDLE : refusal);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('takes small retry limits, and pins the production ones', async () => {
+    vi.useFakeTimers();
+    try {
+      const run = async (refusal: DdevRestoreRefused, opts: Record<string, number>) => {
+        ensureDdevStarted.mockReset();
+        const attempted = Promise.withResolvers<void>();
+        ensureDdevStarted.mockImplementation(async () => {
+          attempted.resolve();
+          throw refusal;
+        });
+        const result = ensureDdevWithProgress(
+          { taskId: 'task-1', db: {} as Database, signal: new AbortController().signal },
+          SUBPATH,
+          opts,
+        ).catch((error: unknown) => error);
+        await attempted.promise;
+        for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(10);
+        expect(await result).toBe(refusal);
+        return ensureDdevStarted.mock.calls.length;
+      };
+      const unknown = new DdevRestoreRefused('probe-unknown', 'Cannot verify lock');
+      expect(await run(unknown, { probeRetries: 1, retryDelayMs: 10 })).toBe(2);
+      const busy = new DdevRestoreRefused('busy', 'Restore running');
+      const calls = await run(busy, { fenceWaitMs: 25, retryDelayMs: 10 });
+      expect(calls).toBeGreaterThan(1);
+      expect(calls).toBeLessThan(6);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(DDEV_LOCK_PROBE_RETRIES).toBe(3);
+    expect(DDEV_LOCK_RETRY_DELAY_MS).toBe(5000);
+  });
+
+  it('does not retry an unknown lock probe without a step signal', async () => {
+    const refusal = new DdevRestoreRefused('probe-unknown', 'Cannot verify lock');
+    ensureDdevStarted.mockRejectedValueOnce(refusal);
+    await expect(
+      ensureDdevWithProgress({ taskId: 'task-1', db: {} as Database }, SUBPATH),
+    ).rejects.toBe(refusal);
+    expect(ensureDdevStarted).toHaveBeenCalledOnce();
   });
 
   it('passes any other error through unchanged', async () => {

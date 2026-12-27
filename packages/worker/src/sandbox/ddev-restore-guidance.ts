@@ -42,11 +42,21 @@ function recoveryActions(
 ) {
   const snapshot =
     typeof restore === 'string' ? restore : restore?.probeOnly ? null : restore?.snapshot;
-  if (isRenameBackup(taskId, snapshot ?? null))
+  if (isRenameBackup(taskId, snapshot ?? null)) {
+    // The volume identifies the original database. The replacement may already have tables.
+    const volume = typeof restore === 'object' && restore.detachedVolume;
     return (
+      (volume
+        ? `The pre-rename database is on Docker volume ${volume}. If the database is disabled, enable it first. `
+        : '') +
       retry +
-      'If tables exist, back up later changes and confirm Rebuild DDEV to replace them. Or confirm Discard rename restore to accept the current database, even if it is empty or incomplete.'
+      'If tables exist, back up later changes and confirm Rebuild DDEV to replace them. ' +
+      (volume
+        ? `Rebuild DDEV restores from the saved pre-rename dump and removes volume ${volume} if this runner still mounts it. `
+        : '') +
+      'Or confirm Discard rename restore to accept the current database, even if it is empty or incomplete.'
     );
+  }
   const rebuild =
     'Rebuild DDEV in the task action menu to restore the saved database and discard later changes, or import a database.';
   if (!restore || typeof restore === 'string' || !canKeepLive(taskId, restore))

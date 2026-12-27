@@ -10,7 +10,7 @@ export const RESTORE_EVENT = 'ddev.database.restore';
 // Decisions are history only. A refusal must never supersede a restore receipt.
 export const RESTORE_RESOLUTION_EVENT = 'ddev.database.restore_resolution';
 export const STOPPED_RUNNER_RESTORE_MESSAGE =
-  'The runner is stopped. Resume DDEV and retry recovery.';
+  'The runner is stopped. To start it, reload the task page and open an access panel (choose “Show URLs” or “Show connection” if it is collapsed), or choose “Try again” if the panel shows an error. You can also choose “Retry” on a failed step that starts DDEV. Then retry recovery if still needed.';
 
 type RefusalReason = NonNullable<RuntimeEnsureResult['restoreRefusal']>['reason'];
 const refusalMessages: Record<RefusalReason, string> = {

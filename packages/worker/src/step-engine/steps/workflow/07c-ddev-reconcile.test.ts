@@ -824,6 +824,21 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     if (pending.probeOnly) await expect(retry).rejects.not.toThrow('guess');
   });
 
+  it('names the detached volume when the config omits a pending rename database', async () => {
+    await writeConfig('10.4');
+    m.pendingDatabaseRestore.mockResolvedValueOnce({
+      snapshot: 'haive-pre-rename-task-1-saved',
+      detachedVolume: 'old-db',
+      started: false,
+      probeOnly: false,
+    });
+    m.explicitlyOmitsDatabase.mockResolvedValueOnce(true);
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(
+      /Docker volume old-db.*Enable the database.*Discard rename restore/,
+    );
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
   it('allows a restart with a retained obligation when the merged config omits the database', async () => {
     await writeConfig('10.4');
     m.ddevRegisteredProjectName.mockResolvedValueOnce('app');

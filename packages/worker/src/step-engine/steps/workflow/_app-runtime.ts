@@ -1,5 +1,6 @@
 import { createCredentialLineRedactor, redactCredentialText } from '@haive/shared/credential-scan';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isPathContainmentError, readTextNoFollow } from '@haive/shared/fs-safe';
 import { splitRepoSubpath, workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { eq } from 'drizzle-orm';
@@ -16,6 +17,7 @@ import { resolveDdevWorkspace, loadAppBootOutput } from './_task-meta.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 import { ddevUrlFromConfigText, parseDdevConfig } from '../_ddev-config.js';
 import {
+  DdevRestoreRefused,
   ensureDdevStarted,
   ensureDdevXdebug,
   ensureDdevDbForward,
@@ -42,7 +44,7 @@ import { checkDdevBuildInputs, ddevGuardFailure } from '../../../sandbox/ddev-bu
 import { checkDdevNginxIncludes } from '../../../sandbox/ddev-nginx-include-guard.js';
 import { checkDdevWebEntrypoints } from '../../../sandbox/ddev-entrypoint-guard.js';
 import { checkDdevConfigYaml } from '../../../sandbox/ddev-config-yaml-guard.js';
-import type { RemovalGuard } from '../../../sandbox/runner-activity.js';
+import { RUNNER_FENCE_WAIT_MS, type RemovalGuard } from '../../../sandbox/runner-activity.js';
 import { TaskCancelledError } from '../../step-definition.js';
 
 // The single "is the app actually serving, and at what URL" primitive. Browser
@@ -454,10 +456,21 @@ export async function withDdevProgress<T>(
  *  ~2-minute cold boot never looks frozen. Shared by 01c-ddev-env, 07c-ddev-
  *  reconcile, and ensureAppServing. Throws whatever ensureDdevStarted throws, except that a Stop
  *  leaves as a TaskCancelledError, whether it lands during the runtime slot wait or the boot. */
+/** How many times a step retries an unreadable DDEV lifecycle lock before failing closed. */
+export const DDEV_LOCK_PROBE_RETRIES = 3;
+/** The pause between a step's retries of a busy or unreadable DDEV lifecycle lock. */
+export const DDEV_LOCK_RETRY_DELAY_MS = 5000;
+
 export async function ensureDdevWithProgress(
   ctx: Pick<AppRuntimeCtx, 'taskId' | 'emitProgress' | 'db' | 'signal' | 'throwIfCancelled'>,
   repoSubpath: string,
-  opts: { removalGuard?: RemovalGuard } = {},
+  opts: {
+    removalGuard?: RemovalGuard;
+    /** Overrides for tests; production uses the named constants. */
+    fenceWaitMs?: number;
+    probeRetries?: number;
+    retryDelayMs?: number;
+  } = {},
 ): Promise<DdevRunnerHandle> {
   // Pre-flight, and FIRST of them: the files DDEV parses at start have to be YAML at all.
   // A syntax error there fails `ddev start` before a container exists, and every check
@@ -500,23 +513,53 @@ export async function ensureDdevWithProgress(
   const entrypointBreakage = await checkDdevWebEntrypoints(workspace);
   if (entrypointBreakage) throw ddevGuardFailure(entrypointBreakage);
 
+  const bootPhase = 'Ensuring the DDEV environment is up…';
   const handle = await withDdevProgress(
     ctx,
-    'Ensuring the DDEV environment is up…',
-    (onLine, onPhase) =>
-      ensureDdevStarted(ctx.taskId, repoSubpath, {
-        onProgress: onLine,
-        onPhase,
-        signal: ctx.signal,
-        removalGuard: opts.removalGuard,
-        onReady: async (ready) => {
+    bootPhase,
+    async (onLine, onPhase) => {
+      const ensure = () =>
+        ensureDdevStarted(ctx.taskId, repoSubpath, {
+          onProgress: onLine,
+          onPhase,
+          signal: ctx.signal,
+          removalGuard: opts.removalGuard,
+          onReady: async (ready) => {
+            ctx.throwIfCancelled?.();
+            await maybeWireDdevXdebug(ctx, ready, repoSubpath);
+            ctx.throwIfCancelled?.();
+            await maybeExposeDdevDbPort(ctx, ready, repoSubpath);
+            ctx.throwIfCancelled?.();
+          },
+        });
+      // Queue callers have their own retry paths. A step waits outside the boot
+      // turn so each retry probes afresh and Stop can interrupt the wait.
+      const deadline = Date.now() + (opts.fenceWaitMs ?? RUNNER_FENCE_WAIT_MS);
+      let probeRetriesLeft = opts.probeRetries ?? DDEV_LOCK_PROBE_RETRIES;
+      for (;;) {
+        try {
+          return await ensure();
+        } catch (error) {
+          if (!ctx.signal || !(error instanceof DdevRestoreRefused) || Date.now() >= deadline)
+            throw error;
+          if (error.reason === 'probe-unknown' && probeRetriesLeft > 0) {
+            probeRetriesLeft--;
+            onPhase('Waiting to check the DDEV lifecycle lock again…');
+          } else if (error.reason === 'busy') {
+            onPhase('Waiting for the previous DDEV operation to finish…');
+          } else {
+            throw error;
+          }
+          await delay(opts.retryDelayMs ?? DDEV_LOCK_RETRY_DELAY_MS, undefined, {
+            signal: ctx.signal,
+          }).catch(() => {
+            throw new TaskCancelledError();
+          });
           ctx.throwIfCancelled?.();
-          await maybeWireDdevXdebug(ctx, ready, repoSubpath);
-          ctx.throwIfCancelled?.();
-          await maybeExposeDdevDbPort(ctx, ready, repoSubpath);
-          ctx.throwIfCancelled?.();
-        },
-      }),
+          onPhase(bootPhase);
+        }
+      }
+    },
     { initialLine: 'starting containers…' },
   ).catch((err: unknown) => {
     // The step runner tells a Stop from a failure only by `instanceof TaskCancelledError`.

@@ -37,8 +37,14 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('../repo/database-restore.js', () => ({
   durabilityKey: async (_db: unknown, id: string) => h.key ?? id,
-  startDatabaseRestore: async (_db: unknown, _task: string, snapshot: string) => {
+  startDatabaseRestore: async (
+    _db: unknown,
+    _task: string,
+    snapshot: string,
+    probeOnly: boolean,
+  ) => {
     h.owed = snapshot;
+    h.probeOnly = probeOnly;
     h.started = true;
   },
   recordDatabaseProbeMiss: async (_db: unknown, taskId: string, snapshot: string) => {
@@ -145,6 +151,7 @@ import { RunnerProbeError } from './runner-probe.js';
 import { DdevBootAbortedError } from './ddev-boot-cancellation.js';
 import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
 import {
+  DdevRestoreRefused,
   DdevSnapshotRestoreError,
   ddevExec,
   ddevAccessUrls,
@@ -609,6 +616,36 @@ it.each([false, true])(
   },
 );
 
+it.each([75, 1])(
+  'rechecks the lock after counting an omitted rename database (exit %i)',
+  async (code) => {
+    h.owed = renameDump;
+    counting(null);
+    const docker = h.exec.getMockImplementation()!;
+    let removing = false;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('configyaml')) {
+        removing = true;
+        h.spawn.mockClear();
+        return { stdout: omitted, stderr: '' };
+      }
+      if (args.includes('flock') && removing && h.spawn.mock.calls.length === 2)
+        throw Object.assign(new Error('lock probe'), { code });
+      if (args.at(-2)?.includes('/var/lib/docker')) return { stdout: 'original', stderr: '' };
+      return docker(bin, args);
+    });
+    const result = ensureDdevStarted(task, subpath);
+    if (code === 75)
+      await expect(result).rejects.toMatchObject({ reason: 'busy', retryable: true });
+    else await expect(result).rejects.toThrow(/lifecycle operation/);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(verbs()).not.toContain('rm');
+    expect(h.detachedVolume).toBeUndefined();
+    expect(h.owed).toBe(renameDump);
+    expect(h.settle).not.toHaveBeenCalled();
+  },
+);
+
 it.each(['access', 'mounts'])(
   'replaces an omitted-DB runner on a %s change but retains the rename volume and dump',
   async (change) => {
@@ -822,6 +859,79 @@ it('cancels an active table count before trying another engine or restoring', as
 });
 
 // A replacement cut off between `ddev start` and its restore leaves a serving, empty database.
+it.each([
+  ['before counting', true, '4', 75],
+  ['during counting', true, null, 75],
+  ['before the started receipt', false, '4', 75],
+  ['at dispatch', true, '0', 75],
+  ['at speculative dispatch', true, '0', 75],
+  ['on a failed lock probe', true, '4', 1],
+] as const)(
+  'refuses reuse %s while a restore may be active',
+  async (when, started, tables, code) => {
+    h.direct = false;
+    h.owed = 'saved';
+    h.started = started;
+    counting(tables);
+    const onReady = vi.fn();
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (
+        args.includes('flock') &&
+        !when.endsWith('dispatch') &&
+        (when !== 'during counting' || h.spawn.mock.calls.length)
+      )
+        throw Object.assign(new Error('lock probe'), { code });
+      return docker(bin, args);
+    });
+    h.probeOnly = when === 'at speculative dispatch';
+    if (when.endsWith('dispatch')) h.locked.mockReturnValueOnce('busy');
+
+    const result = ensureDdevStarted(task, subpath, { onReady });
+    await expect(result).rejects.toBeInstanceOf(DdevRestoreRefused);
+    await expect(result).rejects.toMatchObject({
+      reason: code === 75 ? 'busy' : 'probe-unknown',
+      retryable: true,
+    });
+    expect(onReady).not.toHaveBeenCalled();
+    expect(h.owed).toBe('saved');
+    expect(h.started).toBe(started);
+    expect(h.settle).not.toHaveBeenCalled();
+    expect(ran('ddev snapshot restore')).toBe(false);
+    expect(verbs()).not.toContain('rm');
+  },
+);
+
+it.each([
+  [75, 'busy'],
+  [1, 'probe-unknown'],
+] as const)(
+  'refuses reuse after losing the restore client (probe exit %i)',
+  async (code, reason) => {
+    h.direct = false;
+    h.owed = 'saved';
+    counting('0');
+    const onReady = vi.fn();
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('ddev snapshot restore saved'))
+        throw Object.assign(new Error('client lost'), { code: 1 });
+      if (args.includes('flock') && ran('ddev snapshot restore saved'))
+        throw Object.assign(new Error('lock probe'), { code });
+      return docker(bin, args);
+    });
+
+    await expect(ensureDdevStarted(task, subpath, { onReady })).rejects.toMatchObject({
+      reason,
+      retryable: true,
+    });
+    expect(ran('ddev snapshot restore saved')).toBe(true);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(h.owed).toBe('saved');
+    expect(h.settle).not.toHaveBeenCalled();
+  },
+);
+
 it.each([
   ['restores', '0', true],
   ['leaves', '12', false],
@@ -1505,13 +1615,14 @@ it('keeps outdated mounts when only the access check sees partial tables', async
   expect(verbs()).not.toContain('rm');
 });
 
-it.each(['settled', 'populated', 'unknown'])(
+it.each(['settled', 'populated', 'unknown', 'replaced'])(
   'rechecks the obligation and table count under the restore lock (%s)',
   async (change) => {
     h.owed = renameDump;
     counting('0');
     h.locked.mockImplementationOnce(() => {
       if (change === 'settled') h.owed = undefined;
+      else if (change === 'replaced') h.owed = 'another-snapshot';
       else counting(change === 'populated' ? '4' : null);
     });
     const result = restoreEmptyDdevDatabase(
@@ -1519,6 +1630,8 @@ it.each(['settled', 'populated', 'unknown'])(
       task,
     );
     if (change === 'settled') await result;
+    else if (change === 'replaced')
+      await expect(result).rejects.toThrow(/changed to another-snapshot/);
     else await expect(result).rejects.toThrow(/tables/);
     expect(h.locked).toHaveBeenCalledOnce();
     expect(ran('ddev snapshot restore')).toBe(false);
@@ -1527,25 +1640,34 @@ it.each(['settled', 'populated', 'unknown'])(
   },
 );
 
-it('reacquires the lock and authorizes again after apt pin repair', async () => {
-  h.owed = 'saved';
-  h.aptPin = true;
-  countAfterDispatch('3');
-  const docker = h.exec.getMockImplementation()!;
-  let attempts = 0;
-  h.exec.mockImplementation(async (bin: string, args: string[]) => {
-    if (args.at(-1)?.includes('ddev snapshot restore') && ++attempts === 1)
-      throw Object.assign(new Error('build failed'), {
-        code: 1,
-        stderr: "E: Version '1.2' for 'foo' was not found",
-      });
-    return docker(bin, args);
-  });
-  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
-  expect(attempts).toBe(2);
-  expect(h.locked).toHaveBeenCalledTimes(2);
-  expect(h.settle).toHaveBeenCalledOnce();
-});
+it.each(['named', 'unnamed', 'probe-only'])(
+  'reacquires the lock and authorizes again after apt pin repair (%s)',
+  async (receipt) => {
+    h.owed = 'saved';
+    if (receipt === 'unnamed') h.owed = null;
+    h.probeOnly = receipt === 'probe-only';
+    if (receipt !== 'named') {
+      h.list.mockResolvedValueOnce([{ name: h.snapshot }]);
+      h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+    }
+    h.aptPin = true;
+    countAfterDispatch('3');
+    const docker = h.exec.getMockImplementation()!;
+    let attempts = 0;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('ddev snapshot restore') && ++attempts === 1)
+        throw Object.assign(new Error('build failed'), {
+          code: 1,
+          stderr: "E: Version '1.2' for 'foo' was not found",
+        });
+      return docker(bin, args);
+    });
+    await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+    expect(attempts).toBe(2);
+    expect(h.locked).toHaveBeenCalledTimes(2);
+    expect(h.settle).toHaveBeenCalledOnce();
+  },
+);
 
 it('holds the real lifecycle flock through authorization and dispatch, refusing EOF', async () => {
   h.owed = 'saved';

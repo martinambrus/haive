@@ -30,7 +30,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { createGunzip } from 'node:zlib';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import {
   CREDENTIAL_WITHHELD,
   composerAuthLines,
@@ -2143,7 +2143,10 @@ export function buildDdevTableCountCommand(
   projectDir: string,
   dbType: string | null,
   scope: TableCountScope = 'all',
+  timeoutMs = 120_000,
 ): string {
+  // A killed docker exec client leaves its process attached, blocking Discard and Rebuild.
+  const deadline = `timeout --kill-after=5s ${Math.max(1, Math.floor(timeoutMs / 1000) - 10)}s`;
   const sql = 'select count(*) from information_schema.tables where table_schema ';
   // EVERY non-system schema on postgres, not just `public`. A project whose tables
   // live in a custom schema is a LIVE database, and counting only `public` reports
@@ -2153,12 +2156,12 @@ export function buildDdevTableCountCommand(
   // path. A MySQL schema is a database, but a project can populate another
   // one on this server with `ddev import-db --database=<name>`.
   if (dbType === 'postgres')
-    return `cd ${projectDir} && ddev psql -tAc "${sql}not in ('pg_catalog', 'information_schema')"`;
+    return `cd ${projectDir} && ${deadline} ddev psql -tAc "${sql}not in ('pg_catalog', 'information_schema')"`;
   const predicate =
     scope === 'primary'
       ? '= database()'
       : "not in ('information_schema', 'mysql', 'performance_schema', 'sys')";
-  return `cd ${projectDir} && ddev mysql -N -B -e "${sql}${predicate}"`;
+  return `cd ${projectDir} && ${deadline} ddev mysql -N -B -e "${sql}${predicate}"`;
 }
 
 // Never sample a server midway through an orphaned migration. Like the migration,
@@ -2192,11 +2195,12 @@ export async function ddevCountTables(
   dbType: string | null,
   opts: { timeoutMs?: number; signal?: AbortSignal; scope?: TableCountScope } = {},
 ): Promise<number | null> {
+  const timeoutMs = opts.timeoutMs ?? 120_000;
   const res = await runnerShellStreaming(
     handle,
-    buildDdevTableCountCommand(handle.projectDir, dbType, opts.scope),
+    buildDdevTableCountCommand(handle.projectDir, dbType, opts.scope, timeoutMs),
     undefined,
-    opts.timeoutMs ?? 120_000,
+    timeoutMs,
     undefined,
     opts.signal,
   );
@@ -2765,11 +2769,7 @@ export function resolveDdevRestore(
           const current = await findTaskRunner(handle.container, taskId);
           if (!current?.running || current.id !== runner.id) throw new RestoreChanged();
           await verifyDdevRunner(pinned, runner.id, repoSubpath, 'running');
-          if (!(await lifecycleLockFree(pinned)))
-            throw new DdevRestoreRefused(
-              'probe-unknown',
-              'Cannot verify the DDEV lifecycle lock. Retry recovery.',
-            );
+          if (!(await lifecycleLockFree(pinned))) throw unknownLifecycleLock();
           await requireIdle();
         };
         await verify();
@@ -3200,14 +3200,21 @@ async function ensureDdevStartedInner(
   if (recovery !== 'reuse') beginRunnerReplacement(taskId);
   switch (recovery) {
     case 'reuse':
-      // A boot cut off before its restore leaves a serving database still owed one. Not fatal: the
-      // dump import that settles it comes through here, and 11g refuses to save it meanwhile.
+      // A failed restore can still be repaired by a dump import through this path.
+      // A restore that may still be running must refuse every caller, including joiners.
       if ((await owedDatabaseRestore(getDb(), taskId)) !== undefined) {
         beginRunnerReplacement(taskId);
-        await restoreEmptyDdevDatabase(existing, taskId, { requireOwed: true }).catch(
-          (err: unknown) =>
-            log.warn({ err, taskId }, 'the DDEV database is still owed its restore'),
-        );
+        try {
+          await restoreEmptyDdevDatabase(existing, taskId, { requireOwed: true });
+        } catch (error) {
+          if (error instanceof DdevRestoreRefused) throw error;
+          // Losing the host client can leave the restore running inside the runner.
+          if (!(await lifecycleLockFree(existing))) throw unknownLifecycleLock();
+          log.warn(
+            { cause: safeErrorDetails(error), taskId },
+            'the DDEV database is still owed its restore',
+          );
+        }
         scope.throwIfAborted();
       }
       return existing; // already serving — don't re-boot (preserves an imported DB)
@@ -3433,7 +3440,11 @@ async function removeDdevRunner(
   // The removal guard fences execs, so do all runner probes before entering it.
   if (rename) {
     const pinned = { ...handle, pinnedId: id };
-    if (!(await lifecycleLockFree(pinned)) || (await countDdevTablesUnknownEngine(pinned)) !== null)
+    if (
+      !(await lifecycleLockFree(pinned)) ||
+      (await countDdevTablesUnknownEngine(pinned)) !== null ||
+      !(await lifecycleLockFree(pinned))
+    )
       throw new Error(
         `DDEV omits the database but a database or lifecycle operation is still active. Kept ${rename.snapshot} and its runner.`,
       );
@@ -3905,10 +3916,12 @@ async function restoreWithReceipt(
   },
 ) {
   const db = getDb();
+  let expected = empty?.owed;
   let started = false;
   async function start() {
     signal?.throwIfAborted();
     await startDatabaseRestore(db, taskId, snapshot, probeOnly, renameTables, cursor);
+    if (!probeOnly) expected = snapshot;
     started = true;
     signal?.throwIfAborted();
   }
@@ -3925,9 +3938,10 @@ async function restoreWithReceipt(
       // Warm start can discover a snapshot without an existing obligation.
       // Keep it owed even if the runner never grants the lock.
       // A rename already recorded its obligation before starting the new project.
-      if (!probeOnly && !rename && !cursor.choice)
-        await oweDatabaseRestore(db, taskId, snapshot, renameTables, cursor);
-      const expected = probeOnly || cursor.choice ? empty?.owed : snapshot;
+      // An existing receipt must survive a busy lock unchanged, including its started flag.
+      const newlyOwed = !probeOnly && !rename && !cursor.choice && empty?.owed === undefined;
+      if (newlyOwed) await oweDatabaseRestore(db, taskId, snapshot, renameTables, cursor);
+      if (rename || newlyOwed) expected = snapshot;
       const authorize = async (pinned: DdevRunnerHandle, repairedBuildError?: string) => {
         signal?.throwIfAborted();
         // Only the immediate rename may replace tables created by post-start hooks.
@@ -4067,6 +4081,7 @@ async function restoreDatabaseSnapshot(
       cursor,
     });
     if (!res) return;
+    if (res.exitCode === 75) throw ddevLifecycleBusyError();
     if (empty) empty = { owed: undefined, eventId: null };
     if (res.exitCode === 0) {
       await settleDatabaseRestore(db, taskId, cursor, 'report');
@@ -4090,8 +4105,7 @@ async function restoreDatabaseSnapshot(
 export async function keepDdevDatabase(taskId: string, db = getDb()) {
   const pending = await pendingDatabaseRestore(db, taskId);
   const rename = isRenameBackup(taskId, pending?.snapshot ?? null);
-  if (pending?.detachedVolume)
-    return omittedRestoreOptions(taskId, pending.snapshot, pending.detachedVolume);
+  if (pending?.detachedVolume) return restoreRetry(taskId, pending);
   return (
     'The DDEV database is still owed a restore and may hold later work, so its runner was kept. ' +
     (pending && canKeepLive(taskId, pending)
@@ -4254,16 +4268,27 @@ async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal)
   }
 }
 
+function unknownLifecycleLock() {
+  return Object.assign(
+    new DdevRestoreRefused(
+      'probe-unknown',
+      'Cannot verify the DDEV lifecycle lock. Retry recovery.',
+    ),
+    { retryable: true },
+  );
+}
+
 // A worker can die after dispatch while the runner finishes under flock.
 // Check before counting (a partial database can look populated or empty)
-// and again before acting on the result. No count proves completion.
+// and again even if neither engine answered. An unknown lock (undefined)
+// prevents reuse, while an unreadable count (null) still allows a repair import.
 async function countAfterRestore(
   handle: DdevRunnerHandle,
   signal?: AbortSignal,
-): Promise<number | null> {
-  if (!(await lifecycleLockFree(handle, signal))) return null;
+): Promise<number | null | undefined> {
+  if (!(await lifecycleLockFree(handle, signal))) return undefined;
   const tables = await countDdevTablesUnknownEngine(handle, signal);
-  if (tables !== null && !(await lifecycleLockFree(handle, signal))) return null;
+  if (!(await lifecycleLockFree(handle, signal))) return undefined;
   signal?.throwIfAborted();
   return tables;
 }
@@ -4334,9 +4359,11 @@ async function settleRestoredSnapshot(
 async function recoveryTableCount(handle: DdevRunnerHandle, taskId: string, signal?: AbortSignal) {
   const pending = await pendingDatabaseRestore(getDb(), taskId);
   // A lost result stays owed. Only zero tables permit a fresh, witnessed restore.
-  const tables = pending?.started
+  // The runner can already hold the lock before the started receipt is written.
+  const tables = pending
     ? await countAfterRestore(handle, signal)
     : await countDdevTablesUnknownEngine(handle, signal);
+  if (tables === undefined) throw unknownLifecycleLock();
   return {
     tables,
     owed: pending?.probeOnly ? null : pending?.snapshot,

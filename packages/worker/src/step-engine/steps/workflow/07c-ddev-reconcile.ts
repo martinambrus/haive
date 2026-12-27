@@ -501,7 +501,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       throw new Error(
         'A database restore is still owed. ' +
           `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'}. ` +
-          (omitted ? omittedRestoreOptions(ctx.taskId, owed) : restoreRetry(ctx.taskId, pending)),
+          (omitted
+            ? omittedRestoreOptions(ctx.taskId, owed, pending.detachedVolume)
+            : restoreRetry(ctx.taskId, pending)),
       );
 
     // --- DB migration path (MySQL/MariaDB version change) ---
