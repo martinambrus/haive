@@ -744,6 +744,13 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       columns: { mergeResolveState: true },
     });
     const st = row?.mergeResolveState;
+    // `merged` is set only once the merge finishes. A squash, push or base sync after the
+    // landing may still be open, which the resolver also treats as landed (`landedUnpushed`).
+    const landed =
+      !!st &&
+      (st.merged ||
+        (st.mode !== 'integration' &&
+          (st.phase === 'squashing' || st.phase === 'pushing' || st.mergeStage === 'base-sync')));
     const mergeTarget = st?.baseBranch || null;
     const location = splitWorktreePath(d.worktreePath);
     const checkRestore = async (disposition: 'keep' | 'remove') => {
@@ -753,7 +760,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
           status: 'failed',
         });
       } catch (error) {
-        if (st?.merged && error instanceof WorktreeRestoreOwed)
+        if (landed && error instanceof WorktreeRestoreOwed)
           throw new Error(
             `Merged ${d.branchName} into ${mergeTarget}. ${error.message} After resolving the restore, Retry this step to finish cleanup.`,
             { cause: error },
@@ -762,7 +769,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       }
     };
 
-    if (st?.merged && action !== 'merge_remove') await checkRestore('keep');
+    if (landed && action !== 'merge_remove') await checkRestore('keep');
     await noteHaiveFiles(ctx, d, action);
 
     if (action === 'keep') {

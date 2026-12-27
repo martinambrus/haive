@@ -400,8 +400,10 @@ it.each(['sharer', 'dirty tree', 'submodule'])(
   },
 );
 
-function cleanupStepFixture(action: string, landed = true) {
-  const { detected, state } = applyFixture();
+function cleanupStepFixture(action: string, landed: boolean | Partial<MergeResolveState> = true) {
+  const fixture = applyFixture();
+  const { detected } = fixture;
+  const state = typeof landed === 'object' ? { ...fixture.state, ...landed } : fixture.state;
   // Exercise the existing-PR return without contacting a forge.
   if (action === 'create_pr') detected.originUrl = 'https://example.test/repo.git';
   const fake = createFakeDb({
@@ -430,7 +432,7 @@ function cleanupStepFixture(action: string, landed = true) {
     status: 'running',
     detectOutput: detected,
     formValues: { action, deleteBranch: true },
-    mergeResolveState: landed ? state : null,
+    mergeResolveState: landed === false ? null : state,
   });
   const receipt = (restored: boolean) =>
     fake.insert(schema.taskEvents, {
@@ -498,6 +500,31 @@ describe('Retry with a different cleanup action after a landed merge', () => {
     expect(fake.rows(schema.taskEvents).map((event) => event.eventType)).not.toContain(
       'worktree.removal_refused',
     );
+  });
+
+  // `merged` is set only at the end; the resolver treats these as landed too.
+  it.each([
+    { phase: 'squashing', merged: false },
+    { phase: 'pushing', merged: false },
+    { phase: 'resolving', mergeStage: 'base-sync', merged: false },
+  ] as const)('fails keep while a landed merge is unfinished (%o)', async (unfinished) => {
+    const { advance, receipt } = cleanupStepFixture('keep', unfinished);
+    receipt(false);
+    expect(await advance()).toMatchObject({
+      status: 'failed',
+      error: expect.stringMatching(/merged feature\/x into main.*restore is owed/i),
+    });
+    expect(removeWorktreeDir).not.toHaveBeenCalled();
+  });
+
+  it('keeps an integration merge that has not landed on the first-time Keep path', async () => {
+    const { advance, receipt } = cleanupStepFixture('keep', {
+      mode: 'integration',
+      phase: 'squashing',
+      merged: false,
+    });
+    receipt(false);
+    expect(await advance()).toMatchObject({ status: 'done', output: { action: 'keep' } });
   });
 
   it.each(actions)('honours %s after recovery', async (action) => {
