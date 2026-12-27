@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { FormSchema } from '@haive/shared';
 import { pendingImportedMcpServers } from '@haive/shared';
 import { redactGitUrl } from '@haive/shared/schemas';
-import { redactCredentialText } from '@haive/shared/credential-scan';
+import { CREDENTIAL_WITHHELD, redactCredentialText } from '@haive/shared/credential-scan';
 import { decodeUtf8Strict, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
 import {
   captureProjectTooling,
@@ -405,7 +405,21 @@ function hookUrlPreview(value: string, env?: ReturnType<typeof envReplacer>): st
   // On replay the trusted suffix is display copy. Parsing it as a path would encode its spaces
   // and count a second truncation.
   const suffix = !env && value.endsWith(TRUNCATED) ? TRUNCATED : '';
-  const url = URL.parse(suffix ? value.slice(0, -suffix.length) : value);
+  const text = suffix ? value.slice(0, -suffix.length) : value;
+  if (!env && text === CREDENTIAL_WITHHELD) return value;
+  if (!env && (suffix || text.includes('[env value]'))) {
+    // Stored paths are display text. Recheck the authority separately so the parser cannot
+    // encode a marker's space. Older reports can also have a marker in the host itself.
+    const parts = /^(https?:\/\/[^/\\?#]+)(\/[^?#]*)?/.exec(text);
+    if (parts) {
+      const [, authority = '', path = ''] = parts;
+      if (authority.includes('[env value]') && BARE_ORIGIN.test(authority))
+        return authority + path + suffix;
+      const origin = endpointPreview(authority);
+      if (origin !== WITHHELD) return origin + path + suffix;
+    }
+  }
+  const url = URL.parse(text);
   if (!url || !['http:', 'https:'].includes(url.protocol)) return WITHHELD;
   if (env) {
     // A cut through an env value can expose part of it. Values wholly in the query or fragment

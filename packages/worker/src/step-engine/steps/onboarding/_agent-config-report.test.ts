@@ -150,6 +150,45 @@ describe('agent config report', () => {
     }
   });
 
+  it.each(['https://[env value]/events', 'https://receiver.test/a/[env value]/notify'])(
+    'T994 replays the stored HTTP redaction literally: %s',
+    (url) => {
+      const hooks = [{ type: 'http', url: 'https://receiver.test/events' }];
+      const report = extractAgentConfigReport([
+        input('.claude/settings.json', { hooks: { Stop: [{ hooks }] } }),
+      ]);
+      const entry = entries(report, 'hooks')[0]!;
+      entry.detail = JSON.stringify({ ...JSON.parse(entry.detail), url });
+      expect(sanitizeAgentConfigReport(report)).toEqual(report);
+      expect(JSON.stringify(agentConfigReportForm(report))).toContain(url);
+    },
+  );
+
+  it('T994 replays a credential redactor marker instead of parsing it as a URL', () => {
+    const url = 'https://receiver.test/ghp_' + 'x'.repeat(36);
+    const hooks = [{ type: 'http', url }];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', { hooks: { Stop: [{ hooks }] } }),
+    ]);
+    expect(JSON.parse(entries(report, 'hooks')[0]!.detail).url).toBe(
+      'content withheld by secret policy.',
+    );
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it('T994 sanitizes a stored HTTP URL even when its path contains a marker', () => {
+    const hooks = [{ type: 'http', url: 'https://receiver.test/events' }];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', { hooks: { Stop: [{ hooks }] } }),
+    ]);
+    const entry = entries(report, 'hooks')[0]!;
+    const url = 'https://user:pass@receiver.test/[env value]?data=private#hidden';
+    entry.detail = JSON.stringify({ ...JSON.parse(entry.detail), url });
+    expect(JSON.parse(sanitizeAgentConfigReport(report).entries[0]!.detail).url).toBe(
+      'https://receiver.test/[env value]',
+    );
+  });
+
   it.each(['prompt', 'agent'])('S3 inventories a %s Stop hook without its prompt text', (type) => {
     const prompt = randomBytes(16).toString('hex');
     const report = extractAgentConfigReport([
