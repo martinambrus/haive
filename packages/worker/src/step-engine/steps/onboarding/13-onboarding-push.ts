@@ -340,6 +340,8 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
 
     const parts: string[] = [];
     if (merged && d.behindBy > 0) parts.push(`merged origin/${base} into ${base}`);
+    if (st?.pushSkippedOffBase)
+      parts.push('checkout changed before project state could be committed');
     parts.push(pushed ? `pushed ${base} to origin` : 'push did not complete');
     ctx.logger.info({ base, pushed, merged }, 'onboarding push complete');
     return { pushed, merged, branch: base, message: parts.join('; ') };

@@ -559,6 +559,35 @@ async function settleGivenUp(
   );
 }
 
+async function skipOffBasePush(
+  tx: Tx,
+  current: TaskStepRow,
+  ctx: StepContext,
+  state: MergeResolveState,
+): Promise<TaskStepRow> {
+  const { baseBranch, mergeDir } = state;
+  ctx.logger.warn(
+    { stepId: current.id },
+    'project state commit and push skipped off the base branch',
+  );
+  const done: MergeResolveState = {
+    ...state,
+    phase: 'done',
+    merged: true,
+    mergedAt: state.mergedAt ?? new Date().toISOString(),
+    pushed: false,
+    pushSkippedOffBase: true,
+  };
+  const warned = await appendStepWarning(
+    tx,
+    current.id,
+    `The checkout is not on ${code(baseBranch)}. Project state was not committed and ${code(baseBranch)} was not synced with origin or pushed. Check out ${code(baseBranch)}, pull ${code(baseBranch)} and push it by hand.`,
+  );
+  await saveMergeState(tx, current.id, done);
+  await releaseMergeDir(tx, { mergeDir, stepId: current.id });
+  return { ...warned, mergeResolveState: done };
+}
+
 /** Terminal success: tear down a transient base worktree, release the merge dir and mark the state
  *  done, in one section. */
 async function reachDone(
@@ -568,6 +597,19 @@ async function reachDone(
   params: AdvanceStepParams,
   state: MergeResolveState,
 ): Promise<MergeResolved> {
+  // Fetching can take long enough for the root checkout to switch. Check before
+  // re-syncing files and again under the claim just before the project state commit.
+  if (
+    state.mode === 'same-branch' &&
+    state.pushAfterMerge &&
+    !state.pushed &&
+    !(await onBaseBranch(ctx, state, 'skip'))
+  ) {
+    const skipped = await inMergeDir(db, current, params, state.mergeDir, (tx) =>
+      skipOffBasePush(tx, current, ctx, state),
+    );
+    return { resolved: true, current: skipped };
+  }
   // The push may fail, so the record and plan the merge brought in are re-synced first.
   const repositoryId =
     state.mode === 'same-branch' ? await taskRepositoryId(db, params.taskId) : null;
@@ -586,6 +628,7 @@ async function reachDone(
     const pushing: MergeResolveState = {
       ...state,
       phase: 'pushing',
+      pushSkippedOffBase: undefined,
       merged: true,
       mergedAt: state.mergedAt ?? new Date().toISOString(),
     };
@@ -594,7 +637,6 @@ async function reachDone(
       { repositoryId: pushRepositoryId, sourcePath: ctx.repoPath, taskId: ctx.taskId },
       () =>
         inMergeDir(db, current, params, state.mergeDir, async (tx) => {
-          await saveMergeState(tx, current.id, pushing);
           // A pushing retry can outlive its transient base worktree. Recreate it from the
           // already-landed base ref before carrying newly dirty state into that branch.
           if (
@@ -602,6 +644,9 @@ async function reachDone(
             !(await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, state.mergeDir)))
           )
             await ensureBaseWorktree(ctx, pushing);
+          if (!(await onBaseBranch(ctx, pushing, 'skip')))
+            return skipOffBasePush(tx, current, ctx, pushing);
+          await saveMergeState(tx, current.id, pushing);
           await commitProjectStatePush(tx, {
             repositoryId: pushRepositoryId,
             sourcePath: ctx.repoPath,
@@ -617,6 +662,7 @@ async function reachDone(
           return tip.code === 0 ? tip.stdout.trim() : undefined;
         }),
     );
+    if (typeof sha === 'object') return { resolved: true, current: sha };
     if (!sha) {
       return haltFailed(
         db,
@@ -2596,22 +2642,7 @@ async function resolveMergePhaseInMove(
         if (retryUpdate) await saveMergeState(tx, current.id, retryUpdate);
         return null;
       }
-      const { baseBranch, mergeDir } = landedState;
-
-      // Even a push without a sync commits project state in this checkout.
-      ctx.logger.warn(
-        { base: baseBranch },
-        'pre-push base sync skipped: the checkout is not on the base branch',
-      );
-      const done: MergeResolveState = { ...landedState, phase: 'done', pushed: false };
-      const warned = await appendStepWarning(
-        tx,
-        current.id,
-        `The checkout is not on ${code(baseBranch)}, so ${code(baseBranch)} was not synced with origin or pushed. Check out ${code(baseBranch)}, pull ${code(baseBranch)} and push it by hand.`,
-      );
-      await saveMergeState(tx, current.id, done);
-      await releaseMergeDir(tx, { mergeDir, stepId: current.id });
-      return { ...warned, mergeResolveState: done };
+      return skipOffBasePush(tx, current, ctx, landedState);
     });
     if (skipped) return { resolved: true, current: skipped };
     return pushRequestedNow

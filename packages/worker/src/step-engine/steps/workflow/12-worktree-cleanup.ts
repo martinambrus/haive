@@ -792,9 +792,11 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       if (!requested && !(landed && (pushed || st?.pushAfterMerge))) return out;
       const note = pushed
         ? `pushed ${mergeTarget} to origin`
-        : landed
-          ? 'Requested push to origin was skipped. The merge already landed. Check the base branch and push it manually if needed.'
-          : 'Requested push to origin was skipped because the merge did not run.';
+        : st?.pushSkippedOffBase
+          ? 'Requested push to origin was skipped. The checkout changed before project state could be committed. Check out the base branch and push it manually if needed.'
+          : landed
+            ? 'Requested push to origin was skipped. The merge already landed. Check the base branch and push it manually if needed.'
+            : 'Requested push to origin was skipped because the merge did not run.';
       if (!pushed) await appendStepWarning(ctx.db, ctx.taskStepId, note);
       return { ...out, pushed, message: `${out.message}; ${note}` };
     };

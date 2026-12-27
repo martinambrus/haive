@@ -1035,6 +1035,33 @@ describe('12 merge choices on Retry', () => {
     expect(claimFake.claims.has(root)).toBe(true);
   });
 
+  it('skips the project state commit if the root switches during the pre-push fetch', async () => {
+    const { parent, wt } = await setupWorktree();
+    const bare = await pushParentMainToOrigin(parent);
+    const commit = vi.spyOn(projectStatePush, 'commitProjectStatePush');
+    try {
+      const { h, ctx, run } = passes(parent);
+      const values = { action: 'merge_remove', pushBase: true };
+      const detected = det(wt, { hasOrigin: true });
+      const before = await revOf(bare, 'main');
+      fetchProbe.afterFetch = async () => {
+        await git(parent, ['switch', '-c', 'develop', before]);
+      };
+      expect((await run(detected, values)).resolved).toBe(true);
+      expect(commit).not.toHaveBeenCalled();
+      expect(await revOf(parent, 'develop')).toBe(before);
+      expect(await revOf(bare, 'main')).toBe(before);
+      expect(h.getWarning()).toMatch(/project state.*commit/i);
+      expect(claimFake.claims.has(parent)).toBe(false);
+      const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
+      expect(out.message).toMatch(/push.*skipped.*project state.*commit/i);
+    } finally {
+      commit.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it.each(['same-branch', 'cross-branch', 'switched', 'resumed'] as const)(
     'pushes a landed merge on Retry only from a base checkout (%s)',
     async (shape) => {
