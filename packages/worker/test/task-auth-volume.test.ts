@@ -943,7 +943,7 @@ describe('seedRtkInTaskVolume', () => {
         runHandler: ({ cmd }) => ({
           exitCode: cmd[2]?.includes('rtk hook codex --help') ? 2 : exitCode,
           stdout: '',
-          stderr: `${randomBytes(16).toString('hex')}\nrtk init exit=3\n`,
+          stderr: `rtk init exit=9\n${randomBytes(16).toString('hex')}rtk init exit=3\n`,
           durationMs: 1,
           timedOut: false,
         }),
@@ -956,7 +956,7 @@ describe('seedRtkInTaskVolume', () => {
         phase === 'removal'
           ? { taskId, providerName: 'codex', image, rtkExitCode: 3 }
           : phase === 'init'
-            ? { taskId, providerName: 'codex', args: expect.any(Array), rtkExitCode: 3 }
+            ? { taskId, providerName: 'codex', args: ['--codex'], rtkExitCode: 3 }
             : { taskId, providerName: 'codex', exitCode };
       expect(logged.warn).toHaveBeenCalledExactlyOnceWith(context, message);
       expect(JSON.stringify(logged.warn.mock.calls[0])).not.toMatch(/[0-9a-f]{32}/);

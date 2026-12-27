@@ -1625,6 +1625,15 @@ export async function imageRunsRtkHook(
   return (await probeRtkHook(image, agent, runner)) === true;
 }
 
+// rtk's own status, from the one line the helper script writes for it. The rest of stderr
+// stays out of logs: it is whatever rtk printed while reading the CLI's settings.
+function rtkExitCode(stderr: string): number | null {
+  // The helper's echo is its last stderr write (the chown after it discards its own), so the
+  // last match is the helper's even when rtk printed a line of the same shape.
+  const code = [...stderr.matchAll(/rtk init exit=(\d{1,3})$/gm)].at(-1)?.[1];
+  return code === undefined ? null : Number(code);
+}
+
 /**
  * Inject RTK hook configs into the per-task auth volume(s) for `providerName`.
  * Uses the rtk binary baked into the sandbox image; calls
@@ -1646,12 +1655,6 @@ export async function imageRunsRtkHook(
  * insertions. Failures are logged but do not throw — rtk seeding is a
  * best-effort layer over the auth-restore path.
  */
-// rtk's own status, from the one line the helper script writes for it. The rest of stderr
-// stays out of logs: it is whatever rtk printed while reading the CLI's settings.
-function rtkExitCode(stderr: string): number | null {
-  const match = /^rtk init exit=(\d{1,3})$/m.exec(stderr);
-  return match ? Number(match[1]) : null;
-}
 
 export async function seedRtkInTaskVolume(
   taskId: string,
