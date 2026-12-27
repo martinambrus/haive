@@ -1779,10 +1779,7 @@ async function resolveMergePhaseInMove(
 
   // Retry with AI keeps the original detection even if the root checkout has switched.
   // A detached checkout recorded as HEAD has no branch name to compare.
-  const checkBase =
-    state.baseBranch !== 'HEAD' &&
-    (state.mode === 'same-branch' ||
-      (state.mode === 'cross-branch' && (state.mergeStage === 'base-sync' || !!syncBase)));
+  const checkBase = state.baseBranch !== 'HEAD' && state.mode !== 'integration';
   // A conflict opened below has just passed the locked check. Only a resumed
   // conflict needs another read before we look for a manual resolution.
   const checkOnResume = checkBase && state.phase !== 'pending';

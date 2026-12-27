@@ -755,6 +755,34 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('recreates a removed base worktree for a resolving feature Retry', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, run } = passes(parent);
+      await divergeBase(parent, wt);
+      await git(parent, ['switch', '-c', 'develop']);
+      const detected = det(wt, { parentBranch: 'develop' });
+      const values = { action: 'merge_remove', squashMerge: false };
+      expect((await run(detected, values)).resolved).toBe(false);
+      const halted = h.getState()!;
+      await git(parent, ['worktree', 'remove', halted.mergeDir]);
+      await git(wt, ['revert', '--no-edit', 'HEAD']);
+      h.startRow();
+      const result = await resolveMergePhase(
+        h.db as never,
+        step,
+        mkCurrent(detected, values, { ...halted, conflictRetries: 1 }),
+        ctx,
+        mkParams(h.db, { providers: [{}], deps: {} }),
+      );
+      expect(result.resolved).toBe(true);
+      expect(await git(parent, ['show', 'main:feature.txt'])).toBe('feature\n');
+      expect(await revOf(parent)).toBe(halted.baseShaBefore);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('uses the new choices when an unrelated commit moved the recorded base', async () => {
     const { parent, wt } = await setupWorktree();
     try {
