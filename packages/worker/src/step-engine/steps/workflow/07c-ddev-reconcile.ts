@@ -9,7 +9,7 @@ import { owedDatabaseRestore, pendingDatabaseRestore } from '../../../repo/datab
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
 import { AdvisedStepError, type StepContext, type StepDefinition } from '../../step-definition.js';
-import { appendStepWarning } from '../../step-ownership.js';
+import { appendStepWarning, StepSupersededError } from '../../step-ownership.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
 import { ddevConfigUnreadable, parseDdevConfig, type DdevConfigFields } from '../_ddev-config.js';
@@ -281,6 +281,10 @@ function restoreAdvice(source: string | null, snapshot: string): string {
   );
 }
 
+function routesToFixLoop(message: string): boolean {
+  return !message.startsWith(RESTORE_PREFIX) && isDdevAgentFixableFailure(message);
+}
+
 function migrationRefusal(reason: string): Error {
   return new Error(reason + ' ' + MIGRATION_SKIP);
 }
@@ -431,8 +435,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
   //     hook on the `db` service, from `.ddev/scripts/`, hard-failed at round 2 of 5).
   // These are code defects found late, which is exactly what the fix loop is for: hand the log
   // back to the implementer, capped by max_fix_rounds.
-  fixLoopOnError: (message) =>
-    !message.startsWith(RESTORE_PREFIX) && isDdevAgentFixableFailure(message),
+  fixLoopOnError: routesToFixLoop,
 
   async shouldRun(ctx: StepContext): Promise<boolean> {
     const row = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01c-ddev-env');
@@ -843,11 +846,25 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             `ddev migrate-database ${drift.migrateTarget} failed ` +
             `(DB backed up as snapshot "${snapshotName}")`;
           const diagnosis = await ddevFailureMessage(handle, lead, mig.output);
+          const message = [diagnosis, restore, MIGRATION_SKIP].join('\n');
           // The fix-loop route stores this row as done, where no failure banner shows; the
-          // warning keeps the restore advice in front of the user.
-          await appendStepWarning(ctx.db, ctx.taskStepId, restore);
+          // warning keeps the restore advice in front of the user. A failed step shows it in
+          // its banner already. The failure stays the step's outcome if the note cannot be written.
+          if (routesToFixLoop(message)) {
+            await appendStepWarning(
+              ctx.db,
+              ctx.taskStepId,
+              `ddev migrate-database ${drift.migrateTarget} failed. ${restore}`,
+            ).catch((err: unknown) => {
+              if (err instanceof StepSupersededError) throw err;
+              ctx.logger.warn(
+                { err: safeErrorMessage(err), taskId: ctx.taskId },
+                '07c-ddev-reconcile: the restore advice could not be written as a step warning',
+              );
+            });
+          }
           throw new AdvisedStepError(
-            [diagnosis, restore, MIGRATION_SKIP].join('\n'),
+            message,
             diagnosis,
             'Keep the database block in `.ddev/config.yaml` as implemented and fix the cause of the failed migration.',
           );

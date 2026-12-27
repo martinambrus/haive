@@ -606,7 +606,10 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
     await rm(workspace, { recursive: true, force: true });
   });
 
-  async function failedMigration(): Promise<AdvisedStepError> {
+  async function failedMigration(
+    resetWarning = true,
+    output = DDEV_OUTPUT,
+  ): Promise<AdvisedStepError> {
     m.resolveDdevWorkspace.mockResolvedValue({ repoSubpath: 'u/r', workspace });
     m.loadPreviousStepOutput.mockResolvedValue({
       output: {
@@ -626,12 +629,12 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
       exitCode: 0,
       output: 'HAIVE_SNAPSHOT_WRITTEN',
     });
-    m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: DDEV_OUTPUT });
+    m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output });
     m.ddevFailureMessage.mockImplementation(
-      async (_handle: unknown, prefix: string, output: string) => `${prefix}: ${output}\n\n${LOGS}`,
+      async (_handle: unknown, prefix: string, text: string) => `${prefix}: ${text}\n\n${LOGS}`,
     );
     m.count.mockResolvedValue(4);
-    m.appendStepWarning.mockReset().mockResolvedValue({});
+    if (resetWarning) m.appendStepWarning.mockReset().mockResolvedValue({});
     const ctx = {
       taskId: 'task-1',
       taskStepId: 'step-07c',
@@ -683,7 +686,26 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
     await failedMigration();
 
     expect(m.appendStepWarning).toHaveBeenCalledTimes(1);
-    expect(m.appendStepWarning.mock.calls[0]?.slice(1)).toEqual(['step-07c', RESTORE]);
+    expect(m.appendStepWarning.mock.calls[0]?.slice(1)).toEqual([
+      'step-07c',
+      `ddev migrate-database mariadb:11.4 failed. ${RESTORE}`,
+    ]);
+  });
+
+  it('keeps the routed failure when the warning cannot be written', async () => {
+    m.appendStepWarning.mockReset().mockRejectedValueOnce(new Error('connection reset'));
+    const err = await failedMigration(false);
+
+    expect(err.message).toContain(RESTORE);
+    expect(m.appendStepWarning).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes no warning when the failure is not routed to the fix loop, whose banner shows the advice', async () => {
+    const err = await failedMigration(true, 'Error: unable to connect to the database container');
+
+    expect((ddevReconcileStep.fixLoopOnError as (m: string) => boolean)(err.message)).toBe(false);
+    expect(err.message).toContain(RESTORE);
+    expect(m.appendStepWarning).not.toHaveBeenCalled();
   });
 
   it('keeps the restore hint and Skip guidance in the routed message', async () => {
