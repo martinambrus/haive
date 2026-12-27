@@ -1553,6 +1553,47 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it.each(['HEAD', 'main'])(
+    'names the starting commit required for a detached Retry on %s',
+    async (parentBranch) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, ctx, run } = passes(parent);
+        await git(parent, ['switch', '--detach']);
+        await git(parent, ['commit', '--allow-empty', '-m', 'detached start']);
+        const start = await revOf(parent);
+        if (parentBranch === 'main') await git(parent, ['switch', 'main']);
+        await h.db
+          .update()
+          .set({
+            mergeResolveState: {
+              mode: 'same-branch',
+              phase: 'pending',
+              baseBranch: 'HEAD',
+              featureBranch: 'feature/x',
+              mergeDir: parent,
+              preMergeBaseSha: start,
+            },
+          })
+          .where(null);
+        const detected = det(wt, { baseBranch: 'HEAD', parentBranch });
+        const values = { action: 'merge_remove' };
+        expect(await run(detected, values)).toMatchObject({
+          resolved: false,
+          result: { status: 'failed', error: expect.stringContaining(start) },
+        });
+        expect(h.getState()?.preMergeBaseSha).toBe(start);
+        if (parentBranch === 'main') {
+          h.startRow();
+          const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, { action: 'keep' }));
+          expect(out.message).toContain(start);
+        }
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('directs a detached legacy Retry to a named base and accepts the corrected checkout', async () => {
     const { parent, wt } = await setupWorktree();
     try {

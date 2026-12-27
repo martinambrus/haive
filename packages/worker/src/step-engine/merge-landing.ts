@@ -16,6 +16,18 @@ import {
 export const UNVERIFIED_MERGE =
   'Cannot verify the earlier merge. The recorded state was kept. Check the feature and base branches and Retry.';
 
+export function detachedBaseRequirement(state: MergeResolveState | null): string {
+  const start = state?.baseBranch === 'HEAD' && (state.baseShaBefore ?? state.preMergeBaseSha);
+  return start ? ` containing commit ${start}` : '';
+}
+
+export function unverifiedMerge(state: MergeResolveState | null): string {
+  const requirement = detachedBaseRequirement(state);
+  return requirement
+    ? `Cannot verify the earlier merge. The recorded state was kept. Check out the intended base branch${requirement} and Retry.`
+    : UNVERIFIED_MERGE;
+}
+
 // Step 12 can merge a local feature named origin/main, so the name alone is insufficient.
 function remoteIncoming(state: MergeResolveState, stepKey?: string): boolean {
   return (

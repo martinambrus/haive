@@ -1,11 +1,13 @@
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
+  detachedBaseRequirement,
   featureCoverage,
   featureLanded,
   openResolverMerge,
   type ResolverMergeOpen,
   UNVERIFIED_MERGE,
+  unverifiedMerge,
 } from './merge-landing.js';
 import { recordLandedMerge } from './landed-merge.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
@@ -1643,8 +1645,10 @@ async function resolveMergePhaseInMove(
     state && (canRefresh || recheck)
       ? await featureLanded(ctx.repoPath, state, stepDef.metadata.id, current.id)
       : false;
-  const unverified = () =>
-    haltFailed(db, current, params, null, UNVERIFIED_MERGE, UNVERIFIED_MERGE);
+  const unverified = () => {
+    const reason = unverifiedMerge(state);
+    return haltFailed(db, current, params, null, reason, reason);
+  };
   if (landed === null) return unverified();
   const refresh = canRefresh && landed === false;
   // The reset precedes the work that may add commits. Only this pass can
@@ -1689,8 +1693,7 @@ async function resolveMergePhaseInMove(
     ((unfinishedDetached && (!refresh || !parentBranch || parentBranch === 'HEAD')) ||
       ((!state || refresh || newLanding) && mergeTarget === 'HEAD'))
   ) {
-    const reason =
-      'The base checkout was detached. Save any detached work, finish or abort any open merge, then check out the intended base branch and Retry this step.';
+    const reason = `The base checkout was detached. Save any detached work, finish or abort any open merge, then check out the intended base branch${detachedBaseRequirement(state)} and Retry this step.`;
     return haltFailed(db, current, params, null, reason, reason);
   }
   if (!state || refresh || newLanding) {

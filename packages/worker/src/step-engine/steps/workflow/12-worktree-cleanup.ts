@@ -22,7 +22,12 @@ import {
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { gitRemoteIdentity, redactGitUrl } from '@haive/shared/schemas';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
-import { featureCoverage, featureLanded, UNVERIFIED_MERGE } from '../../merge-landing.js';
+import {
+  featureCoverage,
+  featureLanded,
+  UNVERIFIED_MERGE,
+  unverifiedMerge,
+} from '../../merge-landing.js';
 import { buildMergeFixPrompt } from '../../git-merge.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { OriginUrlError, getOriginUrl, pushBranch, taskRemoteUrl } from '../../../repo/git-push.js';
@@ -748,7 +753,8 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     // A Retry can request a push after the merge already finished locally. Report the
     // recorded outcome even when cleanup keeps the worktree or the merge was skipped.
     const finish = async (out: WorktreeCleanupApply): Promise<WorktreeCleanupApply> => {
-      if (landed === null) return { ...out, message: `${out.message}; ${UNVERIFIED_MERGE}` };
+      if (landed === null)
+        return { ...out, message: `${out.message}; ${unverifiedMerge(st ?? null)}` };
       if (out.action === 'keep' && landed && st) {
         // The resolver journals this phase before the soft reset and keeps it
         // through the commit. Only the interval between them has staged changes.
