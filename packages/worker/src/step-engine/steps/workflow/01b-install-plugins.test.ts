@@ -284,6 +284,56 @@ describe('01b-install-plugins apply: what the step records', () => {
     },
   );
 
+  it('rechecks Grok masks before each marketplace and trusted install command', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'grok-plugin-settings-'));
+    try {
+      await mkdir(join(root, '.grok/plugins'), { recursive: true });
+      await writeFile(join(root, '.mcp.json'), 'marker');
+      vi.mocked(configService.getBoolean).mockImplementation(
+        async (key) => key === 'config:sandbox:grokProjectSettingsProtection',
+      );
+      resolveInvocationRepoMount.mockResolvedValue({
+        repoMount: { source: root, target: '/haive/workdir' },
+        hasWorktree: false,
+        hasRepo: false,
+      });
+      const c = ctx();
+      c.db = {
+        query: { ...c.db.query, cliProviders: { findFirst: async () => ({ name: 'grok' }) } },
+      } as never;
+      const args = detectedWith(null);
+      args.detected.providerName = 'grok';
+      args.detected.commands[0]!.command = 'custom-grok';
+      args.detected.commands.push({
+        description: 'Install plugin',
+        command: 'custom-grok',
+        args: ['plugin', 'install', 'x', '--trust'],
+      });
+      runInSandbox.mockReset().mockImplementation(async () => {
+        await writeFile(join(root, '.grok/config.toml'), 'marker');
+        return { exitCode: 0, stdout: '', stderr: '' };
+      });
+      await installPluginsStep.apply(c, args);
+      expect(runInSandbox).toHaveBeenCalledTimes(2);
+      runInSandbox.mock.calls.forEach(([spec, options], i) => {
+        expect(spec.args).toEqual(args.detected.commands[i]!.args);
+        expect(spec.extraFiles).toContainEqual({
+          containerPath: '/haive/workdir/.mcp.json',
+          content: '{}\n',
+        });
+        expect(spec.extraFiles).toHaveLength(i + 1);
+        expect(options.extraMounts).toContainEqual({
+          source: '',
+          target: '/haive/workdir/.grok/plugins',
+          tmpfs: true,
+          readOnly: true,
+        });
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("asks the RTK guard about the provider's own image", async () => {
     const root = await mkdtemp(join(tmpdir(), 'haive-plugin-image-'));
     try {
