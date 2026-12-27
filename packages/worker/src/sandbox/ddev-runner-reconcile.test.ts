@@ -1402,6 +1402,26 @@ it.each([true, false])(
   },
 );
 
+it('clears both leftover overrides before the first cold start', async () => {
+  h.direct = false;
+  h.presence = '';
+  h.list.mockResolvedValue([]);
+  const leftovers = new Set([override, '.ddev/config.zz-haive-rename.yaml']);
+  h.remove.mockImplementation(async (_anchor, file) => leftovers.delete(file));
+  const docker = h.exec.getMockImplementation()!;
+  const atStart: string[][] = [];
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args[0] === 'run') {
+      h.presence = 'running';
+      return { stdout: 'runner-id', stderr: '' };
+    }
+    if (args.at(-1)?.endsWith('ddev start')) atStart.push([...leftovers]);
+    return docker(bin, args);
+  });
+  await ensureDdevStarted(task, subpath);
+  expect(atStart).toEqual([[]]);
+});
+
 it('does not start a stopped project on a failed registry check', async () => {
   h.project = 'stopped';
   h.direct = false;

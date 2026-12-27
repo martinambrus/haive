@@ -64,6 +64,7 @@ vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
     rel.includes('db_snapshots/') ? { kind: 'file', stats: { mtimeMs: 1 } } : null,
   ),
   readdirNoFollow: vi.fn(async () => h.snapshots),
+  removeNoFollow: vi.fn(async () => false),
 }));
 vi.mock('../repo/worktree-permissions.js', () => ({
   ensureSandboxWritableTree: vi.fn(async () => {}),

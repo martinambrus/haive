@@ -3343,10 +3343,8 @@ async function ensureDdevStartedInner(
       throw new RunnerProbeError(existing.container, new Error('Old DDEV runner remains'));
   }
   // The boot turn excludes a concurrent rename. Clear its leftovers before
-  // describe can mistake the old project's status for the current one's.
-  if (presence?.running || resume) {
-    for (const file of DDEV_RENAME_OVERRIDES) await removeNoFollow(anchor, joinRel(rel, file));
-  }
+  // describe can report the old project's status or a cold start can register its name.
+  for (const file of DDEV_RENAME_OVERRIDES) await removeNoFollow(anchor, joinRel(rel, file));
   const recovery = await probeDdevRecovery(existing, repoSubpath);
   if (resume && recovery === 'cold-boot')
     throw resumeFailure(
