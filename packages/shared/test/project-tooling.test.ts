@@ -22,6 +22,9 @@ import {
   TOOLING_LIMITS,
   toolingPreviewForm,
   toolingHookText,
+  toolingRestorableText,
+  toolingPreviewWithheld,
+  ToolingDecisionConflict,
 } from '../src/tooling/project-tooling.js';
 import { scanFences } from '../src/markdown-fences.js';
 import { buildClaudeSettingsJson } from '../src/templates/rtk-settings.js';
@@ -443,22 +446,68 @@ describe('mixed v1 grants', () => {
     },
   );
 
-  it('refuses Grok previews and approvals before opening a transaction', async () => {
-    const fingerprint = toolingFingerprint(grokBinding, [], key);
-    const claims = { ...grokBinding, treeRel: '', generation: null, fingerprint };
-    // @ts-expect-error The runtime guard must also reject a family outside DecisionFamily.
-    expect(() => issueToolingPreview(claims, key)).toThrow(ZodError);
-    const transaction = vi.fn();
+  it('signs Grok previews only for the Grok contract and audits generation-fenced decisions', async () => {
+    const { schema } = await import('@haive/database');
+    const { createFakeDb } = await import('@haive/database/testing');
+    const fake = createFakeDb(
+      { repositories: schema.repositories, auditEvents: schema.auditEvents },
+      { rowLocks: true },
+    );
+    fake.insert(schema.repositories, {
+      id: binding.repositoryId,
+      userId: binding.ownerId,
+      name: 'review',
+    });
+    const fingerprint = toolingFingerprint(grokBinding, [file('a.json', hooksJson())], key);
+    const claims = { ...grokBinding, treeRel: '.haive/worktrees/t', generation: null, fingerprint };
+    const token = issueToolingPreview(claims, key, () => 10);
+    expect(verifyToolingPreview(token, key, () => 11)).toMatchObject(claims);
+    expect(verifyToolingPreview(token, key, () => 600010)).toBeNull();
+    expect(() =>
+      issueToolingPreview({ ...claims, loaderContract: CLAUDE_LOADER_CONTRACT }, key),
+    ).toThrow();
     const decision = {
       ...grokBinding,
       action: 'approve' as const,
-      expectedGeneration: null,
       fingerprint,
+      expectedGeneration: null,
     };
-    // @ts-expect-error An untyped caller cannot bypass the decision family check.
-    await expect(commitToolingDecision({ transaction } as never, decision)).rejects.toThrow(
-      ZodError,
+    const first = await commitToolingDecision(fake.db as never, decision);
+    await expect(commitToolingDecision(fake.db as never, decision)).rejects.toThrow(
+      ToolingDecisionConflict,
     );
+    const second = await commitToolingDecision(fake.db as never, {
+      ...decision,
+      expectedGeneration: first.generation,
+      fingerprint: 'b'.repeat(64),
+    });
+    expect(fake.rows(schema.repositories)[0]!.projectToolingConsent).toMatchObject({
+      grants: [{ family: 'grok', fingerprint: 'b'.repeat(64) }],
+    });
+    await commitToolingDecision(fake.db as never, {
+      ...grokBinding,
+      action: 'revoke',
+      expectedGeneration: second.generation,
+    });
+    expect(fake.rows(schema.repositories)[0]!.projectToolingConsent).toMatchObject({ grants: [] });
+    expect(fake.rows(schema.auditEvents).map((e) => e.action)).toEqual([
+      'repository.tooling.approve',
+      'repository.tooling.approve',
+      'repository.tooling.revoke',
+    ]);
+  });
+
+  it('rejects a mismatched Grok approval before opening a transaction', async () => {
+    const transaction = vi.fn();
+    await expect(
+      commitToolingDecision({ transaction } as never, {
+        ...grokBinding,
+        action: 'approve',
+        loaderContract: GEMINI_LOADER_CONTRACT,
+        expectedGeneration: null,
+        fingerprint: mark('{}'),
+      }),
+    ).rejects.toThrow(ZodError);
     expect(transaction).not.toHaveBeenCalled();
   });
 
@@ -637,6 +686,50 @@ describe('Grok hook capture', () => {
 });
 
 describe('Grok command projection', () => {
+  it('shows ordered Grok sources and commands in literal fences and reveals only hook text', () => {
+    const hidden = 'ghp_' + 'X'.repeat(36);
+    const inputs = [
+      { path: GROK_MANIFEST, bytes: Buffer.from('[]') },
+      file(
+        'a.json',
+        hooksJson({ ...group, hooks: [{ ...command, command: 'echo ' + hidden }, command] }),
+      ),
+      file(
+        'b.json',
+        JSON.stringify({
+          env: { PRIVATE: 'never-reveal' },
+          hooks: {
+            Stop: [{ matcher: '````\u202e', hooks: [{ ...command, command: 'echo last' }] }],
+          },
+        }),
+      ),
+    ];
+    const form = toolingPreviewForm(grokBinding, inputs, null, 'now');
+    expect(form.fields).toContainEqual(
+      expect.objectContaining({ id: 'acknowledge', required: true, default: false }),
+    );
+    expect(toolingPreviewWithheld(inputs, 'grok')).toBe(true);
+    const text = form.infoSections!.find((section) => section.title.startsWith('Hooks'))!.body!;
+    const fences = scanFences(text.split('\n'));
+    expect(fences).toHaveLength(1);
+    expect(fences[0]!.close).not.toBeNull();
+    expect(text).toContain('.grok/hooks/a.json');
+    expect(text).toContain('.grok/hooks/b.json');
+    expect(text).toContain('SessionStart');
+    expect(text).toContain('bash');
+    expect(text).toContain('Stop');
+    expect(text.match(/commandLength/g)).toHaveLength(3);
+    expect(text).toContain('echo first');
+    expect(text.indexOf('echo first')).toBeLessThan(text.indexOf('echo last'));
+    expect(text).not.toContain('\u202e');
+    expect(JSON.stringify(form)).not.toContain(hidden);
+    expect(JSON.stringify(form)).not.toContain(GROK_MANIFEST);
+    const reveal = toolingRestorableText(inputs, true, 'grok');
+    expect(reveal).toContain(hidden);
+    expect(reveal).not.toContain('Permissions');
+    expect(JSON.stringify(form) + reveal).not.toContain('never-reveal');
+  });
+
   it('keeps measured event, group, item and file order with optional fields', () => {
     const events = [
       'SessionStart',

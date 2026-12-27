@@ -7,6 +7,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./tooling-context": {
+      "types": "./dist/tooling/tooling-context.d.ts",
+      "import": "./dist/tooling/tooling-context.js"
+    },
     "./project-tooling": {
       "types": "./dist/tooling/project-tooling.d.ts",
       "import": "./dist/tooling/project-tooling.js"
