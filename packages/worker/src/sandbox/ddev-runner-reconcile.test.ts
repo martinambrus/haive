@@ -2,7 +2,7 @@ import { serializeError } from '@haive/shared/logger';
 import { ACCESS_FAILURE_REASON_MAX, bootFailureReason } from './boot-failure.js';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -1369,19 +1369,45 @@ it('removes just the old generated Traefik files after a verified rename', async
     commands.findIndex((cmd) => cmd.includes('ddev snapshot restore')),
   );
   const cmd = commands[cleanup]!;
-  // Inspect the arguments after shell expansion without touching the runner's paths.
-  const result = spawnSync('/bin/sh', ['-c', `rm() { printf '%s\\n' "$@"; }\n${cmd}`], {
-    encoding: 'utf8',
-    env: { PATH: '/nonexistent' },
-  });
-  expect(result.status).toBe(0);
-  expect(result.stdout.trim().split('\n')).toEqual([
-    '-f',
-    '--',
-    '/repos/user/repo/.ddev/traefik/certs/before.crt',
-    '/repos/user/repo/.ddev/traefik/certs/before.key',
-    '/repos/user/repo/.ddev/traefik/config/before.yaml',
-  ]);
+  expect(cmd).toContain('traefik/certs/before.crt');
+  expect(cmd).toContain('traefik/certs/before.key');
+  expect(cmd).toContain('traefik/config/before.yaml');
+});
+
+it('keeps and logs custom Traefik files beside generated files', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'traefik-'));
+  const dir = join(root, '.ddev/traefik');
+  try {
+    await mkdir(join(dir, 'certs'), { recursive: true });
+    await mkdir(join(dir, 'config'));
+    await writeFile(join(dir, 'certs/before.crt'), '#ddev-generated\ncertificate\n');
+    await writeFile(join(dir, 'certs/before.key'), '#ddev-generated-custom\nkey\n');
+    await writeFile(join(dir, 'config/before.yaml'), '#custom\n#ddev-generated\n');
+    await writeFile(join(dir, 'certs/after.key'), '#ddev-generated\nkey\n');
+    counting('2');
+    warn.mockClear();
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      const cmd = args.at(-1)!;
+      if (!cmd.includes('traefik')) return docker(bin, args);
+      // Exercise the runner script only against this test's files.
+      const result = spawnSync('bash', ['-c', cmd.replaceAll('/repos/user/repo', root)], {
+        encoding: 'utf8',
+      });
+      if (result.status !== 0)
+        throw Object.assign(new Error('cleanup failed'), { code: result.status });
+      return result;
+    });
+    await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+    expect(await readdir(join(dir, 'certs'))).toEqual(['after.key', 'before.key']);
+    expect(await readdir(join(dir, 'config'))).toEqual(['before.yaml']);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: task, oldName: 'before' }),
+      expect.stringMatching(/kept.*Traefik/i),
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it('logs only identifiers and exit code when Traefik cleanup fails', async () => {

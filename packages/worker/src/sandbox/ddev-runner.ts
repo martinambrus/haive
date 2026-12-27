@@ -2619,9 +2619,19 @@ export async function ddevSafeRename(
   try {
     const cleanup = await runnerExec(
       handle,
-      `rm -f -- ${dir}/certs/${oldName}.crt ${dir}/certs/${oldName}.key ${dir}/config/${oldName}.yaml`,
+      // Removing DDEV's first-line marker opts a customized file out of generation.
+      `rc=0; for f in ${dir}/certs/${oldName}.crt ${dir}/certs/${oldName}.key ${dir}/config/${oldName}.yaml; do ` +
+        `if [ -L "$f" ]; then echo kept; ` +
+        `elif [ -f "$f" ] && head -n 1 -- "$f" | grep -aFxq '#ddev-generated'; then ` +
+        `rm -f -- "$f" || rc=$?; ` +
+        `elif [ -e "$f" ]; then echo kept; fi; done; exit "$rc"`,
       { timeoutMs: 15_000 },
     );
+    if (cleanup.output.includes('kept'))
+      log.warn(
+        { taskId: opts.taskId, oldName },
+        'Kept old Traefik files without the DDEV generation marker',
+      );
     if (cleanup.exitCode !== 0)
       log.warn({ taskId: opts.taskId, oldName, exitCode: cleanup.exitCode }, warning);
   } catch (error) {
