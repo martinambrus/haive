@@ -913,14 +913,19 @@ describe('12 merge choices on Retry', () => {
           // No base checkout to sync in: the base is pushed as it is, and nothing else changes.
           expect(await revOf(parent, 'develop')).toBe(otherBefore);
           expect(await revOf(bare, 'main')).not.toBe(await revOf(parent, 'main'));
+          expect(h.getWarning()).toMatch(/not synced with origin.*pull .*main.* by hand/i);
           return;
         }
         expect(retry.resolved).toBe(true);
         expect(h.getState()).toMatchObject({ phase: 'done', pushed: true });
         expect(await git(parent, ['show', 'main:remote.txt'])).toBe('remote\n');
         expect(await revOf(bare, 'main')).toBe(await revOf(parent, 'main'));
-        if (shape === 'cross-branch')
+        if (shape === 'cross-branch') {
           expect((await git(parent, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim()).toBe('develop');
+          expect(await git(parent, ['worktree', 'list', '--porcelain'])).not.toContain(
+            'main--base',
+          );
+        }
       } finally {
         await rm(parent, { recursive: true, force: true });
       }

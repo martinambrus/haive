@@ -2339,9 +2339,17 @@ async function resolveMergePhaseInMove(
       const head = await gitRun(landedState.mergeDir, ['symbolic-ref', '-q', 'HEAD']);
       return head.code === 0 && head.stdout.trim() === `refs/heads/${landedState.baseBranch}`;
     });
-    return onBase
-      ? prePushSync(db, stepDef, current, ctx, params, state)
-      : reachDone(db, current, ctx, params, state);
+    if (onBase) return prePushSync(db, stepDef, current, ctx, params, state);
+    ctx.logger.warn(
+      { base: state.baseBranch },
+      'pre-push base sync skipped: the checkout is not on the base branch',
+    );
+    const warned = await appendStepWarning(
+      db,
+      current.id,
+      `The checkout is not on ${code(state.baseBranch)}, so ${code(state.baseBranch)} was not synced with origin before the push. If origin has moved on and the push is refused, pull ${code(state.baseBranch)} and push it by hand.`,
+    );
+    return reachDone(db, warned, ctx, params, state);
   }
 
   // phase 'done' → proceed to apply, which reads the terminal state.
