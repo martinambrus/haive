@@ -74,6 +74,11 @@ export class ToolingCaptureError extends Error {
     super(`Repository tooling unavailable: ${reason}`);
   }
 }
+export class GrokHookSubdirectoryError extends ToolingCaptureError {
+  constructor(readonly path: string) {
+    super('unavailable');
+  }
+}
 function fail(reason: ToolingCaptureError['reason']): never {
   throw new ToolingCaptureError(reason);
 }
@@ -130,6 +135,8 @@ async function grokInventory(
     if (!entries) fail('changed');
     const names: string[] = [];
     for (const entry of entries) {
+      if (entry.isDirectory())
+        throw new GrokHookSubdirectoryError(posix.join(cwdRel, '.grok/hooks', entry.name));
       if (!entry.isFile()) fail('unavailable');
       if (!entry.name.endsWith('.json')) continue;
       if (/[,"\r\n]/.test(entry.name)) fail('unavailable');

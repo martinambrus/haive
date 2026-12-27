@@ -663,6 +663,18 @@ it('binds Grok review to eligible task events and withdraws approval when protec
   }
 });
 
+it('names the subdirectory that prevents approval of the entire Grok hook set', async () => {
+  await grokFile();
+  await mkdir(join(root, '.grok/hooks/__extra__\u202e'));
+  const review = (await (await grokReview()).json()) as any;
+  expect(review).toMatchObject({ state: 'unsupported', previewToken: null });
+  expect(review.reason).toContain('subdirectory');
+  expect(review.reason).toContain('`".grok/hooks/__extra__\\u202e"`');
+  expect(review.reason).toContain('entire Grok hook set');
+  expect(review.reason).not.toContain(root);
+  expect(h.decide).not.toHaveBeenCalled();
+});
+
 it('offers no Grok approval for missing, empty or unsupported command sets', async () => {
   expect(await (await grokReview()).json()).toMatchObject({
     state: 'missing',

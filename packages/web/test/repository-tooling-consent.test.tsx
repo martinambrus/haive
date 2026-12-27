@@ -449,6 +449,21 @@ it('names a revoked directory as literal text in the success notice', async () =
   expect(status.querySelector('strong')).toBeNull();
 });
 
+it('shows the Grok subdirectory refusal on the card with the name kept literal', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  h.get.mockResolvedValue({
+    ...reply,
+    family: 'grok',
+    state: 'unsupported',
+    reason:
+      'The subdirectory `".grok/hooks/__extra__"` prevents approval of the entire Grok hook set.',
+    previewToken: null,
+    form: undefined,
+  });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  expect((await screen.findByText('".grok/hooks/__extra__"')).tagName).toBe('CODE');
+});
+
 it('flags reviewable Grok hooks on the card before opening the dialog', async () => {
   window.history.replaceState(null, '', '/?toolingFamily=grok');
   h.get.mockResolvedValue({ ...reply, family: 'grok', withheld: true });

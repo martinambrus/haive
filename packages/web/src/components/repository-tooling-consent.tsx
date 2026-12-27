@@ -85,6 +85,7 @@ function emptyReason(p: Preview) {
 function rootNotice(p: Preview) {
   const reason = emptyReason(p);
   if (reason) return reason;
+  if (p.family === 'grok' && p.state === 'unsupported' && p.reason) return p.reason;
   if (p.family === 'grok' && p.state === 'missing' && p.previewToken)
     return 'This repository has Grok command hooks to review. None are approved for the repository root.';
   return notice(p);

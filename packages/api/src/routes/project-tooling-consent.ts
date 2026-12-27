@@ -14,6 +14,9 @@ import {
   type DecisionFamily as Family,
   toolingEventContextSchema,
   ToolingCaptureError,
+  GrokHookSubdirectoryError,
+  toolingDisplayJson,
+  toolingInlineCode,
   issueToolingPreview,
   verifyToolingPreview,
   toolingDecisionSchema,
@@ -101,8 +104,14 @@ async function capture(
   let inputs;
   try {
     inputs = await captureProjectTooling(anchor, source.treeRel, binding);
-  } catch {
+  } catch (error) {
     await requireCheckoutAccess(db, repositoryId, { mode: 'read' });
+    if (error instanceof GrokHookSubdirectoryError)
+      throw new HttpError(
+        409,
+        `The subdirectory ${toolingInlineCode(toolingDisplayJson(error.path))} prevents approval of the entire Grok hook set. Move it out of \`.grok/hooks\` and review again.`,
+        'grok_hook_subdirectory',
+      );
     throw new HttpError(
       409,
       'Configuration cannot be captured completely; protected mode remains active.',
@@ -190,6 +199,13 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
     captured = await capture(repositoryId, ownerId, source, family);
   } catch (error) {
     if (!(error instanceof HttpError) || error.status !== 409) throw error;
+    if (enabled && error.code === 'grok_hook_subdirectory')
+      return c.json({
+        ...approval(currentRepo).details,
+        state: 'unsupported',
+        reason: error.message,
+        previewToken: null,
+      });
     return c.json({
       ...approval(currentRepo).details,
       state: enabled ? 'unavailable' : 'unprotected',
