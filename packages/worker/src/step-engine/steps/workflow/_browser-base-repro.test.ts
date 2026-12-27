@@ -230,6 +230,11 @@ describe('browser base reproduction', () => {
   it.each([
     'app.js?v=abc:12:5',
     'App.vue?t=1699:10:5',
+    '/index.php?id=5:12:5',
+    '/index.php?id=5#L40',
+    'src/app.js 404:5',
+    'src/Node.js 14',
+    'Next.js 14:5',
     'file:///repos/u/r/a.ts?update=1:3:1',
     '**modules/x.php**:40',
     '<code>src/x.php</code>:40',
@@ -251,6 +256,24 @@ describe('browser base reproduction', () => {
   ])('rejects an unreadable citation %s even alongside a matching frame', (citation) => {
     expect(testerFrame(citation + ' via index.php:3')).toEqual([]);
     expect(testerFrame('index.php:3\n' + citation)).toEqual([]);
+  });
+
+  it.each([
+    'GET /checkout.php returned HTTP 500',
+    '/index.php?id=5',
+    '/index.php?id=5&view=full',
+    'https://localhost/app.js?v=123',
+    'Node.js v20.11.0',
+    'Next.js 14',
+    'Vue.js 3',
+    'Nuxt.js 3.12',
+    'Express.js 5',
+    'app.min.js 404',
+    'page.html 200',
+  ])('keeps a project citation beside %s', (noise) => {
+    const frame = 'src/x.php:40';
+    expect(testerFrame(noise + ' at ' + frame)).toEqual(testerFrame(frame));
+    expect(testerFrame(frame + '\n' + noise)).toEqual(testerFrame(frame));
   });
 
   it('scans long reports without extending the line window into distant prose', () => {

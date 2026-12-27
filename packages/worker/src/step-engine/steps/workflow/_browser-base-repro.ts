@@ -196,13 +196,24 @@ export function namesException(text: string) {
 // Check each extension at its own offset, so a parsed citation cannot excuse
 // another occurrence. Only the last suffix of a name such as view.html.erb counts.
 const CITATION_WINDOW = 32;
+// Require a complete token. In particular, a trailing :line, #Lline or
+// (line,column) keeps a query value, status or version suspect.
+const queryValue = /^\?[\w.%-]+=[\w.~%+/-]+(?:&[\w.%-]+=[\w.~%+/-]+)*(?=$|[\s,;)"'])/;
+const httpStatus = /^[ \t]+(?:returned[ \t]+)?(?:HTTP[ \t]+)?[1-5]\d{2}(?=$|[\s,;)"'])/i;
+const productName = /(?:^|[\s("'])(?:Node|Next|Vue|Nuxt|Express)\.js$/i;
+const version = /^[ \t]+v?\d+(?:\.\d+)*(?=$|[\s,;)"'])/i;
+
 function hasUnreadableCitation(text: string, parsed: Set<number>) {
   for (const match of text.matchAll(/\.[a-z\d]+\b(?!\.[a-z])/gi)) {
     if (parsed.has(match.index)) continue;
     const extension = match[0];
     if (!sourceFile.test(extension) && !unsupportedSource.test(extension)) continue;
     const end = match.index + extension.length;
-    if (/\d/.test(text.slice(end, end + CITATION_WINDOW))) return true;
+    const tail = text.slice(end, end + CITATION_WINDOW);
+    if (!/\d/.test(tail) || queryValue.test(tail) || httpStatus.test(tail)) continue;
+    if (version.test(tail) && productName.test(text.slice(Math.max(0, end - CITATION_WINDOW), end)))
+      continue;
+    return true;
   }
   return false;
 }
