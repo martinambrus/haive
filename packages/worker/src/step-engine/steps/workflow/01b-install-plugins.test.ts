@@ -217,7 +217,7 @@ describe('01b-install-plugins detect: the local drupal-php-lsp tree', () => {
 describe('01b-install-plugins: local PHP LSP', () => {
   const warning =
     `The PHP LSP plugin in ${TREE_REL} differs from Haive's template. ` +
-    'Delete that directory, restore it through an onboarding upgrade or from git history, then commit. ' +
+    'Delete that directory, restore it from git history (the copy onboarding committed), then commit. ' +
     'Until then, Grok runs without PHP LSP.';
   const remote = [
     ['plugin', 'marketplace', 'add', 'Piebald-AI/claude-code-lsps'],

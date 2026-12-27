@@ -41,7 +41,7 @@ function phpPluginWarning(provider: Pick<CliProviderRecord, 'name' | 'label'>): 
   const cliName = provider.label || getCliProviderMetadata(provider.name).displayName;
   return (
     `The PHP LSP plugin in ${PHP_PLUGIN_BASE} differs from Haive's template. ` +
-    'Delete that directory, restore it through an onboarding upgrade or from git history, then commit. ' +
+    'Delete that directory, restore it from git history (the copy onboarding committed), then commit. ' +
     `Until then, ${cliName} runs without PHP LSP.`
   );
 }
