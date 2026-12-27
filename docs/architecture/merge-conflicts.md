@@ -545,6 +545,14 @@ while clean. Ignored files are not counted. `run_app`'s
 Finish and Cancel still remove the worktree: Cancel is the discard action, and `run_app` has no step
 that could ask.
 
+An outstanding DDEV restore protects the entire worktree, including ignored
+`.ddev/db_snapshots/` files. Workflow cleanup, PR finalization and task worktree
+removal read the latest restore event immediately before removal. No-change cleanup
+checks before moving the tree to staging and again before deleting the staged tree.
+A pending restore refuses removal even with a clean tree or a confirmed dirty-tree
+discard. Restore the database or explicitly discard a rename restore, then retry
+cleanup. The sharing, dirty-tree and submodule checks still apply.
+
 ## Empty issue branches under partial DAG completion
 
 An opt-in `record-and-continue` DAG leaves an accepted issue with no host-created

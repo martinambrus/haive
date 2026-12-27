@@ -649,6 +649,17 @@ clarification answer rides `task_events` rather than the job besides); it does s
 found the task failed: a task that fails after the read keeps the answer and stays failed until a
 Retry.
 
+Every `ddev.database.restore` writer locks the task for update with `FOR NO KEY UPDATE`
+before comparing the latest event ID and appending a receipt. Each receipt sorts after
+its predecessor even if the transaction began before the previous writer committed.
+Step-owned recovery carries the pass through the runtime helper and calls
+`assertPassOwnsStep` first. The independent `resolve-restore` job is keyed by task,
+event and action. It locks the physical step first and checks owner, generation, epoch,
+pointer, round and the original failure or unanswered park under the task lock. Retry,
+Stop, Cancel, completion and dead marking invalidate an overtaken choice. Runner work
+happens outside these transactions. A repeated settlement has no effect, and a newer
+obligation requires a new confirmation even when the name matches.
+
 A Retry's advance waits behind a pass still running, so that pass must not keep what the Retry
 reset. A task Retry's START, which only a task that never reached a step still takes, runs its first
 step itself rather than through an advance, so it takes that step's hold as well. Every write step-runner makes to a pass's row, and every status the DAG executor and the
@@ -1011,6 +1022,12 @@ takes `rowsHeld` there) and sweep those rows' runs and agent rows with that same
 `lockFirst`: runs FOR NO KEY UPDATE, agent rows FOR UPDATE), since a pass holds a run and then wants its step row
 (`writeLoginHint`) and a Stop holds the runs it ended and then wants the step rows, and a FOR UPDATE on a row
 held FOR NO KEY UPDATE is an upgrade that conflicts with that run insert.
+
+For 07c Skip, the API locks the runs and agents it would reset without changing them,
+then the steps and task. A pending rename returns `409 ddev_rename_restore_owed`
+before any reset, skip event or advance. A worker receiving a skipped 07c, including
+on redelivery, checks again before handoff. If still owed it fails the source step
+through the fenced transition failure path. The error message has no role in eligibility.
 
 **A DAG writer takes its step row before any DAG row** (`task_dag_plans`, `task_dag_levels`,
 `task_dag_issues`, `dag_agent_runs`): the resets, the DAG executor's transactions, the sprint plan's

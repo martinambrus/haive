@@ -138,8 +138,9 @@ database, pickup admits the CLI and leaves the restore owed.
 Stop, Retry and Cancel can interrupt the wait for the boot turn and the probes. Once the snapshot
 command starts, pickup waits for its result and records it before honouring cancellation and
 skipping the CLI. If a probe or wait fails, retry the step first. If tables prevent a safe restore
-or the snapshot command fails, pickup refuses the run and asks the user to **Rebuild DDEV** or
-import a database.
+or the snapshot command fails, pickup refuses the run. The owner can choose **Restore**
+once the database is empty or confirm **Rebuild DDEV** to replace later changes. A plain
+obligation also allows a database import. A rename instead offers **Discard rename restore**.
 
 The DDEV runner of a task
 parked at a form or a pull request is replaced too while its database save is undecided, because
@@ -152,7 +153,8 @@ database first either way (a stopped project is started for that; one whose nest
 nothing left to save), and the next cold boot restores the save. One whose database is still owed a
 restore is kept, ports and all, while it has tables. An unreadable count also keeps it unless the
 merged configuration explicitly omits the database, in which case the sweep clears the restore
-obligation left by an interrupted boot. While the runner is kept, the sweep leaves its ports alone,
+obligation left by an interrupted boot. A rename remains owed even then.
+While the runner is kept, the sweep leaves its ports alone,
 and an ensure does not replace it for a changed browser choice (for outdated mounts it fails, naming
 **Rebuild DDEV**). While the task can continue, only that rebuild discards it.
 
@@ -407,8 +409,29 @@ While that rename restore is owed, the old project's volume keeps the runner pro
 when the new project has no tables or its configuration omits the database.
 A snapshot restore failure during ensure or rename stays out of the 07c implementation fix
 loop even when its diagnostic quotes a failed hook. Restore diagnostics hide credentials and paths.
-After recording settlement and checking that no restore remains owed, the worker asks DDEV
-to clean up only that rename's uniquely named snapshot. Cleanup failure logs a warning.
+After a successful restore, the worker records settlement and checks that no restore remains
+owed. Only a positive count at least as large as the known pre-rename count permits cleanup
+of that exact backup. An unreadable count keeps the file. Cleanup failure logs a warning.
+
+While a rename is owed, 07c cannot be skipped, even if the configuration disappears or drift
+clears. **Resolve database restore** appears beside **Rebuild DDEV** and at the current
+failed step or unanswered form. Both choices require a fresh confirmation for that snapshot.
+The authenticated owner posts the action, confirmation and expected event ID to
+`POST /tasks/:id/ddev/resolve-restore`. The API derives the owner and the worker reads
+the snapshot from the event. The sandbox control token has no such action.
+
+**Restore** retries the owed snapshot before any newer durability snapshot. The worker takes
+the exclusive boot turn, fences runner commands, checks the checkout and the idle runner's
+immutable ID, installation and workspace, then repeats the checks before settlement. It
+requires a zero table count and checks again under the lifecycle lock before dispatch.
+Unknown counts refuse recovery. Existing tables require the separate destructive **Rebuild
+DDEV** confirmation. A pending job or queued rebuild leaves Skip blocked until settlement.
+
+**Discard rename restore** accepts the current project even if the database is empty,
+partial, omitted or absent. Its event records the actor, prior event ID, snapshot and
+observed runner state with `outcome: discard_rename` and `restored: false`. It leaves the
+backup in place until worktree cleanup. Neither choice advances the task. After settlement
+the owner can Retry or Skip 07c, or submit the waiting form.
 
 Before 07c migrates a database it needs a backup it can name. `ddev snapshot` exiting 0 is not
 proof: MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming
@@ -478,6 +501,11 @@ restores the ordinary saved snapshot and loses newer unsnapshotted database chan
 [Repository refresh](repository-refresh.md) for bounded suspension and deployment.
 
 ## Protecting an owed restore during removal
+
+When an access or mount change replaces a runner whose configuration omits the database,
+the worker checks the lifecycle lock and verifies that no database is reachable. If a
+rename is owed, it checks the event ID again, detaches the old volume without deleting
+it and logs the volume name. The replacement keeps the obligation and the backup.
 
 Cold boot checks the current container by ID, including on a name conflict. If a restore
 is owed, a stopped runner cannot prove its database empty. Haive keeps it and points to
@@ -549,8 +577,9 @@ CLI pickup, warm start, reuse and the access check probe the runner's lifecycle 
 configured conflict exit (75) reports a busy lock. A stopped or missing runner, a Docker
 error or a failed fence makes the count unknown and protects the database. A busy lock
 or unknown count leaves the attempt pending. With the lock free, zero
-tables allow another restore. A positive count after a recorded start is assumed to mean
-the command finished after the worker died. Haive logs and settles it without replay.
+tables allow another restore. A rename stays owed even with a positive count because startup
+hooks can create tables. For an ordinary restore, a positive count after a recorded start
+is assumed to mean the command finished after the worker died. Haive logs and settles it without replay.
 The count cannot distinguish that success from partial data or application writes after
 a failure whose result was lost. This assumption applies only to a recorded attempt
 in a surviving runner. Before resuming an exited runner with `docker start`, Haive

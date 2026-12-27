@@ -51,6 +51,12 @@ Retry saves. While it is owed, a browser-access change takes no snapshot of the 
 outrank the one it is owed, so a runner whose database has tables, or cannot be counted, is kept
 rather than replaced.
 
+The reopened save form also offers recovery through the task's **Resolve database restore**
+action. **Restore** retries the exact obligation on an empty database. A rename backup takes
+precedence over a later snapshot or a new import. Only a rename permits **Discard rename
+restore**, which accepts potentially incomplete data and leaves the save decision open.
+A later save reads the committed outcome before exporting.
+
 `exportDdevDatabase` streams binary stdout directly from `ddev export-db --gzip` to a held file
 descriptor. It validates the entire gzip stream with bounded memory, records compressed size and
 SHA-256, fsyncs, then renames a `.partial` file to the immutable dump. Inventory is reserved before
@@ -89,6 +95,11 @@ than continuing without the requested restore. Already imported saved snapshots 
 uploads are skipped on retry.
 
 ## Cleanup
+
+The inventory here covers saved project dumps. A task-local rename backup stays in
+`.ddev/db_snapshots/` while owed, including across omitted-database replacement.
+Discarding the rename leaves that file for ordinary worktree cleanup at task end.
+A successful restore can remove its own verified backup earlier.
 
 A snapshot is retained only while it is the current project snapshot, a source pinned by a task
 that can still use it, or a pending candidate of such a task. Completed/cancelled tasks release
