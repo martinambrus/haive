@@ -1113,7 +1113,9 @@ export function toolingReview(
           title: 'Hooks (recognized credential literals redacted)',
           body:
             toolingCode(preview.text) +
-            (preview.withheld ? '\nTo give a new approval, reveal the hidden text first. ' : '\n') +
+            (preview.withheld
+              ? '\nA new approval, when one is offered, needs the hidden text revealed first. '
+              : '\n') +
             'Commands appear in file, group and entry order. Redaction can miss secrets.',
           defaultOpen: true,
         },
@@ -1191,7 +1193,9 @@ export function toolingReview(
         title: 'Hooks (recognized credential literals redacted)',
         body:
           toolingCode(preview.text) +
-          (withheld ? '\nTo give a new approval, reveal the hidden text first. ' : '\n') +
+          (withheld
+            ? '\nA new approval, when one is offered, needs the hidden text revealed first. '
+            : '\n') +
           'Redaction is incomplete by nature. Reveal hooks and permissions only if needed. The exact managed RTK entry is excluded; live RTK policy still applies.',
         defaultOpen: true,
       },

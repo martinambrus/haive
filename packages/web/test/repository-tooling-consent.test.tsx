@@ -53,7 +53,9 @@ it('loads current root status, reviews with FormRenderer and keeps the decision 
       acknowledge: true,
     }),
   );
-  expect((await screen.findByRole('status')).textContent).toContain('Claude tooling approved');
+  expect((await screen.findByRole('status')).textContent).toContain(
+    'Claude tooling approved for the repository root',
+  );
 });
 it('a slow closed review cannot populate a reopened context and reveal is cleared on close', async () => {
   let release!: (v: any) => void;
@@ -190,7 +192,7 @@ it('offers Gemini review and revokes a Gemini approval with its own family', asy
     ),
   );
   expect((await screen.findByRole('status')).textContent).toContain(
-    'Gemini tooling approval revoked',
+    'Gemini tooling approval for the repository root revoked',
   );
   fireEvent.change(screen.getByRole('combobox'), { target: { value: 'claude' } });
   expect(screen.queryByRole('status')).toBeNull();
@@ -407,6 +409,22 @@ it.each(['claude', 'gemini', 'grok'])(
     expect(dialog.getByRole('button', { name: /Reveal hooks/ })).toBeTruthy();
   },
 );
+
+it('drops the approved notice once a failed reveal marks the review stale', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  const grok = { ...reply, family: 'grok', hasGrant: true, state: 'applied' };
+  h.get.mockImplementation(async (url: string) => {
+    if (url.includes('/hooks?')) throw new Error('Configuration changed; review again.');
+    return grok;
+  });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  const dialog = within(document.querySelector<HTMLElement>('[data-haive-dialog]')!);
+  await dialog.findByText(/Grok hook declarations are approved/);
+  fireEvent.click(await dialog.findByRole('button', { name: /Reveal hooks/ }));
+  await dialog.findByText('Configuration changed; review again.');
+  expect(dialog.queryByText(/Grok hook declarations are approved/)).toBeNull();
+});
 
 it('flags reviewable Grok hooks on the card before opening the dialog', async () => {
   window.history.replaceState(null, '', '/?toolingFamily=grok');

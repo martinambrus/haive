@@ -191,7 +191,9 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
       if (activeRepository.current !== `${base}:${family}`) return;
       if (r && request.current === r.request) close();
       setSuccess(
-        action === 'approve' ? `${name} tooling approved.` : `${name} tooling approval revoked.`,
+        action === 'approve'
+          ? `${name} tooling approved for ${location}.`
+          : `${name} tooling approval for ${location} revoked.`,
       );
       await refresh();
     } catch (e) {
@@ -277,7 +279,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           </DialogHeader>
           <Button onClick={close}>Close review</Button>
           <FormError message={review?.error ?? null} />
-          {review?.preview && (review.preview.family === 'grok' || approved) && (
+          {review?.preview && !review.stale && (review.preview.family === 'grok' || approved) && (
             <MarkdownView
               body={notice(review.preview, review.locator === 'root' ? 'root' : 'task')}
             />
