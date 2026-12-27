@@ -1739,7 +1739,11 @@ if (fs.existsSync(marker)) managed.push(...fs.readFileSync(marker, "utf8").split
 for (const name of managed) delete merged[name];
 Object.assign(merged, servers);
 cur.mcpServers = merged;
-fs.writeFileSync(path, JSON.stringify(cur, null, 2));
+const temp = path + ".haive-" + require("node:crypto").randomUUID();
+try {
+  fs.writeFileSync(temp, JSON.stringify(cur, null, 2), { flag: "wx", mode: 0o600 });
+  fs.renameSync(temp, path);
+} finally { fs.rmSync(temp, { force: true }); }
 fs.writeFileSync(marker, Object.keys(servers).join("\\n"));
 `;
   const script = `

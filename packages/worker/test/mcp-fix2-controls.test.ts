@@ -51,7 +51,7 @@ it('D5 Codex preserves a user server and removes inherited terminal git', () => 
   expect(calls).not.toContain('remove user-own');
   expect(calls).not.toContain('remove postgres');
 });
-it('D5 Gemini preserves user-own and removes terminal git and marker names', async () => {
+it('D5 T994.37 Gemini removes managed servers atomically and preserves user-own', async () => {
   let script = '';
   const task = 'fix2-gemini';
   clearTaskAuthPreparationState(task);
@@ -68,15 +68,26 @@ it('D5 Gemini preserves user-own and removes terminal git and marker names', asy
     theme: 'dark',
     mcpServers: { git: {}, 'user-own': {}, postgres: {}, 'prior-repo': {} },
   };
+  const pending = new Map<string, string>();
   const fs = {
     existsSync: () => true,
     readFileSync: (p: string) =>
       p.endsWith('settings.json') ? JSON.stringify(settings) : 'prior-repo\n',
     writeFileSync: (p: string, v: string) => {
-      if (p.endsWith('settings.json')) settings = JSON.parse(v);
+      expect(p).not.toBe('/vol/settings.json');
+      pending.set(p, v);
     },
+    renameSync: (from: string, to: string) => {
+      expect(from).toMatch(/^\/vol\/[^/]+$/);
+      expect(to).toBe('/vol/settings.json');
+      settings = JSON.parse(pending.get(from)!);
+      pending.delete(from);
+    },
+    rmSync: (p: string) => pending.delete(p),
   };
-  new Function('require', program)(() => fs);
+  new Function('require', program)((name: string) =>
+    name === 'fs' ? fs : { randomUUID: () => 'fixture' },
+  );
   expect(settings).toEqual({ theme: 'dark', mcpServers: { 'user-own': {}, postgres: {} } });
 });
 
