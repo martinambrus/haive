@@ -1945,6 +1945,21 @@ function tailFromLineStart(text: string, max: number): string {
   return nl === -1 ? cut : cut.slice(nl + 1);
 }
 
+// DDEV can print the first error immediately after the answer prompt on the
+// same line. Remove just the prompt before taking the diagnostic tail.
+function cleanDdevFailureOutput(output: string): string {
+  return stripAnsi(output)
+    .replace(/Is it OK to attempt conversion\b[^?\r\n]*\?[ \t]*(?:\r?\n)?/gi, '')
+    .replace(
+      /^then destroy your current database and import into the new database type\.\r?\n?/gim,
+      '',
+    )
+    .replace(
+      /(?:It only migrates the 'db' database[ \t]*)?\[Y\/n\][ \t]*(?:\(yes\):[ \t]*)?(?:\r?\n)?/gi,
+      '',
+    );
+}
+
 /**
  * Failure message for a `ddev start`/`restart`/`migrate`/`rename` that returned non-zero:
  * DDEV's own output tail, then the container logs that actually explain it.
@@ -1959,8 +1974,9 @@ export async function ddevFailureMessage(
   prefix: string,
   ddevOutput: string,
 ): Promise<string> {
-  const head = `${prefix}: ${tailFromLineStart(ddevOutput, DDEV_OUTPUT_TAIL)}`;
-  const logs = await ddevContainerFailureLogs(handle);
+  const output = cleanDdevFailureOutput(ddevOutput);
+  const head = `${prefix}: ${tailFromLineStart(output, DDEV_OUTPUT_TAIL)}`;
+  const logs = stripAnsi(await ddevContainerFailureLogs(handle));
   return logs ? `${head}\n\n${CONTAINER_LOG_HEADING}\n${logs}` : head;
 }
 
