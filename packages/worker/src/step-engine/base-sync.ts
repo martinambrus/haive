@@ -1,3 +1,4 @@
+import { originTrackingArgs } from '../repo/git-fetch.js';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { fullCommitSha } from '@haive/shared/forge';
 import { eq } from 'drizzle-orm';
@@ -95,15 +96,10 @@ export async function fetchOrigin(
       '--no-tags',
       '--no-prune',
       '--no-recurse-submodules',
-      '--refmap=',
       '--porcelain',
       '--verbose',
     );
-  argv.push(
-    '--end-of-options',
-    'origin',
-    landing ? `+refs/heads/${base}:refs/remotes/origin/${base}` : `refs/heads/${base}`,
-  );
+  argv.push(...originTrackingArgs(base));
 
   let res;
   try {

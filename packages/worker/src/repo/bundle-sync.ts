@@ -1,3 +1,4 @@
+import { originTrackingArgs } from './git-fetch.js';
 import { originGitRun, scrubSecret } from './git-push.js';
 import { bundleGitAuth, type BundleGitBinding } from './bundle-git.js';
 import { eq } from 'drizzle-orm';
@@ -15,8 +16,7 @@ async function gitFetch(
   bundle: BundleGitBinding,
   branch: string | null,
 ): Promise<void> {
-  const args = ['fetch', '--quiet', 'origin'];
-  if (branch) args.push(branch);
+  const args = ['fetch', '--quiet', ...(branch ? originTrackingArgs(branch) : ['origin'])];
   const auth = await bundleGitAuth(db, bundle);
   const res = await originGitRun(
     bundle.storageRoot,

@@ -1,3 +1,4 @@
+import { originTrackingArgs } from '../repo/git-fetch.js';
 import { HAIVE_DATA_FILES, logger } from '@haive/shared';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { gitGaveNoAnswer } from '../repo/git-exec.js';
@@ -116,7 +117,7 @@ export async function fetchOrigin(args: {
   }
   const res = await originGitRun(
     args.repoPath,
-    [...argv, 'fetch', '--end-of-options', 'origin', `refs/heads/${args.branch}`],
+    [...argv, 'fetch', ...originTrackingArgs(args.branch)],
     { db: args.db, userId: args.userId },
     env,
   );

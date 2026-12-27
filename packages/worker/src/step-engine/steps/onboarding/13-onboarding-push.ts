@@ -1,3 +1,4 @@
+import { originTrackingArgs } from '../../../repo/git-fetch.js';
 import { eq } from 'drizzle-orm';
 import { schema, type MergeResolveState } from '@haive/database';
 import type { FormField, FormSchema } from '@haive/shared';
@@ -88,7 +89,7 @@ async function fetchOrigin(
       return { ok: false, error: `credential load failed: ${(err as Error).message}` };
     }
   }
-  argv.push('fetch', '--end-of-options', 'origin', `refs/heads/${base}`);
+  argv.push('fetch', ...originTrackingArgs(base));
   const res = await originGitRun(ctx.repoPath, argv, { db: ctx.db, userId: ctx.userId }, env);
   if (res.code !== 0) {
     return {
