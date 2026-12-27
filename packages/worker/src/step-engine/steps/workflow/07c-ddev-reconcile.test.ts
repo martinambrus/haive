@@ -862,6 +862,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     const hook = "Task failed: Exec command 'setup' in container/service 'db': exit status 1";
     m.ensureDdevWithProgress.mockRejectedValueOnce(new DdevSnapshotRestoreError(hook));
     const error = await ddevReconcileStep.apply(ctx, {} as never).catch((err: Error) => err);
+    expect(error).toBeInstanceOf(DdevSnapshotRestoreError);
     if (!(error instanceof Error)) throw new Error('Expected restore to fail');
     expect(error.message).toContain(hook);
     expect((ddevReconcileStep.fixLoopOnError as (message: string) => boolean)(error.message)).toBe(
@@ -887,6 +888,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     if (!(error instanceof Error)) throw new Error('Expected rename to fail');
     expect(error.message).toContain(hook);
     expect(route(error.message)).toBe(false);
+    expect(error).toBeInstanceOf(DdevSnapshotRestoreError);
   });
 
   it('reports the restore failure and gives another rename a fresh snapshot name', async () => {

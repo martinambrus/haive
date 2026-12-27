@@ -4,6 +4,7 @@ import pino from 'pino';
 import postgres from 'postgres';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
+  LOG_DETAILS_ONLY,
   logger,
   serializeError,
   safeErrorDetails,
@@ -82,6 +83,25 @@ it.each(['params', 'parameters'])(
     assertSafe(serializeError(err));
   },
 );
+
+it('omits diagnostic text from logs while preserving display text', () => {
+  const lines = capture();
+  const err = Object.assign(new Error(secret), {
+    [LOG_DETAILS_ONLY]: true,
+    code: 42,
+    stderr: secret,
+  });
+  logger.warn(err);
+  logger.warn({ err });
+  logger.warn({ error: err }, 'failed');
+  logger.warn({ err: new Error(secret, { cause: err }) }, 'failed');
+  assertSafe(lines);
+  for (const line of lines) {
+    const entry = JSON.parse(line);
+    expect(entry.err ?? entry.error).toEqual({ type: 'Error', code: 42 });
+  }
+  expect(safeErrorMessage(err)).toBe(secret);
+});
 
 it('keeps unbound Drizzle errors unchanged', () => {
   const err = new DrizzleQueryError(query, [], new Error('ordinary'));

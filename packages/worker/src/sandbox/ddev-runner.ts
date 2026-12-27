@@ -30,7 +30,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { createGunzip } from 'node:zlib';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
-import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
+import { LOG_DETAILS_ONLY, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import {
   CREDENTIAL_WITHHELD,
   composerAuthLines,
@@ -2455,7 +2455,7 @@ export async function ddevSafeRename(
     snap.exitCode === 0 && (await ddevSnapshotWritten(handle, snapshotName)).written === true;
   if (!hadSnapshot && !(await explicitlyOmitsDatabase(handle))) {
     log.warn(
-      { oldName, exitCode: snap.exitCode, output: redactCredentialText(snap.output).slice(-300) },
+      { taskId: opts.taskId, snapshotName, exitCode: snap.exitCode },
       'DDEV snapshot failed before rename',
     );
     return {
@@ -2471,7 +2471,7 @@ export async function ddevSafeRename(
   const stop = await ddevExec(handle, `stop --unlist ${oldName}`, { timeoutMs: 120_000 });
   if (stop.exitCode !== 0) {
     log.warn(
-      { oldName, output: stop.output.slice(-300) },
+      { taskId: opts.taskId, exitCode: stop.exitCode },
       'ddev stop --unlist non-zero (continuing to start under the new name)',
     );
   }
@@ -2490,11 +2490,7 @@ export async function ddevSafeRename(
         800,
       ).trim();
       log.warn(
-        {
-          snapshotName,
-          exitCode: restore.exitCode,
-          output: tail.slice(-300),
-        },
+        { taskId: opts.taskId, snapshotName, exitCode: restore.exitCode },
         'ddev snapshot restore after rename non-zero',
       );
       const reason =
@@ -2826,7 +2822,7 @@ export function resolveDdevRestore(
             if (phase !== 'commit' || error instanceof RestoreChanged)
               await removeUnpublishedSnapshot(taskId, key, repoSubpath);
             if (phase !== 'snapshot') throw error;
-            log.warn({ taskId, err: error }, 'Live database snapshot failed');
+            log.warn({ taskId, cause: safeErrorDetails(error) }, 'Live database snapshot failed');
             throw new DdevRestoreRefused(
               'snapshot_failed',
               'Could not save and verify the live database. The restore is still owed. Check DDEV and retry.',
@@ -3705,7 +3701,10 @@ async function removeUnpublishedSnapshot(taskId: string, key: string, repoSubpat
         await removeNoFollow(anchor, joinRel(dir, name), { recursive: true });
     }
   } catch (err) {
-    log.warn({ taskId, key, err }, 'Could not remove unpublished live database snapshot');
+    log.warn(
+      { taskId, key, cause: safeErrorDetails(err) },
+      'Could not remove unpublished live database snapshot',
+    );
   }
 }
 
@@ -3798,7 +3797,15 @@ async function oweNewDatabase(
 }
 
 // Only a failed snapshot command justifies advising a rebuild after a thrown error.
-export class DdevSnapshotRestoreError extends Error {}
+export class DdevSnapshotRestoreError extends Error {
+  constructor(
+    message: string,
+    readonly code?: number,
+  ) {
+    super(message);
+    Object.defineProperty(this, LOG_DETAILS_ONLY, { value: true });
+  }
+}
 
 /** Restore the newest known durability snapshot, including a later re-import. Refuse
  * a failed restore of a known snapshot rather than silently rolling back to an older DB.
@@ -4041,6 +4048,7 @@ async function restoreDatabaseSnapshot(
     if (restored.exitCode !== 0) {
       throw new DdevSnapshotRestoreError(
         `DDEV database snapshot ${snapshot} could not be restored: ${scrubBootOutput(restored.output, handle.projectDir).slice(-1500)}`,
+        restored.exitCode,
       );
     }
     // The exact receipt also covers 07c's unique rename dump. A second listing
@@ -4071,7 +4079,7 @@ async function restoreDatabaseSnapshot(
   }
   // Legacy speculative names predate Keep. Never probe a relinquished backup.
   if ((await durabilityKey(db, taskId)) !== taskId) return;
-  const failures: string[] = [];
+  const exitCodes: number[] = [];
   for (const name of [ddevMigratedSnapshotName(taskId), ddevImportSnapshotName(taskId)]) {
     signal?.throwIfAborted();
     const res = await restoreWithReceipt(handle, taskId, name, {
@@ -4088,16 +4096,12 @@ async function restoreDatabaseSnapshot(
       log.info({ taskId, snapshot: name }, 'restored DDEV DB snapshot after cold boot');
       return;
     }
-    failures.push(`${name}: ${res.output.slice(-300)}`);
+    exitCodes.push(res.exitCode);
   }
-  // "No snapshot existed" and "every restore FAILED" are different facts and used to
-  // log the same benign info line, so a broken restore read as a project that never
-  // had a database — and the run carried on against an empty one. `ddev snapshot
-  // restore` on an absent name is itself an error, so absence cannot be told from
-  // failure by exit code alone; what separates them is that a real failure has
-  // something to say, which is why the output is carried here.
+  // An absent legacy snapshot and a broken restore can give the same exit
+  // code. Warn about both possibilities without logging command output.
   log.warn(
-    { taskId, attempts: failures },
+    { taskId, attempts: exitCodes.length, exitCodes },
     'no DDEV DB snapshot could be restored — first boot, no imported DB, or every restore failed',
   );
 }
@@ -4351,7 +4355,10 @@ async function settleRestoredSnapshot(
         'Could not clean up the restored DDEV rename snapshot',
       );
   } catch (err) {
-    log.warn({ taskId, snapshot, err }, 'Could not clean up the restored DDEV rename snapshot');
+    log.warn(
+      { taskId, snapshot, cause: safeErrorDetails(err) },
+      'Could not clean up the restored DDEV rename snapshot',
+    );
   }
   return true;
 }

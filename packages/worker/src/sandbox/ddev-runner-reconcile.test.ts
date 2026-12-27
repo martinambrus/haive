@@ -6,6 +6,12 @@ import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('@haive/shared', async (original) => {
+  const shared = await original<typeof import('@haive/shared')>();
+  return { ...shared, logger: { child: () => ({ warn, info: vi.fn() }) } };
+});
+
 const h = vi.hoisted(() => ({
   key: undefined as string | undefined,
   exec: vi.fn(),
@@ -1274,6 +1280,10 @@ it('explains a rename restore failure with a scrubbed tail and keeps the snapsho
     `early output\n${'x'.repeat(1600)}\npassword=privateCredential\nCannot read /private/backup.sql\nDisk full`,
   );
   expect(output).toMatch(/restore.*failed.*42/i);
+  expect(warn).toHaveBeenCalledWith(
+    { taskId: task, snapshotName: 'saved', exitCode: 42 },
+    'ddev snapshot restore after rename non-zero',
+  );
   expect(output).toContain('Disk full');
   expect(output).not.toMatch(/early output|privateCredential|\/private/);
 });

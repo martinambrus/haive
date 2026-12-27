@@ -24,7 +24,7 @@ import { schema, tryCliAuthLock, type Database } from '@haive/database';
 import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import { cliLoginLeaseKey } from '@haive/shared/cli-login-lease';
 import { CLAUDE_USAGE_OAUTH_SECRET } from '@haive/shared/claude-oauth';
-import { safeErrorMessage, safeErrorForTransport } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage, safeErrorForTransport } from '@haive/shared/logger';
 import { scrubWorkerErrorPaths } from '../../repo/stored-error.js';
 import {
   CLI_EXEC_JOB_NAMES,
@@ -526,7 +526,10 @@ async function restoreBeforeCli(
             .set({ statusMessage })
             .where(unstartedInvocation(invocationId));
         } catch (err) {
-          log.warn({ err, invocationId }, 'failed to update database restore progress');
+          log.warn(
+            { cause: safeErrorDetails(err), invocationId },
+            'failed to update database restore progress',
+          );
         }
       };
       const result = await withDdevProgress({ emitProgress }, 'Restoring the DDEV database…', () =>
@@ -611,7 +614,14 @@ async function runCliExecJob(
   ) {
     const ready = await restoreBeforeCli(db, payload, row.task.orchestrationEpoch).catch(
       (err: unknown) => {
-        log.warn({ err, taskId: payload.taskId }, 'database recovery before CLI execution failed');
+        log.warn(
+          {
+            taskId: payload.taskId,
+            invocationId: payload.invocationId,
+            cause: safeErrorDetails(err),
+          },
+          'database recovery before CLI execution failed',
+        );
         // A probe or wait that threw established nothing about the database.
         return err instanceof DdevSnapshotRestoreError ? false : undefined;
       },

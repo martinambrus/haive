@@ -390,7 +390,7 @@ async function resolveForTask(payload: RuntimeEnsurePayload): Promise<RuntimeEns
   return { ok: true, mode: 'ddev', url: null, restoreOutcome };
 }
 
-function restoreFailure(error: unknown): RuntimeEnsureResult {
+function restoreFailure(taskId: string, error: unknown): RuntimeEnsureResult {
   const refusal = (
     reason: NonNullable<RuntimeEnsureResult['restoreRefusal']>['reason'],
     message: string,
@@ -414,7 +414,7 @@ function restoreFailure(error: unknown): RuntimeEnsureResult {
   if (error instanceof RunnerProbeError) return refusal('probe-unknown', error.message);
   if (error instanceof RunnerCollisionError)
     return refusal('foreign-runner', 'The runner belongs to another task.', false);
-  log.warn({ err: error }, 'DDEV recovery failed');
+  log.warn({ taskId, cause: safeErrorDetails(error) }, 'DDEV recovery failed');
   return refusal(
     'restore_failed',
     'Could not finish database recovery. Check DDEV and refresh the task before retrying.',
@@ -438,8 +438,10 @@ async function obligationOf(taskId: string, restore: RuntimeEnsurePayload['resto
 }
 
 async function resolveAndRecord(payload: RuntimeEnsurePayload) {
-  const result = await resolveForTask(payload).catch(restoreFailure);
   const { taskId, restore } = payload;
+  const result = await resolveForTask(payload).catch((error: unknown) =>
+    restoreFailure(taskId, error),
+  );
   const refusal = result.restoreRefusal;
   const ids = {
     restoreEventId: restore?.eventId,
