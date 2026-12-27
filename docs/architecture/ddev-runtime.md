@@ -297,9 +297,9 @@ progress callbacks or logs see them. On close or child error, the reader flushes
 unfinished line once, clears both buffers and ignores later chunks.
 Buffered commands also redact each pipe on its own, then
 join stdout before stderr (the container-log read still gets every container's output on one pipe).
-For a one-line JSON object or array, `redactRunnerPipes` scans decoded strings line by line
-and masks credential fields by name regardless of value type. A placeholder carries map and
-private-key boundaries through the whole-pipe and join scans. Scanning serialized text again
+`redactRunnerPipes` tracks maps, continued commands and private keys across plain lines and
+decoded JSON records on each pipe. It masks credential fields of any type by name and keeps
+END labels in placeholders for the pipe join. Scanning serialized text again
 can turn a URL and an email on separate lines into a credential URL and hide a stack trace
 from the browser health check.
 If stdout ends inside a private key, the runner withholds stderr through the matching

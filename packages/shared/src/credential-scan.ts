@@ -338,11 +338,16 @@ export interface CredentialLineLimits {
 
 export function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
   let remaining = 0;
+  let previousRecord: number | undefined;
   let escaped = false;
   let depth = 0;
   let quoted = false;
   let innerEscape = false;
-  return (line: string): boolean => {
+  return (line: string, record?: number): boolean => {
+    // Decoded fields share their physical line's budget. Without a record
+    // number, each call is a new line as in the plain-text scanner.
+    const newRecord = record === undefined || record !== previousRecord;
+    previousRecord = record;
     let start = 0;
     // A JSON string never spans lines, so an escape never carries over.
     innerEscape = false;
@@ -352,7 +357,7 @@ export function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
       // budget as map lines. The first nonblank line consumes the pending
       // assignment even if it is ordinary output or a new assignment.
       if (remaining > 0 && !line.trim()) {
-        remaining--;
+        if (newRecord) remaining--;
         return false;
       }
       const next = remaining > 0 && AUTH_MAP_NEXT.exec(line);
@@ -404,7 +409,8 @@ export function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
         break;
       }
     }
-    if (depth && --remaining === 0) depth = 0;
+    // An opener starts a fresh budget even in the middle of a record.
+    if (depth && (newRecord || remaining === limit) && --remaining === 0) depth = 0;
     return true;
   };
 }
@@ -508,7 +514,7 @@ export function createCredentialStreamScanner(limits: CredentialLineLimits = {})
   const inAuth = composerAuthLines(limits.composerAuthLines);
   let continuing = false;
   const state: ComposerContinuation = { prefix: '' };
-  return (line: string) => {
+  return (line: string, record?: number) => {
     const more = continues(line);
     const prefix = state.prefix;
     state.prefix = '';
@@ -516,7 +522,7 @@ export function createCredentialStreamScanner(limits: CredentialLineLimits = {})
       continuing ||
       ((more || !!prefix) && hasComposerAuth(prefix + line, more ? state : undefined));
     continuing = composer && more;
-    const auth = inAuth(line);
+    const auth = inAuth(line, record);
     const block = inTailKey(line) || auth;
     const progress =
       inKey(line) || auth || composer ? CREDENTIAL_WITHHELD : redactCredentialText(line, limits);

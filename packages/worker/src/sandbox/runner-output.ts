@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { stripAnsi } from '@haive/shared';
-import { CREDENTIAL_WITHHELD, redactCredentialText } from '@haive/shared/credential-scan';
+import {
+  CREDENTIAL_WITHHELD,
+  createCredentialStreamScanner,
+  redactCredentialText,
+} from '@haive/shared/credential-scan';
 
 export function redactRunnerText(output: string): string {
   if (!output.includes('\0')) return redactCredentialText(output);
@@ -30,9 +34,8 @@ export function redactRunnerText(output: string): string {
 // Keep the expected END even when redacting a JSON string removes its BEGIN
 // before the batch scan. A key can span array elements, lines or the pipe join.
 function pendingKeyEnd(text: string, end?: string): string | undefined {
-  if (!text.includes('-----') && !text.includes('\0')) return end;
-  const raw = stripAnsi(text.replaceAll('\0', ''));
-  for (const [marker, action] of raw.matchAll(
+  if (!text.includes('-----')) return end;
+  for (const [marker, action] of text.matchAll(
     /-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----/g,
   )) {
     if (action === 'BEGIN') end ??= marker.replace('BEGIN ', 'END ');
@@ -61,76 +64,99 @@ function namesNextElement(item: unknown): boolean {
   return !!name && credentialField(name);
 }
 
-// Probe and login reports occupy one line. Decode escapes before scanning their
-// string values, then scan the whole pipe for multiline credentials.
+// Visit the original report before the replacer can skip a masked subtree
+// or replace an array argument. Array indices aren't part of the output.
+function visitStrings(value: unknown, visit: (text: string, key?: boolean) => void): void {
+  if (typeof value === 'string') visit(value);
+  else if (Array.isArray(value)) {
+    for (const item of value) visitStrings(item, visit);
+  } else if (value && typeof value === 'object') {
+    for (const [key, child] of Object.entries(value)) {
+      visit(key, true);
+      visitStrings(child, visit);
+    }
+  }
+}
+
 function redactPipe(text: string, protect: (clean: string, source?: string) => string) {
+  const scan = createCredentialStreamScanner();
+  // A repeated field name can consume a pending assignment or command
+  // continuation. Also read the values alone, with NULs separating env entries.
+  const scanValue = createCredentialStreamScanner();
   let end: string | undefined;
-  // The replacer skips children of a masked field. Track their decoded key
-  // markers too, since an escape (including a NUL) can split the opener.
-  function trackHidden(value: unknown): void {
-    if (typeof value === 'string') end = pendingKeyEnd(value, end);
-    else if (value && typeof value === 'object') {
-      for (const [key, child] of Object.entries(value)) {
-        end = pendingKeyEnd(key, end);
-        trackHidden(child);
+
+  function scanPart(source: string, record: number, key = false): boolean {
+    let withheld = !!end;
+    // Keep scanning after a hit. A later piece can close this block or open another.
+    for (const piece of source.split('\n')) {
+      const raw = piece.replace(/\r$/, '');
+      const line = stripAnsi(raw.replaceAll('\0', ''));
+      const { block, composer, progress } = scan(line, record);
+      // The scanner doesn't expose the label needed at the pipe join.
+      end = pendingKeyEnd(line, end);
+      // Isolated hits are already masked by the field and whole-pipe scans.
+      // Keep the rest of a probe (HTTP status, stack traces) readable.
+      if (block || composer || (line !== raw && progress === CREDENTIAL_WITHHELD)) {
+        withheld = true;
+      }
+      if (!key) {
+        const value = scanValue(
+          raw.includes('\0') ? stripAnsi(raw.replaceAll('\0', ' ')) : line,
+          record,
+        );
+        if (value.block || value.composer) withheld = true;
       }
     }
+    return withheld;
   }
 
-  function redactLine(line: string): string {
-    if (end) {
-      end = pendingKeyEnd(line, end);
-      return CREDENTIAL_WITHHELD + (line.endsWith('\r') ? '\r' : '');
-    }
-    if (!/^[ \t]*[\[{]/.test(line)) return line;
+  function redactLine(line: string, record: number): string {
+    const cr = line.endsWith('\r') ? '\r' : '';
     let report: unknown;
-    try {
-      report = JSON.parse(line);
-    } catch {
-      return line;
-    }
-    // Every key and string in visit order, decoded, for the cross-string check.
-    const raw: string[] = [];
-    try {
-      const clean = JSON.stringify(report, (key, value: unknown) => {
-        if (key) raw.push(key);
-        if (typeof value === 'string') raw.push(value);
-        // A key can itself contain a credential. A replacer can only omit it.
-        const omit = redactRunnerText(key) !== key;
-        if (omit) end = pendingKeyEnd(key, end);
-        if (omit || (key && credentialField(key))) {
-          trackHidden(value);
-          return omit ? undefined : '***';
-        }
-        if (Array.isArray(value)) {
-          return value.map((item: unknown, i) => {
-            if (i === 0 || !namesNextElement(value[i - 1])) return item;
-            trackHidden(item);
-            return '***';
-          });
-        }
-        if (typeof value !== 'string') return value;
-        const inside = !!end;
-        end = pendingKeyEnd(value, end);
-        if (inside) return CREDENTIAL_WITHHELD;
-        return redactRunnerText(value);
-      });
-      // A credential can span strings (a COMPOSER_AUTH map or a key block across
-      // console lines), where each string's own scan sees only a piece. If the
-      // strings scanned as consecutive lines redact differently, withhold the line.
-      const joined = raw.join('\n');
-      if (redactRunnerText(joined) !== raw.map((part) => redactRunnerText(part)).join('\n')) {
-        // Keep any END label visible for a key opened earlier in the other pipe.
-        return protect(CREDENTIAL_WITHHELD, joined) + (line.endsWith('\r') ? '\r' : '');
+    if (/^[ \t]*[\[{]/.test(line)) {
+      try {
+        report = JSON.parse(line);
+      } catch {
+        // A fragment of a pretty-printed map is still a plain output line.
       }
-      return protect(clean) + (line.endsWith('\r') ? '\r' : '');
+    }
+    if (!report) return scanPart(line, record) && line ? CREDENTIAL_WITHHELD + cr : line;
+    try {
+      const raw: string[] = [];
+      let withheld = false;
+      visitStrings(report, (part, key) => {
+        raw.push(part);
+        if (scanPart(part, record, key)) withheld = true;
+      });
+      if (!raw.length) withheld = scanPart('', record);
+      const joined = raw.join('\n');
+      // Keep the batch comparison too. It can see a command assembled from
+      // several pieces, including arguments before a continuation.
+      if (
+        withheld ||
+        redactRunnerText(joined) !== raw.map((part) => redactRunnerText(part)).join('\n')
+      ) {
+        return protect(CREDENTIAL_WITHHELD, joined) + cr;
+      }
+      const clean = JSON.stringify(report, (key, value: unknown) => {
+        // A key can itself contain a credential. A replacer can only omit it.
+        if (redactRunnerText(key) !== key) return undefined;
+        if (key && credentialField(key)) return '***';
+        if (Array.isArray(value)) {
+          return value.map((item: unknown, i) =>
+            i > 0 && namesNextElement(value[i - 1]) ? '***' : item,
+          );
+        }
+        return typeof value === 'string' ? redactRunnerText(value) : value;
+      });
+      return protect(clean, joined) + cr;
     } catch {
       // A deeply nested value can exceed the serializer's call stack.
-      return CREDENTIAL_WITHHELD;
+      return CREDENTIAL_WITHHELD + cr;
     }
   }
-  const prepared = text.replace(/[^\n]+/g, redactLine);
-  return { output: redactRunnerText(prepared), end: end ?? pendingKeyEnd(prepared) };
+  const prepared = text.split('\n').map(redactLine).join('\n');
+  return { output: redactRunnerText(prepared), end };
 }
 
 // An END still visible after stderr's own scan has no corresponding BEGIN
@@ -152,8 +178,11 @@ export function redactRunnerPipes(stdout = '', stderr = ''): string {
   const reports: string[] = [];
   let nonce: string | undefined;
   function protect(clean: string, source = clean): string {
-    nonce ??= randomUUID();
     const ends = source.match(/-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/g) ?? [];
+    // Leave a withheld tail visible to joinPipes so it also drops the
+    // adjoining stderr fragment when stdout has no final newline.
+    if (clean === CREDENTIAL_WITHHELD && !ends.length) return clean;
+    nonce ??= randomUUID();
     return `{"${nonce}${ends.join(' ')}":${reports.push(clean) - 1}}`;
   }
   const { output: out, end } = redactPipe(stdout, protect);

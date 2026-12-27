@@ -309,6 +309,93 @@ it('keeps curl status codes readable alongside redacted diagnostics', async () =
   expect(probeIndicatesReachable(reach.exitCode, reach.output)).toBe(true);
 });
 
+describe('redactRunnerPipes across report records', () => {
+  const auth = 'COMPOSER' + '_AUTH';
+  const open = auth + '={';
+  const log = (message: string) => JSON.stringify({ message });
+  const entry = (secret: string) => '"repo.test":"' + secret + '"';
+
+  it.each([
+    ['JSON records', (s: string) => [log(open), log(entry(s)), log('}')]],
+    [
+      'records with metadata and other fields',
+      (s: string) =>
+        [open, entry(s), '}'].map((message, time) =>
+          JSON.stringify({
+            level: 'info',
+            time,
+            message,
+            ...(time === 1 && { host: 'repo.test', id: 1 }),
+          }),
+        ),
+    ],
+    ['a plain value', (s: string) => [log(open), entry(s), log('}')]],
+    ['a plain opener', (s: string) => [open, log(entry(s) + ','), log(entry(s)), log('}')]],
+    [
+      'an opener in a masked subtree',
+      (s: string) => [JSON.stringify({ token: ['starting\n' + open] }), log(entry(s)), '}'],
+    ],
+    ['a NUL-separated environment', (s: string) => [log('PATH=/bin\0' + open), log(entry(s)), '}']],
+  ] as const)('withholds a Composer map across %s and resumes after it', (_, records) => {
+    const secret = value();
+    const lines = records(secret);
+    const output = redactRunnerPipes([...lines, log('ready')].join('\n'));
+    expect(output.includes(secret)).toBe(false);
+    expect(output.split('\n')).toEqual([...lines.map(() => CREDENTIAL_WITHHELD), log('ready')]);
+  });
+
+  it('recognizes the opening brace in the next message after an assignment', () => {
+    const secret = value();
+    const lines = [auth + '=', '{', entry(secret), '}', 'ready'].map(log);
+    expect(redactRunnerPipes(lines.join('\n'))).toBe(
+      [lines[0], ...Array<string>(3).fill(CREDENTIAL_WITHHELD), log('ready')].join('\n'),
+    );
+  });
+
+  it('withholds the adjoining stderr fragment after a JSON map opener without a newline', () => {
+    const secret = value();
+    expect(redactRunnerPipes(log(open), log(entry(secret)) + '\n' + log('}'))).not.toContain(
+      secret,
+    );
+  });
+
+  it('withholds a key across JSON records through its decoded end', () => {
+    const label = 'OPENSSH ' + 'PRIVATE KEY-----';
+    const lines = [log('-----BEGIN ' + label), log(value()), log('-----END ' + label)];
+    expect(redactRunnerPipes([...lines, 'ready'].join('\r\n'))).toBe(
+      [...lines.map(() => CREDENTIAL_WITHHELD), 'ready'].join('\r\n'),
+    );
+  });
+
+  it('withholds a continued Composer command through its last argument', () => {
+    const command = 'composer config ' + 'http-basic.repo.test ' + '\\';
+    const lines = [log(command), log('user \\'), log(value()), 'ready'];
+    expect(redactRunnerPipes(lines.join('\n'))).toBe(
+      [CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, 'ready'].join('\n'),
+    );
+  });
+
+  it('keeps a second key hidden when its BEGIN shares the previous END line', () => {
+    const label = 'OPENSSH ' + 'PRIVATE KEY-----';
+    const begin = '-----BEGIN ' + label;
+    const end = '-----END ' + label;
+    const lines = [begin, end + ' ' + begin, value(), end].map(log);
+    expect(redactRunnerPipes([...lines, 'ready'].join('\n'))).toBe(
+      [...lines.map(() => CREDENTIAL_WITHHELD), 'ready'].join('\n'),
+    );
+  });
+
+  it('keeps ordinary JSON logs visible', () => {
+    const lines = [log('starting'), log(entry('public')), log('ready')].join('\n');
+    expect(redactRunnerPipes(lines)).toBe(lines);
+  });
+
+  it('keeps a bare Composer auth mention and the following record visible', () => {
+    const lines = [log('Checking ' + auth), log('{"repo.test":"public"}')].join('\n');
+    expect(redactRunnerPipes(lines)).toBe(lines);
+  });
+});
+
 describe('redactRunnerPipes with a name and its value in separate JSON strings', () => {
   const pw = 'pass' + 'word';
   it.each([

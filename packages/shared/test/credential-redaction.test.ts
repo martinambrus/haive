@@ -6,6 +6,7 @@ import {
   CREDENTIAL_WITHHELD,
   KEY_PROGRESS_LINES,
   createCredentialLineRedactor,
+  createCredentialStreamScanner,
   redactCredentialText,
   scanTextForCredentials,
 } from '../src/credential-scan.js';
@@ -560,6 +561,17 @@ describe('common secret shapes beyond key=value', () => {
     check(['', map], ['', CREDENTIAL_WITHHELD]);
     check(['', '', map], ['', '', map]);
     check(['', '{', 'ready'], ['', CREDENTIAL_WITHHELD, 'ready']);
+  });
+
+  it('charges the map budget once per output record even with several decoded fields', () => {
+    const scan = createCredentialStreamScanner({ composerAuthLines: 3 });
+    expect(scan('message', 0).block).toBe(false);
+    expect(scan('COMPOSER' + '_AUTH={', 0).block).toBe(true);
+    for (const field of ['level', 'info', 'message', '"host":']) {
+      expect(scan(field, 1).block).toBe(true);
+    }
+    expect(scan(secret(), 2).block).toBe(true);
+    expect(scan('ready', 3).block).toBe(false);
   });
 
   it('limits a truncated COMPOSER_AUTH dump to its line budget', () => {
