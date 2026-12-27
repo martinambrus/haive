@@ -54,6 +54,7 @@ const configArgs = ['config', '--remove-section', `branch.${branch}`];
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(gitRun).mockReset();
+  vi.mocked(readUncommittedChanges).mockReset();
 });
 
 /** Every call is faked; an unexpected command cannot fall through to real Git. */
@@ -399,8 +400,10 @@ it.each(['sharer', 'dirty tree', 'submodule'])(
   },
 );
 
-it('blocks task completion after a landed merge and retries only cleanup after recovery', async () => {
+function cleanupStepFixture(action: string, landed = true) {
   const { detected, state } = applyFixture();
+  // Exercise the existing-PR return without contacting a forge.
+  if (action === 'create_pr') detected.originUrl = 'https://example.test/repo.git';
   const fake = createFakeDb({
     tasks: schema.tasks,
     taskSteps: schema.taskSteps,
@@ -417,6 +420,7 @@ it('blocks task completion after a landed merge and retries only cleanup after r
     status: 'running',
     currentStepId: stepId,
     currentRound: 0,
+    prUrl: action === 'create_pr' ? 'https://example.test/pr/1' : null,
   });
   fake.insert(schema.taskSteps, {
     id: rowId,
@@ -425,8 +429,8 @@ it('blocks task completion after a landed merge and retries only cleanup after r
     round: 0,
     status: 'running',
     detectOutput: detected,
-    formValues: { action: 'merge_remove', deleteBranch: true },
-    mergeResolveState: state,
+    formValues: { action, deleteBranch: true },
+    mergeResolveState: landed ? state : null,
   });
   const receipt = (restored: boolean) =>
     fake.insert(schema.taskEvents, {
@@ -448,6 +452,11 @@ it('blocks task completion after a landed merge and retries only cleanup after r
       moduleDeactivation: null,
     });
 
+  return { fake, rowId, state, receipt, advance };
+}
+
+it('blocks task completion after a landed merge and retries only cleanup after recovery', async () => {
+  const { fake, rowId, state, receipt, advance } = cleanupStepFixture('merge_remove');
   receipt(false);
   // A done result here would allow task completion to tear down the runner.
   expect(await advance()).toMatchObject({
@@ -467,4 +476,55 @@ it('blocks task completion after a landed merge and retries only cleanup after r
   expect(removeWorktreeDir).toHaveBeenCalledOnce();
   expect(putBackProjections).not.toHaveBeenCalled();
   expect(vi.mocked(gitRun).mock.calls.some(([, args]) => args[0] === 'merge')).toBe(false);
+});
+
+describe('Retry with a different cleanup action after a landed merge', () => {
+  const actions = ['keep', 'create_pr', 'remove_only'];
+
+  it.each(actions)('fails %s while this task owes a restore', async (action) => {
+    const { advance, state, receipt, fake } = cleanupStepFixture(action);
+    receipt(false);
+    // A dirty tree would let Remove finish without attempting removal.
+    if (action === 'remove_only')
+      vi.mocked(readUncommittedChanges).mockResolvedValueOnce({ count: 1, paths: ['edit'] });
+    expect(await advance()).toMatchObject({
+      status: 'failed',
+      row: { status: 'failed', mergeResolveState: state },
+      error: expect.stringMatching(
+        /merged feature\/x into main.*restore is owed.*Choose Restore.*Keep the live database.*Retry this step/i,
+      ),
+    });
+    expect(removeWorktreeDir).not.toHaveBeenCalled();
+    expect(fake.rows(schema.taskEvents).map((event) => event.eventType)).not.toContain(
+      'worktree.removal_refused',
+    );
+  });
+
+  it.each(actions)('honours %s after recovery', async (action) => {
+    const { advance, receipt } = cleanupStepFixture(action);
+    receipt(false);
+    receipt(true);
+    expect(await advance()).toMatchObject({
+      status: 'done',
+      output: {
+        action,
+        merged: false,
+        removed: action === 'remove_only',
+        branchDeleted: false,
+        ...(action === 'create_pr' && { prUrl: 'https://example.test/pr/1' }),
+      },
+    });
+    expect(removeWorktreeDir).toHaveBeenCalledTimes(action === 'remove_only' ? 1 : 0);
+    expect(gitRun).not.toHaveBeenCalled();
+  });
+});
+
+it('still allows a first-time Keep with an owed restore and no merge', async () => {
+  const { advance, receipt } = cleanupStepFixture('keep', false);
+  receipt(false);
+  expect(await advance()).toMatchObject({
+    status: 'done',
+    output: { action: 'keep', removed: false, merged: false, branchDeleted: false },
+  });
+  expect(removeWorktreeDir).not.toHaveBeenCalled();
 });

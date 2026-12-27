@@ -738,6 +738,31 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         ? values.action
         : 'keep';
 
+    // Retry can change the form action without undoing a merge that already landed.
+    const row = await ctx.db.query.taskSteps.findFirst({
+      where: eq(schema.taskSteps.id, ctx.taskStepId),
+      columns: { mergeResolveState: true },
+    });
+    const st = row?.mergeResolveState;
+    const mergeTarget = st?.baseBranch || null;
+    const location = splitWorktreePath(d.worktreePath);
+    const checkRestore = async (disposition: 'keep' | 'remove') => {
+      try {
+        await assertWorktreeRestored(ctx.db, ctx.taskId, location, {
+          withoutRemoval: disposition === 'keep',
+          status: 'failed',
+        });
+      } catch (error) {
+        if (st?.merged && error instanceof WorktreeRestoreOwed)
+          throw new Error(
+            `Merged ${d.branchName} into ${mergeTarget}. ${error.message} After resolving the restore, Retry this step to finish cleanup.`,
+            { cause: error },
+          );
+        return keptForSharer(error);
+      }
+    };
+
+    if (st?.merged && action !== 'merge_remove') await checkRestore('keep');
     await noteHaiveFiles(ctx, d, action);
 
     if (action === 'keep') {
@@ -756,58 +781,30 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       return openPullRequestForCleanup(ctx, d, args.formValues as CreatePrFormValues);
     }
 
-    // The merge (action === 'merge_remove') runs in resolveMergePhase BEFORE apply.
-    // Read its terminal outcome to decide whether the worktree may be removed.
-    let merged = false;
-    let mergeTarget: string | null = null;
-    // A squash hides ancestry from branch -d; its recorded merge's second parent
-    // proves which feature commits landed, even if the live feature branch moved.
-    let squashCommitSha: string | null = null;
-    let squashMergeSha: string | undefined;
-    let squashSkipReason: string | undefined;
-    if (action === 'merge_remove') {
-      const row = await ctx.db.query.taskSteps.findFirst({
-        where: eq(schema.taskSteps.id, ctx.taskStepId),
-        columns: { mergeResolveState: true },
-      });
-      const st = row?.mergeResolveState ?? null;
-      merged = st?.merged ?? false;
-      mergeTarget = st?.baseBranch || null;
-      squashCommitSha = st?.squashCommitSha ?? null;
-      squashMergeSha = st?.squashMergeSha;
-      squashSkipReason = st?.squashSkipReason;
-      if (!merged) {
-        // The merge did not run (e.g. the parent checkout is off the base branch).
-        // Keep the worktree so the user can integrate manually.
-        return {
-          action,
-          removed: false,
-          merged: false,
-          branchDeleted: false,
-          mode: 'worktree',
-          message: st?.skipReason
-            ? `merge skipped: ${st.skipReason}; worktree kept.`
-            : 'merge did not run; worktree kept.',
-        };
-      }
+    // Only merge_remove reports the merge or uses its evidence to delete branches.
+    const merge = action === 'merge_remove' ? st : null;
+    const merged = merge?.merged ?? false;
+    if (action === 'merge_remove' && !merged) {
+      // The merge did not run (e.g. the parent checkout is off the base branch).
+      // Keep the worktree so the user can integrate manually.
+      return {
+        action,
+        removed: false,
+        merged: false,
+        branchDeleted: false,
+        mode: 'worktree',
+        message: st?.skipReason
+          ? `merge skipped: ${st.skipReason}; worktree kept.`
+          : 'merge did not run; worktree kept.',
+      };
     }
 
-    const location = splitWorktreePath(d.worktreePath);
-    const checkRestore = async (disposition: 'keep' | 'remove') => {
-      try {
-        await assertWorktreeRestored(ctx.db, ctx.taskId, location, {
-          withoutRemoval: disposition === 'keep',
-          status: 'failed',
-        });
-      } catch (error) {
-        if (merged && error instanceof WorktreeRestoreOwed)
-          throw new Error(
-            `Merged ${d.branchName} into ${mergeTarget}. ${error.message} After resolving the restore, Retry this step to finish cleanup.`,
-            { cause: error },
-          );
-        return keptForSharer(error);
-      }
-    };
+    // A squash hides ancestry from branch -d; its recorded merge's second parent
+    // proves which feature commits landed, even if the live feature branch moved.
+    const squashCommitSha = merge?.squashCommitSha;
+    const squashMergeSha = merge?.squashMergeSha;
+    const squashSkipReason = merge?.squashSkipReason;
+
     const keepWorktree = async (message: string): Promise<WorktreeCleanupApply> => {
       // Even if the directory stays, completing the task removes its runner.
       if (merged) await checkRestore('keep');

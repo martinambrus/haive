@@ -3133,6 +3133,7 @@ describe('12 worktree cleanup apply (non-merge actions)', () => {
               opts?.columns?.role ? { role: 'admin' } : undefined,
           },
           taskEvents: { findFirst: async () => undefined },
+          taskSteps: { findFirst: async () => ({ mergeResolveState: null }) },
           // findWorktreePathClaimant: no sharer unless the test supplies one.
           tasks: { findFirst: async () => sharer, findMany: async () => [] },
         },
