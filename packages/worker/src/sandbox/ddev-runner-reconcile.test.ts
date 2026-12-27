@@ -1559,8 +1559,8 @@ it.each(['0', '3', null])(
       })),
     );
     const reap = vi
-      .spyOn(reaper as unknown as { reap(c: { id: string }): Promise<void> }, 'reap')
-      .mockResolvedValue(undefined);
+      .spyOn(reaper as unknown as { reap(c: { id: string }): Promise<boolean> }, 'reap')
+      .mockResolvedValue(true);
     const result = await reaper.sweep();
     if (tables === '0') {
       expect(result).toEqual({ scanned: 2, reaped: 1 });
