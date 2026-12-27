@@ -345,6 +345,52 @@ it('does not apply consent middleware to an unrelated later repositories route',
   expect(res.headers.get('cache-control')).toBeNull();
 });
 
+it('keeps inactive contracts revocable separately from a current grant at the same cwd', async () => {
+  const generation = randomUUID();
+  const grant = {
+    family: 'claude',
+    cwdRel: '.',
+    loaderContract: TOOLING_CONTRACTS.claude,
+    acceptedBy: owner,
+    acceptedAt: new Date().toISOString(),
+    fingerprint: randomBytes(32).toString('hex'),
+  };
+  const inactiveGrants = [
+    { cwdRel: '.', loaderContract: 'old' },
+    { cwdRel: 'app', loaderContract: 'older' },
+    { cwdRel: 'other', loaderContract: grant.loaderContract },
+  ];
+  const grants = [
+    grant,
+    { ...grant, ...inactiveGrants[0] },
+    { ...grant, ...inactiveGrants[1] },
+    { ...grant, ...inactiveGrants[2], acceptedBy: randomUUID() },
+    { ...grant, family: 'gemini', loaderContract: 'old' },
+  ];
+  await fake.db
+    .update(schema.repositories)
+    .set({
+      projectToolingConsent: { version: 1, generation, grants },
+    })
+    .where(eq(schema.repositories.id, repoId));
+  const result = (await (await get()).json()) as any;
+  expect(result.inactiveGrants).toEqual(inactiveGrants);
+  expect(result).toMatchObject({
+    generation,
+    hasGrant: true,
+    state: 'changed',
+    otherGrantCwds: [],
+  });
+  const revoke = {
+    action: 'revoke',
+    family: 'claude',
+    ...result.inactiveGrants[0],
+    expectedGeneration: generation,
+  };
+  expect((await post(revoke)).status).toBe(200);
+  expect(h.decide).toHaveBeenCalledWith(h.db, expect.objectContaining(revoke));
+});
+
 it('returns actionable 422 guidance when all 32 grant slots are occupied', async () => {
   const { ToolingGrantLimitError } = await import('@haive/shared/project-tooling');
   h.decide.mockRejectedValue(new ToolingGrantLimitError(32));

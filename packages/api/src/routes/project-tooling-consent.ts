@@ -169,14 +169,10 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
   const source = await context(repositoryId, ownerId, locator, family);
   function approval(repo: typeof currentRepo) {
     const parsed = projectToolingConsentSchema.safeParse(repo.projectToolingConsent);
-    const grants = parsed.success
-      ? parsed.data.grants.filter(
-          (g) =>
-            g.family === family &&
-            g.loaderContract === TOOLING_CONTRACTS[family] &&
-            g.acceptedBy === ownerId,
-        )
-      : [];
+    const stored = parsed.success ? parsed.data.grants.filter((g) => g.family === family) : [];
+    const current = (g: (typeof stored)[number]) =>
+      g.loaderContract === TOOLING_CONTRACTS[family] && g.acceptedBy === ownerId;
+    const grants = stored.filter(current);
     const grant = grants.find((g) => g.cwdRel === source.cwdRel);
     return {
       grant,
@@ -190,6 +186,13 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
         otherGrantCwds:
           locator === 'root'
             ? grants.filter((g) => g.cwdRel !== source.cwdRel).map((g) => g.cwdRel)
+            : undefined,
+        // Older contracts and former owners still occupy slots, even at a currently approved cwd.
+        inactiveGrants:
+          locator === 'root'
+            ? stored
+                .filter((g) => !current(g))
+                .map(({ cwdRel, loaderContract }) => ({ cwdRel, loaderContract }))
             : undefined,
       },
     };

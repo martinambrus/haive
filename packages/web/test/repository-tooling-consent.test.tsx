@@ -411,6 +411,26 @@ it.each(['claude', 'gemini', 'grok'])(
   },
 );
 
+it('revokes an inactive grant by its own contract while keeping the current root control', async () => {
+  const generation = randomUUID();
+  const inactive = { cwdRel: '.', loaderContract: 'old__loader__' };
+  h.get.mockResolvedValue({ ...reply, generation, hasGrant: true, inactiveGrants: [inactive] });
+  h.post.mockResolvedValue({});
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await screen.findByRole('button', { name: 'Revoke root approval' });
+  fireEvent.click(screen.getByRole('button', { name: /Revoke inactive Claude.*old__loader__/ }));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining(inactive.loaderContract));
+  expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
+    action: 'revoke',
+    family: 'claude',
+    ...inactive,
+    expectedGeneration: generation,
+  });
+  const status = await screen.findByRole('status');
+  expect(status.textContent).toContain(inactive.loaderContract);
+});
+
 it('drops the approved notice once a failed reveal marks the review stale', async () => {
   window.history.replaceState(null, '', '/?toolingFamily=grok');
   const grok = { ...reply, family: 'grok', hasGrant: true, state: 'applied', withheld: true };

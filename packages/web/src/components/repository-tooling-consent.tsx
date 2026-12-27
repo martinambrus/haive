@@ -14,13 +14,13 @@ import { FormRenderer } from '@/components/form-renderer';
 import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { MarkdownView } from '@/components/markdown/markdown-view';
 
-type Preview = {
+type GrantKey = { cwdRel: string; loaderContract: string };
+type Preview = GrantKey & {
   state: string;
   reason?: string;
   family: Family;
   otherGrantCwds?: string[];
-  cwdRel: string;
-  loaderContract: string;
+  inactiveGrants?: GrantKey[];
   generation: string | null;
   hasGrant: boolean;
   previewToken: string | null;
@@ -170,14 +170,25 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         });
     }
   }
-  async function decide(action: 'approve' | 'revoke', p: Preview, r: Review | null) {
+  async function decide(
+    action: 'approve' | 'revoke',
+    p: Preview,
+    r: Review | null,
+    inactive?: GrantKey,
+  ) {
     const name = familyNames[p.family];
-    const location = p.cwdRel === '.' ? 'the repository root' : toolingDisplayJson(p.cwdRel);
+    const { cwdRel, loaderContract } = inactive ?? p;
+    const location = cwdRel === '.' ? 'the repository root' : toolingDisplayJson(cwdRel);
+    const contract = inactive ? toolingDisplayJson(loaderContract) : null;
     // The notice is Markdown: a directory such as __pkg__ must not turn into bold text.
-    const shownLocation = p.cwdRel === '.' ? location : toolingInlineCode(location);
+    const shownLocation = cwdRel === '.' ? location : toolingInlineCode(location);
     if (
       action === 'revoke' &&
-      !window.confirm(`Revoke ${name} tooling approval for ${location}? ${revokeNotice}`)
+      !window.confirm(
+        contract
+          ? `Revoke inactive ${name} tooling approval for ${location} under contract ${contract}? ${revokeNotice}`
+          : `Revoke ${name} tooling approval for ${location}? ${revokeNotice}`,
+      )
     )
       return;
     setSuccess(null);
@@ -196,8 +207,8 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           : {
               action,
               family: p.family ?? family,
-              cwdRel: p.cwdRel,
-              loaderContract: p.loaderContract,
+              cwdRel,
+              loaderContract,
               expectedGeneration: p.generation,
             },
       );
@@ -206,7 +217,9 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
       setSuccess(
         action === 'approve'
           ? `${name} tooling approved for ${shownLocation}.`
-          : `${name} tooling approval for ${shownLocation} revoked.`,
+          : contract
+            ? `Inactive ${name} tooling approval for ${shownLocation} under contract ${toolingInlineCode(contract)} revoked.`
+            : `${name} tooling approval for ${shownLocation} revoked.`,
       );
       await refresh();
     } catch (e) {
@@ -276,6 +289,16 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         {root?.otherGrantCwds?.map((cwdRel) => (
           <Button key={cwdRel} onClick={() => void decide('revoke', { ...root, cwdRel }, null)}>
             Revoke {familyNames[root.family]} approval for {toolingDisplayJson(cwdRel)}
+          </Button>
+        ))}
+        {root?.inactiveGrants?.map((grant) => (
+          <Button
+            key={JSON.stringify([grant.cwdRel, grant.loaderContract])}
+            onClick={() => void decide('revoke', root, null, grant)}
+          >
+            Revoke inactive {familyNames[root.family]} approval for{' '}
+            {grant.cwdRel === '.' ? 'the repository root' : toolingDisplayJson(grant.cwdRel)} under
+            contract {toolingDisplayJson(grant.loaderContract)}
           </Button>
         ))}
       </div>
