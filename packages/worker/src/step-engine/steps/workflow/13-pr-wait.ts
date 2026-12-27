@@ -207,25 +207,28 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
       ctx.throwIfCancelled();
       ctx.logger.warn({ err }, 'RAG usage review unavailable; continuing finalization');
     }
-    if (!d.pending) {
-      return { finalized: false, removed: false, message: 'no pull request; nothing to wait for' };
-    }
-    if (!d.worktreePath) {
-      return { finalized: true, removed: false, message: 'finalized (no worktree recorded)' };
-    }
+    // A restore can become due while the PR is open. Even a kept worktree
+    // loses its runner on completion, including the path without a PR.
+    const keepWorktree = async (message: string): Promise<PrWaitApply> => {
+      await assertWorktreeRestored(ctx.db, ctx.taskId, null, {
+        withoutRemoval: true,
+        status: 'failed',
+      });
+      return { finalized: d.pending, removed: false, message };
+    };
+    if (!d.pending) return keepWorktree('no pull request; nothing to wait for');
+    if (!d.worktreePath) return keepWorktree('finalized (no worktree recorded)');
     // Removal also deletes what no commit holds, so a worktree that holds any, or that git cannot
-    // read, stays; the task still finishes.
+    // read, stays. The task can finish once it owes no restore.
     const held = await readUncommittedChanges(d.worktreePath, 0);
     if (held === null || held.count > 0) {
       ctx.logger.warn(
         { worktreePath: d.worktreePath, uncommitted: held?.count ?? null },
         'pr-wait worktree kept: it holds uncommitted changes or git could not read it',
       );
-      return {
-        finalized: true,
-        removed: false,
-        message: `finalized; worktree kept at ${d.worktreePath}: ${held === null ? 'it could not be checked for uncommitted changes' : `removing it would delete ${describeChanges(held.count)}`}`,
-      };
+      return keepWorktree(
+        `finalized; worktree kept at ${d.worktreePath}: ${held === null ? 'it could not be checked for uncommitted changes' : `removing it would delete ${describeChanges(held.count)}`}`,
+      );
     }
     // Removal deletes each submodule's git data too, which no uncommitted-changes read covers.
     const atRisk = await submoduleHistoryAtRisk(ctx.repoPath, d.worktreePath);
@@ -234,11 +237,9 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
         { worktreePath: d.worktreePath, reason: atRisk },
         'pr-wait worktree kept: removing it could lose submodule commits',
       );
-      return {
-        finalized: true,
-        removed: false,
-        message: `finalized; worktree kept at ${d.worktreePath}: removing it could lose submodule commits (${atRisk}). Push them to the submodule's remote, or remove the worktree by hand, then Retry.`,
-      };
+      return keepWorktree(
+        `finalized; worktree kept at ${d.worktreePath}: removing it could lose submodule commits (${atRisk}). Push them to the submodule's remote, or remove the worktree by hand, then Retry.`,
+      );
     }
     // Finalize: remove the worktree (keep the local branch — the merge is on the remote).
     // Loud on failure like 12-worktree-cleanup: a silent removed:false would leak the
@@ -247,6 +248,7 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
       ctx.db,
       ctx.taskId,
       splitWorktreePath(d.worktreePath),
+      { finishingTask: true, status: 'failed' },
     ).catch(keptForSharer);
     if (kept) {
       ctx.logger.warn({ worktreePath: d.worktreePath }, kept.message);

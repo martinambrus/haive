@@ -65,6 +65,7 @@ type RestoreOptions = {
   inTransaction?: boolean;
   status?: Parameters<typeof discardOnly>[0];
   withoutRemoval?: boolean;
+  finishingTask?: boolean;
 };
 
 export async function assertWorktreeRestored(
@@ -74,7 +75,9 @@ export async function assertWorktreeRestored(
   options: RestoreOptions = {},
 ) {
   // Check the caller even before setup records the path, or on a legacy step output.
-  await assertTaskRestored(db, taskId, location, options);
+  // Completion also removes the runner. An empty backup directory cannot prove
+  // its live database safe to discard, even for an unnamed restore.
+  await assertTaskRestored(db, taskId, options.finishingTask ? null : location, options);
   // A sharer's restore only affects removal. Check just this task before
   // merging or when another safeguard already keeps the worktree.
   if (!location || options.withoutRemoval) return;

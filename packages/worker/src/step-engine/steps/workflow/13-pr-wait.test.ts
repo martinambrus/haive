@@ -10,6 +10,8 @@ import { createFakeDb } from '@haive/database/testing';
 import { eq } from 'drizzle-orm';
 import type { StepContext } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
+import * as changes from '../../../repo/worktree-changes.js';
+import * as history from '../../../repo/submodule-history.js';
 import { prWaitStep } from './13-pr-wait.js';
 import { addWorktreeSubmodule } from '../../../../test/support/submodule-worktree.js';
 import {
@@ -31,6 +33,7 @@ describe('PR wait detection and finalization review', () => {
       repositories: schema.repositories,
       tasks: schema.tasks,
       ragQueryLog: schema.ragQueryLog,
+      taskEvents: schema.taskEvents,
       taskSteps: schema.taskSteps,
       cliInvocations: schema.cliInvocations,
     });
@@ -260,9 +263,45 @@ describe('PR wait detection and finalization review', () => {
       reason: 'No results were returned.',
     });
   });
+  it.each(['dirty', 'unreadable', 'submodule', 'no tree', 'no PR'])(
+    'refuses finalization with an owed rename restore (%s)',
+    async (reason) => {
+      const { ctx, fake, detected } = setup();
+      fake.insert(schema.taskEvents, {
+        taskId: ctx.taskId,
+        eventType: 'ddev.database.restore',
+        payload: { snapshot: 'haive-pre-rename-' + ctx.taskId + '-saved' },
+      });
+      const read = vi
+        .spyOn(changes, 'readUncommittedChanges')
+        .mockResolvedValue(
+          reason === 'unreadable' ? null : { count: reason === 'dirty' ? 1 : 0, paths: [] },
+        );
+      const risk = vi.spyOn(history, 'submoduleHistoryAtRisk').mockResolvedValue('unpushed');
+      try {
+        await expect(
+          prWaitStep.apply(ctx, {
+            detected: {
+              ...detected,
+              pending: reason !== 'no PR',
+              worktreePath: reason === 'no tree' ? null : '/repo/.haive/worktrees/feat',
+            },
+            formValues: {},
+            iteration: 0,
+            previousIterations: [],
+          }),
+        ).rejects.toThrow(/restore is owed.*Choose Restore.*Discard rename restore/);
+      } finally {
+        read.mockRestore();
+        risk.mockRestore();
+      }
+    },
+  );
+
   it('continues finalization if saving the review fails', async () => {
     const { ctx, detected } = setup();
     ctx.db = {
+      query: ctx.db.query,
       update: () => {
         throw new Error('store unavailable');
       },

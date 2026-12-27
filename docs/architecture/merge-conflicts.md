@@ -539,7 +539,7 @@ whose index marks any file assume-unchanged (one `update-index --assume-unchange
 repository's `core.ignoreStat`, which marks every file a checkout writes) or skip-worktree (a sparse
 checkout among them), in its own index or in a checked-out submodule's, counts as unreadable, since
 status never sees an edit to such a file. `13-pr-wait`'s finalize, which has no such choice, keeps a
-dirty or unreadable worktree and still finishes the task, and the completion of a custom type
+dirty or unreadable worktree and finishes only once the task owes no restore. The completion of a custom type
 without either cleanup step (step 12 or `12-no-change-cleanup`) reaps its worktree only
 while clean. Ignored files are not counted. `run_app`'s
 Finish and Cancel still remove the worktree: Cancel is the discard action, and `run_app` has no step
@@ -548,7 +548,8 @@ that could ask.
 A named DDEV restore protects the entire worktree, including ignored
 `.ddev/db_snapshots/` files. An unnamed restore can follow a failed listing. A speculative
 probe can refer to a legacy snapshot. For either, a bounded, anchored listing that finds
-no task backup allows cleanup. An unreadable directory keeps the tree.
+no task backup allows cleanup unless step 12 or PR finalization would end the task
+that owes the restore. An unreadable directory keeps the tree.
 Workflow cleanup, PR finalization, orphan removal during setup and task worktree removal
 read the latest restore event immediately before removal. No-change cleanup checks before
 staging and before deleting the staged tree, including on Cancel. A refusal records
