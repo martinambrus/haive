@@ -83,7 +83,7 @@ describe('saved database streaming into an already running DDEV runner', () => {
       '-lc',
       'cd /repos/project && set -o pipefail && gzip -dc | ddev import-db',
     ]);
-    expect(progress).toHaveBeenCalledWith('Database imported');
+    expect(progress).toHaveBeenCalledWith('Database imported', 'stdout');
   });
   it('reports a failed import and refuses missing or linked snapshot paths', async () => {
     await expect(
