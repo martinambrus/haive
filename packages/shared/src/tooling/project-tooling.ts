@@ -1,5 +1,6 @@
 /** Node-only: never re-export from the root or browser subpaths. Captured bytes are ephemeral. */
 import { createHash, createHmac, timingSafeEqual, randomUUID } from 'node:crypto';
+import type { BigIntStats } from 'node:fs';
 import { posix } from 'node:path';
 import { z } from 'zod';
 import { parse as parseDotenv } from 'dotenv';
@@ -9,7 +10,13 @@ import { insertAuditEvent, logAuditEvent, type AuditEvent } from '../audit.js';
 import { RTK_HOOK_CLAUDE_COMMAND, RTK_HOOK_GEMINI_COMMAND } from '../templates/rtk-settings.js';
 import { redactCredentialText } from '../credential-scan.js';
 import type { FormSchema } from '../schemas/form.js';
-import { decodeUtf8Strict, lstatNoFollow, openFileNoFollow } from '../fs-safe.js';
+import {
+  decodeUtf8Strict,
+  errno,
+  lstatNoFollow,
+  openFileNoFollow,
+  readdirNoFollow,
+} from '../fs-safe.js';
 
 // No image label attests the actual Claude executable (custom binaries/wrappers are supported).
 // This is an explicit behavioral contract, not a version probe. Binary upgrades alone do not re-ask.
@@ -102,10 +109,72 @@ export function toolingInputPaths(family: DecisionFamily, cwdRel: string): strin
     '.env',
   ];
 }
+// This reserved input never names a repository file. Absence and an empty directory
+// have different representations even when there are no JSON bytes to bind.
+const GROK_MANIFEST = '@grok-hooks/manifest-v1';
+function unchanged(before: BigIntStats, after: BigIntStats | undefined) {
+  for (const field of ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'] as const)
+    if (before[field] !== after?.[field]) fail('changed');
+}
+
+async function grokInventory(
+  anchor: string,
+  treeRel: string,
+  cwdRel: string,
+  limits: ToolingLimits,
+) {
+  if (/[,"\r\n]/.test(cwdRel)) fail('unavailable');
+  const cwd = posix.join(treeRel, cwdRel);
+  const directory = posix.join(cwd, '.grok/hooks');
+  const stat = (path: string) => lstatNoFollow(anchor, path, { strict: true, bigint: true });
+  const parent = await stat(cwd);
+  if (parent?.kind !== 'directory') fail('unavailable');
+  const before = await stat(directory);
+  if (before && before.kind !== 'directory') fail('unavailable');
+  const list = async () => {
+    const entries = await readdirNoFollow(anchor, directory, {
+      strict: true,
+      strictNames: true,
+      maxEntries: limits.entries,
+    }).catch((error: unknown) => {
+      if (errno(error) === 'EDIRENTRYLIMIT') fail('bounds');
+      throw error;
+    });
+    if (!entries) fail('changed');
+    const names: string[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile()) fail('unavailable');
+      if (!entry.name.endsWith('.json')) continue;
+      if (/[,"\r\n]/.test(entry.name)) fail('unavailable');
+      if (names.length >= limits.hooks) fail('bounds');
+      names.push(entry.name);
+    }
+    return names.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  };
+  const names = before ? await list() : [];
+  const paths = names.map((name) => posix.join(cwdRel, '.grok/hooks', name));
+  const manifest: ToolingInput = {
+    path: GROK_MANIFEST,
+    bytes: before ? Buffer.from(JSON.stringify(names)) : null,
+  };
+  const verify = async () => {
+    if (before) {
+      const current = await list();
+      if (current.length !== names.length || current.some((name, i) => name !== names[i]))
+        fail('changed');
+      unchanged(before.stats, (await stat(directory))?.stats);
+    } else if (await stat(directory)) fail('changed');
+    const current = await stat(cwd);
+    if (parent.stats.dev !== current?.stats.dev || parent.stats.ino !== current.stats.ino)
+      fail('changed');
+  };
+  return { paths, manifest, verify };
+}
+
 export async function captureProjectTooling(
   anchor: string,
   treeRel: string,
-  binding: ToolingBinding<DecisionFamily>,
+  binding: ToolingBinding,
   options: { limits?: Partial<ToolingLimits>; afterRead?: (path: string) => Promise<void> } = {},
 ): Promise<ToolingInput[]> {
   const limits = { ...TOOLING_LIMITS, ...options.limits };
@@ -114,13 +183,18 @@ export async function captureProjectTooling(
   if (binding.cwdRel.split('/').length > limits.cwdDepth) fail('bounds');
   const root = await lstatNoFollow(anchor, treeRel, { strict: true });
   if (root?.kind !== 'directory') fail('unavailable');
-  const out: ToolingInput[] = [];
+  const { paths, manifest, verify } =
+    binding.family === 'grok'
+      ? await grokInventory(anchor, treeRel, binding.cwdRel, limits)
+      : { paths: toolingInputPaths(binding.family, binding.cwdRel), manifest: null, verify: null };
+  const out: ToolingInput[] = manifest ? [manifest] : [];
+  const checked = verify ? new Map<string, BigIntStats>() : null;
   let total = 0;
-  for (const path of toolingInputPaths(binding.family, binding.cwdRel)) {
+  for (const path of paths) {
     const rel = posix.join(treeRel, path);
     const fh = await openFileNoFollow(anchor, rel, 'read', { strict: true });
     if (!fh) {
-      if (await lstatNoFollow(anchor, rel, { strict: true })) fail('changed');
+      if (manifest || (await lstatNoFollow(anchor, rel, { strict: true }))) fail('changed');
       out.push({ path, bytes: null });
       continue;
     }
@@ -139,14 +213,20 @@ export async function captureProjectTooling(
       await options.afterRead?.(path);
       const after = await fh.stat({ bigint: true });
       const named = await lstatNoFollow(anchor, rel, { strict: true, bigint: true });
-      for (const field of ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'] as const)
-        if (before[field] !== after[field] || before[field] !== named?.stats[field])
-          fail('changed');
+      unchanged(before, after);
+      unchanged(before, named?.stats);
+      checked?.set(rel, before);
       total += bytes.length;
       out.push({ path, bytes });
     } finally {
       await fh.close();
     }
+  }
+  if (verify && checked) {
+    // In-place edits of earlier files do not update the directory timestamps.
+    for (const [rel, before] of checked)
+      unchanged(before, (await lstatNoFollow(anchor, rel, { strict: true, bigint: true }))?.stats);
+    await verify();
   }
   return out;
 }
