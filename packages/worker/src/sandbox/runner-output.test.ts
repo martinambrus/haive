@@ -591,7 +591,7 @@ describe('buffered credential boundaries', () => {
       'a \x1b\0',
       'a \x1b\0',
       'a \x1b\0',
-      'COMPOSER_AU\0TH={'.replace('COMPOSER_AU', 'COMPOSER' + '_AU'),
+      'COMPOSER' + '_AU\0TH={',
       log('}'),
       JSON.stringify({ message: entry(secret), url: 'https://app.test' + query }),
       '}',
