@@ -17,6 +17,7 @@ vi.mock('node:child_process', async () => {
 
 import {
   DDEV_STREAM_BUFFER_LIMIT,
+  createDdevStreamReader,
   createDdevStreamTail,
   ddevExec,
   ddevFailureMessage,
@@ -123,13 +124,15 @@ describe('buffered DDEV pipes', () => {
 });
 
 describe('DDEV stream bounds', () => {
-  const limit = DDEV_STREAM_BUFFER_LIMIT;
-  const notice =
-    'DDEV output line over 200000 characters; the rest of this stream is withheld by secret policy.';
-  const run = async () => {
+  const limit = 20;
+  const noticeFor = (max: number) =>
+    `DDEV output line over ${max} characters; the rest of this stream is withheld by secret policy.`;
+  const notice = noticeFor(limit);
+  const run = (chunks: (readonly ['stdout' | 'stderr', string])[], max = limit) => {
     const lines: string[] = [];
-    const result = await ddevExec(handle, 'logs', { onLine: (line) => lines.push(line) });
-    return { lines, ...result };
+    const reader = createDdevStreamReader((line) => lines.push(line), max);
+    for (const [pipe, chunk] of chunks) reader.write(pipe, Buffer.from(chunk));
+    return { lines, output: reader.finish() };
   };
 
   it.each([0, 'error'] as const)(
@@ -156,18 +159,17 @@ describe('DDEV stream bounds', () => {
     },
   );
 
-  it('keeps a line of exactly the limit', async () => {
-    streamExit(0, [
+  it('keeps a line of exactly the limit', () => {
+    const { lines } = run([
       ['stdout', 'z'.repeat(limit)],
       ['stdout', '\nready\n'],
     ]);
-    const { lines } = await run();
     expect(lines.map((line) => line.length)).toEqual([limit, 5]);
   });
 
-  it('drops an endless line at the limit and leaves the other pipe alone', async () => {
+  it('drops an endless line at the limit and leaves the other pipe alone', () => {
     const chunk = 'z '.repeat(limit / 2);
-    streamExit(0, [
+    const { lines, output } = run([
       ['stdout', chunk],
       ['stdout', 'z'],
       ['stderr', 'first\n'],
@@ -175,48 +177,50 @@ describe('DDEV stream bounds', () => {
       ['stdout', '\nlater\n'],
       ['stderr', 'done\n'],
     ]);
-    const { lines, output } = await run();
     // The notice comes when the limit is passed, not at close.
     expect(lines).toEqual([notice, 'first', 'done']);
     expect(output).toBe(lines.join('\n') + '\n');
   });
 
-  it('withholds a line past the limit even when its newline arrives in the same chunk', async () => {
-    streamExit(0, [
+  it('withholds a line past the limit even when its newline arrives in the same chunk', () => {
+    const { lines } = run([
       ['stdout', 'z'.repeat(limit + 1) + '\nlater\n'],
       ['stderr', 'done\n'],
     ]);
-    const { lines } = await run();
     expect(lines).toEqual([notice, 'done']);
   });
 
-  it('keeps the notice in the tail when the other pipe prints more than the tail holds', async () => {
-    streamExit(0, [
-      ['stdout', 'z'.repeat(limit + 1)],
-      ['stderr', 'y'.repeat(100) + '\n'],
-      ['stderr', ('x'.repeat(99) + '\n').repeat(100)],
-    ]);
-    const { output } = await run();
-    expect(output.endsWith(notice)).toBe(true);
+  it('keeps the notice in the tail when the other pipe prints more than the tail holds', () => {
+    // Lines of the other pipe stay under the limit, and together pass the 8000-character tail.
+    const { output } = run(
+      [
+        ['stdout', 'z'.repeat(101)],
+        ['stderr', 'y'.repeat(100) + '\n'],
+        ['stderr', ('x'.repeat(99) + '\n').repeat(100)],
+      ],
+      100,
+    );
+    expect(output.endsWith(noticeFor(100))).toBe(true);
     expect(output.length).toBeLessThanOrEqual(8000);
   });
 
-  it('never shows a value that the limit would cut off from its flag', async () => {
+  it('never shows a value that the limit would cut off from its flag', () => {
     const secret = randomBytes(48).toString('hex');
-    streamExit(0, [
+    const { lines, output } = run([
       ['stdout', 'z '.repeat(limit / 2) + '--' + 'password '],
       ['stdout', secret + '\nready\n'],
     ]);
-    const { lines, output } = await run();
     expect(output.includes(secret.slice(-16))).toBe(false);
     expect(lines.some((line) => line.includes(secret.slice(-16)))).toBe(false);
   });
 
-  it.each(['key', 'map'])('keeps the body of a %s opened around the limit hidden', async (kind) => {
+  it.each(['key', 'map'])('keeps the body of a %s opened around the limit hidden', (kind) => {
+    // Room for the header that opens the block.
+    const max = 40;
     const label = 'OPENSSH ' + 'PRIVATE KEY-----';
     const begin = kind === 'key' ? '-----BEGIN ' + label : 'COMPOSER_AUTH={';
     const body = randomBytes(48).toString('hex');
-    const long = 'z '.repeat(limit / 2 + 1);
+    const long = 'z '.repeat(max / 2 + 1);
     for (const [chunks, expected] of [
       // Already open when an endless line arrives.
       [
@@ -224,13 +228,12 @@ describe('DDEV stream bounds', () => {
         [CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD],
       ],
       // Opened by the line that passes the limit.
-      [[long + begin, '\n' + body + '\n'], [notice]],
+      [[long + begin, '\n' + body + '\n'], [noticeFor(max)]],
     ] as const) {
-      streamExit(
-        0,
-        chunks.map((chunk) => ['stdout', chunk]),
+      const { lines, output } = run(
+        chunks.map((chunk) => ['stdout', chunk] as const),
+        max,
       );
-      const { lines, output } = await run();
       expect(output.includes(body)).toBe(false);
       expect(lines).toEqual(expected);
     }
@@ -382,6 +385,7 @@ it('keeps an open map on its own pipe across tail cuts', () => {
 
 it('withholds a private key body that arrives after the stream buffer cut its header', () => {
   expect(DDEV_STREAM_BUFFER_LIMIT).toBe(200_000);
+  expect(createDdevStreamReader().notice).toContain('over 200000 characters');
   const kind = 'OPENSSH ' + 'PRIVATE';
   const body = Array.from({ length: 4 }, () => randomBytes(48).toString('base64'));
   const tail = createDdevStreamTail(100);

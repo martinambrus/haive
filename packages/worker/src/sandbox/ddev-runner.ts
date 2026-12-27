@@ -1267,8 +1267,6 @@ export type DdevLineSink = (line: string, pipe?: DdevPipe) => void;
 /** Streamed output kept before it is redacted and cut to the tail. */
 export const DDEV_STREAM_BUFFER_LIMIT = 200_000;
 
-const DDEV_LINE_WITHHELD = `DDEV output line over ${DDEV_STREAM_BUFFER_LIMIT} characters; the rest of this stream is withheld by secret policy.`;
-
 /** Keep each pipe's block state through buffer cuts. Progress has a key
  *  budget, while the tail withholds unfinished keys through EOF. Merge only
  *  the safe lines, in the order they completed. */
@@ -1353,6 +1351,61 @@ export function createDdevStreamTail(
       if (rest) push(rest, 'stdout', true);
       flush();
       return extra === undefined ? tail : (tail + '\n' + redactDdevOutput(extra)).slice(-8000);
+    },
+  };
+}
+
+/** Both pipes of one streamed command: whole characters, bounded lines and the
+ *  redacted tail. */
+export function createDdevStreamReader(onLine?: DdevLineSink, limit = DDEV_STREAM_BUFFER_LIMIT) {
+  const notice = `DDEV output line over ${limit} characters; the rest of this stream is withheld by secret policy.`;
+  const tail = createDdevStreamTail(limit);
+  const partial = { stdout: '', stderr: '' };
+  // One decoder per pipe keeps a character split between two chunks whole.
+  const decoder = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
+  // A line past the limit is not held. Its parts cannot be judged apart, and it
+  // may open a block, so nothing more from that pipe is shown.
+  const closed = new Set<DdevPipe>();
+  const emit = (source: DdevPipe, line: string, final = false) => {
+    const safe = tail.push(line, source, final);
+    if (line.trim() && safe) onLine?.(safe, source);
+  };
+  const read = (source: DdevPipe, text: string) => {
+    if (closed.has(source)) return;
+    partial[source] += text;
+    let nl: number;
+    // A line past the limit is withheld however the chunks fell, even when its
+    // newline arrived in the chunk that crossed the limit.
+    while ((nl = partial[source].indexOf('\n')) >= 0 && nl <= limit) {
+      emit(source, partial[source].slice(0, nl));
+      partial[source] = partial[source].slice(nl + 1);
+    }
+    if (partial[source].length > limit) {
+      partial[source] = '';
+      closed.add(source);
+      log.warn(
+        { pipe: source, limit },
+        'DDEV output line over the stream limit; the rest of the pipe is withheld',
+      );
+      emit(source, notice);
+    }
+  };
+
+  return {
+    notice,
+    write(source: DdevPipe, chunk: Buffer) {
+      read(source, decoder[source].write(chunk));
+    },
+    finish(extra?: string): string {
+      read('stdout', decoder.stdout.end());
+      read('stderr', decoder.stderr.end());
+      // Separate two unterminated lines without adding a trailing newline.
+      if (partial.stdout) emit('stdout', partial.stdout, !partial.stderr);
+      if (partial.stderr) emit('stderr', partial.stderr, true);
+      let output = tail.finish('', extra);
+      // Later output on the other pipe can push the notice out of the tail.
+      if (closed.size && !output.includes(notice)) output = (output + '\n' + notice).slice(-8000);
+      return output;
     },
   };
 }
@@ -4035,39 +4088,9 @@ async function runnerShellStreamingOnce(
       child.kill('SIGKILL');
     });
     if (input && child.stdin) input.pipe(child.stdin);
-    const tail = createDdevStreamTail();
-    const partial = { stdout: '', stderr: '' };
-    // One decoder per pipe keeps a character split between two chunks whole.
-    const decoder = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
-    // A line past the limit is not held. Its parts cannot be judged apart, and it
-    // may open a block, so nothing more from that pipe is shown.
-    const closed = new Set<DdevPipe>();
-    const emit = (source: DdevPipe, line: string, final = false) => {
-      const safe = tail.push(line, source, final);
-      if (line.trim() && safe) onLine?.(safe, source);
-    };
-    const read = (source: DdevPipe, text: string) => {
-      if (closed.has(source)) return;
-      partial[source] += text;
-      let nl: number;
-      // A line past the limit is withheld however the chunks fell, even when its
-      // newline arrived in the chunk that crossed the limit.
-      while ((nl = partial[source].indexOf('\n')) >= 0 && nl <= DDEV_STREAM_BUFFER_LIMIT) {
-        emit(source, partial[source].slice(0, nl));
-        partial[source] = partial[source].slice(nl + 1);
-      }
-      if (partial[source].length > DDEV_STREAM_BUFFER_LIMIT) {
-        partial[source] = '';
-        closed.add(source);
-        log.warn(
-          { pipe: source, limit: DDEV_STREAM_BUFFER_LIMIT },
-          'DDEV output line over the stream limit; the rest of the pipe is withheld',
-        );
-        emit(source, DDEV_LINE_WITHHELD);
-      }
-    };
-    child.stdout?.on('data', (chunk: Buffer) => read('stdout', decoder.stdout.write(chunk)));
-    child.stderr?.on('data', (chunk: Buffer) => read('stderr', decoder.stderr.write(chunk)));
+    const reader = createDdevStreamReader(onLine);
+    child.stdout?.on('data', (chunk: Buffer) => reader.write('stdout', chunk));
+    child.stderr?.on('data', (chunk: Buffer) => reader.write('stderr', chunk));
     const timer = setTimeout(() => {
       try {
         child.kill('SIGKILL');
@@ -4078,15 +4101,7 @@ async function runnerShellStreamingOnce(
     const finish = (code: number | null) => {
       clearTimeout(timer);
       input?.destroy();
-      read('stdout', decoder.stdout.end());
-      read('stderr', decoder.stderr.end());
-      // Separate two unterminated lines without adding a trailing newline.
-      if (partial.stdout) emit('stdout', partial.stdout, !partial.stderr);
-      if (partial.stderr) emit('stderr', partial.stderr, true);
-      let output = tail.finish('', inputError ? safeErrorMessage(inputError) : undefined);
-      // Later output on the other pipe can push the notice out of the tail.
-      if (closed.size && !output.includes(DDEV_LINE_WITHHELD))
-        output = (output + '\n' + DDEV_LINE_WITHHELD).slice(-8000);
+      const output = reader.finish(inputError ? safeErrorMessage(inputError) : undefined);
       resolve({ exitCode: inputError ? 1 : (code ?? 1), output });
     };
     child.on('close', finish);
