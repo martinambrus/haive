@@ -134,6 +134,8 @@ export async function withBaseRunner<T>(
     controller.abort();
     // A cancelled create can still return a full ID. It never started a desktop.
     const target = id ?? (pending && (await bounded(() => pending, name, teardownMs)));
+    // A reply later than the wait is removed when it arrives, not a sweep later.
+    if (pending && !target) void pending.then(io.remove).catch(() => {});
     let confirmed: string | undefined;
     if (target) {
       // The desktop stop alone can exceed the shutdown budget. Go straight

@@ -819,6 +819,53 @@ describe('replay cancellation', () => {
     }
   });
 
+  it('removes a create reply that arrives after the cancel wait', async () => {
+    vi.useFakeTimers();
+    try {
+      const run = vi.mocked(execFile).mockClear();
+      const entered = Promise.withResolvers<void>();
+      const events: string[] = [];
+      run.mockImplementationOnce((...args: unknown[]) => {
+        entered.resolve();
+        setTimeout(() => (args.at(-1) as Function)(null, { stdout: id }), 50);
+        return {} as never;
+      });
+      run.mockImplementation((...args: unknown[]) => {
+        const rm = (args[1] as string[])[0] === 'rm';
+        if (rm) events.push('removed');
+        (args.at(-1) as Function)(null, { stdout: rm ? id : '' });
+        return {} as never;
+      });
+      const work = withBaseRunner(
+        { ...input, image: 'sha256:' + id, signal: new AbortController().signal },
+        async () => true,
+        {
+          reserve: async () => ({
+            caps: { cpus: 1, memoryMb: 4096, pidsLimit: 8192 },
+            weightMb: 2560,
+            release: () => events.push('released'),
+          }),
+          create: createReplayApp,
+          start: async () => {},
+          close: async () => {},
+          remove: removeReplay,
+        },
+        5,
+      ).catch((error: Error) => error.name);
+      await entered.promise;
+      const count = cancelTaskReplays(taskId);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await work).toBe('AbortError');
+      expect(events).toEqual(['released']);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(events).toEqual(['released', 'removed']);
+      expect(run.mock.calls.map((call) => call[1])).toContainEqual(['rm', '-f', '-v', id]);
+      await count;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['reserve', 'create', 'start'] as const)(
     'aborts during %s and releases once',
     async (phase) => {
