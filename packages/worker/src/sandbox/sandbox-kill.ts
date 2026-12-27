@@ -37,10 +37,8 @@ function cliSandboxListArgs(taskId: string): string[] {
  *  docker errors are swallowed. Returns the number of containers removed. */
 export async function killCliSandboxesForTask(taskId: string): Promise<number> {
   const ids = await listCliSandboxesForTask(taskId);
-  if (ids === null) {
-    logger.warn({ taskId }, 'task CLI sandbox listing failed');
-    return 0;
-  }
+  // listSandboxes already logged the failure with the task id and the docker cause.
+  if (ids === null) return 0;
   if (!ids.length) return 0;
   const result = await removeContainerBatch(ids, { volumes: false });
   if (result.cause !== null) logger.warn({ taskId, ...result }, 'task CLI sandbox removal failed');
