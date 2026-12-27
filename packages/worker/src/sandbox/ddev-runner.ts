@@ -3872,7 +3872,8 @@ export async function ddevHoldsUnrestoredWork(
 ): Promise<boolean> {
   const pending = await pendingDatabaseRestore(db, taskId);
   if (!pending || (await taskHasEnded(taskId, db))) return false;
-  if (pending.detachedVolume && isRenameBackup(taskId, pending.snapshot)) {
+  const rename = isRenameBackup(taskId, pending.snapshot);
+  if (rename && pending.detachedVolume) {
     const id = typeof runner === 'string' ? runner : await taskRunnerId(runner);
     if ((await ddevDataVolume(id)) === pending.detachedVolume) return true;
   }
@@ -3904,14 +3905,8 @@ export async function ddevHoldsUnrestoredWork(
   } else handle = runner;
   // Counts describe the new project only. The old project's volume still
   // lives inside the same runner, even when the new database has no tables.
-  if (isRenameBackup(taskId, pending.snapshot)) {
-    if (!pending.detachedVolume) return true;
-    // The replacement may have enabled db again. Never infer that its tables
-    // came from the rename, or settle the original debt when db is omitted.
-    const tables = await countDdevTablesUnknownEngine(handle);
-    return tables === null ? !(await explicitlyOmitsDatabase(handle)) : tables !== 0;
-  }
-  if (pending.started) {
+  if (rename && !pending.detachedVolume) return true;
+  if (!rename && pending.started) {
     // A teardown by ID may be looking at a different checkout. Only a
     // recovery check in the task's workspace may infer completion.
     const tables = await countAfterRestore(handle);
@@ -3921,12 +3916,25 @@ export async function ddevHoldsUnrestoredWork(
     }
     return tables !== 0;
   }
+  // The runner can hold the lock before the started receipt is written.
+  // An unreadable lock must also block the omitted-database exception.
+  const lockFree = async () => {
+    try {
+      return await lifecycleLockFree(handle);
+    } catch (error) {
+      if (error instanceof DdevRestoreRefused && error.reason === 'busy') return false;
+      throw error;
+    }
+  };
+  if (!(await lockFree())) return true;
   const tables = await countDdevTablesUnknownEngine(handle);
+  const omitted = tables === null && (await explicitlyOmitsDatabase(handle));
+  if (!(await lockFree())) return true;
   if (tables !== null) return tables !== 0;
+  if (!omitted) return true;
   // A cold boot interrupted before restoreLatestSnapshot can leave an obligation even
-  // on a project without a DB. Warm start and reuse never see a zero count there.
-  if (!(await explicitlyOmitsDatabase(handle))) return true;
-  await settleDatabaseRestore(db, taskId, { eventId: pending.eventId });
+  // on a project without a DB. A detached rename remains owed on its replacement.
+  if (!rename) await settleDatabaseRestore(db, taskId, { eventId: pending.eventId });
   return false;
 }
 

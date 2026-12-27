@@ -522,7 +522,9 @@ the worker checks the lifecycle lock and verifies that no database is reachable.
 rename is owed, it checks the event ID and records the first volume name in
 `detachedVolume` before detaching it. The log and task banner identify that volume.
 A runner mounting that volume stays protected even after an interrupted removal.
-On a different volume, a zero table count permits removal. An unknown count protects
+On a different volume, a zero table count permits removal. For both replacements
+and ordinary restores awaiting dispatch, the lifecycle lock must be free before
+the count and again before removal or settlement. An unknown count protects
 the replacement unless the merged configuration explicitly omits the database.
 A positive count always protects the replacement. The backup remains owed.
 

@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   exec: vi.fn(),
@@ -1533,3 +1533,30 @@ it.each(['0', '3', null])(
     expect(h.owed).toBe(renameDump);
   },
 );
+
+describe.each(['replacement', 'pre-start'])('removal with a %s obligation', (kind) => {
+  it.each([
+    ['busy', 'before', '0'],
+    ['busy', 'after', '0'],
+    ['unreadable', 'before', '0'],
+    ['unreadable', 'after', null],
+  ] as const)(
+    'keeps the runner if the lifecycle lock is %s %s counting',
+    async (fault, when, tables) => {
+      h.owed = kind === 'replacement' ? renameDump : 'saved';
+      if (kind === 'replacement') h.detachedVolume = 'first';
+      counting(tables);
+      const docker = h.exec.getMockImplementation()!;
+      h.exec.mockImplementation(async (bin: string, args: string[]) => {
+        if (args.at(-2)?.includes('/var/lib/docker')) return { stdout: 'replacement' };
+        if (args.at(-1)?.includes('configyaml')) return { stdout: omitted, stderr: '' };
+        if (args.includes('flock') && (when === 'before' || h.spawn.mock.calls.length))
+          throw Object.assign(new Error(fault), { code: fault === 'busy' ? 75 : 1 });
+        return docker(bin, args);
+      });
+      await expect(ddevHoldsUnrestoredWork('runner-id', task)).resolves.toBe(true);
+      expect(h.spawn).toHaveBeenCalledTimes(when === 'before' ? 0 : tables === null ? 2 : 1);
+      expect(h.settle).not.toHaveBeenCalled();
+    },
+  );
+});
