@@ -690,6 +690,42 @@ describe('12 merge choices on Retry', () => {
     return { h, ctx, opts, run };
   }
 
+  it.each(['resolving', 'awaiting-guidance'])(
+    'refreshes both choices after a %s halt',
+    async (phase) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, run } = passes(parent);
+        await divergeBase(parent, wt);
+        const detected = det(wt, { hasOrigin: true });
+        const first = { action: 'merge_remove', pushBase: true, squashMerge: false };
+        expect((await run(detected, first)).resolved).toBe(false);
+        expect(h.getState()).toMatchObject({
+          phase: 'resolving',
+          mergeStage: 'feature',
+          baseShaBefore: await revOf(parent),
+        });
+        h.startRow();
+        await h.db
+          .update()
+          .set({ mergeResolveState: { ...h.getState(), phase, conflictRetries: 0 } })
+          .where(null);
+        // The next open will be clean, so the submitted choices can take effect.
+        await git(wt, ['revert', '--no-edit', 'HEAD']);
+        const retry = { ...first, pushBase: false, squashMerge: true };
+        expect((await run(detected, retry)).resolved).toBe(true);
+        expect(fetchProbe.pushes).toHaveLength(0);
+        expect(h.getState()).toMatchObject({
+          pushed: false,
+          pushAfterMerge: false,
+          squashCommitSha: await revOf(parent),
+        });
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('pushes the squash requested after a pre-merge refusal', async () => {
     const { parent, wt } = await setupWorktree();
     try {

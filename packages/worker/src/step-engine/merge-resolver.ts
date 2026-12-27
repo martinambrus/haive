@@ -1440,19 +1440,21 @@ async function resolveMergePhaseInMove(
       await saveMergeState(db, current.id, adoptKept(row!.mergeResolveState!, kept));
     });
 
-  // A refusal leaves a pending feature merge behind. Retry can change both the form and
-  // the checkout, so refresh them together before claiming the directory. A pending
-  // base sync already has a landed feature. A recorded tip can also hide a landing
-  // interrupted before the state write, unless HEAD is still at that tip.
-  if (
-    !state ||
-    (state.phase === 'pending' &&
-      !state.merged &&
-      state.mergeStage !== 'base-sync' &&
-      state.mode !== 'integration' &&
-      current.detectOutput != null &&
-      (!state.preMergeBaseSha || (await withoutUnmergedTip(state))))
-  ) {
+  // The same phase can describe an aborted conflict, a live fixer or a clean
+  // merge saved just before squashing. Only the first two can take new choices.
+  const refresh =
+    state &&
+    state.mode !== 'integration' &&
+    !state.merged &&
+    state.mergeStage !== 'base-sync' &&
+    current.detectOutput != null &&
+    (state.phase === 'pending'
+      ? !state.preMergeBaseSha || (await withoutUnmergedTip(state))
+      : spec.squashable &&
+        (state.phase === 'resolving' || state.phase === 'awaiting-guidance') &&
+        state.baseShaBefore &&
+        (await revParse(state.mergeDir, 'HEAD')) === state.baseShaBefore);
+  if (!state || refresh) {
     const previous = state;
     const det = (current.detectOutput ?? {}) as {
       branchName?: string | null;
@@ -1527,6 +1529,27 @@ async function resolveMergePhaseInMove(
       };
     } else {
       state = { ...base0, phase: 'pending' };
+    }
+    const sameTarget =
+      previous &&
+      previous.mergeDir === state.mergeDir &&
+      previous.baseBranch === state.baseBranch &&
+      previous.featureBranch === state.featureBranch;
+    // A continuation must still ingest its fixer and relocate its edits. A closed
+    // conflict with a refunded budget can open afresh without a provider.
+    if (
+      previous &&
+      sameTarget &&
+      previous.phase !== 'pending' &&
+      (previous.fixInvocationId ||
+        previous.conflictRetries ||
+        (await mergeStateHeld(previous.mergeDir)))
+    ) {
+      state = {
+        ...previous,
+        pushAfterMerge: state.pushAfterMerge,
+        squashAfterMerge: state.squashAfterMerge,
+      };
     }
     // A halt normally released the old directory, but an interrupted pass can still
     // own it. Never strand that claim or forget an open merge when detect moves us.
