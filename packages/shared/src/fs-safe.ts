@@ -965,6 +965,8 @@ export async function chownNoFollow(anchor: string, rel: string, owner: Owner): 
 
 export interface ApplyTreeOptions {
   owner?: Owner;
+  /** Excluded anchor-relative entries and their descendants are neither visited nor counted. */
+  exclude?: (rel: string) => boolean;
   /** Receives the entry's current permission bits and whether it is a directory, so GNU's capital-X
    *  can be expressed: `u+rwX` is `m | 0o600 | ((isDir || m & 0o111) ? 0o100 : 0)`. */
   mode?: (current: number, isDir: boolean) => number;
@@ -1054,6 +1056,7 @@ async function forEachBounded<T>(
 }
 
 async function applyTreeAt(
+  dirRel: string,
   dirFh: FileHandle,
   dirStats: Stats,
   opts: ApplyTreeOptions,
@@ -1068,6 +1071,7 @@ async function applyTreeAt(
   // One `lstat` decides everything about an entry, so a tree that already matches costs exactly
   // that per entry and no open at all — this runs on repositories with 100k+ entries, repeatedly.
   await forEachBounded(names, APPLY_TREE_CONCURRENCY, async (name) => {
+    if (opts.exclude?.(dirRel ? `${dirRel}/${name}` : name)) return;
     const st = await lstat(at(dirFh.fd, name)).catch((err: unknown) => {
       if (ABSENT.has(errno(err) ?? '')) return null;
       throw err;
@@ -1115,7 +1119,7 @@ async function applyTreeAt(
       throw err;
     }
     try {
-      await applyTreeAt(child, await child.stat(), opts, acc);
+      await applyTreeAt(dirRel ? `${dirRel}/${name}` : name, child, await child.stat(), opts, acc);
     } finally {
       await closeQuietly(child);
     }
@@ -1142,9 +1146,10 @@ export async function applyTreeNoFollow(
 ): Promise<ApplyTreeResult> {
   const safe = toSafeRel(relDir);
   const acc: ApplyTreeResult = { entries: 0, changed: 0, linksSkipped: 0 };
+  if (opts.exclude?.(safe)) return acc;
   const dir = await walkDir(anchor, safe, segments(safe));
   try {
-    await applyTreeAt(dir.fh, await dir.fh.stat(), opts, acc);
+    await applyTreeAt(safe, dir.fh, await dir.fh.stat(), opts, acc);
   } finally {
     await closeQuietly(dir.fh);
   }

@@ -1,4 +1,5 @@
 import { applyTreeNoFollow, lstatNoFollow } from '@haive/shared/fs-safe';
+import { isProjectStateJournalPath } from '@haive/shared/project-state';
 import { SANDBOX_GID, SANDBOX_UID } from '../sandbox/sandbox-identity.js';
 
 export type SandboxWritableTreeRepair =
@@ -96,6 +97,7 @@ export async function ensureSandboxWritableTree(anchor: string, rel: string): Pr
     );
   }
 
+  const exclude = isProjectStateJournalPath;
   try {
     if (repair === 'chown') {
       // Owner and mode in ONE walk, owner first per entry. Ownership alone is not sufficient:
@@ -103,11 +105,12 @@ export async function ensureSandboxWritableTree(anchor: string, rel: string): Pr
       // produced mode 0200 in practice), which leaves the owner correct while neither the sandbox
       // nor DDEV can read or traverse the checkout.
       await applyTreeNoFollow(anchor, rel, {
+        exclude,
         owner: { uid: SANDBOX_UID, gid: SANDBOX_GID },
         mode: addRwX('owner'),
       });
     } else if (repair === 'chmod-owner') {
-      await applyTreeNoFollow(anchor, rel, { mode: addRwX('owner') });
+      await applyTreeNoFollow(anchor, rel, { exclude, mode: addRwX('owner') });
     } else {
       // The non-root worker owns this checkout but cannot chown it to uid 1000. Grant the `other`
       // class, which is the class the kernel matches for the otherwise-unrelated sandbox identity —
@@ -117,7 +120,7 @@ export async function ensureSandboxWritableTree(anchor: string, rel: string): Pr
       // on a uid-1001 runner: a 0500 directory became 0507, so the owner kept r-x and could not
       // unlink inside it. The shell-out this replaces had the same hole and never surfaced it,
       // because nothing verified anything below the tree root.
-      await applyTreeNoFollow(anchor, rel, { mode: addRwX('owner', 'other') });
+      await applyTreeNoFollow(anchor, rel, { exclude, mode: addRwX('owner', 'other') });
     }
   } catch (err) {
     const operation = repair === 'chown' ? 'chown/chmod' : 'chmod';

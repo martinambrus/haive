@@ -201,6 +201,7 @@ describe('the task shell\u2019s workdir chown', () => {
       '-o',
       '-exec',
       'chown',
+      '-h',
       'node:node',
       '{}',
       '+',

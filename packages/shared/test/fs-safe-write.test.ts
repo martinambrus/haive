@@ -329,6 +329,20 @@ describe('fs-safe write primitives', () => {
       expect((await lstat(path.join(root, 'tree', 'link.txt'))).isSymbolicLink()).toBe(true);
     });
 
+    it('prunes excluded paths relative to the anchor before visiting or counting them', async () => {
+      const exclude = (rel: string) => rel === 'tree/sub' || rel.startsWith('tree/run.');
+      const res = await applyTreeNoFollow(root, './tree', { mode: uPlusRwX, exclude });
+      expect(res).toEqual({ entries: 2, changed: 2, linksSkipped: 1 });
+      expect((await stat(path.join(root, 'tree/sub'))).mode & 0o777).toBe(0o500);
+      expect((await stat(path.join(root, 'tree/sub/deep.txt'))).mode & 0o777).toBe(0o400);
+      expect((await stat(path.join(root, 'tree/run.sh'))).mode & 0o777).toBe(0o510);
+      expect(await applyTreeNoFollow(root, 'tree/sub', { mode: uPlusRwX, exclude })).toEqual({
+        entries: 0,
+        changed: 0,
+        linksSkipped: 0,
+      });
+    });
+
     it('changes nothing on a second pass', async () => {
       await applyTreeNoFollow(root, 'tree', { mode: uPlusRwX });
       const again = await applyTreeNoFollow(root, 'tree', { mode: uPlusRwX });

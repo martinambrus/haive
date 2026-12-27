@@ -1107,6 +1107,7 @@ If the staging entry is not a worker-owned 0755 directory, the worker rechecks i
 the project-state lock, moves the entry itself to `.haive-data/.state-writes.untrusted-<uuid>` for
 inspection without following links, logs the move and retries preparation once with a fresh parent.
 A pending intent that needs the stage holds the write and leaves the entry in place.
+Sandbox, DDEV and terminal ownership repairs skip the journal and retained entries at the repository root.
 The worker still refuses a different ignore file in a trusted parent. It then reacquires the same ordered locks, checks the checkout,
 reset epoch (including the epoch refresh read with its column, so a completed reset cannot be
 resurrected through the otherwise-compatible NULL column fence), column, holder, journal identity and database inputs again, and holds them through the

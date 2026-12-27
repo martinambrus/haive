@@ -175,6 +175,46 @@ afterAll(async () => {
   await Promise.all(scratch.map((d) => rm(d, { recursive: true, force: true })));
 });
 
+it.each(['repo', 'task'] as const)(
+  'prunes the journal only on the %s shell root pass',
+  async (scope) => {
+    const fake = fakeDocker({ existing: false });
+    const target = '/haive/workdir';
+    const worktrees = `${target}/.haive/worktrees`;
+    const topic = `${worktrees}/topic`;
+    await ensureShellContainer({
+      db,
+      docker: fake.docker,
+      userId: USER,
+      scope,
+      scopeId: scope === 'repo' ? REPO : TASK,
+      providerId: provider.id,
+      repoMount: { source: 'repos', target },
+      nestedMounts:
+        scope === 'task'
+          ? [
+              {
+                source: 'repos',
+                target: worktrees,
+                subpath: 'u/r/.haive/worktrees',
+                readOnly: true,
+              },
+              { source: 'repos', target: topic, subpath: 'u/r/.haive/worktrees/topic' },
+            ]
+          : [],
+      mcpServers: [],
+    });
+
+    const root = fake.execs.find(({ cmd }) => cmd[0] === 'find' && cmd[1] === target)?.cmd;
+    expect(root).toContain(`${target}/.haive-data/.state-writes`);
+    expect(root).toContain(`${target}/.haive-data/.state-writes.untrusted-*`);
+    if (scope === 'task') {
+      expect(root).toContain(worktrees);
+      expect(fake.execs.map(({ cmd }) => cmd)).toContainEqual(['chown', '-R', 'node:node', topic]);
+    }
+  },
+);
+
 describe('a new repo-scope shell container', () => {
   it('keeps the credential URL in its env but not the token', async () => {
     const fake = fakeDocker({ existing: false });

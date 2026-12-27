@@ -44,6 +44,49 @@ describe('isSandboxWritableTreeRoot', () => {
   });
 });
 
+it.each(['', '.haive/worktrees/topic'])(
+  'protects only the repository journal during a repair at "%s"',
+  async (rel) => {
+    const repo = await mkdtemp(path.join(os.tmpdir(), 'haive-journal-owner-'));
+    const tree = path.join(repo, rel);
+    const data = path.join(tree, '.haive-data');
+    const journal = path.join(data, '.state-writes');
+    const stage = path.join(journal, 'stage');
+    const retained = path.join(data, '.state-writes.untrusted-dir');
+    const files = [
+      path.join(stage, 'image'),
+      path.join(retained, 'child'),
+      path.join(data, '.state-writes.untrusted-file'),
+    ];
+    const sibling = path.join(data, '.state-writes.other');
+    try {
+      await mkdir(stage, { recursive: true, mode: 0o700 });
+      await mkdir(retained);
+      for (const file of [...files, sibling]) await writeFile(file, 'data', { mode: 0o400 });
+      const metadata = async (file: string) => {
+        const { uid, gid, mode } = await stat(file);
+        return { uid, gid, mode };
+      };
+      const protectedPaths = [journal, stage, retained, ...files];
+      const before = await Promise.all(protectedPaths.map(metadata));
+      await chmod(tree, 0o500);
+
+      await ensureSandboxWritableTree(repo, rel);
+
+      expect(isSandboxWritableTreeRoot(await stat(tree))).toBe(true);
+      expect((await stat(sibling)).mode & 0o600).toBe(0o600);
+      if (rel === '') {
+        expect(await Promise.all(protectedPaths.map(metadata))).toEqual(before);
+      } else {
+        for (const file of files) expect((await stat(file)).mode & 0o600).toBe(0o600);
+      }
+    } finally {
+      await chmod(tree, 0o700);
+      await rm(repo, { recursive: true, force: true });
+    }
+  },
+);
+
 const rootIt = process.getuid?.() === 0 ? it : it.skip;
 
 rootIt('repairs a root-owned tree even when the legacy marker is present', async () => {

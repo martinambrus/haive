@@ -6,7 +6,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { killGit } from '../../../../test/support/kill-git.js';
 import { hashDdevInputs } from '../_ddev-inputs-hash.js';
-import { readDdevBaseline } from './01c-ddev-env.js';
+import * as fsSafe from '@haive/shared/fs-safe';
+import type { StepContext } from '../../step-definition.js';
+import { ddevEnvStep, readDdevBaseline } from './01c-ddev-env.js';
+
+vi.mock('./_app-runtime.js', () => ({ ensureDdevWithProgress: vi.fn() }));
 
 const CONFIG = 'php_version: "8.3"\n';
 const dirs: string[] = [];
@@ -32,6 +36,42 @@ afterEach(async () => {
   await restore?.();
   restore = null;
   for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
+});
+
+it('excludes the repository journal from the DDEV ownership walk', async () => {
+  const repo = await makeDir(false);
+  const ctx = {
+    repoPath: repo,
+    logger: makeLogger(),
+    emitProgress: vi.fn(),
+  } as unknown as StepContext;
+  const walk = vi.spyOn(fsSafe, 'applyTreeNoFollow').mockResolvedValue({
+    entries: 0,
+    changed: 0,
+    linksSkipped: 0,
+  });
+  try {
+    await ddevEnvStep.apply(ctx, {
+      detected: {
+        ddevConfigured: true,
+        repoSubpath: 'user/repo',
+        workspace: repo,
+        needsConfig: false,
+        proposedConfig: null,
+      },
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+    });
+    const [anchor, rel, options] = walk.mock.calls[0]!;
+    expect([anchor, rel, options?.owner]).toEqual([repo, '', { uid: 1000, gid: 1000 }]);
+    expect(options?.exclude?.('.haive-data/.state-writes')).toBe(true);
+    expect(options?.exclude?.('.haive-data/.state-writes.untrusted-file')).toBe(true);
+    expect(options?.exclude?.('.haive/worktrees/topic/.haive-data/.state-writes')).toBe(false);
+    expect(options?.exclude?.('.ddev')).toBe(false);
+  } finally {
+    walk.mockRestore();
+  }
 });
 
 describe('readDdevBaseline when the .ddev/ listing gave no answer', () => {
