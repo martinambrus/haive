@@ -1,4 +1,3 @@
-import { fetchOrigin, syncBaseChoice } from './base-sync.js';
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
@@ -1656,34 +1655,14 @@ async function resolveMergePhaseInMove(
     const reason = `The base checkout was detached. Save any detached work, finish or abort any open merge, then check out the intended base branch${where} and Retry this step.`;
     return haltFailed(db, current, params, null, reason, reason);
   }
-  const syncBase =
-    stepDef.metadata.id === '00a-sync-base' && det.baseBranch
-      ? syncBaseChoice(formValues.base, det.baseBranch)
-      : null;
-  if (syncBase && state && !refresh && state.baseBranch !== syncBase) {
-    throw new Error(
-      `The saved merge targets ${state.baseBranch}. Retry with that base to finish it.`,
-    );
-  }
   if (!state || refresh || newLanding) {
     const previous = state;
     const integration = params.claimIntegrationSync;
-    const featureBranch =
-      integration?.pinnedCommit ?? (syncBase ? `origin/${syncBase}` : (det.branchName ?? ''));
+    const featureBranch = integration?.pinnedCommit ?? det.branchName ?? '';
     const base =
       integration?.branch ??
-      syncBase ??
       (det.baseBranch === 'HEAD' && det.parentBranch !== 'HEAD' ? null : det.baseBranch) ??
       null;
-    // Detection fetched only the original branch. Do not merge a stale tracking ref
-    // or let worktree add guess a branch for a misspelled choice.
-    if (syncBase && syncBase !== det.baseBranch && previous?.baseBranch !== syncBase) {
-      if (!(await revParse(ctx.repoPath, `refs/heads/${syncBase}^{commit}`)))
-        throw new Error(`Check that local branch ${syncBase} exists and Retry.`);
-      const fetched = await fetchOrigin(ctx, syncBase, await taskRepositoryId(db, params.taskId));
-      if (!fetched.ok)
-        throw new Error(`Could not fetch origin/${syncBase}. Check the branch and Retry.`);
-    }
     const parentBranch = det.parentBranch ?? null;
     // The merge lands on the recorded base, or the parent's current branch when no
     // base was recorded (older tasks) — the natural integration point.
