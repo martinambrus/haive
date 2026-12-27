@@ -94,7 +94,7 @@ vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => fa
 vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 
 import { configService, RUNNER_SUBPATH_LABEL } from '@haive/shared';
-import { ensureDdevStarted, runnerHandleForTask } from './ddev-runner.js';
+import { DdevRunnerStartError, ensureDdevStarted, runnerHandleForTask } from './ddev-runner.js';
 import { RunnerProbeError } from './runner-probe.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 import { bootFailureReason } from '../queues/runtime-ensure-queue.js';
@@ -508,8 +508,10 @@ it('removes its new runner on a nested dockerd timeout with an earlier restore o
   });
   vi.useFakeTimers();
   try {
-    const result = expect(ensureDdevStarted(task, subpath)).rejects.toThrow(
-      'nested dockerd did not start',
+    // Gate 2 keeps this machine failure out of the implementer's diagnosis by its class.
+    const result = expect(ensureDdevStarted(task, subpath)).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof DdevRunnerStartError && err.message.includes('nested dockerd did not start'),
     );
     await Promise.all([result, vi.advanceTimersByTimeAsync(60_000)]);
     expect(mutations().map(([, args]) => args)).toContainEqual(['rm', '-f', '-v', 'new-id']);
