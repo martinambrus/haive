@@ -9,16 +9,17 @@ export interface CredentialCandidate {
 // patterns backtracking quadratically on long, repeated identifiers.
 const CREDENTIAL_NAME =
   /^composer_auth$|(?:^|[_-])(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)(?=$|[_-])/i;
-const ASSIGNMENT = /(?<![\w-])([\w-]+)["']?(?:[ \t]*\])?\s*(?:=>|[:=])\s*(["'`])([^"'`\r\n]+)\2/gi;
+const ASSIGNMENT =
+  /(?<![\w-])([\w-]+)["']?(?:[ \t\r]*\])?\s*(?:=>|[:=])\s*(["'`])([^"'`\r\n]+)\2/gi;
 // .env and YAML commonly use bare scalars. Require a scalar terminator rather
 // than matching the prefix of a function call or another compound expression.
 const UNQUOTED_ASSIGNMENT =
-  /(?<![\w-])([\w-]+)["']?(?:[ \t]*\])?[ \t]*(?:=>|[:=])[ \t]*([^\s"'`#,;{}\[\]()\\]{1,4096})(?=[ \t]*(?:[,;#}\r\n]|$))/gi;
+  /(?<![\w-])([\w-]+)["']?(?:[ \t\r]*\])?[ \t\r]*(?:=>|[:=])[ \t\r]*([^\s"'`#,;{}\[\]()\\]{1,4096})(?=[ \t]*(?:[,;#}\r\n]|$))/gi;
 // A log message can end in a bare name=value just inside its closing quote.
 // Restrict this terminator to assignments so comparisons, arrows and type
 // annotations cannot supply an operator as the value.
 const QUOTE_TERMINATED_ASSIGNMENT =
-  /(?<![\w-])([\w-]+)[ \t]*=[ \t]*(?![=>])([^\s"'`#,;{}\[\]()\\]{1,4096})(?=["'`])/gi;
+  /(?<![\w-])([\w-]+)[ \t\r]*=[ \t\r]*(?![=>])([^\s"'`#,;{}\[\]()\\]{1,4096})(?=["'`])/gi;
 const PROVIDER_KEY =
   /\b(?:(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|sk_live_[A-Za-z0-9]{20,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}|AIza[A-Za-z0-9_-]{35}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{20,})\b/;
 const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
@@ -34,21 +35,21 @@ const FLAG_VALUE = /(?<![\w-])--([\w-]+)[ \t\r]+["']?([^\s"'-][^\s"']*)/g;
 const FLAG_NAME_END =
   /(?:^|[_-])(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)$/i;
 // UPPER_SNAKE=value prefixing a command, at line start or after a separator.
-const ENV_PREFIX = /(?<![^\s;&|])([A-Z][A-Z0-9_]*)=([^\s"'`]+)(?=[ \t]+\S)/g;
+const ENV_PREFIX = /(?<![^\s;&|])([A-Z][A-Z0-9_]*)=([^\s"'`]+)(?=[ \t\r]+\S)/g;
 // The map contains host keys, so the scalar rules cannot recognize its values.
 // Each blank run follows a required, distinct literal or delimiter.
 const COMPOSER_AUTH_ASSIGNMENT =
-  /(?<![\w-])COMPOSER_AUTH["']?\]?[ \t]*(?:=>|[:=])[ \t]*(?:(["'])[ \t]*)?/;
-const AUTH_MAP_OPEN = /\{(?=[ \t]*(?:$|\\?"|\}|\\(?:[rntu]|$)))/;
+  /(?<![\w-])COMPOSER_AUTH["']?\]?[ \t\r]*(?:=>|[:=])[ \t\r]*(?:(["'])[ \t\r]*)?/;
+const AUTH_MAP_OPEN = /\{(?=[ \t\r]*(?:$|\\?"|\}|\\(?:[rntu]|$)))/;
 const COMPOSER_AUTH_JSON = new RegExp(COMPOSER_AUTH_ASSIGNMENT.source + AUTH_MAP_OPEN.source, 'i');
 const COMPOSER_AUTH_EMPTY = new RegExp(COMPOSER_AUTH_ASSIGNMENT.source + '$', 'i');
-const AUTH_MAP_NEXT = new RegExp('^[ \\t]*' + AUTH_MAP_OPEN.source, 'i');
+const AUTH_MAP_NEXT = new RegExp('^[ \\t\\r]*' + AUTH_MAP_OPEN.source, 'i');
 // Authorization and Proxy-Authorization header values.
 const AUTH_HEADER =
-  /(?<![\w-])(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?(?:bearer|basic|token)[ \t]+["']?([^\s"']+)/gi;
+  /(?<![\w-])(?:proxy-)?authorization["']?[ \t\r]*:[ \t\r]*["']?(?:bearer|basic|token)[ \t\r]+["']?([^\s"']+)/gi;
 // Fixed-length command alternatives. Read flags as words, including their values, so
 // neither the option list nor the blanks between options can backtrack.
-const COMPOSER = /\bcomposer(?:\.phar)?(?=[ \t])/gi;
+const COMPOSER = /\bcomposer(?:\.phar)?(?=[ \t\r])/gi;
 const COMPOSER_AUTH_KEYS = [
   'http-basic',
   'bearer',
@@ -103,7 +104,7 @@ function hasLiteralAssignment(
 
 function hasComposerHeaderCredential(name: string, value: string): boolean {
   const authorization = /^authorization$/i.test(name);
-  if (authorization) value = value.replace(/^(?:bearer|basic|token)[ \t]+/i, '');
+  if (authorization) value = value.replace(/^(?:bearer|basic|token)[ \t\r]+/i, '');
   if (!value || placeholder(value)) return false;
   if (authorization || /-(?:token|key)$/i.test(name)) return true;
   // A media type or product/version can pass the length and digit heuristic.
@@ -172,7 +173,7 @@ function hasComposerAuth(
       // of "-d composer" must not restart the scan at every directory name.
       command.lastIndex = end;
       let start = end;
-      while (text[start] === ' ' || text[start] === '\t') start++;
+      while (text[start] === ' ' || text[start] === '\t' || text[start] === '\r') start++;
       if (continuation && start === text.length - 1) {
         // At the trailing backslash, the subcommand or key is still to come.
         continuation.prefix =
@@ -259,14 +260,14 @@ function hasComposerAuth(
       if (
         // A later quote may pair with the closing quote of a surrounding
         // string. One anchored run excludes both delimiters and escapes.
-        /^[^"'\\]+["'](?=[ \t}\],;&|)]|$)/.test(raw) ||
+        /^[^"'\\]+["'](?=[ \t\r}\],;&|)]|$)/.test(raw) ||
         secretLooking(word) ||
         // In a JSON array the next item's opening quote can pair with the
         // closing quote here, pulling the comma into the same shell word.
         raw.includes('",') ||
         word.includes('>') ||
         word.includes('<') ||
-        /^[ \t]*(?:$|[;&|\\#"'-]|\d*[<>])/.test(text.slice(end))
+        /^[ \t\r]*(?:$|[;&|\\#"'-]|\d*[<>])/.test(text.slice(end))
       )
         return true;
     }
@@ -382,7 +383,7 @@ function createAuthMap(limit = COMPOSER_AUTH_LINES) {
           // a key position for that separator when there is no value yet.
           if (
             pending[0].includes(':') &&
-            !/(?:^|[{,])[ \t]*["']?$/.test(line.slice(0, pending.index))
+            !/(?:^|[{,])[ \t\r]*["']?$/.test(line.slice(0, pending.index))
           )
             return false;
           remaining = limit - 1;

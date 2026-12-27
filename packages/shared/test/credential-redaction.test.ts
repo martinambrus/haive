@@ -614,6 +614,11 @@ describe('common secret shapes beyond key=value', () => {
     expect(lines.map(createCredentialLineRedactor(limits))).toEqual(safe);
   });
 
+  it('recognizes a pending Composer map after a lone CR', () => {
+    const map = JSON.stringify({ bearer: { host: secret() } });
+    expect(flagged('\rCOMPOSER_AUTH:\n\r' + map)).toEqual([2]);
+  });
+
   it('withholds a multiline COMPOSER_AUTH value and resumes after its closing brace', () => {
     const json = JSON.stringify({ bearer: { 'repo.test': secret() + '}' } }, null, 2);
     const lines = ("export COMPOSER_AUTH='" + json + "'").split('\n');
@@ -751,6 +756,7 @@ describe('common secret shapes beyond key=value', () => {
     'composer config --global github-oauth.github.com ' + '<token>',
     'composer config custom-headers.repo.test "X-Client: app" "X-Token: $TOKEN"',
     'composer config bitbucket-oauth.repo.test "$KEY" "$SECRET"',
+    'composer config custom-headers.repo.test "Authorization: Bearer\r$TOKEN"',
     'composer config platform.php 8.3',
   ])('leaves Composer reads, placeholders and unrelated settings alone: %s', (line) => {
     expect(redactCredentialText(line)).toBe(line);
@@ -776,6 +782,62 @@ describe('common secret shapes beyond key=value', () => {
     [
       'flag separated from its value by a lone carriage return',
       (v: string) => ['run ', FLAG, 'token', '\r', v].join(''),
+      'credential assignment',
+    ],
+    [
+      'lone CR before an assignment separator',
+      (v: string) => 'password\r=' + v,
+      'credential assignment',
+    ],
+    [
+      'lone CR after an assignment separator',
+      (v: string) => 'password=\r' + v,
+      'credential assignment',
+    ],
+    [
+      'lone CR after an env prefix',
+      // Brackets keep the bare scalar rule from matching the value first.
+      (v: string) => 'GITHUB_TOKEN=' + v + '[]\rgh api /user',
+      'credential assignment',
+    ],
+    [
+      'lone CR after the authorization scheme',
+      (v: string) => 'Authorization: Bearer\r' + v,
+      'credential assignment',
+    ],
+    [
+      'lone CR around the authorization colon',
+      (v: string) => 'Authorization\r:\rBearer ' + v,
+      'credential assignment',
+    ],
+    [
+      'lone CR before a Composer argument',
+      (v: string) => 'composer config bearer.repo.test\r' + v,
+      'credential assignment',
+    ],
+    [
+      'lone CR after the Composer command',
+      (v: string) => 'composer\rconfig bearer.repo.test ' + v,
+      'credential assignment',
+    ],
+    [
+      'lone CR before a bracketed key closes',
+      (v: string) => "config['password'\r]=" + v,
+      'credential assignment',
+    ],
+    [
+      'lone CR before a Composer redirect',
+      (v: string) => 'composer config bearer.repo.test ' + v.slice(0, 4) + '\r2>/dev/null',
+      'credential assignment',
+    ],
+    [
+      'lone CR around a Composer auth separator',
+      (v: string) => 'COMPOSER_AUTH\r=\r' + JSON.stringify({ bearer: { host: v } }),
+      'credential assignment',
+    ],
+    [
+      'lone CR inside a Composer auth map opener',
+      (v: string) => 'COMPOSER_AUTH={\r' + JSON.stringify({ bearer: { host: v } }).slice(1),
       'credential assignment',
     ],
     ['api-key flag', (v: string) => `tool --api-key ${v}`, 'credential assignment'],
