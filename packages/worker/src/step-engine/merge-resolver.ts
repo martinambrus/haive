@@ -1295,7 +1295,15 @@ export const resolveMergePhase: typeof resolveMergePhaseInMove = (...args) =>
     const guard = args[4].claimContinuationFence;
     const resolve = async () => {
       try {
-        return await resolveMergePhaseInMove(...args);
+        const finished = await resolveMergePhaseInMove(...args);
+        if (!finished.resolved || args[2].mergeResolveState?.phase === 'done') return finished;
+        const after = finished.current.mergeResolveState;
+        // A rerun may have added commits while a squash or base sync still owned the checkout.
+        if (after?.phase === 'done' && after.recheckFeature) {
+          const [db, stepDef, , ctx, params] = args;
+          return await resolveMergePhaseInMove(db, stepDef, finished.current, ctx, params);
+        }
+        return finished;
       } catch (error) {
         // The failed section must release its lock before the halt takes it again.
         if (error instanceof BaseWorktreeAddFailed)
@@ -1461,12 +1469,12 @@ async function resolveMergePhaseInMove(
       (spec.squashable &&
         state.baseShaBefore &&
         (state.phase === 'resolving' || state.phase === 'awaiting-guidance')));
-  // An interrupted squash is this landing's own recovery (the base is back at its old tip
-  // with the changes staged). It takes the normal path, with the latest push choice and the
-  // claim; the recheck runs once it has finished (the squashing branch below).
+  // An interrupted squash can have changes staged after the reset, and a base sync
+  // can still have a merge open. Finish that round with its claim before rechecking.
   const recheck =
     state?.recheckFeature &&
     state.phase !== 'squashing' &&
+    (state.mergeStage !== 'base-sync' || state.phase === 'done' || state.phase === 'pushing') &&
     spec.squashable &&
     current.detectOutput != null;
   const landed =
@@ -2312,16 +2320,7 @@ async function resolveMergePhaseInMove(
   // Crash-recovery: a squash persisted as in-flight re-runs idempotently — the helper
   // finishes a proven half-done reset or recognises a completed squash by its parents
   // and tree, without resetting or recommitting it.
-  if (state.phase === 'squashing') {
-    const finished = await finishMerge(db, stepDef, current, ctx, params, state);
-    if (!finished.resolved) return finished;
-    const after = finished.current.mergeResolveState as MergeResolveState | null;
-    // A rerun of an earlier step may have added commits the recovered landing lacks.
-    if (after?.phase === 'done' && after.recheckFeature) {
-      return resolveMergePhaseInMove(db, stepDef, finished.current, ctx, params);
-    }
-    return finished;
-  }
+  if (state.phase === 'squashing') return finishMerge(db, stepDef, current, ctx, params, state);
 
   // Crash-recovery: a push persisted as in-flight ('pushing') re-runs idempotently
   // (a completed push reports "up-to-date").

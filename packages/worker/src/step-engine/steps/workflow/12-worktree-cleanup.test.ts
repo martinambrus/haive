@@ -677,7 +677,7 @@ describe('12 branch outcome sentence', () => {
 
 describe('12 merge choices on Retry', () => {
   function passes(parent: string) {
-    const opts: { restore?: string } = {};
+    const opts: NonNullable<Parameters<typeof makeDb>[0]> = {};
     const h = makeDb(opts);
     const ctx = mkCtx(parent, h.db);
     const run = (detected: Det, values: Record<string, unknown>) =>
@@ -1069,6 +1069,51 @@ describe('12 merge choices on Retry', () => {
       }
     },
   );
+
+  it('finishes an open cross-branch base sync before rechecking a rerun', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, opts, run } = passes(parent);
+      await git(parent, ['switch', '-c', 'develop']);
+      await divergeBase(parent, wt);
+      await git(parent, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+      const detected = det(wt, { parentBranch: 'develop' });
+      const values = { action: 'merge_remove', squashMerge: false };
+      expect((await run(detected, values)).resolved).toBe(true);
+      const landed = h.getState()!;
+      const dir = landed.mergeDir;
+      await git(parent, ['worktree', 'add', dir, 'main']);
+      expect(await gitCode(dir, ['merge', '--no-ff', 'origin/main'])).toBe(1);
+      await writeIn(dir, { 'base.txt': 'resolved\n' });
+      opts.invocation = { id: 'inv1', endedAt: new Date(), exitCode: 0 };
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            ...landed,
+            merged: false,
+            mergedAt: undefined,
+            mergeStage: 'base-sync',
+            phase: 'resolving',
+            featureBranch: 'origin/main',
+            fixInvocationId: 'inv1',
+            recheckFeature: true,
+          },
+        })
+        .where(null);
+      await writeIn(wt, { 'feature.txt': 'rerun\n' });
+      await git(wt, ['commit', '-am', 'rerun']);
+
+      expect((await run(detected, values)).resolved).toBe(true);
+      expect(h.getState()).toMatchObject({ phase: 'done', mergeStage: 'feature' });
+      expect(h.getState()).not.toHaveProperty('recheckFeature');
+      expect(await revOf(parent, 'main^1^2')).toBe(await revOf(parent, 'origin/main'));
+      expect(await revOf(parent, 'main^2')).toBe(await revOf(wt));
+      expect(await git(parent, ['show', 'main:base.txt'])).toBe('resolved\n');
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
 
   it.each([false, true])(
     'finishes an interrupted squash before rechecking an earlier-step rerun (new commits: %s)',
