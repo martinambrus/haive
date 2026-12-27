@@ -1543,7 +1543,6 @@ async function prepareReviewAgent(
       effortLevel: preferredEffort ?? undefined,
     },
   });
-  await guidance.record?.(plan.providerName);
   if (plan.mode === 'skip' || !plan.invocation || plan.invocation.kind !== 'cli') {
     if (recordsFailures(ra.stepDef)) {
       throw new Error(`no cli provider available for required DAG ${role}: ${plan.reason}`);
@@ -1551,6 +1550,7 @@ async function prepareReviewAgent(
     return null;
   }
   await assertAuxiliaryDispatch(ra, role, plan.providerId);
+  await guidance.record?.(plan.providerName);
   return { plan, invocation: plan.invocation, worktreeRel, fullPrompt };
 }
 

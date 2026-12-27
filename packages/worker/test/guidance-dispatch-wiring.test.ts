@@ -95,9 +95,19 @@ describe('learned guidance reaches the singleton dispatch it records', () => {
       (node): node is ts.CallExpression =>
         ts.isCallExpression(node) && node.expression.getText(source) === 'guidance.record',
     );
-    expect(record?.arguments[0]?.getText(source)).toBe('plan?.providerName ?? null');
-    expect(record!.pos).toBeGreaterThan(find(phase, callsTo('resolveTaskDispatch'))[0]!.end);
-    expect(record!.end).toBeLessThan(find(phase, callsTo('insertDispatchRun'))[0]!.pos);
+    const insert = find(phase, callsTo('insertDispatchRun'))[0]!;
+    for (const name of [
+      'resolveTaskDispatch',
+      'enforceLocalModelGuard',
+      'deferPreFormContinuation',
+    ]) {
+      const last = find(phase, callsTo(name))
+        .filter((call) => call.end < insert.pos)
+        .at(-1);
+      expect(record!.pos, name).toBeGreaterThan(last!.end);
+    }
+    expect(record?.arguments[0]?.getText(source)).toBe('plan.providerName');
+    expect(record!.end).toBeLessThan(insert.pos);
   });
 
   it('assigns the augmented prompt to the variable the provider plan is made from', () => {

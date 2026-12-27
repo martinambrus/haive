@@ -1289,7 +1289,6 @@ async function resolveLlmPhase(
     return null;
   });
 
-  await guidance.record?.(plan?.providerName ?? null);
   if (!plan) return { resolved: true, llmOutput: null, llmInvocationId: null, current };
   if (plan.mode === 'skip' || !plan.invocation) {
     // The worker supplies providers/deps even when every provider is disabled or
@@ -1364,6 +1363,7 @@ async function resolveLlmPhase(
     const deferred = await deferPreFormContinuation(db, ctx, current);
     if (deferred) return { resolved: false, result: deferred };
   }
+  await guidance.record?.(plan.providerName);
   const agentTitle = roleLabel ?? resolveRunTitle(llmSpec, buildArgs, ctx.logger);
   const insertFresh = (handle: Database) =>
     insertDispatchRun(handle, params.taskId, current.id, stamp, {
