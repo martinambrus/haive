@@ -6,16 +6,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => {
   const state = {
     log: '',
+    launchError: '',
     logFailed: false,
     installed: false,
     up: false,
-    failInstall: false,
+    failInstall: false as boolean | 'cut',
+    installOut: '',
+    stayDown: false,
     ran: [] as string[],
   };
   const docker = async (_file: string, args: string[]) => {
     const command = args.at(-1)!;
     const out = (stdout: string) => ({ stdout, stderr: '' });
     if (args[0] === 'ps') return out('running|app-id|task-1');
+    if (command === 'start-browser-desktop.sh') {
+      throw Object.assign(new Error('exit 1'), { code: 1, stderr: state.log });
+    }
     if (command.startsWith('curl')) return out(state.up ? 'HAIVE_UP\n' : '');
     if (command.startsWith('test -f')) return out(state.installed ? 'HAIVE_INSTALLED\n' : '');
     if (command.startsWith('touch ')) {
@@ -24,11 +30,20 @@ const h = vi.hoisted(() => {
     }
     if (command.includes('nohup')) {
       state.ran.push('boot');
-      state.up = true;
+      if (state.launchError)
+        throw Object.assign(new Error('exit 1'), { code: 1, stderr: state.launchError });
+      state.up = !state.stayDown;
       return out('');
     }
     if (command.endsWith('&& npm ci')) {
       state.ran.push('install');
+      if (state.failInstall === 'cut')
+        throw Object.assign(new Error('timed out'), {
+          code: null,
+          killed: true,
+          signal: 'SIGTERM',
+          stdout: state.installOut,
+        });
       if (state.failInstall) throw Object.assign(new Error('exit 1'), { code: 1 });
       return out('added 1 package');
     }
@@ -69,9 +84,9 @@ vi.mock('../env-replicate/_shared.js', async (original) => ({
   getTaskEnvTemplate: async () => ({ status: 'ready', imageTag: 'img:tag' }),
 }));
 
-import { launchAppInRunner } from '../../../sandbox/app-runner.js';
+import { launchAppInRunner, startBrowserDesktop } from '../../../sandbox/app-runner.js';
 import { appBootStep } from './01a-app-boot.js';
-import { ensureAppServing } from './_app-runtime.js';
+import { AppDidNotAnswerError, ensureAppServing } from './_app-runtime.js';
 
 const emitProgress = vi.fn(async () => {});
 const warn = vi.fn();
@@ -99,9 +114,12 @@ beforeEach(() => {
   Object.assign(h.state, {
     log: '',
     logFailed: false,
+    launchError: '',
     installed: false,
     up: false,
     failInstall: false,
+    installOut: '',
+    stayDown: false,
   });
   h.state.ran.length = 0;
   h.boot.mockResolvedValue({
@@ -119,6 +137,34 @@ beforeEach(() => {
 
 afterEach(() => vi.useRealTimers());
 
+it.each([
+  { port: null, bootCommand: 'npm run dev' },
+  { port: 3000, bootCommand: null },
+])('does not assume an incomplete boot record answers (%j)', async (app) => {
+  h.boot.mockResolvedValueOnce({
+    ...app,
+    booted: true,
+    containerized: true,
+    runtimeContainer: 'app',
+  });
+  const result = await settle(ensureAppServing(ctx).catch((err: unknown) => err));
+  expect(result).toBeInstanceOf(AppDidNotAnswerError);
+  expect(h.state.ran).toEqual([]);
+});
+
+it('accepts a measured answer even if an old record has no launch command', async () => {
+  h.state.up = true;
+  h.boot.mockResolvedValueOnce({
+    port: 3000,
+    bootCommand: null,
+    booted: true,
+    containerized: true,
+    runtimeContainer: 'app',
+  });
+  await expect(serve()).resolves.toMatchObject([{ mode: 'app-runner' }]);
+  expect(h.state.ran).toEqual([]);
+});
+
 it('redacts the full app log before keeping its tail', async () => {
   const secret = randomBytes(24).toString('hex');
   h.state.log = 'TOKEN="' + secret.repeat(43) + '"\nGET /health 200\n';
@@ -129,6 +175,31 @@ it('redacts the full app log before keeping its tail', async () => {
   );
   expect(logTail.includes(secret)).toBe(false);
   expect(logTail).toBe(CREDENTIAL_WITHHELD + '\nGET /health 200\n');
+});
+
+it('keeps a failed launch command diagnosis even without an app log', async () => {
+  h.state.launchError = 'cannot start shell\nTOKEN=' + randomBytes(24).toString('hex');
+  h.state.logFailed = true;
+  const launch = launchAppInRunner(
+    { taskId: 'task-1', container: 'haive-app-task', projectDir: '/repos/u/r' },
+    'npm run dev',
+    3000,
+    { timeoutMs: 0 },
+  );
+  expect((await launch).logTail).toBe('cannot start shell\n' + CREDENTIAL_WITHHELD);
+});
+
+it('redacts desktop startup errors before shortening them', async () => {
+  const secret = randomBytes(24).toString('hex');
+  h.state.log = 'TOKEN="' + secret.repeat(22) + '"\nno display';
+  const failure = await startBrowserDesktop({
+    taskId: 'task-1',
+    container: 'haive-app-task',
+    projectDir: '/repos/u/r',
+  }).catch((err: Error) => err.message);
+  expect(
+    failure === 'browser desktop failed to start: ' + CREDENTIAL_WITHHELD + '\nno display',
+  ).toBe(true);
 });
 
 it('discards partial app log reads', async () => {
@@ -178,6 +249,17 @@ describe('the dependencies of a replaced app runner', () => {
       { taskId: 'task-1', installCommand: 'npm ci', exitCode: 1 },
       'dependency install failed',
     );
+  });
+
+  it('never quotes install output a timeout cut, which can split a credential', async () => {
+    const secret = randomBytes(24).toString('hex');
+    h.state.failInstall = 'cut';
+    h.state.installOut = 'npm ERR! fetch failed with password="' + secret;
+    h.state.stayDown = true;
+    const err = await settle(ensureAppServing(ctx).catch((e: unknown) => e));
+    expect(err).toBeInstanceOf(AppDidNotAnswerError);
+    expect((err as Error).message.includes(secret.slice(0, 16))).toBe(false);
+    expect((err as Error).message).toContain('stopped before it finished');
   });
 
   it('marks the static line as a heartbeat so a joining job cannot hide the install', async () => {

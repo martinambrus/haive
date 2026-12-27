@@ -8,7 +8,7 @@ export interface CredentialCandidate {
 // Classify a captured whole key separately to avoid greedy keyword-prefix/suffix
 // patterns backtracking quadratically on long, repeated identifiers.
 const CREDENTIAL_NAME =
-  /(?:^|[_-])(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)(?=$|[_-])/i;
+  /^composer_auth$|(?:^|[_-])(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)(?=$|[_-])/i;
 const ASSIGNMENT = /(?<![\w-])([\w-]+)["']?(?:[ \t]*\])?\s*(?:=>|[:=])\s*(["'`])([^"'`\r\n]+)\2/gi;
 // .env and YAML commonly use bare scalars. Require a scalar terminator rather
 // than matching the prefix of a function call or another compound expression.
@@ -30,12 +30,27 @@ const FLAG_NAME_END =
   /(?:^|[_-])(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)$/i;
 // UPPER_SNAKE=value prefixing a command, at line start or after a separator.
 const ENV_PREFIX = /(?<![^\s;&|])([A-Z][A-Z0-9_]*)=([^\s"'`]+)(?=[ \t]+\S)/g;
+// The map contains host keys, so the scalar rules cannot recognize its values.
+// Each blank run follows a required, distinct literal or delimiter.
+const COMPOSER_AUTH_JSON =
+  /(?<![\w-])COMPOSER_AUTH["']?\]?[ \t]*(?:=>|[:=])[ \t]*(?:(["'])[ \t]*)?\{(?=[ \t]*(?:$|\\?"|\}|\\(?:[rntu]|$)))/i;
 // Authorization and Proxy-Authorization header values.
 const AUTH_HEADER =
   /(?<![\w-])(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?(?:bearer|basic|token)[ \t]+["']?([^\s"']+)/gi;
-// Each flag has only one possible split, including long flags and the -- separator.
-const COMPOSER_AUTH =
-  /\bcomposer(?:\.phar)?[ \t]+config[ \t]+(?:-[\w-]+[ \t]+)*["']?(http-basic|bearer|gitlab-token|github-oauth|bitbucket-oauth|gitlab-oauth|forgejo-token|custom-headers)\.[^\s"']+["']?(?=[ \t])/gi;
+// Fixed-length command alternatives. Read flags as words, including their values, so
+// neither the option list nor the blanks between options can backtrack.
+const COMPOSER = /\bcomposer(?:\.phar)?(?=[ \t])/gi;
+const COMPOSER_AUTH_KEYS = [
+  'http-basic',
+  'bearer',
+  'gitlab-token',
+  'github-oauth',
+  'bitbucket-oauth',
+  'gitlab-oauth',
+  'forgejo-token',
+  'custom-headers',
+];
+
 // A key ending in one of these names data about a credential, not a credential.
 const METADATA_SEGMENT =
   /^(?:count|counts|budget|limit|max|min|size|length|refs?|ids?|ttl|type|kind|mode|name|version|index|total|used|remaining|expiry|expires)$/i;
@@ -122,19 +137,39 @@ function unquoteShellWord(word: string): string {
   return out;
 }
 
-function hasComposerAuth(text: string): boolean {
-  for (const match of text.matchAll(COMPOSER_AUTH)) {
-    const key = match[1]!.toLowerCase();
-    // Consume only consecutive arguments. A quoted user or header may contain spaces.
-    const arg = new RegExp(SHELL_WORD);
-    let end = match.index + match[0].length;
-    const pair = key === 'http-basic' || key === 'gitlab-token' || key === 'bitbucket-oauth';
-    const headers = key === 'custom-headers';
-    const limit = headers ? Infinity : pair ? 2 : 1;
+// Only fixed parser state crosses a progress line, never an argument value.
+interface ComposerContinuation {
+  prefix: string;
+}
+
+function hasComposerAuth(
+  text: string,
+  continuation?: ComposerContinuation,
+  checkNested = true,
+): boolean {
+  let ambiguous = false;
+  const command = new RegExp(COMPOSER);
+  const arg = new RegExp(SHELL_WORD);
+  while (command.exec(text)) {
+    let end = command.lastIndex;
+    let config = false;
+    let expectValue = false;
+    let options = true;
+    let key: string | undefined;
+    let limit = Infinity;
     let position = 0;
     while (position < limit) {
+      // Resume the command search past consumed arguments. In particular a run
+      // of "-d composer" must not restart the scan at every directory name.
+      command.lastIndex = end;
       let start = end;
       while (text[start] === ' ' || text[start] === '\t') start++;
+      if (continuation && start === text.length - 1) {
+        // At the trailing backslash, the subcommand or key is still to come.
+        continuation.prefix =
+          'composer ' + (config ? 'config ' : '') + (!options ? '-- ' : expectValue ? '-d ' : '');
+        break;
+      }
       if (start === end) break;
       arg.lastIndex = start;
       const next = arg.exec(text);
@@ -142,8 +177,63 @@ function hasComposerAuth(text: string): boolean {
       end = arg.lastIndex;
       const raw = next[0];
       const word = unquoteShellWord(raw);
-      if (word.startsWith('-')) continue;
-      if (headers) {
+      // A closing quote on a Composer mention can look like the start of
+      // a quoted fragment. Resume before a command swallowed by that word.
+      if (
+        checkNested &&
+        (!key || word.startsWith('-') || (key === 'http-basic' && position === 0)) &&
+        new RegExp(COMPOSER).test(raw)
+      ) {
+        ambiguous = true;
+        break;
+      }
+      if (expectValue) {
+        expectValue = false;
+        continue;
+      }
+      if (options && word.startsWith('-')) {
+        if (word === '--') options = false;
+        // Attached values (--auth=true, -dpath) already belong to this word.
+        expectValue =
+          word === '--working-dir' || word === '-d' || word === '--file' || word === '-f';
+        continue;
+      }
+      // A continuation can split a keyword. Keep only a prefix of one
+      // of the fixed names, never the host or a credential.
+      if (continuation && end === text.length - 1) {
+        const part = word.toLowerCase();
+        if (
+          config
+            ? COMPOSER_AUTH_KEYS.some((name) => (name + '.').startsWith(part))
+            : 'config'.startsWith(part) || 'global'.startsWith(part)
+        ) {
+          continuation.prefix = (config ? 'composer config ' : 'composer ') + part;
+          if (!config && (part === 'global' || part === 'config')) continuation.prefix += ' ';
+          break;
+        }
+      }
+      if (!config) {
+        if (word.toLowerCase() === 'global') continue;
+        if (word.toLowerCase() !== 'config') break;
+        config = true;
+        continue;
+      }
+      if (!key) {
+        // Fixed names followed by a dot and at least one host character.
+        const lower = word.toLowerCase();
+        key = COMPOSER_AUTH_KEYS.find(
+          (name) => lower.startsWith(name + '.') && /^[^\s"']/.test(lower.slice(name.length + 1)),
+        );
+        if (!key) break;
+        // A live credential command cannot be recalled once its value arrives.
+        if (continuation) return true;
+        if (key !== 'custom-headers') {
+          limit =
+            key === 'http-basic' || key === 'gitlab-token' || key === 'bitbucket-oauth' ? 2 : 1;
+        }
+        continue;
+      }
+      if (key === 'custom-headers') {
         const colon = word.indexOf(':');
         if (colon < 0) break;
         if (hasComposerHeaderCredential(word.slice(0, colon).trim(), word.slice(colon + 1).trim()))
@@ -156,10 +246,25 @@ function hasComposerAuth(text: string): boolean {
       if (key === 'http-basic' && position === 1) continue;
       if (!word || shellPlaceholder(raw, word)) continue;
       // Short passwords count at a command boundary. Prose continues with more words.
-      if (secretLooking(word) || /^[ \t]*(?:$|[;&|\\#-])/.test(text.slice(end))) return true;
+      // Anchored, disjoint runs of blanks and optional redirect descriptor digits.
+      if (
+        // A later quote may pair with the closing quote of a surrounding
+        // string. One anchored run excludes both delimiters and escapes.
+        /^[^"'\\]+["'](?=[ \t}\],;&|)]|$)/.test(raw) ||
+        secretLooking(word) ||
+        // In a JSON array the next item's opening quote can pair with the
+        // closing quote here, pulling the comma into the same shell word.
+        raw.includes('",') ||
+        word.includes('>') ||
+        word.includes('<') ||
+        /^[ \t]*(?:$|[;&|\\#"'-]|\d*[<>])/.test(text.slice(end))
+      )
+        return true;
     }
   }
-  return false;
+  // The mention may instead be a legitimate argument like -d "composer dir".
+  // Try that reading once for the whole line, never once per ambiguous word.
+  return ambiguous && hasComposerAuth(text, continuation, false);
 }
 
 function hasAuthHeader(text: string): boolean {
@@ -174,27 +279,146 @@ function hasTokenUserinfo(text: string): boolean {
   return false;
 }
 
+// Only an unpaired final backslash escapes the newline. Join a run once, even
+// when a command occupies thousands of lines, and retain physical line numbers.
+function continues(line: string): boolean {
+  let i = line.length;
+  while (i && line[i - 1] === '\\') i--;
+  return (line.length - i) % 2 === 1;
+}
+
+// Only exempt complete, single-line maps. Walks the text itself rather than a parsed value:
+// JSON.parse keeps only the last of two duplicate keys, so a literal before a placeholder of
+// the same name would never be seen. A string followed by a colon is a key; every other string
+// must be a placeholder, and nothing but strings and punctuation may appear.
+function placeholderAuthMap(json: string, escaped: boolean): boolean {
+  try {
+    if (escaped) json = JSON.parse('"' + json + '"') as string;
+    JSON.parse(json);
+    for (let i = 0; i < json.length; i++) {
+      const c = json[i]!;
+      if (c !== '"') {
+        if (!' \t\r\n{}[]:,'.includes(c)) return false;
+        continue;
+      }
+      let end = i + 1;
+      while (end < json.length && json[end] !== '"') end += json[end] === '\\' ? 2 : 1;
+      const value = JSON.parse(json.slice(i, end + 1)) as string;
+      let next = end + 1;
+      while (' \t\r\n'.includes(json[next] ?? '.')) next++;
+      if (json[next] !== ':' && !mapPlaceholder(value)) return false;
+      i = end;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A map value is either a key or a whole placeholder: "${GH:-<token>}" and "${P}-<token>"
+// start like one but carry a literal.
+function mapPlaceholder(value: string): boolean {
+  if (/^[$\{]/.test(value) && !/^(?:\$\w+|\$\{\w+\}|\$\{\{[^{}]*\}\})$/.test(value)) return false;
+  return shellPlaceholder(value, value);
+}
+
+// Count braces once across pretty-printed values. Keep no credential bytes
+// between progress updates, and ignore braces inside JSON strings.
+export const COMPOSER_AUTH_LINES = 50;
+
+/** Line budgets of the multiline trackers. Tests pass small values; production uses the defaults. */
+export interface CredentialLineLimits {
+  composerAuthLines?: number;
+  keyProgressLines?: number;
+}
+
+function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
+  let remaining = 0;
+  let escaped = false;
+  let depth = 0;
+  let quoted = false;
+  let innerEscape = false;
+  return (line: string): boolean => {
+    let start = 0;
+    // A JSON string never spans lines, so an escape never carries over.
+    innerEscape = false;
+    if (depth && COMPOSER_AUTH_JSON.test(line)) remaining = limit;
+    if (!depth) {
+      const match = COMPOSER_AUTH_JSON.exec(line);
+      if (!match) return false;
+      start = match.index + match[0].length;
+      escaped = match[1] === '"';
+      quoted = false;
+      innerEscape = false;
+      depth = 1;
+      remaining = limit;
+    }
+    for (let i = start; i < line.length; i++) {
+      let c = line[i]!;
+      // In a double-quoted value, read the outer escapes first: `\"` is a quote of the inner
+      // JSON and `\\` its backslash, so `\\\"` is an escaped quote inside an inner string.
+      // Any other backslash stays for the inner JSON, as the shell keeps it: `\u0022` is
+      // still an escaped quote there, never a string boundary.
+      if (escaped) {
+        if (c === '"') continue;
+        if (c === '\\' && (line[i + 1] === '"' || line[i + 1] === '\\')) c = line[++i]!;
+      }
+      if (innerEscape) innerEscape = false;
+      else if (c === '\\') innerEscape = true;
+      else if (c === '"') quoted = !quoted;
+      else if (!quoted && c === '{') depth++;
+      else if (!quoted && c === '}' && --depth === 0) {
+        if (start && placeholderAuthMap(line.slice(start - 1, i + 1), escaped)) {
+          return COMPOSER_AUTH_JSON.test(line.slice(i + 1));
+        }
+        break;
+      }
+    }
+    if (--remaining === 0) depth = 0;
+    return true;
+  };
+}
+
 /** Visit matches without accumulating source text, regex matches or candidate objects. */
 export function visitCredentials(
   content: string,
   visit: (line: number, kind: CredentialCandidate['kind']) => void,
+  limits: CredentialLineLimits = {},
 ): void {
   if (content.includes('\0')) return;
   const lines = content.split(/\r?\n/);
+  const inAuth = composerAuthLines(limits.composerAuthLines);
+  let continuedThrough = -1;
+  let composerCredential = false;
   for (let i = 0; i < lines.length; i++) {
     const text = lines[i]!;
+    const auth = inAuth(text);
+    if (i > continuedThrough && continues(text)) {
+      continuedThrough = i;
+      const parts: string[] = [];
+      while (continuedThrough + 1 < lines.length && continues(lines[continuedThrough]!)) {
+        parts.push(lines[continuedThrough++]!.slice(0, -1));
+      }
+      composerCredential =
+        parts.length > 0 && hasComposerAuth(parts.join('') + lines[continuedThrough]!);
+    }
     // One location per line keeps accountability unambiguous when multiple patterns match.
     let kind: CredentialCandidate['kind'] | undefined;
     if (PRIVATE_KEY.test(text)) kind = 'private key';
     else if (PROVIDER_KEY.test(text) && !text.includes('AKIAIOSFODNN7EXAMPLE'))
       kind = 'provider key';
-    else if (hasLiteralAssignment(text, ASSIGNMENT, 3)) kind = 'credential assignment';
+    else if (auth || hasLiteralAssignment(text, ASSIGNMENT, 3)) kind = 'credential assignment';
     else if (hasLiteralAssignment(text, UNQUOTED_ASSIGNMENT, 2)) kind = 'credential assignment';
     else if (hasLiteralAssignment(text, FLAG_VALUE, 2, FLAG_NAME_END, secretLooking))
       kind = 'credential assignment';
     else if (hasLiteralAssignment(text, ENV_PREFIX, 2, CREDENTIAL_NAME, secretLooking))
       kind = 'credential assignment';
-    else if (hasAuthHeader(text) || hasComposerAuth(text)) kind = 'credential assignment';
+    else if (
+      (i <= continuedThrough && composerCredential) ||
+      hasAuthHeader(text) ||
+      hasComposerAuth(text)
+    )
+      kind = 'credential assignment';
     else if (text.includes('://')) {
       const url = CREDENTIAL_URL.exec(text);
       if (url && !placeholder(url[1]!)) kind = 'credential URL';
@@ -209,34 +433,71 @@ export function visitCredentials(
 }
 
 /** Deliberately candidates, never verdicts. Tests, examples and upstream files need judgement. */
-export function scanTextForCredentials(file: string, content: string): CredentialCandidate[] {
+export function scanTextForCredentials(
+  file: string,
+  content: string,
+  limits: CredentialLineLimits = {},
+): CredentialCandidate[] {
   const hits: CredentialCandidate[] = [];
-  visitCredentials(content, (line, kind) => hits.push({ file, line, kind }));
+  visitCredentials(content, (line, kind) => hits.push({ file, line, kind }), limits);
   return hits;
+}
+
+// A lone marker must not silence progress forever. Evidence stays closed through EOF.
+export const KEY_PROGRESS_LINES = 200;
+
+function privateKeyLines(mode: 'progress' | 'evidence', limit = KEY_PROGRESS_LINES) {
+  let end: string | undefined;
+  let withheld = 0;
+  return (line: string): boolean => {
+    if (PRIVATE_KEY.test(line)) withheld = 0;
+    end ??= PRIVATE_KEY.exec(line)?.[0].replace('-----BEGIN ', '-----END ');
+    if (!end) return false;
+    if (line.includes(end) || (mode === 'progress' && ++withheld >= limit)) {
+      end = undefined;
+      withheld = 0;
+    }
+    return true;
+  };
+}
+
+/** One instance per output stream. Until a credential key appears, resume
+ * parsing on the next line without hiding unrelated Composer commands. */
+export function createCredentialLineRedactor(limits: CredentialLineLimits = {}) {
+  const inKey = privateKeyLines('progress', limits.keyProgressLines);
+  const inAuth = composerAuthLines(limits.composerAuthLines);
+  let continuing = false;
+  const state: ComposerContinuation = { prefix: '' };
+  return (line: string): string => {
+    const more = continues(line);
+    const prefix = state.prefix;
+    state.prefix = '';
+    const composer =
+      continuing ||
+      ((more || !!prefix) && hasComposerAuth(prefix + line, more ? state : undefined));
+    continuing = composer && more;
+    const auth = inAuth(line);
+    if (inKey(line) || auth || composer) return CREDENTIAL_WITHHELD;
+    return redactCredentialText(line, limits);
+  };
 }
 
 /** Matches are line locations, so withhold each nominated line, preserving other
  * bytes and line endings. A private-key marker also withholds its multiline body
  * through the corresponding end marker (or EOF for an unfinished key). */
 export const CREDENTIAL_WITHHELD = 'content withheld by secret policy.';
-export function redactCredentialText(content: string): string {
+export function redactCredentialText(content: string, limits: CredentialLineLimits = {}): string {
   // Discovery skips binary text. Evidence sinks must never retain its unscanned bytes.
   if (content.includes('\0')) return CREDENTIAL_WITHHELD;
-  const lines = new Map<number, CredentialCandidate['kind']>();
-  visitCredentials(content, (line, kind) => lines.set(line, kind));
+  const lines = new Set<number>();
+  visitCredentials(content, (line) => lines.add(line), limits);
   if (!lines.size) return content;
   let line = 0;
-  let privateKeyEnd: string | undefined;
+  const inKey = privateKeyLines('evidence');
   return content.replace(/[^\n]*(?:\n|$)/g, (text) => {
     if (!text) return text;
-    const kind = lines.get(++line);
-    if (kind === 'private key' && !privateKeyEnd) {
-      const start = text.indexOf('-----BEGIN ');
-      const end = text.indexOf('PRIVATE KEY-----', start) + 'PRIVATE KEY-----'.length;
-      privateKeyEnd = text.slice(start, end).replace('-----BEGIN ', '-----END ');
-    }
-    if (!kind && !privateKeyEnd) return text;
-    if (privateKeyEnd && text.includes(privateKeyEnd)) privateKeyEnd = undefined;
+    line++;
+    if (!inKey(text) && !lines.has(line)) return text;
     const ending = text.endsWith('\r\n') ? '\r\n' : text.endsWith('\n') ? '\n' : '';
     return CREDENTIAL_WITHHELD + ending;
   });

@@ -37,6 +37,10 @@ export function serializeBootError(err: unknown) {
   const base = serializeError(err);
   if (boundQueryError(err) || !base || typeof base !== 'object') return base;
   const { cmd } = (err ?? {}) as Record<string, unknown>;
+  return redactBootFields(base, cmd);
+}
+
+export function redactBootFields(base: object, cmd: unknown) {
   const redact = (text: string) =>
     redactCredentialText(
       stripAnsi(typeof cmd === 'string' && cmd ? text.replaceAll(cmd, '[command]') : text),
@@ -111,11 +115,19 @@ export function isNotABootFailure(err: unknown): boolean {
   );
 }
 
-// A replacement job persists the thrown message itself. Keep typed deferrals intact,
-// but never send a command echo or raw stderr to its logs or the waiting panels.
-export function rethrowRelaunchFailure(err: unknown, projectDir: string): never {
-  if (isNotABootFailure(err)) throw err;
-  throw new Error(bootFailureReason(err, ACCESS_FAILURE_REASON_MAX, projectDir));
+/** Pick from the scrubbed install output or launch tail, which may start
+ * with a banner or a partial line. Keep ordinary exception summaries separate. */
+export function appOutputFailureReason(output: string, projectDir: string): string | undefined {
+  let last: string | undefined;
+  for (const raw of scrubBootOutput(output, projectDir).split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    last = line;
+    // Match exception suffixes directly so a long word cannot be rescanned at every offset.
+    if (/(?<![\w/.-])(?:error|fatal|failed)(?![\w/-]|\.\w)|\bERR!|(?:Error|Exception):/i.test(line))
+      break;
+  }
+  return last && limitBootReason(last, ACCESS_FAILURE_REASON_MAX);
 }
 
 /** One line for the access panels, with no credential or host path in it. */
@@ -130,6 +142,10 @@ export function bootFailureReason(
       .split('\n')
       .map((l) => l.trim())
       .find(Boolean) ?? 'The app did not start.';
+  return limitBootReason(line, max, err);
+}
+
+function limitBootReason(line: string, max: number, err?: unknown): string {
   if (Buffer.byteLength(line) <= max) return line;
 
   // Shorten the scrubbed cause first. Only trim the file name if it crowds

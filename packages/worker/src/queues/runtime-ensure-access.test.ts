@@ -1,3 +1,4 @@
+import { CREDENTIAL_WITHHELD } from '@haive/shared/credential-scan';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { ConfigUnavailableError } from '@haive/shared';
@@ -101,7 +102,12 @@ import {
   startRuntimeEnsureWorker,
 } from './runtime-ensure-queue.js';
 import { findDdevHealthcheckBreakage } from '../sandbox/ddev-healthcheck-guard.js';
-import { ACCESS_FAILURE_REASON_MAX, serializeBootError } from '../sandbox/boot-failure.js';
+import { serializeError } from '@haive/shared/logger';
+import {
+  ACCESS_FAILURE_REASON_MAX,
+  appOutputFailureReason,
+  serializeBootError,
+} from '../sandbox/boot-failure.js';
 import { findDdevNginxIncludeCollisions } from '../sandbox/ddev-nginx-include-guard.js';
 import { findDdevEntrypointBreakage } from '../sandbox/ddev-entrypoint-guard.js';
 import { ddevGuardFailure, findDdevBuildBreakage } from '../sandbox/ddev-build-guard.js';
@@ -235,6 +241,116 @@ describe('an app that fails to boot', () => {
       );
       expect(await ensureRuntimeForTask('task')).toEqual(failure('open src/main.js:7 from [path]'));
     });
+
+    it('logs termination details and sanitized aggregate members for a relaunch', async () => {
+      const secret = randomBytes(24).toString('hex');
+      const cmd = 'launch ' + secret;
+      const member = Object.assign(new Error('Command failed: ' + cmd), {
+        cmd,
+        killed: true,
+        signal: 'SIGTERM',
+        stderr: 'TOKEN=' + secret,
+        spawnargs: [secret],
+      });
+      const cause = Object.assign(
+        new AggregateError([member, 'TOKEN=' + secret], 'launch failed'),
+        {
+          killed: false,
+          signal: null,
+        },
+      );
+      cause.errors.push(cause);
+      h.launch.mockRejectedValueOnce(cause);
+      h.bootWarn.mockClear();
+      expect(await ensureRuntimeForTask('task')).toEqual(failure('launch failed'));
+      const { err } = h.bootWarn.mock.calls[0]![0];
+      for (const serialize of [serializeBootError, serializeError]) {
+        const logged = serialize(err);
+        expect(JSON.stringify(logged).includes(secret)).toBe(false);
+        expect(logged).toMatchObject({
+          cause: {
+            killed: false,
+            signal: null,
+            errors: [
+              {
+                killed: true,
+                signal: 'SIGTERM',
+                message: 'Command failed: [command]',
+                stderr: CREDENTIAL_WITHHELD,
+              },
+              CREDENTIAL_WITHHELD,
+              '[circular]',
+            ],
+          },
+        });
+      }
+    });
+
+    it('keeps the relaunch cause and redacts it in both loggers', async () => {
+      const secret = randomBytes(24).toString('hex');
+      const cmd = 'docker exec app launch ' + secret;
+      const inner = Object.assign(new Error('spawn failed: ' + secret), { cmd: secret });
+      const cause = Object.assign(new Error('Command failed: ' + cmd, { cause: inner }), {
+        cmd,
+        stderr: 'missing dependency\nTOKEN=' + secret,
+        spawnargs: [secret],
+      });
+      h.launch.mockRejectedValueOnce(cause);
+      h.bootWarn.mockClear();
+      expect(await ensureRuntimeForTask('task')).toEqual(failure('missing dependency'));
+      const { err } = h.bootWarn.mock.calls[0]![0];
+      expect(err.cause === cause).toBe(true);
+      for (const serialize of [serializeBootError, serializeError]) {
+        const logged = JSON.stringify(serialize(err));
+        expect(logged.includes(secret)).toBe(false);
+        expect(logged).toContain('runtime-ensure-access.test.ts');
+        expect(logged).toContain('stderr');
+        expect(logged).toContain('spawn failed');
+      }
+    });
+
+    it.each([
+      [
+        'install',
+        'npm ERR! missing dependency\nnpm ERR! see npm log',
+        'npm ERR! missing dependency',
+      ],
+      ['launch', 'Error: module missing\n    at startup', 'Error: module missing'],
+      ['launch', 'starting\nport already in use\n   \n', 'port already in use'],
+    ])('selects a diagnostic after a %s banner (%s)', async (phase, detail, expected) => {
+      const output = 'Welcome to the development server\n' + detail;
+      if (phase === 'install') h.install.mockResolvedValueOnce({ exitCode: 1, output });
+      else h.launch.mockResolvedValueOnce({ healthy: false, logTail: output });
+      const result = await ensureRuntimeForTask('task');
+      expect(result.bootFailure?.message).toContain(expected);
+    });
+
+    it.each(['install', 'launch'])(
+      'explains a silent app with scrubbed %s output',
+      async (phase) => {
+        const output = 'open /repos/u/r/src/main.js:7 from /host/private';
+        if (phase === 'install') h.install.mockResolvedValueOnce({ exitCode: 1, output });
+        else h.launch.mockResolvedValueOnce({ healthy: false, logTail: output });
+        const result = await ensureRuntimeForTask('task');
+        expect(result.bootFailure?.message).toContain('open src/main.js:7 from [path]');
+        expect(h.launch).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each(['install', 'launch'])(
+      'withholds credentials in %s output for a silent app',
+      async (phase) => {
+        const secret = randomBytes(24).toString('hex');
+        const output = 'npm error TOKEN=' + secret;
+        // 08a receives this reason before the panel scrubs the message again.
+        expect(appOutputFailureReason(output, '/repos/u/r') === CREDENTIAL_WITHHELD).toBe(true);
+        if (phase === 'install') h.install.mockResolvedValueOnce({ exitCode: 1, output });
+        else h.launch.mockResolvedValueOnce({ healthy: false, logTail: output });
+        const result = await ensureRuntimeForTask('task');
+        expect(result.bootFailure?.message.includes(secret)).toBe(false);
+        expect(result.bootFailure?.message).toContain(CREDENTIAL_WITHHELD);
+      },
+    );
 
     it('keeps retryable relaunch failures pending', async () => {
       const error = new RunnerProbeError('app', new Error('no daemon'));
