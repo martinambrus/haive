@@ -1,16 +1,28 @@
 import { configService, CONFIG_KEYS } from '@haive/shared';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import {
+  cp,
+  mkdtemp,
+  mkdir,
+  link,
+  readFile,
+  rename,
+  symlink,
+  writeFile,
+  rm,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import type { StepContext } from '../../step-definition.js';
 
 await vi.hoisted(async () => {
   const { tmpdir } = await import('node:os');
   process.env.HOST_REPO_ROOT = tmpdir();
+  process.env.REPO_STORAGE_ROOT = tmpdir();
 });
-const hasWorkspaceEntry = vi.fn();
+const appendStepWarning = vi.fn();
+const resolveInvocationWorkerTree = vi.fn();
 const resolveDdevWorkspace = vi.fn();
 const loadConfiguredLspLanguages = vi.fn();
 const runInSandbox = vi.fn();
@@ -64,8 +76,13 @@ vi.mock('../../../queues/cli-exec/worktrees-boundary.js', () => ({
   worktreesBoundary: (...args: unknown[]) => worktreesBoundary(...args),
 }));
 
-vi.mock('../../workspace-probe.js', () => ({
-  hasWorkspaceEntry: (...args: unknown[]) => hasWorkspaceEntry(...args),
+vi.mock('../../step-ownership.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../step-ownership.js')>()),
+  appendStepWarning: (...args: unknown[]) => appendStepWarning(...args),
+}));
+vi.mock('../../../repo/worktree-git-boundary.js', async (original) => ({
+  ...(await original<typeof import('../../../repo/worktree-git-boundary.js')>()),
+  resolveInvocationWorkerTree: (...args: unknown[]) => resolveInvocationWorkerTree(...args),
 }));
 vi.mock('./_task-meta.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_task-meta.js')>()),
@@ -80,28 +97,40 @@ const { installPluginsStep } = await import('./01b-install-plugins.js');
 type Ctx = StepContext;
 
 const REPO = '/var/lib/haive/repos/u/r';
-const WORKTREE = `${REPO}/.haive/worktrees/feature-x`;
 const TREE_REL = '.claude/plugins/drupal-php-lsp';
 const MARKETPLACE_JSON = `${TREE_REL}/.claude-plugin/marketplace.json`;
 const PLUGIN_JSON = `${TREE_REL}/.claude-plugin/drupal-php-lsp/.claude-plugin/plugin.json`;
 
-function ctx(): Ctx {
+function ctx(name = 'claude-code', label = 'Claude Code'): Ctx {
   return {
     db: {
       query: {
         tasks: { findFirst: async () => ({ envTemplateId: null }) },
         cliProviders: {
-          findFirst: async () => ({ name: 'claude-code', wrapperPath: null, executablePath: null }),
+          findFirst: async () => ({ name, label, wrapperPath: null, executablePath: null }),
         },
       },
     },
     taskId: 'task-1',
+    taskStepId: 'step-1',
     cliProviderId: 'provider-1',
     repoPath: REPO,
     logger: { warn: vi.fn(), info: vi.fn() },
     emitProgress: vi.fn(),
   } as unknown as Ctx;
 }
+
+let template: string;
+beforeAll(async () => {
+  const { DRUPAL_LSP_FILES } = await import('../onboarding/07-generate-files.js');
+  template = await mkdtemp(join(tmpdir(), 'php-lsp-template-'));
+  for (const { rel, content } of DRUPAL_LSP_FILES) {
+    await mkdir(dirname(join(template, rel)), { recursive: true });
+    // Step 07 writes a final newline after each rendered JSON document.
+    await writeFile(join(template, rel), content + '\n');
+  }
+});
+afterAll(() => rm(template, { recursive: true, force: true }));
 
 beforeEach(() => {
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
@@ -121,19 +150,15 @@ beforeEach(() => {
   haiveDataBoundary.mockResolvedValue([]);
   worktreesBoundary.mockReset();
   worktreesBoundary.mockResolvedValue([]);
-  hasWorkspaceEntry.mockReset();
+  resolveInvocationWorkerTree.mockReset();
   resolveDdevWorkspace.mockReset();
   loadConfiguredLspLanguages.mockReset();
-  resolveDdevWorkspace.mockResolvedValue({
-    workspace: WORKTREE,
-    repoSubpath: 'u/r/.haive/worktrees/feature-x',
-  });
+  resolveDdevWorkspace.mockResolvedValue({ workspace: template });
 });
 
 describe('01b-install-plugins detect: the local drupal-php-lsp tree', () => {
   it('registers the local marketplace when PHP LSP is configured and the tree is there', async () => {
     loadConfiguredLspLanguages.mockResolvedValue(['php-extended']);
-    hasWorkspaceEntry.mockResolvedValue(true);
 
     const detected = await installPluginsStep.detect!(ctx());
 
@@ -144,46 +169,20 @@ describe('01b-install-plugins detect: the local drupal-php-lsp tree', () => {
 
   it('skips instead of registering a path the sandbox cannot see', async () => {
     loadConfiguredLspLanguages.mockResolvedValue(['php-extended']);
-    hasWorkspaceEntry.mockResolvedValue(false);
+    resolveDdevWorkspace.mockResolvedValue({ workspace: join(template, 'absent') });
 
     const detected = await installPluginsStep.detect!(ctx());
 
-    expect(hasWorkspaceEntry).toHaveBeenCalledWith(WORKTREE, MARKETPLACE_JSON);
+    expect(detected.drupalLspWarning).toBeUndefined();
     expect(detected.drupalLspPath).toBeNull();
     expect(detected.commands).toEqual([]);
     expect(detected.skip).toBe(true);
     expect(detected.skipReason).toContain(TREE_REL);
-  });
-
-  it('skips when only part of the tree is there', async () => {
-    loadConfiguredLspLanguages.mockResolvedValue(['php-extended']);
-    hasWorkspaceEntry.mockImplementation(
-      async (_workspace: string, rel: string) => rel !== PLUGIN_JSON,
-    );
-
-    const detected = await installPluginsStep.detect!(ctx());
-
-    expect(detected.drupalLspPath).toBeNull();
-    expect(detected.commands).toEqual([]);
-    expect(detected.skip).toBe(true);
-    expect(detected.skipReason).toContain(TREE_REL);
-  });
-
-  it('does not take a bare base path for the tree', async () => {
-    loadConfiguredLspLanguages.mockResolvedValue(['php-extended']);
-    hasWorkspaceEntry.mockImplementation(
-      async (_workspace: string, rel: string) => rel === TREE_REL,
-    );
-
-    const detected = await installPluginsStep.detect!(ctx());
-
-    expect(detected.drupalLspPath).toBeNull();
-    expect(detected.skip).toBe(true);
   });
 
   it('keeps the marketplace plugins for the other languages when the tree is missing', async () => {
     loadConfiguredLspLanguages.mockResolvedValue(['php-extended', 'typescript']);
-    hasWorkspaceEntry.mockResolvedValue(false);
+    resolveDdevWorkspace.mockResolvedValue({ workspace: join(template, 'absent') });
 
     const detected = await installPluginsStep.detect!(ctx());
 
@@ -200,7 +199,6 @@ describe('01b-install-plugins detect: the local drupal-php-lsp tree', () => {
 
     const detected = await installPluginsStep.detect!(ctx());
 
-    expect(hasWorkspaceEntry).not.toHaveBeenCalled();
     expect(detected.drupalLspPath).toBeNull();
     expect(detected.skip).toBe(true);
   });
@@ -210,9 +208,292 @@ describe('01b-install-plugins detect: the local drupal-php-lsp tree', () => {
 
     const detected = await installPluginsStep.detect!(ctx());
 
-    expect(hasWorkspaceEntry).not.toHaveBeenCalled();
+    expect(resolveDdevWorkspace).not.toHaveBeenCalled();
     expect(detected.drupalLspPath).toBeNull();
     expect(detected.skip).toBe(false);
+  });
+});
+
+describe('01b-install-plugins: local PHP LSP', () => {
+  const warning =
+    `The PHP LSP plugin in ${TREE_REL} differs from Haive's template. ` +
+    'Delete that directory, restore it from git history (the copy onboarding committed), then commit. ' +
+    'Until then, Grok runs without PHP LSP.';
+  const remote = [
+    ['plugin', 'marketplace', 'add', 'Piebald-AI/claude-code-lsps'],
+    ['plugin', 'install', 'vtsls@claude-code-lsps', '--trust'],
+  ];
+  const local = [
+    ['plugin', 'marketplace', 'add', '/haive/workdir/' + TREE_REL],
+    ['plugin', 'install', 'drupal-php-lsp@drupal-php-lsp', '--trust'],
+  ];
+  let root: string;
+  let workspace: string;
+  let c: Ctx;
+
+  beforeEach(async () => {
+    appendStepWarning.mockClear();
+    root = await mkdtemp(join(tmpdir(), 'php-lsp-'));
+    const repoSubpath = basename(root) + '/repo/.haive/worktrees/feature-x';
+    workspace = join(tmpdir(), repoSubpath);
+    await cp(template, workspace, { recursive: true });
+    c = ctx('grok', 'Grok');
+    c.repoPath = join(root, 'repo');
+    resolveDdevWorkspace.mockResolvedValue({ workspace, repoSubpath });
+    resolveInvocationRepoMount.mockResolvedValue({
+      repoMount: { source: 'haive_repos', target: '/haive/workdir', subpath: repoSubpath },
+      hasWorktree: true,
+      hasRepo: true,
+    });
+    resolveInvocationWorkerTree.mockResolvedValue(workspace);
+    loadConfiguredLspLanguages.mockResolvedValue(['php', 'typescript']);
+    runInSandbox.mockReset().mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
+  });
+  afterEach(() => rm(root, { recursive: true, force: true }));
+
+  const apply = (detected: Parameters<typeof installPluginsStep.apply>[1]['detected']) =>
+    installPluginsStep.apply(c, { detected, formValues: {}, iteration: 0, previousIterations: [] });
+  const commands = () => runInSandbox.mock.calls.map(([spec]) => spec.args);
+
+  it('installs the generated tree with --trust', async () => {
+    const out = await apply(await installPluginsStep.detect!(c));
+    expect(commands()).toEqual([...remote, ...local]);
+    expect(out.missingDrupalLsp).toBeNull();
+    expect(out.drupalLspWarning).toBeUndefined();
+    expect(appendStepWarning).not.toHaveBeenCalled();
+  });
+
+  async function changeByte() {
+    const file = join(workspace, PLUGIN_JSON);
+    const bytes = await readFile(file);
+    bytes[1] = 32;
+    await writeFile(file, bytes);
+  }
+
+  it.each([
+    ['one changed byte', changeByte],
+    ['an extra file', () => writeFile(join(workspace, dirname(PLUGIN_JSON), 'extra'), '')],
+    ['an empty directory', () => mkdir(join(workspace, TREE_REL, 'extra'))],
+    [
+      'a file link',
+      async () => {
+        await rm(join(workspace, PLUGIN_JSON));
+        await symlink(join(template, PLUGIN_JSON), join(workspace, PLUGIN_JSON));
+      },
+    ],
+    ['a hard link', () => link(join(workspace, PLUGIN_JSON), join(root, 'other'))],
+    ['a missing file', () => rm(join(workspace, MARKETPLACE_JSON))],
+    ['an oversized file', () => writeFile(join(workspace, PLUGIN_JSON), ' ', { flag: 'a' })],
+    [
+      'a directory replacing a file',
+      async () => {
+        await rm(join(workspace, PLUGIN_JSON));
+        await mkdir(join(workspace, PLUGIN_JSON));
+      },
+    ],
+    [
+      'a linked ancestor of the worktree',
+      async () => {
+        const parent = join(c.repoPath, '.haive');
+        await rename(parent, join(root, 'original'));
+        await symlink(join(root, 'original'), parent);
+      },
+    ],
+  ] as const)('warns in the form and keeps only remote installs for %s', async (_, change) => {
+    await change();
+    const detected = await installPluginsStep.detect!(c);
+    const out = await apply(detected);
+    expect(commands()).toEqual(remote);
+    expect(out).toMatchObject({
+      skipped: false,
+      missingDrupalLsp: TREE_REL,
+      drupalLspWarning: warning,
+    });
+    expect(installPluginsStep.form!(c, detected)?.description).toContain(warning);
+    expect(appendStepWarning).toHaveBeenCalledExactlyOnceWith(c.db, c.taskStepId, warning);
+  });
+
+  it.each(['partial', 'empty'])(
+    'warns when the Claude Code plugin directory is %s',
+    async (kind) => {
+      loadConfiguredLspLanguages.mockResolvedValue(['php-extended']);
+      await rm(join(workspace, kind === 'partial' ? PLUGIN_JSON : TREE_REL + '/.claude-plugin'), {
+        recursive: true,
+      });
+      const detected = await installPluginsStep.detect!(ctx());
+      expect(detected.drupalLspPath).toBeNull();
+      expect(detected.commands).toEqual([]);
+      expect(detected.skip).toBe(true);
+      expect(detected.skipReason).toBe(warning.replace('Grok', 'Claude Code'));
+    },
+  );
+
+  describe.each([
+    ['claude-code', 'Claude Code', 1],
+    ['claude-code', 'Claude Code', 2],
+    ['zai', 'Z.AI', 1],
+    ['ollama', 'Ollama', 1],
+    ['muse', 'Muse Spark', 1],
+    ['openrouter', 'OpenRouter', 1],
+  ] as const)('%s (%s), contract %i', (name, label, contract) => {
+    const expectedWarning = warning.replace('Grok', label);
+    const remoteCommands = [remote[0], ['plugin', 'install', 'vtsls@claude-code-lsps']];
+    const localCommands = [
+      local[0],
+      ['plugin', 'install', 'drupal-php-lsp@drupal-lsp-marketplace'],
+    ];
+
+    beforeEach(() => {
+      c = { ...ctx(name, label), repoPath: c.repoPath };
+      Object.assign(c.db.query, {
+        tasks: { findFirst: async () => ({ envTemplateId: 'env', repositoryId: 'repo' }) },
+        repositories: { findFirst: async () => ({ storagePath: c.repoPath }) },
+        envTemplates: {
+          findFirst: async () => ({
+            declaredDeps: {
+              lspInstallContractVersion: contract,
+              lspServers: ['intelephense', 'vtsls'],
+            },
+          }),
+        },
+      });
+    });
+
+    it('installs the generated tree and binds composed evidence to its files', async () => {
+      const out = await apply(await installPluginsStep.detect!(c));
+      expect(commands()).toEqual([...remoteCommands, ...localCommands]);
+      expect(out.missingDrupalLsp).toBeNull();
+      expect(out.drupalLspWarning).toBeUndefined();
+      expect(appendStepWarning).not.toHaveBeenCalled();
+      if (contract === 2) expect(out.composedLspFilesHash).toMatch(/^[a-f0-9]{64}$/);
+      else expect(out.composedLspFilesHash).toBeUndefined();
+    });
+
+    it.each([
+      ['one changed byte', changeByte],
+      ['an extra file', () => writeFile(join(workspace, dirname(PLUGIN_JSON), 'extra'), '')],
+    ] as const)('skips both local commands for %s after detection', async (_, change) => {
+      const detected = await installPluginsStep.detect!(c);
+      expect(detected.drupalLspPath).toBeTruthy();
+      await change();
+      const out = await apply(detected);
+      expect(commands()).toEqual(remoteCommands);
+      expect(out).toMatchObject({
+        skipped: false,
+        missingDrupalLsp: TREE_REL,
+        drupalLspWarning: expectedWarning,
+      });
+      expect(out.composedLspFilesHash).toBeUndefined();
+      expect(appendStepWarning).toHaveBeenCalledExactlyOnceWith(
+        c.db,
+        c.taskStepId,
+        expectedWarning,
+      );
+    });
+
+    it('shows the same warning in the form and records it once', async () => {
+      await changeByte();
+      const detected = await installPluginsStep.detect!(c);
+      expect(installPluginsStep.form!(c, detected)?.description).toContain(expectedWarning);
+      const out = await apply(detected);
+      expect(commands()).toEqual(remoteCommands);
+      expect(out.drupalLspWarning).toBe(expectedWarning);
+      expect(appendStepWarning).toHaveBeenCalledExactlyOnceWith(
+        c.db,
+        c.taskStepId,
+        expectedWarning,
+      );
+    });
+  });
+
+  it('checks again after the form was shown', async () => {
+    const detected = await installPluginsStep.detect!(c);
+    expect(detected.commands.map((cmd) => cmd.args)).toEqual([...remote, ...local]);
+    await changeByte();
+    const out = await apply(detected);
+    expect(commands()).toEqual(remote);
+    expect(out).toMatchObject({ missingDrupalLsp: TREE_REL, drupalLspWarning: warning });
+    expect(c.emitProgress).toHaveBeenCalledWith(warning);
+    expect(appendStepWarning).toHaveBeenCalledExactlyOnceWith(c.db, c.taskStepId, warning);
+  });
+
+  it('checks the mounted worktree when it differs from the one seen at detect', async () => {
+    await cp(template, c.repoPath, { recursive: true });
+    const detected = await installPluginsStep.detect!(c);
+    expect(detected.drupalLspPath).toBeTruthy();
+    const subpath = basename(root) + '/repo/.haive/worktrees/feature-y';
+    const mounted = join(tmpdir(), subpath);
+    await cp(template, mounted, { recursive: true });
+    await mkdir(join(mounted, TREE_REL, 'extra'));
+    resolveInvocationRepoMount.mockResolvedValue({
+      repoMount: { source: 'haive_repos', target: '/haive/workdir', subpath },
+      hasWorktree: true,
+      hasRepo: true,
+    });
+
+    const out = await apply(detected);
+    expect(commands()).toEqual(remote);
+    expect(out).toMatchObject({ missingDrupalLsp: TREE_REL, drupalLspWarning: warning });
+    expect(appendStepWarning).toHaveBeenCalledExactlyOnceWith(c.db, c.taskStepId, warning);
+  });
+
+  it('skips the local plugin without a mount even when the repository root matches', async () => {
+    await cp(template, c.repoPath, { recursive: true });
+    const detected = await installPluginsStep.detect!(c);
+    expect(detected.drupalLspPath).toBeTruthy();
+    resolveInvocationRepoMount.mockResolvedValue({
+      repoMount: null,
+      hasWorktree: false,
+      hasRepo: false,
+    });
+
+    const out = await apply(detected);
+    expect(commands()).toEqual(remote);
+    expect(out).toMatchObject({ missingDrupalLsp: TREE_REL, drupalLspWarning: warning });
+    expect(appendStepWarning).toHaveBeenCalledExactlyOnceWith(c.db, c.taskStepId, warning);
+  });
+
+  it('checks again after remote installs and before adding the local marketplace', async () => {
+    const detected = await installPluginsStep.detect!(c);
+    runInSandbox.mockImplementationOnce(async () => {
+      await changeByte();
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+    const out = await apply(detected);
+    expect(commands()).toEqual(remote);
+    expect(out).toHaveProperty('drupalLspWarning', warning);
+  });
+
+  it('rechecks the copy before the trusted install itself', async () => {
+    loadConfiguredLspLanguages.mockResolvedValue(['php']);
+    const detected = await installPluginsStep.detect!(c);
+    runInSandbox.mockImplementationOnce(async () => {
+      await changeByte();
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+    const out = await apply(detected);
+    expect(commands()).toEqual([local[0]]);
+    expect(out).toHaveProperty('drupalLspWarning', warning);
+  });
+
+  it('keeps the existing missing-tree message when the whole directory is absent', async () => {
+    await rm(join(workspace, TREE_REL), { recursive: true });
+    const detected = await installPluginsStep.detect!(c);
+    const out = await apply(detected);
+    expect(commands()).toEqual(remote);
+    expect(out.missingDrupalLsp).toBe(TREE_REL);
+    expect(installPluginsStep.form!(c, detected)?.description).toContain('missing or incomplete');
+    expect(out.drupalLspWarning).toBeUndefined();
+    expect(appendStepWarning).not.toHaveBeenCalled();
+  });
+
+  it('records the warning even when PHP was the only language', async () => {
+    loadConfiguredLspLanguages.mockResolvedValue(['php-extended']);
+    await changeByte();
+    const out = await apply(await installPluginsStep.detect!(c));
+    expect(commands()).toEqual([]);
+    expect(out).toMatchObject({ skipped: true, skipReason: warning, drupalLspWarning: warning });
+    expect(appendStepWarning).toHaveBeenCalledExactlyOnceWith(c.db, c.taskStepId, warning);
   });
 });
 
@@ -633,7 +914,11 @@ describe('01b-install-plugins apply: the network a CLI run gets', () => {
 
   async function runApply(taskEgress: unknown) {
     loadConfiguredLspLanguages.mockResolvedValue(['typescript', 'php-extended']);
-    hasWorkspaceEntry.mockResolvedValue(true);
+    resolveInvocationRepoMount.mockResolvedValue({
+      repoMount: { source: 'haive_repos', target: '/haive/workdir', subpath: basename(template) },
+      hasWorktree: false,
+      hasRepo: true,
+    });
     runInSandbox.mockReset();
     runInSandbox.mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
     const c = allowlistCtx(taskEgress);

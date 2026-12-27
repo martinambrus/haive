@@ -9,7 +9,7 @@ import { toolchainEnvironmentMatches } from '../sandbox/toolchain-prompt.js';
 import { createHash } from 'node:crypto';
 import { and, desc, eq, notInArray, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
-import { readFileNoFollow } from '@haive/shared/fs-safe';
+import { inspectPhpPluginTree } from './php-plugin-tree.js';
 import {
   resolveEnvironmentImage,
   resolveSandboxImageComposition,
@@ -22,7 +22,6 @@ import {
   type SelectedLspServer,
 } from '../sandbox/lsp-layer.js';
 import { resolveInvocationWorkerTree } from '../repo/worktree-git-boundary.js';
-import { workspaceAnchor } from '../repo/worktree-paths.js';
 import { TERMINAL_TASK_STATUSES } from '../step-engine/step-ownership.js';
 
 export const MAX_COMPOSED_LSP_REPORTS = 7;
@@ -191,12 +190,6 @@ export function pluginCoversSelection(
   }
 }
 
-const PHP_PLUGIN_FILES = [
-  '.claude/plugins/drupal-php-lsp/.claude-plugin/marketplace.json',
-  '.claude/plugins/drupal-php-lsp/.claude-plugin/drupal-php-lsp/.claude-plugin/plugin.json',
-  '.claude/plugins/drupal-php-lsp/.claude-plugin/drupal-php-lsp/.lsp.json',
-];
-
 export async function currentPhpPluginFilesHash(
   db: Database,
   taskId: string,
@@ -210,17 +203,10 @@ export async function currentPhpPluginFilesHash(
   if (!root) return null;
   const tree = await resolveInvocationWorkerTree(db, taskId);
   if (!tree) return null;
-  const { anchor, prefix } = workspaceAnchor(tree);
-  const hashes: string[] = [];
-  for (const rel of PHP_PLUGIN_FILES) {
-    const read = await readFileNoFollow(anchor, `${prefix}${rel}`, {
-      maxBytes: 64 * 1024,
-      strict: true,
-    });
-    if (!read || read.truncated || read.data.length === 0) return null;
-    hashes.push(createHash('sha256').update(read.data).digest('hex'));
-  }
-  return evidenceHash(hashes);
+  // Preserve the original hash order, but only issue evidence for the entire verified tree.
+  const plugin = await inspectPhpPluginTree(tree);
+  if (plugin.kind !== 'match') return null;
+  return evidenceHash(plugin.files.map((file) => createHash('sha256').update(file).digest('hex')));
 }
 
 export async function loadComposedLspIdentity(
