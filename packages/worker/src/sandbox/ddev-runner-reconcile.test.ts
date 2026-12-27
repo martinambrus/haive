@@ -145,6 +145,7 @@ import { RunnerProbeError } from './runner-probe.js';
 import { DdevBootAbortedError } from './ddev-boot-cancellation.js';
 import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
 import {
+  DdevRestoreRefused,
   DdevSnapshotRestoreError,
   ddevExec,
   ddevAccessUrls,
@@ -822,6 +823,49 @@ it('cancels an active table count before trying another engine or restoring', as
 });
 
 // A replacement cut off between `ddev start` and its restore leaves a serving, empty database.
+it.each([
+  ['before counting', true, '4', 75],
+  ['during counting', true, null, 75],
+  ['before the started receipt', false, '4', 75],
+  ['at dispatch', true, '0', 75],
+  ['at speculative dispatch', true, '0', 75],
+  ['on a failed lock probe', true, '4', 1],
+] as const)(
+  'refuses reuse %s while a restore may be active',
+  async (when, started, tables, code) => {
+    h.direct = false;
+    h.owed = 'saved';
+    h.started = started;
+    counting(tables);
+    const onReady = vi.fn();
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (
+        args.includes('flock') &&
+        !when.endsWith('dispatch') &&
+        (when !== 'during counting' || h.spawn.mock.calls.length)
+      )
+        throw Object.assign(new Error('lock probe'), { code });
+      return docker(bin, args);
+    });
+    h.probeOnly = when === 'at speculative dispatch';
+    if (when.endsWith('dispatch')) h.locked.mockReturnValueOnce('busy');
+
+    const result = ensureDdevStarted(task, subpath, { onReady });
+    await expect(result).rejects.toBeInstanceOf(DdevRestoreRefused);
+    await expect(result).rejects.toMatchObject({
+      reason: code === 75 ? 'busy' : 'probe-unknown',
+      retryable: true,
+    });
+    expect(onReady).not.toHaveBeenCalled();
+    expect(h.owed).toBe('saved');
+    expect(h.started).toBe(started);
+    expect(h.settle).not.toHaveBeenCalled();
+    expect(ran('ddev snapshot restore')).toBe(false);
+    expect(verbs()).not.toContain('rm');
+  },
+);
+
 it.each([
   ['restores', '0', true],
   ['leaves', '12', false],

@@ -28,6 +28,7 @@ vi.mock('../../../sandbox/ddev-build-guard.js', passThrough('checkDdevBuildInput
 vi.mock('../../../sandbox/ddev-nginx-include-guard.js', passThrough('checkDdevNginxIncludes'));
 vi.mock('../../../sandbox/ddev-entrypoint-guard.js', passThrough('checkDdevWebEntrypoints'));
 
+import { DdevRestoreRefused } from '../../../sandbox/ddev-runner.js';
 import {
   deferRuntimeRefusal,
   RuntimeAdmissionDeferredError,
@@ -72,6 +73,44 @@ describe('ensureDdevWithProgress', () => {
 
     expect(err, 'the slot wait abort escaped as itself').toBeInstanceOf(TaskCancelledError);
   });
+
+  it.each(['ready', 'stopped'])(
+    'retries a busy restore during a step until %s',
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        const controller = new AbortController();
+        const attempted = Promise.withResolvers<void>();
+        const busy = Object.assign(new DdevRestoreRefused('busy', 'Restore running'), {
+          retryable: true,
+        });
+        ensureDdevStarted
+          .mockImplementationOnce(async () => {
+            attempted.resolve();
+            throw busy;
+          })
+          .mockResolvedValueOnce(HANDLE);
+        const result = ensureDdevWithProgress(
+          { taskId: 'task-1', db: {} as Database, signal: controller.signal },
+          SUBPATH,
+        ).catch((error: unknown) => error);
+        await attempted.promise;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(ensureDdevStarted).toHaveBeenCalledOnce();
+        if (outcome === 'stopped') controller.abort();
+        await vi.advanceTimersByTimeAsync(5000);
+        if (outcome === 'stopped') {
+          expect(await result).toBeInstanceOf(TaskCancelledError);
+          expect(ensureDdevStarted).toHaveBeenCalledOnce();
+        } else {
+          expect(await result).toBe(HANDLE);
+          expect(ensureDdevStarted).toHaveBeenCalledTimes(2);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('passes any other error through unchanged', async () => {
     const boom = new Error('ddev start failed: boom');

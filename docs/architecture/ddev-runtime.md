@@ -227,8 +227,10 @@ Recovery rebuilds a
 runner (`docker rm -f -v`, which drops the nested `/var/lib/docker` and its databases, then a
 restore from the last snapshot) only on a definite answer: the runner is absent or stopped, it
 mounts another workspace, or a working exec found no `dockerd` process (`DDEV_DOCKERD_PROBE`,
-`pgrep` exit 1). A project that describes as running is reused without asking dockerd; one that
-does not (describe failed, unparseable, or stopped) is warm-started in place when dockerd is up.
+`pgrep` exit 1). A project that describes as running skips the dockerd probe. While a
+restore is owed, reuse requires a free lifecycle lock. A step retries a busy lock every
+five seconds for up to an hour or until Stop. A project that does not describe as running
+(describe failed, unparseable, or stopped) is warm-started in place when dockerd is up.
 A probe that gave no answer (timeout, signal, a failed exec, an unknown reply) raises
 `RunnerProbeError` and changes nothing. A failed warm start keeps the runner and its database too,
 and its error carries the DDEV output, as a cold boot's does, so the fix loop still classifies it;
@@ -667,8 +669,9 @@ listing excludes it. A retained rename dump alone cannot trigger a new restore.
 
 The existing `ddev.database.restore` task event names the snapshot and records
 `started: true` just before dispatch. An obligation written before project startup lacks
-that flag. A known command failure, including a lock timeout, leaves the snapshot owed
-without the flag. If apt pin repair succeeds but the retry cannot count tables under
+that flag. A known failure after dispatch leaves the snapshot owed without the flag.
+A lock refusal before a retry preserves the prior receipt, including its flag.
+If apt pin repair succeeds but the retry cannot count tables under
 the lock, the error names the missing version, repair and unreadable count. The restore
 stays owed. A failed first-boot probe of a speculative name creates no obligation.
 Stop can prevent dispatch. Once the command runs, its result answers the matching

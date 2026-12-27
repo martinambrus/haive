@@ -1,5 +1,6 @@
 import { createCredentialLineRedactor, redactCredentialText } from '@haive/shared/credential-scan';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isPathContainmentError, readTextNoFollow } from '@haive/shared/fs-safe';
 import { splitRepoSubpath, workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { eq } from 'drizzle-orm';
@@ -16,6 +17,7 @@ import { resolveDdevWorkspace, loadAppBootOutput } from './_task-meta.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 import { ddevUrlFromConfigText, parseDdevConfig } from '../_ddev-config.js';
 import {
+  DdevRestoreRefused,
   ensureDdevStarted,
   ensureDdevXdebug,
   ensureDdevDbForward,
@@ -42,7 +44,7 @@ import { checkDdevBuildInputs, ddevGuardFailure } from '../../../sandbox/ddev-bu
 import { checkDdevNginxIncludes } from '../../../sandbox/ddev-nginx-include-guard.js';
 import { checkDdevWebEntrypoints } from '../../../sandbox/ddev-entrypoint-guard.js';
 import { checkDdevConfigYaml } from '../../../sandbox/ddev-config-yaml-guard.js';
-import type { RemovalGuard } from '../../../sandbox/runner-activity.js';
+import { RUNNER_FENCE_WAIT_MS, type RemovalGuard } from '../../../sandbox/runner-activity.js';
 import { TaskCancelledError } from '../../step-definition.js';
 
 // The single "is the app actually serving, and at what URL" primitive. Browser
@@ -503,20 +505,43 @@ export async function ensureDdevWithProgress(
   const handle = await withDdevProgress(
     ctx,
     'Ensuring the DDEV environment is up…',
-    (onLine, onPhase) =>
-      ensureDdevStarted(ctx.taskId, repoSubpath, {
-        onProgress: onLine,
-        onPhase,
-        signal: ctx.signal,
-        removalGuard: opts.removalGuard,
-        onReady: async (ready) => {
+    async (onLine, onPhase) => {
+      const ensure = () =>
+        ensureDdevStarted(ctx.taskId, repoSubpath, {
+          onProgress: onLine,
+          onPhase,
+          signal: ctx.signal,
+          removalGuard: opts.removalGuard,
+          onReady: async (ready) => {
+            ctx.throwIfCancelled?.();
+            await maybeWireDdevXdebug(ctx, ready, repoSubpath);
+            ctx.throwIfCancelled?.();
+            await maybeExposeDdevDbPort(ctx, ready, repoSubpath);
+            ctx.throwIfCancelled?.();
+          },
+        });
+      // Queue callers have their own retry paths. A step waits outside the boot
+      // turn so each retry probes afresh and Stop can interrupt the wait.
+      const deadline = Date.now() + RUNNER_FENCE_WAIT_MS;
+      for (;;) {
+        try {
+          return await ensure();
+        } catch (error) {
+          if (
+            !ctx.signal ||
+            !(error instanceof DdevRestoreRefused) ||
+            error.reason !== 'busy' ||
+            Date.now() >= deadline
+          )
+            throw error;
+          onPhase('Waiting for the previous DDEV operation to finish…');
+          await delay(5000, undefined, { signal: ctx.signal }).catch(() => {
+            throw new TaskCancelledError();
+          });
           ctx.throwIfCancelled?.();
-          await maybeWireDdevXdebug(ctx, ready, repoSubpath);
-          ctx.throwIfCancelled?.();
-          await maybeExposeDdevDbPort(ctx, ready, repoSubpath);
-          ctx.throwIfCancelled?.();
-        },
-      }),
+        }
+      }
+    },
     { initialLine: 'starting containers…' },
   ).catch((err: unknown) => {
     // The step runner tells a Stop from a failure only by `instanceof TaskCancelledError`.
