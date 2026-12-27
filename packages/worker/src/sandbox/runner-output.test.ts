@@ -335,6 +335,26 @@ describe('redactRunnerPipes with a name and its value in separate JSON strings',
     expect(redactRunnerPipes(JSON.stringify(report))).not.toContain(secret);
   });
 
+  it('keeps the END boundary of a withheld report for key text earlier on stderr', () => {
+    const secret = value();
+    const other = value();
+    const label = 'OPENSSH ' + 'PRIVATE KEY';
+    const report = {
+      consoleErrors: [
+        'COMPOSER' + '_AUTH={',
+        `"repo.test":"${other}"`,
+        '}',
+        `-----END ${label}-----`,
+      ],
+    };
+    const out = redactRunnerPipes(
+      `-----BEGIN ${label}-----\n`,
+      `${secret}\n${JSON.stringify(report)}`,
+    );
+    expect(out).not.toContain(secret);
+    expect(out).not.toContain(other);
+  });
+
   it('withholds a private key split across report strings', () => {
     const secret = value();
     const label = 'OPENSSH ' + 'PRIVATE KEY';

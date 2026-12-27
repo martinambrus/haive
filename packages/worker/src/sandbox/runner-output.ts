@@ -63,7 +63,7 @@ function namesNextElement(item: unknown): boolean {
 
 // Probe and login reports occupy one line. Decode escapes before scanning their
 // string values, then scan the whole pipe for multiline credentials.
-function redactPipe(text: string, protect: (clean: string) => string) {
+function redactPipe(text: string, protect: (clean: string, source?: string) => string) {
   let end: string | undefined;
   // The replacer skips children of a masked field. Track their decoded key
   // markers too, since an escape (including a NUL) can split the opener.
@@ -120,7 +120,8 @@ function redactPipe(text: string, protect: (clean: string) => string) {
       // strings scanned as consecutive lines redact differently, withhold the line.
       const joined = raw.join('\n');
       if (redactRunnerText(joined) !== raw.map((part) => redactRunnerText(part)).join('\n')) {
-        return CREDENTIAL_WITHHELD + (line.endsWith('\r') ? '\r' : '');
+        // Keep any END label visible for a key opened earlier in the other pipe.
+        return protect(CREDENTIAL_WITHHELD, joined) + (line.endsWith('\r') ? '\r' : '');
       }
       return protect(clean) + (line.endsWith('\r') ? '\r' : '');
     } catch {
@@ -150,9 +151,9 @@ export function redactRunnerPipes(stdout = '', stderr = ''): string {
   // a preceding COMPOSER_AUTH assignment and any END labels for an open key.
   const reports: string[] = [];
   let nonce: string | undefined;
-  function protect(clean: string): string {
+  function protect(clean: string, source = clean): string {
     nonce ??= randomUUID();
-    const ends = clean.match(/-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/g) ?? [];
+    const ends = source.match(/-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/g) ?? [];
     return `{"${nonce}${ends.join(' ')}":${reports.push(clean) - 1}}`;
   }
   const { output: out, end } = redactPipe(stdout, protect);
