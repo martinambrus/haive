@@ -8,9 +8,11 @@ export const geminiSettingsLog: typeof logger = logger.child({ module: 'gemini-s
 
 export const GEMINI_USER_HOME = `${SANDBOX_USER_HOME}/.gemini`;
 
-// A closed helper status distinguishes malformed user input from I/O and image failures.
+// Closed helper statuses distinguish invalid user input from I/O and image failures.
 // Never forward stderr or JSON.parse diagnostics, which can include settings bytes.
 export const MALFORMED_SETTINGS_EXIT = 65;
+const OVERSIZED_SETTINGS_EXIT = 66;
+const NON_REGULAR_SETTINGS_EXIT = 67;
 
 /** Embedded in the settings helpers. Claude requires strict JSON, Gemini allows comments.
  * Only an absent file can start a merge from scratch. */
@@ -33,10 +35,11 @@ function readUserSettings(file, allowMissing = false, comments = true) {
 `;
 
 export const USER_SETTINGS_WRITER = String.raw`
-function writeUserSettings(file, settings) {
+function writeUserSettings(file, settings, beforeRename) {
   const temp = file + ".haive-" + require("node:crypto").randomUUID();
   try {
     fs.writeFileSync(temp, JSON.stringify(settings, null, 2), { flag: "wx", mode: 0o600 });
+    beforeRename?.();
     fs.renameSync(temp, file);
   } finally { fs.rmSync(temp, { force: true }); }
 }
@@ -73,23 +76,36 @@ export const MEASURED_GEMINI_CLI_VERSION = '0.73.0';
 /** Carries the image's gemini-cli version beside the policy; never part of the returned settings. */
 const VERSION_KEY = 'haiveGeminiCliVersion';
 
-class MalformedGeminiSettingsError extends Error {}
+class GeminiUserSettingsError extends Error {
+  constructor(
+    readonly kind:
+      'malformed user settings' | 'oversized user settings' | 'non-regular user settings',
+  ) {
+    super(
+      kind === 'oversized user settings'
+        ? 'too large (maximum 1 MiB)'
+        : kind === 'non-regular user settings'
+          ? 'not a regular file'
+          : 'malformed',
+    );
+  }
+}
 
 /** Image/helper and owned-file failures need worker repair, not repository edits. */
 export class GeminiSettingsPreparationError extends Error {
   readonly code = 'GEMINI_PROJECT_SETTINGS_FAILED';
-  readonly kind: 'malformed user settings' | 'system policy preparation failure';
+  readonly kind: GeminiUserSettingsError['kind'] | 'system policy preparation failure';
   constructor(cause: unknown) {
-    const malformed = cause instanceof MalformedGeminiSettingsError;
+    const userSettings = cause instanceof GeminiUserSettingsError;
     super(
-      malformed
-        ? "Haive refused RTK preparation because this task's Gemini settings.json is malformed. " +
+      userSettings
+        ? `Haive refused RTK preparation because this task's Gemini settings.json is ${cause.message}. ` +
             "Ask an administrator to repair the file in this task's Gemini auth volume."
         : 'Gemini project settings protection refused dispatch: system policy preparation failure. ' +
             'Ask an administrator to check worker Docker access, execution image settings and root ownership permissions, then Retry.',
       { cause: safeErrorDetails(cause) },
     );
-    this.kind = malformed ? 'malformed user settings' : 'system policy preparation failure';
+    this.kind = userSettings ? cause.kind : 'system policy preparation failure';
     this.name = 'GeminiSettingsPreparationError';
   }
 }
@@ -108,8 +124,12 @@ function read(file, required, trusted) {
   let stat;
   try { stat = fs.lstatSync(file); }
   catch (error) { if (!required && error.code === 'ENOENT') return {}; throw error; }
-  if (!stat.isFile() || stat.size > ${maxBytes} || (trusted && (stat.uid !== 0 || (stat.mode & 0o022)))) throw Error('Invalid settings file');
-  if (!trusted) return readUserSettings(file);
+  if (!trusted) {
+    if (!stat.isFile()) process.exit(${NON_REGULAR_SETTINGS_EXIT});
+    if (stat.size > ${maxBytes}) process.exit(${OVERSIZED_SETTINGS_EXIT});
+    return readUserSettings(file);
+  }
+  if (!stat.isFile() || stat.size > ${maxBytes} || stat.uid !== 0 || (stat.mode & 0o022)) throw Error('Invalid settings file');
   const value = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (!object(value)) throw Error('Invalid settings object');
   return value;
@@ -256,8 +276,14 @@ export async function prepareGeminiSettings(
       // An aborted run is the abort, whatever the killed helper reported.
       signal?.throwIfAborted();
     }
-    if (rtk && !result.timedOut && result.exitCode === MALFORMED_SETTINGS_EXIT)
-      throw new MalformedGeminiSettingsError();
+    if (rtk && !result.timedOut) {
+      if (result.exitCode === MALFORMED_SETTINGS_EXIT)
+        throw new GeminiUserSettingsError('malformed user settings');
+      if (result.exitCode === OVERSIZED_SETTINGS_EXIT)
+        throw new GeminiUserSettingsError('oversized user settings');
+      if (result.exitCode === NON_REGULAR_SETTINGS_EXIT)
+        throw new GeminiUserSettingsError('non-regular user settings');
+    }
     if (result.timedOut || result.exitCode !== 0)
       throw new Error('Gemini settings preparation failed');
     // Validate the helper contract before trusting it as an effective system policy.

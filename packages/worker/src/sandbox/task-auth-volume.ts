@@ -1625,6 +1625,15 @@ export async function imageRunsRtkHook(
   return (await probeRtkHook(image, agent, runner)) === true;
 }
 
+// rtk's own status, from the one line the helper script writes for it. The rest of stderr
+// stays out of logs: it is whatever rtk printed while reading the CLI's settings.
+function rtkExitCode(stderr: string): number | null {
+  // The helper's echo is its last stderr write (the chown after it discards its own), so the
+  // last match is the helper's even when rtk printed a line of the same shape.
+  const code = [...stderr.matchAll(/rtk init exit=(\d{1,3})$/gm)].at(-1)?.[1];
+  return code === undefined ? null : Number(code);
+}
+
 /**
  * Inject RTK hook configs into the per-task auth volume(s) for `providerName`.
  * Uses the rtk binary baked into the sandbox image; calls
@@ -1646,6 +1655,7 @@ export async function imageRunsRtkHook(
  * insertions. Failures are logged but do not throw — rtk seeding is a
  * best-effort layer over the auth-restore path.
  */
+
 export async function seedRtkInTaskVolume(
   taskId: string,
   providerName: CliProviderName,
@@ -1745,14 +1755,14 @@ async function seedRtkInTaskVolumeUnlocked(
     // Unlike a failed seed, a failed removal can leave a hook that blocks the CLI, so it is
     // not recorded and the next invocation tries again.
     log.warn(
-      { taskId, providerName, image, stderr: result.stderr.slice(-500) },
+      { taskId, providerName, image, rtkExitCode: rtkExitCode(result.stderr) },
       'rtk removal failed — retrying at the next invocation',
     );
     return false;
   }
   if (result.exitCode === RTK_HELPER_INIT_FAILED_EXIT) {
     log.warn(
-      { taskId, providerName, args: initArgs, stderr: result.stderr.slice(-500) },
+      { taskId, providerName, args: initArgs, rtkExitCode: rtkExitCode(result.stderr) },
       'rtk init failed — this CLI runs without rtk for the rest of the task',
     );
     // A rejected flag combination or a broken rtk will not repair itself mid-task, so record
@@ -1761,7 +1771,7 @@ async function seedRtkInTaskVolumeUnlocked(
   }
   if (result.exitCode !== 0) {
     log.warn(
-      { taskId, providerName, exitCode: result.exitCode, stderr: result.stderr.slice(-500) },
+      { taskId, providerName, exitCode: result.exitCode },
       'rtk seed helper exited non-zero',
     );
     return false;
@@ -1849,13 +1859,25 @@ const servers = JSON.parse(incoming);
 // swallows it, so gemini loses its MCP servers silently.
 const marker = "/vol/${MCP_MANAGED_MARKER}";
 const merged = { ...(cur.mcpServers || {}) };
-const managed = ${JSON.stringify(managedMcpServerNames())};
-if (fs.existsSync(marker)) managed.push(...fs.readFileSync(marker, "utf8").split("\\n").filter(Boolean));
+const previous = fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").split("\\n").filter(Boolean) : [];
+const names = Object.keys(servers);
+const added = names.filter(name => !Object.hasOwn(merged, name));
+const managed = [...${JSON.stringify(managedMcpServerNames())}, ...previous];
 for (const name of managed) delete merged[name];
 Object.assign(merged, servers);
 cur.mcpServers = merged;
-writeUserSettings(path, cur);
-fs.writeFileSync(marker, Object.keys(servers).join("\\n"));
+function publishMarker(entries) {
+  const nextMarker = marker + ".haive-" + require("node:crypto").randomUUID();
+  try {
+    fs.writeFileSync(nextMarker, entries.join("\\n"), { flag: "wx", mode: 0o600 });
+    fs.renameSync(nextMarker, marker);
+  } finally { fs.rmSync(nextMarker, { force: true }); }
+}
+// A retry can harmlessly delete an absent name, but cannot reclaim an unmarked server.
+// Keep previous ownership and claim only absent additions until settings land, so a
+// failed rename never authorizes deleting a user's existing entry.
+writeUserSettings(path, cur, () => publishMarker([...new Set([...previous, ...added])]));
+publishMarker(names);
 `;
   const script = `
 set -e

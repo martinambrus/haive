@@ -69,6 +69,7 @@ it('D5 T994.37 Gemini removes managed servers atomically and preserves user-own'
     mcpServers: { git: {}, 'user-own': {}, postgres: {}, 'prior-repo': {} },
   };
   const pending = new Map<string, string>();
+  const renamed: string[] = [];
   const fs = {
     existsSync: () => true,
     readFileSync: (p: string) =>
@@ -79,8 +80,10 @@ it('D5 T994.37 Gemini removes managed servers atomically and preserves user-own'
     },
     renameSync: (from: string, to: string) => {
       expect(from).toMatch(/^\/vol\/[^/]+$/);
-      expect(to).toBe('/vol/settings.json');
-      settings = JSON.parse(pending.get(from)!);
+      // The marker is published by rename too (T994.51): widened before the settings, narrowed after.
+      renamed.push(to);
+      if (to === '/vol/settings.json') settings = JSON.parse(pending.get(from)!);
+      else expect(to).toBe('/vol/.haive-mcp-managed');
       pending.delete(from);
     },
     rmSync: (p: string) => pending.delete(p),
@@ -89,6 +92,12 @@ it('D5 T994.37 Gemini removes managed servers atomically and preserves user-own'
     name === 'fs' ? fs : { randomUUID: () => 'fixture' },
   );
   expect(settings).toEqual({ theme: 'dark', mcpServers: { 'user-own': {}, postgres: {} } });
+  expect(renamed).toEqual([
+    '/vol/.haive-mcp-managed',
+    '/vol/settings.json',
+    '/vol/.haive-mcp-managed',
+  ]);
+  expect(pending.size).toBe(0);
 });
 
 it('D1 unadmitted Codex writes nonempty escaped TOML without list/add or Python', () => {

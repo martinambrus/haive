@@ -1,11 +1,13 @@
 import { SANDBOX_CORE_IMAGE } from '../sandbox/image-composer.js';
 import type { AuthMode, CliProviderName } from '@haive/shared';
-import { resolveCliAuthUserVolumeName } from '@haive/shared';
+import { logger, resolveCliAuthUserVolumeName } from '@haive/shared';
 import type { Database } from '@haive/database';
 import { readProviderSecret } from '../secrets/provider-secrets.js';
 import { defaultDockerRunner, type DockerRunner } from '../sandbox/docker-runner.js';
+import { CODEX_AUTH_MAX_BYTES } from '../sandbox/codex-credentials.js';
 import { shellQuote } from '../sandbox/shell-quote.js';
 
+const log = logger.child({ module: 'token-source' });
 const HELPER_IMAGE = process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE;
 const READ_TIMEOUT_MS = 15_000;
 const WRITE_TIMEOUT_MS = 15_000;
@@ -62,7 +64,8 @@ export async function readVolumeFile(
   // defensively since it's interpolated into a shell command.
   const safeRel = relPath.replace(/["'`$]/g, '');
   // Read one extra byte so a valid JSON prefix cannot conceal an oversized file.
-  const read = options.maxBytes === undefined ? 'cat' : `head -c ${options.maxBytes + 1}`;
+  const maxBytes = options.maxBytes ?? CODEX_AUTH_MAX_BYTES;
+  const read = `head -c ${maxBytes + 1}`;
   const result = await runner.run({
     image: HELPER_IMAGE,
     entrypoint: '',
@@ -77,6 +80,7 @@ export async function readVolumeFile(
   });
   if (result.exitCode === VOLUME_FILE_NON_REGULAR_EXIT && !result.timedOut) {
     if (options.throwOnFailure) throw new NonRegularVolumeFileError(vol, relPath);
+    log.warn({ reason: 'usage_credential_non_regular', relPath }, 'credential read refused');
     return null;
   }
   if (result.exitCode === VOLUME_FILE_ABSENT_EXIT && !result.timedOut) return null;
@@ -84,8 +88,11 @@ export async function readVolumeFile(
     if (options.throwOnFailure) throw new Error('auth file read helper failed');
     return null;
   }
-  if (options.maxBytes !== undefined && Buffer.byteLength(result.stdout) > options.maxBytes)
-    throw new VolumeFileLimitError(vol);
+  if (Buffer.byteLength(result.stdout) > maxBytes) {
+    if (options.throwOnFailure) throw new VolumeFileLimitError(vol);
+    log.warn({ reason: 'usage_credential_size_limit', relPath }, 'credential read refused');
+    return null;
+  }
   const out = (result.stdout ?? '').trim();
   return out.length > 0 ? out : null;
 }
@@ -134,8 +141,8 @@ export async function writeVolumeFile(
 }
 
 /** Read a file from a provider's PERSISTENT user auth volume. The poller runs between
- *  tasks (no task container exists), so it mounts the user volume read-only and cats the
- *  file. Returns the raw file contents, or null when the volume or file is absent. */
+ *  tasks (no task container exists), so it mounts the user volume read-only.
+ *  Missing, non-regular and oversized files all mean no usable credential. */
 export async function readAuthVolumeFile(
   ctx: AuthVolumeCtx,
   authPathIdx: number,
