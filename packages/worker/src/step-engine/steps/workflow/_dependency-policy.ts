@@ -140,6 +140,9 @@ function installedFrameKind(file: string): 'installed' | 'ambiguous' | 'project'
     )
   )
     return 'installed';
+  // A site may keep its own modules and themes directly alongside custom/.
+  // Explicit contrib/ and installed packages were handled above.
+  if (/(?:^|\/)sites\/[^/]+\/(?:modules|themes)\/(?!custom\/)/.test(file)) return 'ambiguous';
   const kind = upstreamKind(file, {
     drupal: true,
     drupal7: true,

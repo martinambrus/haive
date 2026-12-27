@@ -9,6 +9,7 @@ import type { StepContext } from '../../step-definition.js';
 import { phase4ValidateStep } from './07b-phase-4-validate.js';
 import { codeReviewStep, collectRefutable } from './08c-code-review.js';
 import {
+  browserFrameKind,
   assertDependencyCommitSafe,
   loadDependencyPolicy,
   parseDependencyOwnership,
@@ -76,6 +77,19 @@ afterEach(async () => {
   await Promise.all(
     directories.splice(0).map((root) => rm(root, { recursive: true, force: true })),
   );
+});
+
+describe('Drupal site frames without a repository policy', () => {
+  it.each([
+    ['sites/all/modules/orders/x.module', 'ambiguous'],
+    ['web/sites/example.com/themes/shop/x.theme', 'ambiguous'],
+    ['sites/all/modules/contrib/orders/x.module', 'installed'],
+    ['sites/all/themes/contrib/shop/x.theme', 'installed'],
+    ['sites/all/modules/custom/orders/x.module', 'project'],
+    ['sites/all/themes/custom/shop/x.theme', 'project'],
+  ])('classifies %s as %s', (file, kind) => {
+    expect(browserFrameKind(file)).toBe(kind);
+  });
 });
 
 describe('dependency ownership', () => {

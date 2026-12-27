@@ -176,6 +176,8 @@ describe('browser base reproduction', () => {
     'File "/unknown/db.py", line 5',
     'File "other folder/db.py", line 5',
     '`other folder/db.py`:5',
+    'sites/all/modules/orders/x.module:4',
+    'web/sites/example.com/themes/shop/x.theme:5',
     'src/weird%name/db.php:5',
     'src//nested/db.php:5',
   ])('refuses the whole report for an ambiguous source citation %s', (frame) => {
