@@ -112,7 +112,7 @@ const wrappers: Record<string, string> = { '(': ')', '[': ']', '`': '`', '"': '"
 // start of a quoted spaced path, not a quoted route.
 function unwrapRoute(word: string) {
   const close = wrappers[word[0] ?? ''];
-  const trimmed = word.replace(/[,.;:!?]+$/, '');
+  const trimmed = word.replace(/(?<![,.;:!?])[,.;:!?]+$/, '');
   return close && trimmed.length > 2 && trimmed.endsWith(close) ? trimmed.slice(1, -1) : word;
 }
 

@@ -69,6 +69,9 @@ const spacedPaths = [
   ['/src/Order History service.php:4', 'service.php:4'],
   ['"/src/Order History service.php:4"', 'service.php:4'],
   ['(/www/site/Order History service.php:4', 'service.php:4'],
+  // Unlisted roots: only the bare-file rule and the closed-wrapper check refuse these.
+  ['/vagrant2/src/Order History service.php:4', 'service.php:4'],
+  ['"/vagrant2/src/Order big history/service.php:4', 'history/service.php:4'],
 ] as const;
 
 const origin = 'http://localhost:3000';
