@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
 import { writeFileNoFollow } from '@haive/shared/fs-safe';
+import { gitRun } from '../src/repo/git-exec.js';
 import { git, repoFixture } from './support/nested-repo.js';
 import { stageAllArgs } from '../src/step-engine/steps/workflow/_gitlink-registration.js';
 
@@ -49,8 +50,11 @@ it.each(['.gitignore', '.git/info/exclude'])(
       createParents: true,
     });
     await writeFileNoFollow(repo, '.haive-data/.state-writes/untrusted-file', 'private');
+    await writeFileNoFollow(repo, '.haive-data/.state-writes.haive-tmp-x/untrusted-y', 'private', {
+      createParents: true,
+    });
     await writeFileNoFollow(repo, 'a.txt', 'ordinary edit\n');
-    await git(repo, stageAllArgs([]));
+    expect((await gitRun(repo, stageAllArgs([]))).code).toBe(0);
     expect((await git(repo, ['diff', '--cached', '--name-only'])).trim().split('\n')).toEqual(
       ignore === '.gitignore' ? ['.gitignore', 'a.txt'] : ['a.txt'],
     );
