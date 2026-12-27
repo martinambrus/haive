@@ -547,6 +547,75 @@ describe('runtime admission over an unreadable config store', () => {
     available?.release();
     expect(available).not.toBeNull();
   });
+  describe('failed runtime sizing', () => {
+    function failSizing() {
+      vi.mocked(configService.getNumber).mockImplementation(async (key) => {
+        if (key === CONFIG_KEYS.RUNTIME_MEMORY_MB) throw new Error('sizing failed');
+        return 0;
+      });
+    }
+
+    it('parks without a ticket when limits are on but sizing fails', async () => {
+      failSizing();
+      await expect(runtimeAdmission('task-a', 'app')).resolves.toMatchObject({
+        decision: 'park',
+        unreadable: true,
+        sizingFailed: true,
+      });
+      expect(getRedis).not.toHaveBeenCalled();
+    });
+
+    it('never reports zero occupancy or the disabled agent default on sizing failure', async () => {
+      failSizing();
+      await expect.soft(runtimeOccupancyMb()).rejects.toThrow(/runtime.*budget/i);
+      await expect.soft(resolveAgentConcurrency(6)).resolves.toBe(1);
+      await expect(tryReserveReplay('task', 'name')).rejects.toBeInstanceOf(
+        ReplayCapacityReadError,
+      );
+    });
+
+    it('refuses an unsized cold boot at the injected read deadline', async () => {
+      vi.useFakeTimers();
+      failSizing();
+      const onWait = vi.fn();
+      const outcome = acquireRuntimeSlot('unsized', 'app', onWait, undefined, {
+        readWaitMs: 20,
+        readPollMs: 5,
+      }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(await outcome).toMatchObject({
+        retryable: true,
+        message: expect.stringMatching(/runtime.*budget/i),
+      });
+      expect(getRedis).not.toHaveBeenCalled();
+      expect(onWait).toHaveBeenCalledExactlyOnceWith(0, 0, 'sizing_failed');
+    });
+
+    it('revokes an earlier full verdict on a failed sizing repump', async () => {
+      vi.useFakeTimers();
+      maxConcurrent = 1;
+      const release = await acquireRuntimeSlot('first', 'app');
+      const onWait = vi.fn();
+      const outcome = acquireRuntimeSlot('second', 'app', onWait, undefined, {
+        readWaitMs: 15_010,
+      }).then(
+        (done) => done(),
+        (err: unknown) => err,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onWait).toHaveBeenCalledOnce();
+      failSizing();
+      await vi.advanceTimersByTimeAsync(15_010);
+      expect(onWait).toHaveBeenLastCalledWith(0, 0, 'sizing_failed');
+      release();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await outcome).toMatchObject({
+        retryable: true,
+        message: expect.stringMatching(/runtime.*budget/i),
+      });
+    });
+  });
+
   describe('Docker listing failures', () => {
     it.each(['-q', 'label=haive.apprunner', 'label=haive.replay.attempt'])(
       'parks without a ticket or reservation on a failed %s listing and proceeds on empty',

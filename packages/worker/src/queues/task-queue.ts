@@ -4564,13 +4564,15 @@ async function handleAdvanceStep(
       // re-runs every RUNTIME_PARK_POLL_MS, so the position counts down as capacity frees. The
       // MB figures say WHY it waits: a light runner queued behind a DDEV reads very differently
       // from one that cannot fit at all.
-      const parkMessage = admission.listingFailed
-        ? 'Waiting for Docker to list running containers so runtime capacity can be checked'
-        : admission.unreadable
-          ? 'Waiting for the configuration store — the runtime limits cannot be read, so this step is held until they can'
-          : `Waiting for a free runtime slot — #${admission.position} of ${admission.waiting} ` +
-            `waiting (${admission.busyMb} MB of ${admission.budgetMb} MB in use, ` +
-            `this one needs ${admission.myWeightMb} MB)`;
+      const parkMessage = admission.sizingFailed
+        ? 'Waiting for the runtime memory budget to be calculated'
+        : admission.listingFailed
+          ? 'Waiting for Docker to list running containers so runtime capacity can be checked'
+          : admission.unreadable
+            ? 'Waiting for the configuration store — the runtime limits cannot be read, so this step is held until they can'
+            : `Waiting for a free runtime slot — #${admission.position} of ${admission.waiting} ` +
+              `waiting (${admission.busyMb} MB of ${admission.budgetMb} MB in use, ` +
+              `this one needs ${admission.myWeightMb} MB)`;
       // `pending` + a live waiting_started_at is this park's structural signature: every other
       // pending writer nulls the marker, so deriveSlotWait (@haive/shared) reads exactly this
       // row as "queued for a runtime slot" and computeStepContribution bills the open wait as

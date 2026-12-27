@@ -139,8 +139,12 @@ export async function resolveRuntimeCaps(): Promise<RuntimeCaps> {
  *  long as the desktop is actually up, tracked per runner container in runtime-admission.ts
  *  (`markBrowserDesktopUp`/`Down`) and folded into occupancy there. A docker label cannot carry
  *  it because labels are immutable after create. */
-export async function resolveRuntimeWeightMb(taskId: string, kind: RuntimeKind): Promise<number> {
-  const caps = await resolveRuntimeCaps();
+export async function resolveRuntimeWeightMb(
+  taskId: string,
+  kind: RuntimeKind,
+  sizing?: RuntimeCaps,
+): Promise<number> {
+  const caps = sizing ?? (await resolveRuntimeCaps());
   const classWeight = kind === 'ddev' ? caps.ddevWeightMb : caps.appWeightMb;
   try {
     const t = await loadTaskResourceLimits(getDb(), taskId);

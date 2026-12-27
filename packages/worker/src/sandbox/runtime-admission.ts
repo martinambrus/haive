@@ -86,8 +86,12 @@ interface Waiter {
   /** Called while this waiter is still queued behind a full pool, with the MB in use (live
    *  runners + in-flight boots) and the budget. Lets a caller surface "waiting for a runtime
    *  slot" instead of a misleading boot-progress line. Fires on the initial pump and each 15s
-   *  repump, so the numbers stay fresh. A Docker outage supplies a reason instead of readings. */
-  onWait?: (busyMb: number, budgetMb: number, reason?: 'docker_unavailable') => void;
+   *  repump, so the numbers stay fresh. An unavailable reading supplies a reason instead of MB figures. */
+  onWait?: (
+    busyMb: number,
+    budgetMb: number,
+    reason?: 'docker_unavailable' | 'sizing_failed',
+  ) => void;
 }
 
 /** Boots this process has admitted but whose containers do not exist yet, so they are invisible
@@ -251,17 +255,19 @@ async function liveRuntimeWeights(caps: RuntimeCaps, strict = false): Promise<Ma
   return merged;
 }
 
-/** The governor's resolved sizing, or null when it is off (the gate becomes a no-op) or the
- *  sizing failed for a reason other than the config store. An unreadable config store
- *  (ConfigUnavailableError) propagates: the gate cannot tell "off" from "unknown", so each caller
- *  decides what not being admitted means for it. */
+class RuntimeSizingError extends Error {
+  readonly retryable = true;
+}
+
+/** Only a disabled governor removes the budget. A failed sizing read has no
+ * safe default: the host is cached, but the operator's limits can change. */
 async function governor(): Promise<RuntimeCaps | null> {
   if (!(await resourceLimitsEnabled({ strict: true }))) return null;
   try {
     return await resolveRuntimeCaps();
-  } catch (err) {
-    rethrowIfConfigUnavailable(err);
-    return null;
+  } catch (cause) {
+    rethrowIfConfigUnavailable(cause);
+    throw new RuntimeSizingError('Could not calculate the runtime memory budget', { cause });
   }
 }
 
@@ -555,7 +561,15 @@ async function agentPoolMeasurement(
 export async function resolveAgentConcurrency(fallback: number): Promise<number> {
   const pinned = await configService.getNumber(CONFIG_KEYS.MAX_PARALLEL_AGENTS, 0);
   if (pinned > 0) return Math.floor(pinned);
-  const caps = await governor();
+  let caps: RuntimeCaps | null;
+  try {
+    caps = await governor();
+  } catch (err) {
+    if (!(err instanceof RuntimeSizingError)) throw err;
+    // The configured floor is itself unknown. A single agent can drain a holder.
+    log.warn({ err }, 'agent pool: runtime sizing failed, limiting concurrency to one');
+    return 1;
+  }
   if (!caps) return fallback;
   try {
     const { merged, pendingMb } = await runtimeOccupancySplit(caps);
@@ -853,6 +867,7 @@ export interface RuntimeAdmissionResult {
   /** Set when capacity could not be read: the park means "not admitted", not "pool full". */
   unreadable?: true;
   listingFailed?: true;
+  sizingFailed?: true;
 }
 
 /** Non-blocking, TASK-level runtime admission — the pre-step gate the orchestrator consults
@@ -871,7 +886,8 @@ export async function runtimeAdmission(
     return await duringNormalAdmission(() => decideRuntimeAdmission(taskId, kind));
   } catch (err) {
     const listingFailed = err instanceof RuntimeListingError;
-    if (!listingFailed && !(err instanceof ConfigUnavailableError)) throw err;
+    const sizingFailed = err instanceof RuntimeSizingError;
+    if (!listingFailed && !sizingFailed && !(err instanceof ConfigUnavailableError)) throw err;
     log.warn({ err, taskId, kind }, 'runtime admission: capacity unreadable, parking');
     return {
       decision: 'park',
@@ -882,6 +898,7 @@ export async function runtimeAdmission(
       waiting: 0,
       unreadable: true,
       ...(listingFailed && { listingFailed: true }),
+      ...(sizingFailed && { sizingFailed: true }),
     };
   }
 }
@@ -900,7 +917,7 @@ async function decideRuntimeAdmission(
     await leaveParkQueue(taskId);
     return { ...idle, budgetMb: caps.runtimeBudgetMb, myWeightMb: 0 };
   }
-  const myWeightMb = await resolveRuntimeWeightMb(taskId, kind);
+  const myWeightMb = await resolveRuntimeWeightMb(taskId, kind, caps);
   const myVoteScore = await taskVoteScore(taskId);
   let occupancy = await runtimeOccupancy(caps);
   let busyMb = sumWeights(occupancy) + inFlight.weightMb;
@@ -981,11 +998,16 @@ async function pump(): Promise<void> {
             }
             occupancy = await runtimeOccupancy(caps);
           } catch (err) {
-            if (!(err instanceof ConfigUnavailableError || err instanceof RuntimeListingError))
+            if (!(
+              err instanceof ConfigUnavailableError ||
+              err instanceof RuntimeListingError ||
+              err instanceof RuntimeSizingError
+            ))
               throw err;
             for (const w of waiters) {
               w.lastRead = err;
               if (err instanceof RuntimeListingError) w.onWait?.(0, 0, 'docker_unavailable');
+              if (err instanceof RuntimeSizingError) w.onWait?.(0, 0, 'sizing_failed');
             }
             log.warn(
               { err, waiting: waiters.length },
@@ -1044,6 +1066,7 @@ async function awaitReadableGate<T>(
   read: () => Promise<T>,
   signal?: AbortSignal,
   tuning: RuntimeGateReadTuning = {},
+  onWait?: Waiter['onWait'],
 ): Promise<T> {
   const start = Date.now();
   let warned = false;
@@ -1057,6 +1080,7 @@ async function awaitReadableGate<T>(
     } catch (err) {
       if (
         !(err instanceof ConfigUnavailableError) &&
+        !(err instanceof RuntimeSizingError) &&
         (err as { code?: unknown } | null)?.code !== REDIS_UNAVAILABLE_CODE
       )
         throw err;
@@ -1064,6 +1088,7 @@ async function awaitReadableGate<T>(
       if (Date.now() >= start + (tuning.readWaitMs ?? ADMISSION_TIMEOUT_MS)) throw err;
       if (!warned) {
         warned = true;
+        if (err instanceof RuntimeSizingError) onWait?.(0, 0, 'sizing_failed');
         log.warn({ err, taskId }, 'runtime slot: gate unreadable; waiting');
       }
       await new Promise<void>((resolve) => {
@@ -1099,17 +1124,8 @@ export async function acquireRuntimeSlot(
   signal?: AbortSignal,
   tuning: RuntimeGateReadTuning = {},
 ): Promise<ReleaseFn> {
-  const enabled = await awaitReadableGate(
-    taskId,
-    async () => {
-      const enabled = await resourceLimitsEnabled({ strict: true });
-      if (enabled) await resolveRuntimeCaps();
-      return enabled;
-    },
-    signal,
-    tuning,
-  );
-  if (!enabled) return NOOP_RELEASE;
+  const caps = await awaitReadableGate(taskId, governor, signal, tuning, onWait);
+  if (!caps) return NOOP_RELEASE;
   // Already stopped before we even queued — don't take capacity at all.
   if (signal?.aborted) throw new RuntimeSlotAbortedError(taskId);
 
@@ -1140,7 +1156,7 @@ export async function acquireRuntimeSlot(
     };
   }
 
-  const weightMb = await resolveRuntimeWeightMb(taskId, kind);
+  const weightMb = await resolveRuntimeWeightMb(taskId, kind, caps);
   const voteScore = await taskVoteScore(taskId);
   return new Promise<ReleaseFn>((resolve, reject) => {
     const waitMs = tuning.readWaitMs ?? ADMISSION_TIMEOUT_MS;
