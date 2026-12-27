@@ -6,6 +6,8 @@ import { removeRunnerMaskFiles } from './runner-mounts.js';
 import { probeRunner } from './runner-probe.js';
 
 const exec = promisify(execFile);
+// Resolved per call: a module-level child would run at import, under every test's logger mock.
+const log = () => logger.child({ module: 'runtime-runner-removal' });
 
 /** A batch can miss a runner already removed by another sweep, or leave one behind.
  * Only release name-based state when no successor holds the name. */
@@ -14,8 +16,11 @@ export async function cleanupAbsentRunner(
   options?: { removeMasks: boolean },
 ): Promise<void> {
   const presence = await probeRunner(name).catch((err) => {
-    logger.warn({ err, name }, 'could not check removed runner name');
+    log().warn({ err, name }, 'could not check removed runner name');
   });
+  // Docker could not answer: keep the charge, but say why it stays.
+  if (presence?.state === 'unknown')
+    log().warn({ err: presence.error, name }, 'could not check removed runner name');
   if (presence?.state !== 'absent') return;
   await Promise.all([
     markBrowserDesktopDown(name),
