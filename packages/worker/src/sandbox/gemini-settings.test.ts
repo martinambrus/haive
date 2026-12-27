@@ -20,6 +20,7 @@ function prepare({
   mode = 0o644,
   system = {},
   user = {},
+  userStat,
   files = new Map<string, string>(),
   cli,
 }: {
@@ -29,6 +30,7 @@ function prepare({
   mode?: number;
   system?: unknown;
   user?: unknown;
+  userStat?: { isFile(): boolean; size: number };
   files?: Map<string, string>;
   cli?: string;
 } = {}) {
@@ -47,6 +49,7 @@ function prepare({
   const fs = {
     lstatSync: (file: string) => {
       if (!files.has(file)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      if (userStat && file === '/home/node/.gemini/settings.json') return userStat;
       return { isFile: () => true, uid, mode, size: files.get(file)!.length };
     },
     readFileSync: (file: string) => files.get(file),
@@ -150,6 +153,19 @@ it('T994.43 prepares the RTK hook in commented user settings without losing auth
   expect(result.user).toMatchObject(user);
   expect(result.user.hooks.BeforeTool[0].hooks[0].command).toBe('rtk hook gemini');
 });
+
+it.each([
+  { regular: true, size: GEMINI_SETTINGS_READ_LIMIT + 1, code: 66 },
+  { regular: false, size: 0, code: 67 },
+])(
+  'T994.55 refuses unsafe user settings with exit $code before parsing',
+  ({ regular, size, code }) => {
+    const userStat = { isFile: () => regular, size };
+    const files = new Map([['/home/node/.gemini/settings.json', '{']]);
+    expect(() => prepare({ rtk: true, userStat, files })).toThrow('helper exit ' + code);
+    expect(files.get('/home/node/.gemini/settings.json')).toBe('{');
+  },
+);
 
 it('T994.47 refuses malformed RTK input without changing the user settings', () => {
   const file = '/home/node/.gemini/settings.json';

@@ -235,24 +235,27 @@ it('switch off reproduces the original spawn byte for byte and avoids every look
   ]);
   expect(sent.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH).toBeUndefined();
 });
-it('T994.47 reports malformed user settings at RTK dispatch without exposing helper output', async () => {
-  const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
-  rtkEnabled = true;
-  const secret = randomBytes(16).toString('hex');
-  stubs.prepare.mockResolvedValue({ exitCode: 65, stdout: '', stderr: secret, timedOut: false });
-  const error = await spawn(undefined, spec(), 'invocation').catch((cause: unknown) => cause);
-  expect(String(error)).toMatch(
-    /Haive refused RTK preparation.*task's Gemini settings\.json.*malformed/i,
-  );
-  expect(String(error)).toMatch(/administrator.*repair.*task.*volume/i);
-  expect(String(error)).not.toMatch(/Docker|retry/i);
-  expect(warn).toHaveBeenCalledWith(
-    expect.objectContaining({ kind: 'malformed user settings' }),
-    expect.any(String),
-  );
-  expect(JSON.stringify([warn.mock.calls, error, String(error)]).includes(secret)).toBe(false);
-  expect(stubs.run).not.toHaveBeenCalled();
-});
+it.each([
+  { exitCode: 65, reason: 'malformed', kind: 'malformed user settings' },
+  { exitCode: 66, reason: 'too large', kind: 'oversized user settings' },
+  { exitCode: 67, reason: 'not a regular file', kind: 'non-regular user settings' },
+])(
+  'T994.47 T994.55 reports $kind at RTK dispatch without exposing helper output',
+  async ({ exitCode, reason, kind }) => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+    rtkEnabled = true;
+    const secret = randomBytes(16).toString('hex');
+    stubs.prepare.mockResolvedValue({ exitCode, stdout: '', stderr: secret, timedOut: false });
+    const error = await spawn(undefined, spec(), 'invocation').catch((cause: unknown) => cause);
+    expect(String(error)).toMatch(/Haive refused RTK preparation.*task's Gemini settings\.json/i);
+    expect(String(error)).toContain(reason);
+    expect(String(error)).toMatch(/administrator.*repair.*task.*volume/i);
+    expect(String(error)).not.toMatch(/Docker|retry/i);
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ kind }), expect.any(String));
+    expect(JSON.stringify([warn.mock.calls, error, String(error)]).includes(secret)).toBe(false);
+    expect(stubs.run).not.toHaveBeenCalled();
+  },
+);
 it.each(['docker unavailable', 'helper failure', 'invalid policy'])(
   'reports %s as a system policy preparation failure with invocation identity',
   async (failure) => {
