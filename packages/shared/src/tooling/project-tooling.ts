@@ -1097,7 +1097,7 @@ export function toolingReview(
       title: 'Review repository tooling',
       submitLabel: 'Approve',
       description:
-        'Approve only the Grok command hooks declared in this directory. Root and task worktrees share one approval for the same working directory. Approving replaces the previous choice and covers identical declarations in either tree.',
+        'Approval covers only the Grok command hooks declared in this directory. Root and task worktrees share one approval for the same working directory. Approving replaces the previous choice and covers identical declarations in either tree.',
       infoSections: [
         {
           title: 'Captured context',
@@ -1114,7 +1114,7 @@ export function toolingReview(
           body:
             toolingCode(preview.text) +
             (preview.withheld
-              ? '\nApprove is disabled until you reveal the withheld text for this preview. '
+              ? '\nA new approval, when one is offered, needs the hidden text revealed first. '
               : '\n') +
             'Commands appear in file, group and entry order. Redaction can miss secrets.',
           defaultOpen: true,
@@ -1194,7 +1194,7 @@ export function toolingReview(
         body:
           toolingCode(preview.text) +
           (withheld
-            ? '\nApprove is disabled until you reveal the withheld text for this preview. '
+            ? '\nA new approval, when one is offered, needs the hidden text revealed first. '
             : '\n') +
           'Redaction is incomplete by nature. Reveal hooks and permissions only if needed. The exact managed RTK entry is excluded; live RTK policy still applies.',
         defaultOpen: true,

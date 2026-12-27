@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormSchema } from '@haive/shared';
 import {
   toolingDisplayJson,
+  toolingInlineCode,
   decisionFamilySchema,
   type DecisionFamily as Family,
 } from '@haive/shared/tooling-context';
@@ -10,6 +11,7 @@ import { api } from '@/lib/api-client';
 import { Button, Card, FormError, Label } from '@/components/ui';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
 import { FormRenderer } from '@/components/form-renderer';
+import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { MarkdownView } from '@/components/markdown/markdown-view';
 
 type Preview = {
@@ -67,10 +69,18 @@ function notice(p: Preview, scope = 'root') {
     }
   }
   return p.state === 'applied'
-    ? `The current root ${name} tooling configuration is approved. Every managed process checks its bytes again.`
+    ? `The current ${scope} ${name} tooling configuration is approved. Every managed process checks its bytes again.`
     : p.state === 'unavailable'
       ? 'The current root configuration cannot be reviewed completely. Managed calls remain protected.'
       : `Repository ${name} tooling is inactive for the current root configuration. Review it to enable the supported subset.`;
+}
+function rootNotice(p: Preview) {
+  if (p.family === 'grok' && p.state === 'missing') {
+    if (p.previewToken)
+      return 'This repository has Grok command hooks to review. None are approved for the repository root.';
+    if (p.reason) return p.reason;
+  }
+  return notice(p);
 }
 export function RepositoryToolingConsent({ repositoryId }: { repositoryId: string }) {
   // Null until the URL is read: the server renders without it, and a request made before would
@@ -81,6 +91,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
   }, [repositoryId]);
   const [root, setRoot] = useState<Preview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [context, setContext] = useState('root');
   const request = useRef<object | null>(null);
@@ -110,6 +121,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     setRoot(null);
     setReview(null);
     setError(null);
+    setSuccess(null);
     request.current = null;
     // A task context link names one family's event; the server refuses it for the others.
     const link = new URLSearchParams(window.location.search);
@@ -131,6 +143,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
   async function open(locator = context) {
     const id = {};
     request.current = id;
+    setSuccess(null);
     setReview({ request: id, locator });
     try {
       const preview = await api.get<Preview>(
@@ -147,6 +160,18 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     }
   }
   async function decide(action: 'approve' | 'revoke', p: Preview, r: Review | null) {
+    const name = familyNames[p.family];
+    const location = p.cwdRel === '.' ? 'the repository root' : toolingDisplayJson(p.cwdRel);
+    // The notice is Markdown: a directory such as __pkg__ must not turn into bold text.
+    const shownLocation = p.cwdRel === '.' ? location : toolingInlineCode(location);
+    if (
+      action === 'revoke' &&
+      !window.confirm(
+        `Revoke ${name} tooling approval for ${location}? This affects future runs only.`,
+      )
+    )
+      return;
+    setSuccess(null);
     if (r) setReview({ ...r, busy: true, error: undefined });
     try {
       await api.post(
@@ -168,6 +193,11 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
       );
       if (activeRepository.current !== `${base}:${family}`) return;
       if (r && request.current === r.request) close();
+      setSuccess(
+        action === 'approve'
+          ? `${name} tooling approved for ${shownLocation}.`
+          : `${name} tooling approval for ${shownLocation} revoked.`,
+      );
       await refresh();
     } catch (e) {
       if (activeRepository.current !== `${base}:${family}`) return;
@@ -199,6 +229,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         });
     }
   }
+  const approved = review?.preview?.state === 'applied';
   return (
     <Card className="border-amber-500/40 bg-amber-950/20">
       <h2 className="text-lg font-semibold text-amber-200">Repository tooling consent</h2>
@@ -217,7 +248,12 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           ))}
         </select>
       </div>
-      <MarkdownView body={root ? notice(root) : 'Checking the current root configuration…'} />
+      <MarkdownView body={root ? rootNotice(root) : 'Checking the current root configuration…'} />
+      {success && (
+        <div role="status" className="text-sm text-emerald-300">
+          <InlineMarkdown body={success} />
+        </div>
+      )}
       <FormError message={error} />
       <div className="mt-3 flex flex-wrap gap-2">
         <Button disabled={!root} onClick={() => void open('root')}>
@@ -240,35 +276,40 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           if (!value) close();
         }}
       >
-        <DialogContent className="max-w-3xl">
+        <DialogContent className="max-w-3xl [&_form_.haive-md]:max-h-none">
           <DialogHeader>
             <DialogTitle>Review repository tooling</DialogTitle>
           </DialogHeader>
           <Button onClick={close}>Close review</Button>
           <FormError message={review?.error ?? null} />
-          {review?.preview?.family === 'grok' && (
+          {review?.preview && !review.stale && (review.preview.family === 'grok' || approved) && (
             <MarkdownView
               body={notice(review.preview, review.locator === 'root' ? 'root' : 'task')}
             />
           )}
           {review?.preview?.form && (
             <FormRenderer
-              schema={review.preview.form}
+              hideTitle
+              schema={approved ? { ...review.preview.form, fields: [] } : review.preview.form}
               submitting={review.busy}
               submitDisabled={
                 review.stale ||
                 !review.preview.previewToken ||
                 (review.preview.withheld && !review.revealToken)
               }
-              onSubmit={(values) => {
-                if (
-                  values.acknowledge === true &&
-                  review.preview?.previewToken &&
-                  !review.stale &&
-                  (!review.preview.withheld || review.revealToken)
-                )
-                  return decide('approve', review.preview, review);
-              }}
+              onSubmit={
+                approved
+                  ? undefined
+                  : (values) => {
+                      if (
+                        values.acknowledge === true &&
+                        review.preview?.previewToken &&
+                        !review.stale &&
+                        (!review.preview.withheld || review.revealToken)
+                      )
+                        return decide('approve', review.preview, review);
+                    }
+              }
             />
           )}
           {review?.preview && (
@@ -294,7 +335,9 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
                   <Button onClick={() => void open(review.locator ?? 'root')}>Review again</Button>
                 )}
               </div>
-              {review.reveal && <MarkdownView body={review.reveal} />}
+              {review.reveal && (
+                <MarkdownView body={review.reveal} className="max-h-none overflow-visible" />
+              )}
             </>
           )}
           {review && !review.preview && !review.error && (

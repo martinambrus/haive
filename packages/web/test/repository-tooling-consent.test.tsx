@@ -1,32 +1,18 @@
 // @vitest-environment jsdom
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { RepositoryToolingConsent } from '../src/components/repository-tooling-consent';
 const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('@/lib/api-client', () => ({ api: h }));
-vi.mock('@/components/markdown/markdown-view', () => ({
-  MarkdownView: ({ body }: any) => <div data-md>{body}</div>,
-}));
-vi.mock('@/components/form-renderer', () => ({
-  FormRenderer: ({ onSubmit, submitDisabled, schema }: any) => (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        onSubmit({ acknowledge: true });
-      }}
-    >
-      <span>{schema.title}</span>
-      <button disabled={submitDisabled}>Approve</button>
-    </form>
-  ),
-}));
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
   window.history.replaceState(null, '', '/');
 });
 const reply = {
+  family: 'claude',
   state: 'missing',
   generation: null,
   hasGrant: false,
@@ -34,8 +20,18 @@ const reply = {
   loaderContract: 'test',
   previewToken: randomUUID(),
   form: {
-    title: 'Review configuration',
-    fields: [{ id: 'acknowledge', type: 'checkbox', default: false }],
+    title: 'Review repository tooling',
+    description: 'Review configuration',
+    submitLabel: 'Approve',
+    fields: [
+      {
+        id: 'acknowledge',
+        type: 'checkbox',
+        label: 'I understand.',
+        required: true,
+        default: false,
+      },
+    ],
   },
 };
 async function openReview() {
@@ -48,13 +44,17 @@ it('loads current root status, reviews with FormRenderer and keeps the decision 
   h.post.mockResolvedValue({});
   render(<RepositoryToolingConsent repositoryId="repo" />);
   await openReview();
-  fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+  fireEvent.click(await screen.findByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
   await waitFor(() =>
     expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
       action: 'approve',
       previewToken: reply.previewToken,
       acknowledge: true,
     }),
+  );
+  expect((await screen.findByRole('status')).textContent).toContain(
+    'Claude tooling approved for the repository root',
   );
 });
 it('a slow closed review cannot populate a reopened context and reveal is cleared on close', async () => {
@@ -72,7 +72,7 @@ it('a slow closed review cannot populate a reopened context and reveal is cleare
   fireEvent.click(screen.getByRole('button', { name: 'Close review' }));
   fireEvent.click(screen.getByRole('button', { name: 'Review' }));
   await screen.findByText('Review configuration');
-  release({ ...reply, form: { ...reply.form, title: 'Stale review' } });
+  release({ ...reply, form: { ...reply.form, description: 'Stale review' } });
   await waitFor(() => expect(screen.queryByText('Stale review')).toBeNull());
 });
 it('a stale-token rejection disables approval until a new review', async () => {
@@ -80,8 +80,10 @@ it('a stale-token rejection disables approval until a new review', async () => {
   h.post.mockRejectedValue(new Error('Configuration changed; review again.'));
   render(<RepositoryToolingConsent repositoryId="repo" />);
   await openReview();
-  fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+  fireEvent.click(await screen.findByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
   await screen.findByText('Configuration changed; review again.');
+  expect(screen.queryByRole('status')).toBeNull();
   expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(
     true,
   );
@@ -97,7 +99,8 @@ it('a decision finishing after navigation cannot replace the new repository noti
   );
   const ui = render(<RepositoryToolingConsent repositoryId="old" />);
   await openReview();
-  fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+  fireEvent.click(await screen.findByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
   ui.rerender(<RepositoryToolingConsent repositoryId="new" />);
   await waitFor(() =>
     expect(h.get).toHaveBeenCalledWith(
@@ -109,6 +112,7 @@ it('a decision finishing after navigation cannot replace the new repository noti
     finish({});
   });
   expect(h.get.mock.calls.length).toBe(before);
+  expect(screen.queryByRole('status')).toBeNull();
 });
 
 it('explicit hooks and permissions reveal is ephemeral and disappears when the review closes', async () => {
@@ -118,7 +122,11 @@ it('explicit hooks and permissions reveal is ephemeral and disappears when the r
   await screen.findByText('Review configuration');
   h.get.mockResolvedValueOnce({ markdown: 'Ephemeral hooks and permissions: Bash(*)' });
   fireEvent.click(screen.getByRole('button', { name: 'Reveal hooks and permissions' }));
-  await screen.findByText('Ephemeral hooks and permissions: Bash(*)');
+  const revealed = await screen.findByText('Ephemeral hooks and permissions: Bash(*)');
+  const body = revealed.closest('.haive-md')!;
+  expect(body.classList.contains('max-h-none')).toBe(true);
+  expect(body.classList.contains('overflow-visible')).toBe(true);
+  expect(body.closest('.overflow-y-auto')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Close review' }));
   fireEvent.click(screen.getByRole('button', { name: 'Review' }));
   await screen.findByText('Review configuration');
@@ -142,6 +150,7 @@ it('requires a completed reveal for this preview before enabling approval of wit
   expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(
     false,
   );
+  fireEvent.click(screen.getByRole('checkbox'));
   fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
   await waitFor(() =>
     expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
@@ -170,13 +179,23 @@ it('offers Gemini review and revokes a Gemini approval with its own family', asy
       '/repositories/repo/tooling-consent?family=gemini&context=root',
     ),
   );
-  fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+  const revoke = await screen.findByRole('button', { name: 'Revoke' });
+  fireEvent.click(revoke);
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/Gemini.*root/));
+  expect(h.post).not.toHaveBeenCalled();
+  fireEvent.click(revoke);
   await waitFor(() =>
     expect(h.post).toHaveBeenCalledWith(
       '/repositories/repo/tooling-consent',
       expect.objectContaining({ action: 'revoke', family: 'gemini' }),
     ),
   );
+  expect((await screen.findByRole('status')).textContent).toContain(
+    'Gemini tooling approval for the repository root revoked',
+  );
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'claude' } });
+  expect(screen.queryByRole('status')).toBeNull();
 });
 
 it('a late Claude preview cannot fill a Gemini review after changing families', async () => {
@@ -191,7 +210,7 @@ it('a late Claude preview cannot fill a Gemini review after changing families', 
     .mockImplementation(async (url: string) => ({
       ...reply,
       family: url.includes('family=gemini') ? 'gemini' : 'claude',
-      form: { ...reply.form, title: 'Gemini review' },
+      form: { ...reply.form, description: 'Gemini review' },
     }));
   render(<RepositoryToolingConsent repositoryId="repo" />);
   await openReview();
@@ -202,7 +221,7 @@ it('a late Claude preview cannot fill a Gemini review after changing families', 
   await openReview();
   await screen.findByText('Gemini review');
   await act(async () => {
-    release({ ...reply, form: { ...reply.form, title: 'Stale Claude review' } });
+    release({ ...reply, form: { ...reply.form, description: 'Stale Claude review' } });
   });
   expect(screen.queryByText('Stale Claude review')).toBeNull();
 });
@@ -269,6 +288,7 @@ it('keeps Grok root status separate from a linked task and requires its own hook
             ...grok,
             withheld: true,
             state: 'changed',
+            hasGrant: true,
             previewToken: 'task-token',
             reason: 'The command files changed.',
           }
@@ -291,6 +311,7 @@ it('keeps Grok root status separate from a linked task and requires its own hook
   expect(approve.disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'Reveal hooks' }));
   await screen.findByText('ephemeral command');
+  fireEvent.click(screen.getByRole('checkbox'));
   fireEvent.click(approve);
   await waitFor(() =>
     expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
@@ -340,7 +361,11 @@ it('discards a late Grok reveal after switching families and revokes an unavaila
     otherGrantCwds: ['pkg', 'tools'],
   });
   fireEvent.change(select, { target: { value: 'grok' } });
-  fireEvent.click(await screen.findByRole('button', { name: 'Revoke root approval' }));
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+  const revoke = await screen.findByRole('button', { name: 'Revoke root approval' });
+  fireEvent.click(revoke);
+  expect(h.post).not.toHaveBeenCalled();
+  fireEvent.click(revoke);
   expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
     action: 'revoke',
     family: 'grok',
@@ -354,6 +379,10 @@ it('discards a late Grok reveal after switching families and revokes an unavaila
   expect(screen.getByRole('button', { name: /Revoke.*tools/ }).parentElement).toBe(row);
   expect(row.classList.contains('flex')).toBe(true);
   expect(row.classList.contains('gap-2')).toBe(true);
+  confirm.mockReturnValueOnce(false);
+  fireEvent.click(nested);
+  expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('"pkg"'));
+  expect(h.post).toHaveBeenCalledTimes(1);
   fireEvent.click(nested);
   expect(h.post).toHaveBeenLastCalledWith('/repositories/repo/tooling-consent', {
     action: 'revoke',
@@ -362,4 +391,90 @@ it('discards a late Grok reveal after switching families and revokes an unavaila
     cwdRel: 'pkg',
     expectedGeneration: grok.generation,
   });
+});
+
+it.each(['claude', 'gemini', 'grok'])(
+  'keeps an approved %s review readable without asking again',
+  async (family) => {
+    window.history.replaceState(null, '', '/?toolingFamily=' + family);
+    h.get.mockResolvedValue({ ...reply, family, hasGrant: true, state: 'applied' });
+    render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    await screen.findByText('Review configuration');
+    const dialog = within(document.querySelector<HTMLElement>('[data-haive-dialog]')!);
+    expect(dialog.getByText(/approved/i)).toBeTruthy();
+    expect(dialog.queryByRole('checkbox')).toBeNull();
+    expect(dialog.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(dialog.getByRole('button', { name: 'Revoke' })).toBeTruthy();
+    expect(dialog.getByRole('button', { name: /Reveal hooks/ })).toBeTruthy();
+  },
+);
+
+it('drops the approved notice once a failed reveal marks the review stale', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  const grok = { ...reply, family: 'grok', hasGrant: true, state: 'applied' };
+  h.get.mockImplementation(async (url: string) => {
+    if (url.includes('/hooks?')) throw new Error('Configuration changed; review again.');
+    return grok;
+  });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  const dialog = within(document.querySelector<HTMLElement>('[data-haive-dialog]')!);
+  await dialog.findByText(/Grok hook declarations are approved/);
+  fireEvent.click(await dialog.findByRole('button', { name: /Reveal hooks/ }));
+  await dialog.findByText('Configuration changed; review again.');
+  expect(dialog.queryByText(/Grok hook declarations are approved/)).toBeNull();
+});
+
+it('names a revoked directory as literal text in the success notice', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  h.get.mockResolvedValue({
+    ...reply,
+    family: 'grok',
+    loaderContract: 'grok-hooks-v1',
+    hasGrant: true,
+    generation: randomUUID(),
+    state: 'unavailable',
+    previewToken: null,
+    form: undefined,
+    otherGrantCwds: ['__pkg__'],
+  });
+  h.post.mockResolvedValue({});
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  fireEvent.click(await screen.findByRole('button', { name: /Revoke.*__pkg__/ }));
+  const status = await screen.findByRole('status');
+  expect(status.querySelector('code')?.textContent).toBe('"__pkg__"');
+  expect(status.querySelector('strong')).toBeNull();
+});
+
+it('flags reviewable Grok hooks on the card before opening the dialog', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  h.get.mockResolvedValue({ ...reply, family: 'grok', withheld: true });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await screen.findByText(/Grok command hooks to review/);
+  expect(h.get).toHaveBeenCalledTimes(1);
+});
+
+it('does not advertise a review when Grok found no hooks', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  h.get.mockResolvedValue({
+    ...reply,
+    family: 'grok',
+    form: undefined,
+    previewToken: null,
+    reason: 'No Grok command hooks were found in this directory.',
+  });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await screen.findByText(/No Grok command hooks were found/);
+  expect(screen.queryByText(/Grok command hooks to review/)).toBeNull();
+});
+
+it.each(['claude', 'gemini', 'grok'])('shows one review title for %s', async (family) => {
+  window.history.replaceState(null, '', '/?toolingFamily=' + family);
+  h.get.mockResolvedValue({ ...reply, family });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  await screen.findByRole('checkbox');
+  expect(screen.getAllByRole('heading', { name: 'Review repository tooling' })).toHaveLength(1);
 });

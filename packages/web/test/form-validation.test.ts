@@ -17,11 +17,11 @@ describe('validateRequired', () => {
     expect(validateRequired(s, { a: '' })).toBeNull();
   });
 
-  it('enforces required checkbox must be true', () => {
-    const s = schema({ type: 'checkbox', id: 'ack', label: 'Confirm', required: true });
-    expect(validateRequired(s, { ack: false })).toBe('Confirm is required');
+  it.each(['Confirm', 'I understand the risks.'])('requires the checkbox labelled %s', (label) => {
+    const s = schema({ type: 'checkbox', id: 'ack', label, required: true });
+    expect(validateRequired(s, { ack: false })).toBe('Tick the box to continue');
     expect(validateRequired(s, { ack: true })).toBeNull();
-    expect(validateRequired(s, {})).toBe('Confirm is required');
+    expect(validateRequired(s, {})).toBe('Tick the box to continue');
   });
 
   it('enforces required multi-select must be non-empty array', () => {
@@ -105,7 +105,7 @@ describe('validateRequired', () => {
       { type: 'checkbox', id: 'b', label: 'B', required: true },
     );
     expect(validateRequired(s, { a: '', b: false })).toBe('A is required');
-    expect(validateRequired(s, { a: 'x', b: false })).toBe('B is required');
+    expect(validateRequired(s, { a: 'x', b: false })).toBe('Tick the box to continue');
   });
 });
 
