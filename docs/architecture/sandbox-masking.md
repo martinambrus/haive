@@ -314,6 +314,10 @@ limits as Gemini apply. Interactive terminals and the IDE keep their own mounts.
 the masks for new task launches after the config cache refreshes. Benchmark-managed
 repository launches always apply the masks.
 
+Step 01b installs the repository's local PHP LSP plugin for Grok only when the entire
+directory matches Haive's template. If it differs, the step warns and continues with
+the selected remote plugins.
+
 ## Git-data and host Git
 
 Git-data masking (always on): every agent prompt states that git is unavailable inside the sandbox and that the host stages and commits (`10-gate-3-commit`, `completeMergeHostSide`). That invariant is enforced, not incidental, and `repoGitDataBoundary` (`packages/worker/src/queues/cli-exec/gitfile-mask.ts`) is the one place that decides the shape it takes. It rides the same `SandboxExtraFile` mechanism as secret masking but is an integrity control, so `SECRET_MASK_ENABLED` never disables it and it has no switch of its own.
