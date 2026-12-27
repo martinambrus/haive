@@ -596,7 +596,7 @@ describe('runtime admission over an unreadable config store', () => {
       failSizing();
       await expect.soft(runtimeOccupancyMb()).rejects.toThrow(/runtime.*budget/i);
       await expect.soft(resolveAgentConcurrency(6)).resolves.toBe(1);
-      await expect(tryReserveReplay('task', 'name')).rejects.toBeInstanceOf(
+      await expect(tryReserveReplay('task', 'name', 'app')).rejects.toBeInstanceOf(
         ReplayCapacityReadError,
       );
     });
