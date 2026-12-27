@@ -29,8 +29,8 @@ import type { Database } from '@haive/database';
  * created with a README — the ordinary way to create one — because a blank Haive
  * repo and a GitHub-initialised one share NO commit at all.
  *
- * Everything here is pure git: no task, no step row, no database except the one
- * credential lookup. That is deliberate — the mirror queue (a plain BullMQ job) and
+ * Everything here is pure git: no task, no step row, no database except for
+ * credential lookups. That is deliberate — the mirror queue (a plain BullMQ job) and
  * the conflict-resolution step both drive it, and only one of them has a task.
  */
 
@@ -90,17 +90,25 @@ export async function removePlanMergeWorktree(repoPath: string): Promise<void> {
 
 export type OriginBranch = 'present' | 'absent';
 
-/** Authenticated fetch, with an exact remote read after failure to distinguish an
- * empty origin from a failed transport. A verified absence belongs to this attempt,
- * not to the potentially stale origin/<branch> ref, which is left untouched. */
-export async function fetchOrigin(args: {
-  repoPath: string;
-  branch: string;
+export const MAX_PLAN_DEEPENS = 2;
+
+interface OriginAccess {
   db: Database;
   userId: string;
   credentialId?: string | null;
   remoteUrl?: string | null;
-}): Promise<OriginBranch> {
+}
+
+/** The initial authenticated fetch uses an exact remote read after failure to
+ * distinguish an empty origin from a failed transport. A verified absence belongs to this attempt,
+ * not to the potentially stale origin/<branch> ref, which is left untouched. */
+export async function fetchOrigin(
+  args: OriginAccess & {
+    repoPath: string;
+    branch: string;
+    deepen?: boolean;
+  },
+): Promise<OriginBranch> {
   const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' };
   const argv: string[] = [];
   let secret: string | null = null;
@@ -117,11 +125,18 @@ export async function fetchOrigin(args: {
   }
   const res = await originGitRun(
     args.repoPath,
-    [...argv, 'fetch', ...originTrackingArgs(args.branch)],
+    [...argv, 'fetch', ...(args.deepen ? ['--deepen=50'] : []), ...originTrackingArgs(args.branch)],
     { db: args.db, userId: args.userId },
     env,
   );
   if (res.code === 0) return 'present';
+  // Deepening only starts with a known tracking ref. If the branch disappeared
+  // meanwhile, that ref can no longer tell us what to merge.
+  if (args.deepen) {
+    throw new Error(
+      `Could not deepen the shallow history (git fetch exit ${res.code}). Nothing was merged.`,
+    );
+  }
   // ls-remote --exit-code exits 2 only when the remote answered with no matching
   // refs. Empty stdout with exit 0, malformed output, authentication/transport
   // errors and a run that gave no answer are all still failures, never absence.
@@ -148,6 +163,7 @@ export async function divergence(
   repoPath: string,
   branch: string,
   originBranch: OriginBranch = 'present',
+  access?: OriginAccess & { maxDeepens?: number },
 ): Promise<{ ahead: number; behind: number; unrelated: boolean }> {
   const failed = (cmd: string, res: { stdout: string; stderr: string }): Error =>
     new Error(`git ${cmd} failed in ${repoPath}: ${res.stderr.trim() || res.stdout.trim()}`);
@@ -166,9 +182,29 @@ export async function divergence(
   ]);
   if (ref.code === 1) return { ahead: await count('HEAD'), behind: 0, unrelated: true };
   if (ref.code !== 0) throw failed('rev-parse', ref);
-  const base = await gitRun(repoPath, ['merge-base', 'HEAD', `origin/${branch}`]);
-  if (base.code !== 0 && base.code !== 1) throw failed('merge-base', base);
-  const unrelated = base.code === 1;
+  // Exit 1 only rules out a common ancestor in the history Git can see.
+  // Recheck both the ancestry and the boundary after each fetch.
+  let unrelated = false;
+  for (let round = 0; ; round++) {
+    const base = await gitRun(repoPath, ['merge-base', 'HEAD', `origin/${branch}`]);
+    if (base.code === 0) break;
+    if (base.code !== 1) throw failed('merge-base', base);
+    const shallow = await gitRun(repoPath, ['rev-parse', '--is-shallow-repository']);
+    const state = shallow.stdout.trim();
+    if (shallow.code !== 0 || (state !== 'true' && state !== 'false')) {
+      throw new Error(`git rev-parse --is-shallow-repository failed (exit ${shallow.code}).`);
+    }
+    if (state === 'false') {
+      unrelated = true;
+      break;
+    }
+    if (!access || round >= (access.maxDeepens ?? MAX_PLAN_DEEPENS)) {
+      throw new Error(
+        'The history is too shallow to find the common ancestor. Nothing was merged.',
+      );
+    }
+    await fetchOrigin({ ...access, repoPath, branch, deepen: true });
+  }
   // With no common ancestor the two-dot ranges are meaningless (git errors), so the
   // whole of each side counts as unmerged. `behind > 0` is what callers branch on.
   if (unrelated) {
@@ -236,8 +272,8 @@ export interface PlanMergeAttempt {
  * Merge `origin/<branch>` into the scratch worktree and report what is left.
  *
  * `--allow-unrelated-histories` only when there genuinely is no common ancestor,
- * decided by `merge-base`'s exit code rather than passed always: the flag exists to
- * stop an accidental merge of two unrelated projects, and a blanket pass would
+ * as determined by `merge-base` with complete history. The flag exists to stop
+ * an accidental merge of two unrelated projects, and a blanket pass would
  * disable that guard for every ordinary merge too.
  */
 export async function mergeOriginInto(

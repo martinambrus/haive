@@ -433,20 +433,21 @@ async function fastForwardInMove(
   if (!target) return `Not refreshed: could not read the fetched commit (empty answer).`;
 
   let base = await gitRun(dest, ['merge-base', 'HEAD', target]);
-  if (base.code === 1) {
+  // The one deepen can still leave the fork beyond the boundary. Only a
+  // complete checkout can establish that the histories have no common ancestor.
+  for (let round = 0; base.code === 1; round++) {
     const shallow = await gitRun(dest, ['rev-parse', '--is-shallow-repository']);
     if (shallow.code !== 0 || !['true', 'false'].includes(shallow.stdout.trim())) {
       return `Not refreshed: could not read whether the checkout is shallow (${firstLine(shallow.stderr || shallow.stdout)}).`;
     }
-    if (shallow.stdout.trim() === 'true') {
-      const deepenError = await source.fetch(branch, ['--deepen=50']);
-      if (deepenError)
-        return `Not refreshed: could not deepen ${branch} from ${source.label} (${deepenError}).`;
-      base = await gitRun(dest, ['merge-base', 'HEAD', target]);
+    if (shallow.stdout.trim() === 'false') {
+      return `Not refreshed: this checkout and ${source.label} have no history in common.`;
     }
-  }
-  if (base.code === 1) {
-    return `Not refreshed: this checkout and ${source.label} have no history in common.`;
+    if (round > 0) return 'Not refreshed: the history is too shallow to find the common ancestor.';
+    const deepenError = await source.fetch(branch, ['--deepen=50']);
+    if (deepenError)
+      return `Not refreshed: could not deepen ${branch} from ${source.label} (${deepenError}).`;
+    base = await gitRun(dest, ['merge-base', 'HEAD', target]);
   }
   if (base.code !== 0)
     return `Not refreshed: could not read the merge base (${firstLine(base.stderr || base.stdout)}).`;
