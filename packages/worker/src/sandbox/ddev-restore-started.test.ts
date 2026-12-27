@@ -22,6 +22,8 @@ type Restore = {
 const h = vi.hoisted(() => ({
   absent: false,
   files: [] as string[],
+  snapshotSize: 100,
+  snapshotBusy: false,
   kept: undefined as Restore | undefined,
   atSnapshot: vi.fn(),
   eventId: 'event',
@@ -41,7 +43,7 @@ vi.mock('@haive/shared/fs-safe', async (original) => ({
   readdirNoFollow: async () => h.files.map((name) => ({ name })),
   lstatNoFollow: async (_anchor: string, rel: string) => ({
     kind: 'file',
-    stats: { size: 100, mtimeMs: rel.includes('-live-') ? 1 : 100 },
+    stats: { size: h.snapshotSize, mtimeMs: rel.includes('-live-') ? 1 : 100 },
   }),
 }));
 vi.mock('dockerode', () => ({
@@ -119,6 +121,8 @@ beforeEach(() => {
   h.kept = undefined;
   h.absent = false;
   h.files = [];
+  h.snapshotSize = 100;
+  h.snapshotBusy = false;
   h.last = { ...started };
   h.atDispatch = undefined;
   h.stopped = h.locked = h.failed = false;
@@ -145,6 +149,10 @@ beforeEach(() => {
         const source = Buffer.from(program[1]!, 'base64').toString();
         const key = source.match(/const taskId = "([^"]+)"/)?.[1];
         h.atSnapshot(args, key, h.last);
+        if (h.snapshotBusy) {
+          child.emit('close', 75);
+          return;
+        }
         const next = 'haive-access-' + key + '-0';
         if (!h.failed) h.files.push(next + '-mysql_8.gz');
         child.stdout.emit(
@@ -705,6 +713,25 @@ it.each([
   expect(h.eventId).toBe('event');
   expect(h.atSnapshot).toHaveBeenCalledTimes(fault === 'snapshot' ? 1 : 0);
   expect(h.atDispatch).toBeUndefined();
+});
+
+it('refuses a zero-byte Keep snapshot on the host after the command succeeds', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.snapshotSize = 0;
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'snapshot_failed' });
+  expect(h.atSnapshot).toHaveBeenCalledOnce();
+  expect(h.eventId).toBe('event');
+});
+
+it('reports busy when the Keep snapshot command itself exits 75', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.snapshotBusy = true;
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'busy', retryable: true });
+  expect(h.atSnapshot).toHaveBeenCalledOnce();
+  expect(h.eventId).toBe('event');
+  expect(h.files).toEqual([]);
 });
 
 it('refuses Keep while a command is executing', async () => {
