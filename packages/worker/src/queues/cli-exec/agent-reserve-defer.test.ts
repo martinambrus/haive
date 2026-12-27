@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import { DelayedError } from 'bullmq';
 import type { Database } from '@haive/database';
 import { CLI_EXEC_JOB_NAMES, ConfigUnavailableError, configService } from '@haive/shared';
@@ -30,7 +32,8 @@ const { log } = await import('./_shared.js');
 /** Every select ends in the one row the reserve reads, and the status update takes anything. */
 const rows = (value: unknown[]) =>
   Object.assign(Promise.resolve(value), { limit: async () => value });
-const setStatus = vi.fn(() => ({ where: async () => undefined }));
+const whereStatus = vi.fn(async (_where: SQL) => undefined);
+const setStatus = vi.fn((_values: { statusMessage: string }) => ({ where: whereStatus }));
 const db = {
   select: () => ({ from: () => ({ where: () => rows([{ max: 0, voteScore: 0 }]) }) }),
   update: () => ({ set: setStatus }),
@@ -46,6 +49,7 @@ const loading = (): Error =>
 
 describe('a defer the store refuses at the reserve gate', () => {
   const moveToDelayed = vi.fn();
+  let now = Date.now();
 
   /** Starts the gate under fake timers and settles it after `ms`, as its outcome rather than a throw. */
   async function runFor(ms: number): Promise<unknown> {
@@ -59,7 +63,9 @@ describe('a defer the store refuses at the reserve gate', () => {
   }
 
   beforeEach(() => {
-    vi.useFakeTimers();
+    // Keep the reserve context from a previous test outside its two-second TTL.
+    now += 1_000_000;
+    vi.useFakeTimers({ now });
     vi.spyOn(log, 'warn').mockImplementation(() => undefined);
     vi.spyOn(log, 'info').mockImplementation(() => undefined);
     moveToDelayed.mockReset();
@@ -97,6 +103,7 @@ describe('a defer the store refuses at the reserve gate', () => {
       vi.spyOn(configService, 'getNumber').mockResolvedValue(1);
       vi.mocked(runnerHoldingTaskIds).mockRejectedValue(new RuntimeListingError('docker ps'));
       setStatus.mockClear();
+      whereStatus.mockClear();
       let first: string | null = null;
       vi.spyOn(redisStore, 'get').mockImplementation(async () => first);
       vi.spyOn(redisStore, 'set').mockImplementation(async (_key, value) => {
@@ -118,9 +125,28 @@ describe('a defer the store refuses at the reserve gate', () => {
       expect(await runFor(0)).toBe('ran');
       expect(moveToDelayed).toHaveBeenCalledTimes(2);
       expect(clear).toHaveBeenCalledWith('haive:agent-reserve-hold:inv');
-      expect(setStatus).toHaveBeenCalledExactlyOnceWith({
-        statusMessage: expect.stringContaining('Docker'),
-      });
+      expect(setStatus).toHaveBeenCalledTimes(2);
+      for (const [where] of whereStatus.mock.calls) {
+        const { sql, params } = new PgDialect().sqlToQuery(where);
+        expect(sql).toMatch(/"status_message" is distinct from \$\d+/i);
+        expect(params).toContainEqual(expect.stringContaining('Docker'));
+      }
+    });
+
+    it('follows Docker, holder priority and Docker again without restarting the hold', async () => {
+      expect(await runFor(0)).toBeInstanceOf(DelayedError);
+      await vi.advanceTimersByTimeAsync(20_000);
+      vi.mocked(runnerHoldingTaskIds).mockResolvedValueOnce(new Set(['holder']));
+      expect(await runFor(0)).toBeInstanceOf(DelayedError);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await runFor(0)).toBeInstanceOf(DelayedError);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await runFor(0)).toBe('ran');
+      expect(setStatus.mock.calls.map(([values]) => values.statusMessage)).toEqual([
+        expect.stringContaining('Docker'),
+        expect.stringContaining('priority'),
+        expect.stringContaining('Docker'),
+      ]);
     });
 
     it('keeps the hold marker past a configured hold of an hour or more', async () => {

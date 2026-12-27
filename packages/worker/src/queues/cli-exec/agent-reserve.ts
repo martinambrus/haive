@@ -238,8 +238,8 @@ async function reserveContext(
   return cachedContext;
 }
 
-/** Tell the user WHY this run is waiting, on the first defer only — the text does not change
- *  between slices and rewriting it every 10s is pure churn.
+/** Tell the user WHY this run is waiting, refresh the reason on each defer without
+ *  rewriting the row while the same message still applies.
  *
  *  Guarded on `started_at IS NULL`, like the queued-status mark in task-queue.ts: this races the
  *  run itself, and an invocation that has already started must never advertise itself as waiting
@@ -257,6 +257,7 @@ export async function markWaiting(
       and(
         eq(schema.cliInvocations.id, invocationId),
         isNull(schema.cliInvocations.startedAt),
+        sql`${schema.cliInvocations.statusMessage} IS DISTINCT FROM ${statusMessage}`,
         isNull(schema.cliInvocations.endedAt),
         isNull(schema.cliInvocations.supersededAt),
       ),
@@ -467,27 +468,25 @@ async function deferForReserve(
     log.warn({ err, invocationId: payload.invocationId }, 'agent reserve hold mark failed');
   }
   try {
-    if (first) {
-      const count = reason === 'docker' ? undefined : reason.holders;
-      const message =
-        count === undefined
-          ? 'Waiting — Docker could not list running environments. Your run retries automatically.'
-          : `Waiting — ${count} task${count === 1 ? '' : 's'} with a live environment ` +
-            `${count === 1 ? 'has' : 'have'} priority for the CLI slots. ` +
-            `Your run starts automatically.`;
-      await markWaiting(db, payload.invocationId, message).catch((err: unknown) => {
-        log.warn({ err, invocationId: payload.invocationId }, 'agent reserve status mark failed');
-      });
-      if (reason !== 'docker')
-        log.info(
-          {
-            taskId: payload.taskId,
-            invocationId: payload.invocationId,
-            ...reason,
-          },
-          'agent reserve: yielding slot to a task holding a runtime runner',
-        );
-    }
+    const count = reason === 'docker' ? undefined : reason.holders;
+    const message =
+      count === undefined
+        ? 'Waiting — Docker could not list running environments. Your run retries automatically.'
+        : `Waiting — ${count} task${count === 1 ? '' : 's'} with a live environment ` +
+          `${count === 1 ? 'has' : 'have'} priority for the CLI slots. ` +
+          `Your run starts automatically.`;
+    await markWaiting(db, payload.invocationId, message).catch((err: unknown) => {
+      log.warn({ err, invocationId: payload.invocationId }, 'agent reserve status mark failed');
+    });
+    if (first && reason !== 'docker')
+      log.info(
+        {
+          taskId: payload.taskId,
+          invocationId: payload.invocationId,
+          ...reason,
+        },
+        'agent reserve: yielding slot to a task holding a runtime runner',
+      );
     await deferJob(job, DEFER_MS, token);
   } catch (err) {
     log.warn({ err, taskId: payload.taskId }, 'agent reserve defer failed; allowing job');
