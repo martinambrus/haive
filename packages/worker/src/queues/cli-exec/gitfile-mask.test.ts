@@ -1,6 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { SANDBOX_WORKDIR } from '../../sandbox/sandbox-runner.js';
-import { grokWorktreeMarker, worktreeGitfileMask } from './gitfile-mask.js';
+
+// The worker reads its storage root once when the boundary module loads.
+const root = await mkdtemp(join(tmpdir(), 'gitfile-mask-'));
+vi.stubEnv('REPO_STORAGE_ROOT', root);
+const { grokWorktreeMarker, worktreeGitfileMask } = await import('./gitfile-mask.js');
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await rm(root, { recursive: true, force: true });
+});
 
 describe('worktreeGitfileMask', () => {
   it('masks the gitfile at the workdir root when a worktree is mounted', () => {
@@ -17,19 +28,23 @@ describe('worktreeGitfileMask', () => {
 });
 
 it.each([
-  'u/r',
-  'u/r/other',
-  'u/r/.haive/worktrees/feature/child',
-  'u/r/.haive/worktrees/../feature',
-])('never marks an unrecognized worktree at %s', async (subpath) => {
+  ['u/r', false],
+  ['u/r/other', false],
+  ['u/r/.haive/worktrees/feature/child', false],
+  ['u/r/.haive/worktrees/../feature', false],
+  ['u/r/.haive/worktrees/feature', true],
+] as const)('marks only a recognized worktree at %s', async (subpath, recognized) => {
+  const dir = join(root, subpath);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, '.git'), 'gitdir: /host/metadata\n');
   const masks = worktreeGitfileMask(true);
-  expect(
-    await grokWorktreeMarker(
-      { source: 'haive_repos', target: SANDBOX_WORKDIR, subpath },
-      { kind: 'worktree', gitData: { masks, mounts: [] } },
-      masks,
-      [],
-    ),
-  ).toBeNull();
+  const marker = await grokWorktreeMarker(
+    { source: 'haive_repos', target: SANDBOX_WORKDIR, subpath },
+    { kind: 'worktree', gitData: { masks, mounts: [] } },
+    masks,
+    [],
+  );
+  if (recognized) expect(marker?.replaced).toBe(masks[0]);
+  else expect(marker).toBeNull();
   expect(masks[0]?.content).toBe('');
 });
