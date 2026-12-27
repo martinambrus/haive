@@ -19,7 +19,7 @@ async function entries() {
   for await (const entry of listing) {
     if (result.length === 1024) throw new Error('Snapshot directory exceeds the 1024-entry limit');
     const stat = await fs.lstat(directory + '/' + entry.name);
-    result.push({ name: entry.name, modified: stat.mtimeMs, plain: stat.isFile() || stat.isDirectory() });
+    result.push({ name: entry.name, modified: stat.mtimeMs, plain: stat.isFile() || stat.isDirectory(), nonempty: stat.isDirectory() || stat.size > 0 });
   }
   return result;
 }
@@ -50,7 +50,7 @@ async function main() {
   // interrupted command cannot displace the previous valid recovery point.
   await ddev(['snapshot', '--name=' + pending]);
   const created = (await entries()).filter(entry => entry.plain && entry.name.startsWith(pending + '-'));
-  if (created.length !== 1) throw new Error('DDEV did not create exactly one plain snapshot');
+  if (created.length !== 1 || !created[0].nonempty) throw new Error('DDEV did not create exactly one plain snapshot');
   const source = created[0].name;
   await fs.rename(directory + '/' + source, directory + '/' + next + source.slice(pending.length));
   process.stdout.write('HAIVE_ACCESS_SNAPSHOT=' + JSON.stringify({ next, previous }) + '\n');

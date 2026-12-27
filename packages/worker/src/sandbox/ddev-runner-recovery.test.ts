@@ -25,6 +25,7 @@ const h = vi.hoisted(() => ({
   snapshots: null as { name: string }[] | null,
 }));
 vi.mock('../repo/database-restore.js', () => ({
+  durabilityKey: async (_db: unknown, id: string) => id,
   startDatabaseRestore: async () => {},
   recordDatabaseProbeMiss: async () => {},
   pendingDatabaseRestore: async () =>
