@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -24,6 +25,7 @@ import { CliLoginRequiredError } from '../src/queues/cli-exec/_shared.js';
 import { classifyDagIssueFailure } from '../src/step-engine/dag-failure-class.js';
 import { isFreeRedispatch } from '../src/queues/cli-exec/failure-class.js';
 import { refreshExpiringCliCredentials } from '../src/usage-window/credential-refresh.js';
+import { VOLUME_FILE_NON_REGULAR_EXIT } from '../src/usage-window/token-source.js';
 import type { DockerRunner, DockerRunOpts } from '../src/sandbox/docker-runner.js';
 
 const logs = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }));
@@ -877,6 +879,59 @@ exec /usr/bin/${command} "$@"
       expect.any(String),
     );
     expect(JSON.stringify(logs.warn.mock.calls).includes(secret)).toBe(false);
+  },
+);
+
+function apiKeyFixture() {
+  const f = fixture();
+  f.ctx.authMode = 'api_key';
+  Object.assign(f.provider, { authMode: 'api_key' });
+  const taskId = randomUUID();
+  return {
+    ...f,
+    taskVol: cliAuthTaskVolumeName(taskId, 'grok', 0),
+    userVol: resolveCliAuthUserVolumeName(f.ctx, 0),
+    adopt: () => ensureTaskAuthVolumes(f.ctx, taskId, f.runner, f.db),
+  };
+}
+
+it.each(['oversized', 'directory'])(
+  'T994.48 Grok API key rebuilds a no-source copy with %s auth.json',
+  async (kind) => {
+    const f = apiKeyFixture();
+    expect(f.dirs.has(f.userVol)).toBe(false);
+    await f.adopt();
+    expect(f.labels.get(f.taskVol)).toBe('none');
+    const file = join(f.dirs.get(f.taskVol)!, 'auth.json');
+    if (kind === 'directory') mkdirSync(file);
+    else writeFileSync(file, randomBytes(260).toString('hex'));
+
+    const run = vi.spyOn(f.runner, 'run');
+    await f.adopt();
+    expect(run.mock.calls.some(([opts]) => opts.cmd[2]?.includes('/vol/auth.json'))).toBe(false);
+    expect(f.removed).toEqual([f.taskVol]);
+    expect([...f.labels.keys()].some((name) => name.includes('_retired_'))).toBe(false);
+    expect(existsSync(file)).toBe(false);
+    expect(f.labels.get(f.taskVol)).toBe('none');
+  },
+);
+
+it.each(['directory', 'symlink', 'FIFO'])(
+  'T994.48 Grok API key refuses a login auth.json %s before copying anything',
+  async (kind) => {
+    const f = apiKeyFixture();
+    await f.runner.volumeCreate(f.userVol, {});
+    const dir = f.dirs.get(f.userVol)!;
+    writeFileSync(join(dir, 'other'), randomBytes(16));
+    const file = join(dir, 'auth.json');
+    if (kind === 'directory') mkdirSync(file);
+    else if (kind === 'symlink') symlinkSync('other', file);
+    else expect(spawnSync('mkfifo', [file]).status).toBe(0);
+
+    const run = vi.spyOn(f.runner, 'run');
+    await expect(f.adopt()).rejects.toMatchObject({ code: 'cli_auth_probe_unknown' });
+    expect((await run.mock.results.at(-1)!.value).exitCode).toBe(VOLUME_FILE_NON_REGULAR_EXIT);
+    expect(readdirSync(f.dirs.get(f.taskVol)!)).toEqual([]);
   },
 );
 

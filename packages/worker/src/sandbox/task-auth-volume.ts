@@ -320,12 +320,15 @@ function checkAuthSize(path: string, maxBytes = CODEX_AUTH_MAX_BYTES, exit = AUT
   return `if [ -f ${file} ]; then size=$(stat -Lc %s -- ${file}) || exit ${AUTH_STAT_FAILED}; [ "$size" -le ${maxBytes} ] || exit ${exit}; fi`;
 }
 
-// A task can replace auth.json with a link, FIFO or directory. Check before stat follows
-// links and before either the readiness fingerprint or the recovery archive reads any bytes.
-function checkGrokTaskFile(path: string): string {
+// Reject links before stat follows them, and other non-files before hashing or copying.
+function checkGrokFileType(path: string): string {
   const file = shellQuote(path);
+  return `if [ -L ${file} ] || { [ -e ${file} ] && [ ! -f ${file} ]; }; then exit ${VOLUME_FILE_NON_REGULAR_EXIT}; fi`;
+}
+
+function checkGrokTaskFile(path: string): string {
   return [
-    `if [ -L ${file} ] || { [ -e ${file} ] && [ ! -f ${file} ]; }; then exit ${VOLUME_FILE_NON_REGULAR_EXIT}; fi`,
+    checkGrokFileType(path),
     checkAuthSize(path, CODEX_AUTH_MAX_BYTES, TASK_AUTH_TOO_LARGE),
   ].join('\n');
 }
@@ -978,8 +981,11 @@ async function ensureTaskAuthVolumesUnlocked(
           ctx.destinations,
         );
       const superseded = preserveGrokCopy && (scopeChanged || newerLogin || elsewhere);
+      let refusedCopy = false;
       if (!superseded && refusal) {
-        if (label !== NO_SOURCE_SENTINEL || (await readAuthFile(taskVol, credRelPath!, runner)))
+        if (label !== NO_SOURCE_SENTINEL) throw new GrokCopyRecoveryError(ctx);
+        refusedCopy = await grokCopyRefused(taskVol, credRelPath!, runner);
+        if (!refusedCopy && (await readAuthFile(taskVol, credRelPath!, runner)))
           throw new GrokCopyRecoveryError(ctx);
       }
       // A gemini copy made before agents got private copies may hold planted hooks, so it is
@@ -1005,6 +1011,7 @@ async function ensureTaskAuthVolumesUnlocked(
       }
       let readiness: VolumeReadiness | 'refused_copy';
       if (superseded || elsewhere) readiness = 'source_moved';
+      else if (refusedCopy) readiness = 'refused_copy';
       else if (writableByAgents) readiness = 'not_ready';
       else {
         try {
@@ -1253,6 +1260,9 @@ async function makeTaskCopy(
       // between the two would make every later probe see marker == source and accept the
       // stale copy forever. Taken first, the same race records a fingerprint that no longer
       // matches, so the next probe retries: one wasted recopy instead of a permanent miss.
+      (credRelPath && ctx.providerName === 'grok'
+        ? checkGrokFileType('/src/' + credRelPath) + '; '
+        : '') +
       (credRelPath && (ctx.providerName === 'gemini' || ctx.providerName === 'grok')
         ? checkAuthSize('/src/' + credRelPath) + '; '
         : '') +
@@ -1281,6 +1291,13 @@ async function makeTaskCopy(
 
   if (!result.timedOut && result.exitCode === AUTH_TOO_LARGE && credRelPath)
     throw new VolumeFileLimitError(userVol);
+  if (
+    !result.timedOut &&
+    result.exitCode === VOLUME_FILE_NON_REGULAR_EXIT &&
+    credRelPath &&
+    ctx.providerName === 'grok'
+  )
+    throw new NonRegularVolumeFileError(userVol, credRelPath);
   if (result.exitCode !== 0 || result.timedOut) {
     log.warn(
       { taskVol, userVol, exitCode: result.exitCode, stderr: result.stderr.slice(-500) },
