@@ -1762,6 +1762,41 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('names the unreadable feature on a detached landing recheck', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const start = await revOf(parent);
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            mode: 'same-branch',
+            phase: 'done',
+            merged: true,
+            baseBranch: 'HEAD',
+            featureBranch: 'feature/x',
+            mergeDir: parent,
+            baseShaBefore: start,
+            recheckFeature: true,
+          },
+        })
+        .where(null);
+      fetchProbe.intercept = (args) =>
+        args.at(-1) === 'refs/heads/feature/x'
+          ? { code: 128, stdout: '', stderr: 'private' }
+          : null;
+      const result = await run(det(wt, { baseBranch: 'HEAD' }), { action: 'merge_remove' });
+      expect(result).toMatchObject({
+        resolved: false,
+        result: { status: 'failed', error: expect.stringMatching(/feature.*feature\/x.*retry/i) },
+      });
+      expect(h.getState()?.recheckFeature).toBe(true);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('directs a detached legacy Retry to a named base and accepts the corrected checkout', async () => {
     const { parent, wt } = await setupWorktree();
     try {

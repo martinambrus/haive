@@ -1674,11 +1674,8 @@ async function resolveMergePhaseInMove(
     state && (canRefresh || recheck)
       ? await featureLanded(ctx.repoPath, state, stepDef.metadata.id, current.id)
       : false;
-  const unverified = () => {
-    const reason = unverifiedMerge(state);
-    return haltFailed(db, current, params, null, reason, reason);
-  };
-  if (landed === null) return unverified();
+  const unverified = (reason: string) => haltFailed(db, current, params, null, reason, reason);
+  if (landed === null) return unverified(unverifiedMerge(state));
   const refresh = canRefresh && landed === false;
   // The reset precedes the work that may add commits. Only this pass can
   // tell whether the old landing still covers the feature being submitted.
@@ -1688,7 +1685,12 @@ async function resolveMergePhaseInMove(
     if (landed) {
       const { branchName } = current.detectOutput as { branchName?: string };
       const coverage = await featureCoverage(ctx.repoPath, branchName, state, current.id);
-      if (coverage === 'unknown') return unverified();
+      if (coverage === 'unknown') {
+        const feature = branchName || state.featureBranch;
+        return unverified(
+          `Cannot verify whether the earlier merge includes the current tip of the feature branch ${feature}. The recorded state was kept. Check the feature branch and Retry.`,
+        );
+      }
       newLanding = coverage === 'unmerged';
     }
     if (!newLanding) {
