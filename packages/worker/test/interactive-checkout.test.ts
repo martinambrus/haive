@@ -424,7 +424,14 @@ describe('suspension phase deadlines', () => {
           await delayed.promise;
           return h.containers;
         });
-      if (phase === 'stop') h.stop.mockImplementationOnce(async () => delayed.promise);
+      // Stall the runtime runner's stop, whose desktop charge a late attempt must not clear.
+      let stalled = false;
+      if (phase === 'stop')
+        h.stop.mockImplementation(async (id) => {
+          if (id !== 'runtime' || stalled) return;
+          stalled = true;
+          await delayed.promise;
+        });
       if (phase === 'remove') h.remove.mockImplementationOnce(async () => delayed.promise);
       if (phase === 'verification')
         h.docker.listContainers
@@ -457,10 +464,12 @@ describe('suspension phase deadlines', () => {
         ).toBe(true);
         // Retry succeeds while the earlier Docker request is still outstanding.
         (await suspendCheckoutSessions(h.db, repositoryId, { dockerTimeoutMs: 20 }))();
+        // A late browser-charge clear would drop the retry's replacement charge too.
         const calls = [
           h.stop.mock.calls.length,
           h.remove.mock.calls.length,
           h.docker.listContainers.mock.calls.length,
+          transports.srem.mock.calls.length,
         ];
         delayed.release();
         await observed;
@@ -469,6 +478,7 @@ describe('suspension phase deadlines', () => {
           h.stop.mock.calls.length,
           h.remove.mock.calls.length,
           h.docker.listContainers.mock.calls.length,
+          transports.srem.mock.calls.length,
         ]).toEqual(calls);
         expect(vi.getTimerCount()).toBe(0);
       } finally {

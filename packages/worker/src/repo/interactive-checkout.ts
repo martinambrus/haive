@@ -252,6 +252,8 @@ export async function stopCheckoutContainers(
           const code = (error as { statusCode?: number })?.statusCode;
           if (code !== 304 && code !== 404) throw error;
         });
+        // An expired attempt must not clear a charge that a retry's replacement now holds.
+        check();
         // A stopped or already missing runner has no desktop, even if volume removal fails.
         if (info.Labels['haive.ddev'] === '1' || info.Labels['haive.apprunner'] === '1') {
           const name = info.Names[0]?.replace(/^\//, '');
