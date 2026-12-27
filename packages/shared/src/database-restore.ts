@@ -31,6 +31,11 @@ export interface PendingDatabaseRestore {
   renameTables?: number | null;
 }
 
+// The runner must still prove a positive table count before settlement.
+export function canKeepLive(taskId: string, pending: PendingDatabaseRestore): boolean {
+  return !pending.started && !pending.probeOnly && !isRenameBackup(taskId, pending.snapshot);
+}
+
 export function latestRestoreEvent(db: Database | DbTx, taskId: string) {
   return db.query.taskEvents.findFirst({
     where: and(
@@ -129,6 +134,6 @@ export function restoreTarget(
 }
 
 export type RestoreChoice = NonNullable<ReturnType<typeof restoreTarget>> & {
-  action: 'restore' | 'discard_rename';
+  action: 'restore' | 'discard_rename' | 'keep_live';
   eventId: string;
 };

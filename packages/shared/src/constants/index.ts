@@ -346,11 +346,13 @@ export interface RuntimeEnsureResult {
       | 'stale_restore'
       | 'rebuild_required'
       | 'database_omitted'
+      | 'database_empty'
+      | 'snapshot_failed'
       | 'restore_failed';
     message: string;
     retryable: boolean;
   };
-  restoreOutcome?: 'restored' | 'discard_rename' | 'cleared';
+  restoreOutcome?: 'restored' | 'keep_live' | 'discard_rename' | 'cleared';
   rebuildRefusal?: DdevRebuildRefusal;
   /** The boot threw, so unlike a wait whose outcome is unknown this is finished; `mode` is
    *  'none' then. */

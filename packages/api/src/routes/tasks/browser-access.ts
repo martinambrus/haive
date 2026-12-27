@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  canKeepLive,
   isRenameBackup,
   pendingDatabaseRestore,
   discardOnly,
@@ -212,7 +213,7 @@ browserAccessRoutes.post('/:id/open-mailpit', async (c) => {
 const restoreRequest = z
   .object({
     eventId: z.string().uuid(),
-    action: z.enum(['restore', 'discard_rename']),
+    action: z.enum(['restore', 'discard_rename', 'keep_live']),
     confirm: z.literal(true),
   })
   .strict();
@@ -251,6 +252,7 @@ browserAccessRoutes.post('/:id/ddev/resolve-restore', async (c) => {
   if (
     !pending ||
     pending.eventId !== eventId ||
+    (action === 'keep_live' && !canKeepLive(taskId, pending)) ||
     (action === 'discard_rename' && !isRenameBackup(taskId, pending.snapshot))
   )
     return c.json(

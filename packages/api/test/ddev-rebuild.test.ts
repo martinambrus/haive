@@ -349,3 +349,51 @@ it.each(['plain', 'haive-pre-rename-task-backup'])(
     );
   },
 );
+
+const keep = { ...decision, action: 'keep_live' };
+it.each(['saved', null])('requires explicit owner confirmation for Keep (%s)', async (snapshot) => {
+  recovery();
+  h.event.mockResolvedValue({ id: eventId, payload: { snapshot, restored: false } });
+  for (const confirm of [undefined, false, 1, 'true'])
+    expect((await resolve({ ...keep, confirm })).status).toBe(400);
+  expect((await resolve({ ...keep, eventId: 'f4b397bc-1fa2-4607-99c8-62a395d5522d' })).status).toBe(
+    409,
+  );
+  expect(h.add).not.toHaveBeenCalled();
+  h.wait.mockResolvedValueOnce({ ok: true, restoreOutcome: 'keep_live' });
+  expect(await (await resolve(keep)).json()).toEqual({ ok: true, outcome: 'keep_live' });
+  expect(h.add).toHaveBeenCalledWith(
+    'resolve-restore',
+    expect.objectContaining({
+      userId: 'owner',
+      restore: expect.objectContaining({ action: 'keep_live', eventId, generation: 1 }),
+    }),
+    expect.objectContaining({ jobId: `resolve-task-${eventId}-keep_live` }),
+  );
+  expect(h.task).toHaveBeenCalledWith(
+    expect.objectContaining({
+      where: and(eq(schema.tasks.id, 'task'), eq(schema.tasks.userId, 'owner')),
+    }),
+  );
+  h.task.mockResolvedValue(undefined);
+  expect((await resolve(keep)).status).toBe(404);
+  expect(h.add).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { snapshot: 'haive-pre-rename-task-backup' },
+  { snapshot: 'saved', started: true },
+  { snapshot: 'guess', probe: 'started' },
+])('refuses Keep for %j', async (payload) => {
+  recovery();
+  h.event.mockResolvedValue({ id: eventId, payload });
+  expect((await resolve(keep)).status).toBe(409);
+  expect(h.add).not.toHaveBeenCalled();
+});
+it.each(['completed', 'cancelled', 'running'])('refuses Keep for %s tasks', async (status) => {
+  recovery();
+  h.task.mockResolvedValue({ id: 'task', userId: 'owner', status, currentStepId: null });
+  h.event.mockResolvedValue({ id: eventId, payload: { snapshot: 'saved' } });
+  expect((await resolve(keep)).status).toBe(409);
+  expect(h.add).not.toHaveBeenCalled();
+});
