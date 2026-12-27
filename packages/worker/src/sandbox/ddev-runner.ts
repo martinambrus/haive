@@ -1738,6 +1738,7 @@ const DDEV_OUTPUT_TAIL = 1500;
  *  6000 excerptDiagnosis keeps whole, so the cause reaches the fix agent uncut. */
 const CONTAINER_LOG_TAIL_LINES = 80;
 const CONTAINER_LOG_MAX_CHARS = 3000;
+const BOOT_DIAGNOSTICS_MAX_CHARS = 1000;
 
 /** Heading for the captured block. Ours, not DDEV's or docker's. */
 const CONTAINER_LOG_HEADING = '--- DDEV web/db container logs ---';
@@ -1885,7 +1886,7 @@ exit "$failed"`;
         .split('\n')
         .filter((line) => !line.startsWith(LOG_FAILURE) && !line.startsWith(NO_DB))
         .join('\n');
-      diagnostics = redactDdevOutput(stderr).trim();
+      diagnostics = redactDdevOutput(stderr).trim().slice(-BOOT_DIAGNOSTICS_MAX_CHARS);
     }
     if (!diagnostics) return processContainerLogs(stdout, marker, maxChars, false);
     // Reserve room before sharing the remaining budget between web and db.

@@ -686,6 +686,15 @@ describe('DDEV log evidence', () => {
     expect(tail.length).toBeLessThanOrEqual(3000);
   });
 
+  it('keeps both container headings and the last 1000 characters of a 5000-character boot stderr', async () => {
+    const diagnostics = 'x'.repeat(4000) + 'y'.repeat(1000);
+    containerLogs({ WEB_ERR: diagnostics, DB_READ: '1', WEB_LOG: 'w'.repeat(3000) });
+    const message = await ddevFailureMessage(handle, 'start failed', 'error');
+    const tail = message.split('--- DDEV web/db container logs ---\n')[1]!;
+    expect(tail).toMatch(/^=== site-web ===\nw+\n=== site-db ===\ndb online\ny{1000}$/);
+    expect(tail).toHaveLength(3000);
+  });
+
   function interruptedLogs(error: object, fragment = '') {
     mock.run.mockImplementation(async (_bin, args: string[]) => {
       const marker = args.at(-1)!.match(/@@HAIVE-DDEV-LOG@@[a-f0-9]{32}:/)![0];
