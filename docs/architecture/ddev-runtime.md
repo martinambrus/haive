@@ -286,7 +286,9 @@ Repository and workspace lookup errors also return `ok: false`.
 The runner redacts credentials before selecting the last 8,000 characters of command output.
 For streamed commands, stdout and stderr each assemble and redact their own lines before
 progress callbacks or logs see them. Buffered commands and the container-log read also redact
-each pipe on its own, then join stdout before stderr. The runner checks for a `COMPOSER_AUTH` map both
+each pipe on its own, then join stdout before stderr. A streamed line longer than
+`DDEV_STREAM_BUFFER_LIMIT` characters is not held: a notice replaces it, and the rest of that pipe
+is withheld, since parts of a line cannot be judged apart. The runner checks for a `COMPOSER_AUTH` map both
 with NULs removed and with NULs separating records. The tail merges the lines in completion
 order. Progress withholds a continued Composer command as soon as it names an auth key.
 When the batch scan sees the full command, the tail can show it if it uses only placeholders.

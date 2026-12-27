@@ -17,6 +17,7 @@ import {
 } from './runner-probe.js';
 import { execFile, spawn } from 'node:child_process';
 import { readFile, type FileHandle } from 'node:fs/promises';
+import { StringDecoder } from 'node:string_decoder';
 import { createGunzip } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
@@ -1265,6 +1266,8 @@ export type DdevLineSink = (line: string, pipe?: DdevPipe) => void;
 
 /** Streamed output kept before it is redacted and cut to the tail. */
 export const DDEV_STREAM_BUFFER_LIMIT = 200_000;
+
+const DDEV_LINE_WITHHELD = `DDEV output line over ${DDEV_STREAM_BUFFER_LIMIT} characters; the rest of this stream is withheld by secret policy.`;
 
 /** Keep each pipe's block state through buffer cuts. Progress has a key
  *  budget, while the tail withholds unfinished keys through EOF. Merge only
@@ -4034,20 +4037,31 @@ async function runnerShellStreamingOnce(
     if (input && child.stdin) input.pipe(child.stdin);
     const tail = createDdevStreamTail();
     const partial = { stdout: '', stderr: '' };
+    // One decoder per pipe keeps a character split between two chunks whole.
+    const decoder = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
+    // A line past the limit is not held. Its parts cannot be judged apart, and it
+    // may open a block, so nothing more from that pipe is shown.
+    const closed = new Set<DdevPipe>();
     const emit = (source: DdevPipe, line: string, final = false) => {
       const safe = tail.push(line, source, final);
       if (line.trim() && safe) onLine?.(safe, source);
     };
-    const onData = (source: DdevPipe) => (chunk: Buffer) => {
-      partial[source] += chunk.toString('utf8');
+    const read = (source: DdevPipe, text: string) => {
+      if (closed.has(source)) return;
+      partial[source] += text;
       let nl: number;
       while ((nl = partial[source].indexOf('\n')) >= 0) {
         emit(source, partial[source].slice(0, nl));
         partial[source] = partial[source].slice(nl + 1);
       }
+      if (partial[source].length > DDEV_STREAM_BUFFER_LIMIT) {
+        partial[source] = '';
+        closed.add(source);
+        emit(source, DDEV_LINE_WITHHELD);
+      }
     };
-    child.stdout?.on('data', onData('stdout'));
-    child.stderr?.on('data', onData('stderr'));
+    child.stdout?.on('data', (chunk: Buffer) => read('stdout', decoder.stdout.write(chunk)));
+    child.stderr?.on('data', (chunk: Buffer) => read('stderr', decoder.stderr.write(chunk)));
     const timer = setTimeout(() => {
       try {
         child.kill('SIGKILL');
@@ -4058,6 +4072,8 @@ async function runnerShellStreamingOnce(
     const finish = (code: number | null) => {
       clearTimeout(timer);
       input?.destroy();
+      read('stdout', decoder.stdout.end());
+      read('stderr', decoder.stderr.end());
       // Separate two unterminated lines without adding a trailing newline.
       if (partial.stdout) emit('stdout', partial.stdout, !partial.stderr);
       if (partial.stderr) emit('stderr', partial.stderr, true);

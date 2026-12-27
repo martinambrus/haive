@@ -39,8 +39,8 @@ function runnerLabel(label: string): void {
 }
 
 function streamExit(
-  code: number,
-  output: string | ['stdout' | 'stderr', string][] = 'streamed line\n',
+  code: number | 'error',
+  output: string | ['stdout' | 'stderr', string | Buffer][] = 'streamed line\n',
 ): void {
   mock.spawn.mockImplementation(() => {
     const child = Object.assign(new EventEmitter(), {
@@ -52,7 +52,8 @@ function streamExit(
     queueMicrotask(() => {
       if (typeof output === 'string') child.stdout.emit('data', Buffer.from(output));
       else for (const [stream, chunk] of output) child[stream].emit('data', Buffer.from(chunk));
-      child.emit('close', code);
+      if (code === 'error') child.emit('error', new Error('child failed'));
+      child.emit('close', code === 'error' ? null : code);
     });
     return child;
   });
@@ -117,6 +118,101 @@ describe('buffered DDEV pipes', () => {
     mock.run.mockResolvedValue({ stdout, stderr });
     expect((await ddevExec(handle, 'logs')).output).toBe((stdout + stderr).slice(-8000));
     expect((await ddevExec(handle, 'utility configyaml --full-yaml')).output).toBe(stdout + stderr);
+  });
+});
+
+describe('DDEV stream bounds', () => {
+  const limit = DDEV_STREAM_BUFFER_LIMIT;
+  const notice =
+    'DDEV output line over 200000 characters; the rest of this stream is withheld by secret policy.';
+  const run = async () => {
+    const lines: string[] = [];
+    const result = await ddevExec(handle, 'logs', { onLine: (line) => lines.push(line) });
+    return { lines, ...result };
+  };
+
+  it.each([0, 'error'] as const)(
+    'keeps split characters whole and emits both partial lines once on %s',
+    async (code) => {
+      runnerLabel('mine');
+      const out = Buffer.from('ok 🚀');
+      const err = Buffer.from('č');
+      streamExit(code, [
+        ['stdout', out.subarray(0, -2)],
+        ['stderr', err.subarray(0, 1)],
+        ['stdout', out.subarray(-2)],
+        ['stderr', err.subarray(1)],
+        // Cut off mid-character: the decoder flushes a replacement character.
+        ['stderr', Buffer.from([0xe2, 0x82])],
+      ]);
+      const onLine = vi.fn();
+      const result = await ddevExec(handle, 'logs', { onLine });
+      expect.soft(onLine.mock.calls).toEqual([
+        ['ok 🚀', 'stdout'],
+        ['č\ufffd', 'stderr'],
+      ]);
+      expect(result).toEqual({ exitCode: code === 'error' ? 1 : 0, output: 'ok 🚀\nč\ufffd' });
+    },
+  );
+
+  it('keeps a line of exactly the limit', async () => {
+    streamExit(0, [
+      ['stdout', 'z'.repeat(limit)],
+      ['stdout', '\nready\n'],
+    ]);
+    const { lines } = await run();
+    expect(lines.map((line) => line.length)).toEqual([limit, 5]);
+  });
+
+  it('drops an endless line at the limit and leaves the other pipe alone', async () => {
+    const chunk = 'z '.repeat(limit / 2);
+    streamExit(0, [
+      ['stdout', chunk],
+      ['stdout', 'z'],
+      ['stderr', 'first\n'],
+      ['stdout', chunk],
+      ['stdout', '\nlater\n'],
+      ['stderr', 'done\n'],
+    ]);
+    const { lines, output } = await run();
+    // The notice comes when the limit is passed, not at close.
+    expect(lines).toEqual([notice, 'first', 'done']);
+    expect(output).toBe(lines.join('\n') + '\n');
+  });
+
+  it('never shows a value that the limit would cut off from its flag', async () => {
+    const secret = randomBytes(48).toString('hex');
+    streamExit(0, [
+      ['stdout', 'z '.repeat(limit / 2) + '--' + 'password '],
+      ['stdout', secret + '\nready\n'],
+    ]);
+    const { lines, output } = await run();
+    expect(output.includes(secret.slice(-16))).toBe(false);
+    expect(lines.some((line) => line.includes(secret.slice(-16)))).toBe(false);
+  });
+
+  it.each(['key', 'map'])('keeps the body of a %s opened around the limit hidden', async (kind) => {
+    const label = 'OPENSSH ' + 'PRIVATE KEY-----';
+    const begin = kind === 'key' ? '-----BEGIN ' + label : 'COMPOSER_AUTH={';
+    const body = randomBytes(48).toString('hex');
+    const long = 'z '.repeat(limit / 2 + 1);
+    for (const [chunks, expected] of [
+      // Already open when an endless line arrives.
+      [
+        [begin + '\n' + long, '\n' + body + '\n'],
+        [CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD],
+      ],
+      // Opened by the line that passes the limit.
+      [[long + begin, '\n' + body + '\n'], [notice]],
+    ] as const) {
+      streamExit(
+        0,
+        chunks.map((chunk) => ['stdout', chunk]),
+      );
+      const { lines, output } = await run();
+      expect(output.includes(body)).toBe(false);
+      expect(lines).toEqual(expected);
+    }
   });
 });
 
