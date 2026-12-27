@@ -48,6 +48,7 @@ import {
   type OpenPrResult,
 } from '../../../forge/index.js';
 import { code } from '../../markdown-literal.js';
+import { appendStepWarning } from '../../step-ownership.js';
 
 type CleanupAction = 'merge_remove' | 'remove_only' | 'keep' | 'create_pr';
 
@@ -159,6 +160,7 @@ interface WorktreeCleanupApply {
   action: CleanupAction | 'none';
   removed: boolean;
   merged: boolean;
+  pushed?: boolean;
   branchDeleted: boolean;
   branchLeftovers?: BranchLeftover[];
   mode: WorktreeCleanupDetect['mode'];
@@ -716,33 +718,10 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     const d = args.detected;
     const values = args.formValues as {
       action?: string;
+      pushBase?: boolean;
       deleteBranch?: boolean;
       discardUncommitted?: boolean;
     };
-
-    if (d.mode !== 'worktree' || !d.worktreePath) {
-      await assertWorktreeRestored(ctx.db, ctx.taskId, null, {
-        finishingTask: true,
-        withoutRemoval: true,
-        status: 'failed',
-      });
-      return {
-        action: 'none',
-        removed: false,
-        merged: false,
-        branchDeleted: false,
-        mode: d.mode,
-        message: 'no worktree to clean up',
-      };
-    }
-
-    const action: CleanupAction =
-      values.action === 'merge_remove' ||
-      values.action === 'remove_only' ||
-      values.action === 'keep' ||
-      values.action === 'create_pr'
-        ? values.action
-        : 'keep';
 
     // Retry can change the form action without undoing a merge that already landed.
     const row = await ctx.db.query.taskSteps.findFirst({
@@ -758,6 +737,45 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         (st.mode !== 'integration' &&
           (st.phase === 'squashing' || st.phase === 'pushing' || st.mergeStage === 'base-sync')));
     const mergeTarget = st?.baseBranch || null;
+    // A Retry can request a push after the merge already finished locally. Report the
+    // recorded outcome even when cleanup keeps the worktree or the merge was skipped.
+    const finish = async (out: WorktreeCleanupApply): Promise<WorktreeCleanupApply> => {
+      const requested = values.action === 'merge_remove' && values.pushBase === true;
+      if (!requested && !(landed && st?.pushAfterMerge)) return out;
+      const pushed = st?.pushed === true;
+      const note = pushed
+        ? `pushed ${mergeTarget} to origin`
+        : landed
+          ? 'Requested push to origin was skipped. The merge already landed. Check the base branch and push it manually if needed.'
+          : 'Requested push to origin was skipped because the merge did not run.';
+      if (!pushed) await appendStepWarning(ctx.db, ctx.taskStepId, note);
+      return { ...out, pushed, message: `${out.message} ${note}` };
+    };
+
+    if (d.mode !== 'worktree' || !d.worktreePath) {
+      await assertWorktreeRestored(ctx.db, ctx.taskId, null, {
+        finishingTask: true,
+        withoutRemoval: true,
+        status: 'failed',
+      });
+      return finish({
+        action: 'none',
+        removed: false,
+        merged: false,
+        branchDeleted: false,
+        mode: d.mode,
+        message: 'no worktree to clean up',
+      });
+    }
+
+    const action: CleanupAction =
+      values.action === 'merge_remove' ||
+      values.action === 'remove_only' ||
+      values.action === 'keep' ||
+      values.action === 'create_pr'
+        ? values.action
+        : 'keep';
+
     const location = splitWorktreePath(d.worktreePath);
     const checkRestore = async (disposition: 'keep' | 'remove') => {
       try {
@@ -782,18 +800,18 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
 
     if (action === 'keep') {
       const held = d.uncommitted?.count ?? 0;
-      return {
+      return finish({
         action,
         removed: false,
         merged: false,
         branchDeleted: false,
         mode: 'worktree',
         message: `worktree kept at ${d.worktreePath}${held > 0 ? ` with ${describeChanges(held)}` : ''}`,
-      };
+      });
     }
 
     if (action === 'create_pr') {
-      return openPullRequestForCleanup(ctx, d, args.formValues as CreatePrFormValues);
+      return finish(await openPullRequestForCleanup(ctx, d, args.formValues as CreatePrFormValues));
     }
 
     // Only merge_remove reports the merge or uses its evidence to delete branches.
@@ -802,7 +820,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     if (action === 'merge_remove' && !merged) {
       // The merge did not run (e.g. the parent checkout is off the base branch).
       // Keep the worktree so the user can integrate manually.
-      return {
+      return finish({
         action,
         removed: false,
         merged: false,
@@ -811,7 +829,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         message: st?.skipReason
           ? `merge skipped: ${st.skipReason}; worktree kept.`
           : 'merge did not run; worktree kept.',
-      };
+      });
     }
 
     // A squash hides ancestry from branch -d; its recorded merge's second parent
@@ -823,14 +841,14 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     const keepWorktree = async (message: string): Promise<WorktreeCleanupApply> => {
       // Even if the directory stays, completing the task removes its runner.
       await checkRestore('keep');
-      return {
+      return finish({
         action,
         removed: false,
         merged,
         branchDeleted: false,
         mode: 'worktree',
         message: merged ? `merged ${d.branchName} into ${mergeTarget}; ${message}` : message,
-      };
+      });
     };
 
     // Never remove a directory another live task is working in. Tasks handed the same
@@ -887,7 +905,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     const kept = await checkRestore('remove');
     if (kept) {
       ctx.logger.warn({ worktreePath: d.worktreePath }, kept.message);
-      return {
+      return finish({
         ...kept,
         action,
         merged,
@@ -895,7 +913,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         message: merged
           ? `merged ${d.branchName} into ${mergeTarget} — ${kept.message}`
           : kept.message,
-      };
+      });
     }
     const removal = await removeWorktreeDir(ctx.repoPath, d.worktreePath);
     if (!removal.removed) {
@@ -1025,7 +1043,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     );
 
     ctx.logger.info({ action, merged, branchDeleted }, 'worktree cleanup complete');
-    return {
+    return finish({
       action,
       removed: true,
       merged,
@@ -1033,7 +1051,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       mode: 'worktree',
       ...(branchLeftovers.length ? { branchLeftovers } : {}),
       message: parts.join('; '),
-    };
+    });
   },
 };
 

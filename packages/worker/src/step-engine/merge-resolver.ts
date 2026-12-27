@@ -1440,8 +1440,20 @@ async function resolveMergePhaseInMove(
       await saveMergeState(db, current.id, adoptKept(row!.mergeResolveState!, kept));
     });
 
-  // --- init: snapshot the merge target + mode from the detect output ---
-  if (!state) {
+  // A refusal leaves a pending feature merge behind. Retry can change both the form and
+  // the checkout, so refresh them together before claiming the directory. A pending
+  // base sync already has a landed feature. A recorded tip can also hide a landing
+  // interrupted before the state write, unless HEAD is still at that tip.
+  if (
+    !state ||
+    (state.phase === 'pending' &&
+      !state.merged &&
+      state.mergeStage !== 'base-sync' &&
+      state.mode !== 'integration' &&
+      current.detectOutput != null &&
+      (!state.preMergeBaseSha || (await withoutUnmergedTip(state))))
+  ) {
+    const previous = state;
     const det = (current.detectOutput ?? {}) as {
       branchName?: string | null;
       baseBranch?: string | null;
@@ -1455,6 +1467,9 @@ async function resolveMergePhaseInMove(
     // base was recorded (older tasks) — the natural integration point.
     const mergeTarget = base ?? parentBranch;
     const base0: MergeResolveState = {
+      // A prior attempt may have adopted projection metadata before the refusal.
+      keptMetadata: previous?.keptMetadata,
+      keptMetadataStored: previous?.keptMetadataStored,
       mode: 'same-branch',
       phase: 'done',
       baseBranch: mergeTarget ?? '',
@@ -1479,19 +1494,11 @@ async function resolveMergePhaseInMove(
     };
 
     if (!featureBranch || !mergeTarget) {
-      const skipped = {
+      state = {
         ...base0,
         skipReason: 'no branch, or no base/current branch to merge into',
       };
-      await saveMergeState(db, current.id, skipped);
-      return { resolved: true, current: { ...current, mergeResolveState: skipped } };
-    }
-    // Cross-branch: the parent checkout is on a different branch, so we cannot merge
-    // at ctx.repoPath without landing on the wrong branch. Create a transient worktree
-    // checked out on the base branch (shares .git, so the merge commit persists) and
-    // merge there.
-    // The shared base worktree is created, and the base tip measured, under the merge-dir lock below.
-    if (integration) {
+    } else if (integration) {
       const relative = relUnder(ctx.repoPath, ctx.workspacePath);
       if (!relative) throw new Error('Claim sync requires the task integration worktree');
       state = {
@@ -1505,6 +1512,11 @@ async function resolveMergePhaseInMove(
         squashAfterMerge: false,
       };
     } else if (base && parentBranch && parentBranch !== base) {
+      // Cross-branch: the parent checkout is on a different branch, so we cannot merge
+      // at ctx.repoPath without landing on the wrong branch. Create a transient worktree
+      // checked out on the base branch (shares .git, so the merge commit persists) and
+      // merge there.
+      // The shared base worktree is created, and the base tip measured, under the merge-dir lock below.
       const wt = baseWorktreePaths(ctx, base);
       state = {
         ...base0,
@@ -1515,6 +1527,24 @@ async function resolveMergePhaseInMove(
       };
     } else {
       state = { ...base0, phase: 'pending' };
+    }
+    // A halt normally released the old directory, but an interrupted pass can still
+    // own it. Never strand that claim or forget an open merge when detect moves us.
+    if (previous && (previous.mergeDir !== state.mergeDir || state.phase === 'done')) {
+      const mergeDir = previous.mergeDir;
+      const claim = await db.query.mergeDirClaims.findFirst({
+        where: eq(schema.mergeDirClaims.mergeDir, mergeDir),
+        columns: { taskStepId: true },
+      });
+      if (claim?.taskStepId === current.id) {
+        await inMergeDir(db, current, params, mergeDir, async (tx) => {
+          if (await mergeStateHeld(mergeDir))
+            throw new Error(
+              'Cannot change the merge target. Check the previous checkout for an open merge and Retry.',
+            );
+          await releaseMergeDir(tx, { mergeDir, stepId: current.id });
+        });
+      }
     }
     await saveMergeState(db, current.id, state);
   }

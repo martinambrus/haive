@@ -387,6 +387,12 @@ function makeDb(
           opts?.columns?.role ? { role: 'admin' } : undefined,
       },
       tasks: { findFirst: async () => opts.worktreeSharer ?? undefined, findMany: async () => [] },
+      mergeDirClaims: {
+        findFirst: async () => {
+          const claim = mergeState && claimFake.claims.get(mergeState.mergeDir);
+          return claim ? { taskStepId: claim.stepId } : undefined;
+        },
+      },
       taskSteps: {
         findFirst: async () => ({ id: 'step1', mergeResolveState: mergeState, warningMessage }),
       },
@@ -665,6 +671,180 @@ describe('12 branch outcome sentence', () => {
     expect(branchOutcomeParts({ ...base, action: 'remove_only', branchDeleted: false })).toEqual([
       'kept branch feature/x',
     ]);
+  });
+});
+
+describe('12 merge choices on Retry', () => {
+  function passes(parent: string) {
+    const opts: { restore?: string } = {};
+    const h = makeDb(opts);
+    const ctx = mkCtx(parent, h.db);
+    const run = (detected: Det, values: Record<string, unknown>) =>
+      resolveMergePhase(
+        h.db as never,
+        step,
+        mkCurrent(detected, values, h.getState()),
+        ctx,
+        mkParams(h.db),
+      );
+    return { h, ctx, opts, run };
+  }
+
+  it('pushes the squash requested after a pre-merge refusal', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, opts, run } = passes(parent);
+      opts.restore = 'saved';
+      const first = await run(det(wt), { action: 'merge_remove', squashMerge: false });
+      expect(first).toMatchObject({ resolved: false, result: { status: 'failed' } });
+      expect(h.getState()).toMatchObject({
+        phase: 'pending',
+        merged: false,
+        pushAfterMerge: false,
+        squashAfterMerge: false,
+      });
+
+      delete opts.restore;
+      h.startRow();
+      const bare = await pushParentMainToOrigin(parent);
+      const detected = det(wt, { hasOrigin: true });
+      const values = {
+        action: 'merge_remove',
+        pushBase: true,
+        squashMerge: true,
+        deleteBranch: true,
+      };
+      expect((await run(detected, values)).resolved).toBe(true);
+      const tip = (await git(parent, ['rev-parse', 'main'])).trim();
+      expect.soft(h.getState()).toMatchObject({ pushed: true, squashCommitSha: tip });
+      expect.soft(fetchProbe.pushes).toHaveLength(1);
+      expect.soft((await git(bare, ['rev-parse', 'main'])).trim()).toBe(tip);
+      const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
+      expect(out).toMatchObject({
+        removed: true,
+        pushed: true,
+        branchDeleted: true,
+        message: expect.stringMatching(/pushed main to origin/i),
+      });
+      expect(h.getWarning()).toBeNull();
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('respects unticked choices and re-detected branches after a refusal', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, opts, run } = passes(parent);
+      opts.restore = 'saved';
+      const first = await run(det(wt, { hasOrigin: true }), {
+        action: 'merge_remove',
+        pushBase: true,
+      });
+      expect(first.resolved).toBe(false);
+      delete opts.restore;
+      h.startRow();
+      // A worker interrupted before the halt released the old directory can still hold it.
+      claimFake.claims.set(parent, { taskId: 't1', stepId: 'step1', title: '' });
+      await git(parent, ['branch', 'release']);
+      await git(wt, ['branch', '-m', 'feature/y']);
+      const detected = det(wt, { branchName: 'feature/y', baseBranch: 'release' });
+      const values = { action: 'merge_remove', pushBase: false, squashMerge: false };
+      expect((await run(detected, values)).resolved).toBe(true);
+      expect(h.getState()).toMatchObject({
+        mode: 'cross-branch',
+        baseBranch: 'release',
+        featureBranch: 'feature/y',
+        pushed: false,
+        squashAfterMerge: false,
+      });
+      expect(await git(parent, ['rev-parse', 'release^2'])).toBe(
+        await git(wt, ['rev-parse', 'HEAD']),
+      );
+      expect(await gitCode(parent, ['show', 'main:feature.txt'])).not.toBe(0);
+      expect(fetchProbe.pushes).toHaveLength(0);
+      expect(claimFake.claims.has(parent)).toBe(false);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves the choices when Git landed the merge before the worker saved it', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const detected = det(wt);
+      const base = (await git(parent, ['rev-parse', 'main'])).trim();
+      const first = { action: 'merge_remove', squashMerge: false };
+      expect((await run(detected, first)).resolved).toBe(true);
+      const tip = await git(parent, ['rev-parse', 'main']);
+      // Restore the last durable state before the merge section committed.
+      const pending = h.stateWrites.find(
+        (s) => s.phase === 'pending' && s.preMergeBaseSha === base,
+      );
+      expect(pending).toBeDefined();
+      await h.db.update().set({ mergeResolveState: pending }).where(null);
+      expect((await run(detected, { ...first, squashMerge: true, pushBase: true })).resolved).toBe(
+        true,
+      );
+      expect(h.getState()).toMatchObject({
+        baseShaBefore: base,
+        squashAfterMerge: false,
+        pushed: false,
+      });
+      expect(await git(parent, ['rev-parse', 'main'])).toBe(tip);
+      expect(fetchProbe.pushes).toHaveLength(0);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a landed merge after a late restore refusal and warns about a newly requested push', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, opts, run } = passes(parent);
+      const detected = det(wt, { hasOrigin: true });
+      const first = { action: 'merge_remove', squashMerge: false, pushBase: false };
+      expect((await run(detected, first)).resolved).toBe(true);
+      const landed = h.getState();
+      expect(landed).toMatchObject({ phase: 'done', merged: true, pushed: false });
+      opts.restore = 'saved';
+      await expect(worktreeCleanupStep.apply(ctx, applyArgs(detected, first))).rejects.toThrow(
+        /Merged .*restore is owed/i,
+      );
+
+      delete opts.restore;
+      h.startRow();
+      h.clearWarning();
+      const values = { action: 'merge_remove', pushBase: true, squashMerge: true };
+      expect((await run(detected, values)).resolved).toBe(true);
+      expect(h.getState()).toEqual(landed);
+      expect(fetchProbe.pushes).toHaveLength(0);
+      const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
+      expect(out.removed).toBe(true);
+      expect(out.pushed).toBe(false);
+      expect.soft(out.message).toMatch(/push .*skipped/i);
+      expect(h.getWarning()).toMatch(/push .*skipped/i);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('reports the skipped push when no merge target exists and the worktree stays', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, run } = passes(parent);
+      const detected = det(wt, { hasOrigin: true, baseBranch: null, parentBranch: null });
+      const values = { action: 'merge_remove', pushBase: true };
+      expect((await run(detected, values)).resolved).toBe(true);
+      const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
+      expect(out.removed).toBe(false);
+      expect(out.pushed).toBe(false);
+      expect.soft(out.message).toMatch(/push .*skipped/i);
+      expect(h.getWarning()).toMatch(/push .*skipped/i);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
   });
 });
 
