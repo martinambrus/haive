@@ -1214,7 +1214,7 @@ describe('12 merge choices on Retry', () => {
           },
         });
         expect(h.getState()).toMatchObject({ phase, mergeStage: 'base-sync' });
-        expect(claimFake.claims.has(parent)).toBe(true);
+        expect(claimFake.claims.get(parent)?.stepId).toBe('step1');
 
         await git(parent, ['switch', 'main']);
         h.startRow();
@@ -2339,6 +2339,28 @@ describe('12 merge fix-agent dispatch', () => {
     ...over,
   });
 
+  it('keeps its open conflict on a switched root when the first branch check halts', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      await divergeBase(parent, wt);
+      await git(parent, ['switch', '-c', 'develop']);
+      expect(await gitCode(parent, ['merge', '--no-ff', 'feature/x'])).toBe(1);
+      const h = makeDb();
+      const halted = await resolveMergePhase(
+        h.db as never,
+        step,
+        mkCurrent(det(wt), { action: 'merge_remove' }),
+        mkCtx(parent, h.db),
+        mkParams(h.db),
+      );
+      expect(halted).toMatchObject({ result: { status: 'failed' } });
+      expect(claimFake.claims.get(parent)?.stepId).toBe('step1');
+      expect(await revOf(parent, 'MERGE_HEAD')).toBe(await revOf(wt));
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('halts a feature Retry with AI on develop and finishes back on main', async () => {
     const { parent, wt } = await setupWorktree();
     try {
@@ -2378,6 +2400,7 @@ describe('12 merge fix-agent dispatch', () => {
           error: expect.stringMatching(/develop.*check out main.*Retry/i),
         },
       });
+      expect(claimFake.claims.has(parent)).toBe(false);
 
       await git(parent, ['switch', 'main']);
       h.startRow();

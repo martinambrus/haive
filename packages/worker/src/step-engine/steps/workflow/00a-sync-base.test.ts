@@ -1284,6 +1284,7 @@ it('halts a sync Retry with AI on develop and finishes back on main', async () =
     expect(halted).toMatchObject({
       result: { status: 'failed', error: expect.stringMatching(/develop.*check out main.*Retry/i) },
     });
+    expect(claimFake.claims.has(local)).toBe(false);
 
     await git(local, ['switch', 'main']);
     expect((await run(h.getState())).resolved).toBe(true);

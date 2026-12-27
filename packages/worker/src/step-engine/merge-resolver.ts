@@ -659,25 +659,37 @@ async function reachDone(
   return { resolved: true, current: { ...row, mergeResolveState: done } };
 }
 
-class BaseCheckoutError extends Error {}
+class BaseCheckoutError extends Error {
+  constructor(
+    readonly beforeOpen: MergeResolveState | null,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 /** A push Retry may skip a switched checkout. An unfinished merge must keep its claim for Retry. */
 async function onBaseBranch(
-  { mergeDir, baseBranch }: MergeResolveState,
-  offBase: 'halt' | 'skip' = 'halt',
+  state: MergeResolveState,
+  check: 'before-open' | 'after-merge' | 'skip' = 'before-open',
 ): Promise<boolean> {
+  const { mergeDir, baseBranch } = state;
+  // A just-committed merge can still have the same phase as an open conflict.
+  const beforeOpen = check === 'before-open' ? state : null;
   const head = await gitRun(mergeDir, ['symbolic-ref', '-q', 'HEAD']);
   const ref = head.stdout.trim();
   if (head.code !== 1 && (head.code !== 0 || !ref)) {
     const reason = (head.stderr || head.stdout).trim().slice(0, 500) || `exit ${head.code}`;
     throw new BaseCheckoutError(
+      beforeOpen,
       `git symbolic-ref -q HEAD failed in ${mergeDir}: ${reason}. Retry this step.`,
     );
   }
   if (head.code === 0 && ref === `refs/heads/${baseBranch}`) return true;
-  if (offBase === 'skip') return false;
+  if (check === 'skip') return false;
   const where = head.code === 0 ? `on ${ref.replace(/^refs\/heads\//, '')}` : 'detached';
   throw new BaseCheckoutError(
+    beforeOpen,
     `The checkout at ${mergeDir} is ${where}. Check out ${baseBranch} and Retry.`,
   );
 }
@@ -703,7 +715,7 @@ async function finishMerge(
     // A squashing Retry can outlive the worktree that received the merge.
     if (state.mode === 'cross-branch')
       await inMergeDir(db, current, params, state.mergeDir, () => ensureBaseWorktree(ctx, state));
-    await onBaseBranch(state);
+    await onBaseBranch(state, 'after-merge');
   }
   const squash = await squashFeatureMerge(db, current, ctx, params, state);
   let squashed = squash.state;
@@ -1117,7 +1129,7 @@ async function halt(
   current: TaskStepRow,
   params: AdvanceStepParams,
   state: MergeResolveState | null,
-  message: string | BaseWorktreeAddFailed,
+  message: string | BaseWorktreeAddFailed | BaseCheckoutError,
   beforeRecord?: (tx: DbHandle) => Promise<void>,
 ): Promise<TaskStepRow> {
   const record = async (conn: Tx) => {
@@ -1136,6 +1148,13 @@ async function halt(
     });
   }
   return inMergeDir(db, current, params, state.mergeDir, async (tx) => {
+    // A stop can leave a landed feature marked pending. Only a proven non-landing
+    // permits the usual open-merge check to release a switched checkout.
+    if (
+      message instanceof BaseCheckoutError &&
+      (await featureLanded(state.mergeDir, state)) !== false
+    )
+      return record(tx);
     // A refusal can precede creation of the base worktree. Only proven absence
     // rules out an open merge when Git cannot run there.
     const { anchor } = workspaceAnchor(state.mergeDir);
@@ -1148,7 +1167,8 @@ async function halt(
       if (beforeRecord) await beforeRecord(tx);
       return record(tx);
     }
-    if (entry !== null) await sweepPrePushRefs(state.mergeDir, current.id);
+    if (entry !== null && !(message instanceof BaseCheckoutError))
+      await sweepPrePushRefs(state.mergeDir, current.id);
     let open =
       entry === null
         ? { code: 1, stdout: '' }
@@ -1193,7 +1213,7 @@ export async function haltFailed(
   current: TaskStepRow,
   params: AdvanceStepParams,
   state: MergeResolveState | null,
-  message: string | BaseWorktreeAddFailed,
+  message: string | BaseWorktreeAddFailed | BaseCheckoutError,
   fallback: string,
   beforeRecord?: (tx: DbHandle) => Promise<void>,
 ): Promise<MergeResolved> {
@@ -1331,14 +1351,13 @@ export const resolveMergePhase: typeof resolveMergePhaseInMove = (...args) =>
         }
         return finished;
       } catch (error) {
-        // Leave the claim and Git refs alone until the base checkout is available again.
         if (error instanceof BaseCheckoutError)
           return haltFailed(
             args[0],
             args[2],
             args[4],
-            null,
-            error.message,
+            error.beforeOpen,
+            error,
             'base checkout unavailable',
           );
         // The failed section must release its lock before the halt takes it again.

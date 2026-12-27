@@ -325,6 +325,20 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     await expectLandedOnce(f, cfg, tree, landed);
   });
 
+  it.each([false, true])(
+    'keeps the switched root claim only if the pending merge landed before a stop (landed=%s)',
+    async (landed) => {
+      const f = await setup({ squash: true, push: true });
+      if (landed) await stopAfterLanding(f);
+      await git(f.dir, 'switch', '-c', 'develop');
+      expect(await f.run()).toMatchObject({
+        result: { status: 'failed', error: expect.stringContaining('Check out main and Retry') },
+      });
+      expect(claimFake.claims.has(f.dir)).toBe(landed);
+      expect(claimFake.released).toEqual(landed ? [] : [{ mergeDir: f.dir, inSection: true }]);
+    },
+  );
+
   it('cross-branch: the replay in the base worktree finishes as an uninterrupted run would', async () => {
     const cfg = { squash: true, push: false, cross: true };
     const control = await setup(cfg);
