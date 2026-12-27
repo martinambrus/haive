@@ -1426,19 +1426,21 @@ export function createDdevStreamReader(onLine?: DdevLineSink, limit = DDEV_STREA
 }
 
 // A password in dbinfo can cause redaction to withhold the entire JSON
-// line. Preserve the fields the status, rename and URL probes read in that case.
+// line. Preserve the fields the status, rename, backup and URL probes read in that case.
 function describeTail(stdout: string, stderr: string): string {
   const clean = ddevOutputTail(stdout, stderr);
   if (parseDdevProjectStatus(clean)) return clean;
   const output = stdout + stderr;
   const status = parseDdevProjectStatus(output);
-  if (!status) return clean;
+  const database = describedDatabase(output);
+  if (!status && !database) return clean;
   const mailpit = parseDdevMailpitUrls(output);
   return ddevOutputTail(
     JSON.stringify({
       raw: {
         status,
         name: describedProjectName(output),
+        ...database,
         primary_url: parseDdevPrimaryUrl(output),
         mailpit_url: mailpit?.http,
         mailpit_https_url: mailpit?.https,
@@ -1502,12 +1504,19 @@ async function ddevExecOnce(
       const stderr = (e.stderr ?? '') + (await staleHandleNote(handle));
       return smokeResult(e.code ?? 1, e.stdout, stderr);
     }
+    // A host timeout kills the describe client without an exit code. Use the same
+    // timeout code as the runner so both override checks can report it accurately.
+    const failure = err as ExecException;
+    const describeTimeout =
+      ddevArgs === 'describe -j' &&
+      (failure.code === 'ETIMEDOUT' ||
+        (failure.code == null && failure.killed && failure.signal === 'SIGTERM'));
     const clean = redactRunnerPipes(e.stdout, e.stderr);
     const output = ddevArgs.startsWith('snapshot restore ')
       ? scrubBootOutput(clean, handle.projectDir)
       : clean;
     return {
-      exitCode: e.code ?? 1,
+      exitCode: describeTimeout ? 124 : (e.code ?? 1),
       output: `${output.slice(-8000)}${await staleHandleNote(handle)}`,
     };
   }
@@ -1943,6 +1952,30 @@ function tailFromLineStart(text: string, max: number): string {
   return nl === -1 ? cut : cut.slice(nl + 1);
 }
 
+// DDEV can print the first error immediately after the answer prompt on the
+// same line. Remove just the prompt before taking the diagnostic tail.
+function cleanDdevFailureOutput(output: string): string {
+  return (
+    stripAnsi(output)
+      // DDEV 1.25.3 prints this prompt as four fixed lines; match only that text, so an error
+      // printed between an unanswered question and a later prompt is kept.
+      .replace(
+        /Is it OK to attempt conversion\b[^?\r\n]*\?[ \t]*\r?\nThis will export your database, create a snapshot,[ \t]*\r?\nthen destroy your current database and import into the new database type\.[ \t]*\r?\nIt only migrates the 'db' database[ \t]*\[Y\/n\][ \t]*\(yes\):[ \t]*(?:\r?\n)?/gi,
+        '',
+      )
+      .replace(/Is it OK to attempt conversion\b[^?\r\n]*\?[ \t]*(?:\r?\n)?/gi, '')
+      .replace(/^This will export your database, create a snapshot,[ \t]*\r?\n?/gim, '')
+      .replace(
+        /^then destroy your current database and import into the new database type\.\r?\n?/gim,
+        '',
+      )
+      .replace(
+        /(?:It only migrates the 'db' database[ \t]*)?\[Y\/n\][ \t]*(?:\(yes\):[ \t]*)?(?:\r?\n)?/gi,
+        '',
+      )
+  );
+}
+
 /**
  * Failure message for a `ddev start`/`restart`/`migrate`/`rename` that returned non-zero:
  * DDEV's own output tail, then the container logs that actually explain it.
@@ -1957,8 +1990,9 @@ export async function ddevFailureMessage(
   prefix: string,
   ddevOutput: string,
 ): Promise<string> {
-  const head = `${prefix}: ${tailFromLineStart(ddevOutput, DDEV_OUTPUT_TAIL)}`;
-  const logs = await ddevContainerFailureLogs(handle);
+  const output = cleanDdevFailureOutput(ddevOutput);
+  const head = `${prefix}: ${tailFromLineStart(output, DDEV_OUTPUT_TAIL)}`;
+  const logs = stripAnsi(await ddevContainerFailureLogs(handle));
   return logs ? `${head}\n\n${CONTAINER_LOG_HEADING}\n${logs}` : head;
 }
 
@@ -2418,12 +2452,34 @@ export async function ddevSnapshot(
   return ddevExec(handle, `snapshot --name=${name}`, { timeoutMs: 600_000, onLine: opts.onLine });
 }
 
+type LiveDatabase = { type: string; version: string };
+
+function backupSeries(live: LiveDatabase): string {
+  // DDEV names the major.minor series. SELECT VERSION() includes the patch level.
+  const series = /^(\d+\.\d+)\.\d+$/.exec(live.version)?.[1];
+  if (!series || (live.type !== 'mysql' && live.type !== 'mariadb'))
+    throw new Error('Invalid live DDEV database type or version');
+  return series;
+}
+
 /** The runner-side check behind `ddevSnapshotWritten`: prints HAIVE_SNAPSHOT_WRITTEN when the
  *  project holds a non-empty snapshot file `<name>-<engine>_<version>.<ext>` (DDEV 1.25.3), or the
- *  `<name>` directory older DDEV wrote. Exits 0 either way. */
-export function ddevSnapshotWrittenScript(projectDir: string, name: string): string {
+ *  `<name>` directory older DDEV wrote. Retry requires a file labelled for the live series.
+ *  Exits 0 either way. */
+export function ddevSnapshotWrittenScript(
+  projectDir: string,
+  name: string,
+  live?: LiveDatabase,
+): string {
   if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('Invalid DDEV snapshot name');
   const dir = `${shellQuote(projectDir)}/.ddev/db_snapshots`;
+  if (live) {
+    const series = backupSeries(live);
+    return (
+      `for f in ${dir}/${name}-${live.type}_${series}.*; do ` +
+      `if [ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ]; then echo HAIVE_SNAPSHOT_WRITTEN; break; fi; done; true`
+    );
+  }
   return (
     `for f in ${dir}/${name}-* ${dir}/${name}; do ` +
     `if [ -s "$f" ] || [ -d "$f" ]; then echo HAIVE_SNAPSHOT_WRITTEN; break; fi; done; true`
@@ -2438,10 +2494,15 @@ export function ddevSnapshotWrittenScript(projectDir: string, name: string): str
 export async function ddevSnapshotWritten(
   handle: DdevRunnerHandle,
   name: string,
+  live?: LiveDatabase,
 ): Promise<{ written: boolean | null; exitCode: number; output: string }> {
-  const result = await runnerExec(handle, ddevSnapshotWrittenScript(handle.projectDir, name), {
-    timeoutMs: 15_000,
-  });
+  const result = await runnerExec(
+    handle,
+    ddevSnapshotWrittenScript(handle.projectDir, name, live),
+    {
+      timeoutMs: 15_000,
+    },
+  );
   if (result.exitCode !== 0) return { written: null, ...result };
   return { written: result.output.includes('HAIVE_SNAPSHOT_WRITTEN'), ...result };
 }
@@ -2458,12 +2519,116 @@ export async function ddevSnapshotRestore(
 }
 
 const DDEV_RENAME_OVERRIDE = '.ddev/config.zz-haive-rename.local.yaml';
+const DDEV_BACKUP_OVERRIDE = '.ddev/config.zz-haive-backup.local.yaml';
 // An earlier worker may have left the original, non-ignored filename behind.
-export const DDEV_RENAME_OVERRIDES = [
+export const DDEV_TEMPORARY_OVERRIDES = [
   DDEV_RENAME_OVERRIDE,
+  DDEV_BACKUP_OVERRIDE,
   '.ddev/config.zz-haive-rename.yaml',
 ] as const;
 const DDEV_PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function ddevOverride(
+  handle: DdevRunnerHandle,
+  path: typeof DDEV_RENAME_OVERRIDE | typeof DDEV_BACKUP_OVERRIDE,
+) {
+  const file = `${shellQuote(handle.projectDir)}/${path}`;
+  const run = (command: string) => runnerExec(handle, command, { timeoutMs: 15_000 });
+  return {
+    write: (yaml: string) => run(`set -C; printf '%s\\n' ${shellQuote(yaml)} > ${file}`),
+    remove: () => run(`rm -f -- ${file}`),
+  };
+}
+
+// A second, conflicting describe record cannot authorize a backup. Only carry
+// the two validated scalars across redaction since dbinfo contains a password.
+function describedDatabase(output: string) {
+  let found: { database_type: string; database_version: string } | undefined;
+  for (const line of output.split('\n')) {
+    if (!line.trimStart().startsWith('{')) continue;
+    try {
+      const { raw } = JSON.parse(line) as {
+        raw?: { database_type?: unknown; database_version?: unknown };
+      };
+      if (raw?.database_type === undefined && raw?.database_version === undefined) continue;
+      const { database_type, database_version } = raw;
+      if (
+        (database_type !== 'mysql' && database_type !== 'mariadb') ||
+        typeof database_version !== 'string' ||
+        !/^\d+\.\d+$/.test(database_version) ||
+        (found &&
+          (found.database_type !== database_type || found.database_version !== database_version))
+      )
+        return undefined;
+      found = { database_type, database_version };
+    } catch {
+      // DDEV can print non-JSON diagnostics beside the project record.
+    }
+  }
+  return found;
+}
+
+function describeFailure(exitCode: number): string {
+  return exitCode === 124
+    ? 'ddev describe -j timed out.'
+    : `ddev describe -j failed (exit ${exitCode}).`;
+}
+
+/** DDEV labels the snapshot with the merged configuration, even when the server
+ * still runs the old version. Hold the boot turn so ensure cannot clear the
+ * override as a leftover between describe and the snapshot. */
+export async function withDdevBackupOverride(
+  handle: DdevRunnerHandle,
+  live: LiveDatabase,
+  name: string,
+  backup: () => Promise<void>,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const series = backupSeries(live);
+  return ddevBoots.exclusive(
+    handle.taskId,
+    async () => {
+      const refuse = (exitCode: number, message: string) => {
+        log.warn({ taskId: handle.taskId, exitCode }, message);
+        return message;
+      };
+      const override = ddevOverride(handle, DDEV_BACKUP_OVERRIDE);
+      const write = await override.write(`database:\n  type: ${live.type}\n  version: "${series}"`);
+      if (write.exitCode !== 0)
+        return refuse(
+          write.exitCode,
+          'Could not write the DDEV backup override. Nothing was migrated. Retry the step.',
+        );
+      let removalCode: number;
+      try {
+        const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
+        if (described.exitCode !== 0)
+          return refuse(
+            described.exitCode,
+            `${describeFailure(described.exitCode)} Nothing was migrated. Retry the step.`,
+          );
+        const effective = describedDatabase(described.output);
+        if (effective?.database_type !== live.type || effective.database_version !== series)
+          return refuse(
+            described.exitCode,
+            'Could not confirm the live database type and version in DDEV. Check the configuration overrides and retry.',
+          );
+        await backup();
+      } finally {
+        removalCode = (await override.remove()).exitCode;
+        if (removalCode !== 0)
+          log.warn(
+            { taskId: handle.taskId, exitCode: removalCode },
+            'Could not remove the DDEV backup override',
+          );
+      }
+      return removalCode === 0
+        ? null
+        : `Could not remove the DDEV backup override. Backup ${name} was kept. Nothing was migrated. Retry the step.`;
+    },
+    signal,
+  );
+}
 
 // Like the URL probe, tolerate log lines around the describe record. A conflicting
 // answer cannot authorize a snapshot of the database we are about to unregister.
@@ -2504,7 +2669,7 @@ export async function ddevSafeRename(
   if (!DDEV_PROJECT_NAME.test(oldName)) throw new Error('Invalid DDEV project name');
   // DDEV resolves even an explicitly named snapshot through the edited config.
   // Keep the old name in effect through the table count as well as the backup.
-  const file = `${shellQuote(handle.projectDir)}/${DDEV_RENAME_OVERRIDE}`;
+  const override = ddevOverride(handle, DDEV_RENAME_OVERRIDE);
   const refuse = (
     message: string,
     { exitCode, output }: { exitCode: number; output: string },
@@ -2520,9 +2685,7 @@ export async function ddevSafeRename(
   let hadSnapshot: boolean;
   let renameTables: number | null;
   try {
-    const write = await runnerExec(handle, `set -C; printf '%s\\n' 'name: ${oldName}' > ${file}`, {
-      timeoutMs: 15_000,
-    });
+    const write = await override.write(`name: ${oldName}`);
     if (write.exitCode !== 0)
       return refuse(
         'Could not write the DDEV rename override. The old project was kept. Retry the step.',
@@ -2530,7 +2693,12 @@ export async function ddevSafeRename(
       );
     // A later config.*.yaml can still win the merge.
     const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
-    const effectiveName = described.exitCode === 0 ? describedProjectName(described.output) : null;
+    if (described.exitCode !== 0)
+      return refuse(
+        `${describeFailure(described.exitCode)} The old project was kept. Retry the step.`,
+        described,
+      );
+    const effectiveName = describedProjectName(described.output);
     if (effectiveName !== oldName)
       return refuse(
         'Could not confirm the old DDEV project name. The old project was kept. Check the configuration overrides and retry.',
@@ -2580,7 +2748,7 @@ export async function ddevSafeRename(
       };
     }
   } finally {
-    removalCode = (await runnerExec(handle, `rm -f -- ${file}`, { timeoutMs: 15_000 })).exitCode;
+    removalCode = (await override.remove()).exitCode;
     if (removalCode !== 0)
       log.warn(
         { taskId: opts.taskId, oldName, exitCode: removalCode },
@@ -3358,9 +3526,9 @@ async function ensureDdevStartedInner(
     if (await findTaskRunner(existing.container, taskId))
       throw new RunnerProbeError(existing.container, new Error('Old DDEV runner remains'));
   }
-  // The boot turn excludes a concurrent rename. Clear its leftovers before
-  // describe can report the old project's status or a cold start can register its name.
-  for (const file of DDEV_RENAME_OVERRIDES) await removeNoFollow(anchor, joinRel(rel, file));
+  // The boot turn excludes a concurrent rename or backup. Clear leftovers before
+  // describe or a cold start can use the old project name or database version.
+  for (const file of DDEV_TEMPORARY_OVERRIDES) await removeNoFollow(anchor, joinRel(rel, file));
   const recovery = await probeDdevRecovery(existing, repoSubpath);
   if (resume && recovery === 'cold-boot')
     throw resumeFailure(

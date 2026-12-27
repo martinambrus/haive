@@ -1,14 +1,15 @@
 import { isRenameBackup } from '@haive/shared/database-restore';
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { safeErrorMessage } from '@haive/shared/logger';
 import { redactCredentialText } from '@haive/shared/credential-scan';
+import { safeErrorMessage } from '@haive/shared/logger';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatNoFollow, readTextNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 import { owedDatabaseRestore, pendingDatabaseRestore } from '../../../repo/database-restore.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
 import { AdvisedStepError, type StepContext, type StepDefinition } from '../../step-definition.js';
+import { appendStepWarning, StepSupersededError } from '../../step-ownership.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
 import { ddevConfigUnreadable, parseDdevConfig, type DdevConfigFields } from '../_ddev-config.js';
@@ -23,12 +24,13 @@ import {
   ddevCountTables,
   ddevSnapshot,
   ddevSnapshotWritten,
+  withDdevBackupOverride,
   ddevMigrateDatabase,
   ddevExec,
   describedProjectName,
   ddevRegisteredProjectName,
   ddevSafeRename,
-  DDEV_RENAME_OVERRIDES,
+  DDEV_TEMPORARY_OVERRIDES,
   explicitlyOmitsDatabase,
   ddevFailureMessage,
 } from '../../../sandbox/ddev-runner.js';
@@ -123,9 +125,9 @@ function ddevConfigRef(workspace: string): { anchor: string; rel: string } {
 
 // A worker can die before the runner removes its temporary override. Clear it
 // before hashing or parsing, including on Retry when detect may be cached.
-async function clearRenameOverride(workspace: string): Promise<void> {
+async function clearDdevOverrides(workspace: string): Promise<void> {
   const { anchor, prefix } = workspaceAnchor(workspace);
-  for (const file of DDEV_RENAME_OVERRIDES) await removeNoFollow(anchor, prefix + file);
+  for (const file of DDEV_TEMPORARY_OVERRIDES) await removeNoFollow(anchor, prefix + file);
 }
 
 /** A captured scalar as YAML reads it: one pair of quotes, or a trailing " # comment", removed. */
@@ -253,7 +255,35 @@ function versionMatches(live: string, configured: string): boolean {
 }
 
 const MIGRATION_EVENT = 'ddev.database.migration';
+const BACKUP_CHECK_FAILED = 'Could not check the DDEV database backup. Retry the step.';
 const MIGRATION_SKIP = 'After checking the database, choose Skip to accept the database as it is.';
+
+// The form predates the live probe; restore advice uses the recorded source instead.
+function baselineDatabase(baseline: DdevBaseline | null): string | null {
+  if (!baseline?.dbVersion) return null;
+  const type = baseline.dbType ? yamlScalar(baseline.dbType) : 'mariadb';
+  const series = /^(\d+\.\d+)(?:\.\d+)?$/.exec(yamlScalar(baseline.dbVersion))?.[1];
+  return series && (type === 'mysql' || type === 'mariadb') ? `${type}:${series}` : null;
+}
+
+function restoreAdvice(source: string | null, snapshot: string): string {
+  const database = source ?? '<type>:<series>';
+  const label = source
+    ? ''
+    : 'Read the original type and series from the snapshot filename (`<name>-<type>_<series>.<ext>`). ';
+  return (
+    'To restore the backup, use its original database version. ' +
+    label +
+    // Measured on DDEV 1.25.3: `ddev config --database` refuses a type the volume does not hold,
+    // so a converted server must be migrated back first.
+    `If the server was converted, first run \`ddev utility migrate-database ${database}\`. ` +
+    `Then run \`ddev config --database=${database}\` and \`ddev snapshot restore ${snapshot}\`.`
+  );
+}
+
+function routesToFixLoop(message: string): boolean {
+  return !message.startsWith(RESTORE_PREFIX) && isDdevAgentFixableFailure(message);
+}
 
 function migrationRefusal(reason: string): Error {
   return new Error(reason + ' ' + MIGRATION_SKIP);
@@ -329,7 +359,7 @@ async function loadReconcileState(ctx: StepContext): Promise<{
   let targetHash: string | null = null;
   let unreadable: string | null = null;
   if (workspace) {
-    await clearRenameOverride(workspace);
+    await clearDdevOverrides(workspace);
     const cfg = ddevConfigRef(workspace);
     const text = await readTextNoFollow(cfg.anchor, cfg.rel);
     if (text !== null) {
@@ -405,8 +435,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
   //     hook on the `db` service, from `.ddev/scripts/`, hard-failed at round 2 of 5).
   // These are code defects found late, which is exactly what the fix loop is for: hand the log
   // back to the implementer, capped by max_fix_rounds.
-  fixLoopOnError: (message) =>
-    !message.startsWith(RESTORE_PREFIX) && isDdevAgentFixableFailure(message),
+  fixLoopOnError: routesToFixLoop,
 
   async shouldRun(ctx: StepContext): Promise<boolean> {
     const row = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01c-ddev-env');
@@ -419,7 +448,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // `pathExists` was `stat`-based: it followed a link and read a dangling one as absent. A linked
     // config now reads as ABSENT, so this step skips rather than reconciling against a file outside
     // the tree — the same verdict `01c-ddev-env` reaches for the same file.
-    await clearRenameOverride(ws.workspace);
+    await clearDdevOverrides(ws.workspace);
     const cfg = ddevConfigRef(ws.workspace);
     if ((await lstatNoFollow(cfg.anchor, cfg.rel))?.kind !== 'file')
       return refuseUnrestoredRename(ctx);
@@ -452,7 +481,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         description: [
           `The implementation changed the database to ${detected.migrateTarget}.`,
           `This runs "ddev utility migrate-database ${detected.migrateTarget}" on the imported database`,
-          'after backing it up as `haive-pre-migrate-<task>-<timestamp>`. Retry on the same runner reuses that snapshot. Restore it with `ddev snapshot restore <snapshot-name>`.',
+          'after backing it up as `haive-pre-migrate-<task>-<timestamp>`. Retry on the same runner can reuse that snapshot.',
+          restoreAdvice(baselineDatabase(detected.baseline), '<snapshot-name>'),
           'Uncheck to leave the database unchanged — DDEV stays as booted and the new database config is not applied.',
         ].join('\n'),
         fields: [
@@ -604,6 +634,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       }
 
       const prefix = `haive-pre-migrate-${ctx.taskId}-`;
+      const validBackup = (name: string) =>
+        name.startsWith(prefix) && /^\d{13}$/.test(name.slice(prefix.length));
       const backupMarker = `/tmp/haive-db-backup-${ctx.taskId}`;
       // The target server starts before import. Its version alone cannot prove completion.
       const probe = buildDdevVersionProbe(handle.projectDir);
@@ -616,7 +648,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       const live = seen.exitCode === 0 ? liveDatabase(seen.output) : null;
       if (!live) {
         ctx.logger.warn(
-          { exitCode: seen.exitCode, output: redactCredentialText(seen.output).slice(-300) },
+          {
+            taskId: ctx.taskId,
+            exitCode: seen.exitCode,
+            output: redactCredentialText(seen.output).slice(-300),
+          },
           'Could not read the live DDEV database version',
         );
         throw migrationRefusal(
@@ -634,11 +670,18 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           `Live database ${live.type}:${live.version}, ${expected}. Check the database before retrying.`,
         );
       }
-      const unverified = (snapshot: unknown) =>
-        migrationRefusal(
+      const unverified = (snapshot: unknown, source?: unknown) => {
+        // Older backups can carry the target label even when the baseline was different.
+        const original =
+          typeof source === 'string' && /^(mysql|mariadb):\d+\.\d+$/.test(source) ? source : null;
+        const name =
+          typeof snapshot === 'string' && validBackup(snapshot) ? snapshot : '<snapshot-name>';
+        return migrationRefusal(
           `Live database ${live.type}:${live.version} matches the target ${drift.migrateTarget}, but the import was not verified. ` +
-            `Check the database against backup ${snapshot} before continuing.`,
+            `Check the database against backup ${name} before continuing. ` +
+            restoreAdvice(original, name),
         );
+      };
       // A replacement runner loses /tmp even when it restores a partial import.
       const { taskEvents } = schema;
       const latest = migrated
@@ -653,7 +696,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           })
         : undefined;
       const receipt = latest?.payload;
-      if (latest && receipt?.verified !== true) throw unverified(receipt?.snapshot);
+      if (latest && receipt?.verified !== true)
+        throw unverified(receipt?.snapshot, receipt?.source);
       // A retry can find a partially migrated database. Keep the original backup even
       // then, and accept only a name we could have written for this task as restore advice.
       const saved = await runnerExec(
@@ -662,13 +706,13 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         { timeoutMs: 15_000 },
       );
       let snapshotName = saved.output === '' ? null : saved.output.trim();
-      if (
-        saved.exitCode !== 0 ||
-        (snapshotName !== null &&
-          (!snapshotName.startsWith(prefix) || !/^\d{13}$/.test(snapshotName.slice(prefix.length))))
-      ) {
+      if (saved.exitCode !== 0 || (snapshotName !== null && !validBackup(snapshotName))) {
         ctx.logger.warn(
-          { exitCode: saved.exitCode, output: redactCredentialText(saved.output).slice(-300) },
+          {
+            taskId: ctx.taskId,
+            exitCode: saved.exitCode,
+            output: redactCredentialText(saved.output).slice(-300),
+          },
           'Could not read the DDEV backup marker',
         );
         throw migrationRefusal(
@@ -679,61 +723,94 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         throw unverified(snapshotName);
       if (!migrated) {
         ctx.throwIfCancelled();
-        if (!snapshotName) {
-          const name = `${prefix}${Date.now()}`;
-          const snap = await withDdevProgress(
-            ctx,
-            'Snapshotting the database before migration…',
-            (onLine) => ddevSnapshot(handle, name, { onLine }),
+        const label = snapshotName
+          ? await ddevSnapshotWritten(handle, snapshotName, live)
+          : undefined;
+        if (label?.written === null) {
+          ctx.logger.warn(
+            { taskId: ctx.taskId, checkExitCode: label.exitCode },
+            'Could not check the DDEV database backup label',
           );
-          if (snap.exitCode !== 0) {
-            ctx.logger.warn(
-              { exitCode: snap.exitCode, output: redactCredentialText(snap.output).slice(-500) },
-              'DDEV snapshot failed before migration',
-            );
-            throw migrationRefusal(
-              `Could not back up the DDEV database (exit ${snap.exitCode}). Retry the step.`,
-            );
-          }
-          // A snapshot can exit 0 having written nothing: DDEV does when the config already
-          // names another database type (see ddevSnapshotWritten). No file, no migration.
-          const stored = await ddevSnapshotWritten(handle, name);
-          if (stored.written !== true) {
-            const checked = stored.written !== null;
-            ctx.logger.warn(
-              checked
-                ? { snapshotOutput: redactCredentialText(snap.output).slice(-500) }
-                : {
-                    checkExitCode: stored.exitCode,
-                    checkOutput: redactCredentialText(stored.output).slice(-300),
-                  },
-              'DDEV snapshot left no backup before migration',
-            );
-            throw migrationRefusal(
-              !checked
-                ? 'Could not check the DDEV database backup. Retry the step.'
-                : '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. Retry the step.',
-            );
-          }
-          // Publish a complete name without replacing a backup another attempt recorded first.
-          const written = await runnerExec(
+          throw migrationRefusal(BACKUP_CHECK_FAILED);
+        }
+        // Older workers could label a backup with the target series. DDEV refuses
+        // that file after rollback, so keep it and take a separately named backup.
+        if (!snapshotName || label?.written === false) {
+          const stale = snapshotName;
+          const now = Date.now();
+          const name = `${prefix}${now}` === stale ? `${prefix}${now + 1}` : `${prefix}${now}`;
+          const refusal = await withDdevBackupOverride(
             handle,
-            `tmp=$(mktemp ${backupMarker}.XXXXXX) && trap 'unlink "$tmp"' EXIT && ` +
-              `echo ${name} > "$tmp" && ln -T "$tmp" ${backupMarker}`,
-            { timeoutMs: 15_000 },
+            live,
+            name,
+            async () => {
+              ctx.throwIfCancelled();
+              const snap = await withDdevProgress(
+                ctx,
+                'Snapshotting the database before migration…',
+                (onLine) => ddevSnapshot(handle, name, { onLine }),
+              );
+              if (snap.exitCode !== 0) {
+                ctx.logger.warn(
+                  {
+                    taskId: ctx.taskId,
+                    exitCode: snap.exitCode,
+                    output: redactCredentialText(snap.output).slice(-500),
+                  },
+                  'DDEV snapshot failed before migration',
+                );
+                throw migrationRefusal(
+                  `Could not back up the DDEV database (exit ${snap.exitCode}). Retry the step.`,
+                );
+              }
+              // A snapshot can exit 0 having written nothing: DDEV does when the config already
+              // names another database type (see ddevSnapshotWritten). No file, no migration.
+              const stored = await ddevSnapshotWritten(handle, name);
+              if (stored.written !== true) {
+                const checked = stored.written !== null;
+                ctx.logger.warn(
+                  {
+                    taskId: ctx.taskId,
+                    checkExitCode: stored.exitCode,
+                    ...(checked
+                      ? { snapshotOutput: redactCredentialText(snap.output).slice(-500) }
+                      : { checkOutput: redactCredentialText(stored.output).slice(-300) }),
+                  },
+                  'DDEV snapshot left no backup before migration',
+                );
+                throw migrationRefusal(
+                  !checked
+                    ? BACKUP_CHECK_FAILED
+                    : '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. Retry the step.',
+                );
+              }
+              // Publish a complete name without replacing a backup another attempt recorded first.
+              const publish = stale
+                ? `test "$(cat ${backupMarker})" = ${stale} && mv -T "$tmp" ${backupMarker}`
+                : `ln -T "$tmp" ${backupMarker}`;
+              const written = await runnerExec(
+                handle,
+                `tmp=$(mktemp ${backupMarker}.XXXXXX) && trap 'rm -f -- "$tmp"' EXIT && ` +
+                  `echo ${name} > "$tmp" && ${publish}`,
+                { timeoutMs: 15_000 },
+              );
+              if (written.exitCode !== 0) {
+                ctx.logger.warn(
+                  {
+                    taskId: ctx.taskId,
+                    exitCode: written.exitCode,
+                    output: redactCredentialText(written.output).slice(-300),
+                  },
+                  'Could not write the DDEV backup marker',
+                );
+                throw migrationRefusal(
+                  'Could not write the database backup marker in DDEV. Retry the step.',
+                );
+              }
+            },
+            ctx.signal,
           );
-          if (written.exitCode !== 0) {
-            ctx.logger.warn(
-              {
-                exitCode: written.exitCode,
-                output: redactCredentialText(written.output).slice(-300),
-              },
-              'Could not write the DDEV backup marker',
-            );
-            throw migrationRefusal(
-              'Could not write the database backup marker in DDEV. Retry the step.',
-            );
-          }
+          if (refusal) throw migrationRefusal(refusal);
           snapshotName = name;
         }
         ctx.throwIfCancelled();
@@ -742,12 +819,15 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           throw migrationRefusal(
             `Cannot count tables on ${live.type}:${live.version} before migrating to ${drift.migrateTarget}. Backup ${snapshotName} was kept.`,
           );
+        // Once the target is running, a retry can no longer probe the original series.
+        const source = `${live.type}:${live.version.replace(/\.\d+$/, '')}`;
+        const restore = restoreAdvice(source, snapshotName);
         // Invalidate an earlier success if another attempt reuses this runner's backup.
         const record = (verified: boolean) =>
           ctx.db.insert(schema.taskEvents).values({
             taskId: ctx.taskId,
             eventType: MIGRATION_EVENT,
-            payload: { snapshot: snapshotName, target: drift.migrateTarget, verified },
+            payload: { snapshot: snapshotName, source, target: drift.migrateTarget, verified },
           });
         await record(false);
         ctx.throwIfCancelled();
@@ -762,17 +842,31 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           );
         }
         if (mig.exitCode !== 0) {
-          const restore = `restore with: ddev snapshot restore ${snapshotName}`;
           const lead =
             `ddev migrate-database ${drift.migrateTarget} failed ` +
-            `(DB backed up as snapshot "${snapshotName}"`;
-          const head = `${lead}; ${restore})`;
-          const message = await ddevFailureMessage(handle, head, mig.output);
-          // The message opens with the head it was given: the output and the logs follow it.
+            `(DB backed up as snapshot "${snapshotName}")`;
+          const diagnosis = await ddevFailureMessage(handle, lead, mig.output);
+          const message = [diagnosis, restore, MIGRATION_SKIP].join('\n');
+          // The fix-loop route stores this row as done, where no failure banner shows; the
+          // warning keeps the restore advice in front of the user. A failed step shows it in
+          // its banner already. The failure stays the step's outcome if the note cannot be written.
+          if (routesToFixLoop(message)) {
+            await appendStepWarning(
+              ctx.db,
+              ctx.taskStepId,
+              `ddev migrate-database ${drift.migrateTarget} failed. ${restore}`,
+            ).catch((err: unknown) => {
+              if (err instanceof StepSupersededError) throw err;
+              ctx.logger.warn(
+                { err: safeErrorMessage(err), taskId: ctx.taskId },
+                '07c-ddev-reconcile: the restore advice could not be written as a step warning',
+              );
+            });
+          }
           throw new AdvisedStepError(
-            message + '\n' + MIGRATION_SKIP,
-            `${lead})${message.slice(head.length)}`,
-            restore,
+            message,
+            diagnosis,
+            'Keep the database block in `.ddev/config.yaml` as implemented and fix the cause of the failed migration.',
           );
         }
         const result = await runnerExec(handle, probe.shell, { timeoutMs: probe.hostTimeoutMs });
@@ -787,7 +881,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         ) {
           throw migrationRefusal(
             `Could not verify the import. Live database ${after ? after.type + ':' + after.version : 'unknown'} has ${tables ?? 'unknown'} tables, ` +
-              `expected ${drift.migrateTarget} with at least ${before} tables. Check backup ${snapshotName} before continuing.`,
+              `expected ${drift.migrateTarget} with at least ${before} tables. Check backup ${snapshotName} before continuing. ${restore}`,
           );
         }
         await record(true);

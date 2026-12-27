@@ -546,11 +546,15 @@ Before 07c migrates a database it needs a backup it can name. `ddev snapshot` ex
 proof: MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming
 MySQL 8.0, the snapshot printed "Failed to snapshot" and exited 0 with no file written, so 07c
 also asks for the file (`ddevSnapshotWritten`) and refuses to migrate without it. A version change
-within MariaDB (10.11 to 11.4) snapshotted and migrated with the new config in place. The measured
+within MariaDB (10.11 to 11.4) could snapshot and migrate with the new config in place, but DDEV
+refused the 11.4-labelled backup after rollback to 10.11, so 07c pins the live version in
+`.ddev/config.zz-haive-backup.local.yaml`, checks the merged database with `ddev describe -j`
+and removes the override after the backup and before migration. The measured
 type change (MariaDB 10.11 to MySQL 8.0) could not: DDEV's own `utility migrate-database` takes the same snapshot first, fails it, and stops
 with exit 1 and the data untouched. 07c records the backup's name in a runner marker once the
-snapshot is written, and a Retry reuses that backup rather than snapshotting a half-migrated
-database.
+snapshot is written. Retry reuses the backup only if its filename matches the live database
+type and series. If the check finds no matching backup, 07c keeps the old file and takes a new backup
+under the override. If the check cannot run, 07c stops for Retry and leaves the marker in place.
 07c therefore refuses a change between MariaDB and MySQL in either direction before offering
 a migration. Skip leaves the configuration naming a database the volume does not hold.
 

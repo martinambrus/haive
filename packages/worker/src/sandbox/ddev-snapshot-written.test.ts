@@ -26,6 +26,23 @@ describe('ddevSnapshotWrittenScript', () => {
     expect(run()).toContain('HAIVE_SNAPSHOT_WRITTEN');
   });
 
+  it('requires the exact live label and a nonempty file for reuse', async () => {
+    const live = { type: 'mariadb', version: '10.11.18' };
+    const check = () =>
+      execFileSync('sh', ['-c', ddevSnapshotWrittenScript(project, name, live)], {
+        encoding: 'utf8',
+      });
+    const file = path.join(snapshots(), name);
+    await mkdir(file);
+    await mkdir(file + '-mariadb_10.11.dir');
+    for (const suffix of ['mariadb_11.4', 'mysql_10.11', 'mariadb_10.110'])
+      await writeFile(file + '-' + suffix + '.zst', 'x');
+    await writeFile(file + '-mariadb_10.11.zst', '');
+    expect(check()).toBe('');
+    await writeFile(file + '-mariadb_10.11.zst', 'x');
+    expect(check()).toContain('HAIVE_SNAPSHOT_WRITTEN');
+  });
+
   it('finds the directory older DDEV wrote', async () => {
     await mkdir(path.join(snapshots(), name));
     expect(run()).toContain('HAIVE_SNAPSHOT_WRITTEN');

@@ -779,6 +779,70 @@ describe('DDEV log evidence', () => {
     expect((await ddevContainerLogEvidence(handle)).tail).toBe('');
   });
 
+  it('keeps the error sharing the conversion prompt line without prompts or colour codes', async () => {
+    containerLogs({ WEB_LOG: '\x1b[31mweb error\x1b[0m' });
+    const output = [
+      '\x1b[32mSnapshot saved\x1b[0m',
+      'Is it OK to attempt conversion from mariadb:10.11 to mariadb:11.4?',
+      // DDEV 1.25.3's prompt, as captured from `ddev utility migrate-database`.
+      'This will export your database, create a snapshot,',
+      'then destroy your current database and import into the new database type.',
+      "It only migrates the 'db' database [Y/n] (yes): \x1b[31mFailed to start app\x1b[0m",
+      'Database unavailable',
+    ].join('\r\n');
+    const message = await ddevFailureMessage(handle, 'migration failed', output);
+    expect(message).not.toMatch(/\x1b|Is it OK|then destroy|only migrates|\[Y\/n\]|\(yes\)/);
+    expect(message).not.toContain('This will export your database');
+    expect(message).toContain('Snapshot saved');
+    expect(message).toContain('Failed to start app');
+    expect(message).toContain('Database unavailable');
+    expect(message).toContain('web error');
+  });
+
+  it('keeps diagnostics between an unanswered conversion and a later prompt', async () => {
+    containerLogs({});
+    const message = await ddevFailureMessage(
+      handle,
+      'migration failed',
+      'Is it OK to attempt conversion from mysql:5.7 to mysql:8.0?\nDatabase failed\nline 2\nline 3\nline 4\n[Y/n] (yes): Retry failed',
+    );
+    expect(message).toContain('Database failed');
+    expect(message).toContain('Retry failed');
+    expect(message).not.toMatch(/Is it OK|\[Y\/n\]/);
+  });
+
+  it.each([1, 2, 3])(
+    'keeps %i diagnostic line(s) between an unanswered conversion and a later prompt',
+    async (count) => {
+      containerLogs({});
+      const lines = Array.from({ length: count }, (_, i) => `Database failed ${i + 1}`);
+      const message = await ddevFailureMessage(
+        handle,
+        'migration failed',
+        [
+          'Is it OK to attempt conversion from mysql:5.7 to mysql:8.0?',
+          ...lines,
+          '[Y/n] (yes): Retry failed',
+        ].join('\n'),
+      );
+      for (const line of lines) expect(message).toContain(line);
+      expect(message).toContain('Retry failed');
+      expect(message).not.toMatch(/Is it OK|\[Y\/n\]/);
+    },
+  );
+
+  it('keeps errors beside a standalone prompt or after an unanswered question', async () => {
+    containerLogs({});
+    const message = await ddevFailureMessage(
+      handle,
+      'migration failed',
+      '[Y/n] (yes): First error\nIs it OK to attempt conversion from mysql:5.7 to mysql:8.0?\nSecond error',
+    );
+    expect(message).toContain('First error');
+    expect(message).toContain('Second error');
+    expect(message).not.toMatch(/Is it OK|\[Y\/n\]|\(yes\)/);
+  });
+
   it('skips the database omission probe for boot diagnostics', async () => {
     containerLogs({ DB: '' });
     expect(await ddevFailureMessage(handle, 'start failed', 'error')).toContain('web online');
