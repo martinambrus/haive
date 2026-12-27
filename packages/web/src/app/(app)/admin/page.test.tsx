@@ -561,6 +561,7 @@ describe('admin page: Grok project settings protection', () => {
     expect(textOf(view.tree())).toContain(
       'Agent frontmatter hooks remain outside this protection.',
     );
+    expect(textOf(view.tree())).toContain('for new task runs');
     for (const enabled of [false, true]) {
       fire.check(findSwitch(view, /Grok project settings protection/), enabled);
       view.draw();

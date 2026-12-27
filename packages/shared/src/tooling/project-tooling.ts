@@ -17,11 +17,17 @@ import {
   openFileNoFollow,
   readdirNoFollow,
 } from '../fs-safe.js';
+import {
+  GROK_LOADER_CONTRACT,
+  TOOLING_CWD_DEPTH,
+  toolingDisplayJson,
+  decisionFamilySchema,
+  logicalCwdSchema,
+  type DecisionFamily,
+  type ToolingFamily,
+} from './tooling-context.js';
+export * from './tooling-context.js';
 
-// No image label attests the actual Claude executable (custom binaries/wrappers are supported).
-// This is an explicit behavioral contract, not a version probe. Binary upgrades alone do not re-ask.
-export const CLAUDE_LOADER_CONTRACT = 'claude-2.1.332-projection-v1';
-export const GEMINI_LOADER_CONTRACT = 'gemini-0.73.0-projection-v1';
 export const TOOLING_LIMITS = {
   fileBytes: 256 * 1024,
   totalBytes: 1024 * 1024,
@@ -29,40 +35,16 @@ export const TOOLING_LIMITS = {
   dotenvLineBytes: 4096,
   dotenvWhitespace: 64,
   endpointChars: 2048,
-  cwdDepth: 32,
+  cwdDepth: TOOLING_CWD_DEPTH,
   depth: 64,
   hooks: 256,
   entries: 512,
 };
 export type ToolingLimits = typeof TOOLING_LIMITS;
-export const logicalCwdSchema = z
-  .string()
-  .max(4096)
-  .refine(
-    (p) =>
-      p === '.' ||
-      (p.length > 0 &&
-        !p.includes('\\') &&
-        !p.includes('\0') &&
-        !posix.isAbsolute(p) &&
-        p.split('/').every((s) => s !== '' && s !== '.' && s !== '..') &&
-        p.split('/').length <= TOOLING_LIMITS.cwdDepth),
-  );
-// Readers must preserve grants before a new family can issue previews or change decisions.
-export const decisionFamilySchema = z.enum(['claude', 'gemini']);
-export type DecisionFamily = z.infer<typeof decisionFamilySchema>;
-const familySchema = z.enum([...decisionFamilySchema.options, 'grok']);
-export type ToolingFamily = z.infer<typeof familySchema>;
-export const GROK_LOADER_CONTRACT = 'grok-hooks-v1';
-export const TOOLING_CONTRACTS = {
-  claude: CLAUDE_LOADER_CONTRACT,
-  gemini: GEMINI_LOADER_CONTRACT,
-  grok: GROK_LOADER_CONTRACT,
-} as const satisfies Record<ToolingFamily, string>;
 const fingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const grantSchema = z
   .object({
-    family: familySchema,
+    family: decisionFamilySchema,
     cwdRel: logicalCwdSchema,
     loaderContract: z.string().min(1).max(128),
     fingerprint: fingerprintSchema,
@@ -95,8 +77,13 @@ export class ToolingCaptureError extends Error {
 function fail(reason: ToolingCaptureError['reason']): never {
   throw new ToolingCaptureError(reason);
 }
-export function toolingInputPaths(family: DecisionFamily, cwdRel: string): string[] {
-  decisionFamilySchema.parse(family);
+// Grok discovers filenames from a held directory instead of using fixed settings paths.
+const fixedPathFamily = decisionFamilySchema.exclude(['grok']);
+export function toolingInputPaths(
+  family: z.infer<typeof fixedPathFamily>,
+  cwdRel: string,
+): string[] {
+  fixedPathFamily.parse(family);
   logicalCwdSchema.parse(cwdRel);
   const settings = posix.join(cwdRel, `.${family}/settings.json`);
   if (family === 'claude') return [settings];
@@ -277,7 +264,8 @@ const previewSchema = z
     issued: z.number().int(),
     expires: z.number().int(),
   })
-  .strict();
+  .strict()
+  .refine((p) => p.family !== 'grok' || p.loaderContract === GROK_LOADER_CONTRACT);
 export type ToolingPreview = z.infer<typeof previewSchema>;
 export function issueToolingPreview(
   claims: Omit<ToolingPreview, 'issued' | 'expires'>,
@@ -858,6 +846,8 @@ export async function commitToolingDecision(
   options: { maxGrants?: number } = {},
 ) {
   decisionFamilySchema.parse(decision.family);
+  if (decision.family === 'grok' && decision.action === 'approve')
+    z.literal(GROK_LOADER_CONTRACT).parse(decision.loaderContract);
   let event: AuditEvent | undefined;
   const result = await db.transaction(async (tx) => {
     const [repo] = await boundedLockWait(
@@ -934,19 +924,52 @@ export async function commitToolingDecision(
 }
 /** Content-sized CommonMark fence; repository text cannot become prose, links or images. */
 export function toolingCode(text: string): string {
-  const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
-  return `${fence}\n${text}\n${fence}`;
+  let width = 3;
+  for (const match of text.matchAll(/`+/g)) width = Math.max(width, match[0].length + 1);
+  const fence = '`'.repeat(width);
+  // MarkdownView parses unlabeled JSON fences and would turn the escapes back into controls.
+  const language = text.includes('\\u') ? 'text' : '';
+  return `${fence}${language}\n${text}\n${fence}`;
 }
 /** Each string is scanned alone: an unfinished key in one hook cannot hide its neighbors. */
 function hookPreview(inputs: ToolingInput[], reveal: boolean, family: DecisionFamily = 'claude') {
-  const hooks =
-    (family === 'gemini' ? projectGeminiSettings(inputs) : parseClaudeSettings(inputs)).hooks ?? {};
   let withheld = false;
   const visible = (text: string) => {
     const redacted = redactCredentialText(text);
     withheld ||= redacted !== text;
     return reveal ? text : redacted;
   };
+  if (family === 'grok') {
+    const parsed = new Map(parseGrokHooks(inputs).map((file) => [file.path, file.hooks]));
+    const files = inputs
+      .filter((i) => i.path !== GROK_MANIFEST)
+      .map(({ path }) => ({
+        path: visible(path),
+        hooks: Object.fromEntries(
+          Object.entries(parsed.get(path) ?? {}).map(([event, groups]) => [
+            event,
+            groups.map((group) => ({
+              matcher: group.matcher === undefined ? null : visible(group.matcher),
+              hooks: group.hooks.map(({ command, ...hook }, index) => ({
+                order: index + 1,
+                ...hook,
+                commandLength: command.length,
+                commandHash: createHash('sha256').update(command).digest('hex').slice(0, 12),
+                command: visible(command),
+              })),
+            })),
+          ]),
+        ),
+      }));
+    return {
+      withheld,
+      text: toolingDisplayJson(files),
+      empty: parsed.size === 0,
+      paths: files.map((file) => file.path),
+    };
+  }
+  const hooks =
+    (family === 'gemini' ? projectGeminiSettings(inputs) : parseClaudeSettings(inputs)).hooks ?? {};
   const structure: string[] = [];
   const displayed = Object.fromEntries(
     Object.entries(hooks).map(([event, groups]) => [
@@ -957,13 +980,16 @@ function hookPreview(inputs: ToolingInput[], reveal: boolean, family: DecisionFa
         hooks: group.hooks.map((hook) => {
           const command = hook.command ?? hook.prompt ?? '';
           structure.push(
-            JSON.stringify({
-              event,
-              matcher: group.matcher === undefined ? null : visible(group.matcher),
-              type: hook.type,
-              commandLength: command.length,
-              commandHash: createHash('sha256').update(command).digest('hex').slice(0, 12),
-            }),
+            toolingDisplayJson(
+              {
+                event,
+                matcher: group.matcher === undefined ? null : visible(group.matcher),
+                type: hook.type,
+                commandLength: command.length,
+                commandHash: createHash('sha256').update(command).digest('hex').slice(0, 12),
+              },
+              0,
+            ),
           );
           return Object.fromEntries(
             Object.entries(hook).map(([name, value]) => [
@@ -979,7 +1005,7 @@ function hookPreview(inputs: ToolingInput[], reveal: boolean, family: DecisionFa
       })),
     ]),
   );
-  return { withheld, text: [...structure, JSON.stringify(displayed, null, 2)].join('\n') };
+  return { withheld, text: [...structure, toolingDisplayJson(displayed)].join('\n') };
 }
 export function toolingHookText(
   inputs: ToolingInput[],
@@ -1000,18 +1026,21 @@ function permissionPreview(inputs: ToolingInput[], reveal: boolean) {
         const redacted = redactCredentialText(entry);
         withheld ||= redacted !== entry;
         structure.push(
-          JSON.stringify({
-            list,
-            index,
-            entryLength: entry.length,
-            entryHash: createHash('sha256').update(entry).digest('hex').slice(0, 12),
-          }),
+          toolingDisplayJson(
+            {
+              list,
+              index,
+              entryLength: entry.length,
+              entryHash: createHash('sha256').update(entry).digest('hex').slice(0, 12),
+            },
+            0,
+          ),
         );
         return reveal ? entry : redacted;
       }),
     ]),
   );
-  return { withheld, text: [...structure, JSON.stringify(displayed, null, 2)].join('\n') };
+  return { withheld, text: [...structure, toolingDisplayJson(displayed)].join('\n') };
 }
 /** Full revealable projection text; environment values are never disclosed. */
 export function toolingRestorableText(
@@ -1019,7 +1048,7 @@ export function toolingRestorableText(
   reveal = false,
   family: DecisionFamily = 'claude',
 ): string {
-  if (family === 'gemini') return '### Hooks\n\n' + toolingHookText(inputs, reveal, family);
+  if (family !== 'claude') return '### Hooks\n\n' + toolingHookText(inputs, reveal, family);
   return (
     '### Hooks\n\n' +
     toolingHookText(inputs, reveal) +
@@ -1040,12 +1069,74 @@ export function toolingPreviewWithheld(
 export function toolingRevealReceipt(previewToken: string, key: string): string {
   return sign('repo-tooling-reveal:v1', previewToken, key);
 }
-export function toolingPreviewForm(
+export function toolingPreviewForm(...args: Parameters<typeof toolingReview>): FormSchema {
+  return toolingReview(...args).form;
+}
+// Keep each path or key on one line in the plain-text lists, without JSON's outer quotes.
+function displayField(value: string) {
+  return toolingDisplayJson(value).slice(1, -1);
+}
+// Review and approval use the same validated projection and the same redaction result.
+export function toolingReview(
   binding: ToolingBinding<DecisionFamily>,
   inputs: ToolingInput[],
   fingerprint: string | null,
   capturedAt: string,
-): FormSchema {
+): { form: FormSchema; withheld: boolean; empty: boolean } {
+  const preview = hookPreview(inputs, false, binding.family);
+  const capturedContext = toolingCode(
+    toolingDisplayJson({
+      cwdRel: binding.cwdRel,
+      capturedAt,
+      fingerprint: fingerprint?.slice(0, 12),
+      loaderContract: binding.loaderContract,
+    }),
+  );
+  if (binding.family === 'grok') {
+    const form: FormSchema = {
+      title: 'Review repository tooling',
+      submitLabel: 'Approve',
+      description:
+        'Approve only the Grok command hooks declared in this directory. Root and task worktrees share one approval for the same working directory. Approving replaces the previous choice and covers identical declarations in either tree.',
+      infoSections: [
+        {
+          title: 'Captured context',
+          body: capturedContext,
+          defaultOpen: true,
+        },
+        {
+          title: 'Sources',
+          body: toolingCode(toolingDisplayJson(preview.paths)),
+          defaultOpen: true,
+        },
+        {
+          title: 'Hooks (recognized credential literals redacted)',
+          body:
+            toolingCode(preview.text) +
+            (preview.withheld
+              ? '\nApprove is disabled until you reveal the withheld text for this preview. '
+              : '\n') +
+            'Commands appear in file, group and entry order. Redaction can miss secrets.',
+          defaultOpen: true,
+        },
+        {
+          title: 'What stays inactive',
+          body: 'This approval excludes project settings, environment entries, MCP, LSP, plugins and other CLIs’ hooks. Skills, agents, AGENTS.md and agent frontmatter hooks remain outside this control. Approval matches declarations only. Scripts and dependencies can change without another review.',
+        },
+      ],
+      fields: [
+        {
+          id: 'acknowledge',
+          type: 'checkbox',
+          required: true,
+          default: false,
+          label:
+            'I understand that these commands can access task credentials, use the network, write files, change scripts and print secrets. Changed declarations require another review.',
+        },
+      ],
+    };
+    return { form, withheld: preview.withheld, empty: preview.empty ?? false };
+  }
   const gemini = binding.family === 'gemini';
   const projection = gemini ? projectGeminiSettings(inputs) : parseClaudeSettings(inputs);
   const candidates = gemini ? geminiDotenv(inputs, TOOLING_LIMITS) : [];
@@ -1056,21 +1147,23 @@ export function toolingPreviewForm(
           // A shadowed file is never parsed: only its raw bytes say it sets an endpoint.
           i !== selected
             ? i.bytes?.includes('GOOGLE_GEMINI_BASE_URL')
-              ? [`GOOGLE_GEMINI_BASE_URL (${i.path}): shadowed`]
+              ? [`GOOGLE_GEMINI_BASE_URL (${displayField(i.path)}): shadowed`]
               : []
             : Object.keys(i.values ?? {}).map(
                 (name) =>
-                  `${name} (${i.path}): ${name === 'GOOGLE_GEMINI_BASE_URL' ? 'eligible only when final launch env does not set this name; origin: ' + geminiEndpointOrigin(i.values![name]!) : 'inactive'}`,
+                  `${displayField(name)} (${displayField(i.path)}): ${name === 'GOOGLE_GEMINI_BASE_URL' ? 'eligible only when final launch env does not set this name; origin: ' + geminiEndpointOrigin(i.values![name]!) : 'inactive'}`,
               ),
         )
         .join('\n') || 'No environment entries.'
     : Object.keys(projection.env ?? {})
         .map(
           (name) =>
-            `${name}: ${isReservedToolingEnv(name) ? 'inactive (reserved)' : 'eligible only when final launch env does not set this name'}`,
+            `${displayField(name)}: ${isReservedToolingEnv(name) ? 'inactive (reserved)' : 'eligible only when final launch env does not set this name'}`,
         )
         .join('\n') || 'No environment entries.';
-  return {
+  const permissions = gemini ? undefined : permissionPreview(inputs, false);
+  const withheld = preview.withheld || Boolean(permissions?.withheld);
+  const form: FormSchema = {
     title: 'Review repository tooling',
     submitLabel: 'Approve',
     description:
@@ -1081,18 +1174,7 @@ export function toolingPreviewForm(
     infoSections: [
       {
         title: 'Captured context',
-        body: toolingCode(
-          JSON.stringify(
-            {
-              cwdRel: binding.cwdRel,
-              capturedAt,
-              fingerprint: fingerprint?.slice(0, 12),
-              loaderContract: binding.loaderContract,
-            },
-            null,
-            2,
-          ),
-        ),
+        body: capturedContext,
         defaultOpen: true,
       },
       {
@@ -1101,7 +1183,7 @@ export function toolingPreviewForm(
           inputs
             .map(
               (i) =>
-                `${i.path}: ${i.bytes === null ? 'absent' : !gemini || i === inputs[0] || i.path === selected?.path ? 'present, selected' : 'present, shadowed'}`,
+                `${displayField(i.path)}: ${i.bytes === null ? 'absent' : !gemini || i === inputs[0] || i.path === selected?.path ? 'present, selected' : 'present, shadowed'}`,
             )
             .join('\n'),
         ),
@@ -1110,8 +1192,8 @@ export function toolingPreviewForm(
       {
         title: 'Hooks (recognized credential literals redacted)',
         body:
-          toolingHookText(inputs, false, binding.family) +
-          (toolingPreviewWithheld(inputs, binding.family)
+          toolingCode(preview.text) +
+          (withheld
             ? '\nApprove is disabled until you reveal the withheld text for this preview. '
             : '\n') +
           'Redaction is incomplete by nature. Reveal hooks and permissions only if needed. The exact managed RTK entry is excluded; live RTK policy still applies.',
@@ -1122,10 +1204,12 @@ export function toolingPreviewForm(
         title: 'Permissions',
         body: gemini
           ? 'Gemini project permissions and tool allow settings stay inactive.'
-          : toolingCode(permissionPreview(inputs, false).text) +
+          : toolingCode(permissions!.text) +
             '\nManaged denies:\n' +
             toolingCode(
-              managedClaudeSettingsDenies(posix.join('/haive/workdir', binding.cwdRel)).join('\n'),
+              managedClaudeSettingsDenies(posix.join('/haive/workdir', binding.cwdRel))
+                .map(displayField)
+                .join('\n'),
             ) +
             '\nHaive retains Write/Edit/MultiEdit/NotebookEdit denies for project and local settings at every depth. Allows add no sandbox and remove no Haive policy.',
       },
@@ -1155,6 +1239,7 @@ export function toolingPreviewForm(
       },
     ],
   };
+  return { form, withheld, empty: false };
 }
 
 export function managedClaudeSettingsDenies(cwd: string): string[] {

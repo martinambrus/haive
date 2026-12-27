@@ -12,7 +12,8 @@ import {
   TOOLING_CONTRACTS,
   decisionFamilySchema,
   type DecisionFamily as Family,
-  logicalCwdSchema,
+  toolingEventContextSchema,
+  ToolingCaptureError,
   issueToolingPreview,
   verifyToolingPreview,
   toolingDecisionSchema,
@@ -20,9 +21,8 @@ import {
   ToolingDecisionConflict,
   ToolingGrantLimitError,
   toolingCheckoutFacts,
-  toolingPreviewForm,
+  toolingReview,
   toolingRestorableText,
-  toolingPreviewWithheld,
   toolingRevealReceipt,
   type ToolingPreview,
 } from '@haive/shared/project-tooling';
@@ -46,6 +46,7 @@ const availableFamily = (family: unknown): Family => {
 const protection = {
   claude: CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION,
   gemini: CONFIG_KEYS.GEMINI_PROJECT_SETTINGS_PROTECTION,
+  grok: CONFIG_KEYS.GROK_PROJECT_SETTINGS_PROTECTION,
 } as const satisfies Record<Family, string>;
 async function owned(repositoryId: string, ownerId: string) {
   if (!z.uuid().safeParse(repositoryId).success) throw new HttpError(400, 'Invalid repository id');
@@ -74,27 +75,10 @@ async function context(repositoryId: string, ownerId: string, locator: string, f
         eq(schema.tasks.repositoryId, repositoryId),
       ),
     }));
-  const payload = event?.payload as
-    | {
-        family?: unknown;
-        cwdRel?: unknown;
-        contract?: unknown;
-        reason?: unknown;
-        source?: { treeRel?: unknown };
-      }
-    | undefined;
-  const treeRel = payload?.source?.treeRel;
-  if (
-    !task ||
-    payload?.family !== family ||
-    payload.reason === 'snapshot' ||
-    payload.contract !== TOOLING_CONTRACTS[family] ||
-    !logicalCwdSchema.safeParse(payload.cwdRel).success ||
-    typeof treeRel !== 'string' ||
-    (treeRel !== '' && !/^\.haive\/worktrees\/[^/\\\0]+$/.test(treeRel))
-  )
+  const payload = toolingEventContextSchema.safeParse(event?.payload);
+  if (!task || !payload.success || payload.data.family !== family)
     throw new HttpError(409, 'Review context is unavailable', 'unavailable');
-  return { treeRel, cwdRel: payload.cwdRel as string };
+  return { treeRel: payload.data.source.treeRel, cwdRel: payload.data.cwdRel };
 }
 async function capture(
   repositoryId: string,
@@ -172,45 +156,50 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
   const currentRepo = await owned(repositoryId, ownerId);
   const family = availableFamily(c.req.query('family'));
   const enabled = await configService.getBoolean(protection[family], true);
-  const source = await context(repositoryId, ownerId, c.req.query('context') ?? 'root', family);
+  const locator = c.req.query('context') ?? 'root';
+  const source = await context(repositoryId, ownerId, locator, family);
+  function approval(repo: typeof currentRepo) {
+    const parsed = projectToolingConsentSchema.safeParse(repo.projectToolingConsent);
+    const grants = parsed.success
+      ? parsed.data.grants.filter(
+          (g) =>
+            g.family === family &&
+            g.loaderContract === TOOLING_CONTRACTS[family] &&
+            g.acceptedBy === ownerId,
+        )
+      : [];
+    const grant = grants.find((g) => g.cwdRel === source.cwdRel);
+    return {
+      grant,
+      details: {
+        family,
+        cwdRel: source.cwdRel,
+        loaderContract: TOOLING_CONTRACTS[family],
+        generation: parsed.success ? parsed.data.generation : null,
+        hasGrant: Boolean(grant),
+        // A nested worktree grant must remain revocable after its task and files disappear.
+        otherGrantCwds:
+          family === 'grok' && locator === 'root'
+            ? grants.filter((g) => g.cwdRel !== source.cwdRel).map((g) => g.cwdRel)
+            : undefined,
+      },
+    };
+  }
   let captured: Awaited<ReturnType<typeof capture>>;
   try {
     captured = await capture(repositoryId, ownerId, source, family);
   } catch (error) {
     if (!(error instanceof HttpError) || error.status !== 409) throw error;
-    const parsed = projectToolingConsentSchema.safeParse(currentRepo.projectToolingConsent);
     return c.json({
+      ...approval(currentRepo).details,
       state: enabled ? 'unavailable' : 'unprotected',
       reason: enabled
         ? 'Configuration cannot be completely reviewed now. Managed calls remain protected.'
         : 'The administrator has disabled protection; native configuration loading remains active.',
-      family,
-      cwdRel: source.cwdRel,
-      loaderContract: TOOLING_CONTRACTS[family],
-      generation: parsed.success ? parsed.data.generation : null,
-      hasGrant:
-        parsed.success &&
-        parsed.data.grants.some(
-          (g) =>
-            g.family === family &&
-            g.cwdRel === source.cwdRel &&
-            g.loaderContract === TOOLING_CONTRACTS[family] &&
-            g.acceptedBy === ownerId,
-        ),
       previewToken: null,
     });
   }
-  const parsed = projectToolingConsentSchema.safeParse(captured.repo.projectToolingConsent);
-  const generation = parsed.success ? parsed.data.generation : null;
-  const grant = parsed.success
-    ? parsed.data.grants.find(
-        (g) =>
-          g.family === family &&
-          g.cwdRel === source.cwdRel &&
-          g.loaderContract === TOOLING_CONTRACTS[family] &&
-          g.acceptedBy === ownerId,
-      )
-    : undefined;
+  const { grant, details } = approval(captured.repo);
   const state = !enabled
     ? 'unprotected'
     : grant
@@ -218,47 +207,52 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
         ? 'applied'
         : 'changed'
       : 'missing';
-  let form;
+  let review;
   try {
-    form = toolingPreviewForm(
+    review = toolingReview(
       captured.binding,
       captured.inputs,
       captured.fingerprint,
       new Date().toISOString(),
     );
-  } catch {
+    if (review.empty)
+      return c.json({
+        ...details,
+        state,
+        previewToken: null,
+        reason: enabled
+          ? 'No Grok command hooks were found in this directory.'
+          : 'Protection is disabled. Grok loads native settings.',
+      });
+  } catch (error) {
+    const unsupported =
+      family === 'grok' && error instanceof ToolingCaptureError && error.reason === 'malformed';
     return c.json({
-      state: enabled ? 'unavailable' : 'unprotected',
-      reason:
-        'The complete supported projection cannot be reviewed within its type or size limits.',
-      family,
-      cwdRel: source.cwdRel,
-      loaderContract: TOOLING_CONTRACTS[family],
-      generation,
+      ...details,
+      state: !enabled ? 'unprotected' : unsupported ? 'unsupported' : 'unavailable',
+      reason: unsupported
+        ? 'A Grok hook file is malformed or contains an unsupported hook. Review requires a complete set of command hooks.'
+        : 'The complete supported projection cannot be reviewed within its type or size limits.',
       previewToken: null,
-      hasGrant: Boolean(grant),
     });
   }
+  const { form, withheld } = review;
   form.infoSections?.unshift({
     title: 'Repository and source',
     body: `Repository ${repositoryId}. ${source.treeRel ? 'Task worktree' : 'Repository root'} review.`,
   });
   return c.json({
     state,
-    family,
-    cwdRel: source.cwdRel,
-    loaderContract: TOOLING_CONTRACTS[family],
-    generation,
-    hasGrant: Boolean(grant),
+    ...details,
     form,
-    withheld: toolingPreviewWithheld(captured.inputs, captured.binding.family),
+    withheld,
     previewToken: enabled
       ? issueToolingPreview(
           {
             ...captured.binding,
             ...source,
             fingerprint: captured.fingerprint,
-            generation,
+            generation: details.generation,
             checkout: captured.checkout,
           },
           captured.key,
@@ -309,8 +303,18 @@ projectToolingRoutes.post('/:id/tooling-consent', noStore, requireAuth, async (c
       ownerId,
       body.data.previewToken,
     );
+    if (preview.family === 'grok' && !(await configService.getBoolean(protection.grok, true)))
+      throw changed();
+    // Parsing the full projection is mandatory even if the HTTP caller fabricated acknowledgement.
+    const review = toolingReview(
+      captured.binding,
+      captured.inputs,
+      captured.fingerprint,
+      new Date().toISOString(),
+    );
+    if (review.empty) throw changed();
     if (
-      toolingPreviewWithheld(captured.inputs, captured.binding.family) &&
+      review.withheld &&
       !sameFingerprint(
         body.data.revealToken ?? '',
         toolingRevealReceipt(body.data.previewToken, captured.key),
@@ -321,13 +325,6 @@ projectToolingRoutes.post('/:id/tooling-consent', noStore, requireAuth, async (c
         'Reveal the withheld text for this preview before approving.',
         'reveal_required',
       );
-    // Parsing the full projection is mandatory even if the HTTP caller fabricated acknowledgement.
-    toolingPreviewForm(
-      captured.binding,
-      captured.inputs,
-      captured.fingerprint,
-      new Date().toISOString(),
-    );
     return c.json(
       await commitToolingDecision(getDb(), {
         action: 'approve',

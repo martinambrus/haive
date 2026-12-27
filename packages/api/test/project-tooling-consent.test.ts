@@ -484,7 +484,7 @@ it.each([
   },
 );
 
-it('reads mixed grants for Claude but refuses Grok review and decisions', async () => {
+it('keeps mixed grants separate and revokes Grok without a live tree', async () => {
   const generation = randomUUID();
   const grok = { family: 'grok', cwdRel: '.', loaderContract: 'grok-hooks-v1' };
   const grant = {
@@ -501,22 +501,17 @@ it('reads mixed grants for Claude but refuses Grok review and decisions', async 
         generation,
         grants: [
           grant,
+          { ...grant, cwdRel: 'pkg' },
           { ...grant, family: 'gemini', loaderContract: 'gemini-0.73.0-projection-v1' },
         ],
       },
     })
     .where(eq(schema.repositories.id, repoId));
-  expect(
-    (await app.request('/' + repoId + '/tooling-consent?family=grok&context=root')).status,
-  ).toBe(400);
-  expect((await post({ ...grok, action: 'revoke', expectedGeneration: generation })).status).toBe(
-    400,
-  );
   const preview = (await (await get()).json()) as any;
   const key = await configService.getEncryptionKey();
   const claims = verifyToolingPreview(preview.previewToken, key);
   expect(claims).toMatchObject({ family: 'claude', generation });
-  // Reproduce the issued token first so a bad signature cannot explain the Grok refusal.
+  // A valid signature cannot make Claude bytes match a Grok capture.
   const sign = (payload: unknown) => {
     const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
     const mac = createHmac('sha256', key)
@@ -526,8 +521,153 @@ it('reads mixed grants for Claude but refuses Grok review and decisions', async 
   };
   expect(sign(claims)).toBe(preview.previewToken);
   const previewToken = sign({ ...claims, ...grok });
-  expect(verifyToolingPreview(previewToken, key)).toBeNull();
+  expect(verifyToolingPreview(previewToken, key)).toMatchObject(grok);
   expect((await post({ action: 'approve', acknowledge: true, previewToken })).status).toBe(409);
   expect(h.decide).not.toHaveBeenCalled();
   expect(preview).toMatchObject({ family: 'claude', generation, hasGrant: false });
+
+  await rm(root, { recursive: true });
+  expect(await (await grokReview()).json()).toMatchObject({
+    state: 'unavailable',
+    hasGrant: true,
+    generation,
+    previewToken: null,
+    otherGrantCwds: ['pkg'],
+  });
+  const revoke = { ...grok, action: 'revoke', expectedGeneration: generation };
+  expect((await post(revoke)).status).toBe(200);
+  expect(h.decide).toHaveBeenCalledWith(h.db, expect.objectContaining(revoke));
+});
+
+const grokReview = (context = 'root') =>
+  app.request('/' + repoId + '/tooling-consent?family=grok&context=' + context);
+async function grokFile(prefix = '', command = 'echo hello') {
+  const dir = join(root, prefix, '.grok/hooks');
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, 'a.json');
+  await writeFile(
+    path,
+    JSON.stringify({
+      env: { HIDDEN: secret },
+      hooks: { SessionStart: [{ hooks: [{ type: 'command', command }] }] },
+    }),
+  );
+  return path;
+}
+
+it('limits Grok review, reveal and approval to the owner and exact current preview', async () => {
+  const literal = 'ghp_' + 'a'.repeat(36);
+  const path = await grokFile('', 'echo ' + literal);
+  const res = await grokReview();
+  expect(res.status).toBe(200);
+  expect(res.headers.get('cache-control')).toBe('no-store');
+  const preview = (await res.json()) as any;
+  expect(preview).toMatchObject({
+    family: 'grok',
+    state: 'missing',
+    withheld: true,
+    loaderContract: 'grok-hooks-v1',
+  });
+  expect(JSON.stringify(preview)).not.toContain(literal);
+  expect(JSON.stringify(preview)).not.toContain(secret);
+  const approve = { action: 'approve', previewToken: preview.previewToken, acknowledge: true };
+  const reveal = () =>
+    app.request('/' + repoId + '/tooling-consent/hooks?previewToken=' + preview.previewToken);
+  for (const actor of [null, randomUUID()]) {
+    h.user = actor;
+    for (const response of [await grokReview(), await reveal(), await post(approve)])
+      expect(response.status).toBe(actor ? 404 : 401);
+  }
+  h.user = owner;
+  expect((await post(approve, 'https://foreign.invalid')).status).toBe(403);
+  expect((await post({ ...approve, acknowledge: false })).status).toBe(400);
+  expect((await post(approve)).status).toBe(422);
+  const hooks = await reveal();
+  expect(hooks.headers.get('cache-control')).toBe('no-store');
+  const { markdown, revealToken } = (await hooks.json()) as any;
+  expect(markdown).toContain(literal);
+  expect(markdown).not.toContain(secret);
+  expect((await post({ ...approve, revealToken })).status).toBe(200);
+  expect(h.decide).toHaveBeenCalledWith(
+    h.db,
+    expect.objectContaining({
+      family: 'grok',
+      sourceKind: 'root',
+      loaderContract: 'grok-hooks-v1',
+    }),
+  );
+  await writeFile(path, '{"hooks":{}}');
+  expect((await reveal()).status).toBe(409);
+  expect((await post({ ...approve, revealToken })).status).toBe(409);
+  expect(h.decide).toHaveBeenCalledTimes(1);
+});
+
+it('binds Grok review to eligible task events and withdraws approval when protection turns off', async () => {
+  const taskId = randomUUID(),
+    eventId = randomUUID();
+  const treeRel = '.haive/worktrees/feature';
+  await grokFile(treeRel + '/pkg', 'echo worktree');
+  const payload = { family: 'grok', contract: 'grok-hooks-v1', cwdRel: 'pkg', source: { treeRel } };
+  fake.insert(schema.tasks, {
+    id: taskId,
+    userId: owner,
+    repositoryId: repoId,
+    title: 'test',
+    type: 'workflow',
+  });
+  fake.insert(schema.taskEvents, {
+    id: eventId,
+    taskId,
+    eventType: 'repository.tooling_policy',
+    payload,
+  });
+  const preview = (await (await grokReview(eventId)).json()) as any;
+  expect(preview).toMatchObject({ family: 'grok', cwdRel: 'pkg', withheld: false });
+  expect(JSON.stringify(preview.form)).toContain('echo worktree');
+  expect(
+    (await app.request('/' + repoId + '/tooling-consent?family=gemini&context=' + eventId)).status,
+  ).toBe(409);
+  const approve = { action: 'approve', previewToken: preview.previewToken, acknowledge: true };
+  expect((await post(approve)).status).toBe(200);
+  expect(h.decide).toHaveBeenCalledWith(
+    h.db,
+    expect.objectContaining({ family: 'grok', sourceKind: 'worktree', cwdRel: 'pkg' }),
+  );
+  vi.mocked(configService.getBoolean).mockImplementation(
+    async (key) => key !== 'config:sandbox:grokProjectSettingsProtection',
+  );
+  expect(await (await grokReview(eventId)).json()).toMatchObject({
+    state: 'unprotected',
+    previewToken: null,
+  });
+  expect((await post(approve)).status).toBe(409);
+  for (const invalid of [
+    { state: 'unsupported' },
+    { reason: 'snapshot' },
+    { contract: 'old' },
+    { source: { treeRel: '../other' } },
+  ]) {
+    await fake.db
+      .update(schema.taskEvents)
+      .set({ payload: { ...payload, ...invalid } })
+      .where(eq(schema.taskEvents.id, eventId));
+    expect((await grokReview(eventId)).status).toBe(409);
+  }
+});
+
+it('offers no Grok approval for missing, empty or unsupported command sets', async () => {
+  expect(await (await grokReview()).json()).toMatchObject({
+    state: 'missing',
+    previewToken: null,
+    reason: expect.any(String),
+  });
+  const path = await grokFile();
+  await writeFile(path, '{"hooks":{}}');
+  expect(await (await grokReview()).json()).toMatchObject({ previewToken: null });
+  await writeFile(path, '{"hooks":{"Unknown":[]}}');
+  expect(await (await grokReview()).json()).toMatchObject({
+    state: 'unsupported',
+    previewToken: null,
+    reason: expect.any(String),
+  });
 });
