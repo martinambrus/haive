@@ -1068,6 +1068,25 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(result.output).not.toMatch(/snapshot|data preserved/);
   });
 
+  it('offers Discard rename restore on Retry when the old project is still registered', async () => {
+    await writeConfig('10.4');
+    m.ddevRegisteredProjectName.mockResolvedValue('before');
+    m.ddevSafeRename.mockImplementationOnce(async (_handle, _old, snapshot) => {
+      m.pendingDatabaseRestore.mockResolvedValue({ snapshot });
+      return { exitCode: 1, output: 'ddev stop --unlist before failed: the stop timed out.' };
+    });
+    m.ddevFailureMessage.mockImplementationOnce(
+      async (_handle, head, output) => head + ': ' + output,
+    );
+
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(/stop timed out/);
+    const retry = ddevReconcileStep.apply(ctx, {} as never);
+    await expect(retry).rejects.toThrow(/A database restore is still owed.*Discard rename restore/);
+    await expect(retry).rejects.toThrow(m.ddevSafeRename.mock.calls[0]![2]);
+    expect(m.ddevSafeRename).toHaveBeenCalledOnce();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
   it('refuses to replace an outstanding restore with a new rename', async () => {
     await writeConfig('10.4');
     m.ddevRegisteredProjectName.mockResolvedValueOnce('before');

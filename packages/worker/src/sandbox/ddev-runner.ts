@@ -2795,11 +2795,15 @@ export async function ddevSafeRename(
     await oweDatabaseRestore(getDb(), opts.taskId, snapshotName, renameTables, cursor);
   const stop = await ddevExec(handle, `stop --unlist ${oldName}`, { timeoutMs: 120_000 });
   if (stop.exitCode !== 0 || stop.timedOut || stop.signal) {
-    const backup = hadSnapshot
-      ? ` Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/.`
-      : '';
-    const refuseUnlist = (reason: string) =>
-      refuse(`ddev stop --unlist ${oldName} failed: ${reason}.${backup} Retry the rename.`, stop);
+    const backup = `Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/`;
+    const retryRename = hadSnapshot ? `${backup}. Retry the rename.` : 'Retry the rename.';
+    const retryStep = hadSnapshot
+      ? `${backup} and is still owed to the new name. Retry the step: if DDEV has dropped the old project by then, ` +
+        'the new name starts and the snapshot is restored. If the Retry reports that a database restore is still owed, ' +
+        'the old project is still registered and keeps its database: confirm Discard rename restore there, then Retry to rename again.'
+      : retryRename;
+    const refuseUnlist = (reason: string, guidance = retryStep) =>
+      refuse(`ddev stop --unlist ${oldName} failed: ${reason}. ${guidance}`, stop);
     // Losing the host client can leave the stop running inside the runner.
     // Even a positive registry read could precede a late unlist.
     if (stop.timedOut) return refuseUnlist('the stop timed out');
@@ -2812,7 +2816,7 @@ export async function ddevSafeRename(
       return refuseUnlist('could not verify removal from the DDEV registry');
     if (registered === oldName) {
       if (hadSnapshot) await settleDatabaseRestore(getDb(), opts.taskId, cursor);
-      return refuseUnlist('the old project is still registered');
+      return refuseUnlist('the old project is still registered', retryRename);
     }
     log.warn(
       { taskId: opts.taskId, oldName, exitCode: stop.exitCode },

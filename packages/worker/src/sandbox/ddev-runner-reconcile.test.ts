@@ -1776,7 +1776,7 @@ it.each([
   ['timed out', { code: 'ETIMEDOUT' }, 'timed out'],
   ['killed after unlisting', { code: null, signal: 'SIGKILL' }, 'interrupted'],
 ] as const)(
-  'keeps the backup and allows Retry after a failed unlist (%s)',
+  'keeps the backup and explains how to retry a failed unlist (%s)',
   async (state, failure, reason) => {
     counting('2');
     const docker = h.exec.getMockImplementation()!;
@@ -1799,9 +1799,19 @@ it.each([
     expect(ran('snapshot --cleanup')).toBe(false);
     expect(h.owed).toBe(state === 'registered' ? undefined : renameDump);
     expect(h.settle).toHaveBeenCalledTimes(state === 'registered' ? 1 : 0);
-    expect(result.output).toMatch(/stop --unlist before.*Retry the rename/);
+    expect(result.output).toContain('stop --unlist before');
     expect(result.output).toContain(reason);
-    expect(result.output).toContain(`Snapshot "${renameDump}" was kept`);
+    const backup = `Snapshot "${renameDump}" was kept in .ddev/db_snapshots/`;
+    if (state === 'registered') {
+      expect(result.output).toContain(`${backup}. Retry the rename.`);
+    } else {
+      expect(result.output).toContain(
+        `${backup} and is still owed to the new name. Retry the step: if DDEV has dropped the old project by then, ` +
+          'the new name starts and the snapshot is restored. If the Retry reports that a database restore is still owed, ' +
+          'the old project is still registered and keeps its database: confirm Discard rename restore there, then Retry to rename again.',
+      );
+      expect(result.output).not.toContain('Retry the rename.');
+    }
   },
 );
 
@@ -1818,7 +1828,7 @@ it('offers Retry without claiming a backup when unlisting fails with db omitted'
   });
   const result = await renameProject();
   expect(result.exitCode).toBe(7);
-  expect(result.output).toContain('Retry the rename');
+  expect(result.output).toContain('Retry the rename.');
   expect(result.output).not.toContain(renameDump);
   expect(ran('ddev snapshot')).toBe(false);
   expect(h.settle).not.toHaveBeenCalled();
