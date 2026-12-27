@@ -533,7 +533,8 @@ export async function executeByKind(
       // excluded by PURPOSE as well because it must not take the `'none'` branch's other half:
       // that branch CLEARS a volume-backed config, and this invocation is unlinked from the
       // step machine, so by the time it runs the task has moved on and the file it would clear
-      // belongs to the step now running.
+      // belongs to the step now running. Skipping costs the recap nothing and saves a helper
+      // container and an MCP boot per summarised step.
       if (payload.purpose === 'step_summary' && providerRow?.name === 'gemini') {
         const home = authMounts.find((m) => m.target === GEMINI_USER_HOME);
         if (!home?.privateCopy) throw new Error('Gemini summary needs a private settings copy');

@@ -1934,7 +1934,15 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     const lines = new Set(result.stderr.split('\n'));
     const failedNames = servers.map((s) => s.name).filter((name) => lines.has(mcpAddFailure(name)));
     log.warn(
-      { taskId, providerName, exitCode: result.exitCode, failedNames },
+      {
+        taskId,
+        providerName,
+        exitCode: result.exitCode,
+        timedOut: !!result.timedOut,
+        // Presence only: the runner error can quote the helper's command line.
+        runnerError: !!result.error,
+        failedNames,
+      },
       'mcp merge helper exited non-zero',
     );
     // Only the helper's final exit 1 accounts for every add. A timeout after an
