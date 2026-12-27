@@ -1,4 +1,8 @@
-import { isRenameBackup, owedDatabaseRestore } from '@haive/shared/database-restore';
+import {
+  latestRestoreEvent,
+  isRenameBackup,
+  owedDatabaseRestore,
+} from '@haive/shared/database-restore';
 import {
   ClaimParkInputError,
   parkForClaims,
@@ -1391,11 +1395,45 @@ export async function releaseTaskWorktree(
       }
     } catch (err) {
       if (err instanceof WorktreeRefusalWriteError) throw err;
-      // A refused Cancel must remain eligible for ordinary cleanup redelivery.
-      if (reason === 'cancelled' && err instanceof WorktreeRestoreOwed) throw err;
       logger.warn({ err, taskId, reason }, 'cleanup-task-worktree failed');
     }
   }
+}
+
+const RESTORE_CLEANUP = 'cleanup-discarded-restore';
+type RestoreCleanup = TaskJobPayload & { receiptId: string };
+
+export async function enqueueRestoreCleanup(data: RestoreCleanup) {
+  await getTaskQueue().add(RESTORE_CLEANUP, data, {
+    jobId: 'cleanup-restore-' + data.receiptId,
+    attempts: 3,
+    backoff: { type: 'exponential', delay: 5000 },
+    removeOnComplete: true,
+    removeOnFail: true,
+  });
+}
+
+async function cleanupDiscardedRestore(db: Database, data: RestoreCleanup) {
+  const { taskId, userId, receiptId } = data;
+  // The job may arrive before the discard commits. Wait for the writer and
+  // reject an orphaned enqueue after rollback or a superseded receipt.
+  const reason = await db.transaction(async (tx) => {
+    const [task] = await tx
+      .select({ status: schema.tasks.status })
+      .from(schema.tasks)
+      .where(and(eq(schema.tasks.id, taskId), eq(schema.tasks.userId, userId)))
+      .for('share');
+    if (!task || (task.status !== 'cancelled' && task.status !== 'completed')) return;
+    const latest = await latestRestoreEvent(tx, taskId);
+    if (latest?.id !== receiptId || latest.payload?.outcome !== 'discard_rename') return;
+    return task.status;
+  });
+  if (!reason) return;
+  if ((await listCliSandboxesForTask(taskId))?.length !== 0)
+    throw new Error('Cannot verify sandbox teardown for worktree cleanup.');
+  await reapTaskTerminals(db, taskId);
+  await releaseTaskWorktree(db, taskId, reason);
+  if (reason === 'cancelled') await discardNoChangeCleanupDirectories(db, taskId);
 }
 
 export const TASK_TERMINAL_REAP_ATTEMPTS = 3;
@@ -5398,12 +5436,7 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
   const sandboxesGone = (await listCliSandboxesForTask(payload.taskId))?.length === 0;
   let discardFailed = false;
   let discardFailure: unknown;
-  // A restore refusal comes after terminal teardown. Keep unrelated cleanup
-  // moving, but leave the finish record for a successful cleanup retry.
-  if (
-    sandboxesGone &&
-    (!terminalCleanupFailed || terminalCleanupFailure instanceof WorktreeRestoreOwed)
-  ) {
+  if (sandboxesGone && !terminalCleanupFailed) {
     await recordLeftOpenMerges(db, payload.taskId);
     await releaseTaskMergeClaims(db, payload.taskId);
     await discardPlanMerge(db, payload.taskId);
@@ -5416,8 +5449,12 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
     try {
       await discardNoChangeCleanupDirectories(db, payload.taskId);
     } catch (err) {
-      discardFailed = true;
-      discardFailure = err;
+      // A recorded restore refusal retains the staged backup until Discard.
+      // Other failures (including writing that refusal) still need redelivery.
+      if (!(err instanceof WorktreeRestoreOwed)) {
+        discardFailed = true;
+        discardFailure = err;
+      }
     }
   }
   await maybeUnloadTaskEmbedModel(db, payload.taskId);
@@ -5714,6 +5751,10 @@ async function runTaskJob(job: Job<TaskWorkerPayload>): Promise<void> {
   const held: HeldTask = {};
   held.lastAttempt = (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts ?? 1);
   try {
+    if (job.name === RESTORE_CLEANUP) {
+      await cleanupDiscardedRestore(db, job.data as RestoreCleanup);
+      return;
+    }
     if (job.name === TASK_JOB_NAMES.CLEANUP_REPO_RAG) {
       await handleCleanupRepoRag(db, job.data as RepoRagCleanupPayload);
       return;
@@ -5776,6 +5817,7 @@ async function runTaskJob(job: Job<TaskWorkerPayload>): Promise<void> {
     logger.error({ taskId, jobName: job.name, err }, 'task job failed');
     if (
       taskId &&
+      job.name !== RESTORE_CLEANUP &&
       job.name !== TASK_JOB_NAMES.CLEANUP_REPO_RAG &&
       job.name !== TASK_JOB_NAMES.CLEANUP_REPO_RESOURCES &&
       job.name !== TASK_JOB_NAMES.ABORT_LEFT_MERGE &&

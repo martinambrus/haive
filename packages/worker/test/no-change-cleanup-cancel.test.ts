@@ -1,4 +1,11 @@
 import { discardNoChangeCleanupDirectories } from '../src/step-engine/no-change-cleanup.js';
+import { access, mkdir, mkdtemp, rm, writeFile, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { resolveDdevRestore } from '../src/sandbox/ddev-runner.js';
+import { restoreTarget, RESTORE_EVENT } from '@haive/shared/database-restore';
+import { getTaskQueue } from '../src/queues/task-queue.js';
 import { EventEmitter } from 'node:events';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import type { Job } from 'bullmq';
@@ -14,6 +21,8 @@ import {
 } from '../src/queues/task-queue.js';
 
 const h = vi.hoisted(() => ({
+  worktree: '',
+  failRefusal: false,
   retainAuth: false,
   authReadThrows: false,
   calls: [] as string[],
@@ -32,7 +41,16 @@ const h = vi.hoisted(() => ({
   journal: [] as { payload: unknown }[],
 }));
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
-vi.mock('../src/redis.js', () => ({ getRedis: () => ({ del: async () => 0 }) }));
+vi.mock('bullmq', async (original) => ({
+  ...(await original<object>()),
+  Queue: class {
+    add = vi.fn();
+  },
+}));
+vi.mock('../src/redis.js', () => ({
+  getBullRedis: () => ({}),
+  getRedis: () => ({ del: async () => 0 }),
+}));
 vi.mock('../src/repo/worktree-changes.js', () => ({
   readUncommittedChanges: async () => ({ count: h.uncommitted }),
 }));
@@ -123,6 +141,12 @@ vi.mock('../src/sandbox/ollama-provision.js', async (importOriginal) => ({
 vi.mock('../src/repo/worktree-remove.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   removeTaskWorktree: async (_db: unknown, taskId: string) => {
+    if (h.worktree) {
+      const actual = await vi.importActual<typeof import('../src/repo/worktree-remove.js')>(
+        '../src/repo/worktree-remove.js',
+      );
+      return actual.removeTaskWorktree(h.db, taskId);
+    }
     h.seen('removeTaskWorktree', taskId);
     return { removed: false, worktreePath: null, method: null, branch: null, branchDeleted: false };
   },
@@ -168,6 +192,8 @@ vi.mock('../src/step-engine/steps/_global-kb-promote.js', async (importOriginal)
 
 const job = { name: TASK_JOB_NAMES.CANCEL, data: { taskId: 'task', userId: 'user' } } as Job;
 beforeEach(() => {
+  h.worktree = '';
+  h.failRefusal = false;
   h.calls = [];
   h.retainAuth = false;
   h.authReadThrows = false;
@@ -180,6 +206,15 @@ beforeEach(() => {
   h.events = [];
   h.sandboxes = [];
   h.journal = [{ payload: { version: 999 } }];
+  const task = {
+    id: 'task',
+    userId: 'user',
+    currentStepId: null,
+    currentRound: 0,
+    deadAt: null,
+    completedAt: null,
+    orchestrationEpoch: 1,
+  };
   const builder = {
     from: (table: unknown) => {
       builder.table = table;
@@ -189,21 +224,31 @@ beforeEach(() => {
     where: () => builder,
     orderBy: () => builder,
     for: async () =>
-      builder.table === schema.tasks ? [{ status: h.completing ? 'completed' : 'cancelled' }] : [],
+      builder.table === schema.tasks
+        ? [{ ...task, status: h.completing ? 'completed' : 'cancelled' }]
+        : [],
     returning: async () => (h.completing ? [{ id: 'task' }] : []),
     then: (resolve: (rows: unknown[]) => unknown) => Promise.resolve(resolve([])),
   };
   const db = {
     query: {
       tasks: {
-        findFirst: async () => ({
-          status: h.completing ? 'completed' : 'cancelled',
-          type: h.type,
-          worktreePath: '/wt',
-          runListSnapshot: h.completing ? h.runList : ['12-no-change-cleanup'],
-        }),
+        findFirst: async ({ columns }: { columns?: { title?: boolean } } = {}) =>
+          columns?.title
+            ? undefined
+            : {
+                ...task,
+                status: h.completing ? 'completed' : 'cancelled',
+                type: h.type,
+                worktreePath: h.worktree || '/wt',
+                runListSnapshot: h.completing ? h.runList : ['12-no-change-cleanup'],
+              },
       },
       taskEvents: {
+        findFirst: async ({ columns }: { columns?: { payload?: boolean } }) =>
+          columns?.payload
+            ? h.events.findLast((e) => e.eventType === RESTORE_EVENT)
+            : h.events.findLast((e) => e.eventType === 'worktree.removal_refused'),
         findMany: async () => {
           h.seen('discardJournalRead');
           return h.journal;
@@ -214,6 +259,8 @@ beforeEach(() => {
     update: () => ({ set: () => builder }),
     insert: () => ({
       values: async (event: { eventType: string; payload: unknown }) => {
+        if (h.failRefusal && event.eventType === 'worktree.removal_refused')
+          throw new Error('injected');
         h.events.push(event);
         h.seen(event.eventType);
       },
@@ -400,3 +447,88 @@ it('honors injected terminal reap attempt and delay bounds', async () => {
   expect(h.calls).toEqual(['reapAllSessionsForTask', 'reapAllSessionsForTask']);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it.each(['worktree', 'staged', 'write failure', 'queue failure', 'completed'])(
+  'Cancel retains an owed backup and Discard retries cleanup (%s)',
+  async (mode) => {
+    const root = await mkdtemp(join(tmpdir(), 'cancel-restore-'));
+    try {
+      const id = randomUUID();
+      const worktreePath = join(root, '.haive/worktrees/feature');
+      const dir = mode === 'staged' ? join(root, '.haive/no-change-cleanup', id) : worktreePath;
+      const snapshot = 'haive-pre-rename-task-backup';
+      const backup = join(dir, '.ddev/db_snapshots', snapshot);
+      await mkdir(join(dir, '.ddev/db_snapshots'), { recursive: true });
+      await writeFile(backup, 'data');
+      h.worktree = worktreePath;
+      const { dev, ino } = await stat(dir, { bigint: true });
+      h.journal =
+        mode === 'staged'
+          ? [
+              {
+                payload: {
+                  version: 1,
+                  mode: 'worktree',
+                  phase: 'staging',
+                  id,
+                  worktreePath,
+                  branchName: 'feature',
+                  baseBranch: 'main',
+                  dev: String(dev),
+                  ino: String(ino),
+                  head: 'a'.repeat(40),
+                },
+              },
+            ]
+          : [];
+      const owed = { id: 'owed', eventType: RESTORE_EVENT, payload: { snapshot, restored: false } };
+      h.events.push(owed);
+      h.failRefusal = mode === 'write failure';
+      if (h.failRefusal) {
+        await expect(processTaskJob(job)).rejects.toThrow('Could not record the retained worktree');
+        expect(h.calls).not.toContain('task.cancel_finished');
+        await access(backup);
+        return;
+      }
+      h.completing = mode === 'completed';
+      if (h.completing) await markTaskCompleted(h.db, 'task', { epoch: 1 });
+      else await processTaskJob(job);
+      await access(backup);
+      expect(h.calls).toContain('worktree.removal_refused');
+      if (!h.completing) {
+        expect(h.calls).toContain('releaseTaskMergeClaims');
+        expect(h.calls.at(-1)).toBe('task.cancel_finished');
+      }
+      const add = vi.mocked(getTaskQueue().add);
+      add.mockClear();
+      const task = await h.db.query.tasks.findFirst();
+      const choice = {
+        ...restoreTarget(task!, undefined)!,
+        action: 'discard_rename' as const,
+        eventId: owed.id,
+      };
+      if (mode === 'queue failure') {
+        add.mockRejectedValueOnce(new Error('queue unavailable'));
+        await expect(resolveDdevRestore(choice, null, async () => {})).rejects.toThrow(
+          'queue unavailable',
+        );
+        await access(backup);
+        return;
+      }
+      await expect(resolveDdevRestore(choice, null, async () => {})).resolves.toBe(
+        'discard_rename',
+      );
+      expect(add).toHaveBeenCalledOnce();
+      const [name, data] = add.mock.calls[0]!;
+      await processTaskJob({ name, data: { ...data, receiptId: 'rolled-back' } } as Job);
+      await access(backup);
+      await processTaskJob({ name, data } as Job);
+      await expect(access(dir)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(h.calls.filter((c) => c === 'task.cancel_finished')).toHaveLength(
+        h.completing ? 0 : 1,
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { setTaskSettlementTimeout } from '@haive/shared';
+import { and, eq, sql } from 'drizzle-orm';
 import { schema, type Database, type DbTx } from '@haive/database';
 import {
   RESTORE_EVENT,
@@ -222,7 +223,7 @@ export function discardRenameRestore(db: Database, choice: RestoreChoice, observ
       !isRenameBackup(choice.taskId, pending.snapshot)
     )
       throw new RestoreChanged();
-    await append(
+    const receiptId = await append(
       tx,
       choice.taskId,
       {
@@ -234,6 +235,22 @@ export function discardRenameRestore(db: Database, choice: RestoreChoice, observ
       },
       { eventId: choice.eventId, choice },
     );
+    if (!discardOnly(choice.taskStatus)) return;
+    const refused = await tx.query.taskEvents.findFirst({
+      where: and(
+        eq(schema.taskEvents.taskId, choice.taskId),
+        eq(schema.taskEvents.eventType, 'worktree.removal_refused'),
+        sql`(${schema.taskEvents.payload}->>'restoreEventId' = ${choice.eventId} or ${schema.taskEvents.payload}->>'obligationId' = ${pending.obligationId})`,
+      ),
+      columns: { id: true },
+    });
+    if (refused) {
+      // Fail the decision if cleanup cannot be queued. The consumer waits
+      // for this task lock and requires this exact committed receipt.
+      await setTaskSettlementTimeout(tx);
+      const { enqueueRestoreCleanup } = await import('../queues/task-queue.js');
+      await enqueueRestoreCleanup({ taskId: choice.taskId, userId: choice.userId, receiptId });
+    }
   });
 }
 

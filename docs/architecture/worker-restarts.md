@@ -883,7 +883,8 @@ the global-KB model; CLI models have the Ollama daemon's default keep_alive expi
 an evicted model again. A wedged volume existence probe still looks like absence and can defer
 cleanup until boot. Cancel still withholds its finish marker when a CLI sandbox remains or its
 listing is unknown, or no-change directory discard fails, since merge-directory safety depends
-on those checks. The existing Cancel re-drive is capped at three, as described above; resource
+on those checks. Retaining a backup after recording a restore refusal counts as a
+successful check. The existing Cancel re-drive is capped at three, as described above; resource
 section failures normally do not consume that recovery path. Terminal reap exhaustion is an
 exception: on Cancel it defers the whole resource section to that capped re-drive: merge
 reports and claim release, plan-merge discard, task-end re-sync, scratch and no-change directory
@@ -1742,9 +1743,18 @@ worktree is registered again by hand. This fails closed; locking the worktree ar
 would add a mutation that interacts with the same prune, so it is not done.
 
 After sandbox teardown is proven, Cancel discards inode-bound staging directories
-last in its directory-cleanup block. A refused discard is caught so model unloads
-and KB cleanup still run; it is rethrown before `task.cancel_finished`, retaining
-the existing redrive. With no cleanup journal this helper adds no task-row read.
+last in its directory-cleanup block. A recorded restore refusal retains the worktree
+or staged directory and lets Cancel write `task.cancel_finished`. A failed refusal
+write or other staging failure still allows model unloads and KB cleanup, then fails
+Cancel before the finish marker. With no cleanup journal this helper adds no task-row read.
+
+A terminal rename refusal takes a shared task lock and rechecks the obligation.
+If Discard already committed, removal can continue. Otherwise Discard sees the
+refusal and queues `cleanup-discarded-restore` on the task queue before committing.
+An enqueue failure rolls back Discard. The job waits for the task lock and requires
+the same owner, an ended task and the exact committed discard receipt. It checks
+sandbox teardown and reaps terminals before retrying worktree cleanup, including
+staged directories on Cancel. It never repeats the task's finish transition.
 
 The tree checks bound concurrent-edit windows; they do not freeze a writer holding
 an open cwd or descriptor. Such a writer can still edit after the final staged

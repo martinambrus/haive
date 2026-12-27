@@ -1,5 +1,10 @@
+import { eq } from 'drizzle-orm';
 import { schema, type Database, type DbTx } from '@haive/database';
-import { discardOnly, pendingDatabaseRestore } from '@haive/shared/database-restore';
+import {
+  discardOnly,
+  isRenameBackup,
+  pendingDatabaseRestore,
+} from '@haive/shared/database-restore';
 import { readdirNoFollow } from '@haive/shared/fs-safe';
 import { omittedRestoreOptions, restoreOptions } from '../sandbox/ddev-restore-guidance.js';
 
@@ -11,6 +16,7 @@ export class WorktreeRestoreOwed extends Error {
     readonly eventId: string,
     readonly snapshot: string | null,
     guidance: string,
+    readonly obligationId: string,
   ) {
     super(
       'Worktree retained to protect .ddev/db_snapshots/ while a database restore is owed. ' +
@@ -26,6 +32,7 @@ export class WorktreeRestoreOwed extends Error {
         payload: {
           reason: 'ddev_restore_owed',
           restoreEventId: this.eventId,
+          obligationId: this.obligationId,
           snapshot: this.snapshot,
         },
       });
@@ -75,8 +82,29 @@ export async function assertWorktreeRestored(
     pending.detachedVolume && !discardOnly(status)
       ? omittedRestoreOptions(taskId, snapshot, pending.detachedVolume)
       : restoreOptions(taskId, pending.snapshot, status),
+    pending.obligationId,
   );
   // Staging records the refusal outside its rolled-back ownership transaction.
-  if (!options.inTransaction) await refusal.record(db);
+  if (options.inTransaction) throw refusal;
+  if (discardOnly(status) && isRenameBackup(taskId, pending.snapshot)) {
+    // Serialize the refusal with Discard. If Discard won, this cleanup can
+    // proceed. Otherwise Discard will see the refusal and queue another pass.
+    try {
+      const retained = await db.transaction(async (tx) => {
+        await tx
+          .select({ id: schema.tasks.id })
+          .from(schema.tasks)
+          .where(eq(schema.tasks.id, taskId))
+          .for('share');
+        if (!(await pendingDatabaseRestore(tx, taskId))) return false;
+        await refusal.record(tx);
+        return true;
+      });
+      if (!retained) return;
+    } catch (cause) {
+      if (cause instanceof WorktreeRefusalWriteError) throw cause;
+      throw new WorktreeRefusalWriteError('Could not record the retained worktree.', { cause });
+    }
+  } else await refusal.record(db);
   throw refusal;
 }

@@ -552,8 +552,9 @@ no task backup allows cleanup. An unreadable directory keeps the tree.
 Workflow cleanup, PR finalization, orphan removal during setup and task worktree removal
 read the latest restore event immediately before removal. No-change cleanup checks before
 staging and before deleting the staged tree, including on Cancel. A refusal records
-`worktree.removal_refused` with the restore event ID and snapshot. Cancel remains eligible
-for its ordinary bounded redelivery. A confirmed rename discard permits the next cleanup.
+`worktree.removal_refused` with the restore event ID, obligation ID and snapshot.
+Cancel retains the tree and writes `task.cancel_finished`. A later confirmed rename
+discard on an ended task queues the refused cleanup on the existing task queue.
 The sharing, dirty-tree and submodule checks still apply.
 
 ## Empty issue branches under partial DAG completion
