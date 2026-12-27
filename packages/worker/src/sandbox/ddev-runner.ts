@@ -1703,12 +1703,13 @@ function withWebContainerDeadline(ddevArgs: string, timeoutMs: number): string {
 }
 
 const DDEV_LIFECYCLE_LOCK = '/tmp/haive-ddev-lifecycle.lock';
+const DDEV_LIFECYCLE_WAIT_SECONDS = 900;
 
 function buildDdevLockedCommand(
   projectDir: string,
   command: string,
   timeoutMs: number,
-  waitSeconds = 900,
+  waitSeconds = DDEV_LIFECYCLE_WAIT_SECONDS,
 ): { shell: string; hostTimeoutMs: number } {
   const wait = waitSeconds === 0 ? '--nonblock' : `--timeout ${waitSeconds}`;
   const runSeconds = Math.max(1, Math.ceil(timeoutMs / 1000));
@@ -4666,7 +4667,16 @@ export function restoreExistingDdevDatabase(
   });
 }
 
-async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal): Promise<boolean> {
+/** A previous worker's stop can still unlist the project until it releases this lock. */
+export function waitForDdevLifecycleLock(handle: DdevRunnerHandle, signal?: AbortSignal) {
+  return lifecycleLockFree(handle, signal, DDEV_LIFECYCLE_WAIT_SECONDS);
+}
+
+async function lifecycleLockFree(
+  handle: DdevRunnerHandle,
+  signal?: AbortSignal,
+  waitSeconds = 0,
+): Promise<boolean> {
   signal?.throwIfAborted();
   try {
     await whileRunnerBusy(handle.container, async () =>
@@ -4678,13 +4688,13 @@ async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal)
           'ddev',
           await taskRunnerId(handle),
           'flock',
-          '-n',
+          ...(waitSeconds ? ['--timeout', String(waitSeconds)] : ['-n']),
           '--conflict-exit-code',
           '75',
           DDEV_LIFECYCLE_LOCK,
           'true',
         ],
-        { timeout: 10_000, signal },
+        { timeout: waitSeconds * 1000 + 10_000, signal },
       ),
     );
     return true;
@@ -4692,7 +4702,8 @@ async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal)
     signal?.throwIfAborted();
     if (err instanceof RunnerCollisionError) throw err;
     // Docker itself exits 1 for an unavailable runner. Only flock can report contention.
-    if (err instanceof Error && 'code' in err && err.code === 75) throw ddevLifecycleBusyError();
+    if (!waitSeconds && err instanceof Error && 'code' in err && err.code === 75)
+      throw ddevLifecycleBusyError();
     return false;
   }
 }
