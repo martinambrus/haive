@@ -78,9 +78,13 @@ function notice(p: Preview, scope = 'root') {
       ? 'The current root configuration cannot be reviewed completely. Task runs remain protected.'
       : `Repository ${name} tooling is inactive for the current root configuration. Review it to enable the supported subset.`;
 }
-function rootNotice(p: Preview) {
-  if (!p.previewToken && p.reason && (p.state === 'missing' || p.state === 'changed'))
+function emptyReason(p: Preview) {
+  if (!p.previewToken && (p.state === 'missing' || p.state === 'changed' || p.state === 'applied'))
     return p.reason;
+}
+function rootNotice(p: Preview) {
+  const reason = emptyReason(p);
+  if (reason) return reason;
   if (p.family === 'grok' && p.state === 'missing' && p.previewToken)
     return 'This repository has Grok command hooks to review. None are approved for the repository root.';
   return notice(p);
@@ -287,11 +291,14 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           </DialogHeader>
           <Button onClick={close}>Close review</Button>
           <FormError message={review?.error ?? null} />
-          {review?.preview && !review.stale && (review.preview.family === 'grok' || approved) && (
-            <MarkdownView
-              body={notice(review.preview, review.locator === 'root' ? 'root' : 'task')}
-            />
-          )}
+          {review?.preview &&
+            !review.stale &&
+            !emptyReason(review.preview) &&
+            (review.preview.family === 'grok' || approved) && (
+              <MarkdownView
+                body={notice(review.preview, review.locator === 'root' ? 'root' : 'task')}
+              />
+            )}
           {review?.preview?.form && (
             <FormRenderer
               hideTitle

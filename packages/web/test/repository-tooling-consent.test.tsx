@@ -557,6 +557,36 @@ it.each(['claude', 'gemini'])(
   },
 );
 
+it.each([
+  ['claude', 'applied', 'There are no Claude settings to approve in this directory.'],
+  ['gemini', 'applied', 'There are no Gemini settings to approve in this directory.'],
+  ['grok', 'changed', 'No Grok command hooks were found in this directory.'],
+] as const)(
+  'shows only the empty %s notice on the card and in review',
+  async (family, state, reason) => {
+    window.history.replaceState(null, '', '/?toolingFamily=' + family);
+    h.get.mockResolvedValue({
+      ...reply,
+      family,
+      state,
+      hasGrant: true,
+      previewToken: null,
+      form: undefined,
+      reason,
+    });
+    const { container } = render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    const dialog = within(screen.getByRole('dialog'));
+    await dialog.findByText(reason);
+    for (const view of [within(container), dialog]) {
+      expect(view.getAllByText(reason)).toHaveLength(1);
+      expect(
+        view.queryByText(/configuration is approved|previous approval does not cover/i),
+      ).toBeNull();
+    }
+  },
+);
+
 it.each(['claude', 'gemini', 'grok'])('explains when %s approval is checked', async (family) => {
   window.history.replaceState(null, '', '/?toolingFamily=' + family);
   h.get.mockResolvedValue({ ...reply, family, state: 'applied', hasGrant: true });
