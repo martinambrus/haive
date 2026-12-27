@@ -56,13 +56,15 @@ with the published-port labels. A mismatch first snapshots the live database, th
 Access snapshots alternate between `haive-access-<task>-0` and `-1`: clean the inactive
 slot before creation, retain the latest backup until the replacement runner has restored
 the new snapshot successfully, then prune
-the superseded backup. Legacy timestamped access snapshots are pruned too. Repeated mode
-changes retain one backup, with at most two during replacement, rather than multiplying
-the database on the shared repository volume. A completed or cancelled task deletes its access
-snapshots, a provisional one included, once docker confirms its runners are removed
+the superseded backup. Legacy timestamped access snapshots are pruned too. After **Keep the
+live database**, rotation uses only the new pair of slots. Earlier backups stay in place.
+Within each pair, mode changes retain one backup, with at most two during replacement.
+A completed or cancelled task deletes all its access snapshots, including provisional
+ones, once Docker confirms its runners are removed
 (`pruneTaskAccessSnapshots`); a failed listing or removal keeps them. A failed task keeps them for
-recovery, and import and migration snapshots stay, so an app reopened on an ended task restores one
-of those, or starts empty. An ensure for an ended task writes no snapshot, and leaves as it is a
+recovery. An app reopened on an ended task restores an import or migration snapshot
+from the current set if available, or starts empty. An ensure for an ended task writes
+no snapshot and leaves as it is a
 runner it would have replaced. Port inspection failures fail reconciliation; they never
 mean that direct ports were absent. Projects whose effective merged DDEV configuration
 explicitly omits the DB container (including SQLite projects) can recreate without a DB
@@ -142,7 +144,8 @@ command starts, pickup waits for its result and records it before honouring canc
 skipping the CLI. If a probe or wait fails, retry the step first. If tables prevent a safe restore
 or the snapshot command fails, pickup refuses the run. The owner can choose **Restore**
 once the database is empty or confirm **Rebuild DDEV** to replace later changes. A plain
-obligation also allows a database import. A rename instead offers **Discard rename restore**.
+obligation also allows a database import or **Keep the live database** when tables exist.
+A rename instead offers **Discard rename restore**.
 
 The DDEV runner of a task
 parked at a form or a pull request is replaced too while its database save is undecided, because
@@ -420,9 +423,9 @@ of that exact backup. An unreadable count keeps the file. Cleanup failure logs a
 
 While a rename is owed, 07c cannot be skipped, even if the configuration disappears or drift
 clears. **Resolve database restore** appears beside **Rebuild DDEV** and at the current
-failed step or unanswered form. Failed tasks can resume. They offer **Restore** for an
-ordinary backup and both choices for a rename. Only cancelled and completed tasks are
-ended. They offer only **Discard rename restore** for a rename. Each choice requires fresh
+failed step or unanswered form. Failed tasks can resume. They offer **Restore** and, where
+eligible, **Keep the live database** or **Discard rename restore**. Only cancelled and
+completed tasks are ended. They offer only **Discard rename restore** for a rename. Each choice requires fresh
 confirmation. The dialog follows the obligation ID through new attempt receipts so a poll
 during the command leaves the form open to show any error. A probe hides its guessed name.
 The authenticated owner posts the action, confirmation and expected event ID to
@@ -434,8 +437,25 @@ the exclusive boot turn, fences runner commands, checks the checkout and the idl
 immutable ID, installation and workspace, then repeats the checks before dispatch. It
 requires a zero table count and checks again under the lifecycle lock. A command waiting
 on this fence does not count as running. Refusing the request releases those waiters.
-Unknown counts refuse recovery. Existing tables require the separate destructive **Rebuild
-DDEV** confirmation. A pending job or queued rebuild leaves Skip blocked until settlement.
+Unknown counts refuse recovery. Replacing existing tables requires the separate destructive
+**Rebuild DDEV** confirmation. A pending job or queued rebuild leaves Skip blocked until settlement.
+
+**Keep the live database** ends an ordinary restore obligation on a failed or waiting task.
+The owner confirms which backup Haive will stop restoring and accepts the current tables
+even if incomplete. If Haive could not name the backup, nothing is restored or deleted.
+A speculative probe or a started attempt stays with existing recovery. The worker checks
+the current runner as for Restore and requires an enabled database with a verified positive
+table count. It creates a fresh access snapshot under the lifecycle lock, verifies the
+promoted entry in the mounted workspace and rechecks the runner before settlement.
+Failure leaves the obligation in place.
+
+Under the step and task locks, the worker checks the same target and event ID again.
+The `keep_live` receipt records the owner, prior event ID, original snapshot, runner ID,
+table count and new `durabilityKey`, with `restored: false`. Only this commit makes the new
+snapshot eligible. Cold recovery, access rotation and subsequent imports and migrations
+use `<task>-live-<uuid>` from the latest Keep in place of the task ID in snapshot names.
+No modification time or legacy probe can select the rejected backup. A missing set on a
+resumable task fails recovery. CLI pickup and saving can proceed once the decision commits.
 
 **Discard rename restore** accepts the current project even if the database is empty,
 partial, omitted or absent. Its event records the actor, prior event ID, snapshot and
@@ -445,7 +465,7 @@ prevent discard. Docker must confirm that no attached command is running, includ
 one that survived a worker restart. A busy runner or an unanswered Docker probe
 causes a retryable refusal. A command queued behind the fence can wait.
 The worker reports an unverified observation when
-it cannot safely inspect the database. Neither choice advances the task.
+it cannot safely inspect the database. None of the recovery choices advances the task.
 After discard a failed step still needs Retry or Skip. A waiting form still needs
 its answer. Only an ended task warns that cleanup removes the worktree and backup.
 When another task records the same worktree path and owes a restore, cleanup finishes
