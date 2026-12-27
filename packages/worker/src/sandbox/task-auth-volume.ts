@@ -18,7 +18,7 @@ import {
   mirrorCodexCredentials,
 } from './codex-credentials.js';
 import { watchSupersededRun } from '../queues/cli-exec/run-superseded.js';
-import { withGeminiSettingsLock } from './gemini-settings.js';
+import { GEMINI_SETTINGS_READER, withGeminiSettingsLock } from './gemini-settings.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { locks } from 'node:worker_threads';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1721,11 +1721,8 @@ async function mergeGeminiMcpIntoSettingsUnlocked(
   const program = `
 const fs = require("fs");
 const path = "/vol/settings.json";
-let cur = {};
-if (fs.existsSync(path)) {
-  try { cur = JSON.parse(fs.readFileSync(path, "utf8")) || {}; }
-  catch (err) { console.error("settings.json parse failed, replacing:", err.message); cur = {}; }
-}
+${GEMINI_SETTINGS_READER}
+const cur = readGeminiSettings(path, true);
 const incoming = ${JSON.stringify(mcpJson)};
 const servers = JSON.parse(incoming);
 // Newline escapes below are written with a DOUBLED backslash: this program is built from a

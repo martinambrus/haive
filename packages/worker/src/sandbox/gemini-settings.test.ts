@@ -20,6 +20,7 @@ function prepare({
   mode = 0o644,
   system = {},
   user = {},
+  files = new Map<string, string>(),
   cli,
 }: {
   rtk?: boolean;
@@ -28,12 +29,12 @@ function prepare({
   mode?: number;
   system?: unknown;
   user?: unknown;
+  files?: Map<string, string>;
   cli?: string;
 } = {}) {
-  const files = new Map([
-    [selected ?? '/etc/gemini-cli/settings.json', JSON.stringify(system)],
-    ['/home/node/.gemini/settings.json', JSON.stringify(user)],
-  ]);
+  files.set(selected ?? '/etc/gemini-cli/settings.json', JSON.stringify(system));
+  const file = '/home/node/.gemini/settings.json';
+  if (!files.has(file)) files.set(file, JSON.stringify(user));
   const cliRoot = '/usr/local/lib/node_modules/@google/gemini-cli';
   if (cli !== undefined)
     files.set(
@@ -135,6 +136,24 @@ it('carries only the generated RTK hook, preserves auth, MCP and existing hooks,
   });
   expect(prepare({ rtk: true, user: result.user }).user).toEqual(result.user);
   expect(prepare({ user }).user).toEqual(user);
+});
+
+it('T994.43 prepares the RTK hook in commented user settings without losing auth', () => {
+  const user = { selectedAuthType: 'oauth-personal', url: 'https://example.invalid/"/*keep*/' };
+  const files = new Map([
+    ['/home/node/.gemini/settings.json', '// user\n' + JSON.stringify(user) + ' /* end */'],
+  ]);
+  const result = prepare({ rtk: true, files });
+  expect(result.user).toMatchObject(user);
+  expect(result.user.hooks.BeforeTool[0].hooks[0].command).toBe('rtk hook gemini');
+});
+
+it('T994.43 refuses malformed RTK input without changing the user settings', () => {
+  const file = '/home/node/.gemini/settings.json';
+  const raw = '{"selectedAuthType":"oauth-personal"} /* unclosed';
+  const files = new Map([[file, raw]]);
+  expect(() => prepare({ rtk: true, files })).toThrow('Invalid settings');
+  expect(files.get(file)).toBe(raw);
 });
 
 it('serializes user-setting writers for the same volume and releases after a failure', async () => {

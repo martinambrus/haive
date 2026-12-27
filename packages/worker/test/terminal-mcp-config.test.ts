@@ -85,14 +85,20 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
     exec: async ({ Cmd }: { Cmd: string[] }) => {
       const call = { cmd: Cmd, stdin: '' };
       execs.push(call);
-      const code = failing(Cmd.join(' ')) ? 1 : 0;
+      let code = failing(Cmd.join(' ')) ? 1 : 0;
       return {
         start: async (opts: { stdin?: boolean }) => {
           const stream = new PassThrough();
           if (opts.stdin) stream.on('data', (chunk) => (call.stdin += String(chunk)));
           else {
-            if (code === 0 && Cmd[0] === 'node' && Cmd[1] === '-e')
-              runNodeScript(Cmd[2]!, files, env);
+            if (code === 0 && Cmd[0] === 'node' && Cmd[1] === '-e') {
+              try {
+                runNodeScript(Cmd[2]!, files, env);
+              } catch {
+                // A failed node -e is a non-zero container exit, not a Docker API error.
+                code = 1;
+              }
+            }
             setImmediate(() => stream.end());
           }
           return stream;
@@ -270,6 +276,33 @@ describe('MCP servers in the other terminals', () => {
     await open('repo', SERVERS, { CODEX_HOME: '~/.codex' });
     expect(files.get('/home/node/.codex/config.toml')).toContain('[mcp_servers.filesystem]');
     expect([...files.keys()].some((key) => key.startsWith('~'))).toBe(false);
+  });
+
+  it('T994.43 preserves auth in a commented Gemini terminal home', async () => {
+    const { open, files } = harness('gemini');
+    const key = '/home/node/.gemini/settings.json';
+    const user = { selectedAuthType: 'oauth-personal', url: 'https://example.invalid/"/*keep*/' };
+    files.set(key, '// user\n' + JSON.stringify(user) + ' /* end */');
+    await open('repo');
+    const settings = JSON.parse(files.get(key)!);
+    expect(settings).toMatchObject(user);
+    expect(Object.keys(settings.mcpServers)).toEqual(SERVERS.map((s) => s.name));
+    expect(logs.warn).not.toHaveBeenCalled();
+  });
+
+  it('T994.43 leaves malformed Gemini terminal settings intact and warns with the task id', async () => {
+    const { open, files } = harness('gemini');
+    const key = '/home/node/.gemini/settings.json';
+    const value = randomBytes(16).toString('hex');
+    const raw = '{"theme":"' + value + '"} /* unclosed';
+    files.set(key, raw);
+    await open('task');
+    expect(files.get(key)).toBe(raw);
+    expect(logs.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: SCOPE, targetPath: key, code: 1 }),
+      'mcp json merge exited non-zero',
+    );
+    expect(JSON.stringify(logs.warn.mock.calls).includes(value)).toBe(false);
   });
 
   it('gemini still merges into its settings file', async () => {

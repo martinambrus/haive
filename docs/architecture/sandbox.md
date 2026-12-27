@@ -1852,8 +1852,9 @@ A server declared earlier leaves the CLI's task volume on the next run that reso
 the gate, through the same reconcile as every Haive server; for Codex, whose task volume no longer
 holds MCP servers, the run's private copy drops it. A
 `step_summary` run skips that step. Codex receives an empty inventory. Gemini MCP merges
-publish settings by same-directory rename. A Gemini summary's own settings reader accepts line and block comments (the
-RTK project-settings preparation, when it runs first, still parses strictly) and clears the entire
+publish settings by same-directory rename. Gemini task and terminal MCP merges, RTK preparation
+and summaries accept line and block comments in user settings. Rewrites may drop comments.
+Malformed settings stay untouched and the worker reports the failure. A summary clears the entire
 `mcpServers` map after copying settings into the run's private home, leaving the task volume
 untouched. Antigravity reads its servers from `~/.gemini/config/mcp_config.json`, which only a
 resolved run binds in, so a summary gets none. All three still mount an empty
