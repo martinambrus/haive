@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { cliAuthTaskVolumeName, resolveCliAuthUserVolumeName } from '@haive/shared';
@@ -230,7 +230,7 @@ function fixture() {
       const result = spawnSync(opts.cmd[0]!, ['-c', script], {
         encoding: 'utf8',
         timeout: 500,
-        env: { PATH: `${root}/bin:/usr/bin:/bin` },
+        env: { PATH: `${root}/bin:${dirname(process.execPath)}:/usr/bin:/bin` },
       });
       return {
         exitCode: result.status,
