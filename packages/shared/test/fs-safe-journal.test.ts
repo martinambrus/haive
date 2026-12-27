@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const hooks = vi.hoisted(() => ({
   ignoreParentChmod: false,
+  rmdirError: null as Error | null,
   afterRename: null as null | (() => Promise<void>),
   beforeRename: null as null | (() => Promise<void>),
 }));
@@ -13,6 +14,10 @@ vi.mock('node:fs/promises', async (original) => {
     chmod: async (path: string, mode: number) => {
       if (hooks.ignoreParentChmod && mode === 0o755) return;
       await real.chmod(path, mode);
+    },
+    rmdir: async (...args: Parameters<typeof real.rmdir>) => {
+      if (hooks.rmdirError) throw hooks.rmdirError;
+      await real.rmdir(...args);
     },
     rename: async (...args: Parameters<typeof real.rename>) => {
       const before = hooks.beforeRename;
@@ -30,6 +35,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rename,
   rm,
@@ -66,6 +72,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   hooks.ignoreParentChmod = false;
+  hooks.rmdirError = null;
   hooks.afterRename = null;
   hooks.beforeRename = null;
   vi.restoreAllMocks();
@@ -122,16 +129,90 @@ describe('journal staging parent', () => {
     await expect(prepare()).rejects.toThrow('journal staging ignore file changed');
   });
 
-  it('does not replace a new arrival when publishing the repaired journal', async () => {
-    const path = join(root, parent);
-    await mkdir(path, { recursive: true, mode: 0o700 });
+  async function refusedParent() {
+    await mkdir(join(root, parent), { recursive: true, mode: 0o700 });
     const error = await prepare().catch((err: unknown) => err);
     if (!(error instanceof JournalStagingParentError)) throw error;
+    return error;
+  }
+
+  async function temporaryJournal() {
+    const data = join(root, '.haive-data');
+    const tmp = (await readdir(data)).find((name) => name.startsWith('.state-writes.haive-tmp-'));
+    if (!tmp) throw new Error('missing temporary journal');
+    return join(data, tmp);
+  }
+
+  it('removes the temporary journal when the move fails', async () => {
+    const path = join(root, parent);
+    const error = await refusedParent();
+    const failure = Object.assign(new Error('move refused'), { code: 'EACCES' });
+    hooks.beforeRename = async () => {
+      throw failure;
+    };
+    await expect(moveJournalParentAsideNoFollow(root, error, aside)).rejects.toBe(failure);
+    expect(await readdir(join(root, '.haive-data'))).toEqual(['.state-writes']);
+    expect((await stat(path, { bigint: true })).ino.toString()).toBe(error.identity.ino);
+  });
+
+  it('reports a cleanup failure without masking the move failure', async () => {
+    const error = await refusedParent();
+    const failure = new Error('move refused');
+    hooks.beforeRename = async () => {
+      throw failure;
+    };
+    hooks.rmdirError = Object.assign(new Error('cleanup refused'), { code: 'EIO' });
+    const report = vi.fn(() => {
+      throw new Error('logging failed');
+    });
+    await expect(moveJournalParentAsideNoFollow(root, error, aside, report)).rejects.toBe(failure);
+    expect(report).toHaveBeenCalledWith(hooks.rmdirError);
+  });
+
+  it.each(['link', 'file', 'directory', 'contents'])(
+    'preserves a concurrent change during temporary journal cleanup (%s)',
+    async (arrival) => {
+      const error = await refusedParent();
+      const failure = new Error('move refused');
+      let tmp = '';
+      hooks.beforeRename = async () => {
+        tmp = await temporaryJournal();
+        const ignore = join(tmp, '.gitignore');
+        if (arrival === 'directory') {
+          await rename(tmp, tmp + '.old');
+          await mkdir(tmp);
+        } else if (arrival === 'contents') {
+          await writeFile(join(tmp, 'other'), 'keep');
+        } else {
+          await rm(ignore);
+          if (arrival === 'link') await symlink(join(root, 'record'), ignore);
+          else await writeFile(ignore, '*\n');
+        }
+        throw failure;
+      };
+      await expect(moveJournalParentAsideNoFollow(root, error, aside)).rejects.toBe(failure);
+      if (arrival === 'directory') expect(await readdir(tmp)).toEqual([]);
+      else if (arrival === 'contents') expect(await readdir(tmp)).toEqual(['other']);
+      else if (arrival === 'link') {
+        expect((await lstat(join(tmp, '.gitignore'))).isSymbolicLink()).toBe(true);
+        expect(await readFile(join(root, 'record'), 'utf8')).toBe('before');
+      } else expect(await readFile(join(tmp, '.gitignore'), 'utf8')).toBe('*\n');
+    },
+  );
+
+  it('does not replace a new arrival when publishing the repaired journal', async () => {
+    const path = join(root, parent);
+    const error = await refusedParent();
     hooks.afterRename = () => symlink('missing', path);
     await expect(moveJournalParentAsideNoFollow(root, error, aside)).rejects.toMatchObject({
       code: 'EEXIST',
     });
     expect((await lstat(path)).isSymbolicLink()).toBe(true);
+    const tmp = await temporaryJournal();
+    expect(await readFile(join(tmp, '.gitignore'), 'utf8')).toBe('*\n');
+    expect((await stat(join(tmp, 'untrusted-test'), { bigint: true })).ino.toString()).toBe(
+      error.identity.ino,
+    );
   });
 
   it('refuses a different inode at the refused name', async () => {

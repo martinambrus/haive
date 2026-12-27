@@ -87,7 +87,7 @@ import {
   type ProjectStateClaim,
   type RenderContextColumn,
 } from '@haive/shared/project-state';
-import { CHECKOUT_HOLDING_TASK_STATUSES, logger } from '@haive/shared';
+import { CHECKOUT_HOLDING_TASK_STATUSES, logger, safeErrorDetails } from '@haive/shared';
 import { gitOperationInProgress } from '../repo/git-operation.js';
 import { CheckoutUnavailableError, requireCheckoutAccess } from '@haive/shared/checkout-access';
 import { planCheckoutAccess } from '../repo/checkout-access-scope.js';
@@ -1220,7 +1220,12 @@ async function prepareIntentFiles(
     }
     const utc = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
     const aside = `${JOURNAL_STAGE_PREFIX}untrusted-${utc}-${randomUUID()}`;
-    await moveJournalParentAsideNoFollow(repoPath, err, aside);
+    await moveJournalParentAsideNoFollow(repoPath, err, aside, (cleanupError) => {
+      logger.warn(
+        { repositoryId, ...safeErrorDetails(cleanupError) },
+        'temporary project-state journal cleanup failed',
+      );
+    });
     logger.warn(
       { repositoryId, kind, uid, mode, aside },
       'moved untrusted project-state journal parent aside',

@@ -1616,7 +1616,6 @@ async function journalParent(
         await removeEmptyDirectoryIfNoFollow(fdPath(outer.fh.fd), name, st);
       throw new JournalStagingParentError(parent, st, made);
     }
-    await ensureJournalIgnore(fdPath(dir.fd));
     return dir;
   } catch (err) {
     await closeQuietly(dir);
@@ -1632,6 +1631,7 @@ export async function moveJournalParentAsideNoFollow(
   anchor: string,
   refused: JournalStagingParentError,
   aside: string,
+  onCleanupError?: (error: unknown) => void,
 ): Promise<void> {
   const rel = toSafeRel(refused.rel);
   const segs = segments(rel);
@@ -1656,19 +1656,45 @@ export async function moveJournalParentAsideNoFollow(
     await check(from);
     const tmp = `${leaf}.haive-tmp-${randomUUID()}`;
     const fresh = await journalParent(outer, tmp, anchor, [...segs, tmp].join('/'), true);
+    const real = below(outer.real, tmp);
+    const held = fdPath(fresh.fd);
+    let ignore: FileHandle | undefined;
+    let moved = false;
     try {
+      // Keep the exclusive create open so a replacement cannot reuse the ignore file's inode.
+      ignore = await createExclusive(held, '.gitignore', { fileMode: 0o644 });
+      await writeAll(ignore, JOURNAL_IGNORE);
+      await verifyJournalIgnore(held);
       const to = at(fresh.fd, target);
-      const real = below(outer.real, tmp);
       await assertHeldAt(fresh, real, anchor, rel, tmp);
       // The project-state lock excludes other workers. Recheck immediately before the name-based
       // syscall and verify the result before permitting a retry if an outside writer intervened.
       await check(from);
       await rename(from, to);
+      moved = true;
       await check(to);
       await assertHeldAt(fresh, real, anchor, rel, tmp);
       await renameNoFollow(fdPath(outer.fh.fd), tmp, leaf, { noReplace: true });
       await assertHeldAt(fresh, below(outer.real, leaf), anchor, rel, rel);
+    } catch (err) {
+      // After the move the ignore file must stay with the retained entry even if publication fails.
+      if (!moved) {
+        try {
+          await assertHeldAt(fresh, real, anchor, rel, tmp);
+          if (ignore)
+            await removeFileIfIdentityNoFollow(held, '.gitignore', await fileIdentity(ignore));
+          await removeEmptyDirectoryIfNoFollow(fdPath(outer.fh.fd), tmp, await fileIdentity(fresh));
+        } catch (cleanupError) {
+          try {
+            onCleanupError?.(cleanupError);
+          } catch {
+            // Even a failed diagnostic must leave the original move error intact.
+          }
+        }
+      }
+      throw err;
     } finally {
+      if (ignore) await closeQuietly(ignore);
       await closeQuietly(fresh);
     }
   } finally {
@@ -1687,6 +1713,7 @@ async function createJournalDirectory(anchor: string, safe: string): Promise<Hel
   try {
     const dir = await journalParent(outer, name, anchor, parent, false);
     try {
+      await ensureJournalIgnore(fdPath(dir.fd));
       await mkdir(at(dir.fd, leaf), 0o700);
       const cap = await walkDir(fdPath(dir.fd), leaf, [leaf]);
       try {
@@ -1705,15 +1732,23 @@ async function createJournalDirectory(anchor: string, safe: string): Promise<Hel
   }
 }
 
+const JOURNAL_IGNORE = Buffer.from('*\n');
+
 async function ensureJournalIgnore(anchor: string): Promise<void> {
-  const ignore = '.gitignore';
   try {
-    await writeFileNoFollow(anchor, ignore, '*\n', { mode: 'create-exclusive', fileMode: 0o644 });
+    await writeFileNoFollow(anchor, '.gitignore', JOURNAL_IGNORE, {
+      mode: 'create-exclusive',
+      fileMode: 0o644,
+    });
   } catch (err) {
     if (errno(err) !== 'EEXIST') throw err;
   }
-  const ignored = await readFileNoFollow(anchor, ignore, { strict: true, maxBytes: 16 });
-  if (!ignored || ignored.truncated || !ignored.data.equals(Buffer.from('*\n')))
+  await verifyJournalIgnore(anchor);
+}
+
+async function verifyJournalIgnore(anchor: string): Promise<void> {
+  const ignored = await readFileNoFollow(anchor, '.gitignore', { strict: true, maxBytes: 16 });
+  if (!ignored || ignored.truncated || !ignored.data.equals(JOURNAL_IGNORE))
     throw new Error('journal staging ignore file changed');
 }
 
