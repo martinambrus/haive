@@ -442,8 +442,6 @@ file is therefore not a rename. When `describe` fails or gives no name, 07c does
 start runs. The check runs inside the ensure's boot turn, before any `ddev start`, since a plain start under the new
 name fails with DDEV's "already contains a project named" error. A rename together with a database version change is
 refused; change one and Retry.
-Before backup, 07c requires the merged database type and version from `describe` to match the live server
-under the old name because DDEV labels the snapshot with the configured version.
 07c waits for an earlier ensure to finish and runs its own check even if that ensure failed on the name collision.
 
 The backup is taken with the OLD name in effect. MEASURED on DDEV 1.25.3: once `config.yaml` names the new project,

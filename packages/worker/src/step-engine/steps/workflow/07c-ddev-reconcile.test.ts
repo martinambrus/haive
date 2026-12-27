@@ -744,14 +744,9 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     logger: { info() {}, warn, error() {}, debug() {} },
     throwIfCancelled() {},
   } as never;
-  const described = (name: string, version = '10.4') => ({
+  const described = (name: string) => ({
     exitCode: 0,
-    output: JSON.stringify({
-      level: 'info',
-      msg: '',
-      raw: { name, database_type: 'mariadb', database_version: version },
-      time: '',
-    }),
+    output: JSON.stringify({ level: 'info', msg: '', raw: { name }, time: '' }),
   });
   const writeConfig = (version: string) =>
     writeFile(
@@ -888,15 +883,12 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     );
   });
 
-  async function localName(registered: string, version?: string) {
+  async function localName(registered: string) {
     const file = path.join(workspace, '.ddev/config.local.yaml');
-    await writeFile(
-      file,
-      'name: local\n' + (version ? `database: {type: mariadb, version: "${version}"}\n` : ''),
-    );
+    await writeFile(file, 'name: local\n');
     onTestFinished(() => rm(file, { force: true }));
     m.ddevRegisteredProjectName.mockResolvedValueOnce(registered);
-    m.ddevExec.mockResolvedValueOnce(described('local', version));
+    m.ddevExec.mockResolvedValueOnce(described('local'));
   }
 
   it.each([true, false])(
@@ -934,98 +926,15 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevRestart).toHaveBeenCalledOnce();
   });
 
-  function trackRenameSnapshot(running = true) {
-    const snapshot = vi.fn();
-    m.ddevSafeRename.mockImplementationOnce(async (_handle, _old, _name, opts) => {
-      await opts.verifyDatabase?.(running);
-      snapshot();
-      return { exitCode: 0, output: '' };
-    });
-    return snapshot;
-  }
-
-  it('refuses a name and effective database change in config.local.yaml alone', async () => {
-    await writeConfig('10.4');
-    await localName('app', '11.4');
-    const snapshot = trackRenameSnapshot();
-    await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(
-      /app.*local.*mariadb:10\.4.*mariadb:11\.4.*separately.*Retry/,
-    );
-    expect(snapshot).not.toHaveBeenCalled();
-    expect(m.ddevRestart).not.toHaveBeenCalled();
-    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { exitCode: 75, output: source.output },
-    { exitCode: 0, output: 'unreadable' },
-    { exitCode: 0, output: '10.4.34\tMySQL Server' },
-  ])(
-    'refuses an unverified effective database when the live probe exits $exitCode',
-    async (probe) => {
-      await writeConfig('10.4');
-      await localName('app');
-      m.runnerExec.mockResolvedValueOnce(probe);
-      const snapshot = trackRenameSnapshot();
-      await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(
-        /app.*local.*mariadb:10\.4.*separately.*Retry/,
-      );
-      expect(snapshot).not.toHaveBeenCalled();
-      expect(m.ddevRestart).not.toHaveBeenCalled();
-    },
-  );
-
-  it('refuses a rename when the effective database cannot be verified after a probe error', async () => {
-    await writeConfig('10.4');
-    await localName('app');
-    m.runnerExec.mockRejectedValueOnce(new Error('probe failed'));
-    const snapshot = trackRenameSnapshot();
-    await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(
-      /app.*local.*unknown.*mariadb:10\.4.*separately.*Retry/i,
-    );
-    expect(snapshot).not.toHaveBeenCalled();
-    expect(m.ddevRestart).not.toHaveBeenCalled();
-  });
-
-  it('refuses to start a stopped project to probe the effective database', async () => {
-    await writeConfig('10.4');
-    await localName('app');
-    const snapshot = trackRenameSnapshot(false);
-    await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(
-      /app.*local.*unknown.*mariadb:10\.4.*separately.*Retry/i,
-    );
-    expect(m.runnerExec).not.toHaveBeenCalled();
-    expect(snapshot).not.toHaveBeenCalled();
-    expect(m.ddevRestart).not.toHaveBeenCalled();
-  });
-
-  it('refuses a rename when describe lacks the effective database version', async () => {
-    await writeConfig('10.4');
-    m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
-    m.ddevExec.mockResolvedValueOnce({
-      exitCode: 0,
-      output: '{"raw":{"name":"app","database_type":"mariadb"}}',
-    });
-    const snapshot = trackRenameSnapshot();
-    await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(
-      /before.*app.*10\.4.*unknown.*separately.*Retry/i,
-    );
-    expect(snapshot).not.toHaveBeenCalled();
-    expect(m.ddevRestart).not.toHaveBeenCalled();
-  });
-
   it('renames a project changed only in config.local.yaml', async () => {
     await writeConfig('10.4');
     await localName('app');
-    const snapshot = trackRenameSnapshot();
+    m.ddevSafeRename.mockResolvedValueOnce({ exitCode: 0, output: '' });
     await expect(ddevReconcileStep.apply(ctx, {} as never)).resolves.toMatchObject({
       from: 'app',
       to: 'local',
     });
     expect(m.ddevExec).toHaveBeenCalledWith(expect.anything(), 'describe -j', expect.anything());
-    expect(m.runnerExec).toHaveBeenCalledOnce();
-    expect(m.runnerExec.mock.calls[0]![1]).toContain('SELECT VERSION()');
-    expect(m.runnerExec).toHaveBeenCalledBefore(snapshot);
     expect(m.ddevRestart).not.toHaveBeenCalled();
   });
 
