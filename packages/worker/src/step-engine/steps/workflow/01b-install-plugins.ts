@@ -37,7 +37,9 @@ import { providerPlainEnv } from '../../../secrets/provider-secrets.js';
 
 const GROK_PHP_BASE = '.claude/plugins/drupal-php-lsp';
 const GROK_PHP_WARNING =
-  "The repository's PHP LSP plugin differs from Haive's template, so Grok runs without it.";
+  `The PHP LSP plugin in ${GROK_PHP_BASE} differs from Haive's template. ` +
+  "Restore Haive's files through an onboarding upgrade or from the template, then commit them. " +
+  'Until then, Grok runs without PHP LSP.';
 
 /** Per-CLI project-scope plugin directory for drupal-php-lsp. Must match the
  *  DRUPAL_LSP_TARGET_BASES in onboarding step 07. */

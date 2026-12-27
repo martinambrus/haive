@@ -235,7 +235,9 @@ describe('01b-install-plugins detect: the local drupal-php-lsp tree', () => {
 
 describe('01b-install-plugins: Grok local PHP LSP', () => {
   const warning =
-    "The repository's PHP LSP plugin differs from Haive's template, so Grok runs without it.";
+    `The PHP LSP plugin in ${TREE_REL} differs from Haive's template. ` +
+    "Restore Haive's files through an onboarding upgrade or from the template, then commit them. " +
+    'Until then, Grok runs without PHP LSP.';
   const remote = [
     ['plugin', 'marketplace', 'add', 'Piebald-AI/claude-code-lsps'],
     ['plugin', 'install', 'vtsls@claude-code-lsps', '--trust'],
