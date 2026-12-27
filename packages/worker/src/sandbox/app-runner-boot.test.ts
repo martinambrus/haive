@@ -164,13 +164,15 @@ describe('ensureAppRunnerStarted cancellation', () => {
     const wait = mock.acquire.mock.calls[0]![2];
     wait?.(1200, 1500);
     const joiner = ensureAppRunnerStarted(...args, undefined, { onProgress: joined });
+    // Both calls reject together, so handle both before the first one settles.
+    const outcomes = Promise.allSettled([first, joiner]);
     expect(joined).toHaveBeenCalledExactlyOnceWith(
       expect.stringMatching(/free runtime slot.*1200 MB of 1500 MB/),
     );
     wait?.(0, 0, 'docker_unavailable');
     gate.admit();
     await settled(first);
-    await settled(joiner);
+    expect((await outcomes).map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
     expect(joined.mock.calls.map(([line]) => line)).toEqual(owner.mock.calls.map(([line]) => line));
     expect(joined).toHaveBeenLastCalledWith('starting the app runner');
   });
