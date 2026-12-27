@@ -1558,7 +1558,7 @@ export function buildDdevCommand(
   // behind one that could finish while we wait and make that check stale.
   if (/^utility\s+migrate-database(?:\s|$)/.test(ddevArgs))
     return buildDdevLockedCommand(projectDir, `ddev ${ddevArgs}`, timeoutMs, 0);
-  const lifecycle = /^(?:start|restart|snapshot|export-db)(?:\s|$)/.test(ddevArgs);
+  const lifecycle = /^(?:start|stop|restart|snapshot|export-db)(?:\s|$)/.test(ddevArgs);
   if (!lifecycle) {
     return {
       shell: `cd ${projectDir} && ${withWebContainerDeadline(ddevArgs, timeoutMs)}`,
@@ -2809,8 +2809,11 @@ export async function ddevSafeRename(
       refuse(`ddev stop --unlist ${oldName} failed: ${reason}. ${guidance}`, stop);
     // Losing the host client can leave the stop running inside the runner.
     // Even a positive registry read could precede a late unlist.
-    if (stop.timedOut) return refuseUnlist('the stop timed out');
-    if (interrupted) return refuseUnlist('the stop was interrupted');
+    // A runner deadline ends the stop, but it may have unlisted before it died.
+    // On lock conflict another operation still owns the runner. Leave both cases to Retry.
+    if (stop.timedOut || stop.exitCode === 124) return refuseUnlist('the stop timed out');
+    if (interrupted || stop.exitCode === 137) return refuseUnlist('the stop was interrupted');
+    if (stop.exitCode === 75) return refuseUnlist('the DDEV lifecycle lock was busy');
 
     // Keep the receipt across unlisting in case the worker dies after DDEV drops the name.
     // A failed registry read cannot prove that the old project is still registered.
