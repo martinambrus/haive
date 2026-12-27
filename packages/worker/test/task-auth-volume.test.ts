@@ -1510,7 +1510,7 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
     mkdirSync(join(root, 'home', '.grok'), { recursive: true });
     // Grok can run on a base image without Node. Expose only the shell utilities it needs.
     mkdirSync(join(root, 'tools'));
-    for (const tool of ['env', 'dd', 'wc', 'mktemp', 'mv', 'rm'])
+    for (const tool of ['env', 'dd', 'head', 'wc', 'mktemp', 'mv', 'rm'])
       symlinkSync('/usr/bin/' + tool, join(root, 'tools', tool));
     stub('runuser', ['shift 3', 'exec "$@"']);
     stub('chown', ['echo "$@" >> "$STUB_DIR/chown.log"']);
@@ -1548,6 +1548,20 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
     expect(await merge(shellRunner())).toBe(true);
     expect(logged('grok.log')).toContain('mcp remove retired');
     expect(logged('grok.log').filter((line) => line.startsWith('mcp add'))).toHaveLength(2);
+    expect(readFileSync(marker(), 'utf8')).toBe('haive-rag\nhaive-custom\n');
+  });
+
+  it('reconciles an existing Grok marker with a busybox dd that has no nofollow flag', async () => {
+    writeFileSync(marker(), 'retired\n');
+    // Busybox dd accepts only skip_bytes, count_bytes, fullblock and direct as iflag values.
+    stub('dd', [
+      'for arg in "$@"; do',
+      '  case "$arg" in iflag=*nofollow*|iflag=*nonblock*|status=*) echo "dd: invalid iflag" >&2; exit 1;; esac',
+      'done',
+      'exec /usr/bin/dd "$@"',
+    ]);
+    expect(await merge(shellRunner())).toBe(true);
+    expect(logged('grok.log')).toContain('mcp remove retired');
     expect(readFileSync(marker(), 'utf8')).toBe('haive-rag\nhaive-custom\n');
   });
 
