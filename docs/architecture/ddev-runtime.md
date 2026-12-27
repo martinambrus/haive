@@ -462,6 +462,7 @@ After a failed `ddev stop --unlist`, 07c refuses the rename and leaves the resto
 if the stop timed out, the client was killed or the registry read failed. After an ordinary
 nonzero exit, 07c settles the receipt only if the registry confirms the old name is still
 registered, and then refuses the rename.
+The stop runs under the lifecycle lock with a runner deadline, and Retry waits for that lock before reporting that the old project is still registered.
 
 Before 07c renames a project it verifies a fresh, uniquely named backup in
 `.ddev/db_snapshots/` unless the project explicitly omits the database. Starting the new
