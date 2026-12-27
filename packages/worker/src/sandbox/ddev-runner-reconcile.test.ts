@@ -2,7 +2,7 @@ import { serializeError } from '@haive/shared/logger';
 import { ACCESS_FAILURE_REASON_MAX, bootFailureReason } from './boot-failure.js';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   key: undefined as string | undefined,
   exec: vi.fn(),
   locked: vi.fn(),
+  remove: vi.fn(),
   stat: vi.fn(),
   list: vi.fn(),
   aptPin: false,
@@ -114,6 +115,7 @@ vi.mock('./runner-mounts.js', async (original) => ({
 }));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/fs-safe')>()),
+  removeNoFollow: h.remove,
   lstatNoFollow: h.stat,
   readTextNoFollow: async () =>
     h.aptPin ? 'RUN apt-get install foo=1.2\n' : 'ddev_version_constraint: v1.24.0\n',
@@ -208,6 +210,7 @@ beforeEach(() => {
   h.list
     .mockReset()
     .mockImplementation(async () => [{ name: h.aptPin ? 'Dockerfile' : h.snapshot }]);
+  h.remove.mockReset().mockResolvedValue(false);
   h.stat.mockReset().mockResolvedValue(null);
   h.exec.mockClear();
   h.locked.mockReset();
@@ -235,7 +238,7 @@ beforeEach(() => {
       if (command === 'info' || command.includes('docker info')) stdout = h.dockerd;
       else if (command.includes('ddev describe -j'))
         stdout = JSON.stringify({
-          raw: { status: h.project, primary_url: 'https://fixture.ddev.site' },
+          raw: { name: 'before', status: h.project, primary_url: 'https://fixture.ddev.site' },
         });
     } else if (args[0] === 'rm') h.presence = '';
     else if (args[0] === 'run') throw reached;
@@ -1161,6 +1164,32 @@ it('keeps a rename restore owed when a populated database comes back empty', asy
   expect(ran('--cleanup')).toBe(false);
 });
 
+it('refuses to snapshot an empty old project over a saved durability snapshot', async () => {
+  counting('0');
+  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  const result = await renameProject();
+  expect(result.exitCode).not.toBe(0);
+  expect(result.output).toBe(
+    "The old DDEV project's database is empty while a saved snapshot exists. Revert the name change and Retry, or use Rebuild DDEV.",
+  );
+  expect(ran('ddev snapshot')).toBe(false);
+  expect(ran('stop --unlist')).toBe(false);
+  expect(h.owed).toBeUndefined();
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(runnerCommands().some((cmd) => cmd.includes(override) && cmd.includes('rm -f'))).toBe(
+    true,
+  );
+});
+
+it('still snapshots an unknown table count without checking for an empty database', async () => {
+  countAfterDispatch('3');
+  counting(null);
+  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+  expect(ran('ddev snapshot --name=')).toBe(true);
+  expect(h.list).not.toHaveBeenCalled();
+});
+
 it('keeps the rename dump when another restore is owed after settlement', async () => {
   h.owed = renameDump;
   countAfterDispatch('3');
@@ -1194,6 +1223,192 @@ it('keeps an interrupted rename restore owed when a post-start hook created a ta
   expect(ran('--cleanup')).toBe(false);
 });
 
+const override = '.ddev/config.zz-haive-rename.local.yaml';
+const runnerCommands = () =>
+  h.exec.mock.calls
+    .filter(([, args]) => args[0] === 'exec')
+    .map(([, args]) => args.at(-1) as string);
+
+it.each([0, 7])(
+  'pins the old project through the rename snapshot and removes the override on exit %i',
+  async (code) => {
+    counting('2');
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (code && args.at(-1)?.includes('ddev snapshot --name='))
+        throw Object.assign(new Error('failed'), { code });
+      return docker(bin, args);
+    });
+    await expect(renameProject()).resolves.toMatchObject({ exitCode: code });
+    const commands = runnerCommands();
+    const write = commands.findIndex(
+      (cmd) => cmd.includes(override) && cmd.includes('name: before'),
+    );
+    const describe = commands.findIndex((cmd) => cmd.includes('ddev describe -j'));
+    const start = commands.findIndex((cmd) => cmd.includes('ddev start'));
+    const snapshot = commands.findIndex((cmd) => cmd.includes('ddev snapshot --name='));
+    const remove = commands.findIndex((cmd) => cmd.includes(override) && cmd.includes('rm -f'));
+    const stop = commands.findIndex((cmd) => cmd.includes('stop --unlist'));
+    expect(write).toBeGreaterThanOrEqual(0);
+    expect(describe).toBeGreaterThan(write);
+    expect(start).toBeGreaterThan(describe);
+    expect(snapshot).toBeGreaterThan(start);
+    expect(remove).toBeGreaterThan(snapshot);
+    if (code) expect(stop).toBe(-1);
+    else expect(stop).toBeGreaterThan(remove);
+  },
+);
+
+it('starts a stopped project before counting tables for the rename backup', async () => {
+  h.project = 'stopped';
+  counting('2');
+  await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+  const order = (command: string) => {
+    const index = h.exec.mock.calls.findIndex(([, args]) => args.at(-1)?.includes(command));
+    return h.exec.mock.invocationCallOrder[index]!;
+  };
+  const count = h.spawn.mock.invocationCallOrder[0]!;
+  expect(order('ddev start')).toBeLessThan(count);
+  expect(count).toBeLessThan(order('ddev snapshot --name='));
+  expect(runnerCommands().filter((cmd) => cmd.includes('ddev start'))).toHaveLength(2);
+});
+
+async function failedRenameStart(stderr: string) {
+  counting('2');
+  warn.mockClear();
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('ddev start'))
+      throw Object.assign(new Error('failed'), { code: 1, stderr });
+    return docker(bin, args);
+  });
+  const result = await renameProject();
+  expect(result.exitCode).toBe(1);
+  expect(result.output).not.toContain('privateCredential');
+  expect(JSON.stringify(warn.mock.calls)).not.toMatch(/Invalid project setting|privateCredential/);
+  const commands = runnerCommands();
+  expect(commands.filter((cmd) => cmd.includes('ddev start'))).toHaveLength(1);
+  expect(commands.at(-1)).toContain('rm -f --');
+  expect(commands.at(-1)).toContain(override);
+  expect(h.spawn).not.toHaveBeenCalled();
+  expect(ran('ddev snapshot')).toBe(false);
+  expect(h.owed).toBeUndefined();
+  expect(ran('stop --unlist')).toBe(false);
+  return result.output;
+}
+
+it('refuses a rename when DDEV finds a database mismatch under the old name', async () => {
+  const output = await failedRenameStart(
+    'Failed to start before: the configured database type does not match the current actual database.',
+  );
+  expect(output).toMatch(/project name and the database type or version changed together/i);
+  expect(output).toContain('DDEV refused to start the old project');
+  expect(output).toMatch(
+    /separately.*revert the database change.*07c rename.*then change the database/i,
+  );
+});
+
+it('refuses a rename with a scrubbed diagnostic for any other old project start failure', async () => {
+  const output = await failedRenameStart('password=privateCredential\nInvalid project setting');
+  expect(output).toContain(
+    'Could not start the old DDEV project before the rename backup. The old project was kept. Retry the step.',
+  );
+  expect(output).toContain('Invalid project setting');
+});
+
+it.each(['later-override', null])(
+  'refuses an unconfirmed effective name %s before the snapshot',
+  async (name) => {
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) =>
+      args.at(-1)?.includes('ddev describe -j')
+        ? { stdout: JSON.stringify({ raw: { name }, msg: 'detail'.repeat(150) }), stderr: '' }
+        : docker(bin, args),
+    );
+    warn.mockClear();
+    const result = await renameProject();
+    expect(result.exitCode).not.toBe(0);
+    if (name) expect(result.output).toContain(name);
+    expect(result.output).not.toContain('detail');
+    expect(ran('ddev start')).toBe(false);
+    expect(warn).toHaveBeenCalledWith(
+      { taskId: task, oldName: 'before', exitCode: 0 },
+      expect.any(String),
+    );
+    expect(ran('ddev snapshot')).toBe(false);
+    expect(ran('stop --unlist')).toBe(false);
+    expect(runnerCommands().some((cmd) => cmd.includes(override) && cmd.includes('rm -f'))).toBe(
+      true,
+    );
+    expect(h.owed).toBeUndefined();
+  },
+);
+
+it.each(['name: before', 'ddev describe -j'])(
+  'reports scrubbed diagnostics for a failed %s without logging output',
+  async (command) => {
+    warn.mockClear();
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes(command))
+        throw Object.assign(new Error('failed'), {
+          code: 12,
+          stderr: 'password=privateCredential\nInvalid project setting\n',
+        });
+      return docker(bin, args);
+    });
+    const result = await renameProject();
+    expect(result.exitCode).toBe(12);
+    expect(result.output).toContain('Invalid project setting');
+    expect(result.output).not.toContain('privateCredential');
+    expect(warn).toHaveBeenCalledWith(
+      { taskId: task, oldName: 'before', exitCode: 12 },
+      expect.any(String),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(
+      /Invalid project setting|privateCredential/,
+    );
+    expect(ran('ddev snapshot')).toBe(false);
+    expect(ran('stop --unlist')).toBe(false);
+  },
+);
+
+it('refuses a failed override write before snapshotting', async () => {
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('name: before'))
+      throw Object.assign(new Error('failed'), { code: 2 });
+    return docker(bin, args);
+  });
+  expect((await renameProject()).exitCode).not.toBe(0);
+  expect(ran('ddev snapshot')).toBe(false);
+  expect(ran('stop --unlist')).toBe(false);
+});
+
+it('keeps the old registration and records no debt if the override cannot be removed', async () => {
+  counting('2');
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    const cmd = args.at(-1)!;
+    if (cmd.includes(override) && cmd.includes('rm -f'))
+      throw Object.assign(new Error('failed'), { code: 8, stderr: 'private output' });
+    return docker(bin, args);
+  });
+  const result = await renameProject();
+  expect(result.exitCode).not.toBe(0);
+  expect(result.output).not.toContain('private output');
+  expect(ran('stop --unlist')).toBe(false);
+  expect(h.owed).toBeUndefined();
+});
+
+it('refuses an invalid registered name before writing or unlisting', async () => {
+  const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
+  await expect(ddevSafeRename(handle, 'bad; id', renameDump, { taskId: task })).rejects.toThrow(
+    /Invalid/,
+  );
+  expect(h.exec).not.toHaveBeenCalled();
+});
+
 function renameProject() {
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {
@@ -1208,6 +1423,150 @@ function renameProject() {
     { taskId: task },
   );
 }
+
+it.each(['stopped', 'running'])(
+  'checks for rename before starting a %s project and still wires the runner',
+  async (status) => {
+    h.project = status;
+    h.direct = false;
+    const beforeProjectStart = vi.fn(async () => true);
+    const onReady = vi.fn();
+    await ensureDdevStarted(task, subpath, { beforeProjectStart, onReady });
+    expect(beforeProjectStart).toHaveBeenCalledWith(
+      expect.objectContaining({ projectDir: '/repos/user/repo' }),
+    );
+    expect(beforeProjectStart).toHaveBeenCalledBefore(onReady);
+    expect(ran('ddev start')).toBe(false);
+  },
+);
+
+it.each([true, false])(
+  'clears both leftover overrides before probing a surviving runner (hook %s)',
+  async (hook) => {
+    h.direct = false;
+    h.project = 'stopped';
+    const beforeProjectStart = vi.fn(async () => false);
+    await ensureDdevStarted(task, subpath, hook ? { beforeProjectStart } : {});
+    const describe = h.exec.mock.calls.findIndex(([, args]) =>
+      args.at(-1)?.includes('ddev describe -j'),
+    );
+    expect(h.remove.mock.calls.map(([, file]) => file).sort()).toEqual([
+      override,
+      '.ddev/config.zz-haive-rename.yaml',
+    ]);
+    expect(h.remove.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      h.exec.mock.invocationCallOrder[describe]!,
+    );
+    if (hook) expect(h.remove).toHaveBeenCalledBefore(beforeProjectStart);
+    expect(ran('ddev start')).toBe(true);
+  },
+);
+
+it('clears both leftover overrides before the first cold start', async () => {
+  h.direct = false;
+  h.presence = '';
+  h.list.mockResolvedValue([]);
+  const leftovers = new Set([override, '.ddev/config.zz-haive-rename.yaml']);
+  h.remove.mockImplementation(async (_anchor, file) => leftovers.delete(file));
+  const docker = h.exec.getMockImplementation()!;
+  const atStart: string[][] = [];
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args[0] === 'run') {
+      h.presence = 'running';
+      return { stdout: 'runner-id', stderr: '' };
+    }
+    if (args.at(-1)?.endsWith('ddev start')) atStart.push([...leftovers]);
+    return docker(bin, args);
+  });
+  await ensureDdevStarted(task, subpath);
+  expect(atStart).toEqual([[]]);
+});
+
+it('does not start a stopped project on a failed registry check', async () => {
+  h.project = 'stopped';
+  h.direct = false;
+  const beforeProjectStart = vi.fn().mockRejectedValue(new Error('registry unreadable'));
+  await expect(ensureDdevStarted(task, subpath, { beforeProjectStart })).rejects.toThrow(
+    'registry unreadable',
+  );
+  expect(ran('ddev start')).toBe(false);
+});
+
+it('does not lose the name check by joining a concurrent ordinary ensure', async () => {
+  h.direct = false;
+  const beforeProjectStart = vi.fn(async () => false);
+  await Promise.all([
+    ensureDdevStarted(task, subpath),
+    ensureDdevStarted(task, subpath, { beforeProjectStart }),
+  ]);
+  expect(beforeProjectStart).toHaveBeenCalledOnce();
+});
+
+it('removes just the old generated Traefik files after a verified rename', async () => {
+  counting('2');
+  await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+  const commands = runnerCommands();
+  const cleanup = commands.findIndex((cmd) => cmd.includes('traefik'));
+  expect(cleanup).toBeGreaterThan(
+    commands.findIndex((cmd) => cmd.includes('ddev snapshot restore')),
+  );
+  const cmd = commands[cleanup]!;
+  expect(cmd).toContain('traefik/certs/before.crt');
+  expect(cmd).toContain('traefik/certs/before.key');
+  expect(cmd).toContain('traefik/config/before.yaml');
+});
+
+it('keeps and logs custom Traefik files beside generated files', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'traefik-'));
+  const dir = join(root, '.ddev/traefik');
+  try {
+    await mkdir(join(dir, 'certs'), { recursive: true });
+    await mkdir(join(dir, 'config'));
+    await writeFile(join(dir, 'certs/before.crt'), '#ddev-generated\ncertificate\n');
+    await writeFile(join(dir, 'certs/before.key'), '#ddev-generated-custom\nkey\n');
+    await writeFile(join(dir, 'config/before.yaml'), '#custom\n#ddev-generated\n');
+    await writeFile(join(dir, 'certs/after.key'), '#ddev-generated\nkey\n');
+    counting('2');
+    warn.mockClear();
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      const cmd = args.at(-1)!;
+      if (!cmd.includes('traefik')) return docker(bin, args);
+      // Exercise the runner script only against this test's files.
+      const result = spawnSync('bash', ['-c', cmd.replaceAll('/repos/user/repo', root)], {
+        encoding: 'utf8',
+      });
+      if (result.status !== 0)
+        throw Object.assign(new Error('cleanup failed'), { code: result.status });
+      return result;
+    });
+    await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+    expect(await readdir(join(dir, 'certs'))).toEqual(['after.key', 'before.key']);
+    expect(await readdir(join(dir, 'config'))).toEqual(['before.yaml']);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: task, oldName: 'before' }),
+      expect.stringMatching(/kept.*Traefik/i),
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('logs only identifiers and exit code when Traefik cleanup fails', async () => {
+  counting('2');
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('traefik'))
+      throw Object.assign(new Error('failed'), { code: 9, stderr: 'private output' });
+    return docker(bin, args);
+  });
+  await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+  expect(warn).toHaveBeenCalledWith(
+    { taskId: task, oldName: 'before', exitCode: 9 },
+    expect.stringMatching(/traefik/i),
+  );
+  expect(h.owed).toBeUndefined();
+});
 
 it('identifies the old project without command output when unlisting fails', async () => {
   counting('2');
@@ -1277,8 +1636,9 @@ async function renameWithRestoreError(code: number, stderr: string) {
     'saved',
     { taskId: task },
   );
-  expect(ran('ddev start')).toBe(true);
+  expect(runnerCommands().filter((cmd) => cmd.includes('ddev start'))).toHaveLength(2);
   expect(ran('ddev snapshot restore saved')).toBe(true);
+  expect(ran('traefik')).toBe(false);
   expect(result).toMatchObject({ exitCode: code, restoreFailed: true });
   expect(result.output).toContain('.ddev/db_snapshots/');
   expect(result.output).toContain('saved');
@@ -1336,7 +1696,7 @@ it('keeps the original registration if snapshot exited zero without writing a ba
     'DDEV snapshot failed before rename',
   );
   expect(ran('stop --unlist')).toBe(false);
-  expect(ran('ddev start')).toBe(false);
+  expect(runnerCommands().filter((cmd) => cmd.includes('ddev start'))).toHaveLength(1);
 });
 
 const bindFailure = 'Bind for 127.0.0.1:32768 failed: port is already allocated';

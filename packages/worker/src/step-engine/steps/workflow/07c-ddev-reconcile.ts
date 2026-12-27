@@ -4,22 +4,18 @@ import { schema } from '@haive/database';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
+import { lstatNoFollow, readTextNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 import { owedDatabaseRestore, pendingDatabaseRestore } from '../../../repo/database-restore.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
 import { AdvisedStepError, type StepContext, type StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
-import {
-  ddevConfigUnreadable,
-  matchYamlField,
-  parseDdevConfig,
-  type DdevConfigFields,
-} from '../_ddev-config.js';
+import { ddevConfigUnreadable, parseDdevConfig, type DdevConfigFields } from '../_ddev-config.js';
 import { hashDdevInputs } from '../_ddev-inputs-hash.js';
 import type { DdevBaseline, DdevEnvApply } from './01c-ddev-env.js';
 import {
+  type DdevRunnerHandle,
   buildDdevVersionProbe,
   runnerExec,
   DdevSnapshotRestoreError,
@@ -28,8 +24,11 @@ import {
   ddevSnapshot,
   ddevSnapshotWritten,
   ddevMigrateDatabase,
+  ddevExec,
+  describedProjectName,
   ddevRegisteredProjectName,
   ddevSafeRename,
+  DDEV_RENAME_OVERRIDES,
   explicitlyOmitsDatabase,
   ddevFailureMessage,
 } from '../../../sandbox/ddev-runner.js';
@@ -67,6 +66,25 @@ async function refuseUnrestoredRename(ctx: StepContext): Promise<false> {
 // project names, restore output and logs, any of which may look like a hook failure.
 const RESTORE_PREFIX = 'Database restore incomplete. ';
 
+async function checkRestoreBeforeReconcile(
+  ctx: StepContext,
+  handle: DdevRunnerHandle,
+): Promise<void> {
+  // Retry can find the new name already registered even when ensure could
+  // not restore its database. A restart would hide that failure.
+  const pending = await pendingDatabaseRestore(ctx.db, ctx.taskId);
+  const owed = pending?.probeOnly ? null : pending?.snapshot;
+  const omitted = pending && (await explicitlyOmitsDatabase(handle));
+  if (pending && (isRenameBackup(ctx.taskId, owed ?? null) || !omitted))
+    throw new Error(
+      'A database restore is still owed. ' +
+        `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'}. ` +
+        (omitted
+          ? omittedRestoreOptions(ctx.taskId, owed, pending.detachedVolume)
+          : restoreRetry(ctx.taskId, pending)),
+    );
+}
+
 type DriftKind = 'none' | 'restart' | 'db-migrate' | 'unsupported';
 
 interface ReconcileDetect {
@@ -101,6 +119,13 @@ interface ReconcileApply {
 function ddevConfigRef(workspace: string): { anchor: string; rel: string } {
   const { anchor, prefix } = workspaceAnchor(workspace);
   return { anchor, rel: `${prefix}.ddev/config.yaml` };
+}
+
+// A worker can die before the runner removes its temporary override. Clear it
+// before hashing or parsing, including on Retry when detect may be cached.
+async function clearRenameOverride(workspace: string): Promise<void> {
+  const { anchor, prefix } = workspaceAnchor(workspace);
+  for (const file of DDEV_RENAME_OVERRIDES) await removeNoFollow(anchor, prefix + file);
 }
 
 /** A captured scalar as YAML reads it: one pair of quotes, or a trailing " # comment", removed. */
@@ -304,6 +329,7 @@ async function loadReconcileState(ctx: StepContext): Promise<{
   let targetHash: string | null = null;
   let unreadable: string | null = null;
   if (workspace) {
+    await clearRenameOverride(workspace);
     const cfg = ddevConfigRef(workspace);
     const text = await readTextNoFollow(cfg.anchor, cfg.rel);
     if (text !== null) {
@@ -329,7 +355,14 @@ async function loadReconcileState(ctx: StepContext): Promise<{
       ? classifyDrift(baseline, target, targetHash, unreadable)
       : { kind: 'none' as DriftKind, migrateTarget: null, unsupportedReason: null };
 
-  return { repoSubpath: ws?.repoSubpath ?? null, workspace, baseline, target, targetHash, drift };
+  return {
+    repoSubpath: ws?.repoSubpath ?? null,
+    workspace,
+    baseline,
+    target,
+    targetHash,
+    drift,
+  };
 }
 
 export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> = {
@@ -386,6 +419,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // `pathExists` was `stat`-based: it followed a link and read a dangling one as absent. A linked
     // config now reads as ABSENT, so this step skips rather than reconciling against a file outside
     // the tree — the same verdict `01c-ddev-env` reaches for the same file.
+    await clearRenameOverride(ws.workspace);
     const cfg = ddevConfigRef(ws.workspace);
     if ((await lstatNoFollow(cfg.anchor, cfg.rel))?.kind !== 'file')
       return refuseUnrestoredRename(ctx);
@@ -450,8 +484,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
 
   async apply(ctx, args): Promise<ReconcileApply> {
     // Re-derive from scratch — detect output is cached across retries.
-    const { repoSubpath, workspace, baseline, target, targetHash, drift } =
-      await loadReconcileState(ctx);
+    const { repoSubpath, baseline, target, targetHash, drift } = await loadReconcileState(ctx);
     // Stamped on every reconcile that actually applied something, so the next round diffs
     // against what is running rather than against the pre-change boot.
     const appliedBaseline = appliedBaselineOf(target, targetHash);
@@ -481,30 +514,71 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       throw migrationRefusal(drift.unsupportedReason ?? 'unsupported DDEV database change');
     }
 
-    // The runner can be reaped between 01c's boot and now (worker restart, host
-    // reboot, days elapsed) — a bare `ddevRestart`/`runnerExec` would then fail with
-    // "No such container". ensureDdevStarted returns the live handle when the env is
-    // still up (preserving the imported DB), else re-boots the runner + `ddev start`
-    // on the current .ddev/config.yaml. For the restart path that fresh start already
-    // applies the new config, so the `ddevRestart` below becomes an idempotent re-apply.
-    const handle = await ensureDdevWithProgress(ctx, repoSubpath).catch((err: unknown) => {
+    // A reaped runner takes the ordinary cold boot and restore. On a surviving
+    // runner, even a warm start would collide with the old registration. Resolve
+    // that conflict inside ensure, before access changes or wiring can restart it.
+    let rename: ReconcileApply | undefined;
+    const handle = await ensureDdevWithProgress(ctx, repoSubpath, {
+      beforeProjectStart: async (existing, onLine, onPhase) => {
+        ctx.throwIfCancelled();
+        const registeredName = await ddevRegisteredProjectName(existing, ctx.logger);
+        if (!registeredName) return false;
+        // A config.*.yaml override can preserve the registration or change it on its own.
+        const described = await ddevExec(existing, 'describe -j', { timeoutMs: 30_000 });
+        const effectiveName = described.exitCode === 0 && describedProjectName(described.output);
+        if (!effectiveName) {
+          ctx.logger.warn(
+            { taskId: ctx.taskId, exitCode: described.exitCode },
+            'Could not read the effective DDEV project name',
+          );
+          // Warm start can repair a version constraint that prevented describe from running.
+          return false;
+        }
+        if (registeredName === effectiveName) return false;
+        await checkRestoreBeforeReconcile(ctx, existing);
+        // Starting the new project at a different version would bypass the
+        // migration's live version check and its separate backup.
+        if (drift.kind === 'db-migrate')
+          throw new Error(
+            `Apply the DDEV project rename (${registeredName} → ${effectiveName}) and database migration ` +
+              `(${baseline.dbType ? yamlScalar(baseline.dbType) : 'mariadb'}:${baseline.dbVersion ? yamlScalar(baseline.dbVersion) : '(default)'} → ${drift.migrateTarget}) separately. ` +
+              'Revert either the project name or the database version in .ddev/config.yaml in the task workspace and Retry.',
+          );
+        ctx.throwIfCancelled();
+        // Never overwrite the recovery point left by an earlier rename.
+        const snapshotName = `haive-pre-rename-${ctx.taskId}-${randomUUID()}`;
+        onPhase(`Renaming DDEV project ${registeredName} → ${effectiveName}…`);
+        const renamed = await ddevSafeRename(existing, registeredName, snapshotName, {
+          taskId: ctx.taskId,
+          onLine,
+        });
+        if (renamed.exitCode !== 0) {
+          const message = await ddevFailureMessage(
+            existing,
+            `ddev rename ${registeredName} → ${effectiveName} failed`,
+            renamed.output,
+          );
+          if (renamed.restoreFailed) throw new DdevSnapshotRestoreError(message, renamed.exitCode);
+          throw new Error(message);
+        }
+        rename = {
+          action: 'restart',
+          reconciled: true,
+          snapshotName,
+          from: registeredName,
+          to: effectiveName,
+          ...(appliedBaseline ? { appliedBaseline } : {}),
+          output: `Renamed DDEV project ${registeredName} → ${effectiveName} (snapshot + restart, data preserved).`,
+        };
+        return true;
+      },
+    }).catch((err: unknown) => {
       if (err instanceof DdevSnapshotRestoreError)
         throw new DdevSnapshotRestoreError(RESTORE_PREFIX + safeErrorMessage(err), err.code);
       throw err;
     });
-    // Retry can find the new name already registered even when ensure could
-    // not restore its database. A restart would hide that failure.
-    const pending = await pendingDatabaseRestore(ctx.db, ctx.taskId);
-    const owed = pending?.probeOnly ? null : pending?.snapshot;
-    const omitted = pending && (await explicitlyOmitsDatabase(handle));
-    if (pending && (isRenameBackup(ctx.taskId, owed ?? null) || !omitted))
-      throw new Error(
-        'A database restore is still owed. ' +
-          `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'}. ` +
-          (omitted
-            ? omittedRestoreOptions(ctx.taskId, owed, pending.detachedVolume)
-            : restoreRetry(ctx.taskId, pending)),
-      );
+    await checkRestoreBeforeReconcile(ctx, handle);
+    if (rename) return rename;
 
     // --- DB migration path (MySQL/MariaDB version change) ---
     if (drift.kind === 'db-migrate' && drift.migrateTarget) {
@@ -759,45 +833,6 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
 
     // --- Restart path (php / webserver / docroot / other config change) ---
     ctx.throwIfCancelled();
-    // A project NAME change can't be applied by `ddev restart`: the approot is registered
-    // under the OLD name, so DDEV refuses ("already contains a project named <old>"). Detect
-    // it and do a data-safe rename (snapshot -> stop --unlist old -> start new -> restore)
-    // instead of restarting into the conflict.
-    const registeredName = await ddevRegisteredProjectName(handle, ctx.logger);
-    const configText = workspace
-      ? await readTextNoFollow(ddevConfigRef(workspace).anchor, ddevConfigRef(workspace).rel)
-      : null;
-    const configName = configText ? matchYamlField(configText, 'name') : null;
-    if (registeredName && configName && registeredName !== configName) {
-      // Never overwrite the recovery point left by an earlier rename.
-      const snapshotName = `haive-pre-rename-${ctx.taskId}-${randomUUID()}`;
-      const renamed = await withDdevProgress(
-        ctx,
-        `Renaming DDEV project ${registeredName} → ${configName}…`,
-        (onLine) =>
-          ddevSafeRename(handle, registeredName, snapshotName, { taskId: ctx.taskId, onLine }),
-        { initialLine: 'snapshotting + restarting…' },
-      );
-      if (renamed.exitCode !== 0) {
-        const message = await ddevFailureMessage(
-          handle,
-          `ddev rename ${registeredName} → ${configName} failed`,
-          renamed.output,
-        );
-        if (renamed.restoreFailed)
-          throw new DdevSnapshotRestoreError(RESTORE_PREFIX + message, renamed.exitCode);
-        throw new Error(message);
-      }
-      return {
-        action: 'restart',
-        reconciled: true,
-        snapshotName,
-        from: registeredName,
-        to: configName,
-        ...(appliedBaseline ? { appliedBaseline } : {}),
-        output: `Renamed DDEV project ${registeredName} → ${configName} (snapshot + restart, data preserved).`,
-      };
-    }
     const r = await withDdevProgress(
       ctx,
       'Restarting DDEV to apply the new configuration…',

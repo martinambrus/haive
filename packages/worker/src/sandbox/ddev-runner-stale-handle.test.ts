@@ -517,13 +517,16 @@ it('keeps structured describe fields readable for internal probes', async () => 
     raw: {
       primary_url: 'https://app.ddev.site',
       status: 'running',
+      name: 'before',
       dbinfo: { password },
+      services: 'x'.repeat(8100),
     },
   });
   mock.run.mockResolvedValue({ stdout, stderr: '' });
   expect(await ddevProjectServing(handle)).toBe(true);
   const status = await ddevExec(handle, 'describe -j');
   expect(status.output).toContain('running');
+  expect(JSON.parse(status.output).raw.name).toBe('before');
   expect(status.output).not.toContain(password);
 });
 
@@ -620,9 +623,12 @@ describe('DDEV rename after a failed snapshot', () => {
   const rename = () => ddevSafeRename(handle, 'before', 'backup', { taskId: 'task' });
   const commands = () => mock.run.mock.calls.map(([, args]) => args.at(-1)).join('\n');
   function failSnapshot(config: string, exitCode = 0) {
+    streamExit(1);
     mock.run.mockImplementation(async (_bin: string, args: string[]) => {
       if (args[0] === 'inspect') return { stdout: 'mine', stderr: '' };
       const command = args.at(-1)!;
+      if (command.includes('ddev describe -j'))
+        return { stdout: JSON.stringify({ raw: { name: 'before' } }), stderr: '' };
       if (command.includes('ddev snapshot --name='))
         throw Object.assign(new Error('snapshot failed'), { code: 75, stderr: 'password=secret' });
       if (command.includes('utility configyaml')) {
@@ -642,7 +648,8 @@ describe('DDEV rename after a failed snapshot', () => {
     const result = await rename();
     expect(result.exitCode).toBe(75);
     expect(result.output).not.toContain('secret');
-    expect(commands()).not.toMatch(/ddev (stop|start|snapshot restore)/);
+    expect(commands().match(/ddev start/g)).toHaveLength(1);
+    expect(commands()).not.toMatch(/ddev (stop|snapshot restore)/);
   });
 
   it('allows the rename when the merged config explicitly omits the database', async () => {
@@ -650,7 +657,8 @@ describe('DDEV rename after a failed snapshot', () => {
     await expect(rename()).resolves.toMatchObject({ exitCode: 0 });
     expect(commands()).toContain('utility configyaml');
     expect(commands()).toContain('ddev stop --unlist before');
-    expect(commands()).toContain('ddev start');
+    expect(commands()).toContain('traefik/certs/before.key');
+    expect(commands().match(/ddev start/g)).toHaveLength(2);
     expect(commands()).not.toContain('ddev snapshot restore');
   });
 });

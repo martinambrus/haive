@@ -44,6 +44,25 @@ describe('DDEV cold-boot cancellation', () => {
     expect(own).not.toHaveBeenCalled();
   });
 
+  it('runs the symbol caller hook after a failed ensure while string waiters inherit the failure', async () => {
+    const boots = new DdevBoots<string>();
+    const first = deferred<string>();
+    const panel = boots.ensure('task', undefined, () => first.promise, 'ws/a');
+    const beforeProjectStart = vi.fn(async () => 'renamed');
+    const reconcile = boots.ensure('task', undefined, beforeProjectStart, Symbol('ws/a'));
+    const other = vi.fn(async () => 'other');
+    const waiter = boots.ensure('task', undefined, other, 'ws/b');
+    await Promise.resolve();
+    expect(beforeProjectStart).not.toHaveBeenCalled();
+    const collision = new Error('already contains a project named before');
+    first.reject(collision);
+    await expect(panel).rejects.toBe(collision);
+    await expect(waiter).rejects.toBe(collision);
+    expect(other).not.toHaveBeenCalled();
+    await expect(reconcile).resolves.toBe('renamed');
+    expect(beforeProjectStart).toHaveBeenCalledOnce();
+  });
+
   it('boots its own for a caller for another subpath once that boot was stopped', async () => {
     const boots = new DdevBoots<string>();
     const first = deferred<string>();
@@ -56,31 +75,34 @@ describe('DDEV cold-boot cancellation', () => {
     await expect(b).resolves.toBe('b');
   });
 
-  it('lets a caller waiting for another subpath stop on its own signal without stopping the boot', async () => {
-    const boots = new DdevBoots<string>();
-    const first = deferred<string>();
-    const bootSignal: AbortSignal[] = [];
-    const a = boots.ensure(
-      'task',
-      undefined,
-      (signal) => {
-        bootSignal.push(signal);
-        return first.promise;
-      },
-      'ws/a',
-    );
-    const stop = new AbortController();
-    const own = vi.fn(async () => 'b');
-    const b = boots.ensure('task', stop.signal, own, 'ws/b');
-    const bError = b.catch((err: unknown) => err);
-    await Promise.resolve();
-    stop.abort();
-    expect(await bError).toBeInstanceOf(DdevBootAbortedError);
-    expect(bootSignal[0]!.aborted).toBe(false);
-    first.resolve('a');
-    await expect(a).resolves.toBe('a');
-    expect(own).not.toHaveBeenCalled();
-  });
+  it.each(['ws/b', Symbol('ws/a')])(
+    'lets a caller waiting for another subpath stop on its own signal without stopping the boot (%s)',
+    async (key) => {
+      const boots = new DdevBoots<string>();
+      const first = deferred<string>();
+      const bootSignal: AbortSignal[] = [];
+      const a = boots.ensure(
+        'task',
+        undefined,
+        (signal) => {
+          bootSignal.push(signal);
+          return first.promise;
+        },
+        'ws/a',
+      );
+      const stop = new AbortController();
+      const own = vi.fn(async () => 'b');
+      const b = boots.ensure('task', stop.signal, own, key);
+      const bError = b.catch((err: unknown) => err);
+      await Promise.resolve();
+      stop.abort();
+      expect(await bError).toBeInstanceOf(DdevBootAbortedError);
+      expect(bootSignal[0]!.aborted).toBe(false);
+      first.resolve('a');
+      await expect(a).resolves.toBe('a');
+      expect(own).not.toHaveBeenCalled();
+    },
+  );
 
   it('removes the created runner during startup and holds Retry until teardown completes', async () => {
     const stop = new AbortController();

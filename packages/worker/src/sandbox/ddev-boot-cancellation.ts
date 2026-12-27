@@ -65,7 +65,9 @@ export class DdevBoots<T> {
     if (signal?.aborted) throw new DdevBootAbortedError();
     let entry = this.inFlight.get(taskId);
     if (entry && (entry.exclusive || entry.subpath !== subpath)) {
-      await settledOrAborted(entry.promise, signal);
+      // Only the symbol-keyed boot can repair the name collision that failed a panel's start.
+      const prior = typeof subpath === 'symbol' ? entry.promise.catch(() => {}) : entry.promise;
+      await settledOrAborted(prior, signal);
       return this.ensure(taskId, signal, boot, subpath);
     }
     const joined = entry !== undefined;

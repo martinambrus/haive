@@ -1,6 +1,6 @@
-import { afterAll, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, it, expect, onTestFinished, vi } from 'vitest';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -19,6 +19,7 @@ const m = vi.hoisted(() => ({
   ddevMigrateDatabase: vi.fn(),
   ddevFailureMessage: vi.fn(),
   ddevRestart: vi.fn(),
+  ddevExec: vi.fn(),
   ddevRegisteredProjectName: vi.fn(),
   ddevSafeRename: vi.fn(),
 }));
@@ -45,6 +46,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ddevMigrateDatabase: m.ddevMigrateDatabase,
   ddevFailureMessage: m.ddevFailureMessage,
   ddevRestart: m.ddevRestart,
+  ddevExec: m.ddevExec,
   ddevRegisteredProjectName: m.ddevRegisteredProjectName,
   ddevSafeRename: m.ddevSafeRename,
 }));
@@ -742,6 +744,10 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     logger: { info() {}, warn, error() {}, debug() {} },
     throwIfCancelled() {},
   } as never;
+  const described = (name: string) => ({
+    exitCode: 0,
+    output: JSON.stringify({ level: 'info', msg: '', raw: { name }, time: '' }),
+  });
   const writeConfig = (version: string) =>
     writeFile(
       path.join(workspace, '.ddev/config.yaml'),
@@ -753,9 +759,16 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     record.mockReset();
     latest.mockReset().mockImplementation(async () => record.mock.calls.at(-1)?.[0]);
     m.count.mockReset().mockResolvedValue(4);
+    m.pendingDatabaseRestore.mockReset();
+    m.ddevExec.mockReset().mockResolvedValue(described('app'));
     m.ddevRegisteredProjectName.mockReset();
+    m.ddevSafeRename.mockReset();
     m.explicitlyOmitsDatabase.mockReset().mockResolvedValue(false);
-    m.ensureDdevWithProgress.mockReset().mockResolvedValue({ container: 'c', projectDir: '/r' });
+    m.ensureDdevWithProgress.mockReset().mockImplementation(async (_ctx, _subpath, opts) => {
+      const handle = { container: 'c', projectDir: '/r' };
+      await opts?.beforeProjectStart?.(handle, vi.fn(), vi.fn());
+      return handle;
+    });
     m.runnerExec
       .mockReset()
       .mockImplementation(async (_handle, cmd: string) =>
@@ -868,6 +881,134 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect((ddevReconcileStep.fixLoopOnError as (message: string) => boolean)(error.message)).toBe(
       false,
     );
+  });
+
+  async function localName(registered: string) {
+    const file = path.join(workspace, '.ddev/config.local.yaml');
+    await writeFile(file, 'name: local\n');
+    onTestFinished(() => rm(file, { force: true }));
+    m.ddevRegisteredProjectName.mockResolvedValueOnce(registered);
+    m.ddevExec.mockResolvedValueOnce(described('local'));
+  }
+
+  it.each([true, false])(
+    'keeps the migration choice with a local name (confirm %s)',
+    async (confirmDbMigration) => {
+      await writeConfig('10.11');
+      await localName('local');
+      await expect(
+        ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration } } as never),
+      ).resolves.toMatchObject({
+        action: confirmDbMigration ? 'migrate' : 'none',
+      });
+      expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(confirmDbMigration ? 1 : 0);
+      expect(m.ddevSafeRename).not.toHaveBeenCalled();
+    },
+  );
+
+  it('lets ensure retry an owed restore before restarting the same local project', async () => {
+    await writeConfig('10.4');
+    await localName('local');
+    let owed = true;
+    m.pendingDatabaseRestore.mockImplementation(async () =>
+      owed ? { snapshot: 'saved' } : undefined,
+    );
+    m.ensureDdevWithProgress.mockImplementationOnce(async (_ctx, _subpath, opts) => {
+      const handle = { container: 'c', projectDir: '/r' };
+      if (!(await opts.beforeProjectStart(handle, vi.fn(), vi.fn()))) owed = false;
+      return handle;
+    });
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).resolves.toMatchObject({
+      action: 'restart',
+    });
+    expect(owed).toBe(false);
+    expect(m.ddevSafeRename).not.toHaveBeenCalled();
+    expect(m.ddevRestart).toHaveBeenCalledOnce();
+  });
+
+  it('renames a project changed only in config.local.yaml', async () => {
+    await writeConfig('10.4');
+    await localName('app');
+    m.ddevSafeRename.mockResolvedValueOnce({ exitCode: 0, output: '' });
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).resolves.toMatchObject({
+      from: 'app',
+      to: 'local',
+    });
+    expect(m.ddevExec).toHaveBeenCalledWith(expect.anything(), 'describe -j', expect.anything());
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { exitCode: 7, output: described('unreliable').output },
+    { exitCode: 0, output: '{"raw":{"status":"stopped"}}' },
+  ])(
+    'lets ensure continue without renaming when describe has no reliable name (exit $exitCode)',
+    async (result) => {
+      await writeConfig('10.4');
+      m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
+      m.ddevExec.mockResolvedValueOnce(result);
+      m.ensureDdevWithProgress.mockImplementationOnce(async (_ctx, _subpath, opts) => {
+        const handle = { container: 'c', projectDir: '/r' };
+        expect(await opts.beforeProjectStart(handle, vi.fn(), vi.fn())).toBe(false);
+        return handle;
+      });
+      await expect(ddevReconcileStep.apply(ctx, {} as never)).resolves.toMatchObject({
+        action: 'restart',
+      });
+      expect(warn).toHaveBeenCalledWith(
+        { taskId: 'task-1', exitCode: result.exitCode },
+        'Could not read the effective DDEV project name',
+      );
+      expect(m.ddevSafeRename).not.toHaveBeenCalled();
+      expect(m.ddevRestart).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('renames a changed registration before a plain start can collide', async () => {
+    await writeConfig('10.4');
+    const handle = { container: 'c', projectDir: '/r' };
+    m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
+    m.ddevSafeRename.mockResolvedValueOnce({ exitCode: 0, output: '' });
+    m.ensureDdevWithProgress.mockImplementationOnce(async (_ctx, _subpath, opts) => {
+      if (!(await opts?.beforeProjectStart?.(handle, vi.fn(), vi.fn())))
+        throw new Error('plain start collided');
+      return handle;
+    });
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).resolves.toMatchObject({
+      action: 'restart',
+      from: 'before',
+      to: 'app',
+    });
+    expect(m.ddevSafeRename).toHaveBeenCalledWith(
+      handle,
+      'before',
+      expect.stringMatching(/^haive-pre-rename-/),
+      expect.anything(),
+    );
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('refuses to replace an outstanding restore with a new rename', async () => {
+    await writeConfig('10.4');
+    m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
+    m.pendingDatabaseRestore.mockResolvedValueOnce({ snapshot: 'haive-pre-rename-task-1-saved' });
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(
+      /restore is still owed/,
+    );
+    expect(m.ddevSafeRename).not.toHaveBeenCalled();
+  });
+
+  it('does not apply a version change through a project rename', async () => {
+    await writeConfig('10.11');
+    await localName('before');
+    const result = ddevReconcileStep.apply(ctx, {
+      formValues: { confirmDbMigration: true },
+    } as never);
+    await expect(result).rejects.toThrow(/separately/);
+    await expect(result).rejects.toThrow(/before.*local.*10\.4.*10\.11/);
+    await expect(result).rejects.toThrow(/\.ddev\/config\.yaml.*task workspace.*Retry/);
+    expect(m.ddevSafeRename).not.toHaveBeenCalled();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
   });
 
   it('shows a rename restore hook failure without routing it back to implementation', async () => {
@@ -1401,6 +1542,23 @@ describe('07c-ddev-reconcile: the baseline a reconcile last applied', () => {
   });
 
   describe('shouldRun', () => {
+    it.each(['shouldRun', 'detect', 'apply'])(
+      'removes a crashed rename override before %s hashes the inputs',
+      async (phase) => {
+        for (const file of ['config.zz-haive-rename.yaml', 'config.zz-haive-rename.local.yaml'])
+          await writeFile(path.join(workspace, '.ddev', file), 'name: before\n');
+        let files: string[] | undefined;
+        m.hashDdevInputs.mockImplementationOnce(async () => {
+          files = await readdir(path.join(workspace, '.ddev'));
+          return BOOT.configHash;
+        });
+        if (phase === 'shouldRun') await ddevReconcileStep.shouldRun!(ctx);
+        else if (phase === 'detect') await ddevReconcileStep.detect!(ctx);
+        else await ddevReconcileStep.apply(ctx, {} as never);
+        expect(files).toEqual(['config.yaml']);
+      },
+    );
+
     const appliedRows = () => {
       rows = [{ output: NOOP_OUTPUT }, { output: { action: 'restart', appliedBaseline: B1 } }];
     };

@@ -230,7 +230,9 @@ mounts another workspace, or a working exec found no `dockerd` process (`DDEV_DO
 `pgrep` exit 1). A project that describes as running skips the dockerd probe. While a
 restore is owed, reuse requires a free lifecycle lock. A step retries a busy lock every
 five seconds for up to an hour or until Stop. A project that does not describe as running
-(describe failed, unparseable, or stopped) is warm-started in place when dockerd is up.
+(describe failed, unparseable, or stopped) is warm-started in place when dockerd is up,
+unless 07c finds that the registered name differs from the effective name in
+`ddev describe -j` (`raw.name`) and must reconcile the old registration first.
 A probe that gave no answer (timeout, signal, a failed exec, an unknown reply) raises
 `RunnerProbeError` and changes nothing. A failed warm start keeps the runner and its database too,
 and its error carries the DDEV output, as a cold boot's does, so the fix loop still classifies it;
@@ -432,6 +434,29 @@ its anchor up, never by expanding it. Only the first document of a stream is rea
 document's text alone. A
 quoted value holding ` #` is handed on whole and refused rather than read as the text before it.
 `ddevConfigUnreadable` names what the reader does not model: a first document `yaml` refuses or that is not a map, a key tagged other than `!` or `!!str` (a `!!binary` key decodes to another name in yaml.v3), and a tag other than `!!str`, `!!null` or `!` on `php_version`, `database.type` or `database.version`. When the `.ddev/` hash changed and it gives a reason, 07c plans `unsupported` with that reason instead of a restart.
+
+07c treats a project as renamed when the name in `~/.ddev/project_list.yaml` for the approot differs from
+the effective name `ddev describe -j` reports (`raw.name`, after every `config.*.yaml` is merged). `ddev list` and
+`ddev describe` report the configured name, so only the registry shows the old one. A name set by an override
+file is therefore not a rename. When `describe` fails or gives no name, 07c does not rename and the ordinary warm
+start runs. The check runs inside the ensure's boot turn, before any `ddev start`, since a plain start under the new
+name fails with DDEV's "already contains a project named" error. A rename together with a database version change is
+refused; change one and Retry.
+07c waits for an earlier ensure to finish and runs its own check even if that ensure failed on the name collision.
+Before counting tables for the backup, 07c starts the old project under the name override so DDEV checks
+the merged database settings against the old volume. On running and stopped projects, DDEV 1.25.3 refused
+a version change in `config.*.yaml` (exit 1) and kept the data on a name-only change (exit 0).
+
+The backup is taken with the OLD name in effect. MEASURED on DDEV 1.25.3: once `config.yaml` names the new project,
+`ddev snapshot --name=<n>` tries to start the new project and fails on the registration, and `ddev snapshot <old>
+--name=<n>` fails as well ("the <old> project has an invalid hostname"). Writing
+`.ddev/config.zz-haive-rename.local.yaml` with `name: <old>` makes the snapshot run against the running old
+project. DDEV's own `.ddev/.gitignore` ignores that file name (`/config.*.local.y*ml`). The worker confirms the
+effective name is the old one before snapshotting, since a later user `config.*.yaml` would win the merge. It removes
+the file before `ddev stop --unlist <old>`, and every ensure removes a leftover inside its boot turn. With the override
+in effect, an old database with no tables while a durability snapshot exists is refused rather than renamed, as the
+warm-start guard would have restored it. After a successful rename the old name's Traefik certificate, key and
+router file are removed when their first line is `#ddev-generated`, since DDEV's `.gitignore` lists only the new name's.
 
 Before 07c renames a project it verifies a fresh, uniquely named backup in
 `.ddev/db_snapshots/` unless the project explicitly omits the database. Starting the new
