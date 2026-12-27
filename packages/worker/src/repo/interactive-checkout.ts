@@ -1,5 +1,6 @@
 import Docker from 'dockerode';
 import { randomUUID } from 'node:crypto';
+import { markBrowserDesktopDown } from '../sandbox/runtime-admission.js';
 import { getRedis } from '../redis.js';
 import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
@@ -251,6 +252,11 @@ export async function stopCheckoutContainers(
           const code = (error as { statusCode?: number })?.statusCode;
           if (code !== 304 && code !== 404) throw error;
         });
+        // A stopped or already missing runner has no desktop, even if volume removal fails.
+        if (info.Labels['haive.ddev'] === '1' || info.Labels['haive.apprunner'] === '1') {
+          const name = info.Names[0]?.replace(/^\//, '');
+          if (name) await markBrowserDesktopDown(name);
+        }
         check();
         // -v removes anonymous nested /var/lib/docker, which a fresh runner cannot adopt.
         // Editor /udata, extensions, auth and cache volumes are named and survive -v.

@@ -112,6 +112,7 @@ vi.mock('./runner-mounts.js', async (original) => ({
 import {
   ensureAppRunnerStarted,
   retireAppRunner,
+  startAppRunner,
   waitForPortInRunner,
   withAppRunnerTurn,
 } from './app-runner.js';
@@ -152,6 +153,15 @@ beforeEach(() => {
   h.state.bindings.clear();
   h.state.unreadableBindings = false;
   h.down.mockClear();
+});
+
+it('clears the stale browser surcharge before starting a replacement app runner', async () => {
+  h.state.containers.set(NAME, CURRENT);
+  await expect(
+    startAppRunner({ taskId: TASK, repoSubpath: SUBPATH, imageTag: 'image:tag' }),
+  ).rejects.toThrow('cold boot reached');
+  expect(h.state.calls).toEqual([`rm ${NAME}`, `run ${NAME}`]);
+  expect(h.down).toHaveBeenCalledExactlyOnceWith(NAME);
 });
 
 it('explains a cold app-runner failure with a project-relative file and no host path', async () => {

@@ -48,6 +48,7 @@ vi.mock('./runner-activity.js', async (original) => ({
 import { INSTALL_LABEL, RUNNER_SUBPATH_LABEL, installId } from '@haive/shared';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 import { rebuildDdevRunner, ensureDdevStarted, runnerHandleForTask } from './ddev-runner.js';
+import { markBrowserDesktopDown } from './runtime-admission.js';
 import { RunnerProbeError } from './runner-probe.js';
 import { whileRunnerBusy } from './runner-activity.js';
 import { ddevRunnerName } from '@haive/shared';
@@ -155,6 +156,7 @@ it.each(['install', 'workspace'])('refuses a foreign %s', async (kind) => {
 it('an absent runner is ensured only', async () => {
   presence = '';
   await expect(rebuild()).resolves.toEqual({ removed: false });
+  expect(markBrowserDesktopDown).toHaveBeenCalledExactlyOnceWith(ddevRunnerName(task));
   expect(mutations()).toEqual([]);
   expect(h.ensure).toHaveBeenCalledTimes(1);
   expect(h.event).not.toHaveBeenCalled();

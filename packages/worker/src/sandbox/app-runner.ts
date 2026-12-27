@@ -1,5 +1,6 @@
 import { replayName, REPLAY_LABEL, EXPIRES_LABEL } from './replay-identity.js';
 export { replayName };
+import { cleanupAbsentRunner, removeRuntimeRunner } from './runtime-runner-removal.js';
 import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -10,7 +11,6 @@ import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js'
 import { ACCESS_FAILURE_REASON_MAX, bootFailureReason, scrubAppOutput } from './boot-failure.js';
 import {
   findTaskRunner,
-  probeRunner,
   runnerIdForAccessUrls,
   taskRunnerId,
   RunnerProbeError,
@@ -42,7 +42,6 @@ import {
   RUNNER_MOUNTS_VERSION,
   buildRunnerRepoMounts,
   readRunnerMountsVersion,
-  removeRunnerMaskFiles,
 } from './runner-mounts.js';
 import {
   type EffectiveRuntimeCaps,
@@ -279,8 +278,7 @@ export async function startAppRunner(params: {
   const identity = await checkoutIdentity(params.repoSubpath);
   const name = appRunnerName(params.taskId);
   const stale = await findTaskRunner(name, params.taskId);
-  if (stale)
-    await exec('docker', ['rm', '-f', '-v', stale.id], { timeout: 30_000 }).catch(() => {});
+  if (stale) await removeRuntimeRunner(name, stale.id, 30_000).catch(() => {});
 
   // Direct browser access (per-task, global kill-switch): publish the app port to an
   // ephemeral loopback host port so the user can hit http://localhost:<H> directly.
@@ -531,9 +529,8 @@ async function removeAppRunner(
 ): Promise<boolean> {
   const remove = async () => {
     const runner = await findTaskRunner(name, taskId);
-    if (!runner) return;
-    await exec('docker', ['stop', '--time', '10', runner.id], { timeout: 30_000 });
-    await exec('docker', ['rm', '-v', runner.id], { timeout: 30_000 });
+    if (!runner) return markBrowserDesktopDown(name);
+    await removeRuntimeRunner(name, runner.id, 30_000, 'stop');
     if (await findTaskRunner(name, taskId)) throw new Error('Old app runner remains');
   };
   if (removalGuard) {
@@ -541,8 +538,6 @@ async function removeAppRunner(
   } else {
     await remove();
   }
-  // A successor has the same name and no desktop yet; the surcharge goes with the old one.
-  await markBrowserDesktopDown(name);
   return true;
 }
 
@@ -858,7 +853,6 @@ export async function killTaskAppRunners(taskId: string): Promise<number> {
     await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
   }
   const name = appRunnerName(taskId);
-  // A successor may already own the name. Leave uncertain masks for the sweep.
-  if ((await probeRunner(name)).state === 'absent') await removeRunnerMaskFiles(name);
+  await cleanupAbsentRunner(name, { removeMasks: true });
   return ids.length;
 }

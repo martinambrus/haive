@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { appRunnerName, ddevRunnerName, ideRunnerName, logger } from '@haive/shared';
+import { markBrowserDesktopDown } from './runtime-admission.js';
 import { findTaskRunner } from './runner-probe.js';
 
 const exec = promisify(execFile);
@@ -14,6 +15,11 @@ export async function connectNewRunner(
   id: string,
 ): Promise<void> {
   if (!id) throw new Error('Missing container ID after runner launch');
+  // Docker has granted the name to a new container. A predecessor may have disappeared
+  // outside the worker. No desktop can be up yet, even if network setup fails below.
+  if (kind !== 'ide') {
+    await markBrowserDesktopDown(kind === 'app' ? appRunnerName(taskId) : ddevRunnerName(taskId));
+  }
   const sandboxNetwork = process.env.SANDBOX_NETWORK;
   if (!sandboxNetwork) return;
   if (!taskId.startsWith('repo-')) {

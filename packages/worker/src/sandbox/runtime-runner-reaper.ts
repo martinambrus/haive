@@ -15,6 +15,7 @@ import { hasLiveCliInvocation } from '../orchestrator/pause.js';
 import { runnerExecLive, taskRunnerBusy, withRunnersFenced } from './runner-activity.js';
 import { markPreempted } from '../queues/cli-exec/preempt-mark.js';
 import { ownsRuntimeRunner, ownsTaskRunner } from './runtime-runner-ownership.js';
+import { cleanupAbsentRunner } from './runtime-runner-removal.js';
 import { sweepRunnerMaskFiles } from './runner-mounts.js';
 
 const exec = promisify(execFile);
@@ -123,6 +124,7 @@ export async function runnerSettled(
 }
 
 export interface RunnerContainer {
+  name?: string;
   ddev?: boolean;
   id: string;
   install?: string | null;
@@ -393,12 +395,12 @@ export class RuntimeRunnerReaper {
         const removed = await withRunnersFenced(taskId, async (idle) => {
           if (held && !(await runnerSettled(this.db, taskId).catch(() => false))) return false;
           if (!idle() || (await this.keepDatabase(c)) || !idle()) return false;
-          await this.reap(c.id);
+          await this.reap(c);
           return true;
         });
         if (!removed) continue;
       } else {
-        await this.reap(c.id);
+        await this.reap(c);
       }
       log.info({ id: c.id, taskId: c.taskId, reason }, 'reaped leaked runtime runner');
       reaped += 1;
@@ -537,12 +539,12 @@ export class RuntimeRunnerReaper {
         if (!idle()) return false;
         if (await this.keepDatabase(pick)) return 'protected';
         if (!idle()) return false;
-        await this.reap(pick.id);
+        await this.reap(pick);
         return true;
       });
       if (reaped !== true) return reaped;
     } else {
-      await this.reap(pick.id);
+      await this.reap(pick);
     }
     // Confirm the reap actually removed the container. `reap` swallows a failed `docker rm`,
     // so without this a persistent rm failure would report success — and the gate's pump
@@ -643,15 +645,16 @@ export class RuntimeRunnerReaper {
         [
           'inspect',
           '-f',
-          `{{.State.Running}}|{{.State.StartedAt}}|{{index .Config.Labels "haive.task.id"}}|{{index .Config.Labels "${INSTALL_LABEL}"}}`,
+          `{{.State.Running}}|{{.State.StartedAt}}|{{index .Config.Labels "haive.task.id"}}|{{index .Config.Labels "${INSTALL_LABEL}"}}|{{.Name}}`,
           id,
         ],
         { timeout: 8_000 },
       );
-      const [running, startedAt, taskId, install] = stdout.trim().split('|');
+      const [running, startedAt, taskId, install, name] = stdout.trim().split('|');
       const ms = Date.parse(startedAt ?? '');
       return {
         id,
+        name: name?.replace(/^\//, ''),
         install: install && install !== '<no value>' ? install : null,
         running: running === 'true',
         startedAtMs: Number.isNaN(ms) ? null : ms,
@@ -662,7 +665,7 @@ export class RuntimeRunnerReaper {
     }
   }
 
-  private async reap(id: string): Promise<void> {
+  private async reap({ id, name }: RunnerContainer): Promise<void> {
     // -v drops the runner's anon /var/lib/docker volume (1-2 GB of nested DDEV images).
     await exec('docker', ['rm', '-f', '-v', id], { timeout: 60_000 }).catch((err) => {
       log.warn(
@@ -670,5 +673,6 @@ export class RuntimeRunnerReaper {
         'runtime reap rm failed',
       );
     });
+    if (name) await cleanupAbsentRunner(name);
   }
 }
