@@ -242,6 +242,7 @@ export async function augmentPromptWithLearnedGuidance(
       const { taskStepId, round, rerunGeneration } = pending;
       const dispatch = { taskStepId, round, rerunGeneration };
       const omittedIds = eligible.slice(lines.length).map((r) => r.id);
+      // Use a separate try/catch because a measurement must never change the prompt or fail a dispatch.
       pending.record = async (cli) => {
         delete pending.record;
         try {
