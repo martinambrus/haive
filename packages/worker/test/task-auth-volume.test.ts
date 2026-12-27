@@ -1456,6 +1456,33 @@ describe('mergeGeminiMcpIntoSettings', () => {
 
   beforeEach(() => clearTaskAuthPreparationState('taskgem-0000'));
 
+  it('T994.41 keeps helper stderr containing arbitrary server env out of logs', async () => {
+    const value = randomBytes(32).toString('hex');
+    const runner = makeRunner({
+      preExistingVolumes: [taskVol],
+      runHandler: () => ({
+        exitCode: 1,
+        stdout: '',
+        stderr: value,
+        timedOut: false,
+        durationMs: 1,
+      }),
+    });
+    logged.warn.mockClear();
+    expect(
+      await mergeGeminiMcpIntoSettings(
+        'taskgem-0000',
+        { project: { command: 'node', env: { VALUE: value } } },
+        runner,
+      ),
+    ).toBe(false);
+    expect(JSON.stringify(logged.warn.mock.calls).includes(value)).toBe(false);
+    expect(logged.warn).toHaveBeenCalledWith(
+      { exitCode: 1 },
+      'gemini mcp merge helper exited non-zero',
+    );
+  });
+
   it('merges as the sandbox user into the volume that also holds the auth fields', async () => {
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
     await mergeGeminiMcpIntoSettings('taskgem-0000', servers, runner);
