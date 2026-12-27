@@ -957,6 +957,46 @@ describe('00a-sync-base divergence (real git + merge phase)', () => {
     }
   });
 
+  it('merges the submitted base and reports it to worktree setup', async () => {
+    const { local, cleanup } = await divergedCheckout();
+    try {
+      const ctx = mkCtx(local);
+      const detected = await syncBaseStep.detect!(ctx);
+      const main = await git(local, ['rev-parse', 'main']);
+      await git(local, ['branch', 'release']);
+      await git(local, ['push', 'origin', 'origin/main:refs/heads/release']);
+      const h = makeMergeDb();
+      const step = syncBaseStep as unknown as StepDefinition;
+      const formValues = { base: ' release ', syncAction: 'merge' };
+      const current = { id: 'step1', detectOutput: detected, formValues, status: 'running' };
+      const params = { db: h.db, taskId: 't1', userId: 'u1', stepDef: step };
+      const run = () =>
+        resolveMergePhase(h.db as never, step, current as never, ctx, params as never);
+      expect((await run()).resolved).toBe(true);
+      expect(await git(local, ['rev-parse', 'main'])).toBe(main);
+      expect(await git(local, ['rev-parse', 'release^2'])).toBe(
+        await git(local, ['rev-parse', 'origin/release']),
+      );
+      expect(h.getState()).toMatchObject({
+        baseBranch: 'release',
+        featureBranch: 'origin/release',
+        merged: true,
+      });
+      expect(
+        await syncBaseStep.apply({ ...ctx, db: h.db as never }, applyArgs(detected, formValues)),
+      ).toMatchObject({
+        base: 'release',
+        strategy: 'merge',
+        synced: true,
+        behindBy: 1,
+      });
+      formValues.base = '--invalid';
+      await expect(run()).rejects.toThrow(/not a branch name/);
+    } finally {
+      await cleanup();
+    }
+  });
+
   it('diverged → the reused merge phase merges origin/main into main (clean)', async () => {
     const { bare, seed } = await seedOrigin();
     const local = await cloneLocal(bare);

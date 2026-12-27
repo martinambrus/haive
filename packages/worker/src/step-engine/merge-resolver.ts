@@ -1,3 +1,4 @@
+import { fetchOrigin, syncBaseChoice } from './base-sync.js';
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
@@ -1564,16 +1565,35 @@ async function resolveMergePhaseInMove(
       if (!refresh) retryUpdate = state;
     }
   }
+  const det = (current.detectOutput ?? {}) as {
+    branchName?: string | null;
+    baseBranch?: string | null;
+    parentBranch?: string | null;
+  };
+  const syncBase =
+    stepDef.metadata.id === '00a-sync-base' && det.baseBranch
+      ? syncBaseChoice(formValues.base, det.baseBranch)
+      : null;
+  if (syncBase && state && !refresh && state.baseBranch !== syncBase) {
+    throw new Error(
+      `The saved merge targets ${state.baseBranch}. Retry with that base to finish it.`,
+    );
+  }
   if (!state || refresh || newLanding) {
     const previous = state;
-    const det = (current.detectOutput ?? {}) as {
-      branchName?: string | null;
-      baseBranch?: string | null;
-      parentBranch?: string | null;
-    };
     const integration = params.claimIntegrationSync;
-    const featureBranch = integration?.pinnedCommit ?? det.branchName ?? '';
-    const base = integration?.branch ?? det.baseBranch ?? null;
+    const featureBranch =
+      integration?.pinnedCommit ?? (syncBase ? `origin/${syncBase}` : (det.branchName ?? ''));
+    const base = integration?.branch ?? syncBase ?? det.baseBranch ?? null;
+    // Detection fetched only the original branch. Do not merge a stale tracking ref
+    // or let worktree add guess a branch for a misspelled choice.
+    if (syncBase && syncBase !== det.baseBranch && previous?.baseBranch !== syncBase) {
+      if (!(await revParse(ctx.repoPath, `refs/heads/${syncBase}^{commit}`)))
+        throw new Error(`Check that local branch ${syncBase} exists and Retry.`);
+      const fetched = await fetchOrigin(ctx, syncBase, await taskRepositoryId(db, params.taskId));
+      if (!fetched.ok)
+        throw new Error(`Could not fetch origin/${syncBase}. Check the branch and Retry.`);
+    }
     const parentBranch = det.parentBranch ?? null;
     // The merge lands on the recorded base, or the parent's current branch when no
     // base was recorded (older tasks) — the natural integration point.
@@ -1762,7 +1782,7 @@ async function resolveMergePhaseInMove(
   const checkBase =
     state.baseBranch !== 'HEAD' &&
     (state.mode === 'same-branch' ||
-      (state.mode === 'cross-branch' && state.mergeStage === 'base-sync'));
+      (state.mode === 'cross-branch' && (state.mergeStage === 'base-sync' || !!syncBase)));
   // A conflict opened below has just passed the locked check. Only a resumed
   // conflict needs another read before we look for a manual resolution.
   const checkOnResume = checkBase && state.phase !== 'pending';

@@ -2,13 +2,12 @@ import { projectionMoveStep } from '../../../project-state/projection-move.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { FormField, FormSchema } from '@haive/shared';
-import { isBranchName } from '@haive/shared/git-args';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { detectOrigin, gitRun, OriginUrlError } from '../../../repo/git-push.js';
 import { gitGaveNoAnswer } from '../../../repo/git-exec.js';
 import { buildMergeFixPrompt } from '../../git-merge.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
-import { fastForwardBase, fetchOrigin } from '../../base-sync.js';
+import { fastForwardBase, fetchOrigin, syncBaseChoice } from '../../base-sync.js';
 import { releaseMergeDir } from '../../merge-dir-claim.js';
 import { resyncHaiveProjections } from '../../../project-state/set-aside.js';
 
@@ -245,7 +244,10 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
         default: 'merge',
         required: true,
         options: [
-          { value: 'merge', label: `Merge origin/${base} into ${base} (AI-assisted)` },
+          {
+            value: 'merge',
+            label: 'Merge the matching origin branch into the selected base (AI-assisted)',
+          },
           { value: 'skip', label: 'Skip — use the local branch as-is' },
         ],
       });
@@ -270,9 +272,8 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
   },
 
   // Divergence → LLM-assisted merge of origin/<base> into <base>, reusing the generic
-  // resolveMergePhase (runs after the form, before apply). It reads detectOutput's
-  // branchName/baseBranch/parentBranch: branchName=origin/<base> is the merged-in side,
-  // base==parent → same-branch merge at ctx.repoPath. No push (pushBase is unset).
+  // resolveMergePhase (runs after the form, before apply). A different submitted base
+  // is merged in its own worktree. No push (pushBase is unset).
   mergeResolve: {
     requiredCapabilities: ['tool_use', 'file_write'],
     selectedMerge: (formValues) => formValues.syncAction === 'merge',
@@ -315,10 +316,7 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
         reason: 'no git branch',
       };
     }
-    const base = values.base?.trim() || d.baseBranch;
-    if (!isBranchName(base)) {
-      throw new Error(`${JSON.stringify(base)} is not a branch name git accepts`);
-    }
+    const base = syncBaseChoice(values.base, d.baseBranch);
 
     // A claim this step left when its release failed would hold every other task out of the checkout.
     if (await taskRepositoryId(ctx)) {
@@ -348,20 +346,32 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
       };
     }
 
-    // Divergence was analyzed for the default base (d.baseBranch). When the user kept
-    // it, the merge phase already merged origin in (syncAction=merge) or they skipped.
-    if (base === d.baseBranch && d.diverged) {
-      if (values.syncAction === 'merge') {
+    // The resolver already merged the submitted branch. Only a root merge needs a root sync.
+    if (d.diverged) {
+      let behindBy = base === d.baseBranch ? d.behindBy : 0;
+      if (base !== d.baseBranch && values.syncAction === 'merge') {
+        const row = await ctx.db.query.taskSteps.findFirst({
+          where: eq(schema.taskSteps.id, ctx.taskStepId),
+          columns: { mergeResolveState: true },
+        });
+        const saved = row?.mergeResolveState;
+        behindBy =
+          saved?.baseBranch === base && saved.baseShaBefore && saved.incomingSha
+            ? (await countCommits(ctx.repoPath, `${saved.baseShaBefore}..${saved.incomingSha}`))
+                .count
+            : 0;
+      }
+      if (values.syncAction === 'merge' && base === d.currentBranch) {
         const repositoryId = await taskRepositoryId(ctx);
         if (repositoryId) await resyncHaiveProjections(ctx.db, repositoryId, ctx.repoPath);
       }
       return values.syncAction === 'merge'
-        ? { synced: true, base, strategy: 'merge', behindBy: d.behindBy, reason: null }
+        ? { synced: true, base, strategy: 'merge', behindBy, reason: null }
         : {
             synced: false,
             base,
             strategy: 'skipped',
-            behindBy: d.behindBy,
+            behindBy,
             reason: 'diverged; user chose to keep the local branch',
           };
     }

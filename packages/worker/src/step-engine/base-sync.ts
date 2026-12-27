@@ -1,3 +1,4 @@
+import { isBranchName } from '@haive/shared/git-args';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { fullCommitSha } from '@haive/shared/forge';
 import { eq } from 'drizzle-orm';
@@ -52,6 +53,14 @@ export async function baseCheckoutHolders(conn: DbHandle, ctx: StepContext, repo
       rootOnly: true,
     })) + ((await otherLiveClaim(conn, ctx.repoPath, ctx.taskId)) ? 1 : 0)
   );
+}
+
+// The merge runs before apply, so both phases must validate the same submitted name.
+export function syncBaseChoice(value: unknown, detected: string): string {
+  const base = (typeof value === 'string' && value.trim()) || detected;
+  if (!isBranchName(base))
+    throw new Error(`${JSON.stringify(base)} is not a branch name git accepts`);
+  return base;
 }
 
 /** Best-effort `git fetch origin <base>` with the repo's bound credential. Network
