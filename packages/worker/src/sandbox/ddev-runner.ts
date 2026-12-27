@@ -2503,11 +2503,16 @@ export async function ddevSafeRename(
   // DDEV resolves even an explicitly named snapshot through the edited config.
   // Keep the old name in effect through the table count as well as the backup.
   const file = `${shellQuote(handle.projectDir)}/${DDEV_RENAME_OVERRIDE}`;
-  const refuse = (message: string, { exitCode, output }: { exitCode: number; output: string }) => {
+  const refuse = (
+    message: string,
+    { exitCode, output }: { exitCode: number; output: string },
+    detail = '',
+  ) => {
     log.warn({ taskId: opts.taskId, oldName, exitCode }, message);
     // Leave room for the refusal when 07c takes the tail again for ddevFailureMessage.
-    const tail = tailFromLineStart(scrubBootOutput(output, handle.projectDir), 800).trim();
-    return { exitCode: exitCode || 1, output: tail ? `${message}\n${tail}` : message };
+    if (exitCode !== 0)
+      detail = tailFromLineStart(scrubBootOutput(output, handle.projectDir), 800).trim();
+    return { exitCode: exitCode || 1, output: detail ? `${message}\n${detail}` : message };
   };
   let removalCode: number;
   let hadSnapshot: boolean;
@@ -2523,10 +2528,12 @@ export async function ddevSafeRename(
       );
     // A later config.*.yaml can still win the merge.
     const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
-    if (described.exitCode !== 0 || describedProjectName(described.output) !== oldName)
+    const effectiveName = described.exitCode === 0 ? describedProjectName(described.output) : null;
+    if (effectiveName !== oldName)
       return refuse(
         'Could not confirm the old DDEV project name. The old project was kept. Check the configuration overrides and retry.',
         described,
+        effectiveName ? `The effective DDEV project name is ${effectiveName}.` : '',
       );
     // A rename bypasses warm-start recovery. Do not make an empty database
     // authoritative when the task has a durability snapshot to recover from.

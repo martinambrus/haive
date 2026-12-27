@@ -1263,11 +1263,14 @@ it.each(['later-override', null])(
     const docker = h.exec.getMockImplementation()!;
     h.exec.mockImplementation(async (bin: string, args: string[]) =>
       args.at(-1)?.includes('ddev describe -j')
-        ? { stdout: JSON.stringify({ raw: { name } }), stderr: '' }
+        ? { stdout: JSON.stringify({ raw: { name }, msg: 'detail'.repeat(150) }), stderr: '' }
         : docker(bin, args),
     );
     warn.mockClear();
-    expect((await renameProject()).exitCode).not.toBe(0);
+    const result = await renameProject();
+    expect(result.exitCode).not.toBe(0);
+    if (name) expect(result.output).toContain(name);
+    expect(result.output).not.toContain('detail');
     expect(warn).toHaveBeenCalledWith(
       { taskId: task, oldName: 'before', exitCode: 0 },
       expect.any(String),
