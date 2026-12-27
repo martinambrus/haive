@@ -102,7 +102,7 @@ import { ConfigUnavailableError, configService } from '@haive/shared';
 import { ddevGuardFailure } from '../../../sandbox/ddev-build-guard.js';
 import { DDEV_CONFIG_YAML_PREFIX } from '../../../sandbox/ddev-config-yaml-guard.js';
 import { findDdevHealthcheckBreakage } from '../../../sandbox/ddev-healthcheck-guard.js';
-import { DdevRunnerStartError } from '../../../sandbox/ddev-runner.js';
+import { DdevRestoreRefused, DdevRunnerStartError } from '../../../sandbox/ddev-runner.js';
 import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
 
@@ -473,6 +473,16 @@ describe('gate-2 live browser bring-up', () => {
     'holds Gate 2 at Reject without assigning a DDEV infrastructure failure to the app (%s)',
     async (reason) => {
       m.ensureDdevWithProgress.mockRejectedValueOnce(new DdevRunnerStartError(reason));
+      await expectAcquisitionFailure();
+    },
+  );
+
+  it.each(['probe-unknown', 'busy'] as const)(
+    'keeps a DDEV lifecycle lock refusal (%s) out of the Reject diagnosis',
+    async (reason) => {
+      m.ensureDdevWithProgress.mockRejectedValueOnce(
+        new DdevRestoreRefused(reason, 'Cannot verify the DDEV lifecycle lock. Retry recovery.'),
+      );
       await expectAcquisitionFailure();
     },
   );

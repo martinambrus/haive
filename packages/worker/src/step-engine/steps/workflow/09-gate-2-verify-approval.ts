@@ -75,6 +75,7 @@ import {
 } from './08-phase-5-verify.js';
 import { hasDdevConfig, resolveDdevWorkspace, loadAppBootOutput } from './_task-meta.js';
 import {
+  DdevRestoreRefused,
   DdevRunnerStartError,
   startBrowserDesktop,
   stopBrowserDesktop as stopDdevBrowserDesktop,
@@ -962,8 +963,14 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       // DDEV also boots the project during acquisition. Reject can report a project
       // failure even when it would not qualify for an automatic repair round.
       const useGenericReason = acquiring === 'app' || err instanceof RunnerProbeError;
+      // A lifecycle lock that stayed busy or unreadable through the ensure's retries is
+      // the machine's refusal too, never the project's output.
+      const lockRefused =
+        err instanceof DdevRestoreRefused &&
+        (err.reason === 'probe-unknown' || err.reason === 'busy');
       const acquisitionFailed =
-        useGenericReason || (acquiring === 'ddev' && err instanceof DdevRunnerStartError);
+        useGenericReason ||
+        (acquiring === 'ddev' && (err instanceof DdevRunnerStartError || lockRefused));
       liveBrowser = {
         available: false,
         appUrl: null,
