@@ -489,3 +489,12 @@ it('names the modal with its single review heading', async () => {
   expect(dialog.getAttribute('aria-modal')).toBe('true');
   expect(dialog.getAttribute('aria-labelledby')).toBe(within(dialog).getByRole('heading').id);
 });
+
+it('gives the scrolling review panel the full review width', async () => {
+  h.get.mockResolvedValue(reply);
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  const panel = (await screen.findByRole('checkbox')).closest('.overflow-y-auto')!;
+  expect(panel.classList.contains('max-w-3xl')).toBe(true);
+  expect(panel.classList.contains('max-w-lg')).toBe(false);
+});

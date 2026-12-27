@@ -271,12 +271,13 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         ))}
       </div>
       <Dialog
+        className="max-w-3xl"
         open={review !== null}
         onOpenChange={(value) => {
           if (!value) close();
         }}
       >
-        <DialogContent className="max-w-3xl [&_form_.haive-md]:max-h-none">
+        <DialogContent className="[&_form_.haive-md]:max-h-none">
           <DialogHeader>
             <DialogTitle>Review repository tooling</DialogTitle>
           </DialogHeader>

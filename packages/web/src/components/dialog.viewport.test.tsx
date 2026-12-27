@@ -15,6 +15,7 @@ it('bounds the shared panel to the viewport and lets long content scroll', () =>
   const panel = screen.getByRole('dialog');
   expect(panel.className.split(' ')).toContain('max-h-[calc(100dvh-2rem)]');
   expect(panel.className.split(' ')).toContain('overflow-y-auto');
+  expect(panel.classList.contains('max-w-lg')).toBe(true);
   expect(panel.contains(screen.getByRole('button', { name: 'Continue' }))).toBe(true);
 });
 
