@@ -289,8 +289,8 @@ Cursor MCP. Neither `GROK_CLAUDE_MCPS_ENABLED=0` nor managed `[compat.*]` settin
 and disables Cursor MCP and hooks as a second layer.
 With Haive's environment, `grok inspect` listed a project LSP server defined by name
 at the top level of `.grok/lsp.json` with `command`, `args` and `extensionToLanguage`.
-The default environment marked it untrusted. Project entries replace user and plugin
-servers of the same name.
+The default environment marked it untrusted. Grok's bundled guide says project entries
+replace user and plugin servers of the same name (not measured).
 
 From a subdirectory, Grok also found the Git root's Grok config, hooks and `.mcp.json`.
 Without `.git` it found only cwd sources. Repository-root runs can see the read-only Git
