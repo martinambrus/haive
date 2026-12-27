@@ -306,7 +306,7 @@ CLI execution. Retry can change task state during rotation, but cannot adopt its
 rotation releases the lock. Preparation coalesces by task/CLI/source scope and serializes
 different source scopes for one task/CLI through the existing in-process preparation tail.
 Lock order is preparation tail, then auth session lock; no task/step/run row or transaction
-is held while waiting. Sync-back takes only the auth lock. Refresh's rejected-grant status
+is held while waiting. Sync-back takes the auth lock, then the permanent login flock for Codex publication. Refresh's rejected-grant status
 transaction still takes `lockLoginSet` in provider-id order after the auth lock; neither path
 acquires task rows. Image ensure happens before the auth lock. Other users, isolated providers
 and CLIs retain independent scopes.
