@@ -686,6 +686,306 @@ describe.each(KINDS)('Grok settings at the actual %s spawn', (kind) => {
   });
 });
 
+describe('Grok hook consent at process admission', () => {
+  const wrappers = path.join(storageRoot, 'wrappers');
+  const hooks = WORKDIR + '/.grok/hooks';
+  const gitdir = '/haive/grok-policy/gitdir';
+  const marker = { source: '', target: gitdir, readOnly: true, tmpfs: true };
+  const gitfile = { containerPath: WORKDIR + '/.git', content: 'gitdir: ' + gitdir + '\n' };
+  const masks = [
+    '.grok/config.toml',
+    '.grok/lsp.json',
+    '.mcp.json',
+    '.cursor/mcp.json',
+    '.cursor/hooks.json',
+    '.codex/hooks.json',
+    '.claude/settings.json',
+    '.claude/settings.local.json',
+  ];
+  const command = (command: string) => ({ type: 'command', command });
+  const first = {
+    hooks: {
+      SessionStart: [
+        { hooks: [command('first'), command('second')] },
+        { hooks: [command('third')] },
+      ],
+    },
+  };
+  const last = {
+    hooks: {
+      PreToolUse: [{ matcher: 'bash', hooks: [{ ...command('private command'), timeout: 3 }] }],
+    },
+  };
+  const success = {
+    exitCode: 0,
+    stdout: '',
+    stderr: '',
+    durationMs: 1,
+    timedOut: false,
+    resolvedCommand: 'grok',
+    wrapperId: null,
+  };
+
+  beforeEach(async () => {
+    provider.name = 'grok';
+    vi.stubEnv('SANDBOX_WRAPPER_WORKER_PATH', wrappers);
+    vi.stubEnv('SANDBOX_WRAPPER_HOST_VOLUME', 'test-wrappers');
+    await mkdir(wrappers, { recursive: true });
+    vi.mocked(configService.getBoolean).mockImplementation(
+      async (key) => key === CONFIG_KEYS.GROK_PROJECT_SETTINGS_PROTECTION,
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    provider.name = 'claude-code';
+  });
+
+  async function setup(worktree = true) {
+    const { captureProjectTooling, toolingFingerprint, GROK_LOADER_CONTRACT } =
+      await import('@haive/shared/project-tooling');
+    const root = worktree ? treeDir : repoDir;
+    stubs.invocation = {
+      repoMount: {
+        source: 'haive_repos',
+        target: WORKDIR,
+        subpath: worktree ? WORKTREE_SUBPATH : SUBPATH,
+      },
+      hasRepo: true,
+      hasWorktree: worktree,
+      workspaceKind: worktree ? 'worktree' : 'repository',
+    };
+    if (worktree) await writeFile(path.join(root, '.git'), 'gitdir: /host/metadata\n');
+    for (const dir of ['.grok/hooks', '.grok/plugins', '.cursor', '.claude', '.codex'])
+      await mkdir(path.join(root, dir), { recursive: true });
+    for (const file of masks) await writeFile(path.join(root, file), 'inert');
+    await writeFile(path.join(root, '.grok/hooks/z.json'), JSON.stringify(last));
+    await writeFile(
+      path.join(root, '.grok/hooks/B.json'),
+      JSON.stringify({ ...first, inactive: 'hidden' }),
+    );
+    await writeFile(path.join(root, '.grok/hooks/notes.md'), 'hidden');
+    const binding = {
+      ownerId: USER_ID,
+      repositoryId: REPO_ID,
+      family: 'grok' as const,
+      cwdRel: '.',
+      loaderContract: GROK_LOADER_CONTRACT,
+    };
+    const fingerprint = toolingFingerprint(
+      binding,
+      await captureProjectTooling(repoDir, worktree ? '.haive/worktrees/feature' : '', binding),
+      await configService.getEncryptionKey(),
+    );
+    const grant = {
+      family: 'grok',
+      cwdRel: '.',
+      loaderContract: GROK_LOADER_CONTRACT,
+      acceptedBy: USER_ID,
+      acceptedAt: new Date().toISOString(),
+      fingerprint,
+    };
+    toolingConsent = { version: 1, generation: randomUUID(), grants: [grant] };
+    return grant;
+  }
+
+  const run = (kind: CliExecInvocationKind = 'cli', overrides = {}) => {
+    const payload = payloadFor(kind);
+    if (kind === 'cli' || kind === 'agent_mining')
+      payload.spec = {
+        ...new GrokAdapter().buildCliInvocation(provider as never, 'hello', {}),
+        ...overrides,
+      };
+    return executeByKind(db, payload, {} as never, {});
+  };
+  function protectedRun(index = 0) {
+    const [spec, options] = stubs.runInSandbox.mock.calls[index]!;
+    expect(options.extraMounts).not.toContainEqual(marker);
+    expect(options.extraMounts).not.toContainEqual(expect.objectContaining({ target: hooks }));
+    expect(spec.extraFiles).toContainEqual({ ...gitfile, content: '' });
+    expect(spec.extraFiles).toContainEqual({ containerPath: hooks + '/B.json', content: '{}\n' });
+  }
+
+  it.each(KINDS)(
+    'mounts only the ordered approved hooks for %s and cleans each private view',
+    async (kind) => {
+      const grant = await setup();
+      const seen = new Set<string>();
+      stubs.runInSandbox.mockImplementation(async (spec, options) => {
+        const mount = options.extraMounts.find((m: DockerVolumeMount) => m.target === hooks);
+        expect(mount).toMatchObject({ source: 'test-wrappers', readOnly: true });
+        const dir = path.join(wrappers, mount.subpath);
+        seen.add(dir);
+        expect((await lstat(path.dirname(dir))).mode & 0o777).toBe(0o700);
+        expect((await lstat(dir)).mode & 5).toBe(5);
+        expect((await readdir(dir)).sort()).toEqual(['B.json', 'z.json']);
+        for (const [name, expected] of [
+          ['B.json', first],
+          ['z.json', last],
+        ] as const) {
+          const file = path.join(dir, name);
+          const info = await lstat(file);
+          expect(info.uid).toBe(1000);
+          expect(info.mode & 0o777).toBe(0o400);
+          expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(expected);
+        }
+        expect(
+          spec.extraFiles.some((f: { containerPath: string }) =>
+            f.containerPath.startsWith(hooks + '/'),
+          ),
+        ).toBe(false);
+        for (const file of masks)
+          expect(spec.extraFiles).toContainEqual({
+            containerPath: WORKDIR + '/' + file,
+            content: file.endsWith('.toml') ? '' : '{}\n',
+          });
+        expect(options.extraMounts).toContainEqual({
+          ...marker,
+          target: WORKDIR + '/.grok/plugins',
+        });
+        expect(options.extraMounts).toContainEqual(ro(WORKTREE_SUBPATH, '.haive-data'));
+        expect(options.extraMounts).toContainEqual(marker);
+        expect(
+          spec.extraFiles.filter(
+            (f: { containerPath: string }) => f.containerPath === gitfile.containerPath,
+          ),
+        ).toEqual([gitfile]);
+        expect(JSON.stringify([spec, options, toolingEvents])).not.toContain('private command');
+        return success;
+      });
+      await run(kind);
+      expect(seen.size).toBe(kind === 'subagent_sequential' ? 2 : 1);
+      expect(await readdir(wrappers)).toEqual([]);
+      expect(await readFile(path.join(treeDir, '.git'), 'utf8')).toBe('gitdir: /host/metadata\n');
+      expect(toolingEvents).toMatchObject([
+        {
+          eventType: 'repository.tooling_policy',
+          payload: {
+            state: 'applied',
+            reason: 'matched',
+            family: 'grok',
+            fingerprint: grant.fingerprint,
+            cwdRel: '.',
+            contract: grant.loaderContract,
+            source: { treeRel: '.haive/worktrees/feature' },
+          },
+        },
+      ]);
+    },
+  );
+
+  it.each(['changed', 'revoked'] as const)('rechecks %s consent before synthesis', async (mode) => {
+    await setup();
+    stubs.runInSandbox.mockImplementationOnce(async () => {
+      if (mode === 'revoked') toolingConsent = null;
+      else await writeFile(path.join(treeDir, '.grok/hooks/z.json'), JSON.stringify(last) + ' ');
+      return success;
+    });
+    await run('subagent_sequential');
+    expect(stubs.runInSandbox.mock.calls[0]![1].extraMounts).toContainEqual(marker);
+    protectedRun(1);
+    expect(toolingEvents).toMatchObject([
+      { payload: { state: 'applied' } },
+      {
+        payload:
+          mode === 'revoked'
+            ? { state: 'missing', reason: 'no_grant' }
+            : { state: 'changed', reason: 'fingerprint' },
+      },
+    ]);
+  });
+
+  it.each([
+    { acceptedBy: randomUUID() },
+    { cwdRel: 'nested' },
+    { loaderContract: 'old' },
+    { family: 'claude' },
+  ])('keeps masks for a mismatched grant %j', async (patch) => {
+    Object.assign(await setup(), patch);
+    await run();
+    protectedRun();
+    expect(toolingEvents).toMatchObject([
+      { payload: { state: 'missing', reason: 'no_grant', family: 'grok' } },
+    ]);
+  });
+
+  it('keeps masks on a parse refusal and emits only a capture diagnosis', async () => {
+    await setup();
+    await writeFile(path.join(treeDir, '.grok/hooks/z.json'), '{');
+    await run();
+    protectedRun();
+    expect(toolingEvents).toMatchObject([
+      { payload: { state: 'unavailable', reason: 'capture', fingerprint: null } },
+    ]);
+  });
+
+  it('keeps the original masks when a secret mask overlaps the view', async () => {
+    await setup();
+    stubs.secretMasks.mockResolvedValueOnce([{ containerPath: hooks + '/B.json', content: '' }]);
+    await run();
+    protectedRun();
+    expect(toolingEvents).not.toContainEqual(
+      expect.objectContaining({ payload: expect.objectContaining({ state: 'applied' }) }),
+    );
+  });
+
+  it('uses the worktree marker without replay or grant checks when protection is off', async () => {
+    await setup();
+    vi.mocked(configService.getBoolean).mockResolvedValue(false);
+    vi.mocked(configService.getEncryptionKey).mockClear();
+    await run();
+    const [spec, options] = stubs.runInSandbox.mock.calls[0]!;
+    expect(options.extraMounts).toContainEqual(marker);
+    expect(options.extraMounts).not.toContainEqual(expect.objectContaining({ target: hooks }));
+    expect(spec.extraFiles).toContainEqual(gitfile);
+    expect(JSON.stringify(spec.extraFiles)).not.toContain('.grok/hooks');
+    expect(configService.getEncryptionKey).not.toHaveBeenCalled();
+    expect(toolingEvents).toEqual([]);
+  });
+
+  it.each([true, false])(
+    'keeps the read-only root Git directory with protection %s',
+    async (enabled) => {
+      await setup(false);
+      vi.mocked(configService.getBoolean).mockImplementation(
+        async (key) => enabled && key === CONFIG_KEYS.GROK_PROJECT_SETTINGS_PROTECTION,
+      );
+      await run();
+      const mounts = stubs.runInSandbox.mock.calls[0]![1].extraMounts;
+      expect(mounts).toContainEqual(ro(SUBPATH, '.git'));
+      expect(mounts).not.toContainEqual(marker);
+      expect(mounts.some((m: DockerVolumeMount) => m.target === hooks)).toBe(enabled);
+    },
+  );
+
+  it.each(['missing', 'link', 'legacy', 'custom'])('withholds replay for %s', async (mode) => {
+    await setup();
+    if (mode === 'missing' || mode === 'link') await rm(path.join(treeDir, '.git'));
+    if (mode === 'link') await symlink('missing', path.join(treeDir, '.git'));
+    await run(
+      'cli',
+      mode === 'legacy'
+        ? { grokFamily: undefined }
+        : mode === 'custom'
+          ? { command: '/opt/custom' }
+          : {},
+    );
+    protectedRun();
+  });
+
+  it('awaits private view cleanup even when the sandbox rejects the mount', async () => {
+    await setup();
+    let mounted = false;
+    stubs.runInSandbox.mockImplementation(async (_, options) => {
+      mounted = options.extraMounts.some((m: DockerVolumeMount) => m.target === hooks);
+      throw new Error('mount failed');
+    });
+    await expect(run()).rejects.toThrow('mount failed');
+    expect(mounted).toBe(true);
+    expect(stubs.runInSandbox).toHaveBeenCalledTimes(1);
+    expect(await readdir(wrappers)).toEqual([]);
+  });
+});
+
 describe.each(KINDS)('Gemini settings at the actual %s spawn', (kind) => {
   it('carries the masks and owned policy from the mounted worktree into every process', async () => {
     vi.mocked(configService.getBoolean).mockImplementation(

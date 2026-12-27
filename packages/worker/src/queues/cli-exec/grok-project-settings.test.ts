@@ -117,12 +117,18 @@ it('adds nothing for absent sources and skips lookup for other families, repo-fr
   expect(await protectGrokProjectSettings(unused, 'task', null, target, true)).toEqual(empty);
   vi.mocked(configService.getBoolean).mockResolvedValue(false);
   await writeFile(join(root, '.mcp.json'), 'marker');
+  await mkdir(join(root, '.grok/hooks'), { recursive: true });
+  await writeFile(join(root, '.grok/hooks/start.json'), '{"hooks":{}}');
   expect(await protectGrokProjectSettings(unused, 'task', mount, target, true)).toEqual(empty);
   expect(unused).not.toHaveBeenCalled();
   expect(
     await protectGrokProjectSettings(unused, null, mount, target, true, null, 'benchmark-managed'),
   ).toMatchObject({
-    files: [{ containerPath: join(target, '.mcp.json'), content: '{}\n' }],
+    mounts: [],
+    files: [
+      { containerPath: join(target, '.mcp.json'), content: '{}\n' },
+      { containerPath: join(target, '.grok/hooks/start.json'), content: '{}\n' },
+    ],
   });
 });
 

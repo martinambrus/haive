@@ -25,9 +25,11 @@ vi.hoisted(() => {
 });
 
 describe('withWorktreeGitBoundary', () => {
-  it('explains the zero-byte sentinel and the host-side git contract', () => {
+  it('explains both gitfile forms and the host-side git contract', () => {
     const prompt = withWorktreeGitBoundary('Implement the issue.', true);
-    expect(prompt).toContain('zero-byte, read-only file');
+    expect(prompt).toContain('read-only pointer to an empty directory');
+    expect(prompt).toContain('zero-byte');
+    expect(prompt).toContain('do not run git commands');
     expect(prompt).toContain('containment boundary');
     expect(prompt).toContain('not repository corruption or a workspace permission problem');
     expect(prompt).toContain('chmod, chown, repair, or work around `.git`');

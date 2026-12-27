@@ -118,6 +118,17 @@ describe('resolveEffectiveRules', () => {
 });
 
 describe('inheritsDefaultRules', () => {
+  it('explains both worktree masks and keeps the previous default inheriting', () => {
+    expect(DEFAULT_AGENT_RULES).toContain('read-only pointer to an empty directory');
+    expect(DEFAULT_AGENT_RULES).toContain('zero-byte');
+    expect(DEFAULT_AGENT_RULES).toContain('do not run git commands');
+    expect(
+      KNOWN_DEFAULT_RULES_HASHES.has(
+        '9befba7c46292aad839b7ee397bc1687d4822f53f9da7471b43cab87feeb8bc7',
+      ),
+    ).toBe(true);
+  });
+
   it('reads empty rules and a copy of a shipped default as inheriting', () => {
     expect(inheritsDefaultRules('')).toBe(true);
     expect(inheritsDefaultRules('  \n')).toBe(true);
