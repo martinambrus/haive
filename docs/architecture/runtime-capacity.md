@@ -19,7 +19,7 @@ attached exec still running in either runner according to Docker (`runnerSettled
 because an exec outlives the worker or client that started it. MEASURED: an exec whose
 `docker exec` client was killed stays in `ExecIDs` and stays `Running`. A detached exec, such as a
 `socat` port forwarder, has no attached stdout and never ends, so it does not count. The final
-re-check and the removal run inside `withRunnersFenced`. A runner exec that starts during the
+re-check and the removal run inside `withRunnersFenced`. A pass tries each eligible ID at most once and stops at the first confirmed removal. A runner exec that starts during the
 decision waits for it, and a decision that sees the exec does not remove the runner.
 A CLI run takes the same fence for its whole length (`whileTaskRunnersBusy` in `handleCliExecJob`): it waits
 for a decision in progress before it starts, and counts as busy while it runs.
