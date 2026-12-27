@@ -46,6 +46,8 @@ const template = gitTemplate(async (root) => {
   const before = await git(local, 'rev-parse', 'HEAD');
   const tip = await git(origin, 'commit-tree', 'main^{tree}', '-p', before, '-m', 'advance');
   await git(origin, 'update-ref', 'refs/heads/develop', tip);
+  // A tag inside the fetched history: a fetch must not auto-follow it into the clone.
+  await git(origin, 'update-ref', 'refs/tags/develop-tip', tip);
   return { before, tip };
 });
 
@@ -64,6 +66,7 @@ async function checkout() {
     expect(await git(local, 'rev-parse', 'HEAD')).toBe(before);
     expect(await git(local, 'rev-parse', '--is-shallow-repository')).toBe('true');
     expect(await git(local, 'config', '--get-all', 'remote.origin.fetch')).toBe(refspec);
+    expect(await git(local, 'tag', '-l')).toBe('');
   }
   return { local, before, tip, checkTracking };
 }
@@ -81,6 +84,20 @@ it.each([syncBaseStep, onboardingPushStep])(
     await checkTracking();
   },
 );
+
+it('base sync replaces a tracking ref that origin no longer descends from', async () => {
+  const { local, before, checkTracking } = await checkout();
+  // A force-pushed origin: the stale tracking ref is not an ancestor of the new tip.
+  const stale = await git(local, 'commit-tree', 'HEAD^{tree}', '-p', before, '-m', 'rewritten');
+  await git(local, 'update-ref', tracking, stale);
+  expect(await syncBaseStep.detect!(gateContext(local))).toMatchObject({
+    fetchOk: true,
+    branchName: 'origin/develop',
+    aheadBy: 0,
+    behindBy: 1,
+  });
+  await checkTracking();
+});
 
 it('plan merge compares against the new develop tip instead of a stale tracking ref', async () => {
   const { local, before, checkTracking } = await checkout();
