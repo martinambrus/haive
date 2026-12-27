@@ -262,9 +262,12 @@ and 04_5 do; leaving the checkbox unchecked does not prevent submission.
 | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Root or nested `.claude/settings.json`, `.claude/settings.local.json`                                         | Hook commands with event, matcher and original order; prompt/agent hook type only (no prompt text); top-level and hook-local env key names; `permissions.allow`; `mcpServers`                                                                                                     |
 | Root or nested `.gemini/settings.json`, `.gemini/settings.local.json`                                         | Command hooks and env key names; `permissions.allow` and `tools.allowed`; `mcpServers`                                                                                                                                                                                            |
+| Root or nested `.grok/hooks/*.json`                                                                           | Command hooks with event, matcher, group and entry order, and optional timeout                                                                                                                                                                                                    |
 | Root `.mcp.json`, `.claude/mcp_settings.json`, `.cursor/mcp.json`                                             | MCP command/args, HTTP(S) URL origin only (no userinfo/path/query/fragment; a URL written inside command/args/cwd/type/transport is cut to its scheme and host, other schemes withheld; hook commands and permission entries are not cut), transport/cwd, with env key names only |
 | Root or nested `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.cursorrules` | Rules files present, by path only; no prose interpretation or verdict                                                                                                                                                                                                             |
 | Root or nested `.codex/config.toml`, `.cursor/rules/*`                                                        | Present, not parsed; paths only                                                                                                                                                                                                                                                   |
+| Root or nested `.grok/config.toml`, `.grok/lsp.json`, `.grok/plugins/<name>`                                  | Present, not parsed; one path per plugin directory after all other path-only entries                                                                                                                                                                                              |
+| Root or nested `.cursor/hooks.json`, `.codex/hooks.json` and nested `.mcp.json`, `.cursor/mcp.json`           | Present, not parsed; paths only                                                                                                                                                                                                                                                   |
 | Untracked files, ordinary source, dotenv, arbitrary imports, other config formats, scripts invoked by hooks   | Outside this inventory; no TOML or JSONC parser                                                                                                                                                                                                                                   |
 
 Scope matches the credential aid's `git ls-files` inventory, reused through `trackedPaths`:
@@ -281,7 +284,7 @@ state `not-a-repository`: nothing is committed, so the report is empty and retur
 Repository inventories have state `repository`, with complete or partial coverage. A failed
 structural check, missing repository root or any other Git failure remains partial and waits for Continue; Git error
 text never decides the state. Canonical Claude settings reuse PR3's `captureProjectTooling`. Other JSON
-sources use fs-safe; both families reuse the exported PR3 pure parsers unchanged, with only the
+sources use fs-safe. Claude, Gemini and Grok each reuse their exported pure parser, with only the
 settings buffer passed to Gemini so no dotenv is read. Additive report extraction preserves exact
 RTK hooks and recognizable commands that launch projection omits. Unsupported shapes are explicit
 partial coverage while healthy siblings remain visible. This report does not broaden replay.
@@ -317,9 +320,10 @@ rules and unsupported files. Malformed, unreadable and oversized sources are par
 | `inventory-limited`      | Inventory interrupted or bounded; further omissions unknown.                                                                                                                   |
 | `env-replacement-budget` | Shared env-replacement work budget exhausted; unfinished previews from sources of a CLI with captured env values of at least eight characters, and unfinished paths, withheld. |
 
-Env values stay transient and are never inventoried as values. They are unioned per CLI over every
-parsed source (`.cursor/mcp.json` is Cursor, a path under `.gemini/` is Gemini, the rest are
-Claude), so a preview in one file is replaced for a value set in another. A path belongs to no CLI:
+Env values stay transient and are never inventoried as values. Previews hide values from every
+parsed source of the same CLI. Grok hook files contribute to Grok, `.cursor/mcp.json` to Cursor,
+settings under `.gemini/` to Gemini and the remaining sources to Claude. Grok previews also hide
+Claude and Cursor values from compatibility sources. A path belongs to no CLI:
 rules, note and source paths are replaced with every CLI's values. Commands, args and
 permission entries first merge overlapping or adjacent occurrences of captured env values of at least eight
 characters in the raw text and replace each merged interval with `[env value]`, then pass
