@@ -9,6 +9,9 @@ const { spawn } = require('node:child_process');
 const directory = '.ddev/db_snapshots';
 const prefix = 'haive-access-' + taskId + '-';
 const pending = 'haive-access-pending-' + taskId;
+function isPending(entry) {
+  return entry.name.startsWith(pending + '-') && !entry.name.startsWith(pending + '-live-');
+}
 async function entries() {
   for (const name of ['.ddev', directory]) {
     try { if (!(await fs.lstat(name)).isDirectory()) throw new Error('Snapshot path is not a plain directory'); }
@@ -45,11 +48,11 @@ async function main() {
   const previous = ordered[0] || null;
   const next = previous === prefix + '0' ? prefix + '1' : prefix + '0';
   for (const stale of ordered.slice(1)) await cleanup(stale);
-  if (before.some(entry => entry.name.startsWith(pending + '-'))) await cleanup(pending);
+  if (before.some(isPending)) await cleanup(pending);
   // Provisional names never qualify as completed access snapshots. A failed or
   // interrupted command cannot displace the previous valid recovery point.
   await ddev(['snapshot', '--name=' + pending]);
-  const created = (await entries()).filter(entry => entry.plain && entry.name.startsWith(pending + '-'));
+  const created = (await entries()).filter(entry => entry.plain && isPending(entry));
   if (created.length !== 1 || !created[0].nonempty) throw new Error('DDEV did not create exactly one plain snapshot');
   const source = created[0].name;
   await fs.rename(directory + '/' + source, directory + '/' + next + source.slice(pending.length));

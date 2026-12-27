@@ -4307,25 +4307,9 @@ export function warmStartRecoveryVerdict(args: {
  *  simply its state — a greenfield repo, or any task with no dump. One that HAS a
  *  snapshot and still could not restore it is a run that must not continue.
  *
- *  Reads the directory rather than parsing `ddev snapshot --list`: DDEV appends an
- *  engine suffix to the name it was given (`…-postgres_17.zst`), so the match is a
- *  prefix on a filename, not a column in human-facing output. */
+ *  Only count snapshots that cold recovery can select for the current key. */
 async function hasDurabilitySnapshot(taskId: string, repoSubpath: string): Promise<boolean> {
-  const key = await durabilityKey(getDb(), taskId);
-  const { anchor, rel } = splitRepoSubpath(XDEBUG_REPO_STORAGE_ROOT, repoSubpath);
-  const names = [
-    ddevMigratedSnapshotName(key),
-    ddevImportSnapshotName(key),
-    `haive-access-${key}-`,
-  ];
-  // An absent directory is the common case — no snapshot was ever taken. Refused, unreadable
-  // or oversized directories fail recovery rather than being treated as an empty listing.
-  const entries = await readdirNoFollow(anchor, joinRel(rel, '.ddev/db_snapshots'), {
-    maxEntries: DDEV_SNAPSHOT_ENTRY_LIMIT,
-    strict: true,
-  });
-  if (entries === null) return false;
-  return entries.some((entry) => names.some((name) => entry.name.startsWith(name)));
+  return (await latestDurabilitySnapshot(taskId, repoSubpath)) !== null;
 }
 
 /** Table count for a caller with no parsed `.ddev/config.yaml` in hand: ask postgres,

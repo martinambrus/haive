@@ -25,7 +25,7 @@ async function main() {
   const name = args.find(a => a.startsWith('--name=')).slice(7);
   const directory = '.ddev/db_snapshots';
   if (args.includes('--cleanup')) {
-    for (const file of await fs.readdir(directory)) if (file.startsWith(name + '-')) await fs.rm(directory + '/' + file, { recursive: true });
+    for (const file of await fs.readdir(directory)) if (file === name + '-postgres_17.zst') await fs.rm(directory + '/' + file, { recursive: true });
     return;
   }
   await fs.writeFile('snapshot-started', '');
@@ -72,6 +72,17 @@ describe('atomic access snapshot transaction', () => {
     expect((await readdir(snapshots)).sort()).toEqual([
       'haive-access-task-0-postgres_17.zst',
       'haive-access-task-1-postgres_17.zst',
+    ]);
+  });
+
+  it('ignores a pending Keep left behind when rotating the base key', async () => {
+    const leftover =
+      'haive-access-pending-task-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a-postgres_17.zst';
+    await writeFile(path.join(snapshots, leftover), 'interrupted');
+    expect(await snapshot()).toEqual({ next: 'haive-access-task-0', previous: null });
+    expect((await readdir(snapshots)).sort()).toEqual([
+      leftover,
+      'haive-access-task-0-postgres_17.zst',
     ]);
   });
 
