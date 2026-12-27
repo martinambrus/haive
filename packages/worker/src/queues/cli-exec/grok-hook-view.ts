@@ -7,7 +7,6 @@ import {
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import { LOG_DETAILS_ONLY, safeErrorDetails } from '@haive/shared/logger';
-import { SANDBOX_UID, SANDBOX_GID } from '../../sandbox/sandbox-identity.js';
 import { wrapperWorkerRoot, wrapperVolumeName } from '../../sandbox/wrapper-paths.js';
 import {
   runInSandbox,
@@ -49,11 +48,9 @@ export async function runWithGrokHookView(
           root,
           subpath + '/' + posix.basename(file.containerPath),
           file.content,
-          {
-            mode: 'create-exclusive',
-            fileMode: 0o400,
-            owner: { uid: SANDBOX_UID, gid: SANDBOX_GID },
-          },
+          // World-readable like every wrapper mask file: no chown, so a worker that is not
+          // root can write it, and the mount itself is read-only and private to this process.
+          { mode: 'create-exclusive', fileMode: 0o444 },
         );
       }
       kind = 'lookup failure';

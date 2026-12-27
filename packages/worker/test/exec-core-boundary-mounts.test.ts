@@ -832,8 +832,7 @@ describe('Grok hook consent at process admission', () => {
         ] as const) {
           const file = path.join(dir, name);
           const info = await lstat(file);
-          expect(info.uid).toBe(1000);
-          expect(info.mode & 0o777).toBe(0o400);
+          expect(info.mode & 0o777).toBe(0o444);
           expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(expected);
         }
         expect(
