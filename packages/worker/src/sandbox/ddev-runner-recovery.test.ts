@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   exec: vi.fn(),
+  down: vi.fn(),
   acquire: vi.fn(),
   release: vi.fn(),
   stale: false,
@@ -79,7 +80,10 @@ vi.mock('../db.js', () => ({
     },
   }),
 }));
-vi.mock('./runtime-admission.js', () => ({ acquireRuntimeSlot: h.acquire }));
+vi.mock('./runtime-admission.js', () => ({
+  acquireRuntimeSlot: h.acquire,
+  markBrowserDesktopDown: h.down,
+}));
 vi.mock('./runtime-caps.js', () => ({
   resolveRunnerCaps: async () => null,
   buildResourceLimitArgs: vi.fn(),
@@ -122,6 +126,7 @@ beforeEach(() => {
   });
   h.snapshots = null;
   h.exec.mockReset();
+  h.down.mockClear();
   h.acquire.mockReset().mockResolvedValue(h.release);
   h.release.mockReset();
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
@@ -314,6 +319,7 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
       expect(mutations().some(([, args]) => args[0] === 'rm')).toBe(state !== 'absent');
       expect(mutations().map(([, args]) => args[0])).toContain('run');
       expect(h.release).toHaveBeenCalledTimes(1);
+      if (state !== 'absent') expect(h.down).toHaveBeenCalledExactlyOnceWith(handle.container);
       expect(taskRunnerBusy(task)).toBe(false);
 
       presence = 'running';
@@ -334,10 +340,29 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
   });
 });
 
+it.each(['stop', 'rm'])(
+  'clears the browser surcharge if the runner disappears during checkout %s',
+  async (verb) => {
+    h.stale = true;
+    const docker = h.exec.getMockImplementation()!;
+    const failure = new Error('docker operation failed');
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args[0] === verb) {
+        presence = '';
+        throw failure;
+      }
+      return docker(bin, args);
+    });
+    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(failure);
+    expect(h.down).toHaveBeenCalledExactlyOnceWith(handle.container);
+  },
+);
+
 it('drops anonymous volumes when repairing an idle DDEV runner mount', async () => {
   h.stale = true;
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(coldReached);
   expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['rm', '-v', 'runner-id']);
+  expect(h.down).toHaveBeenCalledExactlyOnceWith(handle.container);
 });
 
 it.each(['workspace', 'dockerd'])('recovers %s during a running task step', async (failure) => {
@@ -484,6 +509,10 @@ it('removes its new runner on a nested dockerd timeout with an earlier restore o
     );
     await Promise.all([result, vi.advanceTimersByTimeAsync(60_000)]);
     expect(mutations().map(([, args]) => args)).toContainEqual(['rm', '-f', '-v', 'new-id']);
+    expect(h.down).toHaveBeenCalledWith(handle.container);
+    expect(h.down.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      h.exec.mock.invocationCallOrder.at(-1)!,
+    );
     expect(h.owed).toBe('saved');
   } finally {
     vi.useRealTimers();

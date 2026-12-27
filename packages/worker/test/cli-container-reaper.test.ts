@@ -298,3 +298,16 @@ it('keeps DDEV on the task listing even if the separate runner listing fails', a
   await expect(reapAllCliSandboxes('worker boot')).resolves.toBe(0);
   expect(verbs('rm')).toEqual([]);
 });
+
+it.each([
+  ['an app runner', 'label=haive.apprunner', 'runner\thaive\t\t1\n'],
+  ['an IDE', 'label=haive.ide', 'runner\thaive\t\t\t1\n'],
+])('keeps %s on the task listing even if its own runner listing fails', async (_, own, row) => {
+  h.fake.route = (verb, filter) => ({
+    stdout: verb === 'ps' && filter === 'label=haive.task.id' ? row : '',
+    error: filter === own,
+    hang: false,
+  });
+  await expect(reapAllCliSandboxes('worker boot')).resolves.toBe(0);
+  expect(verbs('rm')).toEqual([]);
+});

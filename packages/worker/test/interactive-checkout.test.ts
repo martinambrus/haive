@@ -17,8 +17,10 @@ import {
   stopCheckoutContainers,
 } from '../src/repo/interactive-checkout.js';
 
-const transports = vi.hoisted(() => ({ set: vi.fn(), docker: {} as unknown }));
-vi.mock('../src/redis.js', () => ({ getRedis: () => ({ set: transports.set }) }));
+const transports = vi.hoisted(() => ({ set: vi.fn(), srem: vi.fn(), docker: {} as unknown }));
+vi.mock('../src/redis.js', () => ({
+  getRedis: () => ({ set: transports.set, srem: transports.srem }),
+}));
 vi.mock('node:child_process', async (original) => {
   const { promisify } = await import('node:util');
   return {
@@ -176,6 +178,7 @@ function fixture() {
     },
     {
       Id: 'runtime',
+      Names: ['/haive-ddev-00000000'],
       Labels: {
         [INSTALL_LABEL]: installId(),
         'haive.ddev': '1',
@@ -221,6 +224,25 @@ describe('strict stop before rename', () => {
       expect(options).toEqual({ force: false, v: true });
     expect(h.docker.listContainers).toHaveBeenCalledWith({ all: true });
   });
+
+  it.each(['haive.ddev', 'haive.apprunner'])(
+    'clears only the %s desktop surcharge even if removal reports 404',
+    async (kind) => {
+      const h = fixture();
+      const runtime = h.containers.find((c) => c.Id === 'runtime')!;
+      const name = kind === 'haive.ddev' ? 'haive-ddev-00000000' : 'haive-app-00000000';
+      runtime.Names = ['/' + name];
+      delete runtime.Labels['haive.ddev'];
+      Object.assign(runtime.Labels, { [kind]: '1' });
+      transports.srem.mockClear();
+      h.remove.mockImplementation(async (id) => {
+        h.live.delete(id);
+        if (id === 'runtime') throw Object.assign(new Error(), { statusCode: 404 });
+      });
+      await stopCheckoutContainers(h.db, '00000000-0000-4000-8000-000000000002', h.docker as never);
+      expect(transports.srem).toHaveBeenCalledExactlyOnceWith('haive:runtime-browser', name);
+    },
+  );
 
   it.each(['listing', 'stop', 'remove', 'verification'] as const)(
     'defers on unknown/failed Docker %s, before rename',
@@ -402,7 +424,14 @@ describe('suspension phase deadlines', () => {
           await delayed.promise;
           return h.containers;
         });
-      if (phase === 'stop') h.stop.mockImplementationOnce(async () => delayed.promise);
+      // Stall the runtime runner's stop, whose desktop charge a late attempt must not clear.
+      let stalled = false;
+      if (phase === 'stop')
+        h.stop.mockImplementation(async (id) => {
+          if (id !== 'runtime' || stalled) return;
+          stalled = true;
+          await delayed.promise;
+        });
       if (phase === 'remove') h.remove.mockImplementationOnce(async () => delayed.promise);
       if (phase === 'verification')
         h.docker.listContainers
@@ -435,10 +464,12 @@ describe('suspension phase deadlines', () => {
         ).toBe(true);
         // Retry succeeds while the earlier Docker request is still outstanding.
         (await suspendCheckoutSessions(h.db, repositoryId, { dockerTimeoutMs: 20 }))();
+        // A late browser-charge clear would drop the retry's replacement charge too.
         const calls = [
           h.stop.mock.calls.length,
           h.remove.mock.calls.length,
           h.docker.listContainers.mock.calls.length,
+          transports.srem.mock.calls.length,
         ];
         delayed.release();
         await observed;
@@ -447,6 +478,7 @@ describe('suspension phase deadlines', () => {
           h.stop.mock.calls.length,
           h.remove.mock.calls.length,
           h.docker.listContainers.mock.calls.length,
+          transports.srem.mock.calls.length,
         ]).toEqual(calls);
         expect(vi.getTimerCount()).toBe(0);
       } finally {

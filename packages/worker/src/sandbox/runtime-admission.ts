@@ -400,8 +400,8 @@ export async function clearRuntimeReservations(redis?: Redis): Promise<void> {
 // browserTesting — but the desktop does not start until step 07, so a runner spent the whole
 // discovery/spec phase charged for a Chromium that did not exist. Labels are immutable after
 // create, so the live half lives here: a Redis SET of runner CONTAINER NAMES, added by
-// startBrowserDesktop and removed by stopBrowserDesktop. Keyed on the container name because
-// neither runner handle carries a task id, while both ends can derive the name from one.
+// startBrowserDesktop and removed on desktop stop or runner teardown. A new runner clears
+// the name before desktop startup in case its predecessor disappeared outside the worker.
 //
 // Soft state, and deliberately without a TTL: the surcharge is only ever applied to containers
 // that `docker ps` returns in the same read, so an entry whose runner is gone contributes
@@ -432,13 +432,12 @@ export async function markBrowserDesktopUp(container: string): Promise<void> {
   }
 }
 
-/** Stop charging `container`. Called by stopBrowserDesktop and safe to call for a container that
- *  never had a desktop. */
+/** Stop charging `container`. Safe even if the runner never had a desktop or is already gone. */
 export async function markBrowserDesktopDown(container: string): Promise<void> {
   try {
     await getRedis().srem(BROWSER_KEY, container);
-  } catch {
-    // Soft state: the container going away drops it from occupancy anyway.
+  } catch (err) {
+    log.warn({ err, container }, 'browser surcharge removal failed');
   }
 }
 

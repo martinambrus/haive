@@ -46,9 +46,12 @@ const h = vi.hoisted(() => ({
   findTask: vi.fn(),
   restore: vi.fn(),
   removeMasks: vi.fn(),
+  down: vi.fn(),
   volumeRemove: vi.fn(),
   info: vi.fn(),
 }));
+
+vi.mock('./runtime-admission.js', () => ({ markBrowserDesktopDown: h.down }));
 
 vi.mock('@haive/shared', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared')>()),
@@ -95,6 +98,7 @@ vi.mock('node:child_process', async (importOriginal) => {
       if (args[2] === '{{json .HostConfig.PortBindings}}') return out('{}');
       return out(
         args[2]!
+          .replaceAll('{{.Name}}', '/' + args.at(-1))
           .replaceAll('{{.State.Status}}', c.running ? 'running' : 'exited')
           .replaceAll('{{.State.Running}}', String(c.running))
           .replaceAll('{{.State.StartedAt}}', '2026-01-01T00:00:00Z')
@@ -223,6 +227,7 @@ beforeEach(() => {
   h.dockerFails = null;
   h.info.mockClear();
   h.removeMasks.mockClear();
+  h.down.mockClear();
   h.task = undefined;
   h.repository = undefined;
   h.findTask.mockReset().mockImplementation(async () => h.task);
@@ -309,11 +314,54 @@ it('reports an unowned container once across repeated sweep and preemption passe
   expect(h.info.mock.calls.filter(([fields]) => fields.id === 'rio-log-once')).toHaveLength(1);
 });
 
+it.each(['sweep', 'preemption'])(
+  'clears only the reaped runner’s browser surcharge on %s',
+  async (mode) => {
+    h.task = terminal;
+    for (const [kind, name] of [
+      ['haive.ddev', ddevRunnerName(TASK)],
+      [APP_RUNNER_LABEL, appRunnerName(TASK)],
+    ] as const) {
+      h.down.mockClear();
+      h.containers.set(name, container(installId(), true, kind));
+      if (mode === 'sweep') await reaper().sweep();
+      else await reaper().reclaimOnePreemptible();
+      expect(h.down).toHaveBeenCalledExactlyOnceWith(name);
+    }
+  },
+);
+
+it('clears an orphan’s browser surcharge by container name without a task label', async () => {
+  const orphan = container(installId());
+  delete orphan.labels['haive.task.id'];
+  h.containers.set('rio-ddev-orphan', orphan);
+  await reaper().sweep();
+  expect(h.down).toHaveBeenCalledExactlyOnceWith('rio-ddev-orphan');
+});
+
+it('keeps the browser surcharge when a failed reap leaves a live runner', async () => {
+  h.task = terminal;
+  h.containers.set(appRunnerName(TASK), container(installId(), true, APP_RUNNER_LABEL));
+  h.dockerFails = 'rm';
+  await reaper().sweep();
+  expect(h.down).not.toHaveBeenCalled();
+});
+
 describe('label-selected task-end cleanup', () => {
   describe.each([
     ['haive.ddev', ddevRunnerName, killTaskDdevRunners],
     [APP_RUNNER_LABEL, appRunnerName, killTaskAppRunners],
   ] as const)('%s mask cleanup', (kind, runnerName, kill) => {
+    it.each([true, false])(
+      'clears the browser surcharge at task end (runner present: %s)',
+      async (present) => {
+        const name = runnerName(TASK);
+        if (present) h.containers.set(name, container(installId(), true, kind));
+        await expect(kill(TASK)).resolves.toBe(present ? 1 : 0);
+        expect(h.down).toHaveBeenCalledExactlyOnceWith(name);
+      },
+    );
+
     it.each(['collision', 'listing fault', 'absent'])(
       'preserves the removal result on %s',
       async (mode) => {
@@ -330,6 +378,7 @@ describe('label-selected task-end cleanup', () => {
         expect([...h.containers.keys()]).toEqual(mode === 'collision' ? [name] : []);
         if (mode === 'absent') expect(h.removeMasks).toHaveBeenCalledExactlyOnceWith(name);
         else expect(h.removeMasks).not.toHaveBeenCalled();
+        if (mode !== 'absent') expect(h.down).not.toHaveBeenCalled();
       },
     );
   });
@@ -364,6 +413,13 @@ it.each(['ps', 'rm'])(
     await expect(killTaskDdevRunners(TASK)).rejects.toThrow(`docker ${command} refused`);
   },
 );
+
+it('starts newly created runtimes without inherited browser surcharges when the old runners are already gone', async () => {
+  await startDdevRunner({ taskId: TASK, repoSubpath: 'owner/repo' });
+  await startAppRunner({ taskId: TASK, repoSubpath: 'owner/repo', imageTag: 'fixture:image' });
+  expect(h.down).toHaveBeenCalledWith(ddevRunnerName(TASK));
+  expect(h.down).toHaveBeenCalledWith(appRunnerName(TASK));
+});
 
 it('stamps every runtime creator with the current install label', async () => {
   await startDdevRunner({ taskId: TASK, repoSubpath: 'owner/repo' });
@@ -579,6 +635,11 @@ it.each(['app', 'ddev', 'ide'] as const)(
       );
       expect(h.calls.filter(([verb]) => verb !== 'ps')).toEqual([['rm', '-f', '-v', 'new-id']]);
       expect(h.containers.get(peer)).toBe(first);
+      if (kind === 'ide') expect(h.down).not.toHaveBeenCalled();
+      else
+        expect(h.down).toHaveBeenCalledExactlyOnceWith(
+          kind === 'app' ? appRunnerName(other) : ddevRunnerName(other),
+        );
     } finally {
       vi.unstubAllEnvs();
     }

@@ -120,7 +120,7 @@ function listSandboxIdsByFilter(
       '--filter',
       filter,
       '--format',
-      `{{.ID}}\t{{.Label "${INSTALL_LABEL}"}}\t{{.Label "haive.ddev"}}`,
+      `{{.ID}}\t{{.Label "${INSTALL_LABEL}"}}\t{{.Label "haive.ddev"}}\t{{.Label "${APP_RUNNER_LABEL}"}}\t{{.Label "${IDE_RUNNER_LABEL}"}}`,
     ]);
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
@@ -136,10 +136,13 @@ function listSandboxIdsByFilter(
       const ids: string[] = [];
       for (const line of stdout.split('\n')) {
         if (line.trim().length === 0) continue;
-        // A separate runner listing may fail or race this one. Exclude DDEV
-        // from the very row that would otherwise authorize its removal.
-        const [id, label, ddev] = line.split('\t');
+        // A separate runner listing may fail or race this one. Exclude every durable
+        // runner (DDEV, app runner, IDE) from the very row that would otherwise
+        // authorize its removal.
+        const [id, label, ddev, app, ide] = line.split('\t');
         if (ddev && filter !== 'label=haive.ddev') continue;
+        if (app && filter !== `label=${APP_RUNNER_LABEL}`) continue;
+        if (ide && filter !== `label=${IDE_RUNNER_LABEL}`) continue;
         if (id && ownsLabelValue(label)) ids.push(id.trim());
       }
       resolve(ids);

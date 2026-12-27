@@ -1348,6 +1348,10 @@ it.each(['stop during start', 'stop during restore', 'restore failure'])(
     expect(
       h.exec.mock.calls.filter(([, args]) => args[0] === 'rm').map(([, args]) => args),
     ).toEqual([['rm', '-f', '-v', 'new-id']]);
+    expect(h.down).toHaveBeenCalledWith(ddevRunnerName(task));
+    expect(h.down.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      h.exec.mock.invocationCallOrder[h.exec.mock.calls.findIndex(([, args]) => args[0] === 'rm')]!,
+    );
   },
 );
 

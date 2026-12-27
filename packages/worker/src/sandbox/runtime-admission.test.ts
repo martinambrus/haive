@@ -9,6 +9,7 @@ import {
   CONFIG_RETRY_MS,
   RuntimeSlotAbortedError,
   acquireRuntimeSlot,
+  markBrowserDesktopDown,
   runtimeAdmission,
   tryReserveReplay,
   ReplayCapacityReadError,
@@ -19,12 +20,27 @@ import {
   type RuntimeAdmissionInput,
 } from './runtime-admission.js';
 
+it('logs a failed browser surcharge clear without failing removal', async () => {
+  const err = new Error('Redis unavailable');
+  const srem = vi.fn().mockRejectedValue(err);
+  vi.mocked(getRedis).mockReturnValueOnce({ srem } as unknown as ReturnType<typeof getRedis>);
+  await expect(markBrowserDesktopDown('haive-app-test')).resolves.toBeUndefined();
+  expect(srem).toHaveBeenCalledWith('haive:runtime-browser', 'haive-app-test');
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ err, container: 'haive-app-test' }),
+    expect.any(String),
+  );
+});
+
 // docker ps answers nothing and HEXISTS confirms absence; other Redis accounting is unavailable.
 // The gate sees an idle host, so only the config reads steer these tests.
 const warn = vi.hoisted(() => vi.fn());
 vi.mock('@haive/shared', async (original) => {
   const shared = await original<typeof import('@haive/shared')>();
-  return { ...shared, logger: { ...shared.logger, child: () => ({ warn, info: vi.fn() }) } };
+  return {
+    ...shared,
+    logger: { ...shared.logger, child: () => ({ warn, info: vi.fn(), debug: vi.fn() }) },
+  };
 });
 const listing = vi.hoisted(() => ({ replay: '' }));
 vi.mock('node:child_process', () => ({

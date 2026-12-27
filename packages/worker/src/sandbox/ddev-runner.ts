@@ -1,3 +1,4 @@
+import { cleanupAbsentRunner, removeRuntimeRunner } from './runtime-runner-removal.js';
 import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -7,7 +8,6 @@ import {
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { bootFailureReason, scrubBootOutput } from './boot-failure.js';
 import {
-  probeRunner,
   requireRunnerPresence,
   RunnerProbeError,
   findTaskRunner,
@@ -106,7 +106,6 @@ import {
   RUNNER_MOUNTS_VERSION,
   buildRunnerRepoMounts,
   readRunnerMountsVersion,
-  removeRunnerMaskFiles,
 } from './runner-mounts.js';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
@@ -549,7 +548,7 @@ export async function startDdevRunner(params: {
     const { id } = runner;
     await assertDdevRemovalSafe(id, params.taskId);
     params.bootScope?.throwIfAborted();
-    await exec('docker', ['rm', '-f', '-v', id], { timeout: 90_000 }).catch(() => {});
+    await removeRuntimeRunner(name, id, 90_000).catch(() => {});
   }
   await removeStaleRunner();
   const repoMounts = await buildRunnerRepoMounts(name, params.repoSubpath);
@@ -606,7 +605,7 @@ export async function startDdevRunner(params: {
   const runnerId = createdId;
   if (!(await waitForNestedDocker(name, runnerId, params.bootScope))) {
     // No project ran in this new container. An earlier restore is still owed on Retry.
-    await exec('docker', ['rm', '-f', '-v', createdId], { timeout: 30_000 }).catch(() => {});
+    await removeRuntimeRunner(name, createdId, 30_000).catch(() => {});
     throw new Error('ddev runner nested dockerd did not start');
   }
   params.bootScope?.throwIfAborted();
@@ -2577,8 +2576,9 @@ export async function rebuildDdevRunner(
         });
         // The audit write yielded; activity arriving behind the fence still wins.
         await requireIdle();
-        await exec('docker', ['rm', '-f', '-v', info.Id], { timeout: 90_000 });
+        await removeRuntimeRunner(handle.container, info.Id, 90_000);
         removed = true;
+      } else {
         await markBrowserDesktopDown(handle.container);
       }
       await enqueueEnsure();
@@ -2615,7 +2615,7 @@ export async function ensureDdevStarted(
           async (id) => {
             // The boot owns this new ID until wiring completes. A failed restore can leave tables.
             (opts.onPhase ?? opts.onProgress)?.('Removing the incomplete DDEV startup…');
-            await exec('docker', ['rm', '-f', '-v', id], { timeout: 90_000 });
+            await removeRuntimeRunner(ddevRunnerName(taskId), id, 90_000);
           },
           async (scope) => {
             const bootOpts = { ...opts, signal };
@@ -2806,8 +2806,12 @@ async function ensureDdevStartedInner(
     const { id } = presence;
     await assertDdevRemovalSafe(id, taskId);
     scope.throwIfAborted();
-    if (presence.running) await exec('docker', ['stop', '--time', '10', id], { timeout: 30_000 });
-    await exec('docker', ['rm', '-v', id], { timeout: 90_000 });
+    await removeRuntimeRunner(
+      existing.container,
+      id,
+      90_000,
+      presence.running ? 'stop' : 'stopped',
+    );
     if (await findTaskRunner(existing.container, taskId))
       throw new RunnerProbeError(existing.container, new Error('Old DDEV runner remains'));
   }
@@ -3084,20 +3088,18 @@ async function removeDdevRunner(
         { taskId, snapshot: rename, volume: stdout.trim() },
         'Retaining the old DDEV volume and rename dump because the project omits db',
       );
-      await exec('docker', ['rm', '-f', id], { timeout: 90_000 });
+      await removeRuntimeRunner(handle.container, id, 90_000, 'retain-volume');
       if ((await owedDatabaseRestore(getDb(), taskId)) === rename)
         await settleDatabaseRestore(getDb(), taskId);
       return;
     }
-    await exec('docker', ['rm', '-f', '-v', id], { timeout: 90_000 });
+    await removeRuntimeRunner(handle.container, id, 90_000);
   };
   if (removalGuard) {
     if (!(await removalGuard(remove))) return false;
   } else {
     await remove();
   }
-  // A successor takes this name with no desktop yet; the surcharge goes with the old one.
-  await markBrowserDesktopDown(handle.container);
   return true;
 }
 
@@ -4505,8 +4507,7 @@ export async function killTaskDdevRunners(taskId: string): Promise<number> {
     });
   }
   const name = ddevRunnerName(taskId);
-  // A successor may already own the name. Leave uncertain masks for the sweep.
-  if ((await probeRunner(name)).state === 'absent') await removeRunnerMaskFiles(name);
+  await cleanupAbsentRunner(name, { removeMasks: true });
   if (failure) throw failure;
   return ids.length;
 }

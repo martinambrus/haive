@@ -355,7 +355,7 @@ describe('RuntimeRunnerReaper.reclaimOnePreemptible: a dead task', () => {
     const reaper = new RuntimeRunnerReaper({ db });
     const inner = reaper as unknown as {
       listRunnerContainers: () => Promise<RunnerContainer[]>;
-      reap: (id: string) => Promise<void>;
+      reap: (runner: RunnerContainer) => Promise<void>;
       inspect: (id: string) => Promise<RunnerContainer | null>;
     };
     vi.spyOn(inner, 'listRunnerContainers').mockResolvedValue([runner()]);
@@ -368,7 +368,7 @@ describe('RuntimeRunnerReaper.reclaimOnePreemptible: a dead task', () => {
 
     await expect(reaper.reclaimOnePreemptible()).resolves.toBe(true);
 
-    expect(reap).toHaveBeenCalledExactlyOnceWith('c1');
+    expect(reap).toHaveBeenCalledExactlyOnceWith(runner());
   });
 
   it('leaves the runner of a dead task that still has a CLI run live', async () => {
@@ -433,7 +433,7 @@ describe('RuntimeRunnerReaper.sweep: the idle grace and a configuration store ou
     const reaper = new RuntimeRunnerReaper({ db, onSwept });
     const inner = reaper as unknown as {
       listRunnerContainers: () => Promise<RunnerContainer[]>;
-      reap: (id: string) => Promise<void>;
+      reap: (runner: RunnerContainer) => Promise<void>;
     };
     vi.spyOn(inner, 'listRunnerContainers').mockResolvedValue(containers);
     return { reaper, reap: vi.spyOn(inner, 'reap').mockResolvedValue(undefined) };
@@ -458,7 +458,7 @@ describe('RuntimeRunnerReaper.sweep: the idle grace and a configuration store ou
 
     await expect(reaper.sweep()).resolves.toEqual({ scanned: 1, reaped: 1 });
 
-    expect(reap).toHaveBeenCalledExactlyOnceWith('c1');
+    expect(reap).toHaveBeenCalledExactlyOnceWith(runner());
   });
 
   it('keeps a failed task’s runner for the pass when the grace cannot be read', async () => {
@@ -489,7 +489,7 @@ describe('RuntimeRunnerReaper.sweep: the idle grace and a configuration store ou
 
     await expect(reaper.sweep()).resolves.toEqual({ scanned: 1, reaped: 1 });
 
-    expect(reap).toHaveBeenCalledExactlyOnceWith('c1');
+    expect(reap).toHaveBeenCalledExactlyOnceWith(container);
   });
 
   // The access check (T962) runs off the same listing, after the reaps.
@@ -511,7 +511,7 @@ describe('RuntimeRunnerReaper.sweep: the idle grace and a configuration store ou
 
     await expect(reaper.sweep()).resolves.toEqual({ scanned: 1, reaped: 1 });
 
-    expect(reap).toHaveBeenCalledExactlyOnceWith('c1');
+    expect(reap).toHaveBeenCalledExactlyOnceWith(runner());
   });
 
   it('keeps the default grace when the read fails for a reason other than the outage', async () => {
@@ -520,7 +520,7 @@ describe('RuntimeRunnerReaper.sweep: the idle grace and a configuration store ou
 
     await expect(reaper.sweep()).resolves.toEqual({ scanned: 1, reaped: 1 });
 
-    expect(reap).toHaveBeenCalledExactlyOnceWith('c1');
+    expect(reap).toHaveBeenCalledExactlyOnceWith(runner());
   });
 });
 
