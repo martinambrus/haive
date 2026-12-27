@@ -144,8 +144,9 @@ Stop, Retry and Cancel can interrupt the wait for the boot turn and the probes. 
 command starts, pickup waits for its result and records it before honouring cancellation and
 skipping the CLI. If a probe or wait fails, retry the step first. If tables prevent a safe restore
 or the snapshot command fails, pickup refuses the run. The owner can choose **Restore**
-once the database is empty or confirm **Rebuild DDEV** to replace later changes. A plain
-obligation also allows a database import or **Keep the live database** when tables exist.
+once the database is empty or confirm **Rebuild DDEV** to replace later changes. For an
+ordinary restore the owner can import a database or, if tables exist, confirm **Keep the
+live database** even when a previous attempt has no recorded result.
 A rename instead offers **Discard rename restore**.
 
 The DDEV runner of a task
@@ -446,7 +447,8 @@ Unknown counts refuse recovery. Replacing existing tables requires the separate 
 **Keep the live database** ends an ordinary restore obligation on a failed or waiting task.
 The owner confirms which backup Haive will stop restoring and accepts the current tables
 even if incomplete. If Haive could not name the backup, nothing is restored or deleted.
-A speculative probe or a started attempt stays with existing recovery. The worker checks
+Keep excludes speculative probes. If an attempt started without a recorded result, the
+confirmation warns that the restore may not have finished. The worker checks
 the current runner as for Restore and requires an enabled database with a verified positive
 table count. It creates a fresh access snapshot under the lifecycle lock, verifies the
 promoted entry in the mounted workspace and rechecks the runner before settlement.
@@ -612,10 +614,15 @@ leave the default database empty. Only that default database counts when
 database before export. On PostgreSQL both checks and recovery include every
 non-system schema in the connected database.
 
+A warm start checks for a snapshot only after it finds zero tables. A populated database
+incurs no new restore obligation. If the worker dies between startup and that check,
+reuse can miss an empty database with no prior obligation (T986 item 29).
 A warm start that succeeds after repairing `ddev_version_constraint` runs the same
 table count as the first attempt. If the database is empty, recovery restores the snapshot
-and verifies the result before returning the runner. Recovery into a confirmed empty
-database, including reuse and CLI pickup, checks for tables before settling a known
+and requires a positive table count for a known ordinary snapshot before returning the
+runner. On reuse, CLI pickup and owner **Restore**, a witnessed exit 0 settles an ordinary
+restore even if the snapshot contains no tables. Warm recovery and rename retry an
+unreadable count once before recording failure. A rename verifies the exact
 snapshot. The restore event identifies the dump even when the ordinary cold-boot
 listing excludes it. A retained rename dump alone cannot trigger a new restore.
 
