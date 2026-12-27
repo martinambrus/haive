@@ -18,7 +18,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DelayedError, UnrecoverableError, Worker, type Job, type Queue } from 'bullmq';
-import type { Redis } from 'ioredis';
+import { ReplyError, type Redis } from 'ioredis';
 import { and, eq, inArray, isNotNull, isNull, lte, notInArray, sql } from 'drizzle-orm';
 import { schema, tryCliAuthLock, type Database } from '@haive/database';
 import { cliAuthScope } from '@haive/shared/cli-auth-state';
@@ -2217,7 +2217,7 @@ async function enforcePauseGate(
   if (pause === 'unreadable') {
     log.warn(
       { taskId: payload.taskId, invocationId: payload.invocationId },
-      'pause state unreadable (config store unavailable); deferring invocation',
+      'pause state unreadable; deferring invocation',
     );
   } else {
     log.info(
@@ -2232,8 +2232,8 @@ async function enforcePauseGate(
  *  invocations (started, not ended/superseded, with a handler of this worker on them); if at/over
  *  the admin MAX_PARALLEL_AGENTS_PER_TASK cap, move this job back to delayed so its slot frees
  *  for other tasks/users, then throw DelayedError so BullMQ treats it as deferred (not failed) and
- *  redelivers it later. The cap read fails closed on an unavailable config store (the job is
- *  deferred, since the cap cannot be checked); every other error, a missing worker token, or the
+ *  redelivers it later. The cap read fails closed on an unavailable config store or a Redis error
+ *  reply (the job is deferred, since the cap cannot be checked); every other error, a missing worker token, or the
  *  step_summary helper lets the job run rather than block, and so does a defer the store keeps
  *  refusing past `deferJob`'s window.
  *  ended_at is set on every terminal outcome, so a finished agent stops counting. A started row no
@@ -2254,7 +2254,9 @@ async function enforceTaskAgentCap(
       Math.floor(await configService.getNumber(CONFIG_KEYS.MAX_PARALLEL_AGENTS_PER_TASK, 5)),
     );
   } catch (err) {
-    if (!(err instanceof ConfigUnavailableError)) return; // not initialised — don't block the job
+    // A store outage or a refused read (a Redis error reply) holds the job; any other error
+    // means an uninitialised config service, which does not block it.
+    if (!(err instanceof ConfigUnavailableError || err instanceof ReplyError)) return;
     try {
       await deferJob(job, TASK_AGENT_CAP_DEFER_MS, token);
     } catch (deferErr) {
@@ -2265,8 +2267,8 @@ async function enforceTaskAgentCap(
       return;
     }
     log.warn(
-      { taskId: payload.taskId, invocationId: payload.invocationId },
-      'per-task agent cap unreadable (config store unavailable); deferring invocation',
+      { err, taskId: payload.taskId, invocationId: payload.invocationId },
+      'per-task agent cap unreadable; deferring invocation',
     );
     throw new DelayedError();
   }

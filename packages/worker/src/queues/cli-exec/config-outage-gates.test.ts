@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ReplyError } from 'ioredis';
 import { DelayedError } from 'bullmq';
 import { schema } from '@haive/database';
 import {
@@ -116,6 +117,16 @@ describe('an unreadable config store holds a cli invocation instead of admitting
 
   it('defers the job when the per-task agent cap cannot be read', async () => {
     readsFail(CONFIG_KEYS.MAX_PARALLEL_AGENTS_PER_TASK, 'getNumber', cue());
+    await expect(processor(job(), 'tok')).rejects.toBeInstanceOf(DelayedError);
+    expect(moveToDelayed).toHaveBeenCalledTimes(1);
+    expect(findInvocation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [CONFIG_KEYS.GLOBAL_PAUSE, 'getBoolean'],
+    [CONFIG_KEYS.MAX_PARALLEL_AGENTS_PER_TASK, 'getNumber'],
+  ] as const)('defers the job when Redis refuses the %s read', async (key, kind) => {
+    readsFail(key, kind, new ReplyError('LOADING'));
     await expect(processor(job(), 'tok')).rejects.toBeInstanceOf(DelayedError);
     expect(moveToDelayed).toHaveBeenCalledTimes(1);
     expect(findInvocation).not.toHaveBeenCalled();

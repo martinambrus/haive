@@ -1,5 +1,6 @@
 import { and, eq, isNull, isNotNull, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
+import { ReplyError } from 'ioredis';
 import { CONFIG_KEYS, ConfigUnavailableError, configService, logger } from '@haive/shared';
 import { reconcileTaskBudget } from '@haive/shared/stats-server';
 import { safeErrorMessage } from '@haive/shared/logger';
@@ -15,8 +16,9 @@ export const PAUSE_POLL_MS = 30_000;
 /** Why a task is being held. `global` is the admin kill-switch, `task` is the per-task
  *  Pause button; `budget` is the independent spend latch. Reported so the park banner can name the one the user has to undo.
  *  `budget_unreadable` holds a failed budget evaluation;
- *  `unreadable` is neither: the pause state could not be read (config store down, task read
- *  failed), so the task is held until a read answers. There is nothing for a user to undo. */
+ *  `unreadable` is neither: the pause state could not be read (config store down, Redis refusing
+ *  the read, task read failed), so the task is held until a read answers. There is nothing for a
+ *  user to undo. */
 export type PauseScope = 'global' | 'task' | 'budget' | 'budget_unreadable' | 'unreadable';
 
 /** Is this task held right now, and by what?
@@ -28,8 +30,8 @@ export type PauseScope = 'global' | 'task' | 'budget' | 'budget_unreadable' | 'u
  *
  *  FAIL-CLOSED. A pause that cannot be read must hold: missing it runs work an administrator
  *  froze, while a false hold lifts by itself on the next poll (the step hold re-drives every
- *  poll, the cli-exec gate re-defers). A config store that is unavailable, or a failed task
- *  read, answers 'unreadable'. Any other global read error (e.g. a store that was never
+ *  poll, the cli-exec gate re-defers). A config store that is unavailable, a Redis error reply,
+ *  or a failed task read, answers 'unreadable'. Any other global read error (e.g. a store that was never
  *  initialised, as in a Redis-less test) stays lenient and goes on to the task row. Global is
  *  checked first and wins, so the kill-switch still holds a task that carries no `paused_at`
  *  of its own.
@@ -45,8 +47,10 @@ export async function resolvePause(
   try {
     if (await configService.getBoolean(CONFIG_KEYS.GLOBAL_PAUSE, false)) return 'global';
   } catch (err) {
-    if (err instanceof ConfigUnavailableError) {
-      log.warn({ err }, 'global pause read failed (config store unavailable); holding');
+    // Redis refusing the read (NOAUTH, LOADING) is as unreadable as a store outage: an admin's
+    // pause must not be skipped while it lasts.
+    if (err instanceof ConfigUnavailableError || err instanceof ReplyError) {
+      log.warn({ err }, 'global pause read failed; holding');
       return 'unreadable';
     }
     log.warn({ err }, 'global pause read failed; treating as not paused');

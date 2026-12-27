@@ -7,6 +7,7 @@ vi.mock('@haive/shared', async (original) => ({
   ...(await original<object>()),
   logger: { child: () => budgetLog },
 }));
+import { ReplyError } from 'ioredis';
 import { ConfigUnavailableError, configService } from '@haive/shared';
 import { pauseParkMessage, resolvePause } from './pause.js';
 
@@ -60,6 +61,11 @@ describe('resolvePause', () => {
     vi.spyOn(configService, 'getBoolean').mockRejectedValue(
       new ConfigUnavailableError('getBoolean'),
     );
+    expect(await resolvePause(fakeDb({ pausedAt: null }), 't')).toBe('unreadable');
+  });
+
+  it('holds as unreadable when Redis refuses the global read', async () => {
+    vi.spyOn(configService, 'getBoolean').mockRejectedValue(new ReplyError('NOAUTH'));
     expect(await resolvePause(fakeDb({ pausedAt: null }), 't')).toBe('unreadable');
   });
 

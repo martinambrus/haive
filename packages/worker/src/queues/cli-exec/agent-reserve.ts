@@ -9,7 +9,7 @@ import {
   configService,
   type CliExecJobPayload,
 } from '@haive/shared';
-import { getRedis } from '../../redis.js';
+import { getRedis, RedisUnavailableError } from '../../redis.js';
 import { runnerHoldingTaskIds, RuntimeListingError } from '../../sandbox/runtime-admission.js';
 import { resourceLimitsEnabled, RuntimeSizingError } from '../../sandbox/runtime-caps.js';
 import { getCliExecQueue, log, type CliExecQueuePayload } from './_shared.js';
@@ -329,12 +329,39 @@ function unreadableSwitch(err: unknown): boolean {
   );
 }
 
+// A Redis error reply, or the worker client's own outage error (`redis.ts`).
+function redisRefused(err: unknown): boolean {
+  return err instanceof ReplyError || err instanceof RedisUnavailableError;
+}
+
+/** Hold a job whose reserve inputs could not be read. A defer the store keeps refusing past
+ *  `deferJob`'s window lets the job run. */
+async function deferUnreadable(
+  payload: CliExecJobPayload,
+  job: Job<CliExecQueuePayload>,
+  token: string,
+  err: unknown,
+): Promise<void> {
+  try {
+    await deferJob(job, DEFER_MS, token);
+  } catch (deferErr) {
+    log.warn({ err: deferErr, taskId: payload.taskId }, 'agent reserve defer failed; allowing job');
+    return;
+  }
+  log.warn(
+    { err, taskId: payload.taskId, invocationId: payload.invocationId },
+    'agent reserve inputs unreadable; deferring invocation',
+  );
+  throw new DelayedError();
+}
+
 /** The gate. Resolves to nothing when the job may run; throws DelayedError when it yielded.
  *
  *  An uninitialised config does not hold the job. A defer the store keeps refusing past
  *  `deferJob`'s window lets the job run, whether waiting for config, Docker or a holder.
  *  A failed holder listing defers the job until the max hold (always, at 0), and an unavailable
- *  config store or a refused switch read defers it. The `!token`
+ *  config store, a refused switch read, a refused queue scan, or a refused or unanswered hold read
+ *  defers it (the queue scan waits for an unreachable store). The `!token`
  *  skip has to stay: moveToDelayed cannot be called without a worker token, so there is no way
  *  to hold the job at all. */
 export async function enforceRuntimeHolderReserve(
@@ -359,20 +386,7 @@ export async function enforceRuntimeHolderReserve(
     // A store outage or a refused read is unreadable, so the job waits. Any other error
     // means an uninitialised config service: don't hold the job.
     if (!unreadableSwitch(err)) return;
-    try {
-      await deferJob(job, DEFER_MS, token);
-    } catch (deferErr) {
-      log.warn(
-        { err: deferErr, taskId: payload.taskId },
-        'agent reserve defer failed; allowing job',
-      );
-      return;
-    }
-    log.warn(
-      { err, taskId: payload.taskId, invocationId: payload.invocationId },
-      'agent reserve switches unreadable; deferring invocation',
-    );
-    throw new DelayedError();
+    return deferUnreadable(payload, job, token, err);
   }
   if (!enabled) return;
 
@@ -401,6 +415,7 @@ export async function enforceRuntimeHolderReserve(
         try {
           heldForMs = await readHoldAgeMs(payload.invocationId, Date.now());
         } catch (readErr) {
+          if (redisRefused(readErr)) return deferUnreadable(payload, job, token, readErr);
           log.warn(
             { err: readErr, taskId: payload.taskId },
             'agent reserve check failed; allowing job',
@@ -418,6 +433,9 @@ export async function enforceRuntimeHolderReserve(
       }
       return deferForReserve(db, payload, job, token, 'docker', maxHoldMs);
     }
+    // A Redis error reply on the queue scan or the hold read, or an unanswered hold read, is
+    // unreadable, as at the switches. (The queue scan waits for an unreachable store.)
+    if (redisRefused(err)) return deferUnreadable(payload, job, token, err);
     log.warn({ err, taskId: payload.taskId }, 'agent reserve check failed; allowing job');
     return;
   }
