@@ -23,7 +23,6 @@ import {
   ddevExec,
   ddevFailureMessage,
   ddevContainerLogEvidence,
-  DDEV_LOG_EVIDENCE_CHARS,
   ddevRegisteredProjectName,
   ddevSafeRename,
   ddevProjectServing,
@@ -611,8 +610,16 @@ describe('DDEV log evidence', () => {
     },
   );
 
+  it('keeps older fatals and README references outside the 3000-character browser log tail', async () => {
+    containerLogs({ WEB_LOG: 'PHP Fatal error: README.md\n' + 'x'.repeat(3100) + '\nweb online' });
+    const result = await ddevContainerLogEvidence(handle);
+    expect(result.complete).toBe(true);
+    expect(result.tail).not.toMatch(/PHP Fatal error|README/);
+    expect(result.tail).toHaveLength(3000);
+    expect(result.tail).toContain('web online');
+  });
+
   it('records each failure separately and preserves a fatal before the cut', async () => {
-    expect(DDEV_LOG_EVIDENCE_CHARS).toBe(8000);
     const captures = containerLogs({
       WEB_READ: '1',
       DB_READ: '1',

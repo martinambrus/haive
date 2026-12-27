@@ -1733,7 +1733,7 @@ export function ddevExec(
  *  at the END, after image-pull and container-creation noise. */
 const DDEV_OUTPUT_TAIL = 1500;
 
-/** Lines of each container's log to quote, and the ceiling on the whole captured block.
+/** Lines of each container's log to quote, and the ceiling shared by boot diagnostics and 08a.
  *  Sized so DDEV_OUTPUT_TAIL plus this, headings included, stays under 5000 characters: inside the
  *  6000 excerptDiagnosis keeps whole, so the cause reaches the fix agent uncut. */
 const CONTAINER_LOG_TAIL_LINES = 80;
@@ -1748,7 +1748,6 @@ const CONTAINER_LOG_HEADING = '--- DDEV web/db container logs ---';
 const LOG_BLOCK_SENTINEL = '@@HAIVE-DDEV-LOG@@';
 const LOG_FAILURE = '@@HAIVE-DDEV-LOG-FAILED@@';
 const NO_DB = '@@HAIVE-DDEV-NO-DB@@';
-export const DDEV_LOG_EVIDENCE_CHARS = 8000;
 
 function processContainerLogs(raw: string, marker: string, maxChars: number, complete: boolean) {
   const blocks = ('\n' + raw)
@@ -1831,7 +1830,7 @@ function renderContainerLogs(captured: { name: string; body: string }[], maxChar
  */
 export async function ddevContainerLogEvidence(
   handle: DdevRunnerHandle,
-  maxChars = DDEV_LOG_EVIDENCE_CHARS,
+  maxChars = CONTAINER_LOG_MAX_CHARS,
 ): Promise<{ tail: string; complete: boolean }> {
   // A log line imitating a separator must not reset an open credential block.
   const marker = LOG_BLOCK_SENTINEL + randomBytes(16).toString('hex') + ':';
@@ -1879,9 +1878,9 @@ exit "$failed"`;
   return processContainerLogs(stdout, marker, maxChars, complete);
 }
 
-/** Boot diagnostics are best effort and keep their smaller diagnosis budget. */
+/** Boot diagnostics are best effort. */
 export async function ddevContainerFailureLogs(handle: DdevRunnerHandle): Promise<string> {
-  return (await ddevContainerLogEvidence(handle, CONTAINER_LOG_MAX_CHARS)).tail;
+  return (await ddevContainerLogEvidence(handle)).tail;
 }
 
 /** Tail of `text` capped at `max` chars, started at a line boundary. A raw cut lands
