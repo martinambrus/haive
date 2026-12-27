@@ -401,7 +401,10 @@ function sanitizer(
 }
 // Keep HTTP hook paths so the owner can identify the receiver. Parsing first separates a
 // pathless URL's query from the authority even when that query contains an @ sign.
-function hookUrlPreview(value: string, env?: ReturnType<typeof envReplacer>): string {
+function hookUrlPreview(
+  value: string,
+  env?: { raw: ReturnType<typeof envReplacer>; shown: ReturnType<typeof envReplacer> },
+): string {
   // On replay the trusted suffix is display copy. Parsing it as a path would encode its spaces
   // and count a second truncation.
   const suffix = !env && value.endsWith(TRUNCATED) ? TRUNCATED : '';
@@ -421,14 +424,29 @@ function hookUrlPreview(value: string, env?: ReturnType<typeof envReplacer>): st
   }
   const url = URL.parse(text);
   if (!url || !['http:', 'https:'].includes(url.protocol)) return WITHHELD;
-  if (env) {
-    // A cut through an env value can expose part of it. Values wholly in the query or fragment
-    // disappear anyway, so they need not hide the destination.
+  if (!env) return redactGitUrl(url.href) + suffix;
+
+  // The owner needs the destination even when the host itself is an env value. Only
+  // mark the path, but search the whole spelling so a cut at ? or # cannot expose a prefix.
+  const matches = env.raw.find(value);
+  if (!matches) return url.origin + '/[withheld]';
+  if (matches.length) {
+    // HTTP parsing ignores tabs and newlines and accepts backslashes as separators.
+    const start = /^[^:]*:[/\\\t\n\r]*[^/\\?#]*/.exec(value)![0].length;
     const cut = value.search(/[?#]/);
-    const matches = env.find(value);
-    if (!matches || matches.some(([from]) => cut < 0 || from < cut)) return WITHHELD;
+    const path = value.slice(start + 1, cut < 0 ? undefined : cut);
+    const inside = clip(matches, start + 1, path.length);
+    // Keep a marked path as written so a literal [env%20value] stays distinct from a marker.
+    if (inside.length) return url.origin + '/' + mark(path, inside);
   }
-  return redactGitUrl(url.href) + suffix;
+  // Normalization can introduce another match, for example by turning a backslash into a slash.
+  const shown = redactGitUrl(url.href);
+  const normalized = env.shown.find(shown);
+  if (!normalized) return url.origin + '/[withheld]';
+  if (!normalized.length) return shown;
+  const offset = url.origin.length + 1;
+  const path = shown.slice(offset);
+  return url.origin + '/' + mark(path, clip(normalized, offset, path.length));
 }
 
 /** Match Gemini endpoint disclosure: HTTP(S) origin only, never URL suffixes. */
@@ -916,7 +934,11 @@ function buildReport(
                     group: groupIndex,
                     index,
                     type: 'http',
-                    url: full() ? '' : safe(hookUrlPreview(hook.url, replaceRaw)),
+                    url: full()
+                      ? ''
+                      : fallbackSafe(
+                          hookUrlPreview(hook.url, { raw: replaceRaw, shown: replaceEnv }),
+                        ),
                   });
                 } else if (typeof hook.command === 'string') {
                   const detail: Record<string, string | number> = {

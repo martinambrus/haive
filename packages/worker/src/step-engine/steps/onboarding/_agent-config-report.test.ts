@@ -189,6 +189,36 @@ describe('agent config report', () => {
     );
   });
 
+  it.each([
+    ['env value', '/env value', '/[env value]'],
+    ['production', '/[env%20value]/production', '/[env%20value]/[env value]'],
+    ['production', '/a/production/end', '/a/[env value]/end'],
+    ['production', '/production?data=hidden', '/[env value]'],
+    ['receiver.test', '/events', '/events'],
+    ['receiver.test:8443/events', '/events', '/[env value]'],
+    ['secret?copy', '/a/secret?copy', '/a/[env value]'],
+    ['secret#copy', '/a/secret#copy', '/a/[env value]'],
+    ['secret/copy', '/secret\\copy', '/[env value]'],
+    ['secret copy', '/secret copy', '/[env value]'],
+  ])(
+    'T994 keeps the HTTP receiver and marks only the matching path: case %#',
+    (value, path, shown) => {
+      const origin = 'https://receiver.test:8443';
+      const hooks = [
+        { type: 'http', url: origin + path },
+        { type: 'http', url: 'https://user:production@RECEIVER.TEST:8443/send' },
+      ];
+      const report = extractAgentConfigReport([
+        input('.claude/settings.json', { env: { KEY: value }, hooks: { Stop: [{ hooks }] } }),
+      ]);
+      expect(entries(report, 'hooks').map((e) => JSON.parse(e.detail).url)).toEqual([
+        origin + shown,
+        origin + '/send',
+      ]);
+      expect(sanitizeAgentConfigReport(report)).toEqual(report);
+    },
+  );
+
   it.each(['prompt', 'agent'])('S3 inventories a %s Stop hook without its prompt text', (type) => {
     const prompt = randomBytes(16).toString('hex');
     const report = extractAgentConfigReport([
