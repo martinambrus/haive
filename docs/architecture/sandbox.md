@@ -328,8 +328,9 @@ writes. A legacy, unlabeled or unknown-version copy has no baseline; a volume-lo
 the task's creation supplies its upgrade bridge. Without that evidence it still asks for login.
 A changed `authMode` or `isolateAuth` also selects a new scope. Before adopting that scope or the
 new login, admission copies the entire old volume to the scope-owned recovery volume described below
-and requires both `cp -a` and `diff -qr` to succeed. Only then
-may it remove the original and populate from the current source. Before preserving anything,
+and requires both `cp -a` and `diff -qr` to succeed. Only then may it remove the original and
+populate from the current source. The exception is a refused copy, which admission removes
+without an archive. Before preserving anything,
 admission requires that no already-admitted Grok invocation can still write this task copy,
 including one whose Docker container is not created yet. Invocation ids are passed by the
 ordinary, native and sequential exec paths. Pending preparation cohorts are excluded because
