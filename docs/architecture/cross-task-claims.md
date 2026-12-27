@@ -169,7 +169,8 @@ NOTHING`), so a later write never changes the outcome.
   worker does not try to prove that nothing was written: still holding the checkout lease and
   the merge claim, it runs one strict ownership hand-back over the two pinned commits and a
   project file resync, then clears the recovery pin. If either fails, the pin stays and the next
-  poll recovers. After a move the waiter
+  poll recovers. An unreadable status, an `index.lock` or open Git operation, or a changed branch
+  or commit also keeps the pin, without a hand-back. After a move the waiter
   stays parked until the worker releases its merge claim, restores file ownership, resyncs the
   project files and verifies every landing again. If the recorded base is unavailable, the
   waiter stays parked. After an interruption the worker waits for Git operations and

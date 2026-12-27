@@ -156,6 +156,7 @@ export async function syncClaimLanding(
         // Commit the recovery pins outside the move's transaction. Git can advance
         // HEAD even if that transaction loses its connection before returning.
         await recordMove(tip);
+        let settled = false;
         const result = await withProjectionMove(() =>
           fastForwardBase(ctx, base, {
             kind: 'landing',
@@ -184,11 +185,14 @@ export async function syncClaimLanding(
                 owner,
                 { ref, sha: local },
               );
-              if (!hold) await recordMove(null);
+              settled = !hold;
             },
           }),
         );
-        if (result.kind !== 'ff' && result.kind !== 'git') await recordMove(null);
+        // Clear a settled refusal's pin only after the merge-dir claim is released: a pin left
+        // behind costs one more idempotent hand-back, a claim left behind holds other tasks out.
+        if ((result.kind !== 'ff' && result.kind !== 'git') || (result.kind === 'git' && settled))
+          await recordMove(null);
         // A waiter's hold must not expose another task's identity or raw Git output.
         switch (result.kind) {
           case 'ff':
