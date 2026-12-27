@@ -18,3 +18,18 @@ function recoveryAlternatives(taskId: string, snapshot: string | null | undefine
     ? 'If tables exist, back up later changes and confirm Rebuild DDEV to replace them. Or confirm Discard rename restore to accept the current database, even if it is empty or incomplete.'
     : DDEV_RESTORE_OPTIONS;
 }
+
+export function omittedRestoreOptions(
+  taskId: string,
+  snapshot: string | null | undefined,
+  volume?: string,
+) {
+  const retained = volume ? `The pre-rename database is on Docker volume ${volume}. ` : '';
+  return (
+    retained +
+    'Enable the database before retrying recovery.' +
+    (isRenameBackup(taskId, snapshot ?? null)
+      ? ' Or confirm Discard rename restore to give up the pre-rename data.'
+      : '')
+  );
+}

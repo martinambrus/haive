@@ -362,12 +362,9 @@ export class RuntimeRunnerReaper {
     try {
       // Probe by ID under the fence. A probe by name would wait for this
       // very removal decision and could follow the name to a replacement.
-      const { ddevHoldsUnrestoredWork } = await import('./ddev-runner.js');
+      const { ddevHoldsUnrestoredWork, keepDdevDatabase } = await import('./ddev-runner.js');
       if (!(await ddevHoldsUnrestoredWork(c.id, c.taskId, this.db))) return false;
-      log.warn(
-        { id: c.id, taskId: c.taskId },
-        'kept a DDEV runner owed a restore that may hold work. Only Rebuild DDEV can discard it.',
-      );
+      log.warn({ id: c.id, taskId: c.taskId }, await keepDdevDatabase(c.taskId, this.db));
     } catch (err) {
       log.warn(
         { err, id: c.id, taskId: c.taskId },

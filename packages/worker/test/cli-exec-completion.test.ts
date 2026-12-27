@@ -1128,27 +1128,32 @@ describe('runner replacement before CLI execution', () => {
     },
   );
 
-  it('shows the omitted but running database refusal at CLI admission', async () => {
-    const { db, writes } = fakeDb({ owed: 'saved' });
-    const entered = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
-    stubs.restore.mockImplementationOnce(async () => {
-      entered.resolve();
-      await finish.promise;
-      return 'database-omitted-running';
-    });
-    const pickup = handleCliExecJob(db, base);
-    await entered.promise;
-    const run = vi.fn(async () => {});
-    const waiting = runners.whileTaskRunnersBusy(base.taskId, run);
-    finish.resolve();
-    await Promise.all([pickup, expect(waiting).rejects.toBeInstanceOf(runners.RunnerWaitError)]);
-    expect(run).not.toHaveBeenCalled();
-    expect(stubs.executeByKind).not.toHaveBeenCalled();
-    const reason = runWrites(writes).at(-1)!.set.errorMessage;
-    expect(reason).toMatch(/omits db.*still running.*Choose Restore/i);
-    expect(stubs.resumeStepIfLinked).toHaveBeenCalledWith(base, false, reason);
-  });
+  it.each(['saved', `haive-pre-rename-${base.taskId}-saved`])(
+    'shows the omitted but running database refusal at CLI admission for %s',
+    async (owed) => {
+      const { db, writes } = fakeDb({ owed });
+      const entered = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      stubs.restore.mockImplementationOnce(async () => {
+        entered.resolve();
+        await finish.promise;
+        return 'database-omitted-running';
+      });
+      const pickup = handleCliExecJob(db, base);
+      await entered.promise;
+      const run = vi.fn(async () => {});
+      const waiting = runners.whileTaskRunnersBusy(base.taskId, run);
+      finish.resolve();
+      await Promise.all([pickup, expect(waiting).rejects.toBeInstanceOf(runners.RunnerWaitError)]);
+      expect(run).not.toHaveBeenCalled();
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+      const reason = runWrites(writes).at(-1)!.set.errorMessage;
+      expect(reason).toMatch(/omits db.*still running/i);
+      expect(reason).not.toMatch(/Choose Restore/i);
+      expect(String(reason).includes('Discard rename restore')).toBe(owed !== 'saved');
+      expect(stubs.resumeStepIfLinked).toHaveBeenCalledWith(base, false, reason);
+    },
+  );
 
   it.each([
     ['rename backup', `haive-pre-rename-${base.taskId}-saved`],

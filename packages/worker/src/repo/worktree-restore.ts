@@ -1,7 +1,7 @@
 import { schema, type Database, type DbTx } from '@haive/database';
 import { pendingDatabaseRestore } from '@haive/shared/database-restore';
 import { readdirNoFollow } from '@haive/shared/fs-safe';
-import { restoreOptions } from '../sandbox/ddev-restore-guidance.js';
+import { omittedRestoreOptions, restoreOptions } from '../sandbox/ddev-restore-guidance.js';
 
 export class WorktreeRefusalWriteError extends Error {}
 
@@ -71,7 +71,9 @@ export async function assertWorktreeRestored(
     taskId,
     pending.eventId,
     snapshot,
-    restoreOptions(taskId, snapshot),
+    pending.detachedVolume
+      ? omittedRestoreOptions(taskId, snapshot, pending.detachedVolume)
+      : restoreOptions(taskId, snapshot),
   );
   // Staging records the refusal outside its rolled-back ownership transaction.
   if (!options.inTransaction) await refusal.record(db);

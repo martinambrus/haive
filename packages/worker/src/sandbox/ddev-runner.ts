@@ -107,7 +107,7 @@ import {
   settleDatabaseRestore,
 } from '../repo/database-restore.js';
 import { buildMountArgs, type DockerVolumeMount } from './docker-runner.js';
-import { restoreRetry } from './ddev-restore-guidance.js';
+import { omittedRestoreOptions, restoreRetry } from './ddev-restore-guidance.js';
 import { runnerSubpathVerdict } from './app-runner.js';
 import {
   RUNNER_MOUNTS_LABEL,
@@ -2619,7 +2619,8 @@ export function resolveDdevRestore(
         if (omitted)
           throw new DdevRestoreRefused(
             'database_omitted',
-            'The project omits its database. Enable it before restoring.',
+            'The project omits its database. ' +
+              omittedRestoreOptions(taskId, pending.snapshot, pending.detachedVolume),
           );
         if (tables === null)
           throw new DdevRestoreRefused(
@@ -3364,9 +3365,9 @@ async function reconcileDdevAccess(
     if (await ddevHoldsUnrestoredWork(handle, taskId)) {
       if (outdated)
         throw new Error(
-          `Cannot recreate the DDEV runner with updated mounts. ${KEEP_DDEV_DATABASE}`,
+          `Cannot recreate the DDEV runner with updated mounts. ${await keepDdevDatabase(taskId)}`,
         );
-      log.warn({ taskId }, KEEP_DDEV_DATABASE);
+      log.warn({ taskId }, await keepDdevDatabase(taskId));
       return handle;
     }
     scope.throwIfAborted();
@@ -3831,11 +3832,21 @@ async function restoreDatabaseSnapshot(
   );
 }
 
-const KEEP_DDEV_DATABASE =
-  'The DDEV database is still owed a restore and may hold later work, so its runner was kept. Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.';
+export async function keepDdevDatabase(taskId: string, db = getDb()) {
+  const pending = await pendingDatabaseRestore(db, taskId);
+  const rename = isRenameBackup(taskId, pending?.snapshot ?? null);
+  if (pending?.detachedVolume)
+    return omittedRestoreOptions(taskId, pending.snapshot, pending.detachedVolume);
+  return (
+    'The DDEV database is still owed a restore and may hold later work, so its runner was kept. Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.' +
+    (rename
+      ? ' Or confirm Discard rename restore to accept the current database, even if incomplete.'
+      : '')
+  );
+}
 
 async function assertDdevRemovalSafe(id: string, taskId: string): Promise<void> {
-  if (await ddevHoldsUnrestoredWork(id, taskId)) throw new Error(KEEP_DDEV_DATABASE);
+  if (await ddevHoldsUnrestoredWork(id, taskId)) throw new Error(await keepDdevDatabase(taskId));
 }
 
 /** A database still owed a restore may hold work done since, unless it provably has no tables.

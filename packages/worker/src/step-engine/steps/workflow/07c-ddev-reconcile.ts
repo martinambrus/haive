@@ -34,7 +34,7 @@ import {
   ddevFailureMessage,
 } from '../../../sandbox/ddev-runner.js';
 import { ensureDdevWithProgress, withDdevProgress } from './_app-runtime.js';
-import { restoreRetry } from '../../../sandbox/ddev-restore-guidance.js';
+import { omittedRestoreOptions, restoreRetry } from '../../../sandbox/ddev-restore-guidance.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 
 // Reconciles the per-task DDEV runtime with the post-implementation `.ddev/` inputs.
@@ -60,7 +60,7 @@ async function refuseUnrestoredRename(ctx: StepContext): Promise<false> {
   if (isRenameBackup(ctx.taskId, snapshot ?? null))
     throw new Error(
       RESTORE_PREFIX +
-        `Snapshot ${snapshot} is still owed. Choose Restore or Discard rename restore before continuing.`,
+        `Snapshot ${snapshot} is still owed. Retry with the database enabled or confirm Discard rename restore before continuing.`,
     );
   return false;
 }
@@ -495,14 +495,12 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // Retry can find the new name already registered even when ensure could
     // not restore its database. A restart would hide that failure.
     const owed = await owedDatabaseRestore(ctx.db, ctx.taskId);
-    if (
-      owed !== undefined &&
-      (isRenameBackup(ctx.taskId, owed) || !(await explicitlyOmitsDatabase(handle)))
-    )
+    const omitted = owed !== undefined && (await explicitlyOmitsDatabase(handle));
+    if (owed !== undefined && (isRenameBackup(ctx.taskId, owed) || !omitted))
       throw new Error(
         'A database restore is still owed. ' +
           `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'}. ` +
-          restoreRetry(ctx.taskId, owed),
+          (omitted ? omittedRestoreOptions(ctx.taskId, owed) : restoreRetry(ctx.taskId, owed)),
       );
 
     // --- DB migration path (MySQL/MariaDB version change) ---

@@ -157,8 +157,8 @@ import {
   syncRefreshedAuthToUserVolumes,
 } from '../../sandbox/task-auth-volume.js';
 import { prepareLoginVolumes } from '../../sandbox/login-destinations.js';
-import { restoreOptions } from '../../sandbox/ddev-restore-guidance.js';
-import { owedDatabaseRestore } from '../../repo/database-restore.js';
+import { omittedRestoreOptions, restoreOptions } from '../../sandbox/ddev-restore-guidance.js';
+import { owedDatabaseRestore, pendingDatabaseRestore } from '../../repo/database-restore.js';
 import {
   classifyRuntime,
   withDdevProgress,
@@ -615,10 +615,11 @@ async function runCliExecJob(
       after.row.task.status === 'cancelled' ||
       after.row.task.orchestrationEpoch > row.task.orchestrationEpoch
     ) {
-      const owed = await owedDatabaseRestore(db, payload.taskId);
+      const pending = await pendingDatabaseRestore(db, payload.taskId);
+      const owed = pending?.probeOnly ? null : pending?.snapshot;
       const failure = new RunnerWaitError(
         ready === 'database-omitted-running'
-          ? `${OMITTED_DB_RUNNING} ${restoreOptions(payload.taskId, owed)}`
+          ? `${OMITTED_DB_RUNNING} ${omittedRestoreOptions(payload.taskId, owed, pending?.detachedVolume)}`
           : ready === false
             ? restoreRefusal(payload.taskId, owed)
             : restoreRetry(payload.taskId, owed ?? null),
