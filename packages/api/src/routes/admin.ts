@@ -2194,6 +2194,25 @@ adminRoutes.put('/config/gemini-project-settings-protection', async (c) => {
   return c.json({ enabled });
 });
 
+const grokProjectSettingsProtectionSchema = z.object({ enabled: z.boolean() });
+
+adminRoutes.get('/config/grok-project-settings-protection', async (c) => {
+  const enabled = await configService.getBoolean(
+    CONFIG_KEYS.GROK_PROJECT_SETTINGS_PROTECTION,
+    true,
+  );
+  return c.json({ enabled });
+});
+
+adminRoutes.put('/config/grok-project-settings-protection', async (c) => {
+  const { enabled } = grokProjectSettingsProtectionSchema.parse(await c.req.json());
+  await saveConfig(c.get('userId'), 'grok-project-settings-protection', {
+    enabled: [CONFIG_KEYS.GROK_PROJECT_SETTINGS_PROTECTION, enabled, true],
+  });
+  log.info({ enabled }, 'Grok project settings protection updated');
+  return c.json({ enabled });
+});
+
 const modelIdentityStrictSchema = z.object({ enabled: z.boolean() });
 
 // Strict model identity. The 00-model-health canary always RECORDS which model actually

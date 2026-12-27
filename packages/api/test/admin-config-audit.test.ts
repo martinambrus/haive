@@ -393,6 +393,7 @@ const ROUTES: Route[] = [
   flag('model-identity-strict', false),
   flag('claude-project-settings-protection', true),
   flag('gemini-project-settings-protection', true),
+  flag('grok-project-settings-protection', true),
   flag('fair-scheduling', true),
   {
     name: 'max-agents-per-task',
@@ -509,7 +510,7 @@ describe('every PUT /admin/config route', () => {
       .map((route) => route.path.slice('/config/'.length))
       .sort();
     expect(registered).toEqual(ROUTES.map((route) => route.name).sort());
-    expect(ROUTES).toHaveLength(46);
+    expect(ROUTES).toHaveLength(47);
   });
 
   it('does not save the Ollama allowlist when its required audit row fails', async () => {
@@ -739,6 +740,25 @@ it.each(['GET', 'PUT'] as const)('Gemini settings %s refuses non-admins', async 
         await send(
           method,
           'gemini-project-settings-protection',
+          method === 'PUT' ? { enabled: false } : undefined,
+        )
+      ).status,
+    ).toBe(403);
+    expect(h.writes).toEqual([]);
+    expect(h.audits).toEqual([]);
+  } finally {
+    h.role = 'admin';
+  }
+});
+
+it.each(['GET', 'PUT'] as const)('Grok settings %s refuses non-admins', async (method) => {
+  h.role = 'user';
+  try {
+    expect(
+      (
+        await send(
+          method,
+          'grok-project-settings-protection',
           method === 'PUT' ? { enabled: false } : undefined,
         )
       ).status,
