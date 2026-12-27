@@ -14,7 +14,7 @@ const exec = promisify(execFile);
 const tmpDirs: string[] = [];
 let shim: FakeGit | null = null;
 const logger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
-const ARGV = ['rev-parse', '--abbrev-ref', 'HEAD'];
+const ARGV = ['symbolic-ref', '-q', 'HEAD'];
 
 async function git(cwd: string, args: string[]): Promise<void> {
   await exec('git', ['-c', 'gc.auto=0', ...args], {
@@ -95,6 +95,14 @@ describe('12-worktree-cleanup detect: the parent checkout branch', () => {
     await expect(worktreeCleanupStep.detect!(detectCtx(parent, wt))).rejects.toThrow(
       /could not read the parent checkout's branch/,
     );
+  });
+
+  it('records the parent branch when a tag has the same name', async () => {
+    const { parent, wt } = await setupWorktree();
+    await git(parent, ['tag', 'main']);
+    expect(await worktreeCleanupStep.detect!(detectCtx(parent, wt))).toMatchObject({
+      parentBranch: 'main',
+    });
   });
 
   it('reports the parent branch of a healthy checkout', async () => {

@@ -5,7 +5,7 @@ import type { FormField, FormSchema } from '@haive/shared';
 import { isBranchName } from '@haive/shared/git-args';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { detectOrigin, gitRun, OriginUrlError } from '../../../repo/git-push.js';
-import { gitGaveNoAnswer } from '../../../repo/git-exec.js';
+import { readCheckoutBranch } from '../../../repo/checkout-head.js';
 import { buildMergeFixPrompt } from '../../git-merge.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { fastForwardBase, fetchOrigin } from '../../base-sync.js';
@@ -104,18 +104,9 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
     // feature worktree off a stale base.
     if (!(await requireUsableGit(ctx.repoPath))) return empty;
 
-    const cur = await gitRun(ctx.repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
-    if (cur.code !== 0) {
-      // An unborn HEAD is an explicit absence (exit 1), not every failure of the branch read.
-      if (!gitGaveNoAnswer(cur)) {
-        const head = await gitRun(ctx.repoPath, ['rev-parse', '-q', '--verify', 'HEAD']);
-        if (head.code === 1) return empty;
-      }
-      throw new Error(
-        `could not read the checkout's current branch: ${(cur.stderr || cur.stdout).trim()}`,
-      );
-    }
-    const currentBranch = cur.stdout.trim();
+    const { branch: currentBranch, error } = await readCheckoutBranch(ctx.repoPath);
+    if (error) throw new Error(`could not read the checkout's current branch: ${error}`);
+    if (currentBranch === null) return empty;
     // Detached HEAD ('HEAD') has no branch to freshen — skip the sync, let 01 cope.
     const base = currentBranch && currentBranch !== 'HEAD' ? currentBranch : null;
 

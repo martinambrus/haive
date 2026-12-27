@@ -24,6 +24,7 @@ import { resolveTaskDirectAccess } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { buildCommitDiffArtifact } from '../workflow/_commit-diff.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
+import { readCheckoutBranch } from '../../../repo/checkout-head.js';
 import { detectOrigin, gitRun, pushBranch } from '../../../repo/git-push.js';
 import {
   unregisteredGitlinks,
@@ -214,10 +215,10 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     let commitPreview: GitPreview | null = null;
     let commitPreviewError: string | null = null;
     if (hasGit) {
-      const branchRes = await gitRun(workspacePath, ['rev-parse', '--abbrev-ref', 'HEAD']);
-      branch = branchRes.code === 0 ? branchRes.stdout.trim() : null;
-      if (branchRes.code !== 0) {
-        branchError = `could not read the checkout's current branch: ${(branchRes.stderr || branchRes.stdout).trim()}`;
+      const current = await readCheckoutBranch(workspacePath);
+      branch = current.branch;
+      if (!branch) {
+        branchError = `could not read the checkout's current branch: ${current.error ?? 'unborn HEAD'}`;
         ctx.logger.warn(
           { workspacePath, branchError },
           'run-app-ready: branch unreadable; push not offered',

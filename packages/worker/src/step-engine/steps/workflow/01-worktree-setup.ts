@@ -23,7 +23,8 @@ import {
   sandboxWorktreePath,
   worktreeDirName,
 } from '../../../repo/worktree-paths.js';
-import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
+import { readCheckoutBranch } from '../../../repo/checkout-head.js';
+import { gitRun } from '../../../repo/git-exec.js';
 import { isWorktreeRegistered } from '../../../repo/git-workspace.js';
 import { literal } from '../../markdown-literal.js';
 
@@ -238,15 +239,10 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
         proposalIsOwnBranch: false,
       };
     }
-    const branch = await gitRun(ctx.repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
-    const unborn =
-      branch.code !== 0 &&
-      !gitGaveNoAnswer(branch) &&
-      (await gitRun(ctx.repoPath, ['rev-parse', '-q', '--verify', 'HEAD'])).code === 1;
-    const currentBranchError =
-      branch.code !== 0 && !unborn
-        ? `could not read the checkout's current branch: ${(branch.stderr || branch.stdout).trim()}`
-        : null;
+    const { branch: currentBranch, error } = await readCheckoutBranch(ctx.repoPath);
+    const currentBranchError = error
+      ? `could not read the checkout's current branch: ${error}`
+      : null;
     const status = await gitRun(ctx.repoPath, ['--no-optional-locks', 'status', '--porcelain']);
     // Never PROPOSE a name that already exists here. `git worktree add <path> <branch>`
     // adopts an existing branch and its commits instead of forking the base 00a-sync-base
@@ -266,7 +262,7 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
         );
     return {
       hasGit: true,
-      currentBranch: branch.code === 0 ? branch.stdout.trim() : null,
+      currentBranch,
       isClean: status.code === 0 && status.stdout.trim().length === 0,
       proposedBranch,
       proposalBumpedFrom: isOwn || proposedBranch === baseProposal ? null : baseProposal,

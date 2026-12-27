@@ -2,6 +2,25 @@ import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { gitRun } from './git-exec.js';
 import { gitWorkspaceStatus } from './git-workspace.js';
 
+/** Short ref names can become heads/main when a tag is also named main.
+ * Preserve the steps' HEAD marker for a detached checkout and null for an unborn branch. */
+export async function readCheckoutBranch(
+  repoPath: string,
+): Promise<{ branch: string | null; error: string | null }> {
+  const head = await gitRun(repoPath, ['symbolic-ref', '-q', 'HEAD']);
+  if (head.code === 1) return { branch: 'HEAD', error: null };
+  const ref = head.stdout.trim();
+  if (head.code !== 0)
+    return { branch: null, error: `git symbolic-ref failed (exit ${head.code})` };
+  if (!ref.startsWith('refs/heads/'))
+    return { branch: null, error: 'HEAD does not name a local branch' };
+  // A symbolic ref exists even before the first commit.
+  const tip = await gitRun(repoPath, ['rev-parse', '-q', '--verify', 'HEAD']);
+  if (tip.code === 1) return { branch: null, error: null };
+  if (tip.code !== 0) return { branch: null, error: `git rev-parse failed (exit ${tip.code})` };
+  return { branch: ref.slice('refs/heads/'.length), error: null };
+}
+
 export interface NamedCheckout {
   ref: string;
   sha: string;

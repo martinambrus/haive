@@ -25,7 +25,8 @@ import { gitPreview } from '../../../repo/git-preview.js';
 import { runAppReadyStep } from './99-run-app-ready.js';
 import { applyWarningPatch } from '../../../../test/support/step-warning-patch.js';
 
-const BRANCH_READ = ['rev-parse', '--abbrev-ref', 'HEAD'];
+// Only fail the first read because commit preview reads the same ref independently.
+const BRANCH_READ = ['symbolic-ref', '-q', 'HEAD'];
 
 const warn = vi.fn();
 const ctx = {
@@ -81,7 +82,7 @@ describe('run-app ready gate when the branch read gives no answer', () => {
 
   it('records why and offers no push when the branch read is killed', async () => {
     await makeRepo(true);
-    shim = await killGit(BRANCH_READ);
+    shim = await killGit(BRANCH_READ, { times: 1 });
 
     const detected = await detect();
     const form = runAppReadyStep.form!(ctx, detected)!;
@@ -94,6 +95,12 @@ describe('run-app ready gate when the branch read gives no answer', () => {
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatchObject({ variant: 'warning' });
     expect((notes[0] as { body: string }).body).toContain(detected.branchError!);
+  });
+
+  it('offers the correct branch when a tag has the same name', async () => {
+    const dir = await makeRepo(true);
+    git(dir, ['tag', 'main']);
+    expect((await detect()).branch).toBe('main');
   });
 
   it('offers the push for a healthy branch read (negative control)', async () => {
@@ -110,7 +117,7 @@ describe('run-app ready gate when the branch read gives no answer', () => {
 
   it('records why and offers no push when the branch read exits non-zero', async () => {
     await makeRepo(true);
-    shim = await failGit(BRANCH_READ, { exit: 128 });
+    shim = await failGit(BRANCH_READ, { exit: 128, until: 1 });
 
     const detected = await detect();
     const form = runAppReadyStep.form!(ctx, detected)!;
@@ -126,7 +133,7 @@ describe('run-app ready gate when the branch read gives no answer', () => {
 
   it('shows no note and no push for a killed read with no origin remote (negative control)', async () => {
     await makeRepo(false);
-    shim = await killGit(BRANCH_READ);
+    shim = await killGit(BRANCH_READ, { times: 1 });
 
     const detected = await detect();
     const form = runAppReadyStep.form!(ctx, detected)!;
@@ -138,7 +145,7 @@ describe('run-app ready gate when the branch read gives no answer', () => {
 
   it('shows no note and no push for a non-zero branch read with no origin remote (negative control)', async () => {
     await makeRepo(false);
-    shim = await failGit(BRANCH_READ, { exit: 128 });
+    shim = await failGit(BRANCH_READ, { exit: 128, until: 1 });
 
     const detected = await detect();
     const form = runAppReadyStep.form!(ctx, detected)!;

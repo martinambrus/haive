@@ -72,10 +72,19 @@ afterEach(async () => {
 describe('00a-sync-base detect: the current branch read', () => {
   it('rejects when the branch read ends with no exit status', async () => {
     const dir = await makeRepo(true);
-    shim = await killGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+    shim = await killGit(['symbolic-ref', '-q', 'HEAD']);
     await expect(syncBaseStep.detect!(mkCtx(dir))).rejects.toThrow(
       /could not read the checkout's current branch/,
     );
+  });
+
+  it('records the base branch when a tag has the same name', async () => {
+    const dir = await makeRepo(false);
+    await git(dir, ['tag', 'main']);
+    expect(await syncBaseStep.detect!(mkCtx(dir))).toMatchObject({
+      baseBranch: 'main',
+      parentBranch: 'main',
+    });
   });
 
   it('still resolves on an unborn HEAD', async () => {
@@ -89,6 +98,6 @@ describe('00a-sync-base detect: the current branch read', () => {
 // An ordinary git error is no answer either.
 it('rejects exit 128 from the current branch read', async () => {
   const dir = await makeRepo(true);
-  shim = await failGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+  shim = await failGit(['symbolic-ref', '-q', 'HEAD']);
   await expect(syncBaseStep.detect!(mkCtx(dir))).rejects.toThrow(/current branch/);
 });
