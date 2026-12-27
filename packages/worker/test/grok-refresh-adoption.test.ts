@@ -25,7 +25,10 @@ import { CliLoginRequiredError } from '../src/queues/cli-exec/_shared.js';
 import { classifyDagIssueFailure } from '../src/step-engine/dag-failure-class.js';
 import { isFreeRedispatch } from '../src/queues/cli-exec/failure-class.js';
 import { refreshExpiringCliCredentials } from '../src/usage-window/credential-refresh.js';
-import { VOLUME_FILE_NON_REGULAR_EXIT } from '../src/usage-window/token-source.js';
+import {
+  readAuthVolumeFile,
+  VOLUME_FILE_NON_REGULAR_EXIT,
+} from '../src/usage-window/token-source.js';
 import type { DockerRunner, DockerRunOpts } from '../src/sandbox/docker-runner.js';
 
 const logs = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }));
@@ -301,6 +304,46 @@ function fixture() {
     },
   };
 }
+
+it.each(['oversized', 'directory'])(
+  'T994.53 usage polling ignores a refused credential (%s) and accepts the exact limit',
+  async (kind) => {
+    const f = fixture();
+    const file = join(f.dirs.get(f.userVol)!, 'auth.json');
+    const read = () => readAuthVolumeFile(f.ctx, 0, 'auth.json', f.runner);
+    const run = vi.spyOn(f.runner, 'run');
+    writeFileSync(file, f.initial.padEnd(512));
+    expect((await read()) === f.initial).toBe(true);
+    rmSync(file);
+    if (kind === 'directory') mkdirSync(file);
+    else writeFileSync(file, f.initial.padEnd(513));
+    expect((await read()) === null).toBe(true);
+    expect(run.mock.calls.at(-1)![0].cmd[2]).toContain('head -c 513');
+  },
+);
+
+it.each(['auth.json', '.haive-grok-refresh'])(
+  'T994.53 skips Grok refresh for oversized or non-regular %s and retries after repair',
+  async (name) => {
+    const f = fixture();
+    const file = join(f.dirs.get(f.userVol)!, name);
+    const run = vi.spyOn(f.runner, 'run');
+    writeFileSync(file, f.initial.padEnd(513));
+    await refreshExpiringCliCredentials(f.db, f.runner);
+    expect(f.fetchMock.mock.calls.length).toBe(0);
+    expect(run.mock.calls.at(-1)![0].cmd[2]).toContain('head -c 513 "/vol/' + name + '"');
+    rmSync(file);
+    mkdirSync(file);
+    await refreshExpiringCliCredentials(f.db, f.runner);
+    expect(f.fetchMock.mock.calls.length).toBe(0);
+    expect((await run.mock.results.at(-1)!.value).exitCode).toBe(VOLUME_FILE_NON_REGULAR_EXIT);
+    expect(run.mock.calls.every(([opts]) => opts.mounts?.[0]?.readOnly)).toBe(true);
+    rmSync(file, { recursive: true });
+    if (name === 'auth.json') writeFileSync(file, f.initial);
+    await refreshExpiringCliCredentials(f.db, f.runner);
+    expect(f.fetchMock).toHaveBeenCalledOnce();
+  },
+);
 
 it('adoption during rotation waits, then gets the fresh credential; another scope can proceed', async () => {
   vi.useFakeTimers();

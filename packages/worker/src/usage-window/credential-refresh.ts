@@ -1,3 +1,4 @@
+import { safeErrorDetails } from '@haive/shared/logger';
 import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import {
@@ -201,7 +202,10 @@ export async function refreshExpiringCliCredentials(
       }
       await refreshGrokVolume(db, vol, sharing, runner, release.assertHeld);
     } catch (err) {
-      log.warn({ err, vol }, 'grok credential refresh failed; leaving the stored login as-is');
+      log.warn(
+        { err: safeErrorDetails(err), vol },
+        'grok credential refresh failed; leaving the stored login as-is',
+      );
     } finally {
       await release?.();
     }
