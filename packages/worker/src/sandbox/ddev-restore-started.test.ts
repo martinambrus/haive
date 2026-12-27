@@ -390,6 +390,31 @@ function runner(omitted = false, foreign = false) {
     return base(bin, args);
   });
 }
+it.each([124, 137])(
+  'bounds both Discard counts and ignores partial zero on exit %i',
+  async (exitCode) => {
+    runner();
+    h.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill: vi.fn(),
+      });
+      setImmediate(() => {
+        child.stdout.emit('data', Buffer.from('0\n'));
+        child.emit('close', exitCode);
+      });
+      return child;
+    });
+    await choose('discard_rename');
+    expect(h.last).toMatchObject({ outcome: 'discard_rename', observed: { tables: null } });
+    expect(h.spawn.mock.calls.map(([, args]) => args.at(-1))).toEqual([
+      expect.stringContaining('timeout --kill-after=5s 50s ddev psql'),
+      expect.stringContaining('timeout --kill-after=5s 50s ddev mysql'),
+    ]);
+  },
+);
+
 it.each(['4', '0', null])(
   'discard records the observed table count %s once without importing or deleting',
   async (count) => {

@@ -2143,7 +2143,10 @@ export function buildDdevTableCountCommand(
   projectDir: string,
   dbType: string | null,
   scope: TableCountScope = 'all',
+  timeoutMs = 120_000,
 ): string {
+  // A killed docker exec client leaves its process attached, blocking Discard and Rebuild.
+  const deadline = `timeout --kill-after=5s ${Math.max(1, Math.floor(timeoutMs / 1000) - 10)}s`;
   const sql = 'select count(*) from information_schema.tables where table_schema ';
   // EVERY non-system schema on postgres, not just `public`. A project whose tables
   // live in a custom schema is a LIVE database, and counting only `public` reports
@@ -2153,12 +2156,12 @@ export function buildDdevTableCountCommand(
   // path. A MySQL schema is a database, but a project can populate another
   // one on this server with `ddev import-db --database=<name>`.
   if (dbType === 'postgres')
-    return `cd ${projectDir} && ddev psql -tAc "${sql}not in ('pg_catalog', 'information_schema')"`;
+    return `cd ${projectDir} && ${deadline} ddev psql -tAc "${sql}not in ('pg_catalog', 'information_schema')"`;
   const predicate =
     scope === 'primary'
       ? '= database()'
       : "not in ('information_schema', 'mysql', 'performance_schema', 'sys')";
-  return `cd ${projectDir} && ddev mysql -N -B -e "${sql}${predicate}"`;
+  return `cd ${projectDir} && ${deadline} ddev mysql -N -B -e "${sql}${predicate}"`;
 }
 
 // Never sample a server midway through an orphaned migration. Like the migration,
@@ -2192,11 +2195,12 @@ export async function ddevCountTables(
   dbType: string | null,
   opts: { timeoutMs?: number; signal?: AbortSignal; scope?: TableCountScope } = {},
 ): Promise<number | null> {
+  const timeoutMs = opts.timeoutMs ?? 120_000;
   const res = await runnerShellStreaming(
     handle,
-    buildDdevTableCountCommand(handle.projectDir, dbType, opts.scope),
+    buildDdevTableCountCommand(handle.projectDir, dbType, opts.scope, timeoutMs),
     undefined,
-    opts.timeoutMs ?? 120_000,
+    timeoutMs,
     undefined,
     opts.signal,
   );
