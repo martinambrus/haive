@@ -305,6 +305,14 @@ function fixture() {
   };
 }
 
+function expectCredentialRefusal(reason: string) {
+  expect(logs.warn).toHaveBeenCalledExactlyOnceWith(
+    { reason, relPath: 'auth.json' },
+    'credential read refused',
+  );
+  logs.warn.mockClear();
+}
+
 it.each(['oversized', 'directory'])(
   'T994.53 usage polling ignores a refused credential (%s) and accepts the exact limit',
   async (kind) => {
@@ -318,6 +326,9 @@ it.each(['oversized', 'directory'])(
     if (kind === 'directory') mkdirSync(file);
     else writeFileSync(file, f.initial.padEnd(513));
     expect((await read()) === null).toBe(true);
+    expectCredentialRefusal(
+      kind === 'directory' ? 'usage_credential_non_regular' : 'usage_credential_size_limit',
+    );
     expect(run.mock.calls.at(-1)![0].cmd[2]).toContain('head -c 513');
   },
 );
@@ -332,11 +343,13 @@ it.each(['auth.json', '.haive-grok-refresh'])(
     await refreshExpiringCliCredentials(f.db, f.runner);
     expect(f.fetchMock.mock.calls.length).toBe(0);
     expect(run.mock.calls.at(-1)![0].cmd[2]).toContain('head -c 513 "/vol/' + name + '"');
+    if (name === 'auth.json') expectCredentialRefusal('usage_credential_size_limit');
     rmSync(file);
     mkdirSync(file);
     await refreshExpiringCliCredentials(f.db, f.runner);
     expect(f.fetchMock.mock.calls.length).toBe(0);
     expect((await run.mock.results.at(-1)!.value).exitCode).toBe(VOLUME_FILE_NON_REGULAR_EXIT);
+    if (name === 'auth.json') expectCredentialRefusal('usage_credential_non_regular');
     expect(run.mock.calls.every(([opts]) => opts.mounts?.[0]?.readOnly)).toBe(true);
     rmSync(file, { recursive: true });
     if (name === 'auth.json') writeFileSync(file, f.initial);
