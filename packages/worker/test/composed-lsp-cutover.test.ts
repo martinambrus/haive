@@ -1,3 +1,8 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { DRUPAL_LSP_FILES } from '../src/step-engine/steps/onboarding/07-generate-files.js';
 import { finishedStepResult } from '../src/step-engine/step-runner.js';
 import { installPluginsStep } from '../src/step-engine/steps/workflow/01b-install-plugins.js';
 import { createVerifyEnvironmentStep } from '../src/step-engine/steps/env-replicate/04-verify-environment.js';
@@ -61,14 +66,14 @@ import { createVerifyComposedLspStep } from '../src/step-engine/steps/workflow/0
 import { resolveSandboxImageTag } from '../src/queues/cli-exec/images.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 
-const phpFiles = vi.hoisted(() => ({ read: vi.fn() }));
+const phpFiles = vi.hoisted(() => ({ read: vi.fn(), tree: vi.fn() }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
   readFileNoFollow: phpFiles.read,
 }));
 vi.mock('../src/repo/worktree-git-boundary.js', async (original) => ({
   ...(await original<typeof import('../src/repo/worktree-git-boundary.js')>()),
-  resolveInvocationWorkerTree: async () => '/repo',
+  resolveInvocationWorkerTree: phpFiles.tree,
 }));
 vi.mock('../src/sandbox/sandbox-core-image.js', async (original) => ({
   ...(await original<object>()),
@@ -275,6 +280,7 @@ function fixture() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  phpFiles.tree.mockResolvedValue('/repo');
   phpFiles.read.mockImplementation(async () => ({ data: Buffer.from('{}'), truncated: false }));
 });
 
@@ -723,7 +729,19 @@ describe('bounded protocol reports', () => {
 });
 
 describe('local PHP plugin files are part of current identity', () => {
-  it('requires all plugin files and refuses missing, changed or truncated configuration', async () => {
+  it('requires the exact template even with matching saved file hashes', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'php-evidence-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    phpFiles.tree.mockResolvedValue(root);
+    const fs =
+      await vi.importActual<typeof import('@haive/shared/fs-safe')>('@haive/shared/fs-safe');
+    phpFiles.read.mockImplementation(fs.readFileNoFollow);
+    for (const { rel, content } of DRUPAL_LSP_FILES) {
+      await mkdir(dirname(join(root, rel)), { recursive: true });
+      await writeFile(join(root, rel), content + '\n');
+    }
     const f = fixture();
     const repo = '66666666-6666-4666-8666-666666666666';
     f.f.insert(schema.repositories, { id: repo, storagePath: '/repo' });
@@ -735,6 +753,15 @@ describe('local PHP plugin files are part of current identity', () => {
       detectOutput: { providerName: 'claude-code', lspLanguages: ['php'] },
     });
     const filesHash = await currentPhpPluginFilesHash(f.db, ids.task);
+    expect(filesHash).toBe(
+      evidenceHash(
+        DRUPAL_LSP_FILES.map(({ content }) =>
+          createHash('sha256')
+            .update(content + '\n')
+            .digest('hex'),
+        ),
+      ),
+    );
     const provider = f.f.rows(schema.cliProviders)[0]!;
     await f.write(schema.taskSteps, ids.plugin, {
       output: {
@@ -745,8 +772,14 @@ describe('local PHP plugin files are part of current identity', () => {
       },
     });
     expect((await f.identity())?.plugin.ready).toBe(true);
+    const extra = join(root, dirname(DRUPAL_LSP_FILES[0]!.rel), 'extra');
+    await writeFile(extra, '');
+    expect((await f.identity())?.plugin.ready).toBe(false);
+    await rm(extra);
     phpFiles.read.mockResolvedValueOnce(null);
     expect((await f.identity())?.plugin.ready).toBe(false);
+    phpFiles.read.mockResolvedValueOnce({ data: Buffer.from('changed'), truncated: false });
+    expect(await currentPhpPluginFilesHash(f.db, ids.task)).toBeNull();
     phpFiles.read.mockResolvedValueOnce({ data: Buffer.from('changed'), truncated: false });
     expect((await f.identity())?.plugin.ready).toBe(false);
     phpFiles.read.mockResolvedValueOnce({ data: Buffer.from('{}'), truncated: true });

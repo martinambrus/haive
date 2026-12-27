@@ -1,7 +1,6 @@
 import { posix } from 'node:path';
-import { lstatNoFollow, readdirNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
+import { inspectPhpPluginTree, PHP_PLUGIN_BASE } from '../../../lsp/php-plugin-tree.js';
 import { WORKER_REPO_STORAGE_ROOT } from '../../../repo/worktree-git-boundary.js';
-import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { dropMasksUnderAgentDirs } from '../../../queues/cli-exec/agent-definition-mask.js';
 import { protectGrokProjectSettings } from '../../../queues/cli-exec/grok-project-settings.js';
 import { protectClaudeProjectSettings } from '../../../queues/cli-exec/claude-project-settings.js';
@@ -9,14 +8,17 @@ import { currentPhpPluginFilesHash, lspProviderIdentity } from '../../../lsp/com
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import type { FormSchema } from '@haive/shared';
+import { getCliProviderMetadata, type FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { appendStepWarning } from '../../step-ownership.js';
-import { hasWorkspaceEntry } from '../../workspace-probe.js';
-import { DRUPAL_LSP_FILES, wantsLocalPhpLsp } from '../onboarding/07-generate-files.js';
+import { wantsLocalPhpLsp } from '../onboarding/07-generate-files.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
 import { cliAdapterRegistry } from '../../../cli-adapters/registry.js';
-import type { LspLanguage, PluginInstallCommand } from '../../../cli-adapters/types.js';
+import type {
+  CliProviderRecord,
+  LspLanguage,
+  PluginInstallCommand,
+} from '../../../cli-adapters/types.js';
 import { loadConfiguredLspLanguages } from '../../../lsp/configured-lsp.js';
 import {
   runInSandbox,
@@ -35,27 +37,30 @@ import { haiveDataBoundary } from '../../../queues/cli-exec/haive-data-boundary.
 import { worktreesBoundary } from '../../../queues/cli-exec/worktrees-boundary.js';
 import { providerPlainEnv } from '../../../secrets/provider-secrets.js';
 
-const GROK_PHP_BASE = '.claude/plugins/drupal-php-lsp';
-const GROK_PHP_WARNING =
-  `The PHP LSP plugin in ${GROK_PHP_BASE} differs from Haive's template. ` +
-  "Restore Haive's files through an onboarding upgrade or from the template, then commit them. " +
-  'Until then, Grok runs without PHP LSP.';
+function phpPluginWarning(provider: Pick<CliProviderRecord, 'name' | 'label'>): string {
+  const cliName = provider.label || getCliProviderMetadata(provider.name).displayName;
+  return (
+    `The PHP LSP plugin in ${PHP_PLUGIN_BASE} differs from Haive's template. ` +
+    "Restore Haive's files through an onboarding upgrade or from the template, then commit them. " +
+    `Until then, ${cliName} runs without PHP LSP.`
+  );
+}
 
 /** Per-CLI project-scope plugin directory for drupal-php-lsp. Must match the
  *  DRUPAL_LSP_TARGET_BASES in onboarding step 07. */
 const DRUPAL_LSP_BASE_BY_PROVIDER: Record<string, string> = {
-  'claude-code': '.claude/plugins/drupal-php-lsp',
-  zai: '.claude/plugins/drupal-php-lsp',
-  ollama: '.claude/plugins/drupal-php-lsp',
-  muse: '.claude/plugins/drupal-php-lsp',
+  'claude-code': PHP_PLUGIN_BASE,
+  zai: PHP_PLUGIN_BASE,
+  ollama: PHP_PLUGIN_BASE,
+  muse: PHP_PLUGIN_BASE,
   // grok deliberately reuses the .claude path rather than getting a .grok copy:
   // `grok plugin marketplace add <folder>` takes ANY local folder, and grok reads
   // the Claude plugin format natively (verified against grok 1.0.3). A second
   // target base would mean step 07 writing a duplicate plugin tree into every
   // repo, new onboarding_artifacts rows, and a template-manifest entry — all to
   // produce byte-identical files.
-  grok: GROK_PHP_BASE,
-  openrouter: '.claude/plugins/drupal-php-lsp',
+  grok: PHP_PLUGIN_BASE,
+  openrouter: PHP_PLUGIN_BASE,
 };
 
 interface InstallPluginsDetect {
@@ -71,58 +76,10 @@ interface InstallPluginsDetect {
   skipReason: string | null;
 }
 
-type PluginTree = 'match' | 'missing' | 'different';
-
-async function grokPhpTree(workspace: string): Promise<PluginTree> {
-  const { anchor, prefix } = workspaceAnchor(workspace);
-  const base = prefix + GROK_PHP_BASE;
-  const root = await lstatNoFollow(anchor, base, { strict: true }).catch(() => undefined);
-  if (root === null) return 'missing';
-  if (root?.kind !== 'directory') return 'different';
-
-  // Walk only directories named by the template. Each listing is capped at its exact
-  // child count, so even an extra empty directory makes the comparison fail.
-  const children = new Map<string, Set<string>>();
-  for (const { rel, content } of DRUPAL_LSP_FILES) {
-    if (!rel.startsWith(GROK_PHP_BASE + '/')) continue;
-    const file = prefix + rel;
-    for (let child = file; child !== base; child = posix.dirname(child)) {
-      const parent = posix.dirname(child);
-      const names = children.get(parent) ?? new Set<string>();
-      names.add(posix.basename(child));
-      children.set(parent, names);
-    }
-    const entry = await lstatNoFollow(anchor, file);
-    if (entry?.kind !== 'file' || entry.stats.nlink !== 1) return 'different';
-    // Onboarding and template upgrades both terminate the JSON with a newline.
-    const expected = Buffer.from(content + '\n');
-    const read = await readFileNoFollow(anchor, file, { maxBytes: expected.length });
-    if (!read || read.truncated || !read.data.equals(expected)) return 'different';
-  }
-  for (const [dir, names] of children) {
-    const entries = await readdirNoFollow(anchor, dir, {
-      maxEntries: names.size,
-      strictNames: true,
-    });
-    if (entries?.length !== names.size || entries.some((entry) => !names.has(entry.name)))
-      return 'different';
-  }
-  return children.size ? 'match' : 'different';
-}
-
-async function drupalLspTreeInWorktree(
-  ctx: StepContext,
-  base: string,
-  grok: boolean,
-): Promise<PluginTree> {
+async function drupalLspTreeInWorktree(ctx: StepContext) {
   const workspace = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
   if (workspace === null) return 'missing';
-  if (grok) return grokPhpTree(workspace.workspace);
-  const files = DRUPAL_LSP_FILES.filter((file) => file.rel.startsWith(`${base}/`));
-  const present = await Promise.all(
-    files.map((file) => hasWorkspaceEntry(workspace.workspace, file.rel)),
-  );
-  return files.length > 0 && present.every(Boolean) ? 'match' : 'missing';
+  return (await inspectPhpPluginTree(workspace.workspace)).kind;
 }
 
 interface InstallPluginsApply {
@@ -135,17 +92,18 @@ interface InstallPluginsApply {
   executed: { description: string; exitCode: number; stdoutTail: string; stderrTail: string }[];
 }
 
-async function withoutGrokPhp(
+async function withoutPhpPlugin(
   ctx: StepContext,
+  warning: string,
   executed: InstallPluginsApply['executed'],
 ): Promise<InstallPluginsApply> {
-  await appendStepWarning(ctx.db, ctx.taskStepId, GROK_PHP_WARNING);
+  await appendStepWarning(ctx.db, ctx.taskStepId, warning);
   return {
     skipped: executed.length === 0,
-    skipReason: executed.length === 0 ? GROK_PHP_WARNING : null,
+    skipReason: executed.length === 0 ? warning : null,
     // Both readiness checks use missingDrupalLsp for an omitted PHP bridge.
-    missingDrupalLsp: GROK_PHP_BASE,
-    drupalLspWarning: GROK_PHP_WARNING,
+    missingDrupalLsp: PHP_PLUGIN_BASE,
+    drupalLspWarning: warning,
     executed,
   };
 }
@@ -243,10 +201,8 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
       : null;
     // Only onboarding step 07 writes this tree and the sandbox mounts just the task worktree:
     // a missing or partial tree makes the plugin commands fail and takes the whole task down.
-    const tree =
-      drupalRelBase === null
-        ? null
-        : await drupalLspTreeInWorktree(ctx, drupalRelBase, provider.name === 'grok');
+    const tree = drupalRelBase === null ? null : await drupalLspTreeInWorktree(ctx);
+    const warning = tree === 'different' ? phpPluginWarning(provider) : undefined;
     const drupalLspPath = tree === 'match' ? `${sandboxWorkdir}/${drupalRelBase}` : null;
     const missingDrupalLsp =
       drupalRelBase !== null && drupalLspPath === null ? drupalRelBase : null;
@@ -260,11 +216,10 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
     const commands = adapter.buildPluginInstallCommands(provider, pluginOpts);
 
     const skipReason =
-      tree === 'different'
-        ? GROK_PHP_WARNING
-        : missingDrupalLsp
-          ? `${missingDrupalLsp} is missing or incomplete in this task's worktree, so the PHP LSP plugin is not installed`
-          : 'No plugins to install';
+      warning ??
+      (missingDrupalLsp
+        ? `${missingDrupalLsp} is missing or incomplete in this task's worktree, so the PHP LSP plugin is not installed`
+        : 'No plugins to install');
     const skip = commands.length === 0;
     return {
       ...(composedLspProviderHash ? { composedLspProviderHash } : {}),
@@ -273,7 +228,7 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
       lspLanguages,
       drupalLspPath,
       missingDrupalLsp,
-      ...(tree === 'different' ? { drupalLspWarning: GROK_PHP_WARNING } : {}),
+      ...(warning ? { drupalLspWarning: warning } : {}),
       commands,
       skip,
       skipReason: skip ? skipReason : null,
@@ -309,7 +264,7 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
   async apply(ctx, args): Promise<InstallPluginsApply> {
     const detected = args.detected;
     if (detected.skip) {
-      if (detected.drupalLspWarning) return withoutGrokPhp(ctx, []);
+      if (detected.drupalLspWarning) return withoutPhpPlugin(ctx, detected.drupalLspWarning, []);
       return { skipped: true, skipReason: detected.skipReason, executed: [] };
     }
     if (!ctx.cliProviderId) {
@@ -375,8 +330,8 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
     // separately so each local command checks the tree mounted for this invocation.
     let commands = detected.commands;
     let local: PluginInstallCommand[] = [];
-    if (grok && detected.drupalLspPath) {
-      const adapter = cliAdapterRegistry.get('grok');
+    if (detected.drupalLspPath) {
+      const adapter = cliAdapterRegistry.get(provider.name);
       const remote = adapter.buildPluginInstallCommands!(provider, {
         repoRoot: sandboxWorkdir,
         lspLanguages: detected.lspLanguages,
@@ -384,7 +339,7 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
       local = adapter.buildPluginInstallCommands!(provider, {
         repoRoot: sandboxWorkdir,
         lspLanguages: [],
-        drupalLspPath: sandboxWorkdir + '/' + GROK_PHP_BASE,
+        drupalLspPath: sandboxWorkdir + '/' + PHP_PLUGIN_BASE,
       });
       commands = [...remote, ...local];
     }
@@ -439,9 +394,10 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
         const workspace = repoMount?.subpath
           ? posix.join(WORKER_REPO_STORAGE_ROOT, repoMount.subpath)
           : ctx.repoPath;
-        if (!repoMount || (await grokPhpTree(workspace)) !== 'match') {
-          await ctx.emitProgress(GROK_PHP_WARNING);
-          return withoutGrokPhp(ctx, executed);
+        if (!repoMount || (await inspectPhpPluginTree(workspace)).kind !== 'match') {
+          const warning = phpPluginWarning(provider);
+          await ctx.emitProgress(warning);
+          return withoutPhpPlugin(ctx, warning, executed);
         }
       }
       ctx.logger.info(
@@ -469,7 +425,8 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
       }
     }
 
-    if (detected.drupalLspWarning) return withoutGrokPhp(ctx, executed);
+    if (detected.drupalLspWarning)
+      return withoutPhpPlugin(ctx, detected.drupalLspWarning, executed);
     if (composed) {
       const currentProvider = await ctx.db.query.cliProviders.findFirst({
         where: eq(schema.cliProviders.id, provider.id),

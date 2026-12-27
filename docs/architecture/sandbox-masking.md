@@ -314,7 +314,7 @@ limits as Gemini apply. Interactive terminals and the IDE keep their own mounts.
 the masks for new task launches after the config cache refreshes. Benchmark-managed
 repository launches always apply the masks.
 
-Step 01b installs the repository's local PHP LSP plugin for Grok only when the entire
+Step 01b installs the repository's local PHP LSP plugin for any CLI only when the entire
 directory matches Haive's template. If it differs, the step warns and continues with
 the selected remote plugins.
 
