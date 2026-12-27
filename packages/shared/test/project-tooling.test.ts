@@ -408,6 +408,10 @@ it('redacts permission entries independently without hiding later allow, ask or 
 });
 
 describe('mixed v1 grants', () => {
+  it('limits Claude inputs to the logical cwd settings file', () => {
+    expect(toolingInputPaths('claude', 'apps/api')).toEqual(['apps/api/.claude/settings.json']);
+  });
+
   it.each([
     [
       'claude',
@@ -421,18 +425,20 @@ describe('mixed v1 grants', () => {
     ],
   ] as const)(
     'keeps the %s fingerprint and contract stable',
-    (family, loaderContract, expected) => {
-      const inputs = toolingInputPaths(family, 'pkg').map((path, i) => ({
-        path,
-        bytes: i === 0 ? Buffer.from('{}') : null,
-      }));
-      expect(
-        toolingFingerprint(
-          { ownerId: 'owner', repositoryId: 'repo', family, cwdRel: 'pkg', loaderContract },
-          inputs,
-          'fixture',
-        ),
-      ).toBe(expected);
+    async (family, loaderContract, expected) => {
+      const root = await tree();
+      const dir = join(root, 'pkg', '.' + family);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'settings.json'), '{}');
+      const context = {
+        ownerId: 'owner',
+        repositoryId: 'repo',
+        family,
+        cwdRel: 'pkg',
+        loaderContract,
+      };
+      const inputs = await captureProjectTooling(root, '', context);
+      expect(toolingFingerprint(context, inputs, 'fixture')).toBe(expected);
     },
   );
 
