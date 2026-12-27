@@ -80,10 +80,7 @@ describe('06a-db-migrate apply', () => {
       ),
     );
     expect(ctx.logger.warn).toHaveBeenCalledWith(
-      expect.objectContaining({
-        exitCode: probe.exitCode,
-        output: probe.exitCode === 125 ? 'content withheld by secret policy.' : probe.output,
-      }),
+      { taskId: ctx.taskId, exitCode: probe.exitCode },
       expect.any(String),
     );
     expect(ddevExec).toHaveBeenCalledExactlyOnceWith(
@@ -104,6 +101,10 @@ describe('06a-db-migrate apply', () => {
     );
 
     expect(out).toMatchObject({ ran: false, skipped: true, passed: true });
+    expect(ctx.logger.warn).toHaveBeenCalledWith(
+      { taskId: ctx.taskId, exitCode: 0 },
+      expect.any(String),
+    );
     // Only the probe ran; the opaque-failing `drush updatedb` was never invoked.
     expect(ddevExec).toHaveBeenCalledTimes(1);
     expect(vi.mocked(ddevExec).mock.calls[0]?.[1]).toBe(DRUSH_PROBE);
@@ -122,6 +123,16 @@ describe('06a-db-migrate apply', () => {
 
     expect(out).toMatchObject({ ran: true, skipped: false, passed: true });
     expect(vi.mocked(ddevExec).mock.calls[1]?.[1]).toBe('exec drush updatedb -y');
+  });
+
+  it('logs only the task and exit code when the post-migration snapshot fails', async () => {
+    vi.mocked(ddevExec).mockReset().mockResolvedValue({ exitCode: 0, output: 'Connected' });
+    vi.mocked(ddevSnapshot).mockResolvedValueOnce({ exitCode: 7, output: 'private output' });
+    await dbMigrateStep.apply(ctx, applyArgs(drupalDetect, { runMigration: true }));
+    expect(ctx.logger.warn).toHaveBeenCalledWith(
+      { taskId: ctx.taskId, exitCode: 7 },
+      'ddev post-migrate snapshot non-zero (continuing)',
+    );
   });
 
   it('does not probe for non-Drupal frameworks', async () => {

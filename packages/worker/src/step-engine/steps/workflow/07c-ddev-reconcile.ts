@@ -1,7 +1,6 @@
 import { isRenameBackup } from '@haive/shared/database-restore';
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { redactCredentialText } from '@haive/shared/credential-scan';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatNoFollow, readTextNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
@@ -28,6 +27,7 @@ import {
   ddevMigrateDatabase,
   ddevExec,
   describedProjectName,
+  waitForDdevLifecycleLock,
   ddevRegisteredProjectName,
   ddevSafeRename,
   DDEV_TEMPORARY_OVERRIDES,
@@ -71,6 +71,7 @@ const RESTORE_PREFIX = 'Database restore incomplete. ';
 async function checkRestoreBeforeReconcile(
   ctx: StepContext,
   handle: DdevRunnerHandle,
+  registeredName?: string,
 ): Promise<void> {
   // Retry can find the new name already registered even when ensure could
   // not restore its database. A restart would hide that failure.
@@ -80,6 +81,9 @@ async function checkRestoreBeforeReconcile(
   if (pending && (isRenameBackup(ctx.taskId, owed ?? null) || !omitted))
     throw new Error(
       'A database restore is still owed. ' +
+        (registeredName
+          ? `${registeredName} is still registered in DDEV, so the rename did not happen and that project keeps its database. `
+          : '') +
         `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'}. ` +
         (omitted
           ? omittedRestoreOptions(ctx.taskId, owed, pending.detachedVolume)
@@ -551,6 +555,10 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     const handle = await ensureDdevWithProgress(ctx, repoSubpath, {
       beforeProjectStart: async (existing, onLine, onPhase) => {
         ctx.throwIfCancelled();
+        if (!(await waitForDdevLifecycleLock(existing, ctx.signal))) {
+          await checkRestoreBeforeReconcile(ctx, existing);
+          throw new Error('Could not confirm the DDEV lifecycle lock was free. Retry the step.');
+        }
         const registeredName = await ddevRegisteredProjectName(existing, ctx.logger);
         if (!registeredName) return false;
         // A config.*.yaml override can preserve the registration or change it on its own.
@@ -565,14 +573,14 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           return false;
         }
         if (registeredName === effectiveName) return false;
-        await checkRestoreBeforeReconcile(ctx, existing);
+        await checkRestoreBeforeReconcile(ctx, existing, registeredName);
         // Starting the new project at a different version would bypass the
         // migration's live version check and its separate backup.
         if (drift.kind === 'db-migrate')
           throw new Error(
             `Apply the DDEV project rename (${registeredName} → ${effectiveName}) and database migration ` +
               `(${baseline.dbType ? yamlScalar(baseline.dbType) : 'mariadb'}:${baseline.dbVersion ? yamlScalar(baseline.dbVersion) : '(default)'} → ${drift.migrateTarget}) separately. ` +
-              'Revert either the project name or the database version in .ddev/config.yaml in the task workspace and Retry.',
+              'In the DDEV config for this task workspace, revert either the project name or the database version and Retry.',
           );
         ctx.throwIfCancelled();
         // Never overwrite the recovery point left by an earlier rename.
@@ -594,11 +602,13 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         rename = {
           action: 'restart',
           reconciled: true,
-          snapshotName,
+          snapshotName: renamed.databaseOmitted ? null : snapshotName,
           from: registeredName,
           to: effectiveName,
           ...(appliedBaseline ? { appliedBaseline } : {}),
-          output: `Renamed DDEV project ${registeredName} → ${effectiveName} (snapshot + restart, data preserved).`,
+          output: renamed.databaseOmitted
+            ? `Renamed DDEV project ${registeredName} → ${effectiveName} (database omitted).`
+            : `Renamed DDEV project ${registeredName} → ${effectiveName} (snapshot + restart, data preserved).`,
         };
         return true;
       },
@@ -651,7 +661,6 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           {
             taskId: ctx.taskId,
             exitCode: seen.exitCode,
-            output: redactCredentialText(seen.output).slice(-300),
           },
           'Could not read the live DDEV database version',
         );
@@ -711,7 +720,6 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           {
             taskId: ctx.taskId,
             exitCode: saved.exitCode,
-            output: redactCredentialText(saved.output).slice(-300),
           },
           'Could not read the DDEV backup marker',
         );
@@ -755,7 +763,6 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                   {
                     taskId: ctx.taskId,
                     exitCode: snap.exitCode,
-                    output: redactCredentialText(snap.output).slice(-500),
                   },
                   'DDEV snapshot failed before migration',
                 );
@@ -772,9 +779,6 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                   {
                     taskId: ctx.taskId,
                     checkExitCode: stored.exitCode,
-                    ...(checked
-                      ? { snapshotOutput: redactCredentialText(snap.output).slice(-500) }
-                      : { checkOutput: redactCredentialText(stored.output).slice(-300) }),
                   },
                   'DDEV snapshot left no backup before migration',
                 );
@@ -799,7 +803,6 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                   {
                     taskId: ctx.taskId,
                     exitCode: written.exitCode,
-                    output: redactCredentialText(written.output).slice(-300),
                   },
                   'Could not write the DDEV backup marker',
                 );

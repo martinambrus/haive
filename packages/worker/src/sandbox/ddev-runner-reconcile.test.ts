@@ -168,6 +168,7 @@ import {
   ddevAccessUrls,
   ddevHoldsUnrestoredWork,
   ddevSafeRename,
+  waitForDdevLifecycleLock,
   withDdevBackupOverride,
   ensureDdevStarted,
   retireDdevRunner,
@@ -1165,6 +1166,24 @@ it('keeps a rename restore owed when a populated database comes back empty', asy
   expect(ran('--cleanup')).toBe(false);
 });
 
+it.each(['0', '2'])(
+  'ignores a leftover DB with %s tables when the rename omits db',
+  async (tables) => {
+    counting(tables);
+    h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) =>
+      args.at(-1)?.includes('configyaml') ? { stdout: omitted, stderr: '' } : docker(bin, args),
+    );
+    await expect(renameProject()).resolves.toMatchObject({ exitCode: 0, databaseOmitted: true });
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(ran('ddev snapshot')).toBe(false);
+    expect(ran('stop --unlist')).toBe(true);
+    expect(h.owed).toBeUndefined();
+    expect(h.settle).not.toHaveBeenCalled();
+  },
+);
+
 it('refuses to snapshot an empty old project over a saved durability snapshot', async () => {
   counting('0');
   h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
@@ -1211,6 +1230,17 @@ it('keeps the rename dump if restore settlement fails', async () => {
   ).rejects.toThrow('could not settle');
   expect(ran('ddev snapshot restore')).toBe(true);
   expect(ran('--cleanup')).toBe(false);
+});
+
+it('keeps the rename restore owed when a post-start hook creates a table on warm start', async () => {
+  h.direct = false;
+  h.project = 'stopped';
+  h.owed = renameDump;
+  counting('1');
+  await ensureDdevStarted(task, subpath);
+  expect(ran('ddev start')).toBe(true);
+  expect(ran('ddev snapshot restore')).toBe(false);
+  expect(h.owed).toBe(renameDump);
 });
 
 it('keeps an interrupted rename restore owed when a post-start hook created a table', async () => {
@@ -1603,6 +1633,48 @@ it.each([true, false])(
   },
 );
 
+it.each([false, true])(
+  'logs the cold start failure without command output before retrying (streaming %s)',
+  async (streaming) => {
+    h.direct = false;
+    h.presence = '';
+    h.list.mockResolvedValue([]);
+    const docker = h.exec.getMockImplementation()!;
+    let starts = 0;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args[0] === 'run') {
+        h.presence = 'running';
+        return { stdout: 'runner-id', stderr: '' };
+      }
+      if (args.at(-1)?.endsWith('ddev start') && ++starts === 1)
+        throw Object.assign(new Error('private'), { code: 124, stderr: 'private output' });
+      return docker(bin, args);
+    });
+    if (streaming) {
+      h.spawn.mockImplementationOnce(() => {
+        const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter() });
+        queueMicrotask(() => {
+          child.stderr.emit('data', Buffer.from('private output'));
+          child.emit('close', null, 'SIGKILL');
+        });
+        return child;
+      });
+    }
+    await ensureDdevStarted(task, subpath, { onProgress: streaming ? vi.fn() : undefined });
+    expect(streaming ? h.spawn.mock.calls.length : starts).toBe(2);
+    expect(warn).toHaveBeenCalledWith(
+      {
+        taskId: task,
+        exitCode: streaming ? 1 : 124,
+        timedOut: !streaming,
+        signal: streaming ? 'SIGKILL' : null,
+        errorClass: 'Error',
+      },
+      'ddev start failed; retrying once',
+    );
+  },
+);
+
 it('clears leftover overrides before the first cold start', async () => {
   h.direct = false;
   h.presence = '';
@@ -1709,6 +1781,98 @@ it('logs only identifiers and exit code when Traefik cleanup fails', async () =>
   expect(h.owed).toBeUndefined();
 });
 
+it('waits for the lifecycle lock with a bounded runner wait and a longer host deadline', async () => {
+  const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
+  await expect(waitForDdevLifecycleLock(handle)).resolves.toBe(true);
+  const [, args, options] = h.exec.mock.calls.at(-1)!;
+  expect(args.join(' ')).toContain(
+    'flock --timeout 900 --conflict-exit-code 75 /tmp/haive-ddev-lifecycle.lock true',
+  );
+  expect(options.timeout).toBeGreaterThan(900_000);
+});
+
+it.each([75, 1])('cannot confirm a free lifecycle lock on wait exit %i', async (code) => {
+  const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.includes('flock')) throw Object.assign(new Error('failed'), { code });
+    return docker(bin, args);
+  });
+  await expect(waitForDdevLifecycleLock(handle)).resolves.toBe(false);
+});
+
+it.each([
+  ['registered', { code: 7 }, 'still registered'],
+  ['runner deadline', { code: 124 }, 'timed out'],
+  ['runner KILL', { code: 137 }, 'interrupted'],
+  ['lock conflict', { code: 75 }, 'lifecycle lock'],
+  ['unreadable', { code: 7 }, 'could not verify'],
+  ['killed', { code: null, signal: 'SIGKILL' }, 'interrupted'],
+  ['killed with exit code', { code: 7, killed: true }, 'interrupted'],
+  ['timed out', { killed: true, signal: 'SIGTERM', code: null }, 'timed out'],
+  ['ETIMEDOUT', { code: 'ETIMEDOUT' }, 'timed out'],
+  ['killed after unlisting', { code: null, signal: 'SIGKILL' }, 'interrupted'],
+] as const)(
+  'keeps the backup and explains how to retry a failed unlist (%s)',
+  async (state, failure, reason) => {
+    counting('2');
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      const command = args.at(-1) ?? '';
+      if (command.includes('ddev stop --unlist')) throw Object.assign(new Error('failed'), failure);
+      if (command.includes('project_list.yaml')) {
+        if (state === 'unreadable') throw Object.assign(new Error('failed'), { code: 1 });
+        if (state === 'killed after unlisting') return { stdout: '', stderr: '' };
+        return { stdout: 'before:\n    approot: /repos/user/repo\n', stderr: '' };
+      }
+      return docker(bin, args);
+    });
+    const result = await renameProject();
+    expect(result.exitCode).not.toBe(0);
+    if (typeof failure.code === 'number') expect(result.exitCode).toBe(failure.code);
+    if (failure.code === 124 || failure.code === 137 || failure.code === 75)
+      expect(ran('project_list.yaml')).toBe(false);
+    expect(ran('ddev snapshot --name=' + renameDump)).toBe(true);
+    expect(runnerCommands().filter((cmd) => cmd.includes('ddev start'))).toHaveLength(1);
+    expect(ran('ddev snapshot restore')).toBe(false);
+    expect(ran('snapshot --cleanup')).toBe(false);
+    expect(h.owed).toBe(state === 'registered' ? undefined : renameDump);
+    expect(h.settle).toHaveBeenCalledTimes(state === 'registered' ? 1 : 0);
+    expect(result.output).toContain('stop --unlist before');
+    expect(result.output).toContain(reason);
+    const backup = `Snapshot "${renameDump}" was kept in .ddev/db_snapshots/`;
+    if (state === 'registered') {
+      expect(result.output).toContain(`${backup}. Retry the rename.`);
+    } else {
+      expect(result.output).toContain(
+        `${backup} and is still owed to the new name. Retry the step and follow the choices it names. ` +
+          'Confirm Discard rename restore only if the Retry says the old project is still registered in DDEV; ' +
+          'otherwise choose Rebuild DDEV, which restores the snapshot.',
+      );
+      expect(result.output).not.toContain('Retry the rename.');
+    }
+  },
+);
+
+it('offers Retry without claiming a backup when unlisting fails with db omitted', async () => {
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    const command = args.at(-1) ?? '';
+    if (command.includes('configyaml')) return { stdout: omitted, stderr: '' };
+    if (command.includes('ddev stop --unlist'))
+      throw Object.assign(new Error('failed'), { code: 7 });
+    if (command.includes('project_list.yaml'))
+      return { stdout: 'before:\n    approot: /repos/user/repo\n', stderr: '' };
+    return docker(bin, args);
+  });
+  const result = await renameProject();
+  expect(result.exitCode).toBe(7);
+  expect(result.output).toContain('Retry the rename.');
+  expect(result.output).not.toContain(renameDump);
+  expect(ran('ddev snapshot')).toBe(false);
+  expect(h.settle).not.toHaveBeenCalled();
+});
+
 it('identifies the old project without command output when unlisting fails', async () => {
   counting('2');
   const docker = h.exec.getMockImplementation()!;
@@ -1718,6 +1882,8 @@ it('identifies the old project without command output when unlisting fails', asy
     return docker(bin, args);
   });
   await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+  expect(ran('project_list.yaml')).toBe(true);
+  expect(ran('ddev snapshot restore ' + renameDump)).toBe(true);
   expect(warn).toHaveBeenCalledWith(
     { taskId: task, oldName: 'before', exitCode: 7 },
     'ddev stop --unlist non-zero (continuing to start under the new name)',

@@ -22,6 +22,7 @@ const m = vi.hoisted(() => ({
   ddevFailureMessage: vi.fn(),
   ddevRestart: vi.fn(),
   ddevExec: vi.fn(),
+  waitForDdevLifecycleLock: vi.fn(),
   ddevRegisteredProjectName: vi.fn(),
   ddevSafeRename: vi.fn(),
   appendStepWarning: vi.fn(),
@@ -55,6 +56,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ddevFailureMessage: m.ddevFailureMessage,
   ddevRestart: m.ddevRestart,
   ddevExec: m.ddevExec,
+  waitForDdevLifecycleLock: m.waitForDdevLifecycleLock,
   ddevRegisteredProjectName: m.ddevRegisteredProjectName,
   ddevSafeRename: m.ddevSafeRename,
 }));
@@ -828,6 +830,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     m.count.mockReset().mockResolvedValue(4);
     m.pendingDatabaseRestore.mockReset();
     m.ddevExec.mockReset().mockResolvedValue(described('app'));
+    m.waitForDdevLifecycleLock.mockReset().mockResolvedValue(true);
     m.ddevRegisteredProjectName.mockReset();
     m.ddevSafeRename.mockReset();
     m.explicitlyOmitsDatabase.mockReset().mockResolvedValue(false);
@@ -1059,6 +1062,78 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevRestart).not.toHaveBeenCalled();
   });
 
+  it('reports no snapshot for a rename that omits the database', async () => {
+    await writeConfig('10.4');
+    m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
+    m.ddevSafeRename.mockResolvedValueOnce({ exitCode: 0, output: '', databaseOmitted: true });
+    const result = await ddevReconcileStep.apply(ctx, {} as never);
+    expect(result).toMatchObject({ action: 'restart', snapshotName: null });
+    expect(result.output).not.toMatch(/snapshot|data preserved/);
+  });
+
+  async function timeOutRename() {
+    await writeConfig('10.4');
+    m.ddevRegisteredProjectName.mockResolvedValue('before');
+    m.ddevSafeRename.mockImplementationOnce(async (_handle, _old, snapshot) => {
+      m.pendingDatabaseRestore.mockResolvedValue({ snapshot });
+      return { exitCode: 1, output: 'ddev stop --unlist before failed: the stop timed out.' };
+    });
+    m.ddevFailureMessage.mockImplementationOnce(
+      async (_handle, head, output) => head + ': ' + output,
+    );
+
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(/stop timed out/);
+    return m.ddevSafeRename.mock.calls[0]![2];
+  }
+
+  it('refuses Retry without a registration claim when the lifecycle wait fails', async () => {
+    const snapshot = await timeOutRename();
+    m.waitForDdevLifecycleLock.mockResolvedValueOnce(false);
+    m.ddevRegisteredProjectName.mockClear();
+    const retry = ddevReconcileStep.apply(ctx, {} as never);
+    await expect(retry).rejects.toThrow(/A database restore is still owed\. Check .*Rebuild DDEV/);
+    await expect(retry).rejects.toThrow(snapshot);
+    await expect(retry).rejects.not.toThrow('still registered');
+    expect(m.ddevRegisteredProjectName).not.toHaveBeenCalled();
+    expect(m.ddevSafeRename).toHaveBeenCalledOnce();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('refuses a failed lifecycle wait even without a pending restore', async () => {
+    await writeConfig('10.4');
+    m.waitForDdevLifecycleLock.mockResolvedValueOnce(false);
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(/lifecycle lock/);
+    expect(m.ddevRegisteredProjectName).not.toHaveBeenCalled();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('offers Discard rename restore on Retry when the old project is still registered', async () => {
+    const snapshot = await timeOutRename();
+    m.waitForDdevLifecycleLock.mockClear();
+    m.ddevRegisteredProjectName.mockClear();
+    const retry = ddevReconcileStep.apply(ctx, {} as never);
+    await expect(retry).rejects.toThrow(
+      'A database restore is still owed. before is still registered in DDEV, so the rename did not happen and that project keeps its database.',
+    );
+    expect(m.waitForDdevLifecycleLock).toHaveBeenCalledBefore(m.ddevRegisteredProjectName);
+    await expect(retry).rejects.toThrow('Discard rename restore');
+    await expect(retry).rejects.toThrow(snapshot);
+    expect(m.ddevSafeRename).toHaveBeenCalledOnce();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('offers Rebuild DDEV on Retry after unlisting when a post-start hook created a table', async () => {
+    const snapshot = await timeOutRename();
+    m.ddevRegisteredProjectName.mockResolvedValue(null);
+    // Warm start leaves the snapshot owed because the new database already has a table.
+    const retry = ddevReconcileStep.apply(ctx, {} as never);
+    await expect(retry).rejects.toThrow(/A database restore is still owed\. Check .*Rebuild DDEV/);
+    await expect(retry).rejects.toThrow(snapshot);
+    await expect(retry).rejects.not.toThrow('still registered');
+    expect(m.ddevSafeRename).toHaveBeenCalledOnce();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
   it('refuses to replace an outstanding restore with a new rename', async () => {
     await writeConfig('10.4');
     m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
@@ -1077,7 +1152,8 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     } as never);
     await expect(result).rejects.toThrow(/separately/);
     await expect(result).rejects.toThrow(/before.*local.*10\.4.*10\.11/);
-    await expect(result).rejects.toThrow(/\.ddev\/config\.yaml.*task workspace.*Retry/);
+    await expect(result).rejects.toThrow(/the DDEV config.*task workspace.*Retry/);
+    await expect(result).rejects.not.toThrow(/\.ddev\/config\.yaml/);
     expect(m.ddevSafeRename).not.toHaveBeenCalled();
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
   });
@@ -1138,11 +1214,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never),
     ).rejects.toThrow(/live database.*unknown.*mariadb:10\.4.*mariadb:10\.11.*Retry/i);
     expect(warn).toHaveBeenCalledWith(
-      {
-        taskId: 'task-1',
-        exitCode: probe.exitCode,
-        output: probe.exitCode === 125 ? 'content withheld by secret policy.' : probe.output,
-      },
+      { taskId: 'task-1', exitCode: probe.exitCode },
       expect.any(String),
     );
     expect(m.runnerExec).toHaveBeenCalledOnce();
@@ -1239,10 +1311,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     await expect(migrate()).rejects.toThrow(
       /^Could not back up the DDEV database .*Retry the step\..*Skip.*accept the database as it is\.$/,
     );
-    expect(warn).toHaveBeenCalledWith(
-      { taskId: 'task-1', exitCode, output: 'content withheld by secret policy.' },
-      expect.any(String),
-    );
+    expect(warn).toHaveBeenCalledWith({ taskId: 'task-1', exitCode }, expect.any(String));
     expect(m.ddevSnapshot).toHaveBeenCalledOnce();
     expect(m.runnerExec).toHaveBeenCalledTimes(2);
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
@@ -1276,9 +1345,6 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
         {
           taskId: 'task-1',
           checkExitCode: code,
-          ...(written === null
-            ? { checkOutput: 'probe failed' }
-            : { snapshotOutput: 'x'.repeat(485) + 'snapshot failed' }),
         },
         expect.any(String),
       );
@@ -1318,7 +1384,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce(probe);
     await expect(migrate()).rejects.toThrow(/backup marker.*Retry/);
     expect(warn).toHaveBeenCalledWith(
-      { taskId: 'task-1', exitCode: probe.exitCode, output: probe.output },
+      { taskId: 'task-1', exitCode: probe.exitCode },
       expect.any(String),
     );
     expect(m.ddevSnapshot).not.toHaveBeenCalled();
@@ -1333,10 +1399,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       .mockResolvedValueOnce(absent)
       .mockResolvedValueOnce({ exitCode: 1, output: 'full' });
     await expect(migrate()).rejects.toThrow(/backup marker.*Retry/);
-    expect(warn).toHaveBeenCalledWith(
-      { taskId: 'task-1', exitCode: 1, output: 'full' },
-      expect.any(String),
-    );
+    expect(warn).toHaveBeenCalledWith({ taskId: 'task-1', exitCode: 1 }, expect.any(String));
     expect(m.ddevSnapshot).toHaveBeenCalledOnce();
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
   });

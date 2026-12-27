@@ -36,7 +36,6 @@ import {
   composerAuthLines,
   type CredentialLineLimits,
   createCredentialStreamScanner,
-  redactCredentialText,
 } from '@haive/shared/credential-scan';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -298,19 +297,13 @@ async function pruneOldRunnerImages(currentTag: string, signal?: AbortSignal): P
       signal?.throwIfAborted();
       await exec('docker', ['image', 'rm', '-f', t], { timeout: 30_000, signal }).catch((err) => {
         signal?.throwIfAborted();
-        log.warn(
-          { tag: t, err: err instanceof Error ? err.message : String(err) },
-          'prune stale runner image failed',
-        );
+        log.warn({ tag: t, cause: safeErrorDetails(err) }, 'prune stale runner image failed');
       });
     }
     if (stale.length > 0) log.info({ removed: stale.length }, 'pruned stale runner images');
   } catch (err) {
     signal?.throwIfAborted();
-    log.warn(
-      { err: err instanceof Error ? err.message : String(err) },
-      'runner image prune failed',
-    );
+    log.warn({ cause: safeErrorDetails(err) }, 'runner image prune failed');
   }
 }
 
@@ -677,7 +670,7 @@ export async function startDdevRunner(params: {
     ),
   ).catch((err) => {
     log.warn(
-      { name, err: err instanceof Error ? err.message : String(err) },
+      { name, cause: safeErrorDetails(err) },
       'ddev router config failed; the app may be unreachable from sandboxed CLIs',
     );
   });
@@ -1023,9 +1016,12 @@ export async function ensureDdevRegistryCache(): Promise<void> {
       await exec('docker', ['network', 'connect', sandboxNetwork, DDEV_REGISTRY_CONTAINER], {
         timeout: 15_000,
       }).catch((err) => {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = safeErrorMessage(err);
         if (!/already exists in network/.test(msg)) {
-          log.warn({ err: msg, sandboxNetwork }, 'ddev registry cache network connect failed');
+          log.warn(
+            { cause: safeErrorDetails(err), sandboxNetwork },
+            'ddev registry cache network connect failed',
+          );
         }
       });
     }
@@ -1036,7 +1032,7 @@ export async function ensureDdevRegistryCache(): Promise<void> {
     );
   } catch (err) {
     log.warn(
-      { err: err instanceof Error ? err.message : String(err) },
+      { cause: safeErrorDetails(err) },
       'ddev registry cache ensure failed (runners will pull direct from Docker Hub)',
     );
   }
@@ -1449,6 +1445,35 @@ function describeTail(stdout: string, stderr: string): string {
   );
 }
 
+type DdevCommandResult = RunnerExecResult & {
+  killed?: boolean;
+  signal?: NodeJS.Signals;
+  timedOut?: boolean;
+  errorClass?: string;
+};
+
+// Preserve host failures that an exit code alone cannot distinguish from an ordinary exit.
+function execFailure(err: Error & Partial<ExecException>) {
+  const { name } = safeErrorDetails(err);
+  const timedOut =
+    err.code === 'ETIMEDOUT' || (err.code == null && err.killed && err.signal === 'SIGTERM');
+  return {
+    ...(name !== 'Error' && { errorClass: name }),
+    ...(err.killed && { killed: true }),
+    ...(err.signal && { signal: err.signal }),
+    ...(timedOut && { timedOut }),
+  };
+}
+
+function commandFailureDetails(result: DdevCommandResult) {
+  return {
+    exitCode: result.exitCode,
+    timedOut: result.timedOut ?? result.exitCode === 124,
+    signal: result.signal ?? null,
+    errorClass: result.errorClass ?? 'Error',
+  };
+}
+
 type DdevExecOptions = {
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -1461,7 +1486,7 @@ async function ddevExecOnce(
   handle: DdevRunnerHandle,
   ddevArgs: string,
   opts: DdevExecOptions = {},
-): Promise<RunnerExecResult> {
+): Promise<DdevCommandResult> {
   opts.signal?.throwIfAborted();
   // Live progress requested: stream line-by-line rather than buffering (the
   // buffered path below returns nothing until a multi-minute op completes).
@@ -1506,16 +1531,14 @@ async function ddevExecOnce(
     }
     // A host timeout kills the describe client without an exit code. Use the same
     // timeout code as the runner so both override checks can report it accurately.
-    const failure = err as ExecException;
-    const describeTimeout =
-      ddevArgs === 'describe -j' &&
-      (failure.code === 'ETIMEDOUT' ||
-        (failure.code == null && failure.killed && failure.signal === 'SIGTERM'));
+    const failure = execFailure(err as ExecException);
+    const describeTimeout = ddevArgs === 'describe -j' && failure.timedOut;
     const clean = redactRunnerPipes(e.stdout, e.stderr);
     const output = ddevArgs.startsWith('snapshot restore ')
       ? scrubBootOutput(clean, handle.projectDir)
       : clean;
     return {
+      ...failure,
       exitCode: describeTimeout ? 124 : (e.code ?? 1),
       output: `${output.slice(-8000)}${await staleHandleNote(handle)}`,
     };
@@ -1535,7 +1558,7 @@ export function buildDdevCommand(
   // behind one that could finish while we wait and make that check stale.
   if (/^utility\s+migrate-database(?:\s|$)/.test(ddevArgs))
     return buildDdevLockedCommand(projectDir, `ddev ${ddevArgs}`, timeoutMs, 0);
-  const lifecycle = /^(?:start|restart|snapshot|export-db)(?:\s|$)/.test(ddevArgs);
+  const lifecycle = /^(?:start|stop|restart|snapshot|export-db)(?:\s|$)/.test(ddevArgs);
   if (!lifecycle) {
     return {
       shell: `cd ${projectDir} && ${withWebContainerDeadline(ddevArgs, timeoutMs)}`,
@@ -1680,12 +1703,13 @@ function withWebContainerDeadline(ddevArgs: string, timeoutMs: number): string {
 }
 
 const DDEV_LIFECYCLE_LOCK = '/tmp/haive-ddev-lifecycle.lock';
+const DDEV_LIFECYCLE_WAIT_SECONDS = 900;
 
 function buildDdevLockedCommand(
   projectDir: string,
   command: string,
   timeoutMs: number,
-  waitSeconds = 900,
+  waitSeconds = DDEV_LIFECYCLE_WAIT_SECONDS,
 ): { shell: string; hostTimeoutMs: number } {
   const wait = waitSeconds === 0 ? '--nonblock' : `--timeout ${waitSeconds}`;
   const runSeconds = Math.max(1, Math.ceil(timeoutMs / 1000));
@@ -1748,7 +1772,7 @@ export function ddevExec(
   handle: DdevRunnerHandle,
   ddevArgs: string,
   opts: DdevExecOptions = {},
-): Promise<RunnerExecResult> {
+): Promise<DdevCommandResult> {
   return whileRunnerBusy(handle.container, () =>
     withAptPinRepair(handle, () => ddevExecOnce(handle, ddevArgs, opts), opts.onLine),
   ).catch(opts.onAcquisitionError ?? runnerWaitFailure);
@@ -1952,28 +1976,35 @@ function tailFromLineStart(text: string, max: number): string {
   return nl === -1 ? cut : cut.slice(nl + 1);
 }
 
+// DDEV 1.25.3 prints this prompt as four fixed lines. Match only that text, so an error
+// printed between an unanswered question and a later prompt is kept.
+const DDEV_CONVERSION_PROMPT = (() => {
+  const question = /Is it OK to attempt conversion\b[^?\r\n]*\?[ \t]*/.source;
+  const backup = /This will export your database, create a snapshot,[ \t]*/.source;
+  const conversion = /then destroy your current database and import into the new database type\./
+    .source;
+  const scope = /It only migrates the 'db' database[ \t]*/.source;
+  const choice = /\[Y\/n\][ \t]*/.source;
+  const answer = /\(yes\):[ \t]*/.source;
+  const end = /(?:\r?\n)?/.source;
+  return [
+    new RegExp(
+      String.raw`${question}\r?\n${backup}\r?\n${conversion}[ \t]*\r?\n${scope}${choice}${answer}${end}`,
+      'gi',
+    ),
+    new RegExp(question + end, 'gi'),
+    new RegExp(String.raw`^${backup}\r?\n?`, 'gim'),
+    new RegExp(String.raw`^${conversion}\r?\n?`, 'gim'),
+    new RegExp(`(?:${scope})?${choice}(?:${answer})?${end}`, 'gi'),
+  ];
+})();
+
 // DDEV can print the first error immediately after the answer prompt on the
 // same line. Remove just the prompt before taking the diagnostic tail.
 function cleanDdevFailureOutput(output: string): string {
-  return (
-    stripAnsi(output)
-      // DDEV 1.25.3 prints this prompt as four fixed lines; match only that text, so an error
-      // printed between an unanswered question and a later prompt is kept.
-      .replace(
-        /Is it OK to attempt conversion\b[^?\r\n]*\?[ \t]*\r?\nThis will export your database, create a snapshot,[ \t]*\r?\nthen destroy your current database and import into the new database type\.[ \t]*\r?\nIt only migrates the 'db' database[ \t]*\[Y\/n\][ \t]*\(yes\):[ \t]*(?:\r?\n)?/gi,
-        '',
-      )
-      .replace(/Is it OK to attempt conversion\b[^?\r\n]*\?[ \t]*(?:\r?\n)?/gi, '')
-      .replace(/^This will export your database, create a snapshot,[ \t]*\r?\n?/gim, '')
-      .replace(
-        /^then destroy your current database and import into the new database type\.\r?\n?/gim,
-        '',
-      )
-      .replace(
-        /(?:It only migrates the 'db' database[ \t]*)?\[Y\/n\][ \t]*(?:\(yes\):[ \t]*)?(?:\r?\n)?/gi,
-        '',
-      )
-  );
+  let clean = stripAnsi(output);
+  for (const pattern of DDEV_CONVERSION_PROMPT) clean = clean.replace(pattern, '');
+  return clean;
 }
 
 /**
@@ -2414,10 +2445,7 @@ export async function ddevRegisteredProjectName(
 ): Promise<string | null> {
   const res = await runnerExec(handle, DDEV_REGISTRY_READ_SCRIPT, { timeoutMs: 15_000 });
   if (res.exitCode !== 0) {
-    stepLogger.warn(
-      { exitCode: res.exitCode, output: redactCredentialText(res.output).slice(-300) },
-      'Could not read the registered DDEV project name',
-    );
+    stepLogger.warn(commandFailureDetails(res), 'Could not read the registered DDEV project name');
     throw new Error('Could not read the registered DDEV project name. Retry the step.');
   }
   return parseDdevProjectListForApproot(res.output, handle.projectDir);
@@ -2490,7 +2518,7 @@ export function ddevSnapshotWrittenScript(
  *  MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming
  *  MySQL 8.0: the snapshot printed "Failed to snapshot <project>: exit status 127", wrote nothing
  *  and exited 0. A version change within MariaDB (10.11 to 11.4) wrote its file. Null when the
- *  check itself could not run; the check's own exit code and output come back for the log. */
+ *  check itself could not run; the check's own exit code comes back for the log. */
 export async function ddevSnapshotWritten(
   handle: DdevRunnerHandle,
   name: string,
@@ -2665,7 +2693,7 @@ export async function ddevSafeRename(
   oldName: string,
   snapshotName: string,
   opts: { taskId: string; onLine?: DdevLineSink },
-): Promise<{ exitCode: number; output: string; restoreFailed?: true }> {
+): Promise<{ exitCode: number; output: string; restoreFailed?: true; databaseOmitted?: true }> {
   if (!DDEV_PROJECT_NAME.test(oldName)) throw new Error('Invalid DDEV project name');
   // DDEV resolves even an explicitly named snapshot through the edited config.
   // Keep the old name in effect through the table count as well as the backup.
@@ -2682,8 +2710,8 @@ export async function ddevSafeRename(
     return { exitCode: exitCode || 1, output: detail ? `${message}\n${detail}` : message };
   };
   let removalCode: number;
-  let hadSnapshot: boolean;
-  let renameTables: number | null;
+  let hadSnapshot = false;
+  let renameTables: number | null = null;
   try {
     const write = await override.write(`name: ${oldName}`);
     if (write.exitCode !== 0)
@@ -2719,33 +2747,36 @@ export async function ddevSafeRename(
         oldStart,
       );
     }
-    // A rename bypasses warm-start recovery. Do not make an empty database
-    // authoritative when the task has a durability snapshot to recover from.
-    renameTables = await countDdevTablesUnknownEngine(handle);
-    if (
-      renameTables === 0 &&
-      (await latestDurabilitySnapshot(
-        opts.taskId,
-        handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length),
-      ))
-    )
-      return {
-        exitCode: 1,
-        output:
-          "The old DDEV project's database is empty while a saved snapshot exists. Revert the name change and Retry, or use Rebuild DDEV.",
-      };
-    const snap = await ddevSnapshot(handle, snapshotName);
-    hadSnapshot =
-      snap.exitCode === 0 && (await ddevSnapshotWritten(handle, snapshotName)).written === true;
-    if (!hadSnapshot && !(await explicitlyOmitsDatabase(handle))) {
-      log.warn(
-        { taskId: opts.taskId, oldName, snapshotName, exitCode: snap.exitCode },
-        'DDEV snapshot failed before rename',
-      );
-      return {
-        exitCode: snap.exitCode || 1,
-        output: 'Could not confirm a database snapshot. The old project was kept. Retry the step.',
-      };
+    if (!(await explicitlyOmitsDatabase(handle))) {
+      // A rename bypasses warm-start recovery. Do not make an empty database
+      // authoritative when the task has a durability snapshot to recover from.
+      renameTables = await countDdevTablesUnknownEngine(handle);
+      if (
+        renameTables === 0 &&
+        (await latestDurabilitySnapshot(
+          opts.taskId,
+          handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length),
+        ))
+      )
+        return {
+          exitCode: 1,
+          output:
+            "The old DDEV project's database is empty while a saved snapshot exists. Revert the name change and Retry, or use Rebuild DDEV.",
+        };
+      const snap = await ddevSnapshot(handle, snapshotName);
+      hadSnapshot =
+        snap.exitCode === 0 && (await ddevSnapshotWritten(handle, snapshotName)).written === true;
+      if (!hadSnapshot) {
+        log.warn(
+          { taskId: opts.taskId, oldName, snapshotName, exitCode: snap.exitCode },
+          'DDEV snapshot failed before rename',
+        );
+        return {
+          exitCode: snap.exitCode || 1,
+          output:
+            'Could not confirm a database snapshot. The old project was kept. Retry the step.',
+        };
+      }
     }
   } finally {
     removalCode = (await override.remove()).exitCode;
@@ -2766,7 +2797,34 @@ export async function ddevSafeRename(
   if (hadSnapshot)
     await oweDatabaseRestore(getDb(), opts.taskId, snapshotName, renameTables, cursor);
   const stop = await ddevExec(handle, `stop --unlist ${oldName}`, { timeoutMs: 120_000 });
-  if (stop.exitCode !== 0) {
+  const interrupted = stop.signal || stop.killed;
+  if (stop.exitCode !== 0 || stop.timedOut || interrupted) {
+    const backup = `Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/`;
+    const retryRename = hadSnapshot ? `${backup}. Retry the rename.` : 'Retry the rename.';
+    const retryStep = hadSnapshot
+      ? `${backup} and is still owed to the new name. Retry the step and follow the choices it names. ` +
+        'Confirm Discard rename restore only if the Retry says the old project is still registered in DDEV; ' +
+        'otherwise choose Rebuild DDEV, which restores the snapshot.'
+      : retryRename;
+    const refuseUnlist = (reason: string, guidance = retryStep) =>
+      refuse(`ddev stop --unlist ${oldName} failed: ${reason}. ${guidance}`, stop);
+    // Losing the host client can leave the stop running inside the runner.
+    // Even a positive registry read could precede a late unlist.
+    // A runner deadline ends the stop, but it may have unlisted before it died.
+    // On lock conflict another operation still owns the runner. Leave both cases to Retry.
+    if (stop.timedOut || stop.exitCode === 124) return refuseUnlist('the stop timed out');
+    if (interrupted || stop.exitCode === 137) return refuseUnlist('the stop was interrupted');
+    if (stop.exitCode === 75) return refuseUnlist('the DDEV lifecycle lock was busy');
+
+    // Keep the receipt across unlisting in case the worker dies after DDEV drops the name.
+    // A failed registry read cannot prove that the old project is still registered.
+    const registered = await ddevRegisteredProjectName(handle).catch(() => undefined);
+    if (registered === undefined)
+      return refuseUnlist('could not verify removal from the DDEV registry');
+    if (registered === oldName) {
+      if (hadSnapshot) await settleDatabaseRestore(getDb(), opts.taskId, cursor);
+      return refuseUnlist('the old project is still registered', retryRename);
+    }
     log.warn(
       { taskId: opts.taskId, oldName, exitCode: stop.exitCode },
       'ddev stop --unlist non-zero (continuing to start under the new name)',
@@ -2837,7 +2895,7 @@ export async function ddevSafeRename(
   } catch (error) {
     log.warn({ taskId: opts.taskId, oldName, cause: safeErrorDetails(error) }, warning);
   }
-  return start;
+  return hadSnapshot ? start : { ...start, databaseOmitted: true };
 }
 
 // Deterministic durability-snapshot names. They live in `.ddev/db_snapshots/` under
@@ -3677,10 +3735,7 @@ async function ensureDdevStartedInner(
       // A cold first boot builds the project's custom web image, so container
       // readiness can land right at DDEV's default 120s timeout and fail
       // transiently. The images are built now, so one retry usually clears it.
-      log.warn(
-        { taskId, output: scrubBootOutput(start.output, handle.projectDir).slice(-800) },
-        'ddev start failed; retrying once',
-      );
+      log.warn({ taskId, ...commandFailureDetails(start) }, 'ddev start failed; retrying once');
       start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
       scope.throwIfAborted();
     }
@@ -4612,7 +4667,16 @@ export function restoreExistingDdevDatabase(
   });
 }
 
-async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal): Promise<boolean> {
+/** A previous worker's stop can still unlist the project until it releases this lock. */
+export function waitForDdevLifecycleLock(handle: DdevRunnerHandle, signal?: AbortSignal) {
+  return lifecycleLockFree(handle, signal, DDEV_LIFECYCLE_WAIT_SECONDS);
+}
+
+async function lifecycleLockFree(
+  handle: DdevRunnerHandle,
+  signal?: AbortSignal,
+  waitSeconds = 0,
+): Promise<boolean> {
   signal?.throwIfAborted();
   try {
     await whileRunnerBusy(handle.container, async () =>
@@ -4624,13 +4688,13 @@ async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal)
           'ddev',
           await taskRunnerId(handle),
           'flock',
-          '-n',
+          ...(waitSeconds ? ['--timeout', String(waitSeconds)] : ['-n']),
           '--conflict-exit-code',
           '75',
           DDEV_LIFECYCLE_LOCK,
           'true',
         ],
-        { timeout: 10_000, signal },
+        { timeout: waitSeconds * 1000 + 10_000, signal },
       ),
     );
     return true;
@@ -4638,7 +4702,8 @@ async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal)
     signal?.throwIfAborted();
     if (err instanceof RunnerCollisionError) throw err;
     // Docker itself exits 1 for an unavailable runner. Only flock can report contention.
-    if (err instanceof Error && 'code' in err && err.code === 75) throw ddevLifecycleBusyError();
+    if (!waitSeconds && err instanceof Error && 'code' in err && err.code === 75)
+      throw ddevLifecycleBusyError();
     return false;
   }
 }
@@ -4807,7 +4872,7 @@ function ddevExecStreaming(
   onLine?: DdevLineSink,
   timeoutMs = 900_000,
   signal?: AbortSignal,
-): Promise<{ exitCode: number; output: string }> {
+): Promise<DdevCommandResult> {
   const command = buildDdevCommand(handle.projectDir, ddevArgs, timeoutMs);
   return runnerShellStreaming(
     handle,
@@ -4828,7 +4893,7 @@ function runnerShellStreaming(
   timeoutMs = 900_000,
   stdin?: FileHandle,
   signal?: AbortSignal,
-): Promise<{ exitCode: number; output: string }> {
+): Promise<DdevCommandResult> {
   return whileRunnerBusy(handle.container, () =>
     runnerShellStreamingOnce(handle, cmd, onLine, timeoutMs, stdin, signal).catch(
       runnerWaitFailure,
@@ -4843,7 +4908,7 @@ async function runnerShellStreamingOnce(
   timeoutMs: number,
   stdin: FileHandle | undefined,
   signal: AbortSignal | undefined,
-): Promise<{ exitCode: number; output: string }> {
+): Promise<DdevCommandResult> {
   const id = await taskRunnerId(handle);
   signal?.throwIfAborted();
   return new Promise((resolve) => {
@@ -4868,23 +4933,31 @@ async function runnerShellStreamingOnce(
     const reader = createDdevStreamReader(onLine);
     child.stdout?.on('data', (chunk: Buffer) => reader.write('stdout', chunk));
     child.stderr?.on('data', (chunk: Buffer) => reader.write('stderr', chunk));
+    let timedOut = false;
     const timer = setTimeout(() => {
+      timedOut = true;
       try {
         child.kill('SIGKILL');
       } catch {
         /* already exited */
       }
     }, timeoutMs);
-    const finish = (code: number | null) => {
+    const finish = (code: number | null, signal?: NodeJS.Signals | null, error?: Error) => {
       clearTimeout(timer);
       input?.destroy();
       const output = reader.finish(inputError ? safeErrorMessage(inputError) : undefined);
-      resolve({ exitCode: inputError ? 1 : (code ?? 1), output });
+      resolve({
+        exitCode: inputError ? 1 : (code ?? 1),
+        output,
+        ...(signal && { signal }),
+        ...(timedOut && { timedOut }),
+        ...(error && execFailure(error)),
+      });
     };
     child.on('close', finish);
-    child.on('error', () => {
+    child.on('error', (err) => {
       child.off('close', finish);
-      finish(1);
+      finish(1, null, err);
     });
   });
 }
@@ -4903,7 +4976,7 @@ export async function runnerExec(
     env?: Record<string, string>;
     onAcquisitionError?: (err: unknown) => never;
   } = {},
-): Promise<{ exitCode: number; output: string }> {
+): Promise<DdevCommandResult> {
   const envArgs = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
   return whileRunnerBusy(handle.container, () =>
     runnerExecOnce(handle, command, envArgs, opts),
@@ -4915,7 +4988,7 @@ async function runnerExecOnce(
   command: string,
   envArgs: string[],
   opts: { timeoutMs?: number },
-): Promise<{ exitCode: number; output: string }> {
+): Promise<DdevCommandResult> {
   const id = await taskRunnerId(handle);
   try {
     const { stdout, stderr } = await exec(
@@ -4927,6 +5000,7 @@ async function runnerExecOnce(
   } catch (err) {
     const e = err as { stdout?: string; stderr?: string; code?: number };
     return {
+      ...execFailure(err as ExecException),
       exitCode: e.code ?? 1,
       output: `${redactRunnerPipes(e.stdout, e.stderr)}${await staleHandleNote(handle)}`,
     };
@@ -4975,7 +5049,10 @@ export async function stopBrowserDesktop(taskId: string): Promise<void> {
     );
     await markBrowserDesktopDown(container);
   } catch (err) {
-    logger.debug({ err, taskId }, 'stopBrowserDesktop (ddev) best-effort failed');
+    logger.debug(
+      { cause: safeErrorDetails(err), taskId },
+      'stopBrowserDesktop (ddev) best-effort failed',
+    );
   }
 }
 
@@ -5110,7 +5187,7 @@ async function startRunnerForward(
     timeout: 15_000,
   }).catch((err) => {
     log.warn(
-      { runner, listenPort, target, err: err instanceof Error ? err.message : String(err) },
+      { runner, listenPort, target, cause: safeErrorDetails(err) },
       'runner TCP forward start failed',
     );
   });
@@ -5156,7 +5233,7 @@ export async function ensureDdevXdebug(
   const preOn = await ddevExec(handle, 'xdebug on', { timeoutMs: 120_000 });
   if (preOn.exitCode !== 0) {
     log.warn(
-      { container: handle.container, output: preOn.output.slice(-300) },
+      { container: handle.container, ...commandFailureDetails(preOn) },
       'xdebug: initial `ddev xdebug on` non-zero (continuing; version probe may default to 3)',
     );
   }
@@ -5204,7 +5281,7 @@ export async function ensureDdevXdebug(
     });
     if (restart.exitCode !== 0) {
       log.warn(
-        { container: handle.container, output: restart.output.slice(-500) },
+        { container: handle.container, ...commandFailureDetails(restart) },
         'xdebug: ddev restart after ini write non-zero (continuing to xdebug on)',
       );
     }
@@ -5214,7 +5291,7 @@ export async function ensureDdevXdebug(
   const on = await ddevExec(handle, 'xdebug on', { timeoutMs: 120_000 });
   if (on.exitCode !== 0) {
     log.warn(
-      { container: handle.container, output: on.output.slice(-300) },
+      { container: handle.container, ...commandFailureDetails(on) },
       'xdebug: `ddev xdebug on` non-zero',
     );
     return;

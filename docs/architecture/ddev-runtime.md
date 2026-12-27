@@ -200,7 +200,9 @@ before KILL. The host exec timeout includes both budgets and that grace, so a la
 acquisition cannot launch a command with only seconds remaining before its client dies.
 A `utility migrate-database` takes the same lock without waiting. A second attempt exits
 75 and 07c asks for Retry after the active operation finishes. Waiting would let it run
-on a stale live version check. The migration gets 1,800 seconds inside the runner,
+on a stale live version check. On a surviving runner 07c itself first waits up to 900
+seconds for the lock (before a rename Retry reads the registry), and reads the live
+version only after that wait, so an orphaned migration that ends within it needs no Retry. The migration gets 1,800 seconds inside the runner,
 ten more before KILL and a 1,815-second host deadline.
 The version probe takes the same nonblocking lock. After exit 0, 07c verifies the target
 version and at least the original table count, then records success in task_events (`ddev.database.migration`).
@@ -453,10 +455,16 @@ The backup is taken with the OLD name in effect. MEASURED on DDEV 1.25.3: once `
 `.ddev/config.zz-haive-rename.local.yaml` with `name: <old>` makes the snapshot run against the running old
 project. DDEV's own `.ddev/.gitignore` ignores that file name (`/config.*.local.y*ml`). The worker confirms the
 effective name is the old one before snapshotting, since a later user `config.*.yaml` would win the merge. It removes
-the file before `ddev stop --unlist <old>`, and every ensure removes a leftover inside its boot turn. With the override
-in effect, an old database with no tables while a durability snapshot exists is refused rather than renamed, as the
-warm-start guard would have restored it. After a successful rename the old name's Traefik certificate, key and
+the file before `ddev stop --unlist <old>`, and every ensure removes a leftover inside its boot turn. Unless the merged config
+explicitly omits the database, 07c refuses to rename an empty database when a durability snapshot exists,
+since the warm-start guard would have restored it. After a successful rename the old name's Traefik certificate, key and
 router file are removed when their first line is `#ddev-generated`, since DDEV's `.gitignore` lists only the new name's.
+
+After a failed `ddev stop --unlist`, 07c refuses the rename and leaves the restore owed
+if the stop timed out, the client was killed or the registry read failed. After an ordinary
+nonzero exit, 07c settles the receipt only if the registry confirms the old name is still
+registered, and then refuses the rename.
+The stop runs under the lifecycle lock with a runner deadline, and Retry waits for that lock before reporting that the old project is still registered.
 
 Before 07c renames a project it verifies a fresh, uniquely named backup in
 `.ddev/db_snapshots/` unless the project explicitly omits the database. Starting the new

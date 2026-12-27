@@ -169,7 +169,7 @@ describe('one-shot runner pipes', () => {
     expect(result).toEqual({ exitCode: 3, output: stdout + CREDENTIAL_WITHHELD });
   });
 
-  it('keeps independent key blocks on a failed registry read', async () => {
+  it('keeps independent key blocks hidden in failed runner output', async () => {
     const first = 'OPENSSH ' + 'PRIVATE KEY-----';
     const second = 'RSA ' + 'PRIVATE KEY-----';
     const body = randomBytes(48).toString('base64');
@@ -177,12 +177,9 @@ describe('one-shot runner pipes', () => {
     const stderr = ['-----BEGIN ' + second, '-----END ' + first, body].join('\n');
     runnerLabel('mine');
     mock.run.mockRejectedValueOnce(Object.assign(new Error('failed'), { code: 3, stdout, stderr }));
-    const warn = vi.fn();
-    await expect(ddevRegisteredProjectName(handle, { warn })).rejects.toThrow(/Retry/);
-    expect(warn.mock.calls[0]![0].output.includes(body)).toBe(false);
-    expect(warn.mock.calls[0]![0].output).toBe(
-      Array<string>(4).fill(CREDENTIAL_WITHHELD).join('\n'),
-    );
+    const { output } = await runnerExec(handle, 'check');
+    expect(output.includes(body)).toBe(false);
+    expect(output).toBe(Array<string>(4).fill(CREDENTIAL_WITHHELD).join('\n'));
   });
 
   it('preserves the full probe report and joins ordinary output without a separator', async () => {
@@ -553,7 +550,7 @@ describe('stale runner handle note on a failed exec', () => {
     );
   });
 
-  it('logs a redacted registry probe fault with the exit code and tail', async () => {
+  it('logs a registry probe failure without command output', async () => {
     const warn = vi.fn();
     mock.run
       .mockRejectedValueOnce(
@@ -565,10 +562,20 @@ describe('stale runner handle note on a failed exec', () => {
       .mockResolvedValue({ stdout: 'mine', stderr: '' });
     await expect(ddevRegisteredProjectName(handle, { warn })).rejects.toThrow(/Retry/);
     expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({
-        exitCode: 125,
-        output: 'content withheld by secret policy.\nrunner down',
-      }),
+      { exitCode: 125, timedOut: false, signal: null, errorClass: 'Error' },
+      expect.any(String),
+    );
+  });
+
+  it('retains the registry read timeout and error class without its message', async () => {
+    const warn = vi.fn();
+    runnerLabel('mine');
+    mock.run.mockRejectedValueOnce(
+      Object.assign(new RangeError('private'), { killed: true, signal: 'SIGTERM' }),
+    );
+    await expect(ddevRegisteredProjectName(handle, { warn })).rejects.toThrow(/Retry/);
+    expect(warn).toHaveBeenCalledWith(
+      { exitCode: 1, timedOut: true, signal: 'SIGTERM', errorClass: 'RangeError' },
       expect.any(String),
     );
   });
