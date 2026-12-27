@@ -14,6 +14,7 @@ export const UNVERIFIED_MERGE =
 export async function featureLanded(
   repo: string,
   state: MergeResolveState,
+  stepKey?: string,
 ): Promise<boolean | null> {
   if (state.mode === 'integration') return false;
   if (
@@ -31,10 +32,23 @@ export async function featureLanded(
     if (!head) return null;
     if (head === before) return false;
     // A commit by someone else can advance the base while this step is stopped.
+    // A fetch can move origin after the conflict opened. Step 12 can have a
+    // local feature with the same name, so the name alone cannot identify a remote.
+    const remote =
+      (stepKey === '00a-sync-base' || stepKey === '13-onboarding-push') &&
+      state.featureBranch === `origin/${state.baseBranch}`;
+    const pinned =
+      remote && state.fixBaseline && 'mergeHead' in state.fixBaseline
+        ? state.fixBaseline.mergeHead
+        : null;
     const tip =
       state.squashCommitSha ??
       state.squashMergeSha ??
-      (await revParse(repo, `refs/heads/${state.featureBranch}^{commit}`));
+      pinned ??
+      (await revParse(
+        repo,
+        `refs/${remote ? 'remotes' : 'heads'}/${state.featureBranch}^{commit}`,
+      ));
     return tip ? await isCommitAncestor(repo, tip, head) : null;
   } catch {
     return null;

@@ -11,6 +11,7 @@ import { writeFileNoFollow } from '@haive/shared/fs-safe';
 import type { FormSchema } from '@haive/shared';
 import * as gitPush from '../../../repo/git-push.js';
 import * as gitExec from '../../../repo/git-exec.js';
+import { onboardingPushStep } from '../onboarding/13-onboarding-push.js';
 import { syncBaseStep } from './00a-sync-base.js';
 import { resolveMergePhase } from '../../merge-resolver.js';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
@@ -1167,7 +1168,8 @@ async function conflictingCheckout() {
   };
 }
 
-const resolvingIn = (dir: string) => ({
+const resolvingIn = async (dir: string) => ({
+  baseShaBefore: (await git(dir, ['rev-parse', 'refs/heads/main'])).trim(),
   mode: 'same-branch',
   phase: 'resolving',
   baseBranch: 'main',
@@ -1194,7 +1196,7 @@ async function mergePhaseBeside(
   withProviders = true,
 ) {
   const d = await syncBaseStep.detect!(mkCtx(local));
-  const state = phase === 'resolving' ? resolvingIn(local) : null;
+  const state = phase === 'resolving' ? await resolvingIn(local) : null;
   if (state) claimFake.claims.set(local, { taskId: 't1', stepId: 'step1', title: '' });
   const h = makeMergeDb('repo-1', state, others);
   const step = syncBaseStep as unknown as StepDefinition;
@@ -1258,7 +1260,7 @@ it('halts a sync Retry with AI on develop and finishes back on main', async () =
     const step = syncBaseStep as unknown as StepDefinition;
     const detectOutput = await syncBaseStep.detect!(ctx);
     const formValues = { base: 'main', syncAction: 'merge' };
-    const exhausted = { ...resolvingIn(local), conflictRetries: 4 };
+    const exhausted = { ...(await resolvingIn(local)), conflictRetries: 4 };
     const h = makeMergeDb(null, exhausted);
     const run = (mergeResolveState: unknown) =>
       resolveMergePhase(
@@ -1291,6 +1293,48 @@ it('halts a sync Retry with AI on develop and finishes back on main', async () =
     expect(h.getState()).toMatchObject({ phase: 'done', merged: true });
     expect((await git(local, ['rev-parse', 'develop'])).trim()).toBe(before);
     expect(await git(local, ['show', 'main:a.txt'])).toBe('origin\n');
+  } finally {
+    await cleanup();
+  }
+});
+
+it('keeps the onboarding claim on develop when the pinned merge landed before origin advanced', async () => {
+  const { local, cleanup } = await conflictingCheckout();
+  try {
+    await git(local, ['fetch', 'origin']);
+    expect(await gitCode(local, ['merge', '--no-ff', 'origin/main'])).toBe(1);
+    const fixBaseline = await gitMerge.captureFixBaseline(local, async () => null);
+    expect(fixBaseline).toMatchObject({
+      mergeHead: (await git(local, ['rev-parse', 'MERGE_HEAD'])).trim(),
+    });
+    const state = { ...(await resolvingIn(local)), pushAfterMerge: true, fixBaseline };
+    await git(local, ['checkout', '--theirs', 'a.txt']);
+    await git(local, ['commit', '-am', 'resolved']);
+    // Another fetch can move the tracking ref before the resolver records the landing.
+    const next = (
+      await git(local, ['commit-tree', 'origin/main^{tree}', '-p', 'origin/main', '-m', 'next'])
+    ).trim();
+    await git(local, ['update-ref', 'refs/remotes/origin/main', next]);
+    await git(local, ['switch', '-c', 'develop']);
+
+    const { db } = makeMergeDb(null, state);
+    const step = onboardingPushStep as unknown as StepDefinition;
+    const halted = await resolveMergePhase(
+      db as never,
+      step,
+      {
+        id: 'step1',
+        status: 'running',
+        formValues: { pushBase: true },
+        mergeResolveState: state,
+      } as never,
+      mkCtx(local),
+      { db, taskId: 't1', stepDef: step } as never,
+    );
+    expect(halted).toMatchObject({
+      result: { status: 'failed', error: expect.stringMatching(/develop.*check out main.*Retry/i) },
+    });
+    expect(claimFake.claims.get(local)?.stepId).toBe('step1');
   } finally {
     await cleanup();
   }
