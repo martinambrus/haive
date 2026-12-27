@@ -2750,7 +2750,9 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
           resolved: false,
           result: {
             status: 'failed',
-            error: expect.stringMatching(/Nothing was merged.*Resolve database restore/i),
+            error: expect.stringMatching(
+              /Nothing was merged.*Resolve database restore.*Retry this step/i,
+            ),
           },
         });
         expect(await revOf(parent)).toBe(base);

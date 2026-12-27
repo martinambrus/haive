@@ -1198,7 +1198,9 @@ async function putBackBeforeFeatureMerge(
         ? 'DDEV restore owed before merge'
         : 'failed to put back Haive files before merge',
     );
-    const message = `Nothing was merged: ${safeErrorMessage(err)}`;
+    const message = restoreOwed
+      ? `Nothing was merged. ${safeErrorMessage(err)} Use Resolve database restore, then Retry this step.`
+      : `Nothing was merged: ${safeErrorMessage(err)}`;
     return {
       halted: await haltFailed(
         db,

@@ -355,9 +355,9 @@ describe('T316 cleanup reporting and command selection (faked seams)', () => {
 
 it('refuses an owed restore before preparing the feature merge and explains recovery', async () => {
   const h = applyFixture({ restore: true });
-  await expect(h.beforeMerge()).rejects.toThrow(
-    /restore is owed.*Resolve database restore.*Keep the live database/i,
-  );
+  const refusal = h.beforeMerge();
+  await expect(refusal).rejects.toThrow(/restore is owed.*Choose Restore.*Keep the live database/i);
+  await expect(refusal).rejects.not.toThrow(/once the step fails/i);
   expect(putBackProjections).not.toHaveBeenCalled();
   expect(h.events).toEqual([]);
 });

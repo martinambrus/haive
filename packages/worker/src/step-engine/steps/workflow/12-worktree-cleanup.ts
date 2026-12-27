@@ -282,6 +282,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       if (worktreePath)
         await assertWorktreeRestored(ctx.db, ctx.taskId, splitWorktreePath(worktreePath), {
           withoutRemoval: true,
+          status: 'failed',
         });
       return putBackProjections({
         ctx,
