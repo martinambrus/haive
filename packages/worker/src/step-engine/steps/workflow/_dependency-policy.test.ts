@@ -92,6 +92,16 @@ describe('Drupal site frames without a repository policy', () => {
   });
 });
 
+it.each([
+  ['libraries/orders/Order.php', 'ambiguous'],
+  ['src/libraries/orders/Order.php', 'project'],
+  ['web/libraries/orders/Order.php', 'installed'],
+  ['docroot/libraries/orders/Order.php', 'installed'],
+  ['sites/all/libraries/orders/Order.php', 'installed'],
+])('classifies the browser library frame %s as %s', (file, kind) => {
+  expect(browserFrameKind(file)).toBe(kind);
+});
+
 describe('dependency ownership', () => {
   it.each(['modern', 'legacy'] as const)(
     'rehydrates %s core protection for a replayed validator and code review',

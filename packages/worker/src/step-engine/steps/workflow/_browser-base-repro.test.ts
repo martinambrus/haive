@@ -138,11 +138,12 @@ describe('browser base reproduction', () => {
     ['INCONCLUSIVE', 'application/libraries/Auth.php:40 via index.php:3', 'index.php:3'],
     ['INCONCLUSIVE', 'src/Vendor/Adapter.php:9 via index.php:3', 'index.php:3'],
     ['CONFIRMS', 'src/libraries/x.php:4', '<root>/src/libraries/x.php:4'],
+    ['IGNORED', 'http://web.ddev.site:8080/x src/a.ts:3', 'src/a.ts:3'],
     ['IGNORED', 'http://web.ddev.site:8080/x via src/a.ts:3', 'src/a.ts:3'],
     ['IGNORED', 'https://db.php:8443/x via src/a.ts:3', 'src/a.ts:3'],
     ['IGNORED', 'web/libraries/x.js:1 via index.php:3', 'index.php:3'],
     ['IGNORED', 'docroot/libraries/x.js:1 via index.php:3', 'index.php:3'],
-    ['IGNORED', 'libraries/x.js:1 via index.php:3', 'index.php:3'],
+    ['INCONCLUSIVE', 'libraries/x.js:1 via index.php:3', 'index.php:3'],
     ['IGNORED', 'vendor/a/b.php:1 via index.php:3', 'index.php:3'],
   ])('%s for %s against %s', async (outcome, report, sample) => {
     const citations = testerFrame(report);
@@ -179,6 +180,10 @@ describe('browser base reproduction', () => {
     'sites/all/modules/orders/x.module:4',
     'web/sites/example.com/themes/shop/x.theme:5',
     'src/weird%name/db.php:5',
+    'src/Order Service.php:4',
+    'src/Order History Service.php:4',
+    'src/Order Service/Checkout.php:4',
+    'libraries/orders/Order.php:4',
     'src//nested/db.php:5',
   ])('refuses the whole report for an ambiguous source citation %s', (frame) => {
     expect(testerFrame(frame + ' via index.php:3')).toEqual([]);
@@ -700,7 +705,9 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     root +
     '/db.php:5\nQueryException at ' +
     root +
-    '/app/Db.php(12)\n at vendor/shared.php:1\nFile "' +
+    '/app/Db.php(12)\n at vendor/shared.php:1\n at ' +
+    root +
+    '/src/Order Service.php:4\nFile "' +
     root +
     '/lib/db.py", line 8\nweb/core/lib/Drupal.php:22\n' +
     'File "/usr/lib/python3.12/wsgiref/handlers.py", line 137';
@@ -781,6 +788,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
         'fedcba98',
       );
     expect((await cite('other/db.php:5')).kind).toBe('inconclusive');
+    expect((await cite('Service.php:4')).kind).toBe('inconclusive');
     expect((await cite('db.php:6')).kind).toBe('inconclusive');
     expect(boot).toHaveBeenCalledOnce();
     boot.mockClear();

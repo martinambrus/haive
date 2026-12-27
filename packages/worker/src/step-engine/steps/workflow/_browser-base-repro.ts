@@ -106,6 +106,23 @@ function framePath(text: string, start: number, end: number) {
   return text.slice(start, end);
 }
 
+// A space after a path fragment can split "src/Order History Service.php".
+// Never let the suffix alone match on either side of the comparison.
+function followsPathFragment(text: string, start: number, end: number) {
+  while (end > start && /[ \t]/.test(text[end - 1]!)) {
+    while (end > start && /[ \t]/.test(text[end - 1]!)) end--;
+    let i = end;
+    while (i > start && !/\s/.test(text[i - 1]!)) i--;
+    // A previous line marker can be a URL port. Its attached /route is noise.
+    if (i === start && start > 0) break;
+    const word = text.slice(i, end);
+    if (/[/\\]/.test(word)) return !/^https?:\/\//i.test(word);
+    if (!/^[\w.-]+$/.test(word)) break;
+    end = i;
+  }
+  return false;
+}
+
 // Find the line marker before validating the path or line. A failed parse
 // must still reach the classifier, even if another citation already matched.
 function* frameLocations(text: string) {
@@ -113,11 +130,14 @@ function* frameLocations(text: string) {
     /(\.[a-z\d]+)(?:(?:["'`\])]?\s*(?::(?:line\s+)?|on line )|",\s*line\s+)(\d+)(?:-(\d+))?|\s*\((?:line )?(\d+)\))/gi;
   let start = 0;
   for (const match of text.matchAll(pattern)) {
-    const file = framePath(text, start, match.index + match[1]!.length);
+    const end = match.index + match[1]!.length;
+    const file = framePath(text, start, end);
+    const splitPath = followsPathFragment(text, start, end - file.length);
     start = match.index + match[0].length;
     const line = Number(match[2] ?? match[4]);
     const last = Number(match[3] ?? line);
     const valid =
+      !splitPath &&
       Number.isSafeInteger(line) &&
       line > 0 &&
       Number.isSafeInteger(last) &&
