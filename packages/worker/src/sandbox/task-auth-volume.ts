@@ -1849,21 +1849,25 @@ const servers = JSON.parse(incoming);
 // swallows it, so gemini loses its MCP servers silently.
 const marker = "/vol/${MCP_MANAGED_MARKER}";
 const merged = { ...(cur.mcpServers || {}) };
-const managed = ${JSON.stringify(managedMcpServerNames())};
-if (fs.existsSync(marker)) managed.push(...fs.readFileSync(marker, "utf8").split("\\n").filter(Boolean));
+const previous = fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").split("\\n").filter(Boolean) : [];
+const names = Object.keys(servers);
+const added = names.filter(name => !Object.hasOwn(merged, name));
+const managed = [...${JSON.stringify(managedMcpServerNames())}, ...previous];
 for (const name of managed) delete merged[name];
 Object.assign(merged, servers);
 cur.mcpServers = merged;
-const nextMarker = marker + ".haive-" + require("node:crypto").randomUUID();
-try {
-  writeUserSettings(path, cur, () => {
-    fs.writeFileSync(nextMarker, Object.keys(servers).join("\\n"), { flag: "wx", mode: 0o600 });
-    // The marker authorizes deletion on the next merge. A crash may leave it absent,
-    // but must never leave old names beside new settings or claim names before they land.
-    fs.rmSync(marker, { force: true });
-  });
-  fs.renameSync(nextMarker, marker);
-} finally { fs.rmSync(nextMarker, { force: true }); }
+function publishMarker(entries) {
+  const nextMarker = marker + ".haive-" + require("node:crypto").randomUUID();
+  try {
+    fs.writeFileSync(nextMarker, entries.join("\\n"), { flag: "wx", mode: 0o600 });
+    fs.renameSync(nextMarker, marker);
+  } finally { fs.rmSync(nextMarker, { force: true }); }
+}
+// A retry can harmlessly delete an absent name, but cannot reclaim an unmarked server.
+// Keep previous ownership and claim only absent additions until settings land, so a
+// failed rename never authorizes deleting a user's existing entry.
+writeUserSettings(path, cur, () => publishMarker([...new Set([...previous, ...added])]));
+publishMarker(names);
 `;
   const script = `
 set -e
