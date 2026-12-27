@@ -44,8 +44,21 @@ function pendingKeyEnd(text: string, end?: string): string | undefined {
 // Test the name independently of the value. The probe also covers Authorization
 // headers and the scanner's length threshold for names ending in Source.
 function credentialField(key: string): boolean {
-  const field = key + ': "Bearer ' + '0'.repeat(24) + '"';
+  // A key can carry its own separator or flag dashes ("password:", "--token").
+  const name = key.replace(/^\s*-{1,2}/, '').replace(/[\s:=]+$/, '');
+  if (!name) return false;
+  const field = name + ': "Bearer ' + '0'.repeat(24) + '"';
   return redactCredentialText(field) !== field;
+}
+
+// An argument list can hold a name and its value as two elements:
+// ["password=", value] or ["--password", value].
+function namesNextElement(item: unknown): boolean {
+  if (typeof item !== 'string') return false;
+  const assigned = /(?:^|[\s,;&?])-{0,2}([A-Za-z_][\w.-]*)\s*[:=]\s*$/.exec(item);
+  const flag = /^\s*-{1,2}([A-Za-z_][\w-]*)\s*$/.exec(item);
+  const name = assigned?.[1] ?? flag?.[1];
+  return !!name && credentialField(name);
 }
 
 // Probe and login reports occupy one line. Decode escapes before scanning their
@@ -84,6 +97,13 @@ function redactPipe(text: string, protect: (clean: string) => string) {
         if (omit || (key && credentialField(key))) {
           trackHidden(value);
           return omit ? undefined : '***';
+        }
+        if (Array.isArray(value)) {
+          return value.map((item: unknown, i) => {
+            if (i === 0 || !namesNextElement(value[i - 1])) return item;
+            trackHidden(item);
+            return '***';
+          });
         }
         if (typeof value !== 'string') return value;
         const inside = !!end;

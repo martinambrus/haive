@@ -9,6 +9,7 @@ import { runRuntimeSmoke } from '../step-engine/steps/workflow/08-phase-5-verify
 import * as runtime from '../step-engine/steps/workflow/_app-runtime.js';
 import { appRunnerExec } from './app-runner.js';
 import { ddevExec, runnerExec } from './ddev-runner.js';
+import { redactRunnerPipes } from './runner-output.js';
 
 const run = vi.hoisted(() => vi.fn());
 vi.mock('./runner-probe.js', async (original) => ({
@@ -305,4 +306,27 @@ it('keeps curl status codes readable alongside redacted diagnostics', async () =
   const reach = await appRunnerExec(handle, 'reach');
   expect(reach.output.includes(secret)).toBe(false);
   expect(probeIndicatesReachable(reach.exitCode, reach.output)).toBe(true);
+});
+
+describe('redactRunnerPipes with a name and its value in separate JSON strings', () => {
+  const pw = 'pass' + 'word';
+  it.each([
+    (s: string) => ({ args: [pw + '=', s] }),
+    (s: string) => ({ args: [pw + ':', s] }),
+    (s: string) => ({ args: ['--' + pw, s] }),
+    (s: string) => ({ args: ['mysql -u root ' + pw + '=', s] }),
+    (s: string) => ({ [pw + ':']: s }),
+    (s: string) => ({ [pw + '=']: s }),
+    (s: string) => ({ ['P' + pw.slice(1) + ' :']: s }),
+  ])('withholds the value of shape %#', (shape) => {
+    const secret = value();
+    const out = redactRunnerPipes(JSON.stringify(shape(secret)));
+    expect(out).not.toContain(secret);
+    expect(() => JSON.parse(out)).not.toThrow();
+  });
+
+  it('keeps values that follow an ordinary name or flag', () => {
+    const report = { args: ['--verbose', 'plain', 'host:', 'localhost'], 'note:': 'hello' };
+    expect(JSON.parse(redactRunnerPipes(JSON.stringify(report)))).toEqual(report);
+  });
 });
