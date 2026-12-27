@@ -1,6 +1,7 @@
 import { isRenameBackup } from '@haive/shared/database-restore';
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
+import { redactCredentialText } from '@haive/shared/credential-scan';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatNoFollow, readTextNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
@@ -641,7 +642,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       const live = seen.exitCode === 0 ? liveDatabase(seen.output) : null;
       if (!live) {
         ctx.logger.warn(
-          { taskId: ctx.taskId, exitCode: seen.exitCode },
+          {
+            taskId: ctx.taskId,
+            exitCode: seen.exitCode,
+            output: redactCredentialText(seen.output).slice(-300),
+          },
           'Could not read the live DDEV database version',
         );
         throw migrationRefusal(
@@ -698,7 +703,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       let snapshotName = saved.output === '' ? null : saved.output.trim();
       if (saved.exitCode !== 0 || (snapshotName !== null && !validBackup(snapshotName))) {
         ctx.logger.warn(
-          { taskId: ctx.taskId, exitCode: saved.exitCode },
+          {
+            taskId: ctx.taskId,
+            exitCode: saved.exitCode,
+            output: redactCredentialText(saved.output).slice(-300),
+          },
           'Could not read the DDEV backup marker',
         );
         throw migrationRefusal(
@@ -724,7 +733,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
               );
               if (snap.exitCode !== 0) {
                 ctx.logger.warn(
-                  { taskId: ctx.taskId, exitCode: snap.exitCode },
+                  {
+                    taskId: ctx.taskId,
+                    exitCode: snap.exitCode,
+                    output: redactCredentialText(snap.output).slice(-500),
+                  },
                   'DDEV snapshot failed before migration',
                 );
                 throw migrationRefusal(
@@ -737,7 +750,13 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
               if (stored.written !== true) {
                 const checked = stored.written !== null;
                 ctx.logger.warn(
-                  { taskId: ctx.taskId, checkExitCode: stored.exitCode },
+                  {
+                    taskId: ctx.taskId,
+                    checkExitCode: stored.exitCode,
+                    ...(checked
+                      ? { snapshotOutput: redactCredentialText(snap.output).slice(-500) }
+                      : { checkOutput: redactCredentialText(stored.output).slice(-300) }),
+                  },
                   'DDEV snapshot left no backup before migration',
                 );
                 throw migrationRefusal(
@@ -755,7 +774,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
               );
               if (written.exitCode !== 0) {
                 ctx.logger.warn(
-                  { taskId: ctx.taskId, exitCode: written.exitCode },
+                  {
+                    taskId: ctx.taskId,
+                    exitCode: written.exitCode,
+                    output: redactCredentialText(written.output).slice(-300),
+                  },
                   'Could not write the DDEV backup marker',
                 );
                 throw migrationRefusal(
