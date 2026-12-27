@@ -58,6 +58,13 @@ and write where the work stands (branch, PR, evidence path) in its body.
 **Areas owned by one session.** Before claiming, check `## Areas`. Work touching another session's
 area needs a heads-up to that session first.
 
+**Owner questions.** Several sessions share one owner, so a question must reach the owner once. Before asking the
+owner anything, check the item on the board for an `owner YYYY-MM-DD:` note, and send the exact question to the
+other active sessions. If another session already holds the same question, only one session asks: the one that owns
+the task, otherwise the one that filed it. Record every answer on the item at once as `owner YYYY-MM-DD: <answer>`
+and send it to the other sessions. Never ask a question whose answer is already on the board. If a new answer seems
+to conflict with an earlier one, ask the owner to choose between the two, naming both.
+
 **Keep the session's task list in sync.** The board is the shared sync point, not a replacement for
 the Claude Code task tool: the user watches progress in each session's CLI task list. Every board
 change you make (claim, progress, release, new task, new item, done) is mirrored in your session's
