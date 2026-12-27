@@ -22,6 +22,7 @@ const m = vi.hoisted(() => ({
   ddevFailureMessage: vi.fn(),
   ddevRestart: vi.fn(),
   ddevExec: vi.fn(),
+  waitForDdevLifecycleLock: vi.fn(),
   ddevRegisteredProjectName: vi.fn(),
   ddevSafeRename: vi.fn(),
   appendStepWarning: vi.fn(),
@@ -55,6 +56,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ddevFailureMessage: m.ddevFailureMessage,
   ddevRestart: m.ddevRestart,
   ddevExec: m.ddevExec,
+  waitForDdevLifecycleLock: m.waitForDdevLifecycleLock,
   ddevRegisteredProjectName: m.ddevRegisteredProjectName,
   ddevSafeRename: m.ddevSafeRename,
 }));
@@ -828,6 +830,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     m.count.mockReset().mockResolvedValue(4);
     m.pendingDatabaseRestore.mockReset();
     m.ddevExec.mockReset().mockResolvedValue(described('app'));
+    m.waitForDdevLifecycleLock.mockReset().mockResolvedValue(true);
     m.ddevRegisteredProjectName.mockReset();
     m.ddevSafeRename.mockReset();
     m.explicitlyOmitsDatabase.mockReset().mockResolvedValue(false);
@@ -1083,12 +1086,36 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     return m.ddevSafeRename.mock.calls[0]![2];
   }
 
+  it('refuses Retry without a registration claim when the lifecycle wait fails', async () => {
+    const snapshot = await timeOutRename();
+    m.waitForDdevLifecycleLock.mockResolvedValueOnce(false);
+    m.ddevRegisteredProjectName.mockClear();
+    const retry = ddevReconcileStep.apply(ctx, {} as never);
+    await expect(retry).rejects.toThrow(/A database restore is still owed\. Check .*Rebuild DDEV/);
+    await expect(retry).rejects.toThrow(snapshot);
+    await expect(retry).rejects.not.toThrow('still registered');
+    expect(m.ddevRegisteredProjectName).not.toHaveBeenCalled();
+    expect(m.ddevSafeRename).toHaveBeenCalledOnce();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('refuses a failed lifecycle wait even without a pending restore', async () => {
+    await writeConfig('10.4');
+    m.waitForDdevLifecycleLock.mockResolvedValueOnce(false);
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(/lifecycle lock/);
+    expect(m.ddevRegisteredProjectName).not.toHaveBeenCalled();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
   it('offers Discard rename restore on Retry when the old project is still registered', async () => {
     const snapshot = await timeOutRename();
+    m.waitForDdevLifecycleLock.mockClear();
+    m.ddevRegisteredProjectName.mockClear();
     const retry = ddevReconcileStep.apply(ctx, {} as never);
     await expect(retry).rejects.toThrow(
       'A database restore is still owed. before is still registered in DDEV, so the rename did not happen and that project keeps its database.',
     );
+    expect(m.waitForDdevLifecycleLock).toHaveBeenCalledBefore(m.ddevRegisteredProjectName);
     await expect(retry).rejects.toThrow('Discard rename restore');
     await expect(retry).rejects.toThrow(snapshot);
     expect(m.ddevSafeRename).toHaveBeenCalledOnce();

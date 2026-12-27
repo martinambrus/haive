@@ -39,6 +39,14 @@ describe('DDEV lifecycle commands across worker restarts', () => {
     }
   });
 
+  it('holds the lifecycle lock through the stop deadline and allows time for KILL', () => {
+    const command = buildDdevCommand('/repos/project', 'stop --unlist x', 120_000);
+    expect(command.shell).toBe(
+      'cd /repos/project && flock --exclusive --conflict-exit-code 75 --timeout 900 /tmp/haive-ddev-lifecycle.lock timeout --kill-after=10s 120s ddev stop --unlist x',
+    );
+    expect(command.hostTimeoutMs).toBeGreaterThan(900_000 + 120_000 + 10_000);
+  });
+
   it('lets probes and database commands run without taking the startup lock', () => {
     for (const command of ['describe -j', 'import-db --file=/tmp/db.sql']) {
       expect(buildDdevCommand('/repos/project', command, 30_000)).toEqual({

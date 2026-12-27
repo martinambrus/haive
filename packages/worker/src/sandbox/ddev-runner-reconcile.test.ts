@@ -168,6 +168,7 @@ import {
   ddevAccessUrls,
   ddevHoldsUnrestoredWork,
   ddevSafeRename,
+  waitForDdevLifecycleLock,
   withDdevBackupOverride,
   ensureDdevStarted,
   retireDdevRunner,
@@ -1780,8 +1781,31 @@ it('logs only identifiers and exit code when Traefik cleanup fails', async () =>
   expect(h.owed).toBeUndefined();
 });
 
+it('waits for the lifecycle lock with a bounded runner wait and a longer host deadline', async () => {
+  const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
+  await expect(waitForDdevLifecycleLock(handle)).resolves.toBe(true);
+  const [, args, options] = h.exec.mock.calls.at(-1)!;
+  expect(args.join(' ')).toContain(
+    'flock --timeout 900 --conflict-exit-code 75 /tmp/haive-ddev-lifecycle.lock true',
+  );
+  expect(options.timeout).toBeGreaterThan(900_000);
+});
+
+it.each([75, 1])('cannot confirm a free lifecycle lock on wait exit %i', async (code) => {
+  const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.includes('flock')) throw Object.assign(new Error('failed'), { code });
+    return docker(bin, args);
+  });
+  await expect(waitForDdevLifecycleLock(handle)).resolves.toBe(false);
+});
+
 it.each([
   ['registered', { code: 7 }, 'still registered'],
+  ['runner deadline', { code: 124 }, 'timed out'],
+  ['runner KILL', { code: 137 }, 'interrupted'],
+  ['lock conflict', { code: 75 }, 'lifecycle lock'],
   ['unreadable', { code: 7 }, 'could not verify'],
   ['killed', { code: null, signal: 'SIGKILL' }, 'interrupted'],
   ['killed with exit code', { code: 7, killed: true }, 'interrupted'],
@@ -1805,7 +1829,9 @@ it.each([
     });
     const result = await renameProject();
     expect(result.exitCode).not.toBe(0);
-    if (failure.code === 7) expect(result.exitCode).toBe(7);
+    if (typeof failure.code === 'number') expect(result.exitCode).toBe(failure.code);
+    if (failure.code === 124 || failure.code === 137 || failure.code === 75)
+      expect(ran('project_list.yaml')).toBe(false);
     expect(ran('ddev snapshot --name=' + renameDump)).toBe(true);
     expect(runnerCommands().filter((cmd) => cmd.includes('ddev start'))).toHaveLength(1);
     expect(ran('ddev snapshot restore')).toBe(false);
