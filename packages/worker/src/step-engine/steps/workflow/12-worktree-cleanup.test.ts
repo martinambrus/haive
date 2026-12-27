@@ -1852,6 +1852,31 @@ describe('12 merge fix-agent dispatch', () => {
     ...over,
   });
 
+  it('keeps the truncation notice when Retry refreshes the same aborted merge', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      await divergeBase(parent, wt);
+      const h = makeDb();
+      const state = resolving(parent, {
+        baseShaBefore: await revOf(parent),
+        conflictRetries: 0,
+        fixInvocationId: null,
+        lastFixerCut: true,
+      });
+      await resolveMergePhase(
+        h.db as never,
+        step,
+        mkCurrent(det(wt), { action: 'merge_remove' }, state),
+        mkCtx(parent, h.db),
+        mkParams(h.db, dispatching),
+      );
+      expect(h.invocationInserts[0]?.prompt).toContain(TRUNCATION_RETRY_NOTICE);
+      expect(h.getState()?.lastFixerCut).toBe(false);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('a never-answered fixer that edited a file the merge staged: the next fixer starts from a fresh merge', async () => {
     const { parent, wt } = await setupWorktree();
     try {

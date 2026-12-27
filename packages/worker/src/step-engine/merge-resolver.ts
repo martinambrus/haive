@@ -1576,6 +1576,7 @@ async function resolveMergePhaseInMove(
     } else if (!newLanding && sameTarget && previous?.priorSquash) {
       state.priorSquash = previous.priorSquash;
     }
+    if (!newLanding && sameTarget && previous?.lastFixerCut) state.lastFixerCut = true;
     // A continuation must still ingest its fixer and relocate its edits. A closed
     // conflict with a refunded budget can open afresh without a provider.
     if (
