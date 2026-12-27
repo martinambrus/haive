@@ -1706,7 +1706,7 @@ status: open · item 9 MERGED 2026-12-26T21:48Z as #1802 (`506533de1`; T1005b; i
 12. [parked: diminishing returns 2026-12-26; a leaked volume after a failed removal, logged; resume on a user report or a change in the same code] (same) `killRepoIdeRunner` ignores a failed volume removal and the cleanup drops its row (`ide-runner.ts` ~:761); `docker rm -f` errors are swallowed and the count is of containers selected (~:787); a volume removal that times out returns no `timedOut` flag, so the warning can carry an empty reason (`docker-runner.ts` ~:840). PRE-EXISTING, minor.
 13. [parked: diminishing returns 2026-12-26; test only, a caught log line; resume on a user report or a change in the same code] (same, Codex) `ide-terminal-mounts.test.ts` ~:301's fake database omits `users`, so git identity resolution logs a caught `TypeError`. PRE-EXISTING, test only.
 
-### T1006 · FNF[app-serving-truth] · Run app can report a serving URL for an app that never answered, found while shipping T1004 (+8)
+### T1006 · FNF[app-serving-truth] · Run app can report a serving URL for an app that never answered, found while shipping T1004 (+12)
 
 status: in review (#1826) items 18 and 19 as T1006f · owner: TASKS_02@ACTIVIT21 · since: 2026-12-27T05:10Z · (on branch `fix/t1006f-streamed-exec-pipes`) · items 21 and 22 [parked: diminishing returns] 2026-12-27 (test coverage only, mostly ASCII docker output; resume on a related change) · item 20 (plus its sibling decode sites) MERGED 2026-12-27T05:32Z as #1820 (`f68b5f318`, T1006e: child-process, terminal and api stream output keep split UTF-8 characters whole; a Codex build, a Sonnet review and session fixes; install: restart the worker and the api) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-27T04:34Z · (on branch `fix/t1006e-utf8-stream-decode`) · items 16 and 17 MERGED 2026-12-27T04:31Z as #1817 (`93cafb9be`, T1006d; a Sonnet builder after the Codex run hit the content filter, two Sonnet reviews, a Sonnet fix round and session fixes; install: restart the worker) · items 12 and 13 MERGED 2026-12-27T02:57Z as #1813 (`0a07482d3`, T1006c; a Codex build, a Codex fix round and session fixes, two Sonnet reviews; install: `pnpm docker libs`, then restart the worker) · items 14 and 15 parked · items 6-11 MERGED 2026-12-27T01:01Z as #1804 (`74347ab63`, T1006b; item 11's `ddev-runner.ts` lines merged with T986 part E, #1807; a Codex build, Codex fix rounds and session fixes for review, Greptile and a CI failure, Sonnet reviews; install: `pnpm docker libs` then restart the worker and api) · items 1-5 MERGED 2026-12-26T20:14Z as #1794 (`59fe449b0`; one Codex build, two Codex fix rounds plus session fixes for Greptile and CodeQL, three Sonnet reviews; install: `pnpm docker libs` plus worker and api restart) · open: items 6-11 (item 7 a minor regression of #1794; next to fix) · last: 2026-12-26T20:14Z · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T1004's driver and review · kind: fnf · priority: P3
 
@@ -1750,6 +1750,14 @@ Leftovers from T1006e (2026-12-27; #1820):
 24. [parked: diminishing returns] (same) Contrived JSON shapes: a password in JSON nested twice inside a string, `["mysql://db:","<value>@db/x"]`, and a key block split by `JSON.stringify` visiting integer-like keys first. No runner report emits them; resume on a measured leak.
 
 25. (T1006f review 3, FYI) The DDEV runtime smoke now judges the whole response, as the app runner always did, not only the last 8,000 characters: an HTTP 200 page with `Uncaught` in an inline script and more than 8,000 characters after it now shows a failed smoke at Gate 2 (no fix round). Intended; documented in ddev-runtime.md.
+
+26. (T1006f reviews, 2026-12-27) Composer's stdout-to-stderr map: a Composer report that moves between the two streams is redacted per stream, so a value split across them is not joined (`sandbox/runner-output.ts` `redactPipe`). PRE-EXISTING, minor.
+
+27. (same, review 5 LOW 3) A redaction marker and a sequence within one record are judged as one line, so a hit later in the same record that follows a withheld fragment is withheld with it, not reported separately (`runner-output.ts` `carriedFrom`). Not a regression against main; minor.
+
+28. (same, review 7 LOW) An `ESC NUL ESC LF` cut-off: when a record ends in a lone escape and a NUL, the line counts agree, so `anyRaw` reads false and the raw line is not checked as carried (`runner-output.ts` `aligned`/`anyRaw`). Contrived; minor.
+
+29. [parked: diminishing returns] (same) A brace split across two records in a contrived JSON report can leave one fragment unmatched. No runner report emits it; resume on a measured leak.
 
 ### T1007 · design · 08a sends an app failure no code change can repair back to implementation, up to the round cap
 
