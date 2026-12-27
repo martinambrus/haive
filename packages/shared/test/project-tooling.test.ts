@@ -2,7 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { link, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import {
   captureProjectTooling,
   toolingFingerprint,
@@ -10,6 +11,7 @@ import {
   projectClaudeSettings,
   projectToolingConsentSchema,
   issueToolingPreview,
+  commitToolingDecision,
   verifyToolingPreview,
   CLAUDE_LOADER_CONTRACT,
   GEMINI_LOADER_CONTRACT,
@@ -357,7 +359,6 @@ it('redacts each hook independently and preserves structural lines for hidden co
 it('reports a distinct grant-capacity error before writing a decision', async () => {
   const { schema } = await import('@haive/database');
   const { createFakeDb } = await import('@haive/database/testing');
-  const { commitToolingDecision } = await import('../src/tooling/project-tooling.js');
   const fake = createFakeDb({ repositories: schema.repositories, auditEvents: schema.auditEvents });
   const generation = randomUUID();
   const { ownerId: _owner, repositoryId: _repo, ...g } = grant();
@@ -435,10 +436,28 @@ describe('mixed v1 grants', () => {
     },
   );
 
+  it('refuses Grok previews and approvals before opening a transaction', async () => {
+    const fingerprint = toolingFingerprint(grokBinding, [], key);
+    const claims = { ...grokBinding, treeRel: '', generation: null, fingerprint };
+    // @ts-expect-error The runtime guard must also reject a family outside DecisionFamily.
+    expect(() => issueToolingPreview(claims, key)).toThrow(ZodError);
+    const transaction = vi.fn();
+    const decision = {
+      ...grokBinding,
+      action: 'approve' as const,
+      expectedGeneration: null,
+      fingerprint,
+    };
+    // @ts-expect-error An untyped caller cannot bypass the decision family check.
+    await expect(commitToolingDecision({ transaction } as never, decision)).rejects.toThrow(
+      ZodError,
+    );
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
   it('keeps Grok grants on a Claude revoke and rejects duplicate or malformed siblings', async () => {
     const { schema } = await import('@haive/database');
     const { createFakeDb } = await import('@haive/database/testing');
-    const { commitToolingDecision } = await import('../src/tooling/project-tooling.js');
     const fake = createFakeDb(
       { repositories: schema.repositories, auditEvents: schema.auditEvents },
       { rowLocks: true },
