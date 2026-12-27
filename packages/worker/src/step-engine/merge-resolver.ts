@@ -1,6 +1,6 @@
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { featureCoverage, featureLanded } from './merge-landing.js';
+import { featureCoverage, featureLanded, UNVERIFIED_MERGE } from './merge-landing.js';
 import { recordLandedMerge } from './landed-merge.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
 import path from 'node:path';
@@ -1446,17 +1446,32 @@ async function resolveMergePhaseInMove(
   // The push is a separate effect. Even a completed local landing can still
   // be pushed, but a successful push belongs to that landing across retries.
   const pushAfterMerge = formValues.pushBase === true;
+  // The same phase can describe an aborted conflict, a live fixer or a clean
+  // merge saved just before squashing. Only the first two can take new choices.
+  const canRefresh =
+    state &&
+    state.mode !== 'integration' &&
+    current.detectOutput != null &&
+    (state.phase === 'pending' ||
+      (state.phase === 'done' && state.skipReason) ||
+      (spec.squashable &&
+        state.baseShaBefore &&
+        (state.phase === 'resolving' || state.phase === 'awaiting-guidance')));
+  const recheck = state?.recheckFeature && spec.squashable && current.detectOutput != null;
+  const landed =
+    state && (canRefresh || recheck) ? await featureLanded(ctx.repoPath, state) : false;
+  const unverified = () =>
+    haltFailed(db, current, params, null, UNVERIFIED_MERGE, UNVERIFIED_MERGE);
+  if (landed === null) return unverified();
+  const refresh = canRefresh && !landed;
   // The reset precedes the work that may add commits. Only this pass can
   // tell whether the old landing still covers the feature being submitted.
   let newLanding = false;
-  if (state?.recheckFeature && spec.squashable && current.detectOutput != null) {
-    if (await featureLanded(state)) {
+  if (state && recheck) {
+    if (landed) {
       const { branchName } = current.detectOutput as { branchName?: string };
       const coverage = await featureCoverage(ctx.repoPath, branchName, state);
-      if (coverage === 'unknown')
-        throw new Error(
-          'Cannot verify the earlier merge. Check the feature and base branches and Retry.',
-        );
+      if (coverage === 'unknown') return unverified();
       newLanding = coverage === 'unmerged';
     }
     if (!newLanding) {
@@ -1465,18 +1480,6 @@ async function resolveMergePhaseInMove(
       await saveMergeState(db, current.id, state);
     }
   }
-  // The same phase can describe an aborted conflict, a live fixer or a clean
-  // merge saved just before squashing. Only the first two can take new choices.
-  const refresh =
-    state &&
-    state.mode !== 'integration' &&
-    current.detectOutput != null &&
-    (state.phase === 'pending' ||
-      (state.phase === 'done' && state.skipReason) ||
-      (spec.squashable &&
-        state.baseShaBefore &&
-        (state.phase === 'resolving' || state.phase === 'awaiting-guidance'))) &&
-    !(await featureLanded(state));
   if (!state || refresh || newLanding) {
     const previous = state;
     const det = (current.detectOutput ?? {}) as {

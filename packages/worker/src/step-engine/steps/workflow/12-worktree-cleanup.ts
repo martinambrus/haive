@@ -22,7 +22,7 @@ import {
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { gitRemoteIdentity, redactGitUrl } from '@haive/shared/schemas';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
-import { featureCoverage, featureLanded } from '../../merge-landing.js';
+import { featureCoverage, featureLanded, UNVERIFIED_MERGE } from '../../merge-landing.js';
 import { buildMergeFixPrompt } from '../../git-merge.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { OriginUrlError, getOriginUrl, pushBranch, taskRemoteUrl } from '../../../repo/git-push.js';
@@ -734,11 +734,12 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       columns: { mergeResolveState: true },
     });
     const st = row?.mergeResolveState;
-    const landed = st && (await featureLanded(st));
+    const landed = st ? await featureLanded(ctx.repoPath, st) : false;
     const mergeTarget = st?.baseBranch || null;
     // A Retry can request a push after the merge already finished locally. Report the
     // recorded outcome even when cleanup keeps the worktree or the merge was skipped.
     const finish = async (out: WorktreeCleanupApply): Promise<WorktreeCleanupApply> => {
+      if (landed === null) return { ...out, message: `${out.message}; ${UNVERIFIED_MERGE}` };
       if (out.action === 'keep' && landed && st) {
         const commit = st.squashCommitSha
           ? `squashed commit ${st.squashCommitSha.slice(0, 7)}`
@@ -813,7 +814,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     if (action !== 'merge_remove' || !st?.merged) await checkRestore('keep');
     await noteHaiveFiles(ctx, d, action);
 
-    if (action === 'keep') {
+    if (action === 'keep' || (landed === null && action !== 'create_pr')) {
       const held = d.uncommitted?.count ?? 0;
       return finish({
         action,

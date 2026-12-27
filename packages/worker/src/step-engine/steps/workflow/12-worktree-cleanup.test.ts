@@ -776,19 +776,65 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
-  it('keeps the recorded choices and explains a missing base checkout', async () => {
+  it.each(['keep', 'remove_only', 'merge_remove'])(
+    'applies %s after another task removed the shared base worktree',
+    async (action) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, ctx, run } = passes(parent);
+        await divergeBase(parent, wt);
+        await git(parent, ['switch', '-c', 'develop']);
+        const detected = det(wt, { parentBranch: 'develop' });
+        expect((await run(detected, { action: 'merge_remove' })).resolved).toBe(false);
+        const halted = h.getState()!;
+        const pending = h.stateWrites.find((s) => s.phase === 'pending' && s.preMergeBaseSha)!;
+        await git(halted.mergeDir, ['commit', '--allow-empty', '-m', 'another task']);
+        await git(parent, ['worktree', 'remove', halted.mergeDir]);
+        h.startRow();
+        if (action === 'merge_remove') {
+          await git(wt, ['revert', '--no-edit', 'HEAD']);
+          await h.db.update().set({ mergeResolveState: pending }).where(null);
+        }
+        expect((await run(detected, { action })).resolved).toBe(true);
+        const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, { action }));
+        expect(out).toMatchObject({
+          action,
+          removed: action !== 'keep',
+          merged: action === 'merge_remove',
+        });
+        expect(await revOf(parent)).toBe(pending.preMergeBaseSha);
+        if (action === 'merge_remove')
+          expect(await git(parent, ['show', 'main:feature.txt'])).toBe('feature\n');
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('reports unreadable landing evidence without replacing the state or removing the worktree', async () => {
     const { parent, wt } = await setupWorktree();
     try {
-      const { h, run } = passes(parent);
+      const { h, ctx, run } = passes(parent);
       await git(parent, ['switch', '-c', 'develop']);
       const detected = det(wt, { parentBranch: 'develop' });
       const values = { action: 'merge_remove', squashMerge: false };
       await run(detected, values);
       const pending = h.stateWrites.find((s) => s.phase === 'pending' && s.preMergeBaseSha)!;
       await h.db.update().set({ mergeResolveState: pending }).where(null);
-      await expect(run(detected, { ...values, squashMerge: true })).rejects.toThrow(
-        /cannot.*base.*checkout/i,
+      await git(parent, ['branch', '-D', 'main']);
+      const out = await worktreeCleanupStep.apply(
+        ctx,
+        applyArgs(detected, { action: 'remove_only' }),
       );
+      expect(out.removed).toBe(false);
+      expect(out.message).toMatch(/cannot verify.*merge.*state.*kept/i);
+      expect(await run(detected, values)).toMatchObject({
+        resolved: false,
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(/cannot verify.*merge.*state.*kept/i),
+        },
+      });
       expect(h.getState()).toEqual(pending);
     } finally {
       await rm(parent, { recursive: true, force: true });

@@ -2,9 +2,15 @@ import type { MergeResolveState } from '@haive/database';
 import { gitRun } from '../repo/git-exec.js';
 import { isCommitAncestor, revParse } from './git-merge.js';
 
+export const UNVERIFIED_MERGE =
+  'Cannot verify the earlier merge. The recorded state was kept. Check the feature and base branches and Retry.';
+
 /** The merge section saves clean landings and live conflicts under the same phase.
  * A stop before that save can even leave the pre-merge tip as the only evidence. */
-export async function featureLanded(state: MergeResolveState): Promise<boolean> {
+export async function featureLanded(
+  repo: string,
+  state: MergeResolveState,
+): Promise<boolean | null> {
   if (state.mode === 'integration') return false;
   if (
     state.merged ||
@@ -15,23 +21,20 @@ export async function featureLanded(state: MergeResolveState): Promise<boolean> 
     return true;
   const before = state.baseShaBefore ?? state.preMergeBaseSha;
   if (!before) return false;
-  const dir = state.mergeDir;
-  const head = await revParse(dir, 'HEAD');
-  if (!head)
-    throw new Error(
-      `Cannot read the base checkout of ${state.baseBranch} at ${dir}. The recorded merge state was kept. Restore the checkout and Retry.`,
-    );
-  if (head === before) return false;
-  // A commit by someone else can advance the base while this step is stopped.
-  const tip =
-    state.squashCommitSha ??
-    state.squashMergeSha ??
-    (await revParse(dir, `refs/heads/${state.featureBranch}^{commit}`));
-  if (!tip)
-    throw new Error(
-      `Cannot verify the recorded merge of ${state.featureBranch}. The merge state was kept.`,
-    );
-  return isCommitAncestor(dir, tip, head);
+  // The shared base worktree may already have been removed by another task.
+  try {
+    const head = await revParse(repo, `refs/heads/${state.baseBranch}^{commit}`);
+    if (!head) return null;
+    if (head === before) return false;
+    // A commit by someone else can advance the base while this step is stopped.
+    const tip =
+      state.squashCommitSha ??
+      state.squashMergeSha ??
+      (await revParse(repo, `refs/heads/${state.featureBranch}^{commit}`));
+    return tip ? await isCommitAncestor(repo, tip, head) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** A squash breaks feature ancestry. Its original second parent counts only
