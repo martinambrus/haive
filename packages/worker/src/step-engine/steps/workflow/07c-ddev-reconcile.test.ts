@@ -580,7 +580,7 @@ describe('appliedBaselineOf', () => {
 describe('07c-ddev-reconcile apply: a database migration that fails', () => {
   const SNAPSHOT = 'haive-pre-migrate-task-1-1798300560000';
   const RESTORE =
-    'To restore the backup, use its original database version. Set `database` in `.ddev/config.yaml` back to `mariadb:10.4`. ' +
+    'To restore the backup, use its original database version. Run `ddev config --database=mariadb:10.4`. ' +
     'If the server was converted, run `ddev utility migrate-database mariadb:10.4`. ' +
     `Then run \`ddev snapshot restore ${SNAPSHOT}\`.`;
   const DDEV_OUTPUT =
@@ -1116,7 +1116,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     const detected = await ddevReconcileStep.detect!(ctx);
     const form = ddevReconcileStep.form!(ctx, detected);
     expect(form?.description).toMatch(
-      /database.*\.ddev\/config\.yaml.*mariadb:10\.4.*If .*converted.*ddev utility migrate-database mariadb:10\.4.*ddev snapshot restore <snapshot-name>/s,
+      /ddev config --database=mariadb:10\.4.*If .*converted.*ddev utility migrate-database mariadb:10\.4.*ddev snapshot restore <snapshot-name>/s,
     );
   });
 
@@ -1129,7 +1129,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     const failed = await migrate().catch((err: Error) => err);
     const name = m.ddevSnapshot.mock.calls[0]![1];
     const restore = expect.stringContaining(
-      'Set `database` in `.ddev/config.yaml` back to `mariadb:10.4`. ' +
+      'Run `ddev config --database=mariadb:10.4`. ' +
         'If the server was converted, run `ddev utility migrate-database mariadb:10.4`. ' +
         `Then run \`ddev snapshot restore ${name}\`.`,
     );
@@ -1376,7 +1376,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
         .mockResolvedValueOnce({ exitCode: 0, output: backup });
       const failure = migrate();
       await expect(failure).rejects.toThrow(
-        /config\.yaml.*mariadb:10\.4.*ddev utility migrate-database mariadb:10\.4.*ddev snapshot restore haive-pre-migrate-task-1-1798300560000/,
+        /ddev config --database=mariadb:10\.4.*ddev utility migrate-database mariadb:10\.4.*ddev snapshot restore haive-pre-migrate-task-1-1798300560000/,
       );
       await expect(failure).rejects.toThrow(/mariadb:10\.11\.9.*mariadb:10\.11/);
       expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
@@ -1417,7 +1417,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     });
     m.runnerExec.mockResolvedValueOnce(target).mockResolvedValueOnce(absent);
     await expect(migrate()).rejects.toThrow(
-      /config\.yaml.*mariadb:10\.4.*ddev utility migrate-database mariadb:10\.4.*ddev snapshot restore haive-pre-migrate-task-1-1798300560000/,
+      /ddev config --database=mariadb:10\.4.*ddev utility migrate-database mariadb:10\.4.*ddev snapshot restore haive-pre-migrate-task-1-1798300560000/,
     );
     expect(m.runnerExec).toHaveBeenCalledOnce();
     expect(m.ddevRestart).not.toHaveBeenCalled();

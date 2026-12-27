@@ -272,7 +272,7 @@ function restoreAdvice(source: string | null, snapshot: string): string {
   return (
     'To restore the backup, use its original database version. ' +
     label +
-    `Set \`database\` in \`.ddev/config.yaml\` back to \`${database}\`. ` +
+    `Run \`ddev config --database=${database}\`. ` +
     `If the server was converted, run \`ddev utility migrate-database ${database}\`. ` +
     `Then run \`ddev snapshot restore ${snapshot}\`.`
   );
