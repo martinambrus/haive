@@ -17,13 +17,10 @@ export class WorktreeRestoreOwed extends Error {
     readonly taskId: string,
     readonly eventId: string,
     readonly snapshot: string | null,
-    guidance: string,
+    message: string,
     readonly obligationId: string,
   ) {
-    super(
-      'Worktree retained to protect .ddev/db_snapshots/ while a database restore is owed. ' +
-        guidance,
-    );
+    super(message);
   }
 
   async record(db: Database | DbTx) {
@@ -135,7 +132,12 @@ async function assertTaskRestored(
     taskId,
     pending.eventId,
     snapshot,
-    guidance,
+    options.finishingTask && !options.shared
+      ? 'This task cannot finish while a database restore is owed. Use Resolve database restore. ' +
+          guidance +
+          ' After resolving the restore, Retry this step.'
+      : 'Worktree retained to protect .ddev/db_snapshots/ while a database restore is owed. ' +
+          guidance,
     pending.obligationId,
   );
   // A shared check always has a location: it names the directory that stays, staged or not.

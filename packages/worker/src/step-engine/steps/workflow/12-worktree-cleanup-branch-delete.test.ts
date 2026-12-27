@@ -526,7 +526,7 @@ describe('Retry with a different cleanup action after a landed merge', () => {
     receipt(false);
     expect(await advance()).toMatchObject({
       status: 'failed',
-      error: expect.stringMatching(/^Worktree retained.*Choose Restore/),
+      error: expect.stringMatching(/^This task cannot finish.*Choose Restore.*Retry this step\./),
     });
   });
 
@@ -563,7 +563,9 @@ it.each(['keep', 'create_pr', 'remove_only', 'merge_remove'])(
     expect(await advance()).toMatchObject({
       status: 'failed',
       row: { status: 'failed' },
-      error: expect.stringMatching(/^Worktree retained.*Choose Restore.*Keep the live database/),
+      error: expect.stringMatching(
+        /^This task cannot finish.*Choose Restore.*Keep the live database.*Retry this step\./,
+      ),
     });
     expect(removeWorktreeDir).not.toHaveBeenCalled();
     expect(gitRun).not.toHaveBeenCalled();
@@ -592,14 +594,19 @@ it('protects the runner when an unnamed restore has no backup in the tree', asyn
   expect(removeWorktreeDir).not.toHaveBeenCalled();
 });
 
-it('refuses completion without a worktree while a restore is owed', async () => {
-  const { advance, fake, rowId, detected, receipt } = cleanupStepFixture('keep', false);
-  fake.patch(schema.taskSteps, rowId, {
-    detectOutput: { ...detected, mode: 'inplace', worktreePath: null },
-  });
-  receipt(false);
-  expect(await advance()).toMatchObject({
-    status: 'failed',
-    error: expect.stringContaining('Choose Restore'),
-  });
-});
+it.each(['inplace', 'no-git'])(
+  'refuses %s completion without claiming a worktree was retained',
+  async (mode) => {
+    const { advance, fake, rowId, detected, receipt } = cleanupStepFixture('keep', false);
+    fake.patch(schema.taskSteps, rowId, {
+      detectOutput: { ...detected, mode, worktreePath: null },
+    });
+    receipt(false);
+    expect(await advance()).toMatchObject({
+      status: 'failed',
+      error: expect.stringMatching(
+        /^This task cannot finish.*Choose Restore.*Keep the live database.*Retry this step\.$/,
+      ),
+    });
+  },
+);

@@ -211,6 +211,7 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
     // loses its runner on completion, including the path without a PR.
     const keepWorktree = async (message: string): Promise<PrWaitApply> => {
       await assertWorktreeRestored(ctx.db, ctx.taskId, null, {
+        finishingTask: true,
         withoutRemoval: true,
         status: 'failed',
       });

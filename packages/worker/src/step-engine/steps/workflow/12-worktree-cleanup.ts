@@ -722,6 +722,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
 
     if (d.mode !== 'worktree' || !d.worktreePath) {
       await assertWorktreeRestored(ctx.db, ctx.taskId, null, {
+        finishingTask: true,
         withoutRemoval: true,
         status: 'failed',
       });
@@ -767,10 +768,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         });
       } catch (error) {
         if (landed && error instanceof WorktreeRestoreOwed)
-          throw new Error(
-            `Merged ${d.branchName} into ${mergeTarget}. ${error.message} After resolving the restore, Retry this step to finish cleanup.`,
-            { cause: error },
-          );
+          throw new Error(`Merged ${d.branchName} into ${mergeTarget}. ${error.message}`, {
+            cause: error,
+          });
         return keptForSharer(error);
       }
     };

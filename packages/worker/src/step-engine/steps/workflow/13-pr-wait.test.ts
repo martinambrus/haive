@@ -290,7 +290,9 @@ describe('PR wait detection and finalization review', () => {
             iteration: 0,
             previousIterations: [],
           }),
-        ).rejects.toThrow(/restore is owed.*Choose Restore.*Discard rename restore/);
+        ).rejects.toThrow(
+          /^This task cannot finish.*restore is owed.*Choose Restore.*Discard rename restore.*Retry this step\.$/,
+        );
       } finally {
         read.mockRestore();
         risk.mockRestore();
@@ -545,7 +547,9 @@ describe('finalize: the worktree (real git)', () => {
         id: 'owed',
         payload: { snapshot: 'saved' },
       } as never);
-      await expect(finalize(ctx, wt)).rejects.toThrow(/database restore is owed/);
+      await expect(finalize(ctx, wt)).rejects.toThrow(
+        /database restore is owed.*Keep the live database.*Retry this step\.$/,
+      );
       expect(await exists(wt)).toBe(true);
     } finally {
       await rm(parent, { recursive: true, force: true });
