@@ -784,16 +784,30 @@ describe('DDEV log evidence', () => {
     const output = [
       '\x1b[32mSnapshot saved\x1b[0m',
       'Is it OK to attempt conversion from mariadb:10.11 to mariadb:11.4?',
+      'This will take a snapshot of the database,',
       'then destroy your current database and import into the new database type.',
       "It only migrates the 'db' database [Y/n] (yes): \x1b[31mFailed to start app\x1b[0m",
       'Database unavailable',
     ].join('\r\n');
     const message = await ddevFailureMessage(handle, 'migration failed', output);
     expect(message).not.toMatch(/\x1b|Is it OK|then destroy|only migrates|\[Y\/n\]|\(yes\)/);
+    expect(message).not.toContain('This will take a snapshot');
     expect(message).toContain('Snapshot saved');
     expect(message).toContain('Failed to start app');
     expect(message).toContain('Database unavailable');
     expect(message).toContain('web error');
+  });
+
+  it('keeps diagnostics between an unanswered conversion and a later prompt', async () => {
+    containerLogs({});
+    const message = await ddevFailureMessage(
+      handle,
+      'migration failed',
+      'Is it OK to attempt conversion from mysql:5.7 to mysql:8.0?\nDatabase failed\nline 2\nline 3\nline 4\n[Y/n] (yes): Retry failed',
+    );
+    expect(message).toContain('Database failed');
+    expect(message).toContain('Retry failed');
+    expect(message).not.toMatch(/Is it OK|\[Y\/n\]/);
   });
 
   it('keeps errors beside a standalone prompt or after an unanswered question', async () => {

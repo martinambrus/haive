@@ -1948,16 +1948,23 @@ function tailFromLineStart(text: string, max: number): string {
 // DDEV can print the first error immediately after the answer prompt on the
 // same line. Remove just the prompt before taking the diagnostic tail.
 function cleanDdevFailureOutput(output: string): string {
-  return stripAnsi(output)
-    .replace(/Is it OK to attempt conversion\b[^?\r\n]*\?[ \t]*(?:\r?\n)?/gi, '')
-    .replace(
-      /^then destroy your current database and import into the new database type\.\r?\n?/gim,
-      '',
-    )
-    .replace(
-      /(?:It only migrates the 'db' database[ \t]*)?\[Y\/n\][ \t]*(?:\(yes\):[ \t]*)?(?:\r?\n)?/gi,
-      '',
-    );
+  return (
+    stripAnsi(output)
+      // DDEV wraps this prompt across four lines. A later prompt must not swallow intervening errors.
+      .replace(
+        /Is it OK to attempt conversion\b(?:[^\r\n]*\r?\n){0,3}?[^\r\n]*?\[Y\/n\][ \t]*\(yes\):[ \t]*(?:\r?\n)?/gi,
+        '',
+      )
+      .replace(/Is it OK to attempt conversion\b[^?\r\n]*\?[ \t]*(?:\r?\n)?/gi, '')
+      .replace(
+        /^then destroy your current database and import into the new database type\.\r?\n?/gim,
+        '',
+      )
+      .replace(
+        /(?:It only migrates the 'db' database[ \t]*)?\[Y\/n\][ \t]*(?:\(yes\):[ \t]*)?(?:\r?\n)?/gi,
+        '',
+      )
+  );
 }
 
 /**
