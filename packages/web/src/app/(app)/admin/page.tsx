@@ -3595,10 +3595,10 @@ function AdminPageInner() {
                 <CardDescription>
                   Enabled by default. Managed Grok calls mask repository settings, including hooks,
                   MCP, LSP and plugins, except for Grok command hooks the repository owner approved.
-                  Turning protection off lets Grok load repository settings natively, including in
-                  task worktrees. Skills, agents and AGENTS.md stay available. Agent frontmatter
-                  hooks remain outside this protection. Interactive terminals are outside this
-                  protection.
+                  Turning protection off lets Grok load repository settings natively for new task
+                  runs, including in task worktrees. Skills, agents and AGENTS.md stay available.
+                  Agent frontmatter hooks remain outside this protection. Interactive terminals are
+                  outside this protection.
                 </CardDescription>
               </div>
             )}
