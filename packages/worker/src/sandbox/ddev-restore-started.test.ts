@@ -315,6 +315,26 @@ function runner(omitted = false, foreign = false) {
     return base(bin, args);
   });
 }
+it.each(['4', '0', null])(
+  'discard records the observed table count %s once without importing or deleting',
+  async (count) => {
+    runner();
+    h.tables = count;
+    await choose('discard_rename');
+    const settled = h.eventId;
+    await choose('discard_rename');
+    expect(h.eventId).toBe(settled);
+    expect(h.last).toMatchObject({
+      snapshot: name,
+      restored: false,
+      outcome: 'discard_rename',
+      userId: 'owner',
+      priorEventId: 'event',
+      observed: { tables: count === null ? null : Number(count) },
+    });
+    expect(h.exec.mock.calls.flat(2).join(' ')).not.toMatch(/snapshot restore|--cleanup/);
+  },
+);
 it('retries the exact rename snapshot into a proven empty runner', async () => {
   runner();
   h.tables = '0';

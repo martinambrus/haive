@@ -95,6 +95,7 @@ import {
   type RestoreCursor,
   RestoreChanged,
   readRestoreChoice,
+  discardRenameRestore,
   owedDatabaseRestore,
   oweDatabaseRestore,
   pendingDatabaseRestore,
@@ -2525,10 +2526,13 @@ export function resolveDdevRestore(
   return ddevBoots.exclusive(taskId, () =>
     withRunnerReplacement(taskId, async () => {
       beginRunnerReplacement(taskId);
-      if (choice.action !== 'restore') throw new RestoreChanged();
       const decision = await readRestoreChoice(db, choice);
       if (decision.duplicate)
-        return decision.cleared ? ('cleared' as const) : ('restored' as const);
+        return decision.cleared
+          ? ('cleared' as const)
+          : choice.action === 'discard_rename'
+            ? ('discard_rename' as const)
+            : ('restored' as const);
       const { pending } = decision;
       const handle = runnerHandleForTask(taskId, repoSubpath);
       const requireIdle = async () => {
@@ -2553,11 +2557,17 @@ export function resolveDdevRestore(
       };
       await requireIdle();
       const runner = await findTaskRunner(handle.container, taskId);
-      if (!runner)
-        throw new DdevRestoreRefused(
-          'rebuild_required',
-          'No runner is present. Use Rebuild DDEV to start recovery from the owed snapshot.',
-        );
+      if (!runner) {
+        if (choice.action === 'restore')
+          throw new DdevRestoreRefused(
+            'rebuild_required',
+            'No runner is present. Use Rebuild DDEV to start recovery from the owed snapshot.',
+          );
+        await requireIdle();
+        if (await findTaskRunner(handle.container, taskId)) throw new RestoreChanged();
+        await discardRenameRestore(db, choice, { state: 'absent' });
+        return 'discard_rename' as const;
+      }
       if (!runner.running)
         throw new DdevRestoreRefused(
           'busy',
@@ -2579,6 +2589,15 @@ export function resolveDdevRestore(
       const omitted = await explicitlyOmitsDatabase(pinned);
       const tables = await countDdevTablesUnknownEngine(pinned);
       await verify();
+      if (choice.action === 'discard_rename') {
+        await discardRenameRestore(db, choice, {
+          state: 'running',
+          runnerId: runner.id,
+          omitted,
+          tables,
+        });
+        return 'discard_rename' as const;
+      }
       if (omitted)
         throw new DdevRestoreRefused(
           'database_omitted',
