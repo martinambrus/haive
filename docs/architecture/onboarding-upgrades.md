@@ -1112,7 +1112,8 @@ Recovery verifies the recorded stage's identity, worker ownership and 0700 mode 
 descriptor even if the parent's owner or mode changed. A new write cannot move a stage still
 needed if its recovery transaction rolls back.
 Sandbox, DDEV and terminal ownership repairs skip the journal and retained entries at the repository root.
-The worker still refuses a different ignore file in a trusted parent. It then reacquires the same ordered locks, checks the checkout,
+The worker still refuses a different ignore file in a trusted parent.
+After preparation the writer reacquires the same ordered locks, checks the checkout,
 reset epoch (including the epoch refresh read with its column, so a completed reset cannot be
 resurrected through the otherwise-compatible NULL column fence), column, holder, journal identity and database inputs again, and holds them through the
 last file and database write. A refusal before preparation creates no intent. A new holder or changed

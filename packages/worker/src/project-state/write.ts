@@ -1185,17 +1185,6 @@ function journalOperation(
   return { prepared: intent.stage, index, direction };
 }
 
-function holdJournalParent(repositoryId: string, err: unknown): never {
-  if (err instanceof JournalStagingParentError) {
-    const { kind, uid, mode } = err;
-    logger.warn(
-      { repositoryId, kind, uid, mode },
-      'pending project-state write needs the untrusted journal parent for recovery',
-    );
-  }
-  throw err;
-}
-
 /** Both callers hold lockProjectState. A legacy intent has no stage yet. A stage recovered
  *  earlier in this transaction is still needed if the transaction rolls back. */
 async function prepareIntentFiles(
@@ -1221,11 +1210,17 @@ async function prepareIntentFiles(
       err.rel !== PROJECT_STATE_JOURNAL_DIR
     )
       throw err;
-    if (recoveredStage || intent.stage) holdJournalParent(repositoryId, err);
+    const { kind, uid, mode } = err;
+    if (recoveredStage) {
+      logger.warn(
+        { repositoryId, kind, uid, mode },
+        'pending project-state write needs the untrusted journal parent for recovery',
+      );
+      throw err;
+    }
     const utc = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
     const aside = `${JOURNAL_STAGE_PREFIX}untrusted-${utc}-${randomUUID()}`;
     await moveJournalParentAsideNoFollow(repoPath, err, aside);
-    const { kind, uid, mode } = err;
     logger.warn(
       { repositoryId, kind, uid, mode, aside },
       'moved untrusted project-state journal parent aside',

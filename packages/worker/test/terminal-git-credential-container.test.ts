@@ -24,6 +24,10 @@ vi.mock('@haive/shared', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared')>()),
   logger: log,
 }));
+vi.mock('../src/sandbox/checkout-identity.js', async (original) => ({
+  ...(await original<typeof import('../src/sandbox/checkout-identity.js')>()),
+  checkoutIdentity: async () => 'fixture-checkout',
+}));
 vi.mock('../src/queues/cli-exec-queue.js', () => ({
   resolveSandboxImageTag: async () => 'haive-sandbox:test',
 }));
@@ -175,45 +179,51 @@ afterAll(async () => {
   await Promise.all(scratch.map((d) => rm(d, { recursive: true, force: true })));
 });
 
-it.each(['repo', 'task'] as const)(
-  'prunes the journal only on the %s shell root pass',
-  async (scope) => {
-    const fake = fakeDocker({ existing: false });
-    const target = '/haive/workdir';
-    const worktrees = `${target}/.haive/worktrees`;
-    const topic = `${worktrees}/topic`;
-    await ensureShellContainer({
-      db,
-      docker: fake.docker,
-      userId: USER,
-      scope,
-      scopeId: scope === 'repo' ? REPO : TASK,
-      providerId: provider.id,
-      repoMount: { source: 'repos', target },
-      nestedMounts:
-        scope === 'task'
-          ? [
-              {
-                source: 'repos',
-                target: worktrees,
-                subpath: 'u/r/.haive/worktrees',
-                readOnly: true,
-              },
-              { source: 'repos', target: topic, subpath: 'u/r/.haive/worktrees/topic' },
-            ]
-          : [],
-      mcpServers: [],
-    });
+it.each([
+  ['repo', undefined],
+  ['repo', 'u/r'],
+  ['task', 'u/r'],
+  ['task', 'u/r/.haive/worktrees/topic'],
+] as const)('prunes the journal only on the %s shell root pass (%s)', async (scope, subpath) => {
+  const fake = fakeDocker({ existing: false });
+  const target = '/haive/workdir';
+  const worktrees = `${target}/.haive/worktrees`;
+  const topic = `${worktrees}/topic`;
+  await ensureShellContainer({
+    db,
+    docker: fake.docker,
+    userId: USER,
+    scope,
+    scopeId: scope === 'repo' ? REPO : TASK,
+    providerId: provider.id,
+    repoMount: { source: 'repos', target, subpath },
+    nestedMounts:
+      scope === 'task' && subpath === 'u/r'
+        ? [
+            {
+              source: 'repos',
+              target: worktrees,
+              subpath: 'u/r/.haive/worktrees',
+              readOnly: true,
+            },
+            { source: 'repos', target: topic, subpath: 'u/r/.haive/worktrees/topic' },
+          ]
+        : [],
+    mcpServers: [],
+  });
 
-    const root = fake.execs.find(({ cmd }) => cmd[0] === 'find' && cmd[1] === target)?.cmd;
-    expect(root).toContain(`${target}/.haive-data/.state-writes`);
-    expect(root).toContain(`${target}/.haive-data/.state-writes.haive-tmp-*`);
-    if (scope === 'task') {
-      expect(root).toContain(worktrees);
-      expect(fake.execs.map(({ cmd }) => cmd)).toContainEqual(['chown', '-R', 'node:node', topic]);
-    }
-  },
-);
+  if (subpath === 'u/r/.haive/worktrees/topic') {
+    expect(fake.execs.map(({ cmd }) => cmd)).toContainEqual(['chown', '-R', 'node:node', target]);
+    return;
+  }
+  const root = fake.execs.find(({ cmd }) => cmd[0] === 'find' && cmd[1] === target)?.cmd;
+  expect(root).toContain(`${target}/.haive-data/.state-writes`);
+  expect(root).toContain(`${target}/.haive-data/.state-writes.haive-tmp-*`);
+  if (scope === 'task') {
+    expect(root).toContain(worktrees);
+    expect(fake.execs.map(({ cmd }) => cmd)).toContainEqual(['chown', '-R', 'node:node', topic]);
+  }
+});
 
 describe('a new repo-scope shell container', () => {
   it('keeps the credential URL in its env but not the token', async () => {
