@@ -179,13 +179,14 @@ function mkDb(
   sharer: { id: string; title: string; status: string } | null = null,
   stepStatus = 'done',
 ): Database {
-  // removeTaskWorktree reads `tasks` twice: its own row first, then (via
+  // The two findFirst calls read the task itself, then (via
   // findWorktreePathClaimant) any other live task pointing at the same path.
   let taskCalls = 0;
   return {
     query: {
       taskEvents: { findFirst: async () => undefined },
       tasks: {
+        findMany: async () => [],
         findFirst: async () => {
           taskCalls += 1;
           return taskCalls === 1 ? { repositoryId: 'r1', ...task } : (sharer ?? undefined);

@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { schema, type Database, type DbTx } from '@haive/database';
 import {
   discardOnly,
@@ -44,6 +44,19 @@ export class WorktreeRestoreOwed extends Error {
   }
 }
 
+// Only the owing task can resolve its restore. Other tasks can finish cleanup
+// by keeping the tree, but setup must still refuse to overwrite it.
+export class WorktreeKeptForSharer extends Error {
+  constructor(readonly refusal: WorktreeRestoreOwed) {
+    super(`worktree kept: task ${refusal.taskId} owes a restore`);
+  }
+}
+
+export function keptForSharer(error: unknown) {
+  if (!(error instanceof WorktreeKeptForSharer)) throw error;
+  return { removed: false, branchDeleted: false, message: error.message } as const;
+}
+
 type Location = { anchor: string; rel: string; originalWorktreePath?: string };
 type RestoreOptions = { inTransaction?: boolean; status?: Parameters<typeof discardOnly>[0] };
 
@@ -56,20 +69,12 @@ export async function assertWorktreeRestored(
   // Check the caller even before setup records the path, or on a legacy step output.
   await assertTaskRestored(db, taskId, location, options);
   if (!location) return;
-  const task = await db.query.tasks.findFirst({
-    where: eq(schema.tasks.id, taskId),
-    columns: { repositoryId: true },
-  });
-  if (!task?.repositoryId) return;
 
   // Match 01-worktree-setup's path.join. Staging moves the files but leaves the
   // original path on every task row, so only the backup probe uses the staged rel.
   const worktreePath = location.originalWorktreePath ?? join(location.anchor, location.rel);
   const sharers = await db.query.tasks.findMany({
-    where: and(
-      eq(schema.tasks.repositoryId, task.repositoryId),
-      otherTasksAtPath(worktreePath, taskId),
-    ),
+    where: otherTasksAtPath(worktreePath, taskId),
     columns: { id: true, status: true },
   });
   for (const sharer of sharers) {
@@ -93,7 +98,8 @@ async function assertTaskRestored(
   const pending = await pendingDatabaseRestore(db, taskId);
   if (!pending) return;
   let snapshot = pending.probeOnly ? null : pending.snapshot;
-  if (snapshot === null && location) {
+  // The path can have been reused since a sharer's named backup was taken.
+  if (location && (options.shared || snapshot === null)) {
     try {
       const entries = await readdirNoFollow(location.anchor, location.rel + '/.ddev/db_snapshots', {
         strict: true,
@@ -106,7 +112,7 @@ async function assertTaskRestored(
         }),
       );
       if (!backup) return;
-      snapshot = backup.name;
+      snapshot ??= backup.name;
     } catch {
       // An unreadable directory cannot prove absence.
     }
@@ -120,11 +126,12 @@ async function assertTaskRestored(
     taskId,
     pending.eventId,
     snapshot,
-    options.shared ? `Task ${taskId} owes the restore. ${guidance}` : guidance,
+    guidance,
     pending.obligationId,
   );
+  const error = options.shared ? new WorktreeKeptForSharer(refusal) : refusal;
   // Staging records the refusal outside its rolled-back ownership transaction.
-  if (options.inTransaction) throw refusal;
+  if (options.inTransaction) throw error;
   if (discardOnly(status) && isRenameBackup(taskId, pending.snapshot)) {
     // Serialize the refusal with Discard. If Discard won, this cleanup can
     // proceed. Otherwise Discard will see the refusal and queue another pass.
@@ -145,5 +152,5 @@ async function assertTaskRestored(
       throw new WorktreeRefusalWriteError('Could not record the retained worktree.', { cause });
     }
   } else await refusal.record(db);
-  throw refusal;
+  throw error;
 }

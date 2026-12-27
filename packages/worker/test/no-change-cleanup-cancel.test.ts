@@ -239,6 +239,7 @@ beforeEach(() => {
   const db = {
     query: {
       tasks: {
+        findMany: async () => [],
         // Only the deferred cleanup's own lookup reads ended rows (and asks for the path):
         // the ordinary claimant lookup filters out completed tasks.
         findFirst: async ({
@@ -465,40 +466,67 @@ it('honors injected terminal reap attempt and delay bounds', async () => {
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it.each(['worktree', 'staged', 'write failure', 'queue failure', 'completed', 'successor'])(
+const cancelRestoreCases = [
+  'worktree',
+  'staged',
+  'staged sharer',
+  'write failure',
+  'queue failure',
+  'completed',
+  'successor',
+];
+it.each(cancelRestoreCases)(
   'Cancel retains an owed backup and Discard retries cleanup (%s)',
   async (mode) => {
     const root = await mkdtemp(join(tmpdir(), 'cancel-restore-'));
     try {
       const id = randomUUID();
       const worktreePath = join(root, '.haive/worktrees/feature');
-      const dir = mode === 'staged' ? join(root, '.haive/no-change-cleanup', id) : worktreePath;
-      const snapshot = 'haive-pre-rename-task-backup';
+      const staged = mode === 'staged' || mode === 'staged sharer';
+      const dir = staged ? join(root, '.haive/no-change-cleanup', id) : worktreePath;
+      const snapshot =
+        mode === 'staged sharer' ? 'haive-import-owner' : 'haive-pre-rename-task-backup';
       const backup = join(dir, '.ddev/db_snapshots', snapshot);
       await mkdir(join(dir, '.ddev/db_snapshots'), { recursive: true });
       await writeFile(backup, 'data');
-      h.worktree = worktreePath;
+      // With a staged sharer, spy on the ordinary branch deletion path.
+      h.worktree = mode === 'staged sharer' ? '' : worktreePath;
       const { dev, ino } = await stat(dir, { bigint: true });
-      h.journal =
-        mode === 'staged'
-          ? [
-              {
-                payload: {
-                  version: 1,
-                  mode: 'worktree',
-                  phase: 'staging',
-                  id,
-                  worktreePath,
-                  branchName: 'feature',
-                  baseBranch: 'main',
-                  dev: String(dev),
-                  ino: String(ino),
-                  head: 'a'.repeat(40),
-                },
+      h.journal = staged
+        ? [
+            {
+              payload: {
+                version: 1,
+                mode: 'worktree',
+                phase: 'staging',
+                id,
+                worktreePath,
+                branchName: 'feature',
+                baseBranch: 'main',
+                dev: String(dev),
+                ino: String(ino),
+                head: 'a'.repeat(40),
               },
-            ]
-          : [];
+            },
+          ]
+        : [];
       const owed = { id: 'owed', eventType: RESTORE_EVENT, payload: { snapshot, restored: false } };
+      if (mode === 'staged sharer') {
+        vi.spyOn(h.db.query.tasks, 'findMany').mockResolvedValue([
+          { id: 'owner', status: 'cancelled' },
+        ] as never);
+        vi.spyOn(h.db.query.taskEvents, 'findFirst')
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(owed as never);
+        await processTaskJob(job);
+        expect(h.calls).not.toContain('removeTaskWorktree');
+        expect(h.calls.at(-1)).toBe('task.cancel_finished');
+        expect(h.events).toContainEqual(
+          expect.objectContaining({ taskId: 'owner', eventType: 'worktree.removal_refused' }),
+        );
+        await access(backup);
+        return;
+      }
       h.events.push(owed);
       h.failRefusal = mode === 'write failure';
       if (h.failRefusal) {

@@ -445,8 +445,10 @@ The worker reports an unverified observation when
 it cannot safely inspect the database. Neither choice advances the task.
 After discard a failed step still needs Retry or Skip. A waiting form still needs
 its answer. Only an ended task warns that cleanup removes the worktree and backup.
-Cleanup retains the worktree while any task in the same repository that records its
-path owes a restore, even if a later task reused a cancelled or completed task's worktree.
+When another task records the same worktree path and owes a restore, cleanup finishes
+and keeps the directory if it contains that task's backup or the snapshot listing fails.
+The sharer's **Discard** skips deferred cleanup while another row records the path,
+so the retained directory stays until someone removes it by hand.
 
 Before 07c migrates a database it needs a backup it can name. `ddev snapshot` exiting 0 is not
 proof: MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming

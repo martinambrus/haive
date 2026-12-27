@@ -1453,8 +1453,8 @@ async function cleanupDiscardedRestore(db: Database, data: RestoreCleanup) {
   if ((await listCliSandboxesForTask(taskId))?.length !== 0)
     throw new Error('Cannot verify sandbox teardown for worktree cleanup.');
   await reapTaskTerminals(db, taskId);
-  await releaseTaskWorktree(db, taskId, reason);
-  if (reason === 'cancelled') await discardNoChangeCleanupDirectories(db, taskId);
+  if (reason === 'cancelled') await releaseCancelledWorktree(db, taskId);
+  else await releaseTaskWorktree(db, taskId, reason);
 }
 
 export const TASK_TERMINAL_REAP_ATTEMPTS = 3;
@@ -1696,7 +1696,16 @@ async function cleanupTaskContainers(
   }
 
   // After the reap, so no live shell can write into the tree between the clean check and removal.
-  await releaseTaskWorktree(db, taskId, reason);
+  // Cancel checks staged backups after sandbox teardown, before releasing the branch.
+  if (reason !== 'cancelled') await releaseTaskWorktree(db, taskId, reason);
+}
+
+async function releaseCancelledWorktree(db: Database, taskId: string) {
+  // A staged tree looks absent at the original path. Ordinary removal would
+  // prune its registration and could delete its branch before the staged check.
+  const kept = await discardNoChangeCleanupDirectories(db, taskId);
+  if (kept) logger.warn({ taskId }, kept.message);
+  else await releaseTaskWorktree(db, taskId, 'cancelled');
 }
 
 async function cleanupTaskEnvImage(
@@ -5468,7 +5477,7 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
       logger.warn({ err, taskId: payload.taskId }, 'cleanup-scratch-workspace failed');
     }
     try {
-      await discardNoChangeCleanupDirectories(db, payload.taskId);
+      await releaseCancelledWorktree(db, payload.taskId);
     } catch (err) {
       // A recorded restore refusal retains the staged backup until Discard.
       // Other failures (including writing that refusal) still need redelivery.

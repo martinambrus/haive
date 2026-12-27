@@ -90,7 +90,7 @@ describe('no-change cleanup with real Git', () => {
     state.setup = { mode: 'worktree', worktreePath: tree, branchName: 'task', baseBranch: 'main' };
     events = [];
     const query = {
-      tasks: { findFirst: async () => null },
+      tasks: { findFirst: async () => null, findMany: async () => [] },
       taskEvents: { findFirst: async () => undefined, findMany: async () => [...events].reverse() },
     };
     const select = () => {
@@ -293,7 +293,10 @@ describe('no-change cleanup with real Git', () => {
     const cancelledDb = {
       query: {
         ...db.query,
-        tasks: { findFirst: async () => ({ status: 'cancelled', runListSnapshot: [ID] }) },
+        tasks: {
+          findFirst: async () => ({ status: 'cancelled', runListSnapshot: [ID] }),
+          findMany: async () => [],
+        },
       },
     } as unknown as typeof db;
     Object.assign(cancelledDb, { insert: () => ({ values: async () => {} }) });

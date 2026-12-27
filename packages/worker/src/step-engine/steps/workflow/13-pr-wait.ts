@@ -1,5 +1,5 @@
 import { splitWorktreePath } from '../../../repo/worktree-paths.js';
-import { assertWorktreeRestored } from '../../../repo/worktree-restore.js';
+import { assertWorktreeRestored, keptForSharer } from '../../../repo/worktree-restore.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
@@ -243,7 +243,15 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
     // Finalize: remove the worktree (keep the local branch — the merge is on the remote).
     // Loud on failure like 12-worktree-cleanup: a silent removed:false would leak the
     // worktree, since completion teardown does not reap it for workflow tasks.
-    await assertWorktreeRestored(ctx.db, ctx.taskId, splitWorktreePath(d.worktreePath));
+    const kept = await assertWorktreeRestored(
+      ctx.db,
+      ctx.taskId,
+      splitWorktreePath(d.worktreePath),
+    ).catch(keptForSharer);
+    if (kept) {
+      ctx.logger.warn({ worktreePath: d.worktreePath }, kept.message);
+      return { finalized: true, removed: false, message: `finalized — ${kept.message}` };
+    }
     const res = await removeWorktreeDir(ctx.repoPath, d.worktreePath);
     if (!res.removed) {
       ctx.logger.error(

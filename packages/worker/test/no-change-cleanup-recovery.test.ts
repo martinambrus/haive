@@ -104,6 +104,7 @@ describe('no-change cleanup race and recovery controls', () => {
     onRecord = () => {};
     const query = {
       tasks: {
+        findMany: async () => [],
         findFirst: async () =>
           claimant
             ? { id: 'other', status: 'running' }

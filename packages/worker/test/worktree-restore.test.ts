@@ -1,13 +1,15 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { RESTORE_EVENT } from '@haive/shared/database-restore';
+import * as fsSafe from '@haive/shared/fs-safe';
 import * as claims from '../src/repo/worktree-claims.js';
 import { removeTaskWorktree } from '../src/repo/worktree-remove.js';
+import { WorktreeRestoreOwed } from '../src/repo/worktree-restore.js';
 import { discardNoChangeCleanupDirectories, EVENT } from '../src/step-engine/no-change-cleanup.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { noChangeCleanupStep } from '../src/step-engine/steps/core/12-no-change-cleanup.js';
@@ -26,7 +28,7 @@ const template = gitTemplate(async (root) => {
   git(root, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'base');
 });
 
-async function fixture(orphan = false) {
+async function fixture(orphan = false, kind: 'import' | 'rename' = 'import') {
   const { dir: root } = await template.copy();
   const worktreePath = join(root, '.haive/worktrees/feat');
   if (!orphan) git(root, 'worktree', 'add', '-b', 'feat', worktreePath, 'main');
@@ -60,7 +62,7 @@ async function fixture(orphan = false) {
     throwIfCancelled: vi.fn(),
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   } as unknown as StepContext;
-  const snapshot = `haive-pre-rename-${owner}-backup`;
+  const snapshot = kind === 'import' ? `haive-import-${owner}` : `haive-pre-rename-${owner}-backup`;
   const dir = join(worktreePath, '.ddev/db_snapshots');
   mkdirSync(dir, { recursive: true });
   const file = join(dir, snapshot + '-mysql.gz');
@@ -71,45 +73,75 @@ async function fixture(orphan = false) {
       eventType: RESTORE_EVENT,
       payload: { snapshot: name },
     });
-  return { ctx, fake, owner, tree, snapshot, file, owe };
+  const setup = { mode: 'worktree', worktreePath, branchName: 'feat', baseBranch: 'main' } as const;
+  const noChange = () => {
+    fake.insert(schema.taskSteps, { taskId, stepId: '01-worktree-setup', output: setup, round: 0 });
+    fake.insert(schema.taskSteps, {
+      taskId,
+      id: ctx.taskStepId,
+      stepId: '12-no-change-cleanup',
+      status: 'running',
+    });
+    return noChangeCleanupStep.apply(ctx, {
+      detected: setup,
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+    });
+  };
+  const finalize = () =>
+    prWaitStep.apply(ctx, {
+      detected: {
+        pending: true,
+        prUrl: 'https://example.test/pr/1',
+        prProvider: 'github',
+        finalizeMode: 'auto',
+        worktreePath,
+        branchName: tree.worktreeBranch,
+        ragUsage: { queries: [], runs: [] },
+      },
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+    });
+  const kept = {
+    removed: false,
+    message: expect.stringContaining(`worktree kept: task ${owner} owes a restore`),
+  };
+  return { ctx, fake, owner, tree, snapshot, file, owe, setup, noChange, finalize, kept };
 }
 
-it.each(['removeTaskWorktree', '12-worktree-cleanup', '01-worktree-setup'])(
-  '%s refuses to delete a cancelled sharer’s rename backup',
+it.each(['removeTaskWorktree', '12-worktree-cleanup', '13-pr-wait', '12-no-change-cleanup'])(
+  '%s finishes and keeps a cancelled sharer’s import backup and branch',
   async (route) => {
-    const { ctx, fake, owner, tree, snapshot, file, owe } = await fixture(
-      route === '01-worktree-setup',
-    );
+    const { ctx, fake, owner, snapshot, file, owe, setup, noChange, finalize, kept } =
+      await fixture();
     const receipt = owe(owner, snapshot);
-    const remove = async () => {
-      if (route === 'removeTaskWorktree') return removeTaskWorktree(ctx.db, ctx.taskId);
-      if (route === '12-worktree-cleanup')
-        return worktreeCleanupStep.apply(ctx, {
-          detected: {
-            mode: 'worktree',
-            worktreePath: tree.worktreePath,
-            branchName: 'feat',
-            baseBranch: 'main',
-          },
-          formValues: { action: 'remove_only' },
-        } as never);
-      // The fake does not implement the branch claimant's SQL replace().
-      const claimant = vi.spyOn(claims, 'findBranchClaimant').mockResolvedValue(null);
-      try {
-        return await worktreeSetupStep.apply(ctx, {
-          detected: { hasGit: true, currentBranch: 'main', syncedBase: 'main' },
-          formValues: { branchName: 'feat' },
-        } as never);
-      } finally {
-        claimant.mockRestore();
-      }
-    };
-    await expect(remove()).rejects.toMatchObject({
-      taskId: owner,
-      eventId: receipt.id,
-      snapshot,
-      message: expect.stringMatching(new RegExp(owner + '.*Only Discard rename restore')),
-    });
+    const branch = git(ctx.repoPath, 'rev-parse', 'refs/heads/feat');
+    if (route === '13-pr-wait') {
+      expect(await finalize()).toMatchObject({ ...kept, finalized: true });
+    } else if (route === '12-worktree-cleanup') {
+      fake.insert(schema.taskSteps, {
+        taskId: ctx.taskId,
+        id: ctx.taskStepId,
+        stepId: route,
+        mergeResolveState: { merged: true, baseBranch: 'main' },
+      });
+      expect(
+        await worktreeCleanupStep.apply(ctx, {
+          detected: setup,
+          formValues: { action: 'merge_remove', deleteBranch: true },
+        } as never),
+      ).toMatchObject({ ...kept, merged: true, branchDeleted: false });
+    } else {
+      const result =
+        route === 'removeTaskWorktree'
+          ? await removeTaskWorktree(ctx.db, ctx.taskId)
+          : await noChange();
+      expect(result).toMatchObject({ ...kept, branchDeleted: false });
+    }
+    expect(git(ctx.repoPath, 'rev-parse', 'refs/heads/feat')).toBe(branch);
+    expect(existsSync(join(ctx.repoPath, '.haive/no-change-cleanup'))).toBe(false);
     expect(readFileSync(file, 'utf8')).toBe('only copy');
     expect(fake.rows(schema.taskEvents)).toContainEqual(
       expect.objectContaining({
@@ -121,54 +153,102 @@ it.each(['removeTaskWorktree', '12-worktree-cleanup', '01-worktree-setup'])(
   },
 );
 
-it('gives the failed owner’s detached-volume guidance at PR finalization', async () => {
-  const { ctx, fake, owner, tree, snapshot, file } = await fixture();
+it('01-worktree-setup refuses an orphan and directs the caller to another branch', async () => {
+  const { ctx, fake, owner, snapshot, file, owe } = await fixture(true, 'rename');
+  owe(owner, snapshot);
+  // The fake does not implement the branch claimant's SQL replace().
+  const claimant = vi.spyOn(claims, 'findBranchClaimant').mockResolvedValue(null);
+  try {
+    await expect(
+      worktreeSetupStep.apply(ctx, {
+        detected: { hasGit: true, currentBranch: 'main', syncedBase: 'main' },
+        formValues: { branchName: 'feat' },
+      } as never),
+    ).rejects.toThrow(new RegExp(owner + '.*choose another branch', 'i'));
+  } finally {
+    claimant.mockRestore();
+  }
+  expect(readFileSync(file, 'utf8')).toBe('only copy');
+  expect(fake.rows(schema.taskEvents)).toContainEqual(
+    expect.objectContaining({ taskId: owner, eventType: 'worktree.removal_refused' }),
+  );
+});
+
+it('keeps the failed owner’s detached-volume backup at PR finalization', async () => {
+  const { fake, owner, snapshot, file, finalize, kept } = await fixture(false, 'rename');
   fake.patch(schema.tasks, owner, { status: 'failed' });
   fake.insert(schema.taskEvents, {
     taskId: owner,
     eventType: RESTORE_EVENT,
     payload: { snapshot, detachedVolume: 'old-db' },
   });
-  await expect(
-    prWaitStep.apply(ctx, {
-      detected: {
-        pending: true,
-        prUrl: 'https://example.test/pr/1',
-        prProvider: 'github',
-        finalizeMode: 'auto',
-        worktreePath: tree.worktreePath,
-        branchName: tree.worktreeBranch,
-        ragUsage: { queries: [], runs: [] },
-      },
-      formValues: {},
-      iteration: 0,
-      previousIterations: [],
-    }),
-  ).rejects.toMatchObject({
-    taskId: owner,
-    message: expect.stringContaining('Docker volume old-db. Enable the database'),
-  });
+  expect(await finalize()).toMatchObject({ ...kept, finalized: true });
   expect(readFileSync(file, 'utf8')).toBe('only copy');
 });
 
-it('removes when nobody on this path in this repository owes a restore', async () => {
-  const { ctx, fake, tree, file, owe } = await fixture();
-  for (const other of [
-    { repositoryId: randomUUID() },
-    { worktreePath: tree.worktreePath + '-other' },
-  ]) {
-    const id = randomUUID();
-    fake.insert(schema.tasks, { ...tree, ...other, id, status: 'cancelled' });
-    owe(id, `haive-pre-rename-${id}-backup`);
-  }
+it.each(['different repository', 'deleted repository'])(
+  'shares by path alone (%s)',
+  async (mode) => {
+    const { ctx, fake, owner, snapshot, file, owe, kept } = await fixture();
+    if (mode === 'deleted repository') fake.patch(schema.tasks, ctx.taskId, { repositoryId: null });
+    else {
+      const repositoryId = randomUUID();
+      fake.insert(schema.repositories, { id: repositoryId, storagePath: ctx.repoPath });
+      fake.patch(schema.tasks, owner, { repositoryId });
+    }
+    owe(owner, snapshot);
+    expect(await removeTaskWorktree(ctx.db, ctx.taskId)).toMatchObject(kept);
+    expect(readFileSync(file, 'utf8')).toBe('only copy');
+  },
+);
+
+it('ignores a task that records another path', async () => {
+  const { ctx, fake, tree, owner, snapshot, owe } = await fixture();
+  fake.patch(schema.tasks, owner, { worktreePath: tree.worktreePath + '-other' });
+  owe(owner, snapshot);
   expect((await removeTaskWorktree(ctx.db, ctx.taskId)).removed).toBe(true);
-  expect(existsSync(file)).toBe(false);
+});
+
+it.each(['missing directory', 'unrelated file'])(
+  'removes despite a named sharer obligation (%s)',
+  async (mode) => {
+    const { ctx, fake, owner, tree, snapshot, file, owe } = await fixture();
+    owe(owner, snapshot);
+    if (mode === 'missing directory') renameSync(dirname(file), join(ctx.repoPath, 'saved'));
+    else renameSync(file, join(dirname(file), snapshot + 'other-mysql.gz'));
+    expect((await removeTaskWorktree(ctx.db, ctx.taskId)).removed).toBe(true);
+    expect(existsSync(tree.worktreePath)).toBe(false);
+    expect(
+      fake.rows(schema.taskEvents).some((e) => e.eventType === 'worktree.removal_refused'),
+    ).toBe(false);
+  },
+);
+
+it('keeps the tree when the sharer’s snapshot listing fails', async () => {
+  const { ctx, owner, snapshot, owe, file, kept } = await fixture();
+  owe(owner, snapshot);
+  const listing = vi
+    .spyOn(fsSafe, 'readdirNoFollow')
+    .mockRejectedValueOnce(new Error('unreadable'));
+  try {
+    expect(await removeTaskWorktree(ctx.db, ctx.taskId)).toMatchObject(kept);
+    expect(listing).toHaveBeenCalledWith(
+      ctx.repoPath,
+      '.haive/worktrees/feat/.ddev/db_snapshots',
+      expect.objectContaining({ strict: true }),
+    );
+  } finally {
+    listing.mockRestore();
+  }
+  expect(readFileSync(file, 'utf8')).toBe('only copy');
 });
 
 it('keeps the existing refusal when only the removing task owes', async () => {
   const { ctx, owe } = await fixture();
   owe(ctx.taskId, 'saved');
-  await expect(removeTaskWorktree(ctx.db, ctx.taskId)).rejects.toMatchObject({
+  const removal = removeTaskWorktree(ctx.db, ctx.taskId);
+  await expect(removal).rejects.toBeInstanceOf(WorktreeRestoreOwed);
+  await expect(removal).rejects.toMatchObject({
     taskId: ctx.taskId,
     message: expect.stringContaining('while a database restore is owed. Once the step fails'),
   });
@@ -177,25 +257,7 @@ it('keeps the existing refusal when only the removing task owes', async () => {
 it.each(['Cancel', '12-no-change-cleanup'])(
   'checks the recorded path and probes the staged directory on %s',
   async (route) => {
-    const { ctx, fake, owner, tree, file, owe } = await fixture();
-    const setup = {
-      mode: 'worktree',
-      worktreePath: tree.worktreePath,
-      branchName: 'feat',
-      baseBranch: 'main',
-    } as const;
-    fake.insert(schema.taskSteps, {
-      taskId: ctx.taskId,
-      stepId: '01-worktree-setup',
-      output: setup,
-      round: 0,
-    });
-    fake.insert(schema.taskSteps, {
-      taskId: ctx.taskId,
-      id: ctx.taskStepId,
-      stepId: '12-no-change-cleanup',
-      status: 'running',
-    });
+    const { ctx, fake, owner, tree, file, owe, setup, noChange, kept } = await fixture();
     const id = randomUUID();
     const stage = join(ctx.repoPath, '.haive/no-change-cleanup', id);
     const { dev, ino } = statSync(tree.worktreePath, { bigint: true });
@@ -222,15 +284,9 @@ it.each(['Cancel', '12-no-change-cleanup'])(
         runListSnapshot: ['12-no-change-cleanup'],
       });
     const removal =
-      route === 'Cancel'
-        ? discardNoChangeCleanupDirectories(ctx.db, ctx.taskId)
-        : noChangeCleanupStep.apply(ctx, {
-            detected: setup,
-            formValues: {},
-            iteration: 0,
-            previousIterations: [],
-          });
-    await expect(removal).rejects.toMatchObject({ taskId: owner });
+      route === 'Cancel' ? discardNoChangeCleanupDirectories(ctx.db, ctx.taskId) : noChange();
+    await expect(removal).resolves.toMatchObject({ ...kept, branchDeleted: false });
+    expect(git(ctx.repoPath, 'branch', '--list', 'feat')).toContain('feat');
     expect(fake.rows(schema.taskEvents)).toContainEqual(
       expect.objectContaining({ taskId: owner, eventType: 'worktree.removal_refused' }),
     );

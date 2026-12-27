@@ -386,7 +386,7 @@ function makeDb(
         findFirst: async (opts: { columns?: { role?: boolean } }) =>
           opts?.columns?.role ? { role: 'admin' } : undefined,
       },
-      tasks: { findFirst: async () => opts.worktreeSharer ?? undefined },
+      tasks: { findFirst: async () => opts.worktreeSharer ?? undefined, findMany: async () => [] },
       taskSteps: {
         findFirst: async () => ({ id: 'step1', mergeResolveState: mergeState, warningMessage }),
       },
@@ -3122,7 +3122,7 @@ describe('12 worktree cleanup apply (non-merge actions)', () => {
           },
           taskEvents: { findFirst: async () => undefined },
           // findWorktreePathClaimant: no sharer unless the test supplies one.
-          tasks: { findFirst: async () => sharer },
+          tasks: { findFirst: async () => sharer, findMany: async () => [] },
         },
         // The warning re-derived from what the pass recorded of the Haive files it put back: nothing.
         select: () => ({ from: () => ({ where: () => ({ orderBy: async () => [] }) }) }),

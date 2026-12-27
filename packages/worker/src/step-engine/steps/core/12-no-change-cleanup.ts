@@ -1,4 +1,9 @@
-import { assertWorktreeRestored, WorktreeRestoreOwed } from '../../../repo/worktree-restore.js';
+import {
+  assertWorktreeRestored,
+  keptForSharer,
+  WorktreeKeptForSharer,
+  WorktreeRestoreOwed,
+} from '../../../repo/worktree-restore.js';
 import { randomUUID } from 'node:crypto';
 import { relative, resolve } from 'node:path';
 import { and, desc, eq } from 'drizzle-orm';
@@ -59,6 +64,7 @@ async function ownedCleanup<T>(ctx: StepContext, fn: (tx: DbTx) => Promise<T>): 
       return fn(tx);
     })
     .catch(async (err: unknown) => {
+      if (err instanceof WorktreeKeptForSharer) await err.refusal.record(ctx.db);
       if (err instanceof WorktreeRestoreOwed) await err.record(ctx.db);
       throw err;
     });
@@ -311,7 +317,7 @@ async function checkTree(
 /** Explicit-composition only: the built-in workflow still finishes through step 12. */
 export const noChangeCleanupStep: StepDefinition<
   Setup,
-  { removed: true; branchDeleted: true; message: string }
+  { removed: true; branchDeleted: true; message: string } | ReturnType<typeof keptForSharer>
 > = {
   metadata: {
     id: '12-no-change-cleanup',
@@ -432,7 +438,7 @@ export const noChangeCleanupStep: StepDefinition<
         await record(ctx, journal);
       }
     }
-    await ownedCleanup(ctx, async (tx) => {
+    const keptBeforeMove = await ownedCleanup(ctx, async (tx) => {
       if (source && journal) {
         // The journal transaction can wait on locks. Check again after it, immediately
         // before the identity probe and move, rather than relying on the earlier read.
@@ -486,10 +492,11 @@ export const noChangeCleanupStep: StepDefinition<
           payload: journal,
         });
       }
-    });
+    }).catch(keptForSharer);
+    if (keptBeforeMove) return keptBeforeMove;
     // Commit authorization before the first unlink. A crash/failed removal can then
     // resume a partial tree, while an unverified move must still pass the clean check.
-    await ownedCleanup(ctx, async (tx) => {
+    const keptBeforeRemoval = await ownedCleanup(ctx, async (tx) => {
       ctx.throwIfCancelled();
       if (journal) {
         const current = await lstatNoFollow(ctx.repoPath, stageRel(journal), {
@@ -536,7 +543,8 @@ export const noChangeCleanupStep: StepDefinition<
         );
         if (result.code !== 0) return refuse('the branch or base changed before branch removal');
       }
-    });
+    }).catch(keptForSharer);
+    if (keptBeforeRemoval) return keptBeforeRemoval;
     return {
       removed: true,
       branchDeleted: true,

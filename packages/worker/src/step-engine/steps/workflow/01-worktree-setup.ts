@@ -1,4 +1,4 @@
-import { assertWorktreeRestored } from '../../../repo/worktree-restore.js';
+import { assertWorktreeRestored, keptForSharer } from '../../../repo/worktree-restore.js';
 import { stageAllArgs } from '../../../repo/git-stage.js';
 import { initialGitlinkWarnings } from './_gitlink-registration.js';
 import { warnStep } from '../../../project-state/branch-revert.js';
@@ -429,10 +429,11 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
       // The rel this probe needs is the one the `removeNoFollow` below already builds.
       if (await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, worktreePath))) {
         await gitRun(ctx.repoPath, ['worktree', 'prune']);
-        await assertWorktreeRestored(ctx.db, ctx.taskId, {
+        const kept = await assertWorktreeRestored(ctx.db, ctx.taskId, {
           anchor: ctx.repoPath,
           rel: relUnder(ctx.repoPath, worktreePath),
-        });
+        }).catch(keptForSharer);
+        if (kept) throw new Error(`${kept.message}. Choose another branch.`);
         await removeNoFollow(ctx.repoPath, relUnder(ctx.repoPath, worktreePath), {
           recursive: true,
           repairPermissions: true,

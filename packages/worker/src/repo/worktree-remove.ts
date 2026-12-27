@@ -1,4 +1,4 @@
-import { assertWorktreeRestored } from './worktree-restore.js';
+import { assertWorktreeRestored, keptForSharer } from './worktree-restore.js';
 import { and, desc, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
@@ -18,6 +18,7 @@ export interface WorktreeRemovalResult {
 }
 
 export interface TaskWorktreeRemoval extends WorktreeRemovalResult {
+  message?: string;
   branch: string | null;
   /** True only when `git branch -d` succeeded — it refuses an unmerged branch, so a
    *  cancel that happened after a commit keeps the work recoverable. */
@@ -114,9 +115,13 @@ export async function removeTaskWorktree(
     );
     return { removed: false, worktreePath, method: null, branch, branchDeleted: false };
   }
-  await assertWorktreeRestored(db, taskId, splitWorktreePath(worktreePath), {
+  const kept = await assertWorktreeRestored(db, taskId, splitWorktreePath(worktreePath), {
     status: task?.status,
-  });
+  }).catch(keptForSharer);
+  if (kept) {
+    logger.warn({ taskId, worktreePath }, kept.message);
+    return { ...kept, worktreePath, method: null, branch };
+  }
   const removal = await removeWorktreeDir(repoRoot, worktreePath);
 
   // Safe delete only: `-d` refuses a branch with unmerged commits, so a task

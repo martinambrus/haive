@@ -208,7 +208,7 @@ function applyFixture(
   });
   const db = {
     query: {
-      tasks: { findFirst: async () => undefined },
+      tasks: { findFirst: async () => undefined, findMany: async () => [] },
       taskSteps: { findFirst: async () => ({ mergeResolveState: state }) },
       taskEvents: { findFirst: async () => undefined, findMany: async () => events },
     },
