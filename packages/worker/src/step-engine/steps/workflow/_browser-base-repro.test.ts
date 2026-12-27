@@ -240,6 +240,16 @@ describe('browser base reproduction', () => {
 
   it.each([
     'app.js?v=abc:12:5',
+    'in app/Cart.php 245',
+    'Router.php 133',
+    'app/Cart.php 404',
+    'Router.php 500',
+    'src/app.js 404',
+    '/var/www/html/src/app.js 404',
+    '/checkout.php 245',
+    'page.html 599',
+    'app.min.js 509',
+    'Foo.js 200',
     'app.js?v=0123456789abcdef0123456789abcdef:12:5',
     'page.html' + ' '.repeat(29) + '200:5',
     'Node.js v' + '1'.repeat(30) + ':5',
@@ -285,6 +295,7 @@ describe('browser base reproduction', () => {
     'Express.js 5',
     'app.min.js 404',
     'page.html 200',
+    'https://localhost/checkout.php 503',
   ])('keeps a project citation beside %s', (noise) => {
     const frame = 'src/x.php:40';
     expect(testerFrame(noise + ' at ' + frame)).toEqual(testerFrame(frame));

@@ -2,6 +2,7 @@ import type { BrowserObservation } from './_browser-env-guard.js';
 import { browserFrameKind } from './_dependency-policy.js';
 import { extractReport } from './_browser-report.js';
 import { createHash } from 'node:crypto';
+import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { openDirNoFollow } from '@haive/shared/fs-safe';
 import {
@@ -213,9 +214,25 @@ const CITATION_WINDOW = 32;
 // Require a complete token. In particular, a trailing :line, #Lline or
 // (line,column) keeps a query value, status or version suspect.
 const queryValue = /^\?[\w.%-]+=[\w.~%+/-]+(?:&[\w.%-]+=[\w.~%+/-]+)*(?=$|[\s,;)"'])/;
-const httpStatus = /^[ \t]+(?:returned[ \t]+)?(?:HTTP[ \t]+)?[1-5]\d{2}(?=$|[\s,;)"'])/i;
+const httpStatus = /^[ \t]+(?:returned[ \t]+)?(?:HTTP[ \t]+)?([1-5]\d{2})(?=$|[\s,;)"'])/i;
 const productName = /(?:^|[\s("'])(?:Node|Next|Vue|Nuxt|Express)\.js$/i;
 const version = /^[ \t]+v?\d+(?:\.\d+)*(?=$|[\s,;)"'])/i;
+
+function isWebStatus(text: string, end: number, tail: string) {
+  const code = httpStatus.exec(tail)?.[1];
+  // Node also names the unused 418 and the unregistered 509.
+  if (!code || code === '418' || code === '509' || !STATUS_CODES[Number(code)]) return false;
+  // Only scan back after matching whitespace, so these walks never overlap.
+  let start = end;
+  while (start > 0 && !/\s/.test(text[start - 1]!)) start--;
+  const target = text.slice(start, end);
+  if (projectRoot.test(target)) return false;
+  // Keep class-like names such as Foo.js 200 ambiguous.
+  return (
+    /^(?:https?:\/\/[\w.:-]+)?\/[\w./%-]+$/i.test(target) ||
+    /^[a-z\d_-][\w.-]*\.(?:js|html)$/.test(target)
+  );
+}
 
 function hasUnreadableCitation(text: string, parsed: Set<number>) {
   for (const match of text.matchAll(/\.[a-z\d]+\b(?!\.[a-z])/gi)) {
@@ -226,7 +243,7 @@ function hasUnreadableCitation(text: string, parsed: Set<number>) {
     // A cut window cannot prove the end of a query, status or version.
     const limit = end + CITATION_WINDOW;
     const tail = limit < text.length ? text.slice(end, limit) + '\0' : text.slice(end);
-    if (!/\d/.test(tail) || queryValue.test(tail) || httpStatus.test(tail)) continue;
+    if (!/\d/.test(tail) || queryValue.test(tail) || isWebStatus(text, end, tail)) continue;
     if (version.test(tail) && productName.test(text.slice(Math.max(0, end - CITATION_WINDOW), end)))
       continue;
     return true;
