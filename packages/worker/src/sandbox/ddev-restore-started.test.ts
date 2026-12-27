@@ -484,3 +484,18 @@ it('keeps the first detached volume through a later failed restore', async () =>
     snapshot: name,
   });
 });
+
+it('records manual failure against the same obligation even after Stop changes the target', async () => {
+  runner();
+  h.tables = '0';
+  h.failed = true;
+  const exec = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.join(' ').includes('ddev snapshot restore')) h.stopped = true;
+    return exec(bin, args);
+  });
+  await expect(choose('restore')).rejects.toThrow('could not be restored');
+  expect(h.atDispatch).toMatchObject({ obligationId: 'event', started: true });
+  expect(h.last).toMatchObject({ obligationId: 'event', snapshot: name, restored: false });
+  expect(h.last?.started).not.toBe(true);
+});

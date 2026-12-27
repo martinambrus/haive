@@ -34,6 +34,7 @@ type Receipt = {
   snapshot: string | null;
   restored: boolean;
   started?: boolean;
+  obligationId?: string;
   detachedVolume?: string;
   renameTables?: number | null;
   probe?: 'started' | 'miss';
@@ -167,6 +168,7 @@ async function record(
       pending.snapshot !== payload.snapshot
     )
       throw new RestoreChanged();
+    if (pending && cursor && !payload.restored) payload.obligationId = pending.obligationId;
     if (pending?.detachedVolume) payload.detachedVolume = pending.detachedVolume;
     return append(tx, taskId, payload, cursor);
   });
@@ -194,6 +196,7 @@ export function recordDetachedVolume(
       await append(tx, taskId, {
         snapshot: pending.snapshot,
         renameTables: pending.renameTables,
+        obligationId: pending.obligationId,
         restored: false,
         detachedVolume: volume,
       });

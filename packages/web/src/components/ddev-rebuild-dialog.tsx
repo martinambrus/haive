@@ -32,6 +32,7 @@ export function canRebuildDdev(
 
 export interface DdevRecovery {
   eventId: string;
+  obligationId?: string;
   snapshot: string | null;
   rename: boolean;
   probeOnly?: boolean;
@@ -88,7 +89,7 @@ function recoveryForm(recovery: DdevRecovery): FormSchema {
 
 export function DdevRebuildDialog({
   taskId,
-  recovery,
+  recovery: currentRecovery,
   onClose,
   onQueued,
 }: {
@@ -98,6 +99,10 @@ export function DdevRebuildDialog({
   /** `forTaskId` is the task the request was for; the page may have moved on by the reply. */
   onQueued: (notice: string, forTaskId: string) => void;
 }) {
+  // The page can poll a new receipt (or even settlement) before the POST
+  // returns. Keep that request's form mounted until its result is known.
+  const [submitted, setSubmitted] = useState<DdevRecovery>();
+  const recovery = submitted ?? currentRecovery;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   function close() {
@@ -111,6 +116,7 @@ export function DdevRebuildDialog({
       setError('Tick the confirmation box for your choice.');
       return;
     }
+    setSubmitted(recovery);
     setBusy(true);
     setError(null);
     try {
@@ -131,6 +137,7 @@ export function DdevRebuildDialog({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not resolve the database restore.');
     } finally {
+      setSubmitted(undefined);
       setBusy(false);
     }
   }
@@ -159,13 +166,13 @@ export function DdevRebuildDialog({
     }
   }
   return (
-    <Dialog open={taskId !== null} onOpenChange={(open) => !open && close()}>
+    <Dialog open={taskId !== null || !!submitted} onOpenChange={(open) => !open && close()}>
       <DialogContent role="alertdialog" aria-labelledby="ddev-rebuild-title">
         {recovery ? (
           <>
             <DialogTitle id="ddev-rebuild-title">Resolve database restore</DialogTitle>
             <FormRenderer
-              key={recovery.eventId}
+              key={recovery.obligationId ?? recovery.eventId}
               schema={recoveryForm(recovery)}
               hideTitle
               onSubmit={resolve}

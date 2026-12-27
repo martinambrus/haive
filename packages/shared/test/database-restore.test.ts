@@ -5,6 +5,7 @@ it('keeps the event identity and legacy unnamed and started states', () => {
   const legacy = decodeRestore({ id: 'first', payload: { restored: false } });
   expect(legacy).toEqual({
     eventId: 'first',
+    obligationId: 'first',
     snapshot: null,
     started: false,
     probeOnly: false,
@@ -29,3 +30,15 @@ it.each([{ probe: 'miss' }, { restored: true }, { restored: false, outcome: 'dis
     expect(decodeRestore({ id: 'event', payload })).toBeUndefined();
   },
 );
+
+it('keeps the obligation id independent of the current attempt', () => {
+  expect(
+    decodeRestore({
+      id: 'attempt',
+      payload: { snapshot: 'saved', started: true, obligationId: 'original' },
+    }),
+  ).toMatchObject({ eventId: 'attempt', obligationId: 'original' });
+  expect(decodeRestore({ id: 'legacy', payload: { snapshot: 'saved' } })?.obligationId).toBe(
+    'legacy',
+  );
+});

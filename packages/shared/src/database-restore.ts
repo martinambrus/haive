@@ -22,6 +22,7 @@ export async function owedDatabaseRestore(
 
 export interface PendingDatabaseRestore {
   eventId: string;
+  obligationId: string;
   snapshot: string | null;
   started: boolean;
   probeOnly: boolean;
@@ -58,6 +59,7 @@ export function decodeRestore(
   const snapshot = typeof payload.snapshot === 'string' ? payload.snapshot : null;
   return {
     eventId: latest.id,
+    obligationId: typeof payload.obligationId === 'string' ? payload.obligationId : latest.id,
     snapshot,
     started: snapshot !== null && payload.started === true,
     probeOnly: payload.probe === 'started',

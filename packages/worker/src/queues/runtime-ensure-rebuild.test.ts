@@ -355,3 +355,17 @@ describe('the ensure job reports runtime progress on the job', () => {
     expect(updateProgress).toHaveBeenCalled();
   });
 });
+
+it('reports a failed restore command without exposing runner output', async () => {
+  const { DdevSnapshotRestoreError } = await import('../sandbox/ddev-runner.js');
+  startRuntimeEnsureWorker();
+  const run = h.worker.mock.calls[0]![0];
+  const restore = { ...payload, action: 'restore', eventId: 'event' };
+  h.resolve.mockRejectedValueOnce(new DdevSnapshotRestoreError('private output'));
+  const result = await run({ name: 'resolve-restore', data: { ...payload, restore } });
+  expect(result.restoreRefusal).toMatchObject({
+    reason: 'restore_failed',
+    message: expect.stringMatching(/restore command failed/i),
+  });
+  expect(result.restoreRefusal.message).not.toContain('private output');
+});

@@ -39,6 +39,7 @@ import {
   rebuildDdevRunner,
   resolveDdevRestore,
   DdevRestoreRefused,
+  DdevSnapshotRestoreError,
   DdevRebuildRefusedError,
   ddevMailpitUrls,
   runnerExec,
@@ -387,6 +388,11 @@ function restoreFailure(error: unknown): RuntimeEnsureResult {
     return refusal('checkout-unavailable', error.message);
   if (error instanceof DdevRestoreRefused)
     return refusal(error.reason, error.message, error.reason !== 'foreign-runner');
+  if (error instanceof DdevSnapshotRestoreError)
+    return refusal(
+      'restore_failed',
+      'The DDEV snapshot restore command failed. The backup was kept. Check the DDEV logs and retry recovery.',
+    );
   if (error instanceof RunnerProbeError) return refusal('probe-unknown', error.message);
   if (error instanceof RunnerCollisionError)
     return refusal('foreign-runner', 'The runner belongs to another task.', false);

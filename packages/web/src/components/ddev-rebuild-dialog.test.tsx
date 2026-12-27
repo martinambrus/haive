@@ -159,3 +159,24 @@ it('offers only Restore for a plain obligation and never submits automatically',
   expect(screen.getByRole('checkbox')).toBeTruthy();
   expect(h.post).not.toHaveBeenCalled();
 });
+
+it('keeps the same form through a started receipt and displays the command failure', async () => {
+  const request = Promise.withResolvers<never>();
+  h.post.mockReturnValueOnce(request.promise);
+  const dialog = (eventId: string) => (
+    <DdevRebuildDialog
+      taskId="task"
+      recovery={{ eventId, obligationId: 'owed', snapshot: 'saved', rename: true }}
+      onClose={() => {}}
+      onQueued={vi.fn()}
+    />
+  );
+  const { rerender } = render(dialog('owed'));
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm choice' }));
+  await waitFor(() => expect(h.post).toHaveBeenCalledOnce());
+  rerender(dialog('started'));
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+  request.reject(new Error('The restore command failed.'));
+  expect(await screen.findByText('The restore command failed.')).toBeTruthy();
+});

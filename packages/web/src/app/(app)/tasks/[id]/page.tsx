@@ -682,7 +682,7 @@ interface LinkedTask {
 }
 
 interface TaskDetailResponse {
-  pendingRestore?: (DdevRecovery & { stepRowId: string | null }) | null;
+  pendingRestore?: (DdevRecovery & { obligationId: string; stepRowId: string | null }) | null;
   budget?: TaskBudget | null;
   warnings?: import('@/lib/derived-diagnostics').DerivedTaskWarning[];
   testChecks?: ReturnType<typeof import('@haive/shared/stats').summarizeTestChecks>;
@@ -830,7 +830,7 @@ export default function TaskDetailPage() {
   const [loggedCallCount, setLoggedCallCount] = useState(0);
   const [runningCallCount, setRunningCallCount] = useState(0);
   const [pendingRestore, setPendingRestore] = useState<TaskDetailResponse['pendingRestore']>();
-  const [resolveEvent, setResolveEvent] = useState<string | null>(null);
+  const [resolveObligation, setResolveObligation] = useState<string | null>(null);
   const [rebuildDdevOpen, setRebuildDdevOpen] = useState(false);
   const [rebuildDdevNotice, setRebuildDdevNotice] = useState<string | null>(null);
   const currentTaskId = useRef(id);
@@ -1440,8 +1440,8 @@ export default function TaskDetailPage() {
   // mid-gate) — nothing waits on the user anymore, so don't count or post. A dead task likewise.
   const recovery = task?.id === id && pendingRestore?.stepRowId ? pendingRestore : undefined;
   const openRecovery = useCallback(
-    () => setResolveEvent(recovery?.eventId ?? null),
-    [recovery?.eventId],
+    () => setResolveObligation(recovery?.obligationId ?? null),
+    [recovery?.obligationId],
   );
   const taskDead = task != null && isTaskDead(task);
   const taskEnded =
@@ -2810,18 +2810,22 @@ export default function TaskDetailPage() {
       )}
 
       <DdevRebuildDialog
-        key={rebuildDdevOpen ? 'rebuild' : (resolveEvent ?? 'closed')}
-        taskId={rebuildDdevOpen || (recovery && resolveEvent === recovery.eventId) ? id : null}
-        recovery={!rebuildDdevOpen && resolveEvent === recovery?.eventId ? recovery : undefined}
+        key={rebuildDdevOpen ? 'rebuild' : (resolveObligation ?? 'closed')}
+        taskId={
+          rebuildDdevOpen || (recovery && resolveObligation === recovery.obligationId) ? id : null
+        }
+        recovery={
+          !rebuildDdevOpen && resolveObligation === recovery?.obligationId ? recovery : undefined
+        }
         onClose={() => {
-          setResolveEvent(null);
+          setResolveObligation(null);
           setRebuildDdevOpen(false);
         }}
         onQueued={(notice, forTaskId) => {
           // The reply can arrive after the page moved to another task.
           if (forTaskId !== currentTaskId.current) return;
           setRebuildDdevOpen(false);
-          setResolveEvent(null);
+          setResolveObligation(null);
           void reload();
           setRebuildDdevNotice(notice);
         }}
