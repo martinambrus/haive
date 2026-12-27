@@ -133,7 +133,7 @@ first pass could have caused.
 `08a-browser-verify` keeps an executed browser check failed when the worker measures a main
 document HTTP 5xx on the selected runner page and the complete change consists of ordinary
 edits to root README or CHANGELOG prose. `_browser-env-guard.ts` checks the evidence. Both paths
-check DDEV logs for a 5xx. Before accepting a match, 08a searches tracked files in the task tree
+require complete, nonempty DDEV logs for a 5xx, except for an explicitly omitted database. A partial read still supplies fatal diagnostics. Before accepting a match, 08a searches tracked files in the task tree
 for the changed basenames, excluding those files and Markdown, text and reStructuredText files
 (`.md`, `.txt`, `.rst`). Only a clean no-match permits the verdict. A tester's blocked navigation must match the request
 and status measured during preparation. On a tester pass the health probe supplies its own
