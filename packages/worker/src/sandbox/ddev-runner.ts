@@ -2498,6 +2498,12 @@ export async function ddevSafeRename(
   // DDEV resolves even an explicitly named snapshot through the edited config.
   // Keep the old name in effect through the table count as well as the backup.
   const file = `${shellQuote(handle.projectDir)}/${DDEV_RENAME_OVERRIDE}`;
+  const refuse = (message: string, { exitCode, output }: { exitCode: number; output: string }) => {
+    log.warn({ taskId: opts.taskId, oldName, exitCode }, message);
+    // Leave room for the refusal when 07c takes the tail again for ddevFailureMessage.
+    const tail = tailFromLineStart(scrubBootOutput(output, handle.projectDir), 800).trim();
+    return { exitCode: exitCode || 1, output: tail ? `${message}\n${tail}` : message };
+  };
   let removalCode: number;
   let hadSnapshot: boolean;
   let renameTables: number | null;
@@ -2506,19 +2512,17 @@ export async function ddevSafeRename(
       timeoutMs: 15_000,
     });
     if (write.exitCode !== 0)
-      return {
-        exitCode: write.exitCode,
-        output:
-          'Could not write the DDEV rename override. The old project was kept. Retry the step.',
-      };
+      return refuse(
+        'Could not write the DDEV rename override. The old project was kept. Retry the step.',
+        write,
+      );
     // A later config.*.yaml can still win the merge.
     const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
     if (described.exitCode !== 0 || describedProjectName(described.output) !== oldName)
-      return {
-        exitCode: described.exitCode || 1,
-        output:
-          'Could not confirm the old DDEV project name. The old project was kept. Check the configuration overrides and retry.',
-      };
+      return refuse(
+        'Could not confirm the old DDEV project name. The old project was kept. Check the configuration overrides and retry.',
+        described,
+      );
     // A rename bypasses warm-start recovery. Do not make an empty database
     // authoritative when the task has a durability snapshot to recover from.
     renameTables = await countDdevTablesUnknownEngine(handle);

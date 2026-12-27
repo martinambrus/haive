@@ -1263,13 +1263,47 @@ it.each(['later-override', null])(
         ? { stdout: JSON.stringify({ raw: { name } }), stderr: '' }
         : docker(bin, args),
     );
+    warn.mockClear();
     expect((await renameProject()).exitCode).not.toBe(0);
+    expect(warn).toHaveBeenCalledWith(
+      { taskId: task, oldName: 'before', exitCode: 0 },
+      expect.any(String),
+    );
     expect(ran('ddev snapshot')).toBe(false);
     expect(ran('stop --unlist')).toBe(false);
     expect(runnerCommands().some((cmd) => cmd.includes(override) && cmd.includes('rm -f'))).toBe(
       true,
     );
     expect(h.owed).toBeUndefined();
+  },
+);
+
+it.each(['name: before', 'ddev describe -j'])(
+  'reports scrubbed diagnostics for a failed %s without logging output',
+  async (command) => {
+    warn.mockClear();
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes(command))
+        throw Object.assign(new Error('failed'), {
+          code: 12,
+          stderr: 'password=privateCredential\nInvalid project setting\n',
+        });
+      return docker(bin, args);
+    });
+    const result = await renameProject();
+    expect(result.exitCode).toBe(12);
+    expect(result.output).toContain('Invalid project setting');
+    expect(result.output).not.toContain('privateCredential');
+    expect(warn).toHaveBeenCalledWith(
+      { taskId: task, oldName: 'before', exitCode: 12 },
+      expect.any(String),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(
+      /Invalid project setting|privateCredential/,
+    );
+    expect(ran('ddev snapshot')).toBe(false);
+    expect(ran('stop --unlist')).toBe(false);
   },
 );
 
