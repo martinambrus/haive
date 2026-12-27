@@ -558,6 +558,9 @@ describe('admin page: Grok project settings protection', () => {
   it('renders the enabled switch and saves both directions', async () => {
     const view = await mount(on);
     expect(findSwitch(view, /Grok project settings protection/).props.checked).toBe(true);
+    expect(textOf(view.tree())).toContain(
+      'Agent frontmatter hooks remain outside this protection.',
+    );
     for (const enabled of [false, true]) {
       fire.check(findSwitch(view, /Grok project settings protection/), enabled);
       view.draw();

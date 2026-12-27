@@ -3593,10 +3593,11 @@ function AdminPageInner() {
                   {savingGrokSettings && <span className="text-xs text-neutral-500">saving…</span>}
                 </label>
                 <CardDescription>
-                  Enabled by default. Managed Grok calls ignore repository hooks, MCP servers,
-                  project settings and Grok project plugins from the working directory up to the
-                  mount root. Skills, agents and AGENTS.md stay available. Turning this off removes
-                  the masks for new task runs. Interactive terminals are outside this protection.
+                  Enabled by default. Managed Grok calls mask repository hook files, project
+                  settings and MCP, LSP and plugin sources from the working directory up to the
+                  mount root. Skills, agents and AGENTS.md stay available. Agent frontmatter hooks
+                  remain outside this protection. Turning this off removes the masks for new task
+                  runs. Interactive terminals are outside this protection.
                 </CardDescription>
               </div>
             )}
