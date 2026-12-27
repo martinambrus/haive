@@ -23,7 +23,7 @@ import {
   tmpfsExecOptions,
   type DockerVolumeMount,
 } from '../sandbox/docker-runner.js';
-import { GEMINI_SETTINGS_READER } from '../sandbox/gemini-settings.js';
+import { GEMINI_SETTINGS_READER, MALFORMED_SETTINGS_EXIT } from '../sandbox/gemini-settings.js';
 import { imageCarriesGitMcp } from '../sandbox/git-mcp-pin.js';
 import { resolveSandboxImageTag } from '../queues/cli-exec-queue.js';
 import {
@@ -915,7 +915,12 @@ const cur = readGeminiSettings(p, true);`,
   ].join('\n');
   const code = await execDrain(docker, containerName, ['node', '-e', script]);
   if (code !== 0) {
-    log.warn({ taskId, containerName, targetPath, code }, 'mcp json merge exited non-zero');
+    log.warn(
+      { taskId, containerName, targetPath, code },
+      code === MALFORMED_SETTINGS_EXIT
+        ? 'Gemini MCP merge refused malformed settings.json'
+        : 'mcp json merge exited non-zero',
+    );
   }
 }
 

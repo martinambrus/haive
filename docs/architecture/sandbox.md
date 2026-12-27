@@ -1854,7 +1854,9 @@ holds MCP servers, the run's private copy drops it. A
 `step_summary` run skips that step. Codex receives an empty inventory. Gemini MCP merges
 publish settings by same-directory rename. Gemini task and terminal MCP merges, RTK preparation
 and summaries accept line and block comments in user settings. Rewrites may drop comments.
-Malformed settings stay untouched and the worker reports the failure. A summary clears the entire
+Malformed settings stay untouched. The helper signals malformed user settings with exit 65,
+so the worker can name the file without logging stderr. RTK preparation refuses dispatch
+and asks for the user settings to be repaired. A summary clears the entire
 `mcpServers` map after copying settings into the run's private home, leaving the task volume
 untouched. Antigravity reads its servers from `~/.gemini/config/mcp_config.json`, which only a
 resolved run binds in, so a summary gets none. All three still mount an empty

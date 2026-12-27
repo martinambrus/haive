@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configService } from '@haive/shared';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   captureProjectTooling,
   toolingFingerprint,
@@ -234,6 +234,21 @@ it('switch off reproduces the original spawn byte for byte and avoids every look
     npmCacheMount(),
   ]);
   expect(sent.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH).toBeUndefined();
+});
+it('T994.47 reports malformed user settings at RTK dispatch without exposing helper output', async () => {
+  const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+  rtkEnabled = true;
+  const secret = randomBytes(16).toString('hex');
+  stubs.prepare.mockResolvedValue({ exitCode: 65, stdout: '', stderr: secret, timedOut: false });
+  const error = await spawn(undefined, spec(), 'invocation').catch((cause: unknown) => cause);
+  expect(String(error)).toMatch(/malformed.*settings\.json/i);
+  expect(String(error)).not.toMatch(/Docker/i);
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: 'malformed user settings' }),
+    expect.any(String),
+  );
+  expect(JSON.stringify([warn.mock.calls, error, String(error)]).includes(secret)).toBe(false);
+  expect(stubs.run).not.toHaveBeenCalled();
 });
 it.each(['docker unavailable', 'helper failure', 'invalid policy'])(
   'reports %s as a system policy preparation failure with invocation identity',

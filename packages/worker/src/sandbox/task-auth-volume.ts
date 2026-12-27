@@ -18,7 +18,11 @@ import {
   mirrorCodexCredentials,
 } from './codex-credentials.js';
 import { watchSupersededRun } from '../queues/cli-exec/run-superseded.js';
-import { GEMINI_SETTINGS_READER, withGeminiSettingsLock } from './gemini-settings.js';
+import {
+  GEMINI_SETTINGS_READER,
+  MALFORMED_SETTINGS_EXIT,
+  withGeminiSettingsLock,
+} from './gemini-settings.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { locks } from 'node:worker_threads';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1761,8 +1765,13 @@ chown 1000:1000 /vol/settings.json /vol/${MCP_MANAGED_MARKER}
     user: 'root',
     timeoutMs: HELPER_TIMEOUT_MS,
   });
-  if (result.exitCode !== 0) {
-    log.warn({ taskId, exitCode: result.exitCode }, 'gemini mcp merge helper exited non-zero');
+  if (result.timedOut || result.exitCode !== 0) {
+    log.warn(
+      { taskId, exitCode: result.exitCode },
+      !result.timedOut && result.exitCode === MALFORMED_SETTINGS_EXIT
+        ? 'Gemini MCP merge refused malformed settings.json'
+        : 'gemini mcp merge helper exited non-zero',
+    );
     return false;
   }
   log.info(

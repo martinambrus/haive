@@ -39,6 +39,7 @@ function runNodeScript(
   script: string,
   files: Map<string, string>,
   env: Record<string, string>,
+  helper: { exit: (code: number) => never; stderr: { write: (text: string) => void } },
 ): void {
   const fs = {
     readFileSync: (p: string) => {
@@ -58,9 +59,10 @@ function runNodeScript(
     writeFileSync: (p: string, data: string) => void files.set(p, data),
     mkdirSync: () => undefined,
   };
-  new Function('require', 'process', script)(
+  new Function('require', 'process', 'console', script)(
     (name: string) => (name === 'fs' ? fs : name === 'crypto' ? { randomBytes } : path),
-    { env },
+    { env, ...helper },
+    { error: (...args: unknown[]) => helper.stderr.write(args.join(' ')) },
   );
 }
 
@@ -75,6 +77,8 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
   vi.spyOn(defaultDockerRunner, 'volumeExists').mockResolvedValue(false);
   const files = new Map([[CLAUDE_JSON, '{"hasCompletedOnboarding":true,"theme":"dark"}']]);
   const env: Record<string, string> = {};
+  const diagnostic = randomBytes(16).toString('hex');
+  const errors: string[] = [];
   const execs: { cmd: string[]; stdin: string }[] = [];
   const container = {
     start: async () => undefined,
@@ -93,10 +97,27 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
           else {
             if (code === 0 && Cmd[0] === 'node' && Cmd[1] === '-e') {
               try {
-                runNodeScript(Cmd[2]!, files, env);
-              } catch {
-                // A failed node -e is a non-zero container exit, not a Docker API error.
-                code = 1;
+                runNodeScript(Cmd[2]!, files, env, {
+                  exit: (status) => {
+                    code = status;
+                    throw Error('exit');
+                  },
+                  stderr: {
+                    write: (text) => {
+                      errors.push(text);
+                      stream.write(text);
+                    },
+                  },
+                });
+              } catch (error) {
+                if (!code) {
+                  code = 1;
+                  errors.push(String(error));
+                  stream.write(String(error));
+                }
+                // Exercise execDrain with private bytes on the attached stderr stream.
+                errors.push(diagnostic);
+                stream.write(diagnostic);
               }
             }
             setImmediate(() => stream.end());
@@ -145,7 +166,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
       mcpServers: servers,
       providerEnv,
     });
-  return { open, files, execs };
+  return { open, files, execs, errors, diagnostic };
 }
 
 const claudeFamily = ['claude-code', 'zai', 'ollama', 'muse', 'openrouter'] as const;
@@ -290,19 +311,23 @@ describe('MCP servers in the other terminals', () => {
     expect(logs.warn).not.toHaveBeenCalled();
   });
 
-  it('T994.43 leaves malformed Gemini terminal settings intact and warns with the task id', async () => {
-    const { open, files } = harness('gemini');
+  it('T994.47 leaves malformed Gemini terminal settings intact and warns with the task id', async () => {
+    const { open, files, errors, diagnostic } = harness('gemini');
     const key = '/home/node/.gemini/settings.json';
     const value = randomBytes(16).toString('hex');
     const raw = '{"theme":"' + value + '"} /* unclosed';
     files.set(key, raw);
     await open('task');
     expect(files.get(key)).toBe(raw);
+    expect(errors.includes(diagnostic)).toBe(true);
+    expect(errors.join('').includes(value)).toBe(false);
+    const output = JSON.stringify(Object.values(logs).map((logger) => logger.mock.calls));
+    expect(output.includes(diagnostic)).toBe(false);
     expect(logs.warn).toHaveBeenCalledWith(
-      expect.objectContaining({ taskId: SCOPE, targetPath: key, code: 1 }),
-      'mcp json merge exited non-zero',
+      expect.objectContaining({ taskId: SCOPE, targetPath: key, code: 65 }),
+      expect.stringMatching(/malformed.*settings\.json/i),
     );
-    expect(JSON.stringify(logs.warn.mock.calls).includes(value)).toBe(false);
+    expect(output.includes(value)).toBe(false);
   });
 
   it('gemini still merges into its settings file', async () => {

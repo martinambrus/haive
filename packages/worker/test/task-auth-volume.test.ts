@@ -1456,8 +1456,9 @@ describe('mergeGeminiMcpIntoSettings', () => {
 
   beforeEach(() => clearTaskAuthPreparationState('taskgem-0000'));
 
-  async function mergeSettings(raw: string, fail?: 'write' | 'rename') {
+  async function mergeSettings(raw: string, fail?: 'write' | 'rename', diagnostic = '') {
     const attempts: string[] = [];
+    let stderr = '';
     logged.warn.mockClear();
     const files = new Map([['/vol/settings.json', raw]]);
     const runner = makeRunner({
@@ -1481,25 +1482,39 @@ describe('mergeGeminiMcpIntoSettings', () => {
           rmSync: (path: string) => files.delete(path),
         };
         let exitCode = 0;
-        let stderr = '';
         try {
-          new Function('require', 'console', program)(
+          new Function('require', 'console', 'process', program)(
             (name: string) => (name === 'fs' ? fs : { randomUUID: () => 'fixture' }),
             {
               error: (message: string) => {
-                stderr = message;
+                stderr += message;
+              },
+            },
+            {
+              stderr: {
+                write: (text: string) => {
+                  stderr += text;
+                },
+              },
+              exit: (code: number) => {
+                exitCode = code;
+                throw Error('exit');
               },
             },
           );
         } catch (error) {
-          exitCode = 1;
-          stderr = String(error);
+          if (!exitCode) {
+            exitCode = 1;
+            stderr += String(error);
+          }
+          // Docker may also return unrelated, sensitive helper diagnostics.
+          stderr += diagnostic;
         }
         return { exitCode, stdout: '', stderr, durationMs: 1, timedOut: false };
       },
     });
     const applied = await mergeGeminiMcpIntoSettings('taskgem-0000', servers, runner);
-    return { applied, files, attempts };
+    return { applied, files, attempts, stderr };
   }
 
   it.each(['write', 'rename'] as const)(
@@ -1523,18 +1538,23 @@ describe('mergeGeminiMcpIntoSettings', () => {
   });
 
   it.each(['{', '{} /* unclosed', 'null', '[]'])(
-    'T994.43 refuses %s before publishing settings or marker',
+    'T994.47 refuses %s before publishing settings or marker',
     async (invalid) => {
       const value = randomBytes(16).toString('hex');
       const raw = '/* ' + value + ' */\n' + invalid;
-      const { applied, files } = await mergeSettings(raw);
+      const diagnostic = randomBytes(16).toString('hex');
+      const { applied, files, stderr } = await mergeSettings(raw, undefined, diagnostic);
+      expect(stderr.includes(diagnostic)).toBe(true);
+      expect(stderr.includes(value)).toBe(false);
+      const output = JSON.stringify(Object.values(logged).map((logger) => logger.mock.calls));
+      expect(output.includes(diagnostic)).toBe(false);
       expect(applied).toBe(false);
       expect(files).toEqual(new Map([['/vol/settings.json', raw]]));
       expect(logged.warn).toHaveBeenCalledWith(
-        { taskId: 'taskgem-0000', exitCode: 1 },
-        'gemini mcp merge helper exited non-zero',
+        { taskId: 'taskgem-0000', exitCode: 65 },
+        expect.stringMatching(/malformed.*settings\.json/i),
       );
-      expect(JSON.stringify(logged.warn.mock.calls).includes(value)).toBe(false);
+      expect(output.includes(value)).toBe(false);
     },
   );
 
