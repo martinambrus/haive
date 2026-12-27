@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { logger, safeErrorDetails } from '@haive/shared/logger';
 import {
   canKeepLive,
   isRenameBackup,
@@ -71,7 +72,8 @@ async function runtimeEnsureInFlight(taskId: string): Promise<boolean> {
   // between reads. Rebuilds queue a fresh ensure with a unique suffix.
   const ids = await boundedAdd(() =>
     getRuntimeEnsureQueue().getRanges(['waiting', 'active'], 0, -1),
-  ).catch(() => {
+  ).catch((error) => {
+    logger.warn({ taskId, error: safeErrorDetails(error) }, 'DDEV runtime lookup failed');
     throw new QueueUnavailableError();
   });
   return ids.some(

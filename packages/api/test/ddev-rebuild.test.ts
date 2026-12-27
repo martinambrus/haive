@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
+import { logger } from '@haive/shared/logger';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import type { AppEnv } from '../src/context.js';
 const h = vi.hoisted(() => ({
@@ -276,11 +277,25 @@ it('allows Restore during another task’s ensure and ignores other recovery cho
   expect(h.add).toHaveBeenCalledOnce();
 });
 
-it('does not queue Restore if the ensure lookup fails', async () => {
+it('refuses Restore and logs only safe details if the ensure lookup fails', async ({
+  onTestFinished,
+}) => {
   recovery();
-  h.getRanges.mockRejectedValueOnce(new Error('unavailable'));
-  expect((await resolve({ ...decision, action: 'restore' })).status).toBe(503);
+  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+  onTestFinished(() => warn.mockRestore());
+  h.getRanges.mockRejectedValueOnce(
+    Object.assign(new Error('private text'), { code: 'ECONNRESET' }),
+  );
+  const response = await resolve({ ...decision, action: 'restore' });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ code: 'queue_unavailable' });
   expect(h.add).not.toHaveBeenCalled();
+  expect(warn.mock.calls).toEqual([
+    [
+      { taskId: 'task', error: { name: 'Error', code: 'ECONNRESET' } },
+      'DDEV runtime lookup failed',
+    ],
+  ]);
 });
 
 it.each(['restore', 'discard_rename'])(
