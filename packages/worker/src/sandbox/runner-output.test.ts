@@ -26,11 +26,49 @@ vi.mock('node:child_process', async (original) => {
 const handle = { taskId: 'task', container: 'runner', projectDir: '/repos/mine' };
 const url = 'https://app.test';
 const value = () => randomBytes(24).toString('hex');
+const tokenUrl = (secret: string) => url + '?token' + '=' + secret;
+const contact = ['http://localhost:8080', 'admin@example.com'];
 
 describe.each([
   { name: 'DDEV', exec: runnerExec },
   { name: 'app', exec: appRunnerExec },
 ])('$name buffered reports', ({ exec }) => {
+  it.each([contact.join('\n'), contact.join('\t'), ["password = '", "closing quote '"].join('\n')])(
+    'keeps an HTTP 200 stack trace alongside decoded text %j',
+    async (text) => {
+      const secret = value();
+      const trace = 'index.php (line 12)\napp.php(34):';
+      const report = {
+        passed: true,
+        httpStatus: 200,
+        pageTitle: 'Home',
+        consoleErrors: [text],
+        networkErrors: [],
+        bodyText: [text, tokenUrl(secret), trace].join('\n'),
+      };
+      run.mockResolvedValueOnce({ stdout: JSON.stringify(report) + '\n', stderr: '' });
+      const { output } = await exec(handle, 'probe');
+      expect(output.includes(secret)).toBe(false);
+      const probe = extractReport(output);
+      expect(appHealthFailures(probe, '', url)).toContainEqual(
+        expect.objectContaining({ description: expect.stringContaining('2 source locations') }),
+      );
+      expect(probe).toEqual({ ...report, bodyText: [text, CREDENTIAL_WITHHELD, trace].join('\n') });
+    },
+  );
+
+  it('masks non-string credentials without losing the HTTP status', async () => {
+    const token = randomBytes(4).readUInt32BE();
+    const stdout = JSON.stringify({ httpStatus: 500, token, nested: { password: [value()] } });
+    run.mockResolvedValueOnce({ stdout, stderr: '' });
+    const { output } = await exec(handle, 'report');
+    expect(JSON.parse(output)).toEqual({
+      httpStatus: 500,
+      token: '***',
+      nested: { password: '***' },
+    });
+  });
+
   it('keeps the HTTP 500 health failure and error lists when the probe includes credentials', async () => {
     const secret = value();
     const report = {
@@ -80,6 +118,40 @@ describe.each([
       null,
     ]);
   });
+});
+
+it('keeps decoded reports through the joined-pipe scan', async () => {
+  const report = JSON.stringify({ bodyText: contact.join('\n') });
+  run.mockResolvedValueOnce({ stdout: report, stderr: 'warning' });
+  expect((await runnerExec(handle, 'probe')).output).toBe(report + 'warning');
+});
+
+it('still withholds a JSON object following a Composer auth assignment', async () => {
+  const secret = value();
+  const stdout = 'COMPOSER_AUTH=\n' + JSON.stringify({ bearer: { host: secret } });
+  run.mockResolvedValueOnce({ stdout, stderr: '' });
+  expect((await runnerExec(handle, 'read')).output.includes(secret)).toBe(false);
+});
+
+it('keeps credentials out of JSON keys and authorization headers', async () => {
+  const secret = value();
+  const stdout = [
+    JSON.stringify({ [tokenUrl(secret)]: 1 }),
+    JSON.stringify({ Authorization: 'Bearer ' + secret }),
+  ].join('\n');
+  run.mockResolvedValueOnce({ stdout, stderr: '' });
+  expect((await runnerExec(handle, 'read')).output.includes(secret)).toBe(false);
+});
+
+it('tracks a private key from a masked subtree through a JSON end on stderr', async () => {
+  const label = 'OPENSSH ' + 'PRIVATE KEY-----';
+  const secret = value();
+  const stdout = JSON.stringify({ token: ['-----BE\0GIN ' + label] }) + '\n';
+  const stderr = [secret, JSON.stringify(['-----END ' + label]), 'ready'].join('\n');
+  run.mockResolvedValueOnce({ stdout, stderr });
+  const { output } = await runnerExec(handle, 'read');
+  expect(output.includes(secret)).toBe(false);
+  expect(output.endsWith('\nready')).toBe(true);
 });
 
 it.each(['\n', ''])(

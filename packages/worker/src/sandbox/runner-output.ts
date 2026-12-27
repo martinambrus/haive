@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { stripAnsi } from '@haive/shared';
 import { CREDENTIAL_WITHHELD, redactCredentialText } from '@haive/shared/credential-scan';
 
@@ -40,10 +41,29 @@ function pendingKeyEnd(text: string, end?: string): string | undefined {
   return end;
 }
 
+// Test the name independently of the value. The probe also covers Authorization
+// headers and the scanner's length threshold for names ending in Source.
+function credentialField(key: string): boolean {
+  const field = key + ': "Bearer ' + '0'.repeat(24) + '"';
+  return redactCredentialText(field) !== field;
+}
+
 // Probe and login reports occupy one line. Decode escapes before scanning their
 // string values, then scan the whole pipe for multiline credentials.
-function redactPipe(text: string) {
+function redactPipe(text: string, protect: (clean: string) => string) {
   let end: string | undefined;
+  // The replacer skips children of a masked field. Track their decoded key
+  // markers too, since an escape (including a NUL) can split the opener.
+  function trackHidden(value: unknown): void {
+    if (typeof value === 'string') end = pendingKeyEnd(value, end);
+    else if (value && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) {
+        end = pendingKeyEnd(key, end);
+        trackHidden(child);
+      }
+    }
+  }
+
   function redactLine(line: string): string {
     if (end) {
       end = pendingKeyEnd(line, end);
@@ -58,17 +78,20 @@ function redactPipe(text: string) {
     }
     try {
       const clean = JSON.stringify(report, (key, value: unknown) => {
+        // A key can itself contain a credential. A replacer can only omit it.
+        const omit = redactRunnerText(key) !== key;
+        if (omit) end = pendingKeyEnd(key, end);
+        if (omit || (key && credentialField(key))) {
+          trackHidden(value);
+          return omit ? undefined : '***';
+        }
         if (typeof value !== 'string') return value;
         const inside = !!end;
         end = pendingKeyEnd(value, end);
         if (inside) return CREDENTIAL_WITHHELD;
-        const safe = redactRunnerText(value);
-        // A raw password in describe -j is sensitive only with its field name.
-        // Use a scanner-recognized placeholder so the batch pass keeps the record.
-        const field = JSON.stringify({ [key]: safe });
-        return redactCredentialText(field) === field ? safe : '***';
+        return redactRunnerText(value);
       });
-      return line.endsWith('\r') ? clean + '\r' : clean;
+      return protect(clean) + (line.endsWith('\r') ? '\r' : '');
     } catch {
       // A deeply nested value can exceed the serializer's call stack.
       return CREDENTIAL_WITHHELD;
@@ -91,8 +114,25 @@ function redactKeyContinuation(end: string | undefined, err: string): string {
 // its marker would mask the flag from that second scan. Withhold the adjoining
 // fragment through the line end. Every joined-pipe reader goes through here.
 export function redactRunnerPipes(stdout = '', stderr = ''): string {
-  const { output: out, end } = redactPipe(stdout);
-  const err = redactKeyContinuation(end, redactPipe(stderr).output);
+  // Escaped newlines and tabs can turn unrelated words into a credential URL.
+  // Keep decoded reports out of both the batch and join scans. Leave a map for
+  // a preceding COMPOSER_AUTH assignment and any END labels for an open key.
+  const reports: string[] = [];
+  let nonce: string | undefined;
+  function protect(clean: string): string {
+    nonce ??= randomUUID();
+    const ends = clean.match(/-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/g) ?? [];
+    return `{"${nonce}${ends.join(' ')}":${reports.push(clean) - 1}}`;
+  }
+  const { output: out, end } = redactPipe(stdout, protect);
+  const err = redactKeyContinuation(end, redactPipe(stderr, protect).output);
+  const joined = joinPipes(out, err);
+  if (!reports.length) return joined;
+  const marker = new RegExp(`{"${nonce}[^"]*":(\\d+)}`, 'g');
+  return joined.replace(marker, (_, index: string) => reports[Number(index)]!);
+}
+
+function joinPipes(out: string, err: string): string {
   if (!out || !err || out.endsWith('\n') || err.startsWith('\n')) return out + err;
   if (out.endsWith(CREDENTIAL_WITHHELD)) return out + err.replace(/^[^\r\n]*/, '');
   const joined = out + err;
