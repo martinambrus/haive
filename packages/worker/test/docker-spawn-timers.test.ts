@@ -1,6 +1,7 @@
 import { FakeChild } from './support/fake-child.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APP_RUNNER_LABEL, IDE_RUNNER_LABEL, INSTALL_LABEL, logger } from '@haive/shared';
+import { REPLAY_MARKER } from '../src/sandbox/replay-identity.js';
 
 interface Run {
   stdout?: string;
@@ -177,6 +178,7 @@ describe.each(['haive', 'rio'])('cancel container ownership for install %s', (in
         stdout: containers
           .map(({ id, labels }) =>
             format
+              .replaceAll(REPLAY_MARKER, 'haive.replay.attempt' in labels ? '1' : '')
               .replaceAll('{{.ID}}', id)
               .replaceAll('{{.Names}}', `${install}-${id}`)
               .replace(/\{\{\.Label "([^"]+)"\}\}/g, (_, key: string) => labels[key] ?? ''),
@@ -186,6 +188,21 @@ describe.each(['haive', 'rio'])('cancel container ownership for install %s', (in
     };
   };
   beforeEach(() => vi.stubEnv('HAIVE_INSTALL_ID', install));
+
+  it('excludes even malformed replay attempts from generic cancel removal', async () => {
+    const empty = fixture('empty', 'haive.replay.attempt', install);
+    empty.labels['haive.replay.attempt'] = '';
+    list([
+      empty,
+      fixture('replay', 'haive.replay.attempt', install),
+      fixture('legacy-replay', 'haive.replay.attempt'),
+      fixture('cli', 'sandbox', install),
+    ]);
+    await expect(killSandboxContainersByTaskLabel(TASK)).resolves.toBe(1);
+    expect(verbs('ps')[0]?.args.at(-1)).toContain('haive.replay.attempt');
+    expect(verbs('rm').map(({ args }) => args)).toEqual([['rm', '-f', 'cli']]);
+    await expectNoTimerLeft();
+  });
 
   it('clears both owned browser surcharges in the first cancel sweep', async () => {
     list([

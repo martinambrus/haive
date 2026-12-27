@@ -89,9 +89,12 @@ digest before reuse.
 The worker registers each attempt before container creation. Teardown bounds desktop
 shutdown and removal separately and releases the reservation. Boot before redrive and
 the periodic runtime sweep check all replay containers, including created and stopped
-ones. The single worker per install starts with no active attempts. An expired attempt
-is aborted and an abandoned runner is removed by full ID after checking the install,
-task, attempt, name and exec activity. Removing the container also removes its private
+ones. The single worker per install starts with no active attempts, so boot removes
+every replay this install owns without checking exec activity. An expired attempt is
+aborted and an abandoned runner is removed by full ID after checking the install, task,
+attempt and name; only the periodic sweep also spares an unexpired runner with an
+attached exec. Shutdown refuses new attempts, aborts the active ones and removes owned
+orphans within the reap budget. Removing the container also removes its private
 tree. Failed removals are retried on the next sweep.
 
 Rollback: revert the code and keep the columns (0233 and 0234 are additive). Old Retry paths

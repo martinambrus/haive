@@ -17,6 +17,19 @@ vi.mock('../src/sandbox/runtime-caps.js', () => ({
   resourceLimitsEnabled: async () => true,
   resolveRuntimeCaps: async () => deriveRuntimeCaps({ totalMemMb: 16_384, cpuCount: 8 }),
   resolveRuntimeWeightMb: async () => 1024,
+  replayWeightMb: (
+    limits: {
+      perRunnerMemoryMb: number;
+      appWeightMb: number;
+      ddevWeightMb: number;
+      browserWeightMb: number;
+    },
+    kind: string,
+  ) =>
+    Math.min(
+      limits.perRunnerMemoryMb,
+      (kind === 'ddev' ? limits.ddevWeightMb : limits.appWeightMb) + limits.browserWeightMb,
+    ),
 }));
 vi.mock('../src/db.js', () => ({
   getDb: () => {

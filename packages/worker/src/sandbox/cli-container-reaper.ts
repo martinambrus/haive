@@ -9,6 +9,8 @@ import {
   logger,
   ownsLabelValue,
 } from '@haive/shared';
+import { REPLAY_MARKER } from './replay-identity.js';
+import { confirmedBatchRemovalIds } from './runtime-runner-removal.js';
 
 const log = logger.child({ module: 'cli-container-reaper' });
 
@@ -29,11 +31,13 @@ export const SHUTDOWN_REAP_BUDGET_MS = 3_000;
 export async function reapAllCliSandboxes(reason: string, budgetMs?: number): Promise<number> {
   if (budgetMs === undefined) return reapOwnedSandboxes(reason);
   const controller = new AbortController();
-  const pending = { unlisted: new Set<string>(), unremoved: new Set<string>() };
+  const pending = { unlisted: new Set<string>(), unremoved: new Set<string>(), stdout: '' };
   let timer: NodeJS.Timeout | undefined;
   const cut = new Promise<number>((resolve) => {
     timer = setTimeout(() => {
       controller.abort();
+      const confirmed = confirmedBatchRemovalIds([...pending.unremoved], pending.stdout);
+      for (const id of confirmed) pending.unremoved.delete(id);
       log.warn(
         {
           reason,
@@ -43,7 +47,7 @@ export async function reapAllCliSandboxes(reason: string, budgetMs?: number): Pr
         },
         'cli sandbox reap cut at its shutdown budget; the next worker boot reaps the rest',
       );
-      resolve(0);
+      resolve(confirmed.size);
     }, budgetMs);
   });
   try {
@@ -56,7 +60,7 @@ export async function reapAllCliSandboxes(reason: string, budgetMs?: number): Pr
 async function reapOwnedSandboxes(
   reason: string,
   signal?: AbortSignal,
-  pending?: { unlisted: Set<string>; unremoved: Set<string> },
+  pending?: { unlisted: Set<string>; unremoved: Set<string>; stdout: string },
 ): Promise<number> {
   const list = (filter: string, all = false): Promise<string[]> => {
     pending?.unlisted.add(filter);
@@ -93,9 +97,8 @@ async function reapOwnedSandboxes(
     'reaping orphan haive CLI sandbox/shell containers (durable runners preserved)',
   );
   for (const id of ids) pending?.unremoved.add(id);
-  await rmForce(ids, signal);
-  for (const id of ids) pending?.unremoved.delete(id);
-  return ids.length;
+  const removed = await rmForce(ids, signal, pending);
+  return removed.size;
 }
 
 /**
@@ -121,7 +124,7 @@ function listSandboxIdsByFilter(
       '--filter',
       filter,
       '--format',
-      `{{.ID}}\t{{.Label "${INSTALL_LABEL}"}}\t{{.Label "haive.ddev"}}\t{{.Label "${APP_RUNNER_LABEL}"}}\t{{.Label "${IDE_RUNNER_LABEL}"}}`,
+      `{{.ID}}\t{{.Label "${INSTALL_LABEL}"}}\t{{.Label "haive.ddev"}}\t{{.Label "${APP_RUNNER_LABEL}"}}\t{{.Label "${IDE_RUNNER_LABEL}"}}\t${REPLAY_MARKER}`,
     ]);
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
@@ -140,7 +143,8 @@ function listSandboxIdsByFilter(
         // A separate runner listing may fail or race this one. Exclude every durable
         // runner (DDEV, app runner, IDE) from the very row that would otherwise
         // authorize its removal.
-        const [id, label, ddev, app, ide] = line.split('\t');
+        const [id, label, ddev, app, ide, replay] = line.split('\t');
+        if (replay) continue;
         if (ddev && filter !== 'label=haive.ddev') continue;
         if (app && filter !== `label=${APP_RUNNER_LABEL}`) continue;
         if (ide && filter !== `label=${IDE_RUNNER_LABEL}`) continue;
@@ -155,24 +159,31 @@ function listSandboxIdsByFilter(
   });
 }
 
-function rmForce(ids: string[], signal?: AbortSignal): Promise<void> {
+function rmForce(
+  ids: string[],
+  signal?: AbortSignal,
+  output = { stdout: '' },
+): Promise<Set<string>> {
   return new Promise((resolve) => {
     // -v drops each container's ANONYMOUS volumes (named volumes like haive_repos
     // are untouched). Critical for the DinD DDEV runners: each declares an anon
     // /var/lib/docker (1-2GB of nested images); reaping without -v orphans it.
     const child = spawn('docker', ['rm', '-f', '-v', ...ids]);
+    child.stdout.on('data', (b: Buffer) => {
+      output.stdout += b.toString('utf8');
+    });
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
-      resolve();
+      resolve(confirmedBatchRemovalIds(ids, output.stdout));
     }, 30_000);
     signal?.addEventListener('abort', () => child.kill('SIGKILL'), { once: true });
-    child.on('close', () => {
+    child.on('close', (code) => {
       clearTimeout(timer);
-      resolve();
+      resolve(code === 0 ? new Set(ids) : confirmedBatchRemovalIds(ids, output.stdout));
     });
     child.on('error', () => {
       clearTimeout(timer);
-      resolve();
+      resolve(confirmedBatchRemovalIds(ids, output.stdout));
     });
   });
 }

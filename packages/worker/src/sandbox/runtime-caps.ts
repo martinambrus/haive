@@ -151,11 +151,17 @@ export async function resolveRuntimeWeightMb(taskId: string, kind: RuntimeKind):
   }
 }
 
+export function replayWeightMb(limits: RuntimeCaps, kind: RuntimeKind): number {
+  const base = kind === 'ddev' ? limits.ddevWeightMb : limits.appWeightMb;
+  return Math.min(limits.perRunnerMemoryMb, base + limits.browserWeightMb);
+}
+
 /** A replay cannot assume the default weight on a failed pin read. Its
  * desktop is mandatory, so reserve it now, clamped to the Docker ceiling. */
 export async function resolveReplayCaps(
   taskId: string,
   limits: RuntimeCaps,
+  kind: RuntimeKind,
   readPins = () => loadTaskResourceLimits(getDb(), taskId),
 ) {
   const pins = await readPins();
@@ -166,7 +172,7 @@ export async function resolveReplayCaps(
       cpus: pins.cpuLimitMilli == null ? limits.perRunnerCpus : pins.cpuLimitMilli / 1000,
       pidsLimit: limits.perRunnerPidsLimit,
     },
-    weightMb: pins.memoryLimitMb ?? Math.min(memoryMb, limits.appWeightMb + limits.browserWeightMb),
+    weightMb: pins.memoryLimitMb ?? replayWeightMb(limits, kind),
   };
 }
 

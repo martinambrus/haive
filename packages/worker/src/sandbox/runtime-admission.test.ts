@@ -52,14 +52,19 @@ vi.mock('@haive/shared', async (original) => {
     logger: { ...shared.logger, child: () => ({ warn, info: vi.fn(), debug: vi.fn() }) },
   };
 });
-const listing = vi.hoisted(() => ({ replay: '', fail: '' }));
+const listing = vi.hoisted(() => ({ replay: '', primary: '', fail: '' }));
 vi.mock('node:child_process', () => ({
   execFile: (...args: unknown[]) => {
     const cb = args[args.length - 1] as (err: Error | null, out?: { stdout: string }) => void;
     if ((args[1] as string[]).includes(listing.fail))
       return cb(Object.assign(new Error('docker ps failed'), { killed: true }));
+    const argv = args[1] as string[];
     cb(null, {
-      stdout: (args[1] as string[]).includes('label=haive.replay.attempt') ? listing.replay : '',
+      stdout: argv.includes('label=haive.replay.attempt')
+        ? listing.replay
+        : argv.includes('label=haive.apprunner')
+          ? listing.primary
+          : '',
     });
   },
 }));
@@ -314,6 +319,97 @@ describe('runtime admission over an unreadable config store', () => {
       reason: 'insufficient runtime capacity',
     });
   });
+  describe('replay pricing', () => {
+    const name = 'haive-replay-a';
+    const pins = async () => ({});
+    beforeEach(() => {
+      vi.mocked(getRedis).mockReturnValue({
+        zrange: async () => [],
+        hgetall: async () => ({}),
+        smembers: async () => [name],
+      } as never);
+    });
+    afterEach(() => {
+      listing.primary = listing.replay = '';
+    });
+
+    it.each([
+      ['app', 2560],
+      ['ddev', 3072],
+    ] as const)(
+      'charges the primary and one %s replay, including after failed removal',
+      async (kind, weightMb) => {
+        listing.primary = 't|id|1024|primary';
+        maxConcurrent = 1;
+        vi.mocked(configService.getNumber).mockImplementation(async (key) =>
+          key === CONFIG_KEYS.AGENT_POOL_SAFETY_MB
+            ? 4000
+            : key === CONFIG_KEYS.MAX_CONCURRENT_RUNTIMES
+              ? maxConcurrent
+              : 0,
+        );
+        const reserve = () => tryReserveReplay('t', name, kind, pins);
+        expect(await reserve()).toBeNull();
+        maxConcurrent = 2;
+        listing.primary = 't|id|' + (BUDGET - weightMb + 1) + '|primary';
+        expect(await reserve()).toBeNull();
+        listing.primary = 't|id|' + (BUDGET - weightMb) + '|primary';
+        const held = await reserve();
+        try {
+          expect(held).toMatchObject({
+            weightMb,
+            caps: { memoryMb: 4096, cpus: 4, pidsLimit: 8192 },
+          });
+          expect(await runtimeOccupancyMb()).toBe(BUDGET);
+          listing.primary = 't|id|1024|primary';
+          expect(await resolveAgentConcurrency(1)).toBe(2);
+          listing.replay = 't|other|' + weightMb + '|' + name;
+          expect(await runtimeOccupancyMb()).toBe(1024 + weightMb);
+          expect(await resolveAgentConcurrency(1)).toBe(3);
+          held!.release();
+          expect(await runtimeOccupancyMb()).toBe(1024 + weightMb);
+          expect(await tryReserveReplay('t', 'second', kind, pins)).toBeNull();
+        } finally {
+          held?.release();
+        }
+      },
+    );
+
+    it.each(['app', 'ddev'] as const)(
+      'clamps %s to the ceiling but charges a pin in full',
+      async (kind) => {
+        vi.mocked(configService.getNumber).mockImplementation(async (key) =>
+          key === CONFIG_KEYS.RUNTIME_BROWSER_WEIGHT_MB ? 4000 : 0,
+        );
+        const clamped = await tryReserveReplay('t', name, kind, pins);
+        clamped?.release();
+        expect(clamped?.weightMb).toBe(4096);
+        const pinned = await tryReserveReplay('t', name, kind, async () => ({
+          memoryLimitMb: 5100,
+          cpuLimitMilli: 1250,
+        }));
+        pinned?.release();
+        expect(pinned).toMatchObject({
+          weightMb: 5100,
+          caps: { memoryMb: 5100, cpus: 1.25, pidsLimit: 8192 },
+        });
+        await expect(
+          tryReserveReplay('t', name, kind, async () => {
+            throw new Error('pin read');
+          }),
+        ).rejects.toBeInstanceOf(ReplayCapacityReadError);
+      },
+    );
+
+    it('uses the heavier combined class for unknown live weights, without a second desktop', async () => {
+      listing.replay = 't|id||' + name;
+      expect(await runtimeOccupancyMb()).toBe(3072);
+      vi.mocked(configService.getNumber).mockImplementation(async (key) =>
+        key === CONFIG_KEYS.RUNTIME_APP_WEIGHT_MB ? 2000 : 0,
+      );
+      expect(await runtimeOccupancyMb()).toBe(3536);
+    });
+  });
   it('reserves one extra allocation, yields on contention and hands off once to the live runner', async () => {
     maxConcurrent = 1;
     const redis = {
@@ -327,14 +423,14 @@ describe('runtime admission over an unreadable config store', () => {
     const name = 'haive-replay-a';
     const pins = async () => ({ memoryLimitMb: 1000 });
     const [one, two] = await Promise.all([
-      tryReserveReplay('t', name, pins),
-      tryReserveReplay('u', 'haive-replay-b', pins),
+      tryReserveReplay('t', name, 'app', pins),
+      tryReserveReplay('u', 'haive-replay-b', 'app', pins),
     ]);
     try {
       expect(one?.weightMb).toBe(1000);
       expect(two).toBeNull();
       expect(await runtimeOccupancyMb()).toBe(1000);
-      expect(await tryReserveReplay('t', 'haive-replay-c', pins)).toBeNull();
+      expect(await tryReserveReplay('t', 'haive-replay-c', 'app', pins)).toBeNull();
       listing.replay = 't|id|1000|' + name;
       expect(await runtimeOccupancyMb()).toBe(1000);
       one!.release();
@@ -342,17 +438,19 @@ describe('runtime admission over an unreadable config store', () => {
       listing.replay = '';
       expect(await runtimeOccupancyMb()).toBe(0);
       listing.replay = 'malformed';
-      await expect(tryReserveReplay('t', name, pins)).rejects.toBeInstanceOf(
+      await expect(tryReserveReplay('t', name, 'app', pins)).rejects.toBeInstanceOf(
         ReplayCapacityReadError,
       );
       listing.replay = '';
       expect(
-        await tryReserveReplay('t', name, async () => ({ memoryLimitMb: Number.MAX_SAFE_INTEGER })),
+        await tryReserveReplay('t', name, 'app', async () => ({
+          memoryLimitMb: Number.MAX_SAFE_INTEGER,
+        })),
       ).toBeNull();
       redis.zrange = async () => ['parked'];
-      expect(await tryReserveReplay('t', name, pins)).toBeNull();
+      expect(await tryReserveReplay('t', name, 'app', pins)).toBeNull();
       mode = 'down';
-      await expect(tryReserveReplay('t', name, pins)).rejects.toBeInstanceOf(
+      await expect(tryReserveReplay('t', name, 'app', pins)).rejects.toBeInstanceOf(
         ReplayCapacityReadError,
       );
     } finally {
@@ -370,7 +468,7 @@ describe('runtime admission over an unreadable config store', () => {
       hgetall: async () => ({}),
       smembers: async () => [],
     } as never);
-    const reserve = () => tryReserveReplay('u', 'replay', async () => ({}));
+    const reserve = () => tryReserveReplay('u', 'replay', 'app', async () => ({}));
     const allowed = await reserve();
     allowed?.release();
     expect(allowed).not.toBeNull();
@@ -388,41 +486,44 @@ describe('runtime admission over an unreadable config store', () => {
     try {
       expect(gate).toHaveBeenCalledTimes(2);
       expect((await second).decision).toBe('proceed');
-      expect(await tryReserveReplay('u', 'replay')).toBeNull();
+      expect(await tryReserveReplay('u', 'replay', 'app')).toBeNull();
     } finally {
       stalled.resolve(false);
       await Promise.all([first, second]);
     }
   });
-  it('discards a replay snapshot if a normal decision starts during the read', async () => {
-    const stalled = Promise.withResolvers<boolean>();
-    const gate = vi
-      .mocked(configService.getBoolean)
-      .mockReturnValueOnce(stalled.promise)
-      .mockResolvedValueOnce(false);
-    vi.mocked(getRedis).mockReturnValue({
-      zrange: async () => [],
-      hgetall: async () => ({}),
-      smembers: async () => [],
-    } as never);
-    const replay = tryReserveReplay('u', 'replay', async () => ({}));
-    const normal = runtimeAdmission('a', 'app');
-    try {
-      expect(gate).toHaveBeenCalledTimes(2);
-      expect((await normal).decision).toBe('proceed');
-    } finally {
-      stalled.resolve(true);
-      (await replay)?.release();
-      await normal;
-    }
-    expect(await replay).toBeNull();
-  });
+  it.each(['app', 'ddev'] as const)(
+    'discards a %s replay snapshot if a normal decision starts during the read',
+    async (kind) => {
+      const stalled = Promise.withResolvers<boolean>();
+      const gate = vi
+        .mocked(configService.getBoolean)
+        .mockReturnValueOnce(stalled.promise)
+        .mockResolvedValueOnce(false);
+      vi.mocked(getRedis).mockReturnValue({
+        zrange: async () => [],
+        hgetall: async () => ({}),
+        smembers: async () => [],
+      } as never);
+      const replay = tryReserveReplay('u', 'replay', kind, async () => ({}));
+      const normal = runtimeAdmission('a', 'app');
+      try {
+        expect(gate).toHaveBeenCalledTimes(2);
+        expect((await normal).decision).toBe('proceed');
+      } finally {
+        stalled.resolve(true);
+        (await replay)?.release();
+        await normal;
+      }
+      expect(await replay).toBeNull();
+    },
+  );
   it('does not wait behind normal admission or assume Redis read failures mean free', async () => {
     const pending = Promise.withResolvers<boolean>();
     vi.mocked(configService.getBoolean).mockReturnValueOnce(pending.promise);
     const normal = runtimeAdmission('t', 'app');
     try {
-      expect(await tryReserveReplay('u', 'replay')).toBeNull();
+      expect(await tryReserveReplay('u', 'replay', 'app')).toBeNull();
     } finally {
       pending.resolve(false);
       await normal;
@@ -438,7 +539,7 @@ describe('runtime admission over an unreadable config store', () => {
       hgetall,
       hdel: vi.fn(),
     } as never);
-    const reserve = () => tryReserveReplay('u', 'replay', async () => ({}));
+    const reserve = () => tryReserveReplay('u', 'replay', 'app', async () => ({}));
     await expect(reserve()).rejects.toBeInstanceOf(ReplayCapacityReadError);
     expect(hgetall).toHaveBeenCalledWith('haive:runtime-reserve');
     await expect(reserve()).rejects.toBeInstanceOf(ReplayCapacityReadError);
@@ -476,9 +577,9 @@ describe('runtime admission over an unreadable config store', () => {
         smembers: async () => [],
         hgetall: async () => ({}),
       } as never);
-      await expect(tryReserveReplay('t', 'replay', async () => ({}))).rejects.toBeInstanceOf(
-        ReplayCapacityReadError,
-      );
+      await expect(
+        tryReserveReplay('t', 'replay', 'ddev', async () => ({})),
+      ).rejects.toBeInstanceOf(ReplayCapacityReadError);
       await expect(runtimeOccupancyMb()).rejects.toThrow();
       await expect(runnerHoldingTaskIds()).rejects.toThrow();
       listing.fail = '';
