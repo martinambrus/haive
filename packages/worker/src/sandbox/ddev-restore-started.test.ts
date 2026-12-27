@@ -553,3 +553,15 @@ it.each(['omitted database', 'interrupted restore'])(
     expect(h.atDispatch).toBeUndefined();
   },
 );
+
+it('refuses discard during a running restore and leaves the receipt for its result', async () => {
+  const { whileRunnerBusy } = await import('./runner-activity.js');
+  const { ddevRunnerName } = await import('@haive/shared');
+  runner();
+  const prior = h.last;
+  await whileRunnerBusy(ddevRunnerName('task'), async () => {
+    await expect(choose('discard_rename')).rejects.toMatchObject({ reason: 'busy' });
+    expect(h.last).toBe(prior);
+  });
+  await expect(choose('discard_rename')).resolves.toBe('discard_rename');
+});

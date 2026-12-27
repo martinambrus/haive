@@ -389,3 +389,17 @@ it('discards an ended rename without a workspace or runtime lookup', async () =>
   expect(h.classify).not.toHaveBeenCalled();
   expect(h.resolve).toHaveBeenCalledWith(restore, null, expect.any(Function));
 });
+
+it('returns a retryable refusal when discard meets an executing restore', async () => {
+  const { DdevRestoreRefused } = await import('../sandbox/ddev-runner.js');
+  startRuntimeEnsureWorker();
+  const run = h.worker.mock.calls[0]![0];
+  const restore = { ...payload, action: 'discard_rename', taskStatus: 'failed', eventId: 'event' };
+  h.resolve.mockRejectedValueOnce(new DdevRestoreRefused('busy', 'Restore running'));
+  await expect(
+    run({ name: 'resolve-restore', data: { ...payload, restore } }),
+  ).resolves.toMatchObject({
+    ok: false,
+    restoreRefusal: { reason: 'busy', retryable: true },
+  });
+});

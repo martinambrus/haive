@@ -2532,6 +2532,11 @@ async function observeRenameRunner(taskId: string, repoSubpath: string) {
   };
 }
 
+// A queued command waits for this decision's own fence.
+export function restoreRunnerBusy(taskId: string) {
+  return taskRunnerBusy(taskId, 'executing');
+}
+
 /** Like CLI pickup, this takes the boot turn before blocking independent commands.
  * Never remove a runner or overwrite live tables on the strength of a Restore click. */
 export function resolveDdevRestore(
@@ -2554,6 +2559,11 @@ export function resolveDdevRestore(
               ? ('discard_rename' as const)
               : ('restored' as const);
         const { pending } = decision;
+        if (choice.action === 'discard_rename' && restoreRunnerBusy(taskId))
+          throw new DdevRestoreRefused(
+            'busy',
+            'The runner is busy. Wait for its activity to finish.',
+          );
         if (choice.action === 'discard_rename') {
           // Observations are best effort. Never exec into an unverified runner
           // or make a data-only decision depend on Docker being available.
@@ -2581,7 +2591,7 @@ export function resolveDdevRestore(
             active ||
             (await hasLiveCliInvocation(db, taskId)) ||
             (await runnerExecLive(taskId)) ||
-            taskRunnerBusy(taskId, 'executing')
+            restoreRunnerBusy(taskId)
           )
             throw new DdevRestoreRefused(
               'busy',
