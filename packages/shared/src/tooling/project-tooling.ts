@@ -485,7 +485,7 @@ export type GrokHookFile = { path: string; hooks: Record<string, z.infer<typeof 
 
 /**
  * Preserve capture order because Grok 1.0.116 ran hooks in file-name byte order, then
- * groups and entries in file order in all three runs (T994-measure/grok-hook-order.txt).
+ * groups and entries in file order, in each of three measured runs.
  * Onboarding passes one tracked file at a time.
  */
 export function parseGrokHooks(
