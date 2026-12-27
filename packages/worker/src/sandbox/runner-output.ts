@@ -90,6 +90,19 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
   const rawLines = redactRunnerText(text).split('\n');
   const isMarker = (line: string | undefined) =>
     line === CREDENTIAL_WITHHELD || line === CREDENTIAL_WITHHELD + '\r';
+  // In a NUL pipe the raw scan strips ANSI before splitting, which can join
+  // lines. Stripping never adds a line, so an equal count means aligned. When
+  // not aligned, any raw hit counts for every line.
+  const aligned = rawLines.length === text.split('\n').length;
+  const anyRaw = rawLines.some(isMarker);
+  const rawWithheld = (record: number) => (aligned ? isMarker(rawLines[record]) : anyRaw);
+  // A raw hit is carried when the line is clean alone, or when the line before
+  // was withheld too: the raw scan may then have had a map, key or command open
+  // on entry, and the line can also hold a hit of its own. Overreaching here
+  // only withholds a report line whole.
+  const carriedFrom = (line: string, record: number) =>
+    rawWithheld(record) &&
+    ((record > 0 && rawWithheld(record - 1)) || !isMarker(redactRunnerText(line)));
   const joinedScan = createCredentialRecordScanner();
   // Also read values alone, with NULs separating environment entries.
   const valueScan = createCredentialRecordScanner();
@@ -118,7 +131,7 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
 
   function redactLine(line: string, record: number): string {
     const cr = line.endsWith('\r') ? '\r' : '';
-    const carried = isMarker(rawLines[record]) && !isMarker(redactRunnerText(line));
+    const carried = carriedFrom(line, record);
     let report: unknown;
     if (/^[ \t]*[\[{]/.test(line)) {
       try {

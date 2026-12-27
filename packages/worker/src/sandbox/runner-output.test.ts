@@ -550,6 +550,39 @@ describe('buffered credential boundaries', () => {
     }
   });
 
+  // A line can be withheld by the raw scan's open map and also hit alone. The
+  // decoded scan closed its map on the quoted brace, so only the net covers it.
+  it('withholds a raw-carried JSON line that also has its own hit', () => {
+    const secret = value();
+    const query = '?to' + 'ken=' + value();
+    const lines = [
+      auth + '{',
+      log('}'),
+      JSON.stringify({ message: entry(secret), url: 'https://app.test' + query }),
+      '}',
+    ];
+    const output = redactRunnerPipes([...lines, 'ready'].join('\n'));
+    expect(output.includes(secret)).toBe(false);
+    expect(output.split('\n')).toEqual([...lines.map(() => CREDENTIAL_WITHHELD), 'ready']);
+  });
+
+  // Stripping ANSI before the raw split can join lines in a NUL pipe, so the raw
+  // verdicts no longer line up with the input lines.
+  it('withholds a raw-carried line when a NUL pipe loses a line to ANSI stripping', () => {
+    const secret = value();
+    const query = '?to' + 'ken=' + value();
+    const lines = [
+      'start\x1b',
+      'PATH=/bin\0HOME=/root',
+      auth + '{',
+      log('}'),
+      JSON.stringify({ message: entry(secret), url: 'https://app.test' + query }),
+      '}',
+      'ready',
+    ];
+    expect(redactRunnerPipes(lines.join('\n')).includes(secret)).toBe(false);
+  });
+
   it.each([log, info, (message: string) => info('PATH=/bin\0' + message)])(
     'keeps the plain END on stderr after a map opener %#',
     (record) => {
