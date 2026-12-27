@@ -61,6 +61,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
 
 import { appliedBaselineOf, classifyDrift, ddevReconcileStep } from './07c-ddev-reconcile.js';
 import { AdvisedStepError } from '../../step-definition.js';
+import { StepSupersededError } from '../../step-ownership.js';
 import {
   DdevSnapshotRestoreError,
   parseDdevProjectListForApproot,
@@ -609,6 +610,7 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
   async function failedMigration(
     resetWarning = true,
     output = DDEV_OUTPUT,
+    expected: abstract new (...args: never[]) => Error = AdvisedStepError,
   ): Promise<AdvisedStepError> {
     m.resolveDdevWorkspace.mockResolvedValue({ repoSubpath: 'u/r', workspace });
     m.loadPreviousStepOutput.mockResolvedValue({
@@ -655,7 +657,7 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
         () => null,
         (e: unknown) => e,
       );
-    expect(err).toBeInstanceOf(AdvisedStepError);
+    expect(err).toBeInstanceOf(expected);
     return err as AdvisedStepError;
   }
 
@@ -698,6 +700,12 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
 
     expect(err.message).toContain(RESTORE);
     expect(m.appendStepWarning).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends the pass as superseded when the step was superseded before the note was written', async () => {
+    m.appendStepWarning.mockReset().mockRejectedValueOnce(new StepSupersededError('step-07c'));
+
+    await failedMigration(false, DDEV_OUTPUT, StepSupersededError);
   });
 
   it('writes no warning when the failure is not routed to the fix loop, whose banner shows the advice', async () => {
