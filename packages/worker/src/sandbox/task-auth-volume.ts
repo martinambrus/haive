@@ -1646,6 +1646,13 @@ export async function imageRunsRtkHook(
  * insertions. Failures are logged but do not throw — rtk seeding is a
  * best-effort layer over the auth-restore path.
  */
+// rtk's own status, from the one line the helper script writes for it. The rest of stderr
+// stays out of logs: it is whatever rtk printed while reading the CLI's settings.
+function rtkExitCode(stderr: string): number | null {
+  const match = /^rtk init exit=(\d{1,3})$/m.exec(stderr);
+  return match ? Number(match[1]) : null;
+}
+
 export async function seedRtkInTaskVolume(
   taskId: string,
   providerName: CliProviderName,
@@ -1744,12 +1751,15 @@ async function seedRtkInTaskVolumeUnlocked(
   if (result.exitCode === RTK_HELPER_INIT_FAILED_EXIT && !supported) {
     // Unlike a failed seed, a failed removal can leave a hook that blocks the CLI, so it is
     // not recorded and the next invocation tries again.
-    log.warn({ exitCode: result.exitCode }, 'rtk removal failed — retrying at the next invocation');
+    log.warn(
+      { taskId, providerName, image, rtkExitCode: rtkExitCode(result.stderr) },
+      'rtk removal failed — retrying at the next invocation',
+    );
     return false;
   }
   if (result.exitCode === RTK_HELPER_INIT_FAILED_EXIT) {
     log.warn(
-      { exitCode: result.exitCode },
+      { taskId, providerName, args: initArgs, rtkExitCode: rtkExitCode(result.stderr) },
       'rtk init failed — this CLI runs without rtk for the rest of the task',
     );
     // A rejected flag combination or a broken rtk will not repair itself mid-task, so record
@@ -1757,7 +1767,10 @@ async function seedRtkInTaskVolumeUnlocked(
     return answered;
   }
   if (result.exitCode !== 0) {
-    log.warn({ exitCode: result.exitCode }, 'rtk seed helper exited non-zero');
+    log.warn(
+      { taskId, providerName, exitCode: result.exitCode },
+      'rtk seed helper exited non-zero',
+    );
     return false;
   }
   if (!supported) {

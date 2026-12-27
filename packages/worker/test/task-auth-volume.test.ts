@@ -936,21 +936,32 @@ describe('seedRtkInTaskVolume', () => {
       'rtk init failed — this CLI runs without rtk for the rest of the task',
     ],
     ['helper', 125, 'rtk seed helper exited non-zero'],
-  ] as const)('logs only the exit code for an RTK %s failure', async (phase, exitCode, message) => {
-    const runner = makeRunner({
-      runHandler: ({ cmd }) => ({
-        exitCode: cmd[2]?.includes('rtk hook codex --help') ? 2 : exitCode,
-        stdout: '',
-        stderr: randomBytes(16).toString('hex'),
-        durationMs: 1,
-        timedOut: false,
-      }),
-    });
-    logged.warn.mockClear();
-    const image = phase === 'removal' ? 'haive-sandbox:rtk-removal-warning' : null;
-    await seedRtkInTaskVolume(`task-rtk-warn-${phase}`, 'codex', image, runner);
-    expect(logged.warn).toHaveBeenCalledExactlyOnceWith({ exitCode }, message);
-  });
+  ] as const)(
+    'logs the task, CLI and status, never stderr, for an RTK %s failure',
+    async (phase, exitCode, message) => {
+      const runner = makeRunner({
+        runHandler: ({ cmd }) => ({
+          exitCode: cmd[2]?.includes('rtk hook codex --help') ? 2 : exitCode,
+          stdout: '',
+          stderr: `${randomBytes(16).toString('hex')}\nrtk init exit=3\n`,
+          durationMs: 1,
+          timedOut: false,
+        }),
+      });
+      logged.warn.mockClear();
+      const image = phase === 'removal' ? 'haive-sandbox:rtk-removal-warning' : null;
+      await seedRtkInTaskVolume(`task-rtk-warn-${phase}`, 'codex', image, runner);
+      const taskId = `task-rtk-warn-${phase}`;
+      const context =
+        phase === 'removal'
+          ? { taskId, providerName: 'codex', image, rtkExitCode: 3 }
+          : phase === 'init'
+            ? { taskId, providerName: 'codex', args: expect.any(Array), rtkExitCode: 3 }
+            : { taskId, providerName: 'codex', exitCode };
+      expect(logged.warn).toHaveBeenCalledExactlyOnceWith(context, message);
+      expect(JSON.stringify(logged.warn.mock.calls[0])).not.toMatch(/[0-9a-f]{32}/);
+    },
+  );
 
   it('emits the missing-binary exit code in the helper script', async () => {
     const runner = makeRunner({
