@@ -28,7 +28,7 @@ export function JsonTreeBlock({ value }: { value: unknown }) {
 
 function Label({ name, index }: { name?: string; index?: boolean }) {
   if (name === undefined) return null;
-  return <span className={index ? 'text-neutral-500' : 'text-sky-300'}>{name}: </span>;
+  return <span className={index ? 'text-neutral-400' : 'text-sky-300'}>{name}: </span>;
 }
 
 function JsonNode({
@@ -61,7 +61,7 @@ function JsonNode({
     return (
       <div>
         <Label name={name} index={index} />
-        <span className="text-neutral-500">
+        <span className="text-neutral-400">
           {open}
           {close}
         </span>
@@ -79,9 +79,9 @@ function JsonNode({
     <details open className="haive-json-node">
       <summary className="whitespace-nowrap">
         <Label name={name} index={index} />
-        <span className="text-neutral-500">{open}</span>
-        <span className="text-neutral-600"> {count} </span>
-        <span className="text-neutral-500">{close}</span>
+        <span className="text-neutral-400">{open}</span>
+        <span className="text-neutral-400"> {count} </span>
+        <span className="text-neutral-400">{close}</span>
       </summary>
       <div className="ml-1 border-l border-neutral-800 pl-3">
         {entries.map(([k, v]) => (
@@ -93,7 +93,7 @@ function JsonNode({
 }
 
 function PrimitiveToken({ value }: { value: unknown }) {
-  if (value === null) return <span className="text-neutral-500">null</span>;
+  if (value === null) return <span className="text-neutral-400">null</span>;
   switch (typeof value) {
     case 'string':
       // JSON.stringify gives the canonical quoted+escaped token; React renders

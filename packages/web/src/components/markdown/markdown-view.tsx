@@ -171,14 +171,14 @@ function MarkdownViewImpl({
           <button
             type="button"
             onClick={() => setAll(true)}
-            className="text-[11px] text-neutral-500 hover:text-neutral-200"
+            className="text-[11px] text-neutral-400 hover:text-neutral-200"
           >
             Expand all
           </button>
           <button
             type="button"
             onClick={() => setAll(false)}
-            className="text-[11px] text-neutral-500 hover:text-neutral-200"
+            className="text-[11px] text-neutral-400 hover:text-neutral-200"
           >
             Collapse all
           </button>
