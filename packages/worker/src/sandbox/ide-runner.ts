@@ -52,7 +52,7 @@ import { ideSessionHeld } from './ide-session.js';
 import { ensureSandboxCoreImage } from './sandbox-core-image.js';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { isReadOnlyLocalRepo } from '@haive/shared/schemas';
-import { confirmedBatchRemovals } from './runtime-runner-removal.js';
+import { confirmedBatchRemovalIds } from './runtime-runner-removal.js';
 import { listOwnedTaskRunnerIds, ownsRuntimeRunner } from './runtime-runner-ownership.js';
 
 // Per-task browser IDE: a code-server container serving the task's worktree as its
@@ -791,8 +791,13 @@ export async function killTaskIdeContainers(
       await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 });
       removedContainers = ids.length;
     } catch (err) {
-      removedContainers = confirmedBatchRemovals(ids, (err as { stdout?: unknown } | null)?.stdout);
-      log.warn({ err, taskId, removed: removedContainers }, 'ide runner removal failed');
+      const confirmed = confirmedBatchRemovalIds(ids, (err as { stdout?: unknown } | null)?.stdout);
+      removedContainers = confirmed.size;
+      const unconfirmedIds = ids.filter((id) => !confirmed.has(id));
+      log.warn(
+        { err, taskId, removed: removedContainers, unconfirmedIds },
+        'ide runner removal failed',
+      );
     }
   }
   if (keepUserData) {

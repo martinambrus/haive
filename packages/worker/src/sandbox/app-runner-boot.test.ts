@@ -111,6 +111,13 @@ describe('killTaskAppRunners', () => {
       .mockRejectedValueOnce(Object.assign(new Error('rm failed'), { stdout }))
       .mockResolvedValueOnce({ stdout: 'running' });
     await expect(killTaskAppRunners(args[0])).resolves.toBe(count);
+    expect(mock.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        removed: count,
+        unconfirmedIds: count ? ['second'] : ['first', 'second'],
+      }),
+      'app runner removal failed',
+    );
     expect(mock.run.mock.calls.at(-1)?.[1]).toContain('{{.State}}');
   });
 });

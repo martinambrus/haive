@@ -2,7 +2,7 @@ import { replayName, REPLAY_LABEL, EXPIRES_LABEL } from './replay-identity.js';
 export { replayName };
 import {
   cleanupAbsentRunner,
-  confirmedBatchRemovals,
+  confirmedBatchRemovalIds,
   removeRuntimeRunner,
 } from './runtime-runner-removal.js';
 import { connectNewRunner } from './runner-network.js';
@@ -860,8 +860,10 @@ export async function killTaskAppRunners(taskId: string): Promise<number> {
       await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 });
       removed = ids.length;
     } catch (err) {
-      removed = confirmedBatchRemovals(ids, (err as { stdout?: unknown } | null)?.stdout);
-      log.warn({ err, taskId, removed }, 'app runner removal failed');
+      const confirmed = confirmedBatchRemovalIds(ids, (err as { stdout?: unknown } | null)?.stdout);
+      removed = confirmed.size;
+      const unconfirmedIds = ids.filter((id) => !confirmed.has(id));
+      log.warn({ err, taskId, removed: removed, unconfirmedIds }, 'app runner removal failed');
     }
   }
   await cleanupAbsentRunner(appRunnerName(taskId), { removeMasks: true });

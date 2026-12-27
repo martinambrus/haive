@@ -180,7 +180,7 @@ it.each([true, false])(
     h.docker.mockRejectedValueOnce(err);
     await expect(killTaskIdeContainers(task, db, { keepUserData })).resolves.toBe(1);
     expect(h.warn).toHaveBeenCalledWith(
-      expect.objectContaining({ taskId: task, removed: 1 }),
+      expect.objectContaining({ taskId: task, removed: 1, unconfirmedIds: ['two'] }),
       expect.stringContaining('removal failed'),
     );
     expect(h.remove).toHaveBeenCalledTimes(keepUserData ? 0 : 1);
