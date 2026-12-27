@@ -1257,6 +1257,28 @@ it.each([0, 7])(
   },
 );
 
+it.each(['running', 'stopped'])(
+  'checks the live database before snapshotting the old project (%s) and cleans up on refusal',
+  async (status) => {
+    h.project = status;
+    const verifyDatabase = vi.fn(async (running: boolean) => {
+      expect(running).toBe(status === 'running');
+      expect(ran('name: before')).toBe(true);
+      expect(ran('ddev describe -j')).toBe(true);
+      throw new Error('database mismatch');
+    });
+    await expect(renameProject(verifyDatabase)).rejects.toThrow('database mismatch');
+    expect(verifyDatabase).toHaveBeenCalledOnce();
+    expect(runnerCommands().some((cmd) => cmd.includes(override) && cmd.includes('rm -f'))).toBe(
+      true,
+    );
+    expect(ran('ddev snapshot')).toBe(false);
+    expect(ran('stop --unlist')).toBe(false);
+    expect(ran('ddev start')).toBe(false);
+    expect(h.owed).toBeUndefined();
+  },
+);
+
 it.each(['later-override', null])(
   'refuses an unconfirmed effective name %s before the snapshot',
   async (name) => {
@@ -1343,13 +1365,13 @@ it('keeps the old registration and records no debt if the override cannot be rem
 
 it('refuses an invalid registered name before writing or unlisting', async () => {
   const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
-  await expect(ddevSafeRename(handle, 'bad; id', renameDump, { taskId: task })).rejects.toThrow(
-    /Invalid/,
-  );
+  await expect(
+    ddevSafeRename(handle, 'bad; id', renameDump, { taskId: task, verifyDatabase: vi.fn() }),
+  ).rejects.toThrow(/Invalid/);
   expect(h.exec).not.toHaveBeenCalled();
 });
 
-function renameProject() {
+function renameProject(verifyDatabase: (running: boolean) => Promise<void> = vi.fn()) {
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {
     if (args.at(-1)?.includes('HAIVE_SNAPSHOT_WRITTEN'))
@@ -1360,7 +1382,7 @@ function renameProject() {
     { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
     'before',
     renameDump,
-    { taskId: task },
+    { taskId: task, verifyDatabase },
   );
 }
 
@@ -1574,7 +1596,7 @@ async function renameWithRestoreError(code: number, stderr: string) {
     { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
     'before',
     'saved',
-    { taskId: task },
+    { taskId: task, verifyDatabase: vi.fn() },
   );
   expect(ran('ddev start')).toBe(true);
   expect(ran('ddev snapshot restore saved')).toBe(true);
@@ -1628,7 +1650,7 @@ it('keeps the original registration if snapshot exited zero without writing a ba
     { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
     'before',
     'missing',
-    { taskId: task },
+    { taskId: task, verifyDatabase: vi.fn() },
   );
   expect(result.exitCode).not.toBe(0);
   expect(warn).toHaveBeenCalledWith(

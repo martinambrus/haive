@@ -25,7 +25,7 @@ import {
   ddevSnapshotWritten,
   ddevMigrateDatabase,
   ddevExec,
-  describedProjectName,
+  describedProject,
   ddevRegisteredProjectName,
   ddevSafeRename,
   DDEV_RENAME_OVERRIDES,
@@ -525,8 +525,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         if (!registeredName) return false;
         // A config.*.yaml override can preserve the registration or change it on its own.
         const described = await ddevExec(existing, 'describe -j', { timeoutMs: 30_000 });
-        const effectiveName = described.exitCode === 0 && describedProjectName(described.output);
-        if (!effectiveName) {
+        const project = described.exitCode === 0 ? describedProject(described.output) : null;
+        if (!project) {
           ctx.logger.warn(
             { taskId: ctx.taskId, exitCode: described.exitCode },
             'Could not read the effective DDEV project name',
@@ -534,23 +534,47 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           // Warm start can repair a version constraint that prevented describe from running.
           return false;
         }
+        const effectiveName = project.name;
         if (registeredName === effectiveName) return false;
         await checkRestoreBeforeReconcile(ctx, existing);
+        const combinedChange = (from: string, to: string) =>
+          new Error(
+            `Apply the DDEV project rename (${registeredName} → ${effectiveName}) and database migration ` +
+              `(${from} → ${to}) separately. ` +
+              'Revert either the project name or the database version in .ddev/config.yaml or its overrides in the task workspace and Retry.',
+          );
         // Starting the new project at a different version would bypass the
         // migration's live version check and its separate backup.
         if (drift.kind === 'db-migrate')
-          throw new Error(
-            `Apply the DDEV project rename (${registeredName} → ${effectiveName}) and database migration ` +
-              `(${baseline.dbType ? yamlScalar(baseline.dbType) : 'mariadb'}:${baseline.dbVersion ? yamlScalar(baseline.dbVersion) : '(default)'} → ${drift.migrateTarget}) separately. ` +
-              'Revert either the project name or the database version in .ddev/config.yaml in the task workspace and Retry.',
+          throw combinedChange(
+            `${baseline.dbType ? yamlScalar(baseline.dbType) : 'mariadb'}:${baseline.dbVersion ? yamlScalar(baseline.dbVersion) : '(default)'}`,
+            drift.migrateTarget ?? 'unknown',
           );
         ctx.throwIfCancelled();
         // Never overwrite the recovery point left by an earlier rename.
         const snapshotName = `haive-pre-rename-${ctx.taskId}-${randomUUID()}`;
-        onPhase(`Renaming DDEV project ${registeredName} → ${effectiveName}…`);
         const renamed = await ddevSafeRename(existing, registeredName, snapshotName, {
           taskId: ctx.taskId,
           onLine,
+          async verifyDatabase(running) {
+            // An override can change the version without changing config.yaml. DDEV labels
+            // the backup with the configured version even if the server still runs another.
+            const { database_type: type, database_version: version } = project;
+            const probe = buildDdevVersionProbe(existing.projectDir);
+            const seen = running
+              ? await runnerExec(existing, probe.shell, { timeoutMs: probe.hostTimeoutMs }).catch(
+                  () => null,
+                )
+              : null;
+            ctx.throwIfCancelled();
+            const live = seen?.exitCode === 0 ? liveDatabase(seen.output) : null;
+            if (!live || live.type !== type || !version || !versionMatches(live.version, version))
+              throw combinedChange(
+                live ? `${live.type}:${live.version}` : 'unknown',
+                `${type ?? 'unknown'}:${version ?? 'unknown'}`,
+              );
+            onPhase(`Renaming DDEV project ${registeredName} → ${effectiveName}…`);
+          },
         });
         if (renamed.exitCode !== 0) {
           const message = await ddevFailureMessage(

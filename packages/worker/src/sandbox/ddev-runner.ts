@@ -1432,13 +1432,14 @@ function describeTail(stdout: string, stderr: string): string {
   if (parseDdevProjectStatus(clean)) return clean;
   const output = stdout + stderr;
   const status = parseDdevProjectStatus(output);
-  if (!status) return clean;
+  const project = describedProject(output);
+  if (!status && !project) return clean;
   const mailpit = parseDdevMailpitUrls(output);
   return ddevOutputTail(
     JSON.stringify({
       raw: {
         status,
-        name: describedProjectName(output),
+        ...project,
         primary_url: parseDdevPrimaryUrl(output),
         mailpit_url: mailpit?.http,
         mailpit_https_url: mailpit?.https,
@@ -2465,23 +2466,43 @@ export const DDEV_RENAME_OVERRIDES = [
 ] as const;
 const DDEV_PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+interface DescribedProject {
+  name: string;
+  database_type: string | null;
+  database_version: string | null;
+}
+
 // Like the URL probe, tolerate log lines around the describe record. A conflicting
 // answer cannot authorize a snapshot of the database we are about to unregister.
-export function describedProjectName(output: string): string | null {
-  let name: string | null = null;
+export function describedProject(output: string): DescribedProject | null {
+  let project: DescribedProject | null = null;
   for (const line of output.split('\n')) {
     if (!line.trimStart().startsWith('{')) continue;
     try {
-      const { raw } = JSON.parse(line) as { raw?: { name?: unknown } };
+      const { raw } = JSON.parse(line) as { raw?: Record<string, unknown> };
       if (raw?.name === undefined) continue;
-      if (typeof raw.name !== 'string' || !DDEV_PROJECT_NAME.test(raw.name)) return null;
-      if (name && name !== raw.name) return null;
-      name = raw.name;
+      const { name, database_type, database_version } = raw;
+      if (typeof name !== 'string' || !DDEV_PROJECT_NAME.test(name)) return null;
+      if (project && project.name !== name) return null;
+      // Preserve only validated fields when redaction withholds the password-bearing record.
+      const type =
+        typeof database_type === 'string' && /^(mysql|mariadb|postgres)$/.test(database_type)
+          ? database_type
+          : null;
+      const version =
+        typeof database_version === 'string' && /^\d+(?:\.\d+)*$/.test(database_version)
+          ? database_version
+          : null;
+      project = {
+        name,
+        database_type: project && project.database_type !== type ? null : type,
+        database_version: project && project.database_version !== version ? null : version,
+      };
     } catch {
       // DDEV can print non-JSON diagnostics beside the project record.
     }
   }
-  return name;
+  return project;
 }
 
 /** Data-safe DDEV project rename, for when the implementation changed the effective
@@ -2497,7 +2518,11 @@ export async function ddevSafeRename(
   handle: DdevRunnerHandle,
   oldName: string,
   snapshotName: string,
-  opts: { taskId: string; onLine?: DdevLineSink },
+  opts: {
+    taskId: string;
+    onLine?: DdevLineSink;
+    verifyDatabase: (running: boolean) => Promise<void>;
+  },
 ): Promise<{ exitCode: number; output: string; restoreFailed?: true }> {
   if (!DDEV_PROJECT_NAME.test(oldName)) throw new Error('Invalid DDEV project name');
   // DDEV resolves even an explicitly named snapshot through the edited config.
@@ -2528,13 +2553,17 @@ export async function ddevSafeRename(
       );
     // A later config.*.yaml can still win the merge.
     const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
-    const effectiveName = described.exitCode === 0 ? describedProjectName(described.output) : null;
+    const effectiveName =
+      described.exitCode === 0 ? describedProject(described.output)?.name : null;
     if (effectiveName !== oldName)
       return refuse(
         'Could not confirm the old DDEV project name. The old project was kept. Check the configuration overrides and retry.',
         described,
         effectiveName ? `The effective DDEV project name is ${effectiveName}.` : '',
       );
+    // The version probe must address the registered project. Under the new name
+    // DDEV sees a stopped project and a client command can try to start it.
+    await opts.verifyDatabase(parseDdevProjectStatus(described.output) === DDEV_STATUS_RUNNING);
     // A rename bypasses warm-start recovery. Do not make an empty database
     // authoritative when the task has a durability snapshot to recover from.
     renameTables = await countDdevTablesUnknownEngine(handle);

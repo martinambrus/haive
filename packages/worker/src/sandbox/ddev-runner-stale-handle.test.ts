@@ -518,6 +518,8 @@ it('keeps structured describe fields readable for internal probes', async () => 
       primary_url: 'https://app.ddev.site',
       status: 'running',
       name: 'before',
+      database_type: 'mariadb',
+      database_version: '10.11',
       dbinfo: { password },
       services: 'x'.repeat(8100),
     },
@@ -526,7 +528,11 @@ it('keeps structured describe fields readable for internal probes', async () => 
   expect(await ddevProjectServing(handle)).toBe(true);
   const status = await ddevExec(handle, 'describe -j');
   expect(status.output).toContain('running');
-  expect(JSON.parse(status.output).raw.name).toBe('before');
+  expect(JSON.parse(status.output).raw).toMatchObject({
+    name: 'before',
+    database_type: 'mariadb',
+    database_version: '10.11',
+  });
   expect(status.output).not.toContain(password);
 });
 
@@ -620,7 +626,8 @@ describe('stale runner handle note on a failed exec', () => {
 });
 
 describe('DDEV rename after a failed snapshot', () => {
-  const rename = () => ddevSafeRename(handle, 'before', 'backup', { taskId: 'task' });
+  const rename = () =>
+    ddevSafeRename(handle, 'before', 'backup', { taskId: 'task', verifyDatabase: vi.fn() });
   const commands = () => mock.run.mock.calls.map(([, args]) => args.at(-1)).join('\n');
   function failSnapshot(config: string, exitCode = 0) {
     streamExit(1);
