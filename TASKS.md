@@ -1647,7 +1647,7 @@ Leftovers from T1002d (2026-12-27; #1812):
 
 ### T1003 · FNF[browser-surcharge-removals] · Runner removals that never clear the browser desktop surcharge (T996) (+4)
 
-status: open · items 1-3 MERGED 2026-12-27T03:29Z as #1814 (`6903f1794`, T1003; a Codex build, a Codex fix round and session fixes, two Sonnet reviews; install: restart the worker) · items 4-5 next · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T996 review · kind: fnf · priority: P3
+status: taken items 4 and 5 as T1003b · owner: TASKS_02@ACTIVIT21 · since: 2026-12-27T03:31Z · (on branch `fix/t1003b-admission-listing-failures`) · items 1-3 MERGED 2026-12-27T03:29Z as #1814 (`6903f1794`, T1003; a Codex build, a Codex fix round and session fixes, two Sonnet reviews; install: restart the worker) · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T996 review · kind: fnf · priority: P3
 
 1. DONE 2026-12-27 #1814 · Runner removals that never call `markBrowserDesktopDown`, so a same-named successor is charged for a desktop it has not started: `packages/worker/src/sandbox/runtime-runner-reaper.ts` ~:628 (idle reap), `sandbox/ddev-runner.ts` ~:2414 (checkout mismatch) and `killTaskDdevRunners` (~:3650), `sandbox/app-runner.ts` ~:202 and ~:713. With T996 a boot no longer wipes the set, so a reused name keeps the stale charge. PRE-EXISTING, minor (over-counts at most one browser weight per runner).
 2. DONE 2026-12-27 #1814 · (TASKS_01 live batch 73 tester E, 2026-12-26) Cancelling a task does not clear its runner's browser RAM charge in `haive:runtime-browser`; the next worker boot removes it. PRE-EXISTING, minor (same over-count as item 1, until the next boot).
