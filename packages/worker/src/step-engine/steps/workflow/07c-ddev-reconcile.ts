@@ -718,8 +718,15 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         throw unverified(snapshotName);
       if (!migrated) {
         ctx.throwIfCancelled();
-        if (!snapshotName) {
-          const name = `${prefix}${Date.now()}`;
+        // Older workers could label a backup with the target series. DDEV refuses
+        // that file after rollback, so keep it and take a separately named backup.
+        if (
+          !snapshotName ||
+          (await ddevSnapshotWritten(handle, snapshotName, live)).written !== true
+        ) {
+          const stale = snapshotName;
+          const now = Date.now();
+          const name = `${prefix}${now}` === stale ? `${prefix}${now + 1}` : `${prefix}${now}`;
           const refusal = await withDdevBackupOverride(
             handle,
             live,
@@ -766,10 +773,13 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                 );
               }
               // Publish a complete name without replacing a backup another attempt recorded first.
+              const publish = stale
+                ? `test "$(cat ${backupMarker})" = ${stale} && mv -T "$tmp" ${backupMarker}`
+                : `ln -T "$tmp" ${backupMarker}`;
               const written = await runnerExec(
                 handle,
-                `tmp=$(mktemp ${backupMarker}.XXXXXX) && trap 'unlink "$tmp"' EXIT && ` +
-                  `echo ${name} > "$tmp" && ln -T "$tmp" ${backupMarker}`,
+                `tmp=$(mktemp ${backupMarker}.XXXXXX) && trap 'rm -f -- "$tmp"' EXIT && ` +
+                  `echo ${name} > "$tmp" && ${publish}`,
                 { timeoutMs: 15_000 },
               );
               if (written.exitCode !== 0) {

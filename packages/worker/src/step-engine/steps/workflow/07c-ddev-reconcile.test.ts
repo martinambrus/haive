@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, it, expect, onTestFinished, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -614,6 +615,11 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
       .mockResolvedValueOnce(source)
       .mockResolvedValueOnce({ exitCode: 0, output: SNAPSHOT + '\n' });
     m.ddevSnapshot.mockResolvedValue({ exitCode: 0, output: '' });
+    m.ddevSnapshotWritten.mockResolvedValue({
+      written: true,
+      exitCode: 0,
+      output: 'HAIVE_SNAPSHOT_WRITTEN',
+    });
     m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: DDEV_OUTPUT });
     m.ddevFailureMessage.mockImplementation(
       async (_handle: unknown, prefix: string, output: string) => `${prefix}: ${output}\n\n${LOGS}`,
@@ -1306,10 +1312,47 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       .mockResolvedValueOnce(source)
       .mockResolvedValueOnce({ exitCode: 0, output: name + '\n' });
     await expect(migrate()).resolves.toMatchObject({ snapshotName: name });
+    expect(m.ddevSnapshotWritten).toHaveBeenLastCalledWith(expect.anything(), name, {
+      type: 'mariadb',
+      version: '10.4.34',
+    });
     expect(m.ddevSnapshot).toHaveBeenCalledOnce();
     expect(m.withDdevBackupOverride).toHaveBeenCalledOnce();
     expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(2);
     expect(m.ddevRestart).toHaveBeenCalledOnce();
+  });
+
+  it('replaces a stale marker only after verifying a new backup under the live override', async () => {
+    await writeConfig('10.11');
+    m.runnerExec
+      .mockResolvedValueOnce(source)
+      .mockResolvedValueOnce({ exitCode: 0, output: backup });
+    m.ddevSnapshotWritten.mockResolvedValueOnce({ written: false, exitCode: 0, output: '' });
+    const result = await migrate();
+    expect(m.ddevSnapshotWritten).toHaveBeenNthCalledWith(1, expect.anything(), backup, {
+      type: 'mariadb',
+      version: '10.4.34',
+    });
+    const name = m.ddevSnapshot.mock.calls[0]![1];
+    expect(name).not.toBe(backup);
+    expect(result.snapshotName).toBe(name);
+    expect(m.withDdevBackupOverride).toHaveBeenCalledBefore(m.ddevSnapshot);
+    expect(m.ddevSnapshotWritten).toHaveBeenNthCalledWith(2, expect.anything(), name);
+    const publish = m.runnerExec.mock.calls[2]![1];
+    // Exercise the runner's publication command with a competing marker and the stale one.
+    const marker = path.join(workspace, 'marker');
+    const command = publish.replaceAll('/tmp/haive-db-backup-task-1', 'marker');
+    const run = () => spawnSync('bash', ['-c', command], { cwd: workspace });
+    await writeFile(marker, 'another-attempt\n');
+    expect(run().status).not.toBe(0);
+    expect(await readFile(marker, 'utf8')).toBe('another-attempt\n');
+    await writeFile(marker, backup + '\n');
+    expect(run().status).toBe(0);
+    expect(await readFile(marker, 'utf8')).toBe(name + '\n');
+    expect(m.runnerExec.mock.invocationCallOrder[2]).toBeGreaterThan(
+      m.ddevSnapshotWritten.mock.invocationCallOrder[1]!,
+    );
+    expect(record.mock.calls[0]![0].payload.snapshot).toBe(name);
   });
 
   it.each([0, 2])(

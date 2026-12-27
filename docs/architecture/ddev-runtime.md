@@ -552,8 +552,8 @@ refused the 11.4-labelled backup after rollback to 10.11, so 07c pins the live v
 and removes the override after the backup and before migration. The measured
 type change (MariaDB 10.11 to MySQL 8.0) could not: DDEV's own `utility migrate-database` takes the same snapshot first, fails it, and stops
 with exit 1 and the data untouched. 07c records the backup's name in a runner marker once the
-snapshot is written, and a Retry reuses that backup rather than snapshotting a half-migrated
-database.
+snapshot is written. Retry reuses the backup only if its filename matches the live database
+type and series. Otherwise 07c keeps the file and takes a new backup under the override.
 07c therefore refuses a change between MariaDB and MySQL in either direction before offering
 a migration. Skip leaves the configuration naming a database the volume does not hold.
 

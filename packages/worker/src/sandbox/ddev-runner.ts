@@ -2450,12 +2450,34 @@ export async function ddevSnapshot(
   return ddevExec(handle, `snapshot --name=${name}`, { timeoutMs: 600_000, onLine: opts.onLine });
 }
 
+type LiveDatabase = { type: string; version: string };
+
+function backupSeries(live: LiveDatabase): string {
+  // DDEV names the major.minor series. SELECT VERSION() includes the patch level.
+  const series = /^(\d+\.\d+)\.\d+$/.exec(live.version)?.[1];
+  if (!series || (live.type !== 'mysql' && live.type !== 'mariadb'))
+    throw new Error('Invalid live DDEV database type or version');
+  return series;
+}
+
 /** The runner-side check behind `ddevSnapshotWritten`: prints HAIVE_SNAPSHOT_WRITTEN when the
  *  project holds a non-empty snapshot file `<name>-<engine>_<version>.<ext>` (DDEV 1.25.3), or the
- *  `<name>` directory older DDEV wrote. Exits 0 either way. */
-export function ddevSnapshotWrittenScript(projectDir: string, name: string): string {
+ *  `<name>` directory older DDEV wrote. Retry requires a file labelled for the live series.
+ *  Exits 0 either way. */
+export function ddevSnapshotWrittenScript(
+  projectDir: string,
+  name: string,
+  live?: LiveDatabase,
+): string {
   if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('Invalid DDEV snapshot name');
   const dir = `${shellQuote(projectDir)}/.ddev/db_snapshots`;
+  if (live) {
+    const series = backupSeries(live);
+    return (
+      `for f in ${dir}/${name}-${live.type}_${series}.*; do ` +
+      `if [ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ]; then echo HAIVE_SNAPSHOT_WRITTEN; break; fi; done; true`
+    );
+  }
   return (
     `for f in ${dir}/${name}-* ${dir}/${name}; do ` +
     `if [ -s "$f" ] || [ -d "$f" ]; then echo HAIVE_SNAPSHOT_WRITTEN; break; fi; done; true`
@@ -2470,10 +2492,15 @@ export function ddevSnapshotWrittenScript(projectDir: string, name: string): str
 export async function ddevSnapshotWritten(
   handle: DdevRunnerHandle,
   name: string,
+  live?: LiveDatabase,
 ): Promise<{ written: boolean | null; exitCode: number; output: string }> {
-  const result = await runnerExec(handle, ddevSnapshotWrittenScript(handle.projectDir, name), {
-    timeoutMs: 15_000,
-  });
+  const result = await runnerExec(
+    handle,
+    ddevSnapshotWrittenScript(handle.projectDir, name, live),
+    {
+      timeoutMs: 15_000,
+    },
+  );
   if (result.exitCode !== 0) return { written: null, ...result };
   return { written: result.output.includes('HAIVE_SNAPSHOT_WRITTEN'), ...result };
 }
@@ -2550,15 +2577,12 @@ function describeFailure(exitCode: number): string {
  * override as a leftover between describe and the snapshot. */
 export async function withDdevBackupOverride(
   handle: DdevRunnerHandle,
-  live: { type: string; version: string },
+  live: LiveDatabase,
   name: string,
   backup: () => Promise<void>,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  // DDEV names the major.minor series. SELECT VERSION() includes the patch level.
-  const series = /^(\d+\.\d+)\.\d+$/.exec(live.version)?.[1];
-  if (!series || (live.type !== 'mysql' && live.type !== 'mariadb'))
-    throw new Error('Invalid live DDEV database type or version');
+  const series = backupSeries(live);
   return ddevBoots.exclusive(
     handle.taskId,
     async () => {
