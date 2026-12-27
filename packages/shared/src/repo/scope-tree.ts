@@ -1,4 +1,8 @@
 import path from 'node:path';
+import {
+  PROJECT_STATE_JOURNAL_DIR,
+  PROJECT_STATE_JOURNAL_ASIDE_PREFIX,
+} from '../project-state/record.js';
 import { readdirNoFollow, toSafeRel } from '../fs-safe.js';
 import type { TreeNode } from '../schemas/form.js';
 
@@ -164,11 +168,14 @@ async function buildDirNode(
   extensions: ReadonlySet<string> | null,
   prefix: string,
 ): Promise<TreeNode> {
+  // Keep the journal toggle visible without reading even its immediate children.
+  if (rel === PROJECT_STATE_JOURNAL_DIR) return { path: rel, label: name, fileCount: 0 };
   const entries = (await readdirNoFollow(absRoot, `${prefix}${rel}`)) ?? [];
 
   let fileCount = 0;
   const subdirs: string[] = [];
   for (const entry of entries) {
+    if (`${rel}/${entry.name}`.startsWith(PROJECT_STATE_JOURNAL_ASIDE_PREFIX)) continue;
     if (entry.isFile()) {
       if (!extensions || extensions.has(path.extname(entry.name).toLowerCase())) fileCount += 1;
     } else if (entry.isDirectory()) {

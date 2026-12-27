@@ -11,7 +11,7 @@ import {
   toSafeRel,
 } from '@haive/shared/fs-safe';
 import { KB_DIR, LEGACY_KNOWLEDGE_MIGRATIONS } from '@haive/shared/knowledge-paths';
-import { namesGitData } from '@haive/shared/project-state';
+import { isProjectStateJournalPath, namesGitData } from '@haive/shared/project-state';
 import { LEGACY_IMPORT_SUBDIR } from './_kb-legacy.js';
 import { schema, type Database } from '@haive/database';
 import { safeErrorMessage } from '@haive/shared/logger';
@@ -138,7 +138,7 @@ function repoRel(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   try {
     const rel = toSafeRel(raw);
-    return rel === '' || namesGitData(rel) ? null : rel;
+    return rel === '' || namesGitData(rel) || isProjectStateJournalPath(rel) ? null : rel;
   } catch {
     return null;
   }
@@ -1022,6 +1022,7 @@ export async function stageNamed(
   // Only a file or a link is named: a directory standing at a recorded path would be added whole.
   const files: string[] = [];
   for (const rel of add) {
+    if (isProjectStateJournalPath(toSafeRel(rel))) continue;
     const entry = await lstatNoFollow(anchor, relUnder(anchor, path.join(repoPath, rel)), {
       strict: options.filesystemAnchor !== undefined,
       rethrow: RESOURCE_LIMITS,

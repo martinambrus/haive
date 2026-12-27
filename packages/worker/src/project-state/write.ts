@@ -23,6 +23,8 @@ import {
   readdirNoFollow,
   removeEmptyDirectoryIfNoFollow,
   type FileIdentity,
+  JournalStagingParentError,
+  moveJournalParentAsideNoFollow,
   prepareJournalFilesNoFollow,
   inspectJournalFilesNoFollow,
   restoreJournalFileNoFollow,
@@ -37,6 +39,7 @@ import {
 import {
   PROJECT_STATE_DIR,
   PROJECT_STATE_JOURNAL_DIR,
+  PROJECT_STATE_JOURNAL_ASIDE_PREFIX,
   PROJECT_STATE_LIMITS,
   type ProjectStateLimits,
   RENDER_UNIT,
@@ -85,7 +88,7 @@ import {
   type ProjectStateClaim,
   type RenderContextColumn,
 } from '@haive/shared/project-state';
-import { CHECKOUT_HOLDING_TASK_STATUSES } from '@haive/shared';
+import { CHECKOUT_HOLDING_TASK_STATUSES, logger } from '@haive/shared';
 import { gitOperationInProgress } from '../repo/git-operation.js';
 import { CheckoutUnavailableError, requireCheckoutAccess } from '@haive/shared/checkout-access';
 import { planCheckoutAccess } from '../repo/checkout-access-scope.js';
@@ -871,7 +874,7 @@ export async function writeProjectStateColumn(
     const auditEvents: AuditEvent[] = [];
     const preparation = db.transaction(async (tx) => {
       await gate(tx);
-      await recoverWriteLocked(tx, repositoryId, repoPath, expectedCheckout);
+      const recoveredStage = await recoverWriteLocked(tx, repositoryId, repoPath, expectedCheckout);
       const checkout = await readCheckout(repoPath, limits);
       if (checkout.kind === 'refused') throw new ProjectStateMovedError(checkout.reason);
       if (checkout.kind === 'absent' && checkout.hash !== 'absent') {
@@ -980,7 +983,7 @@ export async function writeProjectStateColumn(
         privateReplacement: discardWriteIntentOnFailure ? basename(repoPath) : null,
       };
       validateRecoveryIntent(intent);
-      intent.stage = await prepareIntentFiles(repoPath, intent);
+      intent.stage = await prepareIntentFiles(repositoryId, repoPath, intent, recoveredStage);
       ownIntentId = intent.id;
       await markProjectStateDirty(tx, repositoryId);
       await tx
@@ -1182,17 +1185,49 @@ function journalOperation(
     throw new ProjectStateMovedError('the record needs prepared recovery images');
   return { prepared: intent.stage, index, direction };
 }
+
+function holdJournalParent(repositoryId: string, err: unknown): never {
+  if (err instanceof JournalStagingParentError) {
+    const { kind, uid, mode } = err;
+    logger.warn(
+      { repositoryId, kind, uid, mode },
+      'pending project-state write needs the untrusted journal parent for recovery',
+    );
+  }
+  throw err;
+}
+
+/** Both callers hold lockProjectState. A legacy intent has no stage yet. A stage recovered
+ *  earlier in this transaction is still needed if the transaction rolls back. */
 async function prepareIntentFiles(
+  repositoryId: string,
   repoPath: string,
   intent: WriteIntent,
+  recoveredStage?: string,
 ): Promise<JournalPrepared | null> {
   if (intent.changes.length === 0) return null;
-  return prepareJournalFilesNoFollow(
-    repoPath,
-    `${JOURNAL_STAGE_PREFIX}${randomUUID()}`,
-    intent.changes,
-    PROJECT_STATE_LIMITS.maxFileBytes,
-  );
+  const prepare = () =>
+    prepareJournalFilesNoFollow(
+      repoPath,
+      `${JOURNAL_STAGE_PREFIX}${randomUUID()}`,
+      intent.changes,
+      PROJECT_STATE_LIMITS.maxFileBytes,
+    );
+  try {
+    return await prepare();
+  } catch (err) {
+    if (!(err instanceof JournalStagingParentError) || err.rel !== PROJECT_STATE_JOURNAL_DIR)
+      throw err;
+    if (recoveredStage || intent.stage) holdJournalParent(repositoryId, err);
+    const aside = `${PROJECT_STATE_JOURNAL_ASIDE_PREFIX}${randomUUID()}`;
+    await moveJournalParentAsideNoFollow(repoPath, err, aside);
+    const { kind, uid, mode } = err;
+    logger.warn(
+      { repositoryId, kind, uid, mode, aside },
+      'moved untrusted project-state journal parent aside',
+    );
+    return prepare();
+  }
 }
 const recoveryDirPath = (dir: string): string =>
   dir === '' ? PROJECT_STATE_DIR : `${PROJECT_STATE_DIR}/${dir}`;
@@ -1291,7 +1326,7 @@ async function recoverWriteLocked(
   repositoryId: string,
   repoPath: string,
   expectedCheckout?: NamedCheckout,
-): Promise<void> {
+): Promise<string | undefined> {
   const [row] = await tx
     .select({ intent: schema.projectStateOutbox.writeIntent })
     .from(schema.projectStateOutbox)
@@ -1310,7 +1345,7 @@ async function recoverWriteLocked(
         intent.changes.map((change) =>
           Math.max(Buffer.byteLength(change.before ?? ''), Buffer.byteLength(change.after ?? '')),
         ),
-      )
+      ).catch((err: unknown) => holdJournalParent(repositoryId, err))
     : [];
   const atBefore = new Set<string>();
   const missing = new Set<string>();
@@ -1457,6 +1492,7 @@ async function recoverWriteLocked(
     .set({ writeIntent: null })
     .where(eq(schema.projectStateOutbox.repositoryId, repositoryId));
   await requireExpectedCheckout(tx, repositoryId, repoPath, expectedCheckout);
+  return intent.stage?.rel;
 }
 
 /** Sweep recovery is fenced like the write, and never rolls target columns or merge bases forward. */
@@ -1482,7 +1518,7 @@ export async function recoverProjectStateWrite(
     const intent = row?.intent as WriteIntent | null;
     if (intent && intent.changes.length > 0 && intent.stage === undefined) {
       validateRecoveryIntent(intent);
-      intent.stage = await prepareIntentFiles(repoPath, intent);
+      intent.stage = await prepareIntentFiles(repositoryId, repoPath, intent);
       await requireExpectedCheckout(tx, repositoryId, repoPath, expectedCheckout);
       await tx
         .update(schema.projectStateOutbox)

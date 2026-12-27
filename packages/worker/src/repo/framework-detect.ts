@@ -1,3 +1,4 @@
+import { isProjectStateJournalPath } from '@haive/shared/project-state';
 import path from 'node:path';
 import { DEFAULT_EXCLUDED_PATTERNS, FRAMEWORK_PATTERNS, type FrameworkName } from '@haive/shared';
 import { lstatNoFollow, readdirNoFollow } from '@haive/shared/fs-safe';
@@ -177,6 +178,7 @@ async function calculateSize(root: string, rel = ''): Promise<number> {
   for (const entry of entries) {
     if (EXCLUDED_DIRS.has(entry.name)) continue;
     const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+    if (isProjectStateJournalPath(childRel)) continue;
     if (entry.isDirectory()) {
       total += await calculateSize(root, childRel);
     } else {

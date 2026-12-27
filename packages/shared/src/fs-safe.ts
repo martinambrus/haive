@@ -1571,6 +1571,51 @@ export class JournalStagingParentError extends Error {
   }
 }
 
+/**
+ * Move the refused entry itself, including a link. Both names use one held parent, so there
+ * is no cross-device copy or unlink fallback. As in renameNoFollow, claim the destination
+ * exclusively first. A failed move can leave an empty claim. Never delete a possible replacement.
+ */
+export async function moveJournalParentAsideNoFollow(
+  anchor: string,
+  refused: JournalStagingParentError,
+  aside: string,
+): Promise<void> {
+  const rel = toSafeRel(refused.rel);
+  const segs = segments(rel);
+  const leaf = segs.pop();
+  const dest = segments(toSafeRel(aside));
+  const target = dest.pop();
+  if (!leaf || !target || dest.join('/') !== segs.join('/'))
+    throw new PathContainmentError('invalid-path', anchor, rel, aside);
+  const dir = await walkDir(anchor, rel, segs);
+  try {
+    const from = at(dir.fh.fd, leaf);
+    const to = at(dir.fh.fd, target);
+    const check = async (path: string) => {
+      const st = await lstat(path, { bigint: true });
+      if (
+        !sameJournalIdentity(journalIdentity(st), refused.identity) ||
+        Number(st.uid) !== refused.uid ||
+        Number(st.mode & 0o777n) !== refused.mode ||
+        describe(st).kind !== refused.kind
+      )
+        throw new PathContainmentError('unverifiable', anchor, rel, rel);
+    };
+    await check(from);
+    if (refused.kind === 'directory') await mkdir(to, 0o700);
+    else await (await open(to, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)).close();
+    await assertHeldAt(dir.fh, dir.real, anchor, rel, segs.join('/'));
+    // The project-state lock excludes other workers. Recheck immediately before the name-based
+    // syscall and verify the result before permitting a retry if an outside writer intervened.
+    await check(from);
+    await rename(from, to);
+    await check(to);
+  } finally {
+    await closeQuietly(dir.fh);
+  }
+}
+
 /** Preparation and replay must both enter the capability through the parent we checked.
  *  O_PATH without O_DIRECTORY lets us identify even a dangling link without following it. */
 async function journalDirectory(anchor: string, safe: string, create: boolean): Promise<HeldDir> {
