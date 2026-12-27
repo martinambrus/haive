@@ -820,6 +820,7 @@ describe('12 merge choices on Retry', () => {
       expect(result.resolved).toBe(true);
       expect(claimFake.claims.get(mergeDir)).toEqual(other);
       expect(h.getWarning()).toMatch(/\.haive\/worktrees\/release--base.*kept.*claim/i);
+      expect(h.getWarning()).not.toMatch(/remov/i);
     } finally {
       await rm(parent, { recursive: true, force: true });
     }

@@ -447,13 +447,14 @@ async function warnKeptBase(
   current: TaskStepRow,
   state: MergeResolveState,
   reason: string,
+  advice = 'Check it for local changes or an open Git operation before removing it.',
 ): Promise<TaskStepRow> {
   const relative = relUnder(ctx.repoPath, state.mergeDir);
   if (!(await lstatNoFollow(ctx.repoPath, relative, { strict: true }))) return current;
   return appendStepWarning(
     db,
     current.id,
-    `The base worktree ${code(relative)} was kept because ${reason}. Check it for local changes or an open Git operation before removing it.`,
+    `The base worktree ${code(relative)} was kept because ${reason}. ${advice}`,
   );
 }
 
@@ -1856,6 +1857,7 @@ async function resolveMergePhaseInMove(
       const retiring = changingBase && !!previous.baseWorktreeId;
       const reclaimed =
         !claim && retiring && (await claimMergeDir(db, mergeDirOwner(mergeDir))).kind === 'claimed';
+      const heldByOther = claim ? claim.taskStepId !== current.id : retiring && !reclaimed;
       let open = false;
       if (claim?.taskStepId === current.id || reclaimed) {
         open = await inMergeDir(db, current, params, mergeDir, async (tx) => {
@@ -1866,20 +1868,21 @@ async function resolveMergePhaseInMove(
           if (!held || reclaimed) await releaseMergeDir(tx, { mergeDir, stepId: current.id });
           return held;
         });
-      } else if (retiring) {
+      } else if (changingBase && heldByOther) {
         current = await warnKeptBase(
           db,
           ctx,
           current,
           previous,
           'another step holds the claim on this checkout',
+          'Leave it in place while that step uses it.',
         );
       } else if (!claim) open = await mergeStateHeld(mergeDir);
       if (open)
         throw new Error(
           `Cannot change the merge target. ${checkoutName(ctx, mergeDir)} may have an open merge into ${previous.baseBranch}. Check it and Retry.`,
         );
-      if (changingBase && !previous.baseWorktreeId)
+      if (changingBase && !previous.baseWorktreeId && !heldByOther)
         current = await warnKeptBase(db, ctx, current, previous, UNVERIFIED_BASE_WORKTREE);
     }
     await saveMergeState(db, current.id, state);
