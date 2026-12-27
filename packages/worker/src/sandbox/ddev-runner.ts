@@ -1446,6 +1446,7 @@ function describeTail(stdout: string, stderr: string): string {
 }
 
 type DdevCommandResult = RunnerExecResult & {
+  killed?: boolean;
   signal?: NodeJS.Signals;
   timedOut?: boolean;
   errorClass?: string;
@@ -1458,6 +1459,7 @@ function execFailure(err: Error & Partial<ExecException>) {
     err.code === 'ETIMEDOUT' || (err.code == null && err.killed && err.signal === 'SIGTERM');
   return {
     ...(name !== 'Error' && { errorClass: name }),
+    ...(err.killed && { killed: true }),
     ...(err.signal && { signal: err.signal }),
     ...(timedOut && { timedOut }),
   };
@@ -2794,7 +2796,8 @@ export async function ddevSafeRename(
   if (hadSnapshot)
     await oweDatabaseRestore(getDb(), opts.taskId, snapshotName, renameTables, cursor);
   const stop = await ddevExec(handle, `stop --unlist ${oldName}`, { timeoutMs: 120_000 });
-  if (stop.exitCode !== 0 || stop.timedOut || stop.signal) {
+  const interrupted = stop.signal || stop.killed;
+  if (stop.exitCode !== 0 || stop.timedOut || interrupted) {
     const backup = `Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/`;
     const retryRename = hadSnapshot ? `${backup}. Retry the rename.` : 'Retry the rename.';
     const retryStep = hadSnapshot
@@ -2807,7 +2810,7 @@ export async function ddevSafeRename(
     // Losing the host client can leave the stop running inside the runner.
     // Even a positive registry read could precede a late unlist.
     if (stop.timedOut) return refuseUnlist('the stop timed out');
-    if (stop.signal) return refuseUnlist('the stop was interrupted');
+    if (interrupted) return refuseUnlist('the stop was interrupted');
 
     // Keep the receipt across unlisting in case the worker dies after DDEV drops the name.
     // A failed registry read cannot prove that the old project is still registered.

@@ -1773,6 +1773,7 @@ it.each([
   ['registered', { code: 7 }, 'still registered'],
   ['unreadable', { code: 7 }, 'could not verify'],
   ['killed', { code: null, signal: 'SIGKILL' }, 'interrupted'],
+  ['killed with exit code', { code: 7, killed: true }, 'interrupted'],
   ['timed out', { code: 'ETIMEDOUT' }, 'timed out'],
   ['killed after unlisting', { code: null, signal: 'SIGKILL' }, 'interrupted'],
 ] as const)(
