@@ -48,7 +48,7 @@ it.skipIf(process.getuid?.() === 0)(
   },
 );
 
-it('keeps the pin when only an empty incoming directory exists after refusal', async () => {
+it('settles an empty incoming directory with one pinned hand-back after refusal', async () => {
   const f = await fixture();
   const seed = path.resolve(f.repoPath, '../seed');
   await ensureDirNoFollow(seed, 'added/sub');
@@ -57,6 +57,7 @@ it('keeps the pin when only an empty incoming directory exists after refusal', a
   await git(seed, 'commit', '-m', 'incoming directory');
   const tip = await git(seed, 'rev-parse', 'HEAD');
   await git(path.resolve(seed, '../bare'), 'fetch', seed, 'main:main');
+  const handBack = vi.spyOn(merge, 'handBackAfterMove');
   const run = gitExec.gitRun;
   vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
     if (!args[1].includes('--ff-only')) return run(...args);
@@ -65,8 +66,6 @@ it('keeps the pin when only an empty incoming directory exists after refusal', a
   });
   expect((await f.poll()).status).toBe('held');
   expect(await git(f.repoPath, 'status', '--porcelain')).toBe('');
-  expect((await f.db.query.taskClaimParks.findFirst())?.resumeState?.landingMove).toMatchObject({
-    before: f.base,
-    tip,
-  });
+  expect(handBack.mock.calls).toEqual([[f.repoPath, f.base, true, tip]]);
+  expect((await f.db.query.taskClaimParks.findFirst())?.resumeState?.landingMove).toBeUndefined();
 });

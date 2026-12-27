@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { configService } from '@haive/shared';
 import {
   chownNoFollow,
+  ensureDirNoFollow,
   readFileNoFollow,
   removeNoFollow,
   writeFileNoFollow,
@@ -9,7 +10,7 @@ import {
 import * as gitExec from '../src/repo/git-exec.js';
 import * as merge from '../src/step-engine/git-merge.js';
 import * as projections from '../src/project-state/set-aside.js';
-import { fixture } from './support/claim-landing.js';
+import { fixture, git } from './support/claim-landing.js';
 
 // Exercise the real Git listing as a root worker, without changing file owners on the host.
 vi.mock('@haive/shared/fs-safe', async (original) => {
@@ -18,7 +19,7 @@ vi.mock('@haive/shared/fs-safe', async (original) => {
     ...real,
     lstatNoFollow: async (...args: Parameters<typeof real.lstatNoFollow>) => {
       const entry = await real.lstatNoFollow(...args);
-      return entry && ['file', 'new-file', 'personal'].includes(args[1])
+      return entry && ['file', 'new-file', 'personal', 'd'].includes(args[1])
         ? { ...entry, stats: { ...entry.stats, uid: 0 } }
         : entry;
     },
@@ -33,6 +34,8 @@ it.each(['locked', 'dirty', 'killed', 'unreadable'] as const)(
     const handBack = vi.spyOn(merge, 'handBackAfterMove');
     const sync = vi.spyOn(projections, 'resyncWithKeptMetadata');
     const run = gitExec.gitRun;
+    // A reported signal can trigger hand-back in this poll, so the unrelated edit must already exist.
+    await writeFileNoFollow(f.repoPath, 'personal', 'keep');
     const index = await readFileNoFollow(f.repoPath, '.git/index');
     let failStatus = false;
     const calls = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
@@ -49,10 +52,13 @@ it.each(['locked', 'dirty', 'killed', 'unreadable'] as const)(
       throw new Error('interrupted before updating the index');
     });
     const envelope = async () => (await f.db.query.taskClaimParks.findFirst())?.resumeState;
+    vi.spyOn(process, 'getuid').mockReturnValue(0);
+    vi.mocked(chownNoFollow).mockClear();
     expect((await f.poll()).status).toBe('held');
     expect(await f.main()).toBe(f.base);
     const pin = { landingMove: { before: f.base, tip: f.tip } };
-    expect(await envelope()).toMatchObject(pin);
+    if (mode === 'killed') expect((await envelope())?.landingMove).toBeUndefined();
+    else expect(await envelope()).toMatchObject(pin);
     vi.mocked(configService.getBoolean).mockResolvedValue(false);
     if (mode === 'unreadable') {
       failStatus = true;
@@ -77,13 +83,10 @@ it.each(['locked', 'dirty', 'killed', 'unreadable'] as const)(
       );
       await removeNoFollow(f.repoPath, '.git/index.lock');
     }
-    await writeFileNoFollow(f.repoPath, 'personal', 'keep');
-    vi.spyOn(process, 'getuid').mockReturnValue(0);
-    vi.mocked(chownNoFollow).mockClear();
     f.tick();
     expect((await f.poll()).status).toBe('disabled');
     expect(vi.mocked(chownNoFollow).mock.calls.map(([, rel]) => rel)).toEqual(['file', 'new-file']);
-    expect(handBack).toHaveBeenCalledWith(f.repoPath, f.base, true, f.tip);
+    expect(handBack.mock.calls).toEqual([[f.repoPath, f.base, true, f.tip]]);
     expect(calls.mock.calls.map(([, args]) => args)).toContainEqual([
       'diff',
       '--name-only',
@@ -124,4 +127,50 @@ it('keeps a lock hint found by the recovery status check through the cooldown', 
   expect(lockOnStatus).toBe(false);
   // The next poll falls inside the recovery cooldown.
   expect(await f.poll()).toMatchObject(held);
+});
+
+it('returns a recreated tracked directory before clearing the refusal pin', async () => {
+  const f = await fixture();
+  const dir = f.repoPath;
+  await ensureDirNoFollow(dir, 'd');
+  await writeFileNoFollow(dir, 'd/leaf', 'original');
+  await git(dir, 'add', 'd');
+  await git(dir, 'commit', '-m', 'tracked directory');
+  const before = await f.main();
+  const seed = dir + '/../seed';
+  await git(seed, 'fetch', dir, 'main');
+  await git(seed, 'merge', '--no-edit', 'FETCH_HEAD');
+  await writeFileNoFollow(seed, 'd/leaf', 'incoming');
+  await git(seed, 'commit', '-am', 'modify tracked leaf');
+  const tip = await git(seed, 'rev-parse', 'HEAD');
+  await git(dir + '/../bare', 'fetch', seed, 'main:main');
+  await removeNoFollow(dir, 'd', { recursive: true });
+  expect(await git(dir, 'status', '--porcelain')).toBe('D d/leaf');
+
+  // Interrupt after mkdir but before the leaf is written. Status still shows the deletion.
+  const run = gitExec.gitRun;
+  vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+    if (!args[1].includes('--ff-only')) return run(...args);
+    await ensureDirNoFollow(dir, 'd');
+    vi.spyOn(process, 'getuid').mockReturnValue(0);
+    return { code: 1, stdout: '', stderr: 'interrupted' };
+  });
+  const pin = async () => (await f.db.query.taskClaimParks.findFirst())?.resumeState?.landingMove;
+  let during;
+  vi.mocked(chownNoFollow).mockImplementation(async (_, rel) => {
+    if (rel === 'd')
+      during = { pin: await pin(), claim: await f.db.query.mergeDirClaims.findFirst() };
+  });
+  expect(await f.poll()).toMatchObject({
+    status: 'held',
+    reason: expect.stringMatching(/Git refused/),
+  });
+  expect(await f.main()).toBe(before);
+  expect(await git(dir, 'status', '--porcelain')).toBe('D d/leaf');
+  expect(during).toMatchObject({
+    pin: { before, tip },
+    claim: { mergeDir: dir, taskStepId: f.ctx.taskStepId },
+  });
+  expect(await pin()).toBeUndefined();
+  expect(await f.db.query.mergeDirClaims.findFirst()).toBeUndefined();
 });

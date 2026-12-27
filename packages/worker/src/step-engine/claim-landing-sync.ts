@@ -13,19 +13,14 @@ import {
   requireCheckoutAccess,
   withCheckoutMutation,
 } from '@haive/shared/checkout-access';
-import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { logger, safeErrorMessage } from '@haive/shared/logger';
 import { claimParkEnvelopeSchema, type ClaimReleaseEvidence } from '@haive/shared/task-claims';
 import { planCheckoutDatabase, withPlanCheckoutAccess } from '../repo/checkout-access-scope.js';
-import { checkoutMatches } from '../repo/checkout-head.js';
+import { checkoutMatches, type NamedCheckout } from '../repo/checkout-head.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
 import { gitRun } from '../repo/git-exec.js';
 import { OriginFetchBusyError, scrubSecret } from '../repo/git-push.js';
-import {
-  fastForwardOperationHold,
-  fastForwardPorcelain,
-  fastForwardStatus,
-} from './fast-forward.js';
+import { fastForwardOperationHold, fastForwardStatus } from './fast-forward.js';
 import { worktreesHoldingBranch } from '../repo/git-workspace.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { RootClaimBusyError } from '../repo/root-claim-busy.js';
@@ -37,7 +32,7 @@ import {
   finishBaseMove,
   LandingRecoveryError,
 } from './base-sync.js';
-import { isCommitAncestor, isHostCheckout, revParse, utf8Name } from './git-merge.js';
+import { isCommitAncestor, isHostCheckout, revParse } from './git-merge.js';
 import { claimMergeDir, inMergeDirLock, releaseMergeDir } from './merge-dir-claim.js';
 import { StepSupersededError, TaskCancelledError, type StepContext } from './step-definition.js';
 import { taskWriteTarget } from './step-ownership.js';
@@ -161,9 +156,6 @@ export async function syncClaimLanding(
         // Commit the recovery pins outside the move's transaction. Git can advance
         // HEAD even if that transaction loses its connection before returning.
         await recordMove(tip);
-        // Compare outside the projection set-aside and put-back on both sides.
-        const expected = { ref, sha: local };
-        const prior = await fastForwardPorcelain(ctx.repoPath, RECOVERY_HELD, expected);
         const result = await withProjectionMove(() =>
           fastForwardBase(ctx, base, {
             kind: 'landing',
@@ -182,18 +174,21 @@ export async function syncClaimLanding(
               assertCheckoutMutationOwner(owner);
               return true;
             },
+            // Git can write ignored files or recreate directories before refusing.
+            // Keep the pin if the checkout changed or recovery could not finish.
+            onRefusal: async () => {
+              const hold = await finishLandingRecovery(
+                ctx,
+                repositoryId,
+                { base, before: local, tip },
+                owner,
+                { ref, sha: local },
+              );
+              if (!hold) await recordMove(null);
+            },
           }),
         );
-        // A nonzero exit can still leave files or the index partly written.
-        // Keep the journal unless the checkout is provably untouched.
-        if (result.kind === 'git') {
-          if (
-            typeof prior === 'string' &&
-            (await fastForwardPorcelain(ctx.repoPath, RECOVERY_HELD, expected)) === prior &&
-            (await incomingPathsAbsent(ctx.repoPath, local, tip))
-          )
-            await recordMove(null);
-        } else if (result.kind !== 'ff') await recordMove(null);
+        if (result.kind !== 'ff' && result.kind !== 'git') await recordMove(null);
         // A waiter's hold must not expose another task's identity or raw Git output.
         switch (result.kind) {
           case 'ff':
@@ -247,39 +242,6 @@ export async function syncClaimLanding(
 
 const CHECKOUT_BLOCKED = 'Another worktree or Git operation holds the base.';
 const RECOVERY_HELD = 'Waiting to restore file ownership and project files.';
-
-// Status cannot see ignored additions or empty directories. Include added trees
-// (-t) and rename destinations. Keep the pin on any uncertain read.
-async function incomingPathsAbsent(
-  repoPath: string,
-  before: string,
-  tip: string,
-): Promise<boolean> {
-  const added = await gitRun(
-    repoPath,
-    [
-      'diff-tree',
-      '-r',
-      '-t',
-      '--name-only',
-      '-z',
-      '--no-renames',
-      '--diff-filter=A',
-      before,
-      tip,
-      '--',
-    ],
-    undefined,
-    { encoding: 'latin1' },
-  );
-  if (added.code !== 0) return false;
-  for (const raw of added.stdout.split('\0')) {
-    if (!raw) continue;
-    const name = utf8Name(raw);
-    if (name === null || (await lstatNoFollow(repoPath, name, { strict: true }))) return false;
-  }
-  return true;
-}
 
 async function checkoutHold(
   repoPath: string,
@@ -389,21 +351,23 @@ async function finishLandingRecovery(
   repositoryId: string,
   pending: { base: string; before: string; tip: string },
   owner: RootClaimHandle,
+  expected?: NamedCheckout,
 ): Promise<string | null> {
   const { repoPath } = ctx;
   const { base, before, tip } = pending;
-  const unchanged = (await revParse(repoPath, `refs/heads/${base}`)) === before;
-  // Even clean status misses ignored files and empty directories written before HEAD moved.
-  if (unchanged) {
-    const status = await fastForwardStatus(repoPath, RECOVERY_HELD);
+  // A refusal must still match the original checkout after the status read.
+  // Only a later recovery can find that another writer has advanced the base.
+  const usePinnedTip =
+    expected !== undefined || (await revParse(repoPath, `refs/heads/${base}`)) === before;
+  if (usePinnedTip) {
+    // Even clean status misses ignored files and empty directories written before HEAD moved.
+    const status = await fastForwardStatus(repoPath, RECOVERY_HELD, expected);
     if (typeof status === 'object') return status.hold;
   }
   ctx.throwIfCancelled?.();
   assertCheckoutMutationOwner(owner);
-  // A later writer may have advanced the root again. Keep the existing
-  // before-to-worktree hand-back for that case.
   await withProjectionMove(() =>
-    finishBaseMove(ctx, repositoryId, before, new Map(), true, unchanged ? tip : undefined),
+    finishBaseMove(ctx, repositoryId, before, new Map(), true, usePinnedTip ? tip : undefined),
   );
   return null;
 }
