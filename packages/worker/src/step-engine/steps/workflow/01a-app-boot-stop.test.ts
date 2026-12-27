@@ -18,11 +18,12 @@ import { TaskCancelledError } from '../../step-definition.js';
 import { appBootStep } from './01a-app-boot.js';
 
 const stop = new AbortController();
+const emitProgress = vi.fn(async () => {});
 const ctx = {
   taskId: 'task-1',
   signal: stop.signal,
   logger: { info: vi.fn(), warn: vi.fn() },
-  emitProgress: vi.fn(async () => {}),
+  emitProgress,
 } as never;
 const args = {
   detected: {
@@ -121,7 +122,10 @@ describe('01a-app-boot app-runner launch', () => {
   });
 
   it('hands the step signal to the runner ensure and lets a Stop out as a cancel', async () => {
-    m.ensureAppRunnerStarted.mockRejectedValueOnce(new RuntimeSlotAbortedError('task-1'));
+    m.ensureAppRunnerStarted.mockImplementationOnce(async (_task, _path, _image, _port, opts) => {
+      opts.onProgress('waiting for a runtime slot');
+      throw new RuntimeSlotAbortedError('task-1');
+    });
 
     const err = await appBootStep.apply(ctx, args).then(
       () => null,
@@ -133,6 +137,7 @@ describe('01a-app-boot app-runner launch', () => {
       onProgress: expect.any(Function),
       signal: stop.signal,
     });
+    expect(emitProgress).toHaveBeenCalledWith('waiting for a runtime slot');
   });
 
   it('shows only the app-runner project file and scrubbed stderr on launch failure', async () => {

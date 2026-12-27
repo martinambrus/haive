@@ -505,13 +505,15 @@ async function ensureAppRunnerStartedInner(
   const debugMode = await isTaskDebugMode(taskId);
   // Cold boot only (the reuse path above already returned): hold an admission slot so
   // at most maxConcurrentRuntimes runtime runners boot at once. Released once up/failed.
+  const progress = onProgress ?? ((line: string) => log.info({ taskId }, line));
   const releaseSlot = await acquireRuntimeSlot(
     taskId,
     'app',
-    runtimeWaitProgress(onProgress ?? ((line) => log.info({ taskId }, line))),
+    runtimeWaitProgress(progress),
     signal,
   );
   try {
+    progress('starting the app runner');
     return await startAppRunner({ taskId, repoSubpath, imageTag, appPort, debugMode });
   } catch (err) {
     // Preserve the error class for retry decisions, and the project location for access panels.

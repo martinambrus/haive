@@ -68,11 +68,11 @@ vi.mock('node:child_process', async (original) => {
 });
 vi.mock('../../../sandbox/app-runner.js', async (original) => ({
   ...(await original<typeof import('../../../sandbox/app-runner.js')>()),
-  ensureAppRunnerStarted: async () => ({
+  ensureAppRunnerStarted: vi.fn(async () => ({
     taskId: 'task-1',
     container: 'haive-app-task',
     projectDir: '/repos/u/r',
-  }),
+  })),
 }));
 vi.mock('./_task-meta.js', async (original) => ({
   ...(await original<typeof import('./_task-meta.js')>()),
@@ -84,7 +84,11 @@ vi.mock('../env-replicate/_shared.js', async (original) => ({
   getTaskEnvTemplate: async () => ({ status: 'ready', imageTag: 'img:tag' }),
 }));
 
-import { launchAppInRunner, startBrowserDesktop } from '../../../sandbox/app-runner.js';
+import {
+  ensureAppRunnerStarted,
+  launchAppInRunner,
+  startBrowserDesktop,
+} from '../../../sandbox/app-runner.js';
 import { appBootStep } from './01a-app-boot.js';
 import { AppDidNotAnswerError, ensureAppServing } from './_app-runtime.js';
 
@@ -260,6 +264,18 @@ describe('the dependencies of a replaced app runner', () => {
     expect(err).toBeInstanceOf(AppDidNotAnswerError);
     expect((err as Error).message.includes(secret.slice(0, 16))).toBe(false);
     expect((err as Error).message).toContain('stopped before it finished');
+  });
+
+  it('forwards app runner admission progress to the step', async () => {
+    const waiting = new Error('admission refused');
+    vi.mocked(ensureAppRunnerStarted).mockImplementationOnce(
+      async (_task, _path, _image, _port, opts) => {
+        opts?.onProgress?.('waiting for a runtime slot');
+        throw waiting;
+      },
+    );
+    await expect(ensureAppServing(ctx)).rejects.toBe(waiting);
+    expect(emitProgress).toHaveBeenCalledWith('waiting for a runtime slot');
   });
 
   it('marks the static line as a heartbeat so a joining job cannot hide the install', async () => {

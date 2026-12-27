@@ -140,6 +140,21 @@ describe('ensureAppRunnerStarted cancellation', () => {
     ]);
   });
 
+  it('replaces the sizing wait with startup progress when admitted', async () => {
+    const onProgress = vi.fn();
+    const gate = fullGate();
+    const boot = ensureAppRunnerStarted(...args, undefined, { onProgress });
+    await vi.advanceTimersByTimeAsync(0);
+    mock.acquire.mock.calls[0]![2](0, 0, 'sizing_failed');
+    expect(onProgress).toHaveBeenCalledExactlyOnceWith(
+      'waiting for the runtime memory budget to be calculated',
+    );
+    gate.admit();
+    expect(await settled(boot)).toEqual(new Error('docker unavailable'));
+    expect(onProgress).toHaveBeenLastCalledWith('starting the app runner');
+    expect(gate.release).toHaveBeenCalledOnce();
+  });
+
   it('hands its signal to the slot gate and rejects when it aborts mid-wait', async () => {
     const gate = fullGate();
     const stop = new AbortController();

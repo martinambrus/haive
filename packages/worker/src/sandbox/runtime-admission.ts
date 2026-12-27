@@ -1068,6 +1068,7 @@ async function awaitReadableGate<T>(
 ): Promise<T> {
   const start = Date.now();
   let warned = false;
+  let reportedSizing = false;
   for (;;) {
     try {
       if (signal?.aborted) throw new RuntimeSlotAbortedError(taskId);
@@ -1084,9 +1085,12 @@ async function awaitReadableGate<T>(
         throw err;
       if (signal?.aborted) throw new RuntimeSlotAbortedError(taskId);
       if (Date.now() >= start + (tuning.readWaitMs ?? ADMISSION_TIMEOUT_MS)) throw err;
+      if (err instanceof RuntimeSizingError && !reportedSizing) {
+        reportedSizing = true;
+        onWait?.(0, 0, 'sizing_failed');
+      }
       if (!warned) {
         warned = true;
-        if (err instanceof RuntimeSizingError) onWait?.(0, 0, 'sizing_failed');
         log.warn({ err, taskId }, 'runtime slot: gate unreadable; waiting');
       }
       await new Promise<void>((resolve) => {

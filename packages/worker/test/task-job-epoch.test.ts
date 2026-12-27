@@ -1987,7 +1987,9 @@ describe('a park or a step start that a Retry or a Stop overtakes', () => {
       h.state.parkRow = unparked;
       await processTaskJob(job('epoch-chain-runtime'), 'tok');
       const park = h.state.stepPatches.find((p) => p.waitingStartedAt instanceof Date);
-      expect(String(park?.statusMessage)).toMatch(/runtime memory budget/i);
+      expect(park?.statusMessage).toMatch(/runtime limits could not be read/i);
+      expect(park?.statusMessage).toMatch(/step will retry automatically/i);
+      expect(park?.statusMessage).toMatch(/admin.*worker log or.*runtime settings/i);
       parkQueued(15_000);
     });
 

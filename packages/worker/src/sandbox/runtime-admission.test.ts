@@ -618,6 +618,20 @@ describe('runtime admission over an unreadable config store', () => {
       expect(onWait).toHaveBeenCalledExactlyOnceWith(0, 0, 'sizing_failed');
     });
 
+    it('reports sizing once even when the switch was initially unavailable', async () => {
+      vi.useFakeTimers();
+      vi.mocked(configService.getBoolean).mockRejectedValueOnce(down());
+      failSizing();
+      const onWait = vi.fn();
+      const outcome = acquireRuntimeSlot('unsized', 'app', onWait, undefined, {
+        readWaitMs: 20,
+        readPollMs: 5,
+      }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(await outcome).toMatchObject({ retryable: true });
+      expect(onWait).toHaveBeenCalledExactlyOnceWith(0, 0, 'sizing_failed');
+    });
+
     it('revokes an earlier full verdict on a failed sizing repump', async () => {
       vi.useFakeTimers();
       maxConcurrent = 1;

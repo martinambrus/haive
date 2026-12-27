@@ -4565,7 +4565,7 @@ async function handleAdvanceStep(
       // MB figures say WHY it waits: a light runner queued behind a DDEV reads very differently
       // from one that cannot fit at all.
       const parkMessage = admission.sizingFailed
-        ? 'Waiting for the runtime memory budget to be calculated'
+        ? 'Runtime limits could not be read. This step will retry automatically. An admin should check the worker log or the runtime settings.'
         : admission.listingFailed
           ? 'Waiting for Docker to list running containers so runtime capacity can be checked'
           : admission.unreadable
