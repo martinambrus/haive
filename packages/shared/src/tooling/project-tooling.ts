@@ -41,7 +41,17 @@ export const logicalCwdSchema = z
         p.split('/').every((s) => s !== '' && s !== '.' && s !== '..') &&
         p.split('/').length <= TOOLING_LIMITS.cwdDepth),
   );
-const familySchema = z.enum(['claude', 'gemini']);
+// Readers must preserve grants before a new family can issue previews or change decisions.
+export const decisionFamilySchema = z.enum(['claude', 'gemini']);
+export type DecisionFamily = z.infer<typeof decisionFamilySchema>;
+const familySchema = z.enum([...decisionFamilySchema.options, 'grok']);
+export type ToolingFamily = z.infer<typeof familySchema>;
+export const GROK_LOADER_CONTRACT = 'grok-hooks-v1';
+export const TOOLING_CONTRACTS = {
+  claude: CLAUDE_LOADER_CONTRACT,
+  gemini: GEMINI_LOADER_CONTRACT,
+  grok: GROK_LOADER_CONTRACT,
+} as const satisfies Record<ToolingFamily, string>;
 const fingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const grantSchema = z
   .object({
@@ -62,10 +72,10 @@ export const projectToolingConsentSchema = z
       r.grants.length,
   );
 export type ProjectToolingConsent = z.infer<typeof projectToolingConsentSchema>;
-export type ToolingBinding = {
+export type ToolingBinding<F extends ToolingFamily = ToolingFamily> = {
   ownerId: string;
   repositoryId: string;
-  family: 'claude' | 'gemini';
+  family: F;
   cwdRel: string;
   loaderContract: string;
 };
@@ -78,7 +88,8 @@ export class ToolingCaptureError extends Error {
 function fail(reason: ToolingCaptureError['reason']): never {
   throw new ToolingCaptureError(reason);
 }
-export function toolingInputPaths(family: ToolingBinding['family'], cwdRel: string): string[] {
+export function toolingInputPaths(family: DecisionFamily, cwdRel: string): string[] {
+  decisionFamilySchema.parse(family);
   logicalCwdSchema.parse(cwdRel);
   const settings = posix.join(cwdRel, `.${family}/settings.json`);
   if (family === 'claude') return [settings];
@@ -94,7 +105,7 @@ export function toolingInputPaths(family: ToolingBinding['family'], cwdRel: stri
 export async function captureProjectTooling(
   anchor: string,
   treeRel: string,
-  binding: ToolingBinding,
+  binding: ToolingBinding<DecisionFamily>,
   options: { limits?: Partial<ToolingLimits>; afterRead?: (path: string) => Promise<void> } = {},
 ): Promise<ToolingInput[]> {
   const limits = { ...TOOLING_LIMITS, ...options.limits };
@@ -176,7 +187,7 @@ const previewSchema = z
   .object({
     ownerId: z.uuid(),
     repositoryId: z.uuid(),
-    family: familySchema,
+    family: decisionFamilySchema,
     cwdRel: logicalCwdSchema,
     treeRel: z.string().refine((p) => p === '' || logicalCwdSchema.safeParse(p).success),
     loaderContract: z.string().min(1).max(128),
@@ -616,7 +627,7 @@ export const toolingDecisionSchema = z.discriminatedUnion('action', [
   z
     .object({
       action: z.literal('revoke'),
-      family: familySchema,
+      family: decisionFamilySchema,
       cwdRel: logicalCwdSchema,
       loaderContract: z.string().min(1).max(128),
       expectedGeneration: z.uuid().nullable(),
@@ -665,7 +676,7 @@ export async function commitToolingDecision(
     action: 'approve' | 'revoke';
     ownerId: string;
     repositoryId: string;
-    family: 'claude' | 'gemini';
+    family: DecisionFamily;
     cwdRel: string;
     loaderContract: string;
     expectedGeneration: string | null;
@@ -676,6 +687,7 @@ export async function commitToolingDecision(
   },
   options: { maxGrants?: number } = {},
 ) {
+  decisionFamilySchema.parse(decision.family);
   let event: AuditEvent | undefined;
   const result = await db.transaction(async (tx) => {
     const [repo] = await boundedLockWait(
@@ -756,11 +768,7 @@ export function toolingCode(text: string): string {
   return `${fence}\n${text}\n${fence}`;
 }
 /** Each string is scanned alone: an unfinished key in one hook cannot hide its neighbors. */
-function hookPreview(
-  inputs: ToolingInput[],
-  reveal: boolean,
-  family: ToolingBinding['family'] = 'claude',
-) {
+function hookPreview(inputs: ToolingInput[], reveal: boolean, family: DecisionFamily = 'claude') {
   const hooks =
     (family === 'gemini' ? projectGeminiSettings(inputs) : parseClaudeSettings(inputs)).hooks ?? {};
   let withheld = false;
@@ -806,7 +814,7 @@ function hookPreview(
 export function toolingHookText(
   inputs: ToolingInput[],
   reveal = false,
-  family: ToolingBinding['family'] = 'claude',
+  family: DecisionFamily = 'claude',
 ): string {
   return toolingCode(hookPreview(inputs, reveal, family).text);
 }
@@ -839,7 +847,7 @@ function permissionPreview(inputs: ToolingInput[], reveal: boolean) {
 export function toolingRestorableText(
   inputs: ToolingInput[],
   reveal = false,
-  family: ToolingBinding['family'] = 'claude',
+  family: DecisionFamily = 'claude',
 ): string {
   if (family === 'gemini') return '### Hooks\n\n' + toolingHookText(inputs, reveal, family);
   return (
@@ -851,7 +859,7 @@ export function toolingRestorableText(
 }
 export function toolingPreviewWithheld(
   inputs: ToolingInput[],
-  family: ToolingBinding['family'] = 'claude',
+  family: DecisionFamily = 'claude',
 ): boolean {
   return (
     hookPreview(inputs, false, family).withheld ||
@@ -863,7 +871,7 @@ export function toolingRevealReceipt(previewToken: string, key: string): string 
   return sign('repo-tooling-reveal:v1', previewToken, key);
 }
 export function toolingPreviewForm(
-  binding: ToolingBinding,
+  binding: ToolingBinding<DecisionFamily>,
   inputs: ToolingInput[],
   fingerprint: string | null,
   capturedAt: string,

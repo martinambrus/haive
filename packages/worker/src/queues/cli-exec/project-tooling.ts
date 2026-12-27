@@ -9,8 +9,10 @@ import {
   projectClaudeSettings,
   projectGeminiSettings,
   hasRestorableGeminiTooling,
-  CLAUDE_LOADER_CONTRACT,
-  GEMINI_LOADER_CONTRACT,
+  TOOLING_CONTRACTS,
+  type ToolingFamily,
+  type DecisionFamily,
+  decisionFamilySchema,
   ToolingCaptureError,
   type ClaudeProjection,
 } from '@haive/shared/project-tooling';
@@ -22,7 +24,7 @@ export type ToolingPolicyPayload = {
   state: 'applied' | 'missing' | 'changed' | 'unavailable' | 'unsupported';
   reason:
     'matched' | 'no_grant' | 'fingerprint' | 'owner' | 'capture' | 'key' | 'snapshot' | 'internal';
-  family: 'claude' | 'gemini';
+  family: ToolingFamily;
   cwdRel: string;
   contract: string;
   fingerprint: string | null;
@@ -34,7 +36,7 @@ export async function replayProjectTooling(
   database: () => Database,
   taskId: string | null,
   probe: Probe,
-  family: 'claude' | 'gemini',
+  family: DecisionFamily,
   managed: ClaudeProjection = {},
   options: {
     finalEnv?: Record<string, string>;
@@ -43,13 +45,13 @@ export async function replayProjectTooling(
     imageEnv?: () => Promise<Record<string, string>>;
   } = {},
 ): Promise<ClaudeProjection> {
-  if (!probe.task?.repositoryId) return managed;
+  if (!probe.task?.repositoryId || !decisionFamilySchema.safeParse(family).success) return managed;
   const payload: ToolingPolicyPayload = {
     state: 'missing',
     reason: 'no_grant',
     family,
     cwdRel: probe.cwdRel,
-    contract: family === 'claude' ? CLAUDE_LOADER_CONTRACT : GEMINI_LOADER_CONTRACT,
+    contract: TOOLING_CONTRACTS[family],
     fingerprint: null,
     invocationId: options.invocationId ?? null,
     source: { treeRel: probe.root.rel },
