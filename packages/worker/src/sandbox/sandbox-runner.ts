@@ -262,7 +262,7 @@ export function expandPrivateCopies(
       `${copy} 2>/dev/null || ` +
       `{ find ${shellQuote(`${m.target}/.`)} ! -name . -prune -exec rm -rf {} + && ${copy}; } || ` +
       `{ echo ${shellQuote(`haive: could not copy private home ${m.target}`)} >&2; exit 97; }; `;
-    if (m.emptyGeminiMcp || m.geminiMcpNames)
+    if (m.emptyGeminiMcp || m.geminiMcpNames?.length)
       seed += geminiMcpPrelude(m.target, m.emptyGeminiMcp ? undefined : m.geminiMcpNames);
     if (m.codexSharedCredentials) {
       seed +=

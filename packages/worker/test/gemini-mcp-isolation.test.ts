@@ -181,9 +181,11 @@ it('refuses a failed preparation before spawn', async () => {
 });
 
 it('keeps user servers eligible for a none profile', async () => {
-  const { sent, system } = await launch(await resolve('none'));
+  const { sent, system, seed } = await launch(await resolve('none'));
   expect(system.mcpServers).toEqual({});
   expect(sent.args).toEqual(spec.args);
+  // With no run servers there is nothing to remove from the private copy, so its settings are left as they are.
+  expect(seed).not.toContain('private Gemini MCP settings');
 });
 
 it('uses a nonempty sentinel for a step summary', async () => {
