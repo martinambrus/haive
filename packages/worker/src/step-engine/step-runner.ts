@@ -146,7 +146,7 @@ import {
   promptStepNamedText,
   promptStepTools,
 } from './steps/custom/prompt-step.js';
-import { appBootWaitReason } from '../sandbox/runtime-wait.js';
+import { RuntimeAdmissionDeferredError } from '../sandbox/runtime-wait.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import { closeRunnerExtraTabs, restoreRunnerBrowserWindow } from '../sandbox/ddev-runner.js';
 import { closeAppRunnerExtraTabs, restoreAppRunnerBrowserWindow } from '../sandbox/app-runner.js';
@@ -2505,6 +2505,31 @@ function reopenFormNotice(err: ReopenStepFormError): string | undefined {
   return err.notice ? err.message.slice(0, REOPEN_FORM_NOTICE_MAX_LENGTH) : undefined;
 }
 
+// A runtime refusal can interrupt the refresh after the old preview was consumed.
+// Only the warning survives. The refreshed preview needs fresh choices.
+const APP_SESSION_REOPEN_EVENT = 'step.app_session_reopen';
+
+async function heldAppSessionNotice(db: Database, row: TaskStepRow): Promise<string | undefined> {
+  if (
+    row.stepId !== '99-run-app-ready' ||
+    !row.pauseFormOnRetry ||
+    row.formValues != null ||
+    row.formSchema != null
+  )
+    return undefined;
+  const event = await db.query.taskEvents.findFirst({
+    where: and(
+      eq(schema.taskEvents.taskId, row.taskId),
+      eq(schema.taskEvents.taskStepId, row.id),
+      eq(schema.taskEvents.eventType, APP_SESSION_REOPEN_EVENT),
+    ),
+    orderBy: desc(schema.taskEvents.createdAt),
+    columns: { payload: true },
+  });
+  const held = event?.payload as { notice: string; rerunGeneration: number } | undefined;
+  return held && held.rerunGeneration === row.rerunGeneration ? held.notice : undefined;
+}
+
 const PRE_FORM_CONTINUATION_EVENT = 'step.pre_form_continuation';
 const PRE_FORM_WORKSPACE_RESUME_EVENT = 'step.pre_form_workspace_resume_deferred';
 const PRE_FORM_WORKSPACE_RESUME_DELAY_MS = 1_000;
@@ -2900,6 +2925,7 @@ export async function holdReopenedForm(
   at: Date,
   nextGeneration?: number,
   ctx?: StepContext,
+  appSessionNotice?: string,
 ): Promise<void> {
   const pin =
     nextGeneration == null
@@ -2925,7 +2951,7 @@ export async function holdReopenedForm(
       if (!ctx || ctx.taskStepId !== taskStepId) throw new StepSupersededError(taskStepId);
       await reconcileReopenedGuardGeneration(tx, ctx, nextGeneration!);
     }
-    await updateOwnedStep(
+    const held = await updateOwnedStep(
       tx,
       taskStepId,
       {
@@ -2937,6 +2963,14 @@ export async function holdReopenedForm(
       },
       nextGeneration == null ? undefined : nextGeneration - 1,
     );
+    if (appSessionNotice) {
+      await tx.insert(schema.taskEvents).values({
+        taskId: held.taskId,
+        taskStepId: held.id,
+        eventType: APP_SESSION_REOPEN_EVENT,
+        payload: { notice: appSessionNotice, rerunGeneration: held.rerunGeneration },
+      });
+    }
   });
 }
 
@@ -4159,7 +4193,8 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
 
     let heldAtStart = await heldPreFormContinuation(db, stepDef, current);
     let reenteredPreForm = false;
-    let reopenNotice = heldAtStart?.notice;
+    const heldSessionNotice = await heldAppSessionNotice(db, current);
+    let reopenNotice = heldAtStart?.notice ?? heldSessionNotice;
     const runPipeline = async (): Promise<AdvanceStepResult> => {
       // The checkpoint atomically cleared the old schema. An unanswered schema
       // saved while its generation-bound hold remains is this pass's completed
@@ -4400,12 +4435,13 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       if (insightApprovalRequired && !insightHumanSubmission && current.formValues) {
         current = await updateRow(db, current.id, { formValues: null });
       }
-      const rawPreAnswer = insightApprovalRequired
-        ? undefined
-        : withoutHumanOnlyFields(
-            (taskFlags?.preAnswers ?? {})[meta.id],
-            stepDef.humanOnlyFormFields,
-          );
+      const rawPreAnswer =
+        insightApprovalRequired || heldSessionNotice
+          ? undefined
+          : withoutHumanOnlyFields(
+              (taskFlags?.preAnswers ?? {})[meta.id],
+              stepDef.humanOnlyFormFields,
+            );
       const normalizedPreAnswer = rawPreAnswer && normalizeStepFormValues(meta.id, rawPreAnswer);
       if (normalizedPreAnswer && !normalizedPreAnswer.success)
         throw new Error(normalizedPreAnswer.issues.join('; '));
@@ -4853,17 +4889,6 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           }
           break;
         } catch (applyErr) {
-          // A cold boot can lose admission after the task gate. Re-enter that gate
-          // with the accepted answer, without completing 01a or rerolling its recipe.
-          const waitReason = meta.id === '01a-app-boot' && appBootWaitReason(applyErr);
-          if (waitReason) {
-            throwIfCancelled();
-            ctx.logger.warn({ err: applyErr }, 'app boot deferred');
-            const retry = await updateRow(db, current.id, {
-              statusMessage: `${waitReason} App boot will retry automatically.`,
-            });
-            return { status: 'deferred', row: retry, delayMs: 15_000 };
-          }
           if (applyErr instanceof ReopenStepFormError && applyErr.rerunPreForm) {
             validatePreFormReopen(stepDef, applyErr);
             if (!reenteredPreForm) {
@@ -4897,6 +4922,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
             const nextGeneration = applyErr.newAttempt
               ? (current.rerunGeneration ?? 0) + 1
               : undefined;
+            const notice = reopenFormNotice(applyErr);
             await holdReopenedForm(
               db,
               current.id,
@@ -4904,6 +4930,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
               new Date(),
               nextGeneration,
               ctx,
+              meta.id === '99-run-app-ready' ? notice : undefined,
             );
             if (nextGeneration != null) {
               current = { ...current, rerunGeneration: nextGeneration };
@@ -4954,7 +4981,6 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
                 });
               }
             }
-            const notice = reopenFormNotice(applyErr);
             if (notice !== undefined) {
               refreshedSchema.fields.unshift({
                 type: 'note',
@@ -5407,7 +5433,19 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
 
       return { status: 'done', row: done, output };
     };
-    return await runPipeline();
+    try {
+      return await runPipeline();
+    } catch (err) {
+      // A cold boot can lose admission after the task gate, during detect or apply.
+      // Keep any accepted answer and let the delayed advance re-enter admission.
+      if (!(err instanceof RuntimeAdmissionDeferredError)) throw err;
+      throwIfCancelled();
+      ctx.logger.warn({ err: err.cause }, 'runtime admission deferred');
+      const retry = await updateRow(db, current.id, {
+        statusMessage: `${err.message} ${meta.title} will retry automatically.`,
+      });
+      return { status: 'deferred', row: retry, delayMs: 15_000 };
+    }
   } catch (err) {
     if (cancellation.superseded || err instanceof StepSupersededError) return supersededPass(row);
     // Missing pinned code is a dead task; the queue owns that durable state and its recovery.

@@ -3,7 +3,12 @@ import { ConfigUnavailableError } from '@haive/shared';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import { RuntimeListingError } from '../src/sandbox/runtime-admission.js';
 import { RuntimeSizingError } from '../src/sandbox/runtime-caps.js';
+import { deferRuntimeRefusal } from '../src/sandbox/runtime-wait.js';
 import { RedisUnavailableError } from '../src/redis.js';
+import * as taskMeta from '../src/step-engine/steps/workflow/_task-meta.js';
+import * as gitWorkspace from '../src/repo/git-workspace.js';
+import { runAppReadyStep } from '../src/step-engine/steps/run-app/99-run-app-ready.js';
+import { phase5VerifyStep } from '../src/step-engine/steps/workflow/08-phase-5-verify.js';
 import type { Database } from '@haive/database';
 import type { StepDefinition } from '../src/step-engine/step-definition.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
@@ -67,12 +72,14 @@ function makeMockDb(state: MockState): Database {
           where: () => {
             const chain = Promise.resolve(rows) as Promise<unknown[]> & Record<string, unknown>;
             chain.limit = async () => rows;
+            chain.for = async () => rows;
             chain.orderBy = () => ({ limit: async () => rows });
             return chain;
           },
         };
       },
     }),
+    insert: () => ({ values: async () => {} }),
     update: (table: unknown) => ({
       set: (v: Record<string, unknown>) => ({
         where: () => ({
@@ -99,6 +106,7 @@ function makeMockDb(state: MockState): Database {
         }),
       },
       cliInvocations: { findFirst: async () => undefined },
+      taskEvents: { findMany: async () => [] },
     },
   } as unknown as Database;
   return db;
@@ -215,7 +223,10 @@ describe('advanceStep park fold on resume', () => {
       };
       const params = runParams(state);
       params.stepDef.metadata.id = stepId;
-      const apply = vi.fn().mockRejectedValueOnce(error).mockResolvedValueOnce({ booted: true });
+      const apply = vi
+        .fn()
+        .mockImplementationOnce(() => deferRuntimeRefusal(error))
+        .mockResolvedValueOnce({ booted: true });
       params.stepDef.apply = apply;
       await expect(advanceStep(params)).resolves.toMatchObject({
         status: 'deferred',
@@ -231,6 +242,99 @@ describe('advanceStep park fold on resume', () => {
         expect.anything(),
         expect.objectContaining({ formValues }),
       );
+    },
+  );
+
+  it('defers 99 before saving a session form on a checkout refusal', async () => {
+    vi.useFakeTimers();
+    const workspace = vi
+      .spyOn(taskMeta, 'resolveDdevWorkspace')
+      .mockRejectedValueOnce(new CheckoutUnavailableError())
+      .mockResolvedValue(null);
+    const git = vi.spyOn(gitWorkspace, 'gitWorkspaceStatus').mockResolvedValue('absent');
+    try {
+      const state: MockState = {
+        taskStepRow: {
+          ...stepRow('running', false),
+          stepId: runAppReadyStep.metadata.id,
+          detectOutput: null,
+        },
+        updates: [],
+      };
+      const params = { ...runParams(state), stepDef: runAppReadyStep as StepDefinition };
+      await expect(advanceStep(params)).resolves.toMatchObject({
+        status: 'deferred',
+        delayMs: 15_000,
+      });
+      expect(state.taskStepRow).toMatchObject({
+        detectOutput: null,
+        formSchema: null,
+        output: null,
+      });
+      expect(git).not.toHaveBeenCalled();
+      await expect(advanceStep(params)).resolves.toMatchObject({ status: 'waiting_form' });
+      expect(workspace).toHaveBeenCalledTimes(2);
+    } finally {
+      git.mockRestore();
+      workspace.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['app smoke', false, false],
+    ['initial DDEV ensure', true, false],
+    ['DDEV smoke', true, true],
+  ] as const)(
+    'defers 08 with its accepted checks on refusal during %s',
+    async (_phase, ddevMode, secondEnsure) => {
+      vi.useFakeTimers();
+      const workspace = vi.spyOn(taskMeta, 'resolveDdevWorkspace').mockResolvedValue(null);
+      if (secondEnsure) workspace.mockResolvedValueOnce(null);
+      workspace.mockRejectedValueOnce(new CheckoutUnavailableError());
+      try {
+        const formValues = { runTest: false, runLint: false, runTypecheck: false };
+        const detectOutput = {
+          workspacePath: '/repos/u/r',
+          ddevMode,
+          test: null,
+          lint: null,
+          typecheck: null,
+        };
+        const state: MockState = {
+          taskStepRow: {
+            ...stepRow('running', false),
+            stepId: phase5VerifyStep.metadata.id,
+            formValues,
+            detectOutput,
+          },
+          updates: [],
+        };
+        const apply = vi.fn(phase5VerifyStep.apply);
+        const params = {
+          ...runParams(state),
+          stepDef: { ...phase5VerifyStep, apply } as StepDefinition,
+        };
+        await expect(advanceStep(params)).resolves.toMatchObject({
+          status: 'deferred',
+          delayMs: 15_000,
+        });
+        expect(state.taskStepRow).toMatchObject({
+          formValues,
+          detectOutput,
+          output: null,
+          endedAt: null,
+        });
+        await expect(advanceStep(params)).resolves.toMatchObject({ status: 'done' });
+        expect(apply).toHaveBeenCalledTimes(2);
+        expect(apply).toHaveBeenLastCalledWith(
+          expect.anything(),
+          expect.objectContaining({ formValues }),
+        );
+      } finally {
+        workspace.mockRestore();
+        vi.useRealTimers();
+      }
     },
   );
 

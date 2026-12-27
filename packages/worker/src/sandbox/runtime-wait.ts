@@ -18,7 +18,7 @@ export function runtimeWaitProgress(
     );
 }
 
-/** Only these refusals can defer 01a before the install and launch. */
+/** Only these refusals can defer a step during runtime acquisition. */
 export function appBootWaitReason(err: unknown): string | undefined {
   if (err instanceof CheckoutUnavailableError) return 'The repository checkout is unavailable.';
   if (err instanceof ConfigUnavailableError) return 'The configuration store is unavailable.';
@@ -30,4 +30,13 @@ export function appBootWaitReason(err: unknown): string | undefined {
     return 'Worker Redis is unavailable.';
   }
   return undefined;
+}
+
+/** Only an acquiring caller opts in. The same cause after launch must never replay a step. */
+export class RuntimeAdmissionDeferredError extends Error {}
+
+export function deferRuntimeRefusal(err: unknown): never {
+  const reason = appBootWaitReason(err);
+  if (reason) throw new RuntimeAdmissionDeferredError(reason, { cause: err });
+  throw err;
 }

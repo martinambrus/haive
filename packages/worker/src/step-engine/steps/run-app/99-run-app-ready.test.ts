@@ -49,6 +49,7 @@ vi.mock('../../../repo/git-preview.js', async (original) => ({
   gitPreview: async () => ({ head: 'head', tree: 'tree', paths: [] }),
 }));
 
+import { ConfigUnavailableError } from '@haive/shared';
 import { TaskCancelledError } from '../../step-definition.js';
 import { runAppReadyStep } from './99-run-app-ready.js';
 
@@ -73,10 +74,23 @@ describe('run-app ready gate runtime bring-up', () => {
   beforeEach(() => {
     m.loadPreviousStepOutput.mockReset().mockResolvedValue(null);
     m.ensureAppServing.mockReset();
+    m.desktop.mockReset().mockResolvedValue(undefined);
+    m.navigate.mockReset();
     m.gitWorkspaceStatus.mockReset().mockResolvedValue('absent');
     m.gitRun.mockReset();
     m.detectOrigin.mockReset().mockResolvedValue(false);
     warn.mockClear();
+  });
+
+  it('defers 99 only during acquisition, never on a navigation error', async () => {
+    m.ensureAppServing.mockResolvedValueOnce({
+      mode: 'app-runner',
+      url: 'http://app.local',
+      handle: {},
+    });
+    m.navigate.mockRejectedValueOnce(new ConfigUnavailableError('get'));
+    await expect(detect()).resolves.toMatchObject({ mode: 'app-runner', runtimeFailed: false });
+    expect(m.navigate).toHaveBeenCalledOnce();
   });
 
   it('lets a cancel from the app ensure out as that same cancel, whatever its message', async () => {
@@ -215,7 +229,7 @@ describe('run-app ready gate runtime bring-up', () => {
 describe('run-app ready gate app address', () => {
   beforeEach(() => {
     m.resolveTaskDirectAccess.mockReset().mockResolvedValue(true);
-    m.desktop.mockClear();
+    m.desktop.mockReset().mockResolvedValue(undefined);
     m.navigate.mockClear();
     m.loadPreviousStepOutput
       .mockReset()

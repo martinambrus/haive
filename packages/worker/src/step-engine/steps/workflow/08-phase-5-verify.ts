@@ -38,6 +38,11 @@ import {
   type SlotCommand,
   type SlotRun,
 } from './_node-deps.js';
+import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
+import {
+  deferRuntimeRefusal,
+  RuntimeAdmissionDeferredError,
+} from '../../../sandbox/runtime-wait.js';
 import { AppRelaunchError } from '../../../sandbox/app-relaunch-error.js';
 import { appRunnerExec } from '../../../sandbox/app-runner.js';
 import {
@@ -724,10 +729,14 @@ function notProbed(url: string | null, reason: string): RuntimeSmoke {
   return { ran: false, passed: false, httpStatus: null, url, errorExcerpt: reason };
 }
 
+function rethrowRuntimeInterruption(err: unknown): void {
+  if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
+  if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError) throw err;
+}
+
 /** What a failed DDEV boot leaves this step as: its own error, which `fixLoopOnError` classifies by
- *  message. A Stop is no boot failure and stays the cancel the step runner knows by its class. */
+ *  message. Callers propagate cancellation and admission refusals before wrapping. */
 function ddevBootError(err: unknown): Error {
-  if (err instanceof TaskCancelledError) return err;
   const lead = 'DDEV environment could not start for runtime verification: ';
   if (err instanceof AdvisedStepError) {
     return new AdvisedStepError(`${lead}${err.message}`, `${lead}${err.diagnosis}`, err.advice);
@@ -747,9 +756,9 @@ export async function runRuntimeSmoke(
 ): Promise<RuntimeSmoke> {
   let rt: ServingRuntime;
   try {
-    rt = await ensureAppServing(ctx);
+    rt = await ensureAppServing(ctx, deferRuntimeRefusal);
   } catch (err) {
-    if (err instanceof TaskCancelledError) throw err;
+    rethrowRuntimeInterruption(err);
     if (err instanceof AppDidNotAnswerError || err instanceof AppRelaunchError) {
       ctx.logger.warn({ err }, 'runtime smoke failed during app relaunch');
       return {
@@ -924,26 +933,34 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
     const phpLintCmd = ddevSlot(args.detected.phpLint ?? null, ddevMode);
     const typeCmd = ddevSlot(args.detected.typecheck, ddevMode);
 
-    // A runner gone since 01c reads as a failing check and spends a fix round on "No such
-    // container", so DDEV mode ensures it first, with the boot-failure routing the smoke has.
+    const checks = [
+      [values.runTest, testCmd],
+      [values.runLint, lintCmd],
+      [values.runLint, phpLintCmd],
+      [values.runTypecheck, typeCmd],
+    ] as const;
+    // Admission also identifies app runners. Acquire before recording any checks so
+    // a refusal here cannot replay them. The smoke re-ensures after potentially long
+    // checks and owns non-DDEV boot failures. DDEV checks need a working runner now.
+    const hasChecks = checks.some(([selected, cmd]) => selected && cmd);
     let runtime: ServingRuntime | undefined;
-    if (ddevMode) {
+    if (ddevMode || (ctx.runtimeAdmitted !== false && hasChecks)) {
       try {
-        runtime = await ensureAppServing(ctx);
+        runtime = await ensureAppServing(ctx, deferRuntimeRefusal);
       } catch (err) {
-        throw ddevBootError(err);
+        rethrowRuntimeInterruption(err);
+        if (ddevMode) throw ddevBootError(err);
+        // The class only: exec, relaunch and no-answer errors carry commands or app output
+        // in their messages. The smoke records the failure itself.
+        ctx.logger.warn(
+          { errorClass: err instanceof Error ? err.constructor.name : typeof err },
+          'App runner failed to start before verification. The runtime smoke will retry.',
+        );
       }
     }
-    const ddevHandle = runtime?.mode === 'ddev' ? runtime.handle : null;
+    const ddevHandle = ddevMode && runtime?.mode === 'ddev' ? runtime.handle : null;
 
-    const needsNode = (
-      [
-        [values.runTest, testCmd],
-        [values.runLint, lintCmd],
-        [values.runLint, phpLintCmd],
-        [values.runTypecheck, typeCmd],
-      ] as const
-    ).find(([selected, cmd]) => selected && cmd && slotNeedsNode(cmd))?.[1];
+    const needsNode = checks.find(([selected, cmd]) => selected && cmd && slotNeedsNode(cmd))?.[1];
     const depsFailure = needsNode
       ? await installNodeDeps(ctx, workspacePath, needsNode.kind, ddevHandle)
       : null;

@@ -212,9 +212,13 @@ export function admissionKindFromRuntimeMode(mode: RuntimeMode): 'ddev' | 'app' 
  *  does not restart the process). A silent relaunch is a boot failure, so callers
  *  cannot fall back to a recorded URL. An HTTP error still answers and must reach
  *  the runtime smoke for its own verdict. host: best-effort URL only (no relaunch). */
-export async function ensureAppServing(ctx: AppRuntimeCtx): Promise<ServingRuntime> {
+export async function ensureAppServing(
+  ctx: AppRuntimeCtx,
+  // Classification and runner acquisition only, never URL lookup, probing or relaunch.
+  onAcquisitionError?: (err: unknown) => never,
+): Promise<ServingRuntime> {
   try {
-    const runtime = await ensureAppServingInner(ctx);
+    const runtime = await ensureAppServingInner(ctx, onAcquisitionError);
     // Every branch still awaits after its own checks (the DDEV URL lookup takes up to 30 s), so the
     // runtime reaches the caller only while the task is not stopped.
     ctx.throwIfCancelled?.();
@@ -228,13 +232,16 @@ export async function ensureAppServing(ctx: AppRuntimeCtx): Promise<ServingRunti
   }
 }
 
-async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime> {
+async function ensureAppServingInner(
+  ctx: AppRuntimeCtx,
+  onAcquisitionError?: (err: unknown) => never,
+): Promise<ServingRuntime> {
   // Bail before doing any bring-up work if the task was already stopped.
   ctx.throwIfCancelled?.();
-  const spec = await classifyRuntime(ctx);
+  const spec = await classifyRuntime(ctx).catch(onAcquisitionError);
 
   if (spec.mode === 'ddev' && spec.repoSubpath) {
-    const handle = await ensureDdevWithProgress(ctx, spec.repoSubpath);
+    const handle = await ensureDdevWithProgress(ctx, spec.repoSubpath).catch(onAcquisitionError);
     // A bring-up that blocked in the admission gate may return long after the user hit
     // Stop; check BEFORE the caller writes waiting_cli so it can't resurrect a Stopped
     // step (the throw unwinds through the step runner's cancel handling instead).
@@ -251,7 +258,7 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
       spec.envImageTag,
       spec.port ?? undefined,
       { signal: ctx.signal, onProgress: (line) => void ctx.emitProgress?.(line) },
-    );
+    ).catch(onAcquisitionError);
     await ensureAppRunnerServing(ctx, handle, spec);
     const url = spec.knownUrl ?? (spec.port ? `http://localhost:${spec.port}` : 'http://localhost');
     return { mode: 'app-runner', url, handle, port: spec.port };
