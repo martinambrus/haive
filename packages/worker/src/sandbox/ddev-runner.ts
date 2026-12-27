@@ -2774,6 +2774,17 @@ export async function ddevSafeRename(
     await oweDatabaseRestore(getDb(), opts.taskId, snapshotName, renameTables, cursor);
   const stop = await ddevExec(handle, `stop --unlist ${oldName}`, { timeoutMs: 120_000 });
   if (stop.exitCode !== 0) {
+    // Keep the receipt across unlisting in case the worker dies after DDEV drops the name.
+    // If we refuse before starting the new project, clear only this attempt's receipt.
+    const registered = await ddevRegisteredProjectName(handle).catch(() => undefined);
+    if (registered === oldName || registered === undefined) {
+      if (hadSnapshot) await settleDatabaseRestore(getDb(), opts.taskId, cursor);
+      const reason =
+        registered === oldName
+          ? 'the old project is still registered'
+          : 'could not verify removal from the DDEV registry';
+      return refuse(`ddev stop --unlist ${oldName} failed: ${reason}. Retry the step.`, stop);
+    }
     log.warn(
       { taskId: opts.taskId, oldName, exitCode: stop.exitCode },
       'ddev stop --unlist non-zero (continuing to start under the new name)',

@@ -1709,6 +1709,35 @@ it('logs only identifiers and exit code when Traefik cleanup fails', async () =>
   expect(h.owed).toBeUndefined();
 });
 
+it.each(['registered', 'unreadable'])(
+  'keeps the backup and allows Retry after a failed unlist with the registry %s',
+  async (state) => {
+    counting('2');
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      const command = args.at(-1) ?? '';
+      if (command.includes('ddev stop --unlist'))
+        throw Object.assign(new Error('failed'), { code: 7 });
+      if (command.includes('project_list.yaml')) {
+        if (state === 'unreadable') throw Object.assign(new Error('failed'), { code: 1 });
+        return { stdout: 'before:\n    approot: /repos/user/repo\n', stderr: '' };
+      }
+      return docker(bin, args);
+    });
+    const result = await renameProject();
+    expect(result.exitCode).toBe(7);
+    expect(result.output).toMatch(/stop --unlist before.*Retry/);
+    expect(result.output).toContain(
+      state === 'registered' ? 'still registered' : 'could not verify',
+    );
+    expect(ran('ddev snapshot --name=' + renameDump)).toBe(true);
+    expect(runnerCommands().filter((cmd) => cmd.includes('ddev start'))).toHaveLength(1);
+    expect(ran('ddev snapshot restore')).toBe(false);
+    expect(ran('snapshot --cleanup')).toBe(false);
+    expect(h.owed).toBeUndefined();
+  },
+);
+
 it('identifies the old project without command output when unlisting fails', async () => {
   counting('2');
   const docker = h.exec.getMockImplementation()!;
@@ -1718,6 +1747,8 @@ it('identifies the old project without command output when unlisting fails', asy
     return docker(bin, args);
   });
   await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+  expect(ran('project_list.yaml')).toBe(true);
+  expect(ran('ddev snapshot restore ' + renameDump)).toBe(true);
   expect(warn).toHaveBeenCalledWith(
     { taskId: task, oldName: 'before', exitCode: 7 },
     'ddev stop --unlist non-zero (continuing to start under the new name)',
