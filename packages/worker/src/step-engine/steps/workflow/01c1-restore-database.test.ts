@@ -10,7 +10,7 @@ import { databaseRestoreForm, restoreDatabaseStep } from './01c1-restore-databas
 
 // The pending restore has no park to fold. The fake DB cannot run the timing SQL.
 vi.mock('../../../queues/cli-park-timing.js', () => ({ foldCliParkOnResume: async () => {} }));
-const cleanup = vi.hoisted(() => ({ remove: vi.fn() }));
+const cleanup = vi.hoisted(() => ({ remove: vi.fn(), snapshot: vi.fn() }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
   removeNoFollow: cleanup.remove,
@@ -24,7 +24,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../../../sandbox/ddev-runner.js')>()),
   ddevImportDb: async () => ({ exitCode: 0, output: 'imported' }),
   ddevCountTables: async () => 1,
-  ddevSnapshot: async () => ({ exitCode: 0, output: '' }),
+  ddevSnapshot: cleanup.snapshot,
   sniffDumpFormat: async () => ({ pgRestore: false, gzipped: false }),
 }));
 
@@ -240,7 +240,12 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
 });
 
 describe('uploaded dump cleanup after import', () => {
-  it.each([false, true])('consumes the upload when cleanup fails: %s', async (fails) => {
+  const failures = ['none', 'cleanup', 'snapshot'];
+  it.each(failures)('consumes the upload after import (failure: %s)', async (failure) => {
+    cleanup.snapshot.mockResolvedValue({
+      exitCode: failure === 'snapshot' ? 17 : 0,
+      output: 'private snapshot output',
+    });
     const fake = createFakeDb({
       dbUploads: schema.dbUploads,
       taskEvents: schema.taskEvents,
@@ -257,7 +262,7 @@ describe('uploaded dump cleanup after import', () => {
     const rel = `_uploads/${userId}/db-${dumpId}.sql`;
     const err = Object.assign(new Error('the removal failed'), { code: 'EACCES' });
     cleanup.remove.mockReset();
-    if (fails) cleanup.remove.mockRejectedValue(err);
+    if (failure === 'cleanup') cleanup.remove.mockRejectedValue(err);
     else cleanup.remove.mockResolvedValue(true);
     fake.insert(schema.dbUploads, {
       id: dumpId,
@@ -314,7 +319,12 @@ describe('uploaded dump cleanup after import', () => {
     expect(fake.rows(schema.dbUploads)).toHaveLength(1);
     expect(fake.rows(schema.dbUploads)[0]?.status).toBe('consumed');
     expect(fake.rows(schema.taskDatabaseStates)[0]?.importedAt).toBeInstanceOf(Date);
-    if (fails) {
+    if (failure === 'snapshot') {
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        { taskId, exitCode: 17 },
+        'ddev import snapshot non-zero (continuing)',
+      );
+    } else if (failure === 'cleanup') {
       expect(warn).toHaveBeenCalledExactlyOnceWith(
         { err, taskId: ctx.taskId, dbUploadId: dumpId, rel },
         'imported database dump was not removed',

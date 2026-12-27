@@ -435,7 +435,7 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
       );
       if (snap.exitCode !== 0) {
         ctx.logger.warn(
-          { taskId: ctx.taskId, output: snap.output.slice(-500) },
+          { taskId: ctx.taskId, exitCode: snap.exitCode },
           'ddev import snapshot non-zero (continuing)',
         );
       }
