@@ -24,6 +24,7 @@ export interface GrokHookView {
   rel: string;
   target: string;
   files: SandboxExtraFile[];
+  record: (applied: boolean) => Promise<void>;
 }
 
 /** Mount only this process's captured JSON. A directory replacement also hides
@@ -56,8 +57,10 @@ export async function runWithGrokHookView(
       const destination = await lstatNoFollow(view.anchor, view.rel, { strict: true });
       if (destination?.kind !== 'directory') throw new Error('Grok hook directory unavailable');
     } catch (cause) {
+      await view.record(false);
       throw new GrokProjectSettingsError('lookup failure', cause);
     }
+    await view.record(true);
     const mount = { source: wrapperVolumeName(), subpath, target: view.target, readOnly: true };
     return await runInSandbox(spec, {
       ...options,

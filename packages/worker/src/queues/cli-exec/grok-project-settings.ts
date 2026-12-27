@@ -4,7 +4,7 @@ import { configService, CONFIG_KEYS, RTK_SETTINGS_FILES } from '@haive/shared';
 import { isPathContainmentError, lstatNoFollow, readdirNoFollow } from '@haive/shared/fs-safe';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { TOOLING_LIMITS, type ToolingLimits } from '@haive/shared/project-tooling';
-import { replayProjectTooling } from './project-tooling.js';
+import { emitToolingPolicy, replayProjectTooling } from './project-tooling.js';
 import type { GrokHookView } from './grok-hook-view.js';
 import { grokWorktreeMarker, overlapsMount, type InvocationGitBoundary } from './gitfile-mask.js';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
@@ -159,8 +159,7 @@ export async function protectGrokProjectSettings(
     }));
     const baseline = { files, mounts };
     if (
-      policy === 'benchmark-managed' ||
-      !launch?.replay ||
+      launch?.replay === undefined ||
       !taskId ||
       !probe.task?.repositoryId ||
       probe.cwdRel !== '.' ||
@@ -176,22 +175,23 @@ export async function protectGrokProjectSettings(
     const isHookMask = (file: SandboxExtraFile) => file.containerPath.startsWith(target + '/');
     const hookMasks = files.filter(isHookMask);
     // A competing file may be a secret mask. Never drop it to make a directory mount fit.
-    if (
-      !hookMasks.length ||
-      launch.files.some((f) => overlapsMount(f.containerPath, target)) ||
-      launch.mounts.some((m) => m !== repoMount && overlapsMount(m.target, target))
-    )
-      return baseline;
+    if (!hookMasks.length) return baseline;
+    const eligible =
+      policy !== 'benchmark-managed' &&
+      launch.replay &&
+      !launch.files.some((f) => overlapsMount(f.containerPath, target)) &&
+      !launch.mounts.some((m) => m !== repoMount && overlapsMount(m.target, target));
 
     const { boundary } = launch;
-    const marker = await grokWorktreeMarker(repoMount, boundary, launch.files, launch.mounts);
+    const marker = eligible
+      ? await grokWorktreeMarker(repoMount, boundary, launch.files, launch.mounts)
+      : null;
     const rootCheckout =
       boundary.kind === 'repository' &&
       rel === '' &&
       boundary.gitData.mounts.some(
         (m) => m.readOnly && m.target === posix.join(cwd, '.git') && launch.mounts.includes(m),
       );
-    if (!marker && !rootCheckout) return baseline;
 
     const projection = await replayProjectTooling(
       database,
@@ -199,9 +199,9 @@ export async function protectGrokProjectSettings(
       { ...probe, files: hookMasks },
       'grok',
       undefined,
-      { invocationId },
+      { invocationId, snapshot: !eligible || (!marker && !rootCheckout) },
     );
-    if (!projection.length) return baseline;
+    if (!projection) return baseline;
     return {
       mounts: [...mounts, ...(marker?.mounts ?? [])],
       files: [...files.filter((file) => !isHookMask(file)), ...(marker?.files ?? [])],
@@ -210,7 +210,15 @@ export async function protectGrokProjectSettings(
         anchor,
         rel: posix.join(rel, '.grok/hooks'),
         target,
-        files: projection.map(({ path, hooks }) => ({
+        record: (applied) =>
+          emitToolingPolicy(
+            database,
+            taskId,
+            applied
+              ? projection.payload
+              : { ...projection.payload, state: 'unavailable', reason: 'internal' },
+          ),
+        files: projection.files.map(({ path, hooks }) => ({
           containerPath: posix.join(cwd, path),
           content: JSON.stringify({ hooks }) + '\n',
         })),

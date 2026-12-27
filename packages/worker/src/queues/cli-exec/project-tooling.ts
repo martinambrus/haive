@@ -34,6 +34,8 @@ export type ToolingPolicyPayload = {
   source: { treeRel: string };
 };
 
+type GrokReplay = { files: GrokHookFile[]; payload: ToolingPolicyPayload };
+
 type ReplayOptions = {
   finalEnv?: Record<string, string>;
   invocationId?: string | null;
@@ -49,7 +51,7 @@ export function replayProjectTooling(
   family: 'grok',
   managed: undefined,
   options: Pick<ReplayOptions, 'invocationId' | 'snapshot'>,
-): Promise<GrokHookFile[]>;
+): Promise<GrokReplay | undefined>;
 export function replayProjectTooling(
   database: () => Database,
   taskId: string | null,
@@ -65,8 +67,8 @@ export async function replayProjectTooling(
   family: ToolingFamily,
   managed: ClaudeProjection = {},
   options: ReplayOptions = {},
-): Promise<ClaudeProjection | GrokHookFile[]> {
-  let settings: ClaudeProjection | GrokHookFile[] = family === 'grok' ? [] : managed;
+): Promise<ClaudeProjection | GrokReplay | undefined> {
+  let settings: ClaudeProjection | GrokReplay | undefined = family === 'grok' ? undefined : managed;
   if (
     !probe.task?.repositoryId ||
     (family !== 'grok' && !decisionFamilySchema.safeParse(family).success)
@@ -170,7 +172,7 @@ export async function replayProjectTooling(
     if (grant) {
       if (sameFingerprint(grant.fingerprint, payload.fingerprint)) {
         if (grokFiles) {
-          settings = grokFiles;
+          settings = { files: grokFiles, payload };
         } else {
           const imageEnv = inspectedEnv ?? (await options.imageEnv?.()) ?? {};
           const finalEnv = { ...imageEnv, ...(options.finalEnv ?? {}) };
@@ -199,7 +201,9 @@ export async function replayProjectTooling(
         'Repository tooling replay unavailable',
       );
   } finally {
-    if (present && taskId) await emitToolingPolicy(database, taskId, payload);
+    // Grok still has to build the private view and verify its mount destination.
+    if (present && taskId && !(family === 'grok' && settings))
+      await emitToolingPolicy(database, taskId, payload);
   }
   return settings;
 }

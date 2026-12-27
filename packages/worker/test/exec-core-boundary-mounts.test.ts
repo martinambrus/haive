@@ -172,7 +172,7 @@ const db = {
   transaction: async (fn: any) => fn(db),
   select: () => ({ from: () => ({ where: () => ({ for: async () => [] }) }) }),
   query: {
-    taskEvents: { findMany: async () => toolingEvents },
+    taskEvents: { findMany: async () => toolingEvents.slice(-1) },
     tasks: { findFirst: async () => ({ repositoryId: REPO_ID, userId: USER_ID }) },
     repositories: {
       findFirst: async () => ({
@@ -959,6 +959,9 @@ describe('Grok hook consent at process admission', () => {
       return key;
     });
     await expect(run()).rejects.toMatchObject({ code: 'GROK_PROJECT_SETTINGS_FAILED' });
+    expect(toolingEvents).toMatchObject([
+      { payload: { family: 'grok', state: 'unavailable', reason: 'internal' } },
+    ]);
     expect(stubs.runInSandbox).not.toHaveBeenCalled();
     expect(await readdir(wrappers)).toEqual([]);
   });
@@ -978,9 +981,9 @@ describe('Grok hook consent at process admission', () => {
     stubs.secretMasks.mockResolvedValueOnce([{ containerPath: hooks + '/B.json', content: '' }]);
     await run();
     protectedRun();
-    expect(toolingEvents).not.toContainEqual(
-      expect.objectContaining({ payload: expect.objectContaining({ state: 'applied' }) }),
-    );
+    expect(toolingEvents).toMatchObject([
+      { payload: { family: 'grok', state: 'unsupported', reason: 'snapshot' } },
+    ]);
   });
 
   it.each(['missing', 'link', 'other family', 'competing mask'])(
@@ -1033,7 +1036,7 @@ describe('Grok hook consent at process admission', () => {
   );
 
   it.each(['missing', 'link', 'legacy', 'custom'])('withholds replay for %s', async (mode) => {
-    await setup();
+    const grant = await setup();
     if (mode === 'missing' || mode === 'link') await rm(path.join(treeDir, '.git'));
     if (mode === 'link') await symlink('missing', path.join(treeDir, '.git'));
     await run(
@@ -1045,6 +1048,28 @@ describe('Grok hook consent at process admission', () => {
           : {},
     );
     protectedRun();
+    expect(toolingEvents).toMatchObject([
+      {
+        payload: {
+          family: 'grok',
+          state: 'unsupported',
+          reason: 'snapshot',
+          fingerprint: grant.fingerprint,
+        },
+      },
+    ]);
+  });
+
+  it('deduplicates masked launches after an approved run', async () => {
+    await setup();
+    await run();
+    await run('cli', { command: '/opt/custom', env: { EXAMPLE: 'private value' } });
+    await run('cli', { command: '/opt/custom' });
+    expect(toolingEvents).toMatchObject([
+      { payload: { state: 'applied' } },
+      { payload: { state: 'unsupported' } },
+    ]);
+    expect(JSON.stringify(toolingEvents)).not.toMatch(/private command|private value/);
   });
 
   it('awaits private view cleanup even when the sandbox rejects the mount', async () => {

@@ -265,7 +265,7 @@ it('binds a Grok projection to the current repository owner and the captured byt
     replayProjectTooling(() => fake.db as never, taskId, probe, 'grok', undefined, {
       invocationId: null,
     });
-  expect(await read()).toEqual([]);
+  expect(await read()).toBeUndefined();
   const { fingerprint, contract } = fake.rows(schema.taskEvents)[0]!
     .payload as ToolingPolicyPayload;
   const { userId, repositoryId } = probe.task!;
@@ -283,12 +283,13 @@ it('binds a Grok projection to the current repository owner and the captured byt
       projectToolingConsent: { version: 1, generation: randomUUID(), grants: [grant] },
     })
     .where(eq(schema.repositories.id, repositoryId!));
-  expect(await read()).toEqual([{ path: '.grok/hooks/run.json', hooks }]);
+  expect((await read())?.files).toEqual([{ path: '.grok/hooks/run.json', hooks }]);
+  expect(fake.rows(schema.taskEvents)).toHaveLength(1);
   await fake.db
     .update(schema.repositories)
     .set({ userId: randomUUID() })
     .where(eq(schema.repositories.id, repositoryId!));
-  expect(await read()).toEqual([]);
+  expect(await read()).toBeUndefined();
   expect(fake.rows(schema.taskEvents).at(-1)?.payload).toMatchObject({
     state: 'missing',
     reason: 'owner',
