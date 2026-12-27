@@ -431,7 +431,7 @@ export async function replayFailure(
                 spec,
                 { anyStatus: true, fresh: true },
               );
-              if (!launched) return inconclusive('base app did not start');
+              if (!launched.answered) return inconclusive('base app did not start');
               const desktop = await appRunnerExec(handle, 'start-browser-desktop.sh', {
                 timeoutMs: 60000,
               });

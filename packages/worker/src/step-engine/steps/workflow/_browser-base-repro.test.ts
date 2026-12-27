@@ -470,7 +470,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
       .spyOn(replay, 'withBaseRunner')
       .mockImplementation(async (_input, use) => use(base));
     const exportTree = vi.spyOn(replay, 'populateReplay').mockResolvedValue(undefined);
-    const launch = vi.spyOn(runtime, 'launchRecordedApp').mockResolvedValue(true);
+    const launch = vi.spyOn(runtime, 'launchRecordedApp').mockResolvedValue({ answered: true });
     const samples: string[] = [];
     vi.spyOn(app, 'appRunnerExec').mockImplementation(async (handle, command) => {
       if (command === 'start-browser-desktop.sh') return { exitCode: 0, output: '' };

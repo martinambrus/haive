@@ -64,7 +64,7 @@ import {
   SCREENSHOTS_DIR_REL,
   type ReportedScreenshot,
 } from './_screenshots.js';
-import { ensureAppServing, type ServingRuntime } from './_app-runtime.js';
+import { AppDidNotAnswerError, ensureAppServing, type ServingRuntime } from './_app-runtime.js';
 import {
   browserEnvironmentNote,
   classifyBrowserEnvFailure,
@@ -85,6 +85,7 @@ import {
   bootFailureReason,
   scrubBootOutput,
 } from '../../../sandbox/boot-failure.js';
+import { AppRelaunchError } from '../../../sandbox/app-relaunch-error.js';
 import { appAuthPromptLines, loginAppBrowser, type AppLoginOutcome } from './_app-auth.js';
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
@@ -1107,7 +1108,16 @@ export function appHealthFailures(
   // The status is NAMED, so the human at the gate can tell a dead front door from a generic
   // failure and Skip or Retry deliberately. A null probe judges nothing — "could not measure"
   // is not "measured clean".
-  if (probe?.httpStatus != null && probe.httpStatus >= 400) {
+  if (
+    probe?.httpStatus === 0 ||
+    (probe?.httpStatus === null &&
+      probe.consoleErrors?.some((message) => message.startsWith('Navigation failed: net::ERR_')))
+  ) {
+    failures.push({
+      description: 'The browser received no HTTP response from the application.',
+      evidence: `No HTTP response at ${url}`,
+    });
+  } else if (probe?.httpStatus != null && probe.httpStatus >= 400) {
     failures.push({
       description:
         `The application root (${url}) returned HTTP ${probe.httpStatus}. A visitor cannot ` +
@@ -1192,9 +1202,12 @@ async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): 
     };
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
-    // Best-effort, exactly like the screenshot manifest below it: a health probe must never be
-    // able to fail a verification by failing itself. An unreachable app is already caught by
-    // the tester, which cannot test what it cannot load.
+    if (err instanceof AppDidNotAnswerError || err instanceof AppRelaunchError) {
+      ctx.logger.warn({ err }, 'app health check failed during relaunch');
+      failures.push({ description: 'The application was unreachable.', evidence: err.message });
+      return { ok: false, failures };
+    }
+    // A probe that could not run gives us no evidence about the app.
     ctx.logger.warn({ err }, 'app health check failed; leaving the tester verdict alone');
   }
   return { ok: failures.length === 0, failures };
@@ -1280,8 +1293,10 @@ async function applyMcp(
   }
   const fixesSoFar = accumulatedFixes(args.previousIterations);
   const shotsSoFar = accumulatedScreenshots(args.previousIterations);
+  // Only a task with an app runtime can ever replay: claim nothing for the others.
+  const replayable = !!(detected.appRunnerMode || detected.ddevMode);
   if (!verdict) {
-    const claim = await claimReplay(ctx, args.iteration);
+    const claim = replayable ? await claimReplay(ctx, args.iteration) : null;
     if (claim)
       await recordReplay(ctx, claim, { kind: 'inconclusive', reason: 'unparseable tester report' });
     ctx.logger.warn('browser tester output unparseable — treating as failed');
@@ -1365,7 +1380,7 @@ async function applyMcp(
         ]),
       )
       .digest('hex');
-    const claim = await claimReplay(ctx, args.iteration, evidence);
+    const claim = replayable ? await claimReplay(ctx, args.iteration, evidence) : null;
     if (claim) {
       let result: ReplayOutcome = {
         kind: 'inconclusive',

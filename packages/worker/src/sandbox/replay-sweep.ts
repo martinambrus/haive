@@ -69,7 +69,9 @@ export async function sweepReplays(io = docker, now = Date.now()) {
         if (Number(expires) <= now) active.abort();
         continue; // An active attempt always tears down in finally.
       }
-      if (await io.busy(id)) continue;
+      // An expired replay with no owner in this process is abandoned (a worker restart drops the
+      // map), so a command still attached to it no longer protects it.
+      if (Number(expires) > now && (await io.busy(id))) continue;
       // Recheck ownership after the asynchronous Docker inspection.
       if (activeReplays.has(name)) continue;
       await io.remove(id);

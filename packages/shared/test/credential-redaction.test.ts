@@ -2,7 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  COMPOSER_AUTH_LINES,
   CREDENTIAL_WITHHELD,
+  KEY_PROGRESS_LINES,
+  createCredentialLineRedactor,
   redactCredentialText,
   scanTextForCredentials,
 } from '../src/credential-scan.js';
@@ -41,6 +44,63 @@ describe('committed-secret rules at evidence sinks', () => {
       `before\n${CREDENTIAL_WITHHELD}\n${CREDENTIAL_WITHHELD}`,
     );
   });
+  it.each([
+    'web-1  | %s',
+    '[12:34:56] %s',
+    '%s"',
+    '%s\\n\\',
+    '"%s" +',
+    '# comment',
+    'Version: 1',
+    '%s %s',
+    'warning from stderr',
+  ])('withholds private key progress through END despite %s', (format) => {
+    const redact = createCredentialLineRedactor();
+    const label = ['RSA', 'PRIVATE', 'KEY-----'].join(' ');
+    const body = randomBytes(46).toString('base64');
+    for (const line of [
+      '-----BEGIN ' + label,
+      'Proc-Type: 4,ENCRYPTED',
+      'DEK-Info: AES-256-CBC,' + randomBytes(16).toString('hex'),
+      '',
+      body,
+      format.replaceAll('%s', body),
+      body,
+      '-----END ' + label,
+    ]) {
+      expect(redact(line) === CREDENTIAL_WITHHELD).toBe(true);
+    }
+    expect(redact('ready')).toBe('ready');
+  });
+
+  it('resumes progress after the key budget, including a lone BEGIN mention', () => {
+    expect(KEY_PROGRESS_LINES).toBe(200);
+    const begin = 'found -----BEGIN ' + ['RSA', 'PRIVATE', 'KEY-----'].join(' ');
+    const lines = [begin, 'Starting web server', 'Starting web server', 'ready'];
+    const withheld = Array<string>(3).fill(CREDENTIAL_WITHHELD);
+    const limits = { keyProgressLines: 3 };
+    expect(lines.map(createCredentialLineRedactor(limits))).toEqual([...withheld, 'ready']);
+    // Stored evidence still withholds an unfinished block through EOF.
+    expect(redactCredentialText(lines.join('\n'), limits)).toBe(
+      [...withheld, CREDENTIAL_WITHHELD].join('\n'),
+    );
+  });
+
+  it('restarts the progress key budget on a new BEGIN', () => {
+    const label = ['PRIVATE', 'KEY-----'].join(' ');
+    const body = Array.from({ length: 3 }, () => randomBytes(48).toString('base64'));
+    const lines = [
+      'found -----BEGIN ' + label,
+      'Starting web server',
+      'Starting web server',
+      '-----BEGIN ' + label,
+      ...body,
+      '-----END ' + label,
+    ];
+    const shown = lines.map(createCredentialLineRedactor({ keyProgressLines: 4 }));
+    for (const line of body) expect(shown).not.toContain(line);
+  });
+
   it('withholds NUL content entirely even when discovery skips it', () => {
     const text = `before\0\nTOKEN="${randomBytes(24).toString('hex')}"\nafter`;
     expect(scanTextForCredentials('fixture', text)).toEqual([]);
@@ -175,6 +235,388 @@ describe('common secret shapes beyond key=value', () => {
   });
 
   const letters = (bytes: number) => randomBytes(bytes).toString('hex').replace(/\d/g, 'g');
+  it.each([
+    'config --auth=true',
+    'config --working-dir "build dir"',
+    'config --working-dir=vendor',
+    'config -d vendor',
+    'config -f auth.json',
+    'config --file auth.json',
+    '-d "build dir" config',
+    '-n config',
+    'global config',
+    '-n global --no-plugins config --auth=true',
+  ])('withholds positional credentials after composer %s', (prefix) => {
+    const line = 'composer ' + prefix + ' http-basic.repo.test user ' + secret();
+    expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+  });
+
+  it.each([
+    'echo "composer -n" && composer config bearer.repo.test',
+    'bash -c "composer -V" && composer config --global http-basic.repo.test user',
+    'bash -c "composer config --list" && composer config bearer.repo.test',
+    'echo "using composer --no-ansi" ; composer config bearer.repo.test',
+    'echo "composer config bearer.repo.test" && composer config bearer.repo.test',
+    'bash -c "composer -d /app" && composer config bearer.repo.test',
+    'echo "composer global -n" && composer config bearer.repo.test',
+    'echo "composer config --global" && composer.phar config bearer.host',
+    'echo "composer config http-basic.host" && composer config bearer.host',
+    'echo "composer config http-basic.repo.test user" && composer config bearer.repo.test',
+    'echo "composer --working-dir /tmp" && composer config bearer.host',
+    'composer config http-basic.composer.example.org user',
+    'composer -d "composer dir" config bearer.host',
+    'composer --working-dir="composer dir" config bearer.host',
+  ])('finds the real Composer command after %s', (prefix) => {
+    const line = prefix + ' "' + secret() + '"';
+    expect(flagged(line)).toEqual([1]);
+    expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+  });
+
+  it.each([
+    '{"cmd":"composer config bearer.host %s"},{"msg":"two words"}',
+    '{"a":{"cmd":"composer config bearer.host %s"}, "env": "x y"}',
+    'bash -lc "composer config bearer.host %s" && npm run "build prod"',
+    "sh -c 'composer config bearer.host %s' && echo 'a b'",
+    '["composer config bearer.host %s", "echo next"]',
+  ])('recognizes the closing quote before a spaced value in %s', (template) => {
+    const line = template.replace('%s', letters(2));
+    expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+  });
+
+  it.each([
+    ' > /tmp/log',
+    ' 2>/dev/null',
+    '>>log',
+    '>log more',
+    ' < input',
+    '<in more',
+    " 'next argument'",
+    '"}',
+    '", "next": true}',
+    '", "echo next"]',
+  ])('withholds a short Composer password before %j', (tail) => {
+    const line = 'composer config http-basic.repo.test user ' + letters(2) + tail;
+    expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+  });
+
+  it.each(['\n', '\r\n'])(
+    'withholds every physical line of continued Composer input (%j)',
+    (nl) => {
+      const parts = ['composer ', 'config http-basic.repo.test ', 'user ' + secret(), secret()];
+      const command = parts.join('\\' + nl);
+      const text = ['before', command, 'after'].join(nl);
+      expect(flagged(text)).toEqual([2, 3, 4, 5]);
+      expect(redactCredentialText(text)).toBe(
+        ['before', ...parts.map(() => CREDENTIAL_WITHHELD), 'after'].join(nl),
+      );
+      const read = 'composer config bearer.repo.test \\' + nl + ' "$TOKEN"';
+      expect(redactCredentialText(read)).toBe(read);
+    },
+  );
+
+  it.each(['require', 'install', 'config platform.php'])(
+    'keeps streamed composer %s continuations visible',
+    (command) => {
+      const lines = ['composer ' + command + ' \\', '  vendor/package \\', '  --no-interaction'];
+      expect(lines.map(createCredentialLineRedactor())).toEqual(lines);
+    },
+  );
+
+  it.each([
+    ['composer config bear\\', 'er.host '],
+    ['composer conf\\', 'ig github-oauth.host '],
+    ['composer config http-basic.\\', 'host user '],
+  ])('protects streamed Composer words split inside %s', (first, rest) => {
+    const redact = createCredentialLineRedactor();
+    redact(first);
+    expect(redact(rest + secret()) === CREDENTIAL_WITHHELD).toBe(true);
+    expect(redact('ready')).toBe('ready');
+  });
+
+  it.each(['-n', '--global', '-a', '--', '-d /app', '-f auth.json'])(
+    'continues a streamed Composer command immediately after %s',
+    (option) => {
+      const redact = createCredentialLineRedactor();
+      redact('composer config ' + option + '\\');
+      expect(redact(' bearer.host ' + secret()) === CREDENTIAL_WITHHELD).toBe(true);
+      expect(redact('ready')).toBe('ready');
+    },
+  );
+
+  it('follows a streamed Composer command split before the credential key', () => {
+    const redact = createCredentialLineRedactor();
+    redact('composer -n \\');
+    redact('config \\');
+    expect(redact('http-basic.host user \\')).toBe(CREDENTIAL_WITHHELD);
+    expect(redact(secret()) === CREDENTIAL_WITHHELD).toBe(true);
+    expect(redact('done')).toBe('done');
+  });
+
+  it.each(['github-oauth', 'bearer'])(
+    'withholds COMPOSER_AUTH %s maps in assignments and dumps',
+    (key) => {
+      const auth = { [key]: { 'repo.test': secret() } };
+      const json = JSON.stringify(auth);
+      for (const line of [
+        "COMPOSER_AUTH='" + json + "'",
+        "export COMPOSER_AUTH='" + json + "' composer install",
+        'COMPOSER_AUTH=' + json,
+        'COMPOSER_AUTH: ' + json,
+        '[COMPOSER_AUTH] => ' + json,
+        JSON.stringify({ COMPOSER_AUTH: json }),
+        JSON.stringify({ COMPOSER_AUTH: auth }),
+      ]) {
+        expect(flagged(line)).toEqual([1]);
+        expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+      }
+    },
+  );
+
+  it.each([
+    'COMPOSER_AUTH={}',
+    "COMPOSER_AUTH='{}'",
+    'COMPOSER_AUTH: {{ composer_auth }}',
+    'interface Env { COMPOSER_AUTH: { bearer?: string } }',
+    ...['$GITHUB_TOKEN', '${GITHUB_TOKEN}', '${{ secrets.X }}'].map(
+      (token) => 'COMPOSER_AUTH: \'{"github-oauth": {"github.com": "' + token + '"}}\'',
+    ),
+  ])('keeps credential-free COMPOSER_AUTH visible in %s', (line) => {
+    expect(flagged(line)).toEqual([]);
+    expect(redactCredentialText(line)).toBe(line);
+    expect(createCredentialLineRedactor()(line)).toBe(line);
+  });
+
+  it('withholds COMPOSER_AUTH with a literal among placeholders', () => {
+    const json = JSON.stringify({
+      'github-oauth': { 'github.com': '$GITHUB_TOKEN', 'a.test': secret() },
+    });
+    for (const line of [
+      'COMPOSER_AUTH=' + json,
+      "COMPOSER_AUTH='" + json + "'",
+      "COMPOSER_AUTH: '" + json + "'",
+    ]) {
+      expect(flagged(line)).toEqual([1]);
+      expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+      expect(createCredentialLineRedactor()(line) === CREDENTIAL_WITHHELD).toBe(true);
+    }
+  });
+
+  it('withholds COMPOSER_AUTH whose literal hides behind a duplicate placeholder key', () => {
+    const token = secret();
+    for (const json of [
+      '{"github-oauth": {"github.com": "' + token + '", "github.com": "$GITHUB_TOKEN"}}',
+      '{"github-oauth": {"github.com": "$GITHUB_TOKEN"}, "github-oauth": {"github.com": "' +
+        token +
+        '"}}',
+      '{"gitlab-token": {"gitlab.test": 1234567890123456789}}',
+    ]) {
+      for (const line of ['COMPOSER_AUTH=' + json, "COMPOSER_AUTH='" + json + "'"]) {
+        expect(flagged(line)).toEqual([1]);
+        expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+        expect(createCredentialLineRedactor()(line) === CREDENTIAL_WITHHELD).toBe(true);
+      }
+    }
+  });
+
+  it('withholds a JSON-encoded multi-line COMPOSER_AUTH value', () => {
+    const token = secret();
+    for (const line of [
+      '{"COMPOSER_AUTH":"{\\n    \\"bearer\\": {\\n        \\"a.test\\": \\"' +
+        token +
+        '\\"\\n    }\\n}"}',
+      '{"COMPOSER_AUTH":"{\\r\\n\\"bearer\\": {\\"a.test\\": \\"' + token + '\\"}}"}',
+      '{"COMPOSER_AUTH":"{\\t\\"bearer\\": {\\"a.test\\": \\"' + token + '\\"}}"}',
+    ]) {
+      expect(redactCredentialText(line)).not.toContain(token);
+      expect(createCredentialLineRedactor()(line)).not.toContain(token);
+    }
+  });
+
+  it('withholds a map literal behind a placeholder prefix', () => {
+    const token = secret();
+    for (const value of ['${GH:-' + token + '}', '${P}-' + token]) {
+      const line = `COMPOSER_AUTH='{"bearer":{"a.test":"${value}"}}'`;
+      expect(redactCredentialText(line)).not.toContain(token);
+      expect(createCredentialLineRedactor()(line)).not.toContain(token);
+    }
+    for (const value of ['$GITHUB_TOKEN', '${GITHUB_TOKEN}', '${{ secrets.X }}']) {
+      const line = `COMPOSER_AUTH='{"bearer":{"a.test":"${value}"}}'`;
+      expect(redactCredentialText(line)).toBe(line);
+    }
+  });
+
+  it('restarts the COMPOSER_AUTH line budget on a new assignment', () => {
+    const token = secret();
+    const lines = [
+      'Set COMPOSER_AUTH={',
+      'line 1',
+      'line 2',
+      'COMPOSER_AUTH={',
+      '  "bearer": {',
+      '    "c.test": "' + token + '"',
+      '  }',
+      '}',
+    ];
+    const limits = { composerAuthLines: 4 };
+    expect(redactCredentialText(lines.join('\n'), limits)).not.toContain(token);
+    expect(lines.map(createCredentialLineRedactor(limits)).join('\n')).not.toContain(token);
+  });
+
+  it('withholds the password after a \\u0022 quote in a shell double-quoted COMPOSER_AUTH map', () => {
+    const token = secret();
+    const value = { 'http-basic': { 'a.test': { username: 'build"}}}', password: token } } };
+    // The shell keeps `\u` as typed, so the inner JSON reads `\u0022` as an escaped quote.
+    const pretty = JSON.stringify(value, null, 2).replace('build\\"', 'build\\u0022');
+    const lines = ('COMPOSER_AUTH="' + pretty.replace(/"/g, '\\"') + '"').split('\n');
+    expect(lines.some((line) => line.includes('build\\u0022}}}'))).toBe(true);
+    expect(redactCredentialText(lines.join('\n'))).not.toContain(token);
+    expect(lines.map(createCredentialLineRedactor()).join('\n')).not.toContain(token);
+  });
+
+  it('withholds the password after an escaped quote in a double-quoted COMPOSER_AUTH map', () => {
+    const token = secret();
+    const value = { 'http-basic': { 'a.test': { username: 'build"}}}', password: token } } };
+    const body = JSON.stringify(value, null, 2).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const lines = ('COMPOSER_AUTH="' + body + '"').split('\n');
+    expect(lines.some((line) => line.includes('\\\\\\"}}}'))).toBe(true);
+    expect(redactCredentialText(lines.join('\n'))).not.toContain(token);
+    expect(lines.map(createCredentialLineRedactor()).join('\n')).not.toContain(token);
+  });
+
+  it('recognizes COMPOSER_AUTH as a credential name even for scalar dumps', () => {
+    expect(flagged('COMPOSER_AUTH=' + secret())).toEqual([1]);
+  });
+
+  it('keeps prose about COMPOSER_AUTH and the following lines', () => {
+    const lines = ['Set COMPOSER_AUTH={ followed by your JSON.', 'starting', 'ready'];
+    const text = lines.join('\n');
+    expect(flagged(text)).toEqual([]);
+    expect(redactCredentialText(text)).toBe(text);
+    expect(lines.map(createCredentialLineRedactor())).toEqual(lines);
+  });
+
+  it.each(['{', '}'])('ignores %s inside escaped COMPOSER_AUTH strings', (brace) => {
+    const value = { bearer: { 'a.test': brace + secret(), 'b.test': secret() } };
+    for (const indent of [0, 2]) {
+      const json = JSON.stringify(value, null, indent).replaceAll('"', '\\"');
+      const lines = ('COMPOSER_AUTH="' + json + '"').split('\n');
+      const text = [...lines, 'ready'].join('\n');
+      const safe = [...lines.map(() => CREDENTIAL_WITHHELD), 'ready'];
+      expect(flagged(text)).toEqual(lines.map((_, i) => i + 1));
+      expect(redactCredentialText(text) === safe.join('\n')).toBe(true);
+      expect(
+        text.split('\n').map(createCredentialLineRedactor()).join('\n') === safe.join('\n'),
+      ).toBe(true);
+    }
+  });
+
+  it('limits a truncated COMPOSER_AUTH dump to its line budget', () => {
+    expect(COMPOSER_AUTH_LINES).toBe(50);
+    const limits = { composerAuthLines: 3 };
+    const lines = ['COMPOSER_AUTH={', '  "bearer": {},', '  "bearer": {},', 'ready'];
+    const text = lines.join('\n');
+    const safe = [...Array<string>(3).fill(CREDENTIAL_WITHHELD), 'ready'];
+    expect(scanTextForCredentials('f', text, limits).map((h) => h.line)).toEqual([1, 2, 3]);
+    expect(redactCredentialText(text, limits)).toBe(safe.join('\n'));
+    expect(lines.map(createCredentialLineRedactor(limits))).toEqual(safe);
+  });
+
+  it('withholds a multiline COMPOSER_AUTH value and resumes after its closing brace', () => {
+    const json = JSON.stringify({ bearer: { 'repo.test': secret() + '}' } }, null, 2);
+    const lines = ("export COMPOSER_AUTH='" + json + "'").split('\n');
+    const text = [...lines, 'done'].join('\n');
+    expect(flagged(text)).toEqual(lines.map((_, i) => i + 1));
+    expect(redactCredentialText(text).split('\n')).toEqual([
+      ...lines.map(() => CREDENTIAL_WITHHELD),
+      'done',
+    ]);
+    expect([...lines, 'done'].map(createCredentialLineRedactor())).toEqual([
+      ...lines.map(() => CREDENTIAL_WITHHELD),
+      'done',
+    ]);
+  });
+
+  it.each([
+    'COMPOSER_AUTH=$VALUE',
+    'export COMPOSER_AUTH="$VALUE"',
+    'COMPOSER_AUTH_SOURCE=local',
+    'printenv COMPOSER_AUTH',
+  ])('keeps references to COMPOSER_AUTH visible (%s)', (line) => {
+    expect(flagged(line)).toEqual([]);
+  });
+
+  it('bounds Composer options, continuations and command endings in a child process', () => {
+    const source = new URL('../src/credential-scan.ts', import.meta.url).href;
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        `
+      import { createCredentialLineRedactor, redactCredentialText } from ${JSON.stringify(source)};
+      import { randomBytes } from 'node:crypto';
+      const long = randomBytes(25000).toString('hex');
+      const short = randomBytes(2).toString('hex');
+      for (const text of [
+        'COMPOSER_AUTH' + ' '.repeat(50000) + '= ' + ' '.repeat(50000) + 'x',
+        'COMPOSER_AUTH=' + JSON.stringify({ bearer: { host: long } }),
+        'COMPOSER_AUTH: ' + '{'.repeat(50000) + '}'.repeat(50000),
+        'composer config ' + '--auth=true '.repeat(5000),
+        'composer config --working-dir "' + long,
+        'composer config ' + '-f auth.json --file auth.json '.repeat(2000),
+        'composer ' + '-d . '.repeat(10000) + 'config',
+        'composer ' + '-n '.repeat(17000) + 'global config',
+        'composer global config ' + ' '.repeat(50000),
+        'composer config ' + String.fromCharCode(92, 10).repeat(25000) + 'platform.php',
+        'composer config bearer.repo.test ' + short + ' ' + '2'.repeat(50000) + '>',
+        'composer config bearer.repo.test ' + short + ' '.repeat(50000) + '>',
+        'composer config -- bearer.repo.test -' + long,
+        'echo "composer -n" && '.repeat(3000) + 'composer config bearer.host "' + long + '"',
+        'composer config custom-headers.host ' + '"X-Client: app" '.repeat(4000),
+        'composer config bearer.host ' + String.fromCharCode(92).repeat(50000),
+        'composer ' + '-d "composer dir" '.repeat(3000) + 'config',
+        'composer -d '.repeat(5000) + 'vendor config',
+        'composer config bearer.host ' + long + '"} "two words"',
+        'composer config bearer.repo.test ' + short + '"' + long,
+        'composer config bearer.repo.test ' + short + '", "' + ' '.repeat(50000),
+      ]) redactCredentialText(text);
+      const stream = createCredentialLineRedactor();
+      const slash = String.fromCharCode(92);
+      stream('COMPOSER_AUTH={' + ' '.repeat(50000) + 'prose');
+      stream('COMPOSER_AUTH="{' + (slash + '"{').repeat(50000));
+      stream(slash.repeat(50000) + '}'.repeat(50000));
+      stream('COMPOSER_AUTH=' + long);
+      stream('export COMPOSER_AUTH=' + String.fromCharCode(39) + '{');
+      stream(JSON.stringify(long + slash.repeat(50000)));
+      stream('}');
+      stream('composer config ' + long + slash);
+      stream('composer config bear' + slash);
+      stream('er.' + long + ' ' + long);
+      stream('composer require ' + long + slash);
+      stream(long);
+      stream('composer config ' + '--global '.repeat(6000) + slash);
+      stream('custom-headers.host ' + slash);
+      stream(long + slash.repeat(50000));
+      stream('-----BEGIN ' + 'PRIVATE KEY-----');
+      stream('DEK-Info: ' + long);
+      stream(long);
+      stream(long + '!');
+      stream('web-1  | ' + long + slash.repeat(50000));
+      stream('-----END '.repeat(10000) + 'PRIVATE KEY-----');
+    `,
+      ],
+      { timeout: 3000 },
+    );
+  });
+
+  it.each(['-- bearer.repo.test', 'bearer.repo.test --', '-- http-basic.repo.test -user'])(
+    'treats a leading dash as literal after the Composer separator in %s',
+    (args) => {
+      const line = 'composer config ' + args + ' -' + secret();
+      expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+    },
+  );
+
   it.each(['', '; next', ' && next', ' | next', ' \\', ' # comment', ' --global'])(
     'withholds a digit-free Composer password before %j',
     (end) => {

@@ -657,6 +657,8 @@ it('sweeps only expired or abandoned attempts by id, including created and stopp
     row(6, 'running', installId(), '66666666', NOW - 1),
     row(7, 'running', installId(), 'aaaaaaaa'),
     row(8, 'running'),
+    // Expired, unowned (a restarted worker) and still busy: abandoned, so it goes.
+    row(9, 'running', installId(), '99999999', NOW - 1),
   ].join('\n');
   const remove = vi.fn(async () => {});
   const live = new AbortController(),
@@ -668,14 +670,14 @@ it('sweeps only expired or abandoned attempts by id, including created and stopp
     await sweepReplays(
       {
         list: async () => listing,
-        busy: async (id) => id.startsWith('8'),
+        busy: async (id) => id.startsWith('8') || id.startsWith('9'),
         remove,
       },
       NOW,
     );
     expect(expired.signal.aborted).toBe(true);
     expect(live.signal.aborted).toBe(false);
-    expect(remove.mock.calls).toEqual(['1', '2'].map((n) => [n.repeat(64)]));
+    expect(remove.mock.calls).toEqual(['1', '2', '9'].map((n) => [n.repeat(64)]));
   } finally {
     activeReplays.delete(prefix + '55555555');
     activeReplays.delete(prefix + '66666666');

@@ -38,6 +38,7 @@ import {
   type SlotCommand,
   type SlotRun,
 } from './_node-deps.js';
+import { AppRelaunchError } from '../../../sandbox/app-relaunch-error.js';
 import { appRunnerExec } from '../../../sandbox/app-runner.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
@@ -808,7 +809,8 @@ export async function runRuntimeSmoke(
     rt = await ensureAppServing(ctx);
   } catch (err) {
     if (err instanceof TaskCancelledError) throw err;
-    if (err instanceof AppDidNotAnswerError) {
+    if (err instanceof AppDidNotAnswerError || err instanceof AppRelaunchError) {
+      ctx.logger.warn({ err }, 'runtime smoke failed during app relaunch');
       return {
         ran: true,
         passed: false,

@@ -1,4 +1,5 @@
 import { silentAppFailure, silentHandle } from '../../../../test/support/silent-app.js';
+import { rethrowRelaunchFailure } from '../../../sandbox/app-relaunch-error.js';
 import * as appRunner from '../../../sandbox/app-runner.js';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -241,6 +242,20 @@ describe('appHealthFailures', () => {
 
   it('passes a healthy page with a clean log', () => {
     expect(appHealthFailures(probe(), 'GET / HTTP/1.1 200\nnothing wrong here', URL)).toEqual([]);
+  });
+
+  it.each([
+    [[], 0],
+    [['Navigation failed: Navigation timeout of 30000 ms exceeded'], 0],
+    [['Navigation failed: net::ERR_CONNECTION_REFUSED at ' + URL], 1],
+  ] as const)('checks navigation evidence for a null status (%j)', (consoleErrors, count) => {
+    const report = probe({ httpStatus: null, passed: false, consoleErrors });
+    expect(appHealthFailures(report, '', URL)).toHaveLength(count);
+  });
+
+  it('distinguishes status zero from a legacy report without a status', () => {
+    expect(appHealthFailures(probe({ httpStatus: 0 }), '', URL)).toHaveLength(1);
+    expect(appHealthFailures(probe({ httpStatus: undefined }), '', URL)).toEqual([]);
   });
 
   it('judges nothing when there is no probe', () => {
@@ -583,6 +598,23 @@ describe('08a app-health probe after a tester pass', () => {
     ).toHaveBeenCalledTimes(1);
     expect(err, 'the cancel was swallowed as a health probe that could not run').not.toBeNull();
     expect(err, 'the cancel was replaced by another error').toBe(cancel);
+  });
+
+  it('overrules a tester pass when the relaunched app never answered', async () => {
+    m.ensureAppServing.mockRejectedValueOnce(await silentAppFailure());
+    const out = await apply();
+    expect(out.passed).toBe(false);
+    expect(out.fixScope).toBe('implementation');
+    expect(out.failures[0]?.evidence).toContain('did not answer');
+  });
+
+  it('does not let a tester pass override a failed relaunch', async () => {
+    m.ensureAppServing.mockImplementationOnce(async () =>
+      rethrowRelaunchFailure(new Error('open /repos/u/r/app.js failed'), '/repos/u/r'),
+    );
+    const out = await apply();
+    expect(out.passed).toBe(false);
+    expect(out.failures[0]?.evidence).toBe('open app.js failed');
   });
 
   it('checks the live port when applying a tester pass from an older detect', async () => {
@@ -1163,7 +1195,15 @@ describe('08a automatic repair for a measured environment failure', () => {
   it('does not turn a failed completion write into a routing result', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.finish.mockRejectedValueOnce(new Error('completion failed'));
-    await expect(apply(detect(), failed)).rejects.toThrow('completion failed');
+    await expect(apply({ ...detect(), appRunnerMode: true }, failed)).rejects.toThrow(
+      'completion failed',
+    );
+  });
+  it('claims no replay for a task without an app runtime', async () => {
+    m.claim.mockClear();
+    await apply(detect(), failed);
+    await apply(detect(), { passed: true });
+    expect(m.claim).not.toHaveBeenCalled();
   });
   const request = { ...blocked, method: 'GET', read_only: true };
   const eligible = () => ({
