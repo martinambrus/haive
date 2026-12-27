@@ -1406,6 +1406,65 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it.each(['done', 'pushing', 'squashing', 'recheck'])(
+    'finishes a landed detached legacy base (%s)',
+    async (phase) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, ctx, run } = passes(parent);
+        await git(parent, ['switch', '--detach']);
+        const before = await revOf(parent);
+        await git(parent, ['merge', '--no-ff', 'feature/x', '-m', 'legacy landing']);
+        const landed = await revOf(parent);
+        const push = phase === 'pushing' || phase === 'squashing';
+        await h.db
+          .update()
+          .set({
+            mergeResolveState: {
+              mode: 'same-branch',
+              phase: phase === 'recheck' ? 'done' : phase,
+              baseBranch: 'HEAD',
+              featureBranch: 'feature/x',
+              mergeDir: parent,
+              sandboxMergeDir: parent,
+              baseShaBefore: before,
+              recheckFeature: phase === 'recheck',
+              squashAfterMerge: phase === 'squashing',
+              merged: phase !== 'squashing',
+              pushAfterMerge: push,
+              pushed: false,
+            },
+          })
+          .where(null);
+        const detected = det(wt, { baseBranch: null, parentBranch: 'HEAD' });
+        const result = await run(detected, { action: 'merge_remove', pushBase: push });
+        expect(result).toMatchObject({
+          resolved: true,
+          current: {
+            mergeResolveState: {
+              phase: 'done',
+              merged: true,
+              pushed: false,
+            },
+          },
+        });
+        expect(h.getState()?.recheckFeature).toBeFalsy();
+        if (push) expect(h.getWarning()).toContain('not synced');
+        expect(claimFake.claims.size).toBe(0);
+        expect(fetchProbe.pushes).toHaveLength(0);
+        if (phase === 'squashing') expect(await revOf(parent)).toBe(h.getState()?.squashCommitSha);
+        else expect(await revOf(parent)).toBe(landed);
+        const out = await worktreeCleanupStep.apply(
+          ctx,
+          applyArgs(detected, { action: 'merge_remove', deleteBranch: true }),
+        );
+        expect(out).toMatchObject({ merged: true, removed: false, branchDeleted: false });
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('directs a detached legacy Retry to a named base and accepts the corrected checkout', async () => {
     const { parent, wt } = await setupWorktree();
     try {
@@ -1449,15 +1508,18 @@ describe('12 merge choices on Retry', () => {
       });
       expect(await revOf(parent)).toBe(before);
       await git(parent, ['switch', 'main']);
+      await git(parent, ['commit', '--allow-empty', '-m', 'base advanced']);
+      const advanced = await revOf(parent);
       h.startRow();
       expect((await run(det(wt, { baseBranch: null }), values)).resolved).toBe(true);
+      expect(await revOf(parent, 'main^1')).toBe(advanced);
       expect(await revOf(parent, 'main^2')).toBe(await revOf(wt));
     } finally {
       await rm(parent, { recursive: true, force: true });
     }
   });
 
-  it('reaches conflict handling when the recorded base is HEAD', async () => {
+  it('stops before opening a detached merge when the recorded base is HEAD', async () => {
     const { parent, wt } = await setupWorktree();
     try {
       const { run } = passes(parent);
@@ -1465,8 +1527,12 @@ describe('12 merge choices on Retry', () => {
       await git(parent, ['switch', '--detach']);
       const detected = det(wt, { baseBranch: 'HEAD', parentBranch: 'HEAD' });
       expect(await run(detected, { action: 'merge_remove', squashMerge: false })).toMatchObject({
-        result: { status: 'failed', error: expect.stringContaining('requires a CLI provider') },
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(/detached.*check out.*branch.*retry/i),
+        },
       });
+      expect(claimFake.claims.size).toBe(0);
     } finally {
       await rm(parent, { recursive: true, force: true });
     }

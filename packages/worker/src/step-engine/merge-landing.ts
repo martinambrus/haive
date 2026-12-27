@@ -45,9 +45,12 @@ export async function featureLanded(
   // The shared base worktree may already have been removed by another task.
   try {
     // An older task may have recorded the detached parent's HEAD as its branch.
-    // Only the unchanged starting commit proves it safe to retarget that attempt.
-    if (state.baseBranch === 'HEAD')
-      return (await revParse(repo, 'HEAD')) === before ? false : null;
+    // A named branch may have advanced since the halt. Reopen on its current tip
+    // only if it still contains the starting commit.
+    if (state.baseBranch === 'HEAD') {
+      const head = await revParse(repo, 'HEAD');
+      return head && (await isCommitAncestor(repo, before, head)) ? false : null;
+    }
     const head = await revParse(repo, `refs/heads/${state.baseBranch}^{commit}`);
     if (!head) return null;
     if (head === before) return false;
@@ -75,7 +78,7 @@ export async function featureCoverage(
   branch: string | null | undefined,
   state: MergeResolveState,
 ): Promise<'contained' | 'unmerged' | 'unknown' | 'absent'> {
-  if (!branch || !state.baseBranch || state.baseBranch === 'HEAD') return 'unknown';
+  if (!branch || !state.baseBranch) return 'unknown';
   const ref = `refs/heads/${branch}`;
   try {
     const tip = await revParse(repo, ref);
@@ -84,7 +87,7 @@ export async function featureCoverage(
       const exists = await gitRun(repo, ['show-ref', '--verify', '--quiet', ref]);
       return exists.code === 1 ? 'absent' : 'unknown';
     }
-    const base = `refs/heads/${state.baseBranch}`;
+    const base = state.baseBranch === 'HEAD' ? 'HEAD' : `refs/heads/${state.baseBranch}`;
     if (await isCommitAncestor(repo, tip, base)) return 'contained';
     if (!state.squashCommitSha) return 'unmerged';
     if (!(await isCommitAncestor(repo, state.squashCommitSha, base))) return 'unmerged';

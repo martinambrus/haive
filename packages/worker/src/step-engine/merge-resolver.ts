@@ -348,6 +348,8 @@ function saveLandedState(
   params: AdvanceStepParams,
   state: MergeResolveState,
 ) {
+  // A legacy detached squash has no branch for an undo event to name.
+  if (state.baseBranch === 'HEAD') return saveMergeState(tx, current.id, state);
   return recordLandedMerge(tx, {
     taskId: params.taskId,
     stepId: current.id,
@@ -580,7 +582,9 @@ async function skipOffBasePush(
   const warned = await appendStepWarning(
     tx,
     current.id,
-    `The checkout is not on ${code(baseBranch)}. Project state was not committed and ${code(baseBranch)} was not synced with origin or pushed. Check out ${code(baseBranch)}, pull ${code(baseBranch)} and push it by hand.`,
+    baseBranch === 'HEAD'
+      ? 'The merge landed on a detached checkout. Project state was not committed and the merge was not synced with origin or pushed. Save the merge on a branch before pushing it by hand.'
+      : `The checkout is not on ${code(baseBranch)}. Project state was not committed and ${code(baseBranch)} was not synced with origin or pushed. Check out ${code(baseBranch)}, pull ${code(baseBranch)} and push it by hand.`,
   );
   await saveMergeState(tx, current.id, done);
   await releaseMergeDir(tx, { mergeDir, stepId: current.id });
@@ -789,7 +793,10 @@ async function finishMerge(
 ): Promise<MergeResolved> {
   // Recovery can resume on another branch even before the squash has finished.
   const sync =
-    state.pushAfterMerge && !state.pushed && (state.mergeStage ?? 'feature') === 'feature';
+    state.baseBranch !== 'HEAD' &&
+    state.pushAfterMerge &&
+    !state.pushed &&
+    (state.mergeStage ?? 'feature') === 'feature';
   if (sync) {
     // A squashing Retry can outlive the worktree that received the merge.
     if (state.mode === 'cross-branch')
@@ -1603,7 +1610,7 @@ async function resolveMergePhaseInMove(
     (state.phase === 'pending' ||
       (state.phase === 'done' && state.skipReason) ||
       (spec.squashable &&
-        state.baseShaBefore &&
+        (state.baseShaBefore || state.baseBranch === 'HEAD') &&
         (state.phase === 'resolving' || state.phase === 'awaiting-guidance')));
   // An interrupted squash can have changes staged after the reset, and a base sync
   // can still have a merge open. Finish that round with its claim before rechecking.
@@ -1619,7 +1626,7 @@ async function resolveMergePhaseInMove(
       : false;
   const unverified = () =>
     haltFailed(db, current, params, null, UNVERIFIED_MERGE, UNVERIFIED_MERGE);
-  if (landed === null && state?.baseBranch !== 'HEAD') return unverified();
+  if (landed === null) return unverified();
   const refresh = canRefresh && landed === false;
   // The reset precedes the work that may add commits. Only this pass can
   // tell whether the old landing still covers the feature being submitted.
@@ -1643,30 +1650,33 @@ async function resolveMergePhaseInMove(
     baseBranch?: string | null;
     parentBranch?: string | null;
   };
+  const integration = params.claimIntegrationSync;
+  const parentBranch = det.parentBranch ?? null;
+  const base =
+    integration?.branch ??
+    (det.baseBranch === 'HEAD' && parentBranch ? null : det.baseBranch) ??
+    null;
+  // The merge lands on the recorded base, or the parent's current branch when no
+  // base was recorded (older tasks) — the natural integration point.
+  const mergeTarget = base ?? parentBranch;
+  const unfinishedDetached =
+    state?.baseBranch === 'HEAD' &&
+    (state.phase === 'pending' ||
+      state.phase === 'resolving' ||
+      state.phase === 'awaiting-guidance');
   if (
     spec.squashable &&
-    !params.claimIntegrationSync &&
-    ((state?.baseBranch === 'HEAD' &&
-      (!refresh || !det.parentBranch || det.parentBranch === 'HEAD')) ||
-      ((!state || refresh || newLanding) && !det.baseBranch && det.parentBranch === 'HEAD'))
+    !integration &&
+    ((unfinishedDetached && (!refresh || !parentBranch || parentBranch === 'HEAD')) ||
+      ((!state || refresh || newLanding) && mergeTarget === 'HEAD'))
   ) {
-    const before = state?.baseShaBefore ?? state?.preMergeBaseSha;
-    const where = before ? ` at ${before}` : '';
-    const reason = `The base checkout was detached. Save any detached work, finish or abort any open merge, then check out the intended base branch${where} and Retry this step.`;
+    const reason =
+      'The base checkout was detached. Save any detached work, finish or abort any open merge, then check out the intended base branch and Retry this step.';
     return haltFailed(db, current, params, null, reason, reason);
   }
   if (!state || refresh || newLanding) {
     const previous = state;
-    const integration = params.claimIntegrationSync;
     const featureBranch = integration?.pinnedCommit ?? det.branchName ?? '';
-    const base =
-      integration?.branch ??
-      (det.baseBranch === 'HEAD' && det.parentBranch !== 'HEAD' ? null : det.baseBranch) ??
-      null;
-    const parentBranch = det.parentBranch ?? null;
-    // The merge lands on the recorded base, or the parent's current branch when no
-    // base was recorded (older tasks) — the natural integration point.
-    const mergeTarget = base ?? parentBranch;
     const base0: MergeResolveState = {
       // A prior attempt may have adopted projection metadata before the refusal.
       keptMetadata: previous?.keptMetadata,

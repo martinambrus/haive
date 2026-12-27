@@ -964,6 +964,10 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
           : kept.message,
       });
     }
+    // A detached tip can prove coverage on a rerun but cannot keep the commits
+    // reachable after the next checkout. Preserve the feature's recovery path.
+    if (landed && merge?.baseBranch === 'HEAD')
+      return keepWorktree('worktree kept because the merge landed on a detached checkout.');
     // A direct cleanup Retry keeps its landing, and the branch can move
     // even after a fresh merge. Check again before removing its checkout.
     const coverage =
