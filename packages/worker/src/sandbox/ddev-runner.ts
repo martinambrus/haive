@@ -1,4 +1,5 @@
 import { redactRunnerPipes, redactRunnerText } from './runner-output.js';
+import { smokeResult, type RunnerExecResult } from './runtime-smoke.js';
 import { cleanupAbsentRunner, removeRuntimeRunner } from './runtime-runner-removal.js';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import { canKeepLive, isRenameBackup, type RestoreChoice } from '@haive/shared/database-restore';
@@ -1420,13 +1421,17 @@ function describeTail(stdout: string, stderr: string): string {
   );
 }
 
+type DdevExecOptions = { signal?: AbortSignal; timeoutMs?: number } & (
+  { onLine?: DdevLineSink; smoke?: false } | { onLine?: never; smoke: true }
+);
+
 /** Run a ddev subcommand inside the runner as the non-root `ddev` user, in the
  *  project dir. Returns combined output + an exit code (0 on success). */
 async function ddevExecOnce(
   handle: DdevRunnerHandle,
   ddevArgs: string,
-  opts: { signal?: AbortSignal; timeoutMs?: number; onLine?: DdevLineSink } = {},
-): Promise<{ exitCode: number; output: string }> {
+  opts: DdevExecOptions = {},
+): Promise<RunnerExecResult> {
   opts.signal?.throwIfAborted();
   // Live progress requested: stream line-by-line rather than buffering (the
   // buffered path below returns nothing until a multi-minute op completes).
@@ -1452,6 +1457,7 @@ async function ddevExecOnce(
       { signal: opts.signal, timeout: command.hostTimeoutMs, maxBuffer: 10 * 1024 * 1024 },
     );
     opts.signal?.throwIfAborted();
+    if (opts.smoke) return smokeResult(0, stdout, stderr);
     // Keep the TAIL: ddev's result/error lands at the END, after verbose
     // image-pull progress. Slicing the head drops the actual failure line (e.g.
     // a `ddev start` container-readiness timeout), leaving only pull noise.
@@ -1464,6 +1470,10 @@ async function ddevExecOnce(
   } catch (err) {
     opts.signal?.throwIfAborted();
     const e = err as { stdout?: string; stderr?: string; code?: number };
+    if (opts.smoke) {
+      const stderr = (e.stderr ?? '') + (await staleHandleNote(handle));
+      return smokeResult(e.code ?? 1, e.stdout, stderr);
+    }
     const clean = redactRunnerPipes(e.stdout, e.stderr);
     const output = ddevArgs.startsWith('snapshot restore ')
       ? scrubBootOutput(clean, handle.projectDir)
@@ -1700,8 +1710,8 @@ async function withAptPinRepair<T extends { exitCode: number; output: string } |
 export function ddevExec(
   handle: DdevRunnerHandle,
   ddevArgs: string,
-  opts: { signal?: AbortSignal; timeoutMs?: number; onLine?: DdevLineSink } = {},
-): Promise<{ exitCode: number; output: string }> {
+  opts: DdevExecOptions = {},
+): Promise<RunnerExecResult> {
   return whileRunnerBusy(handle.container, () =>
     withAptPinRepair(handle, () => ddevExecOnce(handle, ddevArgs, opts), opts.onLine),
   ).catch(runnerWaitFailure);

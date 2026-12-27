@@ -8,7 +8,7 @@ import { probeIndicatesReachable } from '../queues/cli-exec/app-reach.js';
 import { runRuntimeSmoke } from '../step-engine/steps/workflow/08-phase-5-verify.js';
 import * as runtime from '../step-engine/steps/workflow/_app-runtime.js';
 import { appRunnerExec } from './app-runner.js';
-import { runnerExec } from './ddev-runner.js';
+import { ddevExec, runnerExec } from './ddev-runner.js';
 
 const run = vi.hoisted(() => vi.fn());
 vi.mock('./runner-probe.js', async (original) => ({
@@ -222,6 +222,64 @@ it('redacts both pipes on app command failure without losing its exit or complet
   expect(result.output.includes(secret)).toBe(false);
   expect(result).toMatchObject({ exitCode: 7, complete: true });
   expect(parseLoginOutput(result.output)).toEqual({ ok: false, reason: 'failed' });
+});
+
+it.each(['app-runner', 'ddev'] as const)(
+  'fails the %s smoke on a credential-bearing fatal line at HTTP 200',
+  async (mode) => {
+    const secret = value();
+    const ensure = vi
+      .spyOn(runtime, 'ensureAppServing')
+      .mockResolvedValueOnce({ mode, handle, url, port: 80 });
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    try {
+      const fatal = 'Fatal error: mysql://' + 'db:' + secret + '@db:3306/db';
+      const marker = (mode === 'ddev' ? '' : '\n') + 'HAIVE_HTTP_CODE=200';
+      run.mockResolvedValueOnce({ stdout: 'HTTP/1.1 200 OK\r\n\r\n' + fatal + marker, stderr: '' });
+      const smoke = await runRuntimeSmoke({ logger } as unknown as Parameters<
+        typeof runRuntimeSmoke
+      >[0]);
+      expect(
+        JSON.stringify([smoke, logger.info.mock.calls, logger.warn.mock.calls]).includes(secret),
+      ).toBe(false);
+      expect(smoke).toMatchObject({
+        ran: true,
+        httpStatus: 200,
+        passed: false,
+        errorExcerpt: expect.stringContaining(CREDENTIAL_WITHHELD),
+      });
+    } finally {
+      ensure.mockRestore();
+    }
+  },
+);
+
+it('keeps the DDEV status attached to a sensitive final line without a header', async () => {
+  const stdout = tokenUrl(value()) + 'HAIVE_HTTP_CODE=200';
+  run.mockResolvedValueOnce({ stdout, stderr: '' });
+  const result = await ddevExec(handle, 'exec curl', { smoke: true });
+  expect(result).toEqual({
+    exitCode: 0,
+    output: CREDENTIAL_WITHHELD,
+    smoke: { ran: true, httpStatus: 200, passed: true, errorExcerpt: CREDENTIAL_WITHHELD },
+  });
+});
+
+it.each([
+  { name: 'app', exec: appRunnerExec },
+  { name: 'DDEV', exec: ddevExec },
+])('checks stderr before redaction on a failed $name probe', async ({ exec }) => {
+  const secret = value();
+  const stderr = 'SQLSTATE mysql://' + 'db:' + secret + '@db:3306/db';
+  run.mockRejectedValueOnce(
+    Object.assign(new Error('failed'), { code: 7, stdout: 'HAIVE_HTTP_CODE=403', stderr }),
+  );
+  const result = await exec({ ...handle, projectDir: '/work' }, 'curl', { smoke: true });
+  expect(JSON.stringify(result).includes(secret)).toBe(false);
+  expect(result).toMatchObject({
+    exitCode: 7,
+    smoke: { httpStatus: 403, passed: false, errorExcerpt: CREDENTIAL_WITHHELD },
+  });
 });
 
 it('keeps curl status codes readable alongside redacted diagnostics', async () => {

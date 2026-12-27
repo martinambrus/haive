@@ -307,8 +307,11 @@ END when that marker remains visible after stderr's independent scan.
 One-shot `runnerExec` and `appRunnerExec` use the same redaction on success and failure.
 They check the join both with and without a space for split credentials, withhold the rest
 of a line that ends stdout with a hidden value and join ordinary output without a separator.
-The app runner's curl smoke writes its status on a separate line so redacting a response body
-preserves the code. Callers get the full redacted result and choose their own diagnostic tails. A streamed line longer than
+Callers get the full redacted result and choose their own diagnostic tails. The curl smoke
+is an exception. Both runners read the status and check the full response for fatal errors
+before redaction or truncation. A fatal error and a credential can share one line, and DDEV
+can append the status to that same line. Only the verdict and a redacted excerpt leave the
+runner. A streamed line longer than
 `DDEV_STREAM_BUFFER_LIMIT` characters is not held: a notice replaces it, and the rest of that pipe
 is withheld, since parts of a line cannot be judged apart; the notice stays in the returned tail and the worker logs it. The runner checks for a `COMPOSER_AUTH` map both
 with NULs removed and with NULs separating records. The tail merges the lines in completion
