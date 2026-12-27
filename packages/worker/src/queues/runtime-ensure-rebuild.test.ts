@@ -3,6 +3,7 @@ const h = vi.hoisted(() => ({
   classify: vi.fn(),
   rebuild: vi.fn(),
   resolve: vi.fn(),
+  writeEvent: vi.fn(),
   add: vi.fn(),
   close: vi.fn(),
   worker: vi.fn(),
@@ -10,6 +11,7 @@ const h = vi.hoisted(() => ({
   error: vi.fn(),
   info: vi.fn(),
   task: vi.fn(),
+  receipt: vi.fn(),
   ensure: vi.fn(),
   repoStatus: { value: 'ready' },
   repoFail: { value: undefined as Error | undefined },
@@ -33,8 +35,10 @@ vi.mock('bullmq', () => ({
 vi.mock('../redis.js', () => ({ getBullRedis: () => ({}) }));
 vi.mock('../db.js', () => ({
   getDb: () => ({
+    insert: () => ({ values: h.writeEvent }),
     query: {
       tasks: { findFirst: h.task },
+      taskEvents: { findFirst: h.receipt },
       repositories: {
         findFirst: async () => {
           if (h.repoFail.value) throw h.repoFail.value;
@@ -456,4 +460,112 @@ it('dispatches Keep to the owner’s current DDEV workspace', async () => {
     restoreOutcome: 'keep_live',
   });
   expect(h.resolve).toHaveBeenCalledWith(restore, expect.any(String), expect.any(Function));
+});
+
+describe('resolve-restore task events', () => {
+  const restore = { ...payload, action: 'keep_live', eventId: 'attempt', obligationId: 'original' };
+  const job = { name: 'resolve-restore', data: { ...payload, restore } };
+  const event = {
+    taskId: 'task',
+    eventType: 'ddev.database.restore_resolution',
+    payload: { action: 'keep_live', restoreEventId: 'attempt', obligationId: 'original' },
+  };
+
+  it('records a late snapshot refusal without runner output or a settlement receipt', async () => {
+    const { DdevRestoreRefused } = await import('../sandbox/ddev-runner.js');
+    h.resolve.mockRejectedValueOnce(new DdevRestoreRefused('snapshot_failed', 'private output'));
+    await expect(runner()(job)).resolves.toMatchObject({
+      restoreRefusal: { reason: 'snapshot_failed' },
+    });
+    expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+      ...event,
+      payload: { ...event.payload, reason: 'snapshot_failed', retryable: true },
+    });
+  });
+
+  // A job queued before obligation ids travelled names only its receipt.
+  it('records an older job under the obligation its receipt names', async () => {
+    h.resolve.mockResolvedValueOnce('keep_live');
+    h.receipt.mockResolvedValueOnce({ payload: { snapshot: 'saved', obligationId: 'original' } });
+    const { obligationId: _omitted, ...legacy } = restore;
+    await runner()({ ...job, data: { ...payload, restore: legacy } });
+    expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+      ...event,
+      payload: { ...event.payload, outcome: 'keep_live' },
+    });
+  });
+
+  it('falls back to the receipt id when an older job’s receipt cannot be read', async () => {
+    h.resolve.mockResolvedValueOnce('keep_live');
+    h.receipt.mockRejectedValueOnce(new Error('private database details'));
+    const { obligationId: _omitted, ...legacy } = restore;
+    await runner()({ ...job, data: { ...payload, restore: legacy } });
+    expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+      ...event,
+      payload: { ...event.payload, obligationId: 'attempt', outcome: 'keep_live' },
+    });
+  });
+
+  it('records a successful resolution before completing the job', async () => {
+    h.resolve.mockResolvedValueOnce('keep_live');
+    await expect(runner()(job)).resolves.toMatchObject({ restoreOutcome: 'keep_live' });
+    expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+      ...event,
+      payload: { ...event.payload, outcome: 'keep_live' },
+    });
+  });
+
+  it('records a refusal even if the workspace lookup throws', async () => {
+    h.task.mockRejectedValueOnce(new Error('private database details'));
+    await expect(runner()(job)).resolves.toMatchObject({
+      restoreRefusal: { reason: 'restore_failed' },
+    });
+    expect(h.writeEvent).toHaveBeenCalledWith({
+      ...event,
+      payload: { ...event.payload, reason: 'restore_failed', retryable: true },
+    });
+  });
+
+  it('returns a committed Keep when writing its history fails', async () => {
+    h.resolve.mockResolvedValueOnce('keep_live');
+    class DrizzleQueryError extends Error {
+      params = ['private value'];
+      query = 'insert into task_events values ($1)';
+    }
+    h.writeEvent.mockRejectedValueOnce(
+      new DrizzleQueryError('private database details', {
+        cause: Object.assign(new Error('private driver details'), { code: '23503' }),
+      }),
+    );
+    await expect(runner()(job)).resolves.toMatchObject({ ok: true, restoreOutcome: 'keep_live' });
+    expect(h.resolve).toHaveBeenCalledOnce();
+    expect(h.error).toHaveBeenCalledExactlyOnceWith(
+      {
+        taskId: 'task',
+        restoreEventId: 'attempt',
+        obligationId: 'original',
+        cause: { name: 'DrizzleQueryError', code: '23503' },
+      },
+      'Failed to record DDEV restore resolution',
+    );
+  });
+
+  it('returns the refusal when writing its history fails', async () => {
+    h.classify.mockResolvedValueOnce({ mode: 'none' });
+    h.writeEvent.mockRejectedValueOnce(new Error('private database details'));
+    await expect(runner()(job)).resolves.toMatchObject({
+      ok: false,
+      restoreRefusal: { reason: 'no-ddev', retryable: true },
+    });
+    expect(h.error).toHaveBeenCalledExactlyOnceWith(
+      {
+        taskId: 'task',
+        restoreEventId: 'attempt',
+        obligationId: 'original',
+        reason: 'no-ddev',
+        cause: { name: 'Error' },
+      },
+      'Failed to record DDEV restore resolution',
+    );
+  });
 });

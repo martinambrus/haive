@@ -485,6 +485,27 @@ describe('task page: DDEV rebuild notice', () => {
     vi.advanceTimersByTime(2000);
     for (let i = 0; i < 5; i++) await view.flush();
   }
+  it('shows a late refusal by code and drops it on settlement', async () => {
+    const step = { ...stepRow(), stepId: '11g-save-database', status: 'failed' };
+    const view = await mount({ status: 'failed', currentStepId: step.stepId }, [step]);
+    const pending = {
+      canResolve: true,
+      stepRowId: step.id,
+      obligationId: 'original',
+      eventId: 'attempt',
+    };
+    const message = 'Could not save and verify the live database.';
+    net.detail.pendingRestore = { ...pending, refusal: { message } };
+    await poll(view);
+    expect(textOf(view.tree())).not.toContain(message);
+    net.detail.pendingRestore = { ...pending, refusal: { reason: 'snapshot_failed', message } };
+    await poll(view);
+    expect(textOf(view.tree())).toContain(message);
+    expect(buttons(view.tree(), /resolve database restore/i).length).toBeGreaterThan(0);
+    net.detail.pendingRestore = null;
+    await poll(view);
+    expect(textOf(view.tree())).not.toContain(message);
+  });
   it('offers Keep in the pending banner only with structural eligibility', async () => {
     const step = { ...stepRow(), stepId: '07c-ddev-reconcile', status: 'failed' };
     const view = await mount({ status: 'failed', currentStepId: step.stepId }, [step]);

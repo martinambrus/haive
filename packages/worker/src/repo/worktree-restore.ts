@@ -61,7 +61,11 @@ export function keptForSharer(error: unknown) {
 }
 
 type Location = { anchor: string; rel: string; originalWorktreePath?: string };
-type RestoreOptions = { inTransaction?: boolean; status?: Parameters<typeof discardOnly>[0] };
+type RestoreOptions = {
+  inTransaction?: boolean;
+  status?: Parameters<typeof discardOnly>[0];
+  withoutRemoval?: boolean;
+};
 
 export async function assertWorktreeRestored(
   db: Database | DbTx,
@@ -71,7 +75,9 @@ export async function assertWorktreeRestored(
 ) {
   // Check the caller even before setup records the path, or on a legacy step output.
   await assertTaskRestored(db, taskId, location, options);
-  if (!location) return;
+  // A sharer's restore only affects removal. Check just this task before
+  // merging or when another safeguard already keeps the worktree.
+  if (!location || options.withoutRemoval) return;
 
   // Match 01-worktree-setup's path.join. Staging moves the files but leaves the
   // original path on every task row, so only the backup probe uses the staged rel.
@@ -138,7 +144,8 @@ async function assertTaskRestored(
       ? new WorktreeKeptForSharer(refusal, join(location.anchor, location.rel))
       : refusal;
   // Staging records the refusal outside its rolled-back ownership transaction.
-  if (options.inTransaction) throw error;
+  // Without a removal attempt there is nothing to defer to a later Discard.
+  if (options.inTransaction || options.withoutRemoval) throw error;
   if (discardOnly(status) && isRenameBackup(taskId, pending.snapshot)) {
     // Serialize the refusal with Discard. If Discard won, this cleanup can
     // proceed. Otherwise Discard will see the refusal and queue another pass.

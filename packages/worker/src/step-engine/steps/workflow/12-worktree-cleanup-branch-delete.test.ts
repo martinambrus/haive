@@ -1,13 +1,23 @@
+import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MergeResolveState } from '@haive/database';
+import { schema, type Database, type MergeResolveState } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
+import { findWorktreePathClaimant } from '../../../repo/worktree-claims.js';
+import { readUncommittedChanges } from '../../../repo/worktree-changes.js';
+import { submoduleHistoryAtRisk } from '../../../repo/submodule-history.js';
+import { advanceStep } from '../../step-runner.js';
 import type { StepContext } from '../../step-definition.js';
 import { gitRun, type GitRunResult } from '../../../repo/git-exec.js';
-import { warnStep } from '../../../project-state/branch-revert.js';
+import { removeWorktreeDir } from '../../../repo/worktree-remove.js';
+import { putBackProjections, warnStep } from '../../../project-state/branch-revert.js';
 import { deleteSquashedBranch, worktreeCleanupStep } from './12-worktree-cleanup.js';
 
 vi.mock('../../../repo/git-exec.js', async (original) => ({
   ...(await original<typeof import('../../../repo/git-exec.js')>()),
   gitRun: vi.fn(),
+}));
+vi.mock('../../../repo/submodule-history.js', () => ({
+  submoduleHistoryAtRisk: vi.fn(async () => null),
 }));
 vi.mock('../../../repo/worktree-remove.js', () => ({
   removeWorktreeDir: vi.fn(async () => ({ removed: true })),
@@ -22,6 +32,7 @@ vi.mock('../../../repo/worktree-claims.js', async (original) => ({
 }));
 vi.mock('../../../project-state/branch-revert.js', async (original) => ({
   ...(await original<typeof import('../../../project-state/branch-revert.js')>()),
+  putBackProjections: vi.fn(async () => []),
   projectionRevertNotes: vi.fn(async () => []),
   warnStep: vi.fn(),
 }));
@@ -43,6 +54,7 @@ const configArgs = ['config', '--remove-section', `branch.${branch}`];
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(gitRun).mockReset();
+  vi.mocked(readUncommittedChanges).mockReset();
 });
 
 /** Every call is faked; an unexpected command cannot fall through to real Git. */
@@ -162,7 +174,12 @@ describe('T316 squashed-branch delete decisions (faked Git)', () => {
 
 /** Apply only consumes persisted merge evidence here; no merge or filesystem fixture is needed. */
 function applyFixture(
-  opts: { squash?: boolean; evidence?: 'missing' | 'pruned'; contained?: boolean } = {},
+  opts: {
+    restore?: boolean;
+    squash?: boolean;
+    evidence?: 'missing' | 'pruned';
+    contained?: boolean;
+  } = {},
 ) {
   const state: MergeResolveState = {
     mode: 'same-branch',
@@ -210,7 +227,11 @@ function applyFixture(
     query: {
       tasks: { findFirst: async () => undefined, findMany: async () => [] },
       taskSteps: { findFirst: async () => ({ mergeResolveState: state }) },
-      taskEvents: { findFirst: async () => undefined, findMany: async () => events },
+      taskEvents: {
+        findFirst: async () =>
+          opts.restore ? { id: 'receipt', payload: { snapshot: 'saved' } } : undefined,
+        findMany: async () => events,
+      },
     },
     insert: () => ({ values: async (event: (typeof events)[number]) => void events.push(event) }),
   };
@@ -240,6 +261,15 @@ function applyFixture(
   return {
     events,
     refs,
+    detected,
+    state,
+    beforeMerge: () =>
+      worktreeCleanupStep.mergeResolve!.putBackBeforeMerge!({
+        ctx,
+        worktreePath: detected.worktreePath,
+        featureBranch: branch,
+        baseBranch: 'main',
+      }),
     addIssue: (name: string) => {
       issueBranches = [name];
       refs.set(`refs/heads/${name}`, tip);
@@ -322,4 +352,206 @@ describe('T316 cleanup reporting and command selection (faked seams)', () => {
       payload: { tips: { [branch]: 'c'.repeat(40) } },
     });
   });
+});
+
+it('refuses an owed restore before preparing the feature merge and explains recovery', async () => {
+  const h = applyFixture({ restore: true });
+  const refusal = h.beforeMerge();
+  await expect(refusal).rejects.toThrow(/restore is owed.*Choose Restore.*Keep the live database/i);
+  await expect(refusal).rejects.not.toThrow(/once the step fails/i);
+  expect(putBackProjections).not.toHaveBeenCalled();
+  expect(h.events).toEqual([]);
+});
+
+it('fails cleanup with recovery guidance if a restore became owed during the merge', async () => {
+  const opts = { restore: false };
+  const h = applyFixture(opts);
+  await h.beforeMerge();
+  expect(putBackProjections).toHaveBeenCalledOnce();
+  opts.restore = true;
+  await expect(h.apply()).rejects.toThrow(
+    /merged feature\/x into main.*restore is owed.*Choose Restore.*Keep the live database.*Retry this step/i,
+  );
+  expect(removeWorktreeDir).not.toHaveBeenCalled();
+  expect(h.refs.get(ref)).toBe(tip);
+  expect(h.events).toMatchObject([
+    {
+      eventType: 'worktree.removal_refused',
+      payload: { reason: 'ddev_restore_owed', restoreEventId: 'receipt' },
+    },
+  ]);
+});
+
+it.each(['sharer', 'dirty tree', 'submodule'])(
+  'still refuses an owed restore when a %s would keep the merged worktree',
+  async (reason) => {
+    const h = applyFixture({ restore: true });
+    if (reason === 'sharer')
+      vi.mocked(findWorktreePathClaimant).mockResolvedValueOnce({
+        id: 'other',
+        title: 'Other',
+        status: 'running',
+      });
+    if (reason === 'dirty tree')
+      vi.mocked(readUncommittedChanges).mockResolvedValueOnce({ count: 1, paths: ['edit'] });
+    if (reason === 'submodule') vi.mocked(submoduleHistoryAtRisk).mockResolvedValueOnce('unpushed');
+    await expect(h.apply()).rejects.toThrow(/merged.*restore is owed/i);
+    expect(removeWorktreeDir).not.toHaveBeenCalled();
+  },
+);
+
+function cleanupStepFixture(action: string, landed: boolean | Partial<MergeResolveState> = true) {
+  const fixture = applyFixture();
+  const { detected } = fixture;
+  const state = typeof landed === 'object' ? { ...fixture.state, ...landed } : fixture.state;
+  // Exercise the existing-PR return without contacting a forge.
+  if (action === 'create_pr') detected.originUrl = 'https://example.test/repo.git';
+  const fake = createFakeDb({
+    tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    taskEvents: schema.taskEvents,
+    users: schema.users,
+    cliInvocations: schema.cliInvocations,
+  });
+  const taskId = randomUUID();
+  const rowId = randomUUID();
+  const userId = randomUUID();
+  const stepId = worktreeCleanupStep.metadata.id;
+  fake.insert(schema.tasks, {
+    id: taskId,
+    status: 'running',
+    currentStepId: stepId,
+    currentRound: 0,
+    prUrl: action === 'create_pr' ? 'https://example.test/pr/1' : null,
+  });
+  fake.insert(schema.taskSteps, {
+    id: rowId,
+    taskId,
+    stepId,
+    round: 0,
+    status: 'running',
+    detectOutput: detected,
+    formValues: { action, deleteBranch: true },
+    mergeResolveState: landed === false ? null : state,
+  });
+  const receipt = (restored: boolean) =>
+    fake.insert(schema.taskEvents, {
+      taskId,
+      eventType: 'ddev.database.restore',
+      createdAt: new Date(restored ? 2 : 1),
+      payload: { snapshot: 'saved', restored },
+    });
+  const advance = () =>
+    advanceStep({
+      db: fake.db as unknown as Database,
+      taskId,
+      userId,
+      stepDef: worktreeCleanupStep,
+      repoPath: repo,
+      workspacePath: detected.worktreePath!,
+      providers: [],
+      cliProviderId: null,
+      moduleDeactivation: null,
+    });
+
+  return { fake, rowId, state, receipt, advance };
+}
+
+it('blocks task completion after a landed merge and retries only cleanup after recovery', async () => {
+  const { fake, rowId, state, receipt, advance } = cleanupStepFixture('merge_remove');
+  receipt(false);
+  // A done result here would allow task completion to tear down the runner.
+  expect(await advance()).toMatchObject({
+    status: 'failed',
+    row: { status: 'failed', mergeResolveState: state },
+    error: expect.stringContaining('restore is owed'),
+  });
+  expect(removeWorktreeDir).not.toHaveBeenCalled();
+
+  receipt(true);
+  // Re-enter after Retry and re-submission, retaining the persisted merge phase.
+  fake.patch(schema.taskSteps, rowId, { status: 'running', errorMessage: null, endedAt: null });
+  expect(await advance()).toMatchObject({
+    status: 'done',
+    output: { merged: true, removed: true, branchDeleted: true },
+  });
+  expect(removeWorktreeDir).toHaveBeenCalledOnce();
+  expect(putBackProjections).not.toHaveBeenCalled();
+  expect(vi.mocked(gitRun).mock.calls.some(([, args]) => args[0] === 'merge')).toBe(false);
+});
+
+describe('Retry with a different cleanup action after a landed merge', () => {
+  const actions = ['keep', 'create_pr', 'remove_only'];
+
+  it.each(actions)('fails %s while this task owes a restore', async (action) => {
+    const { advance, state, receipt, fake } = cleanupStepFixture(action);
+    receipt(false);
+    // A dirty tree would let Remove finish without attempting removal.
+    if (action === 'remove_only')
+      vi.mocked(readUncommittedChanges).mockResolvedValueOnce({ count: 1, paths: ['edit'] });
+    expect(await advance()).toMatchObject({
+      status: 'failed',
+      row: { status: 'failed', mergeResolveState: state },
+      error: expect.stringMatching(
+        /merged feature\/x into main.*restore is owed.*Choose Restore.*Keep the live database.*Retry this step/i,
+      ),
+    });
+    expect(removeWorktreeDir).not.toHaveBeenCalled();
+    expect(fake.rows(schema.taskEvents).map((event) => event.eventType)).not.toContain(
+      'worktree.removal_refused',
+    );
+  });
+
+  // `merged` is set only at the end; the resolver treats these as landed too.
+  it.each([
+    { phase: 'squashing', merged: false },
+    { phase: 'pushing', merged: false },
+    { phase: 'resolving', mergeStage: 'base-sync', merged: false },
+  ] as const)('fails keep while a landed merge is unfinished (%o)', async (unfinished) => {
+    const { advance, receipt } = cleanupStepFixture('keep', unfinished);
+    receipt(false);
+    expect(await advance()).toMatchObject({
+      status: 'failed',
+      error: expect.stringMatching(/merged feature\/x into main.*restore is owed/i),
+    });
+    expect(removeWorktreeDir).not.toHaveBeenCalled();
+  });
+
+  it('keeps an integration merge that has not landed on the first-time Keep path', async () => {
+    const { advance, receipt } = cleanupStepFixture('keep', {
+      mode: 'integration',
+      phase: 'squashing',
+      merged: false,
+    });
+    receipt(false);
+    expect(await advance()).toMatchObject({ status: 'done', output: { action: 'keep' } });
+  });
+
+  it.each(actions)('honours %s after recovery', async (action) => {
+    const { advance, receipt } = cleanupStepFixture(action);
+    receipt(false);
+    receipt(true);
+    expect(await advance()).toMatchObject({
+      status: 'done',
+      output: {
+        action,
+        merged: false,
+        removed: action === 'remove_only',
+        branchDeleted: false,
+        ...(action === 'create_pr' && { prUrl: 'https://example.test/pr/1' }),
+      },
+    });
+    expect(removeWorktreeDir).toHaveBeenCalledTimes(action === 'remove_only' ? 1 : 0);
+    expect(gitRun).not.toHaveBeenCalled();
+  });
+});
+
+it('still allows a first-time Keep with an owed restore and no merge', async () => {
+  const { advance, receipt } = cleanupStepFixture('keep', false);
+  receipt(false);
+  expect(await advance()).toMatchObject({
+    status: 'done',
+    output: { action: 'keep', removed: false, merged: false, branchDeleted: false },
+  });
+  expect(removeWorktreeDir).not.toHaveBeenCalled();
 });

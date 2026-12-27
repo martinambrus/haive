@@ -1,6 +1,11 @@
 import { cleanupAbsentRunner, removeRuntimeRunner } from './runtime-runner-removal.js';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
-import { canKeepLive, isRenameBackup, type RestoreChoice } from '@haive/shared/database-restore';
+import {
+  canKeepLive,
+  isRenameBackup,
+  STOPPED_RUNNER_RESTORE_MESSAGE,
+  type RestoreChoice,
+} from '@haive/shared/database-restore';
 import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -2660,6 +2665,7 @@ export class DdevRestoreRefused extends Error {
   constructor(
     readonly reason:
       | 'busy'
+      | 'runner_stopped'
       | 'foreign-runner'
       | 'rebuild_required'
       | 'database_omitted'
@@ -2765,10 +2771,7 @@ export function resolveDdevRestore(
             'No runner is present. Use Rebuild DDEV to start recovery from the owed snapshot.',
           );
         if (!runner.running)
-          throw new DdevRestoreRefused(
-            'busy',
-            'The runner is stopped. Resume DDEV and retry recovery.',
-          );
+          throw new DdevRestoreRefused('runner_stopped', STOPPED_RUNNER_RESTORE_MESSAGE);
         const pinned = { ...handle, pinnedId: runner.id };
         const verify = async () => {
           const current = await findTaskRunner(handle.container, taskId);

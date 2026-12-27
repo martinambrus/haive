@@ -437,6 +437,15 @@ during the command leaves the form open to show any error. A probe hides its gue
 The authenticated owner posts the action, confirmation and expected event ID to
 `POST /tasks/:id/ddev/resolve-restore`. The API derives the owner and the worker reads
 the snapshot from the event. The sandbox control token has no such action.
+The API waits 30 seconds, then answers 202 if the result is still unknown. Before
+finishing the job, the worker records the action and outcome or refusal code in
+`ddev.database.restore_resolution`. If this history write fails, the worker logs
+the IDs, any refusal code, the error class and any database error code at error level.
+It omits messages, queries and bound values and still returns the known result.
+Activity shows recorded results. The task banner
+shows the latest refusal for the pending obligation across attempt receipts,
+using fixed guidance for its code. A stopped runner reports `runner_stopped`
+so the banner tells the owner to resume DDEV. A refusal leaves the restore owed.
 
 **Restore** retries the owed snapshot before any newer durability snapshot. The worker takes
 the exclusive boot turn, fences runner commands, checks the checkout and the idle runner's
@@ -475,6 +484,14 @@ The worker reports an unverified observation when
 it cannot safely inspect the database. None of the recovery choices advances the task.
 After discard a failed step still needs Retry or Skip. A waiting form still needs
 its answer. Only an ended task warns that cleanup removes the worktree and backup.
+Before opening a feature merge, `12-worktree-cleanup` checks this task's restore.
+If it would prevent removal, the step stops with recovery guidance while the
+runner is still available. Cleanup checks again before removal. If the merge
+has already landed and this task still owes a restore, the step fails with recovery
+guidance, even when another check keeps the worktree. Retry keeps the merge
+record, so the same check applies if the owner switches to keeping the worktree,
+opening a pull request or removing only the worktree. This preserves the runner,
+worktree and branch. Retry after recovery resumes cleanup without merging again.
 When another task records the same worktree path and owes a restore, cleanup finishes
 and keeps the directory if it contains that task's backup or the snapshot listing fails.
 The sharer's **Discard** skips deferred cleanup while another row records the path,

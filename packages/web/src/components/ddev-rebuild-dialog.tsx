@@ -168,7 +168,7 @@ export function DdevRebuildDialog({
       );
       onQueued(
         response.pending
-          ? 'Database recovery is pending. Check the task again before continuing.'
+          ? 'Database recovery requested. Check Activity for the result before continuing.'
           : response.outcome === 'keep_live'
             ? 'Live database kept. Haive saved a new recovery snapshot.' +
               (recovery.failed

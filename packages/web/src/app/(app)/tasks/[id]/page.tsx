@@ -683,7 +683,13 @@ interface LinkedTask {
 
 interface TaskDetailResponse {
   pendingRestore?:
-    (DdevRecovery & { obligationId: string; canResolve: boolean; stepRowId: string | null }) | null;
+    | (DdevRecovery & {
+        obligationId: string;
+        canResolve: boolean;
+        stepRowId: string | null;
+        refusal?: { reason: string; message: string };
+      })
+    | null;
   budget?: TaskBudget | null;
   warnings?: import('@/lib/derived-diagnostics').DerivedTaskWarning[];
   testChecks?: ReturnType<typeof import('@haive/shared/stats').summarizeTestChecks>;
@@ -2314,6 +2320,13 @@ export default function TaskDetailPage() {
             )}
             {pendingRestore.snapshot && (
               <code className="break-all">{pendingRestore.snapshot}</code>
+            )}
+            {pendingRestore.refusal?.reason && (
+              <div role="alert">
+                <MarkdownView
+                  body={`Last recovery request refused. ${pendingRestore.refusal.message}`}
+                />
+              </div>
             )}
             {recovery && (
               <Button size="sm" variant="secondary" onClick={openRecovery}>
