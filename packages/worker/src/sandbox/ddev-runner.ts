@@ -17,11 +17,11 @@ import {
   taskRunnerId,
   RunnerCollisionError,
 } from './runner-probe.js';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ExecException } from 'node:child_process';
 import { readFile, type FileHandle } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 import { createGunzip } from 'node:zlib';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
 import { safeErrorMessage } from '@haive/shared/logger';
 import {
@@ -1733,11 +1733,12 @@ export function ddevExec(
  *  at the END, after image-pull and container-creation noise. */
 const DDEV_OUTPUT_TAIL = 1500;
 
-/** Lines of each container's log to quote, and the ceiling on the whole captured block.
+/** Lines of each container's log to quote, and the ceiling shared by boot diagnostics and 08a.
  *  Sized so DDEV_OUTPUT_TAIL plus this, headings included, stays under 5000 characters: inside the
  *  6000 excerptDiagnosis keeps whole, so the cause reaches the fix agent uncut. */
 const CONTAINER_LOG_TAIL_LINES = 80;
 const CONTAINER_LOG_MAX_CHARS = 3000;
+const BOOT_DIAGNOSTICS_MAX_CHARS = 1000;
 
 /** Heading for the captured block. Ours, not DDEV's or docker's. */
 const CONTAINER_LOG_HEADING = '--- DDEV web/db container logs ---';
@@ -1746,6 +1747,27 @@ const CONTAINER_LOG_HEADING = '--- DDEV web/db container logs ---';
  *  back. Ours, not docker's, and a sentinel rather than a plain `=== name ===` heading so a
  *  log line that merely looks like a heading can never be mistaken for one. */
 const LOG_BLOCK_SENTINEL = '@@HAIVE-DDEV-LOG@@';
+const LOG_FAILURE = '@@HAIVE-DDEV-LOG-FAILED@@';
+const NO_DB = '@@HAIVE-DDEV-NO-DB@@';
+
+function processContainerLogs(raw: string, marker: string, maxChars: number, complete: boolean) {
+  const blocks = ('\n' + raw)
+    .split('\n' + marker)
+    .slice(1)
+    .map((block) => {
+      const end = block.indexOf('\n');
+      return {
+        name: block.slice(0, end).trim(),
+        body: end < 0 ? '' : redactDdevOutput(block.slice(end + 1)).trim(),
+      };
+    });
+  if (!blocks.length)
+    return { tail: redactDdevOutput(raw).trim().slice(-maxChars), complete: false };
+  return {
+    tail: renderContainerLogs(blocks, maxChars),
+    complete: complete && blocks.every((block) => !!block.body),
+  };
+}
 
 /**
  * The captured containers' logs, each trimmed to its own share of `maxChars`.
@@ -1762,31 +1784,18 @@ const LOG_BLOCK_SENTINEL = '@@HAIVE-DDEV-LOG@@';
  * capture order, tails kept — the failing command is the last thing a container logs.
  */
 export function budgetContainerLogs(raw: string, maxChars: number): string {
-  const blocks: { name: string; body: string }[] = [];
-  let current: { name: string; lines: string[] } | null = null;
-  const flush = () => {
-    if (!current) return;
-    const body = current.lines.join('\n').trim();
-    if (body) blocks.push({ name: current.name, body });
-  };
-  for (const line of raw.split('\n')) {
-    if (line.startsWith(LOG_BLOCK_SENTINEL)) {
-      flush();
-      current = { name: line.slice(LOG_BLOCK_SENTINEL.length).trim(), lines: [] };
-      continue;
-    }
-    if (current) current.lines.push(line);
-  }
-  flush();
-  // No sentinel at all means the capture itself misfired (a docker error on stderr, say).
-  // Returning its tail leaves the caller no worse off than before this budgeting existed.
-  if (blocks.length === 0) return raw.trim().slice(-maxChars);
+  return processContainerLogs(raw, LOG_BLOCK_SENTINEL, maxChars, true).tail;
+}
 
+function renderContainerLogs(captured: { name: string; body: string }[], maxChars: number) {
+  const blocks = captured.filter((block) => block.body);
+  if (!blocks.length) return '';
+  const headings = blocks.map(({ name }) => '=== ' + name + ' ===\n');
   const kept = new Array<string>(blocks.length);
   const shortestFirst = blocks
     .map((_, i) => i)
     .sort((a, b) => blocks[a]!.body.length - blocks[b]!.body.length);
-  let remaining = maxChars;
+  let remaining = maxChars - headings.join('\n').length;
   let left = blocks.length;
   for (const i of shortestFirst) {
     const share = Math.max(0, Math.floor(remaining / left));
@@ -1796,9 +1805,10 @@ export function budgetContainerLogs(raw: string, maxChars: number): string {
     left -= 1;
   }
   return blocks
-    .map((b, i) => `=== ${b.name} ===\n${kept[i]}`)
+    .map((_, i) => headings[i]! + kept[i])
     .join('\n')
-    .trim();
+    .trim()
+    .slice(-maxChars);
 }
 
 /**
@@ -1816,31 +1826,94 @@ export function budgetContainerLogs(raw: string, maxChars: number): string {
  * structural — `com.ddev.approot` is the project dir we already hold — rather than by
  * reconstructing the `ddev-<project>-web` name.
  *
- * Best-effort by design: returns '' on any failure. A diagnostic must never itself fail a
- * boot, and an empty string simply returns the caller to the message it already had.
+ * The script reports failures on its own stderr. Container stderr goes to the same
+ * block as its stdout. Keep collecting after a failure so a sibling can still explain it.
  */
-export async function ddevContainerFailureLogs(handle: DdevRunnerHandle): Promise<string> {
-  const script = ['web', 'db']
-    .map(
-      (service) =>
-        `for c in $(docker ps -a --filter "label=com.ddev.approot=${handle.projectDir}" ` +
-        `--filter "label=com.docker.compose.service=${service}" --format '{{.Names}}'); do ` +
-        `echo "${LOG_BLOCK_SENTINEL}$c"; docker logs --tail ${CONTAINER_LOG_TAIL_LINES} "$c" 2>&1; done`,
-    )
-    .join('; ');
+async function readContainerLogs(
+  handle: DdevRunnerHandle,
+  purpose: 'boot' | 'evidence',
+  maxChars: number,
+): Promise<{ tail: string; complete: boolean }> {
+  // A log line imitating a separator must not reset an open credential block.
+  const marker = LOG_BLOCK_SENTINEL + randomBytes(16).toString('hex') + ':';
+  const script = `
+failed=0
+fail() {
+  printf '\\n%s\\n' "${LOG_FAILURE} $*" >&2
+  failed=1
+}
+for service in web db; do
+  names=$(docker ps -a --filter ${shellQuote('label=com.ddev.approot=' + handle.projectDir)} --filter "label=com.docker.compose.service=$service" --format '{{.Names}}')
+  listing=$?
+  if [ "$listing" -ne 0 ]; then
+    fail list "$service" "$listing"
+  elif [ -z "$names" ]; then
+    if [ "$service" = web ]; then fail missing web; else printf '\\n%s\\n' "${NO_DB}" >&2; fi
+  fi
+  for c in $names; do
+    printf '\\n%s%s\\n' '${marker}' "$c"
+    docker logs --tail ${CONTAINER_LOG_TAIL_LINES} "$c" 2>&1
+    status=$?
+    if [ "$status" -ne 0 ]; then fail read "$c" "$status"; fi
+  done
+done
+exit "$failed"`;
+  let result: { stdout: string; stderr: string };
   try {
-    // Root inside the runner (no `-u ddev`), mirroring runnerDockerdUp: the nested docker
-    // socket belongs to root.
-    const { stdout, stderr } = await whileRunnerBusy(handle.container, async () =>
+    result = await whileRunnerBusy(handle.container, async () =>
       exec('docker', ['exec', await taskRunnerId(handle), 'sh', '-c', script], {
         timeout: 30_000,
         maxBuffer: 4 * 1024 * 1024,
       }),
     );
-    return budgetContainerLogs(redactDdevPipes(stdout, stderr), CONTAINER_LOG_MAX_CHARS);
-  } catch {
-    return '';
+  } catch (error) {
+    // Either pipe may end inside a credential when execFile stops the reader.
+    // A normal failure exit still has complete pipes, even without a final LF.
+    const failure: Partial<ExecException> = error instanceof Error ? error : {};
+    const interrupted =
+      failure.killed ||
+      failure.signal ||
+      failure.code === 'ETIMEDOUT' ||
+      failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+    const captured = (pipe: unknown) => {
+      if (typeof pipe !== 'string') return '';
+      return interrupted ? pipe.slice(0, pipe.lastIndexOf('\n') + 1) : pipe;
+    };
+    const stdout = captured(failure.stdout);
+    let diagnostics = '';
+    if (purpose === 'boot') {
+      const stderr = captured(failure.stderr)
+        .split('\n')
+        .filter((line) => !line.startsWith(LOG_FAILURE) && !line.startsWith(NO_DB))
+        .join('\n');
+      diagnostics = redactDdevOutput(stderr).trim().slice(-BOOT_DIAGNOSTICS_MAX_CHARS);
+    }
+    if (!diagnostics) return processContainerLogs(stdout, marker, maxChars, false);
+    // Reserve room before sharing the remaining budget between web and db.
+    const remaining = maxChars - diagnostics.length - 1;
+    const logs = remaining > 0 ? processContainerLogs(stdout, marker, remaining, false).tail : '';
+    return {
+      tail: logs ? logs + '\n' + diagnostics : diagnostics.slice(-maxChars),
+      complete: false,
+    };
   }
+  const complete =
+    purpose === 'evidence' &&
+    !result.stderr.includes(LOG_FAILURE) &&
+    (!result.stderr.includes(NO_DB) || (await explicitlyOmitsDatabase(handle).catch(() => false)));
+  return processContainerLogs(result.stdout, marker, maxChars, complete);
+}
+
+export function ddevContainerLogEvidence(
+  handle: DdevRunnerHandle,
+  maxChars = CONTAINER_LOG_MAX_CHARS,
+) {
+  return readContainerLogs(handle, 'evidence', maxChars);
+}
+
+/** Boot diagnostics are best effort. */
+export async function ddevContainerFailureLogs(handle: DdevRunnerHandle): Promise<string> {
+  return (await readContainerLogs(handle, 'boot', CONTAINER_LOG_MAX_CHARS)).tail;
 }
 
 /** Tail of `text` capped at `max` chars, started at a line boundary. A raw cut lands

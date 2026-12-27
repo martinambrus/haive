@@ -294,7 +294,9 @@ Repository and workspace lookup errors also return `ok: false`.
 The runner redacts credentials before selecting the last 8,000 characters of command output.
 For streamed commands, stdout and stderr each assemble and redact their own lines before
 progress callbacks or logs see them. Buffered commands also redact each pipe on its own, then
-join stdout before stderr (the container-log read still gets every container's output on one pipe). A streamed line longer than
+join stdout before stderr. The container-log reader splits on its own markers and redacts each
+container independently before budgeting the tails in capture order. Both boot diagnostics
+and 08a use at most 3,000 characters of container logs, headings included. A streamed line longer than
 `DDEV_STREAM_BUFFER_LIMIT` characters is not held: a notice replaces it, and the rest of that pipe
 is withheld, since parts of a line cannot be judged apart; the notice stays in the returned tail and the worker logs it. The runner checks for a `COMPOSER_AUTH` map both
 with NULs removed and with NULs separating records. The tail merges the lines in completion

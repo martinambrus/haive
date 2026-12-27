@@ -120,6 +120,36 @@ export function upstreamKind(
   return 'dependency';
 }
 
+/** A trace has no repository policy. A conventional Drupal root might contain
+ * project code, while an installed package is noise even under an unknown root. */
+export function browserFrameKind(relative: string): 'installed' | 'ambiguous' | 'project' {
+  const exact = installedFrameKind(relative);
+  if (exact === 'installed') return 'installed';
+  // Linux paths are case-sensitive: src/Vendor/ is not vendor/, but not provably project code either.
+  const folded = installedFrameKind(relative.toLowerCase());
+  if (folded === 'installed') return 'ambiguous';
+  return exact === 'ambiguous' || folded === 'ambiguous' ? 'ambiguous' : 'project';
+}
+
+function installedFrameKind(file: string): 'installed' | 'ambiguous' | 'project' {
+  if (
+    /^(?:(?:web|docroot)\/)?libraries\//.test(file) ||
+    /(?:^|\/)sites\/[^/]+\/libraries\//.test(file) ||
+    /(?:^|\/)(?:vendor|node_modules|contrib|wp-admin|wp-includes|site-packages|dist-packages|\.?venv|bower_components|\.pnpm|\.yarn|gems)\//.test(
+      file,
+    )
+  )
+    return 'installed';
+  const kind = upstreamKind(file, {
+    drupal: true,
+    drupal7: true,
+    drupalRoots: DEFAULT_ROOTS,
+    ownedPaths: [],
+  });
+  if (kind === 'dependency') return 'installed';
+  return kind === null ? 'project' : 'ambiguous';
+}
+
 /** Only host-assigned upstream metadata is accepted; reviewer schemas discard this field. */
 export function findingUpstream(f: {
   path?: string;
