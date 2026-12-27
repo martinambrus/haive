@@ -91,6 +91,12 @@ import {
 } from '../../../sandbox/app-runner.js';
 import { ensureAppRunnerServing, ensureDdevWithProgress } from './_app-runtime.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
+import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
+import {
+  deferRuntimeRefusal,
+  RuntimeAdmissionDeferredError,
+} from '../../../sandbox/runtime-wait.js';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { resolveTaskBrowserView } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { resolveScreenshotRoot, SCREENSHOT_MANIFEST_NAME } from './_screenshots.js';
@@ -291,6 +297,7 @@ interface VerifyGateDetect {
      *  Absent/null on a non-DDEV runtime and on a project reporting no Mailpit. */
     mailpitUrl?: string | null;
     reason?: string;
+    acquisitionFailed?: boolean;
     consoleErrors?: string[];
     networkErrors?: string[];
   } | null;
@@ -551,7 +558,7 @@ function smokeExcerpt(excerpt: string): string {
 function buildRuntimeErrorsBlock(detected: VerifyGateDetect): string {
   const lines: string[] = [];
   const lb = detected.liveBrowser;
-  if (lb?.available === false && lb.reason) {
+  if (lb?.available === false && !lb.acquisitionFailed && lb.reason) {
     lines.push('Live browser unavailable', scrubBootOutput(lb.reason));
   }
   if (lb?.consoleErrors?.length) {
@@ -855,14 +862,20 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     // Live in-page browser for this gate: bring up the per-task headed-browser
     // desktop (idempotent) and point it at the app URL so the user tests here,
     // keeping the user-active timer running. Works for both runtimes — the DDEV
-    // runner and the non-DDEV app-runner. Best-effort: any failure leaves the
-    // gate fully functional, just without the browser panel.
+    // runner and the non-DDEV app-runner. Admission waits should retry before
+    // the decision is offered. Other failures leave the gate usable.
     let liveBrowser: VerifyGateDetect['liveBrowser'] = null;
+    let acquiringApp = false;
     let directChosen = false;
     let directAccess = false;
     try {
-      ({ directChosen, directAccess } = await resolveTaskBrowserView(ctx.taskId));
-      const target = ctx.runtimeAdmitted === false ? null : await gateBrowserTarget(ctx);
+      ({ directChosen, directAccess } = await resolveTaskBrowserView(ctx.taskId).catch(
+        deferRuntimeRefusal,
+      ));
+      const target =
+        ctx.runtimeAdmitted === false
+          ? null
+          : await gateBrowserTarget(ctx).catch(deferRuntimeRefusal);
       if (target) {
         const { ws, setup, output: setupOut } = target;
         // These modes skip 08a's test step, so the typed address is only on the setup output.
@@ -879,7 +892,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         const recorded = typedUrl || (browserRuntime?.output as Phase5aOutput | null)?.appUrl;
         const setupUrls = browserSetupUrls(setup);
         if (target.kind === 'ddev') {
-          const handle = await ensureDdevWithProgress(ctx, ws.repoSubpath);
+          const handle = await ensureDdevWithProgress(ctx, ws.repoSubpath).catch(
+            deferRuntimeRefusal,
+          );
           await startBrowserDesktop(handle);
           // 08a's screenshot protocol shrinks the window to 1280x800 and nothing in the
           // MCP surface can put it back (browser-restore-window.js). Restore BEFORE the
@@ -905,13 +920,15 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           liveBrowser = { ...liveBrowser, ...parseProbeErrors(nav.output) };
         } else {
           const { boot, imageTag } = target;
+          acquiringApp = true;
           const handle = await ensureAppRunnerStarted(
             ctx.taskId,
             ws.repoSubpath,
             imageTag,
             boot.port ?? undefined,
             { signal: ctx.signal, onProgress: (line) => void ctx.emitProgress?.(line) },
-          );
+          ).catch(deferRuntimeRefusal);
+          acquiringApp = false;
           // Only a silent port gets the app launched: one answering an error status still
           // serves, and a second dev server could not bind it.
           await ensureAppRunnerServing(ctx, handle, boot);
@@ -932,13 +949,22 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         }
       }
     } catch (err) {
-      if (err instanceof TaskCancelledError) throw err;
+      if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
+        throw err;
       if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
-      ctx.logger.warn({ err }, 'gate-2 live browser bring-up failed');
+      ctx.logger.warn(
+        { errorClass: safeErrorDetails(err).name },
+        'gate-2 live browser bring-up failed',
+      );
       liveBrowser = {
         available: false,
         appUrl: null,
-        reason: bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
+        ...(acquiringApp || err instanceof RunnerProbeError
+          ? {
+              acquisitionFailed: true,
+              reason: 'The runner was unavailable. Runtime health was not verified.',
+            }
+          : { reason: bootFailureReason(err, ACCESS_FAILURE_REASON_MAX) }),
       };
     }
 
@@ -961,7 +987,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     });
     const dbAccess =
       (dbTaskRow?.exposeDbPort ?? false) &&
-      (await configService.getBoolean(CONFIG_KEYS.DB_DIRECT_ACCESS, true));
+      (await configService
+        .getBoolean(CONFIG_KEYS.DB_DIRECT_ACCESS, true)
+        .catch(deferRuntimeRefusal));
 
     // Point at 08a's gallery manifest when it wrote one. Checked on disk rather than read
     // out of 08a's step output, because that column is not durable (_step-reset nulls it)
@@ -1635,6 +1663,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             codeReviewOk &&
             !cAudit?.incomplete &&
             adversarialOk &&
+            !detected.liveBrowser?.acquisitionFailed &&
             runtimeSmokeOk &&
             houseRulesOk
               ? 'approve'

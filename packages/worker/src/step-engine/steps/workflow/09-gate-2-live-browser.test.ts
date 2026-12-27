@@ -98,6 +98,10 @@ vi.mock('./_fix-test-store.js', async (importOriginal) => ({
   loadFixTestRecords: vi.fn(async () => []),
 }));
 
+import { ConfigUnavailableError, configService } from '@haive/shared';
+import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
+import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
+
 import { TaskCancelledError } from '../../step-definition.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
@@ -124,9 +128,8 @@ const rejection = (run: () => Promise<unknown>) =>
     (e: unknown) => e,
   );
 
-// The gate brings the live browser up best-effort: whatever fails there lands in `liveBrowser.reason`
-// and the gate still renders. A Stop is not a failure to degrade around, and the step runner tells it
-// apart only by `instanceof TaskCancelledError`.
+// The gate renders ordinary bring-up failures in `liveBrowser.reason`. A Stop or
+// admission wait must reach the step runner with its original class.
 describe('gate-2 live browser bring-up', () => {
   beforeEach(() => {
     m.loadPreviousStepOutput.mockReset().mockResolvedValue(null);
@@ -152,6 +155,32 @@ describe('gate-2 live browser bring-up', () => {
     m.loadTaskSimilarSites.mockReset().mockResolvedValue({ sites: [], omitted: 0 });
     m.loadUnactedInsights.mockReset().mockResolvedValue({ insights: [], omitted: 0 });
     warn.mockClear();
+  });
+
+  it.each([m.resolveTaskBrowserView, m.ensureDdevWithProgress])(
+    'defers a refusal before gate 2 can hand it to the implementer (case %#)',
+    async (read) => {
+      read.mockRejectedValueOnce(new ConfigUnavailableError('get'));
+      await expect(detect()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+      expect(m.startBrowserDesktop).not.toHaveBeenCalled();
+    },
+  );
+
+  it('defers a Gate 2 database access configuration outage', async () => {
+    const read = vi
+      .spyOn(configService, 'getBoolean')
+      .mockRejectedValueOnce(new ConfigUnavailableError('get'));
+    const db = {
+      query: { tasks: { findFirst: async () => ({ exposeDbPort: true }) } },
+      select: noEvents(),
+    };
+    try {
+      await expect(
+        gate2VerifyApprovalStep.detect!({ ...(ctx as object), db } as never),
+      ).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('cannot start a browser enabled after admission skipped the slot', async () => {
@@ -444,7 +473,7 @@ describe('gate-2 live browser bring-up', () => {
       appUrl: null,
       reason: 'DDEV cannot start: boom',
     });
-    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ err: boom }), expect.any(String));
+    expect(warn).toHaveBeenCalledWith({ errorClass: 'Error' }, expect.any(String));
     expect(m.startBrowserDesktop).not.toHaveBeenCalled();
     const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
     expect(form.fields.map((f) => f.id)).toContain('decision');
@@ -493,6 +522,34 @@ describe('gate-2 live browser on the app-runner', () => {
     m.appRunnerExec.mockResolvedValue({ exitCode: 0, output: '' });
     m.launchAppInRunner.mockResolvedValue({ healthy: true, logTail: '' });
     warn.mockClear();
+  });
+
+  it.each([new RunnerProbeError('app', new Error()), new Error('docker run failed')])(
+    'keeps a runner acquisition error out of the application diagnosis (case %#)',
+    async (failure) => {
+      m.ensureAppRunnerStarted.mockRejectedValueOnce(failure);
+      const detected = await detect();
+      const green = { ran: true, passed: true, output: '' };
+      const form = gate2VerifyApprovalStep.form!(ctx, {
+        ...detected,
+        allPassed: true,
+        verify: { test: green, lint: green, typecheck: green },
+      })!;
+      expect(form.fields.find((field) => field.id === 'decision')).toMatchObject({
+        default: 'reject',
+      });
+      const output = await gate2VerifyApprovalStep.apply(ctx, {
+        detected,
+        formValues: { decision: 'reject' },
+      } as never);
+      expect(output.runtimeErrors).toBe('');
+    },
+  );
+
+  it('defers an app-runner refusal before offering a decision', async () => {
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(new ConfigUnavailableError('get'));
+    await expect(detect()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+    expect(m.launchAppInRunner).not.toHaveBeenCalled();
   });
 
   it('relaunches the app in a runner that no longer serves it, before pointing the browser at it', async () => {

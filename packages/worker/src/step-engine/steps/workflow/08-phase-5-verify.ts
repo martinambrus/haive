@@ -752,13 +752,16 @@ function ddevBootError(err: unknown): Error {
  *  successful boot remain recorded in the smoke result for gate-2 review. */
 export async function runRuntimeSmoke(
   ctx: StepContext,
-  opts: { failOnDdevBootError?: boolean } = {},
+  opts: { failOnDdevBootError?: boolean; preserveChecks?: boolean } = {},
 ): Promise<RuntimeSmoke> {
   let rt: ServingRuntime;
   try {
     rt = await ensureAppServing(ctx, deferRuntimeRefusal);
   } catch (err) {
-    rethrowRuntimeInterruption(err);
+    // Deferring the final app ensure would run the completed project checks again.
+    if (!opts.preserveChecks || !(err instanceof RuntimeAdmissionDeferredError)) {
+      rethrowRuntimeInterruption(err);
+    }
     if (err instanceof AppDidNotAnswerError || err instanceof AppRelaunchError) {
       ctx.logger.warn(
         { errorClass: safeErrorDetails(err).name },
@@ -1080,6 +1083,7 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
       // not let it be recorded as a benign "not probed" smoke result and allow the
       // workflow to continue; fail this retryable step instead.
       failOnDdevBootError: ddevMode,
+      preserveChecks: hasChecks && !ddevMode,
     });
 
     ctx.logger.info(

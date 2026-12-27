@@ -21,6 +21,7 @@ import { loadPlanImpactContext, planImpactBlock } from './_plan-impact.js';
 import { hydrateNoSpecBrief, resolveApprovedSpec } from './_spec-artifact.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
 import { AppDidNotAnswerError, ensureAppServing, withDdevProgress } from './_app-runtime.js';
+import { deferRuntimeRefusal } from '../../../sandbox/runtime-wait.js';
 import {
   ABORTED_EXIT,
   argvNeedsNode,
@@ -882,7 +883,7 @@ async function runSelectiveTests(
   // Idempotent no-op when the runtime is already up; guards against the idle
   // reaper having reclaimed it during the 07→07c chain.
   try {
-    await ensureAppServing(ctx);
+    await ensureAppServing(ctx, deferRuntimeRefusal);
   } catch (err) {
     // Non-DDEV tests run in a separate sandbox. Let the tests decide if they need the app.
     if (!(err instanceof AppDidNotAnswerError)) throw err;

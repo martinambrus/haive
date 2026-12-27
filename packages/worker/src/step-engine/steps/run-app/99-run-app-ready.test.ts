@@ -49,15 +49,17 @@ vi.mock('../../../repo/git-preview.js', async (original) => ({
   gitPreview: async () => ({ head: 'head', tree: 'tree', paths: [] }),
 }));
 
-import { ConfigUnavailableError } from '@haive/shared';
+import { ConfigUnavailableError, configService } from '@haive/shared';
+import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
 import { TaskCancelledError } from '../../step-definition.js';
 import { runAppReadyStep } from './99-run-app-ready.js';
 
 const warn = vi.fn();
+const readTask = vi.fn(async () => ({ exposeDbPort: false }));
 const ctx = {
   taskId: 'task-1',
   workspacePath: '/repos/u/r',
-  db: { query: { tasks: { findFirst: vi.fn(async () => ({ exposeDbPort: false })) } } },
+  db: { query: { tasks: { findFirst: readTask } } },
   logger: { info: vi.fn(), warn },
 } as never;
 
@@ -82,14 +84,49 @@ describe('run-app ready gate runtime bring-up', () => {
     warn.mockClear();
   });
 
-  it('defers 99 only during acquisition, never on a navigation error', async () => {
+  it.each(['ddev', 'app-runner'])(
+    'withholds the live browser after %s desktop startup fails',
+    async (mode) => {
+      m.ensureAppServing.mockResolvedValueOnce({ mode, url: 'http://app.local', handle: {} });
+      m.desktop.mockRejectedValueOnce(new Error('private command'));
+      const detected = await detect();
+      expect(detected).toMatchObject({
+        mode,
+        runtimeFailed: false,
+        liveBrowser: { available: false },
+      });
+      expect(runAppReadyStep.form!(ctx, detected)!.description).toContain(
+        'browser could not start',
+      );
+      expect(m.navigate).not.toHaveBeenCalled();
+    },
+  );
+
+  it('defers a database access configuration outage', async () => {
+    readTask.mockResolvedValueOnce({ exposeDbPort: true });
+    const read = vi
+      .spyOn(configService, 'getBoolean')
+      .mockRejectedValueOnce(new ConfigUnavailableError('get'));
+    m.ensureAppServing.mockResolvedValueOnce({ mode: 'none', url: null });
+    try {
+      await expect(detect()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('keeps the desktop available on a navigation error', async () => {
     m.ensureAppServing.mockResolvedValueOnce({
       mode: 'app-runner',
       url: 'http://app.local',
       handle: {},
     });
     m.navigate.mockRejectedValueOnce(new ConfigUnavailableError('get'));
-    await expect(detect()).resolves.toMatchObject({ mode: 'app-runner', runtimeFailed: false });
+    await expect(detect()).resolves.toMatchObject({
+      mode: 'app-runner',
+      runtimeFailed: false,
+      liveBrowser: { available: true },
+    });
     expect(m.navigate).toHaveBeenCalledOnce();
   });
 
@@ -122,7 +159,10 @@ describe('run-app ready gate runtime bring-up', () => {
       workspacePath: '/repos/u/r',
       hasGit: false,
     });
-    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ err: boom }), expect.any(String));
+    expect(warn).toHaveBeenCalledWith(
+      { errorClass: 'Error', taskId: 'task-1' },
+      expect.any(String),
+    );
     const form = runAppReadyStep.form!(ctx, detected)!;
     expect(form.fields.map((f) => f.id)).toContain('commit');
   });
@@ -240,6 +280,12 @@ describe('run-app ready gate app address', () => {
     m.gitWorkspaceStatus.mockReset().mockResolvedValue('absent');
     m.gitRun.mockReset();
     m.detectOrigin.mockReset().mockResolvedValue(false);
+  });
+
+  it('defers a direct access configuration outage before starting the runtime', async () => {
+    m.resolveTaskDirectAccess.mockRejectedValueOnce(new ConfigUnavailableError('get'));
+    await expect(detect()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+    expect(m.ensureAppServing).not.toHaveBeenCalled();
   });
 
   it('distinguishes an unsuccessful ensure from a project with no runtime', async () => {

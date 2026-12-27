@@ -757,6 +757,18 @@ describe('phase5VerifyStep.apply', () => {
     expect(recordLedgerEntry).not.toHaveBeenCalled();
   });
 
+  it('keeps completed checks when the final app-runner smoke loses admission', async () => {
+    ensureAppServing
+      .mockResolvedValueOnce({ mode: 'app-runner', handle: {}, url: 'http://localhost' })
+      .mockImplementationOnce(async (_ctx, onError) => onError(new ConfigUnavailableError('get')));
+    runStepCommandInSandbox.mockResolvedValue({ ran: true, exitCode: 0, output: 'ok' });
+    const result = await runApply({ ddevMode: false, test: HOST_CHECK }, { runTest: true }, true);
+    expect(result.test).toMatchObject({ ran: true, passed: true });
+    expect(result.runtimeSmoke).toMatchObject({ ran: true, passed: null, httpStatus: null });
+    expect(runStepCommandInSandbox).toHaveBeenCalledOnce();
+    expect(ensureAppServing).toHaveBeenCalledTimes(2);
+  });
+
   it('propagates a Stop while acquiring the app runner before checks', async () => {
     const cancel = new TaskCancelledError();
     ensureAppServing.mockRejectedValueOnce(cancel);
