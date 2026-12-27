@@ -264,6 +264,12 @@ export function branchOutcomeParts(o: {
   return parts;
 }
 
+// Legacy setup recorded a detached checkout as HEAD. The resolver falls back
+// to the parent's current branch, including when Retry reuses older detection.
+function cleanupBranches(d: WorktreeCleanupDetect): WorktreeCleanupDetect {
+  return d.baseBranch === 'HEAD' ? { ...d, baseBranch: null } : d;
+}
+
 export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, WorktreeCleanupApply> = {
   metadata: {
     id: '12-worktree-cleanup',
@@ -474,6 +480,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
 
     // Fall back to the parent's current branch for the label when no base was
     // recorded — that is where the merge will actually land.
+    detected = cleanupBranches(detected);
     const base = detected.baseBranch ?? detected.parentBranch ?? 'the base branch';
     const branch = detected.branchName ?? 'this branch';
     const fields: FormField[] = [];
@@ -720,7 +727,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
   },
 
   async apply(ctx, args): Promise<WorktreeCleanupApply> {
-    const d = args.detected;
+    const d = cleanupBranches(args.detected);
     const values = args.formValues as {
       action?: string;
       pushBase?: boolean;

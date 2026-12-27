@@ -1575,6 +1575,24 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
+  it('merges a recorded HEAD into the named parent checkout', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const detected = det(wt, { baseBranch: 'HEAD', parentBranch: 'main' });
+      const result = await run(detected, { action: 'merge_remove', squashMerge: false });
+      expect(result.resolved).toBe(true);
+      expect(h.getState()).toMatchObject({
+        mode: 'same-branch',
+        baseBranch: 'main',
+        mergeDir: parent,
+      });
+      expect(await revOf(parent, 'main^2')).toBe(await revOf(wt));
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('stops before opening a detached merge when the recorded base is HEAD', async () => {
     const { parent, wt } = await setupWorktree();
     try {
@@ -5199,6 +5217,27 @@ describe('12 worktree cleanup form (push gating)', () => {
       options?: { value: string }[];
     };
     expect(cred.options?.some((o) => o.value === 'c1')).toBe(true);
+  });
+
+  it('names the parent branch for a recorded HEAD without promising a temporary checkout', () => {
+    const schema = formOf(
+      fctx,
+      det('/ws/wt', {
+        baseBranch: 'HEAD',
+        parentBranch: 'main',
+        hasOrigin: true,
+        prWorkflowAvailable: true,
+      }),
+    );
+    expect(schema.description).toContain('Base branch: main');
+    expect(schema.fields.some((f) => f.id === 'branchMismatchNote')).toBe(false);
+    expect(schema.fields.find((f) => f.id === 'action')).toMatchObject({
+      options: expect.arrayContaining([
+        expect.objectContaining({ label: expect.stringContaining('Merge feature/x into main') }),
+      ]),
+    });
+    expect(schema.fields.find((f) => f.id === 'pushBase')?.label).toContain('Push main');
+    expect(schema.fields.find((f) => f.id === 'prBaseBranch')).toMatchObject({ default: 'main' });
   });
 
   it('cross-branch + no origin warns that the merge stays local', () => {
