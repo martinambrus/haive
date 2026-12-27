@@ -2313,6 +2313,14 @@ export async function ddevSnapshot(
   name: string,
   opts: { onLine?: DdevLineSink } = {},
 ): Promise<{ exitCode: number; output: string }> {
+  // Import and post-migration snapshots normally reuse their deterministic
+  // names. After Keep those names may still hold the owner's rejected backup.
+  for (const ordinary of [ddevImportSnapshotName, ddevMigratedSnapshotName]) {
+    if (name === ordinary(handle.taskId)) {
+      name = ordinary(await durabilityKey(getDb(), handle.taskId));
+      break;
+    }
+  }
   return ddevExec(handle, `snapshot --name=${name}`, { timeoutMs: 600_000, onLine: opts.onLine });
 }
 
@@ -3525,7 +3533,9 @@ async function reconcileDdevAccess(
     );
     // The complete transaction outlives the worker/client and selects its slot only
     // after taking the runner lock, so a re-drive cannot erase an orphan's result.
-    const snapshot = await runAccessSnapshot(handle, taskId, opts.onProgress);
+    const key = await durabilityKey(getDb(), taskId);
+    scope.throwIfAborted();
+    const snapshot = await runAccessSnapshot(handle, key, opts.onProgress);
     scope.throwIfAborted();
     if (snapshot.exitCode !== 0) {
       const refusal = outdated
@@ -3533,7 +3543,7 @@ async function reconcileDdevAccess(
         : 'Cannot change DDEV browser access: database snapshot failed.';
       throw new Error(`${refusal} ${snapshot.output.slice(-1500)}`);
     }
-    accessSnapshot = parseAccessSnapshotResult(taskId, snapshot.output);
+    accessSnapshot = parseAccessSnapshotResult(key, snapshot.output);
   }
   if (!opts.removeOnly) {
     onPhase?.(

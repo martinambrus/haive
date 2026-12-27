@@ -417,3 +417,25 @@ it.each([{ snapshot: 'haive-import-task', probe: 'started', started: true }, { s
     }
   },
 );
+
+it('removes the retained backup with the worktree after Keep', async () => {
+  const { root, wt } = await setupRepoWithWorktree();
+  try {
+    const db = mkDb({ worktreePath: wt, worktreeBranch: 'feat' }, root);
+    const snapshot = 'haive-import-task';
+    const dir = path.join(wt, '.ddev/db_snapshots', snapshot);
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, 'database.sql');
+    await writeFile(file, 'original');
+    Object.assign(db.query.taskEvents, {
+      findFirst: async () => ({
+        id: 'decision',
+        payload: { snapshot, restored: false, outcome: 'keep_live' },
+      }),
+    });
+    expect((await removeTaskWorktree(db, 'task')).removed).toBe(true);
+    expect(await exists(file)).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
+  key: undefined as string | undefined,
   exec: vi.fn(),
   locked: vi.fn(),
   stat: vi.fn(),
@@ -33,7 +34,7 @@ const h = vi.hoisted(() => ({
   mounts: undefined as string | undefined,
 }));
 vi.mock('../repo/database-restore.js', () => ({
-  durabilityKey: async (_db: unknown, id: string) => id,
+  durabilityKey: async (_db: unknown, id: string) => h.key ?? id,
   startDatabaseRestore: async (_db: unknown, _task: string, snapshot: string) => {
     h.owed = snapshot;
     h.started = true;
@@ -168,6 +169,7 @@ const subpath = 'user/repo';
 const reached = new Error('replacement creation reached');
 
 beforeEach(() => {
+  h.key = undefined;
   h.detachedVolume = undefined;
   h.task = null;
   h.direct = true;
@@ -233,7 +235,9 @@ beforeEach(() => {
       vi.advanceTimersByTime(2500);
       child.stdout.emit(
         'data',
-        Buffer.from(`HAIVE_ACCESS_SNAPSHOT={"next":"haive-access-${task}-0","previous":null}\n`),
+        Buffer.from(
+          `HAIVE_ACCESS_SNAPSHOT={"next":"haive-access-${h.key ?? task}-0","previous":null}\n`,
+        ),
       );
       child.emit('close', 0);
     });
@@ -277,6 +281,14 @@ it('explains a Docker listing outage without reporting a full pool', async () =>
   const onProgress = vi.fn();
   await expect(ensureDdevStarted(task, subpath, { onProgress })).rejects.toBe(reached);
   expect(onProgress).toHaveBeenCalledWith(expect.stringMatching(/waiting for Docker to list/));
+});
+
+it('rotates access slots under the latest committed Keep identity', async () => {
+  h.key = task + '-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a';
+  await ensureDdevStarted(task, subpath, { removalGuard: async () => false });
+  const cmd = h.spawn.mock.calls[0]![1].at(-1);
+  const source = Buffer.from(cmd.match(/Buffer.from\('([^']+)'/)[1], 'base64').toString();
+  expect(source).toContain(JSON.stringify(h.key));
 });
 
 it('saves the database but keeps the runner a removal guard refuses', async () => {

@@ -70,7 +70,14 @@ export function accessSnapshotName(taskId: string, fileName: string): string | n
 
 /** A completed or provisional access snapshot of this task. */
 export function isTaskAccessSnapshot(taskId: string, fileName: string): boolean {
+  // Terminal pruning covers every Keep, including an unpublished snapshot
+  // left behind if the task changed while the runner was saving it.
+  const livePrefix = `haive-access-${taskId}-live-`;
   return (
+    (fileName.startsWith(livePrefix) &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-\d+-/.test(
+        fileName.slice(livePrefix.length),
+      )) ||
     accessSnapshotName(taskId, fileName) !== null ||
     fileName.startsWith(`haive-access-pending-${taskId}-`)
   );

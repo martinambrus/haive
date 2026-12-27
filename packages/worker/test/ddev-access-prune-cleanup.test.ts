@@ -129,6 +129,7 @@ const snapshots = (workspace: string) => path.join(workspace, '.ddev', 'db_snaps
 
 /** This task's entries go, every other one stays. */
 const OURS = [
+  `haive-access-${TASK}-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a-0-postgres_17.zst`,
   `haive-access-${TASK}-0-mariadb_10.11.gz`,
   `haive-access-pending-${TASK}-postgres_17.zst`,
 ];
@@ -252,14 +253,14 @@ it.each([
   for (const workspace of [repoRoot(), worktree()])
     expect((await readdir(snapshots(workspace))).sort()).toEqual([...KEPT].sort());
   expect(await readdir(path.join(h.root, 'outside'))).toEqual(['precious']);
-  expect(pruned()).toEqual([expect.objectContaining({ payload: { reason, count: 6 } })]);
+  expect(pruned()).toEqual([expect.objectContaining({ payload: { reason, count: 8 } })]);
 });
 
 it('a failed task keeps its snapshots for recovery', async () => {
   await seed(repoRoot());
   h.completing = true;
   await markTaskFailed(h.db as Database, TASK, 'boom');
-  expect(await readdir(snapshots(repoRoot()))).toHaveLength(KEPT.length + 3);
+  expect(await readdir(snapshots(repoRoot()))).toHaveLength(KEPT.length + OURS.length + 1);
   expect(pruned()).toEqual([]);
 });
 
@@ -288,7 +289,7 @@ it.each([
   h.runnerRemovalFails = true;
   await seed(repoRoot());
   await end();
-  expect(await readdir(snapshots(repoRoot()))).toHaveLength(KEPT.length + 3);
+  expect(await readdir(snapshots(repoRoot()))).toHaveLength(KEPT.length + OURS.length + 1);
   expect(pruned()).toEqual([]);
 });
 

@@ -102,6 +102,7 @@ vi.mock('node:child_process', async (original) => {
 });
 
 import {
+  ddevSnapshot,
   resolveDdevRestore,
   restoreRunnerBusy,
   ddevHoldsUnrestoredWork,
@@ -767,3 +768,18 @@ it('never falls back to the rejected import after the fresh snapshot disappears'
   await expect(restoreLatestSnapshot(handle, 'task')).rejects.toThrow(/missing/);
   expect(h.atDispatch).toBeUndefined();
 });
+
+it.each(['import', 'migrated'])(
+  'keeps the original %s backup intact on later writes',
+  async (kind) => {
+    runner();
+    const original = 'haive-' + kind + '-task';
+    h.last = { snapshot: original, restored: false };
+    await choose('keep_live');
+    const key = h.last.durabilityKey;
+    await ddevSnapshot(handle, original);
+    expect(h.exec.mock.calls.at(-1)?.[1].at(-1)).toContain(
+      'snapshot --name=haive-' + kind + '-' + key,
+    );
+  },
+);
