@@ -127,16 +127,18 @@ async function runTerminalSession(
 
   // One decoder per session keeps a character split between two chunks whole.
   const decoder = new StringDecoder('utf8');
-  const onStreamData = (chunk: Buffer) => {
-    const text = decoder.write(chunk);
+  const emitText = (text: string) => {
     if (!text) return;
     logBuffer.append(text);
     if (ws.readyState === WebSocket.OPEN) {
       sendFrame(ws, { type: 'output', data: text });
     }
   };
+  const onStreamData = (chunk: Buffer) => emitText(decoder.write(chunk));
 
   const onStreamEnd = () => {
+    // Output that ended inside a character still reaches the log and the client.
+    emitText(decoder.end());
     if (ws.readyState === WebSocket.OPEN) {
       sendFrame(ws, { type: 'exit', code: 0 });
       ws.close(1000, 'stream_ended');
