@@ -769,6 +769,37 @@ describe('gate-2 status summary', () => {
     });
   });
 
+  it.each([null, mcpPass])(
+    'keeps an unknown launch out of Approve and Reject evidence (case %#)',
+    async (browser) => {
+      const d = baseDetect({
+        browser,
+        runtimeSmoke: {
+          ran: true,
+          passed: null,
+          httpStatus: null,
+          url: null,
+          errorExcerpt: 'Runtime not verified.',
+        },
+      });
+      const smoke = row(d, 'Runtime smoke');
+      expect.soft(decisionDefault(d)).toBe('reject');
+      expect
+        .soft(smoke)
+        .toMatchObject({ status: 'warn', statusLabel: 'UNSURE', defaultOpen: true });
+      expect.soft(smoke?.detail).toMatch(/not verified/i);
+      expect.soft(smoke?.body).not.toMatch(/HTTP null|4xx|did not respond|response excerpt/i);
+      const out = await gate2VerifyApprovalStep.apply(
+        { logger: { info: vi.fn(), warn: vi.fn() } } as never,
+        {
+          detected: d,
+          formValues: { decision: 'reject' },
+        } as never,
+      );
+      expect(out.runtimeErrors).toBe('');
+    },
+  );
+
   it('rejects a saved zero status even if an older smoke marked it passed', () => {
     const d = baseDetect({ runtimeSmoke: { ...failSmoke(0), passed: true } });
     expect(decisionDefault(d)).toBe('reject');

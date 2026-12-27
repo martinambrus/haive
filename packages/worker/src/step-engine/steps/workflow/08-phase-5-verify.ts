@@ -52,7 +52,7 @@ import {
 } from '../../../sandbox/runtime-smoke.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { AppDidNotAnswerError, ensureAppServing, type ServingRuntime } from './_app-runtime.js';
 import {
   ensureDdevPlaywrightBrowsers,
@@ -760,7 +760,10 @@ export async function runRuntimeSmoke(
   } catch (err) {
     rethrowRuntimeInterruption(err);
     if (err instanceof AppDidNotAnswerError || err instanceof AppRelaunchError) {
-      ctx.logger.warn({ err }, 'runtime smoke failed during app relaunch');
+      ctx.logger.warn(
+        { errorClass: safeErrorDetails(err).name },
+        'runtime smoke failed during app relaunch',
+      );
       return {
         ran: true,
         passed: false,
@@ -770,8 +773,19 @@ export async function runRuntimeSmoke(
       };
     }
     if (opts.failOnDdevBootError) throw ddevBootError(err);
-    ctx.logger.warn({ err }, 'runtime smoke could not start the app — recording as not probed');
-    return notProbed(null, `Runtime smoke could not run: ${safeErrorMessage(err)}`);
+    // The smoke attempted bring-up, but no HTTP exchange established app health.
+    // A confirmed host or absent runtime still skips the check below.
+    ctx.logger.warn(
+      { errorClass: safeErrorDetails(err).name },
+      'Runtime smoke could not acquire the runner.',
+    );
+    return {
+      ran: true,
+      passed: null,
+      httpStatus: null,
+      url: null,
+      errorExcerpt: 'Runtime health was not verified because the runner was unavailable.',
+    };
   }
 
   try {
@@ -793,7 +807,10 @@ export async function runRuntimeSmoke(
     );
     return { ...parsed, url: rt.url };
   } catch (err) {
-    ctx.logger.warn({ err }, 'runtime smoke could not run — recording as not probed');
+    ctx.logger.warn(
+      { errorClass: safeErrorDetails(err).name },
+      'runtime smoke could not run — recording as not probed',
+    );
     return notProbed(null, `Runtime smoke could not run: ${safeErrorMessage(err)}`);
   }
 }
@@ -1107,7 +1124,9 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
         slotFact('typecheck', typecheck, 'typecheck'),
         runtimeSmoke.ran
           ? runtimeSmoke.httpStatus === null
-            ? 'runtime smoke: the app did not answer'
+            ? runtimeSmoke.passed === null
+              ? 'runtime smoke: not verified because the runner was unavailable'
+              : 'runtime smoke: the app did not answer'
             : `runtime smoke: ${runtimeSmoke.url} answered ${runtimeSmoke.httpStatus}`
           : 'runtime smoke: no servable runtime',
       ].join('; '),
@@ -1140,6 +1159,9 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
       .join('\n\n');
     const degradedNote = [
       depsFailure?.block,
+      runtimeSmoke.passed === null && runtimeSmoke.httpStatus === null
+        ? runtimeSmoke.errorExcerpt
+        : '',
       buildVerifyDegradedNote(testEnvBlocker, unverified, slotNotes),
     ]
       .filter(Boolean)

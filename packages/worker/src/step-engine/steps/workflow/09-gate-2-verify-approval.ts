@@ -306,9 +306,8 @@ interface VerifyGateDetect {
    *  2s task-detail poll never carries the shot list. 08a owns building it; this gate only
    *  reports whether it is there. */
   screenshotsArtifactPath: string | null;
-  /** Mandatory runtime HTTP smoke from 08-phase-5-verify (null when not probed).
-   *  A failure or uncertain response defaults to reject unless browser testing passed,
-   *  but never auto-reroutes to implement. */
+  /** A verified browser pass can outweigh a smoke response, but cannot turn
+   *  a refused acquisition into a recommendation to approve. */
   runtimeSmoke: {
     ran: boolean;
     passed: boolean | null;
@@ -536,6 +535,10 @@ function parseProbeErrors(raw: string | undefined): {
   return { consoleErrors: toList(obj?.consoleErrors), networkErrors: toList(obj?.networkErrors) };
 }
 
+function smokeUnavailable(smoke: VerifyGateDetect['runtimeSmoke']): boolean {
+  return smoke?.ran === true && smoke.passed === null && smoke.httpStatus === null;
+}
+
 function smokeExcerpt(excerpt: string): string {
   const cut = headWithNote(excerpt, 1200, 'response excerpt');
   return cut ? `${cut.head}\n${cut.note}` : excerpt;
@@ -558,7 +561,8 @@ function buildRuntimeErrorsBlock(detected: VerifyGateDetect): string {
     lines.push('Browser network errors:', ...lb.networkErrors.slice(0, 20).map((e) => `- ${e}`));
   }
   const rs = detected.runtimeSmoke;
-  if (rs?.ran && runtimeSmokeVerdict(rs) !== 'pass' && rs.errorExcerpt) {
+  // A refused acquisition has no response from the app to give the implementer.
+  if (rs?.ran && !smokeUnavailable(rs) && runtimeSmokeVerdict(rs) !== 'pass' && rs.errorExcerpt) {
     lines.push(
       `Runtime HTTP smoke${rs.httpStatus ? ` (HTTP ${rs.httpStatus})` : ''} at ${rs.url ?? 'the app'} — response excerpt:`,
       smokeExcerpt(rs.errorExcerpt),
@@ -1093,7 +1097,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     const smokeFailed = smokeVerdict === 'fail';
     const smokeUnsure = smokeVerdict === 'unsure';
     // A real-browser agent/interactive test that PASSED is a stronger runtime signal
-    // than the crude HTTP smoke, so when present the smoke is ADVISORY: still shown,
+    // than a completed HTTP smoke, so when present that response is ADVISORY: still shown,
     // but it no longer flips the gate default to reject. Manual checklists aren't
     // authoritative (the human confirms at THIS gate), so they don't demote it; a
     // FAILED browser test leaves the smoke a hard fail (both point the same way).
@@ -1107,7 +1111,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       !b.verificationIncomplete &&
       (b.method === 'mcp' || b.method === 'interactive');
     const smokeAdvisory = smokeFailed && browserRuntimeAuthoritative;
-    const runtimeSmokeOk = (!smokeFailed && !smokeUnsure) || browserRuntimeAuthoritative;
+    const runtimeSmokeOk =
+      !smokeUnavailable(rs) && ((!smokeFailed && !smokeUnsure) || browserRuntimeAuthoritative);
     const houseRulesOk = !houseRulesHoldApprove(detected.houseRules);
     // The verification roll-up is a coloured status table (label + pill), each row
     // carrying its evidence as an inline disclosure. Skipped checks are OMITTED (a
@@ -1504,7 +1509,16 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       });
     }
 
-    if (rs && rs.ran) {
+    if (smokeUnavailable(rs)) {
+      rows.push({
+        label: 'Runtime smoke',
+        status: 'warn',
+        statusLabel: 'UNSURE',
+        detail: 'Runtime health was not verified',
+        body: 'The runner was unavailable for the HTTP check. Verify the app before approving.',
+        defaultOpen: true,
+      });
+    } else if (rs && rs.ran) {
       const smokePassed = smokeVerdict === 'pass';
       const detail = smokeUnsure
         ? `HTTP ${rs.httpStatus} — runtime health could not be verified`

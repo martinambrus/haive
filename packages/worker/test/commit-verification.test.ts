@@ -87,6 +87,17 @@ const rows: [string, Partial<VerificationInputs>, VerificationCheck, Verificatio
     'passed',
   ],
   ['passed', { qa: qa() }, 'qa', 'passed'],
+  [
+    'runtime launch unverified',
+    {
+      verify: source('08-phase-5-verify', {
+        runtimeSmoke: { ran: true, passed: null, httpStatus: null },
+      }),
+    },
+    'smoke',
+    'not_run',
+  ],
+
   ['browser pass', { browser: browser() }, 'browser', 'passed'],
   [
     'browser pass listing a failure',
