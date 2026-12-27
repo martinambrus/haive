@@ -64,7 +64,7 @@ function writeUserSettings(file, settings, beforeRename) {
  * Gemini 0.74.1 prefers a user definition even when the system file owns the same
  * name. Remove collisions only in the copied home. Summaries clear the whole map.
  */
-export function geminiMcpPrelude(home: string, allowlist?: string): string {
+export function geminiMcpPrelude(home: string, names?: readonly string[]): string {
   const script = String.raw`
 const fs = require('node:fs');
 ${USER_SETTINGS_READER}
@@ -73,7 +73,7 @@ const stat = fs.lstatSync(file, { throwIfNoEntry: false });
 if (stat) {
   if (!stat.isFile() || stat.size > ${GEMINI_SETTINGS_READ_LIMIT}) process.exit(1);
   const settings = readUserSettings(file);
-  const names = ${JSON.stringify(allowlist?.split(',') ?? null)};
+  const names = ${JSON.stringify(names ?? null)};
   if (names === null) settings.mcpServers = {};
   else if (settings.mcpServers) {
     for (const name of names) delete settings.mcpServers[name];

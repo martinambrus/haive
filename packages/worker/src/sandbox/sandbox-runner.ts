@@ -262,8 +262,8 @@ export function expandPrivateCopies(
       `${copy} 2>/dev/null || ` +
       `{ find ${shellQuote(`${m.target}/.`)} ! -name . -prune -exec rm -rf {} + && ${copy}; } || ` +
       `{ echo ${shellQuote(`haive: could not copy private home ${m.target}`)} >&2; exit 97; }; `;
-    if (m.emptyGeminiMcp || m.geminiMcpAllowlist)
-      seed += geminiMcpPrelude(m.target, m.emptyGeminiMcp ? undefined : m.geminiMcpAllowlist);
+    if (m.emptyGeminiMcp || m.geminiMcpNames)
+      seed += geminiMcpPrelude(m.target, m.emptyGeminiMcp ? undefined : m.geminiMcpNames);
     if (m.codexSharedCredentials) {
       seed +=
         `rm -rf -- ${shellQuote(`${m.target}/.haive-cred`)} ${shellQuote(`${m.target}/auth.json`)} ${shellQuote(`${m.target}/auth.lock`)} && ` +

@@ -725,12 +725,12 @@ describe.each(KINDS)('Gemini settings at the actual %s spawn', (kind) => {
       expect(prepare).toHaveBeenCalledTimes(1);
       for (const [spec, options] of stubs.runInSandbox.mock.calls) {
         expect(spec.command).toBe('gemini');
-        expect(spec.args.slice(-2)).toEqual(['--allowed-mcp-server-names', 'docs']);
+        expect(spec.args).not.toContain('--allowed-mcp-server-names');
         expect(options.extraMounts).toContainEqual(
           expect.objectContaining({
             target: '/home/node/.gemini',
             privateCopy: true,
-            geminiMcpAllowlist: 'docs',
+            geminiMcpNames: ['docs'],
           }),
         );
         expect(options.extraMounts).toContainEqual(repoMount);

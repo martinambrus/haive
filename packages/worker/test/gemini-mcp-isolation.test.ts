@@ -64,7 +64,7 @@ beforeEach(() => {
   vi.spyOn(configService, 'getNumber').mockImplementation(async (_key, value) => value!);
   vi.mocked(resolveMcpSurface).mockImplementation(async (_db, _task, ragOnly) => ({
     ...emptyMcpSurface(),
-    userServers: ragOnly ? {} : { docs: project, 'bad,name': {}, '--option': {}, [sentinel]: {} },
+    userServers: ragOnly ? {} : { docs: project },
   }));
   vi.spyOn(defaultDockerRunner, 'inspect').mockResolvedValue({
     exists: true,
@@ -85,7 +85,9 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function launch(mcp: Awaited<ReturnType<typeof resolve>>, input = spec) {
+async function launch(mcp: Awaited<ReturnType<typeof resolve>>, input = spec, summary = false) {
+  const mounts = resolveTaskAuthMounts('gemini', 'task');
+  if (summary) mounts.find((mount) => mount.target === '/home/node/.gemini')!.emptyGeminiMcp = true;
   await createSandboxSpawner(
     null,
     'image',
@@ -94,7 +96,7 @@ async function launch(mcp: Awaited<ReturnType<typeof resolve>>, input = spec) {
     null,
     [],
     mcp.files,
-    resolveTaskAuthMounts('gemini', 'task'),
+    mounts,
     'task',
     null,
     mcp.extraArgs,
@@ -121,17 +123,21 @@ it('only requests legacy cleanup on the shared home, even with a nonempty profil
   });
 });
 
-it('boots siblings after both preparations with only their own servers and the run definition winning', async () => {
+it('keeps personal servers and isolates each sibling’s definitions after both preparations', async () => {
   const full = await resolve('full');
   const limited = await resolve('rag_only');
-  const runs = [await launch(full), await launch(limited)];
+  const runs = [await launch(full), await launch(limited), await launch(await resolve('none'))];
   expect(defaultDockerRunner.run).toHaveBeenCalledTimes(1);
   const root = mkdtempSync(join(tmpdir(), 'gemini-siblings-'));
   try {
     for (const dir of ['source/0', 'source/1']) mkdirSync(join(root, dir), { recursive: true });
     const shared = {
       selectedAuthType: 'fixture',
-      mcpServers: { docs: { command: 'home' }, personal: {}, filesystem: { command: 'old' } },
+      mcpServers: {
+        docs: { command: 'home' },
+        personal: { command: 'user' },
+        filesystem: { command: 'old' },
+      },
     };
     const source = join(root, 'source/1/settings.json');
     writeFileSync(source, JSON.stringify(shared));
@@ -145,14 +151,14 @@ it('boots siblings after both preparations with only their own servers and the r
       ]);
       const user = JSON.parse(readFileSync(join(home, '.gemini/settings.json'), 'utf8'));
       expect(user.selectedAuthType).toBe('fixture');
-      expect(user.mcpServers.personal).toEqual({});
+      expect(user.mcpServers.personal).toEqual({ command: 'user' });
       // Gemini 0.74.1 resolves the user definition first even under an allowlist.
       const effective = { ...system.mcpServers, ...user.mcpServers };
       const names = Object.keys(system.mcpServers);
-      expect(names.sort()).toEqual(i ? ['filesystem'] : ['docs', 'filesystem']);
-      expect(sent.args.slice(-2)).toEqual([flag, Object.keys(system.mcpServers).join(',')]);
+      expect(names.sort()).toEqual([['docs', 'filesystem'], ['filesystem'], []][i]);
+      expect(sent.args).toEqual(spec.args);
       for (const name of names) expect(effective[name]).toEqual(system.mcpServers[name]);
-      if (!i) expect(effective.docs).toEqual(project);
+      expect(effective.docs).toEqual(i ? shared.mcpServers.docs : project);
     }
     expect(JSON.parse(readFileSync(source, 'utf8'))).toEqual(shared);
   } finally {
@@ -173,29 +179,35 @@ it('refuses a failed preparation before spawn', async () => {
   expect(runInSandbox).not.toHaveBeenCalled();
 });
 
-it('uses a nonempty sentinel for no servers', async () => {
+it('keeps user servers eligible for a none profile', async () => {
   const { sent, system } = await launch(await resolve('none'));
+  expect(system.mcpServers).toEqual({});
+  expect(sent.args).toEqual(spec.args);
+});
+
+it('uses a nonempty sentinel for a step summary', async () => {
+  const { sent, system } = await launch(await resolve('none'), spec, true);
   expect(system.mcpServers).toEqual({});
   expect(sent.args.slice(-2)).toEqual([flag, sentinel]);
 });
 
 it.each(['--allowed-mcp-server-names=personal', '--allowedMcpServerNames', '--'])(
-  'refuses a conflicting raw argument %s without a stamp',
+  'refuses a conflicting raw argument %s for a summary without a stamp',
   async (arg) => {
     const input = { ...spec, transportPolicy: undefined, args: [arg, ...spec.args] };
-    await expect(launch(await resolve('full'), input)).rejects.toThrow(/allowlist/i);
+    await expect(launch(await resolve('none'), input, true)).rejects.toThrow(/allowlist/i);
     expect(runInSandbox).not.toHaveBeenCalled();
   },
 );
 
-it('verifies exactly one matching allowlist, owned path and file against the resolved inventory', () => {
+it('checks the owned file and rejects any injected allowlist on a normal stamped run', () => {
   const geminiServers = { docs: project };
   const file = {
     containerPath: GEMINI_OWNED_SETTINGS_PATH,
     rootOwned: true,
     content: JSON.stringify({ mcpServers: geminiServers }),
   };
-  const args = [...spec.args, flag, 'docs'];
+  const args = spec.args;
   const delivered = {
     command: spec.command,
     args,
@@ -207,7 +219,7 @@ it('verifies exactly one matching allowlist, owned path and file against the res
     verifyDeliveredPolicy(spec.transportPolicy!, { ...delivered, ...change });
   expect(verify({}).enforcement).toBe('verified');
   for (const change of [
-    { args: spec.args },
+    { args: [...args, flag, sentinel] },
     { args: [...args, flag, 'docs'] },
     { args: [...spec.args, flag, 'docs,extra'] },
     { env: {} },
@@ -216,4 +228,31 @@ it('verifies exactly one matching allowlist, owned path and file against the res
     { files: [{ ...file, content: '{"mcpServers":{"docs":{}}}' }] },
   ])
     expect(() => verify(change)).toThrow();
+});
+
+it('checks the summary sentinel independently of the delivered arguments and file', () => {
+  const verify = (args: string[], geminiServers = {}) =>
+    verifyDeliveredPolicy(spec.transportPolicy!, {
+      command: spec.command,
+      args,
+      env: { ...spec.env, GEMINI_CLI_SYSTEM_SETTINGS_PATH: GEMINI_OWNED_SETTINGS_PATH },
+      files: [
+        {
+          containerPath: GEMINI_OWNED_SETTINGS_PATH,
+          rootOwned: true,
+          content: JSON.stringify({ mcpServers: geminiServers }),
+        },
+      ],
+      geminiServers,
+      emptyGeminiMcp: true,
+    });
+  const args = [...spec.args, flag, sentinel];
+  expect(verify(args).enforcement).toBe('verified');
+  for (const tampered of [
+    spec.args,
+    [...args, flag, sentinel],
+    [...spec.args, flag, sentinel + ',docs'],
+  ])
+    expect(() => verify(tampered)).toThrow();
+  expect(() => verify(args, { docs: project })).toThrow();
 });

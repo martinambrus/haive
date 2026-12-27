@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { GEMINI_MCP_FLAG, geminiMcpAllowlist } from '../../sandbox/gemini-mcp.js';
+import { GEMINI_MCP_FLAG, GEMINI_MCP_SENTINEL } from '../../sandbox/gemini-mcp.js';
 import { CODEX_AUTO_COMPACT } from '@haive/shared';
 import {
   CLAUDE_NATIVE_WEB_TOOLS,
@@ -41,6 +41,8 @@ export interface DeliveredSpec {
   files?: ReadonlyArray<{ containerPath: string; content: string; rootOwned?: boolean }>;
   /** Supplied by the resolver at the final spawn, independently of the delivered file. */
   geminiServers?: Record<string, unknown>;
+  /** Only a summary clears the private home and requires the sentinel. */
+  emptyGeminiMcp?: boolean;
   /** A wrapper script runs around the CLI. */
   wrapper?: boolean;
   /** Codex app-server: the model and effort its JSON-RPC thread/turn start will carry. */
@@ -497,12 +499,10 @@ export function verifyDeliveredPolicy(
     }
     if (!isDeepStrictEqual(servers, delivered.geminiServers))
       refuse('not-delivered', 'Gemini MCP inventory changed');
-    if (mcpNone && Object.keys(delivered.geminiServers).length)
+    if ((delivered.emptyGeminiMcp || mcpNone) && Object.keys(delivered.geminiServers).length)
       refuse('mcp-not-empty', 'Gemini MCP inventory is not empty');
-    if (!mcpNone) {
-      const value = geminiMcpAllowlist(delivered.geminiServers);
-      remaining.set(groupKey({ flag: GEMINI_MCP_FLAG, values: [value] }), 1);
-    }
+    if (delivered.emptyGeminiMcp)
+      remaining.set(groupKey({ flag: GEMINI_MCP_FLAG, values: [GEMINI_MCP_SENTINEL] }), 1);
   }
   const denyDelivered = new Set<string>();
   let denyGroups = 0;
