@@ -51,6 +51,10 @@ import {
   networkName,
   signRepoGitCredToken,
 } from '@haive/shared';
+import {
+  PROJECT_STATE_JOURNAL_TEMP_PREFIX,
+  PROJECT_STATE_JOURNAL_DIR,
+} from '@haive/shared/project-state';
 import { isHaiveOwnedMcpName } from '@haive/shared/stats';
 import type { CliProviderRecord } from '../cli-adapters/types.js';
 import { shellQuote } from '../sandbox/shell-quote.js';
@@ -550,6 +554,16 @@ export async function ensureShellContainer(
       .map((m) => m.target);
     for (const target of [repoMount.target, ...prunedWritable]) {
       const skip = readOnlyNested.filter((ro) => isUnder(ro, target));
+      // The terminal keeps .haive-data writable, but only the worker owns its private journal.
+      if (
+        target === repoMount.target &&
+        (!repoMount.subpath || repoMount.subpath.split('/').length === 2)
+      ) {
+        skip.push(
+          `${target}/${PROJECT_STATE_JOURNAL_DIR}`,
+          `${target}/${PROJECT_STATE_JOURNAL_TEMP_PREFIX}*`,
+        );
+      }
       await chownWorkdir(docker, containerId, target, skip).catch((err) => {
         log.warn({ err, containerName, target }, 'workdir chown failed — writes may be denied');
       });
@@ -705,6 +719,8 @@ export function chownCmd(target: string, skip: readonly string[]): string[] {
     '-o',
     '-exec',
     'chown',
+    // A link outside a pruned tree can still point into it.
+    '-h',
     owner,
     '{}',
     '+',
@@ -716,8 +732,8 @@ export function chownCmd(target: string, skip: readonly string[]): string[] {
  *  files left behind by clone/ingest steps; the shell runs as `node` and
  *  would otherwise hit "Permission denied" on the first write. Idempotent.
  *
- *  `skip` names read-only mounts nested under the target — the repository's own `.git` on a task
- *  shell. A plain `chown -R` over one of those exits non-zero on every fresh spawn, and that
+ *  `skip` names the journal and nested read-only mounts such as a task shell's `.git`.
+ *  A plain `chown -R` over a read-only mount exits non-zero on every fresh spawn, and that
  *  failure is only logged, so it would read as "writes may be denied" for the whole workspace.
  *  `find -prune` walks around them instead (MEASURED in the sandbox image: exit 0, and the pruned
  *  tree keeps its ownership). */

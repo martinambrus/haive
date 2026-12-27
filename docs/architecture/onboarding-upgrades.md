@@ -1103,7 +1103,17 @@ state tree. The intent records the directory and image identities. Preparation n
 record bytes: a crash or failed intent transaction may leave an unreferenced private directory,
 while the public record and database remain unchanged. The worker-controlled staging parent has
 its own exact `*` ignore file so these artifacts are excluded from ordinary Git status and staging.
-An existing different parent/ignore file is refused rather than replaced. It then reacquires the same ordered locks, checks the checkout,
+The worker verifies ownership and mode after creating a parent and removes a refused new folder
+only if it is still empty. If an existing entry is not a worker-owned 0755 directory, the worker
+rechecks its identity under the project-state lock and moves it without following links into a fresh, ignored
+journal as `untrusted-<utc>-<uuid>`. It publishes that journal from a temporary sibling without
+replacing a new arrival, logs the move and retries preparation once.
+Recovery verifies the recorded stage's identity, worker ownership and 0700 mode through a held
+descriptor even if the parent's owner or mode changed. A new write cannot move a stage still
+needed if its recovery transaction rolls back.
+Sandbox, DDEV and terminal ownership repairs skip the journal and retained entries at the repository root.
+The worker still refuses a different ignore file in a trusted parent.
+After preparation the writer reacquires the same ordered locks, checks the checkout,
 reset epoch (including the epoch refresh read with its column, so a completed reset cannot be
 resurrected through the otherwise-compatible NULL column fence), column, holder, journal identity and database inputs again, and holds them through the
 last file and database write. A refusal before preparation creates no intent. A new holder or changed

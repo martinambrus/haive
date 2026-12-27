@@ -7,6 +7,17 @@ export const PROJECT_STATE_DIR = '.haive-data/state';
  *  write that changes the record, kept afterwards. */
 export const PROJECT_STATE_JOURNAL_DIR = '.haive-data/.state-writes';
 
+export const PROJECT_STATE_JOURNAL_TEMP_PREFIX = `${PROJECT_STATE_JOURNAL_DIR}.haive-tmp-`;
+
+/** Neither the live journal nor an entry retained for inspection is project content. */
+export function isProjectStateJournalPath(rel: string): boolean {
+  return (
+    rel === PROJECT_STATE_JOURNAL_DIR ||
+    rel.startsWith(`${PROJECT_STATE_JOURNAL_DIR}/`) ||
+    rel.startsWith(PROJECT_STATE_JOURNAL_TEMP_PREFIX)
+  );
+}
+
 /** The record format this release reads and writes. A record written by a newer one is refused. */
 export const PROJECT_STATE_FORMAT = 1;
 

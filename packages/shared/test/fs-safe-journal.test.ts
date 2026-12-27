@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const hooks = vi.hoisted(() => ({
+  ignoreParentChmod: false,
+  rmdirError: null as Error | null,
   afterRename: null as null | (() => Promise<void>),
   beforeRename: null as null | (() => Promise<void>),
 }));
@@ -7,6 +9,16 @@ vi.mock('node:fs/promises', async (original) => {
   const real = await original<typeof import('node:fs/promises')>();
   return {
     ...real,
+    mkdir: async (path: string, mode: number) =>
+      real.mkdir(path, hooks.ignoreParentChmod && path.endsWith('/.state-writes') ? 0o700 : mode),
+    chmod: async (path: string, mode: number) => {
+      if (hooks.ignoreParentChmod && mode === 0o755) return;
+      await real.chmod(path, mode);
+    },
+    rmdir: async (...args: Parameters<typeof real.rmdir>) => {
+      if (hooks.rmdirError) throw hooks.rmdirError;
+      await real.rmdir(...args);
+    },
     rename: async (...args: Parameters<typeof real.rename>) => {
       const before = hooks.beforeRename;
       hooks.beforeRename = null;
@@ -20,8 +32,10 @@ vi.mock('node:fs/promises', async (original) => {
 });
 import {
   chmod,
+  lstat,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rename,
   rm,
@@ -33,6 +47,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
+  JournalStagingParentError,
+  moveJournalParentAsideNoFollow,
   inspectJournalFilesNoFollow,
   prepareJournalFilesNoFollow,
   rewriteFileIfNoFollow,
@@ -55,12 +71,166 @@ beforeEach(async () => {
   await writeFile(join(root, 'record'), 'before', { mode: metadata.mode });
 });
 afterEach(async () => {
+  hooks.ignoreParentChmod = false;
+  hooks.rmdirError = null;
   hooks.afterRename = null;
   hooks.beforeRename = null;
   vi.restoreAllMocks();
   await rm(root, { recursive: true, force: true });
 });
 const change = (data: Buffer) => (data.equals(Buffer.from('before')) ? Buffer.from('after') : null);
+describe('journal staging parent', () => {
+  const parent = '.haive-data/.state-writes';
+  const aside = parent + '/untrusted-test';
+
+  it.each(['directory', 'file', 'symlink'])('reports the refused %s itself', async (kind) => {
+    await mkdir(join(root, '.haive-data'));
+    const path = join(root, parent);
+    if (kind === 'directory') await mkdir(path, { mode: 0o700 });
+    else if (kind === 'file') await writeFile(path, 'keep');
+    else await symlink('missing', path);
+    const st = await lstat(path, { bigint: true });
+    const error = await prepare().catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(JournalStagingParentError);
+    expect(error).toMatchObject({
+      message: 'journal staging parent is not private-worker controlled',
+      kind,
+      uid: Number(st.uid),
+      mode: Number(st.mode & 0o777n),
+      identity: { dev: st.dev.toString(), ino: st.ino.toString() },
+    });
+  });
+
+  it('refuses a new parent when chmod leaves its mode unchanged', async () => {
+    await mkdir(join(root, '.haive-data'));
+    hooks.ignoreParentChmod = true;
+    await expect(prepare()).rejects.toMatchObject({
+      name: 'JournalStagingParentError',
+      mode: 0o700,
+    });
+  });
+
+  it('removes only the empty folder it just made when ownership is refused', async () => {
+    await mkdir(join(root, '.haive-data'));
+    vi.spyOn(process, 'getuid').mockReturnValue(metadata.uid + 1);
+    await expect(prepare()).rejects.toMatchObject({
+      name: 'JournalStagingParentError',
+      created: true,
+    });
+    await expect(lstat(join(root, parent))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('does not classify a linked ancestor or changed ignore file as a bad parent', async () => {
+    await symlink(root, join(root, '.haive-data'));
+    await expect(prepare()).rejects.toMatchObject({ code: 'EPATHCONTAINMENT' });
+    await rm(join(root, '.haive-data'));
+    await prepare();
+    await writeFile(join(root, parent, '.gitignore'), 'keep');
+    await expect(prepare()).rejects.toThrow('journal staging ignore file changed');
+  });
+
+  async function refusedParent() {
+    await mkdir(join(root, parent), { recursive: true, mode: 0o700 });
+    const error = await prepare().catch((err: unknown) => err);
+    if (!(error instanceof JournalStagingParentError)) throw error;
+    return error;
+  }
+
+  async function temporaryJournal() {
+    const data = join(root, '.haive-data');
+    const tmp = (await readdir(data)).find((name) => name.startsWith('.state-writes.haive-tmp-'));
+    if (!tmp) throw new Error('missing temporary journal');
+    return join(data, tmp);
+  }
+
+  it('removes the temporary journal when the move fails', async () => {
+    const path = join(root, parent);
+    const error = await refusedParent();
+    const failure = Object.assign(new Error('move refused'), { code: 'EACCES' });
+    hooks.beforeRename = async () => {
+      throw failure;
+    };
+    await expect(moveJournalParentAsideNoFollow(root, error, aside)).rejects.toBe(failure);
+    expect(await readdir(join(root, '.haive-data'))).toEqual(['.state-writes']);
+    expect((await stat(path, { bigint: true })).ino.toString()).toBe(error.identity.ino);
+  });
+
+  it('reports a cleanup failure without masking the move failure', async () => {
+    const error = await refusedParent();
+    const failure = new Error('move refused');
+    hooks.beforeRename = async () => {
+      throw failure;
+    };
+    hooks.rmdirError = Object.assign(new Error('cleanup refused'), { code: 'EIO' });
+    const report = vi.fn(() => {
+      throw new Error('logging failed');
+    });
+    await expect(moveJournalParentAsideNoFollow(root, error, aside, report)).rejects.toBe(failure);
+    expect(report).toHaveBeenCalledWith(hooks.rmdirError);
+  });
+
+  it.each(['link', 'file', 'directory', 'contents'])(
+    'preserves a concurrent change during temporary journal cleanup (%s)',
+    async (arrival) => {
+      const error = await refusedParent();
+      const failure = new Error('move refused');
+      let tmp = '';
+      hooks.beforeRename = async () => {
+        tmp = await temporaryJournal();
+        const ignore = join(tmp, '.gitignore');
+        if (arrival === 'directory') {
+          await rename(tmp, tmp + '.old');
+          await mkdir(tmp);
+        } else if (arrival === 'contents') {
+          await writeFile(join(tmp, 'other'), 'keep');
+        } else {
+          await rm(ignore);
+          if (arrival === 'link') await symlink(join(root, 'record'), ignore);
+          else await writeFile(ignore, '*\n');
+        }
+        throw failure;
+      };
+      await expect(moveJournalParentAsideNoFollow(root, error, aside)).rejects.toBe(failure);
+      if (arrival === 'directory') expect(await readdir(tmp)).toEqual([]);
+      else if (arrival === 'contents') expect(await readdir(tmp)).toEqual(['other']);
+      else if (arrival === 'link') {
+        expect((await lstat(join(tmp, '.gitignore'))).isSymbolicLink()).toBe(true);
+        expect(await readFile(join(root, 'record'), 'utf8')).toBe('before');
+      } else expect(await readFile(join(tmp, '.gitignore'), 'utf8')).toBe('*\n');
+    },
+  );
+
+  it('does not replace a new arrival when publishing the repaired journal', async () => {
+    const path = join(root, parent);
+    const error = await refusedParent();
+    hooks.afterRename = () => symlink('missing', path);
+    await expect(moveJournalParentAsideNoFollow(root, error, aside)).rejects.toMatchObject({
+      code: 'EEXIST',
+    });
+    expect((await lstat(path)).isSymbolicLink()).toBe(true);
+    const tmp = await temporaryJournal();
+    expect(await readFile(join(tmp, '.gitignore'), 'utf8')).toBe('*\n');
+    expect((await stat(join(tmp, 'untrusted-test'), { bigint: true })).ino.toString()).toBe(
+      error.identity.ino,
+    );
+  });
+
+  it('refuses a different inode at the refused name', async () => {
+    const path = join(root, parent);
+    await mkdir(path, { recursive: true, mode: 0o700 });
+    const error = await prepare().catch((err: unknown) => err);
+    if (!(error instanceof JournalStagingParentError)) throw error;
+    await rename(path, path + '.old');
+    await mkdir(path, { mode: 0o755 });
+    const replacement = await stat(path);
+    await expect(moveJournalParentAsideNoFollow(root, error, aside + '-new')).rejects.toThrow();
+    expect((await stat(path)).ino).toBe(replacement.ino);
+    await chmod(path, 0o700);
+    await expect(moveJournalParentAsideNoFollow(root, error, aside + '-new')).rejects.toThrow();
+    expect((await stat(path)).ino).toBe(replacement.ino);
+  });
+});
+
 describe('prepared journal filesystem operations', () => {
   it('does not classify disappearance of the private rename destination as public absence', async () => {
     const prepared = await prepare();

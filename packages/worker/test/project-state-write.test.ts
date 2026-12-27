@@ -1,10 +1,23 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmodSync, existsSync, readFileSync, statSync } from 'node:fs';
+import {
+  chmod,
+  chown,
+  lstat,
+  readlink,
+  symlink,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq, getTableColumns, getTableName, is, SQL, StringChunk } from 'drizzle-orm';
 import { PgTable } from 'drizzle-orm/pg-core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { logger } from '@haive/shared';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb, type FakeDbHandle } from '@haive/database/testing';
 import {
@@ -19,6 +32,7 @@ import {
   recordedCliTargets,
 } from '@haive/shared/project-state';
 import {
+  recoverProjectStateWrite,
   ProjectStateMovedError,
   writeProjectStateColumn,
   writeProjectStateRecord,
@@ -37,6 +51,7 @@ const CLI = `${STATE_DIR}/cli/claude-code.json`;
 
 const dirs: string[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 
@@ -426,6 +441,136 @@ describe('writeProjectStateRecord: a column that moved past the writer', () => {
     const first = s.columnOf(REPO);
     await s.write(context(), false, { expectedColumns: [first] });
     expect(s.columnOf(REPO)).not.toEqual(first);
+  });
+});
+
+describe('journal staging parent repair', () => {
+  const parent = '.haive-data/.state-writes';
+  const asides = async (root: string) =>
+    (await readdir(join(root, parent)))
+      .filter((name) => name.startsWith('untrusted-'))
+      .map((name) => parent + '/' + name);
+
+  it.each(['directory', 'file', 'symlink'])(
+    'keeps the original %s and finishes the write',
+    async (kind) => {
+      const s = await setup();
+      const warn = vi.spyOn(logger, 'warn');
+      const path = join(s.root, parent);
+      await mkdir(join(s.root, '.haive-data'));
+      if (kind === 'directory') {
+        await mkdir(path, { mode: 0o700 });
+        await writeFile(join(path, 'saved'), 'original');
+      } else if (kind === 'file') await writeFile(path, 'original');
+      else {
+        await mkdir(join(s.root, 'target'));
+        await symlink('../target', path);
+      }
+      const before = await lstat(path);
+      await s.write(context(), true);
+      expect(s.onDisk()).toEqual(expectedFiles(context()));
+      const kept = await asides(s.root);
+      expect(kept).toHaveLength(1);
+      expect(kept[0]).toMatch(/\/untrusted-\d{8}T\d{6}Z-[0-9a-f-]{36}$/);
+      const moved = join(s.root, kept[0]!);
+      expect((await lstat(moved)).ino).toBe(before.ino);
+      if (kind === 'symlink') {
+        expect(await readlink(moved)).toBe('../target');
+        expect(await readdir(join(s.root, 'target'))).toEqual([]);
+      } else {
+        expect(await readFile(kind === 'file' ? moved : join(moved, 'saved'), 'utf8')).toBe(
+          'original',
+        );
+      }
+      expect(await readFile(join(path, '.gitignore'), 'utf8')).toBe('*\n');
+      expect((await lstat(path)).mode & 0o777).toBe(0o755);
+      expect((await lstat(path)).uid).toBe(process.getuid!());
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          repositoryId: REPO,
+          kind,
+          uid: before.uid,
+          mode: before.mode & 0o777,
+          aside: kept[0],
+        }),
+        expect.any(String),
+      );
+    },
+  );
+
+  it.skipIf(process.getuid?.() !== 0)('retains the foreign uid on the aside', async () => {
+    const s = await setup();
+    const path = join(s.root, parent);
+    await mkdir(path, { recursive: true, mode: 0o755 });
+    await chown(path, 1000, 1000);
+    await s.write(context(), true);
+    expect(s.onDisk()).toEqual(expectedFiles(context()));
+    expect((await lstat(path)).uid).toBe(0);
+    expect((await lstat(join(s.root, (await asides(s.root))[0]!))).uid).toBe(1000);
+  });
+
+  it('rolls back public files through the recorded stage under a wrong-mode parent', async () => {
+    const s = await setup();
+    await s.write(context(), true);
+    const original = s.onDisk();
+    s.fake.hooks.beforeInsert = (table) => {
+      if (table === schema.projectStateSync) throw new Error('database refused');
+    };
+    await expect(s.write(portableOnly(), false)).rejects.toThrow('database refused');
+    s.fake.hooks.beforeInsert = null;
+    expect(s.onDisk()).toEqual(expectedFiles(portableOnly()));
+    expect(s.onDisk()).not.toEqual(original);
+    const path = join(s.root, parent);
+    await chmod(path, 0o700);
+    const before = await lstat(path);
+    await recoverProjectStateWrite(s.fake.db as unknown as Database, REPO, s.root);
+    expect(s.onDisk()).toEqual(original);
+    expect(s.fake.rows(schema.projectStateOutbox)[0]!.writeIntent).toBeNull();
+    expect((await lstat(path)).ino).toBe(before.ino);
+    expect(await asides(s.root)).toEqual([]);
+  });
+
+  it('holds a pending stage intact when its parent is no longer trusted', async () => {
+    const s = await setup();
+    s.fake.hooks.beforeInsert = (table) => {
+      if (table === schema.projectStateSync) throw new Error('database refused');
+    };
+    await expect(s.write(context(), true)).rejects.toThrow('database refused');
+    s.fake.hooks.beforeInsert = null;
+    const pending = s.fake.rows(schema.projectStateOutbox)[0]!.writeIntent;
+    expect(pending).toMatchObject({
+      stage: { rel: expect.stringMatching(/^\.haive-data\/\.state-writes\//) },
+    });
+    const path = join(s.root, parent);
+    await chmod(path, 0o700);
+    const before = await lstat(path);
+    const warn = vi.spyOn(logger, 'warn');
+    await expect(s.write(context(), true)).rejects.toThrow(
+      'journal staging parent is not private-worker controlled',
+    );
+    expect(s.onDisk()).toEqual({ format: null, render: null });
+    expect(s.fake.rows(schema.projectStateOutbox)[0]!.writeIntent).toEqual(pending);
+    expect((await lstat(path)).ino).toBe(before.ino);
+    expect(await asides(s.root)).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ repositoryId: REPO }),
+      expect.stringMatching(/pending/i),
+    );
+  });
+
+  it('propagates the second refusal without moving another entry', async () => {
+    const s = await setup();
+    const path = join(s.root, parent);
+    await mkdir(path, { recursive: true, mode: 0o700 });
+    vi.spyOn(logger, 'warn').mockImplementationOnce(() => {
+      chmodSync(path, 0o700);
+    });
+    await expect(s.write(context(), true)).rejects.toMatchObject({
+      cause: { name: 'JournalStagingParentError' },
+    });
+    expect(await asides(s.root)).toHaveLength(1);
+    expect(await readdir(path)).toHaveLength(2);
+    expect(s.onDisk()).toEqual({ format: null, render: null });
   });
 });
 

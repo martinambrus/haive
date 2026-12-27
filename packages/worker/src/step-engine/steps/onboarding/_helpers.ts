@@ -20,6 +20,7 @@ import {
 } from '@haive/shared';
 import {
   namesGitData,
+  isProjectStateJournalPath,
   readRenderContextColumn,
   renderContextColumnSchema,
   recordedCliTargets,
@@ -407,6 +408,7 @@ async function walk(
   if (entries === null) return;
   for (const entry of entries) {
     const childRel = rel ? path.join(rel, entry.name) : entry.name;
+    if (isProjectStateJournalPath(childRel)) continue;
     if (entry.isDirectory()) {
       visit(childRel, true);
       if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'vendor') {

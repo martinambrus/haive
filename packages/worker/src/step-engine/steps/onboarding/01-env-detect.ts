@@ -1,3 +1,4 @@
+import { isProjectStateJournalPath } from '@haive/shared/project-state';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
@@ -977,6 +978,7 @@ async function collectEnvFiles(
   for (const entry of entries) {
     if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'vendor') continue;
     const childRel = rel ? path.join(rel, entry.name) : entry.name;
+    if (isProjectStateJournalPath(childRel)) continue;
     if (entry.isFile() && entry.name.startsWith('.env')) {
       out.push(childRel);
       if (out.length >= 10) return;
