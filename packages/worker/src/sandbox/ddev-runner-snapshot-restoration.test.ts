@@ -379,6 +379,20 @@ it('leaves an owed database that has tables as it is', async () => {
   ).toBe(false);
 });
 
+it('distinguishes a restore changed during the table count without logging snapshot names', async () => {
+  database();
+  restore.owed.mockResolvedValue('new-snapshot');
+  const result = restoreLatestSnapshot(handle, 'task', undefined, {
+    owed: 'old-snapshot',
+    eventId: 'old-receipt',
+  });
+  await expect(result).rejects.toThrow(/changed to new-snapshot/);
+  expect(serializeError(await result.catch((error) => error))).toEqual({
+    type: 'DdevSnapshotRestoreError',
+    code: 'restore_changed_during_count',
+  });
+});
+
 it('does not fall back to a durability snapshot if the rename settled after the empty count', async () => {
   restore.owed.mockResolvedValueOnce('haive-pre-rename-task-saved');
   database();

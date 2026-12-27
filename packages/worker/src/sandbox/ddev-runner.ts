@@ -2455,7 +2455,7 @@ export async function ddevSafeRename(
     snap.exitCode === 0 && (await ddevSnapshotWritten(handle, snapshotName)).written === true;
   if (!hadSnapshot && !(await explicitlyOmitsDatabase(handle))) {
     log.warn(
-      { taskId: opts.taskId, snapshotName, exitCode: snap.exitCode },
+      { taskId: opts.taskId, oldName, snapshotName, exitCode: snap.exitCode },
       'DDEV snapshot failed before rename',
     );
     return {
@@ -2471,7 +2471,7 @@ export async function ddevSafeRename(
   const stop = await ddevExec(handle, `stop --unlist ${oldName}`, { timeoutMs: 120_000 });
   if (stop.exitCode !== 0) {
     log.warn(
-      { taskId: opts.taskId, exitCode: stop.exitCode },
+      { taskId: opts.taskId, oldName, exitCode: stop.exitCode },
       'ddev stop --unlist non-zero (continuing to start under the new name)',
     );
   }
@@ -2796,8 +2796,10 @@ export function resolveDdevRestore(
             );
           const key = taskId + '-live-' + randomUUID();
           let phase: 'snapshot' | 'verify' | 'commit' = 'snapshot';
+          let exitCode: number | undefined;
           try {
             const result = await runAccessSnapshot(pinned, key, undefined, 0);
+            exitCode = result.exitCode;
             if (result.exitCode === 75) throw ddevLifecycleBusyError();
             if (result.exitCode !== 0) throw new Error('DDEV snapshot command failed');
             const { next, previous } = parseAccessSnapshotResult(key, result.output);
@@ -2822,7 +2824,10 @@ export function resolveDdevRestore(
             if (phase !== 'commit' || error instanceof RestoreChanged)
               await removeUnpublishedSnapshot(taskId, key, repoSubpath);
             if (phase !== 'snapshot') throw error;
-            log.warn({ taskId, cause: safeErrorDetails(error) }, 'Live database snapshot failed');
+            log.warn(
+              { taskId, exitCode, cause: safeErrorDetails(error) },
+              'Live database snapshot failed',
+            );
             throw new DdevRestoreRefused(
               'snapshot_failed',
               'Could not save and verify the live database. The restore is still owed. Check DDEV and retry.',
@@ -3797,10 +3802,17 @@ async function oweNewDatabase(
 }
 
 // Only a failed snapshot command justifies advising a rebuild after a thrown error.
+// Keep the command exit code on failure and use fixed codes for other refusals.
 export class DdevSnapshotRestoreError extends Error {
   constructor(
     message: string,
-    readonly code?: number,
+    readonly code?:
+      | number
+      | 'restore_changed_under_lock'
+      | 'table_count_failed_after_repair'
+      | 'database_not_empty_or_unknown'
+      | 'restore_changed_during_count'
+      | 'restore_unverified',
   ) {
     super(message);
     Object.defineProperty(this, LOG_DETAILS_ONLY, { value: true });
@@ -3958,6 +3970,7 @@ async function restoreWithReceipt(
           if (owed === undefined) return false;
           throw new DdevSnapshotRestoreError(
             `Restore changed to ${owed ?? 'an unnamed snapshot'} while waiting. Kept ${snapshot}. Retry the step.`,
+            'restore_changed_under_lock',
           );
         }
         if (tables === null && repairedBuildError) {
@@ -3968,11 +3981,13 @@ async function restoreWithReceipt(
             `The build failed because apt could not find ${scrubBootOutput(pins, handle.projectDir).slice(0, 300)}. ` +
               `Haive repaired the version pin but could not count tables under the DDEV lifecycle lock. ` +
               `The retry did not run. The backup ${snapshot} was kept.`,
+            'table_count_failed_after_repair',
           );
         }
         if (!rename && tables !== 0)
           throw new DdevSnapshotRestoreError(
             `Cannot restore ${snapshot}. Found ${tables ?? 'an unknown number of'} tables under the DDEV lifecycle lock. The backup was kept.`,
+            'database_not_empty_or_unknown',
           );
         await start();
         return true;
@@ -4022,6 +4037,7 @@ async function restoreDatabaseSnapshot(
     if (!pending) return; // It settled during the count. Never fall back to another snapshot.
     throw new DdevSnapshotRestoreError(
       `The restore changed to ${pending.snapshot ?? 'an unnamed snapshot'} during the table count. Retry the step.`,
+      'restore_changed_during_count',
     );
   }
   const wanted = requested ?? (pending?.probeOnly ? undefined : pending?.snapshot);
@@ -4065,6 +4081,7 @@ async function restoreDatabaseSnapshot(
     ) {
       throw new DdevSnapshotRestoreError(
         `The DDEV database is empty or its tables could not be verified after restoring ${snapshot}. The backup was kept and the restore is still owed.`,
+        'restore_unverified',
       );
     }
     log.info({ taskId, snapshot }, 'restored DDEV DB snapshot after cold boot');

@@ -517,12 +517,14 @@ describe('resolve-restore task events', () => {
   });
 
   it('records a refusal even if the workspace lookup throws', async () => {
-    h.task.mockRejectedValueOnce(new Error('private database details'));
+    h.task.mockRejectedValueOnce(
+      Object.assign(new Error('private database details'), { code: '08006' }),
+    );
     await expect(runner()(job)).resolves.toMatchObject({
       restoreRefusal: { reason: 'restore_failed' },
     });
     expect(h.warn).toHaveBeenCalledWith(
-      { taskId: 'task', cause: { name: 'Error' } },
+      { taskId: 'task', cause: { name: 'Error', code: '08006' } },
       'DDEV recovery failed',
     );
     expect(h.writeEvent).toHaveBeenCalledWith({
