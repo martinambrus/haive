@@ -1,3 +1,4 @@
+import { geminiMcpAllowlist, geminiMcpArgs } from '../../sandbox/gemini-mcp.js';
 import { GEMINI_USER_HOME } from '../../sandbox/gemini-settings.js';
 import { codexMcpInventory } from '../../sandbox/codex-mcp.js';
 import type { ProjectSettingsPolicy } from './project-settings.js';
@@ -573,6 +574,7 @@ export async function executeByKind(
                     ]
                   : [],
               extraArgs: [],
+              ...(providerRow?.name === 'gemini' ? { geminiServers: {} } : {}),
             };
       // Disabling built-in tools alone leaves Claude's user and project servers enabled.
       if (payload.purpose === 'step_summary' && isClaudeFamilySpec(judged.spec)) {
@@ -653,6 +655,7 @@ export async function executeByKind(
           appReach,
           payload.invocationId ? makeSteerableClearer(db, payload.invocationId) : undefined,
           {
+            geminiServers: mcp.geminiServers,
             onMcpStartFailed: providerRow
               ? (server) => {
                   if (server === 'haive-serena') {
@@ -760,10 +763,11 @@ export async function executeCliSpec(
    *  and optional for the same reason as `appReach`. */
   onSteeringUnavailable?: () => Promise<void>,
   options: Pick<PreparedInvocation, 'fallbackPolicy' | 'signal'> & {
+    geminiServers?: McpResolution['geminiServers'];
     onMcpStartFailed?: (server: string | null) => void;
   } = {},
 ): Promise<ExecutionOutcome> {
-  const { onMcpStartFailed, ...prepared } = options;
+  const { onMcpStartFailed, geminiServers, ...prepared } = options;
   return executePreparedInvocation({
     ...prepared,
     spec,
@@ -796,6 +800,9 @@ export async function executeCliSpec(
         appReach,
         undefined,
         false,
+        undefined,
+        undefined,
+        geminiServers,
       ),
       input: {},
       steering: {
@@ -947,6 +954,7 @@ export function createSandboxSpawner(
   /** Opt-in owned sandbox resources (benchmark observations); absent, nothing changes. */
   resources?: OwnedSandboxResources,
   projectSettingsPolicy?: ProjectSettingsPolicy,
+  geminiServers?: McpResolution['geminiServers'],
 ): CliSpawner & PreparedInvocationSpawner & { readonly publishesRawOutput: boolean } {
   const spawnBounded = async (
     spec: CliCommandSpec,
@@ -1006,6 +1014,16 @@ export function createSandboxSpawner(
       });
     }
     const allMounts: DockerVolumeMount[] = [...authMounts];
+    // A policy that already supplies its own sentinel must never get a second allowlist.
+    const mcpNone = spec.transportPolicy?.expected.mcpNone;
+    const inventory = geminiServers && mcpNone ? {} : geminiServers;
+    const allowlist = inventory && geminiMcpAllowlist(inventory);
+    if (allowlist) {
+      const index = allMounts.findIndex((m) => m.target === GEMINI_USER_HOME);
+      const home = allMounts[index];
+      if (!home?.privateCopy) throw new Error('Gemini MCP needs a private settings copy');
+      allMounts[index] = { ...home, geminiMcpAllowlist: allowlist };
+    }
     if (repoMount) allMounts.push(repoMount);
     if (appReach) allMounts.push(...appReach.mounts);
     // Shared npm cache: the sandbox is --rm, so without this every `npx`-launched MCP
@@ -1091,6 +1109,7 @@ export function createSandboxSpawner(
           }),
           snapshot: Boolean(spec.planSnapshot),
           projectSettingsPolicy,
+          geminiServers: inventory,
           signal: opts.signal,
         },
         ...(helper ? [helper] : []),
@@ -1098,13 +1117,14 @@ export function createSandboxSpawner(
     );
     if (geminiPolicy.image) runnerOptions.image = geminiPolicy.image;
     if (policy.image) runnerOptions.image = policy.image;
-    const finalArgs = policy.args;
+    const finalArgs = allowlist && !mcpNone ? geminiMcpArgs(policy.args, allowlist) : policy.args;
     // Last verification, on what is really delivered (argv after the settings protection, env, the
     // files of every source, the wrapper). Refuses before the header, the sandbox or any spawn.
     const transportPolicy = spec.transportPolicy
       ? verifyDeliveredPolicy(spec.transportPolicy, {
           command: spec.command,
           args: finalArgs,
+          geminiServers: inventory,
           env: { ...NPM_CACHE_ENV, ...(appReach?.env ?? {}), ...geminiPolicy.env },
           files: [
             ...policy.files,
@@ -1112,7 +1132,7 @@ export function createSandboxSpawner(
             ...maskedFiles,
             ...(spec.configFiles ?? []),
             ...mirrors.files,
-          ].map(({ containerPath, content }) => ({ containerPath, content })),
+          ],
           wrapper: wrapperContent != null,
           appServer: spec.codexAppServer
             ? { model: spec.codexAppServer.model, effort: spec.codexAppServer.effort }
