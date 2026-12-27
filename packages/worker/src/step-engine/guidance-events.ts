@@ -198,8 +198,9 @@ export interface GuidanceClassification {
  *  strictly before the reporting invocation (the NEWEST one that reports the item's fingerprint);
  *  else `injection_unrecorded` iff an injection-miss event does (the prompt carried it, the record
  *  failed); otherwise `observed_not_injected` (omitted by the caps, never injected, injected after
- *  the report). Compared inside SQL so both timestamps keep their microseconds. Use the newest qualifying
- *  injection's provider. Only events without a CLI need the first invocation on that step from then on. */
+ *  the report). Compared inside SQL so both timestamps keep their microseconds. Prefer the newest
+ *  qualifying injection with a recorded CLI. If none has one, use the first invocation on the
+ *  newest qualifying injection's step at or after that injection. */
 export async function classifyGuidanceRecurrence(
   db: Database,
   taskId: string,
@@ -224,7 +225,7 @@ export async function classifyGuidanceRecurrence(
       and e.created_at < (
         select r.created_at from ${schema.cliInvocations} r where r.id = ${reportInvocationId}::uuid
       )
-    order by e.created_at desc, e.id asc
+    order by (e.payload->>'cli') is null, e.created_at desc, e.id asc
     limit 1`)) as unknown as { cli: string | null }[];
   const hit = rows[0];
   if (hit) return { outcome: 're_raised_after_injection', cli: hit.cli ?? null };

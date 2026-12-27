@@ -39,8 +39,9 @@ count claims that a lesson works.
   `observed_not_injected` as before.
 - Event id: sha256 over the event name, task, step row, round, rerun generation, a null invocation
   slot (the spelling of `learningOutcomeId`, [Learning reconcile](learning-reconcile.md)) and the
-  sorted shown item ids. A restart, redrive or replay of the same dispatch showing the same items
-  inserts nothing. A later pass of one identity (a loop pass or automatic redispatch) that shows
+  sorted shown item ids, followed by the CLI when known. For the same dispatch and shown set,
+  a replay or later pass on the same CLI inserts nothing. A different CLI gets its own event.
+  A later pass of one identity (a loop pass or automatic redispatch) that shows
   other items, because another task changed the approved set, records its own event, stamped when
   that set was built: the time recurrence compares against the report. Retry moves the generation
   and records a new event; a fix-loop round has new step rows.
@@ -84,8 +85,9 @@ count claims that a lesson works.
     recorded" and its apply counts `injectionUnrecorded`. An injection event always wins over a miss.
   - `observed_not_injected`: never shown, omitted by the caps (`MAX_ITEMS`, `MAX_CHARS`), or shown
     after the report. The old `occurrences` + `updated_at` bump.
-- 11e takes `cli` from the newest qualifying `guidance.injected` event. A DAG reviewer or
-  advisor running first on the same row cannot override a recorded CLI. Coders sharing a row
+- 11e prefers the newest qualifying `guidance.injected` event with a recorded `cli`. A newer
+  event without `cli` cannot override it, even if a reviewer runs after a refused, deferred
+  or otherwise unsent prompt. Coders sharing a row
   and shown set share an event only on the same CLI. Sending that set to A, then B, then A
   leaves B newest because the last send reuses A's event. For any event without `cli`, including
   legacy events, 11e uses the provider of the first invocation on that row at or after injection.

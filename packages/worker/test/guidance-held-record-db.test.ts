@@ -886,15 +886,16 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
     );
 
     it.each([
-      { first: 'claude-code', count: 2 },
-      { first: 'codex', count: 1 },
-      { first: null, count: 2 },
+      { first: 'claude-code', second: 'codex', count: 2 },
+      { first: 'codex', second: 'codex', count: 1 },
+      { first: null, second: 'codex', count: 2 },
+      { first: 'codex', second: null, count: 2 },
     ])(
-      'same shown set on $first then codex counts once and names codex',
-      async ({ first, count }) => {
+      'same shown set on $first then $second counts once and names codex',
+      async ({ first, second, count }) => {
         const [id] = await seedItems(['alpha']);
         const dispatch = await dispatchRow();
-        for (const cli of [first, 'codex']) {
+        for (const cli of [first, second]) {
           const pending: PendingGuidance = { ...dispatch };
           await augmentPromptWithLearnedGuidance(db, taskId, TARGET, PROMPT, pending);
           await pending.record?.(cli);
