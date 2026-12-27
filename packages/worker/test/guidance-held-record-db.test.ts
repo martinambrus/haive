@@ -48,6 +48,13 @@ vi.mock('../src/step-engine/guidance-events.js', async (importOriginal) => {
   };
 });
 
+it('keeps the original injection id without a CLI', () => {
+  const dispatch = { taskStepId: 'row', round: 1, rerunGeneration: 2 };
+  expect(guidanceInjectedId('task', dispatch, ['alpha'], null)).toBe(
+    '2a3525dd-6b37-85fe-af02-585557964790',
+  );
+});
+
 describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
   const EMAIL_INDEX = 'guidance-held-record-test-user';
   let db: Database;
@@ -385,8 +392,7 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       expect((await byId(alpha!)).injectedTasks).toBe(1);
       expect((await byId(bravo!)).injectedTasks).toBe(1);
 
-      const id = (shown: string[]) =>
-        (guidanceInjectedId as (...args: unknown[]) => string)(taskId, dispatch, shown);
+      const id = (shown: string[]) => guidanceInjectedId(taskId, dispatch, shown);
       expect(id([alpha!, bravo!])).toBe(id([bravo!, alpha!, bravo!]));
       expect(id([alpha!])).not.toBe(id([alpha!, bravo!]));
     });
@@ -876,6 +882,38 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
         expect(left.reRaisedAfterInjection).toBe(0);
         expect(left.occurrences).toBe(6);
         expect(await events('guidance.recurred', task!.id)).toHaveLength(ownRepo ? 1 : 2);
+      },
+    );
+
+    it.each([
+      { first: 'claude-code', count: 2 },
+      { first: 'codex', count: 1 },
+      { first: null, count: 2 },
+    ])(
+      'same shown set on $first then codex counts once and names codex',
+      async ({ first, count }) => {
+        const [id] = await seedItems(['alpha']);
+        const dispatch = await dispatchRow();
+        for (const cli of [first, 'codex']) {
+          const pending: PendingGuidance = { ...dispatch };
+          await augmentPromptWithLearnedGuidance(db, taskId, TARGET, PROMPT, pending);
+          await pending.record?.(cli);
+        }
+        await seedReport(['alpha'], new Date(Date.now() + HOUR));
+        const ctx = await reviewStep();
+        await runApply(ctx);
+        await runApply(ctx);
+
+        expect(await events('guidance.recurred')).toMatchObject([
+          { payload: { itemId: id, outcome: 're_raised_after_injection', cli: 'codex' } },
+        ]);
+        expect(await events('guidance.injected')).toHaveLength(count);
+        expect(await byId(id!)).toMatchObject({
+          injectedTasks: 1,
+          reRaisedAfterInjection: 1,
+          occurrences: 20,
+          updatedAt: OLD,
+        });
       },
     );
 

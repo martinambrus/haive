@@ -43,6 +43,7 @@ export const guidanceInjectedId = (
   taskId: string,
   dispatch: GuidanceDispatch,
   shown: string[],
+  cli: string | null = null,
 ): string =>
   guidanceEventId(
     GUIDANCE_INJECTED_EVENT,
@@ -52,6 +53,7 @@ export const guidanceInjectedId = (
     dispatch.rerunGeneration,
     null,
     sortedShown(shown),
+    ...(cli === null ? [] : [cli]),
   );
 
 export const guidanceInjectionMissedId = (
@@ -72,10 +74,9 @@ export const guidanceInjectionMissedId = (
 export const guidanceRecurredId = (taskId: string, itemId: string): string =>
   guidanceEventId(GUIDANCE_RECURRED_EVENT, taskId, itemId);
 
-/** Record that a prompt carried these items. One event per distinct dispatch identity and shown
- *  set: a replay of the same set inserts nothing, while a later pass of the same identity that
- *  shows another set (the approved set changed meanwhile) records its own event, stamped when
- *  that set was built. `injected_tasks` is bumped only when the insert happened and no other
+/** Record one event per dispatch identity, shown set and CLI. A replay inserts nothing.
+ *  A different set or CLI gets its own event. With no CLI the original id is unchanged.
+ *  `injected_tasks` is bumped only when the insert happened and no other
  *  injection event of the task already names the item, under a task-scoped lock so two
  *  dispatches of one task at once cannot both count it. Never touches `occurrences` or
  *  `updated_at`: the latter is the injection ranking tiebreak. Throws on failure; the caller
@@ -105,7 +106,7 @@ export async function recordGuidanceInjection(
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`${GUIDANCE_INJECTED_EVENT}:${canonicalUuid(taskId)}`}, 0))`,
     );
-    const id = guidanceInjectedId(taskId, dispatch, shown);
+    const id = guidanceInjectedId(taskId, dispatch, shown, args.cli);
     const inserted = await tx
       .insert(schema.taskEvents)
       .values({
