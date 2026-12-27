@@ -371,6 +371,42 @@ describe('01b-install-plugins: Grok local PHP LSP', () => {
     expect(appendStepWarning).toHaveBeenCalledExactlyOnceWith(c.db, c.taskStepId, warning);
   });
 
+  it('checks the mounted worktree when it differs from the one seen at detect', async () => {
+    await cp(template, c.repoPath, { recursive: true });
+    const detected = await installPluginsStep.detect!(c);
+    expect(detected.drupalLspPath).toBeTruthy();
+    const subpath = basename(root) + '/repo/.haive/worktrees/feature-y';
+    const mounted = join(tmpdir(), subpath);
+    await cp(template, mounted, { recursive: true });
+    await mkdir(join(mounted, TREE_REL, 'extra'));
+    resolveInvocationRepoMount.mockResolvedValue({
+      repoMount: { source: 'haive_repos', target: '/haive/workdir', subpath },
+      hasWorktree: true,
+      hasRepo: true,
+    });
+
+    const out = await apply(detected);
+    expect(commands()).toEqual(remote);
+    expect(out).toMatchObject({ missingDrupalLsp: TREE_REL, drupalLspWarning: warning });
+    expect(appendStepWarning).toHaveBeenCalledExactlyOnceWith(c.db, c.taskStepId, warning);
+  });
+
+  it('skips the local plugin without a mount even when the repository root matches', async () => {
+    await cp(template, c.repoPath, { recursive: true });
+    const detected = await installPluginsStep.detect!(c);
+    expect(detected.drupalLspPath).toBeTruthy();
+    resolveInvocationRepoMount.mockResolvedValue({
+      repoMount: null,
+      hasWorktree: false,
+      hasRepo: false,
+    });
+
+    const out = await apply(detected);
+    expect(commands()).toEqual(remote);
+    expect(out).toMatchObject({ missingDrupalLsp: TREE_REL, drupalLspWarning: warning });
+    expect(appendStepWarning).toHaveBeenCalledExactlyOnceWith(c.db, c.taskStepId, warning);
+  });
+
   it('checks again after remote installs and before adding the local marketplace', async () => {
     const detected = await installPluginsStep.detect!(c);
     runInSandbox.mockImplementationOnce(async () => {
