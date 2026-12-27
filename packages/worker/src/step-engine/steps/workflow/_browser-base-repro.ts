@@ -1,5 +1,5 @@
 import type { BrowserObservation } from './_browser-env-guard.js';
-import { isProjectFramePath } from './_dependency-policy.js';
+import { browserFrameKind } from './_dependency-policy.js';
 import { extractReport } from './_browser-report.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -83,39 +83,47 @@ const fatalName = /\b(?:fatal|parse) error\b/i;
 const location = /(?<![\w-])\b[\w-]+\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i;
 const pythonFrame = /\bFile "([^"]+)", line (\d+)/;
 
-// Keep broad basename matches for task-target exclusion. For confirmation
-// refuse a suffix of an unsupported path or a prefix of a malformed line number.
+// Target exclusion looks for basenames. Confirmation needs the whole token,
+// including unsupported characters, so a suffix cannot stand in for a path.
 function* frameLocations(text: string, confirmation = false) {
   const validEnd = (match: RegExpExecArray) =>
     !confirmation || !/^(?:[\w/-]|\.\d)/.test(text.slice(match.index + match[0].length));
-  for (const match of text.matchAll(
-    /(?<![\w./-])((?:<root>\/)?[\w./-]+\.[a-z\d]+)\s*(?::(\d+)|\((?:line )?(\d+)\)|on line (\d+))/gi,
-  )) {
-    if (confirmation && match.index && !/[\s('"`*,\[]/.test(text[match.index - 1]!)) continue;
-    if (validEnd(match)) yield { file: match[1]!, line: (match[2] ?? match[3] ?? match[4])! };
+  const pattern = confirmation
+    ? /(?:^|[\s'"`*,;])([^\s'"`*,;]+?\.[a-z\d]+)\s*(?::(\d+)|\((?:line )?(\d+)\)|on line (\d+))/gi
+    : /(?<![\w./-])((?:<root>\/)?[\w./-]+\.[a-z\d]+)\s*(?::(\d+)|\((?:line )?(\d+)\)|on line (\d+))/gi;
+  for (const match of text.matchAll(pattern)) {
+    if (!validEnd(match)) continue;
+    // A stack trace can enclose a location in parentheses or brackets.
+    const file = match[1]!.replace(/^\((?!.*\))|^\[(?!.*\])/, '');
+    yield { file, line: (match[2] ?? match[3] ?? match[4])! };
   }
   for (const match of text.matchAll(new RegExp(pythonFrame.source, 'g')))
     if (validEnd(match)) yield { file: match[1]!, line: match[2]! };
 }
 
-// Confirmation is narrower than target exclusion. A source extension rules out
-// DNS names and IP addresses with ports, while still allowing root files like db.php.
 const sourceFile =
-  /(?:^|\/)[\w-][\w.-]*\.(?:php\d?|phtml|inc|module|theme|install|py|[cm]?[jt]sx?|vue|svelte|rb|java|kt|go|rs|cs|c|cpp|h|twig)$/i;
-const projectRoot = /^(?:<root>\/|\/haive\/workdir\/|\/var\/www\/html\/|\.\/)/;
+  /\.(?:php\d?|phtml|inc|module|theme|install|py|[cm]?[jt]sx?|vue|svelte|rb|erb|ex|java|kt|go|rs|cs|c|cpp|h|twig)$/i;
+const projectRoot =
+  /^(?:<root>\/|\/haive\/workdir\/|\/var\/www\/html\/|\/repos\/[\w-]+\/[\w-]+\/(?:\.haive\/worktrees\/[\w.-]+\/)?|\.\/)/;
 
+// Undefined is noise. Null means we cannot account for this possible source frame.
 function projectFrame(file: string, line: string) {
-  const relative = file.replace(projectRoot, '');
   const number = Number(line);
+  if (!Number.isSafeInteger(number) || number <= 0 || !sourceFile.test(file)) return;
+  // A bare multi-label host can end in a source extension (mail.example.py:25).
+  if (!file.includes('/') && !/^\+?[\w-]+\.[a-z\d]+$/i.test(file)) {
+    if (/^[\w-]+(?:\.[\w-]+){2,}$/.test(file)) return;
+    return null;
+  }
+  const relative = file.replace(projectRoot, '');
+  const kind = browserFrameKind(relative);
+  if (kind === 'installed') return;
   if (
-    !Number.isSafeInteger(number) ||
-    number <= 0 ||
-    !sourceFile.test(relative) ||
-    !/^[\w./-]+$/.test(relative) ||
+    kind === 'ambiguous' ||
+    !/^[\w./+()[\]-]+$/.test(relative) ||
     relative.split('/').some((part) => !part || part === '.' || part === '..')
   )
-    return;
-  if (!isProjectFramePath(relative)) return;
+    return null;
   return relative + ':' + number;
 }
 
@@ -138,10 +146,11 @@ export function namesException(text: string) {
 
 export function testerFrame(text: string) {
   // Exclude URL authorities on both sides, even if the host resembles a filename.
-  const source = text.replace(/\/\/[^\s"'<>]+/g, ' ');
+  const source = text.replace(/(?<![\w./-])\/\/[^\s"'<>]+/g, ' ');
   const frames = new Set<string>();
   for (const { file, line } of frameLocations(source, true)) {
     const frame = projectFrame(file, line);
+    if (frame === null) return [];
     if (frame) frames.add(frame);
   }
   return [...frames].map(digest);

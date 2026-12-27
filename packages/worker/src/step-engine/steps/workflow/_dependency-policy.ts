@@ -120,24 +120,24 @@ export function upstreamKind(
   return 'dependency';
 }
 
-/** A browser trace carries no repository ownership policy. Conservatively
- * exclude both Drupal layouts at every conventional root, even bare core/. */
-export function isProjectFramePath(relative: string): boolean {
+/** A trace has no repository policy. A conventional Drupal root might contain
+ * project code, while an installed package is noise even under an unknown root. */
+export function browserFrameKind(relative: string): 'installed' | 'ambiguous' | 'project' {
   const file = relative.toLowerCase();
   if (
-    /(?:^|\/)(?:core|contrib|wp-admin|wp-includes|site-packages|dist-packages|\.?venv|bower_components|\.pnpm|\.yarn|gems)\//.test(
+    /(?:^|\/)(?:vendor|node_modules|contrib|libraries|wp-admin|wp-includes|site-packages|dist-packages|\.?venv|bower_components|\.pnpm|\.yarn|gems)\//.test(
       file,
     )
   )
-    return false;
-  return (
-    upstreamKind(file, {
-      drupal: true,
-      drupal7: true,
-      drupalRoots: DEFAULT_ROOTS,
-      ownedPaths: [],
-    }) === null
-  );
+    return 'installed';
+  const kind = upstreamKind(file, {
+    drupal: true,
+    drupal7: true,
+    drupalRoots: DEFAULT_ROOTS,
+    ownedPaths: [],
+  });
+  if (kind === 'dependency') return 'installed';
+  return kind === null ? 'project' : 'ambiguous';
 }
 
 /** Only host-assigned upstream metadata is accepted; reviewer schemas discard this field. */

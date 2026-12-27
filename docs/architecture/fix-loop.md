@@ -151,7 +151,9 @@ against the digest of the original probe's normalized title and body. At the cha
 worker compares only the prefix through the last complete token. A missing digest or a
 prefix that cannot be aligned makes replay inconclusive. For a later navigation reported
 only by the tester, every sample must contain all distinct cited project paths and positive line numbers, with exact case.
-At least one must remain after excluding hosts, unknown roots and installed code. A named exception must also agree. It resolves the
+At least one must remain after excluding hosts, URLs and installed code. An unknown absolute root,
+an unsupported source path or an ambiguous Drupal layout makes confirmation inconclusive.
+A named exception must also agree. The worker resolves the
 fork point from the latest 01 output and the held task tree, with no fallback to HEAD.
 Verified Git blobs and executable bits go into a private directory inside the disposable
 runner. The export refuses links, submodules, missing objects and trees over 50,000 entries

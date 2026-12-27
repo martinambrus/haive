@@ -55,6 +55,8 @@ const failure = {
 describe('browser base reproduction', () => {
   it.each([
     'app.ddev.site:8443',
+    'mail.example.py:25',
+    'host.example.rs:443',
     '127.0.0.1:8080',
     '[::1]:8080',
     'http://db.php:8443/',
@@ -74,6 +76,7 @@ describe('browser base reproduction', () => {
     'vendor/@scope/pkg/foo.js:34',
     'File "/unknown/db.py", line 5',
     'modules/contrib/x/db.php:5',
+    'web/libraries/lib/db.php:5',
     'sites/all/modules/foo/db.php:5',
     'lib/site-packages/foo/db.py:5',
     'wp-includes/db.php:5',
@@ -93,6 +96,8 @@ describe('browser base reproduction', () => {
     ['db.php:5', '/var/www/html/db.php on line 5'],
     ['app/Db.php:12', '<root>/app/Db.php(12)'],
     ['app/Db.php:12', '/haive/workdir/app/Db.php:12'],
+    ['app/Db.php:12', '/repos/user/repo/app/Db.php:12'],
+    ['app/Db.php:12', '/repos/user/repo/.haive/worktrees/task/app/Db.php:12'],
     ['db.py:5', 'File "db.py", line 5'],
     ['web/modules/custom/app/app.module:2', './web/modules/custom/app/app.module:2'],
     ['src/main.ts:7', 'at init (/haive/workdir/src/main.ts:7:1)'],
@@ -101,6 +106,58 @@ describe('browser base reproduction', () => {
     expect(testerFrame(frame)).toHaveLength(1);
     expect(testerFrame(frame)).toEqual(testerFrame(source));
     expect(testerFrame(frame)).not.toEqual(testerFrame(source.toUpperCase()));
+  });
+
+  it.each([
+    ['modules/x.php:40 via index.php:3', 'index.php:3', 'inconclusive'],
+    ['src/Core/Router.php:12', '<root>/src/Core/Router.php:12', 'reproduced'],
+    ['app/core/App.php:9', '/repos/user/repo/app/core/App.php:9', 'reproduced'],
+  ])('checks the entire citation %s against %s', async (report, sample, kind) => {
+    const read = async () => ({ ...failure, bodyText: sample, frames: testerFrame(sample) });
+    const result = await comparePairs(
+      { ...expectedRequest, page: undefined, testerCitations: testerFrame(report) },
+      read,
+      async (use) => use(read),
+    );
+    expect(result.kind).toBe(kind);
+  });
+
+  it.each([
+    'modules/blog/view.php:40',
+    'includes/db.php:5',
+    'web/themes/mytheme/x.theme:6',
+    'web/core/lib/db.php:5',
+    '/unknown/db.php:5',
+    'File "/unknown/db.py", line 5',
+    'src/weird%name/db.php:5',
+    'src//nested/db.php:5',
+  ])('refuses the whole report for an ambiguous source citation %s', (frame) => {
+    expect(testerFrame(frame + ' via index.php:3')).toEqual([]);
+  });
+
+  it.each([
+    'app/[id]/page.tsx:2',
+    'app/(shop)/page.tsx:2',
+    '+page.svelte:2',
+    'views/show.html.erb:1',
+    'lib/app.ex:3',
+  ])('requires the full path of %s alongside the other citation', (frame) => {
+    const citations = testerFrame(frame + ' via index.php:3');
+    expect(citations).toHaveLength(2);
+    expect(citations).toEqual(testerFrame('<root>/' + frame + ' via index.php:3'));
+  });
+
+  it.each([
+    'mail.example.py:25',
+    'host.example.rs:443',
+    'https://db.php:8443/src/db.php:5',
+    '/unknown/vendor/lib/db.php:5',
+    'node_modules/@scope/lib/index.js:2',
+    'modules/contrib/x/db.php:5',
+    'lib/site-packages/foo/db.py:5',
+    'sites/all/libraries/foo/lib.js:9',
+  ])('ignores noise from %s beside a project citation', (noise) => {
+    expect(testerFrame('index.php:3 via ' + noise)).toEqual(testerFrame('index.php:3'));
   });
 
   it('requires diagnostic evidence beyond a generic error page', () => {

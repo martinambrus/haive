@@ -1381,7 +1381,7 @@ async function applyMcp(
       .update(
         JSON.stringify([
           COMPARISON_VERSION,
-          'project-frames-v1', // A prior worker could confirm a replay from a single shared frame.
+          'project-frames-v2', // Older claims could silently drop conflicting source citations.
           detected.appUrl,
           detected.preparation,
           verdict.failures,
