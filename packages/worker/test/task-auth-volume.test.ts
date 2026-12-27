@@ -1492,11 +1492,18 @@ describe('mergeGeminiMcpIntoSettings', () => {
 
   beforeEach(() => clearTaskAuthPreparationState('taskgem-0000'));
 
-  async function mergeSettings(raw: string, fail?: 'write' | 'rename', diagnostic = '') {
+  const marker = '/vol/.haive-mcp-managed';
+  async function mergeSettings(
+    raw: string,
+    fail?: 'write' | 'rename' | 'after settings' | 'marker rename',
+    diagnostic = '',
+    previous?: string,
+  ) {
     const attempts: string[] = [];
     let stderr = '';
     logged.warn.mockClear();
     const files = new Map([['/vol/settings.json', raw]]);
+    if (previous) files.set(marker, previous);
     const runner = makeRunner({
       preExistingVolumes: [taskVol],
       runHandler: ({ cmd }) => {
@@ -1505,15 +1512,18 @@ describe('mergeGeminiMcpIntoSettings', () => {
           existsSync: (path: string) => files.has(path),
           readFileSync: (path: string) => files.get(path),
           writeFileSync: (path: string, value: string) => {
-            attempts.push('write');
+            attempts.push(path.startsWith(marker) ? 'write marker' : 'write');
             files.set(path, value);
             if (fail === 'write') throw Error('partial write');
           },
           renameSync: (from: string, to: string) => {
-            attempts.push('rename');
-            if (fail === 'rename') throw Error('rename failed');
+            attempts.push(to === marker ? 'rename marker' : 'rename');
+            if (fail === 'rename' || (fail === 'marker rename' && to === marker))
+              throw Error('rename failed');
             files.set(to, files.get(from)!);
             files.delete(from);
+            if (fail === 'after settings' && to === '/vol/settings.json')
+              throw Error('interrupted');
           },
           rmSync: (path: string) => files.delete(path),
         };
@@ -1558,11 +1568,32 @@ describe('mergeGeminiMcpIntoSettings', () => {
     async (fail) => {
       const raw = '{"theme":"user"}';
       const { applied, files, attempts } = await mergeSettings(raw, fail);
-      expect(attempts).toEqual(fail === 'write' ? ['write'] : ['write', 'rename']);
+      expect(attempts).toEqual(fail === 'write' ? ['write'] : ['write', 'write marker', 'rename']);
       expect(applied).toBe(false);
       expect(files).toEqual(new Map([['/vol/settings.json', raw]]));
     },
   );
+
+  it.each(['after settings', 'marker rename'] as const)(
+    'T994.51 leaves no stale Gemini marker on interruption at %s',
+    async (fail) => {
+      const raw = JSON.stringify({ mcpServers: { previous: {}, own: {} } });
+      const { applied, files } = await mergeSettings(raw, fail, '', 'previous');
+      expect(applied).toBe(false);
+      expect([...files.keys()]).toEqual(['/vol/settings.json']);
+      expect(JSON.parse(files.get('/vol/settings.json')!).mcpServers).toEqual({
+        own: {},
+        ...servers,
+      });
+    },
+  );
+
+  it('T994.51 publishes the complete marker only after the settings rename', async () => {
+    const { applied, files, attempts } = await mergeSettings('{}');
+    expect(applied).toBe(true);
+    expect(attempts).toEqual(['write', 'write marker', 'rename', 'rename marker']);
+    expect(files.get(marker)).toBe(Object.keys(servers).join('\n'));
+  });
 
   it('T994.43 merges commented settings without losing auth or quoted comment markers', async () => {
     const user = { selectedAuthType: 'oauth-personal', url: 'https://example.invalid/"/*keep*/' };
@@ -1658,7 +1689,7 @@ describe('mergeGeminiMcpIntoSettings', () => {
     expect(script).toContain('const merged = { ...(cur.mcpServers || {}) };');
     expect(script).toContain('for (const name of managed) delete merged[name];');
     // The marker is rewritten with THIS set, so the next reconcile knows what to undo.
-    expect(script).toContain('fs.writeFileSync(marker,');
+    expect(script).toContain('fs.renameSync(nextMarker, marker)');
 
     // The emitted program must PARSE. This is a TS template literal, so a `\n` written with one
     // backslash becomes a real newline in the program and breaks the string literal it sits in

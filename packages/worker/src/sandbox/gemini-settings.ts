@@ -33,10 +33,11 @@ function readUserSettings(file, allowMissing = false, comments = true) {
 `;
 
 export const USER_SETTINGS_WRITER = String.raw`
-function writeUserSettings(file, settings) {
+function writeUserSettings(file, settings, beforeRename) {
   const temp = file + ".haive-" + require("node:crypto").randomUUID();
   try {
     fs.writeFileSync(temp, JSON.stringify(settings, null, 2), { flag: "wx", mode: 0o600 });
+    beforeRename?.();
     fs.renameSync(temp, file);
   } finally { fs.rmSync(temp, { force: true }); }
 }

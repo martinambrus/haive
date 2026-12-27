@@ -1854,8 +1854,16 @@ if (fs.existsSync(marker)) managed.push(...fs.readFileSync(marker, "utf8").split
 for (const name of managed) delete merged[name];
 Object.assign(merged, servers);
 cur.mcpServers = merged;
-writeUserSettings(path, cur);
-fs.writeFileSync(marker, Object.keys(servers).join("\\n"));
+const nextMarker = marker + ".haive-" + require("node:crypto").randomUUID();
+try {
+  writeUserSettings(path, cur, () => {
+    fs.writeFileSync(nextMarker, Object.keys(servers).join("\\n"), { flag: "wx", mode: 0o600 });
+    // The marker authorizes deletion on the next merge. A crash may leave it absent,
+    // but must never leave old names beside new settings or claim names before they land.
+    fs.rmSync(marker, { force: true });
+  });
+  fs.renameSync(nextMarker, marker);
+} finally { fs.rmSync(nextMarker, { force: true }); }
 `;
   const script = `
 set -e
