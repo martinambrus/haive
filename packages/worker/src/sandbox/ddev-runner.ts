@@ -1426,7 +1426,7 @@ export function createDdevStreamReader(onLine?: DdevLineSink, limit = DDEV_STREA
 }
 
 // A password in dbinfo can cause redaction to withhold the entire JSON
-// line. Preserve the fields the status and URL probes read in that case.
+// line. Preserve the fields the status, rename and URL probes read in that case.
 function describeTail(stdout: string, stderr: string): string {
   const clean = ddevOutputTail(stdout, stderr);
   if (parseDdevProjectStatus(clean)) return clean;
@@ -1438,6 +1438,7 @@ function describeTail(stdout: string, stderr: string): string {
     JSON.stringify({
       raw: {
         status,
+        name: describedProjectName(output),
         primary_url: parseDdevPrimaryUrl(output),
         mailpit_url: mailpit?.http,
         mailpit_https_url: mailpit?.https,
@@ -2456,6 +2457,28 @@ export async function ddevSnapshotRestore(
   return ddevExec(handle, `snapshot restore ${name}`, { timeoutMs: 1_800_000 });
 }
 
+export const DDEV_RENAME_OVERRIDE = '.ddev/config.zz-haive-rename.yaml';
+const DDEV_PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+// Like the URL probe, tolerate log lines around the describe record. A conflicting
+// answer cannot authorize a snapshot of the database we are about to unregister.
+function describedProjectName(output: string): string | null {
+  let name: string | null = null;
+  for (const line of output.split('\n')) {
+    if (!line.trimStart().startsWith('{')) continue;
+    try {
+      const { raw } = JSON.parse(line) as { raw?: { name?: unknown } };
+      if (raw?.name === undefined) continue;
+      if (typeof raw.name !== 'string' || !DDEV_PROJECT_NAME.test(raw.name)) return null;
+      if (name && name !== raw.name) return null;
+      name = raw.name;
+    } catch {
+      // DDEV can print non-JSON diagnostics beside the project record.
+    }
+  }
+  return name;
+}
+
 /** Data-safe DDEV project rename, for when the implementation changed `.ddev/config.yaml`
  *  `name:` AFTER the project was registered+started under the old name (a bare `ddev restart`
  *  then fails: "already contains a project named <old>"). A rename gives the new name a FRESH
@@ -2471,20 +2494,59 @@ export async function ddevSafeRename(
   snapshotName: string,
   opts: { taskId: string; onLine?: DdevLineSink },
 ): Promise<{ exitCode: number; output: string; restoreFailed?: true }> {
-  const snap = await ddevSnapshot(handle, snapshotName);
-  const hadSnapshot =
-    snap.exitCode === 0 && (await ddevSnapshotWritten(handle, snapshotName)).written === true;
-  if (!hadSnapshot && !(await explicitlyOmitsDatabase(handle))) {
-    log.warn(
-      { taskId: opts.taskId, oldName, snapshotName, exitCode: snap.exitCode },
-      'DDEV snapshot failed before rename',
-    );
-    return {
-      exitCode: snap.exitCode || 1,
-      output: 'Could not confirm a database snapshot. The old project was kept. Retry the step.',
-    };
+  if (!DDEV_PROJECT_NAME.test(oldName)) throw new Error('Invalid DDEV project name');
+  // DDEV resolves even an explicitly named snapshot through the edited config.
+  // Keep the old name in effect through the table count as well as the backup.
+  const file = `${shellQuote(handle.projectDir)}/${DDEV_RENAME_OVERRIDE}`;
+  let removalCode: number;
+  let hadSnapshot: boolean;
+  let renameTables: number | null | undefined;
+  try {
+    const write = await runnerExec(handle, `set -C; printf '%s\\n' 'name: ${oldName}' > ${file}`, {
+      timeoutMs: 15_000,
+    });
+    if (write.exitCode !== 0)
+      return {
+        exitCode: write.exitCode,
+        output:
+          'Could not write the DDEV rename override. The old project was kept. Retry the step.',
+      };
+    // A later config.*.yaml can still win the merge.
+    const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
+    if (described.exitCode !== 0 || describedProjectName(described.output) !== oldName)
+      return {
+        exitCode: described.exitCode || 1,
+        output:
+          'Could not confirm the old DDEV project name. The old project was kept. Check the configuration overrides and retry.',
+      };
+    const snap = await ddevSnapshot(handle, snapshotName);
+    hadSnapshot =
+      snap.exitCode === 0 && (await ddevSnapshotWritten(handle, snapshotName)).written === true;
+    if (!hadSnapshot && !(await explicitlyOmitsDatabase(handle))) {
+      log.warn(
+        { taskId: opts.taskId, oldName, snapshotName, exitCode: snap.exitCode },
+        'DDEV snapshot failed before rename',
+      );
+      return {
+        exitCode: snap.exitCode || 1,
+        output: 'Could not confirm a database snapshot. The old project was kept. Retry the step.',
+      };
+    }
+    renameTables = hadSnapshot ? await countDdevTablesUnknownEngine(handle) : undefined;
+  } finally {
+    removalCode = (await runnerExec(handle, `rm -f -- ${file}`, { timeoutMs: 15_000 })).exitCode;
+    if (removalCode !== 0)
+      log.warn(
+        { taskId: opts.taskId, oldName, exitCode: removalCode },
+        'Could not remove the DDEV rename override',
+      );
   }
-  const renameTables = hadSnapshot ? await countDdevTablesUnknownEngine(handle) : undefined;
+  if (removalCode !== 0)
+    return {
+      exitCode: removalCode,
+      output:
+        'Could not remove the DDEV rename override. The old project was kept. Retry the step.',
+    };
   // The new name starts an empty database, which is owed the snapshot until it restores.
   const cursor: RestoreCursor = { eventId: null };
   if (hadSnapshot)

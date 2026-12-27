@@ -517,13 +517,16 @@ it('keeps structured describe fields readable for internal probes', async () => 
     raw: {
       primary_url: 'https://app.ddev.site',
       status: 'running',
+      name: 'before',
       dbinfo: { password },
+      services: 'x'.repeat(8100),
     },
   });
   mock.run.mockResolvedValue({ stdout, stderr: '' });
   expect(await ddevProjectServing(handle)).toBe(true);
   const status = await ddevExec(handle, 'describe -j');
   expect(status.output).toContain('running');
+  expect(JSON.parse(status.output).raw.name).toBe('before');
   expect(status.output).not.toContain(password);
 });
 
@@ -623,6 +626,8 @@ describe('DDEV rename after a failed snapshot', () => {
     mock.run.mockImplementation(async (_bin: string, args: string[]) => {
       if (args[0] === 'inspect') return { stdout: 'mine', stderr: '' };
       const command = args.at(-1)!;
+      if (command.includes('ddev describe -j'))
+        return { stdout: JSON.stringify({ raw: { name: 'before' } }), stderr: '' };
       if (command.includes('ddev snapshot --name='))
         throw Object.assign(new Error('snapshot failed'), { code: 75, stderr: 'password=secret' });
       if (command.includes('utility configyaml')) {

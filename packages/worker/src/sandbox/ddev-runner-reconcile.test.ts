@@ -235,7 +235,7 @@ beforeEach(() => {
       if (command === 'info' || command.includes('docker info')) stdout = h.dockerd;
       else if (command.includes('ddev describe -j'))
         stdout = JSON.stringify({
-          raw: { status: h.project, primary_url: 'https://fixture.ddev.site' },
+          raw: { name: 'before', status: h.project, primary_url: 'https://fixture.ddev.site' },
         });
     } else if (args[0] === 'rm') h.presence = '';
     else if (args[0] === 'run') throw reached;
@@ -1192,6 +1192,95 @@ it('keeps an interrupted rename restore owed when a post-start hook created a ta
   expect(h.owed).toBe(renameDump);
   expect(ran('ddev snapshot restore')).toBe(false);
   expect(ran('--cleanup')).toBe(false);
+});
+
+const override = '.ddev/config.zz-haive-rename.yaml';
+const runnerCommands = () =>
+  h.exec.mock.calls
+    .filter(([, args]) => args[0] === 'exec')
+    .map(([, args]) => args.at(-1) as string);
+
+it.each([0, 7])(
+  'pins the old project through the rename snapshot and removes the override on exit %i',
+  async (code) => {
+    counting('2');
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (code && args.at(-1)?.includes('ddev snapshot --name='))
+        throw Object.assign(new Error('failed'), { code });
+      return docker(bin, args);
+    });
+    await expect(renameProject()).resolves.toMatchObject({ exitCode: code });
+    const commands = runnerCommands();
+    const write = commands.findIndex(
+      (cmd) => cmd.includes(override) && cmd.includes('name: before'),
+    );
+    const describe = commands.findIndex((cmd) => cmd.includes('ddev describe -j'));
+    const snapshot = commands.findIndex((cmd) => cmd.includes('ddev snapshot --name='));
+    const remove = commands.findIndex((cmd) => cmd.includes(override) && cmd.includes('rm -f'));
+    const stop = commands.findIndex((cmd) => cmd.includes('stop --unlist'));
+    expect(write).toBeGreaterThanOrEqual(0);
+    expect(describe).toBeGreaterThan(write);
+    expect(snapshot).toBeGreaterThan(describe);
+    expect(remove).toBeGreaterThan(snapshot);
+    if (code) expect(stop).toBe(-1);
+    else expect(stop).toBeGreaterThan(remove);
+  },
+);
+
+it.each(['later-override', null])(
+  'refuses an unconfirmed effective name %s before the snapshot',
+  async (name) => {
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) =>
+      args.at(-1)?.includes('ddev describe -j')
+        ? { stdout: JSON.stringify({ raw: { name } }), stderr: '' }
+        : docker(bin, args),
+    );
+    expect((await renameProject()).exitCode).not.toBe(0);
+    expect(ran('ddev snapshot')).toBe(false);
+    expect(ran('stop --unlist')).toBe(false);
+    expect(runnerCommands().some((cmd) => cmd.includes(override) && cmd.includes('rm -f'))).toBe(
+      true,
+    );
+    expect(h.owed).toBeUndefined();
+  },
+);
+
+it('refuses a failed override write before snapshotting', async () => {
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('name: before'))
+      throw Object.assign(new Error('failed'), { code: 2 });
+    return docker(bin, args);
+  });
+  expect((await renameProject()).exitCode).not.toBe(0);
+  expect(ran('ddev snapshot')).toBe(false);
+  expect(ran('stop --unlist')).toBe(false);
+});
+
+it('keeps the old registration and records no debt if the override cannot be removed', async () => {
+  counting('2');
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    const cmd = args.at(-1)!;
+    if (cmd.includes(override) && cmd.includes('rm -f'))
+      throw Object.assign(new Error('failed'), { code: 8, stderr: 'private output' });
+    return docker(bin, args);
+  });
+  const result = await renameProject();
+  expect(result.exitCode).not.toBe(0);
+  expect(result.output).not.toContain('private output');
+  expect(ran('stop --unlist')).toBe(false);
+  expect(h.owed).toBeUndefined();
+});
+
+it('refuses an invalid registered name before writing or unlisting', async () => {
+  const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
+  await expect(ddevSafeRename(handle, 'bad; id', renameDump, { taskId: task })).rejects.toThrow(
+    /Invalid/,
+  );
+  expect(h.exec).not.toHaveBeenCalled();
 });
 
 function renameProject() {

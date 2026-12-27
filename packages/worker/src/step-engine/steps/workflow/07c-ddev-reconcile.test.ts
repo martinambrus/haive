@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -1401,6 +1401,23 @@ describe('07c-ddev-reconcile: the baseline a reconcile last applied', () => {
   });
 
   describe('shouldRun', () => {
+    it.each(['shouldRun', 'detect', 'apply'])(
+      'removes a crashed rename override before %s hashes the inputs',
+      async (phase) => {
+        const file = 'config.zz-haive-rename.yaml';
+        await writeFile(path.join(workspace, '.ddev', file), 'name: before\n');
+        let files: string[] | undefined;
+        m.hashDdevInputs.mockImplementationOnce(async () => {
+          files = await readdir(path.join(workspace, '.ddev'));
+          return BOOT.configHash;
+        });
+        if (phase === 'shouldRun') await ddevReconcileStep.shouldRun!(ctx);
+        else if (phase === 'detect') await ddevReconcileStep.detect!(ctx);
+        else await ddevReconcileStep.apply(ctx, {} as never);
+        expect(files).toEqual(['config.yaml']);
+      },
+    );
+
     const appliedRows = () => {
       rows = [{ output: NOOP_OUTPUT }, { output: { action: 'restart', appliedBaseline: B1 } }];
     };
