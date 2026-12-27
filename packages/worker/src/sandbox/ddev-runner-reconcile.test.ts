@@ -1769,32 +1769,38 @@ it('logs only identifiers and exit code when Traefik cleanup fails', async () =>
   expect(h.owed).toBeUndefined();
 });
 
-it.each(['registered', 'unreadable'])(
-  'keeps the backup and allows Retry after a failed unlist with the registry %s',
-  async (state) => {
+it.each([
+  ['registered', { code: 7 }, 'still registered'],
+  ['unreadable', { code: 7 }, 'could not verify'],
+  ['killed', { code: null, signal: 'SIGKILL' }, 'interrupted'],
+  ['timed out', { code: 'ETIMEDOUT' }, 'timed out'],
+  ['killed after unlisting', { code: null, signal: 'SIGKILL' }, 'interrupted'],
+] as const)(
+  'keeps the backup and allows Retry after a failed unlist (%s)',
+  async (state, failure, reason) => {
     counting('2');
     const docker = h.exec.getMockImplementation()!;
     h.exec.mockImplementation(async (bin: string, args: string[]) => {
       const command = args.at(-1) ?? '';
-      if (command.includes('ddev stop --unlist'))
-        throw Object.assign(new Error('failed'), { code: 7 });
+      if (command.includes('ddev stop --unlist')) throw Object.assign(new Error('failed'), failure);
       if (command.includes('project_list.yaml')) {
         if (state === 'unreadable') throw Object.assign(new Error('failed'), { code: 1 });
+        if (state === 'killed after unlisting') return { stdout: '', stderr: '' };
         return { stdout: 'before:\n    approot: /repos/user/repo\n', stderr: '' };
       }
       return docker(bin, args);
     });
     const result = await renameProject();
-    expect(result.exitCode).toBe(7);
-    expect(result.output).toMatch(/stop --unlist before.*Retry/);
-    expect(result.output).toContain(
-      state === 'registered' ? 'still registered' : 'could not verify',
-    );
+    expect(result.exitCode).not.toBe(0);
+    if (failure.code === 7) expect(result.exitCode).toBe(7);
     expect(ran('ddev snapshot --name=' + renameDump)).toBe(true);
     expect(runnerCommands().filter((cmd) => cmd.includes('ddev start'))).toHaveLength(1);
     expect(ran('ddev snapshot restore')).toBe(false);
     expect(ran('snapshot --cleanup')).toBe(false);
     expect(h.owed).toBe(state === 'registered' ? undefined : renameDump);
+    expect(h.settle).toHaveBeenCalledTimes(state === 'registered' ? 1 : 0);
+    expect(result.output).toMatch(/stop --unlist before.*Retry/);
+    expect(result.output).toContain(reason);
   },
 );
 
