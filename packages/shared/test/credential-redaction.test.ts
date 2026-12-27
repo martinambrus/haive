@@ -510,6 +510,58 @@ describe('common secret shapes beyond key=value', () => {
     }
   });
 
+  it.each(['COMPOSER_AUTH=', "export COMPOSER_AUTH='", 'COMPOSER_AUTH="', '  COMPOSER_AUTH:'])(
+    'tracks a later COMPOSER_AUTH map after %s',
+    (assignment) => {
+      const json = JSON.stringify(
+        { bearer: { 'a.test': '}' + secret(), 'b.test': secret() } },
+        null,
+        2,
+      );
+      const quote = assignment.match(/["']$/)?.[0] ?? '';
+      const map = ((quote === '"' ? json.replaceAll('"', '\\"') : json) + quote).split('\n');
+      const prefix = assignment.endsWith('=') ? [assignment] : [assignment, '  '];
+      const lines = [...prefix, ...map, 'ready'];
+      const text = lines.join('\n');
+      const expected = [...prefix, ...map.map(() => CREDENTIAL_WITHHELD), 'ready'];
+      expect.soft(flagged(text)).toEqual(map.map((_, i) => prefix.length + i + 1));
+      expect.soft(redactCredentialText(text) === expected.join('\n')).toBe(true);
+      expect(lines.map(createCredentialLineRedactor()).join('\n') === expected.join('\n')).toBe(
+        true,
+      );
+    },
+  );
+
+  it('tracks a later COMPOSER_AUTH map only on the next nonempty line of an assignment', () => {
+    const json = JSON.stringify({ bearer: { host: secret() } });
+    for (const first of [
+      'echo COMPOSER_AUTH',
+      'Set COMPOSER_AUTH here.',
+      'See the documentation for COMPOSER_AUTH:',
+      'COMPOSER_AUTH=\nready',
+    ]) {
+      const text = first + '\n' + json;
+      expect(flagged(text)).toEqual([]);
+      expect(redactCredentialText(text)).toBe(text);
+      expect(text.split('\n').map(createCredentialLineRedactor()).join('\n')).toBe(text);
+    }
+  });
+
+  it('tracks a later COMPOSER_AUTH map within the original line budget', () => {
+    const limits = { composerAuthLines: 3 };
+    const map = JSON.stringify({ bearer: { host: secret() } });
+    const check = (following: string[], expected: string[]) => {
+      const assignment = 'COMPOSER_AUTH=';
+      const lines = [assignment, ...following];
+      const safe = [assignment, ...expected];
+      expect(redactCredentialText(lines.join('\n'), limits)).toBe(safe.join('\n'));
+      expect(lines.map(createCredentialLineRedactor(limits))).toEqual(safe);
+    };
+    check(['', map], ['', CREDENTIAL_WITHHELD]);
+    check(['', '', map], ['', '', map]);
+    check(['', '{', 'ready'], ['', CREDENTIAL_WITHHELD, 'ready']);
+  });
+
   it('limits a truncated COMPOSER_AUTH dump to its line budget', () => {
     expect(COMPOSER_AUTH_LINES).toBe(50);
     const limits = { composerAuthLines: 3 };
