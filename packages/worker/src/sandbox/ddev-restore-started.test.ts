@@ -492,6 +492,17 @@ it('can discard a rename despite an unverifiable runner without touching its dat
   expect(h.spawn).not.toHaveBeenCalled();
 });
 
+it('uses the live generation after an in-pass reset', async () => {
+  const { bindStepPass, currentStepPass, runFencedPass } =
+    await import('../step-engine/step-ownership.js');
+  await runFencedPass('task', 1, async () => {
+    const ctx = { taskId: 'task', rerunGeneration: 1 };
+    bindStepPass(ctx as never);
+    ctx.rerunGeneration = 2;
+    expect(currentStepPass('task')?.rerunGeneration).toBe(2);
+  });
+});
+
 it('records manual failure against the same obligation even after Stop changes the target', async () => {
   runner();
   h.tables = '0';

@@ -34,7 +34,16 @@ export function bindStepPass(ctx: StepContext) {
   const fence = passFence.getStore();
   if (fence?.taskId === ctx.taskId) {
     const { taskId, taskStepId, userId, epoch, round, rerunGeneration } = ctx;
-    fence.step = { taskId, taskStepId, userId, epoch, round, rerunGeneration };
+    fence.step = {
+      taskId,
+      taskStepId,
+      userId,
+      epoch,
+      round,
+      get rerunGeneration() {
+        return ctx.rerunGeneration ?? rerunGeneration;
+      },
+    };
   }
 }
 
