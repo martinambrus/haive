@@ -18,7 +18,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DelayedError, UnrecoverableError, Worker, type Job, type Queue } from 'bullmq';
-import type { Redis } from 'ioredis';
+import { ReplyError, type Redis } from 'ioredis';
 import { and, eq, inArray, isNotNull, isNull, lte, notInArray, sql } from 'drizzle-orm';
 import { schema, tryCliAuthLock, type Database } from '@haive/database';
 import { cliAuthScope } from '@haive/shared/cli-auth-state';
@@ -2254,7 +2254,9 @@ async function enforceTaskAgentCap(
       Math.floor(await configService.getNumber(CONFIG_KEYS.MAX_PARALLEL_AGENTS_PER_TASK, 5)),
     );
   } catch (err) {
-    if (!(err instanceof ConfigUnavailableError)) return; // not initialised — don't block the job
+    // A store outage or a refused read (a Redis error reply) holds the job; any other error
+    // means an uninitialised config service, which does not block it.
+    if (!(err instanceof ConfigUnavailableError || err instanceof ReplyError)) return;
     try {
       await deferJob(job, TASK_AGENT_CAP_DEFER_MS, token);
     } catch (deferErr) {

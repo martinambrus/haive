@@ -1,5 +1,6 @@
 import { and, eq, isNull, isNotNull, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
+import { ReplyError } from 'ioredis';
 import { CONFIG_KEYS, ConfigUnavailableError, configService, logger } from '@haive/shared';
 import { reconcileTaskBudget } from '@haive/shared/stats-server';
 import { safeErrorMessage } from '@haive/shared/logger';
@@ -45,7 +46,9 @@ export async function resolvePause(
   try {
     if (await configService.getBoolean(CONFIG_KEYS.GLOBAL_PAUSE, false)) return 'global';
   } catch (err) {
-    if (err instanceof ConfigUnavailableError) {
+    // Redis refusing the read (NOAUTH, LOADING) is as unreadable as a store outage: an admin's
+    // pause must not be skipped while it lasts.
+    if (err instanceof ConfigUnavailableError || err instanceof ReplyError) {
       log.warn({ err }, 'global pause read failed (config store unavailable); holding');
       return 'unreadable';
     }

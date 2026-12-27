@@ -329,6 +329,27 @@ function unreadableSwitch(err: unknown): boolean {
   );
 }
 
+/** Hold a job whose reserve inputs could not be read. A defer the store keeps refusing past
+ *  `deferJob`'s window lets the job run. */
+async function deferUnreadable(
+  payload: CliExecJobPayload,
+  job: Job<CliExecQueuePayload>,
+  token: string,
+  err: unknown,
+): Promise<void> {
+  try {
+    await deferJob(job, DEFER_MS, token);
+  } catch (deferErr) {
+    log.warn({ err: deferErr, taskId: payload.taskId }, 'agent reserve defer failed; allowing job');
+    return;
+  }
+  log.warn(
+    { err, taskId: payload.taskId, invocationId: payload.invocationId },
+    'agent reserve inputs unreadable; deferring invocation',
+  );
+  throw new DelayedError();
+}
+
 /** The gate. Resolves to nothing when the job may run; throws DelayedError when it yielded.
  *
  *  An uninitialised config does not hold the job. A defer the store keeps refusing past
@@ -359,20 +380,7 @@ export async function enforceRuntimeHolderReserve(
     // A store outage or a refused read is unreadable, so the job waits. Any other error
     // means an uninitialised config service: don't hold the job.
     if (!unreadableSwitch(err)) return;
-    try {
-      await deferJob(job, DEFER_MS, token);
-    } catch (deferErr) {
-      log.warn(
-        { err: deferErr, taskId: payload.taskId },
-        'agent reserve defer failed; allowing job',
-      );
-      return;
-    }
-    log.warn(
-      { err, taskId: payload.taskId, invocationId: payload.invocationId },
-      'agent reserve switches unreadable; deferring invocation',
-    );
-    throw new DelayedError();
+    return deferUnreadable(payload, job, token, err);
   }
   if (!enabled) return;
 
@@ -418,6 +426,8 @@ export async function enforceRuntimeHolderReserve(
       }
       return deferForReserve(db, payload, job, token, 'docker', maxHoldMs);
     }
+    // Redis refusing the queue scan or the hold read is unreadable, as at the switches.
+    if (err instanceof ReplyError) return deferUnreadable(payload, job, token, err);
     log.warn({ err, taskId: payload.taskId }, 'agent reserve check failed; allowing job');
     return;
   }

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { DelayedError } from 'bullmq';
+import { ReplyError } from 'ioredis';
 import type { Database } from '@haive/database';
 import { CLI_EXEC_JOB_NAMES, ConfigUnavailableError, configService } from '@haive/shared';
 
@@ -169,6 +170,19 @@ describe('a defer the store refuses at the reserve gate', () => {
       moveToDelayed.mockRejectedValue(loading());
       expect(await runFor(DEFER_RETRY_WINDOW_MS)).toBe('ran');
       expect(moveToDelayed).toHaveBeenCalledTimes(DEFER_RETRY_WINDOW_MS / 1_000 + 1);
+    });
+  });
+
+  describe('when Redis refuses the hold read', () => {
+    beforeEach(() => {
+      vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+      vi.spyOn(configService, 'getNumber').mockResolvedValue(1);
+      vi.spyOn(redisStore, 'get').mockRejectedValue(new ReplyError('LOADING'));
+    });
+
+    it('holds the job instead of letting it past the reserve', async () => {
+      expect(await runFor(0)).toBeInstanceOf(DelayedError);
+      expect(moveToDelayed).toHaveBeenCalledTimes(1);
     });
   });
 
