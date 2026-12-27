@@ -510,6 +510,20 @@ it('starts boot auth reaping after the task and CLI queues', () => {
   expect(source.slice(call - 10, call)).not.toContain('await');
 });
 
+it('T994.60 keeps sync-back helper stderr out of warnings', async () => {
+  const f = fixture();
+  const privateText = randomBytes(16).toString('hex');
+  writeFileSync(join(f.root, 'bin/chown'), '#!/bin/sh\necho ' + privateText + ' >&2\nexit 17\n', {
+    mode: 0o755,
+  });
+  expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner)).toBe(false);
+  f.unchanged();
+  expect(JSON.stringify(logs.warn.mock.calls)).not.toContain(privateText);
+  expect(logs.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ exitCode: 17, reason: expect.any(String) }),
+    expect.any(String),
+  );
+});
 it('a failed temp sweep logs and still carries the rotated credential', async () => {
   const f = fixture();
   writeFileSync(join(f.root, 'bin/find'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });

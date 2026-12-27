@@ -194,7 +194,7 @@ it.each([false, true])('reports a failed add and only stops required entries (%s
   );
   writeFileSync(
     join(root, 'bin/codex'),
-    '#!/bin/sh\nif [ "$2" = list ]; then echo "[]"; else echo "add failed PRIVATE_SENTINEL" >&2; exit 7; fi\n',
+    '#!/bin/sh\nif [ "$2" = list ]; then echo "[]"; else echo "native-stderr PRIVATE_SENTINEL" >&2; exit 7; fi\n',
     { mode: 0o755 },
   );
   const result = spawnSync(
@@ -209,6 +209,7 @@ it.each([false, true])('reports a failed add and only stops required entries (%s
   expect(result.stderr).toContain('haive-custom');
   expect(result.stderr).toContain('mcp add');
   expect(result.stderr).toContain('7');
+  expect(result.stderr).not.toContain('native-stderr');
   expect(result.stderr).toContain('add failed');
   expect(result.stderr).not.toContain('PRIVATE_SENTINEL');
   if (required) expect(result.stderr).toContain('custom-tools-unwired');

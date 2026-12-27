@@ -967,7 +967,7 @@ exec ${tool === 'node' ? JSON.stringify(process.execPath) : '/usr/bin/flock'} "$
   expect(f.rotated()).toBe(false);
 });
 
-it('T994.16 logs helper status and redacts stderr before taking its tail', async () => {
+it('T994.16 logs helper status without a stderr tail', async () => {
   const f = guarded(),
     a = f.task();
   const secret = randomBytes(410).toString('base64url');
@@ -992,10 +992,11 @@ it('T994.16 logs helper status and redacts stderr before taking its tail', async
     expect.objectContaining({
       exitCode: 124,
       timedOut: true,
-      stderr: expect.stringContaining('disk error'),
+      reason: 'codex_credential_helper_failed',
     }),
     expect.stringContaining('marker kept'),
   );
+  expect(JSON.stringify(logged.warn.mock.calls)).not.toContain('disk error');
   expect(JSON.stringify(logged.warn.mock.calls)).not.toContain(secret.slice(-32));
 });
 

@@ -1,6 +1,5 @@
 import { BOUNDED_VOLUME_READ } from './volume-file-reader.js';
 import { logger } from '@haive/shared';
-import { redactCredentialText } from '@haive/shared/credential-scan';
 import { CLI_AUTH_PROBE_UNKNOWN, CliAuthRetryableError } from './cli-auth-errors.js';
 import {
   DEFAULT_RUN_TIMEOUT_MS,
@@ -822,14 +821,12 @@ async function coreCredentials(
 
 function helperDiagnostics(result: DockerRunResult) {
   return {
-    ...(result.exitCode === CODEX_ACCOUNT_CHANGED ? { reason: 'codex_account_changed' } : {}),
+    reason:
+      result.exitCode === CODEX_ACCOUNT_CHANGED
+        ? 'codex_account_changed'
+        : 'codex_credential_helper_failed',
     exitCode: result.exitCode,
     timedOut: result.timedOut,
-    // Redact before slicing so a long value cannot lose its key. Withhold
-    // bearer values and bare JWTs even outside an authorization header.
-    stderr: redactCredentialText(result.stderr)
-      .replace(/\bBearer[ \t]+\S+|(?<![\w-])[\w-]{8,}\.[\w-]+\.[\w-]+/gi, '[redacted]')
-      .slice(-500),
   };
 }
 

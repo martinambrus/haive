@@ -140,26 +140,24 @@ it('D1 unadmitted Codex writes nonempty escaped TOML without list/add or Python'
   expect(config).toContain('a\\"b');
   expect(config).toContain('line\\nnext');
 });
-it.each(['cli', 'catch'])(
-  'D7 redacts secrets but preserves HOME PWD and flags in %s diagnostics',
-  (mode) => {
-    const { root, run } = fixture();
-    writeFileSync(
-      join(root, 'bin/codex'),
-      mode === 'cli'
-        ? '#!/bin/sh\necho "HOME=$HOME PWD=$PWD flag=1 OPENAI_API_KEY=$OPENAI_API_KEY" >&2\nexit 7\n'
-        : '#!/bin/sh\necho "$OPENAI_API_KEY"\n',
-      { mode: 0o755 },
-    );
-    const result = run(true, { HOME: root, OPENAI_API_KEY: 'S3CR', FLAG: '1' });
-    expect(result.status).toBe(98);
-    expect(result.stderr).not.toContain('S3CR');
-    if (mode === 'cli') {
-      expect(result.stderr).toContain(root);
-      expect(result.stderr).toContain('flag=1');
-    }
-  },
-);
+it.each(['cli', 'catch'])('D7 omits native output and credentials in %s diagnostics', (mode) => {
+  const { root, run } = fixture();
+  writeFileSync(
+    join(root, 'bin/codex'),
+    mode === 'cli'
+      ? '#!/bin/sh\necho "HOME=$HOME PWD=$PWD flag=1 OPENAI_API_KEY=$OPENAI_API_KEY" >&2\nexit 7\n'
+      : '#!/bin/sh\necho "private-output $OPENAI_API_KEY"\n',
+    { mode: 0o755 },
+  );
+  const result = run(true, { HOME: root, OPENAI_API_KEY: 'S3CR', FLAG: '1' });
+  expect(result.status).toBe(98);
+  expect(result.stderr).not.toContain('S3CR');
+  if (mode === 'cli') {
+    expect(result.stderr).toContain('exited 7');
+    expect(result.stderr).not.toContain(root);
+    expect(result.stderr).not.toContain('flag=1');
+  } else expect(result.stderr).not.toContain('private-output');
+});
 
 it('D5 Grok preserves user TOML bytes and removes terminal git and marker names', async () => {
   const { root } = fixture();

@@ -606,6 +606,34 @@ describe('ensureTaskAuthVolumes', () => {
     ]);
   });
 
+  it('T994.60 omits stderr from population failures and source replacement warnings', async () => {
+    const stderr = randomBytes(16).toString('hex');
+    const login = ctx('abc', 'codex');
+    const runner = makeRunner({
+      runHandler: () => ({ exitCode: 17, stderr, stdout: '', durationMs: 1, timedOut: false }),
+    });
+    logged.warn.mockClear();
+    await expect(ensureTaskAuthVolumes(login, 'populate', runner)).rejects.toThrow(/copy failed/);
+    const stale = makeRunner({
+      preExistingVolumes: ['haive_cli_auth_abc_codex_0', 'haive_cli_auth_task_stale_codex_0'],
+      runHandler: (o) => ({
+        exitCode: o.cmd[2]?.includes('/x/.haive-ready') ? 2 : 0,
+        stderr,
+        stdout: '',
+        durationMs: 1,
+        timedOut: false,
+      }),
+    });
+    stale.volumeRemove = async () => ({ ok: false, exitCode: 19, stderr });
+    await ensureTaskAuthVolumes(login, 'stale', stale);
+    expect(JSON.stringify(logged.warn.mock.calls)).not.toContain(stderr);
+    for (const exitCode of [17, 19])
+      expect(logged.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ exitCode, reason: expect.any(String) }),
+        expect.any(String),
+      );
+  });
+
   it('throws when volumeCreate fails', async () => {
     const runner = makeRunner();
     runner.volumeCreate = async () => ({ ok: false, stderr: 'no space' });
@@ -883,6 +911,23 @@ describe('cleanupTaskAuthVolumes', () => {
     expect(result.removed).toEqual([]);
     expect(runner.removeCalls).toEqual([]);
     expect(runner.stoppedContainerCleanupCalls).toEqual([]);
+  });
+
+  it('T994.60 logs cleanup exit codes without helper or daemon text', async () => {
+    const runner = makeRunner();
+    const stderr = randomBytes(16).toString('hex');
+    runner.removeStoppedContainersUsingVolume = async () => ({
+      ok: false,
+      exitCode: 17,
+      removed: [],
+      stderr,
+    });
+    runner.volumeRemove = async () => ({ ok: false, exitCode: 18, stderr });
+    logged.warn.mockClear();
+    await cleanupTaskAuthVolumes('task', runner, ['volume']);
+    expect(JSON.stringify(logged.warn.mock.calls)).not.toContain(stderr);
+    expect(logged.warn.mock.calls.map(([fields]) => fields.exitCode)).toEqual([17, 18]);
+    expect(logged.warn.mock.calls.every(([fields]) => !!fields.reason)).toBe(true);
   });
 
   it('reports failures without throwing', async () => {

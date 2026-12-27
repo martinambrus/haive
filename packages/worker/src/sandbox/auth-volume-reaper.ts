@@ -91,12 +91,13 @@ const defaultDeps: AuthVolumeReaperDeps = {
   },
   async removeVolume(name) {
     const result = await defaultDockerRunner.volumeRemove(name);
-    if (!result.ok) throw new Error(result.stderr || `failed to remove volume ${name}`);
+    if (!result.ok)
+      throw new Error(`auth_volume_remove_failed (exit ${result.exitCode ?? 'unknown'})`);
   },
   async removeStoppedContainersUsingVolume(name, signal) {
     const result = await defaultDockerRunner.removeStoppedContainersUsingVolume?.(name, signal);
     if (result && !result.ok) {
-      throw new Error(result.stderr || `failed to remove stopped containers using ${name}`);
+      throw new Error(`auth_helper_cleanup_failed (exit ${result.exitCode ?? 'unknown'})`);
     }
   },
 };

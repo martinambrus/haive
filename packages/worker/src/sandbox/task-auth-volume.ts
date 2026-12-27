@@ -48,7 +48,12 @@ import {
   resolveCliAuthUserVolumeName,
 } from '@haive/shared';
 import type { AuthMode, CliProviderName } from '@haive/shared';
-import { defaultDockerRunner, type DockerRunner, type DockerVolumeMount } from './docker-runner.js';
+import {
+  defaultDockerRunner,
+  type DockerRunner,
+  type DockerVolumeOpResult,
+  type DockerVolumeMount,
+} from './docker-runner.js';
 import { expandTildeToSandbox } from './cli-auth-volume.js';
 import { buildMcpAddArgv, managedMcpServerNames, type McpServerSpec } from './mcp-config.js';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
@@ -1149,7 +1154,12 @@ async function ensureTaskAuthVolumesUnlocked(
         if (readiness === 'source_moved') {
           if (preserveGrokCopy) throw new CliAuthRetryableError('cli_auth_busy');
           log.warn(
-            { taskVol, userVol, stderr: removed.stderr.slice(-200) },
+            {
+              taskVol,
+              userVol,
+              exitCode: removed.exitCode ?? null,
+              reason: 'stale_auth_volume_remove_failed',
+            },
             'auth source moved but the volume is held by a running invocation; ' +
               'continuing on the existing copy and refreshing at the next dispatch',
           );
@@ -1163,7 +1173,7 @@ async function ensureTaskAuthVolumesUnlocked(
         }
         // `not_ready` is a half-built volume: unusable, so there is nothing to degrade to.
         throw new Error(
-          `Failed to remove stale task auth volume ${taskVol}: ${removed.stderr || 'unknown error'}`,
+          `Failed to remove stale task auth volume ${taskVol} (exit ${removed.exitCode ?? 'unknown'})`,
         );
       }
     }
@@ -1227,7 +1237,7 @@ async function makeTaskCopy(
   });
   if (!created.ok) {
     throw new Error(
-      `Failed to create task auth volume ${taskVol}: ${created.stderr || 'unknown error'}`,
+      `Failed to create task auth volume ${taskVol} (exit ${created.exitCode ?? 'unknown'})`,
     );
   }
   warnedAuthCopies.delete(taskVol);
@@ -1308,7 +1318,7 @@ async function makeTaskCopy(
     throw new NonRegularVolumeFileError(userVol, credRelPath);
   if (result.exitCode !== 0 || result.timedOut) {
     log.warn(
-      { taskVol, userVol, exitCode: result.exitCode, stderr: result.stderr.slice(-500) },
+      { taskVol, userVol, exitCode: result.exitCode, reason: 'auth_volume_copy_failed' },
       'task auth volume copy helper exited non-zero',
     );
     throw new Error(
@@ -1390,7 +1400,7 @@ async function waitForTaskVolumeReady(
 async function removeVolumeWithRetry(
   taskVol: string,
   runner: DockerRunner,
-): Promise<{ ok: boolean; stderr: string }> {
+): Promise<DockerVolumeOpResult> {
   let last = await runner.volumeRemove(taskVol);
   for (
     let attempt = 0;
@@ -3133,7 +3143,7 @@ async function copyAuthFileBack(
   }
   if (result.exitCode !== 0 || result.timedOut) {
     log.warn(
-      { taskVol, userVol, relPath, exitCode: result.exitCode, stderr: result.stderr.slice(-300) },
+      { taskVol, userVol, relPath, exitCode: result.exitCode, reason: 'auth_sync_back_failed' },
       'auth sync-back helper exited non-zero',
     );
     return false;
@@ -3174,7 +3184,11 @@ export async function cleanupTaskAuthVolumes(
     const containerCleanup = await runner.removeStoppedContainersUsingVolume?.(taskVol, signal);
     if (containerCleanup && !containerCleanup.ok) {
       log.warn(
-        { taskVol, stderr: containerCleanup.stderr },
+        {
+          taskVol,
+          exitCode: containerCleanup.exitCode ?? null,
+          reason: 'auth_helper_cleanup_failed',
+        },
         'stopped auth helper container cleanup failed',
       );
     } else if (containerCleanup && containerCleanup.removed.length > 0) {
@@ -3190,7 +3204,10 @@ export async function cleanupTaskAuthVolumes(
       removed.push(taskVol);
     } else {
       failed.push({ name: taskVol, stderr: result.stderr });
-      log.warn({ taskVol, stderr: result.stderr }, 'task auth volume remove failed');
+      log.warn(
+        { taskVol, exitCode: result.exitCode ?? null, reason: 'auth_volume_remove_failed' },
+        'task auth volume remove failed',
+      );
     }
   }
   return { removed, failed };
