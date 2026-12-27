@@ -1380,7 +1380,8 @@ async function applyMcp(
     const evidence = createHash('sha256')
       .update(
         JSON.stringify([
-          COMPARISON_VERSION, // Never reuse a verdict from an older comparison on redelivery.
+          COMPARISON_VERSION,
+          'project-frames-v1', // A prior worker could confirm a replay from a single shared frame.
           detected.appUrl,
           detected.preparation,
           verdict.failures,
@@ -1432,12 +1433,13 @@ async function applyMcp(
             ? detected.preparation
             : undefined;
         // A later tester navigation has no preparation sample. Require a specific
-        // identifier in its report and confirm it independently on the task runner:
-        // a cited source frame must appear, and a named exception must agree as well.
+        // project location and confirm every such citation on the task runner.
+        // A named exception must agree as well.
         const citation = tester ? [tester.description, tester.evidence].join('\n') : undefined;
+        const citations = later && citation ? testerFrame(citation) : undefined;
         const identifier = original
           ? original.identifier
-          : later && citation && errorIdentifier({ bodyText: citation });
+          : citations?.length && errorIdentifier({ bodyText: citation });
         if (
           detected.appRunnerMode &&
           url &&
@@ -1464,9 +1466,9 @@ async function applyMcp(
                   ddevMode: false,
                   identifier,
                   taskText,
-                  ...(!original && citation
+                  ...(citations && citation
                     ? {
-                        testerCitations: testerFrame(citation),
+                        testerCitations: citations,
                         citesException: namesException(citation),
                       }
                     : { page: original?.page }),

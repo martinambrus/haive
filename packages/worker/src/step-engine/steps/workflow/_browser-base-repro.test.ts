@@ -53,6 +53,56 @@ const failure = {
   healthy: false,
 };
 describe('browser base reproduction', () => {
+  it.each([
+    'app.ddev.site:8443',
+    '127.0.0.1:8080',
+    '[::1]:8080',
+    'http://db.php:8443/',
+    'https://app.ddev.site:8443/db.php:5',
+    '//db.php:8443',
+    'index.html:1',
+    'vendor/package/db.php:5',
+    'app/node_modules/lib/index.js:2',
+    'core/lib/db.php:5',
+    'web/core/lib/db.php:5',
+    'includes/bootstrap.inc:27',
+    'web/modules/system/system.module:40',
+    'File "src/../db.py", line 5',
+    'db.php:1.5',
+    'db.php:5-2',
+    'C:/var/www/html/db.php:5',
+    'vendor/@scope/pkg/foo.js:34',
+    'File "/unknown/db.py", line 5',
+    'modules/contrib/x/db.php:5',
+    'sites/all/modules/foo/db.php:5',
+    'lib/site-packages/foo/db.py:5',
+    'wp-includes/db.php:5',
+    'db.php:0',
+    'db.php:5abc',
+    '/unknown/db.php:5',
+    '../db.php:5',
+    'app/../db.php:5',
+    'C:\\tmp\\db.php:5',
+    'File "/usr/lib/db.py", line 5',
+    'File "bad", line 2',
+  ])('refuses weak tester citation %s', (text) => {
+    expect(testerFrame(text)).toEqual([]);
+  });
+
+  it.each([
+    ['db.php:5', '/var/www/html/db.php on line 5'],
+    ['app/Db.php:12', '<root>/app/Db.php(12)'],
+    ['app/Db.php:12', '/haive/workdir/app/Db.php:12'],
+    ['db.py:5', 'File "db.py", line 5'],
+    ['web/modules/custom/app/app.module:2', './web/modules/custom/app/app.module:2'],
+    ['src/main.ts:7', 'at init (/haive/workdir/src/main.ts:7:1)'],
+    ['app/db.py:5', 'File "/var/www/html/app/db.py", line 5'],
+  ])('normalizes exact tester citations for %s and %s', (source, frame) => {
+    expect(testerFrame(frame)).toHaveLength(1);
+    expect(testerFrame(frame)).toEqual(testerFrame(source));
+    expect(testerFrame(frame)).not.toEqual(testerFrame(source.toUpperCase()));
+  });
+
   it('requires diagnostic evidence beyond a generic error page', () => {
     expect(errorSignature({ pageTitle: 'Error', bodyText: '503 Service Unavailable' })).toBeNull();
     const signature = errorSignature({ bodyText: 'SQLSTATE[HY000] missing database' });
@@ -508,7 +558,9 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     root +
     '/db.php:5\nQueryException at ' +
     root +
-    '/app/Db.php(12)';
+    '/app/Db.php(12)\n at vendor/shared.php:1\nFile "' +
+    root +
+    '/lib/db.py", line 8';
   const input = {
     page: originalPage(trace('<root>'), 'Error in <root>/app.php'),
     url,
@@ -603,7 +655,13 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     const description = 'GET http://127.0.0.1:3000/x failed at ';
     expect((await cite(description + 'other/db.php:5')).kind).toBe('inconclusive');
     expect((await cite(description + 'app/Db.php:12')).kind).toBe('reproduced');
-    expect((await cite('other/db.php:5 then app/Db.php:12')).kind).toBe('reproduced');
+    expect((await cite('other/db.php:5 then app/Db.php:12')).kind).toBe('inconclusive');
+    expect((await cite('vendor/shared.php:1 then other/db.php:5')).kind).toBe('inconclusive');
+    expect((await cite('vendor/shared.php:1')).kind).toBe('inconclusive');
+    expect((await cite('app/db.php:12')).kind).toBe('inconclusive');
+    expect((await cite('db.php:5 app/Db.php:12 File "lib/db.py", line 8 db.php:5')).kind).toBe(
+      'reproduced',
+    );
     // A named exception must agree as well as a cited frame, and a name alone never replays.
     const named = (file: string) =>
       replayFailure(

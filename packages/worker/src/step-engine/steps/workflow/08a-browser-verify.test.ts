@@ -1,6 +1,7 @@
 import { silentAppFailure, silentHandle } from '../../../../test/support/silent-app.js';
 import { rethrowRelaunchFailure } from '../../../sandbox/app-relaunch-error.js';
 import * as appRunner from '../../../sandbox/app-runner.js';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1354,6 +1355,48 @@ describe('08a automatic repair for a measured environment failure', () => {
       expect(repair(result)).not.toBeNull();
     },
   );
+  it.each(['app.ddev.site:8443', 'vendor/shared.php:1', 'core/lib/Db.php:2'])(
+    'refuses later navigation with only a weak tester citation %s',
+    async (evidence) => {
+      m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+      m.replay.mockClear().mockResolvedValue({ kind: 'healthy' });
+      const result = await apply(eligible(), {
+        ...failed,
+        failures: [{ ...request, requested_page: 'http://localhost:3000/later', evidence }],
+      });
+      expect(m.replay).not.toHaveBeenCalled();
+      expect(repair(result)).not.toBeNull();
+    },
+  );
+  it('versions the replay claim independently of the baked comparison protocol', async () => {
+    const d = eligible();
+    const hint = {
+      description: request.description,
+      evidence: 'app/Db.php:12',
+      kind: request.kind,
+      method: 'GET',
+      read_only: true,
+      requested_page: 'http://localhost:3000/later',
+      status: 503,
+    };
+    m.claim.mockClear();
+    const out = await apply(d, { ...failed, failures: [hint] });
+    const hash = createHash('sha256')
+      .update(
+        JSON.stringify([
+          'HAIVE_COMPARE_V3',
+          'project-frames-v1',
+          d.appUrl,
+          d.preparation,
+          [hint],
+          null,
+          null,
+          out.failures,
+        ]),
+      )
+      .digest('hex');
+    expect(m.claim).toHaveBeenCalledWith(ctx, 0, hash);
+  });
   it('passes a later tester navigation citation for confirmation against task frames', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });

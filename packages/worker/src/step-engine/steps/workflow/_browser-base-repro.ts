@@ -1,4 +1,5 @@
 import type { BrowserObservation } from './_browser-env-guard.js';
+import { isProjectFramePath } from './_dependency-policy.js';
 import { extractReport } from './_browser-report.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -82,22 +83,40 @@ const fatalName = /\b(?:fatal|parse) error\b/i;
 const location = /(?<![\w-])\b[\w-]+\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i;
 const pythonFrame = /\bFile "([^"]+)", line (\d+)/;
 
-function frameLocations(text: string) {
-  const frames: string[] = [];
-  const add = (file: string, line: string) =>
-    frames.push(file.replace(/^(?:<root>\/|\/haive\/workdir\/|\.\/)/, '') + ':' + line);
+// Keep broad basename matches for task-target exclusion. For confirmation
+// refuse a suffix of an unsupported path or a prefix of a malformed line number.
+function* frameLocations(text: string, confirmation = false) {
+  const validEnd = (match: RegExpExecArray) =>
+    !confirmation || !/^(?:[\w/-]|\.\d)/.test(text.slice(match.index + match[0].length));
   for (const match of text.matchAll(
     /(?<![\w./-])((?:<root>\/)?[\w./-]+\.[a-z\d]+)\s*(?::(\d+)|\((?:line )?(\d+)\)|on line (\d+))/gi,
-  ))
-    add(match[1]!, (match[2] ?? match[3] ?? match[4])!);
-  for (const match of text.matchAll(new RegExp(pythonFrame.source, 'g'))) add(match[1]!, match[2]!);
-  return frames;
+  )) {
+    if (confirmation && match.index && !/[\s('"`*,\[]/.test(text[match.index - 1]!)) continue;
+    if (validEnd(match)) yield { file: match[1]!, line: (match[2] ?? match[3] ?? match[4])! };
+  }
+  for (const match of text.matchAll(new RegExp(pythonFrame.source, 'g')))
+    if (validEnd(match)) yield { file: match[1]!, line: match[2]! };
 }
 
-// Confirmation requires the exact path and case. For exclusion, even a
-// basename and line in another stack format can name the task's target.
-function frameDigests(text: string) {
-  return frameLocations(text).map(digest);
+// Confirmation is narrower than target exclusion. A source extension rules out
+// DNS names and IP addresses with ports, while still allowing root files like db.php.
+const sourceFile =
+  /(?:^|\/)[\w-][\w.-]*\.(?:php\d?|phtml|inc|module|theme|install|py|[cm]?[jt]sx?|vue|svelte|rb|java|kt|go|rs|cs|c|cpp|h|twig)$/i;
+const projectRoot = /^(?:<root>\/|\/haive\/workdir\/|\/var\/www\/html\/|\.\/)/;
+
+function projectFrame(file: string, line: string) {
+  const relative = file.replace(projectRoot, '');
+  const number = Number(line);
+  if (
+    !Number.isSafeInteger(number) ||
+    number <= 0 ||
+    !sourceFile.test(relative) ||
+    !/^[\w./-]+$/.test(relative) ||
+    relative.split('/').some((part) => !part || part === '.' || part === '..')
+  )
+    return;
+  if (!isProjectFramePath(relative)) return;
+  return relative + ':' + number;
 }
 
 function* failureIdentifiers(text: string) {
@@ -108,7 +127,8 @@ function* failureIdentifiers(text: string) {
         yield digest(token.slice(token.lastIndexOf('.') + 1).toLowerCase());
     }
   }
-  for (const frame of frameLocations(text)) yield digest(path.basename(frame).toLowerCase());
+  for (const { file, line } of frameLocations(text))
+    yield digest(path.basename(file).toLowerCase() + ':' + line);
 }
 
 /** A tester report that names an exception or fatal error, not only a source location. */
@@ -117,10 +137,14 @@ export function namesException(text: string) {
 }
 
 export function testerFrame(text: string) {
-  // A URL's host and port cannot confirm a source location. A report that names an
-  // exception still needs a cited frame: the name alone cannot tell this failure from
-  // another of the same class, so `comparePairs` requires both (`citesException`).
-  return frameDigests(text.replace(/\bhttps?:\/\/[^\s/?#]+/gi, ' '));
+  // Exclude URL authorities on both sides, even if the host resembles a filename.
+  const source = text.replace(/\/\/[^\s"'<>]+/g, ' ');
+  const frames = new Set<string>();
+  for (const { file, line } of frameLocations(source, true)) {
+    const frame = projectFrame(file, line);
+    if (frame) frames.add(frame);
+  }
+  return [...frames].map(digest);
 }
 
 // Volatile values become placeholders, not nothing: `user '<id>' not found` must stay apart
@@ -193,7 +217,7 @@ function diagnosticsFor(probe: Probe, projectDir?: string, limit = COMPARISON_BO
   if (Buffer.byteLength(bodyText) >= limit)
     return { identifier: undefined, signature: null, frames: [] };
   const text = normalized(bodyText);
-  const frames = frameDigests(text);
+  const frames = testerFrame(bodyText);
   // A generic HTTP error template or identical empty response proves nothing.
   const python = pythonFrame.exec(text);
   const identifier =
@@ -286,17 +310,23 @@ export async function comparePairs(
   task: Read,
   boot: (use: (base: Read) => Promise<Decision>) => Promise<Decision>,
 ): Promise<Decision> {
+  const citations = !expected.page ? expected.testerCitations : undefined;
+  if (citations && !citations.length) return inconclusive('original failure not confirmed');
   const first = await task();
-  const citations = !expected.page && expected.testerCitations && new Set(expected.testerCitations);
   if (!citations && !confirmsPage(expected.page, first))
     return inconclusive('original failure not confirmed');
   const direct = (s: Sample | null) => s?.comparison === 1 && s.finalUrl === expected.url;
+  const confirmsCitations = (s: Sample) => {
+    if (!citations) return true;
+    const sampled = new Set(s.frames);
+    return citations.every((frame) => sampled.has(frame));
+  };
   const matches = (s: Sample | null) =>
     direct(s) &&
     !!s &&
     !s.healthy &&
     s.httpStatus === expected.status &&
-    (!citations || s.frames?.some((frame) => citations.has(frame))) &&
+    confirmsCitations(s) &&
     !!s.signature &&
     s.signature === first?.signature;
   if (

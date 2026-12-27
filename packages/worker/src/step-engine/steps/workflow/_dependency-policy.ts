@@ -120,6 +120,26 @@ export function upstreamKind(
   return 'dependency';
 }
 
+/** A browser trace carries no repository ownership policy. Conservatively
+ * exclude both Drupal layouts at every conventional root, even bare core/. */
+export function isProjectFramePath(relative: string): boolean {
+  const file = relative.toLowerCase();
+  if (
+    /(?:^|\/)(?:core|contrib|wp-admin|wp-includes|site-packages|dist-packages|\.?venv|bower_components|\.pnpm|\.yarn|gems)\//.test(
+      file,
+    )
+  )
+    return false;
+  return (
+    upstreamKind(file, {
+      drupal: true,
+      drupal7: true,
+      drupalRoots: DEFAULT_ROOTS,
+      ownedPaths: [],
+    }) === null
+  );
+}
+
 /** Only host-assigned upstream metadata is accepted; reviewer schemas discard this field. */
 export function findingUpstream(f: {
   path?: string;

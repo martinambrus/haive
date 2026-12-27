@@ -150,8 +150,8 @@ health probe. Before booting the base, the worker checks the first fresh task sa
 against the digest of the original probe's normalized title and body. At the character limit the
 worker compares only the prefix through the last complete token. A missing digest or a
 prefix that cannot be aligned makes replay inconclusive. For a later navigation reported
-only by the tester, the worker checks the cited source frames instead; when the report also
-names an exception, the fresh sample's exception must agree as well as a frame. It resolves the
+only by the tester, every sample must contain all distinct cited project paths and positive line numbers, with exact case.
+At least one must remain after excluding hosts, unknown roots and installed code. A named exception must also agree. It resolves the
 fork point from the latest 01 output and the held task tree, with no fallback to HEAD.
 Verified Git blobs and executable bits go into a private directory inside the disposable
 runner. The export refuses links, submodules, missing objects and trees over 50,000 entries
