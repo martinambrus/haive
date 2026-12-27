@@ -153,6 +153,7 @@ prefix that cannot be aligned makes replay inconclusive. For a later navigation 
 only by the tester, every sample must contain all distinct cited project paths and positive line numbers, with exact case.
 At least one must remain after excluding hosts, URLs and installed code. An unknown absolute root,
 an unsupported source path, an ambiguous Drupal layout or an unparsed source or template extension followed by a digit within 32 characters makes confirmation inconclusive.
+If a citation looks like the suffix of a path containing spaces, the worker refuses the tester report or skips that frame in a page sample.
 A named exception must also agree. The worker resolves the
 fork point from the latest 01 output and the held task tree, with no fallback to HEAD.
 Verified Git blobs and executable bits go into a private directory inside the disposable
