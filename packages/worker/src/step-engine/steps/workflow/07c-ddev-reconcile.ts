@@ -593,11 +593,13 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         rename = {
           action: 'restart',
           reconciled: true,
-          snapshotName,
+          snapshotName: renamed.databaseOmitted ? null : snapshotName,
           from: registeredName,
           to: effectiveName,
           ...(appliedBaseline ? { appliedBaseline } : {}),
-          output: `Renamed DDEV project ${registeredName} → ${effectiveName} (snapshot + restart, data preserved).`,
+          output: renamed.databaseOmitted
+            ? `Renamed DDEV project ${registeredName} → ${effectiveName} (database omitted).`
+            : `Renamed DDEV project ${registeredName} → ${effectiveName} (snapshot + restart, data preserved).`,
         };
         return true;
       },

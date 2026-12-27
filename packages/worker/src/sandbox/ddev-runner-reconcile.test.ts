@@ -1165,6 +1165,24 @@ it('keeps a rename restore owed when a populated database comes back empty', asy
   expect(ran('--cleanup')).toBe(false);
 });
 
+it.each(['0', '2'])(
+  'ignores a leftover DB with %s tables when the rename omits db',
+  async (tables) => {
+    counting(tables);
+    h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) =>
+      args.at(-1)?.includes('configyaml') ? { stdout: omitted, stderr: '' } : docker(bin, args),
+    );
+    await expect(renameProject()).resolves.toMatchObject({ exitCode: 0, databaseOmitted: true });
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(ran('ddev snapshot')).toBe(false);
+    expect(ran('stop --unlist')).toBe(true);
+    expect(h.owed).toBeUndefined();
+    expect(h.settle).not.toHaveBeenCalled();
+  },
+);
+
 it('refuses to snapshot an empty old project over a saved durability snapshot', async () => {
   counting('0');
   h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });

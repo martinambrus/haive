@@ -2690,7 +2690,7 @@ export async function ddevSafeRename(
   oldName: string,
   snapshotName: string,
   opts: { taskId: string; onLine?: DdevLineSink },
-): Promise<{ exitCode: number; output: string; restoreFailed?: true }> {
+): Promise<{ exitCode: number; output: string; restoreFailed?: true; databaseOmitted?: true }> {
   if (!DDEV_PROJECT_NAME.test(oldName)) throw new Error('Invalid DDEV project name');
   // DDEV resolves even an explicitly named snapshot through the edited config.
   // Keep the old name in effect through the table count as well as the backup.
@@ -2707,8 +2707,8 @@ export async function ddevSafeRename(
     return { exitCode: exitCode || 1, output: detail ? `${message}\n${detail}` : message };
   };
   let removalCode: number;
-  let hadSnapshot: boolean;
-  let renameTables: number | null;
+  let hadSnapshot = false;
+  let renameTables: number | null = null;
   try {
     const write = await override.write(`name: ${oldName}`);
     if (write.exitCode !== 0)
@@ -2744,33 +2744,36 @@ export async function ddevSafeRename(
         oldStart,
       );
     }
-    // A rename bypasses warm-start recovery. Do not make an empty database
-    // authoritative when the task has a durability snapshot to recover from.
-    renameTables = await countDdevTablesUnknownEngine(handle);
-    if (
-      renameTables === 0 &&
-      (await latestDurabilitySnapshot(
-        opts.taskId,
-        handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length),
-      ))
-    )
-      return {
-        exitCode: 1,
-        output:
-          "The old DDEV project's database is empty while a saved snapshot exists. Revert the name change and Retry, or use Rebuild DDEV.",
-      };
-    const snap = await ddevSnapshot(handle, snapshotName);
-    hadSnapshot =
-      snap.exitCode === 0 && (await ddevSnapshotWritten(handle, snapshotName)).written === true;
-    if (!hadSnapshot && !(await explicitlyOmitsDatabase(handle))) {
-      log.warn(
-        { taskId: opts.taskId, oldName, snapshotName, exitCode: snap.exitCode },
-        'DDEV snapshot failed before rename',
-      );
-      return {
-        exitCode: snap.exitCode || 1,
-        output: 'Could not confirm a database snapshot. The old project was kept. Retry the step.',
-      };
+    if (!(await explicitlyOmitsDatabase(handle))) {
+      // A rename bypasses warm-start recovery. Do not make an empty database
+      // authoritative when the task has a durability snapshot to recover from.
+      renameTables = await countDdevTablesUnknownEngine(handle);
+      if (
+        renameTables === 0 &&
+        (await latestDurabilitySnapshot(
+          opts.taskId,
+          handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length),
+        ))
+      )
+        return {
+          exitCode: 1,
+          output:
+            "The old DDEV project's database is empty while a saved snapshot exists. Revert the name change and Retry, or use Rebuild DDEV.",
+        };
+      const snap = await ddevSnapshot(handle, snapshotName);
+      hadSnapshot =
+        snap.exitCode === 0 && (await ddevSnapshotWritten(handle, snapshotName)).written === true;
+      if (!hadSnapshot) {
+        log.warn(
+          { taskId: opts.taskId, oldName, snapshotName, exitCode: snap.exitCode },
+          'DDEV snapshot failed before rename',
+        );
+        return {
+          exitCode: snap.exitCode || 1,
+          output:
+            'Could not confirm a database snapshot. The old project was kept. Retry the step.',
+        };
+      }
     }
   } finally {
     removalCode = (await override.remove()).exitCode;
@@ -2873,7 +2876,7 @@ export async function ddevSafeRename(
   } catch (error) {
     log.warn({ taskId: opts.taskId, oldName, cause: safeErrorDetails(error) }, warning);
   }
-  return start;
+  return hadSnapshot ? start : { ...start, databaseOmitted: true };
 }
 
 // Deterministic durability-snapshot names. They live in `.ddev/db_snapshots/` under

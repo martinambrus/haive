@@ -453,9 +453,9 @@ The backup is taken with the OLD name in effect. MEASURED on DDEV 1.25.3: once `
 `.ddev/config.zz-haive-rename.local.yaml` with `name: <old>` makes the snapshot run against the running old
 project. DDEV's own `.ddev/.gitignore` ignores that file name (`/config.*.local.y*ml`). The worker confirms the
 effective name is the old one before snapshotting, since a later user `config.*.yaml` would win the merge. It removes
-the file before `ddev stop --unlist <old>`, and every ensure removes a leftover inside its boot turn. With the override
-in effect, an old database with no tables while a durability snapshot exists is refused rather than renamed, as the
-warm-start guard would have restored it. After a successful rename the old name's Traefik certificate, key and
+the file before `ddev stop --unlist <old>`, and every ensure removes a leftover inside its boot turn. Unless the merged config
+explicitly omits the database, 07c refuses to rename an empty database when a durability snapshot exists,
+since the warm-start guard would have restored it. After a successful rename the old name's Traefik certificate, key and
 router file are removed when their first line is `#ddev-generated`, since DDEV's `.gitignore` lists only the new name's.
 
 Before 07c renames a project it verifies a fresh, uniquely named backup in

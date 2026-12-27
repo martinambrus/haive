@@ -1059,6 +1059,15 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevRestart).not.toHaveBeenCalled();
   });
 
+  it('reports no snapshot for a rename that omits the database', async () => {
+    await writeConfig('10.4');
+    m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
+    m.ddevSafeRename.mockResolvedValueOnce({ exitCode: 0, output: '', databaseOmitted: true });
+    const result = await ddevReconcileStep.apply(ctx, {} as never);
+    expect(result).toMatchObject({ action: 'restart', snapshotName: null });
+    expect(result.output).not.toMatch(/snapshot|data preserved/);
+  });
+
   it('refuses to replace an outstanding restore with a new rename', async () => {
     await writeConfig('10.4');
     m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
