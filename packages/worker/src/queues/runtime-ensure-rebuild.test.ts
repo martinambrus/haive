@@ -443,3 +443,17 @@ it('still requires checkout admission for Restore and observes a ready checkout 
     expect.any(Function),
   );
 });
+
+it('dispatches Keep to the owner’s current DDEV workspace', async () => {
+  startRuntimeEnsureWorker();
+  const run = h.worker.mock.calls[0]![0];
+  const restore = { ...payload, action: 'keep_live', taskStatus: 'failed', eventId: 'event' };
+  h.resolve.mockResolvedValueOnce('keep_live');
+  await expect(
+    run({ name: 'resolve-restore', data: { ...payload, restore } }),
+  ).resolves.toMatchObject({
+    ok: true,
+    restoreOutcome: 'keep_live',
+  });
+  expect(h.resolve).toHaveBeenCalledWith(restore, expect.any(String), expect.any(Function));
+});

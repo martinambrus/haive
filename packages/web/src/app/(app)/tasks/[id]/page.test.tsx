@@ -485,6 +485,25 @@ describe('task page: DDEV rebuild notice', () => {
     vi.advanceTimersByTime(2000);
     for (let i = 0; i < 5; i++) await view.flush();
   }
+  it('offers Keep in the pending banner only with structural eligibility', async () => {
+    const step = { ...stepRow(), stepId: '07c-ddev-reconcile', status: 'failed' };
+    const view = await mount({ status: 'failed', currentStepId: step.stepId }, [step]);
+    const pending = {
+      canResolve: true,
+      stepRowId: step.id,
+      obligationId: 'original',
+      eventId: 'event',
+      snapshot: 'saved',
+      rename: false,
+      canKeepLive: true,
+    };
+    net.detail.pendingRestore = pending;
+    await poll(view);
+    expect(textOf(view.tree())).toMatch(/keep the live database/i);
+    pending.canKeepLive = false;
+    await poll(view);
+    expect(textOf(view.tree())).not.toMatch(/keep the live database/i);
+  });
   it('binds the open recovery dialog to the obligation across receipt polls', async () => {
     const step = { ...stepRow(), stepId: '07c-ddev-reconcile', status: 'failed' };
     const view = await mount({ status: 'failed', currentStepId: step.stepId }, [step]);

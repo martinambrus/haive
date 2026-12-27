@@ -17,6 +17,7 @@ import {
 const h = vi.hoisted(() => ({
   root: '',
   completing: false,
+  kept: false,
   events: [] as { eventType: string; payload: unknown }[],
   db: {} as unknown,
   runnerRemovalFails: false,
@@ -123,12 +124,14 @@ vi.mock('../src/step-engine/steps/_global-kb-promote.js', async (original) => ({
 }));
 
 const TASK = 'task';
+const liveKey = TASK + '-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a';
 const repoRoot = () => path.join(h.root, 'user', 'repo');
 const worktree = () => path.join(repoRoot(), '.haive', 'worktrees', 'wt1');
 const snapshots = (workspace: string) => path.join(workspace, '.ddev', 'db_snapshots');
 
 /** This task's entries go, every other one stays. */
 const OURS = [
+  `haive-access-${liveKey}-0-postgres_17.zst`,
   `haive-access-${TASK}-0-mariadb_10.11.gz`,
   `haive-access-pending-${TASK}-postgres_17.zst`,
 ];
@@ -156,6 +159,7 @@ beforeEach(async () => {
   await mkdir(path.join(h.root, 'outside'));
   await writeFile(path.join(h.root, 'outside', 'precious'), 'x');
   h.completing = false;
+  h.kept = false;
   h.events = [];
   h.runnerRemovalFails = false;
   h.killIde.mockClear();
@@ -189,7 +193,11 @@ beforeEach(async () => {
         }),
       },
       repositories: { findFirst: async () => ({ storagePath: repoRoot() }) },
-      taskEvents: { findMany: async () => [] },
+      taskEvents: {
+        findMany: async () => [],
+        findFirst: async () =>
+          h.kept ? { payload: { outcome: 'keep_live', durabilityKey: liveKey } } : undefined,
+      },
       taskSteps: { findFirst: async () => h.setupStep },
     },
     select: () => builder,
@@ -252,14 +260,28 @@ it.each([
   for (const workspace of [repoRoot(), worktree()])
     expect((await readdir(snapshots(workspace))).sort()).toEqual([...KEPT].sort());
   expect(await readdir(path.join(h.root, 'outside'))).toEqual(['precious']);
-  expect(pruned()).toEqual([expect.objectContaining({ payload: { reason, count: 6 } })]);
+  expect(pruned()).toEqual([expect.objectContaining({ payload: { reason, count: 8 } })]);
 });
+
+it.each([
+  ['cancelled', cancel],
+  ['completed', complete],
+])(
+  'the pruner spares the committed Keep slot of a %s task (worktree removal is stubbed)',
+  async (reason, end) => {
+    h.kept = true;
+    await seed(worktree());
+    await end();
+    expect((await readdir(snapshots(worktree()))).sort()).toEqual([...KEPT, OURS[0]].sort());
+    expect(pruned()).toEqual([expect.objectContaining({ payload: { reason, count: 3 } })]);
+  },
+);
 
 it('a failed task keeps its snapshots for recovery', async () => {
   await seed(repoRoot());
   h.completing = true;
   await markTaskFailed(h.db as Database, TASK, 'boom');
-  expect(await readdir(snapshots(repoRoot()))).toHaveLength(KEPT.length + 3);
+  expect(await readdir(snapshots(repoRoot()))).toHaveLength(KEPT.length + OURS.length + 1);
   expect(pruned()).toEqual([]);
 });
 
@@ -288,7 +310,7 @@ it.each([
   h.runnerRemovalFails = true;
   await seed(repoRoot());
   await end();
-  expect(await readdir(snapshots(repoRoot()))).toHaveLength(KEPT.length + 3);
+  expect(await readdir(snapshots(repoRoot()))).toHaveLength(KEPT.length + OURS.length + 1);
   expect(pruned()).toEqual([]);
 });
 

@@ -2299,7 +2299,9 @@ export default function TaskDetailPage() {
               body={
                 pendingRestore.rename
                   ? 'Pre-rename database restore pending.'
-                  : 'Database restore pending.'
+                  : recovery?.canKeepLive
+                    ? 'Database restore pending. If the runner has tables, you can choose Keep the live database.'
+                    : 'Database restore pending.'
               }
             />
             {pendingRestore.detachedVolume && (

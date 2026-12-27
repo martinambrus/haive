@@ -1,4 +1,5 @@
 import {
+  canKeepLive,
   isRenameBackup,
   pendingDatabaseRestore,
   discardOnly,
@@ -1469,6 +1470,7 @@ taskRoutes.get('/:id', async (c) => {
           snapshot: pending.probeOnly ? null : pending.snapshot,
           rename: isRenameBackup(task.id, pending.snapshot),
           discardOnly: discardOnly(task.status),
+          canKeepLive: !!target && !discardOnly(task.status) && canKeepLive(task.id, pending),
           failed: task.status === 'failed',
           canResolve:
             !!target && (!discardOnly(task.status) || isRenameBackup(task.id, pending.snapshot)),

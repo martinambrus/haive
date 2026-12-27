@@ -3,16 +3,17 @@ import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
 import { lstatNoFollow, readdirNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
+import { durabilityKey } from '../repo/database-restore.js';
 import { decidedWorktreePath, loadTaskWorktreeDecision } from '../repo/task-worktree.js';
 import { HOST_REPO_ROOT } from '../repo/worktree-git-boundary.js';
 import { splitWorktreePath } from '../repo/worktree-paths.js';
-import { isTaskAccessSnapshot } from './ddev-access-snapshot.js';
+import { accessSnapshotName, isTaskAccessSnapshot } from './ddev-access-snapshot.js';
 
 const log = logger.child({ module: 'ddev-access-prune' });
 const SNAPSHOT_DIR = '.ddev/db_snapshots';
 
 /** Remove the browser-access database snapshots an ended task left in its repository and worktree.
- *  Import and migration snapshots stay. Returns the number of entries removed. */
+ *  The latest Keep slot, import and migration snapshots stay. Returns the number of entries removed. */
 export async function pruneTaskAccessSnapshots(db: Database, taskId: string): Promise<number> {
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
@@ -44,17 +45,29 @@ export async function pruneTaskAccessSnapshots(db: Database, taskId: string): Pr
     if (worktree && worktree.anchor === anchor) workspaces.add(worktree.rel);
   }
 
+  const key = await durabilityKey(db, taskId);
   let removed = 0;
   for (const workspace of workspaces) {
     try {
       const dir = path.posix.join(workspace, SNAPSHOT_DIR);
       const entries = await readdirNoFollow(anchor, dir, { maxEntries: 1024, strict: true });
+      // Select before deleting so a failed stat cannot cost the newest slot.
+      let newest: { rel: string; modified: number } | undefined;
+      const candidates: string[] = [];
       for (const entry of entries ?? []) {
         if (!isTaskAccessSnapshot(taskId, entry.name)) continue;
         const rel = path.posix.join(dir, entry.name);
-        const info = await lstatNoFollow(anchor, rel);
+        const info = await lstatNoFollow(anchor, rel, { strict: true });
         if (info?.kind !== 'file' && info?.kind !== 'directory') continue;
-        if (await removeNoFollow(anchor, rel, { recursive: true })) removed++;
+        candidates.push(rel);
+        if (key !== taskId && accessSnapshotName(key, entry.name)) {
+          const modified = info.stats.mtimeMs;
+          if (!newest || modified > newest.modified) newest = { rel, modified };
+        }
+      }
+      for (const rel of candidates) {
+        if (rel !== newest?.rel && (await removeNoFollow(anchor, rel, { recursive: true })))
+          removed++;
       }
     } catch (err) {
       log.warn({ taskId, workspace, err }, 'access snapshots not pruned');

@@ -45,14 +45,17 @@ A database still owed a restore is not saved, since it would be recorded as empt
 is neither. A `ddev.database.restore` task event records each restore owed and each one that ran
 (`repo/database-restore.ts`): a failed or cut-off cold boot, access replacement or project rename
 leaves one owed. An ensure that finds the runner serving restores it first when the database has no
-tables; tables may hold work done since, so those are left for a rebuild. Saving then fails with that
+tables. Existing tables may hold later work, so recovery leaves them intact. Saving fails with that
 reason and reopens the form. **Rebuild DDEV** restores the owed snapshot, ahead of any newer one, and
 Retry saves. While it is owed, a browser-access change takes no snapshot of the database, which would
 outrank the one it is owed, so a runner whose database has tables, or cannot be counted, is kept
 rather than replaced.
 
 The reopened save form also offers recovery through the task's **Resolve database restore**
-action. **Restore** retries the exact obligation on an empty database. A rename backup takes
+action. **Restore** retries the exact obligation on an empty database. For an ordinary
+obligation with live tables, **Keep the live database** accepts possibly incomplete data
+after verifying a fresh task-local snapshot. It records no import and leaves the project
+checkpoint unchanged. The owner can then submit the save form again. A rename backup takes
 precedence over a later snapshot or a new import. Only a rename permits **Discard rename
 restore**, which accepts potentially incomplete data and leaves the save decision open.
 A later save reads the committed outcome before exporting. A successful dump import
@@ -106,6 +109,11 @@ or one omitting the database can be removed. Failed tasks retain recovery choice
 Cancelled and completed tasks permit only confirmed rename discard.
 Discarding the rename leaves the backup for ordinary worktree cleanup.
 A successful restore can remove its own verified backup earlier.
+
+**Keep the live database** also leaves the original backup in place. Rotation and cold recovery use only
+the new snapshot names. Failed tasks keep both sets. At task end, confirmed runner
+removal permits pruning all access slots except the newest one for the latest committed Keep. That slot, and import and migration
+backups, go with their worktree when it is removed.
 
 A snapshot is retained only while it is the current project snapshot, a source pinned by a task
 that can still use it, or a pending candidate of such a task. Completed/cancelled tasks release

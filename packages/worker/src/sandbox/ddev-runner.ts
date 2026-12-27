@@ -1,6 +1,6 @@
 import { cleanupAbsentRunner, removeRuntimeRunner } from './runtime-runner-removal.js';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
-import { isRenameBackup, type RestoreChoice } from '@haive/shared/database-restore';
+import { canKeepLive, isRenameBackup, type RestoreChoice } from '@haive/shared/database-restore';
 import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -21,7 +21,7 @@ import { execFile, spawn } from 'node:child_process';
 import { readFile, type FileHandle } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 import { createGunzip } from 'node:zlib';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
 import { safeErrorMessage } from '@haive/shared/logger';
 import {
@@ -87,6 +87,7 @@ import {
   openFileNoFollow,
   readTextNoFollow,
   readdirNoFollow,
+  removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import { splitRepoSubpath, splitUploadPath } from '../repo/worktree-paths.js';
@@ -97,6 +98,8 @@ import {
   type RestoreCursor,
   RestoreChanged,
   readRestoreChoice,
+  keepLiveDatabase,
+  durabilityKey,
   discardRenameRestore,
   owedDatabaseRestore,
   oweDatabaseRestore,
@@ -2311,6 +2314,14 @@ export async function ddevSnapshot(
   name: string,
   opts: { onLine?: DdevLineSink } = {},
 ): Promise<{ exitCode: number; output: string }> {
+  // Import and post-migration snapshots normally reuse their deterministic
+  // names. After Keep those names may still hold the owner's rejected backup.
+  for (const ordinary of [ddevImportSnapshotName, ddevMigratedSnapshotName]) {
+    if (name === ordinary(handle.taskId)) {
+      name = ordinary(await durabilityKey(getDb(), handle.taskId));
+      break;
+    }
+  }
   return ddevExec(handle, `snapshot --name=${name}`, { timeoutMs: 600_000, onLine: opts.onLine });
 }
 
@@ -2574,7 +2585,13 @@ export class DdevRebuildRefusedError extends Error {
 export class DdevRestoreRefused extends Error {
   constructor(
     readonly reason:
-      'busy' | 'foreign-runner' | 'rebuild_required' | 'database_omitted' | 'probe-unknown',
+      | 'busy'
+      | 'foreign-runner'
+      | 'rebuild_required'
+      | 'database_omitted'
+      | 'probe-unknown'
+      | 'database_empty'
+      | 'snapshot_failed',
     message: string,
   ) {
     super(message);
@@ -2619,9 +2636,9 @@ export function resolveDdevRestore(
         if (decision.duplicate)
           return decision.cleared
             ? ('cleared' as const)
-            : choice.action === 'discard_rename'
-              ? ('discard_rename' as const)
-              : ('restored' as const);
+            : choice.action === 'restore'
+              ? ('restored' as const)
+              : choice.action;
         const { pending } = decision;
         if (choice.action === 'discard_rename') {
           // An attached restore can outlive the worker that started it.
@@ -2691,7 +2708,12 @@ export function resolveDdevRestore(
           await requireIdle();
         };
         await verify();
-        const omitted = await explicitlyOmitsDatabase(pinned);
+        const omitted = await databaseOmission(pinned);
+        if (choice.action === 'keep_live' && omitted === null)
+          throw new DdevRestoreRefused(
+            'probe-unknown',
+            'Cannot verify the DDEV database configuration. Check DDEV and retry.',
+          );
         const tables = await countDdevTablesUnknownEngine(pinned);
         await verify();
         if (omitted)
@@ -2700,15 +2722,60 @@ export function resolveDdevRestore(
             'The project omits its database. ' +
               omittedRestoreOptions(taskId, pending.snapshot, pending.detachedVolume),
           );
-        if (tables === null)
+        if (tables === null || !Number.isSafeInteger(tables))
           throw new DdevRestoreRefused(
             'probe-unknown',
-            'Cannot prove the database is empty. Check DDEV and retry.',
+            'Cannot count the database tables. Check DDEV and retry.',
           );
+        if (choice.action === 'keep_live') {
+          if (tables <= 0)
+            throw new DdevRestoreRefused(
+              'database_empty',
+              'There are no live tables to keep. Choose Restore instead.',
+            );
+          const key = taskId + '-live-' + randomUUID();
+          let phase: 'snapshot' | 'verify' | 'commit' = 'snapshot';
+          try {
+            const result = await runAccessSnapshot(pinned, key, undefined, 0);
+            if (result.exitCode === 75) throw ddevLifecycleBusyError();
+            if (result.exitCode !== 0) throw new Error('DDEV snapshot command failed');
+            const { next, previous } = parseAccessSnapshotResult(key, result.output);
+            // Verify the exact promoted file through the same mounted workspace
+            // and bounded listing that cold recovery will read.
+            const entries = await durabilitySnapshotEntries(key, repoSubpath, true);
+            if (
+              previous ||
+              entries.length !== 1 ||
+              selectLatestDurabilitySnapshot(key, entries) !== next
+            )
+              throw new Error('Cannot verify the live recovery snapshot');
+            phase = 'verify';
+            await verify();
+            phase = 'commit';
+            await keepLiveDatabase(db, choice, runner.id, tables, key);
+          } catch (error) {
+            // Exit 75 means the command never took the lock or wrote a file.
+            if (phase === 'snapshot' && error instanceof DdevRestoreRefused) throw error;
+            // RestoreChanged precedes the insert. A lost commit reply could mean
+            // this key is already published, so leave it intact on other DB errors.
+            if (phase !== 'commit' || error instanceof RestoreChanged)
+              await removeUnpublishedSnapshot(taskId, key, repoSubpath);
+            if (phase !== 'snapshot') throw error;
+            log.warn({ taskId, err: error }, 'Live database snapshot failed');
+            throw new DdevRestoreRefused(
+              'snapshot_failed',
+              'Could not save and verify the live database. The restore is still owed. Check DDEV and retry.',
+            );
+          }
+          return 'keep_live' as const;
+        }
         if (tables > 0)
           throw new DdevRestoreRefused(
             'rebuild_required',
-            'Tables exist. Back up later changes and confirm Rebuild DDEV to replace them.',
+            (canKeepLive(taskId, pending)
+              ? 'Tables exist. Choose Keep the live database to accept them as they are. Or back up '
+              : 'Tables exist. Back up ') +
+              'later changes and confirm Rebuild DDEV to replace them.',
           );
         const owed = pending.probeOnly ? null : pending.snapshot;
         const cursor: RestoreCursor = { eventId: pending.eventId, choice };
@@ -3398,6 +3465,22 @@ export async function retireDdevRunner(
   );
 }
 
+async function runAccessSnapshot(
+  handle: DdevRunnerHandle,
+  key: string,
+  onProgress?: (line: string) => void,
+  waitSeconds?: number,
+) {
+  const program = Buffer.from(accessSnapshotProgram(key)).toString('base64');
+  const command = buildDdevLockedCommand(
+    handle.projectDir,
+    `node -e "eval(Buffer.from('${program}','base64').toString('utf8'))"`,
+    600_000,
+    waitSeconds,
+  );
+  return runnerShellStreaming(handle, command.shell, onProgress, command.hostTimeoutMs);
+}
+
 /** Ports and mounts are immutable. A retried viewing choice, or a runner created with the
  * previous mounts, must be replaced, but only after saving its LIVE database successfully. */
 async function reconcileDdevAccess(
@@ -3463,18 +3546,9 @@ async function reconcileDdevAccess(
     );
     // The complete transaction outlives the worker/client and selects its slot only
     // after taking the runner lock, so a re-drive cannot erase an orphan's result.
-    const program = Buffer.from(accessSnapshotProgram(taskId)).toString('base64');
-    const command = buildDdevLockedCommand(
-      handle.projectDir,
-      `node -e "eval(Buffer.from('${program}','base64').toString('utf8'))"`,
-      600_000,
-    );
-    const snapshot = await runnerShellStreaming(
-      handle,
-      command.shell,
-      opts.onProgress,
-      command.hostTimeoutMs,
-    );
+    const key = await durabilityKey(getDb(), taskId);
+    scope.throwIfAborted();
+    const snapshot = await runAccessSnapshot(handle, key, opts.onProgress);
     scope.throwIfAborted();
     if (snapshot.exitCode !== 0) {
       const refusal = outdated
@@ -3482,7 +3556,7 @@ async function reconcileDdevAccess(
         : 'Cannot change DDEV browser access: database snapshot failed.';
       throw new Error(`${refusal} ${snapshot.output.slice(-1500)}`);
     }
-    accessSnapshot = parseAccessSnapshotResult(taskId, snapshot.output);
+    accessSnapshot = parseAccessSnapshotResult(key, snapshot.output);
   }
   if (!opts.removeOnly) {
     onPhase?.(
@@ -3521,11 +3595,15 @@ export async function explicitlyOmitsDatabase(
   handle: DdevRunnerHandle,
   signal?: AbortSignal,
 ): Promise<boolean> {
+  return (await databaseOmission(handle, signal)) === true;
+}
+
+async function databaseOmission(handle: DdevRunnerHandle, signal?: AbortSignal) {
   const config = await ddevExec(handle, 'utility configyaml --full-yaml', {
     timeoutMs: 30_000,
     signal,
   });
-  return config.exitCode === 0 && ddevConfigOmitsDatabase(config.output) === true;
+  return config.exitCode === 0 ? ddevConfigOmitsDatabase(config.output) : null;
 }
 
 /** DDEV's processed configuration explicitly omits the DB; unknown output never waives
@@ -3563,9 +3641,29 @@ async function cleanupAccessSnapshot(
   }
 }
 
+// A refused Keep may have lost its runner or its command output. Only this
+// attempt's fresh UUID identifies its provisional and promoted files.
+async function removeUnpublishedSnapshot(taskId: string, key: string, repoSubpath: string) {
+  try {
+    const { anchor, rel } = splitRepoSubpath(XDEBUG_REPO_STORAGE_ROOT, repoSubpath);
+    const dir = joinRel(rel, '.ddev/db_snapshots');
+    const entries = await readdirNoFollow(anchor, dir, {
+      maxEntries: DDEV_SNAPSHOT_ENTRY_LIMIT,
+      strict: true,
+    });
+    for (const { name } of entries ?? []) {
+      if (accessSnapshotName(key, name) || name.startsWith(`haive-access-pending-${key}-`))
+        await removeNoFollow(anchor, joinRel(dir, name), { recursive: true });
+    }
+  } catch (err) {
+    log.warn({ taskId, key, err }, 'Could not remove unpublished live database snapshot');
+  }
+}
+
 async function durabilitySnapshotEntries(
   taskId: string,
   repoSubpath: string,
+  verifyFresh = false,
 ): Promise<{ name: string; modified: number }[]> {
   const { anchor, rel } = splitRepoSubpath(XDEBUG_REPO_STORAGE_ROOT, repoSubpath);
   const entries = await readdirNoFollow(anchor, joinRel(rel, '.ddev/db_snapshots'), {
@@ -3587,6 +3685,8 @@ async function durabilitySnapshotEntries(
       strict: true,
     });
     if (!stat || (stat.kind !== 'file' && stat.kind !== 'directory')) continue;
+    if (verifyFresh && stat.kind === 'file' && !stat.stats.size)
+      throw new Error('Empty DDEV snapshot');
     candidates.push({ name: entry.name, modified: stat.stats.mtimeMs });
   }
   return candidates;
@@ -3596,10 +3696,16 @@ async function latestDurabilitySnapshot(
   taskId: string,
   repoSubpath: string,
 ): Promise<string | null> {
-  return selectLatestDurabilitySnapshot(
-    taskId,
-    await durabilitySnapshotEntries(taskId, repoSubpath),
+  const key = await durabilityKey(getDb(), taskId);
+  const snapshot = selectLatestDurabilitySnapshot(
+    key,
+    await durabilitySnapshotEntries(key, repoSubpath),
   );
+  if (!snapshot && key !== taskId && !(await taskHasEnded(taskId)))
+    throw new Error(
+      'The kept live database snapshot is missing. Check the task workspace before retrying.',
+    );
+  return snapshot;
 }
 
 /** The engine suffix is written by DDEV; restore takes the original name. Newer ordinary
@@ -3882,6 +3988,8 @@ async function restoreDatabaseSnapshot(
     log.warn({ taskId }, 'cleared an unnamed DDEV restore because the task has no snapshot');
     return;
   }
+  // Legacy speculative names predate Keep. Never probe a relinquished backup.
+  if ((await durabilityKey(db, taskId)) !== taskId) return;
   const failures: string[] = [];
   for (const name of [ddevMigratedSnapshotName(taskId), ddevImportSnapshotName(taskId)]) {
     signal?.throwIfAborted();
@@ -3918,7 +4026,11 @@ export async function keepDdevDatabase(taskId: string, db = getDb()) {
   if (pending?.detachedVolume)
     return omittedRestoreOptions(taskId, pending.snapshot, pending.detachedVolume);
   return (
-    'The DDEV database is still owed a restore and may hold later work, so its runner was kept. Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.' +
+    'The DDEV database is still owed a restore and may hold later work, so its runner was kept. ' +
+    (pending && canKeepLive(taskId, pending)
+      ? 'If tables exist, choose Keep the live database on a failed or waiting task to accept them as they are. Or use '
+      : 'Use ') +
+    'Rebuild DDEV in the task action menu to restore the saved database, losing that work.' +
     (rename
       ? ' Or confirm Discard rename restore to accept the current database, even if incomplete.'
       : '')
@@ -4224,24 +4336,9 @@ export function warmStartRecoveryVerdict(args: {
  *  simply its state — a greenfield repo, or any task with no dump. One that HAS a
  *  snapshot and still could not restore it is a run that must not continue.
  *
- *  Reads the directory rather than parsing `ddev snapshot --list`: DDEV appends an
- *  engine suffix to the name it was given (`…-postgres_17.zst`), so the match is a
- *  prefix on a filename, not a column in human-facing output. */
+ *  Only count snapshots that cold recovery can select for the current key. */
 async function hasDurabilitySnapshot(taskId: string, repoSubpath: string): Promise<boolean> {
-  const { anchor, rel } = splitRepoSubpath(XDEBUG_REPO_STORAGE_ROOT, repoSubpath);
-  const names = [
-    ddevMigratedSnapshotName(taskId),
-    ddevImportSnapshotName(taskId),
-    `haive-access-${taskId}-`,
-  ];
-  // An absent directory is the common case — no snapshot was ever taken. Refused, unreadable
-  // or oversized directories fail recovery rather than being treated as an empty listing.
-  const entries = await readdirNoFollow(anchor, joinRel(rel, '.ddev/db_snapshots'), {
-    maxEntries: DDEV_SNAPSHOT_ENTRY_LIMIT,
-    strict: true,
-  });
-  if (entries === null) return false;
-  return entries.some((entry) => names.some((name) => entry.name.startsWith(name)));
+  return (await latestDurabilitySnapshot(taskId, repoSubpath)) !== null;
 }
 
 /** Table count for a caller with no parsed `.ddev/config.yaml` in hand: ask postgres,

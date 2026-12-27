@@ -5,7 +5,7 @@ import { safeErrorMessage } from '@haive/shared/logger';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
-import { owedDatabaseRestore } from '../../../repo/database-restore.js';
+import { owedDatabaseRestore, pendingDatabaseRestore } from '../../../repo/database-restore.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
 import { AdvisedStepError, type StepContext, type StepDefinition } from '../../step-definition.js';
@@ -494,13 +494,14 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     });
     // Retry can find the new name already registered even when ensure could
     // not restore its database. A restart would hide that failure.
-    const owed = await owedDatabaseRestore(ctx.db, ctx.taskId);
-    const omitted = owed !== undefined && (await explicitlyOmitsDatabase(handle));
-    if (owed !== undefined && (isRenameBackup(ctx.taskId, owed) || !omitted))
+    const pending = await pendingDatabaseRestore(ctx.db, ctx.taskId);
+    const owed = pending?.probeOnly ? null : pending?.snapshot;
+    const omitted = pending && (await explicitlyOmitsDatabase(handle));
+    if (pending && (isRenameBackup(ctx.taskId, owed ?? null) || !omitted))
       throw new Error(
         'A database restore is still owed. ' +
           `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'}. ` +
-          (omitted ? omittedRestoreOptions(ctx.taskId, owed) : restoreRetry(ctx.taskId, owed)),
+          (omitted ? omittedRestoreOptions(ctx.taskId, owed) : restoreRetry(ctx.taskId, pending)),
       );
 
     // --- DB migration path (MySQL/MariaDB version change) ---

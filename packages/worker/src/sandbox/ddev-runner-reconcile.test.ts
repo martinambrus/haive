@@ -7,10 +7,12 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
+  key: undefined as string | undefined,
   exec: vi.fn(),
   locked: vi.fn(),
   stat: vi.fn(),
   aptPin: false,
+  snapshot: '',
   spawn: vi.fn(),
   acquire: vi.fn(),
   down: vi.fn(),
@@ -33,6 +35,7 @@ const h = vi.hoisted(() => ({
   mounts: undefined as string | undefined,
 }));
 vi.mock('../repo/database-restore.js', () => ({
+  durabilityKey: async (_db: unknown, id: string) => h.key ?? id,
   startDatabaseRestore: async (_db: unknown, _task: string, snapshot: string) => {
     h.owed = snapshot;
     h.started = true;
@@ -100,9 +103,7 @@ vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
   readTextNoFollow: async () =>
     h.aptPin ? 'RUN apt-get install foo=1.2\n' : 'ddev_version_constraint: v1.24.0\n',
   writeFileNoFollow: vi.fn(),
-  readdirNoFollow: async () => [
-    { name: h.aptPin ? 'Dockerfile' : 'haive-import-progress-fixture-mysql.gz' },
-  ],
+  readdirNoFollow: async () => [{ name: h.aptPin ? 'Dockerfile' : h.snapshot }],
 }));
 vi.mock('../repo/worktree-permissions.js', () => ({
   ensureSandboxWritableTree: vi.fn(async () => {}),
@@ -167,6 +168,7 @@ const subpath = 'user/repo';
 const reached = new Error('replacement creation reached');
 
 beforeEach(() => {
+  h.key = undefined;
   h.detachedVolume = undefined;
   h.task = null;
   h.direct = true;
@@ -185,6 +187,7 @@ beforeEach(() => {
   h.settle.mockClear();
   h.down.mockClear();
   h.aptPin = false;
+  h.snapshot = 'haive-import-progress-fixture-mysql.gz';
   h.stat.mockReset().mockResolvedValue(null);
   h.exec.mockClear();
   h.locked.mockReset();
@@ -232,7 +235,9 @@ beforeEach(() => {
       vi.advanceTimersByTime(2500);
       child.stdout.emit(
         'data',
-        Buffer.from(`HAIVE_ACCESS_SNAPSHOT={"next":"haive-access-${task}-0","previous":null}\n`),
+        Buffer.from(
+          `HAIVE_ACCESS_SNAPSHOT={"next":"haive-access-${h.key ?? task}-0","previous":null}\n`,
+        ),
       );
       child.emit('close', 0);
     });
@@ -276,6 +281,14 @@ it('explains a Docker listing outage without reporting a full pool', async () =>
   const onProgress = vi.fn();
   await expect(ensureDdevStarted(task, subpath, { onProgress })).rejects.toBe(reached);
   expect(onProgress).toHaveBeenCalledWith(expect.stringMatching(/waiting for Docker to list/));
+});
+
+it('rotates access slots under the latest committed Keep identity', async () => {
+  h.key = task + '-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a';
+  await ensureDdevStarted(task, subpath, { removalGuard: async () => false });
+  const cmd = h.spawn.mock.calls[0]![1].at(-1);
+  const source = Buffer.from(cmd.match(/Buffer.from\('([^']+)'/)[1], 'base64').toString();
+  expect(source).toContain(JSON.stringify(h.key));
 });
 
 it('saves the database but keeps the runner a removal guard refuses', async () => {
@@ -1345,7 +1358,18 @@ it.each(['3', null])(
   },
 );
 
+it('ignores an unpublished Keep slot when verifying an empty warm start', async () => {
+  h.direct = false;
+  h.project = 'stopped';
+  h.snapshot = 'haive-access-progress-fixture-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a-0-mysql.gz';
+  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  counting('0');
+  await expect(ensureDdevStarted(task, subpath)).resolves.toMatchObject({ taskId: task });
+  expect(ran('ddev snapshot restore haive-access-')).toBe(false);
+});
+
 it('restores and verifies an empty database after repairing a warm version constraint', async () => {
+  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
   h.direct = false;
   h.project = 'stopped';
   h.owed = 'saved';

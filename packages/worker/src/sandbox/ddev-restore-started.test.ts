@@ -15,9 +15,20 @@ type Restore = {
   restored: boolean;
   started?: boolean;
   renameTables?: number;
+  outcome?: string;
+  durabilityKey?: string;
   probe?: 'started' | 'miss';
 };
 const h = vi.hoisted(() => ({
+  absent: false,
+  files: [] as string[],
+  snapshotSize: 100,
+  snapshotBusy: false,
+  leavePending: false,
+  kept: undefined as Restore | undefined,
+  atSnapshot: vi.fn(),
+  remove: vi.fn(),
+  afterInsert: vi.fn(),
   eventId: 'event',
   last: undefined as Restore | undefined,
   atDispatch: undefined as Restore | undefined,
@@ -32,7 +43,12 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
-  readdirNoFollow: async () => [],
+  removeNoFollow: h.remove,
+  readdirNoFollow: async () => h.files.map((name) => ({ name })),
+  lstatNoFollow: async (_anchor: string, rel: string) => ({
+    kind: 'file',
+    stats: { size: h.snapshotSize, mtimeMs: rel.includes('-live-') ? 1 : 100 },
+  }),
 }));
 vi.mock('dockerode', () => ({
   default: class {
@@ -60,20 +76,27 @@ vi.mock('../db.js', () => ({
     query: {
       tasks: { findFirst: async () => ({ status: 'running', repositoryId: 'repo' }) },
       taskSteps: { findFirst: async () => undefined },
-      taskEvents: { findFirst: async () => h.last && { id: h.eventId, payload: h.last } },
+      taskEvents: {
+        findFirst: async ({ columns }: { columns: { id?: boolean } }) =>
+          columns.id ? h.last && { id: h.eventId, payload: h.last } : h.kept && { payload: h.kept },
+      },
     },
     insert: () => ({
       values: async (row: { id: string; payload: Restore }) => {
         if (row.payload.restored) h.atSettlement();
         h.eventId = row.id;
         h.last = row.payload;
+        if (row.payload.outcome === 'keep_live') {
+          h.kept = row.payload;
+          h.afterInsert();
+        }
       },
     }),
   }),
 }));
 vi.mock('./runner-probe.js', async (original) => ({
   ...(await original<typeof import('./runner-probe.js')>()),
-  findTaskRunner: async () => ({ id: 'immutable', running: true }),
+  findTaskRunner: async () => (h.absent ? null : { id: 'immutable', running: true }),
   taskRunnerId: async ({ container, pinnedId }: { container: string; pinnedId?: string }) =>
     pinnedId ?? container,
 }));
@@ -88,6 +111,8 @@ vi.mock('node:child_process', async (original) => {
 });
 
 import {
+  ddevSnapshot,
+  keepDdevDatabase,
   resolveDdevRestore,
   restoreRunnerBusy,
   ddevHoldsUnrestoredWork,
@@ -100,6 +125,17 @@ const started = { snapshot: 'saved', restored: false, started: true };
 beforeEach(() => {
   vi.clearAllMocks();
   h.inspect.mockReset().mockResolvedValue({ ExecIDs: [] });
+
+  h.kept = undefined;
+  h.remove.mockImplementation(async (_anchor: string, rel: string) => {
+    h.files = h.files.filter((file) => rel !== '.ddev/db_snapshots/' + file);
+    return true;
+  });
+  h.absent = false;
+  h.files = [];
+  h.snapshotSize = 100;
+  h.snapshotBusy = false;
+  h.leavePending = false;
   h.last = { ...started };
   h.atDispatch = undefined;
   h.stopped = h.locked = h.failed = false;
@@ -114,13 +150,32 @@ beforeEach(() => {
     }
     return { stdout: '', stderr: '' };
   });
-  h.spawn.mockImplementation(() => {
+  h.spawn.mockImplementation((_bin: string, args: string[] = []) => {
     const child = Object.assign(new EventEmitter(), {
       stdout: new EventEmitter(),
       stderr: new EventEmitter(),
       kill: () => {},
     });
     setImmediate(() => {
+      const program = args.at(-1)?.match(/Buffer.from\('([a-zA-Z0-9+/=]+)'/);
+      if (program) {
+        const source = Buffer.from(program[1]!, 'base64').toString();
+        const key = source.match(/const taskId = "([^"]+)"/)?.[1];
+        h.atSnapshot(args, key, h.last);
+        if (h.snapshotBusy) {
+          child.emit('close', 75);
+          return;
+        }
+        const next = 'haive-access-' + key + '-0';
+        if (!h.failed) h.files.push(next + '-mysql_8.gz');
+        else if (h.leavePending) h.files.push('haive-access-pending-' + key + '-mysql_8.gz');
+        child.stdout.emit(
+          'data',
+          Buffer.from('HAIVE_ACCESS_SNAPSHOT=' + JSON.stringify({ next, previous: null }) + '\n'),
+        );
+        child.emit('close', h.failed ? 1 : 0);
+        return;
+      }
       if (h.tables !== null) child.stdout.emit('data', Buffer.from(h.tables + '\n'));
       child.emit('close', h.tables === null ? 1 : 0);
     });
@@ -259,7 +314,7 @@ const stepRow = {
   rerunGeneration: 0,
 };
 const name = 'haive-pre-rename-task-backup';
-function choose(action: 'restore' | 'discard_rename') {
+function choose(action: 'restore' | 'discard_rename' | 'keep_live') {
   return resolveDdevRestore(
     {
       taskId: 'task',
@@ -312,14 +367,17 @@ function runner(omitted = false, foreign = false) {
           },
         ]),
       };
-    if (args.at(-1)?.includes('configyaml') && omitted)
+    if (args.at(-1)?.includes('configyaml'))
       return {
-        stdout: '# Complete processed project configuration:\nomit_containers: [db]\n',
+        stdout:
+          '# Complete processed project configuration:\nomit_containers: ' +
+          (omitted ? '[db]' : '[]') +
+          '\n',
         stderr: '',
       };
     if (args.join(' ').includes('ddev snapshot restore')) {
       expect(args).toContain('immutable');
-      expect(args.join(' ')).toContain('ddev snapshot restore ' + name);
+      expect(args.join(' ')).toContain('ddev snapshot restore ' + h.last?.snapshot);
       h.tables = '2';
     }
     return base(bin, args);
@@ -610,4 +668,214 @@ it('keeps the rename owed if Docker stops answering during observation', async (
   await expect(choose('discard_rename')).rejects.toMatchObject({ reason: 'busy' });
   expect(h.spawn).toHaveBeenCalledOnce();
   expect(h.eventId).toBe('event');
+});
+
+it.each(['haive-access-task-0', 'haive-import-task', null])(
+  'Keep snapshots before settlement and cold recovery ignores even newer rejected backups (%s)',
+  async (snapshot) => {
+    const { pendingDatabaseRestore } = await import('../repo/database-restore.js');
+    const { getDb } = await import('../db.js');
+    runner();
+    const prior: Restore = { snapshot, restored: false };
+    h.last = prior;
+    h.files = ['haive-import-task-mysql_8.gz', 'haive-access-task-0-mysql_8.gz'];
+    await expect(choose('keep_live')).resolves.toBe('keep_live');
+    const key = h.last.durabilityKey;
+    expect(key).toMatch(/^task-live-[a-f0-9-]+$/);
+    expect(h.atSnapshot).toHaveBeenCalledWith(
+      expect.arrayContaining(['immutable', expect.stringContaining('flock')]),
+      key,
+      prior,
+    );
+    expect(h.last).toMatchObject({
+      snapshot,
+      restored: false,
+      outcome: 'keep_live',
+      userId: 'owner',
+      priorEventId: 'event',
+      observed: { state: 'running', runnerId: 'immutable', tables: 4, omitted: false },
+    });
+    expect(await pendingDatabaseRestore(getDb(), 'task')).toBeUndefined();
+    const receipt = h.eventId;
+    await expect(choose('keep_live')).resolves.toBe('keep_live');
+    expect(h.eventId).toBe(receipt);
+    expect(h.atSnapshot).toHaveBeenCalledOnce();
+    expect(h.atDispatch).toBeUndefined();
+    h.tables = '0';
+    await restoreLatestSnapshot({ ...handle, pinnedId: 'immutable' }, 'task');
+    expect(h.atDispatch).toMatchObject({ snapshot: 'haive-access-' + key + '-0', started: true });
+    expect(h.last.restored).toBe(true);
+  },
+);
+
+it.each([
+  ['zero', 'database_empty'],
+  ['unknown', 'probe-unknown'],
+  ['foreign', 'foreign-runner'],
+  ['absent', 'rebuild_required'],
+  ['omitted', 'database_omitted'],
+  ['lock', 'busy'],
+  ['snapshot', 'snapshot_failed'],
+])('Keep refuses %s without settling', async (fault, reason) => {
+  runner(fault === 'omitted', fault === 'foreign');
+  h.last = { snapshot: 'saved', restored: false };
+  h.tables = fault === 'zero' ? '0' : fault === 'unknown' ? null : '4';
+  h.absent = fault === 'absent';
+  h.locked = fault === 'lock';
+  h.failed = fault === 'snapshot';
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason });
+  expect(h.eventId).toBe('event');
+  expect(h.atSnapshot).toHaveBeenCalledTimes(fault === 'snapshot' ? 1 : 0);
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it('refuses a zero-byte Keep snapshot on the host after the command succeeds', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  const previous = 'haive-access-task-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a-0-mysql_8.gz';
+  h.files = [previous];
+  h.snapshotSize = 0;
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'snapshot_failed' });
+  expect(h.atSnapshot).toHaveBeenCalledOnce();
+  expect(h.eventId).toBe('event');
+  expect(h.files).toEqual([previous]);
+});
+
+it('removes the unpublished Keep slot when the runner disappears after saving', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.atSnapshot.mockImplementationOnce(() => {
+    h.absent = true;
+  });
+  await expect(choose('keep_live')).rejects.toMatchObject({ code: 'stale_restore' });
+  expect(h.eventId).toBe('event');
+  expect(h.files).toEqual([]);
+});
+
+it('removes the provisional file a failed Keep snapshot command leaves behind', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.failed = true;
+  h.leavePending = true;
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'snapshot_failed' });
+  expect(h.atSnapshot).toHaveBeenCalledOnce();
+  expect(h.eventId).toBe('event');
+  expect(h.files).toEqual([]);
+});
+
+it('preserves the Keep refusal when snapshot cleanup fails', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.atSnapshot.mockImplementationOnce(() => {
+    h.stopped = true;
+  });
+  h.remove.mockRejectedValueOnce(new Error('cleanup failed'));
+  await expect(choose('keep_live')).rejects.toMatchObject({ code: 'stale_restore' });
+  expect(h.remove).toHaveBeenCalledOnce();
+});
+
+it('retains the Keep slot if the commit acknowledgement is lost', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.afterInsert.mockImplementationOnce(() => {
+    throw new Error('lost acknowledgement');
+  });
+  await expect(choose('keep_live')).rejects.toThrow('lost acknowledgement');
+  expect(h.files).toEqual(['haive-access-' + h.kept?.durabilityKey + '-0-mysql_8.gz']);
+  expect(h.remove).not.toHaveBeenCalled();
+});
+
+it('reports busy when the Keep snapshot command itself exits 75', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.snapshotBusy = true;
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'busy', retryable: true });
+  expect(h.atSnapshot).toHaveBeenCalledOnce();
+  expect(h.eventId).toBe('event');
+  expect(h.files).toEqual([]);
+});
+
+it('refuses Keep while a command is executing', async () => {
+  const { whileTaskRunnersBusy } = await import('./runner-activity.js');
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  await whileTaskRunnersBusy('task', async () => {
+    await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'busy' });
+  });
+  expect(h.atSnapshot).not.toHaveBeenCalled();
+});
+it.each([
+  { snapshot: name },
+  { snapshot: 'saved', started: true },
+  { snapshot: 'guess', probe: 'started' as const },
+])('worker refuses Keep for %j', async (payload) => {
+  runner();
+  h.last = { ...payload, restored: false };
+  await expect(choose('keep_live')).rejects.toMatchObject({ code: 'stale_restore' });
+  expect(h.atSnapshot).not.toHaveBeenCalled();
+  expect(h.eventId).toBe('event');
+});
+it.each(['receipt', 'step'])('refuses a changed %s during the Keep snapshot', async (change) => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.atSnapshot.mockImplementationOnce(() => {
+    if (change === 'step') h.stopped = true;
+    else h.eventId = 'new';
+  });
+  await expect(choose('keep_live')).rejects.toMatchObject({ code: 'stale_restore' });
+  expect(h.last.outcome).toBeUndefined();
+  expect(h.atSnapshot).toHaveBeenCalledOnce();
+  expect(h.files).toEqual([]);
+});
+
+it('refuses Keep when the merged database configuration is unreadable', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  const exec = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) =>
+    args.at(-1)?.includes('configyaml') ? { stdout: '', stderr: '' } : exec(bin, args),
+  );
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'probe-unknown' });
+  expect(h.atSnapshot).not.toHaveBeenCalled();
+});
+it('refuses a successful snapshot that is absent from the mounted workspace', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.atSnapshot.mockImplementationOnce(() => {
+    queueMicrotask(() => {
+      h.files = [];
+    });
+  });
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'snapshot_failed' });
+  expect(h.eventId).toBe('event');
+});
+it('never falls back to the rejected import after the fresh snapshot disappears', async () => {
+  runner();
+  h.last = { snapshot: 'haive-import-task', restored: false };
+  await choose('keep_live');
+  h.files = ['haive-import-task-mysql_8.gz'];
+  await expect(restoreLatestSnapshot(handle, 'task')).rejects.toThrow(/missing/);
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it.each(['import', 'migrated'])(
+  'keeps the original %s backup intact on later writes',
+  async (kind) => {
+    runner();
+    const original = 'haive-' + kind + '-task';
+    h.last = { snapshot: original, restored: false };
+    await choose('keep_live');
+    const key = h.last.durabilityKey;
+    await ddevSnapshot(handle, original);
+    expect(h.exec.mock.calls.at(-1)?.[1].at(-1)).toContain(
+      'snapshot --name=haive-' + kind + '-' + key,
+    );
+  },
+);
+
+it('presents Keep and Rebuild as alternatives when tables prevent Restore or removal', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  await expect(choose('restore')).rejects.toThrow(/Keep the live database.*\. Or .*Rebuild DDEV/);
+  expect(await keepDdevDatabase('task')).toMatch(/Keep the live database.*\. Or .*Rebuild DDEV/);
 });

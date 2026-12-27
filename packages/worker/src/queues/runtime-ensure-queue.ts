@@ -346,7 +346,7 @@ async function resolveForTask(
     !choice ||
     choice.taskId !== payload.taskId ||
     choice.userId !== payload.userId ||
-    !['restore', 'discard_rename'].includes(choice.action)
+    !['restore', 'discard_rename', 'keep_live'].includes(choice.action)
   )
     throw new RestoreChanged();
   // Only the optional observation needs a checkout for Discard. Never

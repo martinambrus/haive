@@ -7,6 +7,7 @@ import path from 'node:path';
 const m = vi.hoisted(() => ({
   ensureDdevWithProgress: vi.fn(),
   owedDatabaseRestore: vi.fn(),
+  pendingDatabaseRestore: vi.fn(),
   explicitlyOmitsDatabase: vi.fn(),
   resolveDdevWorkspace: vi.fn(),
   loadPreviousStepOutput: vi.fn(),
@@ -24,6 +25,7 @@ const m = vi.hoisted(() => ({
 
 vi.mock('../../../repo/database-restore.js', () => ({
   owedDatabaseRestore: m.owedDatabaseRestore,
+  pendingDatabaseRestore: m.pendingDatabaseRestore,
 }));
 vi.mock('./_app-runtime.js', () => ({
   ensureDdevWithProgress: m.ensureDdevWithProgress,
@@ -783,7 +785,9 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     async (snapshot) => {
       await writeConfig('10.4');
       m.ddevRegisteredProjectName.mockResolvedValue('app');
-      m.owedDatabaseRestore.mockReset().mockResolvedValueOnce(snapshot);
+      m.pendingDatabaseRestore
+        .mockReset()
+        .mockResolvedValueOnce({ snapshot, started: false, probeOnly: false });
 
       const retry = ddevReconcileStep.apply(ctx, {} as never);
       await expect(retry).rejects.toThrow(/restore is still owed.*\.ddev\/db_snapshots\/.*Retry/i);
@@ -793,15 +797,41 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
           : /Retry restores only into an empty database.*Rebuild DDEV.*discard.*import a database/i,
       );
       if (snapshot) await expect(retry).rejects.toThrow(snapshot);
-      expect(m.ensureDdevWithProgress).toHaveBeenCalledBefore(m.owedDatabaseRestore);
+      expect(m.ensureDdevWithProgress).toHaveBeenCalledBefore(m.pendingDatabaseRestore);
       expect(m.ddevRestart).not.toHaveBeenCalled();
     },
   );
 
+  it.each([
+    { snapshot: 'saved', started: false, probeOnly: false, eligible: true },
+    { snapshot: null, started: false, probeOnly: false, eligible: true },
+    { snapshot: 'saved', started: true, probeOnly: false, eligible: false },
+    { snapshot: 'guess', started: false, probeOnly: true, eligible: false },
+    {
+      snapshot: 'haive-pre-rename-task-1-saved',
+      started: false,
+      probeOnly: false,
+      eligible: false,
+    },
+  ])('offers Keep on Retry only for eligible restores %j', async ({ eligible, ...pending }) => {
+    await writeConfig('10.4');
+    m.pendingDatabaseRestore.mockResolvedValueOnce(pending);
+    const retry = ddevReconcileStep.apply(ctx, {} as never);
+    await expect(retry).rejects.toThrow(/restore is still owed/);
+    if (eligible)
+      await expect(retry).rejects.toThrow(/Keep the live database.*\. Or .*Rebuild DDEV/);
+    else await expect(retry).rejects.not.toThrow('Keep the live database');
+    if (pending.probeOnly) await expect(retry).rejects.not.toThrow('guess');
+  });
+
   it('allows a restart with a retained obligation when the merged config omits the database', async () => {
     await writeConfig('10.4');
     m.ddevRegisteredProjectName.mockResolvedValueOnce('app');
-    m.owedDatabaseRestore.mockResolvedValueOnce('saved');
+    m.pendingDatabaseRestore.mockResolvedValueOnce({
+      snapshot: 'saved',
+      started: false,
+      probeOnly: false,
+    });
     m.explicitlyOmitsDatabase.mockResolvedValueOnce(true);
 
     await expect(ddevReconcileStep.apply(ctx, {} as never)).resolves.toMatchObject({
@@ -1078,7 +1108,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     // Access recovery settled its own snapshot. Only the migration event survives.
     const replacement = { container: 'new-access-runner', projectDir: '/r' };
     m.ensureDdevWithProgress.mockResolvedValueOnce(replacement);
-    m.owedDatabaseRestore.mockResolvedValueOnce(undefined);
+    m.pendingDatabaseRestore.mockResolvedValueOnce(undefined);
     m.runnerExec.mockResolvedValueOnce(target).mockResolvedValueOnce(absent);
     await expect(migrate()).rejects.toThrow(snapshot);
     expect(m.runnerExec.mock.calls.at(-1)![0]).toBe(replacement);

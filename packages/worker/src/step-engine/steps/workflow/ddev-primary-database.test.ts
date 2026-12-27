@@ -7,6 +7,8 @@ import type { StepContext } from '../../step-definition.js';
 import { restoreDatabaseStep } from './01c1-restore-database.js';
 import { saveDatabaseStep } from './11g-save-database.js';
 
+const save = vi.hoisted(() => ({ primary: 0, export: vi.fn(), error: vi.fn() }));
+vi.mock('../../../sandbox/ddev-database-export.js', () => ({ exportDdevDatabase: save.export }));
 vi.mock('../../../sandbox/runner-probe.js', () => ({ taskRunnerId: async () => 'runner-id' }));
 vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
@@ -16,7 +18,7 @@ vi.mock('node:child_process', async (original) => ({
       stderr: new EventEmitter(),
     });
     // The only table on this server belongs to a secondary MySQL database.
-    const count = args.at(-1)?.includes('table_schema = database()') ? 0 : 1;
+    const count = args.at(-1)?.includes('table_schema = database()') ? save.primary : 1;
     queueMicrotask(() => {
       child.stdout.emit('data', Buffer.from(count + '\n'));
       child.emit('close', 0);
@@ -48,10 +50,23 @@ vi.mock('../../../repo/database-snapshots.js', async (original) => ({
     epoch: 1,
   }),
   discardDatabaseSnapshot: async () => 'discarded',
-  reserveDatabaseSnapshot: async () => {
-    throw new Error('unexpected export');
-  },
-  withSnapshotStep: async () => {},
+  reserveDatabaseSnapshot: async () => ({
+    id: randomUUID(),
+    userId: randomUUID(),
+    repositoryId: randomUUID(),
+  }),
+  databaseSnapshotStorageRoot: () => '/unused',
+  promoteDatabaseSnapshot: async () => 'saved',
+  saveGeneration: async () => 0,
+  withSnapshotStep: async (_ctx: unknown, _epoch: unknown, run: (tx: unknown) => unknown) =>
+    run({
+      update: () => ({
+        set: (value: unknown) => {
+          save.error(value);
+          return { where: async () => {} };
+        },
+      }),
+    }),
   sweepDatabaseSnapshots: async () => {},
 }));
 vi.mock('../../../repo/git-exec.js', () => ({ gitRun: async () => null }));
@@ -109,4 +124,35 @@ it('11g skips an empty primary database even when another database has tables', 
       detected: null,
     }),
   ).resolves.toEqual({ outcome: 'empty database; no snapshot saved' });
+});
+
+it('11g offers Keep while owed and can export after the owner accepts the live tables', async () => {
+  const id = randomUUID();
+  const apply = () =>
+    saveDatabaseStep.apply(
+      { ...ctx, taskId: id },
+      { ...args, formValues: { action: 'save:0' }, detected: null },
+    );
+  const receipt = (outcome?: string) =>
+    fake.insert(schema.taskEvents, {
+      id: randomUUID(),
+      taskId: id,
+      eventType: 'ddev.database.restore',
+      createdAt: new Date(outcome ? 2 : 1),
+      payload: { snapshot: 'saved', restored: false, outcome },
+    });
+  save.primary = 4;
+  try {
+    receipt();
+    await expect(apply()).rejects.toThrow('Database export failed');
+    expect(save.export).not.toHaveBeenCalled();
+    expect(save.error).toHaveBeenCalledWith(
+      expect.objectContaining({ exportError: expect.stringContaining('Keep the live database') }),
+    );
+    receipt('keep_live');
+    await expect(apply()).resolves.toMatchObject({ outcome: 'saved' });
+    expect(save.export).toHaveBeenCalledOnce();
+  } finally {
+    save.primary = 0;
+  }
 });

@@ -25,12 +25,12 @@ async function main() {
   const name = args.find(a => a.startsWith('--name=')).slice(7);
   const directory = '.ddev/db_snapshots';
   if (args.includes('--cleanup')) {
-    for (const file of await fs.readdir(directory)) if (file.startsWith(name + '-')) await fs.rm(directory + '/' + file, { recursive: true });
+    for (const file of await fs.readdir(directory)) if (file === name + '-postgres_17.zst') await fs.rm(directory + '/' + file, { recursive: true });
     return;
   }
   await fs.writeFile('snapshot-started', '');
   await new Promise(resolve => setTimeout(resolve, 200));
-  await fs.writeFile(directory + '/' + name + '-postgres_17.zst', 'database', { flag: 'wx' });
+  await fs.writeFile(directory + '/' + name + '-postgres_17.zst', process.env.EMPTY ? '' : 'database', { flag: 'wx' });
   if (process.env.FAIL_SNAPSHOT) process.exitCode = 1;
 }
 main().catch(error => { process.stderr.write(error.message); process.exitCode = 1; });
@@ -43,13 +43,13 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function snapshot(extra: NodeJS.ProcessEnv = {}) {
+async function snapshot(extra: NodeJS.ProcessEnv = {}, key = 'task') {
   const { stdout } = await exec(
     'flock',
-    ['--exclusive', path.join(root, 'lock'), process.execPath, '-e', accessSnapshotProgram('task')],
+    ['--exclusive', path.join(root, 'lock'), process.execPath, '-e', accessSnapshotProgram(key)],
     { cwd: root, env: { ...env, ...extra }, timeout: 10_000 },
   );
-  return parseAccessSnapshotResult('task', stdout);
+  return parseAccessSnapshotResult(key, stdout);
 }
 
 describe('atomic access snapshot transaction', () => {
@@ -72,6 +72,17 @@ describe('atomic access snapshot transaction', () => {
     expect((await readdir(snapshots)).sort()).toEqual([
       'haive-access-task-0-postgres_17.zst',
       'haive-access-task-1-postgres_17.zst',
+    ]);
+  });
+
+  it('ignores a pending Keep left behind when rotating the base key', async () => {
+    const leftover =
+      'haive-access-pending-task-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a-postgres_17.zst';
+    await writeFile(path.join(snapshots, leftover), 'interrupted');
+    expect(await snapshot()).toEqual({ next: 'haive-access-task-0', previous: null });
+    expect((await readdir(snapshots)).sort()).toEqual([
+      leftover,
+      'haive-access-task-0-postgres_17.zst',
     ]);
   });
 
@@ -121,4 +132,17 @@ describe('atomic access snapshot transaction', () => {
     }
     expect(() => parseAccessSnapshotResult('task', 'missing metadata')).toThrow();
   });
+});
+
+it('rejects a zero-byte snapshot despite a successful command', async () => {
+  await expect(snapshot({ EMPTY: '1' })).rejects.toThrow();
+});
+it('rotates only the new slots while the rejected backup stays in place', async () => {
+  const key = 'task-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a';
+  const original = 'haive-access-task-0-postgres_17.zst';
+  await writeFile(path.join(snapshots, original), 'original');
+  await writeFile(path.join(snapshots, 'haive-access-task-1-postgres_17.zst'), 'other');
+  for (const slot of [0, 1, 0])
+    expect((await snapshot({}, key)).next).toBe('haive-access-' + key + '-' + slot);
+  expect(await readdir(snapshots)).toContain(original);
 });
