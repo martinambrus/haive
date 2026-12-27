@@ -1551,6 +1551,25 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
     expect(readFileSync(marker(), 'utf8')).toBe('haive-rag\nhaive-custom\n');
   });
 
+  it('ignores a Grok marker one byte over the default 256 KiB limit', async () => {
+    writeFileSync(marker(), 'private\n'.padEnd(256 * 1024 + 1, '\n'));
+    expect(await merge(shellRunner())).toBe(true);
+    expect(results[0]!.stderr).toContain('haive-mcp: marker_size_limit');
+    expect(logged('grok.log')).not.toContain('mcp remove private');
+    expect(readFileSync(marker(), 'utf8')).toBe('haive-rag\nhaive-custom\n');
+  });
+
+  it('moves a Grok marker directory aside intact and publishes the new marker', async () => {
+    mkdirSync(marker());
+    writeFileSync(join(marker(), 'keep'), 'private');
+    expect(await merge(shellRunner())).toBe(true);
+    expect(results[0]!.stderr).toContain('haive-mcp: marker_non_regular');
+    expect(readFileSync(marker(), 'utf8')).toBe('haive-rag\nhaive-custom\n');
+    const dir = join(root, 'home', '.grok');
+    const saved = readdirSync(dir).find((name) => name.endsWith('.directory'));
+    expect(readFileSync(join(dir, saved!, 'keep'), 'utf8')).toBe('private');
+  });
+
   it('T994.58 ignores a linked Grok marker without removing its target names', async () => {
     const target = join(root, 'external');
     writeFileSync(target, 'private\n');
