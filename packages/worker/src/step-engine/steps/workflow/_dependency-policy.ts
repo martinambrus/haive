@@ -125,7 +125,9 @@ export function upstreamKind(
 export function browserFrameKind(relative: string): 'installed' | 'ambiguous' | 'project' {
   const file = relative.toLowerCase();
   if (
-    /(?:^|\/)(?:vendor|node_modules|contrib|libraries|wp-admin|wp-includes|site-packages|dist-packages|\.?venv|bower_components|\.pnpm|\.yarn|gems)\//.test(
+    /^(?:(?:web|docroot)\/)?libraries\//.test(file) ||
+    /(?:^|\/)sites\/[^/]+\/libraries\//.test(file) ||
+    /(?:^|\/)(?:vendor|node_modules|contrib|wp-admin|wp-includes|site-packages|dist-packages|\.?venv|bower_components|\.pnpm|\.yarn|gems)\//.test(
       file,
     )
   )

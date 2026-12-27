@@ -109,26 +109,66 @@ describe('browser base reproduction', () => {
   });
 
   it.each([
-    ['modules/x.php:40 via index.php:3', 'index.php:3', 'inconclusive'],
-    ['src/Core/Router.php:12', '<root>/src/Core/Router.php:12', 'reproduced'],
-    ['app/core/App.php:9', '/repos/user/repo/app/core/App.php:9', 'reproduced'],
-  ])('checks the entire citation %s against %s', async (report, sample, kind) => {
-    const read = async () => ({ ...failure, bodyText: sample, frames: testerFrame(sample) });
+    ['INCONCLUSIVE', 'modules/x.php:40 via index.php:3', 'index.php:3'],
+    ['CONFIRMS', 'src/Core/Router.php:12', '<root>/src/Core/Router.php:12'],
+    ['CONFIRMS', 'app/core/App.php:9', '/repos/user/repo/app/core/App.php:9'],
+    ['INCONCLUSIVE', 'user.service.ts:42 via index.js:3', 'index.js:3'],
+    ['INCONCLUSIVE', 'mail.example.py:25', 'index.php:3'],
+    ['CONFIRMS', 'at com.example.Foo.bar(Foo.java:12)', 'Foo.java:12'],
+    ['CONFIRMS', 'render(src/app.ts:4)', 'src/app.ts:4'],
+    ['CONFIRMS', 'render[src/app.ts:4]', 'src/app.ts:4'],
+    ['CONFIRMS', '(/repos/u/r/app/(shop)/page.tsx:5:3)', '(<root>/app/(shop)/page.tsx:5)'],
+    ['INCONCLUSIVE', 'app/Db.php:40-45 via index.php:3', 'index.php:3'],
+    ['CONFIRMS', 'app/Db.php:40-45 via index.php:3', 'app/Db.php:40 index.php:3'],
+    ['INCONCLUSIVE', '`modules/x.php`:40 via index.php:3', 'index.php:3'],
+    ['CONFIRMS', '`src/x.php`:40 via index.php:3', 'src/x.php:40 index.php:3'],
+    ['CONFIRMS', '[src/x.php]:40', 'src/x.php:40'],
+    ['CONFIRMS', '"src/x.php":40', 'src/x.php:40'],
+    ['INCONCLUSIVE', 'Foo.cs:line 42 via index.php:3', 'index.php:3'],
+    ['CONFIRMS', 'Foo.cs:line 42', 'Foo.cs:42'],
+    ['CONFIRMS', 'Foo.cs:line 42 via index.php:3', 'Foo.cs:42 index.php:3'],
+    ['INCONCLUSIVE', 'file:///repos/u/r/src/a.ts:3:1 via index.php:3', 'index.php:3'],
+    ['CONFIRMS', 'file:///repos/u/r/src/a.ts:3:1 via index.php:3', '<root>/src/a.ts:3 index.php:3'],
+    ['INCONCLUSIVE', 'application/libraries/Auth.php:40 via index.php:3', 'index.php:3'],
+    ['CONFIRMS', 'src/libraries/x.php:4', '<root>/src/libraries/x.php:4'],
+    ['IGNORED', 'http://web.ddev.site:8080/x via src/a.ts:3', 'src/a.ts:3'],
+    ['IGNORED', 'https://db.php:8443/x via src/a.ts:3', 'src/a.ts:3'],
+    ['IGNORED', 'web/libraries/x.js:1 via index.php:3', 'index.php:3'],
+    ['IGNORED', 'docroot/libraries/x.js:1 via index.php:3', 'index.php:3'],
+    ['IGNORED', 'libraries/x.js:1 via index.php:3', 'index.php:3'],
+    ['IGNORED', 'vendor/a/b.php:1 via index.php:3', 'index.php:3'],
+  ])('%s for %s against %s', async (outcome, report, sample) => {
+    const citations = testerFrame(report);
+    const frames = testerFrame(sample);
+    const read = async () => ({ ...failure, bodyText: sample, frames });
     const result = await comparePairs(
-      { ...expectedRequest, page: undefined, testerCitations: testerFrame(report) },
+      { ...expectedRequest, page: undefined, testerCitations: citations },
       read,
       async (use) => use(read),
     );
-    expect(result.kind).toBe(kind);
+    expect(result.kind).toBe(outcome === 'INCONCLUSIVE' ? 'inconclusive' : 'reproduced');
+    if (outcome !== 'INCONCLUSIVE') {
+      expect(errorIdentifier({ bodyText: report })).toBeTruthy();
+      expect(citations).toEqual(frames);
+    }
   });
 
   it.each([
+    'mail.example.py:25',
+    'host.example.rs:443',
+    'db.php:5abc',
+    'db.php:0',
+    'db.php:1.5',
+    'db.php:5-2',
+    'https://db.php:8443/src/db.php:5',
     'modules/blog/view.php:40',
     'includes/db.php:5',
     'web/themes/mytheme/x.theme:6',
     'web/core/lib/db.php:5',
     '/unknown/db.php:5',
     'File "/unknown/db.py", line 5',
+    'File "other folder/db.py", line 5',
+    '`other folder/db.py`:5',
     'src/weird%name/db.php:5',
     'src//nested/db.php:5',
   ])('refuses the whole report for an ambiguous source citation %s', (frame) => {
@@ -148,9 +188,9 @@ describe('browser base reproduction', () => {
   });
 
   it.each([
-    'mail.example.py:25',
-    'host.example.rs:443',
-    'https://db.php:8443/src/db.php:5',
+    'mail.example.com:25',
+    '127.0.0.1:8080',
+    'localhost:3000',
     '/unknown/vendor/lib/db.php:5',
     'node_modules/@scope/lib/index.js:2',
     'modules/contrib/x/db.php:5',
@@ -617,7 +657,8 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     root +
     '/app/Db.php(12)\n at vendor/shared.php:1\nFile "' +
     root +
-    '/lib/db.py", line 8';
+    '/lib/db.py", line 8\nweb/core/lib/Drupal.php:22\n' +
+    'File "/usr/lib/python3.12/wsgiref/handlers.py", line 137';
   const input = {
     page: originalPage(trace('<root>'), 'Error in <root>/app.php'),
     url,
@@ -706,6 +747,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
       (await replayFailure(ctx, { ...input, taskText: 'Fix QueryException' }, 'fedcba98')).kind,
     ).toBe('inconclusive');
     expect(boot).not.toHaveBeenCalled();
+    // Foreign Drupal and Python frames in each sample must leave the project frames intact.
     expect((await cite('app/Db.php:12')).kind).toBe('reproduced');
     expect((await cite('db.php:5')).kind).toBe('reproduced');
     expect(boot).toHaveBeenCalledTimes(2);

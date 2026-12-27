@@ -83,22 +83,48 @@ const fatalName = /\b(?:fatal|parse) error\b/i;
 const location = /(?<![\w-])\b[\w-]+\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i;
 const pythonFrame = /\bFile "([^"]+)", line (\d+)/;
 
-// Target exclusion looks for basenames. Confirmation needs the whole token,
-// including unsupported characters, so a suffix cannot stand in for a path.
-function* frameLocations(text: string, confirmation = false) {
-  const validEnd = (match: RegExpExecArray) =>
-    !confirmation || !/^(?:[\w/-]|\.\d)/.test(text.slice(match.index + match[0].length));
-  const pattern = confirmation
-    ? /(?:^|[\s'"`*,;])([^\s'"`*,;]+?\.[a-z\d]+)\s*(?::(\d+)|\((?:line )?(\d+)\)|on line (\d+))/gi
-    : /(?<![\w./-])((?:<root>\/)?[\w./-]+\.[a-z\d]+)\s*(?::(\d+)|\((?:line )?(\d+)\)|on line (\d+))/gi;
-  for (const match of text.matchAll(pattern)) {
-    if (!validEnd(match)) continue;
-    // A stack trace can enclose a location in parentheses or brackets.
-    const file = match[1]!.replace(/^\((?!.*\))|^\[(?!.*\])/, '');
-    yield { file, line: (match[2] ?? match[3] ?? match[4])! };
+// Walk back from the extension. An unmatched opener starts a frame, but
+// balanced route segments such as (shop) and [id] belong to the path.
+function framePath(text: string, start: number, end: number) {
+  // Keep the entire quoted filename, including unsupported characters.
+  // A suffix of "other folder/db.py" cannot stand in for the actual path.
+  const quote = text[end]!;
+  if (/['"`]/.test(quote)) {
+    const open = text.slice(start, end).lastIndexOf(quote);
+    if (open >= 0) return text.slice(start + open + 1, end);
   }
-  for (const match of text.matchAll(new RegExp(pythonFrame.source, 'g')))
-    if (validEnd(match)) yield { file: match[1]!, line: match[2]! };
+  let parens = 0;
+  let brackets = 0;
+  for (let i = end - 1; i >= start; i--) {
+    const ch = text[i]!;
+    if (ch === ')') parens++;
+    if (ch === ']') brackets++;
+    if (ch === '(') parens--;
+    if (ch === '[') brackets--;
+    if (parens < 0 || brackets < 0 || /[\s'"`*,;]/.test(ch)) return text.slice(i + 1, end);
+  }
+  return text.slice(start, end);
+}
+
+// Find the line marker before validating the path or line. A failed parse
+// must still reach the classifier, even if another citation already matched.
+function* frameLocations(text: string) {
+  const pattern =
+    /(\.[a-z\d]+)(?:(?:["'`\])]?\s*(?::(?:line\s+)?|on line )|",\s*line\s+)(\d+)(?:-(\d+))?|\s*\((?:line )?(\d+)\))/gi;
+  let start = 0;
+  for (const match of text.matchAll(pattern)) {
+    const file = framePath(text, start, match.index + match[1]!.length);
+    start = match.index + match[0].length;
+    const line = Number(match[2] ?? match[4]);
+    const last = Number(match[3] ?? line);
+    const valid =
+      Number.isSafeInteger(line) &&
+      line > 0 &&
+      Number.isSafeInteger(last) &&
+      last >= line &&
+      !/^(?:[\w/-]|\.\d)/.test(text.slice(start, start + 2));
+    yield { file, line, valid };
+  }
 }
 
 const sourceFile =
@@ -107,14 +133,12 @@ const projectRoot =
   /^(?:<root>\/|\/haive\/workdir\/|\/var\/www\/html\/|\/repos\/[\w-]+\/[\w-]+\/(?:\.haive\/worktrees\/[\w.-]+\/)?|\.\/)/;
 
 // Undefined is noise. Null means we cannot account for this possible source frame.
-function projectFrame(file: string, line: string) {
-  const number = Number(line);
-  if (!Number.isSafeInteger(number) || number <= 0 || !sourceFile.test(file)) return;
-  // A bare multi-label host can end in a source extension (mail.example.py:25).
-  if (!file.includes('/') && !/^\+?[\w-]+\.[a-z\d]+$/i.test(file)) {
-    if (/^[\w-]+(?:\.[\w-]+){2,}$/.test(file)) return;
-    return null;
-  }
+function projectFrame(file: string, line: number, valid: boolean) {
+  if (!sourceFile.test(file) || /^(?:https?:)?\/\/[\w.-]+$/i.test(file)) return;
+  file = file.replace(/^file:\/\//i, '');
+  if (!valid || /(?:^|\/)\.\.(?:\/|$)/.test(file)) return null;
+  // A bare user.service.ts is indistinguishable from a host like mail.example.py.
+  if (!file.includes('/') && !/^\+?[\w-]+\.[a-z\d]+$/i.test(file)) return null;
   const relative = file.replace(projectRoot, '');
   const kind = browserFrameKind(relative);
   if (kind === 'installed') return;
@@ -124,7 +148,7 @@ function projectFrame(file: string, line: string) {
     relative.split('/').some((part) => !part || part === '.' || part === '..')
   )
     return null;
-  return relative + ':' + number;
+  return relative + ':' + line;
 }
 
 function* failureIdentifiers(text: string) {
@@ -144,16 +168,18 @@ export function namesException(text: string) {
   return exception.test(text) || fatal.test(text);
 }
 
-export function testerFrame(text: string) {
-  // Exclude URL authorities on both sides, even if the host resembles a filename.
-  const source = text.replace(/(?<![\w./-])\/\/[^\s"'<>]+/g, ' ');
+function projectFrames(text: string, source: 'tester' | 'sample') {
   const frames = new Set<string>();
-  for (const { file, line } of frameLocations(source, true)) {
-    const frame = projectFrame(file, line);
-    if (frame === null) return [];
+  for (const { file, line, valid } of frameLocations(text)) {
+    const frame = projectFrame(file, line, valid);
+    if (frame === null && source === 'tester') return [];
     if (frame) frames.add(frame);
   }
-  return [...frames].map(digest);
+  return [...frames];
+}
+
+export function testerFrame(text: string) {
+  return projectFrames(text, 'tester').map(digest);
 }
 
 // Volatile values become placeholders, not nothing: `user '<id>' not found` must stay apart
@@ -226,15 +252,20 @@ function diagnosticsFor(probe: Probe, projectDir?: string, limit = COMPARISON_BO
   if (Buffer.byteLength(bodyText) >= limit)
     return { identifier: undefined, signature: null, frames: [] };
   const text = normalized(bodyText);
-  const frames = testerFrame(bodyText);
+  const frames = projectFrames(bodyText, 'sample');
   // A generic HTTP error template or identical empty response proves nothing.
   const python = pythonFrame.exec(text);
   const identifier =
     exception.exec(text)?.[0] ??
     (fatal.test(text) ? text.match(fatalName)?.[0] : undefined) ??
     text.match(location)?.[0] ??
-    (python ? path.basename(python[1]!) + ':' + python[2] : undefined);
-  return { identifier, signature: identifier ? pageDigest(pageTitle, text) : null, frames };
+    (python ? path.basename(python[1]!) + ':' + python[2] : undefined) ??
+    (frames[0] && path.basename(frames[0]));
+  return {
+    identifier,
+    signature: identifier ? pageDigest(pageTitle, text) : null,
+    frames: frames.map(digest),
+  };
 }
 
 function digest(text: string) {

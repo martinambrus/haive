@@ -1381,7 +1381,7 @@ async function applyMcp(
       .update(
         JSON.stringify([
           COMPARISON_VERSION,
-          'project-frames-v2', // Older claims could silently drop conflicting source citations.
+          'project-frames-v3', // Older claims could silently drop conflicting source citations.
           detected.appUrl,
           detected.preparation,
           verdict.failures,
