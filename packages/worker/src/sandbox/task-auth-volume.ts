@@ -9,6 +9,8 @@ import {
   withinCodexAuthDepth,
   type CodexAuthLimits,
   codexPublicationCheck,
+  lockCodexLoginForPublication,
+  CODEX_LOGIN_BUSY,
   codexHelperLabels,
   liveCodexClaims,
   type CodexLogin,
@@ -3005,7 +3007,7 @@ async function copyAuthFileBack(
   const parent = `/dst/${relPath.substring(0, relPath.lastIndexOf('/') + 1)}`;
   const prefix = `${relPath.split('/').at(-1)}.haive-tmp-*`;
   const script = [
-    'set -e',
+    codex ? lockCodexLoginForPublication(userVol) : 'set -e',
     `if [ -e "/dst/${safeRel}" ] && [ ! "/src/${safeRel}" -nt "/dst/${safeRel}" ]; then exit ${SYNC_SKIPPED_NOT_NEWER_EXIT}; fi`,
     `mkdir -p "$(dirname "/dst/${safeRel}")"`,
     `if ! find ${shellQuote(parent)} -maxdepth 1 -type f -name ${shellQuote(prefix)} -mmin +10 -delete; then echo AUTH_TEMP_SWEEP_FAILED >&2; fi`,
@@ -3038,6 +3040,8 @@ async function copyAuthFileBack(
     user: 'root',
     timeoutMs: HELPER_TIMEOUT_MS,
   });
+  if (codex && !result.timedOut && result.exitCode === CODEX_LOGIN_BUSY)
+    throw new CodexLoginBusyError();
   if (!codex && !result.timedOut && result.exitCode === AUTH_TOO_LARGE)
     throw new VolumeFileLimitError(taskVol);
   if (result.stderr.includes('AUTH_TEMP_SWEEP_FAILED')) {

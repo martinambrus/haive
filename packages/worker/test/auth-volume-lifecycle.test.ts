@@ -442,6 +442,44 @@ it('boot keeps a busy copy and syncs it on the next pass', async () => {
   expect(await f.reap()).toBe(1);
   expect(f.events).toEqual(['copy', 'remove']);
 });
+it('T994.35 keeps a rotated copy while the permanent login flock is busy, then retries', async () => {
+  const f = fixture();
+  const login = f.dirs.get(f.userVol)!;
+  // A second open of the same inode must conflict throughout publication.
+  writeFileSync(
+    join(f.root, 'bin/mv'),
+    `#!/bin/sh
+flock -n "${login}/.auth-mirror.lock" true && exit 77
+exec /bin/mv "$@"
+`,
+    { mode: 0o755 },
+  );
+  const held = join(login, '.auth-mirror.lock');
+  const run = f.runner.run;
+  const busy = vi.spyOn(f.runner, 'run').mockImplementation(async (opts) => {
+    if (opts.mounts?.length !== 2) return run(opts);
+    return run({
+      ...opts,
+      cmd: ['sh', '-c', `exec 7>>"${held}" && flock -x 7 || exit 78\n${opts.cmd[2]}`],
+    });
+  });
+  const outcome = { retry: false, busy: false };
+  expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner, 0, outcome)).toBe(false);
+  expect(outcome).toEqual({ retry: true, busy: true });
+  f.unchanged();
+  busy.mockRestore();
+  expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner)).toBe(true);
+});
+
+it('T994.35 retains a rotated copy when the permanent lock path is a link', async () => {
+  const f = fixture();
+  symlinkSync('auth.json', join(f.dirs.get(f.userVol)!, '.auth-mirror.lock'));
+  expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({
+    retainTaskCopy: true,
+  });
+  f.unchanged();
+});
+
 it('sweeps only old credential temps inside the copy helper', async () => {
   const f = fixture();
   const dir = f.dirs.get(f.userVol)!;
@@ -457,6 +495,7 @@ it('sweeps only old credential temps inside the copy helper', async () => {
   const run = vi.spyOn(f.runner, 'run');
   await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner);
   expect(readdirSync(dir).sort()).toEqual([
+    '.auth-mirror.lock',
     'auth.json',
     'auth.json.haive-tmp-new',
     'other.haive-tmp-old',

@@ -137,6 +137,12 @@ function credentialMounts(volume: string, target: string, scope?: CodexScope): D
   ];
 }
 
+// Harvest has already released the task mirror's flock. A bad permanent path must
+// retain the task copy, so it cannot share the exit for invalid task credentials.
+export function lockCodexLoginForPublication(volume: string): string {
+  return lockCredentials('/dst', { volume }, true, false, 92).trimEnd();
+}
+
 // One order everywhere: cliAuthScope advisory lock, permanent login flock
 // (8), task flock (9). Task-only repair, ensure and harvest mirror need
 // only the last flock and never acquire an earlier lock from inside it.
@@ -146,9 +152,10 @@ function lockCredentials(
   scope?: CodexScope,
   checkLogin = false,
   repair = false,
+  invalidPathExit = 91,
 ): string {
   const acquire = (dir: 'root' | 'login', fd: 8 | 9) => `
-regular_or_absent "$${dir}/.auth-mirror.lock" || exit 91
+regular_or_absent "$${dir}/.auth-mirror.lock" || exit ${invalidPathExit}
 exec ${fd}>>"$${dir}/.auth-mirror.lock"
 flock -x ${scope?.waitMs ? '-w ' + scope.waitMs / 1000 : '-n'} -E ${CODEX_LOGIN_BUSY} ${fd} || {
   status=$?
@@ -156,7 +163,7 @@ flock -x ${scope?.waitMs ? '-w ' + scope.waitMs / 1000 : '-n'} -E ${CODEX_LOGIN_
   [ "$status" = ${CODEX_LOGIN_BUSY} ] && exit ${CODEX_LOGIN_BUSY}
   exit 92
 }
-regular_or_absent "$${dir}/auth.json" || exit 91
+regular_or_absent "$${dir}/auth.json" || exit ${invalidPathExit}
 for orphan in "$${dir}"/.auth-mirror-*; do
   [ ! -L "$orphan" ] && [ -f "$orphan" ] || continue
   rm -f -- "$orphan"
