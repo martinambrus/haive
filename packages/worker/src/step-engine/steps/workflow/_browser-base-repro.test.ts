@@ -240,6 +240,9 @@ describe('browser base reproduction', () => {
 
   it.each([
     'app.js?v=abc:12:5',
+    'express.js 42',
+    'next.js 12',
+    'node.js 3',
     'in app/Cart.php 245',
     'Router.php 133',
     'app/Cart.php 404',

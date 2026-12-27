@@ -215,7 +215,7 @@ const CITATION_WINDOW = 32;
 // (line,column) keeps a query value, status or version suspect.
 const queryValue = /^\?[\w.%-]+=[\w.~%+/-]+(?:&[\w.%-]+=[\w.~%+/-]+)*(?=$|[\s,;)"'])/;
 const httpStatus = /^[ \t]+(?:returned[ \t]+)?(?:HTTP[ \t]+)?([1-5]\d{2})(?=$|[\s,;)"'])/i;
-const productName = /(?:^|[\s("'])(?:Node|Next|Vue|Nuxt|Express)\.js$/i;
+const productName = /(?:^|[\s("'])(?:Node|Next|Vue|Nuxt|Express)\.js$/;
 const version = /^[ \t]+v?\d+(?:\.\d+)*(?=$|[\s,;)"'])/i;
 
 function isWebStatus(text: string, end: number, tail: string) {
