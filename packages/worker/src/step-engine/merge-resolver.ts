@@ -1832,7 +1832,15 @@ async function resolveMergePhaseInMove(
           if (!held || reclaimed) await releaseMergeDir(tx, { mergeDir, stepId: current.id });
           return held;
         });
-      } else if (!claim && !retiring) open = await mergeStateHeld(mergeDir);
+      } else if (retiring) {
+        current = await warnKeptBase(
+          db,
+          ctx,
+          current,
+          previous,
+          'another step holds the claim on this checkout',
+        );
+      } else if (!claim) open = await mergeStateHeld(mergeDir);
       if (open)
         throw new Error(
           `Cannot change the merge target. ${checkoutName(ctx, mergeDir)} may have an open merge into ${previous.baseBranch}. Check it and Retry.`,

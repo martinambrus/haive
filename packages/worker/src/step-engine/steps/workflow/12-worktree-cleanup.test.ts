@@ -789,6 +789,38 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it.each(['held', 'raced'])('warns when another step claimed the old base (%s)', async (kind) => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const mergeDir = path.join(parent, '.haive/worktrees/release--base');
+      await mkdir(mergeDir);
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            mode: 'cross-branch',
+            phase: 'pending',
+            baseBranch: 'release',
+            featureBranch: 'feature/x',
+            mergeDir,
+            baseWorktreeId: 'original',
+          },
+        })
+        .where(null);
+      const other = { taskId: 'other', stepId: 'other-step', title: 'other' };
+      claimFake.claims.set(mergeDir, other);
+      if (kind === 'raced')
+        vi.spyOn(h.db.query.mergeDirClaims, 'findFirst').mockResolvedValueOnce(undefined);
+      const result = await run(det(wt), { action: 'merge_remove', squashMerge: false });
+      expect(result.resolved).toBe(true);
+      expect(claimFake.claims.get(mergeDir)).toEqual(other);
+      expect(h.getWarning()).toMatch(/\.haive\/worktrees\/release--base.*kept.*claim/i);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('releases a claim taken only to retire a base with an open merge', async () => {
     const { parent, wt } = await setupWorktree();
     try {
