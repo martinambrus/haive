@@ -52,6 +52,7 @@ import { ideSessionHeld } from './ide-session.js';
 import { ensureSandboxCoreImage } from './sandbox-core-image.js';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { isReadOnlyLocalRepo } from '@haive/shared/schemas';
+import { confirmedBatchRemovals } from './runtime-runner-removal.js';
 import { listOwnedTaskRunnerIds, ownsRuntimeRunner } from './runtime-runner-ownership.js';
 
 // Per-task browser IDE: a code-server container serving the task's worktree as its
@@ -778,17 +779,25 @@ export async function killTaskIdeContainers(
     ids = await listOwnedTaskRunnerIds(IDE_RUNNER_LABEL, taskId);
   } catch (cause) {
     // Task end has no retry. Docker refuses to remove volumes still held by a container.
+    log.warn({ err: cause, taskId }, 'ide runner listing failed');
     probeError = new RunnerProbeError(ideRunnerName(taskId), cause);
   }
+  let removedContainers = 0;
   if (ids.length > 0) {
     // Give code-server the same chance to flush hot-exit backups as the idle reaper.
     if (keepUserData)
       await exec('docker', ['stop', '--time', '10', ...ids], { timeout: 30_000 }).catch(() => {});
-    await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
+    try {
+      await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 });
+      removedContainers = ids.length;
+    } catch (err) {
+      removedContainers = confirmedBatchRemovals(ids, (err as { stdout?: unknown } | null)?.stdout);
+      log.warn({ err, taskId, removed: removedContainers }, 'ide runner removal failed');
+    }
   }
   if (keepUserData) {
     if (probeError) throw probeError;
-    return ids.length;
+    return removedContainers;
   }
 
   // Both names can exist. A full-ID volume takes precedence only when opening the editor.
@@ -814,5 +823,5 @@ export async function killTaskIdeContainers(
     );
   }
   if (probeError) throw probeError;
-  return ids.length;
+  return removedContainers;
 }

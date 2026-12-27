@@ -169,7 +169,10 @@ import { killCliSandboxesForTask, listCliSandboxesForTask } from '../sandbox/san
 import { supersedeTaskRuns } from '../sandbox/cli-sandbox-fence.js';
 import { killTaskAppRunners } from '../sandbox/app-runner.js';
 import { killTaskIdeContainers, killRepoIdeRunner } from '../sandbox/ide-runner.js';
-import { cleanupAbsentRunner, confirmedBatchRemovals } from '../sandbox/runtime-runner-removal.js';
+import {
+  cleanupAbsentRunner,
+  confirmedBatchRemovalIds,
+} from '../sandbox/runtime-runner-removal.js';
 import { ownsTaskRunner } from '../sandbox/runtime-runner-ownership.js';
 import { RunnerProbeError } from '../sandbox/runner-probe.js';
 import {
@@ -1746,8 +1749,8 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
 
   async function remove(targets: string[], volumes: boolean): Promise<number> {
     if (!targets.length) return 0;
-    return new Promise<number>((resolve) => {
-      let stdout = '';
+    let stdout = '';
+    const succeeded = await new Promise<boolean>((resolve) => {
       const child = spawn('docker', ['rm', '-f', ...(volumes ? ['-v'] : []), ...targets]);
       child.stdout.on('data', (b: Buffer) => {
         stdout += b.toString('utf8');
@@ -1756,19 +1759,24 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
       const timer = setTimeout(
         () => {
           child.kill('SIGKILL');
-          resolve(confirmedBatchRemovals(targets, stdout));
+          resolve(false);
         },
         volumes ? 90_000 : 30_000,
       );
       child.on('close', (code) => {
         clearTimeout(timer);
-        resolve(code === 0 ? targets.length : confirmedBatchRemovals(targets, stdout));
+        resolve(code === 0);
       });
       child.on('error', () => {
         clearTimeout(timer);
-        resolve(confirmedBatchRemovals(targets, stdout));
+        resolve(false);
       });
-    });
+    }).catch(() => false);
+    if (succeeded) return targets.length;
+    const confirmed = confirmedBatchRemovalIds(targets, stdout);
+    const unconfirmedIds = targets.filter((id) => !confirmed.has(id));
+    logger.warn({ taskId, unconfirmedIds }, 'cancel container removal failed');
+    return confirmed.size;
   }
 }
 
