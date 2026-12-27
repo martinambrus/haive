@@ -1774,7 +1774,8 @@ it.each([
   ['unreadable', { code: 7 }, 'could not verify'],
   ['killed', { code: null, signal: 'SIGKILL' }, 'interrupted'],
   ['killed with exit code', { code: 7, killed: true }, 'interrupted'],
-  ['timed out', { code: 'ETIMEDOUT' }, 'timed out'],
+  ['timed out', { killed: true, signal: 'SIGTERM', code: null }, 'timed out'],
+  ['ETIMEDOUT', { code: 'ETIMEDOUT' }, 'timed out'],
   ['killed after unlisting', { code: null, signal: 'SIGKILL' }, 'interrupted'],
 ] as const)(
   'keeps the backup and explains how to retry a failed unlist (%s)',
