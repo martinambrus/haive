@@ -23,7 +23,12 @@ import {
   tmpfsExecOptions,
   type DockerVolumeMount,
 } from '../sandbox/docker-runner.js';
-import { GEMINI_SETTINGS_READER } from '../sandbox/gemini-settings.js';
+import {
+  USER_SETTINGS_READER,
+  USER_SETTINGS_WRITER,
+  withGeminiSettingsLock,
+  MALFORMED_SETTINGS_EXIT,
+} from '../sandbox/gemini-settings.js';
 import { imageCarriesGitMcp } from '../sandbox/git-mcp-pin.js';
 import { resolveSandboxImageTag } from '../queues/cli-exec-queue.js';
 import {
@@ -784,22 +789,21 @@ async function seedClaudeInteractiveState(
 ): Promise<void> {
   if (getCliProviderMetadata(cliName).defaultExecutable !== 'claude') return;
   const dirs = [...new Set(workdirs.filter((d) => d.length > 0))];
-  const script = [
-    'const fs = require("fs");',
-    `const p = ${JSON.stringify(CLAUDE_USER_CONFIG_PATH)};`,
-    `const dirs = ${JSON.stringify(dirs)};`,
-    'let cur = {};',
-    'try { cur = JSON.parse(fs.readFileSync(p, "utf8")) || {}; } catch (err) { cur = {}; }',
-    'cur.hasCompletedOnboarding = true;',
-    'if (!cur.theme) cur.theme = "dark";',
-    'cur.projects = cur.projects || {};',
-    'for (const d of dirs) {',
-    '  cur.projects[d] = { ...(cur.projects[d] || {}), hasTrustDialogAccepted: true };',
-    '}',
-    'fs.writeFileSync(p, JSON.stringify(cur, null, 2));',
-  ].join('\n');
-  const code = await execDrain(docker, containerName, ['node', '-e', script]);
-  if (code !== 0) throw new Error(`claude first-run seed exited ${code}`);
+  await editTerminalSettings(
+    docker,
+    containerName,
+    CLAUDE_USER_CONFIG_PATH,
+    `
+    const dirs = ${JSON.stringify(dirs)};
+    cur.hasCompletedOnboarding = true;
+    if (!cur.theme) cur.theme = "dark";
+    cur.projects = cur.projects || {};
+    for (const d of dirs) {
+      cur.projects[d] = { ...(cur.projects[d] || {}), hasTrustDialogAccepted: true };
+    }
+  `,
+    'seed',
+  );
 }
 
 /**
@@ -833,7 +837,7 @@ async function writeMcpConfigInto(
   if (!config) return;
 
   if (getCliProviderMetadata(cliName).defaultExecutable === 'claude') {
-    await mergeMcpServersIntoJson(docker, containerName, CLAUDE_USER_CONFIG_PATH, servers);
+    await mergeMcpServersIntoJson(docker, containerName, CLAUDE_USER_CONFIG_PATH, servers, taskId);
     return;
   }
   if (config.delivery === 'cli-merge') {
@@ -889,11 +893,43 @@ async function addMcpServersViaCli(
   }
 }
 
-/** Deep-merge `mcpServers` into a JSON config the CLI shares with its own settings (gemini's
- *  settings.json holds `selectedAuthType`, claude's user config its first-run state). Gemini uses the
- *  task merge's reader so a malformed file survives and the shell can still open. The claude config
- *  is still replaced on a parse failure, since a corrupt settings file would otherwise wedge every
- *  terminal for that provider. */
+// The seed, reattach trust update and MCP merge may all target the same private file.
+async function editTerminalSettings(
+  docker: Docker,
+  containerName: string,
+  targetPath: string,
+  edit: string,
+  operation: 'seed' | 'mcp',
+  taskId?: string,
+): Promise<void> {
+  const claude = targetPath === CLAUDE_USER_CONFIG_PATH;
+  const script = `
+    const fs = require("fs");
+    const p = ${JSON.stringify(targetPath)};
+    ${USER_SETTINGS_READER}
+    ${USER_SETTINGS_WRITER}
+    const cur = readUserSettings(p, true, ${!claude});
+    ${edit}
+    fs.mkdirSync(require("path").dirname(p), { recursive: true });
+    writeUserSettings(p, cur);
+  `;
+  const code = await withGeminiSettingsLock(`${containerName}:${targetPath}`, () =>
+    execDrain(docker, containerName, ['node', '-e', script]),
+  );
+  if (code !== 0) {
+    log.warn(
+      { taskId, containerName, targetPath, code },
+      code === MALFORMED_SETTINGS_EXIT
+        ? claude
+          ? 'Terminal edit refused malformed .claude.json'
+          : 'Gemini MCP merge refused malformed settings.json'
+        : operation === 'seed'
+          ? 'claude first-run seed failed — terminal may ask to log in'
+          : 'mcp json merge exited non-zero',
+    );
+  }
+}
+
 async function mergeMcpServersIntoJson(
   docker: Docker,
   containerName: string,
@@ -902,21 +938,14 @@ async function mergeMcpServersIntoJson(
   taskId?: string,
 ): Promise<void> {
   const incoming = JSON.stringify(JSON.stringify(serversToJsonObject(servers)));
-  const script = [
-    'const fs = require("fs");',
-    `const p = ${JSON.stringify(targetPath)};`,
-    targetPath === CLAUDE_USER_CONFIG_PATH
-      ? 'let cur = {}; try { cur = JSON.parse(fs.readFileSync(p, "utf8")) || {}; } catch (err) { cur = {}; }'
-      : `${GEMINI_SETTINGS_READER}
-const cur = readGeminiSettings(p, true);`,
+  await editTerminalSettings(
+    docker,
+    containerName,
+    targetPath,
     `cur.mcpServers = { ...(cur.mcpServers || {}), ...JSON.parse(${incoming}) };`,
-    'fs.mkdirSync(require("path").dirname(p), { recursive: true });',
-    'fs.writeFileSync(p, JSON.stringify(cur, null, 2));',
-  ].join('\n');
-  const code = await execDrain(docker, containerName, ['node', '-e', script]);
-  if (code !== 0) {
-    log.warn({ taskId, containerName, targetPath, code }, 'mcp json merge exited non-zero');
-  }
+    'mcp',
+    taskId,
+  );
 }
 
 async function connectSandboxNetwork(docker: Docker, containerName: string): Promise<void> {

@@ -1,6 +1,15 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -16,6 +25,7 @@ import { CliLoginRequiredError } from '../src/queues/cli-exec/_shared.js';
 import { classifyDagIssueFailure } from '../src/step-engine/dag-failure-class.js';
 import { isFreeRedispatch } from '../src/queues/cli-exec/failure-class.js';
 import { refreshExpiringCliCredentials } from '../src/usage-window/credential-refresh.js';
+import { VOLUME_FILE_NON_REGULAR_EXIT } from '../src/usage-window/token-source.js';
 import type { DockerRunner, DockerRunOpts } from '../src/sandbox/docker-runner.js';
 
 const logs = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }));
@@ -32,6 +42,10 @@ vi.mock('@haive/database', async (original) => ({
 vi.mock('../src/sandbox/auth-volume-reaper.js', () => ({ listTaskAuthVolumes: listing.list }));
 vi.mock('../src/sandbox/sandbox-core-image.js', () => ({ ensureSandboxCoreImage: async () => {} }));
 
+vi.mock('../src/sandbox/codex-credentials.js', async (original) => ({
+  ...(await original<typeof import('../src/sandbox/codex-credentials.js')>()),
+  CODEX_AUTH_MAX_BYTES: 512,
+}));
 const roots: string[] = [];
 const held = new Set<string>();
 beforeEach(() => {
@@ -193,7 +207,7 @@ function fixture() {
           durationMs: 0,
           timedOut: probeTimeout,
         };
-      if (failFenceRead && script.includes('cat "/vol/.haive-grok-refresh"'))
+      if (failFenceRead && script.includes('"/vol/.haive-grok-refresh"'))
         return { exitCode: 1, stdout: '', stderr: '', durationMs: 0, timedOut: false };
       if (
         failFenceClear &&
@@ -798,6 +812,165 @@ it('a failed archive leaves no second volume, including on retry', async () => {
     expect([...f.dirs.keys()].filter((name) => name.includes('_retired_'))).toHaveLength(0);
     expect(f.credential(f.taskVol) === f.initial).toBe(true);
   }
+});
+
+it('T994.48 refuses an oversized Grok source before login replacement', async () => {
+  const f = fixture();
+  f.freshLogin();
+  const secret = randomBytes(16).toString('hex');
+  writeFileSync(join(f.dirs.get(f.userVol)!, 'auth.json'), JSON.stringify({ secret }).padEnd(520));
+  const run = vi.spyOn(f.runner, 'run');
+  await expect(f.adopt()).rejects.toMatchObject({ code: 'cli_auth_probe_unknown' });
+  expect(f.removed).toEqual([]);
+  expect(run.mock.calls.some(([opts]) => opts.cmd[2]?.includes('cp -a'))).toBe(false);
+  expect(Buffer.byteLength((await run.mock.results[0]!.value).stdout)).toBe(513);
+  expect(logs.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ reason: 'credential_size_limit' }),
+    expect.any(String),
+  );
+  expect(JSON.stringify(logs.warn.mock.calls).includes(secret)).toBe(false);
+});
+
+it.each(
+  ['oversized', 'directory', 'symlink', 'FIFO'].flatMap((kind) =>
+    [true, false].map((login) => ({ kind, login })),
+  ),
+)(
+  'T994.48 rebuilds the Grok task copy without reading or archiving it, $kind, login=$login',
+  async ({ kind, login }) => {
+    const f = fixture();
+    const expected = login ? f.freshLogin() : f.initial;
+    const dir = f.dirs.get(f.taskVol)!;
+    const file = join(dir, 'auth.json');
+    const secret = randomBytes(16).toString('hex');
+    rmSync(file);
+    if (kind === 'oversized') writeFileSync(file, secret.padEnd(520));
+    else if (kind === 'directory') {
+      mkdirSync(file);
+      writeFileSync(join(file, 'nested'), secret);
+    } else if (kind === 'symlink') {
+      writeFileSync(join(f.root, 'target'), secret);
+      symlinkSync(join(f.root, 'target'), file);
+    } else expect(spawnSync('mkfifo', [file]).status).toBe(0);
+
+    // Record attempts even when the helper discards stdout or the read would block.
+    const attempted = join(f.root, 'attempted');
+    for (const command of ['head', 'cat', 'md5sum', 'cp']) {
+      writeFileSync(
+        join(f.root, 'bin', command),
+        `#!/bin/sh
+for arg do
+  case "$arg" in
+    "${file}"|"${dir}/.") touch "${attempted}"; exit 1 ;;
+  esac
+done
+exec /usr/bin/${command} "$@"
+`,
+        { mode: 0o755 },
+      );
+    }
+    await f.adopt();
+    expect(existsSync(attempted)).toBe(false);
+    expect(f.removed).toEqual([f.taskVol]);
+    expect([...f.labels.keys()].some((name) => name.includes('_retired_'))).toBe(false);
+    expect(f.credential(f.taskVol) === expected).toBe(true);
+    expect(logs.warn).toHaveBeenCalledExactlyOnceWith(
+      { volume: f.taskVol, provider: 'grok' },
+      expect.any(String),
+    );
+    expect(JSON.stringify(logs.warn.mock.calls).includes(secret)).toBe(false);
+  },
+);
+
+function apiKeyFixture() {
+  const f = fixture();
+  f.ctx.authMode = 'api_key';
+  Object.assign(f.provider, { authMode: 'api_key' });
+  const taskId = randomUUID();
+  return {
+    ...f,
+    taskVol: cliAuthTaskVolumeName(taskId, 'grok', 0),
+    userVol: resolveCliAuthUserVolumeName(f.ctx, 0),
+    adopt: () => ensureTaskAuthVolumes(f.ctx, taskId, f.runner, f.db),
+  };
+}
+
+it.each(['oversized', 'directory'])(
+  'T994.48 Grok API key rebuilds a no-source copy with %s auth.json',
+  async (kind) => {
+    const f = apiKeyFixture();
+    expect(f.dirs.has(f.userVol)).toBe(false);
+    await f.adopt();
+    expect(f.labels.get(f.taskVol)).toBe('none');
+    const file = join(f.dirs.get(f.taskVol)!, 'auth.json');
+    if (kind === 'directory') mkdirSync(file);
+    else writeFileSync(file, randomBytes(260).toString('hex'));
+
+    const run = vi.spyOn(f.runner, 'run');
+    await f.adopt();
+    expect(run.mock.calls.some(([opts]) => opts.cmd[2]?.includes('/vol/auth.json'))).toBe(false);
+    expect(f.removed).toEqual([f.taskVol]);
+    expect([...f.labels.keys()].some((name) => name.includes('_retired_'))).toBe(false);
+    expect(existsSync(file)).toBe(false);
+    expect(f.labels.get(f.taskVol)).toBe('none');
+  },
+);
+
+it.each(['directory', 'symlink', 'FIFO'])(
+  'T994.48 Grok API key refuses a login auth.json %s before copying anything',
+  async (kind) => {
+    const f = apiKeyFixture();
+    await f.runner.volumeCreate(f.userVol, {});
+    const dir = f.dirs.get(f.userVol)!;
+    writeFileSync(join(dir, 'other'), randomBytes(16));
+    const file = join(dir, 'auth.json');
+    if (kind === 'directory') mkdirSync(file);
+    else if (kind === 'symlink') symlinkSync('other', file);
+    else expect(spawnSync('mkfifo', [file]).status).toBe(0);
+
+    const run = vi.spyOn(f.runner, 'run');
+    await expect(f.adopt()).rejects.toMatchObject({ code: 'cli_auth_probe_unknown' });
+    expect((await run.mock.results.at(-1)!.value).exitCode).toBe(VOLUME_FILE_NON_REGULAR_EXIT);
+    expect(readdirSync(f.dirs.get(f.taskVol)!)).toEqual([]);
+  },
+);
+
+it('T994.48 keeps a refused task copy while a Grok writer is admitted', async () => {
+  const f = fixture();
+  writeFileSync(join(f.dirs.get(f.taskVol)!, 'auth.json'), randomBytes(260).toString('hex'));
+  vi.mocked(f.db.query.cliInvocations.findFirst).mockResolvedValueOnce({
+    id: randomUUID(),
+  } as never);
+  await expect(f.adopt()).rejects.toMatchObject({ code: 'cli_auth_busy' });
+  expect(f.removed).toEqual([]);
+});
+
+it('T994.48 preserves a Grok rotation that replaces a refused file while writers drain', async () => {
+  const f = fixture();
+  const file = join(f.dirs.get(f.taskVol)!, 'auth.json');
+  writeFileSync(file, randomBytes(260).toString('hex'));
+  const rotated = f.raw();
+  f.runner.volumeHasContainers = async () => {
+    writeFileSync(file, rotated);
+    return false;
+  };
+  await expect(f.adopt()).rejects.toMatchObject({ code: 'cli_auth_busy' });
+  await f.adopt();
+  expect(f.removed).toEqual([]);
+  expect(f.credential(f.taskVol) === rotated).toBe(true);
+});
+
+it('T994.48 skips retirement without losing the previous Grok archive', async () => {
+  const f = fixture();
+  f.freshLogin();
+  await f.adopt();
+  const archive = [...f.dirs.keys()].find((name) => name.includes('_retired_'))!;
+  writeFileSync(join(f.dirs.get(f.taskVol)!, 'auth.json'), randomBytes(260).toString('hex'));
+  const latest = f.freshLogin();
+  await f.adopt();
+  expect(f.removed).toEqual([f.taskVol, f.taskVol]);
+  expect(f.credential(archive) === f.initial).toBe(true);
+  expect(f.credential(f.taskVol) === latest).toBe(true);
 });
 
 const untracked = () =>

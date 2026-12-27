@@ -277,7 +277,7 @@ audits alone are insufficient, especially before the floor. Preserve the volume 
 is complete. With all task invocations stopped and the original scope verified, an operator can
 recover the credential to that scope under its auth lock using the same credential-only parse,
 mtime and atomic-copy guards; never dump credential bytes into logs or attach them to a report.
-For Grok, a completed interactive login now lets admission preserve the old copy in a retired
+After a Grok login, admission can preserve a copy with a regular `auth.json` of at most 256 KiB in a retired
 user-owned volume before preparing a new task copy (below). Other CLIs still require explicit
 operator recovery or retirement. Do not relabel a legacy copy to bypass verification.
 Unknown-version copies stay available for compatible-reader recovery; restarting alone does
@@ -328,8 +328,9 @@ writes. A legacy, unlabeled or unknown-version copy has no baseline; a volume-lo
 the task's creation supplies its upgrade bridge. Without that evidence it still asks for login.
 A changed `authMode` or `isolateAuth` also selects a new scope. Before adopting that scope or the
 new login, admission copies the entire old volume to the scope-owned recovery volume described below
-and requires both `cp -a` and `diff -qr` to succeed. Only then
-may it remove the original and populate from the current source. Before preserving anything,
+and requires both `cp -a` and `diff -qr` to succeed. Only then may it remove the original and
+populate from the current source. The exception is a refused copy, which admission removes
+without an archive. Before preserving anything,
 admission requires that no already-admitted Grok invocation can still write this task copy,
 including one whose Docker container is not created yet. Invocation ids are passed by the
 ordinary, native and sequential exec paths. Pending preparation cohorts are excluded because
@@ -472,7 +473,11 @@ timeout throws, so sync retains the task copy even when Docker recovers before t
 Other volume-existence callers keep their best-effort inspect/false contract.
 Credential reads and mtime reads distinguish a missing file from a failed or timed-out helper:
 transient failures (including Docker exit 125, spawn errors and timeout) retain the copy for a
-later cleanup attempt/boot. Before `cat`, the read helper checks file type: a directory, FIFO or
+later cleanup attempt/boot. Task preparation and sync limit Gemini and Grok credential reads to 256 KiB. Usage polling and Grok refresh do not.
+Task preparation refuses oversized source credentials, and Grok checks the copy before retirement.
+Sync checks both files and rechecks the replacement before rename. Grok admission rebuilds copies with oversized or non-regular `auth.json` without archiving them.
+Sync allows cleanup for an oversized task credential and retains the copy for an oversized permanent credential. Warnings identify the
+volume without its contents. Before reading, the helper checks file type: a directory, FIFO or
 symlink (including a dangling link) returns the dedicated non-regular exit code, never credential
 bytes. Sync reports `non_regular_credential_file` once per copy in this worker process, naming
 the offending volume and path with `retained: false`; this is a structural refusal, so terminal
@@ -1269,7 +1274,10 @@ remain open, while the connect gate still refuses new attachments to a disabled 
 A new shell gets Haive's `filesystem` server, and the `git` server where the repository root has a
 `.git` directory, in the form its CLI reads without a flag (`writeMcpConfigInto`). A claude-binary
 CLI (claude-code, zai, ollama, muse, openrouter) gets them merged into `~/.claude.json`, its
-user-scope config. The agent sandbox's route does not work in a terminal: nothing passes
+user-scope config. The Claude first-run and trust updates and the Claude and Gemini terminal
+MCP merges take the settings lock per container and file, then publish by sibling temp and rename.
+Only a missing file starts empty. A malformed file stays untouched and the shell opens with a
+warning in the worker log. The agent sandbox's route does not work in a terminal: nothing passes
 `--mcp-config` to a CLI a person types, and `/haive` is root-owned in the image, so the earlier write
 to `/haive/mcp.json` failed without a word. The file is in the container's own home, outside every
 login mount. Claude also backs it up under `~/.claude/backups`, so where a shell mounts a login
@@ -1854,7 +1862,9 @@ holds MCP servers, the run's private copy drops it. A
 `step_summary` run skips that step. Codex receives an empty inventory. Gemini MCP merges
 publish settings by same-directory rename. Gemini task and terminal MCP merges, RTK preparation
 and summaries accept line and block comments in user settings. Rewrites may drop comments.
-Malformed settings stay untouched and the worker reports the failure. A summary clears the entire
+Malformed settings stay untouched. The helper signals malformed user settings with exit 65,
+so the worker can name the file without logging stderr. RTK preparation refuses dispatch
+and asks for the user settings to be repaired. A summary clears the entire
 `mcpServers` map after copying settings into the run's private home, leaving the task volume
 untouched. Antigravity reads its servers from `~/.gemini/config/mcp_config.json`, which only a
 resolved run binds in, so a summary gets none. All three still mount an empty

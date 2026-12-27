@@ -5,6 +5,7 @@ import type Docker from 'dockerode';
 import type { Database } from '@haive/database';
 import type { CliProviderName } from '@haive/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as settings from '../src/sandbox/gemini-settings.js';
 import { resolveCliAuthMounts } from '../src/sandbox/cli-auth-volume.js';
 import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
 import { GIT_MCP_IMAGE_LABEL, GIT_MCP_SERVER_VERSION } from '../src/sandbox/git-mcp-pin.js';
@@ -39,6 +40,9 @@ function runNodeScript(
   script: string,
   files: Map<string, string>,
   env: Record<string, string>,
+  writes: string[],
+  renames: string[][],
+  helper: { exit: (code: number) => never; stderr: { write: (text: string) => void } },
 ): void {
   const fs = {
     readFileSync: (p: string) => {
@@ -51,16 +55,26 @@ function runNodeScript(
     fstatSync: () => ({ isFile: () => true }),
     closeSync: () => undefined,
     renameSync: (from: string, to: string) => {
+      renames.push([from, to]);
       files.set(to, files.get(from)!);
       files.delete(from);
     },
     rmSync: (p: string) => files.delete(p),
-    writeFileSync: (p: string, data: string) => void files.set(p, data),
+    writeFileSync: (p: string, data: string) => {
+      writes.push(p);
+      files.set(p, data);
+    },
     mkdirSync: () => undefined,
   };
-  new Function('require', 'process', script)(
-    (name: string) => (name === 'fs' ? fs : name === 'crypto' ? { randomBytes } : path),
-    { env },
+  new Function('require', 'process', 'console', script)(
+    (name: string) =>
+      name === 'fs'
+        ? fs
+        : name === 'crypto' || name === 'node:crypto'
+          ? { randomBytes, randomUUID: () => 'fixture' }
+          : path,
+    { env, ...helper },
+    { error: (...args: unknown[]) => helper.stderr.write(args.join(' ')) },
   );
 }
 
@@ -75,8 +89,14 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
   vi.spyOn(defaultDockerRunner, 'volumeExists').mockResolvedValue(false);
   const files = new Map([[CLAUDE_JSON, '{"hasCompletedOnboarding":true,"theme":"dark"}']]);
   const env: Record<string, string> = {};
+  const diagnostic = randomBytes(16).toString('hex');
+  const errors: string[] = [];
+  const edits: string[] = [];
   const execs: { cmd: string[]; stdin: string }[] = [];
+  const writes: string[] = [];
+  const renames: string[][] = [];
   const container = {
+    id: 'shell-id',
     start: async () => undefined,
     remove: async () => undefined,
     inspect: async () => {
@@ -85,6 +105,8 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
     exec: async ({ Cmd }: { Cmd: string[] }) => {
       const call = { cmd: Cmd, stdin: '' };
       execs.push(call);
+      const editing = Cmd[0] === 'node' && Cmd[1] === '-e';
+      if (editing) edits.push('exec');
       let code = failing(Cmd.join(' ')) ? 1 : 0;
       return {
         start: async (opts: { stdin?: boolean }) => {
@@ -93,17 +115,37 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
           else {
             if (code === 0 && Cmd[0] === 'node' && Cmd[1] === '-e') {
               try {
-                runNodeScript(Cmd[2]!, files, env);
-              } catch {
-                // A failed node -e is a non-zero container exit, not a Docker API error.
-                code = 1;
+                runNodeScript(Cmd[2]!, files, env, writes, renames, {
+                  exit: (status) => {
+                    code = status;
+                    throw Error('exit');
+                  },
+                  stderr: {
+                    write: (text) => {
+                      errors.push(text);
+                      stream.write(text);
+                    },
+                  },
+                });
+              } catch (error) {
+                if (!code) {
+                  code = 1;
+                  errors.push(String(error));
+                  stream.write(String(error));
+                }
+                // Exercise execDrain with private bytes on the attached stderr stream.
+                errors.push(diagnostic);
+                stream.write(diagnostic);
               }
             }
             setImmediate(() => stream.end());
           }
           return stream;
         },
-        inspect: async () => ({ ExitCode: code }),
+        inspect: async () => {
+          if (editing) edits.push('inspect');
+          return { ExitCode: code };
+        },
       };
     },
   };
@@ -145,7 +187,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
       mcpServers: servers,
       providerEnv,
     });
-  return { open, files, execs };
+  return { open, files, execs, errors, diagnostic, writes, renames, edits };
 }
 
 const claudeFamily = ['claude-code', 'zai', 'ollama', 'muse', 'openrouter'] as const;
@@ -176,6 +218,58 @@ describe('MCP servers in a claude-family terminal', () => {
       });
       expect(mounts.filter((m) => CLAUDE_JSON.startsWith(`${m.target}/`))).toEqual([]);
       expect(logs.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['{', 'null', '[]', '{} // comments are not Claude JSON'])(
+    'T994.49 refuses malformed Claude settings (%#) in both helpers and opens the shell',
+    async (invalid) => {
+      const { open, files, writes } = harness('claude-code');
+      files.set(CLAUDE_JSON, invalid);
+      await open('task');
+      expect(writes).toEqual([]);
+      expect(files.get(CLAUDE_JSON)).toBe(invalid);
+      expect(logs.warn).toHaveBeenCalledTimes(2);
+      for (const [, message] of logs.warn.mock.calls)
+        expect(message).toMatch(/malformed.*\.claude\.json/i);
+    },
+  );
+
+  it.each([
+    ['zai', CLAUDE_JSON, 2],
+    ['gemini', '/home/node/.gemini/settings.json', 1],
+  ] as const)(
+    'T994.49 publishes each %s edit under the same lock by sibling rename',
+    async (name, key, count) => {
+      const { open, files, writes, renames, edits } = harness(name);
+      const lock = settings.withGeminiSettingsLock;
+      vi.spyOn(settings, 'withGeminiSettingsLock').mockImplementation((id, work) =>
+        lock(id, async () => {
+          edits.push(id);
+          try {
+            return await work();
+          } finally {
+            edits.push('unlock');
+          }
+        }),
+      );
+      files.delete(key);
+      await open('repo');
+      expect(writes).toHaveLength(count);
+      expect(renames).toEqual(writes.map((temp) => [temp, key]));
+      for (const temp of writes) {
+        expect(path.dirname(temp)).toBe(path.dirname(key));
+        expect(temp).not.toBe(key);
+        expect(files.has(temp)).toBe(false);
+      }
+      expect(edits).toEqual(
+        Array(count)
+          .fill(['shell-id:' + key, 'exec', 'inspect', 'unlock'])
+          .flat(),
+      );
+      const result = JSON.parse(files.get(key)!);
+      expect(result.mcpServers).toHaveProperty('filesystem');
+      if (name === 'zai') expect(result.hasCompletedOnboarding).toBe(true);
     },
   );
 
@@ -290,19 +384,23 @@ describe('MCP servers in the other terminals', () => {
     expect(logs.warn).not.toHaveBeenCalled();
   });
 
-  it('T994.43 leaves malformed Gemini terminal settings intact and warns with the task id', async () => {
-    const { open, files } = harness('gemini');
+  it('T994.47 leaves malformed Gemini terminal settings intact and warns with the task id', async () => {
+    const { open, files, errors, diagnostic } = harness('gemini');
     const key = '/home/node/.gemini/settings.json';
     const value = randomBytes(16).toString('hex');
     const raw = '{"theme":"' + value + '"} /* unclosed';
     files.set(key, raw);
     await open('task');
     expect(files.get(key)).toBe(raw);
+    expect(errors.includes(diagnostic)).toBe(true);
+    expect(errors.join('').includes(value)).toBe(false);
+    const output = JSON.stringify(Object.values(logs).map((logger) => logger.mock.calls));
+    expect(output.includes(diagnostic)).toBe(false);
     expect(logs.warn).toHaveBeenCalledWith(
-      expect.objectContaining({ taskId: SCOPE, targetPath: key, code: 1 }),
-      'mcp json merge exited non-zero',
+      expect.objectContaining({ taskId: SCOPE, targetPath: key, code: 65 }),
+      expect.stringMatching(/malformed.*settings\.json/i),
     );
-    expect(JSON.stringify(logs.warn.mock.calls).includes(value)).toBe(false);
+    expect(output.includes(value)).toBe(false);
   });
 
   it('gemini still merges into its settings file', async () => {

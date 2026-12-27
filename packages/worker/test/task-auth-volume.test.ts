@@ -1,3 +1,5 @@
+import { CODEX_AUTH_MAX_BYTES } from '../src/sandbox/codex-credentials.js';
+import { withholdsLogin } from '../src/sandbox/login-destinations.js';
 import { withGeminiSettingsLock } from '../src/sandbox/gemini-settings.js';
 import {
   cliAuthTaskVolumeName,
@@ -690,6 +692,40 @@ describe('gemini task auth volumes', () => {
       }
     }
   });
+
+  it.each(['population', 'readiness'])(
+    'T994.48 refuses an oversized Gemini source during %s',
+    async (phase) => {
+      const taskId = 'task-' + phase;
+      const existing =
+        phase === 'readiness' ? [0, 1].map((i) => cliAuthTaskVolumeName(taskId, 'gemini', i)) : [];
+      const runner = makeRunner({
+        preExistingVolumes: ['haive_cli_auth_abc_gemini_1', ...existing],
+        readyVolumes: existing,
+      });
+      const run = runner.run.bind(runner);
+      runner.run = async (opts) => {
+        const script = opts.cmd[2]!;
+        if (script.includes("md5sum '/src/oauth_creds.json'")) {
+          const guard = script.indexOf(String(CODEX_AUTH_MAX_BYTES));
+          expect(guard).toBeGreaterThanOrEqual(0);
+          expect(guard).toBeLessThan(script.indexOf('md5sum'));
+          if (phase === 'population') expect(guard).toBeLessThan(script.indexOf('cp -a'));
+          else expect(script).toContain('/x/.haive-ready');
+          return { exitCode: 91, stdout: '', stderr: '', durationMs: 1, timedOut: false };
+        }
+        return run(opts);
+      };
+      await expect(
+        ensureTaskAuthVolumes(ctx('abc', 'gemini'), taskId, runner),
+      ).rejects.toMatchObject({ code: 'cli_auth_probe_unknown' });
+      expect(logged.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'credential_size_limit', provider: 'gemini' }),
+        expect.any(String),
+      );
+      expect(runner.removeCalls).toEqual([]);
+    },
+  );
 
   it('are labelled when created', async () => {
     const runner = makeRunner();
@@ -1456,7 +1492,9 @@ describe('mergeGeminiMcpIntoSettings', () => {
 
   beforeEach(() => clearTaskAuthPreparationState('taskgem-0000'));
 
-  async function mergeSettings(raw: string) {
+  async function mergeSettings(raw: string, fail?: 'write' | 'rename', diagnostic = '') {
+    const attempts: string[] = [];
+    let stderr = '';
     logged.warn.mockClear();
     const files = new Map([['/vol/settings.json', raw]]);
     const runner = makeRunner({
@@ -1466,31 +1504,65 @@ describe('mergeGeminiMcpIntoSettings', () => {
         const fs = {
           existsSync: (path: string) => files.has(path),
           readFileSync: (path: string) => files.get(path),
-          writeFileSync: (path: string, value: string) => files.set(path, value),
-          renameSync: (from: string, to: string) => files.set(to, files.get(from)!),
+          writeFileSync: (path: string, value: string) => {
+            attempts.push('write');
+            files.set(path, value);
+            if (fail === 'write') throw Error('partial write');
+          },
+          renameSync: (from: string, to: string) => {
+            attempts.push('rename');
+            if (fail === 'rename') throw Error('rename failed');
+            files.set(to, files.get(from)!);
+            files.delete(from);
+          },
           rmSync: (path: string) => files.delete(path),
         };
         let exitCode = 0;
-        let stderr = '';
         try {
-          new Function('require', 'console', program)(
+          new Function('require', 'console', 'process', program)(
             (name: string) => (name === 'fs' ? fs : { randomUUID: () => 'fixture' }),
             {
               error: (message: string) => {
-                stderr = message;
+                stderr += message;
+              },
+            },
+            {
+              stderr: {
+                write: (text: string) => {
+                  stderr += text;
+                },
+              },
+              exit: (code: number) => {
+                exitCode = code;
+                throw Error('exit');
               },
             },
           );
         } catch (error) {
-          exitCode = 1;
-          stderr = String(error);
+          if (!exitCode) {
+            exitCode = 1;
+            stderr += String(error);
+          }
+          // Docker may also return unrelated, sensitive helper diagnostics.
+          stderr += diagnostic;
         }
         return { exitCode, stdout: '', stderr, durationMs: 1, timedOut: false };
       },
     });
     const applied = await mergeGeminiMcpIntoSettings('taskgem-0000', servers, runner);
-    return { applied, files };
+    return { applied, files, attempts, stderr };
   }
+
+  it.each(['write', 'rename'] as const)(
+    'T994.45 removes the temp after a failed %s',
+    async (fail) => {
+      const raw = '{"theme":"user"}';
+      const { applied, files, attempts } = await mergeSettings(raw, fail);
+      expect(attempts).toEqual(fail === 'write' ? ['write'] : ['write', 'rename']);
+      expect(applied).toBe(false);
+      expect(files).toEqual(new Map([['/vol/settings.json', raw]]));
+    },
+  );
 
   it('T994.43 merges commented settings without losing auth or quoted comment markers', async () => {
     const user = { selectedAuthType: 'oauth-personal', url: 'https://example.invalid/"/*keep*/' };
@@ -1502,18 +1574,23 @@ describe('mergeGeminiMcpIntoSettings', () => {
   });
 
   it.each(['{', '{} /* unclosed', 'null', '[]'])(
-    'T994.43 refuses %s before publishing settings or marker',
+    'T994.47 refuses %s before publishing settings or marker',
     async (invalid) => {
       const value = randomBytes(16).toString('hex');
       const raw = '/* ' + value + ' */\n' + invalid;
-      const { applied, files } = await mergeSettings(raw);
+      const diagnostic = randomBytes(16).toString('hex');
+      const { applied, files, stderr } = await mergeSettings(raw, undefined, diagnostic);
+      expect(stderr.includes(diagnostic)).toBe(true);
+      expect(stderr.includes(value)).toBe(false);
+      const output = JSON.stringify(Object.values(logged).map((logger) => logger.mock.calls));
+      expect(output.includes(diagnostic)).toBe(false);
       expect(applied).toBe(false);
       expect(files).toEqual(new Map([['/vol/settings.json', raw]]));
       expect(logged.warn).toHaveBeenCalledWith(
-        { taskId: 'taskgem-0000', exitCode: 1 },
-        'gemini mcp merge helper exited non-zero',
+        { taskId: 'taskgem-0000', exitCode: 65 },
+        expect.stringMatching(/malformed.*settings\.json/i),
       );
-      expect(JSON.stringify(logged.warn.mock.calls).includes(value)).toBe(false);
+      expect(output.includes(value)).toBe(false);
     },
   );
 
@@ -1936,10 +2013,22 @@ describe('a task copy and the addresses its login was made for', () => {
   const holdingLogin = (runner: MockRunner, volume: string) => {
     const run = runner.run.bind(runner);
     runner.run = async (opts) =>
-      opts.cmd[2]?.includes('cat "/vol/auth.json"') && opts.mounts?.[0]?.source === volume
+      opts.cmd[2]?.includes('"/vol/auth.json"') && opts.mounts?.[0]?.source === volume
         ? { exitCode: 0, stdout: '{}', stderr: '', durationMs: 1, timedOut: false }
         : run(opts);
   };
+
+  it('T994.48 bounds the Grok API-key destination check', async () => {
+    const runner = makeRunner({ preExistingVolumes: ['login'] });
+    await withholdsLogin(
+      { name: 'grok', authMode: 'api_key' },
+      ['https://custom.invalid'],
+      'login',
+      0,
+      runner,
+    );
+    expect(runner.runCalls[0]?.cmd[2]).toContain('head -c ' + (CODEX_AUTH_MAX_BYTES + 1));
+  });
 
   it('gives an api_key row connecting elsewhere an empty copy, not a login made for the vendor', async () => {
     const { runner, stored } = labelledRunner({ [keyVol]: vendor });

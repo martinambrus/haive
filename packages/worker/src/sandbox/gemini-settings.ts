@@ -8,23 +8,37 @@ export const geminiSettingsLog: typeof logger = logger.child({ module: 'gemini-s
 
 export const GEMINI_USER_HOME = `${SANDBOX_USER_HOME}/.gemini`;
 
-/** Embedded in each Node helper that edits Gemini user settings. Only an absent file can
- * start an MCP merge from scratch. A JSON parse error can quote private settings. */
-export const GEMINI_SETTINGS_READER = String.raw`
-function readGeminiSettings(file, allowMissing = false) {
+// A closed helper status distinguishes malformed user input from I/O and image failures.
+// Never forward stderr or JSON.parse diagnostics, which can include settings bytes.
+export const MALFORMED_SETTINGS_EXIT = 65;
+
+/** Embedded in the settings helpers. Claude requires strict JSON, Gemini allows comments.
+ * Only an absent file can start a merge from scratch. */
+export const USER_SETTINGS_READER = String.raw`
+function readUserSettings(file, allowMissing = false, comments = true) {
   let raw;
   try { raw = fs.readFileSync(file, "utf8"); }
   catch (error) { if (allowMissing && error.code === "ENOENT") return {}; throw error; }
   // Keep quoted strings intact and leave unclosed strings and block comments for JSON.parse to reject.
-  const text = raw.replace(
+  const text = comments ? raw.replace(
     /"(?:[^"\\]|\\[\s\S])*"?|\/\/[^\r\n]*|\/\*[\s\S]*?(\*\/|$)/g,
     (part, end) => part.startsWith("/") && end !== "" ? " " : part,
-  );
+  ) : raw;
   let settings;
   try { settings = JSON.parse(text); }
-  catch { throw Error("Invalid settings JSON"); }
-  if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw Error("Invalid settings object");
+  catch { process.exit(${MALFORMED_SETTINGS_EXIT}); }
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) process.exit(${MALFORMED_SETTINGS_EXIT});
   return settings;
+}
+`;
+
+export const USER_SETTINGS_WRITER = String.raw`
+function writeUserSettings(file, settings) {
+  const temp = file + ".haive-" + require("node:crypto").randomUUID();
+  try {
+    fs.writeFileSync(temp, JSON.stringify(settings, null, 2), { flag: "wx", mode: 0o600 });
+    fs.renameSync(temp, file);
+  } finally { fs.rmSync(temp, { force: true }); }
 }
 `;
 
@@ -33,18 +47,25 @@ function readGeminiSettings(file, allowMissing = false) {
 export function geminiSummaryPrelude(home: string): string {
   const script = String.raw`
 const fs = require('node:fs');
-${GEMINI_SETTINGS_READER}
+${USER_SETTINGS_READER}
 const file = process.argv[1];
 const stat = fs.lstatSync(file, { throwIfNoEntry: false });
 if (stat) {
   if (!stat.isFile() || stat.size > ${GEMINI_SETTINGS_READ_LIMIT}) process.exit(1);
-  const settings = readGeminiSettings(file);
+  const settings = readUserSettings(file);
   settings.mcpServers = {};
   fs.writeFileSync(file, JSON.stringify(settings));
 }
 `;
   // A parse error can quote settings. Keep the error out of the invocation log.
-  return `node -e ${shellQuote(script)} ${shellQuote(home + '/settings.json')} 2>/dev/null || { echo 'haive: could not clear Gemini summary MCP servers' >&2; exit 98; }; `;
+  return `node -e ${shellQuote(script)} ${shellQuote(home + '/settings.json')} 2>/dev/null || {
+    if [ "$?" -eq ${MALFORMED_SETTINGS_EXIT} ]; then
+      echo 'haive: malformed Gemini settings.json, cannot clear summary MCP servers' >&2
+    else
+      echo 'haive: could not clear Gemini summary MCP servers' >&2
+    fi
+    exit 98
+  }; `;
 }
 
 /** The gemini-cli release whose system policy behaviour was measured. */
@@ -52,16 +73,23 @@ export const MEASURED_GEMINI_CLI_VERSION = '0.73.0';
 /** Carries the image's gemini-cli version beside the policy; never part of the returned settings. */
 const VERSION_KEY = 'haiveGeminiCliVersion';
 
+class MalformedGeminiSettingsError extends Error {}
+
 /** Image/helper and owned-file failures need worker repair, not repository edits. */
 export class GeminiSettingsPreparationError extends Error {
   readonly code = 'GEMINI_PROJECT_SETTINGS_FAILED';
-  readonly kind = 'system policy preparation failure';
+  readonly kind: 'malformed user settings' | 'system policy preparation failure';
   constructor(cause: unknown) {
+    const malformed = cause instanceof MalformedGeminiSettingsError;
     super(
-      'Gemini project settings protection refused dispatch: system policy preparation failure. ' +
-        'Ask an administrator to check worker Docker access, execution image settings and root ownership permissions, then Retry.',
+      malformed
+        ? "Haive refused RTK preparation because this task's Gemini settings.json is malformed. " +
+            "Ask an administrator to repair the file in this task's Gemini auth volume."
+        : 'Gemini project settings protection refused dispatch: system policy preparation failure. ' +
+            'Ask an administrator to check worker Docker access, execution image settings and root ownership permissions, then Retry.',
       { cause: safeErrorDetails(cause) },
     );
+    this.kind = malformed ? 'malformed user settings' : 'system policy preparation failure';
     this.name = 'GeminiSettingsPreparationError';
   }
 }
@@ -73,7 +101,7 @@ export const GEMINI_SETTINGS_READ_LIMIT = 1_048_576;
 export function buildGeminiSettingsPrepareScript(maxBytes = GEMINI_SETTINGS_READ_LIMIT): string {
   return String.raw`
 const fs = require('node:fs');
-${GEMINI_SETTINGS_READER}
+${USER_SETTINGS_READER}
 const path = require('node:path');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 function read(file, required, trusted) {
@@ -81,7 +109,7 @@ function read(file, required, trusted) {
   try { stat = fs.lstatSync(file); }
   catch (error) { if (!required && error.code === 'ENOENT') return {}; throw error; }
   if (!stat.isFile() || stat.size > ${maxBytes} || (trusted && (stat.uid !== 0 || (stat.mode & 0o022)))) throw Error('Invalid settings file');
-  if (!trusted) return readGeminiSettings(file);
+  if (!trusted) return readUserSettings(file);
   const value = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (!object(value)) throw Error('Invalid settings object');
   return value;
@@ -113,9 +141,9 @@ if (process.env.HAIVE_GEMINI_RTK === 'true') {
   process.setgid(${SANDBOX_GID}); process.setuid(${SANDBOX_UID});
   const file = path.join(process.env.HOME, '.gemini/settings.json');
   const user = read(file, false, false);
-  if (user.hooks !== undefined && !object(user.hooks)) throw Error('Invalid user hooks');
+  if (user.hooks !== undefined && !object(user.hooks)) process.exit(${MALFORMED_SETTINGS_EXIT});
   user.hooks ??= {};
-  if (user.hooks.BeforeTool !== undefined && !Array.isArray(user.hooks.BeforeTool)) throw Error('Invalid BeforeTool hooks');
+  if (user.hooks.BeforeTool !== undefined && !Array.isArray(user.hooks.BeforeTool)) process.exit(${MALFORMED_SETTINGS_EXIT});
   user.hooks.BeforeTool ??= [];
   if (!user.hooks.BeforeTool.some(entry => Array.isArray(entry?.hooks) && entry.hooks.some(hook => hook?.command === hookCommand))) {
     user.hooks.BeforeTool.push(managedHook);
@@ -131,7 +159,7 @@ process.stdout.write(JSON.stringify({ ...system, ${VERSION_KEY}: cliVersion() })
 }
 export const GEMINI_SETTINGS_PREPARE_SCRIPT = buildGeminiSettingsPrepareScript();
 
-// Coordinate Haive's RTK and MCP settings merges in this worker.
+// Coordinate Haive's settings merges by task volume or private terminal file.
 const settingsLocks = new Map<string, Promise<void>>();
 export async function withGeminiSettingsLock<T>(
   volume: string,
@@ -228,7 +256,10 @@ export async function prepareGeminiSettings(
       // An aborted run is the abort, whatever the killed helper reported.
       signal?.throwIfAborted();
     }
-    if (result.exitCode !== 0) throw new Error('Gemini settings preparation failed');
+    if (rtk && !result.timedOut && result.exitCode === MALFORMED_SETTINGS_EXIT)
+      throw new MalformedGeminiSettingsError();
+    if (result.timedOut || result.exitCode !== 0)
+      throw new Error('Gemini settings preparation failed');
     // Validate the helper contract before trusting it as an effective system policy.
     const { [VERSION_KEY]: version, ...settings } = JSON.parse(result.stdout) ?? {};
     if (settings.advanced?.ignoreLocalEnv !== true) throw new Error('Gemini system policy missing');

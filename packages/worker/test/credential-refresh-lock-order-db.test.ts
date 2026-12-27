@@ -71,10 +71,11 @@ vi.mock('@haive/database', async (original) => {
 });
 vi.mock('../src/sandbox/sandbox-core-image.js', () => ({ ensureSandboxCoreImage: async () => {} }));
 
-vi.mock('../src/usage-window/token-source.js', () => ({
+// Keep the real errors and exit codes: admission tests for them by identity.
+vi.mock('../src/usage-window/token-source.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/usage-window/token-source.js')>()),
   readVolumeFile: vi.fn(),
   writeVolumeFile: vi.fn(),
-  NonRegularVolumeFileError: class extends Error {},
 }));
 
 const url = process.env.CREDENTIAL_REFRESH_LOCK_ORDER_TEST_URL;

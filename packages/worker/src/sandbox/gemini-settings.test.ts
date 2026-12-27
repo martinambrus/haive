@@ -78,6 +78,9 @@ function prepare({
       setgid,
       setuid,
       stdout: { write: output },
+      exit: (code: number) => {
+        throw Error('helper exit ' + code);
+      },
     },
   });
   const { haiveGeminiCliVersion: version, ...written } = JSON.parse(output.mock.calls[0]![0]);
@@ -148,11 +151,11 @@ it('T994.43 prepares the RTK hook in commented user settings without losing auth
   expect(result.user.hooks.BeforeTool[0].hooks[0].command).toBe('rtk hook gemini');
 });
 
-it('T994.43 refuses malformed RTK input without changing the user settings', () => {
+it('T994.47 refuses malformed RTK input without changing the user settings', () => {
   const file = '/home/node/.gemini/settings.json';
   const raw = '{"selectedAuthType":"oauth-personal"} /* unclosed';
   const files = new Map([[file, raw]]);
-  expect(() => prepare({ rtk: true, files })).toThrow('Invalid settings');
+  expect(() => prepare({ rtk: true, files })).toThrow('helper exit 65');
   expect(files.get(file)).toBe(raw);
 });
 
@@ -206,7 +209,9 @@ it('T994.37 clears a commented Gemini summary copy and still refuses malformed s
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ url: value, mcpServers: {} });
     for (const invalid of ['{"mcpServers":', '{} /* unclosed']) {
       writeFileSync(file, invalid);
-      expect(run().status).toBe(98);
+      const refused = run();
+      expect(refused.status).toBe(98);
+      expect(refused.stderr).toMatch(/malformed.*settings\.json/i);
       expect(readFileSync(file, 'utf8')).toBe(invalid);
     }
   } finally {

@@ -18,7 +18,12 @@ import {
   mirrorCodexCredentials,
 } from './codex-credentials.js';
 import { watchSupersededRun } from '../queues/cli-exec/run-superseded.js';
-import { GEMINI_SETTINGS_READER, withGeminiSettingsLock } from './gemini-settings.js';
+import {
+  USER_SETTINGS_READER,
+  USER_SETTINGS_WRITER,
+  MALFORMED_SETTINGS_EXIT,
+  withGeminiSettingsLock,
+} from './gemini-settings.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { locks } from 'node:worker_threads';
 import { createHash, randomUUID } from 'node:crypto';
@@ -46,6 +51,7 @@ import { CLI_CREDENTIAL_FILES } from '../usage-window/credential-files.js';
 import {
   readVolumeFile,
   VOLUME_FILE_ABSENT_EXIT,
+  VOLUME_FILE_NON_REGULAR_EXIT,
   NonRegularVolumeFileError,
   VolumeFileLimitError,
 } from '../usage-window/token-source.js';
@@ -246,9 +252,7 @@ async function admitUnreadableGrokCredential(
   taskVol: string,
   runner: DockerRunner,
 ): Promise<void> {
-  const fence = await readVolumeFile(userVol, GROK_REFRESH_FENCE_FILE, runner, {
-    throwOnFailure: true,
-  });
+  const fence = await readAuthFile(userVol, GROK_REFRESH_FENCE_FILE, runner);
   if (fence && fence !== 'none') throw new CliAuthRetryableError('cli_auth_probe_unknown');
   warnAuthCopyOnce(
     taskVol,
@@ -294,6 +298,39 @@ const VOLUME_RECOVERY_REQUIRED_EXIT = 3;
 function credentialRelPath(providerName: CliProviderName, idx: number): string | null {
   const file = CLI_CREDENTIAL_FILES[providerName];
   return file && file.authPathIdx === idx ? file.relPath : null;
+}
+
+// Read one byte past the limit before trimming or parsing, including on admission.
+function readAuthFile(
+  volume: string,
+  path: string,
+  runner: DockerRunner,
+  maxBytes = CODEX_AUTH_MAX_BYTES,
+) {
+  return readVolumeFile(volume, path, runner, { throwOnFailure: true, maxBytes });
+}
+
+const AUTH_TOO_LARGE = 91;
+const AUTH_STAT_FAILED = 92;
+const TASK_AUTH_TOO_LARGE = 93;
+
+// The caller may have checked an earlier version of this file in another container.
+function checkAuthSize(path: string, maxBytes = CODEX_AUTH_MAX_BYTES, exit = AUTH_TOO_LARGE) {
+  const file = shellQuote(path);
+  return `if [ -f ${file} ]; then size=$(stat -Lc %s -- ${file}) || exit ${AUTH_STAT_FAILED}; [ "$size" -le ${maxBytes} ] || exit ${exit}; fi`;
+}
+
+// Reject links before stat follows them, and other non-files before hashing or copying.
+function checkGrokFileType(path: string): string {
+  const file = shellQuote(path);
+  return `if [ -L ${file} ] || { [ -e ${file} ] && [ ! -f ${file} ]; }; then exit ${VOLUME_FILE_NON_REGULAR_EXIT}; fi`;
+}
+
+function checkGrokTaskFile(path: string): string {
+  return [
+    checkGrokFileType(path),
+    checkAuthSize(path, CODEX_AUTH_MAX_BYTES, TASK_AUTH_TOO_LARGE),
+  ].join('\n');
 }
 
 /** Sentinel for a credential file that is not there. Stable, and distinct from any hash, so a
@@ -558,9 +595,7 @@ export function ensureTaskAuthVolumes(
               throw new GrokCopyRecoveryError(ctx);
             const userVol = userVolumeForCtx(ctx, 0);
             if (ctx.authMode === 'subscription') {
-              const raw = await readVolumeFile(userVol, 'auth.json', runner, {
-                throwOnFailure: true,
-              });
+              const raw = await readAuthFile(userVol, 'auth.json', runner);
               const credential = raw ? parseGrokAuthFile(raw) : null;
               if (!raw) throw new GrokCopyRecoveryError(ctx);
               if (!credential) {
@@ -572,9 +607,7 @@ export function ensureTaskAuthVolumes(
                   runner,
                 );
               } else {
-                const fence = await readVolumeFile(userVol, GROK_REFRESH_FENCE_FILE, runner, {
-                  throwOnFailure: true,
-                });
+                const fence = await readAuthFile(userVol, GROK_REFRESH_FENCE_FILE, runner);
                 if (
                   fence &&
                   fence !== 'none' &&
@@ -613,7 +646,11 @@ export function ensureTaskAuthVolumes(
                 throw new CliAuthRetryableError('cli_auth_probe_unknown');
               }
             }
-            if (error instanceof CliLoginRequiredError || error instanceof CliAuthRetryableError)
+            if (
+              error instanceof VolumeFileLimitError ||
+              error instanceof CliLoginRequiredError ||
+              error instanceof CliAuthRetryableError
+            )
               throw error;
             log.warn(
               { err: serializeError(error), taskId },
@@ -625,6 +662,19 @@ export function ensureTaskAuthVolumes(
               throw new CliAuthRetryableError('cli_auth_probe_unknown');
             });
           }
+        } catch (error) {
+          if (!(error instanceof VolumeFileLimitError)) throw error;
+          warnAuthCopyOnce(
+            cliAuthTaskVolumeName(
+              taskId,
+              ctx.providerName,
+              CLI_CREDENTIAL_FILES[ctx.providerName]!.authPathIdx,
+            ),
+            'credential_size_limit',
+            { taskId, provider: ctx.providerName, volume: error.volume },
+            'Task preparation refused an oversized credential',
+          );
+          throw new CliAuthRetryableError('cli_auth_probe_unknown');
         } finally {
           cohort.active = false;
         }
@@ -789,6 +839,28 @@ async function assertGrokCopyQuiescent(
   if (await runner.volumeHasContainers(taskVol)) throw new CliAuthRetryableError('cli_auth_busy');
 }
 
+/** Only a confirmed structural refusal after writers drain permits skipping the archive. */
+async function grokCopyRefused(
+  taskVol: string,
+  relPath: string,
+  runner: DockerRunner,
+): Promise<boolean> {
+  const result = await runner.run({
+    image: HELPER_IMAGE,
+    entrypoint: '',
+    user: 'root',
+    cmd: ['sh', '-c', checkGrokTaskFile('/x/' + relPath)],
+    mounts: [{ source: taskVol, target: '/x', readOnly: true }],
+    timeoutMs: HELPER_TIMEOUT_MS,
+  });
+  if (!result.timedOut) {
+    if (result.exitCode === 0) return false;
+    if (result.exitCode === TASK_AUTH_TOO_LARGE || result.exitCode === VOLUME_FILE_NON_REGULAR_EXIT)
+      return true;
+  }
+  throw new CliAuthRetryableError('cli_auth_probe_unknown');
+}
+
 /** One recovery copy per login scope. Writers drained before this call; delete
  * the previous archive before copying, retaining the original on every failure. */
 async function retireGrokCopy(
@@ -908,24 +980,12 @@ async function ensureTaskAuthVolumesUnlocked(
           ),
           ctx.destinations,
         );
-      let retired = false;
-      if (preserveGrokCopy && (scopeChanged || newerLogin || elsewhere)) {
-        // A subscription must have a credential to replace the old one. API-key
-        // mode deliberately starts with an empty auth volume, using injected env.
-        if (ctx.authMode === 'subscription') {
-          const raw = await readVolumeFile(userVol, credRelPath!, runner, { throwOnFailure: true });
-          if (!raw) throw new GrokCopyRecoveryError(ctx);
-          if (!parseGrokAuthFile(raw))
-            await admitUnreadableGrokCredential(ctx, taskId, userVol, taskVol, runner);
-        }
-        await assertGrokCopyQuiescent(db!, ctx, taskId, taskVol, runner);
-        await retireGrokCopy(ctx, taskVol, idx, label, runner);
-        retired = true;
-      } else if (refusal) {
-        if (
-          label !== NO_SOURCE_SENTINEL ||
-          (await readVolumeFile(taskVol, credRelPath!, runner, { throwOnFailure: true }))
-        )
+      const superseded = preserveGrokCopy && (scopeChanged || newerLogin || elsewhere);
+      let refusedCopy = false;
+      if (!superseded && refusal) {
+        if (label !== NO_SOURCE_SENTINEL) throw new GrokCopyRecoveryError(ctx);
+        refusedCopy = await grokCopyRefused(taskVol, credRelPath!, runner);
+        if (!refusedCopy && (await readAuthFile(taskVol, credRelPath!, runner)))
           throw new GrokCopyRecoveryError(ctx);
       }
       // A gemini copy made before agents got private copies may hold planted hooks, so it is
@@ -949,33 +1009,55 @@ async function ensureTaskAuthVolumesUnlocked(
             runner,
           ));
       }
-      const readiness =
-        retired || elsewhere
-          ? 'source_moved'
-          : writableByAgents
-            ? 'not_ready'
-            : await isTaskVolumeReady(
-                taskVol,
-                runner,
-                userHasData ? userVol : null,
-                credRelPath,
-                grokLineage,
-              );
+      let readiness: VolumeReadiness | 'refused_copy';
+      if (superseded || elsewhere) readiness = 'source_moved';
+      else if (refusedCopy) readiness = 'refused_copy';
+      else if (writableByAgents) readiness = 'not_ready';
+      else {
+        try {
+          readiness = await isTaskVolumeReady(
+            taskVol,
+            runner,
+            userHasData ? userVol : null,
+            credRelPath,
+            grokLineage,
+          );
+        } catch (error) {
+          if (!(
+            error instanceof VolumeFileLimitError || error instanceof NonRegularVolumeFileError
+          ))
+            throw error;
+          if (!grokLineage || error.volume !== taskVol) throw error;
+          readiness = 'refused_copy';
+        }
+      }
+      if (superseded || readiness === 'refused_copy') {
+        // A subscription must have a credential to replace the old one. API-key
+        // mode deliberately starts with an empty auth volume, using injected env.
+        if (ctx.authMode === 'subscription') {
+          const raw = await readAuthFile(userVol, credRelPath!, runner);
+          if (!raw) throw new GrokCopyRecoveryError(ctx);
+          if (!parseGrokAuthFile(raw))
+            await admitUnreadableGrokCredential(ctx, taskId, userVol, taskVol, runner);
+        }
+        await assertGrokCopyQuiescent(db!, ctx, taskId, taskVol, runner);
+        // Check before touching the previous archive. A writer could have repaired or
+        // rotated the credential since the readiness probe, in which case probe again.
+        if (await grokCopyRefused(taskVol, credRelPath!, runner)) readiness = 'refused_copy';
+        else if (superseded) await retireGrokCopy(ctx, taskVol, idx, label, runner);
+        else throw new CliAuthRetryableError('cli_auth_busy');
+      }
       if (readiness === 'recovery_required') throw new GrokCopyRecoveryError(ctx);
       if (
         readiness === 'source_moved' &&
         preserveGrokCopy &&
-        !retired &&
+        !superseded &&
         ctx.authMode === 'subscription'
       ) {
         // A readable credential is never replaced by an unreadable one without keeping it first.
-        const source = await readVolumeFile(userVol, credRelPath!, runner, {
-          throwOnFailure: true,
-        });
+        const source = await readAuthFile(userVol, credRelPath!, runner);
         if (source && !parseGrokAuthFile(source)) {
-          const copy = await readVolumeFile(taskVol, credRelPath!, runner, {
-            throwOnFailure: true,
-          });
+          const copy = await readAuthFile(taskVol, credRelPath!, runner);
           if (copy && parseGrokAuthFile(copy)) {
             await assertGrokCopyQuiescent(db!, ctx, taskId, taskVol, runner);
             await retireGrokCopy(ctx, taskVol, idx, label, runner, 'unreadable_source_replaced');
@@ -991,7 +1073,12 @@ async function ensureTaskAuthVolumesUnlocked(
           );
         continue;
       }
-      if (readiness === 'source_moved') {
+      if (readiness === 'refused_copy') {
+        log.warn(
+          { volume: taskVol, provider: ctx.providerName },
+          'Rebuilding refused Grok task copy without archiving it',
+        );
+      } else if (readiness === 'source_moved') {
         // Not a fault: the user re-authenticated after this task started. Recreated through
         // exactly the same path a half-built volume takes, so there is one repair, not two.
         log.info({ taskVol, userVol }, 'task auth credentials were refreshed, recopying');
@@ -1001,8 +1088,8 @@ async function ensureTaskAuthVolumesUnlocked(
       if (ctx.destinations !== undefined && db) {
         await assertNoRunElsewhereHoldsCopy(db, `${taskId}:${ctx.providerName}`, ctx.destinations);
       }
-      // It may hold the only copy of a token its CLI rotated, for another row. (Grok's was kept
-      // as a recovery copy above.)
+      // It may hold the only copy of a token its CLI rotated for another row.
+      // Grok already handled recovery above.
       if (elsewhere && !preserveGrokCopy && db) {
         await returnCopiesToSource(db, taskId, ctx.providerName, runner);
       }
@@ -1173,6 +1260,12 @@ async function makeTaskCopy(
       // between the two would make every later probe see marker == source and accept the
       // stale copy forever. Taken first, the same race records a fingerprint that no longer
       // matches, so the next probe retries: one wasted recopy instead of a permanent miss.
+      (credRelPath && ctx.providerName === 'grok'
+        ? checkGrokFileType('/src/' + credRelPath) + '; '
+        : '') +
+      (credRelPath && (ctx.providerName === 'gemini' || ctx.providerName === 'grok')
+        ? checkAuthSize('/src/' + credRelPath) + '; '
+        : '') +
       `fp=$(${sourceFingerprintSh('/src', credRelPath)}); ` +
       `cp -a /src/. /dst/ 2>/dev/null || true; ` +
       // Admission records belong only to the permanent login.
@@ -1196,6 +1289,15 @@ async function makeTaskCopy(
     timeoutMs: HELPER_TIMEOUT_MS,
   });
 
+  if (!result.timedOut && result.exitCode === AUTH_TOO_LARGE && credRelPath)
+    throw new VolumeFileLimitError(userVol);
+  if (
+    !result.timedOut &&
+    result.exitCode === VOLUME_FILE_NON_REGULAR_EXIT &&
+    credRelPath &&
+    ctx.providerName === 'grok'
+  )
+    throw new NonRegularVolumeFileError(userVol, credRelPath);
   if (result.exitCode !== 0 || result.timedOut) {
     log.warn(
       { taskVol, userVol, exitCode: result.exitCode, stderr: result.stderr.slice(-500) },
@@ -1366,6 +1468,13 @@ async function isTaskVolumeReady(
       'fi',
     );
   }
+  // Bound the credential fingerprints before hashing, too.
+  const bounded =
+    credRelPath && (preserveGrokCopy || credRelPath === CLI_CREDENTIAL_FILES.gemini?.relPath);
+  if (bounded) {
+    if (preserveGrokCopy) checks.unshift(checkGrokTaskFile('/x/' + credRelPath));
+    if (userVol) checks.unshift(checkAuthSize('/src/' + credRelPath));
+  }
   const mounts: DockerVolumeMount[] = [{ source: taskVol, target: '/x', readOnly: true }];
   if (userVol) mounts.push({ source: userVol, target: '/src', readOnly: true });
   const result = await runner.run({
@@ -1376,6 +1485,14 @@ async function isTaskVolumeReady(
     user: 'root',
     timeoutMs: 15_000,
   });
+  if (bounded && !result.timedOut) {
+    if (result.exitCode === AUTH_TOO_LARGE && userVol) throw new VolumeFileLimitError(userVol);
+    if (preserveGrokCopy && result.exitCode === VOLUME_FILE_NON_REGULAR_EXIT)
+      throw new NonRegularVolumeFileError(taskVol, credRelPath);
+    if (result.exitCode === TASK_AUTH_TOO_LARGE) throw new VolumeFileLimitError(taskVol);
+    if (result.exitCode === AUTH_STAT_FAILED)
+      throw new CliAuthRetryableError('cli_auth_probe_unknown');
+  }
   if (preserveGrokCopy && (result.timedOut || ![0, 1, 2, 3].includes(result.exitCode ?? -1)))
     throw new CliAuthRetryableError('cli_auth_probe_unknown');
   if (result.exitCode === 0) return 'ready';
@@ -1721,8 +1838,9 @@ async function mergeGeminiMcpIntoSettingsUnlocked(
   const program = `
 const fs = require("fs");
 const path = "/vol/settings.json";
-${GEMINI_SETTINGS_READER}
-const cur = readGeminiSettings(path, true);
+${USER_SETTINGS_READER}
+${USER_SETTINGS_WRITER}
+const cur = readUserSettings(path, true);
 const incoming = ${JSON.stringify(mcpJson)};
 const servers = JSON.parse(incoming);
 // Newline escapes below are written with a DOUBLED backslash: this program is built from a
@@ -1736,11 +1854,7 @@ if (fs.existsSync(marker)) managed.push(...fs.readFileSync(marker, "utf8").split
 for (const name of managed) delete merged[name];
 Object.assign(merged, servers);
 cur.mcpServers = merged;
-const temp = path + ".haive-" + require("node:crypto").randomUUID();
-try {
-  fs.writeFileSync(temp, JSON.stringify(cur, null, 2), { flag: "wx", mode: 0o600 });
-  fs.renameSync(temp, path);
-} finally { fs.rmSync(temp, { force: true }); }
+writeUserSettings(path, cur);
 fs.writeFileSync(marker, Object.keys(servers).join("\\n"));
 `;
   const script = `
@@ -1761,8 +1875,13 @@ chown 1000:1000 /vol/settings.json /vol/${MCP_MANAGED_MARKER}
     user: 'root',
     timeoutMs: HELPER_TIMEOUT_MS,
   });
-  if (result.exitCode !== 0) {
-    log.warn({ taskId, exitCode: result.exitCode }, 'gemini mcp merge helper exited non-zero');
+  if (result.timedOut || result.exitCode !== 0) {
+    log.warn(
+      { taskId, exitCode: result.exitCode },
+      !result.timedOut && result.exitCode === MALFORMED_SETTINGS_EXIT
+        ? 'Gemini MCP merge refused malformed settings.json'
+        : 'gemini mcp merge helper exited non-zero',
+    );
     return false;
   }
   log.info(
@@ -2134,11 +2253,7 @@ async function retainUnresolvedAuthCopy(
   const relPath = credentialRelPath(provider, idx);
   if (relPath) {
     try {
-      const raw = await readVolumeFile(taskVol, relPath, runner, {
-        throwOnFailure: true,
-        // This probe only proves emptiness. Larger files stay on the volume for recovery.
-        maxBytes: CODEX_AUTH_MAX_BYTES,
-      });
+      const raw = await readAuthFile(taskVol, relPath, runner);
       if (raw === null) return false;
     } catch (err) {
       // With no source, neither a non-regular path nor an oversized file proves the copy empty.
@@ -2704,10 +2819,7 @@ export async function syncProviderAuthBack(
     }
     const codex = provider.name === 'codex' ? limits : undefined;
     const readCredential = async (volume: string) => {
-      const raw = await readVolumeFile(volume, source.relPath, runner, {
-        throwOnFailure: true,
-        maxBytes: codex ? (codex.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES) : undefined,
-      });
+      const raw = await readAuthFile(volume, source.relPath, runner, limits.maxAuthBytes);
       if (codex && raw && !withinCodexAuthDepth(raw, codex.maxAuthDepth ?? CODEX_AUTH_MAX_DEPTH))
         throw new VolumeFileLimitError(volume);
       return raw;
@@ -2715,9 +2827,7 @@ export async function syncProviderAuthBack(
     const taskRaw = await readCredential(taskVol);
     if (!taskRaw) return false;
     if (provider.name === 'grok') {
-      const fence = await readVolumeFile(userVol, GROK_REFRESH_FENCE_FILE, runner, {
-        throwOnFailure: true,
-      });
+      const fence = await readAuthFile(userVol, GROK_REFRESH_FENCE_FILE, runner);
       const credential = parseGrokAuthFile(taskRaw);
       if (credential && fence === grokRefreshFingerprint(credential.refreshToken)) return false;
     }
@@ -2731,7 +2841,14 @@ export async function syncProviderAuthBack(
     if (!shouldSyncAuthBack(taskToken, userToken, taskMtime, userMtime)) return false;
 
     await release.assertHeld();
-    const copied = await copyAuthFileBack(taskVol, userVol, source.relPath, runner, codex);
+    const copied = await copyAuthFileBack(
+      taskVol,
+      userVol,
+      source.relPath,
+      runner,
+      limits.maxAuthBytes,
+      codex,
+    );
     if (copied === 'refused') return false;
     if (copied) {
       log.info(
@@ -2746,6 +2863,15 @@ export async function syncProviderAuthBack(
       // Only a refusal of the task copy itself permits its disposal.
       const retained = err.volume === userVol;
       if (retained && outcome) outcome.retry = true;
+      if (provider.name !== 'codex') {
+        warnAuthCopyOnce(
+          taskVol,
+          'credential_size_limit',
+          { taskId, provider: provider.name, volume: err.volume, retained },
+          'Auth sync-back refused an oversized credential',
+        );
+        return false;
+      }
       warnAuthCopyOnce(
         taskVol,
         'codex_auth_limit',
@@ -2847,6 +2973,7 @@ async function copyAuthFileBack(
   userVol: string,
   relPath: string,
   runner: DockerRunner,
+  maxBytes = CODEX_AUTH_MAX_BYTES,
   codex?: CodexAuthLimits,
 ): Promise<boolean | 'refused'> {
   const safeRel = relPath.replace(/["'`$]/g, '');
@@ -2863,14 +2990,15 @@ async function copyAuthFileBack(
     // Every helper owns its temp, including its exit cleanup; a concurrent sync cannot
     // overwrite, rename or remove another helper's in-progress credential.
     `trap 'rm -f -- "${temp}"' EXIT`,
+    `size=$(stat -c %s -- "/src/${safeRel}") || exit ${AUTH_STAT_FAILED}`,
+    `[ "$size" -le ${maxBytes} ] || exit ${AUTH_TOO_LARGE}`,
+    `cp -pP "/src/${safeRel}" "${temp}"`,
     ...(codex
-      ? [
-          `size=$(stat -c %s -- "/src/${safeRel}") || exit 92`,
-          `[ "$size" -le ${codex.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES} ] || exit 91`,
-        ]
-      : []),
-    `cp -p${codex ? 'P' : ''} "/src/${safeRel}" "${temp}"`,
-    ...(codex ? [`${codexPublicationCheck(true, codex)} "${temp}"`] : []),
+      ? [`${codexPublicationCheck(true, codex)} "${temp}"`]
+      : [
+          `[ ! -L "${temp}" ] && [ -f "${temp}" ] || exit ${AUTH_STAT_FAILED}`,
+          checkAuthSize(temp, maxBytes),
+        ]),
     `chown 1000:1000 "${temp}"`,
     `chmod 600 "${temp}"`,
     `if [ -e "/dst/${safeRel}" ] && [ ! "${temp}" -nt "/dst/${safeRel}" ]; then exit ${SYNC_SKIPPED_NOT_NEWER_EXIT}; fi`,
@@ -2888,13 +3016,15 @@ async function copyAuthFileBack(
     user: 'root',
     timeoutMs: HELPER_TIMEOUT_MS,
   });
+  if (!codex && !result.timedOut && result.exitCode === AUTH_TOO_LARGE)
+    throw new VolumeFileLimitError(taskVol);
   if (result.stderr.includes('AUTH_TEMP_SWEEP_FAILED')) {
     log.warn({ userVol, relPath }, 'auth sync-back temp sweep failed; credential carry continued');
   }
   if (
     codex &&
     !result.timedOut &&
-    (result.exitCode === CODEX_ACCOUNT_CHANGED || result.exitCode === 91)
+    (result.exitCode === CODEX_ACCOUNT_CHANGED || result.exitCode === AUTH_TOO_LARGE)
   ) {
     warnAuthCopyOnce(
       taskVol,
