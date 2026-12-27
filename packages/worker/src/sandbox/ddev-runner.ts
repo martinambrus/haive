@@ -2796,10 +2796,11 @@ export async function ddevSafeRename(
   const stop = await ddevExec(handle, `stop --unlist ${oldName}`, { timeoutMs: 120_000 });
   if (stop.exitCode !== 0) {
     // Keep the receipt across unlisting in case the worker dies after DDEV drops the name.
-    // If we refuse before starting the new project, clear only this attempt's receipt.
+    // A failed registry read cannot prove that the old project is still registered.
     const registered = await ddevRegisteredProjectName(handle).catch(() => undefined);
     if (registered === oldName || registered === undefined) {
-      if (hadSnapshot) await settleDatabaseRestore(getDb(), opts.taskId, cursor);
+      if (hadSnapshot && registered === oldName)
+        await settleDatabaseRestore(getDb(), opts.taskId, cursor);
       const reason =
         registered === oldName
           ? 'the old project is still registered'

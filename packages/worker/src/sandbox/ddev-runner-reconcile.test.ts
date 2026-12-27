@@ -1794,7 +1794,7 @@ it.each(['registered', 'unreadable'])(
     expect(runnerCommands().filter((cmd) => cmd.includes('ddev start'))).toHaveLength(1);
     expect(ran('ddev snapshot restore')).toBe(false);
     expect(ran('snapshot --cleanup')).toBe(false);
-    expect(h.owed).toBeUndefined();
+    expect(h.owed).toBe(state === 'registered' ? undefined : renameDump);
   },
 );
 
