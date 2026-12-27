@@ -205,18 +205,23 @@ describe('DDEV stream bounds', () => {
   });
 
   it('never shows a value that the limit would cut off from its flag', () => {
+    // A limit above the secret's length, so only the closed pipe keeps it hidden.
+    const max = 200;
     const secret = randomBytes(48).toString('hex');
-    const { lines, output } = run([
-      ['stdout', 'z '.repeat(limit / 2) + '--' + 'password '],
-      ['stdout', secret + '\nready\n'],
-    ]);
+    const { lines, output } = run(
+      [
+        ['stdout', 'z '.repeat(max / 2) + '--' + 'password '],
+        ['stdout', secret + '\nready\n'],
+      ],
+      max,
+    );
     expect(output.includes(secret.slice(-16))).toBe(false);
     expect(lines.some((line) => line.includes(secret.slice(-16)))).toBe(false);
   });
 
   it.each(['key', 'map'])('keeps the body of a %s opened around the limit hidden', (kind) => {
-    // Room for the header that opens the block.
-    const max = 40;
+    // Room for the header that opens the block, and above the body's length.
+    const max = 200;
     const label = 'OPENSSH ' + 'PRIVATE KEY-----';
     const begin = kind === 'key' ? '-----BEGIN ' + label : 'COMPOSER_AUTH={';
     const body = randomBytes(48).toString('hex');
