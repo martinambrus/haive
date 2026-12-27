@@ -322,6 +322,9 @@ const logger = { info: () => {}, warn: () => {}, error: () => {} };
 function makeDb(
   opts: {
     restore?: string | null;
+    // A warning update returns the whole step. A second resolver pass still needs
+    // the same submitted choices and detection to recheck the feature.
+    stepInputs?: { detectOutput: Det; formValues: Record<string, unknown> };
     invocation?: {
       id: string;
       endedAt: Date | null;
@@ -418,7 +421,7 @@ function makeDb(
                 const guarded = values.includes('pending') && values.includes('skipped');
                 if (guarded && (status === 'pending' || status === 'skipped')) return [];
                 applyPatch(patch);
-                return [{ id: 'step1', status, errorMessage, warningMessage }];
+                return [{ id: 'step1', status, errorMessage, warningMessage, ...opts.stepInputs }];
               },
               then: (resolve: (v: unknown) => void) => {
                 applyPatch(patch);
@@ -681,14 +684,16 @@ describe('12 merge choices on Retry', () => {
     const opts: NonNullable<Parameters<typeof makeDb>[0]> = {};
     const h = makeDb(opts);
     const ctx = mkCtx(parent, h.db);
-    const run = (detected: Det, values: Record<string, unknown>) =>
-      resolveMergePhase(
+    const run = (detected: Det, values: Record<string, unknown>) => {
+      opts.stepInputs = { detectOutput: detected, formValues: values };
+      return resolveMergePhase(
         h.db as never,
         step,
         mkCurrent(detected, values, h.getState()),
         ctx,
         mkParams(h.db),
       );
+    };
     return { h, ctx, opts, run };
   }
 
@@ -728,6 +733,25 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('names the reused temporary base kept after a successful merge', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      await git(parent, ['switch', '-c', 'develop']);
+      const base = path.join(parent, '.haive/worktrees/main--base');
+      await git(parent, ['worktree', 'add', base, 'main']);
+      const result = await run(det(wt, { parentBranch: 'develop' }), {
+        action: 'merge_remove',
+        squashMerge: false,
+      });
+      expect(result.resolved).toBe(true);
+      expect(await revOf(base, 'HEAD^2')).toBe(await revOf(wt));
+      expect(h.getWarning()).toMatch(/\.haive\/worktrees\/main--base.*kept.*created/i);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it.each(['created', 'reused', 'replaced', 'dirty'])(
     'only removes its own clean base checkout when retargeting (%s)',
     async (kind) => {
@@ -752,6 +776,8 @@ describe('12 merge choices on Retry', () => {
         ).toBe(true);
         const list = await git(parent, ['worktree', 'list', '--porcelain']);
         expect(list.includes(base)).toBe(kind !== 'created');
+        if (kind === 'reused' || kind === 'replaced')
+          expect(h.getWarning()).toMatch(/main--base.*kept.*created/i);
         if (kind === 'dirty') {
           expect(await readFile(path.join(base, 'personal.txt'), 'utf8')).toBe('keep\n');
           expect(h.getWarning()).toContain('main--base');
@@ -1605,6 +1631,7 @@ describe('12 merge choices on Retry', () => {
       expect((await run(detected, values)).resolved).toBe(true);
       expect(h.getState()).toMatchObject({ phase: 'done', mergeStage: 'feature' });
       expect(h.getState()).not.toHaveProperty('recheckFeature');
+      expect(h.getWarning()).toMatch(/main--base.*kept.*created/i);
       expect(await revOf(parent, 'main^1^2')).toBe(await revOf(parent, 'origin/main'));
       expect(await revOf(parent, 'main^2')).toBe(await revOf(wt));
       expect(await git(parent, ['show', 'main:base.txt'])).toBe('resolved\n');

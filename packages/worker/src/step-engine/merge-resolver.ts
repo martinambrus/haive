@@ -437,6 +437,24 @@ async function ensureBaseWorktree(ctx: StepContext, state: MergeResolveState): P
   if (created) state.baseWorktreeId = await baseWorktreeId(ctx.repoPath, worktreePath);
 }
 
+async function warnKeptBase(
+  db: DbHandle,
+  ctx: StepContext,
+  current: TaskStepRow,
+  state: MergeResolveState,
+  reason: string,
+): Promise<TaskStepRow> {
+  const relative = relUnder(ctx.repoPath, state.mergeDir);
+  if (!(await lstatNoFollow(ctx.repoPath, relative, { strict: true }))) return current;
+  return appendStepWarning(
+    db,
+    current.id,
+    `The base worktree ${code(relative)} was kept because ${reason}. Check it for local changes or an open Git operation before removing it.`,
+  );
+}
+
+const UNVERIFIED_BASE_WORKTREE = 'Haive could not verify that it created this checkout';
+
 /** Never forced: a base worktree holding changes git will not discard stays, and why comes back. */
 async function removeBaseWorktree(
   tx: Tx,
@@ -446,32 +464,31 @@ async function removeBaseWorktree(
 ): Promise<TaskStepRow> {
   const { repoPath } = ctx;
   const { mergeDir, baseWorktreeId: created } = state;
+  if (state.mode !== 'cross-branch') return current;
   if (
-    state.mode !== 'cross-branch' ||
     !created ||
     mergeDir !== baseWorktreePaths(ctx, state.baseBranch).worktreePath ||
     (await baseWorktreeId(repoPath, mergeDir)) !== created
   )
-    return current;
+    return warnKeptBase(tx, ctx, current, state, UNVERIFIED_BASE_WORKTREE);
 
+  let reason = 'Haive could not confirm a clean checkout of the base branch';
   if (
     (await onBaseBranch(ctx, state, 'skip')) &&
     !(await gitOperationInProgress(mergeDir, repoPath)) &&
-    (await readUncommittedChanges(mergeDir))?.count === 0 &&
-    (await baseWorktreeId(repoPath, mergeDir)) === created
+    (await readUncommittedChanges(mergeDir))?.count === 0
   ) {
+    if ((await baseWorktreeId(repoPath, mergeDir)) !== created)
+      return warnKeptBase(tx, ctx, current, state, UNVERIFIED_BASE_WORKTREE);
     const res = await gitRun(repoPath, ['worktree', 'remove', mergeDir]);
     if (res.code === 0) return current;
+    reason = `Git refused to remove it (exit ${res.code})`;
     ctx.logger.warn(
       { stepId: current.id, code: res.code },
       'git refused to remove the base worktree',
     );
   }
-  return appendStepWarning(
-    tx,
-    current.id,
-    `The base worktree ${code(relUnder(repoPath, mergeDir))} was kept. Check it for local changes or an open Git operation before removing it.`,
-  );
+  return warnKeptBase(tx, ctx, current, state, reason);
 }
 
 /** The tip the feature merge starts from, with the base at `head`: the tip recorded ahead of an earlier
@@ -579,6 +596,8 @@ async function skipOffBasePush(
     pushed: false,
     pushSkippedOffBase: true,
   };
+  if (state.mode === 'cross-branch')
+    current = await warnKeptBase(tx, ctx, current, state, 'it is no longer on the base branch');
   const warned = await appendStepWarning(
     tx,
     current.id,
@@ -1803,10 +1822,10 @@ async function resolveMergePhaseInMove(
           );
       };
       // A clean abort released the claim. Reacquire it before touching the old checkout.
-      const retiring =
+      const changingBase =
         previous.mode === 'cross-branch' &&
-        !!previous.baseWorktreeId &&
         (mergeDir !== state.mergeDir || previous.baseBranch !== state.baseBranch);
+      const retiring = changingBase && !!previous.baseWorktreeId;
       const reclaimed =
         !claim && retiring && (await claimMergeDir(db, mergeDirOwner(mergeDir))).kind === 'claimed';
       if (claim?.taskStepId === current.id || reclaimed) {
@@ -1816,6 +1835,8 @@ async function resolveMergePhaseInMove(
           await releaseMergeDir(tx, { mergeDir, stepId: current.id });
         });
       } else if (!claim && !retiring) await requireClosed();
+      if (changingBase && !previous.baseWorktreeId)
+        current = await warnKeptBase(db, ctx, current, previous, UNVERIFIED_BASE_WORKTREE);
     }
     await saveMergeState(db, current.id, state);
   } else if (
