@@ -2801,9 +2801,9 @@ export async function ddevSafeRename(
     const backup = `Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/`;
     const retryRename = hadSnapshot ? `${backup}. Retry the rename.` : 'Retry the rename.';
     const retryStep = hadSnapshot
-      ? `${backup} and is still owed to the new name. Retry the step: if DDEV has dropped the old project by then, ` +
-        'the new name starts and the snapshot is restored. If the Retry reports that a database restore is still owed, ' +
-        'the old project is still registered and keeps its database: confirm Discard rename restore there, then Retry to rename again.'
+      ? `${backup} and is still owed to the new name. Retry the step and follow the choices it names. ` +
+        'Confirm Discard rename restore only if the Retry says the old project is still registered in DDEV; ' +
+        'otherwise choose Rebuild DDEV, which restores the snapshot.'
       : retryRename;
     const refuseUnlist = (reason: string, guidance = retryStep) =>
       refuse(`ddev stop --unlist ${oldName} failed: ${reason}. ${guidance}`, stop);

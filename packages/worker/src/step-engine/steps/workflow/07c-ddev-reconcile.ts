@@ -70,6 +70,7 @@ const RESTORE_PREFIX = 'Database restore incomplete. ';
 async function checkRestoreBeforeReconcile(
   ctx: StepContext,
   handle: DdevRunnerHandle,
+  registeredName?: string,
 ): Promise<void> {
   // Retry can find the new name already registered even when ensure could
   // not restore its database. A restart would hide that failure.
@@ -79,6 +80,9 @@ async function checkRestoreBeforeReconcile(
   if (pending && (isRenameBackup(ctx.taskId, owed ?? null) || !omitted))
     throw new Error(
       'A database restore is still owed. ' +
+        (registeredName
+          ? `${registeredName} is still registered in DDEV, so the rename did not happen and that project keeps its database. `
+          : '') +
         `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'}. ` +
         (omitted
           ? omittedRestoreOptions(ctx.taskId, owed, pending.detachedVolume)
@@ -564,7 +568,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           return false;
         }
         if (registeredName === effectiveName) return false;
-        await checkRestoreBeforeReconcile(ctx, existing);
+        await checkRestoreBeforeReconcile(ctx, existing, registeredName);
         // Starting the new project at a different version would bypass the
         // migration's live version check and its separate backup.
         if (drift.kind === 'db-migrate')

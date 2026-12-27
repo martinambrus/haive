@@ -1231,6 +1231,17 @@ it('keeps the rename dump if restore settlement fails', async () => {
   expect(ran('--cleanup')).toBe(false);
 });
 
+it('keeps the rename restore owed when a post-start hook creates a table on warm start', async () => {
+  h.direct = false;
+  h.project = 'stopped';
+  h.owed = renameDump;
+  counting('1');
+  await ensureDdevStarted(task, subpath);
+  expect(ran('ddev start')).toBe(true);
+  expect(ran('ddev snapshot restore')).toBe(false);
+  expect(h.owed).toBe(renameDump);
+});
+
 it('keeps an interrupted rename restore owed when a post-start hook created a table', async () => {
   h.owed = renameDump;
   h.started = true;
@@ -1808,9 +1819,9 @@ it.each([
       expect(result.output).toContain(`${backup}. Retry the rename.`);
     } else {
       expect(result.output).toContain(
-        `${backup} and is still owed to the new name. Retry the step: if DDEV has dropped the old project by then, ` +
-          'the new name starts and the snapshot is restored. If the Retry reports that a database restore is still owed, ' +
-          'the old project is still registered and keeps its database: confirm Discard rename restore there, then Retry to rename again.',
+        `${backup} and is still owed to the new name. Retry the step and follow the choices it names. ` +
+          'Confirm Discard rename restore only if the Retry says the old project is still registered in DDEV; ' +
+          'otherwise choose Rebuild DDEV, which restores the snapshot.',
       );
       expect(result.output).not.toContain('Retry the rename.');
     }

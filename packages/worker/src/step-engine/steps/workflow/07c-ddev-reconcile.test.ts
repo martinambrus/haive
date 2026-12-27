@@ -1068,7 +1068,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(result.output).not.toMatch(/snapshot|data preserved/);
   });
 
-  it('offers Discard rename restore on Retry when the old project is still registered', async () => {
+  async function timeOutRename() {
     await writeConfig('10.4');
     m.ddevRegisteredProjectName.mockResolvedValue('before');
     m.ddevSafeRename.mockImplementationOnce(async (_handle, _old, snapshot) => {
@@ -1080,9 +1080,29 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     );
 
     await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(/stop timed out/);
+    return m.ddevSafeRename.mock.calls[0]![2];
+  }
+
+  it('offers Discard rename restore on Retry when the old project is still registered', async () => {
+    const snapshot = await timeOutRename();
     const retry = ddevReconcileStep.apply(ctx, {} as never);
-    await expect(retry).rejects.toThrow(/A database restore is still owed.*Discard rename restore/);
-    await expect(retry).rejects.toThrow(m.ddevSafeRename.mock.calls[0]![2]);
+    await expect(retry).rejects.toThrow(
+      'A database restore is still owed. before is still registered in DDEV, so the rename did not happen and that project keeps its database.',
+    );
+    await expect(retry).rejects.toThrow('Discard rename restore');
+    await expect(retry).rejects.toThrow(snapshot);
+    expect(m.ddevSafeRename).toHaveBeenCalledOnce();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('offers Rebuild DDEV on Retry after unlisting when a post-start hook created a table', async () => {
+    const snapshot = await timeOutRename();
+    m.ddevRegisteredProjectName.mockResolvedValue(null);
+    // Warm start leaves the snapshot owed because the new database already has a table.
+    const retry = ddevReconcileStep.apply(ctx, {} as never);
+    await expect(retry).rejects.toThrow(/A database restore is still owed\. Check .*Rebuild DDEV/);
+    await expect(retry).rejects.toThrow(snapshot);
+    await expect(retry).rejects.not.toThrow('still registered');
     expect(m.ddevSafeRename).toHaveBeenCalledOnce();
     expect(m.ddevRestart).not.toHaveBeenCalled();
   });
