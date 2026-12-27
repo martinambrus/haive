@@ -24,6 +24,7 @@ import { safeErrorMessage } from '@haive/shared/logger';
 import {
   CREDENTIAL_WITHHELD,
   composerAuthLines,
+  type CredentialLineLimits,
   createCredentialStreamScanner,
   redactCredentialText,
 } from '@haive/shared/credential-scan';
@@ -1262,15 +1263,17 @@ export type DdevLineSink = (line: string, pipe?: DdevPipe) => void;
 /** Streamed output kept before it is redacted and cut to the tail. */
 export const DDEV_STREAM_BUFFER_LIMIT = 200_000;
 
-/** Keep the two pipes separate through both scans. Live redactors survive buffer
- *  cuts and withhold unfinished keys through EOF. The batch scan can also hide
- *  earlier lines of a continued Composer command once its value has arrived.
- *  Merge only the safe lines, in the order they completed. */
-export function createDdevStreamTail(limit = DDEV_STREAM_BUFFER_LIMIT) {
+/** Keep each pipe's block state through buffer cuts. Progress has a key
+ *  budget, while the tail withholds unfinished keys through EOF. Merge only
+ *  the safe lines, in the order they completed. */
+export function createDdevStreamTail(
+  limit = DDEV_STREAM_BUFFER_LIMIT,
+  limits: CredentialLineLimits = {},
+) {
   type Continuation = { intact: boolean; complete: boolean };
   const pipe = () => ({
-    joined: createCredentialStreamScanner({ keyProgressLines: Infinity }),
-    recordMap: composerAuthLines(),
+    joined: createCredentialStreamScanner(limits),
+    recordMap: composerAuthLines(limits.composerAuthLines),
     continuation: undefined as Continuation | undefined,
     lines: [] as string[],
   });

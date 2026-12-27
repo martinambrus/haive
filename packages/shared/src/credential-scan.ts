@@ -502,6 +502,7 @@ export function createCredentialLineRedactor(limits: CredentialLineLimits = {}) 
  * arrive. Report multiline blocks separately so they survive buffer cuts. */
 export function createCredentialStreamScanner(limits: CredentialLineLimits = {}) {
   const inKey = privateKeyLines('progress', limits.keyProgressLines);
+  const inTailKey = privateKeyLines('evidence', limits.keyProgressLines);
   const inAuth = composerAuthLines(limits.composerAuthLines);
   let continuing = false;
   const state: ComposerContinuation = { prefix: '' };
@@ -514,8 +515,9 @@ export function createCredentialStreamScanner(limits: CredentialLineLimits = {})
       ((more || !!prefix) && hasComposerAuth(prefix + line, more ? state : undefined));
     continuing = composer && more;
     const auth = inAuth(line);
-    const block = inKey(line) || auth;
-    const progress = block || composer ? CREDENTIAL_WITHHELD : redactCredentialText(line, limits);
+    const block = inTailKey(line) || auth;
+    const progress =
+      inKey(line) || auth || composer ? CREDENTIAL_WITHHELD : redactCredentialText(line, limits);
     return { progress, block, composer, more };
   };
 }

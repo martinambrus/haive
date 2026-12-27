@@ -289,8 +289,9 @@ progress callbacks or logs see them. The runner checks for a `COMPOSER_AUTH` map
 with NULs removed and with NULs separating records. The tail merges the lines in completion
 order. Progress withholds a continued Composer command as soon as it names an auth key.
 When the batch scan sees the full command, the tail can show it if it uses only placeholders.
-Only the pipe that opened a private key can close it, even across a buffer cut. An unfinished
-key stays hidden through the end of that pipe.
+After a private-key header, progress resumes after the matching end marker or after
+`KEY_PROGRESS_LINES` lines. The tail keeps the key hidden across buffer cuts through the
+matching end marker on the same pipe, or through EOF if the key is unfinished.
 If redaction hides the whole describe record, it keeps the project status and URLs separately.
 Desktop startup errors also remove paths before taking the last 1,000 characters.
 

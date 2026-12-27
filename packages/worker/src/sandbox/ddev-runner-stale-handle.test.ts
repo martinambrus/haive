@@ -175,6 +175,29 @@ it('withholds a continued Composer value after a buffer cut', () => {
   expect(tail.finish('ready')).toBe([CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, 'ready'].join('\n'));
 });
 
+it('resumes progress after a lone key marker while the tail stays closed through EOF', () => {
+  const tail = createDdevStreamTail(10, { keyProgressLines: 2 });
+  const begin = 'found -----BEGIN ' + 'OPENSSH ' + 'PRIVATE KEY-----';
+  expect(tail.push(begin)).toBe(CREDENTIAL_WITHHELD);
+  expect(tail.push('starting')).toBe(CREDENTIAL_WITHHELD);
+  expect(tail.push('ready')).toBe('ready');
+  expect(tail.finish('')).toBe(
+    [CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, ''].join('\n'),
+  );
+});
+
+it('keeps the tail closed past the progress budget across cuts until the key ends', () => {
+  const tail = createDdevStreamTail(10, { keyProgressLines: 2 });
+  const kind = 'OPENSSH ' + 'PRIVATE KEY-----';
+  tail.push('-----BEGIN ' + kind);
+  tail.push(randomBytes(48).toString('base64'));
+  tail.push(randomBytes(48).toString('base64'));
+  tail.push('-----END ' + kind);
+  expect(tail.finish('ready')).toBe(
+    [...Array<string>(4).fill(CREDENTIAL_WITHHELD), 'ready'].join('\n'),
+  );
+});
+
 it('keeps an open map on its own pipe across tail cuts', () => {
   const tail = createDdevStreamTail(10);
   tail.push('COMPOSER_AUTH={', 'stderr');
