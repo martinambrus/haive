@@ -478,3 +478,14 @@ it.each(['claude', 'gemini', 'grok'])('shows one review title for %s', async (fa
   await screen.findByRole('checkbox');
   expect(screen.getAllByRole('heading', { name: 'Review repository tooling' })).toHaveLength(1);
 });
+
+it('names the modal with its single review heading', async () => {
+  h.get.mockResolvedValue(reply);
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  await screen.findByRole('checkbox');
+  const dialog = screen.getByRole('dialog', { name: 'Review repository tooling' });
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  expect(dialog.getAttribute('aria-modal')).toBe('true');
+  expect(dialog.getAttribute('aria-labelledby')).toBe(within(dialog).getByRole('heading').id);
+});

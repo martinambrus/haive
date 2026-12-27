@@ -78,7 +78,7 @@ export function PlanDeleteDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog aria-label="Delete this plan" open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
           <h2 className="text-sm font-semibold text-neutral-100">Delete this plan</h2>

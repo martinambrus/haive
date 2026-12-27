@@ -4,6 +4,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useId,
   useInsertionEffect,
   useRef,
   type HTMLAttributes,
@@ -26,6 +27,10 @@ interface DialogProps {
   /** A replacement opener, e.g. the history bell exchanged by a sticky header. */
   fallbackFocus?: () => HTMLElement | null;
 }
+
+// A panel with its own label already owns the dialog role. Otherwise the
+// content takes that role and its title supplies the accessible name.
+const DialogTitleId = createContext<string | undefined>(undefined);
 
 const TABBABLE =
   'a[href], button, input, select, textarea, [tabindex], summary, iframe, [contenteditable], audio[controls], video[controls], area[href]';
@@ -94,10 +99,16 @@ function tabbables(panel: HTMLElement, from: Element | null) {
   );
 }
 
+// Focus must land inside the named modal even when the scrolling panel
+// delegates the dialog role to DialogContent.
+function focusTarget(panel: HTMLElement) {
+  return panel.querySelectorAll<HTMLElement>('[data-haive-dialog-content]')[0] ?? panel;
+}
+
 function leavesPanel(panel: HTMLElement, stops: HTMLElement[], backwards: boolean) {
   const active = document.activeElement;
   const edge = backwards ? stops[0] : stops.at(-1);
-  if (!edge || !active || active === edge || active === panel) return true;
+  if (!edge || !active || active === edge || active === focusTarget(panel)) return true;
   if (!panel.contains(active)) return true;
   // Tab order places a listed stop, not the document: positive tabindex reorders them.
   if (stops.some((stop) => stop === active)) return false;
@@ -115,6 +126,7 @@ export function Dialog({
   dismissOnBackdrop = true,
   fallbackFocus,
 }: DialogProps) {
+  const titleId = useId();
   const ancestors = useContext(DialogAncestors);
   const depth = ancestors.length;
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -169,7 +181,8 @@ export function Dialog({
     const descendant = openPanels.findIndex((other) => other.ancestors.includes(panel));
     openPanels.splice(descendant < 0 ? openPanels.length : descendant, 0, entry);
     paintLayers();
-    if (openPanels.at(-1) === entry && !panel.contains(document.activeElement)) panel.focus();
+    if (openPanels.at(-1) === entry && !panel.contains(document.activeElement))
+      focusTarget(panel).focus();
     const onTab = (e: KeyboardEvent) => {
       if (e.key !== 'Tab' || e.defaultPrevented || openPanels.at(-1) !== entry) return;
       if (document.activeElement?.closest('[data-haive-toast-region]')) return;
@@ -177,7 +190,7 @@ export function Dialog({
       if (!leavesPanel(panel, ahead, e.shiftKey)) return;
       const stops = tabbables(panel, null);
       e.preventDefault();
-      ((e.shiftKey ? stops.at(-1) : stops[0]) ?? panel).focus();
+      ((e.shiftKey ? stops.at(-1) : stops[0]) ?? focusTarget(panel)).focus();
     };
     // Native radio navigation and positive tabindex can choose a stop outside
     // the panel. Guard the resulting focus as well as the key's predicted order.
@@ -190,7 +203,7 @@ export function Dialog({
       // Portaled notification controls stay usable while the modal is open.
       if (document.activeElement?.closest('[data-haive-toast-region]')) return;
       const stops = tabbables(panel, null);
-      ((backwards ? stops.at(-1) : stops[0]) ?? panel).focus();
+      ((backwards ? stops.at(-1) : stops[0]) ?? focusTarget(panel)).focus();
     };
     document.addEventListener('keydown', rememberDirection);
     document.addEventListener('focusin', onFocus);
@@ -218,7 +231,7 @@ export function Dialog({
       const focused = document.activeElement;
       const onOpener = focused === returnTo && focused !== document.body;
       // Focus that is on neither the opener nor the dialog below goes to that dialog.
-      if (below && !onOpener && !below.panel.contains(focused)) below.panel.focus();
+      if (below && !onOpener && !below.panel.contains(focused)) focusTarget(below.panel).focus();
     };
   }, [open, depth]);
 
@@ -251,7 +264,7 @@ export function Dialog({
             className,
           )}
         >
-          {children}
+          <DialogTitleId value={label ? undefined : titleId}>{children}</DialogTitleId>
         </div>
       </div>
     </DialogAncestors>,
@@ -260,8 +273,14 @@ export function Dialog({
 }
 
 export function DialogContent({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+  const titleId = useContext(DialogTitleId);
   return (
     <div
+      data-haive-dialog-content={titleId ? '' : undefined}
+      tabIndex={titleId ? -1 : undefined}
+      role={titleId ? 'dialog' : undefined}
+      aria-modal={titleId ? true : undefined}
+      aria-labelledby={props['aria-label'] ? undefined : titleId}
       className={cn('rounded-lg border border-neutral-800 bg-neutral-900 p-6 shadow-xl', className)}
       {...props}
     />
@@ -273,5 +292,12 @@ export function DialogHeader({ className, ...props }: HTMLAttributes<HTMLDivElem
 }
 
 export function DialogTitle({ className, ...props }: HTMLAttributes<HTMLHeadingElement>) {
-  return <h3 className={cn('text-lg font-semibold text-neutral-50', className)} {...props} />;
+  const titleId = useContext(DialogTitleId);
+  return (
+    <h3
+      id={titleId}
+      className={cn('text-lg font-semibold text-neutral-50', className)}
+      {...props}
+    />
+  );
 }

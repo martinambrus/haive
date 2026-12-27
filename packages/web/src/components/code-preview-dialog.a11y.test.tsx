@@ -17,6 +17,7 @@ it('8 gives the code scroller a keyboard stop and accessible name', async () => 
     />,
   );
   const region = await screen.findByRole('region', { name: 'Source code: src/example.ts' });
+  expect(screen.getByRole('dialog', { name: /src\/example\.ts/ })).toBeTruthy();
   expect(region.tabIndex).toBe(0);
   expect(screen.getByRole('button', { name: 'Close code preview' })).toBeTruthy();
 });

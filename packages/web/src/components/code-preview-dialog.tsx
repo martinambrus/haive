@@ -126,7 +126,12 @@ export function CodePreviewDialog({
   const lang = languageForPath(repoPath);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} className="w-[95vw] max-w-5xl">
+    <Dialog
+      aria-label={`Code preview: ${repoPath}`}
+      open={open}
+      onOpenChange={onOpenChange}
+      className="w-[95vw] max-w-5xl"
+    >
       <DialogContent className="flex max-h-[85vh] flex-col gap-3 p-4">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">

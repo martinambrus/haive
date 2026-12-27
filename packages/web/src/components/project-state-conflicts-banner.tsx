@@ -385,6 +385,7 @@ export function ProjectStateConflictsBanner({
         onAnswer={(conflict, answer) => setConfirming({ conflict, answer })}
       />
       <Dialog
+        aria-label={confirmation?.title}
         open={confirming !== null}
         onOpenChange={(open) => !open && !busyId && setConfirming(null)}
       >
