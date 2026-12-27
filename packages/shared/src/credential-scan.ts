@@ -32,8 +32,12 @@ const FLAG_NAME_END =
 const ENV_PREFIX = /(?<![^\s;&|])([A-Z][A-Z0-9_]*)=([^\s"'`]+)(?=[ \t]+\S)/g;
 // The map contains host keys, so the scalar rules cannot recognize its values.
 // Each blank run follows a required, distinct literal or delimiter.
-const COMPOSER_AUTH_JSON =
-  /(?<![\w-])COMPOSER_AUTH["']?\]?[ \t]*(?:=>|[:=])[ \t]*(?:(["'])[ \t]*)?\{(?=[ \t]*(?:$|\\?"|\}|\\(?:[rntu]|$)))/i;
+const COMPOSER_AUTH_ASSIGNMENT =
+  /(?<![\w-])COMPOSER_AUTH["']?\]?[ \t]*(?:=>|[:=])[ \t]*(?:(["'])[ \t]*)?/;
+const AUTH_MAP_OPEN = /\{(?=[ \t]*(?:$|\\?"|\}|\\(?:[rntu]|$)))/;
+const COMPOSER_AUTH_JSON = new RegExp(COMPOSER_AUTH_ASSIGNMENT.source + AUTH_MAP_OPEN.source, 'i');
+const COMPOSER_AUTH_EMPTY = new RegExp(COMPOSER_AUTH_ASSIGNMENT.source + '$', 'i');
+const AUTH_MAP_NEXT = new RegExp('^[ \\t]*' + AUTH_MAP_OPEN.source, 'i');
 // Authorization and Proxy-Authorization header values.
 const AUTH_HEADER =
   /(?<![\w-])(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?(?:bearer|basic|token)[ \t]+["']?([^\s"']+)/gi;
@@ -332,7 +336,7 @@ export interface CredentialLineLimits {
   keyProgressLines?: number;
 }
 
-function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
+export function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
   let remaining = 0;
   let escaped = false;
   let depth = 0;
@@ -344,14 +348,39 @@ function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
     innerEscape = false;
     if (depth && COMPOSER_AUTH_JSON.test(line)) remaining = limit;
     if (!depth) {
-      const match = COMPOSER_AUTH_JSON.exec(line);
-      if (!match) return false;
-      start = match.index + match[0].length;
-      escaped = match[1] === '"';
+      // While waiting for the opening brace, blank lines spend the same
+      // budget as map lines. The first nonblank line consumes the pending
+      // assignment even if it is ordinary output or a new assignment.
+      if (remaining > 0 && !line.trim()) {
+        remaining--;
+        return false;
+      }
+      const next = remaining > 0 && AUTH_MAP_NEXT.exec(line);
+      if (next) {
+        start = next[0].length;
+      } else {
+        const match = COMPOSER_AUTH_JSON.exec(line);
+        if (!match) {
+          const pending = COMPOSER_AUTH_EMPTY.exec(line);
+          remaining = 0;
+          if (!pending) return false;
+          // A colon can also end a sentence about COMPOSER_AUTH. Require
+          // a key position for that separator when there is no value yet.
+          if (
+            pending[0].includes(':') &&
+            !/(?:^|[{,])[ \t]*["']?$/.test(line.slice(0, pending.index))
+          )
+            return false;
+          remaining = limit - 1;
+          escaped = pending[1] === '"';
+          return false;
+        }
+        start = match.index + match[0].length;
+        escaped = match[1] === '"';
+        remaining = limit;
+      }
       quoted = false;
-      innerEscape = false;
       depth = 1;
-      remaining = limit;
     }
     for (let i = start; i < line.length; i++) {
       let c = line[i]!;
@@ -368,13 +397,14 @@ function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
       else if (c === '"') quoted = !quoted;
       else if (!quoted && c === '{') depth++;
       else if (!quoted && c === '}' && --depth === 0) {
+        remaining = 0;
         if (start && placeholderAuthMap(line.slice(start - 1, i + 1), escaped)) {
           return COMPOSER_AUTH_JSON.test(line.slice(i + 1));
         }
         break;
       }
     }
-    if (--remaining === 0) depth = 0;
+    if (depth && --remaining === 0) depth = 0;
     return true;
   };
 }
@@ -386,7 +416,9 @@ export function visitCredentials(
   limits: CredentialLineLimits = {},
 ): void {
   if (content.includes('\0')) return;
-  const lines = content.split(/\r?\n/);
+  // A CR that ends the text without a newline still ends its line, or a short value on a
+  // final CRLF line would fail every end-of-command test.
+  const lines = content.split(/\r?\n|\r$/);
   const inAuth = composerAuthLines(limits.composerAuthLines);
   let continuedThrough = -1;
   let composerCredential = false;
@@ -464,11 +496,19 @@ function privateKeyLines(mode: 'progress' | 'evidence', limit = KEY_PROGRESS_LIN
 /** One instance per output stream. Until a credential key appears, resume
  * parsing on the next line without hiding unrelated Composer commands. */
 export function createCredentialLineRedactor(limits: CredentialLineLimits = {}) {
+  const scan = createCredentialStreamScanner(limits);
+  return (line: string) => scan(line).progress;
+}
+
+/** A buffered sink can check a complete Composer command once its values
+ * arrive. Report multiline blocks separately so they survive buffer cuts. */
+export function createCredentialStreamScanner(limits: CredentialLineLimits = {}) {
   const inKey = privateKeyLines('progress', limits.keyProgressLines);
+  const inTailKey = privateKeyLines('evidence', limits.keyProgressLines);
   const inAuth = composerAuthLines(limits.composerAuthLines);
   let continuing = false;
   const state: ComposerContinuation = { prefix: '' };
-  return (line: string): string => {
+  return (line: string) => {
     const more = continues(line);
     const prefix = state.prefix;
     state.prefix = '';
@@ -477,8 +517,10 @@ export function createCredentialLineRedactor(limits: CredentialLineLimits = {}) 
       ((more || !!prefix) && hasComposerAuth(prefix + line, more ? state : undefined));
     continuing = composer && more;
     const auth = inAuth(line);
-    if (inKey(line) || auth || composer) return CREDENTIAL_WITHHELD;
-    return redactCredentialText(line, limits);
+    const block = inTailKey(line) || auth;
+    const progress =
+      inKey(line) || auth || composer ? CREDENTIAL_WITHHELD : redactCredentialText(line, limits);
+    return { progress, block, composer, more };
   };
 }
 

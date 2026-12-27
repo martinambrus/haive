@@ -284,6 +284,14 @@ recovery brought it back]` for `cold-boot`. A probe with no answer, or a throw f
 `ensureDdevStarted`, answers `ok: false` with its own error.
 Repository and workspace lookup errors also return `ok: false`.
 The runner redacts credentials before selecting the last 8,000 characters of command output.
+For streamed commands, stdout and stderr each assemble and redact their own lines before
+progress callbacks or logs see them. The runner checks for a `COMPOSER_AUTH` map both
+with NULs removed and with NULs separating records. The tail merges the lines in completion
+order. Progress withholds a continued Composer command as soon as it names an auth key.
+When the batch scan sees the full command, the tail can show it if it uses only placeholders.
+After a private-key header, progress resumes after the matching end marker or after
+`KEY_PROGRESS_LINES` lines. The tail keeps the key hidden across buffer cuts through the
+matching end marker on the same pipe, or through EOF if the key is unfinished.
 If redaction hides the whole describe record, it keeps the project status and URLs separately.
 Desktop startup errors also remove paths before taking the last 1,000 characters.
 

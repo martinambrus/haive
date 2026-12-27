@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { CREDENTIAL_WITHHELD } from '@haive/shared/credential-scan';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mock = vi.hoisted(() => ({ run: vi.fn(), spawn: vi.fn() }));
@@ -25,6 +26,7 @@ import {
   runnerExec,
   startBrowserDesktop,
 } from './ddev-runner.js';
+import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
 
 const NOTE = 'this runner was created for another workspace, not mine';
 const handle = { taskId: 'task', container: 'runner', projectDir: '/repos/mine' };
@@ -36,7 +38,10 @@ function runnerLabel(label: string): void {
   });
 }
 
-function streamExit(code: number, output = 'streamed line\n'): void {
+function streamExit(
+  code: number,
+  output: string | ['stdout' | 'stderr', string][] = 'streamed line\n',
+): void {
   mock.spawn.mockImplementation(() => {
     const child = Object.assign(new EventEmitter(), {
       stdout: new EventEmitter(),
@@ -45,7 +50,8 @@ function streamExit(code: number, output = 'streamed line\n'): void {
       kill: vi.fn(),
     });
     queueMicrotask(() => {
-      child.stdout.emit('data', Buffer.from(output));
+      if (typeof output === 'string') child.stdout.emit('data', Buffer.from(output));
+      else for (const [stream, chunk] of output) child[stream].emit('data', Buffer.from(chunk));
       child.emit('close', code);
     });
     return child;
@@ -69,6 +75,149 @@ it.each(['stream', 'buffer'] as const)(
     expect(result.output).toContain('last line');
   },
 );
+
+it('isolates DDEV streams in progress, callbacks and the output tail through EOF', async () => {
+  const kind = 'OPENSSH ' + 'PRIVATE KEY-----';
+  const end = '-----END ' + kind;
+  const body = randomBytes(48).toString('base64');
+  streamExit(0, [
+    ['stdout', '-----BEGIN ' + kind + '\n'],
+    ['stderr', 'still working\n'],
+    ['stderr', end + '\n'],
+    ['stdout', body],
+  ]);
+  const lines: string[] = [];
+  const emitProgress = vi.fn(async (_message: string) => {});
+  vi.useFakeTimers();
+  try {
+    const { output } = await withDdevProgress({ emitProgress }, 'Starting', (onLine) =>
+      ddevExec(handle, 'start', {
+        onLine(line, pipe) {
+          lines.push(line);
+          onLine(line, pipe);
+          vi.advanceTimersByTime(2500);
+        },
+      }),
+    );
+    const expected = [CREDENTIAL_WITHHELD, 'still working', end, CREDENTIAL_WITHHELD];
+    expect.soft(output).toBe(expected.join('\n'));
+    expect.soft(lines).toEqual(expected);
+    expect(emitProgress.mock.calls.map(([message]) => message.split(' — ')[1])).toEqual(expected);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('isolates DDEV streams across partial lines and a closing brace on the other pipe', async () => {
+  const body = randomBytes(24).toString('hex');
+  streamExit(0, [
+    ['stderr', 'COMPOSER_'],
+    ['stdout', 'booting\n'],
+    ['stderr', 'AUTH={\n'],
+    ['stdout', '}\n'],
+    ['stderr', JSON.stringify({ host: body }) + '\n}\nready\n'],
+  ]);
+  const lines: string[] = [];
+  const { output } = await ddevExec(handle, 'start', { onLine: (line) => lines.push(line) });
+  const expected = [
+    'booting',
+    CREDENTIAL_WITHHELD,
+    '}',
+    CREDENTIAL_WITHHELD,
+    CREDENTIAL_WITHHELD,
+    'ready',
+  ];
+  expect(output).toBe(expected.join('\n') + '\n');
+  expect(lines).toEqual(expected);
+});
+
+it('withholds a host map after a NUL record in callbacks and the tail', async () => {
+  const value = randomBytes(24).toString('hex');
+  const body = '  "repo.test": "' + value + '"';
+  streamExit(0, ['A=1\0COMPOSER_AUTH={', body, '}', 'ready'].join('\n'));
+  const lines: string[] = [];
+  const { output } = await ddevExec(handle, 'start', { onLine: (line) => lines.push(line) });
+  const expected = [CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, 'ready'];
+  expect(output).toBe(expected.join('\n'));
+  expect(lines).toEqual(expected);
+});
+
+it.each(['map', 'key'])('carries a NUL-split %s header across a buffer cut', (kind) => {
+  const tail = createDdevStreamTail(10);
+  const header =
+    kind === 'key' ? '-----BEGIN ' + 'OPENSSH PRI\0VATE KEY-----' : 'COMPOSER_\0AUTH={';
+  const body = randomBytes(24).toString('base64');
+  expect(tail.push(header)).toBe(CREDENTIAL_WITHHELD);
+  expect(tail.push(body)).toBe(CREDENTIAL_WITHHELD);
+  expect(tail.finish('')).toBe([CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, ''].join('\n'));
+});
+
+it.each(['placeholders', 'literal'])(
+  'checks the value of a continued Composer command with %s in the tail',
+  async (kind) => {
+    const command = 'composer config http-basic.example.com \\';
+    const args =
+      kind === 'literal' ? '"$USER" "' + randomBytes(24).toString('hex') + '"' : '"$USER" "$TOKEN"';
+    const input = [command, args, 'ready'];
+    streamExit(0, input.join('\n'));
+    const lines: string[] = [];
+    const { output } = await ddevExec(handle, 'start', { onLine: (line) => lines.push(line) });
+    const hidden = [CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, 'ready'];
+    expect(lines).toEqual(hidden);
+    expect(output).toBe((kind === 'literal' ? hidden : input).join('\n'));
+  },
+);
+
+it('withholds a short literal on the final CRLF line of a continued Composer command', async () => {
+  // Letters only and short, so only the continued command, not a secret-looking value, flags it.
+  const word = randomBytes(8)
+    .toString('hex')
+    .replace(/\d/g, (d) => 'ghijklmnop'[Number(d)]!);
+  streamExit(0, 'composer config http-basic.example.com \\\r\n"user" "' + word + '"\r');
+  const { output } = await ddevExec(handle, 'start', { onLine: () => {} });
+  expect(output).not.toContain(word);
+});
+
+it('withholds a continued Composer value after a buffer cut', () => {
+  const tail = createDdevStreamTail(10);
+  tail.push('composer config http-basic.example.com \\');
+  tail.push('"$USER" "' + randomBytes(24).toString('hex') + '"');
+  expect(tail.finish('ready')).toBe([CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, 'ready'].join('\n'));
+});
+
+it('resumes progress after a lone key marker while the tail stays closed through EOF', () => {
+  const tail = createDdevStreamTail(10, { keyProgressLines: 2 });
+  const begin = 'found -----BEGIN ' + 'OPENSSH ' + 'PRIVATE KEY-----';
+  expect(tail.push(begin)).toBe(CREDENTIAL_WITHHELD);
+  expect(tail.push('starting')).toBe(CREDENTIAL_WITHHELD);
+  expect(tail.push('ready')).toBe('ready');
+  expect(tail.finish('')).toBe(
+    [CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, ''].join('\n'),
+  );
+});
+
+it('keeps the tail closed past the progress budget across cuts until the key ends', () => {
+  const tail = createDdevStreamTail(10, { keyProgressLines: 2 });
+  const kind = 'OPENSSH ' + 'PRIVATE KEY-----';
+  tail.push('-----BEGIN ' + kind);
+  tail.push(randomBytes(48).toString('base64'));
+  tail.push(randomBytes(48).toString('base64'));
+  tail.push('-----END ' + kind);
+  expect(tail.finish('ready')).toBe(
+    [...Array<string>(4).fill(CREDENTIAL_WITHHELD), 'ready'].join('\n'),
+  );
+});
+
+it('keeps an open map on its own pipe across tail cuts', () => {
+  const tail = createDdevStreamTail(10);
+  tail.push('COMPOSER_AUTH={', 'stderr');
+  tail.push('}', 'stdout');
+  tail.push(JSON.stringify({ host: randomBytes(24).toString('hex') }), 'stderr');
+  tail.push('}', 'stderr');
+  expect(tail.finish('done')).toBe(
+    [CREDENTIAL_WITHHELD, '}', CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, 'done'].join('\n'),
+  );
+});
 
 it('withholds a private key body that arrives after the stream buffer cut its header', () => {
   expect(DDEV_STREAM_BUFFER_LIMIT).toBe(200_000);

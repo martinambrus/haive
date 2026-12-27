@@ -21,7 +21,13 @@ import { createGunzip } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
 import { safeErrorMessage } from '@haive/shared/logger';
-import { CREDENTIAL_WITHHELD, redactCredentialText } from '@haive/shared/credential-scan';
+import {
+  CREDENTIAL_WITHHELD,
+  composerAuthLines,
+  type CredentialLineLimits,
+  createCredentialStreamScanner,
+  redactCredentialText,
+} from '@haive/shared/credential-scan';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -1250,48 +1256,97 @@ function ddevOutputTail(output: string): string {
   return redactDdevOutput(output).slice(-8000);
 }
 
-/** The END marker a private key opened on `line` (or before it, as `open`) still
- *  waits for after the line, read as the redactor reads it: NULs and ANSI removed. */
-function openPrivateKeyEnd(line: string, open: string | undefined): string | undefined {
-  const text = stripAnsi(line.replaceAll('\0', ''));
-  if (open) return text.includes(open) ? undefined : open;
-  const header = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/.exec(text);
-  if (!header) return undefined;
-  const end = header[0].replace('-----BEGIN ', '-----END ');
-  return text.includes(end, header.index) ? undefined : end;
-}
+type DdevPipe = 'stdout' | 'stderr';
+/** A tagged line has already passed through its own pipe's redactor. */
+export type DdevLineSink = (line: string, pipe?: DdevPipe) => void;
 
 /** Streamed output kept before it is redacted and cut to the tail. */
 export const DDEV_STREAM_BUFFER_LIMIT = 200_000;
 
-/** Collects a streamed command's lines into a bounded, redacted tail. The buffer is
- *  compacted only at line boundaries, since a chunk can split a credential. A cut that
- *  lands inside a private key drops its header, so the next scan could not tell the
- *  body from ordinary output: the open key is carried across the cut. */
-export function createDdevStreamTail(limit = DDEV_STREAM_BUFFER_LIMIT): {
-  push(line: string): void;
-  finish(rest: string, extra?: string): string;
-} {
-  let buf = '';
-  let keyEnd: string | undefined;
-  let cutInKey = false;
-  const kept = (line: string): string => {
-    const inKey = cutInKey && keyEnd !== undefined;
-    keyEnd = openPrivateKeyEnd(line, keyEnd);
-    if (keyEnd === undefined) cutInKey = false;
-    return inKey ? CREDENTIAL_WITHHELD : line;
-  };
-  return {
-    push(line) {
-      buf += kept(line) + '\n';
-      if (buf.length > limit) {
-        buf = ddevOutputTail(buf);
-        cutInKey = keyEnd !== undefined;
+/** Keep each pipe's block state through buffer cuts. Progress has a key
+ *  budget, while the tail withholds unfinished keys through EOF. Merge only
+ *  the safe lines, in the order they completed. */
+export function createDdevStreamTail(
+  limit = DDEV_STREAM_BUFFER_LIMIT,
+  limits: CredentialLineLimits = {},
+) {
+  type Continuation = { intact: boolean; complete: boolean };
+  const pipe = () => ({
+    joined: createCredentialStreamScanner(limits),
+    recordMap: composerAuthLines(limits.composerAuthLines),
+    continuation: undefined as Continuation | undefined,
+    lines: [] as string[],
+  });
+  const pipes = { stdout: pipe(), stderr: pipe() };
+  const order: { source: DdevPipe; withheld: boolean; continuation?: Continuation }[] = [];
+  let size = 0;
+  let tail = '';
+
+  function flush(ending = '\n') {
+    if (!order.length) return;
+    const scan = (lines: string[]) => redactDdevOutput(lines.join('\n')).split('\n');
+    const clean = { stdout: scan(pipes.stdout.lines), stderr: scan(pipes.stderr.lines) };
+    const index = { stdout: 0, stderr: 0 };
+    const merged = order.map(({ source, withheld, continuation }) => {
+      const line = clean[source][index[source]++];
+      if (withheld || (continuation && !continuation.complete)) return CREDENTIAL_WITHHELD;
+      return line ?? CREDENTIAL_WITHHELD;
+    });
+    tail = (tail + merged.join('\n') + ending).slice(-8000);
+    for (const stream of Object.values(pipes)) {
+      stream.lines.length = 0;
+      if (stream.continuation) stream.continuation.intact = false;
+    }
+    order.length = 0;
+    size = 0;
+  }
+
+  function push(line: string, source: DdevPipe = 'stdout', final = false): string {
+    const stream = pipes[source];
+    // A NUL can split a key header or separate env records. Advance both
+    // readings on every line so either can withhold a multiline body.
+    const text = stripAnsi(line.replaceAll('\0', '')).trim();
+    const joined = stream.joined(text);
+    const recordMap = stream.recordMap(
+      line.includes('\0') ? stripAnsi(line.replaceAll('\0', ' ')).trim() : text,
+    );
+    const safe = recordMap ? CREDENTIAL_WITHHELD : joined.progress;
+    stream.lines.push(line);
+
+    // All parts share a verdict. Only defer to the batch scan if it has
+    // the whole command, including the same backslash boundaries.
+    const more = joined.more;
+    if (more) stream.continuation ??= { intact: true, complete: false };
+    const command = stream.continuation;
+    if (command) {
+      if (line.includes('\0') || line.includes('\x1b') || (more && !/\\\r?$/.test(line))) {
+        command.intact = false;
       }
-    },
-    finish(rest, extra) {
-      if (rest) buf += kept(rest);
-      return ddevOutputTail(extra === undefined ? buf : `${buf}\n${extra}`);
+      if (!more) {
+        command.complete = command.intact;
+        stream.continuation = undefined;
+      }
+    }
+    order.push({
+      source,
+      withheld:
+        joined.block ||
+        recordMap ||
+        (text !== line && !joined.composer && joined.progress === CREDENTIAL_WITHHELD),
+      continuation: joined.composer ? command : undefined,
+    });
+    size += line.length + 1;
+    if (final) flush('');
+    else if (size > limit) flush();
+    return line.includes('\0') ? CREDENTIAL_WITHHELD : safe;
+  }
+
+  return {
+    push,
+    finish(rest: string, extra?: string) {
+      if (rest) push(rest, 'stdout', true);
+      flush();
+      return extra === undefined ? tail : (tail + '\n' + redactDdevOutput(extra)).slice(-8000);
     },
   };
 }
@@ -1321,7 +1376,7 @@ function describeTail(output: string): string {
 async function ddevExecOnce(
   handle: DdevRunnerHandle,
   ddevArgs: string,
-  opts: { signal?: AbortSignal; timeoutMs?: number; onLine?: (line: string) => void } = {},
+  opts: { signal?: AbortSignal; timeoutMs?: number; onLine?: DdevLineSink } = {},
 ): Promise<{ exitCode: number; output: string }> {
   opts.signal?.throwIfAborted();
   // Live progress requested: stream line-by-line rather than buffering (the
@@ -1579,7 +1634,7 @@ async function staleHandleNote(handle: DdevRunnerHandle): Promise<string> {
 async function withAptPinRepair<T extends { exitCode: number; output: string } | null>(
   handle: DdevRunnerHandle,
   run: () => Promise<T>,
-  onLine?: (line: string) => void,
+  onLine?: DdevLineSink,
 ): Promise<T> {
   const result = await run();
   if (!result || result.exitCode === 0 || !isDdevAptPinFailure(result.output)) return result;
@@ -1593,7 +1648,7 @@ async function withAptPinRepair<T extends { exitCode: number; output: string } |
 export function ddevExec(
   handle: DdevRunnerHandle,
   ddevArgs: string,
-  opts: { signal?: AbortSignal; timeoutMs?: number; onLine?: (line: string) => void } = {},
+  opts: { signal?: AbortSignal; timeoutMs?: number; onLine?: DdevLineSink } = {},
 ): Promise<{ exitCode: number; output: string }> {
   return whileRunnerBusy(handle.container, () =>
     withAptPinRepair(handle, () => ddevExecOnce(handle, ddevArgs, opts), opts.onLine),
@@ -1897,7 +1952,7 @@ export function ddevImportDb(
   opts: {
     format?: DumpImportFormat;
     timeoutMs?: number;
-    onLine?: (line: string) => void;
+    onLine?: DdevLineSink;
     stdin?: FileHandle;
     signal?: AbortSignal;
   } = {},
@@ -2173,7 +2228,7 @@ export async function ddevRegisteredProjectName(
  *  new php_version pulls a fresh web image. */
 export async function ddevRestart(
   handle: DdevRunnerHandle,
-  opts: { onLine?: (line: string) => void } = {},
+  opts: { onLine?: DdevLineSink } = {},
 ): Promise<{ exitCode: number; output: string }> {
   return ddevExec(handle, 'restart', { timeoutMs: 900_000, onLine: opts.onLine });
 }
@@ -2183,7 +2238,7 @@ export async function ddevRestart(
 export async function ddevSnapshot(
   handle: DdevRunnerHandle,
   name: string,
-  opts: { onLine?: (line: string) => void } = {},
+  opts: { onLine?: DdevLineSink } = {},
 ): Promise<{ exitCode: number; output: string }> {
   return ddevExec(handle, `snapshot --name=${name}`, { timeoutMs: 600_000, onLine: opts.onLine });
 }
@@ -2240,7 +2295,7 @@ export async function ddevSafeRename(
   handle: DdevRunnerHandle,
   oldName: string,
   snapshotName: string,
-  opts: { taskId: string; onLine?: (line: string) => void },
+  opts: { taskId: string; onLine?: DdevLineSink },
 ): Promise<{ exitCode: number; output: string; restoreFailed?: true }> {
   const snap = await ddevSnapshot(handle, snapshotName);
   const hadSnapshot =
@@ -2327,7 +2382,7 @@ export function ddevMigratedSnapshotName(taskId: string): string {
 export async function ddevMigrateDatabase(
   handle: DdevRunnerHandle,
   target: string,
-  opts: { onLine?: (line: string) => void } = {},
+  opts: { onLine?: DdevLineSink } = {},
 ): Promise<{ exitCode: number; output: string }> {
   return ddevExec(handle, `utility migrate-database ${shellQuote(target)}`, {
     timeoutMs: 1_800_000,
@@ -3906,7 +3961,7 @@ async function countDdevTablesUnknownEngine(
 function ddevExecStreaming(
   handle: DdevRunnerHandle,
   ddevArgs: string,
-  onLine?: (line: string) => void,
+  onLine?: DdevLineSink,
   timeoutMs = 900_000,
   signal?: AbortSignal,
 ): Promise<{ exitCode: number; output: string }> {
@@ -3926,7 +3981,7 @@ function ddevExecStreaming(
 function runnerShellStreaming(
   handle: DdevRunnerHandle,
   cmd: string,
-  onLine?: (line: string) => void,
+  onLine?: DdevLineSink,
   timeoutMs = 900_000,
   stdin?: FileHandle,
   signal?: AbortSignal,
@@ -3941,7 +3996,7 @@ function runnerShellStreaming(
 async function runnerShellStreamingOnce(
   handle: DdevRunnerHandle,
   cmd: string,
-  onLine: ((line: string) => void) | undefined,
+  onLine: DdevLineSink | undefined,
   timeoutMs: number,
   stdin: FileHandle | undefined,
   signal: AbortSignal | undefined,
@@ -3968,20 +4023,21 @@ async function runnerShellStreamingOnce(
     });
     if (input && child.stdin) input.pipe(child.stdin);
     const tail = createDdevStreamTail();
-    let lineBuf = '';
-    const onData = (chunk: Buffer): void => {
-      const s = chunk.toString('utf8');
-      lineBuf += s;
+    const partial = { stdout: '', stderr: '' };
+    const emit = (source: DdevPipe, line: string, final = false) => {
+      const safe = tail.push(line, source, final);
+      if (line.trim() && safe) onLine?.(safe, source);
+    };
+    const onData = (source: DdevPipe) => (chunk: Buffer) => {
+      partial[source] += chunk.toString('utf8');
       let nl: number;
-      while ((nl = lineBuf.indexOf('\n')) >= 0) {
-        const line = lineBuf.slice(0, nl);
-        lineBuf = lineBuf.slice(nl + 1);
-        tail.push(line);
-        if (onLine && line.trim()) onLine(line);
+      while ((nl = partial[source].indexOf('\n')) >= 0) {
+        emit(source, partial[source].slice(0, nl));
+        partial[source] = partial[source].slice(nl + 1);
       }
     };
-    child.stdout?.on('data', onData);
-    child.stderr?.on('data', onData);
+    child.stdout?.on('data', onData('stdout'));
+    child.stderr?.on('data', onData('stderr'));
     const timer = setTimeout(() => {
       try {
         child.kill('SIGKILL');
@@ -3989,19 +4045,21 @@ async function runnerShellStreamingOnce(
         /* already exited */
       }
     }, timeoutMs);
-    child.on('close', (code) => {
+    const finish = (code: number | null) => {
       clearTimeout(timer);
       input?.destroy();
-      if (onLine && lineBuf.trim()) onLine(lineBuf);
+      // Separate two unterminated lines without adding a trailing newline.
+      if (partial.stdout) emit('stdout', partial.stdout, !partial.stderr);
+      if (partial.stderr) emit('stderr', partial.stderr, true);
       resolve({
         exitCode: inputError ? 1 : (code ?? 1),
-        output: tail.finish(lineBuf, inputError ? safeErrorMessage(inputError) : undefined),
+        output: tail.finish('', inputError ? safeErrorMessage(inputError) : undefined),
       });
-    });
+    };
+    child.on('close', finish);
     child.on('error', () => {
-      clearTimeout(timer);
-      input?.destroy();
-      resolve({ exitCode: 1, output: tail.finish(lineBuf) });
+      child.off('close', finish);
+      finish(1);
     });
   });
 }

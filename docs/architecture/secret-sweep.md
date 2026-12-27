@@ -126,6 +126,9 @@ The pure text rules now live in `@haive/shared/credential-scan`; the tracked-inv
 scanner imports the same visitor used by repair-evidence and gate-3 diff redaction.
 A key ending in `source` (`apiKeySource`) names where a credential came from, so it counts only when its
 value looks like a secret (six or more characters with a digit, or 24 characters).
+When a `COMPOSER_AUTH` assignment ends before its value, even just after an opening quote,
+the scanner checks the next nonempty line for a JSON map. The assignment and intervening
+blank lines count toward the same map budget. A bare mention never starts this check.
 Discovery still returns locations only. Evidence sinks withhold every nominated line
 using `content withheld by secret policy.`. Private-key nominations also withhold
 all lines through the corresponding END marker, or EOF if unfinished. Other lines
