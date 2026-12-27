@@ -52,7 +52,8 @@ function recoveryActions(
   if (!restore || typeof restore === 'string' || !canKeepLive(taskId, restore))
     return retry + 'Use ' + rebuild;
   return (
-    (restore.started ? '' : retry) +
+    // A started restore may have stopped before its first table, so an empty database can retry.
+    (restore.started ? 'If the database is empty, retry the restore. ' : retry) +
     keepLiveWarning(restore) +
     'If the runner has tables, choose Keep the live database to accept them as they are. Or use ' +
     rebuild

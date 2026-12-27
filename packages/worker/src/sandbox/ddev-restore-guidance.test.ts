@@ -15,7 +15,9 @@ it('offers Keep for a started ordinary restore and warns about incomplete tables
   ]) {
     expect(message).toMatch(/restore may not have finished.*incomplete/i);
     expect(message).toContain('Keep the live database');
-    expect(message).not.toMatch(/Choose Restore|Discard rename restore/i);
+    expect(message).not.toMatch(/Discard rename restore/i);
+    // A restore cut off before its first table leaves the database empty: Restore still works there.
+    expect(message).toContain('If the database is empty, retry the restore.');
   }
   expect(restoreOptions('task', pending, 'completed')).not.toContain('Keep the live database');
 });
