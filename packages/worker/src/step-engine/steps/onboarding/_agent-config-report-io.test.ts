@@ -114,11 +114,11 @@ describe('agent config report inventory failures', () => {
 
 it('keeps rules ahead of plugins even when tracked plugin files exceed the file cap', async () => {
   vi.spyOn(inventory, 'trackedPaths').mockImplementation(async function* () {
-    for (let i = 0; i < 257; i++) yield `.grok/plugins/sample/src/${i}.ts`;
+    for (let i = 0; i < 4; i++) yield `.grok/plugins/sample/src/${i}.ts`;
     yield '.grok/plugins/second/plugin.json';
     yield 'AGENTS.md';
   });
-  const report = await scanAgentConfigReport('/unused');
+  const report = await scanAgentConfigReport('/unused', undefined, { limits: { maxFiles: 3 } });
   expect(report.entries.filter((e) => e.kind === 'rules').map((e) => e.source)).toEqual([
     'AGENTS.md',
   ]);
