@@ -45,7 +45,11 @@ function drop(taskId: string, fence: Fence): void {
 /** The access job and CLI recovery use this scope. Their boot and restore execs must pass their
  *  own fence, but still wait for any independent removal decision. Returning false means
  *  the ensure returned a handle but the replacement is still owed a restore. */
-export async function withRunnerReplacement<T>(taskId: string, boot: () => Promise<T>): Promise<T> {
+export async function withRunnerReplacement<T>(
+  taskId: string,
+  boot: () => Promise<T>,
+  refused?: (error: unknown) => boolean,
+): Promise<T> {
   const { promise: fence, resolve } = Promise.withResolvers<void | Error>();
   const owner = { taskId, fence, active: true };
   let ready = false;
@@ -53,6 +57,11 @@ export async function withRunnerReplacement<T>(taskId: string, boot: () => Promi
     const result = await replacement.run(owner, boot);
     ready = result !== false;
     return result;
+  } catch (error) {
+    // A refused decision leaves the runner untouched. Only the requester
+    // receives that refusal, while waiting commands can proceed normally.
+    ready = refused?.(error) ?? false;
+    throw error;
   } finally {
     owner.active = false;
     drop(taskId, fence);

@@ -503,6 +503,12 @@ it('uses the live generation after an in-pass reset', async () => {
   });
 });
 
+it('releases queued commands after a resolve refusal', async () => {
+  const { result, waiter } = await queuedPickup('4', 'configyaml');
+  await expect(result).rejects.toMatchObject({ reason: 'rebuild_required' });
+  await expect(waiter).resolves.toBe('ran');
+});
+
 it('records manual failure against the same obligation even after Stop changes the target', async () => {
   runner();
   h.tables = '0';
