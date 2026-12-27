@@ -92,7 +92,7 @@ export async function withBaseRunner<T>(
 ) {
   const name = replayName(input.taskId, input.attempt);
   input.signal.throwIfAborted();
-  const pending = io.reserve(input.taskId, name);
+  const pending = io.reserve(input.taskId, name, 'app');
   const reservation = await untilAbort(input.signal, pending).catch((error) => {
     void pending.then(
       (late) => late?.release(),

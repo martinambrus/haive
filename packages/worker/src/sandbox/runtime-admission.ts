@@ -22,13 +22,14 @@ import {
 import { clampVoteScore, TASK_VOTE_MAX } from '@haive/shared/fair-priority';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { resolveReplayCaps } from './runtime-caps.js';
 import { getDb } from '../db.js';
 import { getRedis, RedisUnavailableError } from '../redis.js';
 import {
   RUNTIME_WEIGHT_LABEL,
   hostCpuCount,
   hostTotalMemMb,
+  replayWeightMb,
+  resolveReplayCaps,
   resolveRuntimeCaps,
   resolveRuntimeWeightMb,
   resourceLimitsEnabled,
@@ -238,7 +239,7 @@ async function liveRuntimeWeights(caps: RuntimeCaps, strict = false): Promise<Ma
     ),
     listRunnerWeightsByLabel(
       REPLAY_LABEL,
-      caps.appWeightMb + caps.browserWeightMb,
+      Math.max(replayWeightMb(caps, 'ddev'), replayWeightMb(caps, 'app')),
       undefined,
       strict,
     ),
@@ -762,7 +763,8 @@ export class ReplayCapacityReadError extends Error {}
 export async function tryReserveReplay(
   taskId: string,
   name: string,
-  pins?: Parameters<typeof resolveReplayCaps>[2],
+  kind: RuntimeKind,
+  pins?: Parameters<typeof resolveReplayCaps>[3],
 ) {
   if (replayCheck || normalDecisions || waiters.length) return null;
   const check = { interrupted: false };
@@ -773,7 +775,7 @@ export async function tryReserveReplay(
     if ((await parkTickets(getRedis())).live.length) return null;
     const [{ merged }, allocation] = await Promise.all([
       runtimeOccupancySplit(caps, true),
-      resolveReplayCaps(taskId, caps, pins),
+      resolveReplayCaps(taskId, caps, kind, pins),
     ]);
     const key = replayKey(name);
     if (
