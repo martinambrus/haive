@@ -96,7 +96,7 @@ import { executeSubAgentNative, executeSubAgentSequential } from './sub-agent.js
 import { resolveRepoMirrors } from './repo-mirrors.js';
 import { assertPastedPersonasStillAllowed, resolveSecretMasks } from './secret-mask.js';
 import { resolveRipgrepConfigEnv } from './ripgrep-config.js';
-import { repoGitDataBoundary } from './gitfile-mask.js';
+import { repoGitDataBoundary, type InvocationGitBoundary } from './gitfile-mask.js';
 import { haiveDataBoundary } from './haive-data-boundary.js';
 import { worktreesBoundary } from './worktrees-boundary.js';
 import { consumePreemptionMark } from './preempt-mark.js';
@@ -431,13 +431,14 @@ export async function executeByKind(
   // to start a container with two mounts on one target, so sandbox-runner keeps the FIRST
   // entry per path. Secret masks go first deliberately: their empty content hides the
   // bytes AND blocks writes, so it strictly dominates the ddev mask on a collision.
-  // A worktree invocation gets the empty-file mask over its gitfile; one mounted at the
+  // A worktree invocation gets a read-only mask over its gitfile; one mounted at the
   // repository ROOT gets its real `.git` directory mounted back read-only. Same boundary, and the
   // two shapes are mutually exclusive by construction — see repoGitDataBoundary.
   const gitData =
     workspaceKind === 'snapshot'
       ? { mounts: [], masks: [] }
       : await repoGitDataBoundary(repoMount, { hasWorktree, hasRepo });
+  const gitBoundary = { kind: workspaceKind, gitData };
   const boundaryMounts = [
     ...gitData.mounts,
     ...(workspaceKind === 'snapshot'
@@ -656,6 +657,7 @@ export async function executeByKind(
           payload.invocationId ? makeSteerableClearer(db, payload.invocationId) : undefined,
           {
             geminiServers: mcp.geminiServers,
+            gitBoundary,
             onMcpStartFailed: providerRow
               ? (server) => {
                   if (server === 'haive-serena') {
@@ -700,7 +702,7 @@ export async function executeByKind(
         boundaryMounts,
         hasWorktree,
         hasRepo,
-        workspaceKind,
+        gitBoundary,
       );
     case 'subagent_native':
       return executeSubAgentNative(
@@ -714,7 +716,7 @@ export async function executeByKind(
         boundaryMounts,
         hasWorktree,
         hasRepo,
-        workspaceKind,
+        gitBoundary,
       );
     default:
       throw new Error(
@@ -764,10 +766,11 @@ export async function executeCliSpec(
   onSteeringUnavailable?: () => Promise<void>,
   options: Pick<PreparedInvocation, 'fallbackPolicy' | 'signal'> & {
     geminiServers?: McpResolution['geminiServers'];
+    gitBoundary?: InvocationGitBoundary;
     onMcpStartFailed?: (server: string | null) => void;
   } = {},
 ): Promise<ExecutionOutcome> {
-  const { onMcpStartFailed, geminiServers, ...prepared } = options;
+  const { onMcpStartFailed, geminiServers, gitBoundary, ...prepared } = options;
   return executePreparedInvocation({
     ...prepared,
     spec,
@@ -803,6 +806,7 @@ export async function executeCliSpec(
         undefined,
         undefined,
         geminiServers,
+        gitBoundary,
       ),
       input: {},
       steering: {
@@ -955,6 +959,7 @@ export function createSandboxSpawner(
   resources?: OwnedSandboxResources,
   projectSettingsPolicy?: ProjectSettingsPolicy,
   geminiServers?: McpResolution['geminiServers'],
+  gitBoundary?: InvocationGitBoundary,
 ): CliSpawner & PreparedInvocationSpawner & { readonly publishesRawOutput: boolean } {
   const spawnBounded = async (
     spec: CliCommandSpec,
@@ -1049,6 +1054,19 @@ export function createSandboxSpawner(
         isGrokFamilySpec(spec),
         invocationId,
         projectSettingsPolicy,
+        {},
+        gitBoundary && !resources && !spec.planSnapshot
+          ? {
+              boundary: gitBoundary,
+              files: [
+                ...extraFiles,
+                ...(spec.configFiles ?? []),
+                ...mirrors.files,
+                ...(spec.promptFile ? [spec.promptFile] : []),
+              ],
+              mounts: allMounts,
+            }
+          : undefined,
       ),
     );
     allMounts.push(...grokPolicy.mounts);
@@ -1056,7 +1074,9 @@ export function createSandboxSpawner(
     // The empty plugin directory already hides any secret files beneath it.
     const maskedFiles = [
       ...grokPolicy.files,
-      ...dropMasksUnderAgentDirs(extraFiles, grokPolicy.mounts),
+      ...dropMasksUnderAgentDirs(extraFiles, grokPolicy.mounts).filter(
+        (file) => file !== grokPolicy.replaced,
+      ),
     ];
     if (networkPolicy) runnerOptions.networkPolicy = networkPolicy;
     if (egressDomains.length > 0) runnerOptions.egressDomains = egressDomains;

@@ -357,6 +357,14 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
         repoMount,
         sandboxWorkdir,
         grok,
+        null,
+        undefined,
+        {},
+        {
+          boundary: { kind: hasWorktree ? 'worktree' : 'repository', gitData },
+          files: maskFiles,
+          mounts,
+        },
       );
       if (mounts.length || grokPolicy.mounts.length)
         runnerOptions.extraMounts = [...mounts, ...grokPolicy.mounts];
@@ -387,7 +395,9 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
       const files = [
         ...policy.files,
         ...grokPolicy.files,
-        ...dropMasksUnderAgentDirs(maskFiles, grokPolicy.mounts),
+        ...dropMasksUnderAgentDirs(maskFiles, grokPolicy.mounts).filter(
+          (file) => file !== grokPolicy.replaced,
+        ),
       ];
       if (files.length > 0) runSpec.extraFiles = files;
       if (local.includes(cmd)) {

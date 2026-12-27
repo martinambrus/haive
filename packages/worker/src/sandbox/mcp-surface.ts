@@ -450,7 +450,7 @@ function integrationsLine({
  *
  *  Names ONLY the servers an agent is meant to reach. `filesystem` and `git` are
  *  omitted on purpose: the git server points at a workdir whose `.git` an agent cannot write — a
- *  masked zero-byte file in a worktree invocation, the repository's real `.git` mounted read-only
+ *  masked read-only file in a worktree invocation, the repository's real `.git` mounted read-only
  *  at a repo-root one — so its write tools (`git_add`, `git_commit`, `git_reset`, `git_checkout`)
  *  fail there, and `mcp-server-git` has no per-tool switch to drop them with. Its read tools are
  *  why the server is still wired; the same prompt tells the agent not to run git, and advertising

@@ -928,6 +928,26 @@ describe('Grok hook consent at process admission', () => {
     );
   });
 
+  it.each(['missing', 'link', 'other family', 'competing mask'])(
+    'keeps the original Git mask for %s with protection off',
+    async (mode) => {
+      await setup();
+      vi.mocked(configService.getBoolean).mockResolvedValue(false);
+      if (mode === 'missing' || mode === 'link') await rm(path.join(treeDir, '.git'));
+      if (mode === 'link') await symlink('missing', path.join(treeDir, '.git'));
+      if (mode === 'competing mask')
+        stubs.secretMasks.mockResolvedValueOnce([{ ...gitfile, content: '' }]);
+      if (mode === 'other family') {
+        provider.name = 'claude-code';
+        await executeByKind(db, payloadFor('cli'), {} as never, {});
+      } else await run();
+      const [spec, options] = stubs.runInSandbox.mock.calls[0]!;
+      expect(options.extraMounts).not.toContainEqual(marker);
+      expect(spec.extraFiles ?? []).not.toContainEqual(gitfile);
+      expect(spec.extraFiles).toContainEqual({ ...gitfile, content: '' });
+    },
+  );
+
   it('uses the worktree marker without replay or grant checks when protection is off', async () => {
     await setup();
     vi.mocked(configService.getBoolean).mockResolvedValue(false);

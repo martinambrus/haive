@@ -4,6 +4,7 @@ import { configService, CONFIG_KEYS, RTK_SETTINGS_FILES } from '@haive/shared';
 import { isPathContainmentError, lstatNoFollow, readdirNoFollow } from '@haive/shared/fs-safe';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { TOOLING_LIMITS, type ToolingLimits } from '@haive/shared/project-tooling';
+import { grokWorktreeMarker, type InvocationGitBoundary } from './gitfile-mask.js';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
 import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
@@ -62,6 +63,12 @@ export function isGrokFamilySpec(spec: CliCommandSpec): boolean {
   );
 }
 
+type GrokLaunch = {
+  boundary: InvocationGitBoundary;
+  files: SandboxExtraFile[];
+  mounts: DockerVolumeMount[];
+};
+
 export async function protectGrokProjectSettings(
   database: () => Database,
   taskId: string | null,
@@ -71,7 +78,12 @@ export async function protectGrokProjectSettings(
   invocationId: string | null = null,
   policy?: ProjectSettingsPolicy,
   overrides: Partial<Pick<ToolingLimits, 'cwdDepth' | 'entries' | 'hooks'>> = {},
-): Promise<{ files: SandboxExtraFile[]; mounts: DockerVolumeMount[] }> {
+  launch?: GrokLaunch,
+): Promise<{
+  files: SandboxExtraFile[];
+  mounts: DockerVolumeMount[];
+  replaced?: SandboxExtraFile;
+}> {
   const mounts: DockerVolumeMount[] = [];
   if (!grokFamily || !repoMount) return { files: [], mounts };
   const refuse = (kind?: ProjectSettingsRefusal, cause?: unknown) =>
@@ -80,8 +92,12 @@ export async function protectGrokProjectSettings(
     if (
       policy !== 'benchmark-managed' &&
       !(await configService.getBoolean(CONFIG_KEYS.GROK_PROJECT_SETTINGS_PROTECTION, true))
-    )
-      return { files: [], mounts };
+    ) {
+      const marker =
+        launch &&
+        (await grokWorktreeMarker(repoMount, launch.boundary, launch.files, launch.mounts));
+      return marker ?? { files: [], mounts };
+    }
 
     const limits = { ...TOOLING_LIMITS, ...overrides };
     const probe = await probeProjectSettings(
