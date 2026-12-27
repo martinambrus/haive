@@ -890,7 +890,9 @@ async function addMcpServersViaCli(
 
 /** Deep-merge `mcpServers` into a JSON config the CLI shares with its own settings (gemini's
  *  settings.json holds `selectedAuthType`, claude's user config its first-run state). Gemini uses the
- *  task merge's reader so a malformed file survives and the shell can still open. */
+ *  task merge's reader so a malformed file survives and the shell can still open. The claude config
+ *  is still replaced on a parse failure, since a corrupt settings file would otherwise wedge every
+ *  terminal for that provider. */
 async function mergeMcpServersIntoJson(
   docker: Docker,
   containerName: string,
