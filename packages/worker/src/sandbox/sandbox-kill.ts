@@ -1,13 +1,10 @@
-import { onChildText } from '../child-output.js';
 import { CONTAINER_FAMILY, containerPrefix, logger } from '@haive/shared';
-import { spawn } from 'node:child_process';
-import { removeContainerBatch } from './container-batch-removal.js';
+import { listContainerBatch, removeContainerBatch } from './container-batch-removal.js';
 
 /** Sandboxes that are running or about to: the runner creates, connects networks, then
  *  starts, and `docker ps` alone lists only running ones. */
 function sandboxListArgs(filters: string[]): string[] {
   return [
-    'ps',
     '-aq',
     ...filters.flatMap((filter) => ['--filter', filter]),
     '--filter',
@@ -40,7 +37,11 @@ function cliSandboxListArgs(taskId: string): string[] {
  *  docker errors are swallowed. Returns the number of containers removed. */
 export async function killCliSandboxesForTask(taskId: string): Promise<number> {
   const ids = await listCliSandboxesForTask(taskId);
-  if (!ids?.length) return 0;
+  if (ids === null) {
+    logger.warn({ taskId }, 'task CLI sandbox listing failed');
+    return 0;
+  }
+  if (!ids.length) return 0;
   const result = await removeContainerBatch(ids, { volumes: false });
   if (result.cause !== null) logger.warn({ taskId, ...result }, 'task CLI sandbox removal failed');
   return result.removed;
@@ -57,24 +58,7 @@ export async function listSandboxesForInvocation(invocationId: string): Promise<
   return listSandboxes(sandboxListArgs([`label=haive.invocation.id=${invocationId}`]));
 }
 
-function listSandboxes(args: string[]): Promise<string[] | null> {
-  return new Promise<string[] | null>((resolve) => {
-    let stdout = '';
-    const child = spawn('docker', args);
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      resolve(null);
-    }, 10_000);
-    onChildText(child, 'stdout', (text) => {
-      stdout += text;
-    });
-    child.on('error', () => {
-      clearTimeout(timer);
-      resolve(null);
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve(code === 0 ? stdout.split(/\s+/).filter((s) => s.length > 0) : null);
-    });
-  });
+async function listSandboxes(args: string[]): Promise<string[] | null> {
+  const { stdout } = await listContainerBatch(args);
+  return stdout === null ? null : stdout.split(/\s+/).filter(Boolean);
 }

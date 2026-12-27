@@ -217,6 +217,26 @@ describe('kill timers', () => {
     expect(verbs('rm')).toHaveLength(0);
   });
 
+  it.each([{ error: true }, { exitCode: 1 }, { hang: true }])(
+    'reports a failed listing without leaking output (%j)',
+    async (failure) => {
+      const filter = 'label=haive.task.id';
+      h.fake.route = (_, requested) =>
+        requested === filter
+          ? { stdout: 'private output', hang: false, ...failure }
+          : { stdout: '', hang: false };
+      const reap = reapAllCliSandboxes('boot');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(reap).resolves.toBe(0);
+      expect(h.log.warn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ filter }),
+        expect.stringMatching(/listing failed/),
+      );
+      expect(JSON.stringify(h.log.warn.mock.calls)).not.toContain('private output');
+      expect(verbs('rm')).toHaveLength(0);
+    },
+  );
+
   it('W1a clears the listing timer when the listing exits', async () => {
     await reapAllCliSandboxes('x');
     expect(verbs('ps')).toHaveLength(7);

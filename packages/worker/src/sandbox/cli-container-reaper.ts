@@ -1,6 +1,4 @@
-import { onChildText } from '../child-output.js';
-import { removeContainerBatch } from './container-batch-removal.js';
-import { spawn } from 'node:child_process';
+import { listContainerBatch, removeContainerBatch } from './container-batch-removal.js';
 import {
   APP_RUNNER_LABEL,
   CONTAINER_FAMILY,
@@ -103,54 +101,38 @@ async function reapOwnedSandboxes(
  * read out with `--format` rather than added to `--filter` because a docker filter cannot express
  * "this value OR absent", and absent is exactly what every container predating the label is.
  */
-function listSandboxIdsByFilter(
+async function listSandboxIdsByFilter(
   filter: string,
   signal?: AbortSignal,
   all = false,
 ): Promise<string[]> {
-  return new Promise((resolve) => {
-    let stdout = '';
-    const child = spawn('docker', [
-      'ps',
+  const { stdout } = await listContainerBatch(
+    [
       ...(all ? ['-a'] : []),
       '--filter',
       filter,
       '--format',
       `{{.ID}}\t{{.Label "${INSTALL_LABEL}"}}\t{{.Label "haive.ddev"}}\t{{.Label "${APP_RUNNER_LABEL}"}}\t{{.Label "${IDE_RUNNER_LABEL}"}}\t${REPLAY_MARKER}`,
-    ]);
-    const stop = () => {
-      clearTimeout(timer);
-      resolve([]);
-      child.kill('SIGKILL');
-    };
-    const timer = setTimeout(stop, 10_000);
-    signal?.addEventListener('abort', stop, { once: true });
-    onChildText(child, 'stdout', (text) => {
-      stdout += text;
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', stop);
-      if (code !== 0) return resolve([]);
-      const ids: string[] = [];
-      for (const line of stdout.split('\n')) {
-        if (line.trim().length === 0) continue;
-        // A separate runner listing may fail or race this one. Exclude every durable
-        // runner (DDEV, app runner, IDE) from the very row that would otherwise
-        // authorize its removal.
-        const [id, label, ddev, app, ide, replay] = line.split('\t');
-        if (replay) continue;
-        if (ddev && filter !== 'label=haive.ddev') continue;
-        if (app && filter !== `label=${APP_RUNNER_LABEL}`) continue;
-        if (ide && filter !== `label=${IDE_RUNNER_LABEL}`) continue;
-        if (id && ownsLabelValue(label)) ids.push(id.trim());
-      }
-      resolve(ids);
-    });
-    child.on('error', () => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', stop);
-      resolve([]);
-    });
-  });
+    ],
+    signal,
+  );
+  if (stdout === null) {
+    // The shutdown budget already logs all interrupted filters together.
+    if (!signal?.aborted) log.warn({ filter }, 'CLI sandbox listing failed');
+    return [];
+  }
+  const ids: string[] = [];
+  for (const line of stdout.split('\n')) {
+    if (line.trim().length === 0) continue;
+    // A separate runner listing may fail or race this one. Exclude every durable
+    // runner (DDEV, app runner, IDE) from the very row that would otherwise
+    // authorize its removal.
+    const [id, label, ddev, app, ide, replay] = line.split('\t');
+    if (replay) continue;
+    if (ddev && filter !== 'label=haive.ddev') continue;
+    if (app && filter !== `label=${APP_RUNNER_LABEL}`) continue;
+    if (ide && filter !== `label=${IDE_RUNNER_LABEL}`) continue;
+    if (id && ownsLabelValue(label)) ids.push(id.trim());
+  }
+  return ids;
 }

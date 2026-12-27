@@ -1,4 +1,3 @@
-import { onChildText } from '../child-output.js';
 import {
   latestRestoreEvent,
   isRenameBackup,
@@ -178,7 +177,7 @@ import { supersedeTaskRuns } from '../sandbox/cli-sandbox-fence.js';
 import { killTaskAppRunners } from '../sandbox/app-runner.js';
 import { killTaskIdeContainers, killRepoIdeRunner } from '../sandbox/ide-runner.js';
 import { cleanupAbsentRunner } from '../sandbox/runtime-runner-removal.js';
-import { removeContainerBatch } from '../sandbox/container-batch-removal.js';
+import { listContainerBatch, removeContainerBatch } from '../sandbox/container-batch-removal.js';
 import { ownsTaskRunner } from '../sandbox/runtime-runner-ownership.js';
 import { RunnerProbeError } from '../sandbox/runner-probe.js';
 import {
@@ -1779,35 +1778,14 @@ async function cleanupTaskEnvImage(
 }
 
 export async function killSandboxContainersByTaskLabel(taskId: string): Promise<number> {
-  const { spawn } = await import('node:child_process');
-  const list = await new Promise<string | null>((resolve) => {
-    let stdout = '';
-    const child = spawn('docker', [
-      'ps',
-      '--filter',
-      `label=haive.task.id=${taskId}`,
-      '--format',
-      `{{.ID}}\t{{.Label "${INSTALL_LABEL}"}}\t{{.Label "haive.ddev"}}\t{{.Label "${APP_RUNNER_LABEL}"}}\t{{.Label "${IDE_RUNNER_LABEL}"}}\t{{.Names}}\t${REPLAY_MARKER}`,
-    ]);
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      // Partial output may end inside an install label or before a runner marker.
-      resolve(null);
-    }, 10_000);
-    onChildText(child, 'stdout', (text) => {
-      stdout += text;
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve(code === 0 ? stdout : null);
-    });
-    child.on('error', () => {
-      clearTimeout(timer);
-      resolve(null);
-    });
-  });
+  const { stdout: list, cause } = await listContainerBatch([
+    '--filter',
+    `label=haive.task.id=${taskId}`,
+    '--format',
+    `{{.ID}}\t{{.Label "${INSTALL_LABEL}"}}\t{{.Label "haive.ddev"}}\t{{.Label "${APP_RUNNER_LABEL}"}}\t{{.Label "${IDE_RUNNER_LABEL}"}}\t{{.Names}}\t${REPLAY_MARKER}`,
+  ]);
   if (list === null) {
-    logger.warn({ taskId }, 'cancel container listing failed');
+    logger.warn({ taskId, cause }, 'cancel container listing failed');
     return 0;
   }
   const ids: string[] = [];

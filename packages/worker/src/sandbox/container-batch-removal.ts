@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { onChildText } from '../child-output.js';
 import { safeErrorMessage } from '@haive/shared/logger';
 
 // A failed batch may still print IDs it removed. Ignore a truncated final line,
@@ -23,15 +24,38 @@ export async function removeContainerBatch(
     signal,
   }: { volumes: boolean; timeoutMs?: number; signal?: AbortSignal },
 ) {
+  const { stdout, cause } = await runDockerBatch(
+    'rm',
+    ['-f', ...(volumes ? ['-v'] : []), ...ids],
+    timeoutMs,
+    signal,
+  );
+  const confirmed = cause === null ? new Set(ids) : confirmedBatchRemovalIds(ids, stdout);
+  return { removed: confirmed.size, unconfirmedIds: ids.filter((id) => !confirmed.has(id)), cause };
+}
+
+// A listing cut short may end inside an ownership label. Never give its
+// partial stdout to a caller deciding which containers to remove.
+export async function listContainerBatch(args: string[], signal?: AbortSignal) {
+  const { stdout, cause } = await runDockerBatch('ps', args, 10_000, signal);
+  return cause === null ? { stdout, cause } : { stdout: null, cause };
+}
+
+async function runDockerBatch(
+  verb: 'ps' | 'rm',
+  args: string[],
+  timeoutMs: number,
+  signal?: AbortSignal,
+) {
   let stdout = '';
   const cause = await new Promise<string | null>((resolve, reject) => {
-    const child = spawn('docker', ['rm', '-f', ...(volumes ? ['-v'] : []), ...ids]);
-    child.stdout.on('data', (b: Buffer) => {
-      stdout += b.toString('utf8');
+    const child = spawn('docker', [verb, ...args]);
+    onChildText(child, 'stdout', (text) => {
+      stdout += text;
     });
     const stop = () => {
-      clearTimeout(timer);
-      resolve(signal?.aborted ? 'docker rm aborted' : 'docker rm timed out');
+      cleanup();
+      resolve(signal?.aborted ? `docker ${verb} aborted` : `docker ${verb} timed out`);
       child.kill('SIGKILL');
     };
     const timer = setTimeout(stop, timeoutMs);
@@ -46,8 +70,8 @@ export async function removeContainerBatch(
         code === 0
           ? null
           : signal
-            ? `docker rm killed by ${signal}`
-            : `docker rm exited with code ${code}`,
+            ? `docker ${verb} killed by ${signal}`
+            : `docker ${verb} exited with code ${code}`,
       );
     });
     child.on('error', (err) => {
@@ -55,6 +79,5 @@ export async function removeContainerBatch(
       reject(err);
     });
   }).catch((err: unknown) => safeErrorMessage(err));
-  const confirmed = cause === null ? new Set(ids) : confirmedBatchRemovalIds(ids, stdout);
-  return { removed: confirmed.size, unconfirmedIds: ids.filter((id) => !confirmed.has(id)), cause };
+  return { stdout, cause };
 }
