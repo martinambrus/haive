@@ -14,6 +14,11 @@ import { deliverPrompt } from './prompt-delivery.js';
 
 /**
  * A headless run in an untrusted folder saw no repository skills or AGENTS.md on Grok 1.0.34.
+ *  Turning the gate off (worktrees included; a `--trust` grant would persist into the auth volume
+ *  and skip a nested checkout) also ungates the repo's Claude-compat hooks, which stay off: Haive
+ *  keeps rtk's `.claude/settings.json` hook off grok on purpose (see _rtk-templates.ts). The gate
+ *  exists from 1.0.25; both variables are honoured on every build that can run (0.2.116+).
+ *
  * Disabling the folder-trust gate also admits repository hooks, MCP and LSP servers and plugins.
  * Dispatch masks repository hook files and MCP, LSP and plugin sources. Agent frontmatter hooks
  * remain outside this protection because repository agents stay available.
