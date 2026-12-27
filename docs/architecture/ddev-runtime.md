@@ -443,6 +443,9 @@ start runs. The check runs inside the ensure's boot turn, before any `ddev start
 name fails with DDEV's "already contains a project named" error. A rename together with a database version change is
 refused; change one and Retry.
 07c waits for an earlier ensure to finish and runs its own check even if that ensure failed on the name collision.
+Before counting tables for the backup, 07c starts the old project under the name override so DDEV checks
+the merged database settings against the old volume. On running and stopped projects, DDEV 1.25.3 refused
+a version change in `config.*.yaml` (exit 1) and kept the data on a name-only change (exit 0).
 
 The backup is taken with the OLD name in effect. MEASURED on DDEV 1.25.3: once `config.yaml` names the new project,
 `ddev snapshot --name=<n>` tries to start the new project and fails on the registration, and `ddev snapshot <old>

@@ -2486,7 +2486,9 @@ export function describedProjectName(output: string): string | null {
 
 /** Data-safe DDEV project rename, for when the implementation changed the effective
  *  project name AFTER the project was registered+started under the old name (a bare `ddev restart`
- *  then fails: "already contains a project named <old>"). A rename gives the new name a FRESH
+ *  then fails: "already contains a project named <old>"). Starting under the old name before
+ *  backup lets DDEV check the merged database type and version against the old volume and
+ *  brings a stopped project up for the table count. A rename gives the new name a FRESH
  *  db volume (volumes are per-project), so the DB is snapshotted first and restored after:
  *  snapshot -> `ddev stop --unlist <old>` (non-destructive; drops the registration, keeps the
  *  old volume, which the per-task DinD runner discards at task end) -> `ddev start` (registers
@@ -2535,6 +2537,20 @@ export async function ddevSafeRename(
         described,
         effectiveName ? `The effective DDEV project name is ${effectiveName}.` : '',
       );
+    const oldStart = await ddevExec(handle, 'start', { timeoutMs: 900_000, onLine: opts.onLine });
+    if (oldStart.exitCode !== 0) {
+      if (oldStart.output.includes('does not match the current actual database'))
+        return {
+          exitCode: oldStart.exitCode,
+          output:
+            'The project name and the database type or version changed together, so DDEV refused to start the old project. ' +
+            'Apply the changes separately. Revert the database change, let 07c rename the project, then change the database.',
+        };
+      return refuse(
+        'Could not start the old DDEV project before the rename backup. The old project was kept. Retry the step.',
+        oldStart,
+      );
+    }
     // A rename bypasses warm-start recovery. Do not make an empty database
     // authoritative when the task has a durability snapshot to recover from.
     renameTables = await countDdevTablesUnknownEngine(handle);

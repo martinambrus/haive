@@ -648,7 +648,8 @@ describe('DDEV rename after a failed snapshot', () => {
     const result = await rename();
     expect(result.exitCode).toBe(75);
     expect(result.output).not.toContain('secret');
-    expect(commands()).not.toMatch(/ddev (stop|start|snapshot restore)/);
+    expect(commands().match(/ddev start/g)).toHaveLength(1);
+    expect(commands()).not.toMatch(/ddev (stop|snapshot restore)/);
   });
 
   it('allows the rename when the merged config explicitly omits the database', async () => {
@@ -657,7 +658,7 @@ describe('DDEV rename after a failed snapshot', () => {
     expect(commands()).toContain('utility configyaml');
     expect(commands()).toContain('ddev stop --unlist before');
     expect(commands()).toContain('traefik/certs/before.key');
-    expect(commands()).toContain('ddev start');
+    expect(commands().match(/ddev start/g)).toHaveLength(2);
     expect(commands()).not.toContain('ddev snapshot restore');
   });
 });

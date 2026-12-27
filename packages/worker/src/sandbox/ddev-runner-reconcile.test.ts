@@ -1245,17 +1245,76 @@ it.each([0, 7])(
       (cmd) => cmd.includes(override) && cmd.includes('name: before'),
     );
     const describe = commands.findIndex((cmd) => cmd.includes('ddev describe -j'));
+    const start = commands.findIndex((cmd) => cmd.includes('ddev start'));
     const snapshot = commands.findIndex((cmd) => cmd.includes('ddev snapshot --name='));
     const remove = commands.findIndex((cmd) => cmd.includes(override) && cmd.includes('rm -f'));
     const stop = commands.findIndex((cmd) => cmd.includes('stop --unlist'));
     expect(write).toBeGreaterThanOrEqual(0);
     expect(describe).toBeGreaterThan(write);
-    expect(snapshot).toBeGreaterThan(describe);
+    expect(start).toBeGreaterThan(describe);
+    expect(snapshot).toBeGreaterThan(start);
     expect(remove).toBeGreaterThan(snapshot);
     if (code) expect(stop).toBe(-1);
     else expect(stop).toBeGreaterThan(remove);
   },
 );
+
+it('starts a stopped project before counting tables for the rename backup', async () => {
+  h.project = 'stopped';
+  counting('2');
+  await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+  const order = (command: string) => {
+    const index = h.exec.mock.calls.findIndex(([, args]) => args.at(-1)?.includes(command));
+    return h.exec.mock.invocationCallOrder[index]!;
+  };
+  const count = h.spawn.mock.invocationCallOrder[0]!;
+  expect(order('ddev start')).toBeLessThan(count);
+  expect(count).toBeLessThan(order('ddev snapshot --name='));
+  expect(runnerCommands().filter((cmd) => cmd.includes('ddev start'))).toHaveLength(2);
+});
+
+async function failedRenameStart(stderr: string) {
+  counting('2');
+  warn.mockClear();
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('ddev start'))
+      throw Object.assign(new Error('failed'), { code: 1, stderr });
+    return docker(bin, args);
+  });
+  const result = await renameProject();
+  expect(result.exitCode).toBe(1);
+  expect(result.output).not.toContain('privateCredential');
+  expect(JSON.stringify(warn.mock.calls)).not.toMatch(/Invalid project setting|privateCredential/);
+  const commands = runnerCommands();
+  expect(commands.filter((cmd) => cmd.includes('ddev start'))).toHaveLength(1);
+  expect(commands.at(-1)).toContain('rm -f --');
+  expect(commands.at(-1)).toContain(override);
+  expect(h.spawn).not.toHaveBeenCalled();
+  expect(ran('ddev snapshot')).toBe(false);
+  expect(h.owed).toBeUndefined();
+  expect(ran('stop --unlist')).toBe(false);
+  return result.output;
+}
+
+it('refuses a rename when DDEV finds a database mismatch under the old name', async () => {
+  const output = await failedRenameStart(
+    'Failed to start before: the configured database type does not match the current actual database.',
+  );
+  expect(output).toMatch(/project name and the database type or version changed together/i);
+  expect(output).toContain('DDEV refused to start the old project');
+  expect(output).toMatch(
+    /separately.*revert the database change.*07c rename.*then change the database/i,
+  );
+});
+
+it('refuses a rename with a scrubbed diagnostic for any other old project start failure', async () => {
+  const output = await failedRenameStart('password=privateCredential\nInvalid project setting');
+  expect(output).toContain(
+    'Could not start the old DDEV project before the rename backup. The old project was kept. Retry the step.',
+  );
+  expect(output).toContain('Invalid project setting');
+});
 
 it.each(['later-override', null])(
   'refuses an unconfirmed effective name %s before the snapshot',
@@ -1271,6 +1330,7 @@ it.each(['later-override', null])(
     expect(result.exitCode).not.toBe(0);
     if (name) expect(result.output).toContain(name);
     expect(result.output).not.toContain('detail');
+    expect(ran('ddev start')).toBe(false);
     expect(warn).toHaveBeenCalledWith(
       { taskId: task, oldName: 'before', exitCode: 0 },
       expect.any(String),
@@ -1576,7 +1636,7 @@ async function renameWithRestoreError(code: number, stderr: string) {
     'saved',
     { taskId: task },
   );
-  expect(ran('ddev start')).toBe(true);
+  expect(runnerCommands().filter((cmd) => cmd.includes('ddev start'))).toHaveLength(2);
   expect(ran('ddev snapshot restore saved')).toBe(true);
   expect(ran('traefik')).toBe(false);
   expect(result).toMatchObject({ exitCode: code, restoreFailed: true });
@@ -1636,7 +1696,7 @@ it('keeps the original registration if snapshot exited zero without writing a ba
     'DDEV snapshot failed before rename',
   );
   expect(ran('stop --unlist')).toBe(false);
-  expect(ran('ddev start')).toBe(false);
+  expect(runnerCommands().filter((cmd) => cmd.includes('ddev start'))).toHaveLength(1);
 });
 
 const bindFailure = 'Bind for 127.0.0.1:32768 failed: port is already allocated';
