@@ -6,7 +6,7 @@ import type { Database } from '@haive/database';
 import { claimFileName, emptyProjectState, renderProjectState } from '@haive/shared/project-state';
 import { gitRun } from '../repo/git-exec.js';
 import * as stateReads from './sync.js';
-import { commitProjectStatePush } from './push.js';
+import { commitProjectStatePush, runProjectStatePush } from './push.js';
 const identity = {
   GIT_AUTHOR_NAME: 'Test',
   GIT_AUTHOR_EMAIL: 'test@local',
@@ -373,4 +373,43 @@ it('holds a target HEAD that changes after copy instead of committing against th
       'utf8',
     ),
   ).toContain('pending/**');
+});
+
+describe('runProjectStatePush checkout check', () => {
+  // Any repository read means the flush started.
+  const db = {
+    select: () => {
+      throw new Error('flush read the repository');
+    },
+  } as unknown as Database;
+
+  it('skips the flush and still runs commit when the check before it fails', async () => {
+    const beforeFlush = vi.fn(async () => false);
+    const commit = vi.fn(async () => 'committed');
+    await expect(
+      runProjectStatePush(
+        db,
+        { repositoryId: crypto.randomUUID(), sourcePath: '/nowhere', beforeFlush },
+        commit,
+      ),
+    ).resolves.toBe('committed');
+    expect(beforeFlush).toHaveBeenCalledTimes(1);
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
+
+  it('flushes when the check passes', async () => {
+    const commit = vi.fn(async () => 'committed');
+    await expect(
+      runProjectStatePush(
+        db,
+        {
+          repositoryId: crypto.randomUUID(),
+          sourcePath: '/nowhere',
+          beforeFlush: async () => true,
+        },
+        commit,
+      ),
+    ).rejects.toThrow('flush read the repository');
+    expect(commit).not.toHaveBeenCalled();
+  });
 });

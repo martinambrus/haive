@@ -670,7 +670,16 @@ async function reachDone(
     };
     const sha = await runProjectStatePush(
       db,
-      { repositoryId: pushRepositoryId, sourcePath: ctx.repoPath, taskId: ctx.taskId },
+      {
+        repositoryId: pushRepositoryId,
+        sourcePath: ctx.repoPath,
+        taskId: ctx.taskId,
+        // Same-branch merges flush into the checkout they push from, so it is checked again
+        // right before that write; the section below checks once more before it commits.
+        ...(state.mode === 'same-branch'
+          ? { beforeFlush: () => onBaseBranch(ctx, pushing, 'skip') }
+          : {}),
+      },
       () =>
         inMergeDir(db, current, params, state.mergeDir, async (tx) => {
           // A pushing retry can outlive its transient base worktree. Recreate it from the

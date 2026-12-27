@@ -50,13 +50,18 @@ export function runProjectStatePush<T>(
     repositoryId: string | null;
     sourcePath: string;
     taskId?: string;
+    /** Runs inside the turn, just before the flush writes into `sourcePath`. False skips the
+     * flush and leaves the decision to `commit`, so a checkout that moved to another branch
+     * since the caller last looked is not given the record's files. */
+    beforeFlush?: () => Promise<boolean>;
   },
   commit: () => Promise<T>,
 ): Promise<T> {
-  const { repositoryId } = args;
+  const { repositoryId, beforeFlush, ...rest } = args;
   if (!repositoryId) return commit();
   return withProjectStateTurn(repositoryId, async () => {
-    await flushProjectState(db, { ...args, repositoryId });
+    if (!beforeFlush || (await beforeFlush()))
+      await flushProjectState(db, { ...rest, repositoryId });
     return commit();
   });
 }
