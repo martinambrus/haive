@@ -724,7 +724,7 @@ describe('12 merge choices on Retry', () => {
         removed: true,
         pushed: true,
         branchDeleted: true,
-        message: expect.stringMatching(/pushed main to origin/i),
+        message: expect.stringMatching(/; pushed main to origin/i),
       });
       expect(h.getWarning()).toBeNull();
     } finally {
