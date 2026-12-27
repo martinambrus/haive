@@ -72,11 +72,14 @@ vi.mock('../../../repo/credentials.js', () => ({
     host: new URL(httpOrigin(fixtureBase)).host,
   })),
 }));
+const openPullRequest = vi.hoisted(() =>
+  vi.fn(async () => ({ url: 'https://forge.test/pr/1', number: 1 })),
+);
 vi.mock('../../../forge/index.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../forge/index.js')>()),
   resolveForgeContext: vi.fn(async () => ({ provider: 'github' })),
   resolveForgeProvider: vi.fn(() => ({
-    openPullRequest: async () => ({ url: 'https://forge.test/pr/1', number: 1 }),
+    openPullRequest,
   })),
 }));
 
@@ -4174,6 +4177,35 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
       expect(render.customAgentSpecs).toEqual([]);
     } finally {
       await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the parent for a blank PR base on a recorded HEAD base', async () => {
+    const { parent, wt } = await setupWorktree();
+    const bare = await pushParentMainToOrigin(parent);
+    try {
+      const detected = det(wt, {
+        baseBranch: 'HEAD',
+        parentBranch: 'main',
+        hasOrigin: true,
+        originUrl: httpOrigin(bare),
+        prWorkflowAvailable: true,
+      });
+      await worktreeCleanupStep.apply(
+        mkCtx(parent, makeDb().db),
+        applyArgs(detected, {
+          action: 'create_pr',
+          prCredentialId: 'cred-1',
+          prBaseBranch: '   ',
+        }),
+      );
+      expect(openPullRequest).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ base: 'main' }),
+      );
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 
