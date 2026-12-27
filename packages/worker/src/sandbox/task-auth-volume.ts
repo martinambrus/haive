@@ -1810,6 +1810,19 @@ async function seedRtkInTaskVolumeUnlocked(
     );
     return answered;
   }
+  // RTK 1.0.1 exits zero even when comments in Gemini's settings prevent the patch.
+  // Leave the preparation unapplied so the next dispatch can retry.
+  if (
+    providerName === 'gemini' &&
+    (result.stdout.includes('settings.json: NOT patched') ||
+      result.stderr.includes('settings.json: NOT patched'))
+  ) {
+    log.warn(
+      { taskId, providerName, code: 'rtk_settings_not_patched' },
+      'rtk did not register the Gemini hook — retrying at the next invocation',
+    );
+    return false;
+  }
   log.info({ taskId, providerName, args: initArgs }, 'rtk seeded in task auth volume');
   return answered;
 }

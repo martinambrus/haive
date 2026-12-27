@@ -1081,6 +1081,54 @@ describe('seedRtkInTaskVolume', () => {
     expect(helper?.cmd[2]).toContain(`rtk init -g '--gemini' '--auto-patch'`);
   });
 
+  it.each(['stdout', 'stderr'])(
+    'T994.61 retries a Gemini patch missed on %s despite exit zero',
+    async (stream) => {
+      const taskId = 'task-rtk-missed-' + stream;
+      let output = 'private text\nsettings.json: NOT patched\nprivate path';
+      const runner = makeRunner({
+        runHandler: () => ({
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+          [stream]: output,
+          durationMs: 1,
+          timedOut: false,
+        }),
+      });
+      const seed = () => seedRtkInTaskVolume(taskId, 'gemini', null, runner);
+      logged.warn.mockClear();
+      logged.info.mockClear();
+      await seed();
+      expect(logged.info).not.toHaveBeenCalled();
+      output = 'settings.json: patched';
+      await seed();
+      await seed();
+      expect(runner.runCalls).toHaveLength(2);
+      expect(logged.info).toHaveBeenCalledOnce();
+      expect(logged.warn).toHaveBeenCalledExactlyOnceWith(
+        { taskId, providerName: 'gemini', code: 'rtk_settings_not_patched' },
+        expect.any(String),
+      );
+      expect(JSON.stringify(logged.warn.mock.calls)).not.toContain('private');
+    },
+  );
+
+  it.each([
+    ['claude-code', 'settings.json: NOT patched'],
+    ['gemini', 'other.json: NOT patched\nsettings.json: not patched'],
+  ] as const)('T994.61 still records an ordinary %s seed', async (provider, stdout) => {
+    const runner = makeRunner({
+      runHandler: () => ({ exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false }),
+    });
+    logged.warn.mockClear();
+    const seed = () => seedRtkInTaskVolume('task-rtk-normal', provider, null, runner);
+    await seed();
+    await seed();
+    expect(runner.runCalls).toHaveLength(1);
+    expect(logged.warn).not.toHaveBeenCalled();
+  });
+
   it('never asks codex for the auto-patch — rtk rejects the pair outright', async () => {
     // MEASURED: `-g --auto-patch --codex` exits 1 with "--codex cannot be combined with
     // --auto-patch", which is what rtk had been asked for since this was written, so rtk
