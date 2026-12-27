@@ -5,7 +5,13 @@ import type { MergeResolveState } from '@haive/database';
 import { logger, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { gitRun } from '../repo/git-exec.js';
-import { isCommitAncestor, openMerge, revParse, type MergeOpen } from './git-merge.js';
+import {
+  GitReadError,
+  isCommitAncestor,
+  openMerge,
+  revParse,
+  type MergeOpen,
+} from './git-merge.js';
 
 export const UNVERIFIED_MERGE =
   'Cannot verify the earlier merge. The recorded state was kept. Check the feature and base branches and Retry.';
@@ -18,11 +24,14 @@ function remoteIncoming(state: MergeResolveState, stepKey?: string): boolean {
   );
 }
 
-// A raw Git error can include stderr. Preserve its class and code, and pass
-// the cause through the message sanitizer without including its text.
-function warnLandingRead(err: unknown, stepKey?: string): void {
-  const failure = new Error('Could not verify the merge landing.', { cause: err });
-  logger.warn({ ...safeErrorDetails(err), stepKey }, safeErrorMessage(failure));
+function warnLandingRead(err: unknown, stepId?: string, stepKey?: string): void {
+  const failure = err instanceof Error && err.cause instanceof GitReadError ? err.cause : err;
+  // Only the Git read cause has a message guaranteed to exclude tool output.
+  const reason = failure instanceof GitReadError ? `: ${safeErrorMessage(failure)}` : '';
+  logger.warn(
+    { ...safeErrorDetails(failure), stepId, stepKey },
+    `Could not verify the merge landing${reason}`,
+  );
 }
 
 /** The merge section saves clean landings and live conflicts under the same phase.
@@ -31,6 +40,7 @@ export async function featureLanded(
   repo: string,
   state: MergeResolveState,
   stepKey?: string,
+  stepId?: string,
 ): Promise<boolean | null> {
   if (state.mode === 'integration') return false;
   if (
@@ -66,7 +76,7 @@ export async function featureLanded(
         (await revParse(repo, `refs/heads/${state.featureBranch}^{commit}`)));
     return tip ? await isCommitAncestor(repo, tip, head) : null;
   } catch (err) {
-    warnLandingRead(err, stepKey);
+    warnLandingRead(err, stepId, stepKey);
     return null;
   }
 }
@@ -77,6 +87,7 @@ export async function featureCoverage(
   repo: string,
   branch: string | null | undefined,
   state: MergeResolveState,
+  stepId?: string,
 ): Promise<'contained' | 'unmerged' | 'unknown' | 'absent'> {
   if (!branch || !state.baseBranch) return 'unknown';
   const ref = `refs/heads/${branch}`;
@@ -85,6 +96,7 @@ export async function featureCoverage(
     if (!tip) {
       // A broken loose ref and a branch already deleted on Retry both exit 1.
       const exists = await gitRun(repo, ['show-ref', '--verify', '--quiet', ref]);
+      if (exists.code !== 0 && exists.code !== 1) throw new GitReadError('show-ref', exists.code);
       return exists.code === 1 ? 'absent' : 'unknown';
     }
     const base = state.baseBranch === 'HEAD' ? 'HEAD' : `refs/heads/${state.baseBranch}`;
@@ -96,7 +108,7 @@ export async function featureCoverage(
     if (!parent) return 'unknown';
     return (await isCommitAncestor(repo, tip, parent)) ? 'contained' : 'unmerged';
   } catch (err) {
-    warnLandingRead(err);
+    warnLandingRead(err, stepId);
     return 'unknown';
   }
 }

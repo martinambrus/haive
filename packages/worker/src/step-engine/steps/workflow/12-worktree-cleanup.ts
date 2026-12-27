@@ -734,7 +734,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       columns: { mergeResolveState: true },
     });
     const st = row?.mergeResolveState;
-    const landed = st ? await featureLanded(ctx.repoPath, st) : false;
+    const landed = st
+      ? await featureLanded(ctx.repoPath, st, '12-worktree-cleanup', ctx.taskStepId)
+      : false;
     const mergeTarget = st?.baseBranch || null;
     // A Retry can request a push after the merge already finished locally. Report the
     // recorded outcome even when cleanup keeps the worktree or the merge was skipped.
@@ -760,7 +762,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         const outcome = st.pushed ? 'was pushed to origin' : 'was not pushed to origin';
         // Feature commits can follow the landing without a step reset (a person's
         // commit, then a cleanup Retry), so Keep always compares the current tip.
-        const coverage = await featureCoverage(ctx.repoPath, d.branchName, st);
+        const coverage = await featureCoverage(ctx.repoPath, d.branchName, st, ctx.taskStepId);
         const note = (base: string) => {
           const earlier = `${base} holds the ${commit}. It ${outcome}.`;
           if (coverage === 'unmerged')
@@ -971,7 +973,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     // A direct cleanup Retry keeps its landing, and the branch can move
     // even after a fresh merge. Check again before removing its checkout.
     const coverage =
-      landed && merge ? await featureCoverage(ctx.repoPath, d.branchName, merge) : null;
+      landed && merge
+        ? await featureCoverage(ctx.repoPath, d.branchName, merge, ctx.taskStepId)
+        : null;
     // An absent branch is an idempotent cleanup only if its directory is gone too.
     const retain =
       coverage === 'unmerged' ||

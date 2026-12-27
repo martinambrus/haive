@@ -1257,7 +1257,7 @@ async function halt(
     // permits the usual open-merge check to release a switched checkout.
     if (
       message instanceof BaseCheckoutError &&
-      (await featureLanded(state.mergeDir, state, params.stepDef.metadata.id)) !== false
+      (await featureLanded(state.mergeDir, state, params.stepDef.metadata.id, current.id)) !== false
     )
       return record(tx);
     // A refusal can precede creation of the base worktree. Only proven absence
@@ -1641,7 +1641,7 @@ async function resolveMergePhaseInMove(
     current.detectOutput != null;
   const landed =
     state && (canRefresh || recheck)
-      ? await featureLanded(ctx.repoPath, state, stepDef.metadata.id)
+      ? await featureLanded(ctx.repoPath, state, stepDef.metadata.id, current.id)
       : false;
   const unverified = () =>
     haltFailed(db, current, params, null, UNVERIFIED_MERGE, UNVERIFIED_MERGE);
@@ -1654,7 +1654,7 @@ async function resolveMergePhaseInMove(
   if (state && recheck) {
     if (landed) {
       const { branchName } = current.detectOutput as { branchName?: string };
-      const coverage = await featureCoverage(ctx.repoPath, branchName, state);
+      const coverage = await featureCoverage(ctx.repoPath, branchName, state, current.id);
       if (coverage === 'unknown') return unverified();
       newLanding = coverage === 'unmerged';
     }

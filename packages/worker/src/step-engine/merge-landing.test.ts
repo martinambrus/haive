@@ -2,24 +2,43 @@ import { describe, expect, it, vi } from 'vitest';
 import type { MergeResolveState } from '@haive/database';
 import { logger } from '@haive/shared/logger';
 import { openMerge } from './git-merge.js';
-import { featureLanded, openResolverMerge } from './merge-landing.js';
+import { featureCoverage, featureLanded, openResolverMerge } from './merge-landing.js';
 
-vi.mock('./git-merge.js', () => ({
+vi.mock('./git-merge.js', async (original) => ({
+  ...(await original<typeof import('./git-merge.js')>()),
   openMerge: vi.fn(async () => ({ kind: 'merged' })),
-  revParse: async (_repo: string, ref: string) => {
-    if (ref === 'merge^2^{commit}') return 'feature';
-    if (ref === 'commit^1^{commit}') return 'parent';
-    if (ref === 'refs/heads/broken^{commit}')
-      throw Object.assign(new Error('private stderr'), { code: 128 });
-    if (ref === 'refs/heads/main^{commit}' || ref === 'refs/heads/other^{commit}') return 'base';
-    if (ref === 'refs/remotes/origin/main^{commit}') return 'incoming';
-    if (ref === 'refs/heads/origin/main^{commit}') return 'local';
-    return null;
+}));
+
+vi.mock('../repo/git-exec.js', async (original) => ({
+  ...(await original<typeof import('../repo/git-exec.js')>()),
+  gitRun: async () => ({ code: 128, stdout: '', stderr: 'private stderr' }),
+}));
+
+vi.mock('../repo/git-push.js', () => ({
+  gitRun: async (_repo: string, args: string[]) => {
+    const failure = { code: 128, stdout: '', stderr: 'private stderr' };
+    if (args[0] === 'merge-base') {
+      const [, , tip, head] = args;
+      if (tip === 'broken') return failure;
+      const ancestor =
+        (tip === 'incoming' && head === 'base') ||
+        (tip === 'commit' && head === 'HEAD') ||
+        (tip === 'feature' && head === 'origin/main^{commit}');
+      return { code: ancestor ? 0 : 1 };
+    }
+    const ref = args.at(-1)!;
+    if (ref === 'refs/heads/broken^{commit}') return failure;
+    const refs: Record<string, string> = {
+      'merge^2^{commit}': 'feature',
+      'commit^1^{commit}': 'parent',
+      'refs/heads/main^{commit}': 'base',
+      'refs/heads/other^{commit}': 'base',
+      'refs/remotes/origin/main^{commit}': 'incoming',
+      'refs/heads/origin/main^{commit}': 'local',
+      'refs/heads/broken': 'broken',
+    };
+    return { code: refs[ref] ? 0 : 1, stdout: refs[ref] ?? '' };
   },
-  isCommitAncestor: async (_repo: string, tip: string, head: string) =>
-    (tip === 'incoming' && head === 'base') ||
-    (tip === 'commit' && head === 'HEAD') ||
-    (tip === 'feature' && head === 'origin/main^{commit}'),
 }));
 
 const state = {
@@ -79,19 +98,34 @@ describe('featureLanded after the base moved', () => {
     });
   });
 
-  it('logs a failed landing read without exposing Git output', async () => {
-    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-    try {
-      expect(await featureLanded('repo', { ...state, baseBranch: 'broken' })).toBeNull();
-      expect(warn).toHaveBeenCalledWith(
-        expect.objectContaining({ name: 'Error', code: 128 }),
-        expect.stringMatching(/landing/i),
-      );
-      expect(JSON.stringify(warn.mock.calls)).not.toContain('private stderr');
-    } finally {
-      warn.mockRestore();
-    }
-  });
+  it.each(['rev-parse', 'merge-base', 'show-ref'])(
+    'logs a failed landing read (%s) without exposing Git output',
+    async (command) => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      try {
+        if (command === 'rev-parse')
+          expect(
+            await featureLanded(
+              'repo',
+              { ...state, baseBranch: 'broken' },
+              '12-worktree-cleanup',
+              'step1',
+            ),
+          ).toBeNull();
+        else {
+          const branch = command === 'show-ref' ? 'missing' : 'broken';
+          expect(await featureCoverage('repo', branch, state, 'step1')).toBe('unknown');
+        }
+        expect(warn).toHaveBeenCalledWith(
+          expect.objectContaining({ name: expect.any(String), code: 128, stepId: 'step1' }),
+          expect.stringContaining(command),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('private stderr');
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it('keeps a local feature named origin/main local in step 12', async () => {
     expect(await featureLanded('repo', state, '12-worktree-cleanup')).toBe(false);

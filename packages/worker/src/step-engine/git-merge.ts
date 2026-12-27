@@ -92,6 +92,17 @@ export async function unmergedPaths(dir: string, required = false): Promise<stri
   return null;
 }
 
+// The caller-facing error keeps Git's detail. Its cause can be logged separately
+// without including a repository path, ref name or tool output.
+export class GitReadError extends Error {
+  constructor(
+    command: 'rev-parse' | 'merge-base' | 'show-ref',
+    readonly code: number,
+  ) {
+    super(`git ${command} failed (exit ${code})`);
+  }
+}
+
 export async function revParse(
   dir: string,
   spec: string,
@@ -108,7 +119,9 @@ export async function revParse(
     const { anchor, prefix } = workspaceAnchor(dir);
     if ((await lstatNoFollow(anchor, prefix.replace(/\/$/, ''))) === null) return null;
   }
-  throw new Error(`git rev-parse ${spec} failed in ${dir}: ${(res.stderr || res.stdout).trim()}`);
+  throw new Error(`git rev-parse ${spec} failed in ${dir}: ${(res.stderr || res.stdout).trim()}`, {
+    cause: new GitReadError('rev-parse', res.code),
+  });
 }
 
 export async function isCommitAncestor(
@@ -126,7 +139,9 @@ export async function isCommitAncestor(
   if (result.code === 1) {
     return false;
   }
-  throw new Error('Could not check feature ancestry before squash');
+  throw new Error('Could not check feature ancestry before squash', {
+    cause: new GitReadError('merge-base', result.code),
+  });
 }
 
 /** True while a merge of `ref` is open in `dir`. */
