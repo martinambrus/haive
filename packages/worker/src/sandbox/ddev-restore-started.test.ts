@@ -523,3 +523,33 @@ it('records manual failure against the same obligation even after Stop changes t
   expect(h.last).toMatchObject({ obligationId: 'event', snapshot: name, restored: false });
   expect(h.last?.started).not.toBe(true);
 });
+
+it.each(['omitted database', 'interrupted restore'])(
+  'keeps the pass fence after Stop for %s',
+  async (kind) => {
+    const { bindStepPass, runFencedPass, StepSupersededError } =
+      await import('../step-engine/step-ownership.js');
+    if (kind === 'omitted database') {
+      runner(true);
+      h.last = { snapshot: 'saved', restored: false };
+    }
+    const prior = h.last;
+    await expect(
+      runFencedPass('task', 1, async () => {
+        bindStepPass({
+          taskId: 'task',
+          taskStepId: 'step',
+          userId: 'owner',
+          round: 0,
+          epoch: 1,
+          rerunGeneration: 0,
+        } as never);
+        h.stopped = true;
+        if (kind === 'omitted database') await restoreLatestSnapshot(handle, 'task');
+        else await ddevHoldsUnrestoredWork(handle, 'task');
+      }),
+    ).rejects.toBeInstanceOf(StepSupersededError);
+    expect(h.last).toBe(prior);
+    expect(h.atDispatch).toBeUndefined();
+  },
+);

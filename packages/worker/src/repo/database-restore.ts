@@ -305,12 +305,13 @@ export function recordDatabaseProbeMiss(
   return record(db, taskId, { snapshot, restored: false, probe: 'miss' }, cursor, 'report');
 }
 
-export function settleDatabaseRestore(db: Database, taskId: string, cursor: RestoreCursor) {
-  return record(
-    db,
-    taskId,
-    { snapshot: null, restored: true },
-    cursor,
-    cursor.cleared ? 'authorize' : 'report',
-  );
+// Decisions and interrupted-restore inferences need a live pass. Only
+// a completed snapshot command or import can report after Stop.
+export function settleDatabaseRestore(
+  db: Database,
+  taskId: string,
+  cursor: RestoreCursor,
+  mode: 'authorize' | 'report' = 'authorize',
+) {
+  return record(db, taskId, { snapshot: null, restored: true }, cursor, mode);
 }

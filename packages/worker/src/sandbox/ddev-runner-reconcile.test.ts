@@ -759,6 +759,7 @@ it('settles an in-flight snapshot restore even when CLI pickup is cancelled', as
     expect.anything(),
     task,
     expect.objectContaining({ eventId: 'receipt' }),
+    'report',
   );
   expect(verbs()).not.toContain('rm');
 });

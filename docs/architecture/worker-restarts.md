@@ -652,8 +652,9 @@ Retry.
 Every `ddev.database.restore` writer locks the task for update with `FOR NO KEY UPDATE`
 before comparing the latest event ID and appending a receipt. Each receipt sorts after
 its predecessor even if the transaction began before the previous writer committed.
-Step-owned obligations and starts call `assertPassOwnsStep` with the pass's live rerun
-generation. A command result needs only the matching event ID under the task lock.
+Step-owned obligations, starts, decisions and inferred outcomes call `assertPassOwnsStep`
+with the pass's live rerun generation. Only a command that ran can report its result
+against the matching event ID under the task lock after losing pass ownership.
 This lets a known failure replace `started` after Stop, and a successful restore or
 dump import settle its obligation. The independent `resolve-restore` job is keyed by
 task, event and action. It locks the physical step first when present and checks owner,

@@ -213,7 +213,12 @@ describe('a restore the database is still owed', () => {
     expect(restore.settle).not.toHaveBeenCalled();
     failing = false;
     await restoreLatestSnapshot(handle, 'task');
-    expect(restore.settle).toHaveBeenCalledWith(expect.anything(), 'task', expect.any(Object));
+    expect(restore.settle).toHaveBeenCalledWith(
+      expect.anything(),
+      'task',
+      expect.any(Object),
+      'report',
+    );
   });
 
   it('restores the owed snapshot ahead of a newer one', async () => {
@@ -230,7 +235,12 @@ describe('a restore the database is still owed', () => {
       expect.anything(),
     );
     expect(listing).not.toHaveBeenCalled();
-    expect(restore.settle).toHaveBeenCalledWith(expect.anything(), 'task', expect.any(Object));
+    expect(restore.settle).toHaveBeenCalledWith(
+      expect.anything(),
+      'task',
+      expect.any(Object),
+      'report',
+    );
   });
 
   it('keeps the restore owed and says retry when the lifecycle lock is busy', async () => {

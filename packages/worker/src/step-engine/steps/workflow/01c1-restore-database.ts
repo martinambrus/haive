@@ -419,7 +419,12 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
       }
       imported = true;
       // A database still owed a restore holds the chosen dump now.
-      await settleDatabaseRestore(ctx.db, ctx.taskId, { eventId: pending?.eventId ?? null });
+      await settleDatabaseRestore(
+        ctx.db,
+        ctx.taskId,
+        { eventId: pending?.eventId ?? null },
+        'report',
+      );
       // Durability snapshot of the freshly-imported DB. It lives on the repo
       // volume (.ddev/.snapshots), so it survives the worker-boot reaper /
       // daemon / host restart that destroys the runner's nested DB —

@@ -586,7 +586,8 @@ The existing `ddev.database.restore` task event names the snapshot and records
 that flag. A known command failure, including a lock timeout, leaves the snapshot owed
 without the flag. A failed first-boot probe of a speculative name creates no obligation.
 Stop can prevent dispatch. Once the command runs, its result answers the matching
-event even if Stop or Retry superseded the pass while Docker ran.
+event even if Stop or Retry superseded the pass while Docker ran. An omitted database,
+an absent snapshot or an inferred success after interruption still requires a live pass.
 
 CLI pickup, warm start, reuse and the access check probe the runner's lifecycle lock with
 `flock -n` before counting tables and again before acting on a readable count. Only the

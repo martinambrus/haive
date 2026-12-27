@@ -3814,7 +3814,7 @@ async function restoreDatabaseSnapshot(
     if (!res) return;
     if (empty) empty = { owed: undefined, eventId: null };
     if (res.exitCode === 0) {
-      await settleDatabaseRestore(db, taskId, cursor);
+      await settleDatabaseRestore(db, taskId, cursor, 'report');
       log.info({ taskId, snapshot: name }, 'restored DDEV DB snapshot after cold boot');
       return;
     }
@@ -4030,7 +4030,7 @@ async function settleRestoredSnapshot(
     );
     return false;
   }
-  await settleDatabaseRestore(db, taskId, cursor);
+  await settleDatabaseRestore(db, taskId, cursor, 'report');
   if (!rename) return true;
   const suffix = snapshot.slice(`haive-pre-rename-${taskId}-`.length);
   if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(suffix)) return true;
