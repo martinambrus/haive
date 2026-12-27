@@ -86,6 +86,7 @@ export async function recordGuidanceInjection(
     taskId: string;
     stepId: string;
     dispatch: GuidanceDispatch;
+    cli: string | null;
     shown: string[];
     omitted: string[];
   },
@@ -115,6 +116,7 @@ export async function recordGuidanceInjection(
         payload: {
           version: 1,
           stepId,
+          ...(args.cli === null ? {} : { cli: args.cli }),
           shown,
           omitted,
           attempt: {
@@ -195,8 +197,8 @@ export interface GuidanceClassification {
  *  strictly before the reporting invocation (the NEWEST one that reports the item's fingerprint);
  *  else `injection_unrecorded` iff an injection-miss event does (the prompt carried it, the record
  *  failed); otherwise `observed_not_injected` (omitted by the caps, never injected, injected after
- *  the report). Compared inside SQL so both timestamps keep their microseconds. `cli` is the provider
- *  of the first invocation of the newest qualifying event's step from that event on. */
+ *  the report). Compared inside SQL so both timestamps keep their microseconds. Use the newest qualifying
+ *  injection's provider. Only events without a CLI need the first invocation on that step from then on. */
 export async function classifyGuidanceRecurrence(
   db: Database,
   taskId: string,
@@ -206,14 +208,14 @@ export async function classifyGuidanceRecurrence(
   const observed: GuidanceClassification = { outcome: 'observed_not_injected', cli: null };
   if (!reportInvocationId) return observed;
   const rows = (await db.execute(sql`
-    select (
+    select coalesce(e.payload->>'cli', (
       select p.name::text
       from ${schema.cliInvocations} i
       left join ${schema.cliProviders} p on p.id = i.cli_provider_id
       where i.task_step_id = e.task_step_id and i.created_at >= e.created_at
       order by i.created_at asc, i.id asc
       limit 1
-    ) as cli
+    )) as cli
     from ${schema.taskEvents} e
     where e.task_id = ${taskId}::uuid
       and e.event_type = ${GUIDANCE_INJECTED_EVENT}

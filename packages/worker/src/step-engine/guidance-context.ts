@@ -96,6 +96,25 @@ export async function isStepGuidanceEnabled(db: Database, taskId: string): Promi
   return (await resolveGate(db, taskId)).enabled;
 }
 
+/**
+ * One per prompt. The dispatcher needs the augmented prompt to choose a provider, so capture
+ * the shown set here and record it with the resolved provider before inserting the invocation.
+ */
+export interface PendingGuidance extends GuidanceDispatch {
+  record?: (cli: string | null) => Promise<void>;
+}
+
+// A built prompt counts even if planning throws. On scope exit flush only a still-pending
+// record, without guessing a CLI from the preference. Normal dispatch consumes it first.
+export function pendingGuidance(dispatch: GuidanceDispatch): PendingGuidance & AsyncDisposable {
+  return {
+    ...dispatch,
+    async [Symbol.asyncDispose]() {
+      await this.record?.(null);
+    },
+  };
+}
+
 /** Append this task's approved guidance for `stepId` to a built prompt.
  *
  *  APPEND ONLY, by design. A DB row must never replace buildPrompt output:
@@ -115,14 +134,13 @@ export async function isStepGuidanceEnabled(db: Database, taskId: string): Promi
  *  agent. DAG coder prompts go through `augmentDagCoderPromptWithLearnedGuidance`, which keys on
  *  the task's fix target.
  *
- *  With `dispatch`, the items shown are recorded as one `guidance.injected` event per dispatch
- *  (ids only; see guidance-events.ts). The returned prompt is byte-identical either way. */
+ *  When items are shown, `pending.record` writes the injection independently of the prompt. */
 export async function augmentPromptWithLearnedGuidance(
   db: Database,
   taskId: string,
   stepId: string,
   prompt: string,
-  dispatch?: GuidanceDispatch,
+  pending?: PendingGuidance,
   resolvedGate?: GuidanceGate,
 ): Promise<string> {
   try {
@@ -220,32 +238,37 @@ export async function augmentPromptWithLearnedGuidance(
       neutralisePersonaMarkers(lines.join('\n')) +
       (notice ? `\n${notice}` : '');
 
-    // Recorded AFTER the text is final and on its own try/catch: a measurement must never change
-    // the prompt or fail a dispatch.
-    if (dispatch) {
-      try {
-        await recordGuidanceInjection(db, {
-          taskId,
-          stepId,
-          dispatch,
-          shown: shownIds,
-          omitted: eligible.slice(lines.length).map((r) => r.id),
-        });
-      } catch (err) {
-        log.warn(
-          { err, taskId, stepId },
-          'learned guidance injection record failed; prompt unchanged',
-        );
-        // The prompt carried the items, so leave a durable miss for 11e; its own failure only logs.
+    if (pending) {
+      const { taskStepId, round, rerunGeneration } = pending;
+      const dispatch = { taskStepId, round, rerunGeneration };
+      const omittedIds = eligible.slice(lines.length).map((r) => r.id);
+      pending.record = async (cli) => {
+        delete pending.record;
         try {
-          await recordGuidanceInjectionMiss(db, { taskId, stepId, dispatch, shown: shownIds });
-        } catch (missErr) {
+          await recordGuidanceInjection(db, {
+            taskId,
+            stepId,
+            dispatch,
+            cli,
+            shown: shownIds,
+            omitted: omittedIds,
+          });
+        } catch (err) {
           log.warn(
-            { err: missErr, taskId, stepId },
-            'learned guidance injection miss record failed',
+            { err, taskId, stepId },
+            'learned guidance injection record failed; prompt unchanged',
           );
+          // The prompt carried the items, so leave a durable miss for 11e; its own failure only logs.
+          try {
+            await recordGuidanceInjectionMiss(db, { taskId, stepId, dispatch, shown: shownIds });
+          } catch (missErr) {
+            log.warn(
+              { err: missErr, taskId, stepId },
+              'learned guidance injection miss record failed',
+            );
+          }
         }
-      }
+      };
     }
     return augmented;
   } catch (err) {
@@ -261,13 +284,13 @@ export async function augmentDagCoderPromptWithLearnedGuidance(
   db: Database,
   taskId: string,
   prompt: string,
-  dispatch: GuidanceDispatch,
+  pending: PendingGuidance,
 ): Promise<string> {
   try {
     const gate = await resolveGate(db, taskId);
     if (!gate.enabled) return prompt;
     const stepId = await loadHistoricalFixTargetStepId(db, taskId);
-    return await augmentPromptWithLearnedGuidance(db, taskId, stepId, prompt, dispatch, gate);
+    return await augmentPromptWithLearnedGuidance(db, taskId, stepId, prompt, pending, gate);
   } catch (err) {
     log.warn({ err, taskId }, 'learned guidance lookup failed; DAG coder prompt left unchanged');
     return prompt;

@@ -81,7 +81,23 @@ describe('learned guidance reaches the singleton dispatch it records', () => {
       'p',
     ]);
     expect(args).toHaveLength(5);
-    expect(props(args[4], source)).toEqual(IDENTITY);
+    expect(args[4]!.getText(source)).toBe('guidance');
+    const [guidance] = find(
+      phase,
+      (node): node is ts.VariableDeclaration =>
+        ts.isVariableDeclaration(node) && node.name.getText(source) === 'guidance',
+    );
+    const init = guidance!.initializer!;
+    expect(callsTo('pendingGuidance')(init)).toBe(true);
+    expect(props((init as ts.CallExpression).arguments[0], source)).toEqual(IDENTITY);
+    const [record] = find(
+      phase,
+      (node): node is ts.CallExpression =>
+        ts.isCallExpression(node) && node.expression.getText(source) === 'guidance.record',
+    );
+    expect(record?.arguments[0]?.getText(source)).toBe('plan?.providerName ?? null');
+    expect(record!.pos).toBeGreaterThan(find(phase, callsTo('resolveTaskDispatch'))[0]!.end);
+    expect(record!.end).toBeLessThan(find(phase, callsTo('insertDispatchRun'))[0]!.pos);
   });
 
   it('assigns the augmented prompt to the variable the provider plan is made from', () => {

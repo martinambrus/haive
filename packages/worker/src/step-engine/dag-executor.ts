@@ -153,7 +153,7 @@ import {
 import type { CliProviderRecord } from '../cli-adapters/types.js';
 import { noteSavedCliSkip } from './saved-cli-skip.js';
 import { resolvePreferredCli, TRUNCATION_RETRY_NOTICE } from './step-runner.js';
-import { augmentDagCoderPromptWithLearnedGuidance } from './guidance-context.js';
+import { augmentDagCoderPromptWithLearnedGuidance, pendingGuidance } from './guidance-context.js';
 import { augmentPromptWithLedger, recordLedgerEntry } from './task-ledger.js';
 import { augmentPromptWithTerseness } from './terseness-context.js';
 import { augmentPromptWithAttachments } from './attachments-context.js';
@@ -1518,13 +1518,14 @@ async function prepareReviewAgent(
         : ''),
     excludedLedgerSteps,
   );
+  await using guidance = pendingGuidance({
+    taskStepId: ra.current.id,
+    round: ra.current.round,
+    rerunGeneration: ra.current.rerunGeneration ?? 0,
+  });
   const augmentedPrompt = await augmentPromptWithTerseness(
     role === 'coder'
-      ? await augmentDagCoderPromptWithLearnedGuidance(ra.db, ra.taskId, ledgerPrompt, {
-          taskStepId: ra.current.id,
-          round: ra.current.round,
-          rerunGeneration: ra.current.rerunGeneration ?? 0,
-        })
+      ? await augmentDagCoderPromptWithLearnedGuidance(ra.db, ra.taskId, ledgerPrompt, guidance)
       : ledgerPrompt,
   );
   const fullPrompt = afterTruncation
@@ -1542,6 +1543,7 @@ async function prepareReviewAgent(
       effortLevel: preferredEffort ?? undefined,
     },
   });
+  await guidance.record?.(plan.providerName);
   if (plan.mode === 'skip' || !plan.invocation || plan.invocation.kind !== 'cli') {
     if (recordsFailures(ra.stepDef)) {
       throw new Error(`no cli provider available for required DAG ${role}: ${plan.reason}`);
@@ -3578,6 +3580,11 @@ export async function resolveDagPhase(
         // This path bypasses resolveLlmPhase's augmentation chain entirely, so the attachments
         // notice, the ledger, the learned guidance and the terseness directive are applied here
         // directly, in its order.
+        await using guidance = pendingGuidance({
+          taskStepId: current.id,
+          round: current.round,
+          rerunGeneration: current.rerunGeneration ?? 0,
+        });
         const augmentedPrompt = await augmentPromptWithTerseness(
           await augmentDagCoderPromptWithLearnedGuidance(
             db,
@@ -3598,11 +3605,7 @@ export async function resolveDagPhase(
                   upstreamDebt,
                 ),
             ),
-            {
-              taskStepId: current.id,
-              round: current.round,
-              rerunGeneration: current.rerunGeneration ?? 0,
-            },
+            guidance,
           ),
         );
         // Section (C) leaves the truncation headline on the reset issue; the claim below clears it.
@@ -3623,6 +3626,7 @@ export async function resolveDagPhase(
             effortLevel: preferredEffort ?? undefined,
           },
         });
+        await guidance.record?.(planDispatch.providerName);
         if (
           planDispatch.mode === 'skip' ||
           !planDispatch.invocation ||

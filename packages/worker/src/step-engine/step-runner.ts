@@ -240,7 +240,7 @@ import { ensureArchivesExpanded } from '../attachments/expand-archives.js';
 import { augmentPromptWithAttachments } from './attachments-context.js';
 import { augmentPromptWithLedger, capSummaryForLedger, recordLedgerEntry } from './task-ledger.js';
 import { augmentPromptWithTerseness } from './terseness-context.js';
-import { augmentPromptWithLearnedGuidance } from './guidance-context.js';
+import { augmentPromptWithLearnedGuidance, pendingGuidance } from './guidance-context.js';
 import { writeStepContextUsage } from './step-context-usage.js';
 import { literal } from './markdown-literal.js';
 
@@ -1200,6 +1200,11 @@ async function resolveLlmPhase(
   // Read before anything is appended: a marker in an attachment name, a ledger entry or learned
   // guidance is quoted text, not a persona the prompt step's author chose.
   const promptStepPersonaIds = isPromptStep(stepDef) ? templatePersonaIds(prompt) : undefined;
+  await using guidance = pendingGuidance({
+    taskStepId: current.id,
+    round: current.round,
+    rerunGeneration: current.rerunGeneration ?? 0,
+  });
   prompt = await augmentSingletonPrompt(
     prompt,
     {
@@ -1208,11 +1213,7 @@ async function resolveLlmPhase(
       attach: (p) => augmentPromptWithAttachments(db, params.taskId, p),
       ledger: (p) => augmentPromptWithLedger(db, params.taskId, p),
       guidance: (p) =>
-        augmentPromptWithLearnedGuidance(db, params.taskId, stepDef.metadata.id, p, {
-          taskStepId: current.id,
-          round: current.round,
-          rerunGeneration: current.rerunGeneration ?? 0,
-        }),
+        augmentPromptWithLearnedGuidance(db, params.taskId, stepDef.metadata.id, p, guidance),
       terseness: (p) => augmentPromptWithTerseness(p),
     },
     promptStepPersonaIds,
@@ -1288,6 +1289,7 @@ async function resolveLlmPhase(
     return null;
   });
 
+  await guidance.record?.(plan?.providerName ?? null);
   if (!plan) return { resolved: true, llmOutput: null, llmInvocationId: null, current };
   if (plan.mode === 'skip' || !plan.invocation) {
     // The worker supplies providers/deps even when every provider is disabled or
@@ -3202,16 +3204,17 @@ async function dispatchMiningAgents(
       // keyed on the step and recorded under the agent step row's own identity. Agent-backed
       // mining also carries its agent-file RESPONSE_STYLE_BLOCK; the runtime directive is
       // appended last and governs at prompt scope.
+      await using guidance = pendingGuidance({
+        taskStepId: current.id,
+        round: current.round,
+        rerunGeneration: current.rerunGeneration ?? 0,
+      });
       const augmented = await augmentMiningPrompt(
         dispatch,
         attachmentsNotice,
         (p) => augmentPromptWithLedger(db, params.taskId, p),
         (p) =>
-          augmentPromptWithLearnedGuidance(db, params.taskId, stepDef.metadata.id, p, {
-            taskStepId: current.id,
-            round: current.round,
-            rerunGeneration: current.rerunGeneration ?? 0,
-          }),
+          augmentPromptWithLearnedGuidance(db, params.taskId, stepDef.metadata.id, p, guidance),
         (p) => augmentPromptWithTerseness(p),
       );
       const replaysNotice = dispatch.replayVerbatim === true && target.noticed === true;
@@ -3278,6 +3281,7 @@ async function dispatchMiningAgents(
         buildFailure = `cannot build a command for ${err.providerName}: ${err.message}`;
       }
 
+      await guidance.record?.(plan?.providerName ?? null);
       if (!plan || plan.mode === 'skip' || !plan.invocation || plan.invocation.kind !== 'cli') {
         await refuse(
           dispatch,

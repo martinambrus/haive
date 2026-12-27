@@ -79,10 +79,10 @@ count claims that a lesson works.
     recorded" and its apply counts `injectionUnrecorded`. An injection event always wins over a miss.
   - `observed_not_injected`: never shown, omitted by the caps (`MAX_ITEMS`, `MAX_CHARS`), or shown
     after the report. The old `occurrences` + `updated_at` bump.
-- `cli` in the event is the provider name of the first invocation of the injecting step from the
-  event on: the CLI that received the lesson, not the reporter's. For a DAG step row it is
-  approximate: the row also hosts reviewers and advisors on their own CLIs, and a replayed set
-  records no second event, so it names the first invocation after the first event.
+- 11e takes `cli` from the newest qualifying `guidance.injected` event. It records the provider
+  selected for the guided prompt even if a DAG reviewer or advisor runs first on the same row.
+  Replaying the same shown set keeps the original event. For events without `cli`, 11e uses the
+  provider of the first invocation on that step row at or after the injection.
 - A repo row and a global row for one fingerprint are each classified and recorded.
 
 ## Reading the counts

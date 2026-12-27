@@ -19,8 +19,11 @@ vi.mock('./steps/workflow/_fix-attempts.js', async (original) => ({
   finalizeAttempts: attemptJournal.finalize,
   withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
 }));
+import type { PendingGuidance } from './guidance-context.js';
 const guidanceReader = vi.hoisted(() => ({
-  fn: vi.fn(async (_db: unknown, _taskId: string, prompt: string, _dispatch: unknown) => prompt),
+  fn: vi.fn(
+    async (_db: unknown, _taskId: string, prompt: string, _dispatch: PendingGuidance) => prompt,
+  ),
 }));
 vi.mock('./guidance-context.js', async (original) => ({
   ...(await original<typeof import('./guidance-context.js')>()),
@@ -2971,7 +2974,7 @@ const workingDispatchPlan = () =>
   ({
     mode: 'cli',
     providerId: 'p1',
-    providerName: 'p1',
+    providerName: 'codex',
     adapter: null,
     provider: null,
     invocation: { kind: 'cli', spec: {} },
@@ -4713,7 +4716,11 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
 
     it('hands the level coder prompt to the guidance reader under the 06c row identity', async () => {
       guidanceReader.fn.mockClear();
-      guidanceReader.fn.mockImplementationOnce(async (_d, _t, p) => `G(${p})`);
+      const record = vi.fn();
+      guidanceReader.fn.mockImplementationOnce(async (_d, _t, p, dispatch) => {
+        dispatch.record = record;
+        return `G(${p})`;
+      });
       const ledger = vi
         .spyOn(taskLedger, 'augmentPromptWithLedger')
         .mockImplementation(async (_d, _t, p) => `L(${p})`);
@@ -4730,7 +4737,13 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
         expect(guidanceReader.fn).toHaveBeenCalledTimes(1);
         const [, taskId, input, dispatch] = guidanceReader.fn.mock.calls[0]!;
         expect(taskId).toBe('task1');
-        expect(dispatch).toEqual({ taskStepId: 'step1', round: 2, rerunGeneration: 3 });
+        expect(dispatch).toMatchObject({
+          taskStepId: 'step1',
+          round: 2,
+          rerunGeneration: 3,
+          record,
+        });
+        expect(record).toHaveBeenCalledWith('codex');
         // Ledger, then the reader, then terseness: each wraps what the one before it returned.
         expect(input).toMatch(/^L\(/);
         expect(h.invocationInserts[0]!.prompt).toBe(`T(G(${input}))`);
@@ -5403,7 +5416,11 @@ describe('DAG learned guidance on review-loop agents', () => {
 
   it('gives a fix coder the reader output, before terseness, under the 06c row identity', async () => {
     guidanceReader.fn.mockClear();
-    guidanceReader.fn.mockImplementationOnce(async (_d, _t, p) => `G(${p})`);
+    const record = vi.fn();
+    guidanceReader.fn.mockImplementationOnce(async (_d, _t, p, dispatch) => {
+      dispatch.record = record;
+      return `G(${p})`;
+    });
     const ledger = vi
       .spyOn(taskLedger, 'augmentPromptWithLedger')
       .mockImplementation(async (_d, _t, p) => `L(${p})`);
@@ -5415,7 +5432,8 @@ describe('DAG learned guidance on review-loop agents', () => {
       expect(guidanceReader.fn).toHaveBeenCalledTimes(1);
       const [, taskId, input, dispatch] = guidanceReader.fn.mock.calls[0]!;
       expect(taskId).toBe('task1');
-      expect(dispatch).toEqual({ taskStepId: 'step1', round: 2, rerunGeneration: 3 });
+      expect(dispatch).toMatchObject({ taskStepId: 'step1', round: 2, rerunGeneration: 3, record });
+      expect(record).toHaveBeenCalledWith('codex');
       expect(input).toMatch(/^L\(/);
       expect(prompt).toBe(`T(G(${input}))`);
     } finally {

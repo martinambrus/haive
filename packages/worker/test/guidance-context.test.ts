@@ -26,6 +26,7 @@ vi.mock('../src/step-engine/guidance-events.js', async (importOriginal) => ({
   recordGuidanceInjection,
 }));
 import {
+  pendingGuidance,
   augmentDagCoderPromptWithLearnedGuidance,
   augmentPromptWithLearnedGuidance,
   guidanceOmissionNotice,
@@ -304,14 +305,40 @@ describe('augmentDagCoderPromptWithLearnedGuidance', () => {
     recordGuidanceInjection.mockClear();
     const capture: Capture = {};
     const db = fakeDb({ capture, rows: [repoRow('Name the target directory explicitly.')] });
-    const out = await augmentDagCoderPromptWithLearnedGuidance(db, TASK_ID, PROMPT, DISPATCH);
-    expect(out).toContain('Name the target directory explicitly.');
+    {
+      await using guidance = pendingGuidance(DISPATCH);
+      const out = await augmentDagCoderPromptWithLearnedGuidance(db, TASK_ID, PROMPT, guidance);
+      expect(out).toContain('Name the target directory explicitly.');
+      expect(recordGuidanceInjection).not.toHaveBeenCalled();
+      await guidance.record?.('codex');
+    }
     const where = new PgDialect().sqlToQuery(capture.where!);
     expect(where.params).toContain(STEP_ID);
     expect(where.params).not.toContain('06c-dag-execute');
-    expect(recordGuidanceInjection).toHaveBeenCalledWith(
+    expect(recordGuidanceInjection).toHaveBeenCalledExactlyOnceWith(
       db,
-      expect.objectContaining({ taskId: TASK_ID, stepId: STEP_ID, dispatch: DISPATCH }),
+      expect.objectContaining({
+        taskId: TASK_ID,
+        stepId: STEP_ID,
+        dispatch: DISPATCH,
+        cli: 'codex',
+      }),
+    );
+  });
+
+  it('still records a built prompt without a CLI if provider selection throws', async () => {
+    recordGuidanceInjection.mockClear();
+    const db = fakeDb({ rows: [repoRow('Name the target directory explicitly.')] });
+    const error = new Error('dispatch failed');
+    const prepare = async () => {
+      await using guidance = pendingGuidance(DISPATCH);
+      await augmentDagCoderPromptWithLearnedGuidance(db, TASK_ID, PROMPT, guidance);
+      throw error;
+    };
+    await expect(prepare()).rejects.toBe(error);
+    expect(recordGuidanceInjection).toHaveBeenCalledExactlyOnceWith(
+      db,
+      expect.objectContaining({ dispatch: DISPATCH, cli: null }),
     );
   });
 

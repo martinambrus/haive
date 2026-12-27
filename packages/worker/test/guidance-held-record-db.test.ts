@@ -4,8 +4,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createDatabase, schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import type { StepContext } from '@haive/shared/step';
-import { guidanceInjectedId } from '../src/step-engine/guidance-events.js';
+import { guidanceInjectedId, type GuidanceDispatch } from '../src/step-engine/guidance-events.js';
 import {
+  type PendingGuidance,
   augmentDagCoderPromptWithLearnedGuidance,
   augmentPromptWithLearnedGuidance,
 } from '../src/step-engine/guidance-context.js';
@@ -178,18 +179,12 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
     });
   }
 
-  const inject = async (
-    dispatch?: { taskStepId: string; round: number; rerunGeneration: number },
-    task = taskId,
-    db_: Database = db,
-  ) =>
-    (augmentPromptWithLearnedGuidance as (...args: unknown[]) => Promise<string>)(
-      db_,
-      task,
-      TARGET,
-      PROMPT,
-      dispatch,
-    );
+  const inject = async (dispatch?: GuidanceDispatch, task = taskId, db_: Database = db) => {
+    const guidance: PendingGuidance | undefined = dispatch && { ...dispatch };
+    const prompt = await augmentPromptWithLearnedGuidance(db_, task, TARGET, PROMPT, guidance);
+    await guidance?.record?.(null);
+    return prompt;
+  };
 
   const events = (type: string, task = taskId) =>
     db
@@ -558,8 +553,9 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
         mode: 'agent_mining',
         prompt: 'agent',
       });
-      const dag = { taskStepId: dagRow, round: 0, rerunGeneration: 0 };
+      const dag: PendingGuidance = { taskStepId: dagRow, round: 0, rerunGeneration: 0 };
       expect(await augmentDagCoderPromptWithLearnedGuidance(db, taskId, PROMPT, dag)).toBe(plain);
+      await dag.record?.('codex');
       await db.insert(schema.cliInvocations).values({
         taskId,
         taskStepId: dagRow,
@@ -883,7 +879,43 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       },
     );
 
-    it('k: names the cli of the first invocation of the injected step from the event on', async () => {
+    it('names the guided DAG coder even when a reviewer is the first invocation', async () => {
+      await seedItems(['alpha']);
+      const taskStepId = await stepRow(taskId, '06c-dag-execute');
+      const dag: PendingGuidance = { taskStepId, round: 0, rerunGeneration: 0 };
+      const prompt = await augmentDagCoderPromptWithLearnedGuidance(db, taskId, PROMPT, dag);
+      expect(prompt).toContain(textOf('alpha'));
+      await dag.record?.('codex');
+      const first = new Date(Date.now() + HOUR);
+      await db.insert(schema.cliInvocations).values([
+        {
+          taskId,
+          taskStepId,
+          cliProviderId: claudeId,
+          mode: 'dag_parallel',
+          prompt: 'review',
+          createdAt: first,
+        },
+        {
+          taskId,
+          taskStepId,
+          cliProviderId: codexId,
+          mode: 'dag_parallel',
+          prompt,
+          createdAt: new Date(first.getTime() + 1),
+        },
+      ]);
+      await seedReport(['alpha'], new Date(Date.now() + 2 * HOUR));
+
+      await runApply(await reviewStep());
+      expect((await events('guidance.recurred'))[0]!.payload).toMatchObject({
+        outcome: 're_raised_after_injection',
+        cli: 'codex',
+      });
+      expect((await events('guidance.injected'))[0]!.payload).toMatchObject({ cli: 'codex' });
+    });
+
+    it('k: a legacy event without cli uses the first invocation from the event on', async () => {
       await seedItems(['alpha']);
       const dispatch = await dispatchRow();
       const invocation = (cliProviderId: string, at: Date) =>
@@ -898,6 +930,7 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
         });
       await invocation(claudeId, new Date(Date.now() - HOUR));
       await inject(dispatch);
+      expect((await events('guidance.injected'))[0]!.payload).not.toHaveProperty('cli');
       await invocation(codexId, new Date(Date.now() + HOUR / 2));
       await invocation(claudeId, new Date(Date.now() + (HOUR * 3) / 4));
       await seedReport(['alpha'], new Date(Date.now() + 2 * HOUR));
