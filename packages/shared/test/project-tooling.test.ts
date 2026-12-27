@@ -16,6 +16,7 @@ import {
   CLAUDE_LOADER_CONTRACT,
   GEMINI_LOADER_CONTRACT,
   GROK_LOADER_CONTRACT,
+  GROK_MANIFEST,
   parseGrokHooks,
   toolingInputPaths,
   TOOLING_LIMITS,
@@ -530,6 +531,8 @@ describe('Grok hook capture', () => {
       for (const name of [...names].reverse()) await writeFile(join(target, name), hooksJson());
     }
     const inputs = await capture();
+    expect(GROK_MANIFEST).toBe('@grok-hooks/manifest-v1');
+    expect(inputs[0]?.path).toBe(GROK_MANIFEST);
     expect(inputs.slice(1).map((i) => i.path)).toEqual(names.map((n) => join('app', grokDir, n)));
     expect(parseGrokHooks(inputs).map((f) => f.path)).toEqual(inputs.slice(1).map((i) => i.path));
     const full = await fp();

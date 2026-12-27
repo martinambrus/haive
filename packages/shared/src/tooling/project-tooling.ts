@@ -111,7 +111,7 @@ export function toolingInputPaths(family: DecisionFamily, cwdRel: string): strin
 }
 // This reserved input never names a repository file. Absence and an empty directory
 // have different representations even when there are no JSON bytes to bind.
-const GROK_MANIFEST = '@grok-hooks/manifest-v1';
+export const GROK_MANIFEST = '@grok-hooks/manifest-v1';
 function unchanged(before: BigIntStats, after: BigIntStats | undefined) {
   for (const field of ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'] as const)
     if (before[field] !== after?.[field]) fail('changed');
@@ -483,7 +483,11 @@ const grokGroup = z.strictObject({
 });
 export type GrokHookFile = { path: string; hooks: Record<string, z.infer<typeof grokGroup>[]> };
 
-/** Captures are already in loader order. Onboarding passes one tracked file at a time. */
+/**
+ * Preserve capture order because Grok 1.0.116 ran hooks in file-name byte order, then
+ * groups and entries in file order in all three runs (T994-measure/grok-hook-order.txt).
+ * Onboarding passes one tracked file at a time.
+ */
 export function parseGrokHooks(
   inputs: ToolingInput[],
   overrides: Partial<ToolingLimits> = {},
