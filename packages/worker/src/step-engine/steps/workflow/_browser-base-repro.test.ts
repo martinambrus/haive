@@ -24,6 +24,13 @@ import {
   observedPage,
 } from './_browser-base-repro.js';
 
+const spacedPaths = [
+  ['Order Service.php:4', 'Service.php:4'],
+  ['My Module/handler.php:4', 'Module/handler.php:4'],
+  ['src/Order & History.php:4', 'History.php:4'],
+  ['src/Commande Étape Service.php:4', 'Service.php:4'],
+] as const;
+
 const origin = 'http://localhost:3000';
 const url = origin + '/install?step=1#start';
 const bodyText = 'DatabaseException: missing session table';
@@ -186,6 +193,10 @@ describe('browser base reproduction', () => {
     'libraries/orders/Order.php:4',
     'src//nested/db.php:5',
   ])('refuses the whole report for an ambiguous source citation %s', (frame) => {
+    expect(testerFrame(frame + ' via index.php:3')).toEqual([]);
+  });
+
+  it.each(spacedPaths)('refuses a spaced path %s even with another match', (frame) => {
     expect(testerFrame(frame + ' via index.php:3')).toEqual([]);
   });
 
@@ -737,6 +748,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
       .mockImplementation(async (_input, use) => use(base));
     const exportTree = vi.spyOn(replay, 'populateReplay').mockResolvedValue(undefined);
     const launch = vi.spyOn(runtime, 'launchRecordedApp').mockResolvedValue({ answered: true });
+    let sampleBody: string | undefined;
     const samples: string[] = [];
     vi.spyOn(app, 'appRunnerExec').mockImplementation(async (handle, command) => {
       if (command === 'start-browser-desktop.sh') return { exitCode: 0, output: '' };
@@ -752,7 +764,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
             httpStatus: 503,
             comparison: 1,
             pageTitle: 'Error in ' + handle.projectDir + '/app.php',
-            bodyText: trace(handle.projectDir),
+            bodyText: sampleBody ?? trace(handle.projectDir),
           }),
       };
     });
@@ -833,6 +845,12 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     expect(boot).toHaveBeenCalledTimes(4);
     expect((await named('DatabaseException at app/Db.php:12')).kind).toBe('reproduced');
     expect(boot).toHaveBeenCalledTimes(5);
+    for (const [frame, suffix] of spacedPaths) {
+      sampleBody = frame + '\nindex.php:3';
+      expect.soft((await cite(suffix)).kind, frame).toBe('inconclusive');
+      expect.soft((await cite('index.php:3')).kind, frame).toBe('reproduced');
+    }
+    sampleBody = undefined;
     boot.mockClear();
     if (result.kind !== 'reproduced') throw new Error('expected a match');
     expect(await replayFailure(ctx, input, '01234567', result)).toEqual(result);

@@ -1381,7 +1381,7 @@ async function applyMcp(
       .update(
         JSON.stringify([
           COMPARISON_VERSION,
-          'project-frames-v4', // Older samples could match only the suffix of a spaced path.
+          'project-frames-v5', // Older samples could match only the suffix of a spaced path.
           detected.appUrl,
           detected.preparation,
           verdict.failures,

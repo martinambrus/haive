@@ -109,6 +109,7 @@ function framePath(text: string, start: number, end: number) {
 // A space after a path fragment can split "src/Order History Service.php".
 // Never let the suffix alone match on either side of the comparison.
 function followsPathFragment(text: string, start: number, end: number) {
+  const fileStart = end;
   while (end > start && /[ \t]/.test(text[end - 1]!)) {
     while (end > start && /[ \t]/.test(text[end - 1]!)) end--;
     let i = end;
@@ -116,6 +117,14 @@ function followsPathFragment(text: string, start: number, end: number) {
     // A previous line marker can be a URL port. Its attached /route is noise.
     if (i === start && start > 0) break;
     const word = text.slice(i, end);
+    // Adjacent capitalized words can split a filename or directory even
+    // without a slash, as in "Order Service.php" and "My Module/handler.php".
+    if (
+      end === fileStart - 1 &&
+      /^\p{Lu}/u.test(text.slice(fileStart, fileStart + 2)) &&
+      (word === '&' || /^\p{Lu}[\p{L}\p{M}]+$/u.test(word))
+    )
+      return true;
     if (/[/\\]/.test(word)) return !/^https?:\/\//i.test(word);
     if (!/^[\w.-]+$/.test(word)) break;
     end = i;
