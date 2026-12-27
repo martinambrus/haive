@@ -498,3 +498,19 @@ it('gives the scrolling review panel the full review width', async () => {
   expect(panel.classList.contains('max-w-3xl')).toBe(true);
   expect(panel.classList.contains('max-w-lg')).toBe(false);
 });
+
+it('uses the first Escape for a maximized section and the next for the review', async () => {
+  h.get.mockResolvedValue({
+    ...reply,
+    form: { ...reply.form, infoSections: [{ title: 'Sources', body: 'Files', defaultOpen: true }] },
+  });
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  fireEvent.click(await screen.findByRole('button', { name: 'Maximize' }));
+  expect(screen.getByRole('button', { name: 'Exit fullscreen' })).toBeTruthy();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('button', { name: 'Exit fullscreen' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Maximize' })).toBeTruthy();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('button', { name: 'Close review' })).toBeNull();
+});

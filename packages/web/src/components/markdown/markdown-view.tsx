@@ -236,7 +236,12 @@ function MarkdownViewImpl({
             <button type="button" onClick={onDownload} className={btnClass}>
               Download
             </button>
-            <button type="button" onClick={() => setMaximized(false)} className={btnClass}>
+            <button
+              type="button"
+              data-haive-exit-fullscreen
+              onClick={() => setMaximized(false)}
+              className={btnClass}
+            >
               Exit fullscreen
             </button>
           </div>

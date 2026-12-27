@@ -161,7 +161,13 @@ export function Dialog({
       // both the dialog and whatever was behind it. Immediate, so a lower dialog's
       // listener registered later on this document does not take the same key.
       e.stopImmediatePropagation();
-      onOpenChange(false);
+      // The window Escape listener cannot run here. Exit fullscreen only in
+      // this panel, leaving a maximized view under a stacked dialog alone.
+      const exit = top?.panel.querySelectorAll<HTMLButtonElement>(
+        '[data-haive-exit-fullscreen]',
+      )[0];
+      if (exit) exit.click();
+      else onOpenChange(false);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
