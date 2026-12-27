@@ -102,6 +102,7 @@ import {
   startDatabaseRestore,
   recordDatabaseProbeMiss,
   recordDatabaseRestoreFailure,
+  recordDetachedVolume,
   settleDatabaseRestore,
 } from '../repo/database-restore.js';
 import { buildMountArgs, type DockerVolumeMount } from './docker-runner.js';
@@ -3192,6 +3193,21 @@ async function taskHasEnded(taskId: string, db = getDb()): Promise<boolean> {
   );
 }
 
+async function ddevDataVolume(id: string): Promise<string> {
+  const { stdout } = await exec(
+    'docker',
+    [
+      'inspect',
+      '-f',
+      '{{range .Mounts}}{{if eq .Destination "/var/lib/docker"}}{{.Name}}{{end}}{{end}}',
+      id,
+    ],
+    { timeout: 8000 },
+  );
+  if (!stdout.trim()) throw new Error('Cannot identify the DDEV data volume. The runner was kept.');
+  return stdout.trim();
+}
+
 /** Removes the runner by immutable ID, through the guard where there is one. False when kept. */
 async function removeDdevRunner(
   taskId: string,
@@ -3202,47 +3218,31 @@ async function removeDdevRunner(
 ): Promise<boolean> {
   const id = await taskRunnerId(handle);
   const receipt = databaseOmitted ? await pendingDatabaseRestore(getDb(), taskId) : undefined;
-  const rename = receipt?.snapshot;
-  const retain = rename && isRenameBackup(taskId, rename);
-  if (!retain) await assertDdevRemovalSafe(id, taskId);
+  const rename = receipt && isRenameBackup(taskId, receipt.snapshot) ? receipt : undefined;
+  if (!rename) await assertDdevRemovalSafe(id, taskId);
   scope.throwIfAborted();
   // The removal guard fences execs, so do all runner probes before entering it.
-  if (retain) {
+  if (rename) {
     const pinned = { ...handle, pinnedId: id };
     if (!(await lifecycleLockFree(pinned)) || (await countDdevTablesUnknownEngine(pinned)) !== null)
       throw new Error(
-        `DDEV omits the database but a database or lifecycle operation is still active. Kept ${rename} and its runner.`,
+        `DDEV omits the database but a database or lifecycle operation is still active. Kept ${rename.snapshot} and its runner.`,
       );
   }
   const remove = async () => {
-    if (retain) {
-      // The old project's database is inside the runner's anonymous Docker volume.
-      // Detach it without -v and log its name so the operator can recover it.
-      const { stdout } = await exec(
-        'docker',
-        [
-          'inspect',
-          '-f',
-          '{{range .Mounts}}{{if eq .Destination "/var/lib/docker"}}{{.Name}}{{end}}{{end}}',
-          id,
-        ],
-        { timeout: 8000 },
-      );
-      if (
-        !stdout.trim() ||
-        (await pendingDatabaseRestore(getDb(), taskId))?.eventId !== receipt?.eventId
-      )
-        throw new Error(
-          `Cannot confirm the old volume and restore obligation for ${rename}. The runner was kept.`,
-        );
+    if (rename) {
+      const current = await ddevDataVolume(id);
+      const volume = rename.detachedVolume ?? current;
+      await recordDetachedVolume(getDb(), taskId, rename.eventId, volume);
       scope.throwIfAborted();
       log.warn(
-        { taskId, snapshot: rename, volume: stdout.trim() },
-        'Retaining the old DDEV volume and rename dump because the project omits db',
+        { taskId, snapshot: rename.snapshot, volume },
+        'The pre-rename database remains on the retained DDEV volume because the project omits db',
       );
-      await removeRuntimeRunner(handle.container, id, 90_000, 'retain-volume');
-      // Detaching the old volume proves nothing about restoration. Keep the receipt live.
-      return;
+      if (current === volume) {
+        await removeRuntimeRunner(handle.container, id, 90_000, 'retain-volume');
+        return;
+      }
     }
     await removeRuntimeRunner(handle.container, id, 90_000);
   };
@@ -3824,6 +3824,10 @@ export async function ddevHoldsUnrestoredWork(
 ): Promise<boolean> {
   const pending = await pendingDatabaseRestore(db, taskId);
   if (!pending || (await taskHasEnded(taskId, db))) return false;
+  if (pending.detachedVolume && isRenameBackup(taskId, pending.snapshot)) {
+    const id = typeof runner === 'string' ? runner : await taskRunnerId(runner);
+    return (await ddevDataVolume(id)) === pending.detachedVolume;
+  }
   let handle: DdevRunnerHandle;
   if (typeof runner === 'string') {
     // Cleanup has an immutable container ID, sometimes for a different checkout.

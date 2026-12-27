@@ -25,6 +25,7 @@ export interface PendingDatabaseRestore {
   snapshot: string | null;
   started: boolean;
   probeOnly: boolean;
+  detachedVolume?: string;
   renameTables?: number | null;
 }
 
@@ -60,6 +61,10 @@ export function decodeRestore(
     snapshot,
     started: snapshot !== null && payload.started === true,
     probeOnly: payload.probe === 'started',
+    detachedVolume:
+      typeof payload.detachedVolume === 'string' && payload.detachedVolume
+        ? payload.detachedVolume
+        : undefined,
     // Legacy receipts have no baseline. An explicitly unreadable baseline keeps the dump.
     renameTables:
       payload.renameTables === undefined || typeof payload.renameTables === 'number'

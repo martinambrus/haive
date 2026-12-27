@@ -35,6 +35,7 @@ export interface DdevRecovery {
   snapshot: string | null;
   rename: boolean;
   probeOnly?: boolean;
+  detachedVolume?: string;
 }
 
 function recoveryForm(recovery: DdevRecovery): FormSchema {

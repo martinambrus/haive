@@ -470,3 +470,17 @@ it('still refuses a command already running in the runner', async () => {
   });
   expect(h.atDispatch).toBeUndefined();
 });
+
+it('keeps the first detached volume through a later failed restore', async () => {
+  const { recordDetachedVolume, pendingDatabaseRestore } =
+    await import('../repo/database-restore.js');
+  const { getDb } = await import('../db.js');
+  runner();
+  await recordDetachedVolume(getDb(), 'task', h.eventId, 'old-volume');
+  h.failed = true;
+  await expect(restoreLatestSnapshot(handle, 'task')).rejects.toThrow(/could not be restored/);
+  expect(await pendingDatabaseRestore(getDb(), 'task')).toMatchObject({
+    detachedVolume: 'old-volume',
+    snapshot: name,
+  });
+});

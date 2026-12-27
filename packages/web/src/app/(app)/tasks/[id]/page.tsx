@@ -2301,6 +2301,11 @@ export default function TaskDetailPage() {
                   : 'Database restore pending.'
               }
             />
+            {pendingRestore.detachedVolume && (
+              <MarkdownView
+                body={`The pre-rename database is on Docker volume \`${pendingRestore.detachedVolume}\`.`}
+              />
+            )}
             {pendingRestore.snapshot && (
               <code className="break-all">{pendingRestore.snapshot}</code>
             )}

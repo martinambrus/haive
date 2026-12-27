@@ -27,6 +27,7 @@ const h = vi.hoisted(() => ({
   owed: undefined as string | null | undefined,
   started: false,
   probeOnly: false,
+  detachedVolume: undefined as string | undefined,
   settle: vi.fn(),
   /** The mounts version the runner was created with; undefined for the current one. */
   mounts: undefined as string | undefined,
@@ -43,10 +44,19 @@ vi.mock('../repo/database-restore.js', () => ({
     h.started = false;
     h.probeOnly = false;
   },
+  recordDetachedVolume: async (_db: unknown, _task: string, _eventId: string, volume: string) => {
+    h.detachedVolume = volume;
+  },
   pendingDatabaseRestore: async () =>
     h.owed === undefined
       ? undefined
-      : { eventId: 'receipt', snapshot: h.owed, started: h.started, probeOnly: h.probeOnly },
+      : {
+          eventId: 'receipt',
+          detachedVolume: h.detachedVolume,
+          snapshot: h.owed,
+          started: h.started,
+          probeOnly: h.probeOnly,
+        },
   owedDatabaseRestore: async () => (h.probeOnly ? null : h.owed),
   oweDatabaseRestore: async (_db: unknown, _task: string, snapshot: string | null) => {
     h.owed = snapshot;
@@ -82,6 +92,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 vi.mock('./runner-mounts.js', async (original) => ({
   ...(await original<typeof import('./runner-mounts.js')>()),
   buildRunnerRepoMounts: async () => [],
+  sweepRunnerMaskFiles: async () => {},
 }));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/fs-safe')>()),
@@ -156,6 +167,7 @@ const subpath = 'user/repo';
 const reached = new Error('replacement creation reached');
 
 beforeEach(() => {
+  h.detachedVolume = undefined;
   h.task = null;
   h.direct = true;
   h.ports = '<no value>,<no value>';
@@ -575,7 +587,7 @@ it.each(['access', 'mounts'])(
     h.exec.mockImplementation(async (bin: string, args: string[]) => {
       if (args.at(-1)?.includes('configyaml')) return { stdout: omitted, stderr: '' };
       if (args[0] === 'inspect' && args.at(-2)?.includes('/var/lib/docker'))
-        return { stdout: 'retained-volume', stderr: '' };
+        return { stdout: h.detachedVolume ? 'replacement-volume' : 'retained-volume', stderr: '' };
       return docker(bin, args);
     });
     await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
@@ -586,6 +598,23 @@ it.each(['access', 'mounts'])(
     ]);
     expect(h.settle).not.toHaveBeenCalled();
     expect(h.owed).toBe(renameDump);
+    expect(h.detachedVolume).toBe('retained-volume');
+    h.presence = 'running';
+    const handle = {
+      taskId: task,
+      container: ddevRunnerName(task),
+      projectDir: '/repos/user/repo',
+    };
+    expect(await ddevHoldsUnrestoredWork('runner-id', task)).toBe(false);
+    expect(await ddevHoldsUnrestoredWork(handle, task)).toBe(false);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+    expect(
+      h.exec.mock.calls.filter(([, args]) => args[0] === 'rm').map(([, args]) => args),
+    ).toEqual([
+      ['rm', '-f', 'runner-id'],
+      ['rm', '-f', '-v', 'runner-id'],
+    ]);
+    expect(h.detachedVolume).toBe('retained-volume');
     expect(ran('--cleanup')).toBe(false);
     expect(ran('ddev snapshot restore')).toBe(false);
   },
@@ -1457,4 +1486,36 @@ it('holds the real lifecycle flock through authorization and dispatch, refusing 
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
+});
+
+it('reaps only the replacement while the named volume still holds unrestored work', async () => {
+  const { RuntimeRunnerReaper } = await import('./runtime-runner-reaper.js');
+  const { getDb } = await import('../db.js');
+  h.detachedVolume = 'first';
+  h.owed = renameDump;
+  h.task = { status: 'failed' };
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) =>
+    args.at(-2)?.includes('/var/lib/docker')
+      ? { stdout: args.at(-1), stderr: '' }
+      : docker(bin, args),
+  );
+  const reaper = new RuntimeRunnerReaper({ db: getDb() });
+  vi.spyOn(configService, 'getNumber').mockResolvedValue(1);
+  vi.spyOn(reaper, 'listRunnerContainers').mockResolvedValue(
+    ['first', 'replacement'].map((id) => ({
+      id,
+      taskId: task,
+      install: installId(),
+      running: true,
+      ddev: true,
+      startedAtMs: Date.now() - 120_000,
+    })),
+  );
+  const reap = vi
+    .spyOn(reaper as unknown as { reap(id: string): Promise<void> }, 'reap')
+    .mockResolvedValue(undefined);
+  expect(await reaper.sweep()).toEqual({ scanned: 2, reaped: 1 });
+  expect(reap).toHaveBeenCalledExactlyOnceWith('replacement');
+  expect(h.owed).toBe(renameDump);
 });

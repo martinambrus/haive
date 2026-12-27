@@ -34,6 +34,7 @@ type Receipt = {
   snapshot: string | null;
   restored: boolean;
   started?: boolean;
+  detachedVolume?: string;
   renameTables?: number | null;
   probe?: 'started' | 'miss';
   outcome?: 'discard_rename';
@@ -166,9 +167,37 @@ async function record(
       pending.snapshot !== payload.snapshot
     )
       throw new RestoreChanged();
+    if (pending?.detachedVolume) payload.detachedVolume = pending.detachedVolume;
     return append(tx, taskId, payload, cursor);
   });
   if (cursor) cursor.eventId = payload.probe === 'miss' || payload.restored ? null : id;
+}
+
+// Record the volume before removing the container. If Docker fails or the worker
+// dies in between, the guard still protects the runner mounting that exact volume.
+export function recordDetachedVolume(
+  db: Database,
+  taskId: string,
+  eventId: string,
+  volume: string,
+) {
+  return db.transaction(async (tx) => {
+    const pending = decodeRestore(await lockedRestore(tx, taskId));
+    if (
+      !pending ||
+      pending.eventId !== eventId ||
+      !isRenameBackup(taskId, pending.snapshot) ||
+      (pending.detachedVolume && pending.detachedVolume !== volume)
+    )
+      throw new RestoreChanged();
+    if (!pending.detachedVolume)
+      await append(tx, taskId, {
+        snapshot: pending.snapshot,
+        renameTables: pending.renameTables,
+        restored: false,
+        detachedVolume: volume,
+      });
+  });
 }
 
 export function discardRenameRestore(db: Database, choice: RestoreChoice, observed: Observation) {
@@ -191,7 +220,13 @@ export function discardRenameRestore(db: Database, choice: RestoreChoice, observ
     await append(
       tx,
       choice.taskId,
-      { snapshot: pending.snapshot, restored: false, outcome: 'discard_rename', observed },
+      {
+        snapshot: pending.snapshot,
+        restored: false,
+        outcome: 'discard_rename',
+        observed,
+        detachedVolume: pending.detachedVolume,
+      },
       { eventId: choice.eventId, choice },
     );
   });

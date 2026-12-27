@@ -12,7 +12,7 @@ import {
 } from '@haive/shared';
 import { getDb } from '../db.js';
 import { getBullRedis, getRedis } from '../redis.js';
-import { owedDatabaseRestore } from '../repo/database-restore.js';
+import { pendingDatabaseRestore } from '../repo/database-restore.js';
 import { DATABASE_SAVE_STEP_ID } from '../repo/database-snapshots.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { rethrowRelaunchFailure } from '../sandbox/app-relaunch-error.js';
@@ -25,6 +25,7 @@ import {
 } from '../sandbox/app-runner.js';
 import {
   ddevHoldsUnrestoredWork,
+  explicitlyOmitsDatabase,
   readDdevPublishedPorts,
   retireDdevRunner,
   runnerHandleForTask,
@@ -426,12 +427,20 @@ export async function reconcileRunnerAccess(
         // The ensure reconciles the access itself, and saves the database before it replaces.
         const { repoSubpath } = plan.ddev;
         const ready = await withRunnerReplacement(taskId, async () => {
-          await ensureDdevWithProgress({ taskId, db }, repoSubpath, {
+          const handle = await ensureDdevWithProgress({ taskId, db }, repoSubpath, {
             removalGuard: guard(mark),
           });
           // Even a shared ensure can return a serving handle for an import after a failed restore.
           // Keep the replacement recorded until its database has actually recovered.
-          return (await owedDatabaseRestore(db, taskId)) === undefined;
+          const pending = await pendingDatabaseRestore(db, taskId);
+          if (!pending) return true;
+          // An omitted replacement has no database to restore. The detached
+          // volume and backup remain owed independently of this access change.
+          return (
+            !!pending.detachedVolume &&
+            (await explicitlyOmitsDatabase(handle)) &&
+            !(await ddevHoldsUnrestoredWork(handle, taskId, db))
+          );
         });
         if (!ready) return 'deferred';
       } else await retireDdevRunner(taskId, await ddevWorkspace(taskId), guard());
