@@ -133,13 +133,17 @@ export function browserFrameKind(relative: string): 'installed' | 'ambiguous' | 
 
 function installedFrameKind(file: string): 'installed' | 'ambiguous' | 'project' {
   if (
-    /^(?:(?:web|docroot)\/)?libraries\//.test(file) ||
+    /^(?:web|docroot)\/libraries\//.test(file) ||
     /(?:^|\/)sites\/[^/]+\/libraries\//.test(file) ||
     /(?:^|\/)(?:vendor|node_modules|contrib|wp-admin|wp-includes|site-packages|dist-packages|\.?venv|bower_components|\.pnpm|\.yarn|gems)\//.test(
       file,
     )
   )
     return 'installed';
+  if (file.startsWith('libraries/')) return 'ambiguous';
+  // A site may keep its own modules and themes directly alongside custom/.
+  // Explicit contrib/ and installed packages were handled above.
+  if (/(?:^|\/)sites\/[^/]+\/(?:modules|themes)\/(?!custom\/)/.test(file)) return 'ambiguous';
   const kind = upstreamKind(file, {
     drupal: true,
     drupal7: true,

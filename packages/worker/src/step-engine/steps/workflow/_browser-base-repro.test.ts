@@ -24,6 +24,56 @@ import {
   observedPage,
 } from './_browser-base-repro.js';
 
+const citationsInProse = [
+  ['GET /checkout failed at src/x.php:40', 'src/x.php:40'],
+  ['GET `/checkout` failed at src/x.php:40', 'src/x.php:40'],
+  ['Saw "/admin/orders" fail in src/x.php:40', 'src/x.php:40'],
+  ['Opened (/checkout) and it failed in src/x.php:40', 'src/x.php:40'],
+  [
+    'Clicking through to /admin/orders returns a 500 error in app/Http/Controller.php:40',
+    'app/Http/Controller.php:40',
+  ],
+  ['Uncaught Error: Class "App\\Foo" not found in /var/www/html/src/x.php:40', 'src/x.php:40'],
+  ['Opened (http://localhost:3000/checkout) and saw an error in src/x.php:40', 'src/x.php:40'],
+  ['and/or src/x.php:40', 'src/x.php:40'],
+  ['I/O src/x.php:40', 'src/x.php:40'],
+  ['N/A src/x.php:40', 'src/x.php:40'],
+  ['HTTP/1.1 src/x.php:40', 'src/x.php:40'],
+  ['HTTP/1.1 500 at src/x.php:40', 'src/x.php:40'],
+  ['see N/A in src/x.php:40', 'src/x.php:40'],
+  ['App\\Foo src/x.php:40', 'src/x.php:40'],
+  ['/checkout /var/www/html/src/x.php:40', 'src/x.php:40'],
+  ['/checkout <root>/src/x.php:40', 'src/x.php:40'],
+  ['/checkout ./src/x.php:40', 'src/x.php:40'],
+  ['/checkout  src/x.php:40', 'src/x.php:40'],
+  ['/checkout\tsrc/x.php:40', 'src/x.php:40'],
+  ['GET /checkout failed at vendor/lib/x.php:1 via src/x.php:40', 'src/x.php:40'],
+  ['/checkout vendor/lib/x.php:1 via src/x.php:40', 'src/x.php:40'],
+] as const;
+
+const spacedPaths = [
+  ['Order Service.php:4', 'Service.php:4'],
+  ['My Module/handler.php:4', 'Module/handler.php:4'],
+  ['src/Order & History.php:4', 'History.php:4'],
+  ['src/Commande Étape Service.php:4', 'Service.php:4'],
+  ['src/Order History service.php:4', 'service.php:4'],
+  ['src/Order API Client.php:4', 'Client.php:4'],
+  ['app/views/user profile page.php:4', 'page.php:4'],
+  ['src/Order  Service.php:4', 'Service.php:4'],
+  ['/var/www/html/src/Order History service.php:4', 'service.php:4'],
+  ['<root>/src/Order API Client.php:4', 'Client.php:4'],
+  ['/app/src/Order History service.php:4', 'service.php:4'],
+  ['(/srv/app/Order History service.php:4', 'service.php:4'],
+  ['`/home/dev/site/Order Service.php:4', 'Service.php:4'],
+  ['/workspaces/p/src/Order History service.php:4', 'service.php:4'],
+  ['/src/Order History service.php:4', 'service.php:4'],
+  ['"/src/Order History service.php:4"', 'service.php:4'],
+  ['(/www/site/Order History service.php:4', 'service.php:4'],
+  // Unlisted roots: only the bare-file rule and the closed-wrapper check refuse these.
+  ['/vagrant2/src/Order History service.php:4', 'service.php:4'],
+  ['"/vagrant2/src/Order big history/service.php:4', 'history/service.php:4'],
+] as const;
+
 const origin = 'http://localhost:3000';
 const url = origin + '/install?step=1#start';
 const bodyText = 'DatabaseException: missing session table';
@@ -109,9 +159,15 @@ describe('browser base reproduction', () => {
   });
 
   it.each([
+    ['INCONCLUSIVE', 'localhost:3000', 'localhost:3000 src/other.php:2'],
+    ['INCONCLUSIVE', 'vendor/shared.php:1', 'vendor/shared.php:1 src/other.php:2'],
+    ['INCONCLUSIVE', 'localhost:3000 src/x.php:40', 'localhost:3000 src/other.php:2'],
+    ['INCONCLUSIVE', 'vendor/shared.php:1 src/x.php:40', 'vendor/shared.php:1 src/other.php:2'],
+    ['CONFIRMS', 'src/x.php:40', '<root>/src/x.php:40'],
     ['INCONCLUSIVE', 'modules/x.php:40 via index.php:3', 'index.php:3'],
     ['CONFIRMS', 'src/Core/Router.php:12', '<root>/src/Core/Router.php:12'],
     ['CONFIRMS', 'app/core/App.php:9', '/repos/user/repo/app/core/App.php:9'],
+    ['INCONCLUSIVE', 'src/x.php:40 via app.js?v=abc:12:5', 'src/x.php:40'],
     ['INCONCLUSIVE', 'user.service.ts:42 via index.js:3', 'index.js:3'],
     ['INCONCLUSIVE', 'mail.example.py:25', 'index.php:3'],
     ['CONFIRMS', 'at com.example.Foo.bar(Foo.java:12)', 'Foo.java:12'],
@@ -132,11 +188,12 @@ describe('browser base reproduction', () => {
     ['INCONCLUSIVE', 'application/libraries/Auth.php:40 via index.php:3', 'index.php:3'],
     ['INCONCLUSIVE', 'src/Vendor/Adapter.php:9 via index.php:3', 'index.php:3'],
     ['CONFIRMS', 'src/libraries/x.php:4', '<root>/src/libraries/x.php:4'],
+    ['IGNORED', 'http://web.ddev.site:8080/x src/a.ts:3', 'src/a.ts:3'],
     ['IGNORED', 'http://web.ddev.site:8080/x via src/a.ts:3', 'src/a.ts:3'],
     ['IGNORED', 'https://db.php:8443/x via src/a.ts:3', 'src/a.ts:3'],
     ['IGNORED', 'web/libraries/x.js:1 via index.php:3', 'index.php:3'],
     ['IGNORED', 'docroot/libraries/x.js:1 via index.php:3', 'index.php:3'],
-    ['IGNORED', 'libraries/x.js:1 via index.php:3', 'index.php:3'],
+    ['INCONCLUSIVE', 'libraries/x.js:1 via index.php:3', 'index.php:3'],
     ['IGNORED', 'vendor/a/b.php:1 via index.php:3', 'index.php:3'],
   ])('%s for %s against %s', async (outcome, report, sample) => {
     const citations = testerFrame(report);
@@ -170,10 +227,107 @@ describe('browser base reproduction', () => {
     'File "/unknown/db.py", line 5',
     'File "other folder/db.py", line 5',
     '`other folder/db.py`:5',
+    'sites/all/modules/orders/x.module:4',
+    'web/sites/example.com/themes/shop/x.theme:5',
     'src/weird%name/db.php:5',
+    'src/Order Service.php:4',
+    'src/Order History Service.php:4',
+    'src/Order Service/Checkout.php:4',
+    'GET /checkout src/x.php:40',
+    'read/write src/x.php:40',
+    'pass/fail src/x.php:40',
+    'libraries/orders/Order.php:4',
     'src//nested/db.php:5',
   ])('refuses the whole report for an ambiguous source citation %s', (frame) => {
     expect(testerFrame(frame + ' via index.php:3')).toEqual([]);
+  });
+
+  it.each(citationsInProse)('keeps the tester citation in %s', (report, frame) => {
+    expect(testerFrame(report)).toHaveLength(1);
+    expect(testerFrame(report)).toEqual(testerFrame(frame));
+  });
+
+  it.each(spacedPaths)('refuses a spaced path %s even with another match', (frame) => {
+    expect(testerFrame(frame + ' via index.php:3')).toEqual([]);
+  });
+
+  it.each([
+    'app.js?v=abc:12:5',
+    'express.js 42',
+    'next.js 12',
+    'node.js 3',
+    'in app/Cart.php 245',
+    'Router.php 133',
+    'app/Cart.php 404',
+    'Router.php 500',
+    'src/app.js 404',
+    '/var/www/html/src/app.js 404',
+    '/checkout.php 245',
+    'page.html 599',
+    'app.min.js 509',
+    'Foo.js 200',
+    '/app/Cart.php 404',
+    '/srv/app/Cart.php 500',
+    '/src/Cart.php 404',
+    '/workspaces/p/Cart.php 500',
+    'app.js?v=0123456789abcdef0123456789abcdef:12:5',
+    'page.html' + ' '.repeat(30) + '200:5',
+    'Node.js v' + '1'.repeat(31) + ':5',
+    'App.vue?t=1699:10:5',
+    '/index.php?id=5:12:5',
+    '/index.php?id=5#L40',
+    'src/app.js 404:5',
+    'src/Node.js 14',
+    'Next.js 14:5',
+    'file:///repos/u/r/a.ts?update=1:3:1',
+    '**modules/x.php**:40',
+    '<code>src/x.php</code>:40',
+    'in Router.php line 33',
+    'views/page.twig at line 5',
+    "File '/x/y.py', line 5",
+    'src/a.ts(12,5)',
+    'src/x.php#L40',
+    './src/App.tsx 12:5',
+    '"file": "src/Foo.php", "line": 12',
+    '"file": "src/Foo.php",\n  "line": 12',
+    'src/page.cshtml:3',
+    'src/page.razor:3',
+    'src/app.exs:3',
+    'src/App.swift:3',
+    'src/App.scala:3',
+    'views/page.html:3',
+    'config/app.yaml:3',
+  ])('rejects an unreadable citation %s even alongside a matching frame', (citation) => {
+    expect(testerFrame('src/x.php:40\n' + citation)).toEqual([]);
+    expect(testerFrame(citation + ' via index.php:3')).toEqual([]);
+    expect(testerFrame('index.php:3\n' + citation)).toEqual([]);
+  });
+
+  it.each([
+    'GET /checkout.php returned HTTP 500',
+    '/index.php?id=5',
+    '/index.php?id=5&view=full',
+    'https://localhost/app.js?v=123',
+    'Node.js v20.11.0',
+    'Next.js 14',
+    'Vue.js 3',
+    'Nuxt.js 3.12',
+    'Express.js 5',
+    'app.min.js 404',
+    'page.html 200',
+    'https://localhost/checkout.php 503',
+    // The value fills the line window exactly; the space after it ends the token.
+    'app.js?v=' + '0'.repeat(29) + ' then',
+  ])('keeps a project citation beside %s', (noise) => {
+    const frame = 'src/x.php:40';
+    expect(testerFrame(noise + ' at ' + frame)).toEqual(testerFrame(frame));
+    expect(testerFrame(frame + '\n' + noise)).toEqual(testerFrame(frame));
+  });
+
+  it('scans long reports without extending the line window into distant prose', () => {
+    const report = 'see app.js ' + 'x'.repeat(64_000) + ' 2 times at src/x.php:40';
+    expect(testerFrame(report)).toEqual(testerFrame('src/x.php:40'));
+    expect(testerFrame(report + '\napp.js?cache=abc:4')).toEqual([]);
   });
 
   it.each([
@@ -189,11 +343,15 @@ describe('browser base reproduction', () => {
   });
 
   it.each([
+    'http://localhost:3000/checkout',
+    'v1.2.3',
+    '12:05',
     'mail.example.com:25',
     '127.0.0.1:8080',
     'localhost:3000',
     '/unknown/vendor/lib/db.php:5',
     'node_modules/@scope/lib/index.js:2',
+    'vendor/package/page.html:5',
     'modules/contrib/x/db.php:5',
     'lib/site-packages/foo/db.py:5',
     'sites/all/libraries/foo/lib.js:9',
@@ -656,7 +814,9 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     root +
     '/db.php:5\nQueryException at ' +
     root +
-    '/app/Db.php(12)\n at vendor/shared.php:1\nFile "' +
+    '/app/Db.php(12)\n at vendor/shared.php:1\n at ' +
+    root +
+    '/src/Order Service.php:4\nFile "' +
     root +
     '/lib/db.py", line 8\nweb/core/lib/Drupal.php:22\n' +
     'File "/usr/lib/python3.12/wsgiref/handlers.py", line 137';
@@ -686,6 +846,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
       .mockImplementation(async (_input, use) => use(base));
     const exportTree = vi.spyOn(replay, 'populateReplay').mockResolvedValue(undefined);
     const launch = vi.spyOn(runtime, 'launchRecordedApp').mockResolvedValue({ answered: true });
+    let sampleBody: string | undefined;
     const samples: string[] = [];
     vi.spyOn(app, 'appRunnerExec').mockImplementation(async (handle, command) => {
       if (command === 'start-browser-desktop.sh') return { exitCode: 0, output: '' };
@@ -701,7 +862,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
             httpStatus: 503,
             comparison: 1,
             pageTitle: 'Error in ' + handle.projectDir + '/app.php',
-            bodyText: trace(handle.projectDir),
+            bodyText: sampleBody ?? trace(handle.projectDir),
           }),
       };
     });
@@ -737,6 +898,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
         'fedcba98',
       );
     expect((await cite('other/db.php:5')).kind).toBe('inconclusive');
+    expect((await cite('Service.php:4')).kind).toBe('inconclusive');
     expect((await cite('db.php:6')).kind).toBe('inconclusive');
     expect(boot).toHaveBeenCalledOnce();
     boot.mockClear();
@@ -781,6 +943,16 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     expect(boot).toHaveBeenCalledTimes(4);
     expect((await named('DatabaseException at app/Db.php:12')).kind).toBe('reproduced');
     expect(boot).toHaveBeenCalledTimes(5);
+    for (const [sample, frame] of citationsInProse) {
+      sampleBody = sample;
+      expect.soft((await cite(frame)).kind, sample).toBe('reproduced');
+    }
+    for (const [frame, suffix] of spacedPaths) {
+      sampleBody = frame + '\nindex.php:3';
+      expect.soft((await cite(suffix)).kind, frame).toBe('inconclusive');
+      expect.soft((await cite('index.php:3')).kind, frame).toBe('reproduced');
+    }
+    sampleBody = undefined;
     boot.mockClear();
     if (result.kind !== 'reproduced') throw new Error('expected a match');
     expect(await replayFailure(ctx, input, '01234567', result)).toEqual(result);

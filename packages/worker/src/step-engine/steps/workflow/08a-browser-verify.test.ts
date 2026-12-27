@@ -1385,7 +1385,7 @@ describe('08a automatic repair for a measured environment failure', () => {
       .update(
         JSON.stringify([
           'HAIVE_COMPARE_V3',
-          'project-frames-v3',
+          'project-frames-v7',
           d.appUrl,
           d.preparation,
           [hint],

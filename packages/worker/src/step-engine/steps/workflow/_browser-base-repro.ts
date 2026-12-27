@@ -2,6 +2,7 @@ import type { BrowserObservation } from './_browser-env-guard.js';
 import { browserFrameKind } from './_dependency-policy.js';
 import { extractReport } from './_browser-report.js';
 import { createHash } from 'node:crypto';
+import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { openDirNoFollow } from '@haive/shared/fs-safe';
 import {
@@ -106,6 +107,56 @@ function framePath(text: string, start: number, end: number) {
   return text.slice(start, end);
 }
 
+const wrappers: Record<string, string> = { '(': ')', '[': ']', '`': '`', '"': '"', "'": "'" };
+// Strip a wrapper only when the same word closes it: an unclosed one is the
+// start of a quoted spaced path, not a quoted route.
+function unwrapRoute(word: string) {
+  const close = wrappers[word[0] ?? ''];
+  const trimmed = word.replace(/(?<![,.;:!?])[,.;:!?]+$/, '');
+  return close && trimmed.length > 2 && trimmed.endsWith(close) ? trimmed.slice(1, -1) : word;
+}
+
+// Walk only the words between this filename and the previous frame on its line.
+// A path fragment can be several words away in "src/Order API Client.php".
+function followsPathFragment(text: string, start: number, fileStart: number, file: string) {
+  if (/^(?:\/|<root>\/|\.\/|file:\/\/)/i.test(file)) return false;
+  let end = fileStart;
+  while (end > start && /[ \t]/.test(text[end - 1]!)) {
+    while (end > start && /[ \t]/.test(text[end - 1]!)) end--;
+    let i = end;
+    while (i > start && !/\s/.test(text[i - 1]!)) i--;
+    // A previous line marker can be a URL port. Its attached /route is noise.
+    if (i === start && start > 0) return false;
+    const word = text.slice(i, end);
+    const adjacent = end === fileStart - 1 && text[end] === ' ';
+    if (word.includes('/')) {
+      if (/^(?:and\/or|I\/O|N\/A|HTTP\/\d+(?:\.\d+)?)$/i.test(word)) return false;
+      if (/^[(`"']?https?:\/\//i.test(word)) return false;
+      // An earlier /checkout is request prose, also inside a wrapper it closes.
+      // A bare file name after it may be the end of a spaced path, and so may
+      // anything after a single space or a filesystem directory.
+      const bare = unwrapRoute(word);
+      return (
+        adjacent ||
+        !file.includes('/') ||
+        !bare.startsWith('/') ||
+        projectRoot.test(bare) ||
+        fileSystemRoot.test(bare)
+      );
+    }
+    // Capitalized words can split "Order Service.php" or "My Module/handler.php".
+    if (
+      adjacent &&
+      /^\p{Lu}/u.test(file) &&
+      (word === '&' || /^\p{Lu}\p{Ll}[\p{L}\p{M}]*$/u.test(word))
+    )
+      return true;
+    if (!/^[\p{L}\p{M}\d_.&-]+$/u.test(word)) break;
+    end = i;
+  }
+  return false;
+}
+
 // Find the line marker before validating the path or line. A failed parse
 // must still reach the classifier, even if another citation already matched.
 function* frameLocations(text: string) {
@@ -113,7 +164,9 @@ function* frameLocations(text: string) {
     /(\.[a-z\d]+)(?:(?:["'`\])]?\s*(?::(?:line\s+)?|on line )|",\s*line\s+)(\d+)(?:-(\d+))?|\s*\((?:line )?(\d+)\))/gi;
   let start = 0;
   for (const match of text.matchAll(pattern)) {
-    const file = framePath(text, start, match.index + match[1]!.length);
+    const end = match.index + match[1]!.length;
+    const file = framePath(text, start, end);
+    const splitPath = followsPathFragment(text, start, end - file.length, file);
     start = match.index + match[0].length;
     const line = Number(match[2] ?? match[4]);
     const last = Number(match[3] ?? line);
@@ -123,18 +176,27 @@ function* frameLocations(text: string) {
       Number.isSafeInteger(last) &&
       last >= line &&
       !/^(?:[\w/-]|\.\d)/.test(text.slice(start, start + 2));
-    yield { file, line, valid };
+    yield { file, line, valid, splitPath, extensionAt: match.index };
   }
 }
 
 const sourceFile =
   /\.(?:php\d?|phtml|inc|module|theme|install|py|[cm]?[jt]sx?|vue|svelte|rb|erb|ex|java|kt|go|rs|cs|c|cpp|h|twig)$/i;
+// Recognize these as possible citations without accepting them as replay evidence.
+const unsupportedSource = /\.(?:cshtml|razor|exs|swift|scala|html|ya?ml)$/i;
+// Directories a server or container keeps code under. A rooted fragment here is
+// read as a path. Routes such as /app/dashboard are given up on purpose: the
+// report then stays inconclusive.
+const fileSystemRoot =
+  /^\/(?:app|srv|home|opt|var|usr|tmp|mnt|workspaces?|root|data|code|etc|builds|private|Users|src|www|web|vagrant|Volumes|media|codebuild|github|projects?|sites)\//i;
+
 const projectRoot =
   /^(?:<root>\/|\/haive\/workdir\/|\/var\/www\/html\/|\/repos\/[\w-]+\/[\w-]+\/(?:\.haive\/worktrees\/[\w.-]+\/)?|\.\/)/;
 
 // Undefined is noise. Null means we cannot account for this possible source frame.
-function projectFrame(file: string, line: number, valid: boolean) {
-  if (!sourceFile.test(file) || /^(?:https?:)?\/\/[\w.-]+$/i.test(file)) return;
+function projectFrame(file: string, line: number, valid: boolean, splitPath: boolean) {
+  if (!sourceFile.test(file) && !unsupportedSource.test(file)) return;
+  if (/^(?:https?:)?\/\/[\w.-]+$/i.test(file)) return;
   file = file.replace(/^file:\/\//i, '');
   if (!valid || /(?:^|\/)\.\.(?:\/|$)/.test(file)) return null;
   // A bare user.service.ts is indistinguishable from a host like mail.example.py.
@@ -143,6 +205,8 @@ function projectFrame(file: string, line: number, valid: boolean) {
   const kind = browserFrameKind(relative);
   if (kind === 'installed') return;
   if (
+    splitPath ||
+    !sourceFile.test(file) ||
     kind === 'ambiguous' ||
     !/^[\w./+()[\]-]+$/.test(relative) ||
     relative.split('/').some((part) => !part || part === '.' || part === '..')
@@ -168,13 +232,60 @@ export function namesException(text: string) {
   return exception.test(text) || fatal.test(text);
 }
 
+// Check each extension at its own offset, so a parsed citation cannot excuse
+// another occurrence. Only the last suffix of a name such as view.html.erb counts.
+const CITATION_WINDOW = 32;
+// Require a complete token. In particular, a trailing :line, #Lline or
+// (line,column) keeps a query value, status or version suspect.
+const queryValue = /^\?[\w.%-]+=[\w.~%+/-]+(?:&[\w.%-]+=[\w.~%+/-]+)*(?=$|[\s,;)"'])/;
+const httpStatus = /^[ \t]+(?:returned[ \t]+)?(?:HTTP[ \t]+)?([1-5]\d{2})(?=$|[\s,;)"'])/i;
+const productName = /(?:^|[\s("'])(?:Node|Next|Vue|Nuxt|Express)\.js$/;
+const version = /^[ \t]+v?\d+(?:\.\d+)*(?=$|[\s,;)"'])/i;
+
+function isWebStatus(text: string, end: number, tail: string) {
+  const code = httpStatus.exec(tail)?.[1];
+  // Node also names the unused 418 and the unregistered 509.
+  if (!code || code === '418' || code === '509' || !STATUS_CODES[Number(code)]) return false;
+  // Only scan back after matching whitespace, so these walks never overlap.
+  let start = end;
+  while (start > 0 && !/\s/.test(text[start - 1]!)) start--;
+  const target = text.slice(start, end);
+  if (projectRoot.test(target) || fileSystemRoot.test(target)) return false;
+  // Keep class-like names such as Foo.js 200 ambiguous.
+  return (
+    /^(?:https?:\/\/[\w.:-]+)?\/[\w./%-]+$/i.test(target) ||
+    /^[a-z\d_-][\w.-]*\.(?:js|html)$/.test(target)
+  );
+}
+
+function hasUnreadableCitation(text: string, parsed: Set<number>) {
+  for (const match of text.matchAll(/\.[a-z\d]+\b(?!\.[a-z])/gi)) {
+    if (parsed.has(match.index)) continue;
+    const extension = match[0];
+    if (!sourceFile.test(extension) && !unsupportedSource.test(extension)) continue;
+    const end = match.index + extension.length;
+    // A cut window cannot prove the end of a query, status or version.
+    // One character past the window shows whether a token ends at its edge.
+    const limit = end + CITATION_WINDOW + 1;
+    const tail = text.slice(end, limit) + (limit < text.length ? '\0' : '');
+    if (!/\d/.test(tail) || queryValue.test(tail) || isWebStatus(text, end, tail)) continue;
+    if (version.test(tail) && productName.test(text.slice(Math.max(0, end - CITATION_WINDOW), end)))
+      continue;
+    return true;
+  }
+  return false;
+}
+
 function projectFrames(text: string, source: 'tester' | 'sample') {
   const frames = new Set<string>();
-  for (const { file, line, valid } of frameLocations(text)) {
-    const frame = projectFrame(file, line, valid);
+  const parsed = source === 'tester' ? new Set<number>() : undefined;
+  for (const { file, line, valid, splitPath, extensionAt } of frameLocations(text)) {
+    const frame = projectFrame(file, line, valid, splitPath);
     if (frame === null && source === 'tester') return [];
+    parsed?.add(extensionAt);
     if (frame) frames.add(frame);
   }
+  if (parsed && hasUnreadableCitation(text, parsed)) return [];
   return [...frames];
 }
 
