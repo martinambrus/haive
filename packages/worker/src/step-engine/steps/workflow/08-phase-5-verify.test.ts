@@ -770,6 +770,30 @@ describe('phase5VerifyStep.apply', () => {
     expect(runStepCommandInSandbox).not.toHaveBeenCalled();
   });
 
+  it.each([
+    new RunnerProbeError('app', new Error('private cause')),
+    Object.assign(new Error('Command failed: runner start\nprivate output'), {
+      cmd: 'runner start',
+    }),
+  ])(
+    'warns with only the early app-runner error class and message when smoke succeeds (case %#)',
+    async (failure) => {
+      const warn = vi.mocked(applyCtx.logger.warn).mockClear();
+      ensureAppServing.mockRejectedValueOnce(Object.assign(failure, { stderr: 'private output' }));
+      runStepCommandInSandbox.mockResolvedValue({ ran: true, exitCode: 0, output: 'ok' });
+      const result = await runApply({ ddevMode: false, test: HOST_CHECK }, { runTest: true }, true);
+      expect(result.test).toMatchObject({ ran: true, passed: true });
+      expect(result.runtimeSmoke).toMatchObject({ ran: true, passed: true });
+      expect(warn).toHaveBeenCalledWith(
+        {
+          errorClass: failure.constructor.name,
+          message: failure instanceof RunnerProbeError ? failure.message : 'Runner command failed',
+        },
+        expect.stringContaining('before verification'),
+      );
+    },
+  );
+
   it('leaves an ordinary app-runner failure for the smoke after the checks', async () => {
     ensureAppServing.mockRejectedValue(new RunnerProbeError('app', new Error()));
     runStepCommandInSandbox.mockResolvedValue({ ran: true, exitCode: 0, output: 'ok' });
