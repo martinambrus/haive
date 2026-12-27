@@ -95,5 +95,12 @@ export function redactRunnerPipes(stdout = '', stderr = ''): string {
   const err = redactKeyContinuation(end, redactPipe(stderr).output);
   if (!out || !err || out.endsWith('\n') || err.startsWith('\n')) return out + err;
   if (out.endsWith(CREDENTIAL_WITHHELD)) return out + err.replace(/^[^\r\n]*/, '');
-  return redactRunnerText(out + err);
+  const joined = out + err;
+  const clean = redactRunnerText(joined);
+  if (clean !== joined) return clean;
+  // A flag and its value can arrive without a separating blank on either
+  // pipe. Only use this reading if it withholds the joined line.
+  const spaced = out + ' ' + err;
+  const checked = redactRunnerText(spaced);
+  return checked === spaced ? joined : checked;
 }

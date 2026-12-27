@@ -124,3 +124,11 @@ it('keeps a key hidden across JSON elements and subsequent lines', async () => {
     'ready',
   ]);
 });
+
+it('withholds a flag and value with no blank on either side of the join', async () => {
+  const secret = value();
+  run.mockResolvedValueOnce({ stdout: 'start\n--' + 'password', stderr: secret + '\nready' });
+  const { output } = await runnerExec(handle, 'read');
+  expect(output.includes(secret)).toBe(false);
+  expect(output).toBe('start\n' + CREDENTIAL_WITHHELD + '\nready');
+});
