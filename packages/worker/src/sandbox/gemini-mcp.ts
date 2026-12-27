@@ -7,7 +7,7 @@ export function acceptsGeminiMcpName(name: string): boolean {
   return name !== '__proto__';
 }
 
-export function geminiMcpArgs(args: string[], summary: boolean): string[] {
+export function geminiSummaryArgs(args: string[]): string[] {
   // Repeated options can extend the list, and an end-of-options marker would hide ours.
   if (
     args.some(
@@ -16,6 +16,6 @@ export function geminiMcpArgs(args: string[], summary: boolean): string[] {
         /^--(?:no-)?(?:allowed-mcp-server-names|allowedMcpServerNames)(?:=|$)/.test(arg),
     )
   )
-    throw new Error('Provider arguments conflict with the Gemini MCP allowlist');
-  return summary ? [...args, GEMINI_MCP_FLAG, GEMINI_MCP_SENTINEL] : args;
+    throw new Error('Provider arguments conflict with the Gemini step summary MCP allowlist');
+  return [...args, GEMINI_MCP_FLAG, GEMINI_MCP_SENTINEL];
 }

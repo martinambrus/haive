@@ -295,3 +295,19 @@ it('carries literal JSON names and warns by count for unsafe keys before merging
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it.each([
+  [flag, 'personal'],
+  [flag + '=personal'],
+  ['--allowedMcpServerNames', 'personal'],
+  ['--'],
+])('preserves provider arguments starting with %s on a normal unstamped run', async (...args) => {
+  const input = new GeminiAdapter().buildCliInvocation(
+    { cliArgs: args, envVars: null } as never,
+    'hello',
+    {},
+  );
+  const { sent } = await launch(await resolve('full'), input);
+  expect(sent.args).toEqual(input.args);
+  expect(sent.args).toContain(args[0]);
+});

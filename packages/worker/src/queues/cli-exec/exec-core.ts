@@ -1,4 +1,4 @@
-import { geminiMcpArgs } from '../../sandbox/gemini-mcp.js';
+import { geminiSummaryArgs } from '../../sandbox/gemini-mcp.js';
 import { GEMINI_USER_HOME } from '../../sandbox/gemini-settings.js';
 import { codexMcpInventory } from '../../sandbox/codex-mcp.js';
 import type { ProjectSettingsPolicy } from './project-settings.js';
@@ -1116,7 +1116,7 @@ export function createSandboxSpawner(
     );
     if (geminiPolicy.image) runnerOptions.image = geminiPolicy.image;
     if (policy.image) runnerOptions.image = policy.image;
-    const finalArgs = geminiServers ? geminiMcpArgs(policy.args, emptyGeminiMcp) : policy.args;
+    const finalArgs = emptyGeminiMcp ? geminiSummaryArgs(policy.args) : policy.args;
     // Last verification, on what is really delivered (argv after the settings protection, env, the
     // files of every source, the wrapper). Refuses before the header, the sandbox or any spawn.
     const transportPolicy = spec.transportPolicy
