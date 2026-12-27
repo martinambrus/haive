@@ -133,6 +133,19 @@ export async function resolveRuntimeCaps(): Promise<RuntimeCaps> {
   });
 }
 
+// Spawn reads sizing for both the Docker caps and the weight label. A failed
+// override read must not undo the fallback when the label is built next.
+// Admission always supplies its own sizing and never uses this fallback.
+async function spawnSizing(): Promise<RuntimeCaps | null> {
+  try {
+    return await resolveRuntimeCaps();
+  } catch (err) {
+    rethrowIfConfigUnavailable(err);
+    log.warn({ err }, 'runtime cap resolve failed; using host defaults');
+    return null;
+  }
+}
+
 /** Planning weight (MB) for THIS task's runner of `kind`, stamped into the container label at
  *  create. A per-task memory pin wins outright: that is exactly what the container is allowed to
  *  occupy, so budgeting it at a class weight would under-count a deliberately fattened runner.
@@ -153,8 +166,10 @@ export async function resolveRuntimeWeightMb(
   kind: RuntimeKind,
   sizing?: RuntimeCaps,
 ): Promise<number> {
-  const caps = sizing ?? (await resolveRuntimeCaps());
+  const configured = sizing ?? (await spawnSizing());
+  const caps = configured ?? deriveRuntimeCaps(host());
   const classWeight = kind === 'ddev' ? caps.ddevWeightMb : caps.appWeightMb;
+  if (!configured) return classWeight;
   try {
     const t = await loadTaskResourceLimits(getDb(), taskId);
     if (t.memoryLimitMb != null && t.memoryLimitMb > 0) return t.memoryLimitMb;
@@ -192,25 +207,21 @@ export async function resolveReplayCaps(
 /** Effective per-container caps for a task's runner, or null when the governor is
  *  disabled (caller then spawns with no cap flags). Layers the per-task
  *  tasks.memoryLimitMb/cpuLimitMilli override on top of the derived caps. An unreadable config
- *  store rejects (the caps are stamped into the container for its whole life, so the spawn fails). */
+ *  store rejects. Other sizing failures use the host defaults without overrides. */
 export async function resolveRunnerCaps(taskId: string): Promise<EffectiveRuntimeCaps | null> {
   if (!(await resourceLimitsEnabled({ strict: true }))) return null;
-  let caps: RuntimeCaps;
-  try {
-    caps = await resolveRuntimeCaps();
-  } catch (err) {
-    rethrowIfConfigUnavailable(err);
-    log.warn({ err }, 'runtime cap resolve failed; spawning without caps');
-    return null;
-  }
+  const configured = await spawnSizing();
+  const caps = configured ?? deriveRuntimeCaps(host());
   let memoryMb = caps.perRunnerMemoryMb;
   let cpus = caps.perRunnerCpus;
-  try {
-    const t = await loadTaskResourceLimits(getDb(), taskId);
-    if (t.memoryLimitMb != null) memoryMb = t.memoryLimitMb;
-    if (t.cpuLimitMilli != null) cpus = t.cpuLimitMilli / 1000;
-  } catch {
-    /* no per-task override — keep the derived caps */
+  if (configured) {
+    try {
+      const t = await loadTaskResourceLimits(getDb(), taskId);
+      if (t.memoryLimitMb != null) memoryMb = t.memoryLimitMb;
+      if (t.cpuLimitMilli != null) cpus = t.cpuLimitMilli / 1000;
+    } catch {
+      /* no per-task override — keep the derived caps */
+    }
   }
   return { memoryMb, cpus, pidsLimit: caps.perRunnerPidsLimit };
 }

@@ -1,7 +1,16 @@
 import { ReplyError } from 'ioredis';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ConfigUnavailableError, configService } from '@haive/shared';
-import { resolveRunnerCaps, resourceLimitsEnabled } from './runtime-caps.js';
+import {
+  ConfigUnavailableError,
+  configService,
+  deriveRuntimeCaps,
+  readHostResources,
+} from '@haive/shared';
+import {
+  resolveRunnerCaps,
+  resolveRuntimeWeightMb,
+  resourceLimitsEnabled,
+} from './runtime-caps.js';
 
 describe('runtime caps with an unreadable config store', () => {
   afterEach(() => vi.restoreAllMocks());
@@ -29,6 +38,24 @@ describe('runtime caps with an unreadable config store', () => {
     vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
     vi.spyOn(configService, 'getNumber').mockRejectedValue(new ConfigUnavailableError('get'));
     await expect(resolveRunnerCaps('t')).rejects.toBeInstanceOf(ConfigUnavailableError);
+  });
+
+  it('keeps host caps when a non-config sizing read fails', async () => {
+    vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+    vi.spyOn(configService, 'getNumber').mockRejectedValue(new Error('bad sizing'));
+    const host = deriveRuntimeCaps(readHostResources());
+    await expect(resolveRunnerCaps('t')).resolves.toEqual({
+      memoryMb: host.perRunnerMemoryMb,
+      cpus: host.perRunnerCpus,
+      pidsLimit: host.perRunnerPidsLimit,
+    });
+  });
+
+  it('can stamp the runner weight even if sizing is still broken after the cap fallback', async () => {
+    vi.spyOn(configService, 'getNumber').mockRejectedValue(new Error('bad sizing'));
+    const host = deriveRuntimeCaps(readHostResources());
+    await expect(resolveRuntimeWeightMb('t', 'app')).resolves.toBe(host.appWeightMb);
+    await expect(resolveRuntimeWeightMb('t', 'ddev')).resolves.toBe(host.ddevWeightMb);
   });
 
   it('returns null without reading a cap when the flag is off', async () => {
