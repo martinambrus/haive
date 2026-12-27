@@ -41,6 +41,7 @@ import { branchOutcomeParts, worktreeCleanupStep } from './12-worktree-cleanup.j
 import * as projectStatePush from '../../../project-state/push.js';
 import * as gitPush from '../../../repo/git-push.js';
 import * as gitExec from '../../../repo/git-exec.js';
+import * as gitOperation from '../../../repo/git-operation.js';
 import {
   haltFailed,
   loadOutstandingMergeGuidance,
@@ -322,6 +323,9 @@ const logger = { info: () => {}, warn: () => {}, error: () => {} };
 function makeDb(
   opts: {
     restore?: string | null;
+    // A warning update returns the whole step. A second resolver pass still needs
+    // the same submitted choices and detection to recheck the feature.
+    stepInputs?: { detectOutput: Det; formValues: Record<string, unknown> };
     invocation?: {
       id: string;
       endedAt: Date | null;
@@ -418,7 +422,7 @@ function makeDb(
                 const guarded = values.includes('pending') && values.includes('skipped');
                 if (guarded && (status === 'pending' || status === 'skipped')) return [];
                 applyPatch(patch);
-                return [{ id: 'step1', status, errorMessage, warningMessage }];
+                return [{ id: 'step1', status, errorMessage, warningMessage, ...opts.stepInputs }];
               },
               then: (resolve: (v: unknown) => void) => {
                 applyPatch(patch);
@@ -681,14 +685,16 @@ describe('12 merge choices on Retry', () => {
     const opts: NonNullable<Parameters<typeof makeDb>[0]> = {};
     const h = makeDb(opts);
     const ctx = mkCtx(parent, h.db);
-    const run = (detected: Det, values: Record<string, unknown>) =>
-      resolveMergePhase(
+    const run = (detected: Det, values: Record<string, unknown>) => {
+      opts.stepInputs = { detectOutput: detected, formValues: values };
+      return resolveMergePhase(
         h.db as never,
         step,
         mkCurrent(detected, values, h.getState()),
         ctx,
         mkParams(h.db),
       );
+    };
     return { h, ctx, opts, run };
   }
 
@@ -728,6 +734,124 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('names the reused temporary base kept after a successful merge', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      await git(parent, ['switch', '-c', 'develop']);
+      const base = path.join(parent, '.haive/worktrees/main--base');
+      await git(parent, ['worktree', 'add', base, 'main']);
+      const result = await run(det(wt, { parentBranch: 'develop' }), {
+        action: 'merge_remove',
+        squashMerge: false,
+      });
+      expect(result.resolved).toBe(true);
+      expect(await revOf(base, 'HEAD^2')).toBe(await revOf(wt));
+      expect(h.getWarning()).toMatch(/\.haive\/worktrees\/main--base.*kept.*created/i);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['created', 'reused', 'replaced', 'dirty'])(
+    'only removes its own clean base checkout when retargeting (%s)',
+    async (kind) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, run } = passes(parent);
+        await git(parent, ['branch', 'release']);
+        await divergeBase(parent, wt);
+        await git(parent, ['switch', '-c', 'develop']);
+        const base = path.join(parent, '.haive/worktrees/main--base');
+        if (kind === 'reused') await git(parent, ['worktree', 'add', base, 'main']);
+        const values = { action: 'merge_remove', squashMerge: false };
+        expect((await run(det(wt, { parentBranch: 'develop' }), values)).resolved).toBe(false);
+        if (kind === 'dirty') await writeIn(base, { 'personal.txt': 'keep\n' });
+        if (kind === 'replaced') {
+          await git(parent, ['worktree', 'remove', base]);
+          await git(parent, ['worktree', 'add', base, 'main']);
+        }
+        h.startRow();
+        expect(
+          (await run(det(wt, { baseBranch: 'release', parentBranch: 'develop' }), values)).resolved,
+        ).toBe(true);
+        const list = await git(parent, ['worktree', 'list', '--porcelain']);
+        expect(list.includes(base)).toBe(kind !== 'created');
+        if (kind === 'reused' || kind === 'replaced')
+          expect(h.getWarning()).toMatch(/main--base.*kept.*created/i);
+        if (kind === 'dirty') {
+          expect(await readFile(path.join(base, 'personal.txt'), 'utf8')).toBe('keep\n');
+          expect(h.getWarning()).toContain('main--base');
+        }
+        expect(await revOf(parent, 'release^2')).toBe(await revOf(wt));
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(['held', 'raced'])('warns when another step claimed the old base (%s)', async (kind) => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const mergeDir = path.join(parent, '.haive/worktrees/release--base');
+      await mkdir(mergeDir);
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            mode: 'cross-branch',
+            phase: 'pending',
+            baseBranch: 'release',
+            featureBranch: 'feature/x',
+            mergeDir,
+            baseWorktreeId: 'original',
+          },
+        })
+        .where(null);
+      const other = { taskId: 'other', stepId: 'other-step', title: 'other' };
+      claimFake.claims.set(mergeDir, other);
+      if (kind === 'raced')
+        vi.spyOn(h.db.query.mergeDirClaims, 'findFirst').mockResolvedValueOnce(undefined);
+      const result = await run(det(wt), { action: 'merge_remove', squashMerge: false });
+      expect(result.resolved).toBe(true);
+      expect(claimFake.claims.get(mergeDir)).toEqual(other);
+      expect(h.getWarning()).toMatch(/\.haive\/worktrees\/release--base.*kept.*claim/i);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('releases a claim taken only to retire a base with an open merge', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, run } = passes(parent);
+      await divergeBase(parent, wt);
+      await git(parent, ['switch', '-c', 'develop']);
+      const values = { action: 'merge_remove', squashMerge: false };
+      expect((await run(det(wt, { parentBranch: 'develop' }), values)).resolved).toBe(false);
+      const prior = h.getState()!;
+      expect(prior.baseWorktreeId).toBeTruthy();
+      expect(await gitCode(prior.mergeDir, ['merge', '--no-ff', 'feature/x'])).toBe(1);
+      const row = mkCurrent(
+        det(wt, { baseBranch: 'develop', parentBranch: 'develop' }),
+        values,
+        prior,
+      );
+      // The abort released the old claim before someone opened a different merge.
+      claimFake.claims.delete(prior.mergeDir);
+      h.startRow();
+      await expect(
+        resolveMergePhase(h.db as never, step, row, ctx, mkParams(h.db)),
+      ).rejects.toThrow('Cannot change the merge target');
+      expect(claimFake.claims.has(prior.mergeDir)).toBe(false);
+      expect(h.getState()).toEqual(prior);
+      expect(await revOf(prior.mergeDir, 'MERGE_HEAD')).toBe(await revOf(wt));
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it.each(['release', 'main'])(
     'names the open checkout before retargeting to %s',
     async (baseBranch) => {
@@ -754,6 +878,95 @@ describe('12 merge choices on Retry', () => {
       }
     },
   );
+
+  it.each(['symbolic-ref', 'operation', 'remove'])(
+    'keeps the base with a safe warning after a successful push (%s)',
+    async (failure) => {
+      const { parent, wt } = await setupWorktree();
+      const warn = vi.spyOn(logger, 'warn');
+      const read = vi.spyOn(gitOperation, 'gitOperationInProgress');
+      try {
+        const { h, run } = passes(parent);
+        await git(parent, ['switch', '-c', 'develop']);
+        const mergeDir = path.join(parent, '.haive/worktrees/main--base');
+        await git(parent, ['worktree', 'add', mergeDir, 'main']);
+        const { dev, ino, ctimeNs } = await lstat(path.join(mergeDir, '.git'), { bigint: true });
+        await h.db
+          .update()
+          .set({
+            mergeResolveState: {
+              mode: 'cross-branch',
+              phase: 'pushing',
+              baseBranch: 'main',
+              featureBranch: 'feature/x',
+              mergeDir,
+              baseWorktreeId: `${dev}:${ino}:${ctimeNs}`,
+              merged: true,
+              pushAfterMerge: true,
+              pushed: true,
+            },
+          })
+          .where(null);
+        const refused = {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: locked /private/tree https://user:secret@example.org/repo\nprivate line',
+        };
+        if (failure === 'operation')
+          read.mockRejectedValueOnce(new gitOperation.GitOperationUnreadableError(refused.stderr));
+        fetchProbe.intercept = (args) => {
+          if (args[0] === 'symbolic-ref' && failure === 'symbolic-ref') return refused;
+          if (args[0] === 'worktree' && args[1] === 'remove') return refused;
+          return null;
+        };
+        const result = await run(det(wt, { parentBranch: 'develop' }), {
+          action: 'merge_remove',
+          pushBase: true,
+        });
+        expect(result.resolved).toBe(true);
+        expect(h.getState()).toMatchObject({ phase: 'done', pushed: true });
+        expect(claimFake.claims.size).toBe(0);
+        expect(fetchProbe.pushes).toHaveLength(0);
+        expect(h.getWarning()).toMatch(/main--base.*kept/i);
+        if (failure === 'remove') expect(h.getWarning()).toMatch(/exit 128.*locked.*\[path\]/);
+        else expect(h.getWarning()).not.toContain('locked');
+        expect(h.getWarning()).not.toMatch(/private|secret/);
+        expect(JSON.stringify(warn.mock.calls)).not.toMatch(/locked|private|secret/);
+      } finally {
+        read.mockRestore();
+        warn.mockRestore();
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('recreates a removed base worktree for a resolving feature Retry', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, run } = passes(parent);
+      await divergeBase(parent, wt);
+      await git(parent, ['switch', '-c', 'develop']);
+      const detected = det(wt, { parentBranch: 'develop' });
+      const values = { action: 'merge_remove', squashMerge: false };
+      expect((await run(detected, values)).resolved).toBe(false);
+      const halted = h.getState()!;
+      await git(parent, ['worktree', 'remove', halted.mergeDir]);
+      await git(wt, ['revert', '--no-edit', 'HEAD']);
+      h.startRow();
+      const result = await resolveMergePhase(
+        h.db as never,
+        step,
+        mkCurrent(detected, values, { ...halted, conflictRetries: 1 }),
+        ctx,
+        mkParams(h.db, { providers: [{}], deps: {} }),
+      );
+      expect(result.resolved).toBe(true);
+      expect(await git(parent, ['show', 'main:feature.txt'])).toBe('feature\n');
+      expect(await revOf(parent)).toBe(halted.baseShaBefore);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
 
   it('uses the new choices when an unrelated commit moved the recorded base', async () => {
     const { parent, wt } = await setupWorktree();
@@ -811,6 +1024,38 @@ describe('12 merge choices on Retry', () => {
       }
     },
   );
+
+  it('reports an unverifiable squash directly on a fresh merge', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const values = { action: 'merge_remove' };
+      await run(det(wt), values);
+      const saved = h.getState()!;
+      await commitIn(wt, { 'next.txt': 'next\n' }, 'next feature');
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            ...saved,
+            phase: 'pending',
+            baseShaBefore: undefined,
+            merged: false,
+            priorSquash: { commit: saved.squashCommitSha, merge: 'f'.repeat(40) },
+          },
+        })
+        .where(null);
+      const result = await run(det(wt), values);
+      expect(result).toMatchObject({
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(/^Cannot verify the earlier merge\..*Retry\.$/),
+        },
+      });
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
 
   it('reports unreadable landing evidence without replacing the state or removing the worktree', async () => {
     const { parent, wt } = await setupWorktree();
@@ -938,6 +1183,33 @@ describe('12 merge choices on Retry', () => {
     expect(h.stateWrites).toEqual([saved]);
     expect(h.getWarning()).toBeNull();
     expect(claimFake.claims.has(root)).toBe(true);
+  });
+
+  it('skips the project state commit if the root switches during the pre-push fetch', async () => {
+    const { parent, wt } = await setupWorktree();
+    const bare = await pushParentMainToOrigin(parent);
+    const commit = vi.spyOn(projectStatePush, 'commitProjectStatePush');
+    try {
+      const { h, ctx, run } = passes(parent);
+      const values = { action: 'merge_remove', pushBase: true };
+      const detected = det(wt, { hasOrigin: true });
+      const before = await revOf(bare, 'main');
+      fetchProbe.afterFetch = async () => {
+        await git(parent, ['switch', '-c', 'develop', before]);
+      };
+      expect((await run(detected, values)).resolved).toBe(true);
+      expect(commit).not.toHaveBeenCalled();
+      expect(await revOf(parent, 'develop')).toBe(before);
+      expect(await revOf(bare, 'main')).toBe(before);
+      expect(h.getWarning()).toMatch(/project state.*commit/i);
+      expect(claimFake.claims.has(parent)).toBe(false);
+      const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
+      expect(out.message).toMatch(/push.*skipped.*project state.*commit/i);
+    } finally {
+      commit.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+    }
   });
 
   it.each(['same-branch', 'cross-branch', 'switched', 'resumed'] as const)(
@@ -1284,7 +1556,217 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
-  it('reaches conflict handling when the recorded base is HEAD', async () => {
+  it.each(['done', 'pushing', 'squashing', 'recheck'])(
+    'finishes a landed detached legacy base (%s)',
+    async (phase) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, ctx, run } = passes(parent);
+        await git(parent, ['switch', '--detach']);
+        const before = await revOf(parent);
+        await git(parent, ['merge', '--no-ff', 'feature/x', '-m', 'legacy landing']);
+        const landed = await revOf(parent);
+        const push = phase === 'pushing' || phase === 'squashing';
+        await h.db
+          .update()
+          .set({
+            mergeResolveState: {
+              mode: 'same-branch',
+              phase: phase === 'recheck' ? 'done' : phase,
+              baseBranch: 'HEAD',
+              featureBranch: 'feature/x',
+              mergeDir: parent,
+              sandboxMergeDir: parent,
+              baseShaBefore: before,
+              recheckFeature: phase === 'recheck',
+              squashAfterMerge: phase === 'squashing',
+              merged: phase !== 'squashing',
+              pushAfterMerge: push,
+              pushed: false,
+            },
+          })
+          .where(null);
+        const detected = det(wt, { baseBranch: null, parentBranch: 'HEAD', hasOrigin: push });
+        const values = { action: 'merge_remove', pushBase: push, deleteBranch: true };
+        const result = await run(detected, values);
+        expect(result).toMatchObject({
+          resolved: true,
+          current: {
+            mergeResolveState: {
+              phase: 'done',
+              merged: true,
+              pushed: false,
+            },
+          },
+        });
+        expect(h.getState()?.recheckFeature).toBeFalsy();
+        if (push) expect(h.getWarning()).toContain('not synced');
+        expect(claimFake.claims.size).toBe(0);
+        expect(fetchProbe.pushes).toHaveLength(0);
+        if (phase === 'squashing') expect(await revOf(parent)).toBe(h.getState()?.squashCommitSha);
+        else expect(await revOf(parent)).toBe(landed);
+        const commit = h.getState()?.squashCommitSha ?? landed;
+        if (push) expect(h.getWarning()).toContain(commit);
+        const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
+        expect(out).toMatchObject({ merged: true, removed: false, branchDeleted: false });
+        expect(out.message).toContain(commit);
+        expect(out.message).not.toMatch(/base branch|into HEAD/i);
+        if (push) expect(out.message).toMatch(/push.*skipped/i);
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('reports the detached landing on Keep after the checkout moved', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx } = passes(parent);
+      await git(parent, ['switch', '--detach']);
+      await git(parent, ['merge', '--no-ff', 'feature/x', '-m', 'legacy landing']);
+      const commit = await revOf(parent);
+      await git(parent, ['switch', 'main']);
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            mode: 'same-branch',
+            phase: 'done',
+            baseBranch: 'HEAD',
+            featureBranch: 'feature/x',
+            mergeDir: parent,
+            squashMergeSha: commit,
+            merged: true,
+            pushed: false,
+          },
+        })
+        .where(null);
+      const detected = det(wt, { baseBranch: 'HEAD' });
+      const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, { action: 'keep' }));
+      for (const note of [out.message, h.getWarning()]) {
+        expect(note).toContain(commit);
+        expect(note).toMatch(/detached/i);
+        expect(note).not.toMatch(/holds the|newer feature/i);
+      }
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['HEAD', 'main'])(
+    'names the starting commit required for a detached Retry on %s',
+    async (parentBranch) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, ctx, run } = passes(parent);
+        await git(parent, ['switch', '--detach']);
+        await git(parent, ['commit', '--allow-empty', '-m', 'detached start']);
+        const start = await revOf(parent);
+        if (parentBranch === 'main') await git(parent, ['switch', 'main']);
+        await h.db
+          .update()
+          .set({
+            mergeResolveState: {
+              mode: 'same-branch',
+              phase: 'pending',
+              baseBranch: 'HEAD',
+              featureBranch: 'feature/x',
+              mergeDir: parent,
+              preMergeBaseSha: start,
+            },
+          })
+          .where(null);
+        const detected = det(wt, { baseBranch: 'HEAD', parentBranch });
+        const values = { action: 'merge_remove' };
+        expect(await run(detected, values)).toMatchObject({
+          resolved: false,
+          result: { status: 'failed', error: expect.stringContaining(start) },
+        });
+        expect(h.getState()?.preMergeBaseSha).toBe(start);
+        if (parentBranch === 'main') {
+          h.startRow();
+          const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, { action: 'keep' }));
+          expect(out.message).toContain(start);
+        }
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('directs a detached legacy Retry to a named base and accepts the corrected checkout', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      await git(parent, ['switch', '--detach']);
+      const before = await revOf(parent);
+      const values = { action: 'merge_remove', squashMerge: false };
+      expect(await run(det(wt, { baseBranch: null, parentBranch: 'HEAD' }), values)).toMatchObject({
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(/detached.*check out.*branch.*retry/i),
+        },
+      });
+      expect(h.getState()).toBeNull();
+      h.startRow();
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            mode: 'same-branch',
+            phase: 'resolving',
+            baseBranch: 'HEAD',
+            featureBranch: 'feature/x',
+            mergeDir: parent,
+            sandboxMergeDir: parent,
+            baseShaBefore: before,
+            conflictRetries: 0,
+            fixInvocationId: null,
+            pendingQuestion: null,
+            merged: false,
+            pushed: false,
+            pushAfterMerge: false,
+          },
+        })
+        .where(null);
+      expect(await run(det(wt, { baseBranch: null, parentBranch: 'HEAD' }), values)).toMatchObject({
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(/detached.*check out.*branch.*retry/i),
+        },
+      });
+      expect(await revOf(parent)).toBe(before);
+      await git(parent, ['switch', 'main']);
+      await git(parent, ['commit', '--allow-empty', '-m', 'base advanced']);
+      const advanced = await revOf(parent);
+      h.startRow();
+      expect((await run(det(wt, { baseBranch: null }), values)).resolved).toBe(true);
+      expect(await revOf(parent, 'main^1')).toBe(advanced);
+      expect(await revOf(parent, 'main^2')).toBe(await revOf(wt));
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('merges a recorded HEAD into the named parent checkout', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const detected = det(wt, { baseBranch: 'HEAD', parentBranch: 'main' });
+      const result = await run(detected, { action: 'merge_remove', squashMerge: false });
+      expect(result.resolved).toBe(true);
+      expect(h.getState()).toMatchObject({
+        mode: 'same-branch',
+        baseBranch: 'main',
+        mergeDir: parent,
+      });
+      expect(await revOf(parent, 'main^2')).toBe(await revOf(wt));
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('stops before opening a detached merge when the recorded base is HEAD', async () => {
     const { parent, wt } = await setupWorktree();
     try {
       const { run } = passes(parent);
@@ -1292,8 +1774,12 @@ describe('12 merge choices on Retry', () => {
       await git(parent, ['switch', '--detach']);
       const detected = det(wt, { baseBranch: 'HEAD', parentBranch: 'HEAD' });
       expect(await run(detected, { action: 'merge_remove', squashMerge: false })).toMatchObject({
-        result: { status: 'failed', error: expect.stringContaining('requires a CLI provider') },
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(/detached.*check out.*branch.*retry/i),
+        },
       });
+      expect(claimFake.claims.size).toBe(0);
     } finally {
       await rm(parent, { recursive: true, force: true });
     }
@@ -1366,6 +1852,7 @@ describe('12 merge choices on Retry', () => {
       expect((await run(detected, values)).resolved).toBe(true);
       expect(h.getState()).toMatchObject({ phase: 'done', mergeStage: 'feature' });
       expect(h.getState()).not.toHaveProperty('recheckFeature');
+      expect(h.getWarning()).toMatch(/main--base.*kept.*created/i);
       expect(await revOf(parent, 'main^1^2')).toBe(await revOf(parent, 'origin/main'));
       expect(await revOf(parent, 'main^2')).toBe(await revOf(wt));
       expect(await git(parent, ['show', 'main:base.txt'])).toBe('resolved\n');
@@ -3304,6 +3791,46 @@ describe("merge of origin/main: Haive's own files merge before any agent", () =>
     }
   });
 
+  it('saves the reopened conflict pin when dispatch finds no provider', async () => {
+    const { parent } = await setupWorktree();
+    try {
+      await originAhead(parent, { 'base.txt': 'remote\n' }, 'remote');
+      await commitIn(parent, { 'base.txt': 'local\n' }, 'local');
+      const h = makeDb();
+      const state: MergeResolveState = {
+        mode: 'same-branch',
+        phase: 'resolving',
+        baseBranch: 'main',
+        featureBranch: 'origin/main',
+        mergeDir: parent,
+        sandboxMergeDir: parent,
+        fixInvocationId: null,
+        conflictRetries: 0,
+        pendingQuestion: null,
+        pushAfterMerge: false,
+        merged: false,
+        skipReason: null,
+        pushed: false,
+        incomingSha: await revOf(parent, 'main^'),
+      };
+      const out = await resolveMergePhase(
+        h.db as never,
+        sync,
+        mkCurrent(det('/unused', { branchName: 'origin/main' }), { syncAction: 'merge' }, state),
+        mkCtx(parent, h.db),
+        mkParams(h.db, { ...dispatching, stepDef: sync, providers: [] }),
+      );
+      expect(out).toMatchObject({
+        result: { error: expect.stringContaining('No CLI provider available') },
+      });
+      expect(h.invocationInserts).toHaveLength(0);
+      expect(h.getState()?.incomingSha).toBe(await revOf(parent, 'origin/main'));
+      expect(await gitCode(parent, ['rev-parse', '--verify', 'MERGE_HEAD'])).not.toBe(0);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('a retry that reopens the merge settles plan.json the same way', async () => {
     const { parent } = await setupWorktree(planFiles('Base'));
     try {
@@ -4863,6 +5390,27 @@ describe('12 worktree cleanup form (push gating)', () => {
       options?: { value: string }[];
     };
     expect(cred.options?.some((o) => o.value === 'c1')).toBe(true);
+  });
+
+  it('names the parent branch for a recorded HEAD without promising a temporary checkout', () => {
+    const schema = formOf(
+      fctx,
+      det('/ws/wt', {
+        baseBranch: 'HEAD',
+        parentBranch: 'main',
+        hasOrigin: true,
+        prWorkflowAvailable: true,
+      }),
+    );
+    expect(schema.description).toContain('Base branch: main');
+    expect(schema.fields.some((f) => f.id === 'branchMismatchNote')).toBe(false);
+    expect(schema.fields.find((f) => f.id === 'action')).toMatchObject({
+      options: expect.arrayContaining([
+        expect.objectContaining({ label: expect.stringContaining('Merge feature/x into main') }),
+      ]),
+    });
+    expect(schema.fields.find((f) => f.id === 'pushBase')?.label).toContain('Push main');
+    expect(schema.fields.find((f) => f.id === 'prBaseBranch')).toMatchObject({ default: 'main' });
   });
 
   it('cross-branch + no origin warns that the merge stays local', () => {

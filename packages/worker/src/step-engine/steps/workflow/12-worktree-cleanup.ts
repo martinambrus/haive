@@ -22,7 +22,14 @@ import {
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { gitRemoteIdentity, redactGitUrl } from '@haive/shared/schemas';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
-import { featureCoverage, featureLanded, UNVERIFIED_MERGE } from '../../merge-landing.js';
+import {
+  detachedCommit,
+  detachedPushWarning,
+  featureCoverage,
+  featureLanded,
+  UNVERIFIED_MERGE,
+  unverifiedMerge,
+} from '../../merge-landing.js';
 import { buildMergeFixPrompt } from '../../git-merge.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { OriginUrlError, getOriginUrl, pushBranch, taskRemoteUrl } from '../../../repo/git-push.js';
@@ -264,6 +271,12 @@ export function branchOutcomeParts(o: {
   return parts;
 }
 
+// Legacy setup recorded a detached checkout as HEAD. The resolver falls back
+// to the parent's current branch, including when Retry reuses older detection.
+function cleanupBranches(d: WorktreeCleanupDetect): WorktreeCleanupDetect {
+  return d.baseBranch === 'HEAD' ? { ...d, baseBranch: null } : d;
+}
+
 export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, WorktreeCleanupApply> = {
   metadata: {
     id: '12-worktree-cleanup',
@@ -474,6 +487,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
 
     // Fall back to the parent's current branch for the label when no base was
     // recorded — that is where the merge will actually land.
+    detected = cleanupBranches(detected);
     const base = detected.baseBranch ?? detected.parentBranch ?? 'the base branch';
     const branch = detected.branchName ?? 'this branch';
     const fields: FormField[] = [];
@@ -720,7 +734,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
   },
 
   async apply(ctx, args): Promise<WorktreeCleanupApply> {
-    const d = args.detected;
+    const d = cleanupBranches(args.detected);
     const values = args.formValues as {
       action?: string;
       pushBase?: boolean;
@@ -734,12 +748,17 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       columns: { mergeResolveState: true },
     });
     const st = row?.mergeResolveState;
-    const landed = st ? await featureLanded(ctx.repoPath, st) : false;
-    const mergeTarget = st?.baseBranch || null;
+    const landed = st
+      ? await featureLanded(ctx.repoPath, st, '12-worktree-cleanup', ctx.taskStepId)
+      : false;
+    const detached =
+      landed && st?.baseBranch === 'HEAD' ? await detachedCommit(st, ctx.taskStepId) : null;
+    const mergeTarget = detached ? `a detached checkout (${detached})` : st?.baseBranch || null;
     // A Retry can request a push after the merge already finished locally. Report the
     // recorded outcome even when cleanup keeps the worktree or the merge was skipped.
     const finish = async (out: WorktreeCleanupApply): Promise<WorktreeCleanupApply> => {
-      if (landed === null) return { ...out, message: `${out.message}; ${UNVERIFIED_MERGE}` };
+      if (landed === null)
+        return { ...out, message: `${out.message}; ${unverifiedMerge(st ?? null)}` };
       if (out.action === 'keep' && landed && st) {
         // The resolver journals this phase before the soft reset and keeps it
         // through the commit. Only the interval between them has staged changes.
@@ -759,9 +778,12 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
           : 'merge commit';
         const outcome = st.pushed ? 'was pushed to origin' : 'was not pushed to origin';
         // Feature commits can follow the landing without a step reset (a person's
-        // commit, then a cleanup Retry), so Keep always compares the current tip.
-        const coverage = await featureCoverage(ctx.repoPath, d.branchName, st);
+        // commit, then a cleanup Retry). Only a named base can still identify the landing.
+        const coverage = detached
+          ? null
+          : await featureCoverage(ctx.repoPath, d.branchName, st, ctx.taskStepId);
         const note = (base: string) => {
+          if (detached) return `The ${detached} landed on a detached checkout. It ${outcome}.`;
           const earlier = `${base} holds the ${commit}. It ${outcome}.`;
           if (coverage === 'unmerged')
             return `${earlier} Newer feature commits are not in ${base}.`;
@@ -790,11 +812,19 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         return { ...out, pushed: false, message: `${out.message}; push to origin skipped` };
       }
       if (!requested && !(landed && (pushed || st?.pushAfterMerge))) return out;
+      if (detached && !pushed) {
+        const warning = detachedPushWarning(detached);
+        await appendStepWarning(ctx.db, ctx.taskStepId, warning);
+        const note = out.merged ? 'requested push to origin was skipped' : warning;
+        return { ...out, pushed, message: `${out.message}; ${note}` };
+      }
       const note = pushed
         ? `pushed ${mergeTarget} to origin`
-        : landed
-          ? 'Requested push to origin was skipped. The merge already landed. Check the base branch and push it manually if needed.'
-          : 'Requested push to origin was skipped because the merge did not run.';
+        : st?.pushSkippedOffBase
+          ? 'Requested push to origin was skipped. The checkout changed before project state could be committed. Check out the base branch and push it manually if needed.'
+          : landed
+            ? 'Requested push to origin was skipped. The merge already landed. Check the base branch and push it manually if needed.'
+            : 'Requested push to origin was skipped because the merge did not run.';
       if (!pushed) await appendStepWarning(ctx.db, ctx.taskStepId, note);
       return { ...out, pushed, message: `${out.message}; ${note}` };
     };
@@ -962,10 +992,16 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
           : kept.message,
       });
     }
+    // A detached tip can prove coverage on a rerun but cannot keep the commits
+    // reachable after the next checkout. Preserve the feature's recovery path.
+    if (landed && merge?.baseBranch === 'HEAD')
+      return keepWorktree('worktree kept to preserve the feature branch and its commits.');
     // A direct cleanup Retry keeps its landing, and the branch can move
     // even after a fresh merge. Check again before removing its checkout.
     const coverage =
-      landed && merge ? await featureCoverage(ctx.repoPath, d.branchName, merge) : null;
+      landed && merge
+        ? await featureCoverage(ctx.repoPath, d.branchName, merge, ctx.taskStepId)
+        : null;
     // An absent branch is an idempotent cleanup only if its directory is gone too.
     const retain =
       coverage === 'unmerged' ||

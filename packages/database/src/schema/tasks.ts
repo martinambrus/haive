@@ -750,6 +750,8 @@ export interface MergeResolveState {
   /** Worker-absolute dir the merge runs in: ctx.repoPath (same-branch) or the
    *  base worktree path (cross-branch). */
   mergeDir: string;
+  /** The gitfile identity at creation distinguishes a temporary base from another checkout at the same path. */
+  baseWorktreeId?: string;
   /** mergeDir as the cli-exec sandbox sees it — the conflict fix agent's cwd. */
   sandboxMergeDir: string;
   /** cli_invocations.id of the in-flight conflict fix agent (null = none). */
@@ -763,6 +765,8 @@ export interface MergeResolveState {
   recheckFeature?: boolean;
   /** Whether the cleanup form requested a push of the base branch after merging. */
   pushAfterMerge: boolean;
+  /** The checkout switched before the project state commit and push. */
+  pushSkippedOffBase?: boolean;
   /** A push was requested for this landing, even if a later Retry withdrew it. */
   pushRequested?: boolean;
   /** Whether the merge should be collapsed into ONE commit on the base branch (the
