@@ -281,7 +281,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       // the task would tear down the runner needed for recovery.
       if (worktreePath)
         await assertWorktreeRestored(ctx.db, ctx.taskId, splitWorktreePath(worktreePath), {
-          beforeMerge: true,
+          withoutRemoval: true,
         });
       return putBackProjections({
         ctx,
@@ -791,6 +791,35 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       }
     }
 
+    const location = splitWorktreePath(d.worktreePath);
+    const checkRestore = async (disposition: 'keep' | 'remove') => {
+      try {
+        await assertWorktreeRestored(ctx.db, ctx.taskId, location, {
+          withoutRemoval: disposition === 'keep',
+          status: 'failed',
+        });
+      } catch (error) {
+        if (merged && error instanceof WorktreeRestoreOwed)
+          throw new Error(
+            `Merged ${d.branchName} into ${mergeTarget}. ${error.message} After resolving the restore, Retry this step to finish cleanup.`,
+            { cause: error },
+          );
+        return keptForSharer(error);
+      }
+    };
+    const keepWorktree = async (message: string): Promise<WorktreeCleanupApply> => {
+      // Even if the directory stays, completing the task removes its runner.
+      if (merged) await checkRestore('keep');
+      return {
+        action,
+        removed: false,
+        merged,
+        branchDeleted: false,
+        mode: 'worktree',
+        message: merged ? `merged ${d.branchName} into ${mergeTarget}; ${message}` : message,
+      };
+    };
+
     // Never remove a directory another live task is working in. Tasks handed the same
     // branch name before 01-worktree-setup guarded against it share ONE worktree, so this
     // task finishing would delete the other's tree mid-run. Not an error: the merge (if
@@ -804,14 +833,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         { worktreePath: d.worktreePath, sharerTaskId: sharer.id, sharerStatus: sharer.status },
         'worktree is shared with another live task; left in place',
       );
-      return {
-        action,
-        removed: false,
-        merged,
-        branchDeleted: false,
-        mode: 'worktree',
-        message: `${merged ? `merged ${d.branchName} into ${mergeTarget}; ` : ''}worktree kept: task "${sharer.title}" (${sharer.id}, ${sharer.status}) is still working in ${d.worktreePath}.`,
-      };
+      return keepWorktree(
+        `worktree kept: task "${sharer.title}" (${sharer.id}, ${sharer.status}) is still working in ${d.worktreePath}.`,
+      );
     }
 
     // The merge carried commits only, and removing the directory deletes the rest. Read the tree
@@ -823,14 +847,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
           { worktreePath: d.worktreePath, uncommitted: held?.count ?? null },
           'worktree kept: it holds uncommitted changes or git could not read it',
         );
-        return {
-          action,
-          removed: false,
-          merged,
-          branchDeleted: false,
-          mode: 'worktree',
-          message: `${merged ? `merged ${d.branchName} into ${mergeTarget}; ` : ''}worktree kept at ${d.worktreePath}: ${held === null ? 'it could not be checked for uncommitted changes' : `removing it would delete ${describeChanges(held.count)}`}.`,
-        };
+        return keepWorktree(
+          `worktree kept at ${d.worktreePath}: ${held === null ? 'it could not be checked for uncommitted changes' : `removing it would delete ${describeChanges(held.count)}`}.`,
+        );
       }
     }
 
@@ -841,14 +860,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         { worktreePath: d.worktreePath, reason: atRisk },
         'worktree kept: removing it could lose submodule commits',
       );
-      return {
-        action,
-        removed: false,
-        merged,
-        branchDeleted: false,
-        mode: 'worktree',
-        message: `${merged ? `merged ${d.branchName} into ${mergeTarget}; ` : ''}worktree kept at ${d.worktreePath}: removing it could lose submodule commits (${atRisk}). Push them to the submodule's remote, or remove the worktree by hand, then Retry.`,
-      };
+      return keepWorktree(
+        `worktree kept at ${d.worktreePath}: removing it could lose submodule commits (${atRisk}). Push them to the submodule's remote, or remove the worktree by hand, then Retry.`,
+      );
     }
 
     // Remove the worktree (merge_remove after a successful merge, or remove_only).
@@ -857,21 +871,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     // sites/default). Failing here must be loud: returning `done` with removed:false
     // reported success while the worktree and its branch survived. The merge commit
     // is already durable, so a Retry re-enters with mergeResolve short-circuiting.
-    const kept = await assertWorktreeRestored(
-      ctx.db,
-      ctx.taskId,
-      splitWorktreePath(d.worktreePath),
-    ).catch((error: unknown) => {
-      // A restore may become owed during the merge, or a retry may be
-      // resuming a merge that already landed. Keep remove_only strict.
-      if (merged && error instanceof WorktreeRestoreOwed)
-        return {
-          removed: false,
-          branchDeleted: false,
-          message: `worktree kept at ${d.worktreePath} because a DDEV restore is owed.`,
-        } as const;
-      return keptForSharer(error);
-    });
+    const kept = await checkRestore('remove');
     if (kept) {
       ctx.logger.warn({ worktreePath: d.worktreePath }, kept.message);
       return {

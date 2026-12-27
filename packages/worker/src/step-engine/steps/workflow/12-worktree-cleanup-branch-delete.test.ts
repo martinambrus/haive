@@ -1,5 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MergeResolveState } from '@haive/database';
+import { schema, type Database, type MergeResolveState } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
+import { findWorktreePathClaimant } from '../../../repo/worktree-claims.js';
+import { readUncommittedChanges } from '../../../repo/worktree-changes.js';
+import { submoduleHistoryAtRisk } from '../../../repo/submodule-history.js';
+import { advanceStep } from '../../step-runner.js';
 import type { StepContext } from '../../step-definition.js';
 import { gitRun, type GitRunResult } from '../../../repo/git-exec.js';
 import { removeWorktreeDir } from '../../../repo/worktree-remove.js';
@@ -9,6 +15,9 @@ import { deleteSquashedBranch, worktreeCleanupStep } from './12-worktree-cleanup
 vi.mock('../../../repo/git-exec.js', async (original) => ({
   ...(await original<typeof import('../../../repo/git-exec.js')>()),
   gitRun: vi.fn(),
+}));
+vi.mock('../../../repo/submodule-history.js', () => ({
+  submoduleHistoryAtRisk: vi.fn(async () => null),
 }));
 vi.mock('../../../repo/worktree-remove.js', () => ({
   removeWorktreeDir: vi.fn(async () => ({ removed: true })),
@@ -251,6 +260,8 @@ function applyFixture(
   return {
     events,
     refs,
+    detected,
+    state,
     beforeMerge: () =>
       worktreeCleanupStep.mergeResolve!.putBackBeforeMerge!({
         ctx,
@@ -351,18 +362,15 @@ it('refuses an owed restore before preparing the feature merge and explains reco
   expect(h.events).toEqual([]);
 });
 
-it('reports a landed merge as successful when the task owes a DDEV restore at removal', async () => {
+it('fails cleanup with recovery guidance if a restore became owed during the merge', async () => {
   const opts = { restore: false };
   const h = applyFixture(opts);
   await h.beforeMerge();
   expect(putBackProjections).toHaveBeenCalledOnce();
   opts.restore = true;
-  expect(await h.apply()).toMatchObject({
-    merged: true,
-    removed: false,
-    branchDeleted: false,
-    message: expect.stringMatching(/merged feature\/x into main.*worktree kept.*DDEV restore/i),
-  });
+  await expect(h.apply()).rejects.toThrow(
+    /merged feature\/x into main.*restore is owed.*Choose Restore.*Keep the live database.*Retry this step/i,
+  );
   expect(removeWorktreeDir).not.toHaveBeenCalled();
   expect(h.refs.get(ref)).toBe(tip);
   expect(h.events).toMatchObject([
@@ -371,4 +379,92 @@ it('reports a landed merge as successful when the task owes a DDEV restore at re
       payload: { reason: 'ddev_restore_owed', restoreEventId: 'receipt' },
     },
   ]);
+});
+
+it.each(['sharer', 'dirty tree', 'submodule'])(
+  'still refuses an owed restore when a %s would keep the merged worktree',
+  async (reason) => {
+    const h = applyFixture({ restore: true });
+    if (reason === 'sharer')
+      vi.mocked(findWorktreePathClaimant).mockResolvedValueOnce({
+        id: 'other',
+        title: 'Other',
+        status: 'running',
+      });
+    if (reason === 'dirty tree')
+      vi.mocked(readUncommittedChanges).mockResolvedValueOnce({ count: 1, paths: ['edit'] });
+    if (reason === 'submodule') vi.mocked(submoduleHistoryAtRisk).mockResolvedValueOnce('unpushed');
+    await expect(h.apply()).rejects.toThrow(/merged.*restore is owed/i);
+    expect(removeWorktreeDir).not.toHaveBeenCalled();
+  },
+);
+
+it('blocks task completion after a landed merge and retries only cleanup after recovery', async () => {
+  const { detected, state } = applyFixture();
+  const fake = createFakeDb({
+    tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    taskEvents: schema.taskEvents,
+    users: schema.users,
+    cliInvocations: schema.cliInvocations,
+  });
+  const taskId = randomUUID();
+  const rowId = randomUUID();
+  const userId = randomUUID();
+  const stepId = worktreeCleanupStep.metadata.id;
+  fake.insert(schema.tasks, {
+    id: taskId,
+    status: 'running',
+    currentStepId: stepId,
+    currentRound: 0,
+  });
+  fake.insert(schema.taskSteps, {
+    id: rowId,
+    taskId,
+    stepId,
+    round: 0,
+    status: 'running',
+    detectOutput: detected,
+    formValues: { action: 'merge_remove', deleteBranch: true },
+    mergeResolveState: state,
+  });
+  const receipt = (restored: boolean) =>
+    fake.insert(schema.taskEvents, {
+      taskId,
+      eventType: 'ddev.database.restore',
+      createdAt: new Date(restored ? 2 : 1),
+      payload: { snapshot: 'saved', restored },
+    });
+  const advance = () =>
+    advanceStep({
+      db: fake.db as unknown as Database,
+      taskId,
+      userId,
+      stepDef: worktreeCleanupStep,
+      repoPath: repo,
+      workspacePath: detected.worktreePath!,
+      providers: [],
+      cliProviderId: null,
+      moduleDeactivation: null,
+    });
+
+  receipt(false);
+  // A done result here would allow task completion to tear down the runner.
+  expect(await advance()).toMatchObject({
+    status: 'failed',
+    row: { status: 'failed', mergeResolveState: state },
+    error: expect.stringContaining('restore is owed'),
+  });
+  expect(removeWorktreeDir).not.toHaveBeenCalled();
+
+  receipt(true);
+  // Re-enter after Retry and re-submission, retaining the persisted merge phase.
+  fake.patch(schema.taskSteps, rowId, { status: 'running', errorMessage: null, endedAt: null });
+  expect(await advance()).toMatchObject({
+    status: 'done',
+    output: { merged: true, removed: true, branchDeleted: true },
+  });
+  expect(removeWorktreeDir).toHaveBeenCalledOnce();
+  expect(putBackProjections).not.toHaveBeenCalled();
+  expect(vi.mocked(gitRun).mock.calls.some(([, args]) => args[0] === 'merge')).toBe(false);
 });

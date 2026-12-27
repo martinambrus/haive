@@ -483,7 +483,9 @@ its answer. Only an ended task warns that cleanup removes the worktree and backu
 Before opening a feature merge, `12-worktree-cleanup` checks this task's restore.
 If it would prevent removal, the step stops with recovery guidance while the
 runner is still available. Cleanup checks again before removal. If the merge
-has already landed, the step reports the merge and keeps the worktree and branch.
+has already landed and this task still owes a restore, the step fails with recovery
+guidance, even when another check keeps the worktree. This preserves the runner,
+worktree and branch. Retry after recovery resumes cleanup without merging again.
 When another task records the same worktree path and owes a restore, cleanup finishes
 and keeps the directory if it contains that task's backup or the snapshot listing fails.
 The sharer's **Discard** skips deferred cleanup while another row records the path,
