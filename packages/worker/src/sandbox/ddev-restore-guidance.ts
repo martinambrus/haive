@@ -50,7 +50,11 @@ function recoveryActions(
         ? `The pre-rename database is on Docker volume ${volume}. If the database is disabled, enable it first. `
         : '') +
       retry +
-      'If tables exist, back up later changes and confirm Rebuild DDEV to replace them. Or confirm Discard rename restore to accept the current database, even if it is empty or incomplete.'
+      'If tables exist, back up later changes and confirm Rebuild DDEV to replace them. ' +
+      (volume
+        ? `Rebuild DDEV restores from the saved pre-rename dump and removes volume ${volume} if this runner still mounts it. `
+        : '') +
+      'Or confirm Discard rename restore to accept the current database, even if it is empty or incomplete.'
     );
   }
   const rebuild =

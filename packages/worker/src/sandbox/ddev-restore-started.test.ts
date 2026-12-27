@@ -620,7 +620,8 @@ it('offers recovery for a re-enabled database with a detached rename volume', as
   await recordDetachedVolume(getDb(), 'task', h.eventId, 'old-db');
   const message = await keepDdevDatabase('task');
   expect(message).toContain('Docker volume old-db');
-  expect(message).toContain('Rebuild DDEV');
+  expect(message).toContain('Rebuild DDEV restores from the saved pre-rename dump');
+  expect(message).toContain('removes volume old-db if this runner still mounts it');
   expect(message).toContain('Discard rename restore');
   expect(message).not.toContain('Enable the database before');
 });
