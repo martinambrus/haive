@@ -29,6 +29,7 @@ vi.mock('../repo/git-push.js', () => ({
     const ref = args.at(-1)!;
     if (ref === 'refs/heads/broken^{commit}') return failure;
     const refs: Record<string, string> = {
+      HEAD: 'base',
       'merge^2^{commit}': 'feature',
       'commit^1^{commit}': 'parent',
       'refs/heads/main^{commit}': 'base',
@@ -74,6 +75,14 @@ it('appends graft advice to the merge command configuration', async () => {
 });
 
 describe('featureLanded after the base moved', () => {
+  it('cannot verify a detached retry when the checkout lacks the starting commit', async () => {
+    const saved = { ...state, baseBranch: 'HEAD' };
+    expect(await featureLanded('repo', saved, '12-worktree-cleanup')).toBeNull();
+    expect(
+      await featureLanded('repo', { ...saved, baseShaBefore: 'incoming' }, '12-worktree-cleanup'),
+    ).toBe(false);
+  });
+
   describe.each(['00a-sync-base', '13-onboarding-push'])('%s', (step) => {
     const fixBaseline = {
       tree: 'tree',
