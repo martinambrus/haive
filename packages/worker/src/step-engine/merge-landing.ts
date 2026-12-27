@@ -3,22 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import type { MergeResolveState } from '@haive/database';
 import { logger, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
-import { workspaceAnchor } from '../repo/worktree-paths.js';
-import {
-  readFileNoFollow,
-  rewriteFileIfNoFollow,
-  removeNoFollow,
-  writeFileNoFollow,
-} from '@haive/shared/fs-safe';
+import { removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { gitRun } from '../repo/git-exec.js';
-import {
-  isCommitAncestor,
-  isHostCheckout,
-  openMerge,
-  revParse,
-  unmergedPaths,
-  type MergeOpen,
-} from './git-merge.js';
+import { isCommitAncestor, openMerge, revParse, type MergeOpen } from './git-merge.js';
 
 export const UNVERIFIED_MERGE =
   'Cannot verify the earlier merge. The recorded state was kept. Check the feature and base branches and Retry.';
@@ -111,45 +98,6 @@ export async function featureCoverage(
   }
 }
 
-// Git 2.43's built-in ort still prints the argv object id even with GITHEAD set.
-// Only replace an exact incoming marker in an unchanged, unmerged text file.
-async function labelIncoming(dir: string, sha: string, ref: string): Promise<void> {
-  if (isHostCheckout(dir)) return;
-  const { anchor, prefix } = workspaceAnchor(dir);
-  const maxBytes = 16 * 1024 * 1024;
-  for (const file of (await unmergedPaths(dir)) ?? []) {
-    if (file.includes('\uFFFD')) continue;
-    const rel = prefix + file;
-    const read = await readFileNoFollow(anchor, rel, { maxBytes });
-    if (!read || read.truncated || read.data.includes(0)) continue;
-    const text = read.data.toString('latin1');
-    const label = Buffer.from(ref).toString('latin1');
-    // A literal marker example outside the conflict is repository content.
-    let width = 0;
-    let incoming = false;
-    const updated = text.replace(/^(<{7,} HEAD|={7,}|>{7,} [0-9a-f]{40,64})(?=\r?$)/gm, (line) => {
-      if (line.startsWith('<')) {
-        width = line.indexOf(' ');
-        incoming = false;
-      } else if (line.startsWith('=')) {
-        incoming = line.length === width;
-      } else if (incoming && line.indexOf(' ') === width) {
-        width = 0;
-        incoming = false;
-        if (line.endsWith(' ' + sha)) return line.slice(0, -sha.length) + label;
-      }
-      return line;
-    });
-    if (updated !== text)
-      await rewriteFileIfNoFollow(
-        anchor,
-        rel,
-        (bytes) => (bytes.equals(read.data) ? Buffer.from(updated, 'latin1') : null),
-        { maxBytes },
-      );
-  }
-}
-
 // Missing evidence is a resolver refusal. Git itself has no diagnosis to quote.
 export type ResolverMergeOpen = (MergeOpen | { kind: 'refused'; detail: null }) & {
   incomingSha?: string;
@@ -167,11 +115,7 @@ export async function openResolverMerge(
     // Merge by object id so a concurrent fetch cannot change the commit we record.
     const incomingSha = await revParse(dir, `refs/remotes/${ref}^{commit}`);
     if (!incomingSha) return { kind: 'refused', detail: `Cannot resolve refs/remotes/${ref}` };
-    const opened = await openMerge(dir, incomingSha, ['-m', `Merge ${ref}`], {
-      ...env,
-      [`GITHEAD_${incomingSha}`]: ref,
-    });
-    if (opened.kind === 'conflict') await labelIncoming(dir, incomingSha, ref);
+    const opened = await openMerge(dir, incomingSha, ['-m', `Merge ${ref}`], env);
     return { ...opened, incomingSha };
   }
   const open = (mergeEnv = env) => openMerge(dir, ref, ['-m', `Merge ${ref}`], mergeEnv);
