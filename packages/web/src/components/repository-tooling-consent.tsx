@@ -45,6 +45,8 @@ function linkedFamily(link: URLSearchParams) {
   const parsed = decisionFamilySchema.safeParse(link.get('toolingFamily') ?? 'claude');
   return parsed.success ? parsed.data : null;
 }
+const revokeNotice =
+  'Revoke affects future runs only. CLI runs already in progress keep their settings.';
 const approvalCheck =
   'Each time a task starts a CLI, Haive checks again whether the approval still applies. The files must match the approved versions exactly.';
 function notice(p: Preview, scope = 'root') {
@@ -170,9 +172,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     const shownLocation = p.cwdRel === '.' ? location : toolingInlineCode(location);
     if (
       action === 'revoke' &&
-      !window.confirm(
-        `Revoke ${name} tooling approval for ${location}? This affects future runs only.`,
-      )
+      !window.confirm(`Revoke ${name} tooling approval for ${location}? ${revokeNotice}`)
     )
       return;
     setSuccess(null);
@@ -320,7 +320,8 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           {review?.preview && (
             <>
               {review.preview.reason && <MarkdownView body={review.preview.reason} />}
-              <MarkdownView body="Revoke affects future managed processes; current processes are unaffected. Environment values are never revealed." />
+              {review.preview.hasGrant && <MarkdownView body={revokeNotice} />}
+              <MarkdownView body="Environment values are never revealed." />
               <div className="flex gap-2">
                 <Button
                   disabled={review.busy || review.stale || !review.preview.previewToken}

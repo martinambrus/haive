@@ -930,3 +930,8 @@ it('describes the working directory shared by identical task worktrees', () => {
   expect(description).toContain('task worktrees');
   expect(description).not.toContain('logical cwd');
 });
+
+it('leaves revoke guidance to the review that knows whether a grant exists', () => {
+  const form = toolingPreviewForm(binding, input('{"env":{"A":"v"}}'), null, 'now');
+  expect(JSON.stringify(form.infoSections)).not.toContain('Revoke affects');
+});

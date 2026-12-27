@@ -564,3 +564,25 @@ it.each(['claude', 'gemini', 'grok'])('explains when %s approval is checked', as
   expect(notice.textContent).toContain('checks again whether the approval still applies');
   expect(notice.textContent).not.toMatch(/managed process|eligibility/i);
 });
+
+it.each([true, false])(
+  'matches revoke guidance to the action and confirmation (grant: %s)',
+  async (hasGrant) => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    h.get.mockResolvedValue({ ...reply, hasGrant });
+    render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    await screen.findByRole('checkbox');
+    expect(screen.getByText(/Environment values are never revealed/)).toBeTruthy();
+    const guidance = screen.queryByText(/Revoke affects/);
+    if (!hasGrant) {
+      expect(guidance).toBeNull();
+      return;
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    expect(guidance?.textContent).toContain('Revoke affects future runs only.');
+    expect(confirm).toHaveBeenCalledWith(
+      expect.stringContaining('Revoke affects future runs only.'),
+    );
+  },
+);
