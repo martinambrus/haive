@@ -1,3 +1,4 @@
+import { onChildText } from '../child-output.js';
 import { spawn } from 'node:child_process';
 import type { ExecutionControl, OwnedCleanupEvidence } from './execution-control.js';
 import type { CliCommandSpec } from '../cli-adapters/types.js';
@@ -81,13 +82,11 @@ export const defaultCliSpawner: CliSpawner = (spec, opts = {}) => {
     };
     opts.signal?.addEventListener('abort', abortHandler, { once: true });
 
-    child.stdout?.on('data', (chunk: Buffer) => {
-      const text = chunk.toString();
+    onChildText(child, 'stdout', (text) => {
       stdout += text;
       opts.onStdoutChunk?.(text);
     });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      const text = chunk.toString();
+    onChildText(child, 'stderr', (text) => {
       stderr += text;
       opts.onStderrChunk?.(text);
     });

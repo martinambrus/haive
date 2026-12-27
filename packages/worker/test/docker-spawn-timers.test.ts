@@ -1,4 +1,4 @@
-import { EventEmitter } from 'node:events';
+import { FakeChild } from './support/fake-child.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APP_RUNNER_LABEL, IDE_RUNNER_LABEL, INSTALL_LABEL, logger } from '@haive/shared';
 
@@ -26,12 +26,6 @@ vi.mock('node:child_process', async (importOriginal) => ({
 vi.mock('../src/db.js', () => ({
   getDb: () => ({ query: { tasks: { findFirst: h.findTask } } }),
 }));
-
-class FakeChild extends EventEmitter {
-  stdout = new EventEmitter();
-  stderr = new EventEmitter();
-  kill = vi.fn((_signal: string) => true);
-}
 
 const { killSandboxContainersByTaskLabel } = await import('../src/queues/task-queue.js');
 const { reapStaleComposedImages } = await import('../src/sandbox/composed-image-reaper.js');
