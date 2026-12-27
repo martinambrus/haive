@@ -1552,6 +1552,90 @@ const sameJournalIdentity = (
   b: JournalIdentity | undefined | null,
 ): boolean => !!a && !!b && a.dev === b.dev && a.ino === b.ino;
 
+export class JournalStagingParentError extends Error {
+  readonly kind: EntryKind;
+  readonly uid: number;
+  readonly mode: number;
+  readonly identity: JournalIdentity;
+
+  constructor(
+    readonly rel: string,
+    stats: BigIntStats,
+  ) {
+    super('journal staging parent is not private-worker controlled');
+    this.name = 'JournalStagingParentError';
+    this.kind = describe(stats).kind;
+    this.uid = Number(stats.uid);
+    this.mode = Number(stats.mode & 0o777n);
+    this.identity = journalIdentity(stats);
+  }
+}
+
+/** Preparation and replay must both enter the capability through the parent we checked.
+ *  O_PATH without O_DIRECTORY lets us identify even a dangling link without following it. */
+async function journalDirectory(anchor: string, safe: string, create: boolean): Promise<HeldDir> {
+  const segs = segments(safe);
+  const leaf = segs.pop();
+  const parent = segs.join('/');
+  const name = segs.pop();
+  if (!leaf || !name) throw new PathContainmentError('invalid-path', anchor, safe, safe);
+  const outer = await walkDir(anchor, safe, segs, create ? {} : undefined);
+  try {
+    const path = at(outer.fh.fd, name);
+    let made = false;
+    if (create) {
+      try {
+        await mkdir(path, 0o755);
+        made = true;
+      } catch (err) {
+        if (errno(err) !== 'EEXIST') throw err;
+      }
+    }
+    const dir = await open(path, O_PATH | O_NOFOLLOW);
+    try {
+      const real = below(outer.real, name);
+      await assertHeldAt(dir, real, anchor, safe, parent);
+      const st = await dir.stat({ bigint: true });
+      if (
+        !st.isDirectory() ||
+        Number(st.uid) !== process.getuid?.() ||
+        (!made && (st.mode & 0o777n) !== 0o755n)
+      )
+        throw new JournalStagingParentError(parent, st);
+      if (made) await chmod(fdPath(dir.fd), 0o755);
+      if (create) {
+        await ensureJournalIgnore(fdPath(dir.fd));
+        await mkdir(at(dir.fd, leaf), 0o700);
+      }
+      const cap = await walkDir(fdPath(dir.fd), leaf, [leaf]);
+      try {
+        await assertHeldAt(cap.fh, below(real, leaf), anchor, safe, safe);
+        if (create) await chmod(fdPath(cap.fh.fd), 0o700);
+        return cap;
+      } catch (err) {
+        await closeQuietly(cap.fh);
+        throw err;
+      }
+    } finally {
+      await closeQuietly(dir);
+    }
+  } finally {
+    await closeQuietly(outer.fh);
+  }
+}
+
+async function ensureJournalIgnore(anchor: string): Promise<void> {
+  const ignore = '.gitignore';
+  try {
+    await writeFileNoFollow(anchor, ignore, '*\n', { mode: 'create-exclusive', fileMode: 0o644 });
+  } catch (err) {
+    if (errno(err) !== 'EEXIST') throw err;
+  }
+  const ignored = await readFileNoFollow(anchor, ignore, { strict: true, maxBytes: 16 });
+  if (!ignored || ignored.truncated || !ignored.data.equals(Buffer.from('*\n')))
+    throw new Error('journal staging ignore file changed');
+}
+
 /** Private images are complete before the database intent commits. Interrupted preparation leaves
  *  only an unreferenced private directory outside the public record; no public bytes were touched. */
 export async function prepareJournalFilesNoFollow(
@@ -1565,37 +1649,9 @@ export async function prepareJournalFilesNoFollow(
   maxBytes: number,
 ): Promise<JournalPrepared> {
   const safe = toSafeRel(rel);
-  const segs = segments(safe);
-  const leaf = segs.pop();
-  if (!leaf) throw new PathContainmentError('invalid-path', anchor, rel, rel);
-  const parent = segs.join('/');
-  if (segs.length > 1) await ensureDirNoFollow(anchor, segs.slice(0, -1).join('/'));
-  await ensureDirNoFollow(anchor, parent, { mode: 0o755 });
-  const parentInfo = await lstatNoFollow(anchor, parent, { strict: true });
-  if (
-    parentInfo?.kind !== 'directory' ||
-    parentInfo.stats.uid !== process.getuid?.() ||
-    (parentInfo.stats.mode & 0o777) !== 0o755
-  )
-    throw new Error('journal staging parent is not private-worker controlled');
-  const ignore = `${parent}/.gitignore`;
+  const dir = await journalDirectory(anchor, safe, true);
+  const held = dir.fh;
   try {
-    await writeFileNoFollow(anchor, ignore, '*\n', { mode: 'create-exclusive', fileMode: 0o644 });
-  } catch (err) {
-    if (errno(err) !== 'EEXIST') throw err;
-  }
-  const ignored = await readFileNoFollow(anchor, ignore, { strict: true, maxBytes: 16 });
-  if (!ignored || ignored.truncated || !ignored.data.equals(Buffer.from('*\n')))
-    throw new Error('journal staging ignore file changed');
-  const dir = await walkDir(anchor, safe, segs);
-  try {
-    await mkdir(at(dir.fh.fd, leaf), 0o700);
-  } finally {
-    await closeQuietly(dir.fh);
-  }
-  const held = await openDirNoFollow(anchor, safe);
-  try {
-    await held.chmod(0o700);
     const st = await held.stat();
     const prepared: JournalPrepared = {
       rel: safe,
@@ -1610,15 +1666,15 @@ export async function prepareJournalFilesNoFollow(
         if (text === null) continue;
         if (Buffer.byteLength(text) > maxBytes)
           throw new RangeError('journal image exceeds its byte limit');
-        const name = `${safe}/${index}.${side}`;
-        await writeFileNoFollow(anchor, name, text, {
+        const name = `${index}.${side}`;
+        await writeFileNoFollow(fdPath(held.fd), name, text, {
           mode: 'create-exclusive',
           fileMode: change.metadata?.mode ?? 0o644,
           ...(change.metadata
             ? { owner: { uid: change.metadata.uid, gid: change.metadata.gid } }
             : {}),
         });
-        const file = await openFileNoFollow(anchor, name, 'read', { strict: true });
+        const file = await openFileNoFollow(fdPath(held.fd), name, 'read', { strict: true });
         if (!file) throw new Error('prepared journal image disappeared');
         try {
           image[side] = journalIdentity(await fileIdentity(file));
@@ -1628,6 +1684,7 @@ export async function prepareJournalFilesNoFollow(
       }
       prepared.images.push(image);
     }
+    await assertHeldAt(held, dir.real, anchor, safe, safe);
     return prepared;
   } finally {
     await closeQuietly(held);
@@ -1635,7 +1692,7 @@ export async function prepareJournalFilesNoFollow(
 }
 async function openJournalDirectory(anchor: string, prepared: JournalPrepared): Promise<HeldDir> {
   const safe = toSafeRel(prepared.rel);
-  const dir = await walkDir(anchor, safe, segments(safe));
+  const dir = await journalDirectory(anchor, safe, false);
   try {
     const st = await dir.fh.stat();
     if (
