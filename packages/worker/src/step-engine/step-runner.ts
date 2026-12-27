@@ -146,6 +146,7 @@ import {
   promptStepNamedText,
   promptStepTools,
 } from './steps/custom/prompt-step.js';
+import { appBootWaitReason } from '../sandbox/runtime-wait.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import { closeRunnerExtraTabs, restoreRunnerBrowserWindow } from '../sandbox/ddev-runner.js';
 import { closeAppRunnerExtraTabs, restoreAppRunnerBrowserWindow } from '../sandbox/app-runner.js';
@@ -4852,6 +4853,17 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           }
           break;
         } catch (applyErr) {
+          // A cold boot can lose admission after the task gate. Re-enter that gate
+          // with the accepted answer, without completing 01a or rerolling its recipe.
+          const waitReason = meta.id === '01a-app-boot' && appBootWaitReason(applyErr);
+          if (waitReason) {
+            throwIfCancelled();
+            ctx.logger.warn({ err: applyErr }, 'app boot deferred');
+            const retry = await updateRow(db, current.id, {
+              statusMessage: `${waitReason} App boot will retry automatically.`,
+            });
+            return { status: 'deferred', row: retry, delayMs: 15_000 };
+          }
           if (applyErr instanceof ReopenStepFormError && applyErr.rerunPreForm) {
             validatePreFormReopen(stepDef, applyErr);
             if (!reenteredPreForm) {

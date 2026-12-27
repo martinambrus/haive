@@ -1,0 +1,33 @@
+import { ConfigUnavailableError } from '@haive/shared';
+import { REDIS_UNAVAILABLE_CODE } from '@haive/shared/constants';
+import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
+import { RuntimeListingError, type acquireRuntimeSlot } from './runtime-admission.js';
+import { RuntimeSizingError } from './runtime-caps.js';
+
+/** Shared cold-boot progress for app and DDEV runners. */
+export function runtimeWaitProgress(
+  onProgress?: (line: string) => void,
+): NonNullable<Parameters<typeof acquireRuntimeSlot>[2]> {
+  return (busyMb, budgetMb, reason) =>
+    onProgress?.(
+      reason === 'sizing_failed'
+        ? 'waiting for the runtime memory budget to be calculated'
+        : reason === 'docker_unavailable'
+          ? 'waiting for Docker to list running containers before starting the runtime'
+          : `waiting for a free runtime slot — ${busyMb} MB of ${budgetMb} MB in use`,
+    );
+}
+
+/** Only these refusals can defer 01a before the install and launch. */
+export function appBootWaitReason(err: unknown): string | undefined {
+  if (err instanceof CheckoutUnavailableError) return 'The repository checkout is unavailable.';
+  if (err instanceof ConfigUnavailableError) return 'The configuration store is unavailable.';
+  if (err instanceof RuntimeListingError) return 'Docker could not list running containers.';
+  if (err instanceof RuntimeSizingError) return 'Runtime limits could not be determined.';
+  // The reservation gate's Redis outage (RedisUnavailableError). Matched by its
+  // code, not its class, so the many test mocks of redis.js need not export it.
+  if (err instanceof Error && (err as { code?: unknown }).code === REDIS_UNAVAILABLE_CODE) {
+    return 'Worker Redis is unavailable.';
+  }
+  return undefined;
+}

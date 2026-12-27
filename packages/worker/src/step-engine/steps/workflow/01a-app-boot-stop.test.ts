@@ -13,16 +13,24 @@ vi.mock('../../../sandbox/app-runner.js', async (importOriginal) => ({
 }));
 
 import { withAppRunnerTurn } from '../../../sandbox/app-runner.js';
-import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
+import { ConfigUnavailableError } from '@haive/shared';
+import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
+import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
+import { RuntimeSizingError } from '../../../sandbox/runtime-caps.js';
+import {
+  RuntimeListingError,
+  RuntimeSlotAbortedError,
+} from '../../../sandbox/runtime-admission.js';
 import { TaskCancelledError } from '../../step-definition.js';
 import { appBootStep } from './01a-app-boot.js';
 
 const stop = new AbortController();
+const emitProgress = vi.fn(async () => {});
 const ctx = {
   taskId: 'task-1',
   signal: stop.signal,
   logger: { info: vi.fn(), warn: vi.fn() },
-  emitProgress: vi.fn(async () => {}),
+  emitProgress,
 } as never;
 const args = {
   detected: {
@@ -121,7 +129,10 @@ describe('01a-app-boot app-runner launch', () => {
   });
 
   it('hands the step signal to the runner ensure and lets a Stop out as a cancel', async () => {
-    m.ensureAppRunnerStarted.mockRejectedValueOnce(new RuntimeSlotAbortedError('task-1'));
+    m.ensureAppRunnerStarted.mockImplementationOnce(async (_task, _path, _image, _port, opts) => {
+      opts.onProgress('waiting for a runtime slot');
+      throw new RuntimeSlotAbortedError('task-1');
+    });
 
     const err = await appBootStep.apply(ctx, args).then(
       () => null,
@@ -130,8 +141,10 @@ describe('01a-app-boot app-runner launch', () => {
 
     expect(err, 'the Stop was recorded as a failed launch').toBeInstanceOf(TaskCancelledError);
     expect(m.ensureAppRunnerStarted).toHaveBeenCalledWith('task-1', 'u/r', 'img:tag', 3000, {
+      onProgress: expect.any(Function),
       signal: stop.signal,
     });
+    expect(emitProgress).toHaveBeenCalledWith('waiting for a runtime slot');
   });
 
   it('shows only the app-runner project file and scrubbed stderr on launch failure', async () => {
@@ -181,6 +194,47 @@ describe('01a-app-boot app-runner launch', () => {
     expect(res.output).toBe(
       'app-runner launch failed: A command failed or timed out without saying why.',
     );
+  });
+
+  it.each([
+    new CheckoutUnavailableError(),
+    new RuntimeSizingError('unreadable sizing'),
+    new RuntimeListingError('listing failed'),
+    new ConfigUnavailableError('get'),
+  ])('propagates admission refusal for retry: %s', async (error) => {
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(error);
+    await expect(appBootStep.apply(ctx, args)).rejects.toBe(error);
+    expect(m.launchAppInRunner).not.toHaveBeenCalled();
+  });
+
+  it('records an unreadable runner probe as a failed boot without retrying admission', async () => {
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(new RunnerProbeError('app', new Error()));
+    await expect(appBootStep.apply(ctx, args)).resolves.toMatchObject({
+      booted: false,
+      output: expect.stringContaining('Cannot determine whether runner app'),
+    });
+  });
+
+  it('records a bound query failure without exposing the query', async () => {
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(
+      Object.assign(new Error('private query'), { params: ['private'] }),
+    );
+    await expect(appBootStep.apply(ctx, args)).resolves.toMatchObject({
+      booted: false,
+      output: 'app-runner launch failed: Database operation failed',
+    });
+  });
+
+  it.each([
+    Object.assign(new Error('launch interrupted'), { retryable: true }),
+    new ConfigUnavailableError('get'),
+  ])('does not repeat a launch on a retryable launch error: %s', async (error) => {
+    m.ensureAppRunnerStarted.mockResolvedValue({ container: 'c', projectDir: '/p' });
+    m.launchAppInRunner.mockRejectedValueOnce(error);
+    await expect(appBootStep.apply(stoppable(stop.signal), args)).resolves.toMatchObject({
+      booted: false,
+    });
+    expect(m.launchAppInRunner).toHaveBeenCalledOnce();
   });
 
   it('still records any other launch failure as booted:false', async () => {

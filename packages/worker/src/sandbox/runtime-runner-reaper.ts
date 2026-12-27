@@ -465,7 +465,7 @@ export class RuntimeRunnerReaper {
       }
     }
     const candidates = containers.filter((c) => !c.taskId || !lookupFailed.has(c.taskId));
-    const eligible: RunnerContainer[] = [];
+    let eligible: RunnerContainer[] = [];
     for (const c of candidates) {
       if (
         await ownsRuntimeRunner(c.id, c.install, async () => !!c.taskId && taskById.has(c.taskId))
@@ -485,16 +485,13 @@ export class RuntimeRunnerReaper {
         await this.forceSettledWindow(scoreTier, waitedMs, eligible, taskById);
         return false;
       }
-      const result = await this.tryPreempt(pick, scoreTier);
-      if (result !== 'protected') return result;
-      eligible.splice(eligible.indexOf(pick), 1);
+      if (await this.tryPreempt(pick, scoreTier)) return true;
+      // Stay within this snapshot. A protected or unremovable ID gets one try per pass.
+      eligible = eligible.filter((runner) => runner.id !== pick.id);
     }
   }
 
-  private async tryPreempt(
-    pick: RunnerContainer,
-    scoreTier: number | null,
-  ): Promise<boolean | 'protected'> {
+  private async tryPreempt(pick: RunnerContainer, scoreTier: number | null): Promise<boolean> {
     // Re-verify immediately before reaping: a `failed` task may have been retried, or a paused
     // one resumed, in the gap since we listed (list->reap TOCTOU). Only reap if the task is
     // still preemptible. An orphan (task row gone) stays reapable — findFirst returns undefined,
@@ -531,11 +528,11 @@ export class RuntimeRunnerReaper {
           return false;
         }
         if (!idle()) return false;
-        if (await this.keepDatabase(pick)) return 'protected';
+        if (await this.keepDatabase(pick)) return false;
         if (!idle()) return false;
         return this.reap(pick);
       });
-      if (reaped !== true) return reaped;
+      if (!reaped) return false;
     } else if (!(await this.reap(pick))) return false;
     // Never let the pump repeatedly pick a runner Docker still reports by ID.
     if (await this.inspect(pick.id)) {

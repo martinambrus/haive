@@ -8,6 +8,7 @@ import {
   type HostResources,
   type RuntimeCaps,
 } from '@haive/shared';
+import { ReplyError } from 'ioredis';
 import { getDb } from '../db.js';
 import { loadTaskResourceLimits } from './container-manager.js';
 
@@ -65,14 +66,22 @@ function formatCpus(cpus: number): string {
   return Number.isInteger(cpus) ? String(cpus) : cpus.toFixed(3);
 }
 
+export class RuntimeSizingError extends Error {
+  readonly retryable = true;
+}
+
 /** Master kill-switch. Fail-open to false (no caps) when config is unavailable — a
- *  focused smoke without Redis must still spawn. With `strict`, an unreadable config store
- *  (ConfigUnavailableError) is rethrown instead, for the spawn path that stamps caps for life. */
+ *  focused smoke without Redis must still spawn. Strict callers propagate both config
+ *  outages and Redis refusals, while an uninitialized service still disables limits. */
 export async function resourceLimitsEnabled(opts: { strict?: boolean } = {}): Promise<boolean> {
   try {
     return await configService.getBoolean(CONFIG_KEYS.RESOURCE_LIMITS_ENABLED, true);
   } catch (err) {
-    if (opts.strict) rethrowIfConfigUnavailable(err);
+    if (opts.strict) {
+      rethrowIfConfigUnavailable(err);
+      if (err instanceof ReplyError)
+        throw new RuntimeSizingError('Could not read the runtime limits switch', { cause: err });
+    }
     return false;
   }
 }
@@ -124,6 +133,19 @@ export async function resolveRuntimeCaps(): Promise<RuntimeCaps> {
   });
 }
 
+// Spawn reads sizing for both the Docker caps and the weight label. A failed
+// override read must not undo the fallback when the label is built next.
+// Admission always supplies its own sizing and never uses this fallback.
+async function spawnSizing(): Promise<RuntimeCaps> {
+  try {
+    return await resolveRuntimeCaps();
+  } catch (err) {
+    rethrowIfConfigUnavailable(err);
+    log.warn({ err }, 'runtime cap resolve failed; using host defaults');
+    return deriveRuntimeCaps(host());
+  }
+}
+
 /** Planning weight (MB) for THIS task's runner of `kind`, stamped into the container label at
  *  create. A per-task memory pin wins outright: that is exactly what the container is allowed to
  *  occupy, so budgeting it at a class weight would under-count a deliberately fattened runner.
@@ -139,8 +161,12 @@ export async function resolveRuntimeCaps(): Promise<RuntimeCaps> {
  *  long as the desktop is actually up, tracked per runner container in runtime-admission.ts
  *  (`markBrowserDesktopUp`/`Down`) and folded into occupancy there. A docker label cannot carry
  *  it because labels are immutable after create. */
-export async function resolveRuntimeWeightMb(taskId: string, kind: RuntimeKind): Promise<number> {
-  const caps = await resolveRuntimeCaps();
+export async function resolveRuntimeWeightMb(
+  taskId: string,
+  kind: RuntimeKind,
+  sizing?: RuntimeCaps,
+): Promise<number> {
+  const caps = sizing ?? (await spawnSizing());
   const classWeight = kind === 'ddev' ? caps.ddevWeightMb : caps.appWeightMb;
   try {
     const t = await loadTaskResourceLimits(getDb(), taskId);
@@ -179,16 +205,16 @@ export async function resolveReplayCaps(
 /** Effective per-container caps for a task's runner, or null when the governor is
  *  disabled (caller then spawns with no cap flags). Layers the per-task
  *  tasks.memoryLimitMb/cpuLimitMilli override on top of the derived caps. An unreadable config
- *  store rejects (the caps are stamped into the container for its whole life, so the spawn fails). */
+ *  store rejects. A refused switch or sizing read uses host defaults under the task pins. */
 export async function resolveRunnerCaps(taskId: string): Promise<EffectiveRuntimeCaps | null> {
-  if (!(await resourceLimitsEnabled({ strict: true }))) return null;
   let caps: RuntimeCaps;
   try {
-    caps = await resolveRuntimeCaps();
+    if (!(await resourceLimitsEnabled({ strict: true }))) return null;
+    caps = await spawnSizing();
   } catch (err) {
-    rethrowIfConfigUnavailable(err);
-    log.warn({ err }, 'runtime cap resolve failed; spawning without caps');
-    return null;
+    if (!(err instanceof RuntimeSizingError)) throw err;
+    log.warn({ err }, 'runtime limits switch read failed; using host defaults');
+    caps = deriveRuntimeCaps(host());
   }
   let memoryMb = caps.perRunnerMemoryMb;
   let cpus = caps.perRunnerCpus;

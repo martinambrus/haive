@@ -123,6 +123,60 @@ describe('killTaskAppRunners', () => {
 });
 
 describe('ensureAppRunnerStarted cancellation', () => {
+  it('reports the full pool and a Docker outage through app boot progress', async () => {
+    const onProgress = vi.fn();
+    const stop = new AbortController();
+    fullGate();
+    const boot = ensureAppRunnerStarted(...args, undefined, { signal: stop.signal, onProgress });
+    await vi.advanceTimersByTimeAsync(0);
+    const wait = mock.acquire.mock.calls[0]![2];
+    wait?.(1200, 1500);
+    wait?.(0, 0, 'docker_unavailable');
+    stop.abort();
+    await expect(boot).rejects.toBeInstanceOf(RuntimeSlotAbortedError);
+    expect(onProgress.mock.calls).toEqual([
+      [expect.stringMatching(/free runtime slot.*1200 MB of 1500 MB/)],
+      [expect.stringMatching(/Docker.*list running containers/)],
+    ]);
+  });
+
+  it('replaces the sizing wait with startup progress when admitted', async () => {
+    const onProgress = vi.fn();
+    const gate = fullGate();
+    const boot = ensureAppRunnerStarted(...args, undefined, { onProgress });
+    await vi.advanceTimersByTimeAsync(0);
+    mock.acquire.mock.calls[0]![2](0, 0, 'sizing_failed');
+    expect(onProgress).toHaveBeenCalledExactlyOnceWith(
+      'waiting for the runtime memory budget to be calculated',
+    );
+    gate.admit();
+    expect(await settled(boot)).toEqual(new Error('docker unavailable'));
+    expect(onProgress).toHaveBeenLastCalledWith('starting the app runner');
+    expect(gate.release).toHaveBeenCalledOnce();
+  });
+
+  it('shares boot progress with a joiner, replaying the latest line when it joins', async () => {
+    const owner = vi.fn();
+    const joined = vi.fn();
+    const gate = fullGate();
+    const first = ensureAppRunnerStarted(...args, undefined, { onProgress: owner });
+    await vi.advanceTimersByTimeAsync(0);
+    const wait = mock.acquire.mock.calls[0]![2];
+    wait?.(1200, 1500);
+    const joiner = ensureAppRunnerStarted(...args, undefined, { onProgress: joined });
+    // Both calls reject together, so handle both before the first one settles.
+    const outcomes = Promise.allSettled([first, joiner]);
+    expect(joined).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/free runtime slot.*1200 MB of 1500 MB/),
+    );
+    wait?.(0, 0, 'docker_unavailable');
+    gate.admit();
+    await settled(first);
+    expect((await outcomes).map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
+    expect(joined.mock.calls.map(([line]) => line)).toEqual(owner.mock.calls.map(([line]) => line));
+    expect(joined).toHaveBeenLastCalledWith('starting the app runner');
+  });
+
   it('hands its signal to the slot gate and rejects when it aborts mid-wait', async () => {
     const gate = fullGate();
     const stop = new AbortController();

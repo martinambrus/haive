@@ -106,7 +106,9 @@ import { gate2VerifyApprovalStep } from './09-gate-2-verify-approval.js';
 const HANDLE = { container: 'haive-ddev-ensured', projectDir: '/repos/u/r' };
 const warn = vi.fn();
 const stop = new AbortController();
+const emitProgress = vi.fn(async () => {});
 const ctx = {
+  emitProgress,
   taskId: 'task-1',
   signal: stop.signal,
   repoPath: '/repos/u/r',
@@ -185,7 +187,10 @@ describe('gate-2 live browser bring-up', () => {
       imageTag: 'img:tag',
       declaredDeps: { browserTesting: true },
     });
-    m.ensureAppRunnerStarted.mockRejectedValueOnce(new RuntimeSlotAbortedError('task-1'));
+    m.ensureAppRunnerStarted.mockImplementationOnce(async (_task, _path, _image, _port, opts) => {
+      opts.onProgress('waiting for a runtime slot');
+      throw new RuntimeSlotAbortedError('task-1');
+    });
 
     const err = await rejection(detect);
 
@@ -193,8 +198,10 @@ describe('gate-2 live browser bring-up', () => {
       TaskCancelledError,
     );
     expect(m.ensureAppRunnerStarted).toHaveBeenCalledWith('task-1', 'u/r', 'img:tag', 3000, {
+      onProgress: expect.any(Function),
       signal: stop.signal,
     });
+    expect(emitProgress).toHaveBeenCalledWith('waiting for a runtime slot');
   });
 
   it('brings the live browser up through the handle the ensure returned', async () => {

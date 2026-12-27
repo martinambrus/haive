@@ -342,7 +342,7 @@ describe('RuntimeRunnerReaper.reclaimOnePreemptible: a dead task', () => {
   });
 
   /** Answers only the columns asked for, so a column the code forgets to select reads as absent. */
-  function reaperOf(task: Record<string, unknown>, liveRuns = 0) {
+  function reaperOf(task: Record<string, unknown>, liveRuns = 0, runners = [runner()]) {
     const db = {
       query: {
         tasks: {
@@ -362,10 +362,21 @@ describe('RuntimeRunnerReaper.reclaimOnePreemptible: a dead task', () => {
       reap: (runner: RunnerContainer) => Promise<boolean>;
       inspect: (id: string) => Promise<RunnerContainer | null>;
     };
-    vi.spyOn(inner, 'listRunnerContainers').mockResolvedValue([runner()]);
+    vi.spyOn(inner, 'listRunnerContainers').mockResolvedValue(runners);
     vi.spyOn(inner, 'inspect').mockResolvedValue(null);
     return { reaper, reap: vi.spyOn(inner, 'reap').mockResolvedValue(true) };
   }
+
+  it.each([true, false])(
+    'tries each ID once and stops at the first successful removal (second succeeds %s)',
+    async (success) => {
+      const runners = ['a', 'a', 'b', 'c'].map((id) => runner({ id, taskId: id }));
+      const { reaper, reap } = reaperOf(row({ status: 'failed' }), 0, runners);
+      reap.mockResolvedValueOnce(false).mockResolvedValue(success);
+      expect(await reaper.reclaimOnePreemptible()).toBe(success);
+      expect(reap.mock.calls.map(([r]) => r.id)).toEqual(success ? ['a', 'b'] : ['a', 'b', 'c']);
+    },
+  );
 
   it('refuses preemption when removal failed and inspect has no answer', async () => {
     const { reaper, reap } = reaperOf(row());

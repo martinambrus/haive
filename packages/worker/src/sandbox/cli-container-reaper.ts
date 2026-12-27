@@ -1,5 +1,4 @@
-import { onChildText } from '../child-output.js';
-import { spawn } from 'node:child_process';
+import { listContainerBatch, removeContainerBatch } from './container-batch-removal.js';
 import {
   APP_RUNNER_LABEL,
   CONTAINER_FAMILY,
@@ -10,7 +9,6 @@ import {
   ownsLabelValue,
 } from '@haive/shared';
 import { REPLAY_MARKER } from './replay-identity.js';
-import { confirmedBatchRemovalIds } from './runtime-runner-removal.js';
 
 const log = logger.child({ module: 'cli-container-reaper' });
 
@@ -31,42 +29,32 @@ export const SHUTDOWN_REAP_BUDGET_MS = 3_000;
 export async function reapAllCliSandboxes(reason: string, budgetMs?: number): Promise<number> {
   if (budgetMs === undefined) return reapOwnedSandboxes(reason);
   const controller = new AbortController();
-  const pending = { unlisted: new Set<string>(), unremoved: new Set<string>(), stdout: '' };
-  let timer: NodeJS.Timeout | undefined;
-  const cut = new Promise<number>((resolve) => {
-    timer = setTimeout(() => {
-      controller.abort();
-      const confirmed = confirmedBatchRemovalIds([...pending.unremoved], pending.stdout);
-      for (const id of confirmed) pending.unremoved.delete(id);
-      log.warn(
-        {
-          reason,
-          budgetMs,
-          unlisted: [...pending.unlisted],
-          unremoved: [...pending.unremoved],
-        },
-        'cli sandbox reap cut at its shutdown budget; the next worker boot reaps the rest',
-      );
-      resolve(confirmed.size);
-    }, budgetMs);
-  });
+  const pending = { unlisted: new Set<string>(), unremoved: [] as string[] };
+  // Both listing and removal settle on abort without waiting for the child to
+  // close, so the budget cut still returns the IDs confirmed before it fired.
+  const timer = setTimeout(() => controller.abort(), budgetMs);
   try {
-    return await Promise.race([reapOwnedSandboxes(reason, controller.signal, pending), cut]);
+    return await reapOwnedSandboxes(reason, controller.signal, pending);
   } finally {
     clearTimeout(timer);
+    if (controller.signal.aborted)
+      log.warn(
+        { reason, budgetMs, unlisted: [...pending.unlisted], unremoved: pending.unremoved },
+        'cli sandbox reap cut at its shutdown budget; the next worker boot reaps the rest',
+      );
   }
 }
 
 async function reapOwnedSandboxes(
   reason: string,
   signal?: AbortSignal,
-  pending?: { unlisted: Set<string>; unremoved: Set<string>; stdout: string },
+  pending?: { unlisted: Set<string>; unremoved: string[] },
 ): Promise<number> {
   const list = (filter: string, all = false): Promise<string[]> => {
     pending?.unlisted.add(filter);
-    return listSandboxIdsByFilter(filter, signal, all).finally(() =>
-      pending?.unlisted.delete(filter),
-    );
+    return listSandboxIdsByFilter(filter, signal, all).finally(() => {
+      if (!signal?.aborted) pending?.unlisted.delete(filter);
+    });
   };
   const [labelIds, shellIds, ddevIds, appRunnerIds, ideIds, probeIds, credentialIds] =
     await Promise.all([
@@ -96,9 +84,11 @@ async function reapOwnedSandboxes(
     { count: ids.length, preserved: durable.size, reason },
     'reaping orphan haive CLI sandbox/shell containers (durable runners preserved)',
   );
-  for (const id of ids) pending?.unremoved.add(id);
-  const removed = await rmForce(ids, signal, pending);
-  return removed.size;
+  const result = await removeContainerBatch(ids, { volumes: true, signal });
+  if (pending) pending.unremoved = result.unconfirmedIds;
+  if (result.cause !== null && !signal?.aborted)
+    log.warn({ reason, ...result }, 'CLI sandbox removal failed');
+  return result.removed;
 }
 
 /**
@@ -111,79 +101,38 @@ async function reapOwnedSandboxes(
  * read out with `--format` rather than added to `--filter` because a docker filter cannot express
  * "this value OR absent", and absent is exactly what every container predating the label is.
  */
-function listSandboxIdsByFilter(
+async function listSandboxIdsByFilter(
   filter: string,
   signal?: AbortSignal,
   all = false,
 ): Promise<string[]> {
-  return new Promise((resolve) => {
-    let stdout = '';
-    const child = spawn('docker', [
-      'ps',
+  const { stdout } = await listContainerBatch(
+    [
       ...(all ? ['-a'] : []),
       '--filter',
       filter,
       '--format',
       `{{.ID}}\t{{.Label "${INSTALL_LABEL}"}}\t{{.Label "haive.ddev"}}\t{{.Label "${APP_RUNNER_LABEL}"}}\t{{.Label "${IDE_RUNNER_LABEL}"}}\t${REPLAY_MARKER}`,
-    ]);
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      resolve([]);
-    }, 10_000);
-    signal?.addEventListener('abort', () => child.kill('SIGKILL'), { once: true });
-    onChildText(child, 'stdout', (text) => {
-      stdout += text;
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (code !== 0) return resolve([]);
-      const ids: string[] = [];
-      for (const line of stdout.split('\n')) {
-        if (line.trim().length === 0) continue;
-        // A separate runner listing may fail or race this one. Exclude every durable
-        // runner (DDEV, app runner, IDE) from the very row that would otherwise
-        // authorize its removal.
-        const [id, label, ddev, app, ide, replay] = line.split('\t');
-        if (replay) continue;
-        if (ddev && filter !== 'label=haive.ddev') continue;
-        if (app && filter !== `label=${APP_RUNNER_LABEL}`) continue;
-        if (ide && filter !== `label=${IDE_RUNNER_LABEL}`) continue;
-        if (id && ownsLabelValue(label)) ids.push(id.trim());
-      }
-      resolve(ids);
-    });
-    child.on('error', () => {
-      clearTimeout(timer);
-      resolve([]);
-    });
-  });
-}
-
-function rmForce(
-  ids: string[],
-  signal?: AbortSignal,
-  output = { stdout: '' },
-): Promise<Set<string>> {
-  return new Promise((resolve) => {
-    // -v drops each container's ANONYMOUS volumes (named volumes like haive_repos
-    // are untouched). Critical for the DinD DDEV runners: each declares an anon
-    // /var/lib/docker (1-2GB of nested images); reaping without -v orphans it.
-    const child = spawn('docker', ['rm', '-f', '-v', ...ids]);
-    child.stdout.on('data', (b: Buffer) => {
-      output.stdout += b.toString('utf8');
-    });
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      resolve(confirmedBatchRemovalIds(ids, output.stdout));
-    }, 30_000);
-    signal?.addEventListener('abort', () => child.kill('SIGKILL'), { once: true });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve(code === 0 ? new Set(ids) : confirmedBatchRemovalIds(ids, output.stdout));
-    });
-    child.on('error', () => {
-      clearTimeout(timer);
-      resolve(confirmedBatchRemovalIds(ids, output.stdout));
-    });
-  });
+    ],
+    signal,
+  );
+  if (stdout === null) {
+    // The shutdown budget already logs all interrupted filters together.
+    if (!signal?.aborted) log.warn({ filter }, 'CLI sandbox listing failed');
+    return [];
+  }
+  const ids: string[] = [];
+  for (const line of stdout.split('\n')) {
+    if (line.trim().length === 0) continue;
+    // A separate runner listing may fail or race this one. Exclude every durable
+    // runner (DDEV, app runner, IDE) from the very row that would otherwise
+    // authorize its removal.
+    const [id, label, ddev, app, ide, replay] = line.split('\t');
+    if (replay) continue;
+    if (ddev && filter !== 'label=haive.ddev') continue;
+    if (app && filter !== `label=${APP_RUNNER_LABEL}`) continue;
+    if (ide && filter !== `label=${IDE_RUNNER_LABEL}`) continue;
+    if (id && ownsLabelValue(label)) ids.push(id.trim());
+  }
+  return ids;
 }

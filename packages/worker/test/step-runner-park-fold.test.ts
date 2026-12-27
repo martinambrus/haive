@@ -1,4 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { ConfigUnavailableError } from '@haive/shared';
+import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
+import { RuntimeListingError } from '../src/sandbox/runtime-admission.js';
+import { RuntimeSizingError } from '../src/sandbox/runtime-caps.js';
+import { RedisUnavailableError } from '../src/redis.js';
 import type { Database } from '@haive/database';
 import type { StepDefinition } from '../src/step-engine/step-definition.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
@@ -192,6 +197,42 @@ describe('advanceStep park fold on resume', () => {
     expect(foldCliParkOnResume).toHaveBeenCalledWith(expect.anything(), 'ts-1');
     expect(result.status).toBe('done');
   });
+
+  it.each([
+    [new CheckoutUnavailableError(), /checkout/i],
+    [new RuntimeSizingError('sizing failed'), /limits/i],
+    [new RuntimeListingError('listing failed'), /Docker/i],
+    [new ConfigUnavailableError('get'), /configuration/i],
+    [new RedisUnavailableError(new Error('connection lost')), /Redis/i],
+  ] as const)(
+    'retries 01a with the accepted answer and the cause of the wait: %s',
+    async (error, cause) => {
+      const stepId = '01a-app-boot';
+      const formValues = { bootCommand: 'npm run dev' };
+      const state: MockState = {
+        taskStepRow: { ...stepRow('running', false), stepId, formValues },
+        updates: [],
+      };
+      const params = runParams(state);
+      params.stepDef.metadata.id = stepId;
+      const apply = vi.fn().mockRejectedValueOnce(error).mockResolvedValueOnce({ booted: true });
+      params.stepDef.apply = apply;
+      await expect(advanceStep(params)).resolves.toMatchObject({
+        status: 'deferred',
+        delayMs: 15_000,
+      });
+      expect(state.taskStepRow.statusMessage).toMatch(cause);
+      expect(state.taskStepRow).toMatchObject({ status: 'running', output: null, formValues });
+      await expect(advanceStep(params)).resolves.toMatchObject({
+        status: 'done',
+        output: { booted: true },
+      });
+      expect(apply).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ formValues }),
+      );
+    },
+  );
 
   it('passes runtimeAdmitted false to apply when the advance took no runtime slot', async () => {
     const state: MockState = { taskStepRow: stepRow('waiting_cli', true), updates: [] };

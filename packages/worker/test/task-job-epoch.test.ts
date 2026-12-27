@@ -1981,6 +1981,18 @@ describe('a park or a step start that a Retry or a Stop overtakes', () => {
       parkQueued(15_000);
     });
 
+    it('explains an unknown RAM budget while polling for runtime admission', async () => {
+      h.state.readsAnswer = true;
+      h.state.admission = { ...full, waiting: 0, unreadable: true, sizingFailed: true };
+      h.state.parkRow = unparked;
+      await processTaskJob(job('epoch-chain-runtime'), 'tok');
+      const park = h.state.stepPatches.find((p) => p.waitingStartedAt instanceof Date);
+      expect(park?.statusMessage).toMatch(/runtime limits could not be read/i);
+      expect(park?.statusMessage).toMatch(/step will retry automatically/i);
+      expect(park?.statusMessage).toMatch(/admin.*worker log or.*runtime settings/i);
+      parkQueued(15_000);
+    });
+
     it('identifies a failed Docker listing while polling for runtime admission', async () => {
       h.state.readsAnswer = true;
       h.state.admission = { ...full, waiting: 0, unreadable: true, listingFailed: true };

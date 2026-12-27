@@ -52,6 +52,7 @@ beforeEach(() => {
     const child = new FakeChild();
     children.push({ args, child });
     queueMicrotask(() => {
+      child.stderr.emit('data', Buffer.from('private stderr'));
       if (run.error) {
         child.emit('error', new Error('spawn docker ENOENT'));
         return;
@@ -87,9 +88,15 @@ describe('task-queue killSandboxContainersByTaskLabel', () => {
   });
 
   it('W3b clears the listing timer when the listing cannot spawn', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
     script = () => ({ error: true });
     await expect(killSandboxContainersByTaskLabel(TASK)).resolves.toBe(0);
     await expectNoTimerLeft();
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ taskId: TASK, cause: 'spawn docker ENOENT' }),
+      expect.stringMatching(/listing failed/),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private stderr');
   });
 
   it('W4a clears the removal timer when the removal exits', async () => {
@@ -122,7 +129,7 @@ describe('task-queue killSandboxContainersByTaskLabel', () => {
     ['timeout', { stdout: 'abc\n', hang: true }, ['def']],
   ] as const)(
     'warns once with unconfirmed cancel IDs on %s',
-    async (_reason, failure, unconfirmedIds) => {
+    async (reason, failure, unconfirmedIds) => {
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
       script = (args) => (args[0] === 'ps' ? { stdout: 'abc\ndef\n' } : failure);
       const killing = killSandboxContainersByTaskLabel(TASK);
@@ -130,23 +137,41 @@ describe('task-queue killSandboxContainersByTaskLabel', () => {
       await expect(killing).resolves.toBe(2 - unconfirmedIds.length);
       verbs('rm')[0]!.child.emit('close', null);
       expect(warn).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ taskId: TASK, unconfirmedIds }),
+        expect.objectContaining({
+          taskId: TASK,
+          unconfirmedIds,
+          cause: expect.stringMatching(
+            reason === 'timeout'
+              ? /timed out/i
+              : reason === 'spawn error'
+                ? /spawn docker ENOENT/
+                : /exit.*1/i,
+          ),
+        }),
         expect.stringContaining('removal failed'),
       );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private stderr');
       expect(vi.getTimerCount()).toBe(0);
     },
   );
 
   it('discards listing output when docker exits unsuccessfully', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
     script = () => ({ stdout: 'abc\thaive\t\t\t\n', exitCode: 1 });
 
     await expect(killSandboxContainersByTaskLabel(TASK)).resolves.toBe(0);
 
     expect(verbs('rm')).toHaveLength(0);
     await expectNoTimerLeft();
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ taskId: TASK, cause: 'docker ps exited with code 1' }),
+      expect.stringMatching(/listing failed/),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private stderr');
   });
 
   it('discards partial ownership metadata when the listing times out', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
     script = (args) => (args[0] === 'ps' ? { stdout: 'abc\thaive\t\t\t', hang: true } : {});
     const killing = killSandboxContainersByTaskLabel(TASK);
     await vi.advanceTimersByTimeAsync(10_000);
@@ -156,6 +181,11 @@ describe('task-queue killSandboxContainersByTaskLabel', () => {
     expect(verbs('rm')).toHaveLength(0);
     expect(children[0]!.child.kill).toHaveBeenCalledWith('SIGKILL');
     expect(vi.getTimerCount()).toBe(0);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ taskId: TASK, cause: 'docker ps timed out' }),
+      expect.stringMatching(/listing failed/),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private stderr');
   });
 });
 
@@ -313,7 +343,7 @@ describe('composed-image-reaper dockerLines', () => {
   });
 });
 
-describe('sandbox-kill runDocker', () => {
+describe('sandbox-kill', () => {
   it('W6a clears the listing timer when the listing exits', async () => {
     script = () => ({ stdout: '' });
     await expect(killCliSandboxesForTask(TASK)).resolves.toBe(0);
@@ -321,9 +351,15 @@ describe('sandbox-kill runDocker', () => {
   });
 
   it('W6b clears the listing timer when the listing cannot spawn', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
     script = () => ({ error: true });
     await expect(killCliSandboxesForTask(TASK)).resolves.toBe(0);
     await expectNoTimerLeft();
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ taskId: TASK }),
+      expect.stringMatching(/listing failed/),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private stderr');
   });
 
   it('W6c clears the removal timer when the removal exits', async () => {
@@ -333,9 +369,22 @@ describe('sandbox-kill runDocker', () => {
     await expectNoTimerLeft();
   });
 
+  it.each([false, true])(
+    'counts only complete task sandbox IDs on failure (timeout %s)',
+    async (hang) => {
+      script = (args) =>
+        args[0] === 'ps'
+          ? { stdout: 'abc\ndef\n' }
+          : { stdout: 'abc\nabc\nunknown\ndef', exitCode: 1, hang };
+      const killed = killCliSandboxesForTask(TASK);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(killed).resolves.toBe(1);
+    },
+  );
+
   it('W6d clears the removal timer when the removal cannot spawn', async () => {
     script = (args) => (args[0] === 'ps' ? { stdout: 'abc\n' } : { error: true });
-    await expect(killCliSandboxesForTask(TASK)).resolves.toBe(1);
+    await expect(killCliSandboxesForTask(TASK)).resolves.toBe(0);
     expect(verbs('rm')).toHaveLength(1);
     await expectNoTimerLeft();
   });

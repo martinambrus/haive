@@ -9,17 +9,7 @@ const exec = promisify(execFile);
 // Resolved per call: a module-level child would run at import, under every test's logger mock.
 const log = () => logger.child({ module: 'runtime-runner-removal' });
 
-// A failed batch may still print IDs it removed. Ignore a truncated final line,
-// duplicates and anything Docker did not receive as a target.
-export function confirmedBatchRemovalIds(ids: string[], stdout: unknown): Set<string> {
-  if (typeof stdout !== 'string') return new Set();
-  const completed = new Set(stdout.split(/\r?\n/).slice(0, -1));
-  return new Set(ids.filter((id) => completed.has(id)));
-}
-
-export function confirmedBatchRemovals(ids: string[], stdout: unknown): number {
-  return confirmedBatchRemovalIds(ids, stdout).size;
-}
+export { confirmedBatchRemovalIds, confirmedBatchRemovals } from './container-batch-removal.js';
 
 /** A batch can miss a runner already removed by another sweep, or leave one behind.
  * Return true and release name-based state only when Docker confirms absence. */

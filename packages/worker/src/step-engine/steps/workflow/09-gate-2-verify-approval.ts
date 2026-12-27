@@ -906,7 +906,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             ws.repoSubpath,
             imageTag,
             boot.port ?? undefined,
-            { signal: ctx.signal },
+            { signal: ctx.signal, onProgress: (line) => void ctx.emitProgress?.(line) },
           );
           // Only a silent port gets the app launched: one answering an error status still
           // serves, and a second dev server could not bind it.
