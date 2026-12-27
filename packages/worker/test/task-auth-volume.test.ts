@@ -1473,10 +1473,15 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
       preExistingVolumes: [taskVol],
       runHandler: (call) => {
         const done = spawnSync(
-          'sh',
+          '/bin/sh',
           ['-c', call.cmd[2]!.replaceAll('/home/node', join(root, 'home'))],
           {
-            env: { PATH: `${join(root, 'bin')}:/usr/bin:/bin`, STUB_DIR: root, STUB_FAIL: failing },
+            env: {
+              PATH: `${root}/bin:${root}/tools`,
+              TMPDIR: root,
+              STUB_DIR: root,
+              STUB_FAIL: failing,
+            },
             encoding: 'utf8',
           },
         );
@@ -1500,6 +1505,10 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
     root = mkdtempSync(join(tmpdir(), 'haive-mcp-merge-'));
     mkdirSync(join(root, 'bin'));
     mkdirSync(join(root, 'home', '.grok'), { recursive: true });
+    // Grok can run on a base image without Node. Expose only the shell utilities it needs.
+    mkdirSync(join(root, 'tools'));
+    for (const tool of ['env', 'dd', 'wc', 'mktemp', 'mv', 'rm'])
+      symlinkSync('/usr/bin/' + tool, join(root, 'tools', tool));
     stub('runuser', ['shift 3', 'exec "$@"']);
     stub('chown', ['echo "$@" >> "$STUB_DIR/chown.log"']);
     stub('grok', [
@@ -1530,6 +1539,14 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
       expect(readdirSync(join(root, 'home', '.grok'))).toEqual(['.haive-mcp-managed']);
     },
   );
+
+  it('reconciles an existing Grok marker without Node on PATH', async () => {
+    writeFileSync(marker(), 'retired\n');
+    expect(await merge(shellRunner())).toBe(true);
+    expect(logged('grok.log')).toContain('mcp remove retired');
+    expect(logged('grok.log').filter((line) => line.startsWith('mcp add'))).toHaveLength(2);
+    expect(readFileSync(marker(), 'utf8')).toBe('haive-rag\nhaive-custom\n');
+  });
 
   it('T994.58 ignores a linked Grok marker without removing its target names', async () => {
     const target = join(root, 'external');

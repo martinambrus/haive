@@ -1956,7 +1956,7 @@ chown 1000:1000 /vol/settings.json /vol/${MCP_MANAGED_MARKER}
  *  per-task auth volume, so it dies with the task. */
 const MCP_MANAGED_MARKER = '.haive-mcp-managed';
 
-function markerReaderCommand(maxBytes = MCP_MARKER_READ_LIMIT): string {
+function markerReaderCommand(maxBytes: number): string {
   return shellQuote(`
 const fs = require("node:fs");
 ${VOLUME_TEXT_READER}
@@ -2096,14 +2096,25 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     ...managedMcpServerNames().map(
       (name) => `${runCli} mcp remove ${shellQuote(name)} </dev/null >/dev/null 2>&1 || true`,
     ),
-    `previous=$(${asSandboxUser('node')} -e ${markerReaderCommand()} ${quotedMarker}) || exit 2`,
-    'if [ -n "$previous" ]; then',
-    '  while IFS= read -r name || [ -n "$name" ]; do',
-    '    [ -n "$name" ] || continue',
-    `    ${runCli} mcp remove "$name" </dev/null >/dev/null 2>&1 || true`,
-    '  done <<HAIVE_MARKER',
-    '$previous',
-    'HAIVE_MARKER',
+    // Grok's image need not have Node. Count the bounded snapshot before reading names
+    // so even trailing newlines count, and refuse links again at open if the marker moved.
+    `if [ -L ${quotedMarker} ] || { [ -e ${quotedMarker} ] && [ ! -f ${quotedMarker} ]; }; then`,
+    '  echo "haive-mcp: marker_non_regular" >&2',
+    `elif [ -f ${quotedMarker} ]; then`,
+    '  previous=$(mktemp) || exit 2',
+    `  trap 'rm -f -- "$previous"' EXIT`,
+    `  ${asSandboxUser('dd')} if=${quotedMarker} iflag=nofollow,nonblock,count_bytes count=${MCP_MARKER_READ_LIMIT + 1} status=none > "$previous" || exit 2`,
+    '  size=$(wc -c < "$previous") || exit 2',
+    `  if [ "$size" -gt ${MCP_MARKER_READ_LIMIT} ]; then`,
+    '    echo "haive-mcp: marker_size_limit" >&2',
+    '  else',
+    '    while IFS= read -r name || [ -n "$name" ]; do',
+    '      [ -n "$name" ] || continue',
+    `      ${runCli} mcp remove "$name" </dev/null >/dev/null 2>&1 || true`,
+    '    done < "$previous"',
+    '  fi',
+    '  rm -f -- "$previous" || exit 2',
+    '  trap - EXIT',
     'fi',
     ...servers.map((server) => {
       const argv = buildMcpAddArgv(providerName, server).map(shellQuote).join(' ');
