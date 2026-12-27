@@ -284,6 +284,10 @@ recovery brought it back]` for `cold-boot`. A probe with no answer, or a throw f
 `ensureDdevStarted`, answers `ok: false` with its own error.
 Repository and workspace lookup errors also return `ok: false`.
 The runner redacts credentials before selecting the last 8,000 characters of command output.
+For streamed commands, stdout and stderr each assemble and redact their own lines before
+progress callbacks or logs see them. The tail merges those lines in completion order. Only
+the pipe that opened a private key can close it, even across a buffer cut. An unfinished key
+stays hidden through the end of that pipe.
 If redaction hides the whole describe record, it keeps the project status and URLs separately.
 Desktop startup errors also remove paths before taking the last 1,000 characters.
 

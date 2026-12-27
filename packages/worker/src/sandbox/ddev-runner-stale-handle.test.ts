@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { CREDENTIAL_WITHHELD } from '@haive/shared/credential-scan';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mock = vi.hoisted(() => ({ run: vi.fn(), spawn: vi.fn() }));
@@ -25,6 +26,7 @@ import {
   runnerExec,
   startBrowserDesktop,
 } from './ddev-runner.js';
+import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
 
 const NOTE = 'this runner was created for another workspace, not mine';
 const handle = { taskId: 'task', container: 'runner', projectDir: '/repos/mine' };
@@ -36,7 +38,10 @@ function runnerLabel(label: string): void {
   });
 }
 
-function streamExit(code: number, output = 'streamed line\n'): void {
+function streamExit(
+  code: number,
+  output: string | ['stdout' | 'stderr', string][] = 'streamed line\n',
+): void {
   mock.spawn.mockImplementation(() => {
     const child = Object.assign(new EventEmitter(), {
       stdout: new EventEmitter(),
@@ -45,7 +50,8 @@ function streamExit(code: number, output = 'streamed line\n'): void {
       kill: vi.fn(),
     });
     queueMicrotask(() => {
-      child.stdout.emit('data', Buffer.from(output));
+      if (typeof output === 'string') child.stdout.emit('data', Buffer.from(output));
+      else for (const [stream, chunk] of output) child[stream].emit('data', Buffer.from(chunk));
       child.emit('close', code);
     });
     return child;
@@ -69,6 +75,72 @@ it.each(['stream', 'buffer'] as const)(
     expect(result.output).toContain('last line');
   },
 );
+
+it('isolates DDEV streams in progress, callbacks and the output tail through EOF', async () => {
+  const kind = 'OPENSSH ' + 'PRIVATE KEY-----';
+  const end = '-----END ' + kind;
+  const body = randomBytes(48).toString('base64');
+  streamExit(0, [
+    ['stdout', '-----BEGIN ' + kind + '\n'],
+    ['stderr', 'still working\n'],
+    ['stderr', end + '\n'],
+    ['stdout', body],
+  ]);
+  const lines: string[] = [];
+  const emitProgress = vi.fn(async (_message: string) => {});
+  vi.useFakeTimers();
+  try {
+    const { output } = await withDdevProgress({ emitProgress }, 'Starting', (onLine) =>
+      ddevExec(handle, 'start', {
+        onLine(line, pipe) {
+          lines.push(line);
+          onLine(line, pipe);
+          vi.advanceTimersByTime(2500);
+        },
+      }),
+    );
+    const expected = [CREDENTIAL_WITHHELD, 'still working', end, CREDENTIAL_WITHHELD];
+    expect.soft(output).toBe(expected.join('\n'));
+    expect.soft(lines).toEqual(expected);
+    expect(emitProgress.mock.calls.map(([message]) => message.split(' — ')[1])).toEqual(expected);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('isolates DDEV streams across partial lines and a closing brace on the other pipe', async () => {
+  const body = randomBytes(24).toString('hex');
+  streamExit(0, [
+    ['stderr', 'COMPOSER_'],
+    ['stdout', 'booting\n'],
+    ['stderr', 'AUTH={\n'],
+    ['stdout', '}\n'],
+    ['stderr', JSON.stringify({ host: body }) + '\n}\nready\n'],
+  ]);
+  const lines: string[] = [];
+  const { output } = await ddevExec(handle, 'start', { onLine: (line) => lines.push(line) });
+  const expected = [
+    'booting',
+    CREDENTIAL_WITHHELD,
+    '}',
+    CREDENTIAL_WITHHELD,
+    CREDENTIAL_WITHHELD,
+    'ready',
+  ];
+  expect(output).toBe(expected.join('\n') + '\n');
+  expect(lines).toEqual(expected);
+});
+
+it('keeps an open map on its own pipe across tail cuts', () => {
+  const tail = createDdevStreamTail(10);
+  tail.push('COMPOSER_AUTH={', 'stderr');
+  tail.push('}', 'stdout');
+  tail.push(JSON.stringify({ host: randomBytes(24).toString('hex') }), 'stderr');
+  tail.push('}', 'stderr');
+  expect(tail.finish('done')).toBe(
+    [CREDENTIAL_WITHHELD, '}', CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, 'done'].join('\n'),
+  );
+});
 
 it('withholds a private key body that arrives after the stream buffer cut its header', () => {
   expect(DDEV_STREAM_BUFFER_LIMIT).toBe(200_000);

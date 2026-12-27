@@ -21,6 +21,7 @@ import {
   ensureDdevDbForward,
   ddevDbAccess,
   ddevPrimaryUrl,
+  type DdevLineSink,
   type DdevRunnerHandle,
 } from '../../../sandbox/ddev-runner.js';
 import {
@@ -386,7 +387,7 @@ async function relaunch(
 export async function withDdevProgress<T>(
   ctx: Pick<AppRuntimeCtx, 'emitProgress'>,
   label: string,
-  run: (onLine: (line: string) => void, onPhase: (line: string) => void) => Promise<T>,
+  run: (onLine: DdevLineSink, onPhase: (line: string) => void) => Promise<T>,
   opts: { initialLine?: string } = {},
 ): Promise<T> {
   const startedAt = Date.now();
@@ -405,8 +406,10 @@ export async function withDdevProgress<T>(
   const heartbeat = ctx.emitProgress ? setInterval(write, 2500) : null;
   try {
     return await run(
-      (line) => {
-        const clean = redactLine(stripAnsi(line).trim());
+      (line, pipe) => {
+        // Runner lines were redacted before merging. Only untagged input
+        // belongs to the local redactor (initial command and other producers).
+        const clean = pipe ? line : redactLine(stripAnsi(line).trim());
         if (clean) {
           hasOutput = true;
           lastLine = clean.slice(0, 140);
