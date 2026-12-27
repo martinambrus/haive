@@ -3440,7 +3440,11 @@ async function removeDdevRunner(
   // The removal guard fences execs, so do all runner probes before entering it.
   if (rename) {
     const pinned = { ...handle, pinnedId: id };
-    if (!(await lifecycleLockFree(pinned)) || (await countDdevTablesUnknownEngine(pinned)) !== null)
+    if (
+      !(await lifecycleLockFree(pinned)) ||
+      (await countDdevTablesUnknownEngine(pinned)) !== null ||
+      !(await lifecycleLockFree(pinned))
+    )
       throw new Error(
         `DDEV omits the database but a database or lifecycle operation is still active. Kept ${rename.snapshot} and its runner.`,
       );

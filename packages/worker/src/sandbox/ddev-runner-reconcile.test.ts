@@ -610,6 +610,36 @@ it.each([false, true])(
   },
 );
 
+it.each([75, 1])(
+  'rechecks the lock after counting an omitted rename database (exit %i)',
+  async (code) => {
+    h.owed = renameDump;
+    counting(null);
+    const docker = h.exec.getMockImplementation()!;
+    let removing = false;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('configyaml')) {
+        removing = true;
+        h.spawn.mockClear();
+        return { stdout: omitted, stderr: '' };
+      }
+      if (args.includes('flock') && removing && h.spawn.mock.calls.length === 2)
+        throw Object.assign(new Error('lock probe'), { code });
+      if (args.at(-2)?.includes('/var/lib/docker')) return { stdout: 'original', stderr: '' };
+      return docker(bin, args);
+    });
+    const result = ensureDdevStarted(task, subpath);
+    if (code === 75)
+      await expect(result).rejects.toMatchObject({ reason: 'busy', retryable: true });
+    else await expect(result).rejects.toThrow(/lifecycle operation/);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(verbs()).not.toContain('rm');
+    expect(h.detachedVolume).toBeUndefined();
+    expect(h.owed).toBe(renameDump);
+    expect(h.settle).not.toHaveBeenCalled();
+  },
+);
+
 it.each(['access', 'mounts'])(
   'replaces an omitted-DB runner on a %s change but retains the rename volume and dump',
   async (change) => {
