@@ -744,7 +744,7 @@ describe('12 merge choices on Retry', () => {
         expect(await gitCode(parent, ['merge', '--no-ff', 'feature/x'])).toBe(1);
         const mergeHead = await revOf(parent, 'MERGE_HEAD');
         await expect(run(det(wt, { baseBranch, branchName: 'other' }), values)).rejects.toThrow(
-          parent,
+          'The repository checkout',
         );
         expect(await revOf(parent, 'MERGE_HEAD')).toBe(mergeHead);
         expect(h.getState()).toEqual(prior);
@@ -895,14 +895,15 @@ describe('12 merge choices on Retry', () => {
     { phase: 'pushing', code: 124 },
     { phase: 'pushing', code: -1 },
   ] as const)('handles symbolic-ref exit $code on a push from $phase', async ({ phase, code }) => {
-    const { h, run } = passes(fixtureBase);
+    const root = '/var/lib/haive/repos/user/repo';
+    const { h, run } = passes(root);
     const saved: MergeResolveState = {
       mode: 'same-branch',
       phase,
       baseBranch: 'main',
       featureBranch: 'feature/x',
-      mergeDir: fixtureBase,
-      sandboxMergeDir: fixtureBase,
+      mergeDir: root,
+      sandboxMergeDir: root,
       fixInvocationId: null,
       conflictRetries: 0,
       pendingQuestion: null,
@@ -916,22 +917,27 @@ describe('12 merge choices on Retry', () => {
       expect(args).toEqual(['symbolic-ref', '-q', 'HEAD']);
       return { code, stdout: '', stderr: code === 1 ? '' : 'fatal: cannot read HEAD' };
     };
-    const result = await run(det(fixtureBase), { action: 'merge_remove', pushBase: true });
+    const result = await run(det(root), { action: 'merge_remove', pushBase: true });
     expect(fetchProbe.pushes).toEqual([]);
     if (code === 1) {
       expect(result.resolved).toBe(true);
       expect(h.getState()).toMatchObject({ phase: 'done', pushed: false });
       expect(h.getWarning()).toMatch(/not synced with origin/);
-      expect(claimFake.claims.has(fixtureBase)).toBe(false);
+      expect(claimFake.claims.has(root)).toBe(false);
       return;
     }
     expect(result).toMatchObject({
       resolved: false,
-      result: { status: 'failed', error: expect.stringContaining('fatal: cannot read HEAD') },
+      result: {
+        status: 'failed',
+        error: expect.stringMatching(
+          /The repository checkout.*symbolic-ref.*fatal: cannot read HEAD/,
+        ),
+      },
     });
     expect(h.stateWrites).toEqual([saved]);
     expect(h.getWarning()).toBeNull();
-    expect(claimFake.claims.has(fixtureBase)).toBe(true);
+    expect(claimFake.claims.has(root)).toBe(true);
   });
 
   it.each(['same-branch', 'cross-branch', 'switched', 'resumed'] as const)(
@@ -1210,7 +1216,9 @@ describe('12 merge choices on Retry', () => {
           resolved: false,
           result: {
             status: 'failed',
-            error: expect.stringMatching(/develop.*check out .*main.*Retry/i),
+            error: expect.stringContaining(
+              'The repository checkout is on develop. Check out main and Retry.',
+            ),
           },
         });
         expect(h.getState()).toMatchObject({ phase, mergeStage: 'base-sync' });
@@ -1814,6 +1822,7 @@ describe('12 merge phase + apply (real git)', () => {
           const err = (merge.result as { error: string }).error;
           expect(err).toContain('Other feature');
           expect(err).toContain('other-task');
+          expect(err).toContain('The checkout at .haive/worktrees/main--base');
           expect(err).toContain('retry once it finishes');
         }
         expect(h.getStatus()).toBe('failed');

@@ -353,6 +353,23 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     expect(await git(f.dir, 'worktree', 'list', '--porcelain')).not.toContain('main--base');
   });
 
+  it('names the switched base worktree relative to the repository on a sync halt', async () => {
+    const f = await setup({ cross: true, squash: false, push: true });
+    const state = { ...f.stored(), mergeStage: 'base-sync' as const, featureBranch: 'origin/main' };
+    await f.db
+      .update(schema.taskSteps)
+      .set({ mergeResolveState: state })
+      .where(eq(schema.taskSteps.id, f.stepId));
+    await git(f.dir, 'worktree', 'add', '-b', 'other', state.mergeDir, 'main');
+    expect(await f.run()).toMatchObject({
+      result: {
+        status: 'failed',
+        error: 'The checkout at .haive/worktrees/main--base is on other. Check out main and Retry.',
+      },
+    });
+    expect(claimFake.claims.get(state.mergeDir)?.stepId).toBe(f.stepId);
+  });
+
   it.each(['tip', 'open', 'partial', 'pushing'])(
     'halts a failed worktree add and releases the claim only before landing with no directory (%s)',
     async (when) => {

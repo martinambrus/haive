@@ -659,6 +659,11 @@ async function reachDone(
   return { resolved: true, current: { ...row, mergeResolveState: done } };
 }
 
+function checkoutName(ctx: StepContext, mergeDir: string): string {
+  const relative = relUnder(ctx.repoPath, mergeDir);
+  return relative ? `The checkout at ${relative}` : 'The repository checkout';
+}
+
 class BaseCheckoutError extends Error {
   constructor(
     readonly beforeOpen: MergeResolveState | null,
@@ -670,6 +675,7 @@ class BaseCheckoutError extends Error {
 
 /** A push Retry may skip a switched checkout. An unfinished merge must keep its claim for Retry. */
 async function onBaseBranch(
+  ctx: StepContext,
   state: MergeResolveState,
   check: 'before-open' | 'after-merge' | 'skip' = 'before-open',
 ): Promise<boolean> {
@@ -682,7 +688,7 @@ async function onBaseBranch(
     const reason = (head.stderr || head.stdout).trim().slice(0, 500) || `exit ${head.code}`;
     throw new BaseCheckoutError(
       beforeOpen,
-      `git symbolic-ref -q HEAD failed in ${mergeDir}: ${reason}. Retry this step.`,
+      `${checkoutName(ctx, mergeDir)} could not be verified because git symbolic-ref -q HEAD failed (${reason}). Retry this step.`,
     );
   }
   if (head.code === 0 && ref === `refs/heads/${baseBranch}`) return true;
@@ -690,7 +696,7 @@ async function onBaseBranch(
   const where = head.code === 0 ? `on ${ref.replace(/^refs\/heads\//, '')}` : 'detached';
   throw new BaseCheckoutError(
     beforeOpen,
-    `The checkout at ${mergeDir} is ${where}. Check out ${baseBranch} and Retry.`,
+    `${checkoutName(ctx, mergeDir)} is ${where}. Check out ${baseBranch} and Retry.`,
   );
 }
 
@@ -715,7 +721,7 @@ async function finishMerge(
     // A squashing Retry can outlive the worktree that received the merge.
     if (state.mode === 'cross-branch')
       await inMergeDir(db, current, params, state.mergeDir, () => ensureBaseWorktree(ctx, state));
-    await onBaseBranch(state, 'after-merge');
+    await onBaseBranch(ctx, state, 'after-merge');
   }
   const squash = await squashFeatureMerge(db, current, ctx, params, state);
   let squashed = squash.state;
@@ -1685,7 +1691,7 @@ async function resolveMergePhaseInMove(
       const requireClosed = async () => {
         if (await mergeStateHeld(mergeDir))
           throw new Error(
-            `Cannot change the merge target. Check the previous checkout of ${previous.baseBranch} at ${mergeDir} for an open merge and Retry.`,
+            `Cannot change the merge target. ${checkoutName(ctx, mergeDir)} may have an open merge into ${previous.baseBranch}. Check it and Retry.`,
           );
       };
       if (claim?.taskStepId === current.id) {
@@ -1741,7 +1747,7 @@ async function resolveMergePhaseInMove(
         current,
         params,
         null,
-        `Task "${claim.holder.title}" (${claim.holder.id}) is still merging into ${state.baseBranch} in ${state.mergeDir}; retry once it finishes.`,
+        `${checkoutName(ctx, state.mergeDir)} is in use. Task "${claim.holder.title}" (${claim.holder.id}) is still merging into ${state.baseBranch}, so retry once it finishes.`,
         'merge dir in use',
         forgetTipBeforeHalt(state),
       );
@@ -1762,7 +1768,7 @@ async function resolveMergePhaseInMove(
     let pending = state;
     // Check the root before setting files aside and again under the lock. Git in an
     // unregistered base directory would read the root's HEAD until openPending adds it.
-    if (checkBase && pending.mode === 'same-branch') await onBaseBranch(pending);
+    if (checkBase && pending.mode === 'same-branch') await onBaseBranch(ctx, pending);
     const putBackFirst = await putBackBeforeFeatureMerge(
       db,
       spec,
@@ -1817,7 +1823,7 @@ async function resolveMergePhaseInMove(
       }
       // Every task's start and every revival take this lock, so none lands between the fence and the open.
       if (repositoryId) await lockRepositoryTasksKey(tx, repositoryId);
-      if (checkBase) await onBaseBranch(pending);
+      if (checkBase) await onBaseBranch(ctx, pending);
       // The base tip before ANY merge round: the squash resets back to it, and it is the
       // documented undo point, measured in the dir the merge runs in.
       let armed = withKept(pending);
@@ -2018,7 +2024,7 @@ async function resolveMergePhaseInMove(
     // A live conflict can resume in place. Once it closes, a different branch
     // could make the ancestry check mistake its own history for a manual resolution.
     if (checkOnResume && !(await mergeOpenFor(state.mergeDir, state.featureBranch)))
-      await onBaseBranch(state);
+      await onBaseBranch(ctx, state);
     let truncatedOnce = false;
     // (1) Ingest an in-flight fix agent.
     if (state.fixInvocationId) {
@@ -2250,7 +2256,7 @@ async function resolveMergePhaseInMove(
         await ensureBaseWorktree(ctx, reopeningState);
       const wasOpen = await peekOpenMerge(dir);
       const ours = wasOpen !== null && (await mergeOpenFor(dir, feature));
-      if (checkBase && !ours) await onBaseBranch(reopeningState);
+      if (checkBase && !ours) await onBaseBranch(ctx, reopeningState);
       // Clearing a merge for another ref moves the tree as opening one does.
       const crowded = wasOpen && !ours && repositoryId ? await othersIn(tx, repositoryId) : 0;
       if (crowded > 0) {
@@ -2414,7 +2420,7 @@ async function resolveMergePhaseInMove(
     const landedState = state;
     const skipped = await inMergeDir(db, current, params, state.mergeDir, async (tx) => {
       if (landedState.mode === 'cross-branch') await ensureBaseWorktree(ctx, landedState);
-      if (await onBaseBranch(landedState, 'skip')) {
+      if (await onBaseBranch(ctx, landedState, 'skip')) {
         if (retryUpdate) await saveMergeState(tx, current.id, retryUpdate);
         return null;
       }
