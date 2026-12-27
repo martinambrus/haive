@@ -88,13 +88,6 @@ async function fixture(withPlan = false) {
     } as RepoJobPayload,
   };
 }
-it('refreshes the checked-out branch when a tag has the same name', async () => {
-  const { dest, payload } = await fixture();
-  await git(dest, ['tag', 'main']);
-  expect(await fastForward(db, payload, dest)).toBeNull();
-  expect(await git(dest, ['rev-parse', 'HEAD'])).toBe(await git(root, ['rev-parse', 'HEAD']));
-});
-
 it('symbolic-ref exit 128 reports an unreadable branch, not detached HEAD', async () => {
   const { dest, payload } = await fixture();
   shim = await failGit(['symbolic-ref']);

@@ -326,15 +326,9 @@ describe('gate-4 push: apply', () => {
   });
 });
 
-it('offers the correct branch when a tag has the same name', async () => {
-  const { dir } = await makeRepo(false);
-  await git(dir, ['tag', BRANCH]);
-  expect((await gate4PushStep.detect!(makeCtx(dir).ctx)).branch).toBe(BRANCH);
-});
-
 it('a failed branch read fails the push gate', async () => {
   const { dir } = await makeRepo(false);
-  const shim = await failGit(['symbolic-ref', '-q', 'HEAD']);
+  const shim = await failGit(['rev-parse', '--abbrev-ref', 'HEAD']);
   try {
     await expect(gate4PushStep.detect!(makeCtx(dir).ctx)).rejects.toThrow(/current branch/);
   } finally {

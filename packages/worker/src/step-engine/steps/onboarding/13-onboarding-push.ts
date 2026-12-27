@@ -11,7 +11,7 @@ import {
   gitRun,
   scrubSecret,
 } from '../../../repo/git-push.js';
-import { readCheckoutBranch } from '../../../repo/checkout-head.js';
+import { gitGaveNoAnswer } from '../../../repo/git-exec.js';
 import { buildMergeFixPrompt } from '../../git-merge.js';
 import { loadPreviousStepOutput } from './_helpers.js';
 
@@ -155,9 +155,18 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
       setUpstream,
     };
 
-    const { branch: currentBranch, error } = await readCheckoutBranch(ctx.repoPath);
-    if (error) throw new Error(`could not read the checkout's current branch: ${error}`);
-    if (currentBranch === null) return empty;
+    const cur = await gitRun(ctx.repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    if (cur.code !== 0) {
+      // An unborn HEAD is an explicit absence (exit 1), not every failure of the branch read.
+      if (!gitGaveNoAnswer(cur)) {
+        const head = await gitRun(ctx.repoPath, ['rev-parse', '-q', '--verify', 'HEAD']);
+        if (head.code === 1) return empty;
+      }
+      throw new Error(
+        `could not read the checkout's current branch: ${(cur.stderr || cur.stdout).trim()}`,
+      );
+    }
+    const currentBranch = cur.stdout.trim();
     const base = currentBranch && currentBranch !== 'HEAD' ? currentBranch : null;
     let originUrl: string | null;
     try {

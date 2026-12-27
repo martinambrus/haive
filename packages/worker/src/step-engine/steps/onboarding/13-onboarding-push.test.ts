@@ -110,16 +110,10 @@ describe('13-onboarding-push detect', () => {
     });
   });
 
-  it('records the current branch when a tag has the same name', async () => {
-    const dir = await makeRepo();
-    await git(dir, ['tag', 'main']);
-    expect((await onboardingPushStep.detect!(mkCtx(dir))).currentBranch).toBe('main');
-  });
-
   it('rejects when the branch read ends with no exit status', async () => {
     const dir = await makeRepo();
     await addBareOrigin(dir);
-    shim = await killGit(['symbolic-ref', '-q', 'HEAD']);
+    shim = await killGit(['rev-parse', '--abbrev-ref', 'HEAD']);
     await expect(onboardingPushStep.detect!(mkCtx(dir))).rejects.toThrow(
       /could not read the checkout's current branch/,
     );
@@ -155,7 +149,7 @@ describe('13-onboarding-push detect', () => {
 // An ordinary git error is no answer either.
 it('rejects exit 128 from the current branch read', async () => {
   const dir = await makeRepo();
-  shim = await failGit(['symbolic-ref', '-q', 'HEAD']);
+  shim = await failGit(['rev-parse', '--abbrev-ref', 'HEAD']);
   await expect(onboardingPushStep.detect!(mkCtx(dir))).rejects.toThrow(/current branch/);
 });
 

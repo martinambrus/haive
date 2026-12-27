@@ -31,7 +31,6 @@ import {
   unverifiedMerge,
 } from '../../merge-landing.js';
 import { buildMergeFixPrompt } from '../../git-merge.js';
-import { readCheckoutBranch } from '../../../repo/checkout-head.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { OriginUrlError, getOriginUrl, pushBranch, taskRemoteUrl } from '../../../repo/git-push.js';
 import { worktreesHoldingBranch } from '../../../repo/git-workspace.js';
@@ -391,10 +390,12 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     let credentials: WorktreeCleanupDetect['credentials'] = [];
     let prWorkflowAvailable = false;
     if (mode === 'worktree') {
-      const { branch, error } = await readCheckoutBranch(ctx.repoPath);
-      if (!branch)
-        throw new Error(`could not read the parent checkout's branch: ${error ?? 'unborn HEAD'}`);
-      parentBranch = branch;
+      const res = await gitRun(ctx.repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
+      if (res.code !== 0)
+        throw new Error(
+          `could not read the parent checkout's branch: ${(res.stderr || res.stdout).trim()}`,
+        );
+      parentBranch = res.stdout.trim();
       if (output.worktreePath)
         uncommitted = await readUncommittedChanges(output.worktreePath, MAX_LISTED_UNCOMMITTED);
       if (output.branchName) {
