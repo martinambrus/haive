@@ -21,6 +21,7 @@ await vi.hoisted(async () => {
   process.env.HOST_REPO_ROOT = tmpdir();
   process.env.REPO_STORAGE_ROOT = tmpdir();
 });
+const appendStepWarning = vi.fn();
 const hasWorkspaceEntry = vi.fn();
 const resolveDdevWorkspace = vi.fn();
 const loadConfiguredLspLanguages = vi.fn();
@@ -75,6 +76,10 @@ vi.mock('../../../queues/cli-exec/worktrees-boundary.js', () => ({
   worktreesBoundary: (...args: unknown[]) => worktreesBoundary(...args),
 }));
 
+vi.mock('../../step-ownership.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../step-ownership.js')>()),
+  appendStepWarning: (...args: unknown[]) => appendStepWarning(...args),
+}));
 vi.mock('../../workspace-probe.js', () => ({
   hasWorkspaceEntry: (...args: unknown[]) => hasWorkspaceEntry(...args),
 }));
@@ -107,6 +112,7 @@ function ctx(name = 'claude-code'): Ctx {
       },
     },
     taskId: 'task-1',
+    taskStepId: 'step-1',
     cliProviderId: 'provider-1',
     repoPath: REPO,
     logger: { warn: vi.fn(), info: vi.fn() },
@@ -255,6 +261,7 @@ describe('01b-install-plugins: Grok local PHP LSP', () => {
   afterAll(() => rm(template, { recursive: true, force: true }));
 
   beforeEach(async () => {
+    appendStepWarning.mockClear();
     root = await mkdtemp(join(tmpdir(), 'php-lsp-'));
     const repoSubpath = basename(root) + '/repo/.haive/worktrees/feature-x';
     workspace = join(tmpdir(), repoSubpath);
@@ -285,6 +292,7 @@ describe('01b-install-plugins: Grok local PHP LSP', () => {
     expect(commands()).toEqual([...remote, ...local]);
     expect(out.missingDrupalLsp).toBeNull();
     expect(out.drupalLspWarning).toBeUndefined();
+    expect(appendStepWarning).not.toHaveBeenCalled();
   });
 
   async function changeByte() {
@@ -334,6 +342,7 @@ describe('01b-install-plugins: Grok local PHP LSP', () => {
       drupalLspWarning: warning,
     });
     expect(installPluginsStep.form!(c, detected)?.description).toContain(warning);
+    expect(appendStepWarning).toHaveBeenCalledExactlyOnceWith(c.db, c.taskStepId, warning);
   });
 
   it('keeps the presence check for Claude Code', async () => {
@@ -357,6 +366,7 @@ describe('01b-install-plugins: Grok local PHP LSP', () => {
     expect(commands()).toEqual(remote);
     expect(out).toMatchObject({ missingDrupalLsp: TREE_REL, drupalLspWarning: warning });
     expect(c.emitProgress).toHaveBeenCalledWith(warning);
+    expect(appendStepWarning).toHaveBeenCalledExactlyOnceWith(c.db, c.taskStepId, warning);
   });
 
   it('checks again after remote installs and before adding the local marketplace', async () => {
@@ -390,6 +400,7 @@ describe('01b-install-plugins: Grok local PHP LSP', () => {
     expect(out.missingDrupalLsp).toBe(TREE_REL);
     expect(installPluginsStep.form!(c, detected)?.description).toContain('missing or incomplete');
     expect(out.drupalLspWarning).toBeUndefined();
+    expect(appendStepWarning).not.toHaveBeenCalled();
   });
 
   it('records the warning even when PHP was the only language', async () => {
@@ -398,6 +409,7 @@ describe('01b-install-plugins: Grok local PHP LSP', () => {
     const out = await apply(await installPluginsStep.detect!(c));
     expect(commands()).toEqual([]);
     expect(out).toMatchObject({ skipped: true, skipReason: warning, drupalLspWarning: warning });
+    expect(appendStepWarning).toHaveBeenCalledExactlyOnceWith(c.db, c.taskStepId, warning);
   });
 });
 

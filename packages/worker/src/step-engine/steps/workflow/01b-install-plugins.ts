@@ -11,6 +11,7 @@ import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { appendStepWarning } from '../../step-ownership.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { DRUPAL_LSP_FILES, wantsLocalPhpLsp } from '../onboarding/07-generate-files.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
@@ -132,7 +133,11 @@ interface InstallPluginsApply {
   executed: { description: string; exitCode: number; stdoutTail: string; stderrTail: string }[];
 }
 
-function withoutGrokPhp(executed: InstallPluginsApply['executed']): InstallPluginsApply {
+async function withoutGrokPhp(
+  ctx: StepContext,
+  executed: InstallPluginsApply['executed'],
+): Promise<InstallPluginsApply> {
+  await appendStepWarning(ctx.db, ctx.taskStepId, GROK_PHP_WARNING);
   return {
     skipped: executed.length === 0,
     skipReason: executed.length === 0 ? GROK_PHP_WARNING : null,
@@ -302,7 +307,7 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
   async apply(ctx, args): Promise<InstallPluginsApply> {
     const detected = args.detected;
     if (detected.skip) {
-      if (detected.drupalLspWarning) return withoutGrokPhp([]);
+      if (detected.drupalLspWarning) return withoutGrokPhp(ctx, []);
       return { skipped: true, skipReason: detected.skipReason, executed: [] };
     }
     if (!ctx.cliProviderId) {
@@ -436,7 +441,7 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
           : ctx.repoPath;
         if (!repoMount || (await grokPhpTree(workspace)) !== 'match') {
           await ctx.emitProgress(GROK_PHP_WARNING);
-          return withoutGrokPhp(executed);
+          return withoutGrokPhp(ctx, executed);
         }
       }
       ctx.logger.info(
@@ -464,7 +469,7 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
       }
     }
 
-    if (detected.drupalLspWarning) return withoutGrokPhp(executed);
+    if (detected.drupalLspWarning) return withoutGrokPhp(ctx, executed);
     if (composed) {
       const currentProvider = await ctx.db.query.cliProviders.findFirst({
         where: eq(schema.cliProviders.id, provider.id),
