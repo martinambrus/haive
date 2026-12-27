@@ -24,6 +24,7 @@ process.env.REPO_STORAGE_ROOT = storageRoot;
 
 const stubs = vi.hoisted(() => ({
   runInSandbox: vi.fn(),
+  authMounts: [] as DockerVolumeMount[],
   appReach: null as any,
   stepWarning: vi.fn(async (..._args: unknown[]) => undefined),
   error: null as Error | null,
@@ -75,7 +76,7 @@ vi.mock('../src/queues/cli-exec/resolvers.js', async () => ({
     networkPolicy: null,
     egressDomains: [],
   }),
-  resolveAuthMounts: async () => [],
+  resolveAuthMounts: async () => [...stubs.authMounts],
   resolveMcpExtraFiles: stubs.mcp,
   resolveEffectiveEgressDomains: () => [],
   resolveTaskEgressOverride: async (_db: unknown, _taskId: unknown, policy: unknown) => policy,
@@ -775,6 +776,59 @@ it('protects a tool-disabled summary at the same final spawn boundary', async ()
   expect(spec.extraFiles).toHaveLength(2); // owned settings plus the existing gitfile mask; no settings stub
   expect(await readdir(treeDir)).not.toContain('.claude');
 });
+
+it.each(['gemini', 'grok'] as const)(
+  'T994.28 %s summary only clears a private MCP inventory',
+  async (name) => {
+    provider.name = name;
+    stubs.invocation = { repoMount: null, hasWorktree: false, hasRepo: true };
+    stubs.authMounts = taskAuth.resolveTaskAuthMounts(name, 'task-1');
+    try {
+      await executeByKind(
+        db,
+        {
+          ...payloadFor('cli'),
+          purpose: 'step_summary',
+          toolProfile: 'none',
+          spec: { command: name, args: [], env: {} },
+        },
+        {} as never,
+        {},
+      );
+      expect(stubs.mcp).not.toHaveBeenCalled();
+      const [spec, options] = stubs.runInSandbox.mock.calls[0]!;
+      const { expandPrivateCopies } = await import('../src/sandbox/sandbox-runner.js');
+      const { seed } = expandPrivateCopies(options.extraMounts);
+      if (name === 'grok') {
+        expect(seed).toBe('');
+        expect(spec.prelude).toBe(NPM_CACHE_SEED_PRELUDE);
+        expect(spec.extraFiles).toBeUndefined();
+        return;
+      }
+      const root = await mkdtemp(path.join(storageRoot, 'summary-'));
+      const source = path.join(root, 'volumes/1/settings.json');
+      const target = path.join(root, 'home/.gemini/settings.json');
+      for (const dir of ['volumes/0', 'volumes/1', 'home/.config/gemini', 'home/.gemini']) {
+        await mkdir(path.join(root, dir), { recursive: true });
+      }
+      const settings = {
+        selectedAuthType: 'gemini-api-key',
+        mcpServers: { project: { command: 'node' }, 'haive-rag': { command: 'node' } },
+      };
+      await writeFile(source, JSON.stringify(settings));
+      await writeFile(path.join(root, 'volumes/1/.haive-mcp-managed'), 'project');
+      const boot = seed
+        .replaceAll('/haive/private-copy', path.join(root, 'volumes'))
+        .replaceAll('/home/node', path.join(root, 'home'));
+      await promisify(execFile)('sh', ['-c', boot]);
+      expect(JSON.parse(await readFile(source, 'utf8'))).toEqual(settings);
+      expect(JSON.parse(await readFile(target, 'utf8'))).toEqual({ ...settings, mcpServers: {} });
+    } finally {
+      stubs.authMounts = [];
+      provider.name = 'claude-code';
+    }
+  },
+);
 
 it('turns haive-serena off for a codex summary run', async () => {
   provider.name = 'codex';
