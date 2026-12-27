@@ -1,4 +1,5 @@
 import { cleanupAbsentRunner, removeRuntimeRunner } from './runtime-runner-removal.js';
+import { isRenameBackup } from '@haive/shared/database-restore';
 import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -3644,10 +3645,6 @@ const KEEP_DDEV_DATABASE =
 
 async function assertDdevRemovalSafe(id: string, taskId: string): Promise<void> {
   if (await ddevHoldsUnrestoredWork(id, taskId)) throw new Error(KEEP_DDEV_DATABASE);
-}
-
-function isRenameBackup(taskId: string, snapshot: string | null): boolean {
-  return snapshot?.startsWith(`haive-pre-rename-${taskId}-`) === true;
 }
 
 /** A database still owed a restore may hold work done since, unless it provably has no tables.

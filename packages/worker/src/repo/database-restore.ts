@@ -1,9 +1,6 @@
-import { and, desc, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
-
-/** A task event for every restore a DDEV database is owed, and for every one it got. The latest says
- *  whether the task's database holds what the task had. */
-const RESTORE_EVENT = 'ddev.database.restore';
+import { RESTORE_EVENT } from '@haive/shared/database-restore';
+export { owedDatabaseRestore, pendingDatabaseRestore } from '@haive/shared/database-restore';
 
 async function record(
   db: Database,
@@ -59,45 +56,4 @@ export function recordDatabaseProbeMiss(
 /** The database holds what it should again: a restore or an import ran. */
 export function settleDatabaseRestore(db: Database, taskId: string): Promise<void> {
   return record(db, taskId, { snapshot: null, restored: true });
-}
-
-/** The snapshot the task's DDEV database is still owed, null when it could not be named, undefined
- *  when none is. */
-export async function owedDatabaseRestore(
-  db: Database,
-  taskId: string,
-): Promise<string | null | undefined> {
-  const pending = await pendingDatabaseRestore(db, taskId);
-  // A guessed legacy name must never become a required snapshot on cold boot.
-  return pending?.probeOnly ? null : pending?.snapshot;
-}
-
-export async function pendingDatabaseRestore(
-  db: Database,
-  taskId: string,
-): Promise<
-  | { snapshot: string | null; started: boolean; probeOnly: boolean; renameTables?: number | null }
-  | undefined
-> {
-  const latest = await db.query.taskEvents.findFirst({
-    where: and(
-      eq(schema.taskEvents.taskId, taskId),
-      eq(schema.taskEvents.eventType, RESTORE_EVENT),
-    ),
-    orderBy: [desc(schema.taskEvents.createdAt)],
-    columns: { payload: true },
-  });
-  const payload = latest?.payload;
-  if (!payload || payload.restored || payload.probe === 'miss') return undefined;
-  const snapshot = typeof payload.snapshot === 'string' ? payload.snapshot : null;
-  return {
-    snapshot,
-    started: snapshot !== null && payload.started === true,
-    probeOnly: payload.probe === 'started',
-    // Legacy receipts have no baseline. An explicitly unreadable baseline keeps the dump.
-    renameTables:
-      payload.renameTables === undefined || typeof payload.renameTables === 'number'
-        ? payload.renameTables
-        : null,
-  };
 }

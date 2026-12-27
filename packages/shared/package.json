@@ -163,6 +163,10 @@
       "types": "./dist/repo/scope-tree.d.ts",
       "import": "./dist/repo/scope-tree.js"
     },
+    "./database-restore": {
+      "types": "./dist/database-restore.d.ts",
+      "import": "./dist/database-restore.js"
+    },
     "./fs-safe": {
       "types": "./dist/fs-safe.d.ts",
       "import": "./dist/fs-safe.js"
