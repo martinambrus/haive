@@ -40,6 +40,11 @@ import {
 } from './_node-deps.js';
 import { AppRelaunchError } from '../../../sandbox/app-relaunch-error.js';
 import { appRunnerExec } from '../../../sandbox/app-runner.js';
+import {
+  parseRuntimeSmokeOutput,
+  SMOKE_STATUS_MARKER,
+  type SmokeReport,
+} from '../../../sandbox/runtime-smoke.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
 import { safeErrorMessage } from '@haive/shared/logger';
@@ -64,6 +69,8 @@ import {
   scopePhpcsReport,
   type ScopedReport,
 } from './_lint-scope.js';
+
+export { parseRuntimeSmokeOutput };
 
 // Phase 5 verify: runs the project's test / lint / typecheck checks and records
 // the outcome for gate 2. Each of the three slots is framework-aware — a JS
@@ -116,13 +123,8 @@ interface CheckResult {
  *  Kept OUT of `passed` (so it never routes back to implement via the fixLoop) and
  *  surfaced at gate-2 for a human decision. `ran:false` = no servable runtime, or
  *  the probe itself was unavailable — gate-2 treats that as non-blocking. */
-interface RuntimeSmoke {
-  ran: boolean;
-  /** null = a 4xx response without a runtime-error signature; human review needed. */
-  passed: boolean | null;
-  httpStatus: number | null;
+interface RuntimeSmoke extends SmokeReport {
   url: string | null;
-  errorExcerpt: string;
 }
 
 interface VerifyApply {
@@ -718,67 +720,6 @@ const skippedResult = (): CheckResult => ({
   output: VERIFY_SKIPPED_OUTPUT,
 });
 
-// Body/exit signatures that mean the app did NOT come up cleanly. Conservative on
-// purpose — PHP fatals and DB-down strings only — so a normal page never trips it.
-// A legacy app often renders its DB-connection failure as HTTP 200 with the error
-// in the BODY, so a status-only check is insufficient; these patterns plus the
-// always-attached excerpt are what catch it.
-const FATAL_PATTERNS =
-  /Fatal error:|Parse error:|Uncaught\b|Call to undefined function|SQLSTATE|Connection (?:refused|was refused)|No such file or directory/i;
-
-// Tail-safe status sentinel. `ddevExec` keeps only the LAST 8000 chars of output
-// (tuned for `ddev start`, whose verdict lands at the END). For `curl -i` the
-// `HTTP/… NNN` status line is at the HEAD, so a response body larger than the kept
-// window pushed it out — the parser then saw no status and reported a false "no HTTP
-// response". curl's `-w` writes this marker AFTER the body, so it always survives the
-// tail-slice. Private contract: we emit it (probe) and we parse it (below); no spaces
-// / quotes / backslashes in the format so it passes through `ddev exec`'s inner shell
-// unmangled. `%{http_code}` is the FINAL response code (matches the last-status-line
-// fallback semantics for the no-redirect case).
-const SMOKE_STATUS_MARKER = 'HAIVE_HTTP_CODE=';
-
-/** Parse a `curl -i` dump into a smoke verdict. Pure (no IO) so it is unit-testable.
- *  Prefers the tail-safe `-w` status marker the probe appends after the body (it
- *  survives ddevExec's tail-slice when a large body would otherwise push the head
- *  status line out of the kept window); falls back to the LAST `HTTP/… NNN` status
- *  line (so a redirect chain still reports the final code) for the app-runner path
- *  and legacy output without the marker. A null status with a command-missing
- *  message means the probe binary was absent (ran:false, not a failure); a null
- *  status otherwise means the app never answered (a failure). */
-export function parseRuntimeSmokeOutput(raw: string): {
-  ran: boolean;
-  passed: boolean | null;
-  httpStatus: number | null;
-  errorExcerpt: string;
-} {
-  const text = raw ?? '';
-  const marked = text.match(new RegExp(`${SMOKE_STATUS_MARKER}(\\d{3}|0\\b)`));
-  const lineCodes = [...text.matchAll(/HTTP\/\d(?:\.\d)?\s+(\d{3})/g)].map((m) => Number(m[1]));
-  const httpStatus = marked
-    ? Number(marked[1])
-    : lineCodes.length > 0
-      ? lineCodes[lineCodes.length - 1]!
-      : null;
-  // Drop the sentinel from the human-facing excerpt so it shows the page, not our marker.
-  const cleaned = text.replace(new RegExp(`\\s*${SMOKE_STATUS_MARKER}(?:\\d{3}|0)\\s*$`), '');
-  const errorExcerpt = cleaned.trim().slice(-1500);
-  // curl writes 000 when no HTTP response arrived, even on a connection failure.
-  if (httpStatus === 0) return { ran: true, passed: false, httpStatus: null, errorExcerpt };
-  if (
-    httpStatus === null &&
-    /command not found|executable file not found|not installed|:\s*not found/i.test(text)
-  ) {
-    return { ran: false, passed: false, httpStatus: null, errorExcerpt };
-  }
-  const passed =
-    httpStatus === null || httpStatus >= 500 || FATAL_PATTERNS.test(cleaned)
-      ? false
-      : httpStatus >= 400
-        ? null
-        : true;
-  return { ran: true, passed, httpStatus, errorExcerpt };
-}
-
 function notProbed(url: string | null, reason: string): RuntimeSmoke {
   return { ran: false, passed: false, httpStatus: null, url, errorExcerpt: reason };
 }
@@ -827,20 +768,16 @@ export async function runRuntimeSmoke(
   try {
     if (rt.mode === 'none') return notProbed(null, 'No servable runtime recorded for this task.');
     if (rt.mode === 'host') return notProbed(rt.url, 'Host runtime is not smoke-probed.');
-    // `-w …%{http_code}` appends the tail-safe status marker AFTER the body (see
-    // SMOKE_STATUS_MARKER). No spaces/quotes/backslashes in the format so it survives
-    // `ddev exec`'s inner shell intact.
-    const probeFlags = `-sS -i -m 20 -w ${SMOKE_STATUS_MARKER}%{http_code}`;
-    const output =
+    // DDEV's inner shell needs the bare format.
+    const marker = `${SMOKE_STATUS_MARKER}%{http_code}`;
+    const probeFlags = `-sS -i -m 20 -w ${rt.mode === 'ddev' ? marker : shellQuote('\\n' + marker)}`;
+    const options = { timeoutMs: 30_000, smoke: true } as const;
+    const result =
       rt.mode === 'ddev'
-        ? (
-            await ddevExec(rt.handle, `exec curl ${probeFlags} http://127.0.0.1/`, {
-              timeoutMs: 30_000,
-            })
-          ).output
-        : (await appRunnerExec(rt.handle, `curl ${probeFlags} ${rt.url}`, { timeoutMs: 30_000 }))
-            .output;
-    const parsed = parseRuntimeSmokeOutput(output);
+        ? await ddevExec(rt.handle, `exec curl ${probeFlags} http://127.0.0.1/`, options)
+        : await appRunnerExec(rt.handle, `curl ${probeFlags} ${rt.url}`, options);
+    // A runner refusal before exec returns only a diagnostic.
+    const parsed = result.smoke ?? parseRuntimeSmokeOutput(result.output);
     ctx.logger.info(
       { mode: rt.mode, httpStatus: parsed.httpStatus, passed: parsed.passed, ran: parsed.ran },
       'runtime smoke complete',

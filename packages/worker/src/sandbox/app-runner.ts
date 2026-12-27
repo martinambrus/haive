@@ -62,6 +62,8 @@ import {
 } from './runtime-admission.js';
 import { runtimeWaitProgress } from './runtime-wait.js';
 import { shellQuote } from './shell-quote.js';
+import { redactRunnerPipes } from './runner-output.js';
+import { smokeResult, type RunnerExecResult } from './runtime-smoke.js';
 import {
   beginRunnerReplacement,
   runnerWaitFailure,
@@ -627,8 +629,8 @@ export async function appRunnerExec(
   command: string,
   /** See runnerExec: `env` becomes `docker exec -e`, for values that must stay out of
    *  the command string. */
-  opts: { timeoutMs?: number; env?: Record<string, string> } = {},
-): Promise<{ exitCode: number; output: string; complete?: boolean }> {
+  opts: { timeoutMs?: number; env?: Record<string, string>; smoke?: boolean } = {},
+): Promise<RunnerExecResult & { complete?: boolean }> {
   const envArgs = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
   return whileRunnerBusy(handle.container, async () => {
     const id = await taskRunnerId(handle);
@@ -639,7 +641,8 @@ export async function appRunnerExec(
         ['exec', ...envArgs, id, 'bash', '-lc', command],
         { signal: handle.signal, timeout: opts.timeoutMs ?? 120_000, maxBuffer: 10 * 1024 * 1024 },
       );
-      return { exitCode: 0, output: `${stdout}${stderr}`, complete: true };
+      if (opts.smoke) return { ...smokeResult(0, stdout, stderr), complete: true };
+      return { exitCode: 0, output: redactRunnerPipes(stdout, stderr), complete: true };
     } catch (err) {
       handle.signal?.throwIfAborted();
       const e = err as {
@@ -652,11 +655,9 @@ export async function appRunnerExec(
       // A timeout or the buffer limit kills the command mid-output. The cut can fall inside a
       // quoted credential, which the redactor then cannot see the end of: say so to the caller.
       const cut = !!e.killed || !!e.signal || e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
-      return {
-        exitCode: typeof e.code === 'number' ? e.code : 1,
-        output: `${e.stdout ?? ''}${e.stderr ?? ''}`,
-        complete: !cut,
-      };
+      const exitCode = typeof e.code === 'number' ? e.code : 1;
+      if (opts.smoke) return { ...smokeResult(exitCode, e.stdout, e.stderr), complete: !cut };
+      return { exitCode, output: redactRunnerPipes(e.stdout, e.stderr), complete: !cut };
     }
   }).catch(runnerWaitFailure);
 }

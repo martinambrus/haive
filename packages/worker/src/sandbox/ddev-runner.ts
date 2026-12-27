@@ -1,3 +1,5 @@
+import { redactRunnerPipes, redactRunnerText } from './runner-output.js';
+import { smokeResult, type RunnerExecResult } from './runtime-smoke.js';
 import { cleanupAbsentRunner, removeRuntimeRunner } from './runtime-runner-removal.js';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import {
@@ -1244,37 +1246,8 @@ export async function ddevDbAccess(taskId: string, engine: string): Promise<Task
   ];
 }
 
-function redactDdevOutput(output: string): string {
-  if (!output.includes('\0')) return redactCredentialText(output);
-  // A visible marker can split a credential. Scan the joined text as a whole
-  // so a split private-key header also withholds the following lines.
-  // Remove the NULs before stripping ANSI, so a NUL cannot split an escape.
-  const joined = stripAnsi(output.replaceAll('\0', ''));
-  const lines = joined.split('\n');
-  const safe = redactCredentialText(joined).split('\n');
-  const raw = output.split('\n');
-  const marked = redactCredentialText(stripAnsi(output).replaceAll('\0', '[NUL]')).split('\n');
-  // Removing the NULs glues an `env -0` dump's records together. Read each such
-  // line again with a NUL as a space and as a line break; any hit withholds it.
-  const split = (line: string) =>
-    line.includes('\0') &&
-    [' ', '\n'].some((sep) => {
-      const reading = stripAnsi(line.replaceAll('\0', sep));
-      return redactCredentialText(reading) !== reading;
-    });
-  return marked
-    .map((line, i) =>
-      lines[i] !== safe[i] ? safe[i] : split(raw[i] ?? '') ? CREDENTIAL_WITHHELD : line,
-    )
-    .join('\n');
-}
-
-function redactDdevPipes(stdout = '', stderr = ''): string {
-  return redactDdevOutput(stdout) + redactDdevOutput(stderr);
-}
-
 function ddevOutputTail(stdout: string, stderr = ''): string {
-  return redactDdevPipes(stdout, stderr).slice(-8000);
+  return redactRunnerPipes(stdout, stderr).slice(-8000);
 }
 
 type DdevPipe = 'stdout' | 'stderr';
@@ -1305,7 +1278,7 @@ export function createDdevStreamTail(
 
   function flush(ending = '\n') {
     if (!order.length) return;
-    const scan = (lines: string[]) => redactDdevOutput(lines.join('\n')).split('\n');
+    const scan = (lines: string[]) => redactRunnerText(lines.join('\n')).split('\n');
     const clean = { stdout: scan(pipes.stdout.lines), stderr: scan(pipes.stderr.lines) };
     const index = { stdout: 0, stderr: 0 };
     const merged = order.map(({ source, withheld, continuation }) => {
@@ -1367,7 +1340,7 @@ export function createDdevStreamTail(
     finish(rest: string, extra?: string) {
       if (rest) push(rest, 'stdout', true);
       flush();
-      return extra === undefined ? tail : (tail + '\n' + redactDdevOutput(extra)).slice(-8000);
+      return extra === undefined ? tail : (tail + '\n' + redactRunnerText(extra)).slice(-8000);
     },
   };
 }
@@ -1378,6 +1351,7 @@ export function createDdevStreamReader(onLine?: DdevLineSink, limit = DDEV_STREA
   const notice = `DDEV output line over ${limit} characters; the rest of this stream is withheld by secret policy.`;
   const tail = createDdevStreamTail(limit);
   const partial = { stdout: '', stderr: '' };
+  let finished = false;
   // One decoder per pipe keeps a character split between two chunks whole.
   const decoder = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
   // A line past the limit is not held. Its parts cannot be judged apart, and it
@@ -1411,14 +1385,19 @@ export function createDdevStreamReader(onLine?: DdevLineSink, limit = DDEV_STREA
   return {
     notice,
     write(source: DdevPipe, chunk: Buffer) {
+      // A child error can settle the command before its pipes stop delivering data.
+      if (finished) return;
       read(source, decoder[source].write(chunk));
     },
     finish(extra?: string): string {
+      finished = true;
       read('stdout', decoder.stdout.end());
       read('stderr', decoder.stderr.end());
       // Separate two unterminated lines without adding a trailing newline.
       if (partial.stdout) emit('stdout', partial.stdout, !partial.stderr);
       if (partial.stderr) emit('stderr', partial.stderr, true);
+      partial.stdout = '';
+      partial.stderr = '';
       let output = tail.finish('', extra);
       // Later output on the other pipe can push the notice out of the tail.
       if (closed.size && !output.includes(notice)) output = (output + '\n' + notice).slice(-8000);
@@ -1448,13 +1427,17 @@ function describeTail(stdout: string, stderr: string): string {
   );
 }
 
+type DdevExecOptions = { signal?: AbortSignal; timeoutMs?: number } & (
+  { onLine?: DdevLineSink; smoke?: false } | { onLine?: never; smoke: true }
+);
+
 /** Run a ddev subcommand inside the runner as the non-root `ddev` user, in the
  *  project dir. Returns combined output + an exit code (0 on success). */
 async function ddevExecOnce(
   handle: DdevRunnerHandle,
   ddevArgs: string,
-  opts: { signal?: AbortSignal; timeoutMs?: number; onLine?: DdevLineSink } = {},
-): Promise<{ exitCode: number; output: string }> {
+  opts: DdevExecOptions = {},
+): Promise<RunnerExecResult> {
   opts.signal?.throwIfAborted();
   // Live progress requested: stream line-by-line rather than buffering (the
   // buffered path below returns nothing until a multi-minute op completes).
@@ -1480,6 +1463,7 @@ async function ddevExecOnce(
       { signal: opts.signal, timeout: command.hostTimeoutMs, maxBuffer: 10 * 1024 * 1024 },
     );
     opts.signal?.throwIfAborted();
+    if (opts.smoke) return smokeResult(0, stdout, stderr);
     // Keep the TAIL: ddev's result/error lands at the END, after verbose
     // image-pull progress. Slicing the head drops the actual failure line (e.g.
     // a `ddev start` container-readiness timeout), leaving only pull noise.
@@ -1492,7 +1476,11 @@ async function ddevExecOnce(
   } catch (err) {
     opts.signal?.throwIfAborted();
     const e = err as { stdout?: string; stderr?: string; code?: number };
-    const clean = redactDdevPipes(e.stdout, e.stderr);
+    if (opts.smoke) {
+      const stderr = (e.stderr ?? '') + (await staleHandleNote(handle));
+      return smokeResult(e.code ?? 1, e.stdout, stderr);
+    }
+    const clean = redactRunnerPipes(e.stdout, e.stderr);
     const output = ddevArgs.startsWith('snapshot restore ')
       ? scrubBootOutput(clean, handle.projectDir)
       : clean;
@@ -1728,8 +1716,8 @@ async function withAptPinRepair<T extends { exitCode: number; output: string } |
 export function ddevExec(
   handle: DdevRunnerHandle,
   ddevArgs: string,
-  opts: { signal?: AbortSignal; timeoutMs?: number; onLine?: DdevLineSink } = {},
-): Promise<{ exitCode: number; output: string }> {
+  opts: DdevExecOptions = {},
+): Promise<RunnerExecResult> {
   return whileRunnerBusy(handle.container, () =>
     withAptPinRepair(handle, () => ddevExecOnce(handle, ddevArgs, opts), opts.onLine),
   ).catch(runnerWaitFailure);
@@ -1764,11 +1752,11 @@ function processContainerLogs(raw: string, marker: string, maxChars: number, com
       const end = block.indexOf('\n');
       return {
         name: block.slice(0, end).trim(),
-        body: end < 0 ? '' : redactDdevOutput(block.slice(end + 1)).trim(),
+        body: end < 0 ? '' : redactRunnerText(block.slice(end + 1)).trim(),
       };
     });
   if (!blocks.length)
-    return { tail: redactDdevOutput(raw).trim().slice(-maxChars), complete: false };
+    return { tail: redactRunnerText(raw).trim().slice(-maxChars), complete: false };
   return {
     tail: renderContainerLogs(blocks, maxChars),
     complete: complete && blocks.every((block) => !!block.body),
@@ -1892,7 +1880,7 @@ exit "$failed"`;
         .split('\n')
         .filter((line) => !line.startsWith(LOG_FAILURE) && !line.startsWith(NO_DB))
         .join('\n');
-      diagnostics = redactDdevOutput(stderr).trim().slice(-BOOT_DIAGNOSTICS_MAX_CHARS);
+      diagnostics = redactRunnerText(stderr).trim().slice(-BOOT_DIAGNOSTICS_MAX_CHARS);
     }
     if (!diagnostics) return processContainerLogs(stdout, marker, maxChars, false);
     // Reserve room before sharing the remaining budget between web and db.
@@ -3871,7 +3859,7 @@ async function restoreUnderLock(
       (err: { code?: number; stdout?: string; stderr?: string }) => ({
         exitCode: typeof err.code === 'number' ? err.code : 1,
         output: scrubBootOutput(
-          redactDdevPipes(err.stdout?.replace(/^R/, ''), err.stderr),
+          redactRunnerPipes(err.stdout?.replace(/^R/, ''), err.stderr),
           handle.projectDir,
         ).slice(-8000),
       }),
@@ -4526,12 +4514,12 @@ async function runnerExecOnce(
       ['exec', '-u', 'ddev', ...envArgs, id, 'bash', '-lc', command],
       { timeout: opts.timeoutMs ?? 120_000, maxBuffer: 10 * 1024 * 1024 },
     );
-    return { exitCode: 0, output: `${stdout}${stderr}` };
+    return { exitCode: 0, output: redactRunnerPipes(stdout, stderr) };
   } catch (err) {
     const e = err as { stdout?: string; stderr?: string; code?: number };
     return {
       exitCode: e.code ?? 1,
-      output: `${e.stdout ?? ''}${e.stderr ?? ''}${await staleHandleNote(handle)}`,
+      output: `${redactRunnerPipes(e.stdout, e.stderr)}${await staleHandleNote(handle)}`,
     };
   }
 }

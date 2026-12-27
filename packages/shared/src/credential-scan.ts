@@ -337,12 +337,21 @@ export interface CredentialLineLimits {
 }
 
 export function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
+  return createAuthMap(limit).scan;
+}
+
+function createAuthMap(limit = COMPOSER_AUTH_LINES) {
   let remaining = 0;
+  let previousRecord: number | undefined;
   let escaped = false;
   let depth = 0;
   let quoted = false;
   let innerEscape = false;
-  return (line: string): boolean => {
+  function scan(line: string, record?: number): boolean {
+    // Decoded fields share their physical line's budget. Without a record
+    // number, each call is a new line as in the plain-text scanner.
+    const newRecord = record === undefined || record !== previousRecord;
+    previousRecord = record;
     let start = 0;
     // A JSON string never spans lines, so an escape never carries over.
     innerEscape = false;
@@ -352,7 +361,7 @@ export function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
       // budget as map lines. The first nonblank line consumes the pending
       // assignment even if it is ordinary output or a new assignment.
       if (remaining > 0 && !line.trim()) {
-        remaining--;
+        if (newRecord) remaining--;
         return false;
       }
       const next = remaining > 0 && AUTH_MAP_NEXT.exec(line);
@@ -404,8 +413,25 @@ export function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
         break;
       }
     }
-    if (depth && --remaining === 0) depth = 0;
+    // An opener starts a fresh budget even in the middle of a record.
+    if (depth && (newRecord || remaining === limit) && --remaining === 0) depth = 0;
     return true;
+  }
+
+  return {
+    scan,
+    get open() {
+      return depth > 0;
+    },
+    get pending() {
+      return !depth && remaining > 0 ? { remaining, escaped } : undefined;
+    },
+    set pending(snapshot) {
+      remaining = snapshot?.remaining ?? 0;
+      escaped = snapshot?.escaped ?? false;
+      // Each alternative starts with the same unspent physical line.
+      previousRecord = undefined;
+    },
   };
 }
 
@@ -479,9 +505,13 @@ export function scanTextForCredentials(
 export const KEY_PROGRESS_LINES = 200;
 
 function privateKeyLines(mode: 'progress' | 'evidence', limit = KEY_PROGRESS_LINES) {
+  return createKeyTracker(mode, limit).scan;
+}
+
+function createKeyTracker(mode: 'progress' | 'evidence', limit = KEY_PROGRESS_LINES) {
   let end: string | undefined;
   let withheld = 0;
-  return (line: string): boolean => {
+  function scan(line: string): boolean {
     if (PRIVATE_KEY.test(line)) withheld = 0;
     end ??= PRIVATE_KEY.exec(line)?.[0].replace('-----BEGIN ', '-----END ');
     if (!end) return false;
@@ -490,7 +520,8 @@ function privateKeyLines(mode: 'progress' | 'evidence', limit = KEY_PROGRESS_LIN
       withheld = 0;
     }
     return true;
-  };
+  }
+  return { scan, isOpen: () => !!end };
 }
 
 /** One instance per output stream. Until a credential key appears, resume
@@ -508,7 +539,7 @@ export function createCredentialStreamScanner(limits: CredentialLineLimits = {})
   const inAuth = composerAuthLines(limits.composerAuthLines);
   let continuing = false;
   const state: ComposerContinuation = { prefix: '' };
-  return (line: string) => {
+  return (line: string, record?: number) => {
     const more = continues(line);
     const prefix = state.prefix;
     state.prefix = '';
@@ -516,12 +547,80 @@ export function createCredentialStreamScanner(limits: CredentialLineLimits = {})
       continuing ||
       ((more || !!prefix) && hasComposerAuth(prefix + line, more ? state : undefined));
     continuing = composer && more;
-    const auth = inAuth(line);
+    const auth = inAuth(line, record);
     const block = inTailKey(line) || auth;
     const progress =
       inKey(line) || auth || composer ? CREDENTIAL_WITHHELD : redactCredentialText(line, limits);
     return { progress, block, composer, more };
   };
+}
+
+/** Buffered reports can contain several alternative readings of the next
+ * command argument or assignment value. Each call scans one decoded string.
+ * Its internal lines are sequential, but sibling strings share the entry
+ * state and contribute independently to the following record. */
+export function createCredentialRecordScanner(limits: CredentialLineLimits = {}) {
+  const map = createAuthMap(limits.composerAuthLines);
+  const key = createKeyTracker('evidence');
+  let previous: number | undefined;
+  const empty = () => ({
+    pending: undefined as typeof map.pending,
+    continuing: false,
+    prefixes: new Set<string>(),
+  });
+  let entry = empty();
+  let next = empty();
+
+  function scan(lines: string[], record: number) {
+    if (previous !== record) {
+      previous = record;
+      entry = next;
+      next = empty();
+    }
+
+    // Once a brace opens a map, read its contents in order. A brace
+    // can also follow an assignment in an earlier string of this record.
+    if (!map.open) {
+      map.pending = entry.pending;
+      if (!entry.pending && next.pending && AUTH_MAP_NEXT.test(lines[0] ?? '')) {
+        map.pending = next.pending;
+        next.pending = undefined;
+      }
+    }
+    // A block or command entirely inside one string can be masked there.
+    // An opening brace supplied for an earlier assignment crosses strings
+    // even if its matching brace is in the very same field.
+    const pending = !!map.pending;
+    let block = map.open || key.isOpen();
+    let composer = entry.continuing;
+    let active = entry.continuing;
+    let candidates = entry.prefixes;
+    for (const line of lines) {
+      const auth = map.scan(line, record);
+      key.scan(line);
+      if (pending && auth) block = true;
+      const more = continues(line);
+      const following = new Set<string>();
+      // Only fixed parser prefixes can survive a continuation, so the set
+      // is bounded independently of the number or length of fields.
+      for (const prefix of candidates.size ? candidates : ['']) {
+        const state = { prefix: '' };
+        if ((more || prefix) && hasComposerAuth(prefix + line, more ? state : undefined)) {
+          active = true;
+        }
+        if (state.prefix) following.add(state.prefix);
+      }
+      if (active && entry.prefixes.size) composer = true;
+      candidates = following;
+      active &&= more;
+    }
+    next.continuing ||= active;
+    for (const prefix of candidates) next.prefixes.add(prefix);
+    next.pending ??= map.pending;
+    return { block: block || map.open || key.isOpen(), composer: composer || active };
+  }
+
+  return { scan, hasPendingAssignment: () => !!next.pending };
 }
 
 /** Matches are line locations, so withhold each nominated line, preserving other
