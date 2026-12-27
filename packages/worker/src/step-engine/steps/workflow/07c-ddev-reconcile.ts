@@ -2,7 +2,6 @@ import { isRenameBackup } from '@haive/shared/database-restore';
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { safeErrorMessage } from '@haive/shared/logger';
-import { redactCredentialText } from '@haive/shared/credential-scan';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatNoFollow, readTextNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 import { owedDatabaseRestore, pendingDatabaseRestore } from '../../../repo/database-restore.js';
@@ -23,12 +22,13 @@ import {
   ddevCountTables,
   ddevSnapshot,
   ddevSnapshotWritten,
+  withDdevBackupOverride,
   ddevMigrateDatabase,
   ddevExec,
   describedProjectName,
   ddevRegisteredProjectName,
   ddevSafeRename,
-  DDEV_RENAME_OVERRIDES,
+  DDEV_TEMPORARY_OVERRIDES,
   explicitlyOmitsDatabase,
   ddevFailureMessage,
 } from '../../../sandbox/ddev-runner.js';
@@ -123,9 +123,9 @@ function ddevConfigRef(workspace: string): { anchor: string; rel: string } {
 
 // A worker can die before the runner removes its temporary override. Clear it
 // before hashing or parsing, including on Retry when detect may be cached.
-async function clearRenameOverride(workspace: string): Promise<void> {
+async function clearDdevOverrides(workspace: string): Promise<void> {
   const { anchor, prefix } = workspaceAnchor(workspace);
-  for (const file of DDEV_RENAME_OVERRIDES) await removeNoFollow(anchor, prefix + file);
+  for (const file of DDEV_TEMPORARY_OVERRIDES) await removeNoFollow(anchor, prefix + file);
 }
 
 /** A captured scalar as YAML reads it: one pair of quotes, or a trailing " # comment", removed. */
@@ -329,7 +329,7 @@ async function loadReconcileState(ctx: StepContext): Promise<{
   let targetHash: string | null = null;
   let unreadable: string | null = null;
   if (workspace) {
-    await clearRenameOverride(workspace);
+    await clearDdevOverrides(workspace);
     const cfg = ddevConfigRef(workspace);
     const text = await readTextNoFollow(cfg.anchor, cfg.rel);
     if (text !== null) {
@@ -419,7 +419,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // `pathExists` was `stat`-based: it followed a link and read a dangling one as absent. A linked
     // config now reads as ABSENT, so this step skips rather than reconciling against a file outside
     // the tree — the same verdict `01c-ddev-env` reaches for the same file.
-    await clearRenameOverride(ws.workspace);
+    await clearDdevOverrides(ws.workspace);
     const cfg = ddevConfigRef(ws.workspace);
     if ((await lstatNoFollow(cfg.anchor, cfg.rel))?.kind !== 'file')
       return refuseUnrestoredRename(ctx);
@@ -616,7 +616,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       const live = seen.exitCode === 0 ? liveDatabase(seen.output) : null;
       if (!live) {
         ctx.logger.warn(
-          { exitCode: seen.exitCode, output: redactCredentialText(seen.output).slice(-300) },
+          { taskId: ctx.taskId, exitCode: seen.exitCode },
           'Could not read the live DDEV database version',
         );
         throw migrationRefusal(
@@ -668,7 +668,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           (!snapshotName.startsWith(prefix) || !/^\d{13}$/.test(snapshotName.slice(prefix.length))))
       ) {
         ctx.logger.warn(
-          { exitCode: saved.exitCode, output: redactCredentialText(saved.output).slice(-300) },
+          { taskId: ctx.taskId, exitCode: saved.exitCode },
           'Could not read the DDEV backup marker',
         );
         throw migrationRefusal(
@@ -681,59 +681,61 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         ctx.throwIfCancelled();
         if (!snapshotName) {
           const name = `${prefix}${Date.now()}`;
-          const snap = await withDdevProgress(
-            ctx,
-            'Snapshotting the database before migration…',
-            (onLine) => ddevSnapshot(handle, name, { onLine }),
-          );
-          if (snap.exitCode !== 0) {
-            ctx.logger.warn(
-              { exitCode: snap.exitCode, output: redactCredentialText(snap.output).slice(-500) },
-              'DDEV snapshot failed before migration',
-            );
-            throw migrationRefusal(
-              `Could not back up the DDEV database (exit ${snap.exitCode}). Retry the step.`,
-            );
-          }
-          // A snapshot can exit 0 having written nothing: DDEV does when the config already
-          // names another database type (see ddevSnapshotWritten). No file, no migration.
-          const stored = await ddevSnapshotWritten(handle, name);
-          if (stored.written !== true) {
-            const checked = stored.written !== null;
-            ctx.logger.warn(
-              checked
-                ? { snapshotOutput: redactCredentialText(snap.output).slice(-500) }
-                : {
-                    checkExitCode: stored.exitCode,
-                    checkOutput: redactCredentialText(stored.output).slice(-300),
-                  },
-              'DDEV snapshot left no backup before migration',
-            );
-            throw migrationRefusal(
-              !checked
-                ? 'Could not check the DDEV database backup. Retry the step.'
-                : '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. Retry the step.',
-            );
-          }
-          // Publish a complete name without replacing a backup another attempt recorded first.
-          const written = await runnerExec(
+          const refusal = await withDdevBackupOverride(
             handle,
-            `tmp=$(mktemp ${backupMarker}.XXXXXX) && trap 'unlink "$tmp"' EXIT && ` +
-              `echo ${name} > "$tmp" && ln -T "$tmp" ${backupMarker}`,
-            { timeoutMs: 15_000 },
+            live,
+            name,
+            async () => {
+              ctx.throwIfCancelled();
+              const snap = await withDdevProgress(
+                ctx,
+                'Snapshotting the database before migration…',
+                (onLine) => ddevSnapshot(handle, name, { onLine }),
+              );
+              if (snap.exitCode !== 0) {
+                ctx.logger.warn(
+                  { taskId: ctx.taskId, exitCode: snap.exitCode },
+                  'DDEV snapshot failed before migration',
+                );
+                throw migrationRefusal(
+                  `Could not back up the DDEV database (exit ${snap.exitCode}). Retry the step.`,
+                );
+              }
+              // A snapshot can exit 0 having written nothing: DDEV does when the config already
+              // names another database type (see ddevSnapshotWritten). No file, no migration.
+              const stored = await ddevSnapshotWritten(handle, name);
+              if (stored.written !== true) {
+                const checked = stored.written !== null;
+                ctx.logger.warn(
+                  { taskId: ctx.taskId, checkExitCode: stored.exitCode },
+                  'DDEV snapshot left no backup before migration',
+                );
+                throw migrationRefusal(
+                  !checked
+                    ? 'Could not check the DDEV database backup. Retry the step.'
+                    : '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. Retry the step.',
+                );
+              }
+              // Publish a complete name without replacing a backup another attempt recorded first.
+              const written = await runnerExec(
+                handle,
+                `tmp=$(mktemp ${backupMarker}.XXXXXX) && trap 'unlink "$tmp"' EXIT && ` +
+                  `echo ${name} > "$tmp" && ln -T "$tmp" ${backupMarker}`,
+                { timeoutMs: 15_000 },
+              );
+              if (written.exitCode !== 0) {
+                ctx.logger.warn(
+                  { taskId: ctx.taskId, exitCode: written.exitCode },
+                  'Could not write the DDEV backup marker',
+                );
+                throw migrationRefusal(
+                  'Could not write the database backup marker in DDEV. Retry the step.',
+                );
+              }
+            },
+            ctx.signal,
           );
-          if (written.exitCode !== 0) {
-            ctx.logger.warn(
-              {
-                exitCode: written.exitCode,
-                output: redactCredentialText(written.output).slice(-300),
-              },
-              'Could not write the DDEV backup marker',
-            );
-            throw migrationRefusal(
-              'Could not write the database backup marker in DDEV. Retry the step.',
-            );
-          }
+          if (refusal) throw migrationRefusal(refusal);
           snapshotName = name;
         }
         ctx.throwIfCancelled();

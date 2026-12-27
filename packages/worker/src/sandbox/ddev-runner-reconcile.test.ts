@@ -168,6 +168,7 @@ import {
   ddevAccessUrls,
   ddevHoldsUnrestoredWork,
   ddevSafeRename,
+  withDdevBackupOverride,
   ensureDdevStarted,
   retireDdevRunner,
   restoreExistingDdevDatabase,
@@ -1229,6 +1230,105 @@ const runnerCommands = () =>
     .filter(([, args]) => args[0] === 'exec')
     .map(([, args]) => args.at(-1) as string);
 
+const backupOverride = '.ddev/config.zz-haive-backup.local.yaml';
+
+describe('pre-migration backup override', () => {
+  const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
+  const live = { type: 'mariadb', version: '10.11.18' };
+  const effective = { database_type: 'mariadb', database_version: '10.11' };
+  const secret = randomBytes(16).toString('hex');
+  function simulate(raw: object, failure?: string) {
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      const command = args.at(-1)!;
+      if (failure && command.includes(failure))
+        throw Object.assign(new Error('failed'), { code: 2, stderr: secret });
+      if (command.includes('ddev describe -j'))
+        return {
+          stdout:
+            'notice\n' +
+            JSON.stringify({
+              raw: {
+                status: 'running',
+                primary_url: 'https://fixture.ddev.site',
+                ...raw,
+                dbinfo: { password: secret },
+                services: 'x'.repeat(8100),
+              },
+            }),
+          stderr: '',
+        };
+      return docker(bin, args);
+    });
+  }
+
+  it.each([true, false])(
+    'pins the live series through the backup (snapshot succeeds %s)',
+    async (success) => {
+      simulate(success ? effective : { ...effective, primary_url: null });
+      const result = withDdevBackupOverride(handle, live, 'backup', async () => {
+        const commands = runnerCommands();
+        expect(commands[0]).toContain('set -C');
+        expect(commands[0]).toContain('database:\n  type: mariadb\n  version: "10.11"');
+        expect(commands[0]).toContain(backupOverride);
+        expect(commands[1]).toContain('ddev describe -j');
+        expect(commands).toHaveLength(2);
+        if (!success) throw new Error('snapshot failed');
+      });
+      if (success) await expect(result).resolves.toBeNull();
+      else await expect(result).rejects.toThrow('snapshot failed');
+      expect(runnerCommands().at(-1)).toContain('rm -f --');
+      expect(runnerCommands().at(-1)).toContain(backupOverride);
+    },
+  );
+
+  it.each([
+    {},
+    { ...effective, database_type: 'mysql' },
+    { ...effective, database_version: '11.4' },
+  ])(
+    'refuses a missing or mismatched effective database %j and removes the override',
+    async (raw) => {
+      simulate(raw);
+      const backup = vi.fn();
+      const refusal = await withDdevBackupOverride(handle, live, 'backup', backup);
+      expect(refusal).toMatch(/confirm.*live.*database/i);
+      expect(refusal).not.toContain(secret);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
+      expect(backup).not.toHaveBeenCalled();
+      expect(runnerCommands().at(-1)).toContain('rm -f --');
+    },
+  );
+
+  it('leaves an existing file alone when the override cannot be created', async () => {
+    simulate(effective, 'set -C');
+    const backup = vi.fn();
+    const refusal = await withDdevBackupOverride(handle, live, 'backup', backup);
+    expect(refusal).toMatch(/write.*override/i);
+    expect(backup).not.toHaveBeenCalled();
+    expect(runnerCommands()).toHaveLength(1);
+  });
+
+  it('names the retained backup when removal fails', async () => {
+    simulate(effective, 'rm -f --');
+    const backup = vi.fn();
+    const refusal = await withDdevBackupOverride(handle, live, 'saved-db', backup);
+    expect(backup).toHaveBeenCalledOnce();
+    expect(refusal).toMatch(/remove.*override.*saved-db.*kept/i);
+    expect(refusal).not.toContain(secret);
+  });
+
+  it.each([
+    { ...live, type: 'bad\nname: x' },
+    { ...live, version: '10.11.18; exit' },
+  ])('rejects invalid live values before writing %j', async (invalid) => {
+    await expect(withDdevBackupOverride(handle, invalid, 'backup', vi.fn())).rejects.toThrow(
+      /Invalid/,
+    );
+    expect(h.exec).not.toHaveBeenCalled();
+  });
+});
+
 it.each([0, 7])(
   'pins the old project through the rename snapshot and removes the override on exit %i',
   async (code) => {
@@ -1441,7 +1541,7 @@ it.each(['stopped', 'running'])(
 );
 
 it.each([true, false])(
-  'clears both leftover overrides before probing a surviving runner (hook %s)',
+  'clears leftover overrides before probing a surviving runner (hook %s)',
   async (hook) => {
     h.direct = false;
     h.project = 'stopped';
@@ -1451,6 +1551,7 @@ it.each([true, false])(
       args.at(-1)?.includes('ddev describe -j'),
     );
     expect(h.remove.mock.calls.map(([, file]) => file).sort()).toEqual([
+      backupOverride,
       override,
       '.ddev/config.zz-haive-rename.yaml',
     ]);
@@ -1462,11 +1563,11 @@ it.each([true, false])(
   },
 );
 
-it('clears both leftover overrides before the first cold start', async () => {
+it('clears leftover overrides before the first cold start', async () => {
   h.direct = false;
   h.presence = '';
   h.list.mockResolvedValue([]);
-  const leftovers = new Set([override, '.ddev/config.zz-haive-rename.yaml']);
+  const leftovers = new Set([backupOverride, override, '.ddev/config.zz-haive-rename.yaml']);
   h.remove.mockImplementation(async (_anchor, file) => leftovers.delete(file));
   const docker = h.exec.getMockImplementation()!;
   const atStart: string[][] = [];

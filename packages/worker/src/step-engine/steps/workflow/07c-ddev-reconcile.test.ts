@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   hashDdevInputs: vi.fn(),
   runnerExec: vi.fn(),
   count: vi.fn(),
+  withDdevBackupOverride: vi.fn(),
   ddevSnapshot: vi.fn(),
   ddevSnapshotWritten: vi.fn(),
   ddevMigrateDatabase: vi.fn(),
@@ -41,6 +42,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   explicitlyOmitsDatabase: m.explicitlyOmitsDatabase,
   runnerExec: m.runnerExec,
   ddevCountTables: m.count,
+  withDdevBackupOverride: m.withDdevBackupOverride,
   ddevSnapshot: m.ddevSnapshot,
   ddevSnapshotWritten: m.ddevSnapshotWritten,
   ddevMigrateDatabase: m.ddevMigrateDatabase,
@@ -778,6 +780,10 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
             : source
           : { exitCode: 0, output: '' },
       );
+    m.withDdevBackupOverride.mockReset().mockImplementation(async (_handle, _live, _name, run) => {
+      await run();
+      return null;
+    });
     m.ddevSnapshot.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevSnapshotWritten
       .mockReset()
@@ -1067,10 +1073,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never),
     ).rejects.toThrow(/live database.*unknown.*mariadb:10\.4.*mariadb:10\.11.*Retry/i);
     expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({
-        exitCode: probe.exitCode,
-        output: probe.exitCode === 125 ? 'content withheld by secret policy.' : probe.output,
-      }),
+      { taskId: 'task-1', exitCode: probe.exitCode },
       expect.any(String),
     );
     expect(m.runnerExec).toHaveBeenCalledOnce();
@@ -1083,6 +1086,46 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never);
   const backup = 'haive-pre-migrate-task-1-1798300560000';
   const absent = { exitCode: 0, output: '' };
+
+  it('backs up the probed live version even without a baseline version', async () => {
+    await writeConfig('11.4');
+    m.loadPreviousStepOutput.mockResolvedValue({
+      output: { baseline: baseline({ dbType: null, dbVersion: null }) },
+    });
+    m.runnerExec.mockImplementation(async (_handle, command: string) => {
+      if (!command.includes('SELECT VERSION()')) return absent;
+      const version = m.ddevMigrateDatabase.mock.calls.length ? '11.4.12' : '10.11.18';
+      return { exitCode: 0, output: version + '-MariaDB-ubu2204-log\tMariaDB Server' };
+    });
+    const removed = vi.fn();
+    m.withDdevBackupOverride.mockImplementationOnce(async (_handle, _live, _name, run) => {
+      await run();
+      removed();
+      return null;
+    });
+    await expect(migrate()).resolves.toMatchObject({ action: 'migrate' });
+    expect(m.ddevSnapshotWritten).toHaveBeenCalledBefore(removed);
+    expect(removed).toHaveBeenCalledBefore(m.ddevMigrateDatabase);
+    expect(m.withDdevBackupOverride.mock.calls[0]?.[1]).toEqual({
+      type: 'mariadb',
+      version: '10.11.18',
+    });
+    expect(m.withDdevBackupOverride).toHaveBeenCalledBefore(m.ddevSnapshot);
+  });
+
+  it('keeps the verified backup and marker but does not migrate if override removal fails', async () => {
+    await writeConfig('10.11');
+    m.withDdevBackupOverride.mockImplementationOnce(async (_handle, _live, name, run) => {
+      await run();
+      expect(m.ddevSnapshotWritten).toHaveBeenCalledWith(expect.anything(), name);
+      expect(m.runnerExec.mock.calls.at(-1)![1]).toContain(name);
+      return `Could not remove the DDEV backup override. Backup ${name} was kept.`;
+    });
+    await expect(migrate()).rejects.toThrow(/remove.*override.*haive-pre-migrate.*Skip/);
+    expect(record).not.toHaveBeenCalled();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
 
   it('refuses to read a live version during an earlier lifecycle operation', async () => {
     await writeConfig('10.11');
@@ -1201,6 +1244,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       .mockResolvedValueOnce({ exitCode: 0, output: name + '\n' });
     await expect(migrate()).resolves.toMatchObject({ snapshotName: name });
     expect(m.ddevSnapshot).toHaveBeenCalledOnce();
+    expect(m.withDdevBackupOverride).toHaveBeenCalledOnce();
     expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(2);
     expect(m.ddevRestart).toHaveBeenCalledOnce();
   });
@@ -1543,9 +1587,13 @@ describe('07c-ddev-reconcile: the baseline a reconcile last applied', () => {
 
   describe('shouldRun', () => {
     it.each(['shouldRun', 'detect', 'apply'])(
-      'removes a crashed rename override before %s hashes the inputs',
+      'removes crashed DDEV overrides before %s hashes the inputs',
       async (phase) => {
-        for (const file of ['config.zz-haive-rename.yaml', 'config.zz-haive-rename.local.yaml'])
+        for (const file of [
+          'config.zz-haive-rename.yaml',
+          'config.zz-haive-rename.local.yaml',
+          'config.zz-haive-backup.local.yaml',
+        ])
           await writeFile(path.join(workspace, '.ddev', file), 'name: before\n');
         let files: string[] | undefined;
         m.hashDdevInputs.mockImplementationOnce(async () => {

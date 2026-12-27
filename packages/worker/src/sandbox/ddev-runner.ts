@@ -1426,19 +1426,21 @@ export function createDdevStreamReader(onLine?: DdevLineSink, limit = DDEV_STREA
 }
 
 // A password in dbinfo can cause redaction to withhold the entire JSON
-// line. Preserve the fields the status, rename and URL probes read in that case.
+// line. Preserve the fields the status, rename, backup and URL probes read in that case.
 function describeTail(stdout: string, stderr: string): string {
   const clean = ddevOutputTail(stdout, stderr);
   if (parseDdevProjectStatus(clean)) return clean;
   const output = stdout + stderr;
   const status = parseDdevProjectStatus(output);
-  if (!status) return clean;
+  const database = describedDatabase(output);
+  if (!status && !database) return clean;
   const mailpit = parseDdevMailpitUrls(output);
   return ddevOutputTail(
     JSON.stringify({
       raw: {
         status,
         name: describedProjectName(output),
+        ...database,
         primary_url: parseDdevPrimaryUrl(output),
         mailpit_url: mailpit?.http,
         mailpit_https_url: mailpit?.https,
@@ -2458,12 +2460,99 @@ export async function ddevSnapshotRestore(
 }
 
 const DDEV_RENAME_OVERRIDE = '.ddev/config.zz-haive-rename.local.yaml';
+const DDEV_BACKUP_OVERRIDE = '.ddev/config.zz-haive-backup.local.yaml';
 // An earlier worker may have left the original, non-ignored filename behind.
-export const DDEV_RENAME_OVERRIDES = [
+export const DDEV_TEMPORARY_OVERRIDES = [
   DDEV_RENAME_OVERRIDE,
+  DDEV_BACKUP_OVERRIDE,
   '.ddev/config.zz-haive-rename.yaml',
 ] as const;
 const DDEV_PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function ddevOverride(
+  handle: DdevRunnerHandle,
+  path: typeof DDEV_RENAME_OVERRIDE | typeof DDEV_BACKUP_OVERRIDE,
+) {
+  const file = `${shellQuote(handle.projectDir)}/${path}`;
+  const run = (command: string) => runnerExec(handle, command, { timeoutMs: 15_000 });
+  return {
+    write: (yaml: string) => run(`set -C; printf '%s\\n' ${shellQuote(yaml)} > ${file}`),
+    remove: () => run(`rm -f -- ${file}`),
+  };
+}
+
+// A second, conflicting describe record cannot authorize a backup. Only carry
+// the two validated scalars across redaction since dbinfo contains a password.
+function describedDatabase(output: string) {
+  let found: { database_type: string; database_version: string } | undefined;
+  for (const line of output.split('\n')) {
+    if (!line.trimStart().startsWith('{')) continue;
+    try {
+      const { raw } = JSON.parse(line) as {
+        raw?: { database_type?: unknown; database_version?: unknown };
+      };
+      if (raw?.database_type === undefined && raw?.database_version === undefined) continue;
+      const { database_type, database_version } = raw;
+      if (
+        (database_type !== 'mysql' && database_type !== 'mariadb') ||
+        typeof database_version !== 'string' ||
+        !/^\d+\.\d+$/.test(database_version) ||
+        (found &&
+          (found.database_type !== database_type || found.database_version !== database_version))
+      )
+        return undefined;
+      found = { database_type, database_version };
+    } catch {
+      // DDEV can print non-JSON diagnostics beside the project record.
+    }
+  }
+  return found;
+}
+
+/** DDEV labels the snapshot with the merged configuration, even when the server
+ * still runs the old version. Hold the boot turn so ensure cannot clear the
+ * override as a leftover between describe and the snapshot. */
+export async function withDdevBackupOverride(
+  handle: DdevRunnerHandle,
+  live: { type: string; version: string },
+  name: string,
+  backup: () => Promise<void>,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  // DDEV names the major.minor series. SELECT VERSION() includes the patch level.
+  const series = /^(\d+\.\d+)\.\d+$/.exec(live.version)?.[1];
+  if (!series || (live.type !== 'mysql' && live.type !== 'mariadb'))
+    throw new Error('Invalid live DDEV database type or version');
+  return ddevBoots.exclusive(
+    handle.taskId,
+    async () => {
+      const override = ddevOverride(handle, DDEV_BACKUP_OVERRIDE);
+      const write = await override.write(`database:\n  type: ${live.type}\n  version: "${series}"`);
+      if (write.exitCode !== 0)
+        return 'Could not write the DDEV backup override. Nothing was migrated. Retry the step.';
+      let removalCode: number;
+      try {
+        const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
+        const effective =
+          described.exitCode === 0 ? describedDatabase(described.output) : undefined;
+        if (effective?.database_type !== live.type || effective.database_version !== series)
+          return 'Could not confirm the live database type and version in DDEV. Check the configuration overrides and retry.';
+        await backup();
+      } finally {
+        removalCode = (await override.remove()).exitCode;
+        if (removalCode !== 0)
+          log.warn(
+            { taskId: handle.taskId, exitCode: removalCode },
+            'Could not remove the DDEV backup override',
+          );
+      }
+      return removalCode === 0
+        ? null
+        : `Could not remove the DDEV backup override. Backup ${name} was kept. Nothing was migrated. Retry the step.`;
+    },
+    signal,
+  );
+}
 
 // Like the URL probe, tolerate log lines around the describe record. A conflicting
 // answer cannot authorize a snapshot of the database we are about to unregister.
@@ -2504,7 +2593,7 @@ export async function ddevSafeRename(
   if (!DDEV_PROJECT_NAME.test(oldName)) throw new Error('Invalid DDEV project name');
   // DDEV resolves even an explicitly named snapshot through the edited config.
   // Keep the old name in effect through the table count as well as the backup.
-  const file = `${shellQuote(handle.projectDir)}/${DDEV_RENAME_OVERRIDE}`;
+  const override = ddevOverride(handle, DDEV_RENAME_OVERRIDE);
   const refuse = (
     message: string,
     { exitCode, output }: { exitCode: number; output: string },
@@ -2520,9 +2609,7 @@ export async function ddevSafeRename(
   let hadSnapshot: boolean;
   let renameTables: number | null;
   try {
-    const write = await runnerExec(handle, `set -C; printf '%s\\n' 'name: ${oldName}' > ${file}`, {
-      timeoutMs: 15_000,
-    });
+    const write = await override.write(`name: ${oldName}`);
     if (write.exitCode !== 0)
       return refuse(
         'Could not write the DDEV rename override. The old project was kept. Retry the step.',
@@ -2580,7 +2667,7 @@ export async function ddevSafeRename(
       };
     }
   } finally {
-    removalCode = (await runnerExec(handle, `rm -f -- ${file}`, { timeoutMs: 15_000 })).exitCode;
+    removalCode = (await override.remove()).exitCode;
     if (removalCode !== 0)
       log.warn(
         { taskId: opts.taskId, oldName, exitCode: removalCode },
@@ -3358,9 +3445,9 @@ async function ensureDdevStartedInner(
     if (await findTaskRunner(existing.container, taskId))
       throw new RunnerProbeError(existing.container, new Error('Old DDEV runner remains'));
   }
-  // The boot turn excludes a concurrent rename. Clear its leftovers before
-  // describe can report the old project's status or a cold start can register its name.
-  for (const file of DDEV_RENAME_OVERRIDES) await removeNoFollow(anchor, joinRel(rel, file));
+  // The boot turn excludes a concurrent rename or backup. Clear leftovers before
+  // describe or a cold start can use the old project name or database version.
+  for (const file of DDEV_TEMPORARY_OVERRIDES) await removeNoFollow(anchor, joinRel(rel, file));
   const recovery = await probeDdevRecovery(existing, repoSubpath);
   if (resume && recovery === 'cold-boot')
     throw resumeFailure(
