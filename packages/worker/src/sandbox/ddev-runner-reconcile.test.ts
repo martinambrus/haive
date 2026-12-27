@@ -903,6 +903,36 @@ it.each([
 );
 
 it.each([
+  [75, 'busy'],
+  [1, 'probe-unknown'],
+] as const)(
+  'refuses reuse after losing the restore client (probe exit %i)',
+  async (code, reason) => {
+    h.direct = false;
+    h.owed = 'saved';
+    counting('0');
+    const onReady = vi.fn();
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('ddev snapshot restore saved'))
+        throw Object.assign(new Error('client lost'), { code: 1 });
+      if (args.includes('flock') && ran('ddev snapshot restore saved'))
+        throw Object.assign(new Error('lock probe'), { code });
+      return docker(bin, args);
+    });
+
+    await expect(ensureDdevStarted(task, subpath, { onReady })).rejects.toMatchObject({
+      reason,
+      retryable: true,
+    });
+    expect(ran('ddev snapshot restore saved')).toBe(true);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(h.owed).toBe('saved');
+    expect(h.settle).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
   ['restores', '0', true],
   ['leaves', '12', false],
 ])('%s a serving database still owed a restore with %s tables', async (_what, tables, restores) => {
