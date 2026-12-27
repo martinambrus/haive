@@ -86,8 +86,12 @@ export function agentReserveDecision(input: AgentReserveInput): 'allow' | 'defer
   // Explicit intent over inferred intent. Strictly greater: a tie is not a statement.
   if (input.voteScore > input.maxHolderVoteScore) return 'allow';
   if (input.waitingHolderJobs === 0) return 'allow';
-  if (input.maxHoldMs > 0 && input.heldForMs >= input.maxHoldMs) return 'allow';
+  if (holdExpired(input.heldForMs, input.maxHoldMs)) return 'allow';
   return 'defer';
+}
+
+function holdExpired(heldForMs: number, maxHoldMs: number): boolean {
+  return maxHoldMs > 0 && heldForMs >= maxHoldMs;
 }
 
 /** How long a yielded job waits before BullMQ redelivers it. Longer than the per-task cap's 4s:
@@ -313,6 +317,8 @@ export async function reserveAllowsAnyOf(
 
 /** The gate. Resolves to nothing when the job may run; throws DelayedError when it yielded.
  *
+ *  An uninitialised config does not hold the job. A defer the store keeps refusing past
+ *  `deferJob`'s window lets the job run, whether waiting for config, Docker or a holder.
  *  A failed holder listing or unavailable config store defers the job. The `!token`
  *  skip has to stay: moveToDelayed cannot be called without a worker token, so there is no way
  *  to hold the job at all. */
@@ -373,12 +379,23 @@ export async function enforceRuntimeHolderReserve(
     heldForMs = await readHoldAgeMs(payload.invocationId, now);
   } catch (err) {
     if (err instanceof RuntimeListingError) {
-      log.warn(
-        { err, taskId: payload.taskId },
-        'agent reserve: holder listing failed, deferring invocation',
-      );
-      await deferJob(job, DEFER_MS, token);
-      throw new DelayedError();
+      log.warn({ err, taskId: payload.taskId }, 'agent reserve: holder listing failed');
+      if (maxHoldMs > 0) {
+        try {
+          heldForMs = await readHoldAgeMs(payload.invocationId, Date.now());
+        } catch (readErr) {
+          log.warn(
+            { err: readErr, taskId: payload.taskId },
+            'agent reserve check failed; allowing job',
+          );
+          return;
+        }
+        if (holdExpired(heldForMs, maxHoldMs)) {
+          void clearHold(payload.invocationId);
+          return;
+        }
+      }
+      return deferForReserve(db, payload, job, token, 'docker');
     }
     log.warn({ err, taskId: payload.taskId }, 'agent reserve check failed; allowing job');
     return;
@@ -416,6 +433,16 @@ export async function enforceRuntimeHolderReserve(
     return;
   }
 
+  return deferForReserve(db, payload, job, token, { holders: holders.size, waitingHolderJobs });
+}
+
+async function deferForReserve(
+  db: Database,
+  payload: CliExecJobPayload,
+  job: Job<CliExecQueuePayload>,
+  token: string,
+  reason: 'docker' | { holders: number; waitingHolderJobs: number },
+): Promise<void> {
   // The hold marker only dates the escape hatch, so a refused SET must not decide the defer: the
   // store that refuses it (OOM, LOADING) refuses the defer too, and deferJob waits that out. A
   // marker not written here is tried again on the next slice, so the hold clock starts late.
@@ -427,25 +454,25 @@ export async function enforceRuntimeHolderReserve(
   }
   try {
     if (first) {
-      const count = holders.size;
-      await markWaiting(
-        db,
-        payload.invocationId,
-        `Waiting — ${count} task${count === 1 ? '' : 's'} with a live environment ` +
-          `${count === 1 ? 'has' : 'have'} priority for the CLI slots. ` +
-          `Your run starts automatically.`,
-      ).catch((err: unknown) => {
+      const count = reason === 'docker' ? undefined : reason.holders;
+      const message =
+        count === undefined
+          ? 'Waiting — Docker could not list running environments. Your run retries automatically.'
+          : `Waiting — ${count} task${count === 1 ? '' : 's'} with a live environment ` +
+            `${count === 1 ? 'has' : 'have'} priority for the CLI slots. ` +
+            `Your run starts automatically.`;
+      await markWaiting(db, payload.invocationId, message).catch((err: unknown) => {
         log.warn({ err, invocationId: payload.invocationId }, 'agent reserve status mark failed');
       });
-      log.info(
-        {
-          taskId: payload.taskId,
-          invocationId: payload.invocationId,
-          holders: holders.size,
-          waitingHolderJobs,
-        },
-        'agent reserve: yielding slot to a task holding a runtime runner',
-      );
+      if (reason !== 'docker')
+        log.info(
+          {
+            taskId: payload.taskId,
+            invocationId: payload.invocationId,
+            ...reason,
+          },
+          'agent reserve: yielding slot to a task holding a runtime runner',
+        );
     }
     await deferJob(job, DEFER_MS, token);
   } catch (err) {
