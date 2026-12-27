@@ -9,6 +9,14 @@ import { isCommitAncestor, openMerge, revParse, type MergeOpen } from './git-mer
 export const UNVERIFIED_MERGE =
   'Cannot verify the earlier merge. The recorded state was kept. Check the feature and base branches and Retry.';
 
+// Step 12 can merge a local feature named origin/main, so the name alone is insufficient.
+function remoteIncoming(state: MergeResolveState, stepKey?: string): boolean {
+  return (
+    (stepKey === '00a-sync-base' || stepKey === '13-onboarding-push') &&
+    state.featureBranch === `origin/${state.baseBranch}`
+  );
+}
+
 /** The merge section saves clean landings and live conflicts under the same phase.
  * A stop before that save can even leave the pre-merge tip as the only evidence. */
 export async function featureLanded(
@@ -32,23 +40,15 @@ export async function featureLanded(
     if (!head) return null;
     if (head === before) return false;
     // A commit by someone else can advance the base while this step is stopped.
-    // A fetch can move origin after the conflict opened. Step 12 can have a
-    // local feature with the same name, so the name alone cannot identify a remote.
-    const remote =
-      (stepKey === '00a-sync-base' || stepKey === '13-onboarding-push') &&
-      state.featureBranch === `origin/${state.baseBranch}`;
-    const pinned =
-      remote && state.fixBaseline && 'mergeHead' in state.fixBaseline
-        ? state.fixBaseline.mergeHead
-        : null;
-    const tip =
-      state.squashCommitSha ??
-      state.squashMergeSha ??
-      pinned ??
-      (await revParse(
-        repo,
-        `refs/${remote ? 'remotes' : 'heads'}/${state.featureBranch}^{commit}`,
-      ));
+    // A fetch can move origin after the merge opened. Older rows may only have a fixer pin.
+    const tip = remoteIncoming(state, stepKey)
+      ? (state.incomingSha ??
+        (state.fixBaseline && 'mergeHead' in state.fixBaseline
+          ? state.fixBaseline.mergeHead
+          : null))
+      : (state.squashCommitSha ??
+        state.squashMergeSha ??
+        (await revParse(repo, `refs/heads/${state.featureBranch}^{commit}`)));
     return tip ? await isCommitAncestor(repo, tip, head) : null;
   } catch {
     return null;
@@ -84,13 +84,23 @@ export async function featureCoverage(
   }
 }
 
+export type ResolverMergeOpen = MergeOpen & { incomingSha?: string };
+
 /** Restore the squash's missing parent edge for this Git command alone. Git still
  * records the real base and feature tips, including in a conflict's MERGE_HEAD. */
 export async function openResolverMerge(
   state: MergeResolveState,
   env: Record<string, string>,
-): Promise<MergeOpen> {
+  stepKey: string,
+): Promise<ResolverMergeOpen> {
   const { mergeDir: dir, featureBranch: ref, priorSquash } = state;
+  if (remoteIncoming(state, stepKey)) {
+    // Merge by object id so a concurrent fetch cannot change the commit we record.
+    const incomingSha = await revParse(dir, `refs/remotes/${ref}^{commit}`);
+    if (!incomingSha) return { kind: 'refused', detail: `Cannot resolve refs/remotes/${ref}` };
+    const opened = await openMerge(dir, incomingSha, ['-m', `Merge ${ref}`], env);
+    return { ...opened, incomingSha };
+  }
   const open = (mergeEnv = env) => openMerge(dir, ref, ['-m', `Merge ${ref}`], mergeEnv);
   if (!priorSquash || state.mergeStage === 'base-sync') return open();
   const { commit, merge } = priorSquash;

@@ -4,6 +4,7 @@ import {
   featureCoverage,
   featureLanded,
   openResolverMerge,
+  type ResolverMergeOpen,
   UNVERIFIED_MERGE,
 } from './merge-landing.js';
 import { recordLandedMerge } from './landed-merge.js';
@@ -1868,10 +1869,11 @@ async function resolveMergePhaseInMove(
       // Under the projection locks, so no sweep rewrites a file between this check and the merge.
       const again = await beforeOpen(tx, repositoryId, armed.mergeDir);
       if (again) return { kind: 'aside' as const, again, armed, staleOpen, adopted };
-      const opened =
+      const opened: ResolverMergeOpen =
         armed.mode === 'integration'
           ? await openClaimSync(armed.mergeDir, armed.featureBranch, commitEnv)
-          : await openResolverMerge(armed, commitEnv);
+          : await openResolverMerge(armed, commitEnv, stepDef.metadata.id);
+      if (opened.incomingSha) armed = { ...armed, incomingSha: opened.incomingSha };
       const settled =
         opened.kind === 'conflict'
           ? await settleOwnFiles(armed.mergeDir, armed.featureBranch, commitEnv)
@@ -2229,7 +2231,7 @@ async function resolveMergePhaseInMove(
         return haltFailed(db, current, params, state, asideHalt(stopped), 'haive files changed');
       }
     }
-    const reopeningState = state;
+    let reopeningState = state;
     const reopen = async (tx: Tx) => {
       if (repositoryId) await lockRepositoryTasksKey(tx, repositoryId);
       // The pinned continuation cannot adopt or abort another owner's merge.
@@ -2278,7 +2280,15 @@ async function resolveMergePhaseInMove(
       if (!(await mergeOpenFor(dir, feature))) {
         const again = await beforeOpen(tx, repositoryId, dir);
         if (again) return { kind: 'aside' as const, again, staleOpen, adopted };
-        const opened = await openResolverMerge(reopeningState, commitEnv);
+        const opened = await openResolverMerge(reopeningState, commitEnv, stepDef.metadata.id);
+        if (opened.kind !== 'refused' && opened.incomingSha) {
+          reopeningState = {
+            ...adoptKept(reopeningState, adopted),
+            incomingSha: opened.incomingSha,
+          };
+          // A stop before dispatch must leave the new conflict's commit on the row.
+          if (opened.kind === 'conflict') await saveMergeState(tx, current.id, reopeningState);
+        }
         if (opened.kind === 'merged') {
           await saveLandedState(tx, current, ctx, params, reopeningState);
           return { kind: 'merged' as const, staleOpen, warnings: [], adopted };
@@ -2301,7 +2311,7 @@ async function resolveMergePhaseInMove(
       };
     };
     let reopened = await mergeSection(repositoryId, dir, reopen);
-    state = adoptKept(state, reopened.adopted);
+    state = adoptKept(reopeningState, reopened.adopted);
     for (
       let round = 1;
       repositoryId &&
@@ -2319,8 +2329,9 @@ async function resolveMergePhaseInMove(
         await settleGivenUp(db, current, params, state);
         return haltFailed(db, current, params, state, asideHalt(stopped), 'haive files changed');
       }
+      reopeningState = state;
       reopened = await mergeSection(repositoryId, dir, reopen);
-      state = adoptKept(state, reopened.adopted);
+      state = adoptKept(reopeningState, reopened.adopted);
     }
     if (reopened.kind === 'unaborted') {
       await putBack(repositoryId, dir);

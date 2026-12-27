@@ -22,12 +22,29 @@ const state = {
 } as MergeResolveState;
 
 describe('featureLanded after the base moved', () => {
-  it.each(['00a-sync-base', '13-onboarding-push'])(
-    '%s checks the tracking ref even when a local branch has the same name',
-    async (step) => {
-      expect(await featureLanded('repo', state, step)).toBe(true);
-    },
-  );
+  describe.each(['00a-sync-base', '13-onboarding-push'])('%s', (step) => {
+    const fixBaseline = {
+      tree: 'tree',
+      index: 'index',
+      ignored: 'ignored',
+      resolving: [],
+      head: 'before',
+      mergeHead: 'older',
+    };
+
+    it('prefers the recorded incoming commit over the fixer baseline', async () => {
+      const saved = { ...state, incomingSha: 'incoming', fixBaseline };
+      expect(await featureLanded('repo', saved, step)).toBe(true);
+    });
+
+    it('checks a legacy fixer pin even when the tracking ref has landed', async () => {
+      expect(await featureLanded('repo', { ...state, fixBaseline }, step)).toBe(false);
+    });
+
+    it('cannot verify a legacy merge from the current tracking ref alone', async () => {
+      expect(await featureLanded('repo', state, step)).toBeNull();
+    });
+  });
 
   it('keeps a local feature named origin/main local in step 12', async () => {
     expect(await featureLanded('repo', state, '12-worktree-cleanup')).toBe(false);
