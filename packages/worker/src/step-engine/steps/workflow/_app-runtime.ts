@@ -456,10 +456,21 @@ export async function withDdevProgress<T>(
  *  ~2-minute cold boot never looks frozen. Shared by 01c-ddev-env, 07c-ddev-
  *  reconcile, and ensureAppServing. Throws whatever ensureDdevStarted throws, except that a Stop
  *  leaves as a TaskCancelledError, whether it lands during the runtime slot wait or the boot. */
+/** How many times a step retries an unreadable DDEV lifecycle lock before failing closed. */
+export const DDEV_LOCK_PROBE_RETRIES = 3;
+/** The pause between a step's retries of a busy or unreadable DDEV lifecycle lock. */
+export const DDEV_LOCK_RETRY_DELAY_MS = 5000;
+
 export async function ensureDdevWithProgress(
   ctx: Pick<AppRuntimeCtx, 'taskId' | 'emitProgress' | 'db' | 'signal' | 'throwIfCancelled'>,
   repoSubpath: string,
-  opts: { removalGuard?: RemovalGuard } = {},
+  opts: {
+    removalGuard?: RemovalGuard;
+    /** Overrides for tests; production uses the named constants. */
+    fenceWaitMs?: number;
+    probeRetries?: number;
+    retryDelayMs?: number;
+  } = {},
 ): Promise<DdevRunnerHandle> {
   // Pre-flight, and FIRST of them: the files DDEV parses at start have to be YAML at all.
   // A syntax error there fails `ddev start` before a container exists, and every check
@@ -523,8 +534,8 @@ export async function ensureDdevWithProgress(
         });
       // Queue callers have their own retry paths. A step waits outside the boot
       // turn so each retry probes afresh and Stop can interrupt the wait.
-      const deadline = Date.now() + RUNNER_FENCE_WAIT_MS;
-      let probeRetriesLeft = 3;
+      const deadline = Date.now() + (opts.fenceWaitMs ?? RUNNER_FENCE_WAIT_MS);
+      let probeRetriesLeft = opts.probeRetries ?? DDEV_LOCK_PROBE_RETRIES;
       for (;;) {
         try {
           return await ensure();
@@ -539,7 +550,9 @@ export async function ensureDdevWithProgress(
           } else {
             throw error;
           }
-          await delay(5000, undefined, { signal: ctx.signal }).catch(() => {
+          await delay(opts.retryDelayMs ?? DDEV_LOCK_RETRY_DELAY_MS, undefined, {
+            signal: ctx.signal,
+          }).catch(() => {
             throw new TaskCancelledError();
           });
           ctx.throwIfCancelled?.();

@@ -60,7 +60,13 @@ import { checkDdevBuildInputs } from '../../../sandbox/ddev-build-guard.js';
 import { checkDdevNginxIncludes } from '../../../sandbox/ddev-nginx-include-guard.js';
 import { checkDdevWebEntrypoints } from '../../../sandbox/ddev-entrypoint-guard.js';
 import { AdvisedStepError, TaskCancelledError } from '../../step-definition.js';
-import { ensureAppServing, ensureDdevWithProgress, withDdevProgress } from './_app-runtime.js';
+import {
+  DDEV_LOCK_PROBE_RETRIES,
+  DDEV_LOCK_RETRY_DELAY_MS,
+  ensureAppServing,
+  ensureDdevWithProgress,
+  withDdevProgress,
+} from './_app-runtime.js';
 
 const SUBPATH = 'haive-test-user/haive-test-repo';
 const HANDLE = { container: 'haive-ddev-ensured', projectDir: `/repos/${SUBPATH}` };
@@ -171,6 +177,39 @@ describe('ensureDdevWithProgress', () => {
       }
     },
   );
+
+  it('takes small retry limits, and pins the production ones', async () => {
+    vi.useFakeTimers();
+    try {
+      const run = async (refusal: DdevRestoreRefused, opts: Record<string, number>) => {
+        ensureDdevStarted.mockReset();
+        const attempted = Promise.withResolvers<void>();
+        ensureDdevStarted.mockImplementation(async () => {
+          attempted.resolve();
+          throw refusal;
+        });
+        const result = ensureDdevWithProgress(
+          { taskId: 'task-1', db: {} as Database, signal: new AbortController().signal },
+          SUBPATH,
+          opts,
+        ).catch((error: unknown) => error);
+        await attempted.promise;
+        for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(10);
+        expect(await result).toBe(refusal);
+        return ensureDdevStarted.mock.calls.length;
+      };
+      const unknown = new DdevRestoreRefused('probe-unknown', 'Cannot verify lock');
+      expect(await run(unknown, { probeRetries: 1, retryDelayMs: 10 })).toBe(2);
+      const busy = new DdevRestoreRefused('busy', 'Restore running');
+      const calls = await run(busy, { fenceWaitMs: 25, retryDelayMs: 10 });
+      expect(calls).toBeGreaterThan(1);
+      expect(calls).toBeLessThan(6);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(DDEV_LOCK_PROBE_RETRIES).toBe(3);
+    expect(DDEV_LOCK_RETRY_DELAY_MS).toBe(5000);
+  });
 
   it('does not retry an unknown lock probe without a step signal', async () => {
     const refusal = new DdevRestoreRefused('probe-unknown', 'Cannot verify lock');
