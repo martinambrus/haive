@@ -92,7 +92,7 @@ import {
 } from '@haive/shared/fs-safe';
 import { splitRepoSubpath, splitUploadPath } from '../repo/worktree-paths.js';
 import { and, eq, inArray } from 'drizzle-orm';
-import { schema, type Database } from '@haive/database';
+import { schema } from '@haive/database';
 import { getDb } from '../db.js';
 import {
   type RestoreCursor,
@@ -3534,7 +3534,7 @@ async function reconcileDdevAccess(
       return handle;
     }
     scope.throwIfAborted();
-    // The guard can settle an interrupted restore. Save that live database before replacing it.
+    // Re-read after the guard before deciding whether to save the live database.
     owed = await owedDatabaseRestore(getDb(), taskId);
     scope.throwIfAborted();
   }
@@ -4084,16 +4084,8 @@ export async function ddevHoldsUnrestoredWork(
   // Counts describe the new project only. The old project's volume still
   // lives inside the same runner, even when the new database has no tables.
   if (rename && !pending.detachedVolume) return true;
-  if (!rename && pending.started) {
-    // A teardown by ID may be looking at a different checkout. Only a
-    // recovery check in the task's workspace may infer completion.
-    const tables = await countAfterRestore(handle);
-    if (tables !== null && tables > 0 && typeof runner !== 'string') {
-      await settleInterruptedRestore(taskId, pending.snapshot, tables, db, pending.eventId);
-      return false;
-    }
-    return tables !== 0;
-  }
+  // A free lock proves the command ended. Partial tables can survive a failure.
+  if (!rename && pending.started) return (await countAfterRestore(handle)) !== 0;
   // The runner can hold the lock before the started receipt is written.
   // An unreadable lock must also block the omitted-database exception.
   const lockFree = async () => {
@@ -4196,7 +4188,7 @@ async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal)
 
 // A worker can die after dispatch while the runner finishes under flock.
 // Check before counting (a partial database can look populated or empty)
-// and again before acting on the result. Plain obligations never infer success.
+// and again before acting on the result. No count proves completion.
 async function countAfterRestore(
   handle: DdevRunnerHandle,
   signal?: AbortSignal,
@@ -4262,38 +4254,17 @@ async function settleRestoredSnapshot(
   return true;
 }
 
-async function settleInterruptedRestore(
-  taskId: string,
-  snapshot: string | null,
-  tables: number,
-  db: Database,
-  eventId: string,
-) {
-  // A post-start hook alone may explain the tables. Never delete the dump on inference.
-  await settleDatabaseRestore(db, taskId, { eventId });
-  log.info(
-    { taskId, snapshot, tables },
-    'settled a DDEV snapshot restore that outlived its worker',
-  );
-}
-
 async function recoveryTableCount(handle: DdevRunnerHandle, taskId: string, signal?: AbortSignal) {
-  const db = getDb();
-  const pending = await pendingDatabaseRestore(db, taskId);
-  const owed = pending?.probeOnly ? null : pending?.snapshot;
-  if (!pending?.started)
-    return {
-      tables: await countDdevTablesUnknownEngine(handle, signal),
-      owed,
-      eventId: pending?.eventId ?? null,
-    };
-  const tables = await countAfterRestore(handle, signal);
-  // A rename restore is dispatched over the tables a post-start hook created, so
-  // a positive count says nothing about it: it stays owed (Rebuild restores it).
-  const rename = pending.snapshot !== null && isRenameBackup(taskId, pending.snapshot);
-  if (tables !== null && tables > 0 && !rename)
-    await settleInterruptedRestore(taskId, pending.snapshot, tables, db, pending.eventId);
-  return { tables, owed, eventId: pending.eventId };
+  const pending = await pendingDatabaseRestore(getDb(), taskId);
+  // A lost result stays owed. Only zero tables permit a fresh, witnessed restore.
+  const tables = pending?.started
+    ? await countAfterRestore(handle, signal)
+    : await countDdevTablesUnknownEngine(handle, signal);
+  return {
+    tables,
+    owed: pending?.probeOnly ? null : pending?.snapshot,
+    eventId: pending?.eventId ?? null,
+  };
 }
 
 /** Only an empty database can be restored over. A plain obligation with tables

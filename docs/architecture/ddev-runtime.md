@@ -621,23 +621,19 @@ The existing `ddev.database.restore` task event names the snapshot and records
 that flag. A known command failure, including a lock timeout, leaves the snapshot owed
 without the flag. A failed first-boot probe of a speculative name creates no obligation.
 Stop can prevent dispatch. Once the command runs, its result answers the matching
-event even if Stop or Retry superseded the pass while Docker ran. An omitted database,
-an absent snapshot or an inferred success after interruption still requires a live pass.
+event even if Stop or Retry superseded the pass while Docker ran. Clearing an obligation for
+an omitted database or absent snapshot still requires a live pass.
 
 CLI pickup, warm start, reuse and the access check probe the runner's lifecycle lock with
 `flock -n` before counting tables and again before acting on a readable count. Only the
 configured conflict exit (75) reports a busy lock. A stopped or missing runner, a Docker
 error or a failed fence makes the count unknown and protects the database. A busy lock
 or unknown count leaves the attempt pending. With the lock free, zero
-tables allow another restore. A rename stays owed even with a positive count because startup
-hooks can create tables. For an ordinary restore, a positive count after a recorded start
-is assumed to mean the command finished after the worker died. Haive logs and settles it without replay.
-The count cannot distinguish that success from partial data or application writes after
-a failure whose result was lost. This assumption applies only to a recorded attempt
-in a surviving runner. Before resuming an exited runner with `docker start`, Haive
+tables allow another restore. A positive count cannot distinguish a completed restore
+from partial data, startup hooks or later writes. Without a recorded result, ordinary
+and rename restores stay owed. The access check protects the runner and backup.
+Before resuming an exited runner with `docker start`, Haive
 records the restore as owed without `started`, dropping a speculative name. Zero tables
 allow a replay. Any tables keep the restore owed because the runner may have stopped
 mid-restore.
-An access check that settles a restore allows replacement on the same pass. Reconciliation
-reads the obligation after the check so it saves the live database before replacement.
 Automatic removal by ID alone never infers success.

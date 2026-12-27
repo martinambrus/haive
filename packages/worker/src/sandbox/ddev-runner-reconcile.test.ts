@@ -1388,7 +1388,7 @@ it('restores and verifies an empty database after repairing a warm version const
 });
 
 it.each(['CLI', 'serving', 'warm'])(
-  'settles an interrupted restore at %s pickup without replaying it',
+  'keeps an interrupted restore with tables owed at %s pickup',
   async (mode) => {
     h.direct = false;
     h.project = mode === 'warm' ? 'stopped' : 'running';
@@ -1398,11 +1398,8 @@ it.each(['CLI', 'serving', 'warm'])(
     if (mode === 'CLI')
       await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
     else await ensureDdevStarted(task, subpath);
-    expect(h.settle).toHaveBeenCalledExactlyOnceWith(
-      expect.anything(),
-      task,
-      expect.objectContaining({ eventId: 'receipt' }),
-    );
+    expect(h.settle).not.toHaveBeenCalled();
+    expect(h.owed).toBe('saved');
     expect(ran('ddev snapshot restore')).toBe(false);
     expect(verbs()).not.toContain('rm');
   },
@@ -1445,7 +1442,7 @@ it.each(['stop during start', 'stop during restore', 'restore failure'])(
   },
 );
 
-it('saves the settled database and replaces outdated mounts in the same access check', async () => {
+it('keeps outdated mounts when only the access check sees partial tables', async () => {
   h.owed = 'saved';
   h.started = true;
   h.mounts = 'older';
@@ -1459,10 +1456,11 @@ it('saves the settled database and replaces outdated mounts in the same access c
     .mockImplementationOnce(unreadable)
     .mockImplementationOnce(populated);
 
-  await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
-  expect(h.settle).toHaveBeenCalledOnce();
-  expect(saves()).toHaveLength(1);
-  expect(verbs()).toContain('rm');
+  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(h.owed).toBe('saved');
+  expect(saves()).toHaveLength(0);
+  expect(verbs()).not.toContain('rm');
 });
 
 it.each(['settled', 'populated', 'unknown'])(
@@ -1601,4 +1599,17 @@ describe.each(['replacement', 'pre-start'])('removal with a %s obligation', (kin
       expect(h.settle).not.toHaveBeenCalled();
     },
   );
+});
+
+it('protects partial tables after worker death during an ordinary restore', async () => {
+  h.owed = 'haive-import-' + task;
+  h.started = true;
+  counting('1');
+  const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
+  await expect(ddevHoldsUnrestoredWork(handle, task)).resolves.toBe(true);
+  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  expect(h.owed).toBe('haive-import-' + task);
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(ran('ddev snapshot restore')).toBe(false);
+  expect(ran('--cleanup')).toBe(false);
 });

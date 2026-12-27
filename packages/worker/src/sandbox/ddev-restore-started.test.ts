@@ -207,14 +207,14 @@ it('retains the pre-rename count through failure and keeps a smaller restore on 
   expect(h.exec.mock.calls.some(([, args]) => args.join(' ').includes('--cleanup'))).toBe(false);
 });
 
-it('settles a started restore with tables only after the runner lock is free', async () => {
+it('keeps a started restore with tables owed even after the runner lock is free', async () => {
   await restoreEmptyDdevDatabase(handle, 'task');
   expect(
     h.exec.mock.calls.some(([, args]) =>
       args.join(' ').includes('flock -n --conflict-exit-code 75 /tmp/haive-ddev-lifecycle.lock'),
     ),
   ).toBe(true);
-  expect(h.last?.restored).toBe(true);
+  expect(h.last).toEqual(started);
   expect(h.atDispatch).toBeUndefined();
 });
 
@@ -250,10 +250,10 @@ it('checks the lock again when a restore takes the lock during the count', async
   expect(h.last).toEqual(started);
 });
 
-it('releases the runner on the access pass that settles an interrupted restore', async () => {
-  await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(false);
-  expect(h.last?.restored).toBe(true);
-  await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(false);
+it('protects the runner across repeated access checks after a lost restore result', async () => {
+  await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(true);
+  await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(true);
+  expect(h.last).toEqual(started);
 });
 
 it('does not waive an unreadable started restore even if the config now omits db', async () => {
@@ -623,7 +623,10 @@ it.each(['omitted database', 'interrupted restore'])(
         } as never);
         h.stopped = true;
         if (kind === 'omitted database') await restoreLatestSnapshot(handle, 'task');
-        else await ddevHoldsUnrestoredWork(handle, 'task');
+        else {
+          h.tables = '0';
+          await restoreEmptyDdevDatabase(handle, 'task');
+        }
       }),
     ).rejects.toBeInstanceOf(StepSupersededError);
     expect(h.last).toBe(prior);
