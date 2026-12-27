@@ -256,3 +256,105 @@ it('a Gemini deep link never requests the Claude family', async () => {
   const urls = h.get.mock.calls.map(([url]) => url as string);
   expect(urls.filter((url) => !url.includes('family=gemini'))).toEqual([]);
 });
+
+it('keeps Grok root status separate from a linked task and requires its own hook reveal', async () => {
+  const context = randomUUID();
+  const grok = { ...reply, family: 'grok', loaderContract: 'grok-hooks-v1' };
+  window.history.replaceState(null, '', '/?toolingFamily=grok&toolingContext=' + context);
+  h.get.mockImplementation(async (url: string) =>
+    url.includes('/hooks?')
+      ? { markdown: 'ephemeral command', revealToken: 'receipt' }
+      : url.endsWith(context)
+        ? {
+            ...grok,
+            withheld: true,
+            state: 'changed',
+            previewToken: 'task-token',
+            reason: 'The command files changed.',
+          }
+        : { ...grok, state: 'applied', hasGrant: true },
+  );
+  h.post.mockResolvedValue({});
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  const review = await screen.findByRole('button', { name: 'Review task context' });
+  expect(h.get.mock.calls[0]![0]).toBe(
+    '/repositories/repo/tooling-consent?family=grok&context=root',
+  );
+  expect(screen.getByRole('option', { name: 'Grok' })).toBeTruthy();
+  await screen.findByText(/root Grok.*approved/i);
+  fireEvent.click(review);
+  await screen.findByText('The command files changed.');
+  expect(h.get).toHaveBeenLastCalledWith(
+    '/repositories/repo/tooling-consent?family=grok&context=' + context,
+  );
+  const approve = screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement;
+  expect(approve.disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Reveal hooks' }));
+  await screen.findByText('ephemeral command');
+  fireEvent.click(approve);
+  await waitFor(() =>
+    expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
+      action: 'approve',
+      previewToken: 'task-token',
+      acknowledge: true,
+      revealToken: 'receipt',
+    }),
+  );
+  await waitFor(() => expect(screen.queryByText('ephemeral command')).toBeNull());
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'gemini' } });
+  expect(screen.queryByRole('button', { name: 'Review task context' })).toBeNull();
+});
+
+it('discards a late Grok reveal after switching families and revokes an unavailable root grant', async () => {
+  const grok = {
+    ...reply,
+    family: 'grok',
+    loaderContract: 'grok-hooks-v1',
+    hasGrant: true,
+    generation: randomUUID(),
+  };
+  const pending = Promise.withResolvers<unknown>();
+  h.get.mockImplementation(async (url: string) =>
+    url.includes('/hooks?')
+      ? pending.promise
+      : url.includes('family=grok')
+        ? grok
+        : { ...reply, family: 'claude' },
+  );
+  h.post.mockResolvedValue({});
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  const select = screen.getByRole('combobox');
+  expect(screen.getByRole('option', { name: 'Grok' })).toBeTruthy();
+  fireEvent.change(select, { target: { value: 'grok' } });
+  await screen.findByRole('button', { name: 'Revoke root approval' });
+  await openReview();
+  fireEvent.click(await screen.findByRole('button', { name: 'Reveal hooks' }));
+  fireEvent.change(select, { target: { value: 'claude' } });
+  await act(async () => pending.resolve({ markdown: 'stale command', revealToken: 'stale' }));
+  expect(screen.queryByText('stale command')).toBeNull();
+  h.get.mockResolvedValue({
+    ...grok,
+    state: 'unavailable',
+    previewToken: null,
+    form: undefined,
+    otherGrantCwds: ['pkg'],
+  });
+  fireEvent.change(select, { target: { value: 'grok' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Revoke root approval' }));
+  expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
+    action: 'revoke',
+    family: 'grok',
+    loaderContract: grok.loaderContract,
+    cwdRel: '.',
+    expectedGeneration: grok.generation,
+  });
+
+  fireEvent.click(await screen.findByRole('button', { name: /Revoke.*pkg/ }));
+  expect(h.post).toHaveBeenLastCalledWith('/repositories/repo/tooling-consent', {
+    action: 'revoke',
+    family: 'grok',
+    loaderContract: grok.loaderContract,
+    cwdRel: 'pkg',
+    expectedGeneration: grok.generation,
+  });
+});

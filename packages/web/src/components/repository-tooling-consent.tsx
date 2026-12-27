@@ -1,6 +1,11 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import type { FormSchema } from '@haive/shared';
+import {
+  toolingDisplayJson,
+  decisionFamilySchema,
+  type DecisionFamily as Family,
+} from '@haive/shared/tooling-context';
 import { api } from '@/lib/api-client';
 import { Button, Card, FormError, Label } from '@/components/ui';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
@@ -10,7 +15,8 @@ import { MarkdownView } from '@/components/markdown/markdown-view';
 type Preview = {
   state: string;
   reason?: string;
-  family: 'claude' | 'gemini';
+  family: Family;
+  otherGrantCwds?: string[];
   cwdRel: string;
   loaderContract: string;
   generation: string | null;
@@ -29,24 +35,49 @@ type Review = {
   reveal?: string;
   revealToken?: string;
 };
-const notice = (p: Preview) =>
-  p.state === 'applied'
-    ? `The current root ${p.family === 'gemini' ? 'Gemini' : 'Claude'} tooling configuration is approved. Every managed process checks its bytes again.`
-    : p.state === 'unprotected'
-      ? `${p.family === 'gemini' ? 'Gemini' : 'Claude'} project settings protection is disabled by the administrator. This is unprotected native configuration loading.`
-      : p.state === 'unavailable'
-        ? 'The current root configuration cannot be reviewed completely. Managed calls remain protected.'
-        : `Repository ${p.family === 'gemini' ? 'Gemini' : 'Claude'} tooling is inactive for the current root configuration. Review it to enable the supported subset.`;
+const familyNames = { claude: 'Claude', gemini: 'Gemini', grok: 'Grok' } satisfies Record<
+  Family,
+  string
+>;
+function linkedFamily(link: URLSearchParams) {
+  const parsed = decisionFamilySchema.safeParse(link.get('toolingFamily') ?? 'claude');
+  return parsed.success ? parsed.data : null;
+}
+function notice(p: Preview, scope = 'root') {
+  const name = familyNames[p.family];
+  if (p.state === 'unprotected')
+    return (
+      `${name} project settings protection is disabled by the administrator. This is unprotected native configuration loading.` +
+      (p.family === 'grok'
+        ? ' Switch changes can take time to reach workers. Re-enabling protection restores matching approvals.'
+        : '')
+    );
+  if (p.family === 'grok') {
+    switch (p.state) {
+      case 'applied':
+        return `The current ${scope} Grok hook declarations are approved. Each managed process checks eligibility again. Approval does not prove that a command ran.`;
+      case 'changed':
+        return `The ${scope} Grok hook declarations changed. The previous approval does not cover these files.`;
+      case 'unavailable':
+        return `The ${scope} Grok hook files are unavailable for review. Managed calls remain protected.`;
+      case 'unsupported':
+        return `The ${scope} Grok hook files contain unsupported declarations. Managed calls remain protected.`;
+      default:
+        return `There is no approval for the current ${scope} Grok command hooks.`;
+    }
+  }
+  return p.state === 'applied'
+    ? `The current root ${name} tooling configuration is approved. Every managed process checks its bytes again.`
+    : p.state === 'unavailable'
+      ? 'The current root configuration cannot be reviewed completely. Managed calls remain protected.'
+      : `Repository ${name} tooling is inactive for the current root configuration. Review it to enable the supported subset.`;
+}
 export function RepositoryToolingConsent({ repositoryId }: { repositoryId: string }) {
   // Null until the URL is read: the server renders without it, and a request made before would
   // ask for the wrong family.
-  const [family, setFamily] = useState<'claude' | 'gemini' | null>(null);
+  const [family, setFamily] = useState<Family | null>(null);
   useEffect(() => {
-    setFamily(
-      new URLSearchParams(window.location.search).get('toolingFamily') === 'gemini'
-        ? 'gemini'
-        : 'claude',
-    );
+    setFamily(linkedFamily(new URLSearchParams(window.location.search)) ?? 'claude');
   }, [repositoryId]);
   const [root, setRoot] = useState<Preview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -80,9 +111,9 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     setReview(null);
     setError(null);
     request.current = null;
-    // A task context link names one family's event; the server refuses it for the other.
+    // A task context link names one family's event; the server refuses it for the others.
     const link = new URLSearchParams(window.location.search);
-    const linkFamily = link.get('toolingFamily') === 'gemini' ? 'gemini' : 'claude';
+    const linkFamily = linkedFamily(link);
     setContext(linkFamily === family ? (link.get('toolingContext') ?? 'root') : 'root');
     void refresh();
     return () => {
@@ -145,7 +176,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         setReview({ ...r, busy: false, stale: true, reveal: undefined, error: message });
       else if (!r) {
         await refresh();
-        setError(message);
+        if (activeRepository.current === `${base}:${family}`) setError(message);
       }
     }
   }
@@ -177,10 +208,13 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           id="tooling-cli-family"
           className="h-10 w-full rounded-md border border-neutral-800 bg-neutral-950 px-3 text-sm text-neutral-100"
           value={family ?? 'claude'}
-          onChange={(e) => setFamily(e.target.value as 'claude' | 'gemini')}
+          onChange={(e) => setFamily(decisionFamilySchema.parse(e.target.value))}
         >
-          <option value="claude">Claude</option>
-          <option value="gemini">Gemini</option>
+          {decisionFamilySchema.options.map((value) => (
+            <option key={value} value={value}>
+              {familyNames[value]}
+            </option>
+          ))}
         </select>
       </div>
       <MarkdownView body={root ? notice(root) : 'Checking the current root configuration…'} />
@@ -195,6 +229,11 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         )}
         {!root && <Button onClick={() => void refresh()}>Refresh status</Button>}
       </div>
+      {root?.otherGrantCwds?.map((cwdRel) => (
+        <Button key={cwdRel} onClick={() => void decide('revoke', { ...root, cwdRel }, null)}>
+          Revoke Grok approval for {toolingDisplayJson(cwdRel)}
+        </Button>
+      ))}
       <Dialog
         open={review !== null}
         onOpenChange={(value) => {
@@ -207,6 +246,11 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           </DialogHeader>
           <Button onClick={close}>Close review</Button>
           <FormError message={review?.error ?? null} />
+          {review?.preview?.family === 'grok' && (
+            <MarkdownView
+              body={notice(review.preview, review.locator === 'root' ? 'root' : 'task')}
+            />
+          )}
           {review?.preview?.form && (
             <FormRenderer
               schema={review.preview.form}
@@ -236,7 +280,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
                   disabled={review.busy || review.stale || !review.preview.previewToken}
                   onClick={() => void reveal(review)}
                 >
-                  {family === 'gemini' ? 'Reveal hooks' : 'Reveal hooks and permissions'}
+                  {family === 'claude' ? 'Reveal hooks and permissions' : 'Reveal hooks'}
                 </Button>
                 {review.preview.hasGrant && (
                   <Button

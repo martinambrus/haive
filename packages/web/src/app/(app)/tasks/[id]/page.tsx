@@ -168,6 +168,7 @@ import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { TaskLeftMergeBanner } from '@/components/task-left-merge-banner';
 import { PersistedDetails } from '@/components/persisted-details';
 import { SlotWaitBadge } from '@/components/slot-wait-badge';
+import { toolingEventContextSchema } from '@haive/shared/tooling-context';
 import { ClaimNewOverlapNote, TaskClaims } from '@/components/tasks/task-claims';
 import { TaskIntegrations } from '@/components/integrations/task-integrations';
 import { TaskToolUsagePanel } from '@/components/task-tool-usage-table';
@@ -2807,7 +2808,8 @@ export default function TaskDetailPage() {
               </div>
               {ev.eventType === 'repository.tooling_policy' &&
                 task.repositoryId &&
-                (ev.payload?.family === 'claude' || ev.payload?.family === 'gemini') && (
+                ev.payload &&
+                toolingEventContextSchema.safeParse(ev.payload).success && (
                   <Link
                     className="text-sm text-indigo-300 hover:underline"
                     href={`/repos/${task.repositoryId}/tooling?toolingContext=${encodeURIComponent(ev.id)}&toolingFamily=${ev.payload.family}`}
