@@ -1119,6 +1119,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     await expect(ddevReconcileStep.apply(cancelled as never, {} as never)).rejects.toMatchObject({
       name: 'AbortError',
     });
+    expect(m.ddevRegisteredProjectName.mock.calls[0]![2]).toBe(stop.signal);
     expect(m.pendingDatabaseRestore).not.toHaveBeenCalled();
   });
 

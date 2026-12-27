@@ -1796,6 +1796,35 @@ it('reads the registry inside the lifecycle lock with separate wait and read bud
   expect(options.signal).toBe(signal);
 });
 
+it('aborts a cancelled registry read before looking up the runner', async () => {
+  const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
+  const signal = AbortSignal.abort();
+  await expect(ddevRegisteredProjectName(handle, { warn }, signal)).rejects.toBe(signal.reason);
+  expect(h.exec).not.toHaveBeenCalled();
+});
+
+it.each(['succeeds', 'fails'])(
+  'preserves cancellation when the registry exec %s',
+  async (result) => {
+    const handle = {
+      taskId: task,
+      container: ddevRunnerName(task),
+      projectDir: '/repos/user/repo',
+    };
+    const stop = new AbortController();
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('project_list.yaml')) {
+        stop.abort();
+        if (result === 'fails') throw Object.assign(new Error('failed'), { code: 1 });
+      }
+      return docker(bin, args);
+    });
+    const read = ddevRegisteredProjectName(handle, { warn }, stop.signal);
+    await expect(read).rejects.toMatchObject({ name: 'AbortError' });
+  },
+);
+
 it('refuses a busy registry read even when the unlocked registry would show the old name', async () => {
   const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
   const docker = h.exec.getMockImplementation()!;
