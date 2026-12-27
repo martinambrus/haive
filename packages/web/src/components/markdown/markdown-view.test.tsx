@@ -44,3 +44,9 @@ it('uses readable neutral text for JSON metadata and both disclosure controls', 
     expect(html).toMatch(new RegExp('<button[^>]*text-neutral-400[^>]*>' + label));
   }
 });
+
+it('uses readable text while a Mermaid diagram renders', () => {
+  expect(render('~~~mermaid\ngraph TD\nA-->B\n~~~')).toMatch(
+    /<p[^>]*text-neutral-400[^>]*>rendering diagram…/,
+  );
+});

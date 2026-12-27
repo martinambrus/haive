@@ -945,3 +945,9 @@ it('does not suggest revealing already visible entries', () => {
   );
   expect(JSON.stringify(form.infoSections)).not.toContain('Reveal hooks');
 });
+
+it('uses task run consistently for env names that stay inactive', () => {
+  const form = toolingPreviewForm(binding, input('{"env":{"CUSTOM":"v"}}'), null, 'now');
+  const inactive = form.infoSections?.find((section) => section.title === 'What stays inactive');
+  expect(inactive?.body).toContain('already set by the task run');
+});

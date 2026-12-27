@@ -49,7 +49,7 @@ export function MermaidBlock({ source }: { source: string }) {
   return (
     <div className="my-2">
       {state.kind === 'pending' && (
-        <p className="text-[11px] text-neutral-500">rendering diagram…</p>
+        <p className="text-[11px] text-neutral-400">rendering diagram…</p>
       )}
       <pre className="overflow-auto rounded-md border border-neutral-800 bg-neutral-950 px-3 py-2 text-xs text-neutral-400">
         {source}
