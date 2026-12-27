@@ -323,12 +323,14 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
               {review.preview.hasGrant && <MarkdownView body={revokeNotice} />}
               <MarkdownView body="Environment values are never revealed." />
               <div className="flex gap-2">
-                <Button
-                  disabled={review.busy || review.stale || !review.preview.previewToken}
-                  onClick={() => void reveal(review)}
-                >
-                  {family === 'claude' ? 'Reveal hooks and permissions' : 'Reveal hooks'}
-                </Button>
+                {review.preview.withheld && review.preview.previewToken && !review.reveal && (
+                  <Button
+                    disabled={review.busy || review.stale}
+                    onClick={() => void reveal(review)}
+                  >
+                    {family === 'claude' ? 'Reveal hooks and permissions' : 'Reveal hooks'}
+                  </Button>
+                )}
                 {review.preview.hasGrant && (
                   <Button
                     disabled={review.busy}

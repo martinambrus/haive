@@ -1207,7 +1207,7 @@ export function toolingReview(
           (withheld
             ? '\nA new approval, when one is offered, needs the hidden text revealed first. '
             : '\n') +
-          'Redaction is incomplete by nature. Reveal hooks and permissions only if needed. The exact managed RTK entry is excluded; live RTK policy still applies.',
+          'Redaction can miss secrets. The exact managed RTK entry is excluded; live RTK policy still applies.',
         defaultOpen: true,
       },
       { title: 'Environment key names only', body: toolingCode(envText) },

@@ -116,7 +116,7 @@ it('a decision finishing after navigation cannot replace the new repository noti
 });
 
 it('explicit hooks and permissions reveal is ephemeral and disappears when the review closes', async () => {
-  h.get.mockResolvedValue(reply);
+  h.get.mockResolvedValue({ ...reply, withheld: true });
   render(<RepositoryToolingConsent repositoryId="repo" />);
   await openReview();
   await screen.findByText('Review configuration');
@@ -332,6 +332,7 @@ it('discards a late Grok reveal after switching families and revokes an unavaila
     family: 'grok',
     loaderContract: 'grok-hooks-v1',
     hasGrant: true,
+    withheld: true,
     generation: randomUUID(),
   };
   const pending = Promise.withResolvers<unknown>();
@@ -397,7 +398,7 @@ it.each(['claude', 'gemini', 'grok'])(
   'keeps an approved %s review readable without asking again',
   async (family) => {
     window.history.replaceState(null, '', '/?toolingFamily=' + family);
-    h.get.mockResolvedValue({ ...reply, family, hasGrant: true, state: 'applied' });
+    h.get.mockResolvedValue({ ...reply, family, hasGrant: true, state: 'applied', withheld: true });
     render(<RepositoryToolingConsent repositoryId="repo" />);
     await openReview();
     await screen.findByText('Review configuration');
@@ -412,7 +413,7 @@ it.each(['claude', 'gemini', 'grok'])(
 
 it('drops the approved notice once a failed reveal marks the review stale', async () => {
   window.history.replaceState(null, '', '/?toolingFamily=grok');
-  const grok = { ...reply, family: 'grok', hasGrant: true, state: 'applied' };
+  const grok = { ...reply, family: 'grok', hasGrant: true, state: 'applied', withheld: true };
   h.get.mockImplementation(async (url: string) => {
     if (url.includes('/hooks?')) throw new Error('Configuration changed; review again.');
     return grok;
@@ -584,5 +585,17 @@ it.each([true, false])(
     expect(confirm).toHaveBeenCalledWith(
       expect.stringContaining('Revoke affects future runs only.'),
     );
+  },
+);
+
+it.each(['claude', 'gemini', 'grok'])(
+  'omits Reveal when all %s text is already visible',
+  async (family) => {
+    window.history.replaceState(null, '', '/?toolingFamily=' + family);
+    h.get.mockResolvedValue({ ...reply, family, withheld: false });
+    render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    await screen.findByRole('checkbox');
+    expect(screen.queryByRole('button', { name: /Reveal hooks/ })).toBeNull();
   },
 );

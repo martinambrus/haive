@@ -935,3 +935,13 @@ it('leaves revoke guidance to the review that knows whether a grant exists', () 
   const form = toolingPreviewForm(binding, input('{"env":{"A":"v"}}'), null, 'now');
   expect(JSON.stringify(form.infoSections)).not.toContain('Revoke affects');
 });
+
+it('does not suggest revealing already visible entries', () => {
+  const form = toolingPreviewForm(
+    binding,
+    input('{"permissions":{"allow":["Read"]}}'),
+    null,
+    'now',
+  );
+  expect(JSON.stringify(form.infoSections)).not.toContain('Reveal hooks');
+});
