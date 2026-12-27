@@ -37,8 +37,14 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('../repo/database-restore.js', () => ({
   durabilityKey: async (_db: unknown, id: string) => h.key ?? id,
-  startDatabaseRestore: async (_db: unknown, _task: string, snapshot: string) => {
+  startDatabaseRestore: async (
+    _db: unknown,
+    _task: string,
+    snapshot: string,
+    probeOnly: boolean,
+  ) => {
     h.owed = snapshot;
+    h.probeOnly = probeOnly;
     h.started = true;
   },
   recordDatabaseProbeMiss: async (_db: unknown, taskId: string, snapshot: string) => {
@@ -1601,25 +1607,34 @@ it.each(['settled', 'populated', 'unknown'])(
   },
 );
 
-it('reacquires the lock and authorizes again after apt pin repair', async () => {
-  h.owed = 'saved';
-  h.aptPin = true;
-  countAfterDispatch('3');
-  const docker = h.exec.getMockImplementation()!;
-  let attempts = 0;
-  h.exec.mockImplementation(async (bin: string, args: string[]) => {
-    if (args.at(-1)?.includes('ddev snapshot restore') && ++attempts === 1)
-      throw Object.assign(new Error('build failed'), {
-        code: 1,
-        stderr: "E: Version '1.2' for 'foo' was not found",
-      });
-    return docker(bin, args);
-  });
-  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
-  expect(attempts).toBe(2);
-  expect(h.locked).toHaveBeenCalledTimes(2);
-  expect(h.settle).toHaveBeenCalledOnce();
-});
+it.each(['named', 'unnamed', 'probe-only'])(
+  'reacquires the lock and authorizes again after apt pin repair (%s)',
+  async (receipt) => {
+    h.owed = 'saved';
+    if (receipt === 'unnamed') h.owed = null;
+    h.probeOnly = receipt === 'probe-only';
+    if (receipt !== 'named') {
+      h.list.mockResolvedValueOnce([{ name: h.snapshot }]);
+      h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+    }
+    h.aptPin = true;
+    countAfterDispatch('3');
+    const docker = h.exec.getMockImplementation()!;
+    let attempts = 0;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('ddev snapshot restore') && ++attempts === 1)
+        throw Object.assign(new Error('build failed'), {
+          code: 1,
+          stderr: "E: Version '1.2' for 'foo' was not found",
+        });
+      return docker(bin, args);
+    });
+    await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+    expect(attempts).toBe(2);
+    expect(h.locked).toHaveBeenCalledTimes(2);
+    expect(h.settle).toHaveBeenCalledOnce();
+  },
+);
 
 it('holds the real lifecycle flock through authorization and dispatch, refusing EOF', async () => {
   h.owed = 'saved';

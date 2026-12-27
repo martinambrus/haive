@@ -3916,10 +3916,12 @@ async function restoreWithReceipt(
   },
 ) {
   const db = getDb();
+  let expected = empty?.owed;
   let started = false;
   async function start() {
     signal?.throwIfAborted();
     await startDatabaseRestore(db, taskId, snapshot, probeOnly, renameTables, cursor);
+    if (!probeOnly) expected = snapshot;
     started = true;
     signal?.throwIfAborted();
   }
@@ -3939,7 +3941,7 @@ async function restoreWithReceipt(
       // An existing receipt must survive a busy lock unchanged, including its started flag.
       const newlyOwed = !probeOnly && !rename && !cursor.choice && empty?.owed === undefined;
       if (newlyOwed) await oweDatabaseRestore(db, taskId, snapshot, renameTables, cursor);
-      const expected = rename || newlyOwed ? snapshot : empty?.owed;
+      if (rename || newlyOwed) expected = snapshot;
       const authorize = async (pinned: DdevRunnerHandle, repairedBuildError?: string) => {
         signal?.throwIfAborted();
         // Only the immediate rename may replace tables created by post-start hooks.

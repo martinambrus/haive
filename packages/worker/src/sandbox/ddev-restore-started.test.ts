@@ -45,6 +45,8 @@ const h = vi.hoisted(() => ({
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
   removeNoFollow: h.remove,
+  readTextNoFollow: async () => 'RUN apt-get install foo=1.2\n',
+  writeFileNoFollow: vi.fn(),
   readdirNoFollow: async () => h.files.map((name) => ({ name })),
   lstatNoFollow: async (_anchor: string, rel: string) => ({
     kind: 'file',
@@ -444,6 +446,26 @@ it('distinguishes a stopped runner from a busy one before restore', async () => 
   });
   expect(h.eventId).toBe('event');
   expect(h.atDispatch).toBeUndefined();
+});
+
+it('retries owner Restore after apt pin repair names an unnamed receipt', async () => {
+  runner();
+  h.tables = '0';
+  h.last = { snapshot: null, restored: false };
+  h.files = ['haive-import-task-mysql_8.gz', 'Dockerfile'];
+  const docker = h.exec.getMockImplementation()!;
+  let attempts = 0;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('ddev snapshot restore haive-import-task') && ++attempts === 1)
+      throw Object.assign(new Error('build failed'), {
+        code: 1,
+        stderr: "E: Version '1.2' for 'foo' was not found",
+      });
+    return docker(bin, args);
+  });
+  await expect(choose('restore')).resolves.toBe('restored');
+  expect(attempts).toBe(2);
+  expect(h.last).toMatchObject({ restored: true, outcome: 'restore', priorEventId: 'event' });
 });
 
 it('retries the exact rename snapshot into a proven empty runner', async () => {
