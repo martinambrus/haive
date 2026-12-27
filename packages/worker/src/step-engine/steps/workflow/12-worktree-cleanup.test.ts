@@ -388,8 +388,9 @@ function makeDb(
       },
       tasks: { findFirst: async () => opts.worktreeSharer ?? undefined, findMany: async () => [] },
       mergeDirClaims: {
-        findFirst: async () => {
-          const claim = mergeState && claimFake.claims.get(mergeState.mergeDir);
+        findFirst: async ({ where }: { where: unknown }) => {
+          const [dir] = conditionValues(where);
+          const claim = typeof dir === 'string' && claimFake.claims.get(dir);
           return claim ? { taskStepId: claim.stepId } : undefined;
         },
       },
@@ -720,6 +721,33 @@ describe('12 merge choices on Retry', () => {
           pushAfterMerge: false,
           squashCommitSha: await revOf(parent),
         });
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(['release', 'main'])(
+    'names the open checkout before retargeting to %s',
+    async (baseBranch) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, run } = passes(parent);
+        await divergeBase(parent, wt);
+        const values = { action: 'merge_remove' };
+        expect((await run(det(wt), values)).resolved).toBe(false);
+        h.startRow();
+        const prior = h.getState();
+        await git(parent, ['branch', 'release']);
+        await git(parent, ['branch', 'other']);
+        expect(await gitCode(parent, ['merge', '--no-ff', 'feature/x'])).toBe(1);
+        const mergeHead = await revOf(parent, 'MERGE_HEAD');
+        await expect(run(det(wt, { baseBranch, branchName: 'other' }), values)).rejects.toThrow(
+          parent,
+        );
+        expect(await revOf(parent, 'MERGE_HEAD')).toBe(mergeHead);
+        expect(h.getState()).toEqual(prior);
+        expect(claimFake.claims.get(parent)?.stepId).toBe('step1');
       } finally {
         await rm(parent, { recursive: true, force: true });
       }

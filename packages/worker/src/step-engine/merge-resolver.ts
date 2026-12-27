@@ -1553,21 +1553,24 @@ async function resolveMergePhaseInMove(
     }
     // A halt normally released the old directory, but an interrupted pass can still
     // own it. Never strand that claim or forget an open merge when detect moves us.
-    if (previous && (previous.mergeDir !== state.mergeDir || state.phase === 'done')) {
+    if (previous && (!sameTarget || state.phase === 'done')) {
       const mergeDir = previous.mergeDir;
       const claim = await db.query.mergeDirClaims.findFirst({
         where: eq(schema.mergeDirClaims.mergeDir, mergeDir),
         columns: { taskStepId: true },
       });
+      const requireClosed = async () => {
+        if (await mergeStateHeld(mergeDir))
+          throw new Error(
+            `Cannot change the merge target. Check the previous checkout of ${previous.baseBranch} at ${mergeDir} for an open merge and Retry.`,
+          );
+      };
       if (claim?.taskStepId === current.id) {
         await inMergeDir(db, current, params, mergeDir, async (tx) => {
-          if (await mergeStateHeld(mergeDir))
-            throw new Error(
-              'Cannot change the merge target. Check the previous checkout for an open merge and Retry.',
-            );
+          await requireClosed();
           await releaseMergeDir(tx, { mergeDir, stepId: current.id });
         });
-      }
+      } else if (!claim) await requireClosed();
     }
     await saveMergeState(db, current.id, state);
   }
