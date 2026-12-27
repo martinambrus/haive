@@ -1108,6 +1108,114 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it.each([
+    { phase: 'pending', rerun: false },
+    { phase: 'resolving', rerun: true },
+  ])(
+    'halts a base sync off the base and resumes on main ($phase, rerun=$rerun)',
+    async ({ phase, rerun }) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        const { h, ctx, run } = passes(parent);
+        const values = { action: 'merge_remove', squashMerge: false };
+        await originAhead(parent, { 'remote.txt': 'remote\n' }, 'origin advanced');
+        expect((await run(det(wt), values)).resolved).toBe(true);
+        const sync = {
+          ...h.getState()!,
+          phase,
+          mergeStage: 'base-sync',
+          featureBranch: 'origin/main',
+          baseSyncRounds: 1,
+          merged: false,
+          mergedAt: undefined,
+          pushAfterMerge: true,
+        };
+        await h.db.update().set({ mergeResolveState: sync }).where(null);
+        const retry = (parentBranch: string, pushBase: boolean) =>
+          resolveMergePhase(
+            h.db as never,
+            step,
+            mkCurrent(det(wt, { parentBranch }), { ...values, pushBase }, h.getState()),
+            ctx,
+            mkParams(h.db, { providers: [{}], deps: {} }),
+          );
+
+        // An untracked file blocks the sync without leaving a live merge.
+        await writeIn(parent, { 'remote.txt': 'local\n' });
+        expect(await retry('main', true)).toMatchObject({
+          resolved: false,
+          result: { status: 'failed', error: expect.stringContaining('remote.txt') },
+        });
+        await rm(path.join(parent, 'remote.txt'));
+        await git(parent, ['switch', '-c', 'develop']);
+        const before = await revOf(parent);
+        if (rerun) {
+          await writeIn(wt, { 'feature.txt': 'rerun\n' });
+          await git(wt, ['commit', '-am', 'rerun']);
+          await h.db
+            .update()
+            .set({ mergeResolveState: { ...h.getState(), recheckFeature: true } })
+            .where(null);
+        }
+        h.startRow();
+        const halted = await retry('develop', false);
+        expect(await revOf(parent, 'develop')).toBe(before);
+        expect(halted).toMatchObject({
+          resolved: false,
+          result: {
+            status: 'failed',
+            error: expect.stringMatching(/develop.*check out .*main.*Retry/i),
+          },
+        });
+        expect(h.getState()).toMatchObject({ phase, mergeStage: 'base-sync' });
+        expect(claimFake.claims.has(parent)).toBe(true);
+
+        await git(parent, ['switch', 'main']);
+        h.startRow();
+        expect((await retry('main', false)).resolved).toBe(true);
+        expect(h.getState()).toMatchObject({ phase: 'done' });
+        expect(h.getState()).not.toHaveProperty('recheckFeature');
+        expect(await revOf(parent, 'develop')).toBe(before);
+        expect(await git(parent, ['show', 'main:remote.txt'])).toBe('remote\n');
+        expect(await git(parent, ['show', 'main:feature.txt'])).toBe(
+          rerun ? 'rerun\n' : 'feature\n',
+        );
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('halts a base sync off the base before fetching after a squash', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const values = { action: 'merge_remove' };
+      await run(det(wt), values);
+      const squashed = h.stateWrites.find((s) => s.phase === 'squashing' && s.squashCommitSha)!;
+      await h.db
+        .update()
+        .set({ mergeResolveState: { ...squashed, pushAfterMerge: true } })
+        .where(null);
+      await git(parent, ['switch', '-c', 'develop']);
+      const before = await revOf(parent);
+      const halted = await run(det(wt, { parentBranch: 'develop' }), { ...values, pushBase: true });
+      expect(fetchProbe.sections).toEqual([]);
+      expect(fetchProbe.pushes).toEqual([]);
+      expect(await revOf(parent, 'develop')).toBe(before);
+      expect(halted).toMatchObject({
+        resolved: false,
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(/develop.*check out .*main.*Retry/i),
+        },
+      });
+      expect(h.getState()).toMatchObject({ phase: 'squashing' });
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('finishes an open cross-branch base sync before rechecking a rerun', async () => {
     const { parent, wt } = await setupWorktree();
     try {
