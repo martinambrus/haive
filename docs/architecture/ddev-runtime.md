@@ -435,6 +435,25 @@ document's text alone. A
 quoted value holding ` #` is handed on whole and refused rather than read as the text before it.
 `ddevConfigUnreadable` names what the reader does not model: a first document `yaml` refuses or that is not a map, a key tagged other than `!` or `!!str` (a `!!binary` key decodes to another name in yaml.v3), and a tag other than `!!str`, `!!null` or `!` on `php_version`, `database.type` or `database.version`. When the `.ddev/` hash changed and it gives a reason, 07c plans `unsupported` with that reason instead of a restart.
 
+07c treats a project as renamed when the name in `~/.ddev/project_list.yaml` for the approot differs from
+the effective name `ddev describe -j` reports (`raw.name`, after every `config.*.yaml` is merged). `ddev list` and
+`ddev describe` report the configured name, so only the registry shows the old one. A name set by an override
+file is therefore not a rename. When `describe` fails or gives no name, 07c does not rename and the ordinary warm
+start runs. The check runs inside the ensure's boot turn, before any `ddev start`, since a plain start under the new
+name fails with DDEV's "already contains a project named" error. A rename together with a database version change is
+refused; change one and Retry.
+
+The backup is taken with the OLD name in effect. MEASURED on DDEV 1.25.3: once `config.yaml` names the new project,
+`ddev snapshot --name=<n>` tries to start the new project and fails on the registration, and `ddev snapshot <old>
+--name=<n>` fails as well ("the <old> project has an invalid hostname"). Writing
+`.ddev/config.zz-haive-rename.local.yaml` with `name: <old>` makes the snapshot run against the running old
+project. DDEV's own `.ddev/.gitignore` ignores that file name (`/config.*.local.y*ml`). The worker confirms the
+effective name is the old one before snapshotting, since a later user `config.*.yaml` would win the merge. It removes
+the file before `ddev stop --unlist <old>`, and every ensure removes a leftover inside its boot turn. With the override
+in effect, an old database with no tables while a durability snapshot exists is refused rather than renamed, as the
+warm-start guard would have restored it. After a successful rename the old name's Traefik certificate, key and
+router file are removed when their first line is `#ddev-generated`, since DDEV's `.gitignore` lists only the new name's.
+
 Before 07c renames a project it verifies a fresh, uniquely named backup in
 `.ddev/db_snapshots/` unless the project explicitly omits the database. Starting the new
 project creates an empty database. A failed restore fails the step, names the retained
