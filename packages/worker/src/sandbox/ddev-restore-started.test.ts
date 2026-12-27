@@ -440,7 +440,7 @@ it('distinguishes a stopped runner from a busy one before restore', async () => 
   h.running = false;
   await expect(choose('restore')).rejects.toMatchObject({
     reason: 'runner_stopped',
-    message: expect.stringContaining('Resume DDEV'),
+    message: expect.stringMatching(/Show URLs.*Show connection.*Try again.*Retry/),
   });
   expect(h.eventId).toBe('event');
   expect(h.atDispatch).toBeUndefined();
