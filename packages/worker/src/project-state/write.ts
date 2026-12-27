@@ -1345,7 +1345,7 @@ async function recoverWriteLocked(
         intent.changes.map((change) =>
           Math.max(Buffer.byteLength(change.before ?? ''), Buffer.byteLength(change.after ?? '')),
         ),
-      ).catch((err: unknown) => holdJournalParent(repositoryId, err))
+      )
     : [];
   const atBefore = new Set<string>();
   const missing = new Set<string>();

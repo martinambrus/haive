@@ -32,6 +32,7 @@ import {
   recordedCliTargets,
 } from '@haive/shared/project-state';
 import {
+  recoverProjectStateWrite,
   ProjectStateMovedError,
   writeProjectStateColumn,
   writeProjectStateRecord,
@@ -508,6 +509,27 @@ describe('journal staging parent repair', () => {
     expect((await lstat(join(s.root, (await asides(s.root))[0]!))).uid).toBe(1000);
   });
 
+  it('rolls back public files through the recorded stage under a wrong-mode parent', async () => {
+    const s = await setup();
+    await s.write(context(), true);
+    const original = s.onDisk();
+    s.fake.hooks.beforeInsert = (table) => {
+      if (table === schema.projectStateSync) throw new Error('database refused');
+    };
+    await expect(s.write(portableOnly(), false)).rejects.toThrow('database refused');
+    s.fake.hooks.beforeInsert = null;
+    expect(s.onDisk()).toEqual(expectedFiles(portableOnly()));
+    expect(s.onDisk()).not.toEqual(original);
+    const path = join(s.root, parent);
+    await chmod(path, 0o700);
+    const before = await lstat(path);
+    await recoverProjectStateWrite(s.fake.db as unknown as Database, REPO, s.root);
+    expect(s.onDisk()).toEqual(original);
+    expect(s.fake.rows(schema.projectStateOutbox)[0]!.writeIntent).toBeNull();
+    expect((await lstat(path)).ino).toBe(before.ino);
+    expect(await asides(s.root)).toEqual([]);
+  });
+
   it('holds a pending stage intact when its parent is no longer trusted', async () => {
     const s = await setup();
     s.fake.hooks.beforeInsert = (table) => {
@@ -526,6 +548,7 @@ describe('journal staging parent repair', () => {
     await expect(s.write(context(), true)).rejects.toThrow(
       'journal staging parent is not private-worker controlled',
     );
+    expect(s.onDisk()).toEqual({ format: null, render: null });
     expect(s.fake.rows(schema.projectStateOutbox)[0]!.writeIntent).toEqual(pending);
     expect((await lstat(path)).ino).toBe(before.ino);
     expect(await asides(s.root)).toEqual([]);

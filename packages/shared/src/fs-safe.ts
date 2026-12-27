@@ -1585,17 +1585,15 @@ async function journalParent(
   name: string,
   anchor: string,
   parent: string,
-  operation: 'prepare' | 'repair' | 'replay',
+  exclusive: boolean,
 ): Promise<FileHandle> {
   const path = at(outer.fh.fd, name);
   let made = false;
-  if (operation !== 'replay') {
-    try {
-      await mkdir(path, 0o755);
-      made = true;
-    } catch (err) {
-      if (operation === 'repair' || errno(err) !== 'EEXIST') throw err;
-    }
+  try {
+    await mkdir(path, 0o755);
+    made = true;
+  } catch (err) {
+    if (exclusive || errno(err) !== 'EEXIST') throw err;
   }
   const dir = await open(path, O_PATH | O_NOFOLLOW);
   try {
@@ -1608,7 +1606,7 @@ async function journalParent(
     )
       throw new JournalStagingParentError(parent, st);
     if (made) await chmod(fdPath(dir.fd), 0o755);
-    if (operation !== 'replay') await ensureJournalIgnore(fdPath(dir.fd));
+    await ensureJournalIgnore(fdPath(dir.fd));
     return dir;
   } catch (err) {
     await closeQuietly(dir);
@@ -1647,7 +1645,7 @@ export async function moveJournalParentAsideNoFollow(
     };
     await check(from);
     const tmp = `${leaf}.haive-tmp-${randomUUID()}`;
-    const fresh = await journalParent(outer, tmp, anchor, [...segs, tmp].join('/'), 'repair');
+    const fresh = await journalParent(outer, tmp, anchor, [...segs, tmp].join('/'), true);
     try {
       const to = at(fresh.fd, target);
       const real = below(outer.real, tmp);
@@ -1668,22 +1666,22 @@ export async function moveJournalParentAsideNoFollow(
   }
 }
 
-/** Preparation and replay both enter the capability through a held parent. */
-async function journalDirectory(anchor: string, safe: string, create: boolean): Promise<HeldDir> {
+/** Only creation needs a trusted parent. Replay pins the recorded capability itself. */
+async function createJournalDirectory(anchor: string, safe: string): Promise<HeldDir> {
   const segs = segments(safe);
   const leaf = segs.pop();
   const parent = segs.join('/');
   const name = segs.pop();
   if (!leaf || !name) throw new PathContainmentError('invalid-path', anchor, safe, safe);
-  const outer = await walkDir(anchor, safe, segs, create ? {} : undefined);
+  const outer = await walkDir(anchor, safe, segs, {});
   try {
-    const dir = await journalParent(outer, name, anchor, parent, create ? 'prepare' : 'replay');
+    const dir = await journalParent(outer, name, anchor, parent, false);
     try {
-      if (create) await mkdir(at(dir.fd, leaf), 0o700);
+      await mkdir(at(dir.fd, leaf), 0o700);
       const cap = await walkDir(fdPath(dir.fd), leaf, [leaf]);
       try {
         await assertHeldAt(cap.fh, below(below(outer.real, name), leaf), anchor, safe, safe);
-        if (create) await chmod(fdPath(cap.fh.fd), 0o700);
+        await chmod(fdPath(cap.fh.fd), 0o700);
         return cap;
       } catch (err) {
         await closeQuietly(cap.fh);
@@ -1722,7 +1720,7 @@ export async function prepareJournalFilesNoFollow(
   maxBytes: number,
 ): Promise<JournalPrepared> {
   const safe = toSafeRel(rel);
-  const dir = await journalDirectory(anchor, safe, true);
+  const dir = await createJournalDirectory(anchor, safe);
   const held = dir.fh;
   try {
     const st = await held.stat();
@@ -1765,7 +1763,7 @@ export async function prepareJournalFilesNoFollow(
 }
 async function openJournalDirectory(anchor: string, prepared: JournalPrepared): Promise<HeldDir> {
   const safe = toSafeRel(prepared.rel);
-  const dir = await journalDirectory(anchor, safe, false);
+  const dir = await walkDir(anchor, safe, segments(safe));
   try {
     const st = await dir.fh.stat();
     if (
