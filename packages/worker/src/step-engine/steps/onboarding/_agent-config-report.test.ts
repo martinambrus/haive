@@ -1018,10 +1018,51 @@ describe('agent config report', () => {
     expect(report.omittedFiles).toBe(3);
   });
 
-  it('T842 spends the file and entry caps on config sources before rules paths', () => {
+  it('T994 reserves both caps for late root rules before config previews', () => {
     const rules = [
-      { path: 'AGENTS.md', bytes: null },
-      { path: 'CLAUDE.md', bytes: null },
+      'AGENTS.md',
+      'AGENTS.override.md',
+      'CLAUDE.md',
+      'CLAUDE.local.md',
+      'GEMINI.md',
+      '.cursorrules',
+    ];
+    const settings = Array.from({ length: 8 }, (_, i) =>
+      input(`${i}/.gemini/settings.json`, { tools: { allowed: ['read', 'write'] } }),
+    );
+    const report = extractAgentConfigReport(
+      [...settings, ...rules.map((path) => ({ path, bytes: null }))],
+      undefined,
+      { maxFiles: 7, maxEntries: 7 },
+    );
+    expect(entries(report, 'rules').map((entry) => entry.source)).toEqual(rules);
+    expect(entries(report, 'permissions')).toHaveLength(1);
+    expect(report).toMatchObject({ files: 7, omittedFiles: 7, omittedEntries: 1, partial: true });
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it('T994 keeps env protection from a settings file displaced by a root rule', () => {
+    const value = randomBytes(8).toString('hex');
+    const report = extractAgentConfigReport(
+      [
+        input('.claude/settings.json', { permissions: { allow: [value] } }),
+        input('pkg/.claude/settings.json', { env: { KEY: value } }),
+        input('.codex/config.toml', {}),
+        input('AGENTS.md', {}),
+      ],
+      undefined,
+      { maxFiles: 2, maxEntries: 2 },
+    );
+    expect(JSON.stringify(report).includes(value)).toBe(false);
+    expect(entries(report, 'permissions')[0]!.detail).toContain('[env value]');
+    expect(entries(report, 'rules')[0]!.source).toBe('AGENTS.md');
+    expect(report.omittedFiles).toBe(2);
+  });
+
+  it('T842 spends the file and entry caps on config sources before nested rules paths', () => {
+    const rules = [
+      { path: 'pkg/AGENTS.md', bytes: null },
+      { path: 'pkg/CLAUDE.md', bytes: null },
     ];
     const settings = input('x/.claude/settings.json', {
       hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo kept' }] }] },

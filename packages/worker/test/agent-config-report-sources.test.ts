@@ -228,7 +228,7 @@ describe('tracked agent config inventory', () => {
     expect(bytes.entries.some((e) => e.kind === 'rules')).toBe(true);
   });
 
-  it('T842 keeps a settings file when rules paths sort first and the file cap is small', async () => {
+  it('T994 keeps root rules when the file cap cannot fit them all', async () => {
     const capRoot = await mkdtemp(join(tmpdir(), 'haive-agent-cap-'));
     try {
       await mkdir(join(capRoot, 'x/.claude'), { recursive: true });
@@ -238,7 +238,7 @@ describe('tracked agent config inventory', () => {
       execFileSync('git', ['init', '-q', capRoot]);
       execFileSync('git', ['-C', capRoot, 'add', '--force', '.']);
       const report = await scanAgentConfigReport(capRoot, undefined, { limits: { maxFiles: 2 } });
-      expect(report.entries.map((e) => e.source)).toEqual(['x/.claude/settings.json', 'AGENTS.md']);
+      expect(report.entries.map((e) => e.source)).toEqual(['AGENTS.md', 'CLAUDE.md']);
       expect(report).toMatchObject({ files: 2, omittedFiles: 2, partial: true });
     } finally {
       await rm(capRoot, { recursive: true, force: true });

@@ -129,7 +129,9 @@ function pathInventory(maxFiles: number) {
   const counts = { named: 0, cursor: 0, plugins: 0 };
   const root = ({ path, kind }: Listed) =>
     kind === 'rules' ? !path.includes('/') : /^\.(?:grok|cursor|codex)\/[^/]+$/.test(path);
+  const rootRule = (item: Listed) => item.kind === 'rules' && root(item);
   return {
+    rootRules: () => groups.named.filter(rootRule).length,
     add(path: string, kind: Listed['kind']) {
       const item = { path, kind };
       const key = pluginPath(path)
@@ -140,16 +142,16 @@ function pathInventory(maxFiles: number) {
       counts[key]++;
       if (groups[key].length < maxFiles || (key === 'named' && root(item))) groups[key].push(item);
     },
-    append(
-      report: AgentConfigReport,
-      limits: Limits,
-      safe: (path: string) => string,
-      unread: number,
-    ) {
-      let room = Math.max(0, maxFiles - report.files - unread);
+    append(report: AgentConfigReport, limits: Limits, safe: (path: string) => string) {
+      let room = maxFiles - report.files;
       const { named } = groups;
-      if (named.length > Math.min(room, limits.maxEntries - report.entries.length))
-        named.sort((a, b) => Number(root(b)) - Number(root(a)));
+      const available = Math.min(room, limits.maxEntries - report.entries.length);
+      if (named.length > available) {
+        const prioritizeRules = named.filter(root).length > available;
+        const rank = (item: Listed) =>
+          Number(root(item)) + Number(prioritizeRules && rootRule(item));
+        named.sort((a, b) => rank(b) - rank(a));
+      }
       for (const key of ['named', 'cursor', 'plugins'] as const) {
         const files = Math.min(room, counts[key]);
         const shown = Math.min(files, limits.maxEntries - report.entries.length);
@@ -801,7 +803,8 @@ function buildReport(
     gemini: new Set<string>(),
     grok: new Set<string>(),
   };
-  // Config sources spend both caps first. A vendored plugin must not displace rules files.
+  // A vendored plugin must not displace rules files.
+  let capturedFiles = 0;
   const plugins = new Set<string>();
   for (const input of inputs) {
     const kind = candidate(input.path);
@@ -813,12 +816,11 @@ function buildReport(
       paths.add(plugin ?? input.path, kind);
       continue;
     }
-    if (report.files >= limits.maxFiles) {
+    if (capturedFiles >= limits.maxFiles) {
       report.omittedFiles++;
-      report.partial = true;
       continue;
     }
-    report.files++;
+    capturedFiles++;
     if (input.bytes === null) {
       skipped.push({ source: input.path, reason: 'unreadable' });
       continue;
@@ -843,6 +845,27 @@ function buildReport(
     for (const value of envValues(raw)) values.add(value);
     sources.push({ input, kind, raw });
   }
+  // Root rules can sort after the last captured settings file. Reserve both slots
+  // before making previews, but keep even displaced settings' env values for redaction.
+  const reserved = Math.min(paths.rootRules(), limits.maxFiles, limits.maxEntries);
+  const configFiles = limits.maxFiles - reserved;
+  const configEntries = limits.maxEntries - reserved;
+  const retainedSources = sources.slice(0, configFiles);
+  report.files = retainedSources.length;
+  report.omittedFiles += sources.length - retainedSources.length;
+  const retainedNotes: AgentConfigReport['notes'] = [];
+  for (const failure of [...skipped, ...unread]) {
+    // An inventory-wide failure has no source and consumes no file slot.
+    if (failure.source) {
+      if (report.files >= configFiles) {
+        report.omittedFiles++;
+        continue;
+      }
+      report.files++;
+    }
+    retainedNotes.push(failure);
+  }
+  if (report.omittedFiles) report.partial = true;
   // Grok also reads Claude settings and compatible MCP sources. Keep the union one-way.
   for (const values of [cliValues.claude, cliValues.cursor])
     for (const value of values) cliValues.grok.add(value);
@@ -878,7 +901,7 @@ function buildReport(
     envForms.set(cli, forms);
     return forms;
   };
-  for (const { input, kind, raw } of sources) {
+  for (const { input, kind, raw } of retainedSources) {
     const forms = envFormsOf(cliOf(input.path, kind));
     const sanitize = sanitizer(report, limits, forms.values, false, envBudget);
     const replaceEnv = envReplacer(forms.values, envBudget);
@@ -889,10 +912,10 @@ function buildReport(
     const replaceHosts = envReplacer(forms.hosts, hostBudget);
     const source = pathSafe(input.path);
     // An entry the cap drops spends no replacement work and counts no truncation.
-    const full = () => report.entries.length >= limits.maxEntries;
+    const full = () => report.entries.length >= configEntries;
     const safe = (value: string) => (full() ? '' : sanitize(value));
     const add = (entryKind: Kind, detail: Record<string, string | number>) => {
-      if (report.entries.length >= limits.maxEntries) {
+      if (full()) {
         report.omittedEntries++;
         report.partial = true;
         return;
@@ -1078,9 +1101,8 @@ function buildReport(
         }
     }
   }
-  paths.append(report, limits, pathSafe, unread.length);
-  for (const { source, reason } of [...skipped, ...unread])
-    note(report, reason, source && pathSafe(source));
+  paths.append(report, limits, pathSafe);
+  for (const { source, reason } of retainedNotes) note(report, reason, source && pathSafe(source));
   return report;
 }
 
@@ -1119,7 +1141,7 @@ export async function scanAgentConfigReport(
   timer.unref();
   if (!limits.timeoutMs) controller.abort();
   const inputs: ToolingInput[] = [];
-  // Held apart so that paths sorting first cannot take a config file's place under maxFiles.
+  // Hold paths apart until the full inventory tells us how many root rules to reserve.
   const paths = pathInventory(limits.maxFiles);
   let lastPlugin: string | undefined;
   const failures: Array<{ source: string; reason: Reason }> = [];
@@ -1215,7 +1237,6 @@ export async function scanAgentConfigReport(
   }
   checkCancelled();
   const report = buildReport(inputs, mirror, limits, failures, paths);
-  report.files += failures.filter((f) => f.source !== '').length;
   report.omittedFiles += omittedFiles;
   if (omittedFiles) report.partial = true;
   if (limited || controller.signal.aborted) note(report, 'inventory-limited');

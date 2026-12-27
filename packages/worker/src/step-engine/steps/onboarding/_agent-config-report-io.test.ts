@@ -112,6 +112,21 @@ describe('agent config report inventory failures', () => {
   });
 });
 
+it('T994 reserves late root rules even when unreadable settings fill the file cap', async () => {
+  const rules = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'];
+  vi.spyOn(inventory, 'trackedPaths').mockImplementation(async function* () {
+    for (let i = 0; i < 4; i++) yield `${i}/.gemini/settings.json`;
+    yield* rules;
+  });
+  vi.spyOn(fsSafe, 'readFileNoFollow').mockResolvedValue(null);
+  const report = await scanAgentConfigReport('/unused', undefined, {
+    limits: { maxFiles: 4, maxEntries: 3 },
+  });
+  expect(report.entries.map((entry) => entry.source)).toEqual(rules);
+  expect(report.notes).toEqual([{ source: '0/.gemini/settings.json', reason: 'unreadable' }]);
+  expect(report).toMatchObject({ files: 4, omittedFiles: 3, omittedEntries: 0, partial: true });
+});
+
 it('T994 keeps named rules and CLI files ahead of a full Cursor inventory', async () => {
   const named = ['.codex/config.toml', '.grok/lsp.json', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md'];
   vi.spyOn(inventory, 'trackedPaths').mockImplementation(async function* () {
