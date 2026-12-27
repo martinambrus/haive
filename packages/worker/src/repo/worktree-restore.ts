@@ -124,7 +124,7 @@ async function assertTaskRestored(
   const guidance =
     pending.detachedVolume && !discardOnly(status)
       ? omittedRestoreOptions(taskId, snapshot, pending.detachedVolume)
-      : restoreOptions(taskId, pending.snapshot, status);
+      : restoreOptions(taskId, pending, status);
   const refusal = new WorktreeRestoreOwed(
     taskId,
     pending.eventId,

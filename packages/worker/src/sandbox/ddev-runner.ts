@@ -1,6 +1,6 @@
 import { cleanupAbsentRunner, removeRuntimeRunner } from './runtime-runner-removal.js';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
-import { isRenameBackup, type RestoreChoice } from '@haive/shared/database-restore';
+import { canKeepLive, isRenameBackup, type RestoreChoice } from '@haive/shared/database-restore';
 import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -2762,7 +2762,10 @@ export function resolveDdevRestore(
         if (tables > 0)
           throw new DdevRestoreRefused(
             'rebuild_required',
-            'Tables exist. Back up later changes and confirm Rebuild DDEV to replace them.',
+            (canKeepLive(taskId, pending)
+              ? 'Tables exist. Choose Keep the live database to accept them as they are. '
+              : 'Tables exist. ') +
+              'Back up later changes and confirm Rebuild DDEV to replace them.',
           );
         const owed = pending.probeOnly ? null : pending.snapshot;
         const cursor: RestoreCursor = { eventId: pending.eventId, choice };
@@ -3994,7 +3997,11 @@ export async function keepDdevDatabase(taskId: string, db = getDb()) {
   if (pending?.detachedVolume)
     return omittedRestoreOptions(taskId, pending.snapshot, pending.detachedVolume);
   return (
-    'The DDEV database is still owed a restore and may hold later work, so its runner was kept. Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.' +
+    'The DDEV database is still owed a restore and may hold later work, so its runner was kept. ' +
+    (pending && canKeepLive(taskId, pending)
+      ? 'If tables exist, choose Keep the live database on a failed or waiting task to accept them as they are. '
+      : '') +
+    'Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.' +
     (rename
       ? ' Or confirm Discard rename restore to accept the current database, even if incomplete.'
       : '')

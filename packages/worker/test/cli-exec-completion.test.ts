@@ -142,6 +142,7 @@ function fakeDb(opts: {
   /** Budget latch refuses the first CAS, then Resume clears it before the task re-read. */
   budgetRefusedBeforeStart?: boolean;
   wonDuringWait?: 'started_at' | 'ended_at' | 'superseded_at';
+  kept?: boolean;
   owed?: string | null;
   noRepo?: boolean;
   finalized?: boolean;
@@ -183,7 +184,13 @@ function fakeDb(opts: {
         findFirst: async () =>
           opts.owed === undefined
             ? undefined
-            : { payload: { snapshot: opts.owed, restored: false } },
+            : {
+                payload: {
+                  snapshot: opts.owed,
+                  restored: false,
+                  outcome: opts.kept ? 'keep_live' : undefined,
+                },
+              },
       },
       tasks: {
         findFirst: async () => ({
@@ -1179,7 +1186,7 @@ describe('runner replacement before CLI execution', () => {
           errorMessage: expect.stringMatching(
             owed?.startsWith('haive-pre-rename-')
               ? /Choose Restore.*Rebuild DDEV.*Discard rename restore/
-              : /^The task's runtime was being replaced .*Choose Restore.*Rebuild DDEV.*import a database/i,
+              : /^The task's runtime was being replaced .*Choose Restore.*Keep the live database.*Rebuild DDEV.*import a database/i,
           ),
         },
       },
@@ -1213,6 +1220,14 @@ describe('runner replacement before CLI execution', () => {
       expect(runWrites(writes).some((w) => w.set.startedAt instanceof Date)).toBe(true);
     },
   );
+
+  it('admits a CLI after Keep without attempting the rejected backup', async () => {
+    const { db } = fakeDb({ owed: 'saved', kept: true });
+    stubs.executeByKind.mockResolvedValue(ok);
+    await handleCliExecJob(db, base);
+    expect(stubs.restore).not.toHaveBeenCalled();
+    expect(stubs.executeByKind).toHaveBeenCalledOnce();
+  });
 
   it('honours a Stop while this pickup restores the database', async () => {
     const opts = { owed: 'saved' as string | undefined, finalized: false };
@@ -1684,11 +1699,43 @@ it.each(['completed', 'cancelled'] as const)(
   'limits restore guidance on a %s task',
   async (status) => {
     const { restoreOptions } = await import('../src/sandbox/ddev-restore-guidance.js');
-    const rename = restoreOptions('task', 'haive-pre-rename-task-original', status);
+    const pending = {
+      snapshot: 'plain',
+      eventId: 'id',
+      obligationId: 'id',
+      started: false,
+      probeOnly: false,
+    };
+    const rename = restoreOptions(
+      'task',
+      { ...pending, snapshot: 'haive-pre-rename-task-original' },
+      status,
+    );
     expect(rename).toContain('Discard rename restore');
     expect(rename).not.toMatch(/Choose Restore|Rebuild DDEV|import a database/);
-    expect(restoreOptions('task', 'plain', status)).not.toMatch(
-      /Choose Restore|Rebuild DDEV|import a database|Discard rename/,
+    expect(restoreOptions('task', pending, status)).not.toMatch(
+      /Choose Restore|Keep the live database|Rebuild DDEV|import a database|Discard rename/,
     );
+  },
+);
+
+it.each([{ started: true }, { probeOnly: true }, { snapshot: 'haive-pre-rename-task-original' }])(
+  'does not offer Keep for %j',
+  async (patch) => {
+    const { restoreOptions } = await import('../src/sandbox/ddev-restore-guidance.js');
+    expect(
+      restoreOptions(
+        'task',
+        {
+          snapshot: 'saved',
+          eventId: 'id',
+          obligationId: 'id',
+          started: false,
+          probeOnly: false,
+          ...patch,
+        },
+        'failed',
+      ),
+    ).not.toContain('Keep the live database');
   },
 );

@@ -156,7 +156,7 @@ it.each([true, false])(
     expect(queued.mock.calls[0]?.[0].includes('Retry or Skip the failed step')).toBe(failed);
   },
 );
-it('offers only Restore for a plain obligation and never submits automatically', () => {
+it('offers only Restore without Keep eligibility and never submits automatically', () => {
   render(
     <DdevRebuildDialog
       taskId="task"
@@ -166,6 +166,7 @@ it('offers only Restore for a plain obligation and never submits automatically',
     />,
   );
   expect(screen.queryByRole('radio', { name: /discard/i })).toBeNull();
+  expect(screen.queryByRole('radio', { name: /keep the live/i })).toBeNull();
   expect(screen.getByRole('checkbox')).toBeTruthy();
   expect(h.post).not.toHaveBeenCalled();
 });
@@ -225,3 +226,40 @@ it('only offers confirmed discard on an ended task and explains cleanup', async 
     }),
   );
 });
+
+it.each(['haive-import-task', null])(
+  'confirms Keep separately and names what is given up (%s)',
+  async (snapshot) => {
+    h.post.mockResolvedValueOnce({ ok: true, outcome: 'keep_live' });
+    const queued = vi.fn();
+    render(
+      <DdevRebuildDialog
+        taskId="task"
+        recovery={{ eventId: 'event', snapshot, rename: false, canKeepLive: true }}
+        onClose={() => {}}
+        onQueued={queued}
+      />,
+    );
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('radio', { name: /keep the live database/i }));
+    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+    const body = screen.getByRole('alertdialog').textContent;
+    expect(body).toMatch(/current tables.*incomplete/i);
+    expect(body).toMatch(
+      snapshot
+        ? /stop restoring.*haive-import-task.*until.*task/i
+        : /could not name.*nothing will be restored.*nothing is deleted/i,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm choice' }));
+    expect(h.post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm choice' }));
+    await waitFor(() => expect(queued).toHaveBeenCalledOnce());
+    expect(h.post).toHaveBeenCalledWith('/tasks/task/ddev/resolve-restore', {
+      eventId: 'event',
+      action: 'keep_live',
+      confirm: true,
+    });
+    expect(queued.mock.calls[0]?.[0]).toMatch(/kept/i);
+  },
+);

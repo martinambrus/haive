@@ -35,6 +35,7 @@ export interface DdevRecovery {
   obligationId?: string;
   snapshot: string | null;
   rename: boolean;
+  canKeepLive?: boolean;
   probeOnly?: boolean;
   detachedVolume?: string;
   discardOnly?: boolean;
@@ -73,6 +74,9 @@ function recoveryForm(recovery: DdevRecovery): FormSchema {
         required: true,
         options: [
           { value: 'restore', label: 'Restore' },
+          ...(recovery.canKeepLive
+            ? [{ value: 'keep_live', label: 'Keep the live database' }]
+            : []),
           ...(recovery.rename
             ? [{ value: 'discard_rename', label: 'Discard rename restore' }]
             : []),
@@ -86,6 +90,22 @@ function recoveryForm(recovery: DdevRecovery): FormSchema {
         visibleWhen: { field: 'action', equals: 'restore' },
         description: `Restore ${snapshot} only if the database is empty. Existing tables are protected.${recovery.rename ? ' A verified restore may remove this backup.' : ''}`,
       },
+      ...(recovery.canKeepLive
+        ? [
+            {
+              type: 'checkbox' as const,
+              id: 'keep',
+              label: 'Confirm keeping the live database',
+              default: false,
+              visibleWhen: { field: 'action', equals: 'keep_live' },
+              description:
+                (recovery.snapshot
+                  ? `Stop restoring ${snapshot}. The backup stays until the task ends. `
+                  : 'Haive could not name the backup, so nothing will be restored and nothing is deleted. ') +
+                'Keep the current tables as they are. They may be incomplete. Haive must first save a new recovery snapshot.',
+            },
+          ]
+        : []),
       ...(recovery.rename
         ? [
             {
@@ -128,7 +148,9 @@ export function DdevRebuildDialog({
   async function resolve(values: FormValues) {
     if (!taskId || !recovery || busy) return;
     const action = recovery.discardOnly ? 'discard_rename' : values.action;
-    if (values[action === 'discard_rename' ? 'discard' : 'confirm'] !== true) {
+    const checkbox =
+      action === 'discard_rename' ? 'discard' : action === 'keep_live' ? 'keep' : 'confirm';
+    if (values[checkbox] !== true) {
       setError('Tick the confirmation box for your choice.');
       return;
     }
@@ -143,12 +165,17 @@ export function DdevRebuildDialog({
       onQueued(
         response.pending
           ? 'Database recovery is pending. Check the task again before continuing.'
-          : response.outcome === 'discard_rename'
-            ? 'Rename restore discarded. The backup stays until worktree cleanup.' +
-              (recovery.failed ? ' Retry or Skip the failed step.' : '')
-            : response.outcome === 'cleared'
-              ? 'No recovery snapshot was found. Check the database before continuing.'
-              : 'Database restored. Retry the failed step or submit the waiting form.',
+          : response.outcome === 'keep_live'
+            ? 'Live database kept. Haive saved a new recovery snapshot.' +
+              (recovery.failed
+                ? ' Retry or Skip the failed step.'
+                : ' Submit the waiting form to continue.')
+            : response.outcome === 'discard_rename'
+              ? 'Rename restore discarded. The backup stays until worktree cleanup.' +
+                (recovery.failed ? ' Retry or Skip the failed step.' : '')
+              : response.outcome === 'cleared'
+                ? 'No recovery snapshot was found. Check the database before continuing.'
+                : 'Database restored. Retry the failed step or submit the waiting form.',
         taskId,
       );
     } catch (err) {
@@ -189,7 +216,7 @@ export function DdevRebuildDialog({
           <>
             <DialogTitle id="ddev-rebuild-title">Resolve database restore</DialogTitle>
             <FormRenderer
-              key={`${recovery.obligationId ?? recovery.eventId}-${!!recovery.discardOnly}`}
+              key={`${recovery.obligationId ?? recovery.eventId}-${!!recovery.discardOnly}-${recovery.canKeepLive ? recovery.eventId : ''}`}
               schema={recoveryForm(recovery)}
               hideTitle
               onSubmit={resolve}
