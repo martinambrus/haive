@@ -4095,8 +4095,7 @@ async function restoreDatabaseSnapshot(
 export async function keepDdevDatabase(taskId: string, db = getDb()) {
   const pending = await pendingDatabaseRestore(db, taskId);
   const rename = isRenameBackup(taskId, pending?.snapshot ?? null);
-  if (pending?.detachedVolume)
-    return omittedRestoreOptions(taskId, pending.snapshot, pending.detachedVolume);
+  if (pending?.detachedVolume) return restoreRetry(taskId, pending);
   return (
     'The DDEV database is still owed a restore and may hold later work, so its runner was kept. ' +
     (pending && canKeepLive(taskId, pending)

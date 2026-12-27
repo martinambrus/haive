@@ -566,6 +566,18 @@ it('still refuses a command already running in the runner', async () => {
   expect(h.atDispatch).toBeUndefined();
 });
 
+it('offers recovery for a re-enabled database with a detached rename volume', async () => {
+  runner();
+  const { recordDetachedVolume } = await import('../repo/database-restore.js');
+  const { getDb } = await import('../db.js');
+  await recordDetachedVolume(getDb(), 'task', h.eventId, 'old-db');
+  const message = await keepDdevDatabase('task');
+  expect(message).toContain('Docker volume old-db');
+  expect(message).toContain('Rebuild DDEV');
+  expect(message).toContain('Discard rename restore');
+  expect(message).not.toContain('Enable the database before');
+});
+
 it('keeps the first detached volume through a later failed restore', async () => {
   const { recordDetachedVolume, pendingDatabaseRestore } =
     await import('../repo/database-restore.js');
