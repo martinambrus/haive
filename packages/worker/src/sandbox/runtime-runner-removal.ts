@@ -9,23 +9,32 @@ const exec = promisify(execFile);
 // Resolved per call: a module-level child would run at import, under every test's logger mock.
 const log = () => logger.child({ module: 'runtime-runner-removal' });
 
+// A failed batch may still print IDs it removed. Ignore a truncated final line,
+// duplicates and anything Docker did not receive as a target.
+export function confirmedBatchRemovals(ids: string[], stdout: unknown): number {
+  if (typeof stdout !== 'string') return 0;
+  const completed = new Set(stdout.split(/\r?\n/).slice(0, -1));
+  return new Set(ids.filter((id) => completed.has(id))).size;
+}
+
 /** A batch can miss a runner already removed by another sweep, or leave one behind.
- * Only release name-based state when no successor holds the name. */
+ * Return true and release name-based state only when Docker confirms absence. */
 export async function cleanupAbsentRunner(
   name: string,
   options?: { removeMasks: boolean },
-): Promise<void> {
+): Promise<boolean> {
   const presence = await probeRunner(name).catch((err) => {
     log().warn({ err, name }, 'could not check removed runner name');
   });
   // Docker could not answer: keep the charge, but say why it stays.
   if (presence?.state === 'unknown')
     log().warn({ err: presence.error, name }, 'could not check removed runner name');
-  if (presence?.state !== 'absent') return;
+  if (presence?.state !== 'absent') return false;
   await Promise.all([
     markBrowserDesktopDown(name),
     options?.removeMasks && removeRunnerMaskFiles(name),
   ]);
+  return true;
 }
 
 /** Remove by immutable ID inside the caller's ownership and database guards.

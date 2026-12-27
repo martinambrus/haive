@@ -105,8 +105,18 @@ describe('task-queue killSandboxContainersByTaskLabel', () => {
 
   it('W4b clears the removal timer when the removal cannot spawn', async () => {
     script = (args) => (args[0] === 'ps' ? { stdout: 'abc\n' } : { error: true });
-    await expect(killSandboxContainersByTaskLabel(TASK)).resolves.toBe(1);
+    await expect(killSandboxContainersByTaskLabel(TASK)).resolves.toBe(0);
     expect(verbs('rm')).toHaveLength(1);
+    await expectNoTimerLeft();
+  });
+
+  it('counts completed IDs in a failed batch alongside a successful DDEV removal', async () => {
+    script = (args) => {
+      if (args[0] === 'ps') return { stdout: 'abc\ndef\nddev\thaive\t1\t\t\thaive-ddev\n' };
+      return args.includes('-v') ? {} : { stdout: 'abc\nabc\nunknown\n', exitCode: 1 };
+    };
+    await expect(killSandboxContainersByTaskLabel(TASK)).resolves.toBe(2);
+    expect(h.down).toHaveBeenCalledWith('haive-ddev');
     await expectNoTimerLeft();
   });
 

@@ -1,6 +1,10 @@
 import { replayName, REPLAY_LABEL, EXPIRES_LABEL } from './replay-identity.js';
 export { replayName };
-import { cleanupAbsentRunner, removeRuntimeRunner } from './runtime-runner-removal.js';
+import {
+  cleanupAbsentRunner,
+  confirmedBatchRemovals,
+  removeRuntimeRunner,
+} from './runtime-runner-removal.js';
 import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -843,16 +847,23 @@ export function parsePublishedPort(dockerPortStdout: string): number | null {
 /** Tear down every app-runner for a task. Safe to call for any task; returns the
  *  number removed. */
 export async function killTaskAppRunners(taskId: string): Promise<number> {
-  let ids: string[] = [];
+  let ids: string[];
   try {
     ids = await listOwnedTaskRunnerIds(APP_RUNNER_LABEL, taskId);
-  } catch {
+  } catch (err) {
+    log.warn({ err, taskId }, 'app runner listing failed');
     return 0;
   }
+  let removed = 0;
   if (ids.length > 0) {
-    await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
+    try {
+      await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 });
+      removed = ids.length;
+    } catch (err) {
+      removed = confirmedBatchRemovals(ids, (err as { stdout?: unknown } | null)?.stdout);
+      log.warn({ err, taskId, removed }, 'app runner removal failed');
+    }
   }
-  const name = appRunnerName(taskId);
-  await cleanupAbsentRunner(name, { removeMasks: true });
-  return ids.length;
+  await cleanupAbsentRunner(appRunnerName(taskId), { removeMasks: true });
+  return removed;
 }

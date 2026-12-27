@@ -175,6 +175,7 @@ vi.mock('./docker-runner.js', async (importOriginal) => ({
 }));
 
 import { getDb } from '../db.js';
+import * as runnerProbe from './runner-probe.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 import { RuntimeRunnerReaper } from './runtime-runner-reaper.js';
 import {
@@ -343,9 +344,33 @@ it('keeps the browser surcharge when a failed reap leaves a live runner', async 
   h.task = terminal;
   h.containers.set(appRunnerName(TASK), container(installId(), true, APP_RUNNER_LABEL));
   h.dockerFails = 'rm';
-  await reaper().sweep();
+  await expect(reaper().sweep()).resolves.toEqual({ scanned: 1, reaped: 0 });
+  expect(h.info).not.toHaveBeenCalledWith(expect.anything(), 'reaped leaked runtime runner');
   expect(h.down).not.toHaveBeenCalled();
 });
+
+it.each(['absent', 'unknown'] as const)(
+  'checks the name after a failed reap (%s)',
+  async (state) => {
+    h.task = terminal;
+    const name = appRunnerName(TASK);
+    h.containers.set(name, container(installId(), true, APP_RUNNER_LABEL));
+    h.dockerFails = 'rm';
+    const probe = vi
+      .spyOn(runnerProbe, 'probeRunner')
+      .mockResolvedValueOnce(
+        state === 'absent'
+          ? { state }
+          : { state, error: new runnerProbe.RunnerProbeError(name, new Error('unavailable')) },
+      );
+    await expect(reaper().sweep()).resolves.toEqual({
+      scanned: 1,
+      reaped: state === 'absent' ? 1 : 0,
+    });
+    expect(probe).toHaveBeenCalledWith(name);
+    expect(h.down).toHaveBeenCalledTimes(state === 'absent' ? 1 : 0);
+  },
+);
 
 describe('label-selected task-end cleanup', () => {
   describe.each([
