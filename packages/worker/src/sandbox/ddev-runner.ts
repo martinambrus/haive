@@ -2826,10 +2826,20 @@ export async function ddevSafeRename(
     if (stop.exitCode === 75) return refuseUnlist('the DDEV lifecycle lock was busy');
 
     // Keep the receipt across unlisting in case the worker dies after DDEV drops the name.
+    // A transport failure can return an ordinary exit code while the stop still holds the lock.
     // A failed registry read cannot prove that the old project is still registered.
-    const registered = await ddevRegisteredProjectName(handle).catch(() => undefined);
-    if (registered === undefined)
+    let registered;
+    try {
+      registered = await ddevRegisteredProjectName(handle);
+    } catch {
       return refuseUnlist('could not verify removal from the DDEV registry');
+    }
+    if (registered === undefined)
+      return refuseUnlist(
+        'the DDEV lifecycle lock was busy during the registry check',
+        (hadSnapshot ? `${backup} and is still owed to the new name. ` : '') +
+          'Retry the step after the active operation finishes.',
+      );
     if (registered === oldName) {
       if (hadSnapshot) await settleDatabaseRestore(getDb(), opts.taskId, cursor);
       return refuseUnlist('the old project is still registered', retryRename);

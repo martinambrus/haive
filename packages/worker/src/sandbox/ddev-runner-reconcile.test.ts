@@ -1816,6 +1816,7 @@ it.each([
   ['runner KILL', { code: 137 }, 'interrupted'],
   ['lock conflict', { code: 75 }, 'lifecycle lock'],
   ['unreadable', { code: 7 }, 'could not verify'],
+  ['busy registry after client exit', { code: 1 }, 'lifecycle lock'],
   ['killed', { code: null, signal: 'SIGKILL' }, 'interrupted'],
   ['killed with exit code', { code: 7, killed: true }, 'interrupted'],
   ['timed out', { killed: true, signal: 'SIGTERM', code: null }, 'timed out'],
@@ -1830,6 +1831,9 @@ it.each([
       const command = args.at(-1) ?? '';
       if (command.includes('ddev stop --unlist')) throw Object.assign(new Error('failed'), failure);
       if (command.includes('project_list.yaml')) {
+        // A transport failure can leave the nested stop running with the old name still visible.
+        if (state === 'busy registry after client exit' && command.includes('flock'))
+          throw Object.assign(new Error('busy'), { code: 75 });
         if (state === 'unreadable') throw Object.assign(new Error('failed'), { code: 1 });
         if (state === 'killed after unlisting') return { stdout: '', stderr: '' };
         return { stdout: 'before:\n    approot: /repos/user/repo\n', stderr: '' };
@@ -1852,6 +1856,12 @@ it.each([
     const backup = `Snapshot "${renameDump}" was kept in .ddev/db_snapshots/`;
     if (state === 'registered') {
       expect(result.output).toContain(`${backup}. Retry the rename.`);
+    } else if (state === 'busy registry after client exit') {
+      expect(ran('project_list.yaml')).toBe(true);
+      expect(result.output).toContain(
+        `${backup} and is still owed to the new name. Retry the step`,
+      );
+      expect(result.output).not.toMatch(/still registered|Discard/);
     } else {
       expect(result.output).toContain(
         `${backup} and is still owed to the new name. Retry the step and follow the choices it names. ` +
