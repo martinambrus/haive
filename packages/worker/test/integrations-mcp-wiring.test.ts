@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { codexInventoryServers } from './support/codex-mcp-inventory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
@@ -75,7 +76,7 @@ vi.mock('../src/sandbox/mcp-config.js', async (importOriginal) => {
   };
 });
 
-const SECRET = 'integrations-mcp-wiring-test-secret';
+const SECRET = randomBytes(32).toString('hex');
 const NOW_MS = 1_800_000_000_000;
 const CUSTOM_STEP_ID = 'custom.demo.audit';
 
@@ -494,11 +495,23 @@ describe.each<Provider>(['grok', 'gemini'])(
 );
 
 describe('a stamped run on a cli-merge CLI whose mcp add failed for a server', () => {
-  it('[C2] names the server whose add failed in the unwired cause', async () => {
+  it('T994.31 keeps integrations when only an optional Grok add fails', async () => {
     writers.landed = false;
-    writers.failed = ['haive-rag'];
-    const message = await unwired('grok', stampedDatabase(), run());
-    expect(message).toContain('`haive-rag`');
+    writers.failed = ['filesystem'];
+    const { files } = await extra('grok', stampedDatabase(), run());
+    expect(fileAt(files, TOKEN_PATH)).toBeDefined();
+  });
+
+  it('T994.31 names a failed required integration even when custom tools landed', async () => {
+    writers.landed = false;
+    writers.failed = [SERVER_NAME];
+    const db = fakeDatabase({
+      customSteps: pinnedHouseRules,
+      stepId: CUSTOM_STEP_ID,
+      invocations: [{ id: INV_1, integrations: STAMP }],
+    });
+    const message = await unwired('grok', db, run({ customTools: ['house_rules'] }));
+    expect(message).toContain('`haive-integrations`');
     expect(message).toContain('mcp add');
   });
 });

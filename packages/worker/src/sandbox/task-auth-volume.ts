@@ -1778,8 +1778,10 @@ chown 1000:1000 /vol/settings.json /vol/${MCP_MANAGED_MARKER}
  *  per-task auth volume, so it dies with the task. */
 const MCP_MANAGED_MARKER = '.haive-mcp-managed';
 
-const MCP_ADD_FAILED_PREFIX = 'haive-mcp: add ';
-const MCP_ADD_FAILED_SUFFIX = ' failed';
+// One line even for a project name containing a newline. Only the helper emits these lines.
+function mcpAddFailure(name: string): string {
+  return `haive-mcp: add ${JSON.stringify(name).slice(1, -1)} failed`;
+}
 
 const cliMcpScope = (taskId: string, providerName: string): string =>
   `${taskId}|${providerName}|cli-mcp`;
@@ -1905,8 +1907,9 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     'fi',
     ...servers.map((server) => {
       const argv = buildMcpAddArgv(providerName, server).map(shellQuote).join(' ');
-      const failure = shellQuote(`${MCP_ADD_FAILED_PREFIX}${server.name}${MCP_ADD_FAILED_SUFFIX}`);
-      return `${runCli} ${argv} >/dev/null || { echo ${failure} >&2; add_failed=1; }`;
+      // Native diagnostics can echo credentials or look like another server's failure.
+      const failure = shellQuote(mcpAddFailure(server.name));
+      return `${runCli} ${argv} >/dev/null 2>&1 || { printf '%s\\n' ${failure} >&2; add_failed=1; }`;
     }),
     // Written by the root shell (the redirection is the shell's, not the CLI's) and owned
     // back by the trailing repair. Nothing but this module reads it, so the sub-second
@@ -1927,18 +1930,17 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     user: 'root',
     timeoutMs: HELPER_TIMEOUT_MS,
   });
-  if (result.exitCode !== 0) {
-    const failedNames = result.stderr
-      .split('\n')
-      .filter(
-        (line) => line.startsWith(MCP_ADD_FAILED_PREFIX) && line.endsWith(MCP_ADD_FAILED_SUFFIX),
-      )
-      .map((line) => line.slice(MCP_ADD_FAILED_PREFIX.length, -MCP_ADD_FAILED_SUFFIX.length));
+  if (result.exitCode !== 0 || result.timedOut || result.error) {
+    const lines = new Set(result.stderr.split('\n'));
+    const failedNames = servers.map((s) => s.name).filter((name) => lines.has(mcpAddFailure(name)));
     log.warn(
-      { taskId, providerName, exitCode: result.exitCode, stderr: result.stderr.slice(-500) },
+      { taskId, providerName, exitCode: result.exitCode, failedNames },
       'mcp merge helper exited non-zero',
     );
-    return { applied: false, failedNames };
+    // Only the helper's final exit 1 accounts for every add. A timeout after an
+    // optional failure leaves later required registrations unconfirmed.
+    const complete = result.exitCode === 1 && !result.timedOut && !result.error;
+    return { applied: false, failedNames: complete ? failedNames : [] };
   }
   log.info({ taskId, providerName, count: servers.length }, 'merged mcp servers into CLI config');
   return { applied: true, failedNames: [] };
