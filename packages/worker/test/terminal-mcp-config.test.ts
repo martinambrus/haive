@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import * as path from 'node:path';
 import type Docker from 'dockerode';
@@ -7,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveCliAuthMounts } from '../src/sandbox/cli-auth-volume.js';
 import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
 import { GIT_MCP_IMAGE_LABEL, GIT_MCP_SERVER_VERSION } from '../src/sandbox/git-mcp-pin.js';
-import { buildDefaultMcpServers } from '../src/sandbox/mcp-config.js';
+import { buildDefaultMcpServers, buildMcpAddArgv } from '../src/sandbox/mcp-config.js';
 
 const logs = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() }));
 vi.mock('@haive/shared', async (original) => ({
@@ -34,17 +35,33 @@ afterEach(() => {
 });
 
 /** Runs one of the `node -e` scripts the terminal sends into a container, on an in-memory fs. */
-function runNodeScript(script: string, files: Map<string, string>): void {
+function runNodeScript(
+  script: string,
+  files: Map<string, string>,
+  env: Record<string, string>,
+): void {
   const fs = {
     readFileSync: (p: string) => {
       const value = files.get(p);
-      if (value === undefined) throw new Error(`ENOENT: ${p}`);
+      if (value === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
       return value;
     },
+    constants: { O_RDONLY: 0, O_NOFOLLOW: 1, O_NONBLOCK: 2 },
+    openSync: (p: string) => p,
+    fstatSync: () => ({ isFile: () => true }),
+    closeSync: () => undefined,
+    renameSync: (from: string, to: string) => {
+      files.set(to, files.get(from)!);
+      files.delete(from);
+    },
+    rmSync: (p: string) => files.delete(p),
     writeFileSync: (p: string, data: string) => void files.set(p, data),
     mkdirSync: () => undefined,
   };
-  new Function('require', script)((name: string) => (name === 'fs' ? fs : path));
+  new Function('require', 'process', script)(
+    (name: string) => (name === 'fs' ? fs : name === 'crypto' ? { randomBytes } : path),
+    { env },
+  );
 }
 
 function harness(providerName: CliProviderName, failing: (cmd: string) => boolean = () => false) {
@@ -57,6 +74,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
   // No login volume: an amp shell looks for one before it opens.
   vi.spyOn(defaultDockerRunner, 'volumeExists').mockResolvedValue(false);
   const files = new Map([[CLAUDE_JSON, '{"hasCompletedOnboarding":true,"theme":"dark"}']]);
+  const env: Record<string, string> = {};
   const execs: { cmd: string[]; stdin: string }[] = [];
   const container = {
     start: async () => undefined,
@@ -73,7 +91,8 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
           const stream = new PassThrough();
           if (opts.stdin) stream.on('data', (chunk) => (call.stdin += String(chunk)));
           else {
-            if (code === 0 && Cmd[0] === 'node' && Cmd[1] === '-e') runNodeScript(Cmd[2]!, files);
+            if (code === 0 && Cmd[0] === 'node' && Cmd[1] === '-e')
+              runNodeScript(Cmd[2]!, files, env);
             setImmediate(() => stream.end());
           }
           return stream;
@@ -84,7 +103,13 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
   };
   const docker = {
     getContainer: () => container,
-    createContainer: async () => container,
+    createContainer: async ({ Env }: { Env: string[] }) => {
+      for (const pair of Env) {
+        const i = pair.indexOf('=');
+        env[pair.slice(0, i)] = pair.slice(i + 1);
+      }
+      return container;
+    },
     getNetwork: () => ({ connect: async () => undefined }),
   } as unknown as Docker;
   const db = {
@@ -102,7 +127,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
       cliProviderSecrets: { findMany: async () => [] },
     },
   } as unknown as Database;
-  const open = (scope: 'task' | 'repo') =>
+  const open = (scope: 'task' | 'repo', servers = SERVERS, providerEnv?: Record<string, string>) =>
     ensureShellContainer({
       db,
       docker,
@@ -111,7 +136,8 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
       scopeId: SCOPE,
       providerId: PROVIDER,
       repoMount: null,
-      mcpServers: SERVERS,
+      mcpServers: servers,
+      providerEnv,
     });
   return { open, files, execs };
 }
@@ -190,12 +216,60 @@ describe('MCP servers in the other terminals', () => {
     expect(logs.warn).not.toHaveBeenCalled();
   });
 
-  it.each(['codex', 'grok'] as const)('%s still registers each server itself', async (name) => {
-    const { open, execs } = harness(name);
-    await open('task');
+  it.each(['task', 'repo'] as const)(
+    'uses native Grok MCP commands in a %s shell',
+    async (scope) => {
+      const { open, execs } = harness('grok');
+      await open(scope);
+      const commands = execs.map((e) => e.cmd).filter((cmd) => cmd[0] === 'grok');
+      const stale = [
+        'haive-rag',
+        'ddev-control',
+        'haive-custom',
+        'haive-integrations',
+        'haive-serena',
+      ];
+      expect(commands.slice(0, stale.length)).toEqual(
+        stale.map((name) => ['grok', 'mcp', 'remove', name]),
+      );
+      expect(commands.slice(stale.length)).toEqual(
+        SERVERS.map((server) => ['grok', ...buildMcpAddArgv('grok', server)]),
+      );
+      expect(
+        execs.some((e) => e.cmd[0] === 'node' && e.cmd.join(' ').includes('config.toml')),
+      ).toBe(false);
+    },
+  );
 
-    const added = execs.filter((e) => e.cmd[1] === 'mcp' && e.cmd[2] === 'add');
-    expect(added.map((e) => e.cmd[0])).toEqual(SERVERS.map(() => name));
+  it('T994.19 registers Codex servers without launching the CLI', async () => {
+    const { open, execs, files } = harness('codex');
+    const config = '/home/node/.codex/config.toml';
+    const user =
+      '[[marketplace.sources]]\nurl = "local"\n[plugins]\nactive = true\n[mcp_servers.mine]\ncommand = "mine"\n';
+    files.set(config, user);
+    await open('task');
+    await open('repo');
+    expect(execs.some((e) => e.cmd[0] === 'codex')).toBe(false);
+    const result = files.get(config)!;
+    expect(result).toContain(user);
+    for (const server of SERVERS)
+      expect(result.split('[mcp_servers.' + server.name + ']')).toHaveLength(2);
+    expect(logs.warn).not.toHaveBeenCalled();
+  });
+
+  it('honours CODEX_HOME in the shell environment', async () => {
+    const { open, files } = harness('codex');
+    const home = '/home/node/custom codex';
+    await open('repo', SERVERS, { CODEX_HOME: home });
+    expect(files.get(home + '/config.toml')).toContain('[mcp_servers.filesystem]');
+    expect(files.has('/home/node/.codex/config.toml')).toBe(false);
+  });
+
+  it('ignores a relative CODEX_HOME, which would land in the checkout', async () => {
+    const { open, files } = harness('codex');
+    await open('repo', SERVERS, { CODEX_HOME: '~/.codex' });
+    expect(files.get('/home/node/.codex/config.toml')).toContain('[mcp_servers.filesystem]');
+    expect([...files.keys()].some((key) => key.startsWith('~'))).toBe(false);
   });
 
   it('gemini still merges into its settings file', async () => {
@@ -208,4 +282,108 @@ describe('MCP servers in the other terminals', () => {
     expect(Object.keys(settings.mcpServers)).toEqual(SERVERS.map((s) => s.name));
     expect(JSON.parse(files.get(CLAUDE_JSON)!)).not.toHaveProperty('mcpServers');
   });
+});
+
+it.each([
+  '[mcp_servers.chrome-devtools]\ncommand = "mine"\n[mcp_servers.chrome-devtools.env]\nMODE = "local"\n',
+  '[mcp_servers."git"]\ncommand = "mine"\n[mcp_servers.git.env]\nMODE = "local"\n',
+  '[mcp_servers.legacy]\ncommand = "mine"\n',
+])('T994.20 keeps a user server when Codex offers only filesystem (%#)', async (user) => {
+  const { open, files } = harness('codex');
+  const path = '/home/node/.codex/config.toml';
+  const marker = '/home/node/.codex/.haive-mcp-managed';
+  files.set(path, user);
+  files.set(marker, 'legacy\n');
+  await open(
+    'repo',
+    SERVERS.filter((s) => s.name === 'filesystem'),
+  );
+  expect(files.get(path)).toContain(user);
+  expect(files.get(path)).toContain('[mcp_servers.filesystem]');
+  expect(files.get(marker)).toBe('legacy\n');
+  expect(logs.warn).not.toHaveBeenCalled();
+});
+
+it('T994.20 replaces incoming names and removes stale Haive entries even with no servers', async () => {
+  const { open, files } = harness('codex');
+  const home = '/home/node/.codex';
+  const path = home + '/config.toml';
+  const secret = randomBytes(16).toString('hex');
+  const user =
+    '[mcp_servers."git.tools"]\ncommand = "keep"\nnotes = """\n[mcp_servers.git]\n"""\nargs = [\n  ["nested"],\n]\n';
+  files.set(
+    path,
+    user +
+      '[mcp_servers."git"] # stale\ncommand = "gone"\n[mcp_servers.git.env]\nOLD = "' +
+      secret +
+      '"\n[mcp_servers.ddev-control]\ncommand = "gone"\n[mcp_servers.haive-rag]\ncommand = "gone"\n[plugins]\nactive=true\n',
+  );
+  await open('repo');
+  const result = files.get(path)!;
+  expect(result.includes(secret)).toBe(false);
+  expect(result).toContain(user);
+  expect(result).toContain('[plugins]\nactive=true');
+  expect(result).not.toMatch(/gone|ddev-control|haive-rag|git.env/);
+  expect(result).toContain('[mcp_servers.filesystem]');
+  files.set(path, result + '[mcp_servers."haive-old"]\ncommand = "gone"\n');
+  await open('task', []);
+  expect(files.get(path)).toBe(result);
+  expect(logs.warn).not.toHaveBeenCalled();
+});
+
+it('T994.20 preserves inline user entries and root keys across repeated opens', async () => {
+  const { open, files } = harness('codex');
+  const key = '/home/node/.codex/config.toml';
+  const user = '"my.git" = {command="mine", args=["a,b", "c"]}';
+  files.set(key, 'mcp_servers = {git={command="gone"}, ' + user + '}\nmodel = "keep"\n');
+  await open('repo');
+  const first = files.get(key)!;
+  expect(first).toContain(user);
+  expect(first).toContain('model = "keep"');
+  expect(first).not.toContain('gone');
+  expect(first).toContain('[mcp_servers.git]');
+  await open('repo');
+  expect(files.get(key)).toBe(first);
+  expect(logs.warn).not.toHaveBeenCalled();
+});
+
+it('T994.19 reads a TOML \\U escape in a quoted key', async () => {
+  const { open, files } = harness('codex');
+  const key = '/home/node/.codex/config.toml';
+  const user =
+    '[mcp_servers."\\U0000006Dine"]\ncommand = "keep"\n[mcp_servers."a\\\\U0000006D"]\ncommand = "keep too"\n';
+  files.set(key, user);
+  await open('repo');
+  expect(files.get(key)).toContain(user);
+  expect(files.get(key)).toContain('[mcp_servers.filesystem]');
+  expect(logs.warn).not.toHaveBeenCalled();
+});
+
+it('T994.20 reads an inline inventory whose comment holds a brace', async () => {
+  const { open, files } = harness('codex');
+  const key = '/home/node/.codex/config.toml';
+  files.set(
+    key,
+    'mcp_servers = {mine = {command="mine"}, git={command="gone"}} # user server {keep}\n',
+  );
+  await open('repo');
+  const result = files.get(key)!;
+  expect(result).toContain('mcp_servers.mine = {command="mine"}');
+  expect(result).toContain('# user server {keep}');
+  expect(result).not.toContain('gone');
+  expect(result).toContain('[mcp_servers.filesystem]');
+  expect(logs.warn).not.toHaveBeenCalled();
+});
+
+it('T994.19 leaves an unterminated TOML string alone and warns', async () => {
+  const { open, files } = harness('codex');
+  const key = '/home/node/.codex/config.toml';
+  const incomplete = 'message = """\n[mcp_servers.git]\n';
+  files.set(key, incomplete);
+  await open('repo');
+  expect(files.get(key)).toBe(incomplete);
+  expect(logs.warn).toHaveBeenCalledWith(
+    expect.anything(),
+    'failed to write mcp config into shell container',
+  );
 });

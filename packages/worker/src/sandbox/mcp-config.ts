@@ -41,7 +41,8 @@ export interface McpServerSpec {
  *   servers into its user config instead: nothing passes `--mcp-config` there.
  * - `cli-merge`: the file is the CLI's OWN config, it sits INSIDE the auth-volume mount, and it
  *   holds state Haive does not own — grok keeps `[[marketplace.sources]]` and `[plugins]` there,
- *   codex keeps user settings. Merge it with the CLI's own `mcp add` / `mcp remove`.
+ *   Codex keeps user settings. Grok uses native MCP commands. Codex prepares each agent's
+ *   private home separately and merges terminal TOML without launching the CLI.
  * - `volume-merge`: same nesting, but the CLI has no `mcp add` subcommand (gemini), so the merge
  *   is performed on the file itself.
  * - `volume-write`: nested too, but the file holds NOTHING except MCP servers, so Haive owns it

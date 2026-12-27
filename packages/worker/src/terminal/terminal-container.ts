@@ -11,6 +11,7 @@ import { schema, type Database } from '@haive/database';
 import {
   buildMcpAddArgv,
   buildMcpConfigForCli,
+  managedMcpServerNames,
   resolveStdioMcpServers,
   serversToJsonObject,
   type McpServerSpec,
@@ -44,8 +45,10 @@ import {
   networkName,
   signRepoGitCredToken,
 } from '@haive/shared';
+import { isHaiveOwnedMcpName } from '@haive/shared/stats';
 import type { CliProviderRecord } from '../cli-adapters/types.js';
 import { shellQuote } from '../sandbox/shell-quote.js';
+import { terminalMcpTomlScript } from './terminal-mcp-toml.js';
 import { TerminalProviderDisabledError } from './provider-disabled-error.js';
 
 const log = logger.child({ module: 'terminal-container' });
@@ -803,15 +806,11 @@ async function seedClaudeInteractiveState(
  * user's real CLI config, permanently, every time a Terminal tab is opened. For gemini it holds
  * `selectedAuthType`, which the CLI in the shell needs.
  *
- * `McpConfigFile.delivery` decides which of the two paths applies, so a new provider inherits the
- * rule instead of re-deriving it. The claude binary is the exception: the sandbox hands it a file
- * through `--mcp-config`, which nothing passes to a CLI a person types, so here it is merged into
- * its user-scope config.
- *
- * Deliberately does NOT reconcile like the per-task merge does: removing servers here would fight
- * the user's own config. Where the home is the user volume, Haive's entries therefore persist there
- * (pointing at task tokens that are already dead) until the next terminal refreshes them. That is
- * the accepted cost of not touching anything we did not write.
+ * `McpConfigFile.delivery` decides which path applies. Every `cli-merge` provider registers through
+ * its own `mcp add`, except codex, whose `config.toml` is edited as text: even `codex mcp add` can
+ * renew a due OAuth token beside an admitted run (T994.19). The claude binary is the exception: the
+ * sandbox hands it a file through `--mcp-config`, which nothing passes to a CLI a person types, so
+ * here it is merged into its user-scope config.
  */
 async function writeMcpConfigInto(
   docker: Docker,
@@ -819,8 +818,9 @@ async function writeMcpConfigInto(
   cliName: CliProviderRecord['name'],
   servers: McpServerSpec[],
 ): Promise<void> {
-  const config = buildMcpConfigForCli(cliName, servers, SANDBOX_USER_HOME);
-  // Null for amp, which takes no MCP config, and for no servers.
+  // Even an empty inventory must clear stale Haive-specific entries.
+  const reconcile = cliName === 'codex' || cliName === 'grok';
+  const config = buildMcpConfigForCli(cliName, servers, SANDBOX_USER_HOME, {}, reconcile);
   if (!config) return;
 
   if (getCliProviderMetadata(cliName).defaultExecutable === 'claude') {
@@ -828,7 +828,17 @@ async function writeMcpConfigInto(
     return;
   }
   if (config.delivery === 'cli-merge') {
-    await addMcpServersViaCli(docker, containerName, cliName, servers);
+    if (cliName !== 'codex') {
+      await addMcpServersViaCli(docker, containerName, cliName, servers);
+      return;
+    }
+    const script = terminalMcpTomlScript(
+      config.path,
+      servers.length ? config.content : '',
+      servers.map((server) => server.name),
+    );
+    const code = await execDrain(docker, containerName, ['node', '-e', script]);
+    if (code !== 0) throw new Error(`Terminal MCP configuration exited ${code}`);
     return;
   }
   if (config.delivery === 'volume-merge') {
@@ -840,8 +850,9 @@ async function writeMcpConfigInto(
 }
 
 /** Register each server with the CLI's own `mcp add`, which merges into its config file instead
- *  of replacing it. Add-or-update, never remove — see writeMcpConfigInto. Runs as the container's
- *  user (node), so the files stay owned by the uid the CLI runs as. */
+ *  of replacing it. It removes only Haive's task-specific names (`haive-*`, `ddev-control`) and
+ *  never a server the user added. Runs as the container's user (node), so the files stay owned by
+ *  the uid the CLI runs as. */
 async function addMcpServersViaCli(
   docker: Docker,
   containerName: string,
@@ -849,6 +860,12 @@ async function addMcpServersViaCli(
   servers: McpServerSpec[],
 ): Promise<void> {
   const executable = getCliProviderMetadata(cliName).defaultExecutable;
+  // The Grok task-volume merge already uses this best-effort remove command.
+  // Limit it to Haive-specific names in the permanent terminal home.
+  for (const name of managedMcpServerNames()) {
+    if (isHaiveOwnedMcpName(name))
+      await execDrain(docker, containerName, [executable, 'mcp', 'remove', name]);
+  }
   for (const server of resolveStdioMcpServers(servers)) {
     const code = await execDrain(docker, containerName, [
       executable,

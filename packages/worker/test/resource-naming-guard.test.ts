@@ -62,6 +62,9 @@ const NOT_A_RESOURCE = [
   /haive-(?:task|rag|mcp|chrome-mcp-proxy|price-sync|runtime-tools|worker|data|ide-ensure|api-|access-|migrated-|import-|pre-migrate|pre-rename)/,
   // An MCP server name, and the files beside its script: a CLI and the stats module read them.
   /haive-(?:custom|integrations|serena)\b/,
+  // The MCP server namespace prefix (`HAIVE_MCP_NAME_PREFIX`, `@haive/shared/stats`): a key in a
+  // CLI's own config that terminal cleanup matches, written once there and never a Docker filter.
+  /^haive-$/,
   // The model provider id a codex gateway row is routed through: a key in the CLI's own config.
   /haive_gateway\b/,
   // The advisory lock key admission and a state write meet on: scoped to the install's own Postgres.

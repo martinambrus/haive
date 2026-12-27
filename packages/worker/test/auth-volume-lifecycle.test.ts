@@ -1,3 +1,4 @@
+import { codexJwt } from './support/codex-jwt.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
@@ -112,8 +113,8 @@ function fixture() {
     writeFileSync(join(dir, 'auth.json'), JSON.stringify({ tokens: { access_token: token } }));
     utimesSync(join(dir, 'auth.json'), seconds, seconds);
   }
-  const prior = randomBytes(32).toString('hex');
-  const rotated = randomBytes(32).toString('hex');
+  const prior = codexJwt();
+  const rotated = codexJwt();
   addVolume(userVol, prior, 100);
   addVolume(taskVol, rotated, 200);
   labels.set(
@@ -137,7 +138,7 @@ function fixture() {
       const result = spawnSync(opts.cmd[0]!, ['-c', script], {
         encoding: 'utf8',
         timeout: 500,
-        env: { PATH: `${root}/bin:/usr/bin:/bin` },
+        env: { PATH: `${root}/bin:${dirname(process.execPath)}:/usr/bin:/bin` },
       });
       return {
         exitCode: result.status,
@@ -489,12 +490,12 @@ it('an unchanged credential mirrors before the four read helpers', async () => {
   expect(run.mock.calls[0]![0].cmd[2]).toContain('.auth-mirror-XXXXXX');
   for (const [opts] of run.mock.calls.slice(1)) {
     expect(opts.cmd[2]).not.toContain('.auth-mirror-');
-    expect(opts.cmd[2]).toMatch(/cat |stat /);
+    expect(opts.cmd[2]).toMatch(/head -c |stat /);
   }
 });
 it.each([
-  ['task read', 'cat', true],
-  ['user read', 'cat', false],
+  ['task read', 'head -c', true],
+  ['user read', 'head -c', false],
   ['task stat', 'stat', true],
   ['user stat', 'stat', false],
 ] as const)(
@@ -504,7 +505,9 @@ it.each([
     const run = f.runner.run.bind(f.runner);
     vi.spyOn(f.runner, 'run').mockImplementation(async (opts) => {
       if (
-        (command === 'cat' ? opts.cmd[2]?.includes('cat ') : opts.cmd[2]?.startsWith(command)) &&
+        (command === 'head -c'
+          ? opts.cmd[2]?.includes(command)
+          : opts.cmd[2]?.startsWith(command)) &&
         opts.mounts?.[0]?.source === (task ? f.taskVol : f.userVol)
       )
         return { exitCode: 1, stdout: '', stderr: '', durationMs: 0, timedOut: false };
@@ -632,7 +635,7 @@ it('a timed-out read never supplies a credential even with successful exit and o
   const run = f.runner.run.bind(f.runner);
   vi.spyOn(f.runner, 'run').mockImplementation(async (opts) => {
     const result = await run(opts);
-    return opts.cmd[2]?.includes('cat ') ? { ...result, timedOut: true } : result;
+    return opts.cmd[2]?.includes('head -c ') ? { ...result, timedOut: true } : result;
   });
   expect(await f.reap()).toBe(0);
   expect(f.dirs.has(f.taskVol)).toBe(true);
@@ -1060,5 +1063,156 @@ it('E6 successful unresolved mirror precedes the root credential read', async ()
   expect(calls[0]).toContain('.auth-mirror-XXXXXX');
   expect(calls.length).toBeGreaterThan(1);
   expect(readFileSync(join(dir, 'auth.json'), 'utf8')).toContain(f.rotated);
+  f.unchanged();
+});
+
+it('T994.5 rejects a Codex account swap during teardown, even after the initial read', async () => {
+  const f = fixture();
+  const user = join(f.dirs.get(f.userVol)!, 'auth.json');
+  const task = join(f.dirs.get(f.taskVol)!, 'auth.json');
+  const account = randomUUID();
+  const auth = (id: string, token: string) =>
+    JSON.stringify({ tokens: { access_token: token, account_id: id } });
+  writeFileSync(user, auth(account, f.prior));
+  utimesSync(user, 100, 100);
+  writeFileSync(task, auth(account, f.rotated));
+  const run = f.runner.run;
+  f.runner.run = async (opts) => {
+    if (opts.mounts?.length === 2) writeFileSync(task, auth(randomUUID(), f.rotated));
+    return run(opts);
+  };
+  expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({
+    retainTaskCopy: false,
+  });
+  f.unchanged();
+  expect(logs.warn).toHaveBeenCalled();
+  expect(JSON.stringify(logs.warn.mock.calls).includes(f.rotated)).toBe(false);
+});
+
+it.each(['bytes', 'depth'])(
+  'T994.27 refuses a Codex task root over the %s limit at teardown',
+  async (limit) => {
+    const f = fixture();
+    const extra = limit === 'bytes' ? 'x'.repeat(512) : [[[[0]]]];
+    writeFileSync(
+      join(f.dirs.get(f.taskVol)!, 'auth.json'),
+      JSON.stringify({ tokens: { access_token: f.rotated }, extra }),
+    );
+    const result = await syncProviderAuthBack(
+      f.taskId,
+      f.provider,
+      f.db,
+      f.runner,
+      30000,
+      undefined,
+      true,
+      { maxAuthBytes: 512, maxAuthDepth: 4 },
+    );
+    expect(result).toBe(false);
+    f.unchanged();
+    expect(f.events).toEqual([]);
+  },
+);
+
+it.each(['bytes', 'depth'])(
+  'T994.27 checks %s again on a replacement at copy time',
+  async (limit) => {
+    const f = fixture();
+    const run = f.runner.run;
+    f.runner.run = async (opts) => {
+      if (opts.mounts?.length === 2) {
+        const extra = limit === 'bytes' ? 'x'.repeat(512) : [[[[0]]]];
+        writeFileSync(
+          join(f.dirs.get(f.taskVol)!, 'auth.json'),
+          JSON.stringify({ tokens: { access_token: f.rotated }, extra }),
+        );
+      }
+      return run(opts);
+    };
+    const outcome = { retry: false };
+    expect(
+      await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner, 30000, outcome, true, {
+        maxAuthBytes: 512,
+        maxAuthDepth: 4,
+      }),
+    ).toBe(false);
+    expect(f.events).toEqual(['copy']);
+    expect(outcome.retry).toBe(false);
+    f.unchanged();
+  },
+);
+
+it.each([
+  ['access_token', 'changed'],
+  ['id_token', 'changed'],
+  ['access_token', 'added'],
+  ['id_token', 'removed'],
+  ['access_token', 'malformed copy'],
+  ['id_token', 'malformed login'],
+  ['both', 'matching'],
+] as const)(
+  'T994b D2 compares %s account claims with unchanged account_id (%s)',
+  async (field, change) => {
+    const f = fixture();
+    const id = randomUUID();
+    const other = randomUUID();
+    function auth(side: 'copy' | 'login') {
+      const tokens = { account_id: id, access_token: codexJwt(id), id_token: codexJwt(id) };
+      if (field !== 'both') {
+        if (change === 'changed' && side === 'copy') tokens[field] = codexJwt(other);
+        if ((change === 'added' && side === 'login') || (change === 'removed' && side === 'copy'))
+          tokens[field] = codexJwt();
+        if (change === 'malformed ' + side)
+          tokens[field] = tokens[field]
+            .split('.')
+            .map((part, i) => (i === 1 ? Buffer.from('{').toString('base64url') : part))
+            .join('.');
+      }
+      return tokens;
+    }
+    const login = auth('login');
+    const copy = auth('copy');
+    const file = join(f.dirs.get(f.userVol)!, 'auth.json');
+    writeFileSync(file, JSON.stringify({ tokens: login }));
+    utimesSync(file, 100, 100);
+    writeFileSync(join(f.dirs.get(f.taskVol)!, 'auth.json'), JSON.stringify({ tokens: copy }));
+    const published = await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner);
+    expect(f.events).toEqual(['copy']);
+    expect(published).toBe(change === 'matching');
+    const expected = change === 'matching' ? copy : login;
+    expect(readFileSync(file, 'utf8') === JSON.stringify({ tokens: expected })).toBe(true);
+    const output = JSON.stringify([
+      logs.warn.mock.calls,
+      logs.error.mock.calls,
+      logs.info.mock.calls,
+    ]);
+    for (const value of [...Object.values(login), ...Object.values(copy), other])
+      expect(output.includes(value)).toBe(false);
+  },
+);
+
+it('T994b D7 warns once when repeated harvests refuse a changed Codex account', async () => {
+  const f = fixture();
+  const task = join(f.dirs.get(f.taskVol)!, 'auth.json');
+  writeFileSync(
+    task,
+    JSON.stringify({ tokens: { access_token: f.rotated, account_id: randomUUID() } }),
+  );
+  await harvest(f);
+  await harvest(f);
+  expect(f.events).toEqual(['copy', 'copy']);
+  f.unchanged();
+  expect(logs.warn).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ taskVol: f.taskVol, reason: 'codex_account_changed' }),
+    'Codex publication refused',
+  );
+});
+
+it('T994b keeps a newer permanent login written between the snapshot check and rename', async () => {
+  const f = fixture();
+  const login = join(f.dirs.get(f.userVol)!, 'auth.json');
+  writeFileSync(join(f.root, 'bin/chown'), `#!/bin/sh\ntouch "${login}"\n`, { mode: 0o755 });
+  expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner)).toBe(false);
+  expect(f.events).toEqual(['copy']);
   f.unchanged();
 });

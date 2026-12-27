@@ -1,5 +1,14 @@
 import {
   drainCodexPublications,
+  CODEX_ACCOUNT_CHANGED,
+  CODEX_INVALID_LOGIN,
+  CODEX_LOGIN_REQUIRED,
+  invalidPermanentLogin,
+  CODEX_AUTH_MAX_BYTES,
+  CODEX_AUTH_MAX_DEPTH,
+  withinCodexAuthDepth,
+  type CodexAuthLimits,
+  codexPublicationCheck,
   codexHelperLabels,
   liveCodexClaims,
   type CodexLogin,
@@ -38,6 +47,7 @@ import {
   readVolumeFile,
   VOLUME_FILE_ABSENT_EXIT,
   NonRegularVolumeFileError,
+  VolumeFileLimitError,
 } from '../usage-window/token-source.js';
 import { shellQuote } from './shell-quote.js';
 import { waitForCliAuthLock } from './cli-auth-lock.js';
@@ -293,7 +303,7 @@ const CREDENTIAL_ABSENT = 'absent';
 function sourceFingerprintSh(dir: string, relPath: string | null): string {
   // Narrowed to the credential wherever the registry names one. A whole-directory hash calls
   // any write a credential change, and these volumes are written by things that are not:
-  // opening a Terminal runs `codex mcp add` against the USER volume, rewriting
+  // opening a Codex terminal merges MCP servers into the user volume's
   // `~/.codex/config.toml`. That reported `source_moved`, and the recopy that followed would
   // replace a task's OWN rotated credential with the user volume's older one — turning a
   // working task into an authentication failure, which is the exact opposite of the point.
@@ -2505,6 +2515,7 @@ export async function syncProviderAuthBack(
   lockWaitMs = 30_000,
   outcome?: { retry: boolean; busy?: boolean },
   allowUnlabeled = false,
+  limits: CodexAuthLimits = {},
 ): Promise<boolean> {
   const source = CLI_CREDENTIAL_FILES[provider.name];
   if (!source) return false;
@@ -2678,7 +2689,17 @@ export async function syncProviderAuthBack(
         return false;
       }
     }
-    const taskRaw = await readVolumeFile(taskVol, source.relPath, runner, { throwOnFailure: true });
+    const codex = provider.name === 'codex' ? limits : undefined;
+    const readCredential = async (volume: string) => {
+      const raw = await readVolumeFile(volume, source.relPath, runner, {
+        throwOnFailure: true,
+        maxBytes: codex ? (codex.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES) : undefined,
+      });
+      if (codex && raw && !withinCodexAuthDepth(raw, codex.maxAuthDepth ?? CODEX_AUTH_MAX_DEPTH))
+        throw new VolumeFileLimitError(volume);
+      return raw;
+    };
+    const taskRaw = await readCredential(taskVol);
     if (!taskRaw) return false;
     if (provider.name === 'grok') {
       const fence = await readVolumeFile(userVol, GROK_REFRESH_FENCE_FILE, runner, {
@@ -2688,7 +2709,7 @@ export async function syncProviderAuthBack(
       if (credential && fence === grokRefreshFingerprint(credential.refreshToken)) return false;
     }
     const taskToken = extractToken(source.extract, taskRaw);
-    const userRaw = await readVolumeFile(userVol, source.relPath, runner, { throwOnFailure: true });
+    const userRaw = await readCredential(userVol);
     const userToken = userRaw ? extractToken(source.extract, userRaw) : null;
     const [taskMtime, userMtime] = await Promise.all([
       readVolumeFileMtimeMs(taskVol, source.relPath, runner),
@@ -2697,7 +2718,8 @@ export async function syncProviderAuthBack(
     if (!shouldSyncAuthBack(taskToken, userToken, taskMtime, userMtime)) return false;
 
     await release.assertHeld();
-    const copied = await copyAuthFileBack(taskVol, userVol, source.relPath, runner);
+    const copied = await copyAuthFileBack(taskVol, userVol, source.relPath, runner, codex);
+    if (copied === 'refused') return false;
     if (copied) {
       log.info(
         { taskId, provider: provider.name, taskVol, userVol, relPath: source.relPath },
@@ -2707,6 +2729,18 @@ export async function syncProviderAuthBack(
     if (!copied && outcome) outcome.retry = true;
     return copied;
   } catch (err) {
+    if (err instanceof VolumeFileLimitError) {
+      // Only a refusal of the task copy itself permits its disposal.
+      const retained = err.volume === userVol;
+      if (retained && outcome) outcome.retry = true;
+      warnAuthCopyOnce(
+        taskVol,
+        'codex_auth_limit',
+        { taskId, providerId: provider.id, volume: err.volume, retained },
+        retained ? CODEX_LOGIN_REQUIRED : 'Codex auth sync-back exceeded size or depth limit',
+      );
+      return false;
+    }
     if (err instanceof NonRegularVolumeFileError) {
       // Structural, not transient: report the leftover and allow terminal disposal.
       // Never cat a FIFO or follow a credential symlink, and never retry it forever.
@@ -2800,7 +2834,8 @@ async function copyAuthFileBack(
   userVol: string,
   relPath: string,
   runner: DockerRunner,
-): Promise<boolean> {
+  codex?: CodexAuthLimits,
+): Promise<boolean | 'refused'> {
   const safeRel = relPath.replace(/["'`$]/g, '');
   const temp = `/dst/${safeRel}.haive-tmp-${randomUUID()}`;
   // Fold hygiene into the existing copy helper. A killed helper cannot run its trap;
@@ -2815,9 +2850,17 @@ async function copyAuthFileBack(
     // Every helper owns its temp, including its exit cleanup; a concurrent sync cannot
     // overwrite, rename or remove another helper's in-progress credential.
     `trap 'rm -f -- "${temp}"' EXIT`,
-    `cp -p "/src/${safeRel}" "${temp}"`,
+    ...(codex
+      ? [
+          `size=$(stat -c %s -- "/src/${safeRel}") || exit 92`,
+          `[ "$size" -le ${codex.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES} ] || exit 91`,
+        ]
+      : []),
+    `cp -p${codex ? 'P' : ''} "/src/${safeRel}" "${temp}"`,
+    ...(codex ? [`${codexPublicationCheck(true, codex)} "${temp}"`] : []),
     `chown 1000:1000 "${temp}"`,
     `chmod 600 "${temp}"`,
+    `if [ -e "/dst/${safeRel}" ] && [ ! "${temp}" -nt "/dst/${safeRel}" ]; then exit ${SYNC_SKIPPED_NOT_NEWER_EXIT}; fi`,
     `mv "${temp}" "/dst/${safeRel}"`,
   ].join('; ');
 
@@ -2834,6 +2877,28 @@ async function copyAuthFileBack(
   });
   if (result.stderr.includes('AUTH_TEMP_SWEEP_FAILED')) {
     log.warn({ userVol, relPath }, 'auth sync-back temp sweep failed; credential carry continued');
+  }
+  if (
+    codex &&
+    !result.timedOut &&
+    (result.exitCode === CODEX_ACCOUNT_CHANGED || result.exitCode === 91)
+  ) {
+    warnAuthCopyOnce(
+      taskVol,
+      result.exitCode === CODEX_ACCOUNT_CHANGED ? 'codex_account_changed' : 'invalid login copy',
+      { userVol },
+      'Codex publication refused',
+    );
+    return 'refused';
+  }
+  if (codex && invalidPermanentLogin(result)) {
+    warnAuthCopyOnce(
+      taskVol,
+      CODEX_INVALID_LOGIN,
+      { userVol, exitCode: result.exitCode },
+      CODEX_LOGIN_REQUIRED,
+    );
+    return false;
   }
   if (result.exitCode === SYNC_SKIPPED_NOT_NEWER_EXIT) {
     log.info(

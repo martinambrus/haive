@@ -13,6 +13,11 @@ const WRITE_TIMEOUT_MS = 15_000;
 export const VOLUME_FILE_ABSENT_EXIT = 4;
 /** A helper proved the named credential is a directory, FIFO, link or other non-file. */
 export const VOLUME_FILE_NON_REGULAR_EXIT = 5;
+export class VolumeFileLimitError extends Error {
+  constructor(readonly volume: string) {
+    super('Credential file exceeds its limit');
+  }
+}
 export class NonRegularVolumeFileError extends Error {
   readonly code = 'AUTH_FILE_NOT_REGULAR';
   constructor(
@@ -50,12 +55,14 @@ export async function readVolumeFile(
   vol: string,
   relPath: string,
   runner: DockerRunner = defaultDockerRunner,
-  options: { throwOnFailure?: boolean } = {},
+  options: { throwOnFailure?: boolean; maxBytes?: number } = {},
 ): Promise<string | null> {
   if (!(await runner.volumeExists(vol, { throwOnFailure: options.throwOnFailure }))) return null;
   // relPath is a fixed constant from the provider registry, but strip quotes
   // defensively since it's interpolated into a shell command.
   const safeRel = relPath.replace(/["'`$]/g, '');
+  // Read one extra byte so a valid JSON prefix cannot conceal an oversized file.
+  const read = options.maxBytes === undefined ? 'cat' : `head -c ${options.maxBytes + 1}`;
   const result = await runner.run({
     image: HELPER_IMAGE,
     entrypoint: '',
@@ -63,7 +70,7 @@ export async function readVolumeFile(
     cmd: [
       'sh',
       '-c',
-      `if [ -L "/vol/${safeRel}" ] || { [ -e "/vol/${safeRel}" ] && [ ! -f "/vol/${safeRel}" ]; }; then exit ${VOLUME_FILE_NON_REGULAR_EXIT}; fi; cat "/vol/${safeRel}" 2>/dev/null || { [ ! -e "/vol/${safeRel}" ] && exit ${VOLUME_FILE_ABSENT_EXIT}; exit 1; }`,
+      `if [ -L "/vol/${safeRel}" ] || { [ -e "/vol/${safeRel}" ] && [ ! -f "/vol/${safeRel}" ]; }; then exit ${VOLUME_FILE_NON_REGULAR_EXIT}; fi; ${read} "/vol/${safeRel}" 2>/dev/null || { [ ! -e "/vol/${safeRel}" ] && exit ${VOLUME_FILE_ABSENT_EXIT}; exit 1; }`,
     ],
     mounts: [{ source: vol, target: '/vol', readOnly: true }],
     timeoutMs: READ_TIMEOUT_MS,
@@ -77,6 +84,8 @@ export async function readVolumeFile(
     if (options.throwOnFailure) throw new Error('auth file read helper failed');
     return null;
   }
+  if (options.maxBytes !== undefined && Buffer.byteLength(result.stdout) > options.maxBytes)
+    throw new VolumeFileLimitError(vol);
   const out = (result.stdout ?? '').trim();
   return out.length > 0 ? out : null;
 }

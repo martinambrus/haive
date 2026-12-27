@@ -1,3 +1,4 @@
+import { codexJwt } from './support/codex-jwt.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import {
@@ -37,12 +38,11 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 function token(seconds: number) {
-  const part = () => randomBytes(18).toString('base64url');
-  const payload = Buffer.from(
-    JSON.stringify({ exp: Math.floor(Date.now() / 1000) + seconds }),
-  ).toString('base64url');
   return JSON.stringify({
-    tokens: { access_token: [part(), payload, part()].join('.'), refresh_token: part() },
+    tokens: {
+      access_token: codexJwt(undefined, Math.floor(Date.now() / 1000) + seconds),
+      refresh_token: randomBytes(18).toString('base64url'),
+    },
   });
 }
 
@@ -1258,3 +1258,123 @@ it('D6 releases an unadmitted sequential claim and runs its release mirror', asy
   expect(f.calls.length).toBeGreaterThan(beforeRelease);
   expect(f.calls.at(-1)?.cmd[2]).toContain('.haive-codex-run-');
 });
+
+it('T994.21 sweeps interrupted publications only with the permanent login locked', async () => {
+  const f = fixture(),
+    a = f.task();
+  const temp = join(f.login, '.auth-mirror-orphan');
+  writeFileSync(temp, randomBytes(16));
+  await credentials.mirrorCodexCredentials(a.mounts[0]!.source, a.docker);
+  expect(existsSync(temp)).toBe(true);
+  await credentials.mirrorCodexCredentials(
+    a.mounts[0]!.source,
+    a.docker,
+    a.invocationId,
+    a.mounts[0]!.codexLogin,
+  );
+  expect(existsSync(temp)).toBe(false);
+  expect(existsSync(join(f.login, '.auth-mirror.lock'))).toBe(true);
+});
+
+it('T994.21 keeps a live temp until another process releases the login flock', () => {
+  const { login } = fixture();
+  const temp = join(login, '.auth-mirror-live');
+  writeFileSync(temp, randomBytes(16));
+  const script = credentials.codexCredentialScript('check', login, undefined, '', undefined, {
+    volume: 'permanent',
+  });
+  const lock = join(login, '.auth-mirror.lock');
+  const held = spawnSync('flock', [lock, 'sh', '-c', script], { timeout: 2000 });
+  expect(held.status).toBe(credentials.CODEX_LOGIN_BUSY);
+  expect(existsSync(temp)).toBe(true);
+  expect(spawnSync('sh', ['-c', script], { timeout: 2000 }).status).toBe(0);
+  expect(existsSync(temp)).toBe(false);
+});
+
+it.each(['changed', 'removed', 'same', 'added', 'absent login'])(
+  'T994.5 checks the %s account on the publication snapshot',
+  async (change) => {
+    const f = fixture(),
+      a = f.task();
+    const file = join(f.login, 'auth.json');
+    const previous = JSON.parse(token(600)),
+      next = JSON.parse(token(7200));
+    if (change !== 'added') previous.tokens.account_id = randomUUID();
+    if (change !== 'removed')
+      next.tokens.account_id = change === 'same' ? previous.tokens.account_id : randomUUID();
+    if (change === 'absent login') rmSync(file);
+    else {
+      writeFileSync(file, JSON.stringify(previous));
+      utimesSync(file, 100, 100);
+    }
+    writeFileSync(join(a.root, '.haive-cred', 'auth.json'), JSON.stringify(next));
+    logged.warn.mockClear();
+    const result = await credentials.mirrorCodexCredentials(
+      a.mounts[0]!.source,
+      a.docker,
+      a.invocationId,
+      a.mounts[0]!.codexLogin,
+    );
+    expect(result).toBe(change === 'same' ? true : 'structural');
+    if (change === 'absent login') expect(existsSync(file)).toBe(false);
+    else
+      expect(
+        readFileSync(file, 'utf8') === JSON.stringify(change === 'same' ? next : previous),
+      ).toBe(true);
+    if (change !== 'same') {
+      expect(logged.warn).toHaveBeenCalled();
+      const log = JSON.stringify(logged.warn.mock.calls);
+      for (const value of [...Object.values(previous.tokens), ...Object.values(next.tokens)])
+        expect(log.includes(String(value))).toBe(false);
+    }
+  },
+);
+
+it('T994b D9 skips mirror directories while sweeping regular files under both locks', async () => {
+  const f = fixture();
+  const a = f.task();
+  for (const dir of [f.login, a.root]) {
+    mkdirSync(join(dir, '.auth-mirror-dir'));
+    writeFileSync(join(dir, '.auth-mirror-orphan'), randomBytes(16));
+  }
+  const mount = a.mounts[0]!;
+  expect(
+    await credentials.mirrorCodexCredentials(
+      mount.source,
+      a.docker,
+      a.invocationId,
+      mount.codexLogin,
+    ),
+  ).toBe(true);
+  for (const dir of [f.login, a.root]) {
+    expect(existsSync(join(dir, '.auth-mirror-dir'))).toBe(true);
+    expect(existsSync(join(dir, '.auth-mirror-orphan'))).toBe(false);
+  }
+});
+
+it.each(['unparsable', 'oversized'])(
+  'T994b D9 reports an %s permanent login and keeps the rotation',
+  async (kind) => {
+    const f = fixture();
+    const a = f.task();
+    a.rotate();
+    const file = join(f.login, 'auth.json');
+    const raw = kind === 'unparsable' ? '{' : JSON.stringify({ extra: 'x'.repeat(512) });
+    writeFileSync(file, raw);
+    utimesSync(file, 100, 100);
+    logged.warn.mockClear();
+    const mount = a.mounts[0]!;
+    const login: credentials.CodexLogin = {
+      ...mount.codexLogin!,
+      withLock: async (run) => run({ volume: 'permanent', maxAuthBytes: 512 }),
+    };
+    expect(
+      await credentials.mirrorCodexCredentials(mount.source, a.docker, a.invocationId, login),
+    ).toBe(false);
+    expect(readFileSync(file, 'utf8') === raw).toBe(true);
+    expect(logged.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ exitCode: 92 }),
+      expect.stringContaining('needs a new login'),
+    );
+  },
+);

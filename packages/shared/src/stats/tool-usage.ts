@@ -27,6 +27,15 @@ export function isHaiveMcpServer(name: string): boolean {
   return (HAIVE_MCP_SERVER_NAMES as readonly string[]).includes(name);
 }
 
+/** The MCP server namespace Haive owns in a CLI's own config. A terminal open removes any entry
+ *  under it (a retired name included) and `ddev-control`, and never a server the user added. It is a
+ *  key in that config, never a Docker or Postgres resource name. */
+export const HAIVE_MCP_NAME_PREFIX = 'haive-';
+
+export function isHaiveOwnedMcpName(name: string): boolean {
+  return name.startsWith(HAIVE_MCP_NAME_PREFIX) || name === 'ddev-control';
+}
+
 /** One id with a count. What `n` counts is the field's business — runs a persona was assigned
  *  in, reads of a definition file, calls of a skill or a sub-agent type. */
 export interface ToolUsageCounted {

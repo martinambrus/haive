@@ -1,3 +1,4 @@
+import { codexJwt } from './support/codex-jwt.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
@@ -13,7 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { cliAuthTaskVolumeName, resolveCliAuthUserVolumeName } from '@haive/shared';
 import type { SQL } from 'drizzle-orm';
 
@@ -279,7 +280,7 @@ describe('sync-back temporary files', () => {
   it('gives overlapping settlements distinct copy destinations', async () => {
     const copies = await scripts();
     const destinations = copies.map(
-      (script) => script.match(/cp -p "\/src\/auth.json" "([^"]+)"/)?.[1],
+      (script) => script.match(/cp -pP "\/src\/auth.json" "([^"]+)"/)?.[1],
     );
     expect(destinations).toHaveLength(2);
     expect(destinations.every(Boolean)).toBe(true);
@@ -291,14 +292,14 @@ describe('sync-back temporary files', () => {
     const root = mkdtempSync(join(tmpdir(), 'haive-auth-sync-'));
     try {
       for (const dir of ['src', 'dst', 'bin']) mkdirSync(join(root, dir));
-      const token = randomBytes(32).toString('hex');
+      const token = JSON.stringify({ tokens: { access_token: codexJwt() } });
       writeFileSync(join(root, 'src/auth.json'), token);
       writeFileSync(join(root, 'bin/chown'), `#!/bin/sh\nexit ${exit}\n`, { mode: 0o755 });
       const result = spawnSync(
         'sh',
         ['-c', script!.replaceAll('/src/', `${root}/src/`).replaceAll('/dst/', `${root}/dst/`)],
         {
-          env: { PATH: `${root}/bin:/usr/bin:/bin` },
+          env: { PATH: `${root}/bin:${dirname(process.execPath)}:/usr/bin:/bin` },
           encoding: 'utf8',
         },
       );

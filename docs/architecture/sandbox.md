@@ -84,6 +84,8 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   fails once the 20-minute limit passes. Redelivery first settles its previous claim.
   The drain discards a refused task login file, including one over 256 KiB or nested more
   than 64 levels deep, unless a newer rotation has replaced it.
+  Harvest and teardown enforce the same byte and depth limits before parsing either credential
+  and again on the snapshot about to replace the permanent login (T994.27).
   Ended or superseded runs and lost containers no longer count. The worker covers the gaps
   before create and between steps. A marker expires after the run budget plus one minute
   per launch even when Docker cannot confirm removal.
@@ -113,6 +115,17 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   keeps the task volume and asks sync-back to retry, so a rotated login is never dropped. A shared file
   that is not a regular file carries nothing (warned), and the root login is read as before. Every move
   goes through the login-destination checks above.
+  A helper killed before its exit trap can leave a `.auth-mirror-*` file beside the permanent
+  login. The next helper holding the login flock sweeps that directory as well (T994.21).
+  Before either publication path renames its snapshot, it compares the nonempty string
+  `tokens.account_id` with the permanent login's. A change, including an ID on only one side,
+  leaves the login untouched and logs `codex_account_changed` without IDs or tokens (T994.5).
+  It also decodes, without verifying, the `chatgpt_account_id` claim (under
+  `https://api.openai.com/auth`) of `tokens.access_token` and `tokens.id_token` on both sides. Every
+  claim present must match, a claim on only one side refuses, and a malformed JWT refuses; a
+  malformed permanent token asks for a new login. Two missing IDs with no claims anywhere still
+  match. This local comparison cannot authenticate the token, and an opaque `refresh_token` swapped
+  on its own is not seen.
 - **Measured** on codex 0.180.0 against a mock token server on an internal network
   (`packages/worker/test/codex-private-home-docker.test.ts`, run with `CODEX_PRIVATE_HOME_DOCKER_TEST=1`):
   a refresh writes through the link and leaves it a link, the next container uses the new token, and
@@ -136,6 +149,11 @@ the deploy) and, for a task shell, at task end. The providers page is the place 
 container has no memory cap, so the copy costs host memory, as big as the CLI home, while the
 container lives. Codex, grok and amp terminals, task and repository, still mount the permanent login
 volume writable (grok and amp agents also still mount the task volume writable).
+A Codex task shell takes no invocation claim (T994.6). Haive does not publish token rotations
+when the shell closes. Discarding the home would lose an interactive `codex login`.
+It would also lose any token the shell refreshed. The permanent login could then hold a spent
+refresh token. For task agents, Haive checks the login before admission. It publishes rotations
+from the agent's writable credential directory after the run.
 
 A gemini task volume without the `haive.auth-home=private-copy` label was writable by agents and is
 rebuilt from the login volume, unless a running container still holds it, or it holds a login the
@@ -1254,7 +1272,15 @@ user-scope config. The agent sandbox's route does not work in a terminal: nothin
 `--mcp-config` to a CLI a person types, and `/haive` is root-owned in the image, so the earlier write
 to `/haive/mcp.json` failed without a word. The file is in the container's own home, outside every
 login mount. Claude also backs it up under `~/.claude/backups`, so where a shell mounts a login
-volume there, the backup carries the entries into it. Codex and grok register the servers with their own `mcp add`, gemini merges them into
+volume there, the backup carries the entries into it.
+
+Codex task and repository shells merge the rendered TOML into `$CODEX_HOME/config.toml`
+(default `~/.codex/config.toml`) as the shell user, by sibling temp and rename (T994.19).
+Registration never launches Codex, so it cannot spend a refresh token alongside an admitted task.
+It replaces incoming server names and clears `haive-*` and `ddev-control` even with no incoming
+servers (T994.20). Other servers, plugins and settings stay. The permanent home uses no marker.
+Grok shells run `grok mcp remove` for the known `haive-*` names and `ddev-control` before
+`grok mcp add`. Grok's refresh behaviour is unmeasured. Gemini merges the servers into
 its settings file, antigravity gets its own `mcp_config.json`, and amp takes none. A write that fails
 is logged and the shell still opens. The list carries no token: the servers that hold one (RAG, DDEV)
 and the custom-tool and integration servers are wired into agent runs only.
