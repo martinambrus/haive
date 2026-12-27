@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { stripAnsi } from '@haive/shared';
 import {
   CREDENTIAL_WITHHELD,
-  createCredentialStreamScanner,
+  createCredentialRecordScanner,
   redactCredentialText,
 } from '@haive/shared/credential-scan';
 
@@ -85,35 +85,31 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
   const rawLines = redactRunnerText(text).split('\n');
   const isMarker = (line: string | undefined) =>
     line === CREDENTIAL_WITHHELD || line === CREDENTIAL_WITHHELD + '\r';
-  const scan = createCredentialStreamScanner();
-  // A repeated field name can consume a pending assignment or command
-  // continuation. Also read the values alone, with NULs separating env entries.
-  const scanValue = createCredentialStreamScanner();
+  const scan = createCredentialRecordScanner();
+  // Also read values alone, with NULs separating environment entries.
+  const scanValue = createCredentialRecordScanner();
   let end: string | undefined;
 
   function scanPart(source: string, record: number, key = false): boolean {
     let withheld = !!end;
-    // Keep scanning after a hit. A later piece can close this block or open another.
-    for (const piece of source.split('\n')) {
+    const pieces = source.split('\n');
+    if (source.endsWith('\n')) pieces.pop();
+    const lines = pieces.map((piece) => {
       const raw = piece.replace(/\r$/, '');
       const line = stripAnsi(raw.replaceAll('\0', ''));
-      const { block, composer, progress } = scan(line, record);
-      // The scanner doesn't expose the label needed at the pipe join.
       end = pendingKeyEnd(line, end);
-      // Isolated hits are already masked by the field and whole-pipe scans.
-      // Keep the rest of a probe (HTTP status, stack traces) readable.
-      if (block || composer || (line !== raw && progress === CREDENTIAL_WITHHELD)) {
-        withheld = true;
-      }
-      if (!key) {
-        const value = scanValue(
-          raw.includes('\0') ? stripAnsi(raw.replaceAll('\0', ' ')) : line,
-          record,
-        );
-        if (value.block || value.composer) withheld = true;
-      }
+      if (line !== raw && redactCredentialText(line) === CREDENTIAL_WITHHELD) withheld = true;
+      return line;
+    });
+    const joined = scan(lines, record);
+    if (!key) {
+      const values = source.includes('\0')
+        ? pieces.map((piece) => stripAnsi(piece.replace(/\r$/, '').replaceAll('\0', ' ')))
+        : lines;
+      const value = scanValue(values, record);
+      if (value.block || value.composer) withheld = true;
     }
-    return withheld;
+    return withheld || joined.block || joined.composer;
   }
 
   function redactLine(line: string, record: number): string {

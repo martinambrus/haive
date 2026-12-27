@@ -468,6 +468,7 @@ describe('buffered credential boundaries', () => {
   const end = '-----END ' + label;
   const entry = (secret: string) => '"repo.test":"' + secret + '"';
   const log = (message: string) => JSON.stringify({ message });
+  const info = (message: string) => JSON.stringify({ level: 'info', message: message + '\n' });
 
   it.each([
     ['three JSON records', (s: string) => [auth + '{', entry(s), '}'].map(log)],
@@ -483,5 +484,41 @@ describe('buffered credential boundaries', () => {
     expect(redactRunnerPipes([...lines, 'ready'].join('\r\n'))).toBe(
       [...lines.map(() => CREDENTIAL_WITHHELD), 'ready'].join('\r\n'),
     );
+  });
+
+  it.each([
+    ['shape 1, trailing LF', (message: string) => log(message + '\n')],
+    ['shape 1, level and trailing LF', info],
+  ] as const)('withholds the final bearer argument with %s', (_, record) => {
+    const lines = ['composer config bearer.repo.test \\', value(), 'ready'].map(record);
+    expect(redactRunnerPipes(lines.join('\n')).split('\n')).toEqual([
+      CREDENTIAL_WITHHELD,
+      CREDENTIAL_WITHHELD,
+      record('ready'),
+    ]);
+  });
+
+  it.each([
+    ['level first', (message: string) => JSON.stringify({ level: 'info', message })],
+    ['level last', (message: string) => JSON.stringify({ message, level: 'info' })],
+    ['level and trailing LF', info],
+  ] as const)('shape 2 keeps the command through the username with %s', (_, record) => {
+    const lines = ['composer config http-basic.repo.test \\', 'user \\', value()].map(record);
+    expect(redactRunnerPipes([...lines, 'ready'].join('\n'))).toBe(
+      [...lines.map(() => CREDENTIAL_WITHHELD), 'ready'].join('\n'),
+    );
+  });
+
+  it.each([
+    ['level first', (message: string) => JSON.stringify({ level: 'info', message })],
+    ['level last', (message: string) => JSON.stringify({ message, level: 'info' })],
+    ['level and trailing LF', info],
+  ] as const)('shape 3 keeps the pending assignment through the brace with %s', (_, record) => {
+    const lines = [auth, '{', entry(value()), '}'].map(record);
+    expect(
+      redactRunnerPipes([...lines, 'ready'].join('\n'))
+        .split('\n')
+        .slice(1),
+    ).toEqual([CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, 'ready']);
   });
 });

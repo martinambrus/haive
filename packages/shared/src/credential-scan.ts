@@ -337,13 +337,17 @@ export interface CredentialLineLimits {
 }
 
 export function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
+  return createAuthMap(limit).scan;
+}
+
+function createAuthMap(limit = COMPOSER_AUTH_LINES) {
   let remaining = 0;
   let previousRecord: number | undefined;
   let escaped = false;
   let depth = 0;
   let quoted = false;
   let innerEscape = false;
-  return (line: string, record?: number): boolean => {
+  function scan(line: string, record?: number): boolean {
     // Decoded fields share their physical line's budget. Without a record
     // number, each call is a new line as in the plain-text scanner.
     const newRecord = record === undefined || record !== previousRecord;
@@ -412,6 +416,22 @@ export function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
     // An opener starts a fresh budget even in the middle of a record.
     if (depth && (newRecord || remaining === limit) && --remaining === 0) depth = 0;
     return true;
+  }
+
+  return {
+    scan,
+    get open() {
+      return depth > 0;
+    },
+    get pending() {
+      return !depth && remaining > 0 ? { remaining, escaped } : undefined;
+    },
+    set pending(snapshot) {
+      remaining = snapshot?.remaining ?? 0;
+      escaped = snapshot?.escaped ?? false;
+      // Each alternative starts with the same unspent physical line.
+      previousRecord = undefined;
+    },
   };
 }
 
@@ -527,6 +547,67 @@ export function createCredentialStreamScanner(limits: CredentialLineLimits = {})
     const progress =
       inKey(line) || auth || composer ? CREDENTIAL_WITHHELD : redactCredentialText(line, limits);
     return { progress, block, composer, more };
+  };
+}
+
+/** Buffered reports can contain several alternative readings of the next
+ * command argument or assignment value. Each call scans one decoded string.
+ * Its internal lines are sequential, but sibling strings share the entry
+ * state and contribute independently to the following record. */
+export function createCredentialRecordScanner(limits: CredentialLineLimits = {}) {
+  const map = createAuthMap(limits.composerAuthLines);
+  const inKey = privateKeyLines('evidence');
+  let previous: number | undefined;
+  const empty = () => ({
+    pending: undefined as typeof map.pending,
+    continuing: false,
+    prefixes: new Set<string>(),
+  });
+  let entry = empty();
+  let next = empty();
+
+  return (lines: string[], record: number) => {
+    if (previous !== record) {
+      previous = record;
+      entry = next;
+      next = empty();
+    }
+
+    // Once a brace opens a map, read its contents in order. A brace
+    // can also follow an assignment in an earlier string of this record.
+    if (!map.open) {
+      map.pending = entry.pending;
+      if (!entry.pending && next.pending && AUTH_MAP_NEXT.test(lines[0] ?? '')) {
+        map.pending = next.pending;
+        next.pending = undefined;
+      }
+    }
+    let block = false;
+    let composer = false;
+    let active = entry.continuing;
+    let candidates = entry.prefixes;
+    for (const line of lines) {
+      const auth = map.scan(line, record);
+      if (inKey(line) || auth) block = true;
+      const more = continues(line);
+      const following = new Set<string>();
+      // Only fixed parser prefixes can survive a continuation, so the set
+      // is bounded independently of the number or length of fields.
+      for (const prefix of candidates.size ? candidates : ['']) {
+        const state = { prefix: '' };
+        if ((more || prefix) && hasComposerAuth(prefix + line, more ? state : undefined)) {
+          active = true;
+        }
+        if (state.prefix) following.add(state.prefix);
+      }
+      candidates = following;
+      if (active) composer = true;
+      active &&= more;
+    }
+    next.continuing ||= active;
+    for (const prefix of candidates) next.prefixes.add(prefix);
+    next.pending ??= map.pending;
+    return { block, composer };
   };
 }
 

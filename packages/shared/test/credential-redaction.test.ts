@@ -6,6 +6,7 @@ import {
   CREDENTIAL_WITHHELD,
   KEY_PROGRESS_LINES,
   createCredentialLineRedactor,
+  createCredentialRecordScanner,
   createCredentialStreamScanner,
   redactCredentialText,
   scanTextForCredentials,
@@ -561,6 +562,28 @@ describe('common secret shapes beyond key=value', () => {
     check(['', map], ['', CREDENTIAL_WITHHELD]);
     check(['', '', map], ['', '', map]);
     check(['', '{', 'ready'], ['', CREDENTIAL_WITHHELD, 'ready']);
+  });
+
+  it('carries command prefixes from sibling strings without retaining their arguments', () => {
+    const scan = createCredentialRecordScanner();
+    scan(['composer config bea\\'], 0);
+    scan(['composer config http-\\'], 0);
+    scan(['info'], 0);
+    expect(scan(['rer.repo.test \\'], 1).composer).toBe(true);
+    scan(['info'], 1);
+    expect(scan([secret()], 2).composer).toBe(true);
+    expect(scan(['ready'], 3).composer).toBe(false);
+  });
+
+  it('charges only one line for a pending assignment across blank fields and metadata', () => {
+    const scan = createCredentialRecordScanner({ composerAuthLines: 4 });
+    scan(['COMPOSER' + '_AUTH='], 0);
+    scan(['info'], 0);
+    for (const field of ['info', '', ' ', 'message']) scan([field], 1);
+    scan(['info'], 2);
+    expect(scan(['{'], 2).block).toBe(true);
+    expect(scan([secret()], 3).block).toBe(true);
+    expect(scan(['ready'], 4).block).toBe(false);
   });
 
   it('charges the map budget once per output record even with several decoded fields', () => {
