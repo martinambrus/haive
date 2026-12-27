@@ -101,6 +101,7 @@ import {
   pendingDatabaseRestore,
   startDatabaseRestore,
   recordDatabaseProbeMiss,
+  recordDatabaseRestoreFailure,
   settleDatabaseRestore,
 } from '../repo/database-restore.js';
 import { buildMountArgs, type DockerVolumeMount } from './docker-runner.js';
@@ -2614,7 +2615,7 @@ export function resolveDdevRestore(
           'Tables exist. Back up later changes and confirm Rebuild DDEV to replace them.',
         );
       const owed = pending.probeOnly ? null : pending.snapshot;
-      const cursor: RestoreCursor = { eventId: pending.eventId, choice, beforeSettlement: verify };
+      const cursor: RestoreCursor = { eventId: pending.eventId, choice };
       await restoreDatabaseSnapshot(pinned, taskId, undefined, {
         decision: cursor,
         empty: { owed, eventId: pending.eventId },
@@ -3660,7 +3661,7 @@ async function restoreWithReceipt(
   async function failedAttempt() {
     // A speculative miss must never become an obligation on first boot.
     if (probeOnly) await recordDatabaseProbeMiss(db, taskId, snapshot, cursor);
-    else await oweDatabaseRestore(db, taskId, snapshot, renameTables, cursor);
+    else await recordDatabaseRestoreFailure(db, taskId, snapshot, renameTables, cursor);
     started = false;
   }
   let success = false;
@@ -3978,6 +3979,7 @@ async function settleRestoredSnapshot(
   const rename = isRenameBackup(taskId, snapshot);
   const tables = rename ? await countDdevTablesUnknownEngine(handle).catch(() => null) : null;
   if (rename && tables === 0 && (renameTables ?? 0) > 0) {
+    await recordDatabaseRestoreFailure(db, taskId, snapshot, renameTables, cursor);
     log.warn(
       { taskId, snapshot, renameTables },
       'DDEV rename restore exited 0 into an empty database',

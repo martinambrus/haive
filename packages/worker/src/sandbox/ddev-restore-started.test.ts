@@ -24,6 +24,7 @@ const h = vi.hoisted(() => ({
   tables: '4' as string | null,
   locked: false,
   failed: false,
+  stopped: false,
   exec: vi.fn(),
   spawn: vi.fn(),
 }));
@@ -47,7 +48,9 @@ vi.mock('../db.js', () => ({
     },
     select: () => ({
       from: (table: unknown) => ({
-        where: () => ({ for: async () => (table === schema.tasks ? [taskRow] : [stepRow]) }),
+        where: () => ({
+          for: async () => (table === schema.tasks ? [taskRow] : h.stopped ? [] : [stepRow]),
+        }),
       }),
     }),
     query: {
@@ -92,7 +95,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.last = { ...started };
   h.atDispatch = undefined;
-  h.locked = h.failed = false;
+  h.stopped = h.locked = h.failed = false;
   h.tables = '4';
   h.exec.mockImplementation(async (_bin: string, args: string[]) => {
     const command = args.join(' ');
@@ -365,7 +368,7 @@ it('refuses a newer receipt for the same rename during the count', async () => {
   expect(h.atDispatch).toBeUndefined();
   expect(h.eventId).toBe('new-event');
 });
-it('retains the obligation if the checkout changes after the command', async () => {
+it('records the dispatched outcome even if the checkout becomes unavailable afterwards', async () => {
   runner();
   h.tables = '0';
   const inspect = h.exec.getMockImplementation()!;
@@ -373,6 +376,54 @@ it('retains the obligation if the checkout changes after the command', async () 
     if (h.atDispatch && args[0] === 'inspect') throw new Error('checkout unavailable');
     return inspect(bin, args);
   });
-  await expect(choose('restore')).rejects.toThrow('checkout unavailable');
-  expect(h.last).toMatchObject({ snapshot: name, restored: false, started: true });
+  await expect(choose('restore')).resolves.toBe('restored');
+  expect(h.last?.restored).toBe(true);
+});
+
+it.each([true, false])('records a dispatched restore after Stop (failure %s)', async (failed) => {
+  const { bindStepPass, runFencedPass } = await import('../step-engine/step-ownership.js');
+  h.failed = failed;
+  h.last = { snapshot: 'saved', restored: false };
+  const exec = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.join(' ').includes('ddev snapshot restore')) h.stopped = true;
+    return exec(bin, args);
+  });
+  const result = runFencedPass('task', 1, async () => {
+    bindStepPass({
+      taskId: 'task',
+      taskStepId: 'step',
+      userId: 'owner',
+      round: 0,
+      epoch: 1,
+      rerunGeneration: 0,
+    } as never);
+    return restoreLatestSnapshot(handle, 'task');
+  });
+  if (failed) await expect(result).rejects.toThrow('could not be restored');
+  else await result;
+  expect(h.atDispatch).toMatchObject(started);
+  expect(h.last?.started).not.toBe(true);
+  expect(h.last?.restored).toBe(!failed);
+  if (failed) {
+    await restoreEmptyDdevDatabase(handle, 'task');
+    expect(await ddevHoldsUnrestoredWork(handle, 'task')).toBe(true);
+    expect(h.last?.restored).toBe(false);
+  }
+});
+
+it('refuses a failed command receipt if another obligation overtook dispatch', async () => {
+  h.failed = true;
+  const exec = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.join(' ').includes('ddev snapshot restore')) {
+      h.eventId = 'new';
+      h.last = { snapshot: 'newer', restored: false };
+    }
+    return exec(bin, args);
+  });
+  await expect(restoreLatestSnapshot(handle, 'task')).rejects.toMatchObject({
+    code: 'stale_restore',
+  });
+  expect(h.last?.snapshot).toBe('newer');
 });

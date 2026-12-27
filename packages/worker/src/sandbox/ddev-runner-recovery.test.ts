@@ -30,6 +30,7 @@ vi.mock('../repo/database-restore.js', () => ({
   pendingDatabaseRestore: async () =>
     h.owed === undefined ? undefined : { eventId: 'receipt', snapshot: h.owed, started: false },
   owedDatabaseRestore: async () => h.owed,
+  recordDatabaseRestoreFailure: h.owe,
   oweDatabaseRestore: h.owe,
   settleDatabaseRestore: async () => {
     h.owed = undefined;

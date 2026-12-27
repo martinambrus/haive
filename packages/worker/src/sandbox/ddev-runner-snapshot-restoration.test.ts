@@ -17,6 +17,7 @@ vi.mock('../repo/database-restore.js', () => ({
     return snapshot === undefined ? undefined : { eventId: 'receipt', snapshot, started: false };
   },
   owedDatabaseRestore: restore.owed,
+  recordDatabaseRestoreFailure: restore.owe,
   oweDatabaseRestore: restore.owe,
   settleDatabaseRestore: restore.settle,
 }));

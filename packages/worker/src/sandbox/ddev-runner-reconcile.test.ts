@@ -53,6 +53,10 @@ vi.mock('../repo/database-restore.js', () => ({
     h.started = false;
     h.probeOnly = false;
   },
+  recordDatabaseRestoreFailure: async (_db: unknown, _task: string, snapshot: string) => {
+    h.owed = snapshot;
+    h.started = false;
+  },
   settleDatabaseRestore: h.settle,
 }));
 vi.mock('./checkout-identity.js', async (original) => {
@@ -932,6 +936,7 @@ it('keeps a rename restore owed when a populated database comes back empty', asy
   countAfterDispatch('0');
   counting('4');
   await expect(renameProject()).resolves.toMatchObject({ exitCode: 1, restoreFailed: true });
+  expect(h.started).toBe(false);
   expect(h.settle).not.toHaveBeenCalled();
   expect(h.owed).toBe(renameDump);
   expect(ran('--cleanup')).toBe(false);

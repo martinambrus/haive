@@ -1459,20 +1459,20 @@ describe.skipIf(!url)(
       },
       TEST_TIMEOUT,
     );
-    it('rejects a step-owned settlement from the prior generation even at the same epoch', async () => {
-      const { taskId, step, choice } = await renameDebt();
+    it('rejects a step-owned start from the prior generation even at the same epoch', async () => {
+      const { taskId, step, choice, snapshot } = await renameDebt();
       const ownershipModule = new URL(
         '../../worker/src/step-engine/step-ownership.ts',
         import.meta.url,
       ).pathname;
       const { runFencedPass, bindStepPass, StepSupersededError } = await import(ownershipModule);
-      const { settleDatabaseRestore } = await import(restoreModule);
+      const { startDatabaseRestore } = await import(restoreModule);
       await db.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, taskId));
       await db
         .update(schema.taskSteps)
         .set({ status: 'running', rerunGeneration: 1 })
         .where(eq(schema.taskSteps.id, step.id));
-      const settlePass = (rerunGeneration: number) =>
+      const startPass = (rerunGeneration: number) =>
         runFencedPass(taskId, 3, async () => {
           bindStepPass({
             taskId,
@@ -1482,11 +1482,13 @@ describe.skipIf(!url)(
             round: 0,
             rerunGeneration,
           });
-          await settleDatabaseRestore(db, taskId, { eventId: choice.eventId });
+          await startDatabaseRestore(db, taskId, snapshot, false, undefined, {
+            eventId: choice.eventId,
+          });
         });
-      await expect(settlePass(0)).rejects.toBeInstanceOf(StepSupersededError);
+      await expect(startPass(0)).rejects.toBeInstanceOf(StepSupersededError);
       expect(await eventTypes(taskId)).toHaveLength(1);
-      await settlePass(1);
+      await startPass(1);
       expect(await eventTypes(taskId)).toHaveLength(2);
     });
     it('refuses a stale reconcile round even after settlement', async () => {

@@ -25,7 +25,6 @@ export interface RestoreCursor {
   eventId: string | null;
   choice?: RestoreChoice;
   cleared?: boolean;
-  beforeSettlement?: () => Promise<void>;
 }
 
 type Observation =
@@ -43,8 +42,13 @@ type Receipt = {
 
 // Every restore writer takes the task row last, including the independent runtime
 // and CLI paths. No connection is held while a runner is inspected or restored.
-async function lockedRestore(tx: DbTx, taskId: string, choice?: RestoreChoice) {
-  const pass = currentStepPass(taskId);
+async function lockedRestore(
+  tx: DbTx,
+  taskId: string,
+  choice?: RestoreChoice,
+  mode: 'authorize' | 'report' = 'authorize',
+) {
+  const pass = mode === 'authorize' && currentStepPass(taskId);
   if (pass) await assertPassOwnsStep(tx, pass);
   const step = choice
     ? (
@@ -137,10 +141,22 @@ async function append(tx: DbTx, taskId: string, payload: Receipt, cursor?: Resto
   return id;
 }
 
-async function record(db: Database, taskId: string, payload: Receipt, cursor?: RestoreCursor) {
-  if (payload.restored) await cursor?.beforeSettlement?.();
+async function record(
+  db: Database,
+  taskId: string,
+  payload: Receipt,
+  cursor?: RestoreCursor,
+  mode: 'authorize' | 'report' = 'authorize',
+) {
+  // Stop may supersede the pass while Docker is running. Only a newer obligation
+  // can invalidate its result. Never leave a known failure looking like a lost success.
   const id = await db.transaction(async (tx) => {
-    const latest = await lockedRestore(tx, taskId, cursor?.choice);
+    const latest = await lockedRestore(
+      tx,
+      taskId,
+      mode === 'authorize' ? cursor?.choice : undefined,
+      mode,
+    );
     const pending = decodeRestore(latest);
     if (cursor && (pending?.eventId ?? null) !== cursor.eventId) throw new RestoreChanged();
     if (
@@ -213,15 +229,31 @@ export function startDatabaseRestore(
   );
 }
 
+export function recordDatabaseRestoreFailure(
+  db: Database,
+  taskId: string,
+  snapshot: string,
+  renameTables: number | null | undefined,
+  cursor: RestoreCursor,
+) {
+  return record(db, taskId, { snapshot, restored: false, renameTables }, cursor, 'report');
+}
+
 export function recordDatabaseProbeMiss(
   db: Database,
   taskId: string,
   snapshot: string,
   cursor: RestoreCursor,
 ) {
-  return record(db, taskId, { snapshot, restored: false, probe: 'miss' }, cursor);
+  return record(db, taskId, { snapshot, restored: false, probe: 'miss' }, cursor, 'report');
 }
 
 export function settleDatabaseRestore(db: Database, taskId: string, cursor: RestoreCursor) {
-  return record(db, taskId, { snapshot: null, restored: true }, cursor);
+  return record(
+    db,
+    taskId,
+    { snapshot: null, restored: true },
+    cursor,
+    cursor.cleared ? 'authorize' : 'report',
+  );
 }
