@@ -88,6 +88,7 @@ async function capture(
   ownerId: string,
   source: { treeRel: string; cwdRel: string },
   family: Family,
+  format: 'markdown' | 'text',
 ) {
   const db = getDb();
   const before = await owned(repositoryId, ownerId);
@@ -106,12 +107,15 @@ async function capture(
     inputs = await captureProjectTooling(anchor, source.treeRel, binding);
   } catch (error) {
     await requireCheckoutAccess(db, repositoryId, { mode: 'read' });
-    if (error instanceof GrokHookSubdirectoryError)
+    if (error instanceof GrokHookSubdirectoryError) {
+      const path = toolingDisplayJson(error.path);
+      const markdown = format === 'markdown';
       throw new HttpError(
         409,
-        `The subdirectory ${toolingInlineCode(toolingDisplayJson(error.path))} prevents approval of the entire Grok hook set. Move it out of \`.grok/hooks\` and review again.`,
+        `The subdirectory ${markdown ? toolingInlineCode(path) : path} prevents approval of the entire Grok hook set. Move it out of ${markdown ? '`.grok/hooks`' : '".grok/hooks"'} and review again.`,
         'grok_hook_subdirectory',
       );
+    }
     throw new HttpError(
       409,
       'Configuration cannot be captured completely; protected mode remains active.',
@@ -149,7 +153,7 @@ async function checkedPreview(repositoryId: string, ownerId: string, token: stri
     preview.loaderContract !== TOOLING_CONTRACTS[preview.family]
   )
     throw changed();
-  const captured = await capture(repositoryId, ownerId, preview, preview.family);
+  const captured = await capture(repositoryId, ownerId, preview, preview.family, 'text');
   const parsed = projectToolingConsentSchema.safeParse(captured.repo.projectToolingConsent);
   if (
     !sameFingerprint(preview.fingerprint, captured.fingerprint) ||
@@ -199,7 +203,7 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
   }
   let captured: Awaited<ReturnType<typeof capture>>;
   try {
-    captured = await capture(repositoryId, ownerId, source, family);
+    captured = await capture(repositoryId, ownerId, source, family, 'markdown');
   } catch (error) {
     if (!(error instanceof HttpError) || error.status !== 409) throw error;
     if (enabled && error.code === 'grok_hook_subdirectory')

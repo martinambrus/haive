@@ -781,6 +781,23 @@ it('names the subdirectory that prevents approval of the entire Grok hook set', 
   expect(h.decide).not.toHaveBeenCalled();
 });
 
+it('returns a plain-text 409 if a Grok hook subdirectory appears after review', async () => {
+  await grokFile();
+  const { previewToken } = (await (await grokReview()).json()) as any;
+  await mkdir(join(root, '.grok/hooks/__extra__\u202e'));
+  for (const response of [
+    await app.request('/' + repoId + '/tooling-consent/hooks?previewToken=' + previewToken),
+    await post({ action: 'approve', previewToken, acknowledge: true }),
+  ]) {
+    expect(response.status).toBe(409);
+    const body = (await response.json()) as any;
+    expect(body.code).toBe('grok_hook_subdirectory');
+    expect(body.error).toContain('".grok/hooks/__extra__\\u202e"');
+    expect(body.error).not.toContain('`');
+  }
+  expect(h.decide).not.toHaveBeenCalled();
+});
+
 it('offers no Grok approval for missing, empty or unsupported command sets', async () => {
   expect(await (await grokReview()).json()).toMatchObject({
     state: 'missing',
