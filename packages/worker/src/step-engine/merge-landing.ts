@@ -89,7 +89,15 @@ export async function openResolverMerge(
   const name = `haive-merge-graft-${randomUUID()}`;
   try {
     await writeFileNoFollow(os.tmpdir(), name, `${commit} ${base} ${feature}\n`);
-    return await open({ ...env, GIT_GRAFT_FILE: path.join(os.tmpdir(), name) });
+    // Git prints a multi-line deprecation hint for any graft file; silenced, a refusal still
+    // reports git's own reason (only its first lines are kept).
+    return await open({
+      ...env,
+      GIT_GRAFT_FILE: path.join(os.tmpdir(), name),
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'advice.graftFileDeprecated',
+      GIT_CONFIG_VALUE_0: 'false',
+    });
   } finally {
     await removeNoFollow(os.tmpdir(), name).catch(() => false);
   }

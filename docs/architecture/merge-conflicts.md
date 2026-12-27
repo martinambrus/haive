@@ -529,7 +529,7 @@ The resolver checks for a committed merge before its budget halt, so a merge fin
 a halt finishes the step on a Retry.
 
 Until the feature lands, step 12 takes the branches and checkout from fresh detection and the squash choice from the retried form, preserving a recorded squash skip and refusing to change targets during an open merge.
-The latest submit decides whether to push until a push succeeds, and a Retry of an earlier step starts a fresh merge only if the feature has commits outside the previous landing.
+The latest submit decides whether to push until a push succeeds, and a Retry of an earlier step starts a fresh merge only if the feature has commits outside the previous landing. After a squashed landing, that fresh merge takes the landed feature tip as its merge base through a graft file given to that one `git merge` (`openResolverMerge`, `merge-landing.ts`), with git's deprecation hint turned off so a refusal still shows git's reason. MEASURED on git 2.43.0 and 2.56.1: without the graft, a rerun that edits lines the first landing added conflicts; with it, the merge is clean and the new commit records the real parents. Git calls graft files deprecated: a release that drops them brings back those conflicts.
 Step 12 reports the outcome of a requested push in its output and appends a step warning if the push was skipped.
 
 A worktree that holds uncommitted work is never removed without an explicit choice. Merging takes

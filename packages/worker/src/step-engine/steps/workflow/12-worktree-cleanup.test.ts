@@ -1068,6 +1068,33 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
+  it("names git's reason, not the graft notice, when a rerun merge after a squash is refused", async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const values = { action: 'merge_remove' };
+      await run(det(wt), values);
+      const landed = h.getState()!;
+      await writeIn(wt, { 'later.txt': 'theirs\n' });
+      await git(wt, ['add', 'later.txt']);
+      await git(wt, ['commit', '-m', 'add later work']);
+      // An untracked file where the rerun adds one: git refuses the second merge outright.
+      await writeFile(path.join(parent, 'later.txt'), 'mine\n', 'utf8');
+      await h.db
+        .update()
+        .set({ mergeResolveState: { ...landed, recheckFeature: true } })
+        .where(null);
+      const merge = await run(det(wt), values);
+      expect(merge.resolved).toBe(false);
+      const error = merge.resolved ? '' : ((merge.result as { error?: string }).error ?? '');
+      expect(error).toContain('git refused to merge feature/x into main');
+      expect(error).toContain('later.txt');
+      expect(error).not.toMatch(/hint:|grafts/);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('keeps new work outside an ordinary cleanup Retry without merging it', async () => {
     const { parent, wt } = await setupWorktree();
     try {
