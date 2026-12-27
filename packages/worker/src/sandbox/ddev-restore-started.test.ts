@@ -21,6 +21,7 @@ type Restore = {
 };
 const h = vi.hoisted(() => ({
   absent: false,
+  running: true,
   files: [] as string[],
   snapshotSize: 100,
   snapshotBusy: false,
@@ -96,7 +97,7 @@ vi.mock('../db.js', () => ({
 }));
 vi.mock('./runner-probe.js', async (original) => ({
   ...(await original<typeof import('./runner-probe.js')>()),
-  findTaskRunner: async () => (h.absent ? null : { id: 'immutable', running: true }),
+  findTaskRunner: async () => (h.absent ? null : { id: 'immutable', running: h.running }),
   taskRunnerId: async ({ container, pinnedId }: { container: string; pinnedId?: string }) =>
     pinnedId ?? container,
 }));
@@ -132,6 +133,7 @@ beforeEach(() => {
     return true;
   });
   h.absent = false;
+  h.running = true;
   h.files = [];
   h.snapshotSize = 100;
   h.snapshotBusy = false;
@@ -408,6 +410,17 @@ it.each(['4', '0', null])(
     expect(h.exec.mock.calls.flat(2).join(' ')).not.toMatch(/snapshot restore|--cleanup/);
   },
 );
+it('distinguishes a stopped runner from a busy one before restore', async () => {
+  runner();
+  h.running = false;
+  await expect(choose('restore')).rejects.toMatchObject({
+    reason: 'runner_stopped',
+    message: expect.stringContaining('Resume DDEV'),
+  });
+  expect(h.eventId).toBe('event');
+  expect(h.atDispatch).toBeUndefined();
+});
+
 it('retries the exact rename snapshot into a proven empty runner', async () => {
   runner();
   h.tables = '0';

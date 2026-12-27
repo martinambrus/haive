@@ -76,13 +76,19 @@ it('projects only the latest resolution for this task and obligation across atte
     });
   const read = () => latestRestoreRefusal(fake.db as unknown as Database, task, 'original');
   record(task, 'original', { reason: 'busy' }, 1);
-  record(task, 'original', { reason: 'snapshot_failed' }, 2);
-  record('10000000-0000-4000-8000-000000000002', 'original', { reason: 'busy' }, 3);
-  record(task, 'unrelated', { reason: 'busy' }, 4);
+  expect(await read()).toMatchObject({ reason: 'busy', message: expect.stringContaining('idle') });
+  record(task, 'original', { reason: 'runner_stopped' }, 2);
+  expect(await read()).toEqual({
+    reason: 'runner_stopped',
+    message: expect.stringContaining('Resume DDEV'),
+  });
+  record(task, 'original', { reason: 'snapshot_failed' }, 3);
+  record('10000000-0000-4000-8000-000000000002', 'original', { reason: 'busy' }, 4);
+  record(task, 'unrelated', { reason: 'busy' }, 5);
   expect(await read()).toMatchObject({
     reason: 'snapshot_failed',
     message: expect.stringMatching(/save and verify the live database/i),
   });
-  record(task, 'original', { outcome: 'keep_live' }, 5);
+  record(task, 'original', { outcome: 'keep_live' }, 6);
   expect(await read()).toBeUndefined();
 });

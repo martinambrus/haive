@@ -9,10 +9,13 @@ export const RESTORE_EVENT = 'ddev.database.restore';
 
 // Decisions are history only. A refusal must never supersede a restore receipt.
 export const RESTORE_RESOLUTION_EVENT = 'ddev.database.restore_resolution';
+export const STOPPED_RUNNER_RESTORE_MESSAGE =
+  'The runner is stopped. Resume DDEV and retry recovery.';
 
 type RefusalReason = NonNullable<RuntimeEnsureResult['restoreRefusal']>['reason'];
 const refusalMessages: Record<RefusalReason, string> = {
   busy: 'DDEV was busy or unavailable. Check the runner and retry when it is idle.',
+  runner_stopped: STOPPED_RUNNER_RESTORE_MESSAGE,
   'probe-unknown': 'Haive could not verify the runner or database. Check DDEV and retry.',
   'foreign-runner': 'Haive could not verify that the runner belongs to this task and workspace.',
   'workspace-mismatch': 'The runner belongs to another workspace. Check the task configuration.',

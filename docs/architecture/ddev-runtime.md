@@ -443,7 +443,8 @@ finishing the job, the worker records the action and outcome or refusal code in
 the IDs and any refusal code at error level and still returns the known result.
 Activity shows recorded results. The task banner
 shows the latest refusal for the pending obligation across attempt receipts,
-using fixed guidance for its code. A refusal leaves the restore owed.
+using fixed guidance for its code. A stopped runner reports `runner_stopped`
+so the banner tells the owner to resume DDEV. A refusal leaves the restore owed.
 
 **Restore** retries the owed snapshot before any newer durability snapshot. The worker takes
 the exclusive boot turn, fences runner commands, checks the checkout and the idle runner's

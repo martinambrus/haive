@@ -344,6 +344,7 @@ export interface RuntimeEnsureResult {
     reason:
       | DdevRebuildRefusal['reason']
       | 'stale_restore'
+      | 'runner_stopped'
       | 'rebuild_required'
       | 'database_omitted'
       | 'database_empty'
