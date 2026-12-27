@@ -336,7 +336,7 @@ export interface CredentialLineLimits {
   keyProgressLines?: number;
 }
 
-function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
+export function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
   let remaining = 0;
   let escaped = false;
   let depth = 0;

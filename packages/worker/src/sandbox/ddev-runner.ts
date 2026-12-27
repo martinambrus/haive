@@ -23,6 +23,7 @@ import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
 import { safeErrorMessage } from '@haive/shared/logger';
 import {
   CREDENTIAL_WITHHELD,
+  composerAuthLines,
   createCredentialLineRedactor,
   redactCredentialText,
 } from '@haive/shared/credential-scan';
@@ -1267,7 +1268,8 @@ export const DDEV_STREAM_BUFFER_LIMIT = 200_000;
  *  Merge only the safe lines, in the order they completed. */
 export function createDdevStreamTail(limit = DDEV_STREAM_BUFFER_LIMIT) {
   const pipe = () => ({
-    redact: createCredentialLineRedactor({ keyProgressLines: Infinity }),
+    joined: createCredentialLineRedactor({ keyProgressLines: Infinity }),
+    recordMap: composerAuthLines(),
     lines: [] as string[],
   });
   const pipes = { stdout: pipe(), stderr: pipe() };
@@ -1293,8 +1295,14 @@ export function createDdevStreamTail(limit = DDEV_STREAM_BUFFER_LIMIT) {
 
   function push(line: string, source: DdevPipe = 'stdout', final = false): string {
     const stream = pipes[source];
+    // A NUL can split a key header or separate env records. Advance both
+    // readings on every line so either can withhold a multiline body.
     const text = stripAnsi(line.replaceAll('\0', '')).trim();
-    const safe = stream.redact(text);
+    const joined = stream.joined(text);
+    const recordMap = stream.recordMap(
+      line.includes('\0') ? stripAnsi(line.replaceAll('\0', ' ')).trim() : text,
+    );
+    const safe = recordMap ? CREDENTIAL_WITHHELD : joined;
     stream.lines.push(line);
     order.push({ source, withheld: safe === CREDENTIAL_WITHHELD });
     size += line.length + 1;

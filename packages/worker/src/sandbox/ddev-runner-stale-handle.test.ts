@@ -131,6 +131,27 @@ it('isolates DDEV streams across partial lines and a closing brace on the other 
   expect(lines).toEqual(expected);
 });
 
+it('withholds a host map after a NUL record in callbacks and the tail', async () => {
+  const value = randomBytes(24).toString('hex');
+  const body = '  "repo.test": "' + value + '"';
+  streamExit(0, ['A=1\0COMPOSER_AUTH={', body, '}', 'ready'].join('\n'));
+  const lines: string[] = [];
+  const { output } = await ddevExec(handle, 'start', { onLine: (line) => lines.push(line) });
+  const expected = [CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, 'ready'];
+  expect(output).toBe(expected.join('\n'));
+  expect(lines).toEqual(expected);
+});
+
+it.each(['map', 'key'])('carries a NUL-split %s header across a buffer cut', (kind) => {
+  const tail = createDdevStreamTail(10);
+  const header =
+    kind === 'key' ? '-----BEGIN ' + 'OPENSSH PRI\0VATE KEY-----' : 'COMPOSER_\0AUTH={';
+  const body = randomBytes(24).toString('base64');
+  expect(tail.push(header)).toBe(CREDENTIAL_WITHHELD);
+  expect(tail.push(body)).toBe(CREDENTIAL_WITHHELD);
+  expect(tail.finish('')).toBe([CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, ''].join('\n'));
+});
+
 it('keeps an open map on its own pipe across tail cuts', () => {
   const tail = createDdevStreamTail(10);
   tail.push('COMPOSER_AUTH={', 'stderr');
