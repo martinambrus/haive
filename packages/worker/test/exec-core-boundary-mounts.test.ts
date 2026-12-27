@@ -908,6 +908,61 @@ describe('Grok hook consent at process admission', () => {
     ]);
   });
 
+  it('admits a new grant between siblings without mutating their shared masks', async () => {
+    await setup();
+    const approved = toolingConsent;
+    toolingConsent = null;
+    stubs.runInSandbox.mockImplementationOnce(async () => {
+      toolingConsent = approved;
+      return success;
+    });
+    await run('subagent_sequential');
+    protectedRun();
+    expect(stubs.runInSandbox.mock.calls[1]![1].extraMounts).toContainEqual(marker);
+    expect(toolingEvents).toMatchObject([
+      { payload: { state: 'missing' } },
+      { payload: { state: 'applied' } },
+    ]);
+  });
+
+  it('retains the masks if a non-JSON neighbor prevents safe capture', async () => {
+    await setup();
+    await symlink('missing', path.join(treeDir, '.grok/hooks/neighbor'));
+    await run();
+    protectedRun();
+    expect(toolingEvents).toMatchObject([{ payload: { state: 'unavailable', reason: 'capture' } }]);
+  });
+
+  it('keeps the approved bytes if siblings change the checkout after capture', async () => {
+    await setup();
+    const key = await configService.getEncryptionKey();
+    vi.mocked(configService.getEncryptionKey).mockImplementationOnce(async () => {
+      await writeFile(path.join(treeDir, '.grok/hooks/z.json'), '{}');
+      await writeFile(path.join(treeDir, '.grok/hooks/new.json'), '{}');
+      return key;
+    });
+    stubs.runInSandbox.mockImplementationOnce(async (_, options) => {
+      const mount = options.extraMounts.find((m: DockerVolumeMount) => m.target === hooks);
+      const dir = path.join(wrappers, mount.subpath);
+      expect((await readdir(dir)).sort()).toEqual(['B.json', 'z.json']);
+      expect(JSON.parse(await readFile(path.join(dir, 'z.json'), 'utf8'))).toEqual(last);
+      return success;
+    });
+    await run();
+  });
+
+  it('refuses a replaced destination before launch and removes its private files', async () => {
+    await setup();
+    const key = await configService.getEncryptionKey();
+    vi.mocked(configService.getEncryptionKey).mockImplementationOnce(async () => {
+      await rm(path.join(treeDir, '.grok/hooks'), { recursive: true });
+      return key;
+    });
+    await expect(run()).rejects.toMatchObject({ code: 'GROK_PROJECT_SETTINGS_FAILED' });
+    expect(stubs.runInSandbox).not.toHaveBeenCalled();
+    expect(await readdir(wrappers)).toEqual([]);
+  });
+
   it('keeps masks on a parse refusal and emits only a capture diagnosis', async () => {
     await setup();
     await writeFile(path.join(treeDir, '.grok/hooks/z.json'), '{');

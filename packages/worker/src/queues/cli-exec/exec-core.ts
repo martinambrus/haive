@@ -12,6 +12,7 @@ export {
 } from './invocation-format.js';
 import type { McpResolution } from './resolvers.js';
 import { recordNavigationEvent, serenaOffFiles } from '../../sandbox/serena-navigation.js';
+import { runWithGrokHookView } from './grok-hook-view.js';
 import { isGrokFamilySpec, protectGrokProjectSettings } from './grok-project-settings.js';
 import { protectGeminiProjectSettings } from './gemini-project-settings.js';
 import { isClaudeFamilySpec, protectClaudeProjectSettings } from './claude-project-settings.js';
@@ -1045,18 +1046,30 @@ export function createSandboxSpawner(
     allMounts.push(...mirrors.mounts);
     const runnerOptions: Parameters<typeof runInSandbox>[1] = { workdir: sandboxWorkdir };
     if (executionImage) runnerOptions.image = executionImage;
+    const grokFamily = isGrokFamilySpec(spec);
     const grokPolicy = await bound(() =>
       protectGrokProjectSettings(
         getDb,
         taskId,
         repoMount,
         sandboxWorkdir,
-        isGrokFamilySpec(spec),
+        grokFamily,
         invocationId,
         projectSettingsPolicy,
         {},
-        gitBoundary && !resources && !spec.planSnapshot
+        grokFamily && gitBoundary && !resources
           ? {
+              // The stamped transports have no Grok verifier. A legacy or custom
+              // executable still gets the masks but cannot borrow a hook grant.
+              replay:
+                spec.grokFamily === true &&
+                spec.command === 'grok' &&
+                wrapperContent == null &&
+                !spec.planSnapshot &&
+                !spec.transportPolicy &&
+                !isClaudeFamilySpec(spec) &&
+                !spec.geminiFamily &&
+                spec.outputFormat !== 'gemini-json',
               boundary: gitBoundary,
               files: [
                 ...extraFiles,
@@ -1150,6 +1163,7 @@ export function createSandboxSpawner(
             ...policy.files,
             ...geminiPolicy.files,
             ...maskedFiles,
+            ...(grokPolicy.view?.files ?? []),
             ...(spec.configFiles ?? []),
             ...mirrors.files,
           ],
@@ -1181,7 +1195,8 @@ export function createSandboxSpawner(
         }
         onChunk?.(chunk);
       };
-    const result = await runInSandbox(
+    const result = await runWithGrokHookView(
+      grokPolicy.view,
       {
         command: spec.command,
         planSnapshot: spec.planSnapshot,

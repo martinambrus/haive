@@ -9,7 +9,6 @@ import {
   projectClaudeSettings,
   parseGrokHooks,
   type GrokHookFile,
-  type ToolingInput,
   projectGeminiSettings,
   hasRestorableGeminiTooling,
   TOOLING_CONTRACTS,
@@ -34,96 +33,45 @@ export type ToolingPolicyPayload = {
   invocationId: string | null;
   source: { treeRel: string };
 };
-export async function replayProjectTooling(
+
+type ReplayOptions = {
+  finalEnv?: Record<string, string>;
+  invocationId?: string | null;
+  snapshot?: boolean;
+  imageEnv?: () => Promise<Record<string, string>>;
+};
+
+/** The final, uncached DB read admits this process. No connection or lock crosses Docker. */
+export function replayProjectTooling(
+  database: () => Database,
+  taskId: string,
+  probe: Probe,
+  family: 'grok',
+  managed: undefined,
+  options: Pick<ReplayOptions, 'invocationId' | 'snapshot'>,
+): Promise<GrokHookFile[]>;
+export function replayProjectTooling(
   database: () => Database,
   taskId: string | null,
   probe: Probe,
   family: DecisionFamily,
-  managed: ClaudeProjection = {},
-  options: {
-    finalEnv?: Record<string, string>;
-    invocationId?: string | null;
-    snapshot?: boolean;
-    imageEnv?: () => Promise<Record<string, string>>;
-  } = {},
-): Promise<ClaudeProjection> {
-  if (!probe.task?.repositoryId || !decisionFamilySchema.safeParse(family).success) return managed;
-  return admitTooling(database, taskId, probe, family, managed, options, async (inputs) => {
-    let inspectedEnv: Record<string, string> | undefined;
-    if (family === 'gemini') {
-      let present = hasRestorableGeminiTooling(inputs, options.finalEnv ?? {});
-      if (
-        present &&
-        !hasRestorableGeminiTooling(inputs, {
-          ...(options.finalEnv ?? {}),
-          GOOGLE_GEMINI_BASE_URL: '',
-        })
-      ) {
-        inspectedEnv = (await options.imageEnv?.()) ?? {};
-        present = hasRestorableGeminiTooling(inputs, {
-          ...inspectedEnv,
-          ...(options.finalEnv ?? {}),
-        });
-      }
-      if (!present) return null;
-    } else {
-      if (!inputs.some((i) => i.bytes !== null)) return null;
-      const restorable = projectClaudeSettings(inputs, options.finalEnv ?? {}, {});
-      if (
-        !restorable.hooks &&
-        !restorable.env &&
-        !Object.values(restorable.permissions ?? {}).some((entries) => entries.length > 0)
-      ) {
-        return null;
-      }
-    }
-    return async () => {
-      const imageEnv = inspectedEnv ?? (await options.imageEnv?.()) ?? {};
-      const finalEnv = { ...imageEnv, ...(options.finalEnv ?? {}) };
-      const settings =
-        family === 'gemini'
-          ? projectGeminiSettings(inputs, finalEnv)
-          : projectClaudeSettings(inputs, finalEnv, managed);
-      if (family === 'gemini' && !settings.hooks && !settings.env) {
-        return null;
-      }
-      return settings;
-    };
-  });
-}
-
-export function replayGrokHooks(
-  database: () => Database,
-  taskId: string,
-  probe: Probe,
-  invocationId: string | null,
-): Promise<GrokHookFile[]> {
-  return admitTooling<GrokHookFile[]>(
-    database,
-    taskId,
-    probe,
-    'grok',
-    [],
-    { invocationId },
-    async (inputs) => {
-      const files = parseGrokHooks(inputs);
-      return files.length ? async () => files : null;
-    },
-  );
-}
-
-/** Only a nonempty projection needs a grant. Defer composing the approved settings
- * until the final uncached owner and grant read admits this process. */
-async function admitTooling<T>(
+  managed?: ClaudeProjection,
+  options?: ReplayOptions,
+): Promise<ClaudeProjection>;
+export async function replayProjectTooling(
   database: () => Database,
   taskId: string | null,
   probe: Probe,
   family: ToolingFamily,
-  managed: T,
-  options: { invocationId?: string | null; snapshot?: boolean },
-  prepare: (inputs: ToolingInput[]) => Promise<(() => Promise<T | null>) | null>,
-): Promise<T> {
-  if (!probe.task?.repositoryId) return managed;
+  managed: ClaudeProjection = {},
+  options: ReplayOptions = {},
+): Promise<ClaudeProjection | GrokHookFile[]> {
+  let settings: ClaudeProjection | GrokHookFile[] = family === 'grok' ? [] : managed;
+  if (
+    !probe.task?.repositoryId ||
+    (family !== 'grok' && !decisionFamilySchema.safeParse(family).success)
+  )
+    return settings;
   const payload: ToolingPolicyPayload = {
     state: 'missing',
     reason: 'no_grant',
@@ -135,7 +83,6 @@ async function admitTooling<T>(
     source: { treeRel: probe.root.rel },
   };
   let present = probe.files.length > 0;
-  let settings = managed;
   try {
     const binding = {
       ownerId: probe.task.userId,
@@ -150,9 +97,41 @@ async function admitTooling<T>(
         throw error instanceof ToolingCaptureError ? error : new ToolingCaptureError('unavailable');
       },
     );
-    const project = await prepare(inputs);
-    present = project !== null;
-    if (!project) return managed;
+    let inspectedEnv: Record<string, string> | undefined;
+    let grokFiles: GrokHookFile[] | undefined;
+    if (family === 'grok') {
+      grokFiles = parseGrokHooks(inputs);
+      present = grokFiles.length > 0;
+      if (!present) return settings;
+    } else if (family === 'gemini') {
+      present = hasRestorableGeminiTooling(inputs, options.finalEnv ?? {});
+      if (
+        present &&
+        !hasRestorableGeminiTooling(inputs, {
+          ...(options.finalEnv ?? {}),
+          GOOGLE_GEMINI_BASE_URL: '',
+        })
+      ) {
+        inspectedEnv = (await options.imageEnv?.()) ?? {};
+        present = hasRestorableGeminiTooling(inputs, {
+          ...inspectedEnv,
+          ...(options.finalEnv ?? {}),
+        });
+      }
+      if (!present) return settings;
+    } else {
+      present ||= inputs.some((i) => i.bytes !== null);
+      if (!present) return settings;
+      const restorable = projectClaudeSettings(inputs, options.finalEnv ?? {}, {});
+      if (
+        !restorable.hooks &&
+        !restorable.env &&
+        !Object.values(restorable.permissions ?? {}).some((entries) => entries.length > 0)
+      ) {
+        present = false;
+        return settings;
+      }
+    }
     let key: string;
     try {
       key = await configService.getEncryptionKey();
@@ -190,12 +169,20 @@ async function admitTooling<T>(
       : undefined;
     if (grant) {
       if (sameFingerprint(grant.fingerprint, payload.fingerprint)) {
-        const projected = await project();
-        if (projected === null) {
-          present = false;
-          return managed;
+        if (grokFiles) {
+          settings = grokFiles;
+        } else {
+          const imageEnv = inspectedEnv ?? (await options.imageEnv?.()) ?? {};
+          const finalEnv = { ...imageEnv, ...(options.finalEnv ?? {}) };
+          settings =
+            family === 'gemini'
+              ? projectGeminiSettings(inputs, finalEnv)
+              : projectClaudeSettings(inputs, finalEnv, managed);
+          if (family === 'gemini' && !settings.hooks && !settings.env) {
+            present = false;
+            return settings;
+          }
         }
-        settings = projected;
         payload.state = 'applied';
         payload.reason = 'matched';
       } else {

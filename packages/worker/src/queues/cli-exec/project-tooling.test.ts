@@ -258,11 +258,13 @@ it('deduplicates Grok admission events per family without losing revocation', as
 });
 
 it('binds a Grok projection to the current repository owner and the captured bytes', async () => {
-  const { replayGrokHooks } = await import('./project-tooling.js');
   const hooks = { SessionStart: [{ hooks: [{ type: 'command', command: 'echo approved' }] }] };
   await mkdir(join(root, '.grok/hooks'), { recursive: true });
   await writeFile(join(root, '.grok/hooks/run.json'), JSON.stringify({ hooks }));
-  const read = () => replayGrokHooks(() => fake.db as never, taskId, probe, null);
+  const read = () =>
+    replayProjectTooling(() => fake.db as never, taskId, probe, 'grok', undefined, {
+      invocationId: null,
+    });
   expect(await read()).toEqual([]);
   const { fingerprint, contract } = fake.rows(schema.taskEvents)[0]!
     .payload as ToolingPolicyPayload;

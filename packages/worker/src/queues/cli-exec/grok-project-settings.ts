@@ -4,7 +4,9 @@ import { configService, CONFIG_KEYS, RTK_SETTINGS_FILES } from '@haive/shared';
 import { isPathContainmentError, lstatNoFollow, readdirNoFollow } from '@haive/shared/fs-safe';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { TOOLING_LIMITS, type ToolingLimits } from '@haive/shared/project-tooling';
-import { grokWorktreeMarker, type InvocationGitBoundary } from './gitfile-mask.js';
+import { replayProjectTooling } from './project-tooling.js';
+import type { GrokHookView } from './grok-hook-view.js';
+import { grokWorktreeMarker, overlapsMount, type InvocationGitBoundary } from './gitfile-mask.js';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
 import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
@@ -64,6 +66,8 @@ export function isGrokFamilySpec(spec: CliCommandSpec): boolean {
 }
 
 type GrokLaunch = {
+  /** Direct plugin installs and legacy specs only participate in masking. */
+  replay?: boolean;
   boundary: InvocationGitBoundary;
   files: SandboxExtraFile[];
   mounts: DockerVolumeMount[];
@@ -83,6 +87,7 @@ export async function protectGrokProjectSettings(
   files: SandboxExtraFile[];
   mounts: DockerVolumeMount[];
   replaced?: SandboxExtraFile;
+  view?: GrokHookView;
 }> {
   const mounts: DockerVolumeMount[] = [];
   if (!grokFamily || !repoMount) return { files: [], mounts };
@@ -148,12 +153,68 @@ export async function protectGrokProjectSettings(
       refuse,
       policy,
     );
+    const files = probe.files.map(({ containerPath }) => ({
+      containerPath,
+      content: containerPath.endsWith('.toml') ? '' : '{}\n',
+    }));
+    const baseline = { files, mounts };
+    if (
+      policy === 'benchmark-managed' ||
+      !launch?.replay ||
+      !taskId ||
+      !probe.task?.repositoryId ||
+      probe.cwdRel !== '.' ||
+      !repoMount.subpath ||
+      repoMount.readOnly
+    )
+      return baseline;
+
+    const { userId, repositoryId } = probe.task;
+    const { anchor, rel } = probe.root;
+    if (repoMount.subpath !== posix.join(userId, repositoryId, rel)) return baseline;
+    const target = posix.join(cwd, '.grok/hooks');
+    const isHookMask = (file: SandboxExtraFile) => file.containerPath.startsWith(target + '/');
+    const hookMasks = files.filter(isHookMask);
+    // A competing file may be a secret mask. Never drop it to make a directory mount fit.
+    if (
+      !hookMasks.length ||
+      launch.files.some((f) => overlapsMount(f.containerPath, target)) ||
+      launch.mounts.some((m) => m !== repoMount && overlapsMount(m.target, target))
+    )
+      return baseline;
+
+    const { boundary } = launch;
+    const marker = await grokWorktreeMarker(repoMount, boundary, launch.files, launch.mounts);
+    const rootCheckout =
+      boundary.kind === 'repository' &&
+      rel === '' &&
+      boundary.gitData.mounts.some(
+        (m) => m.readOnly && m.target === posix.join(cwd, '.git') && launch.mounts.includes(m),
+      );
+    if (!marker && !rootCheckout) return baseline;
+
+    const projection = await replayProjectTooling(
+      database,
+      taskId,
+      { ...probe, files: hookMasks },
+      'grok',
+      undefined,
+      { invocationId },
+    );
+    if (!projection.length) return baseline;
     return {
-      mounts,
-      files: probe.files.map(({ containerPath }) => ({
-        containerPath,
-        content: containerPath.endsWith('.toml') ? '' : '{}\n',
-      })),
+      mounts: [...mounts, ...(marker?.mounts ?? [])],
+      files: [...files.filter((file) => !isHookMask(file)), ...(marker?.files ?? [])],
+      replaced: marker?.replaced,
+      view: {
+        anchor,
+        rel: posix.join(rel, '.grok/hooks'),
+        target,
+        files: projection.map(({ path, hooks }) => ({
+          containerPath: posix.join(cwd, path),
+          content: JSON.stringify({ hooks }) + '\n',
+        })),
+      },
     };
   } catch (cause) {
     const error =
