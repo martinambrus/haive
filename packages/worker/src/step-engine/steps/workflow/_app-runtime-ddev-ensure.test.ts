@@ -28,7 +28,14 @@ vi.mock('../../../sandbox/ddev-build-guard.js', passThrough('checkDdevBuildInput
 vi.mock('../../../sandbox/ddev-nginx-include-guard.js', passThrough('checkDdevNginxIncludes'));
 vi.mock('../../../sandbox/ddev-entrypoint-guard.js', passThrough('checkDdevWebEntrypoints'));
 
-import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
+import {
+  deferRuntimeRefusal,
+  RuntimeAdmissionDeferredError,
+} from '../../../sandbox/runtime-wait.js';
+import {
+  RuntimeListingError,
+  RuntimeSlotAbortedError,
+} from '../../../sandbox/runtime-admission.js';
 import { DdevBootAbortedError } from '../../../sandbox/ddev-boot-cancellation.js';
 import { checkDdevConfigYaml } from '../../../sandbox/ddev-config-yaml-guard.js';
 import { checkDdevHealthcheckConfig } from '../../../sandbox/ddev-healthcheck-guard.js';
@@ -294,15 +301,38 @@ describe('ensureAppServing', () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  // The DDEV branch looks up the project URL (up to 30 s) after its last bring-up check, so a Stop
-  // landing then must still keep the runtime from reaching the step.
-  it('rechecks for a Stop that landed while the DDEV URL resolved', async () => {
+  async function servingContext() {
     root = await mkdtemp(path.join(tmpdir(), 'haive-serving-stop-'));
     await mkdir(path.join(root, '.ddev'), { recursive: true });
     await writeFile(path.join(root, '.ddev/config.yaml'), 'name: serving-stop\n');
     const fake = createFakeDb({ tasks: schema.tasks, taskSteps: schema.taskSteps });
     fake.insert(schema.tasks, { id: TASK, userId: USER, repositoryId: REPO });
 
+    return {
+      db: fake.db as unknown as Database,
+      taskId: TASK,
+      repoPath: root,
+      logger: { info() {}, warn() {}, error() {}, debug() {} },
+    };
+  }
+
+  it('defers a listing refusal from the DDEV ensure itself', async () => {
+    const refusal = new RuntimeListingError('listing failed');
+    ensureDdevStarted.mockReset().mockRejectedValueOnce(refusal);
+    ddevPrimaryUrl.mockReset();
+    await expect(
+      ensureAppServing(await servingContext(), deferRuntimeRefusal),
+    ).rejects.toMatchObject({
+      constructor: RuntimeAdmissionDeferredError,
+      cause: refusal,
+    });
+    expect(ensureDdevStarted).toHaveBeenCalledOnce();
+    expect(ddevPrimaryUrl).not.toHaveBeenCalled();
+  });
+
+  // The DDEV branch looks up the project URL (up to 30 s) after its last bring-up check, so a Stop
+  // landing then must still keep the runtime from reaching the step.
+  it('rechecks for a Stop that landed while the DDEV URL resolved', async () => {
     const cancel = new TaskCancelledError();
     let stopPressed = false;
     ensureDdevStarted.mockReset().mockResolvedValueOnce(HANDLE);
@@ -312,10 +342,7 @@ describe('ensureAppServing', () => {
     });
 
     const serving = ensureAppServing({
-      db: fake.db as unknown as Database,
-      taskId: TASK,
-      repoPath: root,
-      logger: { info() {}, warn() {}, error() {}, debug() {} },
+      ...(await servingContext()),
       throwIfCancelled: () => {
         if (stopPressed) throw cancel;
       },
