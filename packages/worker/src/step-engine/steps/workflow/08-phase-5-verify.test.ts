@@ -61,7 +61,6 @@ vi.mock('./_impl-changes.js', async (importOriginal) => ({
 }));
 
 import { ConfigUnavailableError } from '@haive/shared';
-import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
 import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import type { ChangedFileLines, ChangedLineMap } from './_impl-changes.js';
@@ -1165,15 +1164,6 @@ describe('phase5VerifyStep.apply', () => {
       const result = await runApply({}, {});
       expect(result.runtimeSmoke).toMatchObject({ ran: false });
     });
-
-    it.each([new TaskCancelledError(), new RuntimeSlotAbortedError('task-1')])(
-      'cancels 08 during the smoke probe on %s',
-      async (cancel) => {
-        ddevExec.mockRejectedValueOnce(cancel);
-        await expect(runApply({}, {})).rejects.toBeInstanceOf(TaskCancelledError);
-        expect(recordLedgerEntry).not.toHaveBeenCalled();
-      },
-    );
 
     it('records a silent relaunch as a failed smoke in the result and ledger', async () => {
       ensureAppServing.mockRejectedValueOnce(await silentAppFailure());

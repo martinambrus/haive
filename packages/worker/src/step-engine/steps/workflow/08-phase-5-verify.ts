@@ -856,7 +856,6 @@ export async function runRuntimeSmoke(
     );
     return { ...parsed, url: rt.url };
   } catch (err) {
-    rethrowRuntimeInterruption(err);
     ctx.logger.warn({ err }, 'runtime smoke could not run — recording as not probed');
     return notProbed(null, `Runtime smoke could not run: ${safeErrorMessage(err)}`);
   }
