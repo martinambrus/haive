@@ -939,7 +939,7 @@ describe('agent config report', () => {
       expect(report.omittedFiles + report.omittedEntries).toBe(2);
       expect(sanitizeAgentConfigReport(report)).toEqual(report);
       expect(JSON.stringify(agentConfigReportForm(report))).toContain(
-        'and 2 more under .cursor/rules/',
+        'Files omitted from root or nested .cursor/rules/ directories: 2.',
       );
     }
   });

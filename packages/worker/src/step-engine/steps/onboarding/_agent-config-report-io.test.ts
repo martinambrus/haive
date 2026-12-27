@@ -122,7 +122,7 @@ it('T994 keeps named rules and CLI files ahead of a full Cursor inventory', asyn
   expect(report.entries.map((entry) => entry.source)).toEqual([...named, '.cursor/rules/0.mdc']);
   expect(report).toMatchObject({ files: 6, omittedFiles: 8, omittedEntries: 0, partial: true });
   expect(JSON.stringify(agentConfigReportForm(report))).toContain(
-    'and 8 more under .cursor/rules/',
+    'Files omitted from root or nested .cursor/rules/ directories: 8.',
   );
 });
 
@@ -144,6 +144,9 @@ it('keeps rules ahead of plugins even when tracked plugin files exceed the file 
   expect(report).toMatchObject({ files: 3, omittedFiles: 0, partial: false });
   const capped = await scanAgentConfigReport('/unused', undefined, { limits: { maxFiles: 1 } });
   expect(capped.entries.map((e) => e.source)).toEqual(['AGENTS.md']);
+  expect(JSON.stringify(agentConfigReportForm(capped))).toContain(
+    'Plugin directories omitted from root or nested .grok/plugins/ directories: 2.',
+  );
   expect(capped).toMatchObject({ omittedFiles: 2, partial: true });
 });
 

@@ -1352,10 +1352,14 @@ export function agentConfigReportForm(detected: AgentConfigReport): FormSchema |
               body: [
                 `Partial report: ${report.omittedFiles} omitted files; ${report.omittedEntries} omitted entries; ${report.truncatedPreviews} truncated previews.`,
                 ...(report.omittedPaths.cursor
-                  ? [`… and ${report.omittedPaths.cursor} more under .cursor/rules/`]
+                  ? [
+                      `Files omitted from root or nested .cursor/rules/ directories: ${report.omittedPaths.cursor}.`,
+                    ]
                   : []),
                 ...(report.omittedPaths.plugins
-                  ? [`… and ${report.omittedPaths.plugins} more under .grok/plugins/`]
+                  ? [
+                      `Plugin directories omitted from root or nested .grok/plugins/ directories: ${report.omittedPaths.plugins}.`,
+                    ]
                   : []),
                 ...(report.omittedPaths.named
                   ? [`${report.omittedPaths.named} other rules or configuration paths omitted.`]
