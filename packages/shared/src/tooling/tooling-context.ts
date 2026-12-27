@@ -50,8 +50,8 @@ export const toolingEventContextSchema = z
   );
 
 // Escape directional and invisible controls even on reveal. JSON already escapes line breaks.
-export function toolingDisplayJson(value: unknown) {
-  return JSON.stringify(value, null, 2).replace(
+export function toolingDisplayJson(value: unknown, indent = 2) {
+  return JSON.stringify(value, null, indent).replace(
     /[\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]/gu,
     // JSON needs one escape per UTF-16 code unit, including both halves of a tag character.
     (c) =>

@@ -335,6 +335,40 @@ it('the project-state setting mapper neither exports nor imports consent authori
   ).toEqual({});
 });
 
+it.each([
+  ['claude', CLAUDE_LOADER_CONTRACT],
+  ['gemini', GEMINI_LOADER_CONTRACT],
+] as const)('escapes controls throughout the %s preview and reveal', (family, loaderContract) => {
+  const controls = '\u202e\u200b';
+  const cwdRel = 'pkg' + controls;
+  const settings = JSON.stringify({
+    hooks: {
+      SessionStart: [
+        { matcher: 'start' + controls, hooks: [{ type: 'command', command: 'echo ' + controls }] },
+      ],
+    },
+    permissions: { allow: ['Bash(' + controls + ')'] },
+    env: { ['NAME' + controls]: 'hidden' },
+  });
+  const inputs = toolingInputPaths(family, cwdRel).map((path, i) => ({
+    path,
+    bytes: i === 0 ? Buffer.from(settings) : null,
+  }));
+  const context = { ...binding, family, loaderContract, cwdRel };
+  const form = toolingPreviewForm(context, inputs, null, 'now');
+  const preview = form.infoSections!.map((s) => s.body).join('\n');
+  for (const text of [preview, toolingRestorableText(inputs, true, family)]) {
+    expect(text).toContain('echo \\u202e\\u200b');
+    expect(text).toContain('start\\u202e\\u200b');
+    if (family === 'claude') expect(text).toContain('Bash(\\u202e\\u200b)');
+    expect(text).not.toMatch(/[\u202e\u200b]/);
+  }
+  expect(preview).toContain('pkg\\u202e\\u200b');
+  if (family === 'claude') expect(preview).toContain('NAME\\u202e\\u200b');
+  expect(toolingPreviewWithheld(inputs, family)).toBe(false);
+  expect(inputs[0]!.bytes!.toString()).toBe(settings);
+});
+
 it('redacts each hook independently and preserves structural lines for hidden commands', () => {
   const inputs = input(
     JSON.stringify({

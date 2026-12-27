@@ -980,13 +980,16 @@ function hookPreview(inputs: ToolingInput[], reveal: boolean, family: DecisionFa
         hooks: group.hooks.map((hook) => {
           const command = hook.command ?? hook.prompt ?? '';
           structure.push(
-            JSON.stringify({
-              event,
-              matcher: group.matcher === undefined ? null : visible(group.matcher),
-              type: hook.type,
-              commandLength: command.length,
-              commandHash: createHash('sha256').update(command).digest('hex').slice(0, 12),
-            }),
+            toolingDisplayJson(
+              {
+                event,
+                matcher: group.matcher === undefined ? null : visible(group.matcher),
+                type: hook.type,
+                commandLength: command.length,
+                commandHash: createHash('sha256').update(command).digest('hex').slice(0, 12),
+              },
+              0,
+            ),
           );
           return Object.fromEntries(
             Object.entries(hook).map(([name, value]) => [
@@ -1002,7 +1005,7 @@ function hookPreview(inputs: ToolingInput[], reveal: boolean, family: DecisionFa
       })),
     ]),
   );
-  return { withheld, text: [...structure, JSON.stringify(displayed, null, 2)].join('\n') };
+  return { withheld, text: [...structure, toolingDisplayJson(displayed)].join('\n') };
 }
 export function toolingHookText(
   inputs: ToolingInput[],
@@ -1023,18 +1026,21 @@ function permissionPreview(inputs: ToolingInput[], reveal: boolean) {
         const redacted = redactCredentialText(entry);
         withheld ||= redacted !== entry;
         structure.push(
-          JSON.stringify({
-            list,
-            index,
-            entryLength: entry.length,
-            entryHash: createHash('sha256').update(entry).digest('hex').slice(0, 12),
-          }),
+          toolingDisplayJson(
+            {
+              list,
+              index,
+              entryLength: entry.length,
+              entryHash: createHash('sha256').update(entry).digest('hex').slice(0, 12),
+            },
+            0,
+          ),
         );
         return reveal ? entry : redacted;
       }),
     ]),
   );
-  return { withheld, text: [...structure, JSON.stringify(displayed, null, 2)].join('\n') };
+  return { withheld, text: [...structure, toolingDisplayJson(displayed)].join('\n') };
 }
 /** Full revealable projection text; environment values are never disclosed. */
 export function toolingRestorableText(
@@ -1066,6 +1072,10 @@ export function toolingRevealReceipt(previewToken: string, key: string): string 
 export function toolingPreviewForm(...args: Parameters<typeof toolingReview>): FormSchema {
   return toolingReview(...args).form;
 }
+// Keep each path or key on one line in the plain-text lists, without JSON's outer quotes.
+function displayField(value: string) {
+  return toolingDisplayJson(value).slice(1, -1);
+}
 // Review and approval use the same validated projection and the same redaction result.
 export function toolingReview(
   binding: ToolingBinding<DecisionFamily>,
@@ -1074,6 +1084,14 @@ export function toolingReview(
   capturedAt: string,
 ): { form: FormSchema; withheld: boolean; empty: boolean } {
   const preview = hookPreview(inputs, false, binding.family);
+  const capturedContext = toolingCode(
+    toolingDisplayJson({
+      cwdRel: binding.cwdRel,
+      capturedAt,
+      fingerprint: fingerprint?.slice(0, 12),
+      loaderContract: binding.loaderContract,
+    }),
+  );
   if (binding.family === 'grok') {
     const form: FormSchema = {
       title: 'Review repository tooling',
@@ -1083,14 +1101,7 @@ export function toolingReview(
       infoSections: [
         {
           title: 'Captured context',
-          body: toolingCode(
-            toolingDisplayJson({
-              cwdRel: binding.cwdRel,
-              capturedAt,
-              fingerprint: fingerprint?.slice(0, 12),
-              loaderContract: binding.loaderContract,
-            }),
-          ),
+          body: capturedContext,
           defaultOpen: true,
         },
         {
@@ -1136,18 +1147,18 @@ export function toolingReview(
           // A shadowed file is never parsed: only its raw bytes say it sets an endpoint.
           i !== selected
             ? i.bytes?.includes('GOOGLE_GEMINI_BASE_URL')
-              ? [`GOOGLE_GEMINI_BASE_URL (${i.path}): shadowed`]
+              ? [`GOOGLE_GEMINI_BASE_URL (${displayField(i.path)}): shadowed`]
               : []
             : Object.keys(i.values ?? {}).map(
                 (name) =>
-                  `${name} (${i.path}): ${name === 'GOOGLE_GEMINI_BASE_URL' ? 'eligible only when final launch env does not set this name; origin: ' + geminiEndpointOrigin(i.values![name]!) : 'inactive'}`,
+                  `${displayField(name)} (${displayField(i.path)}): ${name === 'GOOGLE_GEMINI_BASE_URL' ? 'eligible only when final launch env does not set this name; origin: ' + geminiEndpointOrigin(i.values![name]!) : 'inactive'}`,
               ),
         )
         .join('\n') || 'No environment entries.'
     : Object.keys(projection.env ?? {})
         .map(
           (name) =>
-            `${name}: ${isReservedToolingEnv(name) ? 'inactive (reserved)' : 'eligible only when final launch env does not set this name'}`,
+            `${displayField(name)}: ${isReservedToolingEnv(name) ? 'inactive (reserved)' : 'eligible only when final launch env does not set this name'}`,
         )
         .join('\n') || 'No environment entries.';
   const permissions = gemini ? undefined : permissionPreview(inputs, false);
@@ -1163,18 +1174,7 @@ export function toolingReview(
     infoSections: [
       {
         title: 'Captured context',
-        body: toolingCode(
-          JSON.stringify(
-            {
-              cwdRel: binding.cwdRel,
-              capturedAt,
-              fingerprint: fingerprint?.slice(0, 12),
-              loaderContract: binding.loaderContract,
-            },
-            null,
-            2,
-          ),
-        ),
+        body: capturedContext,
         defaultOpen: true,
       },
       {
@@ -1183,7 +1183,7 @@ export function toolingReview(
           inputs
             .map(
               (i) =>
-                `${i.path}: ${i.bytes === null ? 'absent' : !gemini || i === inputs[0] || i.path === selected?.path ? 'present, selected' : 'present, shadowed'}`,
+                `${displayField(i.path)}: ${i.bytes === null ? 'absent' : !gemini || i === inputs[0] || i.path === selected?.path ? 'present, selected' : 'present, shadowed'}`,
             )
             .join('\n'),
         ),
@@ -1207,7 +1207,9 @@ export function toolingReview(
           : toolingCode(permissions!.text) +
             '\nManaged denies:\n' +
             toolingCode(
-              managedClaudeSettingsDenies(posix.join('/haive/workdir', binding.cwdRel)).join('\n'),
+              managedClaudeSettingsDenies(posix.join('/haive/workdir', binding.cwdRel))
+                .map(displayField)
+                .join('\n'),
             ) +
             '\nHaive retains Write/Edit/MultiEdit/NotebookEdit denies for project and local settings at every depth. Allows add no sandbox and remove no Haive policy.',
       },
