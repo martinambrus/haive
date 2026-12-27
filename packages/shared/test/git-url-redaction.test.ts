@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { expect, it } from 'vitest';
 import {
   gitRemoteUrlSchema,
@@ -62,14 +63,18 @@ it.each([
 it.each(["'", '"', '<', '>', '`', '?', '#'])(
   'redacts delimiter case %# without consuming prose',
   (delimiter) => {
-    const secret = `fixture-prefix${delimiter}fixture-suffix`;
+    const left = randomBytes(8).toString('hex');
+    const right = randomBytes(8).toString('hex');
+    const secret = `${left}${delimiter}${right}`;
     const raw = `https://user:${secret}@example.test/repo.git`;
     const message = `failed '${raw}' then retry https://other.test/public`;
     const safe = redactGitText(message);
-    expect(safe.includes('fixture-suffix')).toBe(false);
-    expect(safe.includes('fixture-prefix')).toBe(false);
+    expect(safe.includes(right)).toBe(false);
+    expect(safe.includes(left)).toBe(false);
     expect(safe).toContain('then retry https://other.test/public');
-    expect(safe).toContain('https://example.test/repo.git');
+    if (delimiter === '?' || delimiter === '#')
+      expect(safe === "failed 'https:' then retry https://other.test/public").toBe(true);
+    else expect(safe).toContain('https://example.test/repo.git');
   },
 );
 it.each(['https://user:fixture-secret@bad[host/repo', 'https://user:fixture-secret@/repo'])(
@@ -100,6 +105,31 @@ it('keeps SSH login and exact authority spelling in sanitized transport identity
 it('retains quoted URL boundaries, adjacent prose and independent URLs', () => {
   const input = 'see "https://example.test/repo"<next> and `https://other.test/repo`';
   expect(redactGitText(input)).toBe(input);
+});
+
+it.each([
+  'example.test?data=x@private',
+  'example.test?data=x@private/y',
+  'user:{left}?{right}@host/x',
+  'user:{left}#{right}@host',
+  'u:{left}?{right}@host:443',
+  'u:{left}?{right}@host:',
+  '{left}?{right}@host',
+  'owner@host#data=x@private/y',
+])('shows only the scheme for ambiguous Git userinfo: case %#', (shape) => {
+  const url =
+    'https://' +
+    shape
+      .replace('{left}', randomBytes(8).toString('hex'))
+      .replace('{right}', randomBytes(8).toString('hex'));
+  expect(redactGitUrl(url) === 'https:').toBe(true);
+});
+
+it.each([
+  ['git@example.test:repo?data=x@private', '(unparseable URL)'],
+  ['opaque:prefix://example.test/repo#data=x@private', 'opaque:'],
+])('withholds ambiguous suffixes in legacy Git displays: case %#', (url, expected) => {
+  expect(redactGitUrl(url) === expected).toBe(true);
 });
 
 it('does not mistake a query @ for transport userinfo', () => {

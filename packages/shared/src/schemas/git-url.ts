@@ -182,8 +182,11 @@ export function redactGitUrl(url: string, forTransport = false): string {
       return url.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:/)?.[0] ?? '(unparseable URL)';
     }
   }
+  // A query or fragment containing @ is indistinguishable from malformed userinfo.
+  const ambiguous = (text: string, at: number) => at >= 0 && /[?#]/.test(text.slice(0, at));
   let safe = url;
   if (safe.includes('://')) {
+    const schemeOnly = () => url.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:/)?.[0] ?? '(unparseable URL)';
     try {
       const start = safe.indexOf('://') + 3;
       const end = safe.indexOf('/', start);
@@ -191,7 +194,7 @@ export function redactGitUrl(url: string, forTransport = false): string {
       const at = authority.lastIndexOf('@');
       // file URLs cannot carry userinfo; retain the scheme-only malformed fallback.
       if (at >= 0 && /^file:/i.test(safe)) return 'file:';
-      // Remove userinfo before interpreting a ? or # inside malformed credentials.
+      if (ambiguous(authority, at)) return schemeOnly();
       const parsed = new URL(at >= 0 ? safe.slice(0, start) + safe.slice(start + at + 1) : safe);
       parsed.username = '';
       parsed.password = '';
@@ -201,6 +204,7 @@ export function redactGitUrl(url: string, forTransport = false): string {
         // Opaque URLs have no authority for URL to separate from userinfo.
         const start = safe.indexOf('://') + 3;
         const at = safe.lastIndexOf('@');
+        if (at >= start && ambiguous(safe, at)) return schemeOnly();
         if (at >= start) safe = safe.slice(0, start) + safe.slice(at + 1);
         safe = safe.split(/[?#]/)[0]!;
       } else {
@@ -208,10 +212,12 @@ export function redactGitUrl(url: string, forTransport = false): string {
       }
     } catch {
       // A malformed authority cannot be redacted reliably; keep only its scheme.
-      safe = safe.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:/)?.[0] ?? '(unparseable URL)';
+      return schemeOnly();
     }
   } else {
-    safe = safe.slice(safe.lastIndexOf('@') + 1).split(/[?#]/)[0]!;
+    const at = safe.lastIndexOf('@');
+    if (ambiguous(safe, at)) return '(unparseable URL)';
+    safe = safe.slice(at + 1).split(/[?#]/)[0]!;
   }
   return safe;
 }
