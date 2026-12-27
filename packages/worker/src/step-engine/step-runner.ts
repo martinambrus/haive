@@ -146,7 +146,7 @@ import {
   promptStepNamedText,
   promptStepTools,
 } from './steps/custom/prompt-step.js';
-import { isRetryableBootWait } from '../sandbox/boot-failure.js';
+import { appBootWaitReason } from '../sandbox/runtime-wait.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import { closeRunnerExtraTabs, restoreRunnerBrowserWindow } from '../sandbox/ddev-runner.js';
 import { closeAppRunnerExtraTabs, restoreAppRunnerBrowserWindow } from '../sandbox/app-runner.js';
@@ -4855,11 +4855,12 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         } catch (applyErr) {
           // A cold boot can lose admission after the task gate. Re-enter that gate
           // with the accepted answer, without completing 01a or rerolling its recipe.
-          if (meta.id === '01a-app-boot' && isRetryableBootWait(applyErr)) {
+          const waitReason = meta.id === '01a-app-boot' && appBootWaitReason(applyErr);
+          if (waitReason) {
             throwIfCancelled();
-            ctx.logger.warn({ err: applyErr }, 'app boot admission deferred');
+            ctx.logger.warn({ err: applyErr }, 'app boot deferred');
             const retry = await updateRow(db, current.id, {
-              statusMessage: 'Waiting for runtime admission. App boot will retry automatically.',
+              statusMessage: `${waitReason} App boot will retry automatically.`,
             });
             return { status: 'deferred', row: retry, delayMs: 15_000 };
           }

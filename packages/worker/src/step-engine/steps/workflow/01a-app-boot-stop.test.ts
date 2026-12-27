@@ -14,6 +14,9 @@ vi.mock('../../../sandbox/app-runner.js', async (importOriginal) => ({
 
 import { withAppRunnerTurn } from '../../../sandbox/app-runner.js';
 import { ConfigUnavailableError } from '@haive/shared';
+import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
+import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
+import { RuntimeSizingError } from '../../../sandbox/runtime-caps.js';
 import {
   RuntimeListingError,
   RuntimeSlotAbortedError,
@@ -194,13 +197,44 @@ describe('01a-app-boot app-runner launch', () => {
   });
 
   it.each([
-    Object.assign(new Error('unreadable sizing'), { retryable: true }),
+    new CheckoutUnavailableError(),
+    new RuntimeSizingError('unreadable sizing'),
     new RuntimeListingError('listing failed'),
     new ConfigUnavailableError('get'),
   ])('propagates admission refusal for retry: %s', async (error) => {
     m.ensureAppRunnerStarted.mockRejectedValueOnce(error);
     await expect(appBootStep.apply(ctx, args)).rejects.toBe(error);
     expect(m.launchAppInRunner).not.toHaveBeenCalled();
+  });
+
+  it('records an unreadable runner probe as a failed boot without retrying admission', async () => {
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(new RunnerProbeError('app', new Error()));
+    await expect(appBootStep.apply(ctx, args)).resolves.toMatchObject({
+      booted: false,
+      output: expect.stringContaining('Cannot determine whether runner app'),
+    });
+  });
+
+  it('records a bound query failure without exposing the query', async () => {
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(
+      Object.assign(new Error('private query'), { params: ['private'] }),
+    );
+    await expect(appBootStep.apply(ctx, args)).resolves.toMatchObject({
+      booted: false,
+      output: 'app-runner launch failed: Database operation failed',
+    });
+  });
+
+  it.each([
+    Object.assign(new Error('launch interrupted'), { retryable: true }),
+    new ConfigUnavailableError('get'),
+  ])('does not repeat a launch on a retryable launch error: %s', async (error) => {
+    m.ensureAppRunnerStarted.mockResolvedValue({ container: 'c', projectDir: '/p' });
+    m.launchAppInRunner.mockRejectedValueOnce(error);
+    await expect(appBootStep.apply(stoppable(stop.signal), args)).resolves.toMatchObject({
+      booted: false,
+    });
+    expect(m.launchAppInRunner).toHaveBeenCalledOnce();
   });
 
   it('still records any other launch failure as booted:false', async () => {

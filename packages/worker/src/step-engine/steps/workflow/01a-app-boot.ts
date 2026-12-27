@@ -18,10 +18,10 @@ import {
 } from '../../../sandbox/app-runner.js';
 import {
   appLaunchFailure,
-  isNotABootFailure,
   scrubAppOutput,
   scrubBootOutput,
 } from '../../../sandbox/boot-failure.js';
+import { appBootWaitReason } from '../../../sandbox/runtime-wait.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 
 const HOST_EXEC_DISABLED =
@@ -487,8 +487,9 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
         };
       }
 
-      // Actual launch failures are best-effort. An admission refusal must
-      // reach the step runner so it can retry with the saved recipe.
+      // Only a refusal while acquiring the runner can defer this step.
+      // Replaying the install or launch after an error could run it twice.
+      let acquiringRunner = false;
       try {
         ctx.logger.info(
           {
@@ -499,6 +500,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           'launching app in per-task app-runner',
         );
         await ctx.emitProgress('Starting the app-runner container…');
+        acquiringRunner = true;
         const handle = await ensureAppRunnerStarted(
           ctx.taskId,
           detected.repoSubpath,
@@ -506,6 +508,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           port,
           { signal: ctx.signal, onProgress: (line) => void ctx.emitProgress?.(line) },
         );
+        acquiringRunner = false;
 
         let installOut = '';
         // One turn for both, so no replacement of the runner comes between install and launch.
@@ -549,7 +552,8 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
         };
       } catch (err) {
         if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
-        if (isNotABootFailure(err)) throw err;
+        if (err instanceof TaskCancelledError || (acquiringRunner && appBootWaitReason(err)))
+          throw err;
         const { projectDir } = appRunnerHandleForTask(ctx.taskId, detected.repoSubpath);
         const message = appLaunchFailure(err, projectDir);
         ctx.logger.warn({ err: message }, 'app-runner launch failed');

@@ -103,20 +103,14 @@ function bytePrefix(text: string, bytes: number): string {
   return text.slice(0, end);
 }
 
-export function isRetryableBootWait(err: unknown): boolean {
-  return (
-    err instanceof ConfigUnavailableError ||
-    (err as { retryable?: unknown } | null)?.retryable === true
-  );
-}
-
 /** Errors that say "not now" instead of "the app does not boot": the job fails and the panels
  *  keep asking. */
 export function isNotABootFailure(err: unknown): boolean {
   return (
     err instanceof CheckoutUnavailableError ||
-    isRetryableBootWait(err) ||
+    err instanceof ConfigUnavailableError ||
     err instanceof TaskCancelledError ||
+    (err as { retryable?: unknown } | null)?.retryable === true ||
     boundQueryError(err) !== undefined
   );
 }
