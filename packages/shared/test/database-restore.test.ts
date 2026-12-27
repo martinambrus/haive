@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { decodeRestore, isRenameBackup } from '../src/database-restore.js';
+import { canKeepLive, decodeRestore, isRenameBackup } from '../src/database-restore.js';
 
 it('keeps the event identity and legacy unnamed and started states', () => {
   const legacy = decodeRestore({ id: 'first', payload: { restored: false } });
@@ -43,4 +43,11 @@ it('keeps the obligation id independent of the current attempt', () => {
   expect(decodeRestore({ id: 'legacy', payload: { snapshot: 'saved' } })?.obligationId).toBe(
     'legacy',
   );
+});
+
+it('allows Keep for a started ordinary restore but excludes probes and renames', () => {
+  const pending = decodeRestore({ id: 'attempt', payload: { snapshot: 'saved', started: true } })!;
+  expect(canKeepLive('task', pending)).toBe(true);
+  expect(canKeepLive('task', { ...pending, probeOnly: true })).toBe(false);
+  expect(canKeepLive('task', { ...pending, snapshot: 'haive-pre-rename-task-backup' })).toBe(false);
 });

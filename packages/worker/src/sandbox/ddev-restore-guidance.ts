@@ -5,8 +5,14 @@ import {
   type PendingDatabaseRestore,
 } from '@haive/shared/database-restore';
 
+export function keepLiveWarning(pending: PendingDatabaseRestore) {
+  return pending.started
+    ? 'The restore may not have finished, so the current tables may be incomplete. '
+    : 'The current tables may be incomplete. ';
+}
+
 export function restoreRetry(taskId: string, restore: PendingDatabaseRestore | string) {
-  return 'Retry restores only into an empty database. ' + recoveryAlternatives(taskId, restore);
+  return recoveryActions(taskId, restore, 'Retry restores only into an empty database. ');
 }
 
 export function restoreOptions(
@@ -25,25 +31,33 @@ export function restoreOptions(
       : 'Once the step fails or waits for input, use Resolve database restore. ';
   return (
     condition +
-    'Choose Restore on the task to retry into an empty database. ' +
-    recoveryAlternatives(taskId, pending)
+    recoveryActions(taskId, pending, 'Choose Restore on the task to retry into an empty database. ')
   );
 }
 
-function recoveryAlternatives(
+function recoveryActions(
   taskId: string,
   restore: PendingDatabaseRestore | string | undefined,
+  retry: string,
 ) {
   const snapshot =
     typeof restore === 'string' ? restore : restore?.probeOnly ? null : restore?.snapshot;
   if (isRenameBackup(taskId, snapshot ?? null))
-    return 'If tables exist, back up later changes and confirm Rebuild DDEV to replace them. Or confirm Discard rename restore to accept the current database, even if it is empty or incomplete.';
+    return (
+      retry +
+      'If tables exist, back up later changes and confirm Rebuild DDEV to replace them. Or confirm Discard rename restore to accept the current database, even if it is empty or incomplete.'
+    );
   const rebuild =
     'Rebuild DDEV in the task action menu to restore the saved database and discard later changes, or import a database.';
-  return restore && typeof restore !== 'string' && canKeepLive(taskId, restore)
-    ? 'If the runner has tables, choose Keep the live database to accept them as they are, even if incomplete. Or use ' +
-        rebuild
-    : 'Use ' + rebuild;
+  if (!restore || typeof restore === 'string' || !canKeepLive(taskId, restore))
+    return retry + 'Use ' + rebuild;
+  return (
+    // A started restore may have stopped before its first table, so an empty database can retry.
+    (restore.started ? 'If the database is empty, retry the restore. ' : retry) +
+    keepLiveWarning(restore) +
+    'If the runner has tables, choose Keep the live database to accept them as they are. Or use ' +
+    rebuild
+  );
 }
 
 export function omittedRestoreOptions(

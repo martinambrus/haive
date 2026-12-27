@@ -207,14 +207,14 @@ it('retains the pre-rename count through failure and keeps a smaller restore on 
   expect(h.exec.mock.calls.some(([, args]) => args.join(' ').includes('--cleanup'))).toBe(false);
 });
 
-it('settles a started restore with tables only after the runner lock is free', async () => {
+it('keeps a started restore with tables owed even after the runner lock is free', async () => {
   await restoreEmptyDdevDatabase(handle, 'task');
   expect(
     h.exec.mock.calls.some(([, args]) =>
       args.join(' ').includes('flock -n --conflict-exit-code 75 /tmp/haive-ddev-lifecycle.lock'),
     ),
   ).toBe(true);
-  expect(h.last?.restored).toBe(true);
+  expect(h.last).toEqual(started);
   expect(h.atDispatch).toBeUndefined();
 });
 
@@ -235,6 +235,11 @@ it('keeps a started restore owed on an unreadable count', async () => {
 
 it('retries a started restore with a free lock and no tables', async () => {
   h.tables = '0';
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.join(' ').includes('ddev snapshot restore')) h.tables = '4';
+    return docker(bin, args);
+  });
   await restoreEmptyDdevDatabase(handle, 'task');
   expect(h.atDispatch).toMatchObject(started);
   expect(h.last?.restored).toBe(true);
@@ -250,10 +255,10 @@ it('checks the lock again when a restore takes the lock during the count', async
   expect(h.last).toEqual(started);
 });
 
-it('releases the runner on the access pass that settles an interrupted restore', async () => {
-  await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(false);
-  expect(h.last?.restored).toBe(true);
-  await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(false);
+it('protects the runner across repeated access checks after a lost restore result', async () => {
+  await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(true);
+  await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(true);
+  expect(h.last).toEqual(started);
 });
 
 it('does not waive an unreadable started restore even if the config now omits db', async () => {
@@ -623,7 +628,10 @@ it.each(['omitted database', 'interrupted restore'])(
         } as never);
         h.stopped = true;
         if (kind === 'omitted database') await restoreLatestSnapshot(handle, 'task');
-        else await ddevHoldsUnrestoredWork(handle, 'task');
+        else {
+          h.tables = '0';
+          await restoreEmptyDdevDatabase(handle, 'task');
+        }
       }),
     ).rejects.toBeInstanceOf(StepSupersededError);
     expect(h.last).toBe(prior);
@@ -668,6 +676,30 @@ it('keeps the rename owed if Docker stops answering during observation', async (
   await expect(choose('discard_rename')).rejects.toMatchObject({ reason: 'busy' });
   expect(h.spawn).toHaveBeenCalledOnce();
   expect(h.eventId).toBe('event');
+});
+
+it('Keep settles a started ordinary restore only after saving the live tables', async () => {
+  runner();
+  h.last = started;
+  h.locked = true;
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'busy' });
+  h.locked = false;
+  h.tables = '0';
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'database_empty' });
+  expect(h.last).toEqual(started);
+  h.tables = '4';
+  await expect(choose('restore')).rejects.toThrow(
+    /may not have finished.*incomplete.*Keep the live database/i,
+  );
+  await expect(choose('keep_live')).resolves.toBe('keep_live');
+  expect(h.atSnapshot).toHaveBeenCalledOnce();
+  expect(h.last).toMatchObject({
+    outcome: 'keep_live',
+    restored: false,
+    priorEventId: 'event',
+    observed: { tables: 4 },
+  });
+  expect(h.atDispatch).toBeUndefined();
 });
 
 it.each(['haive-access-task-0', 'haive-import-task', null])(
@@ -806,7 +838,7 @@ it('refuses Keep while a command is executing', async () => {
 });
 it.each([
   { snapshot: name },
-  { snapshot: 'saved', started: true },
+  { snapshot: name, started: true },
   { snapshot: 'guess', probe: 'started' as const },
 ])('worker refuses Keep for %j', async (payload) => {
   runner();

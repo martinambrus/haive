@@ -1719,7 +1719,7 @@ it.each(['completed', 'cancelled'] as const)(
   },
 );
 
-it.each([{ started: true }, { probeOnly: true }, { snapshot: 'haive-pre-rename-task-original' }])(
+it.each([{ probeOnly: true }, { snapshot: 'haive-pre-rename-task-original' }])(
   'does not offer Keep for %j',
   async (patch) => {
     const { restoreOptions } = await import('../src/sandbox/ddev-restore-guidance.js');
