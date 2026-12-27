@@ -266,13 +266,16 @@ it.each([
 it.each([
   ['cancelled', cancel],
   ['completed', complete],
-])('a %s task retains the committed Keep slot for reopening', async (reason, end) => {
-  h.kept = true;
-  await seed(worktree());
-  await end();
-  expect((await readdir(snapshots(worktree()))).sort()).toEqual([...KEPT, OURS[0]].sort());
-  expect(pruned()).toEqual([expect.objectContaining({ payload: { reason, count: 3 } })]);
-});
+])(
+  'the pruner spares the committed Keep slot of a %s task (worktree removal is stubbed)',
+  async (reason, end) => {
+    h.kept = true;
+    await seed(worktree());
+    await end();
+    expect((await readdir(snapshots(worktree()))).sort()).toEqual([...KEPT, OURS[0]].sort());
+    expect(pruned()).toEqual([expect.objectContaining({ payload: { reason, count: 3 } })]);
+  },
+);
 
 it('a failed task keeps its snapshots for recovery', async () => {
   await seed(repoRoot());

@@ -73,8 +73,9 @@ export function accessSnapshotName(taskId: string, fileName: string): string | n
 
 /** A completed or provisional access snapshot of this task. */
 export function isTaskAccessSnapshot(taskId: string, fileName: string): boolean {
-  // Terminal pruning covers every Keep, including an unpublished snapshot
-  // left behind if the task changed while the runner was saving it.
+  // This matches every Keep, including an unpublished snapshot left behind if the
+  // task changed while the runner was saving it; the terminal pruner spares only
+  // the newest slot of the latest committed Keep.
   const livePrefix = `haive-access-${taskId}-live-`;
   return (
     (fileName.startsWith(livePrefix) &&

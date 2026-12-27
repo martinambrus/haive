@@ -24,6 +24,7 @@ const h = vi.hoisted(() => ({
   files: [] as string[],
   snapshotSize: 100,
   snapshotBusy: false,
+  leavePending: false,
   kept: undefined as Restore | undefined,
   atSnapshot: vi.fn(),
   remove: vi.fn(),
@@ -134,6 +135,7 @@ beforeEach(() => {
   h.files = [];
   h.snapshotSize = 100;
   h.snapshotBusy = false;
+  h.leavePending = false;
   h.last = { ...started };
   h.atDispatch = undefined;
   h.stopped = h.locked = h.failed = false;
@@ -166,6 +168,7 @@ beforeEach(() => {
         }
         const next = 'haive-access-' + key + '-0';
         if (!h.failed) h.files.push(next + '-mysql_8.gz');
+        else if (h.leavePending) h.files.push('haive-access-pending-' + key + '-mysql_8.gz');
         child.stdout.emit(
           'data',
           Buffer.from('HAIVE_ACCESS_SNAPSHOT=' + JSON.stringify({ next, previous: null }) + '\n'),
@@ -745,6 +748,17 @@ it('removes the unpublished Keep slot when the runner disappears after saving', 
     h.absent = true;
   });
   await expect(choose('keep_live')).rejects.toMatchObject({ code: 'stale_restore' });
+  expect(h.eventId).toBe('event');
+  expect(h.files).toEqual([]);
+});
+
+it('removes the provisional file a failed Keep snapshot command leaves behind', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.failed = true;
+  h.leavePending = true;
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'snapshot_failed' });
+  expect(h.atSnapshot).toHaveBeenCalledOnce();
   expect(h.eventId).toBe('event');
   expect(h.files).toEqual([]);
 });
