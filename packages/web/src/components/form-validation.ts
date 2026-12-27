@@ -28,7 +28,7 @@ function checkFields(fields: readonly FormField[], values: FormValues): string |
     const value = values[field.id];
     switch (field.type) {
       case 'checkbox':
-        if (value !== true) return `${field.label} is required`;
+        if (value !== true) return 'Tick the box to continue';
         break;
       case 'multi-select':
       case 'directory-tree':
