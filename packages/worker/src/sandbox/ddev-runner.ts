@@ -1504,12 +1504,19 @@ async function ddevExecOnce(
       const stderr = (e.stderr ?? '') + (await staleHandleNote(handle));
       return smokeResult(e.code ?? 1, e.stdout, stderr);
     }
+    // A host timeout kills the describe client without an exit code. Use the same
+    // timeout code as the runner so both override checks can report it accurately.
+    const failure = err as ExecException;
+    const describeTimeout =
+      ddevArgs === 'describe -j' &&
+      (failure.code === 'ETIMEDOUT' ||
+        (failure.code == null && failure.killed && failure.signal === 'SIGTERM'));
     const clean = redactRunnerPipes(e.stdout, e.stderr);
     const output = ddevArgs.startsWith('snapshot restore ')
       ? scrubBootOutput(clean, handle.projectDir)
       : clean;
     return {
-      exitCode: e.code ?? 1,
+      exitCode: describeTimeout ? 124 : (e.code ?? 1),
       output: `${output.slice(-8000)}${await staleHandleNote(handle)}`,
     };
   }
@@ -2532,6 +2539,12 @@ function describedDatabase(output: string) {
   return found;
 }
 
+function describeFailure(exitCode: number): string {
+  return exitCode === 124
+    ? 'ddev describe -j timed out.'
+    : `ddev describe -j failed (exit ${exitCode}).`;
+}
+
 /** DDEV labels the snapshot with the merged configuration, even when the server
  * still runs the old version. Hold the boot turn so ensure cannot clear the
  * override as a leftover between describe and the snapshot. */
@@ -2549,17 +2562,31 @@ export async function withDdevBackupOverride(
   return ddevBoots.exclusive(
     handle.taskId,
     async () => {
+      const refuse = (exitCode: number, message: string) => {
+        log.warn({ taskId: handle.taskId, exitCode }, message);
+        return message;
+      };
       const override = ddevOverride(handle, DDEV_BACKUP_OVERRIDE);
       const write = await override.write(`database:\n  type: ${live.type}\n  version: "${series}"`);
       if (write.exitCode !== 0)
-        return 'Could not write the DDEV backup override. Nothing was migrated. Retry the step.';
+        return refuse(
+          write.exitCode,
+          'Could not write the DDEV backup override. Nothing was migrated. Retry the step.',
+        );
       let removalCode: number;
       try {
         const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
-        const effective =
-          described.exitCode === 0 ? describedDatabase(described.output) : undefined;
+        if (described.exitCode !== 0)
+          return refuse(
+            described.exitCode,
+            `${describeFailure(described.exitCode)} Nothing was migrated. Retry the step.`,
+          );
+        const effective = describedDatabase(described.output);
         if (effective?.database_type !== live.type || effective.database_version !== series)
-          return 'Could not confirm the live database type and version in DDEV. Check the configuration overrides and retry.';
+          return refuse(
+            described.exitCode,
+            'Could not confirm the live database type and version in DDEV. Check the configuration overrides and retry.',
+          );
         await backup();
       } finally {
         removalCode = (await override.remove()).exitCode;
@@ -2640,7 +2667,12 @@ export async function ddevSafeRename(
       );
     // A later config.*.yaml can still win the merge.
     const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
-    const effectiveName = described.exitCode === 0 ? describedProjectName(described.output) : null;
+    if (described.exitCode !== 0)
+      return refuse(
+        `${describeFailure(described.exitCode)} The old project was kept. Retry the step.`,
+        described,
+      );
+    const effectiveName = describedProjectName(described.output);
     if (effectiveName !== oldName)
       return refuse(
         'Could not confirm the old DDEV project name. The old project was kept. Check the configuration overrides and retry.',

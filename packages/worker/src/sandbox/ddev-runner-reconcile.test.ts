@@ -1289,10 +1289,15 @@ describe('pre-migration backup override', () => {
   ])(
     'refuses a missing or mismatched effective database %j and removes the override',
     async (raw) => {
+      warn.mockClear();
       simulate(raw);
       const backup = vi.fn();
       const refusal = await withDdevBackupOverride(handle, live, 'backup', backup);
       expect(refusal).toMatch(/confirm.*live.*database/i);
+      expect(warn).toHaveBeenCalledWith(
+        { taskId: task, exitCode: 0 },
+        expect.stringMatching(/confirm/i),
+      );
       expect(refusal).not.toContain(secret);
       expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
       expect(backup).not.toHaveBeenCalled();
@@ -1301,13 +1306,44 @@ describe('pre-migration backup override', () => {
   );
 
   it('leaves an existing file alone when the override cannot be created', async () => {
+    warn.mockClear();
     simulate(effective, 'set -C');
     const backup = vi.fn();
     const refusal = await withDdevBackupOverride(handle, live, 'backup', backup);
     expect(refusal).toMatch(/write.*override/i);
+    expect(warn).toHaveBeenCalledWith(
+      { taskId: task, exitCode: 2 },
+      expect.stringMatching(/write/i),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
     expect(backup).not.toHaveBeenCalled();
     expect(runnerCommands()).toHaveLength(1);
   });
+
+  it.each([
+    [{ code: 12 }, 12, /describe -j.*failed/i],
+    [{ code: 124 }, 124, /describe -j.*timed out/i],
+    [{ code: null, killed: true, signal: 'SIGTERM' }, 124, /describe -j.*timed out/i],
+  ] as const)(
+    'reports a describe failure %j without blaming overrides',
+    async (failure, exitCode, reason) => {
+      warn.mockClear();
+      const docker = h.exec.getMockImplementation()!;
+      h.exec.mockImplementation(async (bin: string, args: string[]) => {
+        if (args.at(-1)?.includes('ddev describe -j'))
+          throw Object.assign(new Error('failed'), { ...failure, stderr: secret });
+        return docker(bin, args);
+      });
+      const backup = vi.fn();
+      const refusal = await withDdevBackupOverride(handle, live, 'backup', backup);
+      expect(refusal).toMatch(reason);
+      expect(refusal).not.toContain('overrides');
+      expect(warn).toHaveBeenCalledWith({ taskId: task, exitCode }, expect.stringMatching(reason));
+      expect(JSON.stringify([refusal, warn.mock.calls])).not.toContain(secret);
+      expect(backup).not.toHaveBeenCalled();
+      expect(runnerCommands().at(-1)).toContain('rm -f --');
+    },
+  );
 
   it('names the retained backup when removal fails', async () => {
     simulate(effective, 'rm -f --');
@@ -1459,6 +1495,10 @@ it.each(['name: before', 'ddev describe -j'])(
     });
     const result = await renameProject();
     expect(result.exitCode).toBe(12);
+    if (command === 'ddev describe -j') {
+      expect(result.output).toMatch(/describe -j.*failed/i);
+      expect(result.output).not.toContain('overrides');
+    }
     expect(result.output).toContain('Invalid project setting');
     expect(result.output).not.toContain('privateCredential');
     expect(warn).toHaveBeenCalledWith(
