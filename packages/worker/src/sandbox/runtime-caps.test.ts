@@ -1,3 +1,7 @@
+import type { Database } from '@haive/database';
+import * as db from '../db.js';
+import type { DockerRunner } from './docker-runner.js';
+import { runInSandbox } from './sandbox-runner.js';
 import { ReplyError } from 'ioredis';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -21,11 +25,42 @@ describe('runtime caps with an unreadable config store', () => {
     await expect(resourceLimitsEnabled()).resolves.toBe(false);
   });
 
-  it('keeps a switch refusal retryable if it occurs at spawn after admission', async () => {
+  it('spawns the CLI sandbox with host caps when Redis refuses the switch read', async () => {
     vi.spyOn(configService, 'getBoolean').mockRejectedValue(new ReplyError('LOADING'));
-    await expect(resolveRunnerCaps('t')).rejects.toMatchObject({ retryable: true });
+    const host = deriveRuntimeCaps(readHostResources());
+    const run = vi.fn().mockResolvedValue({ exitCode: 0 });
+    await runInSandbox(
+      { command: 'cli', args: [] },
+      { taskId: 't', image: 'test-image', docker: { run } as unknown as DockerRunner },
+    );
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({
+        memoryLimitMb: host.perRunnerMemoryMb,
+        cpuLimitMilli: Math.round(host.perRunnerCpus * 1000),
+        pidsLimit: host.perRunnerPidsLimit,
+      }),
+    );
     await expect(resourceLimitsEnabled()).resolves.toBe(false);
   });
+
+  it.each(['switch', 'overrides', 'neither'])(
+    'keeps task pins on the caps and weight when Redis refuses %s',
+    async (refusal) => {
+      const enabled = vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+      if (refusal === 'switch') enabled.mockRejectedValue(new ReplyError('LOADING'));
+      const read = vi.spyOn(configService, 'getNumber').mockResolvedValue(0);
+      if (refusal !== 'neither') read.mockRejectedValue(new ReplyError('LOADING'));
+      const findFirst = async () => ({ memoryLimitMb: 777, cpuLimitMilli: 625 });
+      vi.spyOn(db, 'getDb').mockReturnValue({
+        query: { tasks: { findFirst } },
+      } as unknown as Database);
+      await expect
+        .soft(resolveRunnerCaps('t'))
+        .resolves.toMatchObject({ memoryMb: 777, cpus: 0.625 });
+      await expect.soft(resolveRuntimeWeightMb('t', 'app')).resolves.toBe(777);
+      await expect.soft(resolveRuntimeWeightMb('t', 'ddev')).resolves.toBe(777);
+    },
+  );
 
   it('resolves null when config has not been initialized', async () => {
     vi.spyOn(configService, 'getBoolean').mockRejectedValue(
