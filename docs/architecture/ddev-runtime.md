@@ -293,7 +293,9 @@ recovery brought it back]` for `cold-boot`. A probe with no answer, or a throw f
 Repository and workspace lookup errors also return `ok: false`.
 The runner redacts credentials before selecting the last 8,000 characters of command output.
 For streamed commands, stdout and stderr each assemble and redact their own lines before
-progress callbacks or logs see them. Buffered commands also redact each pipe on its own, then
+progress callbacks or logs see them. On close or child error, the reader flushes each
+unfinished line once, clears both buffers and ignores later chunks.
+Buffered commands also redact each pipe on its own, then
 join stdout before stderr (the container-log read still gets every container's output on one pipe).
 One-shot `runnerExec` also redacts each pipe before joining them without a separator. It checks
 the join for split credentials and withholds the rest of a line that ends stdout with a hidden

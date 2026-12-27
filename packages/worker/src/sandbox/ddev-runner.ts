@@ -1384,6 +1384,7 @@ export function createDdevStreamReader(onLine?: DdevLineSink, limit = DDEV_STREA
   const notice = `DDEV output line over ${limit} characters; the rest of this stream is withheld by secret policy.`;
   const tail = createDdevStreamTail(limit);
   const partial = { stdout: '', stderr: '' };
+  let finished = false;
   // One decoder per pipe keeps a character split between two chunks whole.
   const decoder = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
   // A line past the limit is not held. Its parts cannot be judged apart, and it
@@ -1417,14 +1418,19 @@ export function createDdevStreamReader(onLine?: DdevLineSink, limit = DDEV_STREA
   return {
     notice,
     write(source: DdevPipe, chunk: Buffer) {
+      // A child error can settle the command before its pipes stop delivering data.
+      if (finished) return;
       read(source, decoder[source].write(chunk));
     },
     finish(extra?: string): string {
+      finished = true;
       read('stdout', decoder.stdout.end());
       read('stderr', decoder.stderr.end());
       // Separate two unterminated lines without adding a trailing newline.
       if (partial.stdout) emit('stdout', partial.stdout, !partial.stderr);
       if (partial.stderr) emit('stderr', partial.stderr, true);
+      partial.stdout = '';
+      partial.stderr = '';
       let output = tail.finish('', extra);
       // Later output on the other pipe can push the notice out of the tail.
       if (closed.size && !output.includes(notice)) output = (output + '\n' + notice).slice(-8000);

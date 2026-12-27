@@ -206,6 +206,24 @@ describe('DDEV stream bounds', () => {
     },
   );
 
+  it('ignores late data on both pipes after a child error', async () => {
+    runnerLabel('mine');
+    streamExit('error', [
+      ['stdout', 'out'],
+      ['stderr', 'err'],
+    ]);
+    const onLine = vi.fn();
+    const result = await ddevExec(handle, 'logs', { onLine });
+    const child = mock.spawn.mock.results[0]!.value;
+    child.stdout.emit('data', Buffer.from(' late\n'));
+    child.stderr.emit('data', Buffer.from(' later\n'));
+    expect(result).toEqual({ exitCode: 1, output: 'out\nerr' });
+    expect(onLine.mock.calls).toEqual([
+      ['out', 'stdout'],
+      ['err', 'stderr'],
+    ]);
+  });
+
   it('keeps a line of exactly the limit', () => {
     const { lines } = run([
       ['stdout', 'z'.repeat(limit)],
