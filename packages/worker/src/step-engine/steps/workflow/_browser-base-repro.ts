@@ -123,8 +123,12 @@ function followsPathFragment(text: string, start: number, fileStart: number, fil
     if (word.includes('/')) {
       if (/^(?:and\/or|I\/O|N\/A|HTTP\/\d+(?:\.\d+)?)$/i.test(word)) return false;
       if (/^[(`"']?https?:\/\//i.test(word)) return false;
-      // An earlier /checkout is request prose. A single space alone is ambiguous.
-      return adjacent || !word.startsWith('/') || projectRoot.test(word);
+      // An earlier /checkout is request prose, quoted or not. A single space alone
+      // is ambiguous, and so is a rooted path under a filesystem directory.
+      const bare = word.replace(/^[(`"'*[]+/, '');
+      return (
+        adjacent || !bare.startsWith('/') || projectRoot.test(bare) || fileSystemRoot.test(bare)
+      );
     }
     // Capitalized words can split "Order Service.php" or "My Module/handler.php".
     if (
@@ -166,6 +170,11 @@ const sourceFile =
   /\.(?:php\d?|phtml|inc|module|theme|install|py|[cm]?[jt]sx?|vue|svelte|rb|erb|ex|java|kt|go|rs|cs|c|cpp|h|twig)$/i;
 // Recognize these as possible citations without accepting them as replay evidence.
 const unsupportedSource = /\.(?:cshtml|razor|exs|swift|scala|html|ya?ml)$/i;
+// Directories a server or container keeps code under. A rooted fragment here is a
+// path, never a request route such as /checkout.
+const fileSystemRoot =
+  /^\/(?:app|srv|home|opt|var|usr|tmp|mnt|workspace|root|data|code|etc|builds|private|Users)\//i;
+
 const projectRoot =
   /^(?:<root>\/|\/haive\/workdir\/|\/var\/www\/html\/|\/repos\/[\w-]+\/[\w-]+\/(?:\.haive\/worktrees\/[\w.-]+\/)?|\.\/)/;
 
@@ -226,7 +235,7 @@ function isWebStatus(text: string, end: number, tail: string) {
   let start = end;
   while (start > 0 && !/\s/.test(text[start - 1]!)) start--;
   const target = text.slice(start, end);
-  if (projectRoot.test(target)) return false;
+  if (projectRoot.test(target) || fileSystemRoot.test(target)) return false;
   // Keep class-like names such as Foo.js 200 ambiguous.
   return (
     /^(?:https?:\/\/[\w.:-]+)?\/[\w./%-]+$/i.test(target) ||
@@ -241,8 +250,9 @@ function hasUnreadableCitation(text: string, parsed: Set<number>) {
     if (!sourceFile.test(extension) && !unsupportedSource.test(extension)) continue;
     const end = match.index + extension.length;
     // A cut window cannot prove the end of a query, status or version.
-    const limit = end + CITATION_WINDOW;
-    const tail = limit < text.length ? text.slice(end, limit) + '\0' : text.slice(end);
+    // One character past the window shows whether a token ends at its edge.
+    const limit = end + CITATION_WINDOW + 1;
+    const tail = text.slice(end, limit) + (limit < text.length ? '\0' : '');
     if (!/\d/.test(tail) || queryValue.test(tail) || isWebStatus(text, end, tail)) continue;
     if (version.test(tail) && productName.test(text.slice(Math.max(0, end - CITATION_WINDOW), end)))
       continue;

@@ -26,6 +26,9 @@ import {
 
 const citationsInProse = [
   ['GET /checkout failed at src/x.php:40', 'src/x.php:40'],
+  ['GET `/checkout` failed at src/x.php:40', 'src/x.php:40'],
+  ['Saw "/admin/orders" fail in src/x.php:40', 'src/x.php:40'],
+  ['Opened (/checkout) and it failed in src/x.php:40', 'src/x.php:40'],
   [
     'Clicking through to /admin/orders returns a 500 error in app/Http/Controller.php:40',
     'app/Http/Controller.php:40',
@@ -59,6 +62,9 @@ const spacedPaths = [
   ['src/Order  Service.php:4', 'Service.php:4'],
   ['/var/www/html/src/Order History service.php:4', 'service.php:4'],
   ['<root>/src/Order API Client.php:4', 'Client.php:4'],
+  ['/app/src/Order History service.php:4', 'service.php:4'],
+  ['(/srv/app/Order History service.php:4', 'service.php:4'],
+  ['`/home/dev/site/Order Service.php:4', 'Service.php:4'],
 ] as const;
 
 const origin = 'http://localhost:3000';
@@ -253,6 +259,8 @@ describe('browser base reproduction', () => {
     'page.html 599',
     'app.min.js 509',
     'Foo.js 200',
+    '/app/Cart.php 404',
+    '/srv/app/Cart.php 500',
     'app.js?v=0123456789abcdef0123456789abcdef:12:5',
     'page.html' + ' '.repeat(29) + '200:5',
     'Node.js v' + '1'.repeat(30) + ':5',
@@ -299,6 +307,8 @@ describe('browser base reproduction', () => {
     'app.min.js 404',
     'page.html 200',
     'https://localhost/checkout.php 503',
+    // The value fills the line window exactly; the space after it ends the token.
+    'app.js?v=' + '0'.repeat(29) + ' then',
   ])('keeps a project citation beside %s', (noise) => {
     const frame = 'src/x.php:40';
     expect(testerFrame(noise + ' at ' + frame)).toEqual(testerFrame(frame));

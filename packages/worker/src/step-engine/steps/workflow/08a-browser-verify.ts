@@ -1381,7 +1381,7 @@ async function applyMcp(
       .update(
         JSON.stringify([
           COMPARISON_VERSION,
-          'project-frames-v6', // Older claims could omit or shorten a citation.
+          'project-frames-v7', // Older claims could omit or shorten a citation.
           detected.appUrl,
           detected.preparation,
           verdict.failures,
