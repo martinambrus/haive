@@ -875,6 +875,38 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('reports an unverifiable squash directly on a fresh merge', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const values = { action: 'merge_remove' };
+      await run(det(wt), values);
+      const saved = h.getState()!;
+      await commitIn(wt, { 'next.txt': 'next\n' }, 'next feature');
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            ...saved,
+            phase: 'pending',
+            baseShaBefore: undefined,
+            merged: false,
+            priorSquash: { commit: saved.squashCommitSha, merge: 'f'.repeat(40) },
+          },
+        })
+        .where(null);
+      const result = await run(det(wt), values);
+      expect(result).toMatchObject({
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(/^Cannot verify the earlier merge\..*Retry\.$/),
+        },
+      });
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('reports unreadable landing evidence without replacing the state or removing the worktree', async () => {
     const { parent, wt } = await setupWorktree();
     try {

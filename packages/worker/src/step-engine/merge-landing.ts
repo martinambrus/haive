@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import type { MergeResolveState } from '@haive/database';
+import { logger, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { workspaceAnchor } from '../repo/worktree-paths.js';
 import {
   readFileNoFollow,
@@ -28,6 +29,13 @@ function remoteIncoming(state: MergeResolveState, stepKey?: string): boolean {
     (stepKey === '00a-sync-base' || stepKey === '13-onboarding-push') &&
     state.featureBranch === `origin/${state.baseBranch}`
   );
+}
+
+// A raw Git error can include stderr. Preserve its class and code, and pass
+// the cause through the message sanitizer without including its text.
+function warnLandingRead(err: unknown, stepKey?: string): void {
+  const failure = new Error('Could not verify the merge landing.', { cause: err });
+  logger.warn({ ...safeErrorDetails(err), stepKey }, safeErrorMessage(failure));
 }
 
 /** The merge section saves clean landings and live conflicts under the same phase.
@@ -67,7 +75,8 @@ export async function featureLanded(
         state.squashMergeSha ??
         (await revParse(repo, `refs/heads/${state.featureBranch}^{commit}`)));
     return tip ? await isCommitAncestor(repo, tip, head) : null;
-  } catch {
+  } catch (err) {
+    warnLandingRead(err, stepKey);
     return null;
   }
 }
@@ -96,7 +105,8 @@ export async function featureCoverage(
       state.squashMergeSha && (await revParse(repo, `${state.squashMergeSha}^2^{commit}`));
     if (!parent) return 'unknown';
     return (await isCommitAncestor(repo, tip, parent)) ? 'contained' : 'unmerged';
-  } catch {
+  } catch (err) {
+    warnLandingRead(err);
     return 'unknown';
   }
 }
@@ -140,7 +150,10 @@ async function labelIncoming(dir: string, sha: string, ref: string): Promise<voi
   }
 }
 
-export type ResolverMergeOpen = MergeOpen & { incomingSha?: string };
+// Missing evidence is a resolver refusal. Git itself has no diagnosis to quote.
+export type ResolverMergeOpen = (MergeOpen | { kind: 'refused'; detail: null }) & {
+  incomingSha?: string;
+};
 
 /** Restore the squash's missing parent edge for this Git command alone. Git still
  * records the real base and feature tips, including in a conflict's MERGE_HEAD. */
@@ -167,7 +180,7 @@ export async function openResolverMerge(
   if (!(await isCommitAncestor(dir, commit, 'HEAD'))) return open();
   const feature = await revParse(dir, `${merge}^2^{commit}`);
   const base = await revParse(dir, `${commit}^1^{commit}`);
-  if (!feature || !base) return { kind: 'refused', detail: UNVERIFIED_MERGE };
+  if (!feature || !base) return { kind: 'refused', detail: null };
   if (!(await isCommitAncestor(dir, feature, `${ref}^{commit}`))) return open();
 
   const name = `haive-merge-graft-${randomUUID()}`;
@@ -175,12 +188,13 @@ export async function openResolverMerge(
     await writeFileNoFollow(os.tmpdir(), name, `${commit} ${base} ${feature}\n`);
     // Git prints a multi-line deprecation hint for any graft file; silenced, a refusal still
     // reports git's own reason (only its first lines are kept).
+    const count = Number(env.GIT_CONFIG_COUNT ?? process.env.GIT_CONFIG_COUNT ?? 0);
     return await open({
       ...env,
       GIT_GRAFT_FILE: path.join(os.tmpdir(), name),
-      GIT_CONFIG_COUNT: '1',
-      GIT_CONFIG_KEY_0: 'advice.graftFileDeprecated',
-      GIT_CONFIG_VALUE_0: 'false',
+      GIT_CONFIG_COUNT: String(count + 1),
+      [`GIT_CONFIG_KEY_${count}`]: 'advice.graftFileDeprecated',
+      [`GIT_CONFIG_VALUE_${count}`]: 'false',
     });
   } finally {
     await removeNoFollow(os.tmpdir(), name).catch(() => false);

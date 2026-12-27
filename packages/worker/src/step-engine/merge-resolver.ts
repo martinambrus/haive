@@ -64,7 +64,6 @@ import {
   isCommitAncestor,
   unmergedPaths,
   type MergeAbort,
-  type MergeOpen,
   type SecretMaskSource,
 } from './git-merge.js';
 import { resolveHaiveProjectionConflicts } from '../plan/projection-merge.js';
@@ -1265,8 +1264,10 @@ function haltRefused(
   current: TaskStepRow,
   params: AdvanceStepParams,
   state: MergeResolveState,
-  detail: string,
+  detail: string | null,
 ): Promise<MergeResolved> {
+  if (detail === null)
+    return haltFailed(db, current, params, state, UNVERIFIED_MERGE, UNVERIFIED_MERGE);
   return haltFailed(
     db,
     current,
@@ -2032,7 +2033,7 @@ async function resolveMergePhaseInMove(
         opened.kind === 'conflict'
           ? await settleOwnFiles(armed.mergeDir, armed.featureBranch, commitEnv)
           : { merged: false, warnings: [] };
-      const result: MergeOpen = settled.merged ? { kind: 'merged' } : opened;
+      const result: ResolverMergeOpen = settled.merged ? { kind: 'merged' } : opened;
       // Recorded in the same transaction, so a landed merge the squash has yet to reset is held too.
       if (result.kind !== 'refused') {
         const openedState: MergeResolveState = { ...armed, phase: 'resolving' };
