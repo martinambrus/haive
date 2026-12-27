@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -1545,24 +1546,38 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
 
   it('reconciles an existing Grok marker without Node on PATH', async () => {
     writeFileSync(marker(), 'retired\n');
+    // GNU dd passes the probe, so the read keeps nofollow and nonblock and never falls back.
+    stub('head', ['echo "$@" >> "$STUB_DIR/head.log"', 'exec /usr/bin/head "$@"']);
     expect(await merge(shellRunner())).toBe(true);
+    expect(existsSync(join(root, 'head.log'))).toBe(false);
     expect(logged('grok.log')).toContain('mcp remove retired');
     expect(logged('grok.log').filter((line) => line.startsWith('mcp add'))).toHaveLength(2);
     expect(readFileSync(marker(), 'utf8')).toBe('haive-rag\nhaive-custom\n');
   });
 
-  it('reconciles an existing Grok marker with a busybox dd that has no nofollow flag', async () => {
-    writeFileSync(marker(), 'retired\n');
-    // Busybox dd accepts only skip_bytes, count_bytes, fullblock and direct as iflag values.
+  // Busybox dd accepts only skip_bytes, count_bytes, fullblock and direct as iflag values.
+  const busyboxDd = (): void =>
     stub('dd', [
       'for arg in "$@"; do',
       '  case "$arg" in iflag=*nofollow*|iflag=*nonblock*|status=*) echo "dd: invalid iflag" >&2; exit 1;; esac',
       'done',
       'exec /usr/bin/dd "$@"',
     ]);
+
+  it('reconciles an existing Grok marker with a busybox dd that has no nofollow flag', async () => {
+    writeFileSync(marker(), 'retired\n');
+    busyboxDd();
     expect(await merge(shellRunner())).toBe(true);
     expect(logged('grok.log')).toContain('mcp remove retired');
     expect(readFileSync(marker(), 'utf8')).toBe('haive-rag\nhaive-custom\n');
+  });
+
+  it('ignores a Grok marker one byte over the limit on the busybox fallback', async () => {
+    writeFileSync(marker(), 'private\n'.padEnd(256 * 1024 + 1, '\n'));
+    busyboxDd();
+    expect(await merge(shellRunner())).toBe(true);
+    expect(results[0]!.stderr).toContain('haive-mcp: marker_size_limit');
+    expect(logged('grok.log')).not.toContain('mcp remove private');
   });
 
   it('ignores a Grok marker one byte over the default 256 KiB limit', async () => {

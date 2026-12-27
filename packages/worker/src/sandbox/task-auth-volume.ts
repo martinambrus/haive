@@ -2097,7 +2097,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
       (name) => `${runCli} mcp remove ${shellQuote(name)} </dev/null >/dev/null 2>&1 || true`,
     ),
     // Grok's image need not have Node. Count the bounded snapshot before reading names
-    // so even trailing newlines count, and refuse links again at open if the marker moved.
+    // so even trailing newlines count, and, with GNU dd, refuse links again at open if the marker moved.
     `if [ -L ${quotedMarker} ] || { [ -e ${quotedMarker} ] && [ ! -f ${quotedMarker} ]; }; then`,
     '  echo "haive-mcp: marker_non_regular" >&2',
     `elif [ -f ${quotedMarker} ]; then`,
