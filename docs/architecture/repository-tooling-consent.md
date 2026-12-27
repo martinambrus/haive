@@ -219,7 +219,7 @@ Deploying the pinned dotenv dependency requires `pnpm docker rebuild` after the 
 Apply migration 0260 before loading the new database barrel and deploy shared/database,
 API/worker/web together through the supported scripts after the normal drain.
 Drain older writers before enabling Grok decisions. Revoke Grok grants before rolling back
-to a build that can only read them. Part A refuses Grok revocations. Roll back only to readers
+to a build that can only read them, since such a build refuses to revoke them. Roll back only to readers
 that preserve all three families, with protection on and replay and new approvals disabled.
 Keep migration 0260 and its
 column. Revoke first if grants must not resume on later redeploy; never delete an applied
