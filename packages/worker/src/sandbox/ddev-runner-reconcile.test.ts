@@ -768,6 +768,7 @@ it.each(['0', '3'])(
   'CLI recovery only restores a confirmed empty database (%s tables)',
   async (tables) => {
     h.owed = 'saved';
+    countAfterDispatch('3');
     counting(tables);
     await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
     expect(ran('ddev snapshot restore saved')).toBe(tables === '0');
@@ -786,6 +787,7 @@ it('settles an in-flight snapshot restore even when CLI pickup is cancelled', as
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[], opts: { signal?: AbortSignal }) => {
     if (args.at(-1)?.includes('ddev snapshot restore')) {
+      counting('3');
       commandSignal = opts.signal;
       stop.abort();
       opts.signal?.throwIfAborted();
@@ -831,18 +833,8 @@ it.each([
 ])('%s a serving database still owed a restore with %s tables', async (_what, tables, restores) => {
   h.direct = false;
   h.owed = `haive-access-${task}-0`;
-  h.spawn.mockImplementation(() => {
-    const child = Object.assign(new EventEmitter(), {
-      stdout: new EventEmitter(),
-      stderr: new EventEmitter(),
-      kill: () => {},
-    });
-    setImmediate(() => {
-      child.stdout.emit('data', Buffer.from(`${tables}\n`));
-      child.emit('close', 0);
-    });
-    return child;
-  });
+  countAfterDispatch('3');
+  counting(tables);
 
   await ensureDdevStarted(task, subpath);
 
@@ -971,15 +963,15 @@ function countAfterDispatch(tables: string | null) {
 }
 
 it.each(['0', null])(
-  'settles and keeps a rename dump after exit zero with %s tables',
+  'keeps a rename dump owed after exit zero with %s tables and no baseline',
   async (tables) => {
     h.owed = renameDump;
     countAfterDispatch(tables);
     await expect(
       restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
-    ).resolves.toBe('checked');
-    expect(h.owed).toBeUndefined();
-    expect(h.settle).toHaveBeenCalledOnce();
+    ).rejects.toThrow(/still owed/);
+    expect(h.owed).toBe(renameDump);
+    expect(h.settle).not.toHaveBeenCalled();
     expect(h.started).toBe(false);
     expect(ran('--cleanup')).toBe(false);
   },
@@ -1220,6 +1212,7 @@ it.each(['0', '4'])(
   'resumes an exited runner by ID before checking its %s tables',
   async (tables) => {
     exitedRunner();
+    countAfterDispatch('3');
     counting(tables);
     await ensureDdevStarted(task, subpath);
     const calls = h.exec.mock.calls.map(([, args]) => args);
@@ -1391,6 +1384,8 @@ it('restores and verifies an empty database after repairing a warm version const
     return docker(bin, args);
   });
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/database is empty/);
+  expect(h.owed).toBe('saved');
+  expect(h.settle).not.toHaveBeenCalled();
   expect(starts).toBe(2);
   expect(ran('ddev snapshot restore saved')).toBe(true);
   expect(h.spawn).toHaveBeenCalledTimes(3);
@@ -1497,7 +1492,7 @@ it.each(['settled', 'populated', 'unknown'])(
 it('reacquires the lock and authorizes again after apt pin repair', async () => {
   h.owed = 'saved';
   h.aptPin = true;
-  counting('0');
+  countAfterDispatch('3');
   const docker = h.exec.getMockImplementation()!;
   let attempts = 0;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {
@@ -1516,7 +1511,7 @@ it('reacquires the lock and authorizes again after apt pin repair', async () => 
 
 it('holds the real lifecycle flock through authorization and dispatch, refusing EOF', async () => {
   h.owed = 'saved';
-  counting('0');
+  countAfterDispatch('3');
   await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
   const sent = h.exec.mock.calls
     .map(([, args]) => String(args.at(-1)))
@@ -1704,4 +1699,32 @@ it('explains an unreadable retry count after apt pin repair on recovery', async 
   expect(h.owed).toBe('saved');
   expect(h.started).toBe(false);
   expect(h.settle).not.toHaveBeenCalled();
+});
+
+it.each(['0', null])(
+  'keeps an unverified ordinary replay owed on reuse (%s tables)',
+  async (tables) => {
+    h.direct = false;
+    h.owed = 'haive-import-' + task;
+    countAfterDispatch(tables);
+    await ensureDdevStarted(task, subpath);
+    expect(ran('ddev snapshot restore ' + h.owed)).toBe(true);
+    expect(h.owed).toBe('haive-import-' + task);
+    expect(h.settle).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps the only rename dump owed after an empty warm restore with a lost baseline', async () => {
+  h.direct = false;
+  h.project = 'stopped';
+  h.owed = renameDump;
+  h.started = true;
+  h.snapshot = renameDump + '-mysql_8.gz';
+  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  countAfterDispatch('0');
+  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/empty/);
+  expect(ran('ddev snapshot restore ' + renameDump)).toBe(true);
+  expect(h.owed).toBe(renameDump);
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(ran('--cleanup')).toBe(false);
 });

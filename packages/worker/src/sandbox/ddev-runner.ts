@@ -2440,7 +2440,7 @@ export async function ddevSafeRename(
       return {
         exitCode: 1,
         restoreFailed: true,
-        output: `The database restore finished but the database is empty, though it held ${renameTables} tables before the rename. Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${restoreRetry(opts.taskId, snapshotName)}`,
+        output: `Could not verify tables after the database restore. Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${restoreRetry(opts.taskId, snapshotName)}`,
       };
     }
   }
@@ -3227,28 +3227,6 @@ async function ensureDdevStartedInner(
             'warm start came back to an EMPTY database — restoring the durability snapshot',
           );
           await restoreLatestSnapshot(existing, taskId, undefined, recovery);
-          // Recovery has to be VERIFIED, not attempted: a restore that exits 0 having
-          // applied nothing is the same class of lie as an import that does. Re-count
-          // rather than trust the exit code.
-          //
-          // Still empty is only a failure when there WAS something to restore. A project
-          // that never imported a database has no snapshot and an empty DB is its
-          // ordinary state — throwing there would break every greenfield repo and every
-          // task with no dump. With a snapshot present the run cannot proceed: every
-          // later step would read a database this has already proved is empty, which is
-          // exactly the ~8 hours and two gate-2 rejections task ef954a3d spent.
-          const verdict = warmStartRecoveryVerdict({
-            recoveredTables: await countDdevTablesUnknownEngine(existing),
-            snapshotExists: await hasDurabilitySnapshot(taskId, repoSubpath),
-          });
-          if (verdict === 'unrecovered') {
-            throw new Error(
-              'The DDEV database is empty and its durability snapshot could not be restored. ' +
-                'The snapshot exists on the repo volume, so this is a restore failure rather ' +
-                'than a project without a database — re-import the dump, or delete the ' +
-                `snapshot to start clean. Task ${taskId}.`,
-            );
-          }
         }
         return existing;
       }
@@ -4011,9 +3989,11 @@ async function restoreDatabaseSnapshot(
         `DDEV database snapshot ${snapshot} could not be restored: ${scrubBootOutput(restored.output, handle.projectDir).slice(-1500)}`,
       );
     }
-    if (!(await settleRestoredSnapshot(handle, taskId, snapshot, renameTables, cursor))) {
+    // The exact receipt also covers 07c's unique rename dump. A second listing
+    // of cold-boot candidates would miss it and could include unrelated backups.
+    if (!(await settleRestoredSnapshot(handle, taskId, snapshot, renameTables, cursor, !!empty))) {
       throw new DdevSnapshotRestoreError(
-        `DDEV database snapshot ${snapshot} restored into an empty database, though it held ${renameTables} tables before the rename. The restore is still owed.`,
+        `The DDEV database is empty or its tables could not be verified after restoring ${snapshot}. The backup was kept and the restore is still owed.`,
       );
     }
     log.info({ taskId, snapshot }, 'restored DDEV DB snapshot after cold boot');
@@ -4240,23 +4220,31 @@ async function countAfterRestore(
 
 // Only delete the unique dump named by this completed restore. No prefix
 // sweep: a concurrent or failed rename may still need a different backup.
-// False when a rename of a populated database came back definitely empty: exit
-// zero alone is not proof, so that restore stays owed.
+// Verify before settlement. A worker lost during the count leaves the started
+// receipt in place and cannot authorize cleanup.
 async function settleRestoredSnapshot(
   handle: DdevRunnerHandle,
   taskId: string,
   snapshot: string,
   renameTables: number | null | undefined,
   cursor: RestoreCursor,
+  recoveringEmpty = false,
 ): Promise<boolean> {
   const db = getDb();
   const rename = isRenameBackup(taskId, snapshot);
-  const tables = rename ? await countDdevTablesUnknownEngine(handle).catch(() => null) : null;
-  if (rename && tables === 0 && (renameTables ?? 0) > 0) {
+  const tables =
+    rename || recoveringEmpty ? await countDdevTablesUnknownEngine(handle).catch(() => null) : null;
+  // A rename can preserve a genuinely empty database. Only a recorded zero
+  // before the rename proves this exception.
+  const requiresTables = rename ? renameTables !== 0 : recoveringEmpty;
+  if (
+    warmStartRecoveryVerdict({ recoveredTables: tables, snapshotExists: requiresTables }) ===
+    'unrecovered'
+  ) {
     await recordDatabaseRestoreFailure(db, taskId, snapshot, renameTables, cursor);
     log.warn(
-      { taskId, snapshot, renameTables },
-      'DDEV rename restore exited 0 into an empty database',
+      { taskId, snapshot, renameTables, tables },
+      'Could not verify tables after DDEV snapshot restore',
     );
     return false;
   }
@@ -4265,7 +4253,7 @@ async function settleRestoredSnapshot(
   const suffix = snapshot.slice(`haive-pre-rename-${taskId}-`.length);
   if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(suffix)) return true;
   try {
-    // Exit zero settled the restore. Counts only authorize deleting the backup.
+    // Cleanup additionally requires the original table count when known.
     if (tables === null || tables === 0 || renameTables === null || tables < (renameTables ?? 0)) {
       log.warn(
         { taskId, snapshot, renameTables, tables },
@@ -4335,19 +4323,6 @@ export function warmStartRecoveryVerdict(args: {
   if (!args.snapshotExists) return 'ok';
   const proved = args.recoveredTables !== null && args.recoveredTables > 0;
   return proved ? 'ok' : 'unrecovered';
-}
-
-/** Whether this task left a durability snapshot on the repo volume.
- *
- *  Separates the two ways a restore comes back empty-handed, which `ddev snapshot
- *  restore` cannot: it errors on an ABSENT name exactly as it does on one it failed to
- *  apply. A project that never imported a database has no snapshot, and an empty DB is
- *  simply its state — a greenfield repo, or any task with no dump. One that HAS a
- *  snapshot and still could not restore it is a run that must not continue.
- *
- *  Only count snapshots that cold recovery can select for the current key. */
-async function hasDurabilitySnapshot(taskId: string, repoSubpath: string): Promise<boolean> {
-  return (await latestDurabilitySnapshot(taskId, repoSubpath)) !== null;
 }
 
 /** Table count for a caller with no parsed `.ddev/config.yaml` in hand: ask postgres,

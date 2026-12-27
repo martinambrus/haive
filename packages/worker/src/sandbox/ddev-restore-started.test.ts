@@ -235,6 +235,11 @@ it('keeps a started restore owed on an unreadable count', async () => {
 
 it('retries a started restore with a free lock and no tables', async () => {
   h.tables = '0';
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.join(' ').includes('ddev snapshot restore')) h.tables = '4';
+    return docker(bin, args);
+  });
   await restoreEmptyDdevDatabase(handle, 'task');
   expect(h.atDispatch).toMatchObject(started);
   expect(h.last?.restored).toBe(true);

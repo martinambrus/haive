@@ -418,8 +418,10 @@ While that rename restore is owed, the old project's volume keeps the runner pro
 when the new project has no tables or its configuration omits the database.
 A snapshot restore failure during ensure or rename stays out of the 07c implementation fix
 loop even when its diagnostic quotes a failed hook. Restore diagnostics hide credentials and paths.
-After a successful restore, the worker records settlement and checks that no restore remains
-owed. Only a positive count at least as large as the known pre-rename count permits cleanup
+The worker verifies the exact `haive-pre-rename-<task>-<uuid>` snapshot before settlement.
+Unless the original count was zero, a zero or unreadable result keeps the restore owed.
+After settlement, the worker checks that no restore remains owed.
+Only a positive count at least as large as the known pre-rename count permits cleanup
 of that exact backup. An unreadable count keeps the file. Cleanup failure logs a warning.
 
 While a rename is owed, 07c cannot be skipped, even if the configuration disappears or drift
@@ -616,7 +618,10 @@ can dismiss that check without a restore when it finds live tables or an explici
 omitted database. An interrupted check remains owed for reuse.
 A warm start that succeeds after repairing `ddev_version_constraint` runs the same
 table count as the first attempt. If the database is empty, recovery restores the snapshot
-and verifies the result before returning the runner.
+and verifies the result before returning the runner. Recovery into a confirmed empty
+database, including reuse and CLI pickup, checks for tables before settling a known
+snapshot. The restore event identifies the dump even when the ordinary cold-boot
+listing excludes it. A retained rename dump alone cannot trigger a new restore.
 
 ## Recovery after a worker dies during snapshot restore
 
