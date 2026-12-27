@@ -1493,17 +1493,25 @@ describe('mergeGeminiMcpIntoSettings', () => {
   beforeEach(() => clearTaskAuthPreparationState('taskgem-0000'));
 
   const marker = '/vol/.haive-mcp-managed';
+  const settings = '/vol/settings.json';
   async function mergeSettings(
-    raw: string,
-    fail?: 'write' | 'rename' | 'after settings' | 'marker rename',
-    diagnostic = '',
-    previous?: string,
+    initial: string | Map<string, string>,
+    {
+      fail,
+      diagnostic = '',
+      incoming = servers,
+      clear = false,
+    }: {
+      fail?: 'write' | 'rename' | 'after settings' | 'first marker' | 'final marker';
+      diagnostic?: string;
+      incoming?: Record<string, unknown>;
+      clear?: boolean;
+    } = {},
   ) {
     const attempts: string[] = [];
     let stderr = '';
     logged.warn.mockClear();
-    const files = new Map([['/vol/settings.json', raw]]);
-    if (previous) files.set(marker, previous);
+    const files = typeof initial === 'string' ? new Map([[settings, initial]]) : initial;
     const runner = makeRunner({
       preExistingVolumes: [taskVol],
       runHandler: ({ cmd }) => {
@@ -1518,12 +1526,15 @@ describe('mergeGeminiMcpIntoSettings', () => {
           },
           renameSync: (from: string, to: string) => {
             attempts.push(to === marker ? 'rename marker' : 'rename');
-            if (fail === 'rename' || (fail === 'marker rename' && to === marker))
-              throw Error('rename failed');
+            if (to === settings && fail === 'rename') throw Error('settings rename failed');
+            if (
+              to === marker &&
+              fail === (attempts.includes('rename') ? 'final marker' : 'first marker')
+            )
+              throw Error('marker rename failed');
             files.set(to, files.get(from)!);
             files.delete(from);
-            if (fail === 'after settings' && to === '/vol/settings.json')
-              throw Error('interrupted');
+            if (fail === 'after settings' && to === settings) throw Error('interrupted');
           },
           rmSync: (path: string) => files.delete(path),
         };
@@ -1559,40 +1570,60 @@ describe('mergeGeminiMcpIntoSettings', () => {
         return { exitCode, stdout: '', stderr, durationMs: 1, timedOut: false };
       },
     });
-    const applied = await mergeGeminiMcpIntoSettings('taskgem-0000', servers, runner);
+    const applied = await mergeGeminiMcpIntoSettings('taskgem-0000', incoming, runner, { clear });
     return { applied, files, attempts, stderr };
   }
 
-  it.each(['write', 'rename'] as const)(
-    'T994.45 removes the temp after a failed %s',
-    async (fail) => {
-      const raw = '{"theme":"user"}';
-      const { applied, files, attempts } = await mergeSettings(raw, fail);
-      expect(attempts).toEqual(fail === 'write' ? ['write'] : ['write', 'write marker', 'rename']);
-      expect(applied).toBe(false);
-      expect(files).toEqual(new Map([['/vol/settings.json', raw]]));
-    },
-  );
+  const original = JSON.stringify({ mcpServers: { previous: {}, retired: {}, own: {} } });
+  const seeded = () =>
+    new Map([
+      [settings, original],
+      [marker, 'previous\nretired'],
+    ]);
+  const incoming = { previous: { command: 'updated' }, added: { command: 'new' } };
 
-  it.each(['after settings', 'marker rename'] as const)(
-    'T994.51 leaves no stale Gemini marker on interruption at %s',
+  it.each(['write', 'first marker', 'rename'] as const)(
+    'T994.45 preserves Gemini ownership and removes temps after a failed %s',
     async (fail) => {
-      const raw = JSON.stringify({ mcpServers: { previous: {}, own: {} } });
-      const { applied, files } = await mergeSettings(raw, fail, '', 'previous');
-      expect(applied).toBe(false);
-      expect([...files.keys()]).toEqual(['/vol/settings.json']);
-      expect(JSON.parse(files.get('/vol/settings.json')!).mcpServers).toEqual({
-        own: {},
-        ...servers,
+      // A collision with an existing user entry must not grant deletion before settings land.
+      const { applied, files } = await mergeSettings(seeded(), {
+        fail,
+        incoming: { ...incoming, own: { command: 'replacement' } },
       });
+      expect(applied).toBe(false);
+      const expected = seeded();
+      if (fail === 'rename') expected.set(marker, 'previous\nretired\nadded');
+      expect(files).toEqual(expected);
+      expect((await mergeSettings(files, { incoming: {}, clear: true })).applied).toBe(true);
+      expect(JSON.parse(files.get(settings)!).mcpServers).toEqual({ own: {} });
     },
   );
 
-  it('T994.51 publishes the complete marker only after the settings rename', async () => {
-    const { applied, files, attempts } = await mergeSettings('{}');
+  it.each(['after settings', 'final marker'] as const)(
+    'T994.51 clears previous and added Gemini servers after interruption at %s',
+    async (fail) => {
+      const { applied, files } = await mergeSettings(seeded(), { fail, incoming });
+      expect(applied).toBe(false);
+      expect(JSON.parse(files.get(settings)!).mcpServers).toEqual({ own: {}, ...incoming });
+      expect((await mergeSettings(files, { incoming: {}, clear: true })).applied).toBe(true);
+      expect(JSON.parse(files.get(settings)!).mcpServers).toEqual({ own: {} });
+      expect(files.get(marker)).toBe('');
+      expect(files.size).toBe(2);
+    },
+  );
+
+  it('T994.51 widens the marker before the settings rename and narrows it afterward', async () => {
+    const { applied, files, attempts } = await mergeSettings(seeded(), { incoming });
     expect(applied).toBe(true);
-    expect(attempts).toEqual(['write', 'write marker', 'rename', 'rename marker']);
-    expect(files.get(marker)).toBe(Object.keys(servers).join('\n'));
+    expect(attempts).toEqual([
+      'write',
+      'write marker',
+      'rename marker',
+      'rename',
+      'write marker',
+      'rename marker',
+    ]);
+    expect(files.get(marker)).toBe(Object.keys(incoming).join('\n'));
   });
 
   it('T994.43 merges commented settings without losing auth or quoted comment markers', async () => {
@@ -1610,7 +1641,7 @@ describe('mergeGeminiMcpIntoSettings', () => {
       const value = randomBytes(16).toString('hex');
       const raw = '/* ' + value + ' */\n' + invalid;
       const diagnostic = randomBytes(16).toString('hex');
-      const { applied, files, stderr } = await mergeSettings(raw, undefined, diagnostic);
+      const { applied, files, stderr } = await mergeSettings(raw, { diagnostic });
       expect(stderr.includes(diagnostic)).toBe(true);
       expect(stderr.includes(value)).toBe(false);
       const output = JSON.stringify(Object.values(logged).map((logger) => logger.mock.calls));
