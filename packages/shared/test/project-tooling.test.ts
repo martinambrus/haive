@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 import {
   captureProjectTooling,
+  toolingDisplayJson,
   toolingFingerprint,
   sameFingerprint,
   projectClaudeSettings,
@@ -685,6 +686,31 @@ describe('Grok hook capture', () => {
   );
 });
 
+describe('tooling display JSON', () => {
+  it.each([
+    ['soft hyphen', '\u00ad', '\\u00ad'],
+    ['Mongolian vowel separator', '\u180e', '\\u180e'],
+    [
+      'zero-width and directional marks',
+      '\u200b\u200c\u200d\u200e\u200f',
+      '\\u200b\\u200c\\u200d\\u200e\\u200f',
+    ],
+    [
+      'invisible operators',
+      '\u2060\u2061\u2062\u2063\u2064',
+      '\\u2060\\u2061\\u2062\\u2063\\u2064',
+    ],
+    ['directional controls', '\u061c\u202e\u2066\u2069', '\\u061c\\u202e\\u2066\\u2069'],
+    ['byte order mark', '\ufeff', '\\ufeff'],
+    ['tags', '\u{e0000}\u{e0061}\u{e007f}', '\\udb40\\udc00\\udb40\\udc61\\udb40\\udc7f'],
+  ])('escapes %s without changing the JSON value', (_, controls, escaped) => {
+    const command = 'echo 🐝' + controls;
+    const displayed = toolingDisplayJson(command);
+    expect(displayed).toBe('"echo 🐝' + escaped + '"');
+    expect(JSON.parse(displayed)).toBe(command);
+  });
+});
+
 describe('Grok command projection', () => {
   it('shows ordered Grok sources and commands in literal fences and reveals only hook text', () => {
     const hidden = 'ghp_' + 'X'.repeat(36);
@@ -722,11 +748,14 @@ describe('Grok command projection', () => {
     expect(text).toContain('echo first');
     expect(text.indexOf('echo first')).toBeLessThan(text.indexOf('echo last'));
     expect(text).not.toContain('\u202e');
+    expect(text).toContain('\\u202e');
+    expect(fences[0]!.lang).toBe('text');
     expect(JSON.stringify(form)).not.toContain(hidden);
     expect(JSON.stringify(form)).not.toContain(GROK_MANIFEST);
     const reveal = toolingRestorableText(inputs, true, 'grok');
     expect(reveal).toContain(hidden);
     expect(reveal).not.toContain('Permissions');
+    expect(scanFences(reveal.split('\n'))[0]!.lang).toBe('text');
     expect(JSON.stringify(form) + reveal).not.toContain('never-reveal');
   });
 

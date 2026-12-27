@@ -927,7 +927,9 @@ export function toolingCode(text: string): string {
   let width = 3;
   for (const match of text.matchAll(/`+/g)) width = Math.max(width, match[0].length + 1);
   const fence = '`'.repeat(width);
-  return `${fence}\n${text}\n${fence}`;
+  // MarkdownView parses unlabeled JSON fences and would turn the escapes back into controls.
+  const language = text.includes('\\u') ? 'text' : '';
+  return `${fence}${language}\n${text}\n${fence}`;
 }
 /** Each string is scanned alone: an unfinished key in one hook cannot hide its neighbors. */
 function hookPreview(inputs: ToolingInput[], reveal: boolean, family: DecisionFamily = 'claude') {
