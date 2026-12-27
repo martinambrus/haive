@@ -157,7 +157,9 @@ Untracked configuration such as `.env` is absent from the base tree, so apps tha
 it end inconclusive.
 
 Two pairs of responses on the same boots must agree on destination, exact status and a
-digest of specific diagnostic evidence. The failed check and screenshots stay at Gate 2,
+digest of the whole page body after normalization. A body that reaches the 64 KiB cap
+or any difference between normalized bodies makes the replay inconclusive.
+The failed check and screenshots stay at Gate 2,
 which defaults to Reject and names the short base SHA when automatic repair stops.
 A healthy base keeps the repair path. Inconsistent or generic responses, unavailable
 capacity, DDEV projects and a ten-minute deadline also leave routing unchanged.
