@@ -323,8 +323,7 @@ projectToolingRoutes.post('/:id/tooling-consent', noStore, requireAuth, async (c
       ownerId,
       body.data.previewToken,
     );
-    if (preview.family === 'grok' && !(await configService.getBoolean(protection.grok, true)))
-      throw changed();
+    if (!(await configService.getBoolean(protection[preview.family], true))) throw changed();
     // Parsing the full projection is mandatory even if the HTTP caller fabricated acknowledgement.
     const review = toolingReview(
       captured.binding,

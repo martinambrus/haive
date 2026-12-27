@@ -253,6 +253,37 @@ it('a preview token cannot survive a reset/replacement or generation change', as
   expect(h.decide).not.toHaveBeenCalled();
 });
 
+it.each(['claude', 'gemini', 'grok'] as const)(
+  'refuses a pending %s approval after protection turns off but allows revoke',
+  async (family) => {
+    if (family === 'gemini') {
+      await mkdir(join(root, '.gemini'));
+      await writeFile(
+        join(root, '.gemini/settings.json'),
+        '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo marker"}]}]}}',
+      );
+    }
+    if (family === 'grok') await grokFile();
+    const response = await app.request(`/${repoId}/tooling-consent?family=${family}`);
+    const { previewToken, loaderContract, generation } = (await response.json()) as any;
+    expect(previewToken).toBeTypeOf('string');
+    vi.mocked(configService.getBoolean).mockImplementation(
+      async (key) => key !== `config:sandbox:${family}ProjectSettingsProtection`,
+    );
+    expect((await post({ action: 'approve', acknowledge: true, previewToken })).status).toBe(409);
+    expect(h.decide).not.toHaveBeenCalled();
+    const revoke = {
+      action: 'revoke',
+      family,
+      cwdRel: '.',
+      loaderContract,
+      expectedGeneration: generation,
+    };
+    expect((await post(revoke)).status).toBe(200);
+    expect(h.decide).toHaveBeenCalledWith(h.db, expect.objectContaining(revoke));
+  },
+);
+
 it('switch off is labelled unprotected even if configuration cannot be read', async () => {
   vi.mocked(configService.getBoolean).mockResolvedValue(false);
   await rm(root, { recursive: true, force: true });
