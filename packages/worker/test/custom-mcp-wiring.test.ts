@@ -180,7 +180,7 @@ async function entryOf(
 ): Promise<{ entry: Entry | undefined; files: Files }> {
   merged.cli.length = 0;
   merged.gemini.length = 0;
-  const { files } = await extra(provider, db, forRun);
+  const { files, geminiServers } = await extra(provider, db, forRun);
   if (provider === 'claude-code') {
     const config = files.find((f) => f.containerPath === '/haive/mcp.json');
     const servers = (JSON.parse(config!.content) as { mcpServers: Record<string, Entry> })
@@ -188,7 +188,7 @@ async function entryOf(
     return { entry: servers['haive-custom'], files };
   }
   if (provider === 'gemini') {
-    const servers = merged.gemini[0]![1] as Record<string, Entry>;
+    const servers = geminiServers as Record<string, Entry>;
     return { entry: servers['haive-custom'], files };
   }
   const servers =

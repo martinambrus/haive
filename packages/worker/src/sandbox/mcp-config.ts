@@ -1,3 +1,4 @@
+import { acceptsGeminiMcpName } from './gemini-mcp.js';
 import { tomlBasicString, tomlKey } from '../toml-strings.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -43,8 +44,8 @@ export interface McpServerSpec {
  *   holds state Haive does not own — grok keeps `[[marketplace.sources]]` and `[plugins]` there,
  *   Codex keeps user settings. Grok uses native MCP commands. Codex prepares each agent's
  *   private home separately and merges terminal TOML without launching the CLI.
- * - `volume-merge`: same nesting, but the CLI has no `mcp add` subcommand (gemini), so the merge
- *   is performed on the file itself.
+ * - `volume-merge`: Gemini terminals merge into their own user settings. Agent runs
+ *   only clear legacy entries there and deliver the inventory in their system settings.
  * - `volume-write`: nested too, but the file holds NOTHING except MCP servers, so Haive owns it
  *   outright and writes it whole — into the volume, still never over it. NO PROVIDER USES THIS
  *   TODAY: antigravity was its only one and moved to `bind` when agy's real read path was measured
@@ -462,8 +463,7 @@ export function buildMcpConfigForCli(
       return {
         path: `${targetHome}/.gemini/settings.json`,
         format: 'json',
-        // Same file that holds `selectedAuthType`, inside the ~/.gemini auth mount, and gemini
-        // has no `mcp add` — merge the file in place.
+        // Terminals merge here to preserve selectedAuthType. Agents only clear legacy entries.
         delivery: 'volume-merge',
         content: JSON.stringify({ mcpServers: serversToJsonObject(servers, userServers) }, null, 2),
       };
@@ -589,6 +589,7 @@ function codexTomlBlock(
 
 // Grok 1.0.119 rejects names outside this alphabet even when they are valid quoted TOML keys.
 export function acceptsMcpServerName(provider: CliProviderName | undefined, name: string): boolean {
+  if (provider === 'gemini') return acceptsGeminiMcpName(name);
   return provider !== 'grok' || /^[A-Za-z0-9_-]+$/.test(name);
 }
 

@@ -61,6 +61,8 @@ export interface DockerVolumeMount {
   privateCopy?: true;
   /** A Gemini summary starts with no MCP servers in its private settings copy. */
   emptyGeminiMcp?: true;
+  /** These names must resolve to system settings, never to the inherited user definitions. */
+  geminiMcpAllowlist?: string;
   /** Codex agent copy links its rotating login into the shared credential subpath. */
   codexSharedCredentials?: true;
   /** Admission metadata only. expandPrivateCopies never passes this to Docker. */
