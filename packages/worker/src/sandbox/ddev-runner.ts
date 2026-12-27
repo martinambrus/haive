@@ -1251,8 +1251,12 @@ function redactDdevOutput(output: string): string {
     .join('\n');
 }
 
-function ddevOutputTail(output: string): string {
-  return redactDdevOutput(output).slice(-8000);
+function redactDdevPipes(stdout = '', stderr = ''): string {
+  return redactDdevOutput(stdout) + redactDdevOutput(stderr);
+}
+
+function ddevOutputTail(stdout: string, stderr = ''): string {
+  return redactDdevPipes(stdout, stderr).slice(-8000);
 }
 
 type DdevPipe = 'stdout' | 'stderr';
@@ -1352,9 +1356,10 @@ export function createDdevStreamTail(
 
 // A password in dbinfo can cause redaction to withhold the entire JSON
 // line. Preserve the fields the status and URL probes read in that case.
-function describeTail(output: string): string {
-  const clean = ddevOutputTail(output);
+function describeTail(stdout: string, stderr: string): string {
+  const clean = ddevOutputTail(stdout, stderr);
   if (parseDdevProjectStatus(clean)) return clean;
+  const output = stdout + stderr;
   const status = parseDdevProjectStatus(output);
   if (!status) return clean;
   const mailpit = parseDdevMailpitUrls(output);
@@ -1405,20 +1410,23 @@ async function ddevExecOnce(
     // Keep the TAIL: ddev's result/error lands at the END, after verbose
     // image-pull progress. Slicing the head drops the actual failure line (e.g.
     // a `ddev start` container-readiness timeout), leaving only pull noise.
-    const output = stdout + stderr;
     // The merged configuration is parsed internally. Never cut the YAML
     // or replace entire lines of it before checking database omission.
-    if (ddevArgs === 'utility configyaml --full-yaml') return { exitCode: 0, output };
-    if (ddevArgs === 'describe -j') return { exitCode: 0, output: describeTail(output) };
-    return { exitCode: 0, output: ddevOutputTail(output) };
+    if (ddevArgs === 'utility configyaml --full-yaml')
+      return { exitCode: 0, output: stdout + stderr };
+    if (ddevArgs === 'describe -j') return { exitCode: 0, output: describeTail(stdout, stderr) };
+    return { exitCode: 0, output: ddevOutputTail(stdout, stderr) };
   } catch (err) {
     opts.signal?.throwIfAborted();
     const e = err as { stdout?: string; stderr?: string; code?: number };
-    const raw = (e.stdout ?? '') + (e.stderr ?? '');
+    const clean = redactDdevPipes(e.stdout, e.stderr);
     const output = ddevArgs.startsWith('snapshot restore ')
-      ? scrubBootOutput(redactDdevOutput(raw), handle.projectDir).slice(-8000)
-      : ddevOutputTail(raw);
-    return { exitCode: e.code ?? 1, output: `${output}${await staleHandleNote(handle)}` };
+      ? scrubBootOutput(clean, handle.projectDir)
+      : clean;
+    return {
+      exitCode: e.code ?? 1,
+      output: `${output.slice(-8000)}${await staleHandleNote(handle)}`,
+    };
   }
 }
 
@@ -1762,7 +1770,7 @@ export async function ddevContainerFailureLogs(handle: DdevRunnerHandle): Promis
         maxBuffer: 4 * 1024 * 1024,
       }),
     );
-    return budgetContainerLogs(redactDdevOutput(stdout + stderr), CONTAINER_LOG_MAX_CHARS);
+    return budgetContainerLogs(redactDdevPipes(stdout, stderr), CONTAINER_LOG_MAX_CHARS);
   } catch {
     return '';
   }
@@ -3449,11 +3457,11 @@ async function restoreUnderLock(
     const ready = Promise.withResolvers<boolean>();
     stdout!.once('data', (data: Buffer) => ready.resolve(data.toString() === 'R'));
     const finished = running.then(
-      ({ stdout, stderr }) => ({ exitCode: 0, output: ddevOutputTail(stdout.slice(1) + stderr) }),
+      ({ stdout, stderr }) => ({ exitCode: 0, output: ddevOutputTail(stdout.slice(1), stderr) }),
       (err: { code?: number; stdout?: string; stderr?: string }) => ({
         exitCode: typeof err.code === 'number' ? err.code : 1,
         output: scrubBootOutput(
-          redactDdevOutput((err.stdout ?? '').replace(/^R/, '') + (err.stderr ?? '')),
+          redactDdevPipes(err.stdout?.replace(/^R/, ''), err.stderr),
           handle.projectDir,
         ).slice(-8000),
       }),

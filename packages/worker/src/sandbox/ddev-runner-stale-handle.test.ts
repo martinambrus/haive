@@ -76,6 +76,50 @@ it.each(['stream', 'buffer'] as const)(
   },
 );
 
+describe('buffered DDEV pipes', () => {
+  it.each(['logs', 'describe -j', 'failed exec', 'snapshot restore backup', 'container logs'])(
+    'keeps stderr in its own key block in %s',
+    async (command) => {
+      const first = 'OPENSSH ' + 'PRIVATE KEY-----';
+      const second = 'RSA ' + 'PRIVATE KEY-----';
+      const body = randomBytes(48).toString('base64');
+      const stdout = 'booting\n-----BEGIN ' + first + '\n';
+      // With a shared scanner the first end marker closes the only tracked key.
+      const stderr = [
+        '-----BEGIN ' + second,
+        '-----END ' + first,
+        body,
+        '-----END ' + second,
+        'done',
+      ].join('\n');
+      runnerLabel('mine');
+      if (command === 'failed exec' || command.startsWith('snapshot restore')) {
+        mock.run.mockRejectedValueOnce(
+          Object.assign(new Error('failed'), { code: 3, stdout, stderr }),
+        );
+      } else {
+        mock.run.mockResolvedValueOnce({ stdout, stderr });
+      }
+      const output =
+        command === 'container logs'
+          ? await ddevFailureMessage(handle, 'start failed', 'error')
+          : (await ddevExec(handle, command)).output;
+      expect(output.includes(body)).toBe(false);
+      expect(output).toContain(
+        ['booting', ...Array<string>(5).fill(CREDENTIAL_WITHHELD), 'done'].join('\n'),
+      );
+    },
+  );
+
+  it('preserves the combined tail and full internal YAML without inserting a newline', async () => {
+    const stdout = 'password=' + randomBytes(24).toString('hex') + '\n' + 'z'.repeat(8000);
+    const stderr = 'done';
+    mock.run.mockResolvedValue({ stdout, stderr });
+    expect((await ddevExec(handle, 'logs')).output).toBe((stdout + stderr).slice(-8000));
+    expect((await ddevExec(handle, 'utility configyaml --full-yaml')).output).toBe(stdout + stderr);
+  });
+});
+
 it('isolates DDEV streams in progress, callbacks and the output tail through EOF', async () => {
   const kind = 'OPENSSH ' + 'PRIVATE KEY-----';
   const end = '-----END ' + kind;

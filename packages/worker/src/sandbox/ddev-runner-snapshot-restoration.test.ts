@@ -190,6 +190,28 @@ describe('a restore the database is still owed', () => {
     expect(String(err)).not.toContain(secret);
   });
 
+  it('keeps stderr in its own key block when the locked restore fails', async () => {
+    const first = 'OPENSSH ' + 'PRIVATE KEY-----';
+    const second = 'RSA ' + 'PRIVATE KEY-----';
+    const body = randomBytes(48).toString('base64');
+    run.mockImplementation(async (_bin, args) => {
+      if (args.at(-1).includes('snapshot restore'))
+        throw Object.assign(new Error('failed'), {
+          code: 1,
+          // The leading R is the lock's readiness byte.
+          stdout: 'R-----BEGIN ' + first + '\n',
+          // With a shared scanner the first end marker closes the only tracked key.
+          stderr: ['-----BEGIN ' + second, '-----END ' + first, body, '-----END ' + second].join(
+            '\n',
+          ),
+        });
+      return { stdout: config('omit_containers: []\n'), stderr: '' };
+    });
+    const err = await restoreLatestSnapshot(handle, 'task', 'saved').catch((e: Error) => e);
+    expect(err).toBeInstanceOf(DdevSnapshotRestoreError);
+    expect(String(err).includes(body)).toBe(false);
+  });
+
   it('records the snapshot it could not restore, and settles it once one restores', async () => {
     let failing = true;
     database(() => failing);
