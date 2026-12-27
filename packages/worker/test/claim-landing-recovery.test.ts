@@ -94,7 +94,7 @@ it.each(['hand-back', 'resync', 'incomplete resync'])(
     f.tick();
     expect((await f.poll()).status).toBe('merging');
     expect(handBack).toHaveBeenCalledTimes(2);
-    expect(handBack).toHaveBeenLastCalledWith(f.repoPath, f.base, true);
+    expect(handBack).toHaveBeenLastCalledWith(f.repoPath, f.base, true, f.tip);
     expect(sync).toHaveBeenCalledTimes(2);
     expect(f.fetch).toHaveBeenCalledTimes(1);
   },

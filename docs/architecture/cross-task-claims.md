@@ -175,10 +175,9 @@ NOTHING`), so a later write never changes the outcome.
   project files and verifies every landing again. If the recorded base is unavailable, the
   waiter stays parked. After an interruption the worker waits for Git operations and
   `index.lock` to clear. Even a clean status can hide an ignored file or an empty directory.
-  With the base unchanged, recovery always hands back
-  paths in the diff from the original commit to the pinned tip, including newly written
-  files the index missed. It retries ownership and project file recovery using
-  the original pre-move commit even if the base has advanced again. A 55-second cooldown per
+  Recovery uses the diff from the original commit to the pinned tip even if another
+  writer has advanced the base. This includes files the index missed and their parent
+  directories. An attempt that reaches the hand-back also resyncs project files. A 55-second cooldown per
   repository leaves room for timer jitter between minute sweeps. The worker clears the pin
   on success and the waiter resumes once the base contains every landing. A hold mentions
   `index.lock` only when the worker saw that marker. Proceed anyway is refused

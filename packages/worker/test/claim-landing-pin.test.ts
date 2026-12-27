@@ -22,7 +22,7 @@ it('hands back from before the move after another writer advances the base', asy
     journal: { baseCommit: await f.main() },
   });
   expect(handBack).toHaveBeenCalledTimes(2);
-  expect(handBack).toHaveBeenLastCalledWith(f.repoPath, f.base, true);
+  expect(handBack).toHaveBeenLastCalledWith(f.repoPath, f.base, true, f.tip);
   expect(f.fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -51,7 +51,7 @@ it('hands back an unmoved pin when another writer advances before the first reco
   await git(f.repoPath, 'merge', '--ff-only', f.tip);
   await git(f.repoPath, 'commit', '--allow-empty', '-m', 'another writer');
   await f.poll();
-  expect(handBack.mock.calls).toEqual([[f.repoPath, f.base, true]]);
+  expect(handBack.mock.calls).toEqual([[f.repoPath, f.base, true, f.tip]]);
 });
 
 it('claims the root and warns only once per recovery cooldown', async () => {

@@ -308,14 +308,14 @@ async function handBackWritten(
   let changed = false;
   let failure: unknown;
   for (const raw of names) {
-    const name = utf8Name(raw);
-    if (name === null) {
-      skipped.push(shown(raw));
-      continue;
-    }
-    const parts = name.split('/');
-    for (let i = 1; i <= parts.length; i += 1) {
-      const at = parts.slice(0, i).join('/');
+    let at = '';
+    for (const component of raw.split('/')) {
+      const part = utf8Name(component);
+      if (part === null) {
+        skipped.push(shown(raw));
+        break;
+      }
+      at = at ? `${at}/${part}` : part;
       if (plan.prefix === '' && isHaiveProjection(at)) continue;
       const rel = `${plan.prefix}${at}`;
       if (seen.has(rel)) continue;

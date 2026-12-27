@@ -349,7 +349,7 @@ export async function recoverClaimLanding(
 
 /** Called under checkout and merge-dir exclusion. Git writes files before
  * advancing HEAD. An interrupted write can include new, still untracked paths,
- * so only the pinned commit pair bounds the files to return in that case. */
+ * so use the pinned pair for hand-back even if another writer moved the base. */
 async function finishLandingRecovery(
   ctx: Parameters<typeof finishBaseMove>[0] & Partial<Pick<StepContext, 'throwIfCancelled'>>,
   repositoryId: string,
@@ -361,18 +361,16 @@ async function finishLandingRecovery(
   const { base, before, tip } = pending;
   // A refusal must still match the original checkout after the status read.
   // Only a later recovery can find that another writer has advanced the base.
-  const usePinnedTip =
+  const checkStatus =
     expected !== undefined || (await revParse(repoPath, `refs/heads/${base}`)) === before;
-  if (usePinnedTip) {
+  if (checkStatus) {
     // Even clean status misses ignored files and empty directories written before HEAD moved.
     const status = await fastForwardStatus(repoPath, RECOVERY_HELD, expected);
     if (typeof status === 'object') return status.hold;
   }
   ctx.throwIfCancelled?.();
   assertCheckoutMutationOwner(owner);
-  await withProjectionMove(() =>
-    finishBaseMove(ctx, repositoryId, before, new Map(), true, usePinnedTip ? tip : undefined),
-  );
+  await withProjectionMove(() => finishBaseMove(ctx, repositoryId, before, new Map(), true, tip));
   return null;
 }
 
