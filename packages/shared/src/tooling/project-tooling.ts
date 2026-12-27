@@ -414,9 +414,23 @@ const events = new Set([
 function object(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
+// After JSON.parse has checked the grammar, each colon outside a string declares one
+// object member. Duplicate keys (including escaped spellings) can only lower the number
+// of surviving members, even when the discarded value contains more objects.
+function declaredMembers(text: string) {
+  let quoted = false;
+  let members = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === '"') quoted = !quoted;
+    else if (!quoted && text[i] === ':') members++;
+  }
+  return members;
+}
 function parseCapturedSettings(
   inputs: ToolingInput[],
   limits: ToolingLimits,
+  rejectDuplicates = false,
 ): Record<string, unknown> {
   const bytes = inputs[0]?.bytes;
   if (!bytes) return {};
@@ -429,15 +443,87 @@ function parseCapturedSettings(
     fail('malformed');
   }
   if (!object(raw)) fail('malformed');
+  let members = 0;
   const stack: Array<[unknown, number]> = [[raw, 0]];
   while (stack.length) {
     const [v, d] = stack.pop()!;
     if (d > limits.depth) fail('bounds');
-    if (v && typeof v === 'object')
-      for (const child of Object.values(v)) stack.push([child, d + 1]);
+    if (v && typeof v === 'object') {
+      const children = Object.values(v);
+      if (!Array.isArray(v)) members += children.length;
+      for (const child of children) stack.push([child, d + 1]);
+    }
   }
+  if (rejectDuplicates && members !== declaredMembers(text)) fail('malformed');
   return raw;
 }
+
+const grokEvents = new Set([
+  'SessionStart',
+  'SessionEnd',
+  'UserPromptSubmit',
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'Stop',
+  'SubagentStop',
+  'Notification',
+  'PreCompact',
+]);
+const grokText = z.string().refine((value) => value.isWellFormed() && !value.includes('\0'));
+const grokGroup = z.strictObject({
+  matcher: grokText.optional(),
+  hooks: z.array(
+    z.strictObject({
+      type: z.literal('command'),
+      command: grokText.refine((value) => value.trim().length > 0),
+      timeout: z.int().positive().optional(),
+    }),
+  ),
+});
+export type GrokHookFile = { path: string; hooks: Record<string, z.infer<typeof grokGroup>[]> };
+
+/** Captures are already in loader order. Onboarding passes one tracked file at a time. */
+export function parseGrokHooks(
+  inputs: ToolingInput[],
+  overrides: Partial<ToolingLimits> = {},
+): GrokHookFile[] {
+  const limits = { ...TOOLING_LIMITS, ...overrides };
+  const files: GrokHookFile[] = [];
+  let total = 0;
+  let count = 0;
+  let sources = 0;
+  for (const input of inputs) {
+    if (input.path === GROK_MANIFEST) continue;
+    if (!input.bytes) fail('unavailable');
+    total += input.bytes.length;
+    if (
+      ++sources > limits.hooks ||
+      input.bytes.length > limits.fileBytes ||
+      total > limits.totalBytes
+    )
+      fail('bounds');
+    const raw = parseCapturedSettings([input], limits, true);
+    if (!object(raw.hooks)) fail('malformed');
+    const hooks: GrokHookFile['hooks'] = Object.create(null);
+    for (const [event, groups] of Object.entries(raw.hooks)) {
+      if (!grokEvents.has(event) || !Array.isArray(groups)) fail('malformed');
+      count += groups.length;
+      if (count > limits.hooks) fail('bounds');
+      for (const group of groups) {
+        if (!object(group) || !Array.isArray(group.hooks)) fail('malformed');
+        count += group.hooks.length;
+        if (count > limits.hooks) fail('bounds');
+        const parsed = grokGroup.safeParse(group);
+        if (!parsed.success) fail('malformed');
+        if (parsed.data.hooks.length) (hooks[event] ??= []).push(parsed.data);
+      }
+    }
+    if (Object.keys(hooks).length) files.push({ path: input.path, hooks });
+  }
+  return files;
+}
+
 export function parseClaudeSettings(
   inputs: ToolingInput[],
   overrides: Partial<ToolingLimits> = {},

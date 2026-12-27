@@ -638,9 +638,10 @@ describe('Grok command projection', () => {
     ['extra hook key', hooksJson({ hooks: [{ ...command, env: {} }] })],
     ['matcher', hooksJson({ ...group, matcher: 1 })],
     ['command', hooksJson({ hooks: [{ ...command, command: '' }] })],
-    ...[0, -1, 1.2, '1', Number.MAX_SAFE_INTEGER + 1].map(
-      (timeout) => ['timeout', hooksJson({ hooks: [{ ...command, timeout }] })] as const,
-    ),
+    ...[0, -1, 1.2, '1', Number.MAX_SAFE_INTEGER + 1].map((timeout) => [
+      'timeout',
+      hooksJson({ hooks: [{ ...command, timeout }] }),
+    ]),
     ['duplicate top key', '{"hooks":{},"ho\\u006fks":{}}'],
     ['duplicate nested key', hooksJson().replace('"timeout":', '"timeout":4,"timeout":')],
     ['syntax', '{'],
