@@ -731,6 +731,17 @@ describe('tooling display JSON', () => {
   });
 
   it.each([
+    ['Hangul fillers', '\u115f\u1160', '\\u115f\\u1160'],
+    ['Khmer vowels', '\u17b4\u17b5', '\\u17b4\\u17b5'],
+    ['Mongolian selectors', '\u180b\u180c\u180d\u180f', '\\u180b\\u180c\\u180d\\u180f'],
+    ['reserved specials', '\ufff0\ufff8', '\\ufff0\\ufff8'],
+    ['shorthand controls', '\u{1bca0}\u{1bca3}', '\\ud82f\\udca0\\ud82f\\udca3'],
+    ['musical controls', '\u{1d173}\u{1d17a}', '\\ud834\\udd73\\ud834\\udd7a'],
+    [
+      'reserved plane 14 characters',
+      '\u{e0080}\u{e00ff}\u{e01f0}\u{e0fff}',
+      '\\udb40\\udc80\\udb40\\udcff\\udb40\\uddf0\\udb43\\udfff',
+    ],
     ['grapheme joiner and fillers', '\u034f\u3164\uffa0', '\\u034f\\u3164\\uffa0'],
     [
       'variation selectors',
