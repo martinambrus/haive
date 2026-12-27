@@ -775,6 +775,52 @@ describe('agent config report', () => {
     expect(JSON.parse(entries(report, 'mcp')[0]!.detail).args).toBe('[env value]');
   });
 
+  it('T994 counts bulk paths past either cap without displacing settings or rules', () => {
+    const paths = [
+      '.cursor/rules/a',
+      'pkg/.cursor/rules/b',
+      '.cursor/rules/c',
+      'AGENTS.md',
+      'pkg/GEMINI.md',
+    ];
+    const settings = input('.gemini/settings.json', { tools: { allowed: ['read'] } });
+    for (const limits of [{ maxEntries: 4 }, { maxFiles: 4 }]) {
+      const report = extractAgentConfigReport(
+        [...paths.map((path) => ({ path, bytes: null })), settings],
+        undefined,
+        limits,
+      );
+      expect(report.entries.map((e) => e.source)).toEqual([
+        settings.path,
+        'AGENTS.md',
+        'pkg/GEMINI.md',
+        paths[0],
+      ]);
+      expect(report.omittedFiles + report.omittedEntries).toBe(2);
+      expect(sanitizeAgentConfigReport(report)).toEqual(report);
+      expect(JSON.stringify(agentConfigReportForm(report))).toContain(
+        'and 2 more under .cursor/rules/',
+      );
+    }
+  });
+
+  it('T994 keeps root rules and CLI config ahead of repeated nested files', () => {
+    const paths = [
+      'a/.mcp.json',
+      'b/CLAUDE.md',
+      'c/.codex/config.toml',
+      '.cursor/hooks.json',
+      'AGENTS.md',
+    ];
+    const report = extractAgentConfigReport(
+      paths.map((path) => ({ path, bytes: null })),
+      undefined,
+      { maxFiles: 2 },
+    );
+    expect(report.entries.map((e) => e.source)).toEqual(['.cursor/hooks.json', 'AGENTS.md']);
+    expect(report.omittedFiles).toBe(3);
+  });
+
   it('T842 spends the file and entry caps on config sources before rules paths', () => {
     const rules = [
       { path: 'AGENTS.md', bytes: null },
