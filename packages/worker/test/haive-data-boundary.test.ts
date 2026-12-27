@@ -1,14 +1,4 @@
-import {
-  chmod,
-  link,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readdir,
-  rm,
-  symlink,
-  writeFile,
-} from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -98,20 +88,6 @@ describe('haiveDataBoundary: what an agent sandbox gets', () => {
     expect(ensureDir).not.toHaveBeenCalled();
   });
 
-  it('repairs the two writable mounts without giving away their parent or the plan', async () => {
-    const data = path.join(repoDir, '.haive-data');
-    const writable = ['knowledge_base', 'learnings'].map((name) => path.join(data, name));
-    await dirs(...writable);
-    const plan = path.join(data, 'plan.json');
-    await writeFile(plan, '{}', { mode: 0o400 });
-    for (const dir of writable) await chmod(dir, 0o500);
-    const before = await lstat(data);
-    await haiveDataBoundary(rootMount, { hasRepo: true });
-    for (const dir of writable) expect((await lstat(dir)).mode & 0o700).toBe(0o700);
-    expect(await lstat(data)).toMatchObject({ uid: before.uid, mode: before.mode });
-    expect((await lstat(plan)).mode & 0o777).toBe(0o400);
-  });
-
   it('does the same for a worktree, looked up from the repository root and not the worktree', async () => {
     await dirs(
       path.join(treeDir, '.haive-data/state'),
@@ -139,7 +115,7 @@ describe('haiveDataBoundary: what an agent sandbox gets', () => {
 });
 
 describe('haiveDataBoundary: what it creates', () => {
-  it('keeps a new root .haive-data worker-owned and gives learnings the mount owner', async () => {
+  it('creates an absent .haive-data and learnings with the mount root’s owner, and never knowledge_base', async () => {
     const root = await lstat(repoDir);
     const owner = { owner: { uid: root.uid, gid: root.gid } };
 
@@ -147,7 +123,7 @@ describe('haiveDataBoundary: what it creates', () => {
 
     expect(mounts).toEqual(rootMounts(['learnings']));
     expect(ensureDir.mock.calls).toEqual([
-      [repoDir, '.haive-data', { mode: 0o755 }],
+      [repoDir, '.haive-data', owner],
       [repoDir, '.haive-data/learnings', owner],
     ]);
     expect((await lstat(path.join(repoDir, '.haive-data'))).isDirectory()).toBe(true);

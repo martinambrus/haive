@@ -9,7 +9,7 @@ import {
   relUnder,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
-import { skipRepoOwnership } from '@haive/shared/project-state';
+import { isProjectStateJournalPath } from '@haive/shared/project-state';
 import { SANDBOX_GID, SANDBOX_UID } from '../../../sandbox/sandbox-identity.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { initializeTaskDatabaseState } from '../../../repo/database-snapshots.js';
@@ -314,7 +314,7 @@ export const ddevEnvStep: StepDefinition<DdevEnvDetect, DdevEnvApply> = {
     // its web/db containers — can write throughout the project.
     if (d.workspace) {
       await applyTreeNoFollow(ctx.repoPath, relUnder(ctx.repoPath, d.workspace), {
-        exclude: skipRepoOwnership,
+        exclude: isProjectStateJournalPath,
         owner: { uid: SANDBOX_UID, gid: SANDBOX_GID },
       }).catch((err: unknown) => {
         ctx.logger.warn(
