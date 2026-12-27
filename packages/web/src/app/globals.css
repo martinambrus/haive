@@ -4,6 +4,7 @@
 @source "../../../web-kit/src";
 
 :root {
+  color-scheme: dark;
   --background: #0a0a0a;
   --foreground: #fafafa;
 }
