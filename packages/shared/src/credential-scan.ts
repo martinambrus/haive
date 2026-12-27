@@ -566,7 +566,7 @@ export function createCredentialRecordScanner(limits: CredentialLineLimits = {})
   let entry = empty();
   let next = empty();
 
-  return (lines: string[], record: number) => {
+  function scan(lines: string[], record: number) {
     if (previous !== record) {
       previous = record;
       entry = next;
@@ -608,7 +608,9 @@ export function createCredentialRecordScanner(limits: CredentialLineLimits = {})
     for (const prefix of candidates) next.prefixes.add(prefix);
     next.pending ??= map.pending;
     return { block, composer };
-  };
+  }
+
+  return { scan, hasPendingAssignment: () => !!next.pending };
 }
 
 /** Matches are line locations, so withhold each nominated line, preserving other

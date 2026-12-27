@@ -85,9 +85,9 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
   const rawLines = redactRunnerText(text).split('\n');
   const isMarker = (line: string | undefined) =>
     line === CREDENTIAL_WITHHELD || line === CREDENTIAL_WITHHELD + '\r';
-  const scan = createCredentialRecordScanner();
+  const joinedScan = createCredentialRecordScanner();
   // Also read values alone, with NULs separating environment entries.
-  const scanValue = createCredentialRecordScanner();
+  const valueScan = createCredentialRecordScanner();
   let end: string | undefined;
 
   function scanPart(source: string, record: number, key = false): boolean {
@@ -101,12 +101,12 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
       if (line !== raw && redactCredentialText(line) === CREDENTIAL_WITHHELD) withheld = true;
       return line;
     });
-    const joined = scan(lines, record);
+    const joined = joinedScan.scan(lines, record);
     if (!key) {
       const values = source.includes('\0')
         ? pieces.map((piece) => stripAnsi(piece.replace(/\r$/, '').replaceAll('\0', ' ')))
         : lines;
-      const value = scanValue(values, record);
+      const value = valueScan.scan(values, record);
       if (value.block || value.composer) withheld = true;
     }
     return withheld || joined.block || joined.composer;
@@ -130,7 +130,12 @@ function redactPipe(text: string, protect: (clean: string, source?: string) => s
     }
     try {
       const raw: string[] = [];
-      let withheld = carried;
+      // An entire object can be the pending value. Its outer braces are
+      // absent from the decoded strings, which still need scanning below.
+      let withheld =
+        carried ||
+        (!Array.isArray(report) &&
+          (joinedScan.hasPendingAssignment() || valueScan.hasPendingAssignment()));
       visitStrings(report, (part, key) => {
         raw.push(part);
         if (scanPart(part, record, key)) withheld = true;

@@ -521,4 +521,10 @@ describe('buffered credential boundaries', () => {
         .slice(1),
     ).toEqual([CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, CREDENTIAL_WITHHELD, 'ready']);
   });
+
+  it.each([log, info])('shape 4 withholds the next object as the pending map %#', (record) => {
+    const map = JSON.stringify({ bearer: { 'repo.test': value() } });
+    const output = redactRunnerPipes([record(auth), map, 'ready'].join('\n'));
+    expect(output.split('\n').slice(1)).toEqual([CREDENTIAL_WITHHELD, 'ready']);
+  });
 });

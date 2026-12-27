@@ -565,7 +565,7 @@ describe('common secret shapes beyond key=value', () => {
   });
 
   it('carries command prefixes from sibling strings without retaining their arguments', () => {
-    const scan = createCredentialRecordScanner();
+    const { scan } = createCredentialRecordScanner();
     scan(['composer config bea\\'], 0);
     scan(['composer config http-\\'], 0);
     scan(['info'], 0);
@@ -576,7 +576,7 @@ describe('common secret shapes beyond key=value', () => {
   });
 
   it('charges only one line for a pending assignment across blank fields and metadata', () => {
-    const scan = createCredentialRecordScanner({ composerAuthLines: 4 });
+    const { scan } = createCredentialRecordScanner({ composerAuthLines: 4 });
     scan(['COMPOSER' + '_AUTH='], 0);
     scan(['info'], 0);
     for (const field of ['info', '', ' ', 'message']) scan([field], 1);
