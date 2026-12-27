@@ -33,7 +33,7 @@ export interface PendingDatabaseRestore {
 
 // The runner must still prove a positive table count before settlement.
 export function canKeepLive(taskId: string, pending: PendingDatabaseRestore): boolean {
-  return !pending.started && !pending.probeOnly && !isRenameBackup(taskId, pending.snapshot);
+  return !pending.probeOnly && !isRenameBackup(taskId, pending.snapshot);
 }
 
 export function latestRestoreEvent(db: Database | DbTx, taskId: string) {

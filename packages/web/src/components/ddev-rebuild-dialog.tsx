@@ -36,6 +36,7 @@ export interface DdevRecovery {
   snapshot: string | null;
   rename: boolean;
   canKeepLive?: boolean;
+  started?: boolean;
   probeOnly?: boolean;
   detachedVolume?: string;
   discardOnly?: boolean;
@@ -102,7 +103,10 @@ function recoveryForm(recovery: DdevRecovery): FormSchema {
                 (recovery.snapshot
                   ? `Stop restoring ${snapshot}. The backup stays until the task ends. `
                   : 'Haive could not name the backup, so nothing will be restored and nothing is deleted. ') +
-                'Keep the current tables as they are. They may be incomplete. Haive must first save a new recovery snapshot.',
+                (recovery.started
+                  ? 'The restore may not have finished, so the current tables may be incomplete. '
+                  : 'The current tables may be incomplete. ') +
+                'Keep them as they are. Haive must first save a new recovery snapshot.',
             },
           ]
         : []),

@@ -2300,7 +2300,10 @@ export default function TaskDetailPage() {
                 pendingRestore.rename
                   ? 'Pre-rename database restore pending.'
                   : recovery?.canKeepLive
-                    ? 'Database restore pending. If the runner has tables, you can choose Keep the live database.'
+                    ? (recovery.started
+                        ? 'The database restore may not have finished, so the tables may be incomplete. '
+                        : 'Database restore pending. ') +
+                      'If the runner has tables, you can choose Keep the live database.'
                     : 'Database restore pending.'
               }
             />

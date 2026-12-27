@@ -678,6 +678,30 @@ it('keeps the rename owed if Docker stops answering during observation', async (
   expect(h.eventId).toBe('event');
 });
 
+it('Keep settles a started ordinary restore only after saving the live tables', async () => {
+  runner();
+  h.last = started;
+  h.locked = true;
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'busy' });
+  h.locked = false;
+  h.tables = '0';
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'database_empty' });
+  expect(h.last).toEqual(started);
+  h.tables = '4';
+  await expect(choose('restore')).rejects.toThrow(
+    /may not have finished.*incomplete.*Keep the live database/i,
+  );
+  await expect(choose('keep_live')).resolves.toBe('keep_live');
+  expect(h.atSnapshot).toHaveBeenCalledOnce();
+  expect(h.last).toMatchObject({
+    outcome: 'keep_live',
+    restored: false,
+    priorEventId: 'event',
+    observed: { tables: 4 },
+  });
+  expect(h.atDispatch).toBeUndefined();
+});
+
 it.each(['haive-access-task-0', 'haive-import-task', null])(
   'Keep snapshots before settlement and cold recovery ignores even newer rejected backups (%s)',
   async (snapshot) => {
@@ -814,7 +838,7 @@ it('refuses Keep while a command is executing', async () => {
 });
 it.each([
   { snapshot: name },
-  { snapshot: 'saved', started: true },
+  { snapshot: name, started: true },
   { snapshot: 'guess', probe: 'started' as const },
 ])('worker refuses Keep for %j', async (payload) => {
   runner();

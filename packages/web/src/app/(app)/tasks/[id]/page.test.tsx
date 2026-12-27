@@ -496,10 +496,13 @@ describe('task page: DDEV rebuild notice', () => {
       snapshot: 'saved',
       rename: false,
       canKeepLive: true,
+      started: true,
     };
     net.detail.pendingRestore = pending;
     await poll(view);
-    expect(textOf(view.tree())).toMatch(/keep the live database/i);
+    expect(textOf(view.tree())).toMatch(
+      /restore may not have finished.*incomplete.*keep the live database/i,
+    );
     pending.canKeepLive = false;
     await poll(view);
     expect(textOf(view.tree())).not.toMatch(/keep the live database/i);

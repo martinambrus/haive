@@ -235,7 +235,13 @@ it.each(['haive-import-task', null])(
     render(
       <DdevRebuildDialog
         taskId="task"
-        recovery={{ eventId: 'event', snapshot, rename: false, canKeepLive: true }}
+        recovery={{
+          eventId: 'event',
+          snapshot,
+          rename: false,
+          canKeepLive: true,
+          started: !!snapshot,
+        }}
         onClose={() => {}}
         onQueued={queued}
       />,
@@ -245,6 +251,7 @@ it.each(['haive-import-task', null])(
     expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
     const body = screen.getByRole('alertdialog').textContent;
     expect(body).toMatch(/current tables.*incomplete/i);
+    if (snapshot) expect(body).toMatch(/restore may not have finished.*incomplete/i);
     expect(body).toMatch(
       snapshot
         ? /stop restoring.*haive-import-task.*until.*task/i

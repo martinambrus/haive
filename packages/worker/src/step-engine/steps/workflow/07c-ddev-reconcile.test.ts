@@ -805,7 +805,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   it.each([
     { snapshot: 'saved', started: false, probeOnly: false, eligible: true },
     { snapshot: null, started: false, probeOnly: false, eligible: true },
-    { snapshot: 'saved', started: true, probeOnly: false, eligible: false },
+    { snapshot: 'saved', started: true, probeOnly: false, eligible: true },
     { snapshot: 'guess', started: false, probeOnly: true, eligible: false },
     {
       snapshot: 'haive-pre-rename-task-1-saved',

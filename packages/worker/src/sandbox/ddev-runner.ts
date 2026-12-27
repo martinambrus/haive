@@ -111,7 +111,7 @@ import {
   settleDatabaseRestore,
 } from '../repo/database-restore.js';
 import { buildMountArgs, type DockerVolumeMount } from './docker-runner.js';
-import { omittedRestoreOptions, restoreRetry } from './ddev-restore-guidance.js';
+import { keepLiveWarning, omittedRestoreOptions, restoreRetry } from './ddev-restore-guidance.js';
 import { runnerSubpathVerdict } from './app-runner.js';
 import {
   RUNNER_MOUNTS_LABEL,
@@ -2773,7 +2773,9 @@ export function resolveDdevRestore(
           throw new DdevRestoreRefused(
             'rebuild_required',
             (canKeepLive(taskId, pending)
-              ? 'Tables exist. Choose Keep the live database to accept them as they are. Or back up '
+              ? 'Tables exist. ' +
+                keepLiveWarning(pending) +
+                'Choose Keep the live database to accept them as they are. Or back up '
               : 'Tables exist. Back up ') +
               'later changes and confirm Rebuild DDEV to replace them.',
           );
@@ -4038,7 +4040,8 @@ export async function keepDdevDatabase(taskId: string, db = getDb()) {
   return (
     'The DDEV database is still owed a restore and may hold later work, so its runner was kept. ' +
     (pending && canKeepLive(taskId, pending)
-      ? 'If tables exist, choose Keep the live database on a failed or waiting task to accept them as they are. Or use '
+      ? keepLiveWarning(pending) +
+        'If tables exist, choose Keep the live database on a failed or waiting task to accept them as they are. Or use '
       : 'Use ') +
     'Rebuild DDEV in the task action menu to restore the saved database, losing that work.' +
     (rename
