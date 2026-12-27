@@ -832,7 +832,7 @@ export class ToolingDecisionConflict extends Error {
 export class ToolingGrantLimitError extends Error {
   constructor(readonly maxGrants: number) {
     super(
-      `At most ${maxGrants} tooling grants are allowed; revoke an existing grant before approving another.`,
+      `At most ${maxGrants} tooling grants are allowed across all CLI families. Revoke an existing grant before approving another.`,
     );
     this.name = 'ToolingGrantLimitError';
   }

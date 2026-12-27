@@ -402,7 +402,7 @@ it('returns actionable 422 guidance when all 32 grant slots are occupied', async
   });
   expect(res.status).toBe(422);
   expect(await res.json()).toMatchObject({
-    error: expect.stringContaining('32'),
+    error: expect.stringMatching(/32 tooling grants.*across all CLI families.*revoke/i),
     code: 'tooling_grant_limit',
   });
 });
