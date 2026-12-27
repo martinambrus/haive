@@ -1017,6 +1017,44 @@ describe('Grok hook consent at process admission', () => {
     ]);
   });
 
+  it.each(['snapshot', 'local path'])(
+    'records the masked %s run after an approved run',
+    async (kind) => {
+      const grant = await setup(false);
+      await run();
+      const mount: DockerVolumeMount = { source: repoDir, target: WORKDIR, readOnly: true };
+      if (kind === 'snapshot') {
+        mount.source = 'haive_repos';
+        mount.subpath = `${USER_ID}/_scratch/task-1/committed-snapshots/${randomUUID()}/tree`;
+        const dir = path.join(storageRoot, mount.subpath, '.grok/hooks');
+        await mkdir(dir, { recursive: true });
+        for (const name of ['B.json', 'z.json'])
+          await writeFile(
+            path.join(dir, name),
+            await readFile(path.join(repoDir, '.grok/hooks', name)),
+          );
+        stubs.invocation.workspaceKind = 'snapshot';
+      }
+      stubs.invocation.repoMount = mount;
+      await run();
+      const [spec, options] = stubs.runInSandbox.mock.calls[1]!;
+      expect(spec.extraFiles).toContainEqual({ containerPath: hooks + '/B.json', content: '{}\n' });
+      expect(options.extraMounts).not.toContainEqual(expect.objectContaining({ target: hooks }));
+      expect(toolingEvents).toMatchObject([
+        { payload: { state: 'applied', fingerprint: grant.fingerprint } },
+        {
+          payload: {
+            family: 'grok',
+            cwdRel: '.',
+            state: 'unsupported',
+            reason: 'snapshot',
+            fingerprint: grant.fingerprint,
+          },
+        },
+      ]);
+    },
+  );
+
   it('keeps the original masks when a secret mask overlaps the view', async () => {
     await setup();
     stubs.secretMasks.mockResolvedValueOnce([{ containerPath: hooks + '/B.json', content: '' }]);
