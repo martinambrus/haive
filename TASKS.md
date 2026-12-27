@@ -1887,7 +1887,7 @@ status: IN REVIEW #1849 (items 1-4; TASKS_02) · TAKEN by TASKS_02 as T1019a (20
 
 5. (same review) `00a-sync-base` lets the person type another base (`00a-sync-base.ts:318`), but the merge phase merges into the detected base (the resolver reads the detect output, not the form). PRE-EXISTING, minor. Not in T1019a.
 
-6. (TASKS_02 review 2 of T1019a, minor) A push first requested on a Retry of a landed merge skips the origin sync: the `done` state goes straight to `pushing` and `reachDone`, while `prePushSync` runs only from `finishMerge` (`merge-resolver.ts` ~:686, ~:1619-1621); with origin ahead the push is rejected on each such Retry. Unticking push gets out. Not in T1019a.
+6. FIXED in #1849 (PR review: the Retry push goes through the pre-push sync; a cross-branch base worktree is recreated first; a checkout moved off the base is not synced and the step says so) · (TASKS_02 review 2 of T1019a, minor) A push first requested on a Retry of a landed merge skips the origin sync: the `done` state goes straight to `pushing` and `reachDone`, while `prePushSync` runs only from `finishMerge` (`merge-resolver.ts` ~:686, ~:1619-1621); with origin ahead the push is rejected on each such Retry. Unticking push gets out. Not in T1019a.
 
 7. (same, minor) Unticking push during a conflicted `base-sync` halt only changes the flag; the resolver keeps merging `origin/<base>` into the base for a push no longer wanted (`merge-resolver.ts` ~:1608-1617). Not in T1019a.
 
@@ -1904,6 +1904,10 @@ status: IN REVIEW #1849 (items 1-4; TASKS_02) · TAKEN by TASKS_02 as T1019a (20
 13. (review 3, minor, very narrow, REGRESSION) An older task with no recorded base and a detached parent checkout gets `baseBranch` `HEAD`, so landing evidence (`refs/heads/HEAD`) is unreadable and each `merge_remove` Retry halts with "Cannot verify the earlier merge" (`merge-landing.ts` ~:30-31, `12-worktree-cleanup.ts` ~:380-385). Not in T1019a.
 
 14. (review 3, minor) `featureLanded` swallows the git error without logging it (`merge-landing.ts` ~:39-41); `UNVERIFIED_MERGE` used as a refusal detail reads oddly inside the "git refused to merge" template (double period, advice that does not fit; `merge-landing.ts` ~:86, `merge-resolver.ts` ~:1194); the grafted merge's `GIT_CONFIG_COUNT=1` replaces any env-supplied git config for that one command (none is set by this repo; review 4 nit). Not in T1019a.
+
+15. (review 8 of T1019a, low, PRE-EXISTING) A persisted base-sync round has no branch check: after a halted round, switching the root checkout to another branch and retrying merges `origin/<base>` into that branch (`merge-resolver.ts` `openPending` ~:1786). Not in T1019a.
+
+16. (review 8, note, PRE-EXISTING) For a same-branch task, `reachDone`'s project-state push commits changed project-state files onto whatever branch the root checkout holds (`commitProjectStatePush` with `targetPath: state.mergeDir`, `merge-resolver.ts` ~:563, `project-state/push.ts` ~:314); needs a project-state record that differs from HEAD. Not in T1019a.
 
 ### T997 · FNF[tailwind-module-sources] · Tailwind does not scan registry modules' web parts either
 
