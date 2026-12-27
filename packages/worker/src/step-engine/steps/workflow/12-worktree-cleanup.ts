@@ -281,6 +281,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       // the task would tear down the runner needed for recovery.
       if (worktreePath)
         await assertWorktreeRestored(ctx.db, ctx.taskId, splitWorktreePath(worktreePath), {
+          finishingTask: true,
           withoutRemoval: true,
           status: 'failed',
         });

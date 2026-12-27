@@ -2735,6 +2735,25 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
     });
   });
 
+  it('refuses merge_remove before moving the base for an unnamed restore without a backup', async () => {
+    const { parent, wt } = await setupWorktree({});
+    try {
+      await mkdir(path.join(wt, '.ddev/db_snapshots'), { recursive: true });
+      const base = await revOf(parent);
+      const { out } = await mergePass(parent, wt, makeDb({ restore: null }));
+      expect.soft(await revOf(parent)).toBe(base);
+      expect(out).toMatchObject({
+        resolved: false,
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(/Nothing was merged.*Choose Restore.*Retry this step/),
+        },
+      });
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it.each([null, 'haive-pre-rename-t1-backup'])(
     'retains the ignored backup when restore %s is owed',
     async (restore) => {
