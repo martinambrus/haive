@@ -120,8 +120,8 @@ import { noteSavedCliSkip } from './saved-cli-skip.js';
 import { resolvePreferredCli, TRUNCATION_RETRY_NOTICE } from './step-runner.js';
 import { augmentPromptWithTerseness } from './terseness-context.js';
 import { overrideOr } from './dispatch-timeout.js';
-import { worktreeDirName, worktreeDirPaths } from '../repo/worktree-paths.js';
-import { relUnder } from '@haive/shared/fs-safe';
+import { workspaceAnchor, worktreeDirName, worktreeDirPaths } from '../repo/worktree-paths.js';
+import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import type { MergeResolveSpec, StepContext, StepDefinition } from './step-definition.js';
@@ -1097,8 +1097,17 @@ async function halt(
     });
   }
   return inMergeDir(db, current, params, state.mergeDir, async (tx) => {
-    await sweepPrePushRefs(state.mergeDir, current.id);
-    let open = await gitRun(state.mergeDir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
+    // A refusal can precede creation of the base worktree. Only proven absence
+    // rules out an open merge when Git cannot run there.
+    const { anchor } = workspaceAnchor(state.mergeDir);
+    const entry = await lstatNoFollow(anchor, relUnder(anchor, state.mergeDir), {
+      strict: true,
+    }).catch(() => undefined);
+    if (entry !== null) await sweepPrePushRefs(state.mergeDir, current.id);
+    let open =
+      entry === null
+        ? { code: 1, stdout: '' }
+        : await gitRun(state.mergeDir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
     if (open.code === 0 && !(await mergeStateHeld(state.mergeDir)))
       open = { ...open, code: 1, stdout: '' };
     const baseline = state.fixBaseline;

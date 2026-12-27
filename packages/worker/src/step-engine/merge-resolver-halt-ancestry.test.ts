@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   ancestryCode: null as number | null,
   ancestryThrows: false,
   featureUnreadable: false,
+  mergeHeadUnreadable: false,
 }));
 vi.mock('./merge-dir-claim.js', async (original) => ({
   ...(await original<typeof import('./merge-dir-claim.js')>()),
@@ -38,7 +39,10 @@ vi.mock('../repo/git-push.js', async (original) => {
           return { code: h.ancestryCode, stdout: '', stderr: '' };
         }
       }
-      if (h.featureUnreadable && args[1].includes('feature^{commit}')) {
+      if (
+        (h.featureUnreadable && args[1].includes('feature^{commit}')) ||
+        (h.mergeHeadUnreadable && args[1].includes('MERGE_HEAD'))
+      ) {
         return { code: 128, stdout: '', stderr: 'fatal: unreadable' };
       }
       return actual.gitRun(...args);
@@ -66,6 +70,7 @@ beforeEach(() => {
   h.ancestryCode = null;
   h.ancestryThrows = false;
   h.featureUnreadable = false;
+  h.mergeHeadUnreadable = false;
 });
 afterEach(async () => {
   for (const dir of dirs.splice(0)) {
@@ -172,11 +177,28 @@ describe('#280 fix5 halt ownership with an advanced feature and no fix baseline'
     expect(claimFake.released).toEqual([]);
   });
 
-  it('keeps the claim when the merge directory is gone and git cannot run', async () => {
+  it('releases the claim when the merge directory is gone and git cannot run', async () => {
     const state = await openMerge(false);
     await rm(state.mergeDir, { recursive: true, force: true });
     await halt(state);
-    expect(claimFake.claims.has(state.mergeDir)).toBe(true);
-    expect(claimFake.released).toEqual([]);
+    expect(claimFake.released).toEqual([{ mergeDir: state.mergeDir, inSection: true }]);
   });
+
+  it.each([
+    ['pending', false, true],
+    ['pending', true, false],
+    ['pushing', false, false],
+  ] as const)(
+    'handles git 128 while %s with a base directory present (%s)',
+    async (phase, present, release) => {
+      const root = await mkdtemp(path.join(tmpdir(), 'halt-claim-'));
+      dirs.push(root);
+      const mergeDir = present ? root : path.join(root, '.haive/worktrees/main--base');
+      claimFake.claims.set(mergeDir, { taskId: 't1', stepId: 's1', title: '' });
+      h.mergeHeadUnreadable = true;
+      await halt({ mode: 'cross-branch', phase, mergeDir, pushed: false } as MergeResolveState);
+      expect(claimFake.claims.has(mergeDir)).toBe(!release);
+      expect(claimFake.released).toEqual(release ? [{ mergeDir, inSection: true }] : []);
+    },
+  );
 });
