@@ -59,7 +59,7 @@ vi.mock('../src/sandbox/ddev-runner.js', async (original) => ({
   ddevImportDb: runtime.import,
   ddevCountTables: async () => runtime.tables,
   ddevRunnerRunning: async () => true,
-  ddevSnapshot: async () => ({ exitCode: 0, output: '' }),
+  ddevSnapshot: async () => ({ exitCode: 0, output: '', snapshotFile: 'saved.zst' }),
 }));
 
 const url = process.env.DATABASE_SNAPSHOT_TEST_URL;
