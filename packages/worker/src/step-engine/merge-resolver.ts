@@ -476,11 +476,12 @@ async function removeBaseWorktree(
   const { repoPath } = ctx;
   const { mergeDir, baseWorktreeId: created } = state;
   if (state.mode !== 'cross-branch') return current;
-  if (
-    !created ||
-    mergeDir !== baseWorktreePaths(ctx, state.baseBranch).worktreePath ||
-    (await baseWorktreeId(repoPath, mergeDir)) !== created
-  )
+  const legacyBase = `heads/${state.baseBranch}`;
+  const knownPath =
+    mergeDir === baseWorktreePaths(ctx, state.baseBranch).worktreePath ||
+    (mergeDir === baseWorktreePaths(ctx, legacyBase).worktreePath &&
+      (await recordedBranch(repoPath, legacyBase)) === state.baseBranch);
+  if (!created || !knownPath || (await baseWorktreeId(repoPath, mergeDir)) !== created)
     return warnKeptBase(tx, ctx, current, state, UNVERIFIED_BASE_WORKTREE);
 
   let reason = 'Haive could not confirm a clean checkout of the base branch';

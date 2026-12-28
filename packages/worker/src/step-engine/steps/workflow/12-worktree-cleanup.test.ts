@@ -1130,6 +1130,47 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
+  it('removes a verified legacy heads-main--base checkout after normalizing the saved name', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      await git(parent, ['switch', '-c', 'develop']);
+      await git(parent, ['tag', 'main']);
+      const mergeDir = path.join(parent, '.haive/worktrees/heads-main--base');
+      await git(parent, ['worktree', 'add', mergeDir, 'refs/heads/main']);
+      await git(mergeDir, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+      const { dev, ino, ctimeNs } = await lstat(path.join(mergeDir, '.git'), { bigint: true });
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            mode: 'cross-branch',
+            phase: 'pushing',
+            baseBranch: 'heads/main',
+            featureBranch: 'feature/x',
+            mergeDir,
+            baseWorktreeId: `${dev}:${ino}:${ctimeNs}`,
+            merged: true,
+            pushed: true,
+            pushAfterMerge: true,
+          },
+        })
+        .where(null);
+      expect(
+        (
+          await run(det(wt, { parentBranch: 'develop' }), {
+            action: 'merge_remove',
+            pushBase: true,
+          })
+        ).resolved,
+      ).toBe(true);
+      await expect(lstat(mergeDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(h.getWarning()).toBeNull();
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('retries a stored heads/main merge after the tag is gone', async () => {
     const spy = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
     const { parent, wt } = await setupWorktree();
