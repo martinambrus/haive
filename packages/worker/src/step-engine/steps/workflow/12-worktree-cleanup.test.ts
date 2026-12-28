@@ -1236,7 +1236,9 @@ describe('12 merge choices on Retry', () => {
           pushBase: false,
         });
         expect(applyOut?.merged).toBe(true);
-        expect(applyOut?.message).not.toMatch(/push/i);
+        // The message names the worktree's temporary path, whose random suffix can itself spell
+        // "push" (CI saw `git-copy-IxpuSH`), so paths are blanked before the wording is checked.
+        expect(applyOut?.message.replace(/\/\S+/g, '<path>')).not.toMatch(/push/i);
       } finally {
         await rm(parent, { recursive: true, force: true });
       }
