@@ -466,6 +466,8 @@ it('explains why only inactive Grok approvals are listed and identifies each one
   const older = screen.getByRole('button', { name: /Revoke inactive Grok.*__pkg__/ });
   expect(older.parentElement?.textContent).toMatch(/older.*loading rules.*no longer applies/i);
   expect(within(older.parentElement!).getByText('"old__loader__"').tagName).toBe('CODE');
+  expect(former.parentElement?.textContent).toContain('Loading rules version "grok-hooks-v1"');
+  expect(former.getAttribute('aria-label')).toContain('Loading rules version "grok-hooks-v1"');
   fireEvent.click(former);
   expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/former owner.*no longer applies/i));
   expect(h.post).not.toHaveBeenCalled();
@@ -486,7 +488,8 @@ it('revokes an inactive grant by its own contract while keeping the current root
   await screen.findByRole('button', { name: 'Revoke root approval' });
   fireEvent.click(screen.getByRole('button', { name: /Revoke inactive Claude.*old__loader__/ }));
   expect(screen.queryByText(/inactive approvals below/i)).toBeNull();
-  expect(confirm).toHaveBeenCalledWith(expect.stringContaining(inactive.loaderContract));
+  const version = 'Loading rules version "old__loader__"';
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining(version));
   expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/older.*loading rules/i));
   expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
     action: 'revoke',
@@ -495,7 +498,7 @@ it('revokes an inactive grant by its own contract while keeping the current root
     expectedGeneration: generation,
   });
   const status = await screen.findByRole('status');
-  expect(status.textContent).toContain(inactive.loaderContract);
+  expect(status.textContent).toContain(version);
 });
 
 it('drops the approved notice once a failed reveal marks the review stale', async () => {

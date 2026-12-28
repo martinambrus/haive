@@ -62,6 +62,10 @@ function grantLocation(cwdRel: string, markdown = false) {
   const path = toolingDisplayJson(cwdRel);
   return markdown ? toolingInlineCode(path) : path;
 }
+function loadingRulesVersion(loaderContract: string, markdown = false) {
+  const version = toolingDisplayJson(loaderContract);
+  return `Loading rules version ${markdown ? toolingInlineCode(version) : version}`;
+}
 function notice(p: Preview, scope = 'root') {
   const name = familyNames[p.family];
   if (p.state === 'unprotected')
@@ -197,7 +201,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
       action === 'revoke' &&
       !window.confirm(
         inactive
-          ? `Revoke inactive ${name} tooling approval for ${location}? ${inactiveReason(inactive)} ${revokeNotice}\n\n${toolingDisplayJson(loaderContract)}`
+          ? `Revoke inactive ${name} tooling approval for ${location}? ${inactiveReason(inactive)} ${revokeNotice}\n\n${loadingRulesVersion(loaderContract)}`
           : `Revoke ${name} tooling approval for ${location}? ${revokeNotice}`,
       )
     )
@@ -229,7 +233,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         action === 'approve'
           ? `${name} tooling approved for ${shownLocation}.`
           : inactive
-            ? `Inactive ${name} tooling approval for ${shownLocation} revoked. ${toolingInlineCode(toolingDisplayJson(loaderContract))}`
+            ? `Inactive ${name} tooling approval for ${shownLocation} revoked. ${loadingRulesVersion(loaderContract, true)}`
             : `${name} tooling approval for ${shownLocation} revoked.`,
       );
       await refresh();
@@ -308,17 +312,16 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
       </div>
       {root?.inactiveGrants?.map((grant) => {
         const name = familyNames[root.family];
-        const contract = toolingDisplayJson(grant.loaderContract);
         return (
           <div
             key={JSON.stringify([grant.cwdRel, grant.loaderContract])}
             className="mt-3 flex flex-wrap items-center gap-2 text-sm"
           >
             <InlineMarkdown
-              body={`${name} approval for ${grantLocation(grant.cwdRel, true)}. ${inactiveReason(grant)} ${toolingInlineCode(contract)}`}
+              body={`${name} approval for ${grantLocation(grant.cwdRel, true)}. ${inactiveReason(grant)} ${loadingRulesVersion(grant.loaderContract, true)}`}
             />
             <Button
-              aria-label={`Revoke inactive ${name} approval for ${grantLocation(grant.cwdRel)} (${contract})`}
+              aria-label={`Revoke inactive ${name} approval for ${grantLocation(grant.cwdRel)} (${loadingRulesVersion(grant.loaderContract)})`}
               onClick={() => void decide('revoke', root, null, grant)}
             >
               Revoke inactive {name} approval
