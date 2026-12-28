@@ -429,7 +429,11 @@ unanchored greedy scheme regex at each letter made scheme-free words
 quadratic. Each `@` lookup stays inside its current authority interval, so successive malformed
 authorities without an `@` cannot repeatedly scan the preceding text. A path ends the authority.
 Before a path, the scanner looks for a later `@` only if the authority is not a plain host.
-It looks across at most one space or tab and stops at a line break. A plain host
+It looks across at most one space or tab and stops at a line break, with two exceptions. An
+authority of the form `label:text` whose text is not a port cannot be a host, so it can only open
+userinfo: its `@` is looked for up to the next path or URL, across whitespace and line breaks. A
+single-quoted malformed `label:text` authority may also wrap onto one more line, up to its
+closing quote. A plain host
 without userinfo keeps its normal text boundary, so following prose and email addresses survive.
 This is URL diagnostic redaction, not arbitrary-text secret recognition: it cannot infer a
 credential whose prefix is indistinguishable from a complete ordinary URL followed by prose,
