@@ -20,6 +20,7 @@ vi.mock('../src/repo/credentials.js', () => ({
   })),
 }));
 
+import * as branchRevert from '../src/project-state/branch-revert.js';
 import { gate4PushStep } from '../src/step-engine/steps/workflow/11a-gate-4-push.js';
 import { getDecryptedCredentials } from '../src/repo/credentials.js';
 
@@ -346,6 +347,30 @@ it('pushes the feature tip and sets upstream when a tag has the same name', asyn
     `refs/remotes/origin/${BRANCH}`,
   );
   expect(await read(bare!, 'tag', '--list')).toBe('');
+});
+
+it('pushes a recorded heads/ branch and restores projections from the recorded base', async () => {
+  const { dir, bare } = await makeRepo(true);
+  await git(dir, ['branch', 'main']);
+  const { ctx } = makeCtx(dir);
+  const detected = await gate4PushStep.detect!(ctx);
+  const putBack = vi.spyOn(branchRevert, 'putBackProjections').mockResolvedValue([]);
+  try {
+    const out = await gate4PushStep.apply(
+      ctx,
+      applyArgs(
+        { ...detected, branch: `heads/${BRANCH}`, baseBranch: 'heads/main' },
+        { push: true },
+      ),
+    );
+    expect(putBack).toHaveBeenCalledWith(
+      expect.objectContaining({ branch: BRANCH, target: 'main' }),
+    );
+    expect(out).toMatchObject({ pushed: true, branch: BRANCH });
+    expect(await bareHasBranch(bare!)).toBe(true);
+  } finally {
+    putBack.mockRestore();
+  }
 });
 
 it('a failed branch read fails the push gate', async () => {

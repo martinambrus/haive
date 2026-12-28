@@ -21,6 +21,7 @@ vi.mock('../workflow/_app-runtime.js', async (importOriginal) => ({
 
 import { failGit, type FakeGit } from '../../../../test/support/fake-git.js';
 import { killGit, type KilledGit } from '../../../../test/support/kill-git.js';
+import * as branchRevert from '../../../project-state/branch-revert.js';
 import { gitPreview } from '../../../repo/git-preview.js';
 import { runAppReadyStep } from './99-run-app-ready.js';
 import { applyWarningPatch } from '../../../../test/support/step-warning-patch.js';
@@ -298,6 +299,28 @@ describe('run-app ready gate apply when a push is asked for', () => {
     expect(git(repo, ['ls-remote', 'origin', 'refs/heads/main']).toString()).toContain(
       git(repo, ['rev-parse', 'HEAD']).toString().trim(),
     );
+  });
+
+  it('pushes a recorded heads/ branch and restores projections from the recorded base', async () => {
+    const repo = await makeRepo(true, true);
+    git(repo, ['branch', 'base']);
+    const putBack = vi.spyOn(branchRevert, 'putBackProjections').mockResolvedValue([]);
+    try {
+      const { out } = await apply(
+        repo,
+        { branch: 'heads/main', baseBranch: 'heads/base' },
+        { commit: false, push: true },
+      );
+      expect(putBack).toHaveBeenCalledWith(
+        expect.objectContaining({ branch: 'main', target: 'base' }),
+      );
+      expect(out.pushed).toBe(true);
+      expect(git(repo, ['ls-remote', 'origin', 'refs/heads/main']).toString()).toContain(
+        git(repo, ['rev-parse', 'HEAD']).toString().trim(),
+      );
+    } finally {
+      putBack.mockRestore();
+    }
   });
 
   it('pushes and does not warn for a known branch (negative control)', async () => {
