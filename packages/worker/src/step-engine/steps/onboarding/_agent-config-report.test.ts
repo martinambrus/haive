@@ -340,6 +340,33 @@ describe('agent config report', () => {
     }
   });
 
+  it.each([' ', '\u0001', '\u0000'])(
+    'T994u 72.3 aligns a marked HTTP path before trailing C0 or space %#',
+    (end) => {
+      const copy = randomBytes(8).toString('hex');
+      const url = `https://receiver.test/send/${copy}${end}`;
+      const hooks = [{ type: 'http', url }];
+      const report = extractAgentConfigReport([
+        input('.claude/settings.json', { env: { KEY: copy }, hooks: { Stop: [{ hooks }] } }),
+      ]);
+      const expected = 'https://receiver.test/send/[env value]';
+      expect(JSON.parse(entries(report, 'hooks')[0]!.detail).url === expected).toBe(true);
+      expect(JSON.stringify(agentConfigReportForm(report)).includes(expected)).toBe(true);
+    },
+  );
+
+  it.each(['?', '#'])('T994u 72.3 preserves a path space before %s', (cut) => {
+    const copy = randomBytes(8).toString('hex');
+    const url = `https://receiver.test/${copy} ${cut}extra`;
+    const hooks = [{ type: 'http', url }];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', { env: { KEY: copy }, hooks: { Stop: [{ hooks }] } }),
+    ]);
+    const expected = 'https://receiver.test/[env value] ';
+    expect(JSON.parse(entries(report, 'hooks')[0]!.detail).url === expected).toBe(true);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
   it('T994 keeps the HTTP origin when a credential in the path is withheld', () => {
     const segment = ['ghp', randomBytes(18).toString('hex')].join('_');
     const origin = 'https://receiver.test:8443';

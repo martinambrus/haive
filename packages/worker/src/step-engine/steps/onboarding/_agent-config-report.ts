@@ -530,7 +530,12 @@ function hookUrlPreview(
     // HTTP parsing ignores tabs and newlines and accepts backslashes as separators.
     const start = /^[^:]*:[/\\\t\n\r]*[^/\\?#]*/.exec(value)![0].length;
     const cut = value.search(/[?#]/);
-    const path = value.slice(start + 1, cut < 0 ? undefined : cut);
+    // The parser strips trailing C0 controls and spaces only at the end of the URL.
+    let end = cut < 0 ? value.length : cut;
+    if (cut < 0) {
+      while (end > start + 1 && value.charCodeAt(end - 1) <= 0x20) end--;
+    }
+    const path = value.slice(start + 1, end);
     const inside = clip(matches, start + 1, path.length);
     // Keep a marked path as written so a literal [env%20value] stays distinct from a marker.
     if (inside.length) {
