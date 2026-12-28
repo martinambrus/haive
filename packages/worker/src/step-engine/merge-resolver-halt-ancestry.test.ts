@@ -142,6 +142,23 @@ describe('#280 fix5 halt ownership with an advanced feature and no fix baseline'
     );
   });
 
+  it.each(['00a-sync-base', '13-onboarding-push'])(
+    '%s omits the marker note for an open merge of a different commit',
+    async (stepId) => {
+      const state = await openMerge(false);
+      const incomingSha = await git(state.mergeDir, ['rev-parse', 'feature']);
+      const mergeHead = await git(state.mergeDir, ['rev-parse', 'MERGE_HEAD']);
+      expect(mergeHead).not.toBe(incomingSha);
+      // Even if the current tracking ref matches, the markers belong to a different commit.
+      await git(state.mergeDir, ['update-ref', 'refs/remotes/origin/main', mergeHead]);
+      await halt(
+        { ...state, baseBranch: 'main', featureBranch: 'origin/main', incomingSha },
+        stepId,
+      );
+      expect(claimFake.claims.has(state.mergeDir)).toBe(true);
+    },
+  );
+
   it('keeps the claim when MERGE_HEAD is an ancestor of the advanced feature', async () => {
     const state = await openMerge(false);
     expect(state.fixBaseline).toBeUndefined();
