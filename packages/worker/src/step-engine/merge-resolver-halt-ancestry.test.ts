@@ -159,6 +159,15 @@ describe('#280 fix5 halt ownership with an advanced feature and no fix baseline'
     },
   );
 
+  it('keeps its open conflict claim when an ancestor tag shadows the feature branch', async () => {
+    const state = await openMerge(false);
+    const root = await git(state.mergeDir, ['rev-list', '--max-parents=0', 'HEAD']);
+    await git(state.mergeDir, ['tag', 'feature', root]);
+    await halt(state);
+    expect(claimFake.claims.has(state.mergeDir)).toBe(true);
+    expect(claimFake.released).toEqual([]);
+  });
+
   it('keeps the claim when MERGE_HEAD is an ancestor of the advanced feature', async () => {
     const state = await openMerge(false);
     expect(state.fixBaseline).toBeUndefined();

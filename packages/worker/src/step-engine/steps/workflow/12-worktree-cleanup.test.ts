@@ -736,6 +736,95 @@ describe('13 legacy cached Retry', () => {
   });
 });
 
+describe('review conflict and old halted Retry controls', () => {
+  it.each([false, true])(
+    'does not call an aborted conflict landed (finished fixer: %s)',
+    async (fixer) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        await git(parent, ['tag', 'feature/x', 'HEAD']);
+        await divergeBase(parent, wt);
+        expect(
+          await gitCode(parent, ['merge', '--no-ff', 'refs/heads/feature/x', '-m', 'conflict']),
+        ).toBe(1);
+        await git(parent, ['merge', '--abort']);
+        const before = await revOf(parent);
+        const h = makeDb(
+          fixer
+            ? {
+                invocation: {
+                  id: 'inv1',
+                  endedAt: new Date(),
+                  exitCode: 0,
+                  rawOutput: '{"status":"resolved"}',
+                },
+              }
+            : {},
+        );
+        const state = {
+          mode: 'same-branch',
+          phase: 'resolving',
+          baseBranch: 'main',
+          featureBranch: 'feature/x',
+          mergeDir: parent,
+          sandboxMergeDir: parent,
+          fixInvocationId: fixer ? 'inv1' : null,
+          conflictRetries: 4,
+          pushAfterMerge: false,
+        } as MergeResolveState;
+        const result = await resolveMergePhase(
+          h.db as never,
+          step,
+          mkCurrent(det(wt), { action: 'merge_remove' }, state),
+          mkCtx(parent, h.db),
+          mkParams(h.db),
+        );
+        expect(result.resolved).toBe(false);
+        expect(h.getState()?.merged).not.toBe(true);
+        expect(await revOf(parent)).toBe(before);
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('resumes a real legacy pending halt when the base already holds the feature', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const before = await revOf(parent);
+      await git(parent, ['merge', '--no-ff', 'refs/heads/feature/x', '-m', 'landed']);
+      await git(parent, ['tag', 'main', before]);
+      const h = makeDb();
+      const state = {
+        mode: 'same-branch',
+        phase: 'pending',
+        baseBranch: 'heads/main',
+        featureBranch: 'feature/x',
+        mergeDir: parent,
+        sandboxMergeDir: parent,
+        baseShaBefore: before,
+        conflictRetries: 0,
+        pushAfterMerge: false,
+      } as MergeResolveState;
+      const result = await resolveMergePhase(
+        h.db as never,
+        step,
+        mkCurrent(
+          det(wt, { baseBranch: 'heads/main', parentBranch: 'heads/main' }),
+          { action: 'merge_remove', squashMerge: false },
+          state,
+        ),
+        mkCtx(parent, h.db),
+        mkParams(h.db),
+      );
+      expect(result.resolved).toBe(true);
+      expect(h.getState()).toMatchObject({ phase: 'done', merged: true });
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('12 merge choices on Retry', () => {
   function passes(parent: string) {
     const opts: NonNullable<Parameters<typeof makeDb>[0]> = {};
