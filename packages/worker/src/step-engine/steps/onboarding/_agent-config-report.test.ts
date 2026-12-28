@@ -251,6 +251,176 @@ describe('agent config report', () => {
     }
   });
 
+  it('T994u 72.1 withholds a split segment lost to dot removal in an older row', () => {
+    const parts = [randomBytes(8).toString('hex'), randomBytes(8).toString('hex')];
+    const hooks = [{ type: 'http', url: 'https://receiver.test/send' }];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', { hooks: { Stop: [{ hooks }] } }),
+    ]);
+    const entry = entries(report, 'hooks')[0]!;
+    const url = `https://receiver.test/[env value]/${parts.join('\\u0009')}/../send`;
+    entry.detail = JSON.stringify({ ...JSON.parse(entry.detail), url });
+    for (const sink of [sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+      const text = JSON.stringify(sink);
+      expect(parts.some((part) => text.includes(part))).toBe(false);
+      expect(text.includes('https://receiver.test/[withheld]')).toBe(true);
+    }
+  });
+
+  it.each(['\t', '\n', '\r'])(
+    'T994u 72.1 scans split credentials in marked HTTP paths %#',
+    (gap) => {
+      const raw = randomBytes(8).toString('hex');
+      const token = randomBytes(16).toString('hex');
+      const env = randomBytes(16).toString('hex');
+      const origin = 'https://receiver.test';
+      const split = token.slice(0, 3) + gap + token.slice(3);
+      const hooks = [
+        { type: 'http', url: `${origin}/${raw}/send&token=${split}` },
+        { type: 'http', url: `${origin}/${raw}/${env.slice(0, 3)}${gap}${env.slice(3)}/../send` },
+      ];
+      const report = extractAgentConfigReport([
+        input('.claude/settings.json', {
+          env: { RAW: raw, COPY: env },
+          hooks: { Stop: [{ hooks }] },
+        }),
+      ]);
+      const expected = origin + '/[withheld]';
+      for (const entry of entries(report, 'hooks')) {
+        expect.soft(JSON.parse(entry.detail).url === expected).toBe(true);
+      }
+      expect(entries(report, 'hooks')).toHaveLength(2);
+      // Older rows contain escaped controls and no longer carry the original env map.
+      const entry = entries(report, 'hooks')[0]!;
+      const escape = '\\u' + gap.charCodeAt(0).toString(16).padStart(4, '0');
+      const url = `${origin}/[env value]/send&to${escape}ken=${token}`;
+      entry.detail = JSON.stringify({ ...JSON.parse(entry.detail), url });
+      for (const sink of [sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+        expect(JSON.stringify(sink).includes(token)).toBe(false);
+        expect(JSON.stringify(sink).includes(expected)).toBe(true);
+      }
+    },
+  );
+
+  it('T994u 72.2 hides the same credential tail in hook commands and permissions', () => {
+    const copy = randomBytes(8).toString('hex');
+    const tail = randomBytes(8).toString('hex');
+    const command = `curl https://receiver.test/send?token=${copy}${tail}`;
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', {
+        env: { KEY: copy },
+        hooks: { Stop: [{ hooks: [{ type: 'command', command }] }] },
+        permissions: { allow: [`Bash(${command})`] },
+      }),
+    ]);
+    for (const sink of [report, sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+      expect(JSON.stringify(sink).includes(tail)).toBe(false);
+    }
+  });
+
+  it('T994u 72.2 withholds a credential tail after an env marker on extraction and replay', () => {
+    const copy = randomBytes(8).toString('hex');
+    const tail = randomBytes(8).toString('hex');
+    const origin = 'https://receiver.test:8443';
+    const url = `${origin}/send&token=${copy}${tail}`;
+    const hooks = [{ type: 'http', url }];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', { env: { KEY: copy }, hooks: { Stop: [{ hooks }] } }),
+    ]);
+    const entry = entries(report, 'hooks')[0]!;
+    const expected = origin + '/[withheld]';
+    expect.soft(JSON.parse(entry.detail).url === expected).toBe(true);
+    entry.detail = JSON.stringify({
+      ...JSON.parse(entry.detail),
+      url: url.replace(copy, '[env value]'),
+    });
+    for (const sink of [sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+      expect(JSON.stringify(sink).includes(tail)).toBe(false);
+      expect(JSON.stringify(sink).includes(expected)).toBe(true);
+    }
+  });
+
+  it.each([' ', '\u0001', '\u0000'])(
+    'T994u 72.3 aligns a marked HTTP path before trailing C0 or space %#',
+    (end) => {
+      const copy = randomBytes(8).toString('hex');
+      const url = `https://receiver.test/send/${copy}${end}`;
+      const hooks = [{ type: 'http', url }];
+      const report = extractAgentConfigReport([
+        input('.claude/settings.json', { env: { KEY: copy }, hooks: { Stop: [{ hooks }] } }),
+      ]);
+      const expected = 'https://receiver.test/send/[env value]';
+      expect(JSON.parse(entries(report, 'hooks')[0]!.detail).url === expected).toBe(true);
+      expect(JSON.stringify(agentConfigReportForm(report)).includes(expected)).toBe(true);
+    },
+  );
+
+  it.each(['?', '#'])('T994u 72.3 preserves a path space before %s', (cut) => {
+    const copy = randomBytes(8).toString('hex');
+    const url = `https://receiver.test/${copy} ${cut}extra`;
+    const hooks = [{ type: 'http', url }];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', { env: { KEY: copy }, hooks: { Stop: [{ hooks }] } }),
+    ]);
+    const expected = 'https://receiver.test/[env value] ';
+    expect(JSON.parse(entries(report, 'hooks')[0]!.detail).url === expected).toBe(true);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it('T994u 70.3 hides backslash copies across config fields and MCP URL cuts', () => {
+    const parts = [randomBytes(8).toString('hex'), randomBytes(8).toString('hex')];
+    const copy = parts.join('\\');
+    const host = randomBytes(8).toString('hex');
+    const server = {
+      command: copy,
+      args: [copy, `https://${host}.test/${copy}`],
+      cwd: copy,
+      type: copy,
+      transport: copy,
+    };
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', {
+        env: { [copy]: parts.join('/'), URL_COPY: `${host}.test/${parts[0]}/` },
+        hooks: { [copy]: [{ matcher: copy, hooks: [{ type: 'command', command: 'echo ok' }] }] },
+        permissions: { allow: [`Read(${copy})`] },
+        mcpServers: { [copy]: server },
+      }),
+    ]);
+    for (const sink of [report, sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+      const text = JSON.stringify(sink);
+      expect([...parts, host].some((part) => text.includes(part))).toBe(false);
+    }
+    const marker = '[env value]';
+    expect(JSON.parse(entries(report, 'env')[0]!.detail).key).toBe(marker);
+    expect(JSON.parse(entries(report, 'hooks')[0]!.detail)).toMatchObject({
+      event: marker,
+      matcher: marker,
+      command: 'echo ok',
+    });
+    expect(JSON.parse(entries(report, 'permissions')[0]!.detail).allow).toBe('Read([env value])');
+    expect(JSON.parse(entries(report, 'mcp')[0]!.detail)).toEqual({
+      name: marker,
+      command: marker,
+      args: '[env value]\\u000ahttps://[env value]',
+      cwd: marker,
+      type: marker,
+      transport: marker,
+    });
+  });
+
+  it('T994u 70.3 keeps a credential flag hidden when its argument starts with a backslash copy', () => {
+    const parts = [randomBytes(8).toString('hex'), randomBytes(8).toString('hex')];
+    const tail = randomBytes(8).toString('hex');
+    const server = {
+      command: 'tool',
+      args: ['--token', parts.join('\\') + tail],
+      env: { KEY: parts.join('/') },
+    };
+    const report = extractAgentConfigReport([input('.mcp.json', { mcpServers: { tool: server } })]);
+    expect(JSON.stringify(report).includes(tail)).toBe(false);
+    expect(JSON.stringify(agentConfigReportForm(report)).includes(tail)).toBe(false);
+  });
+
   it('T994 keeps the HTTP origin when a credential in the path is withheld', () => {
     const segment = ['ghp', randomBytes(18).toString('hex')].join('_');
     const origin = 'https://receiver.test:8443';
@@ -2130,3 +2300,395 @@ it.each(['/', 'user:x@', ''])(
     }
   },
 );
+
+describe('T994u credential previews', () => {
+  const marker = '[env value]';
+  const withheld = 'content withheld by secret policy.';
+  const secret = () => 'a1' + randomBytes(8).toString('hex');
+  const settings = (data: object) =>
+    extractAgentConfigReport([input('.claude/settings.json', data)]);
+  const hook = (command: string) => ({ Stop: [{ hooks: [{ type: 'command', command }] }] });
+  const detail = (report: ReturnType<typeof settings>, kind: string) =>
+    JSON.parse(entries(report, kind)[0]!.detail);
+  const credentials = [
+    'curl -H "Authorization: Bearer VALUE" https://x.test',
+    'git push https://u:VALUE@host.test/repo',
+    'composer config github-oauth.github.com VALUE',
+  ];
+
+  it.each(credentials)('D1 checks a backslash copy in %s', (template) => {
+    const parts = [secret(), secret()];
+    const tail = secret();
+    const text = template.replace('VALUE', parts.join('\\') + tail);
+    const report = settings({
+      env: { KEY: parts.join('/'), [text]: 'x' },
+      permissions: { allow: [`Bash(${text})`] },
+      hooks: { [text]: [{ matcher: text, hooks: [{ type: 'command', command: 'echo ok' }] }] },
+      mcpServers: { server: { command: text, cwd: text, type: text, transport: text } },
+    });
+    for (const sink of [report, sanitizeAgentConfigReport(report), agentConfigReportForm(report)])
+      expect(JSON.stringify(sink).includes(tail)).toBe(false);
+  });
+
+  it('D1 withholds MCP header arguments and keeps curl', () => {
+    const parts = [secret(), secret()];
+    const header = 'Authorization: Bearer ' + parts.join('\\') + secret();
+    const report = settings({
+      env: { KEY: parts.join('/') },
+      mcpServers: { server: { command: 'curl', args: ['-H', header] } },
+    });
+    expect(detail(report, 'mcp').args === '[withheld]').toBe(true);
+    expect(detail(report, 'mcp').command).toBe('curl');
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it.each(credentials)('D2 checks exact and backslash credentials in %s', (template) => {
+    const parts = [secret(), secret()];
+    const value = parts.join('/');
+    for (const copy of [value, parts.join('\\')]) {
+      for (const literal of [copy + secret(), secret() + copy]) {
+        const command = template.replace('VALUE', literal);
+        const report = settings({
+          env: { KEY: value },
+          hooks: hook(command),
+          permissions: { allow: [`Bash(${command})`] },
+        });
+        expect.soft(detail(report, 'hooks').command === withheld).toBe(true);
+        expect.soft(detail(report, 'permissions').allow === withheld).toBe(true);
+      }
+    }
+  });
+
+  it.each([
+    ...credentials,
+    '--password=VALUE',
+    'password: VALUE',
+    'TOKEN=VALUE',
+    'https://VALUE@host.test',
+    'gh auth --token VALUE',
+    'curl https://h.test/x?token=VALUE',
+  ])('D3 checks both sides of a copy in %s on extraction and replay', (template) => {
+    const value = secret();
+    const tail = secret();
+    for (const literal of [value + tail, tail + value]) {
+      const command = template.replace('VALUE', literal);
+      const report = settings({
+        env: { KEY: value },
+        hooks: hook(command),
+        permissions: { allow: [command] },
+        mcpServers: { demo: { command: 'tool', args: [command] } },
+      });
+      expect.soft(detail(report, 'hooks').command === withheld).toBe(true);
+      expect.soft(detail(report, 'permissions').allow === withheld).toBe(true);
+      expect.soft(detail(report, 'mcp').args === '[withheld]').toBe(true);
+      expect.soft(detail(report, 'mcp').command).toBe('tool');
+      const stored = command.replace(value, marker);
+      for (const [kind, field] of [
+        ['hooks', 'command'],
+        ['permissions', 'allow'],
+        ['mcp', 'args'],
+      ] as const) {
+        const entry = entries(report, kind)[0]!;
+        entry.detail = JSON.stringify({ ...JSON.parse(entry.detail), [field]: stored });
+      }
+      for (const sink of [sanitizeAgentConfigReport(report), agentConfigReportForm(report)])
+        expect.soft(JSON.stringify(sink).includes(tail)).toBe(false);
+    }
+  });
+
+  it.each(['/send/token=', '/send;token='])('D3 rechecks marked HTTP path %s', (path) => {
+    const value = secret();
+    const origin = 'https://receiver.test';
+    const url = origin + path + value + secret();
+    const hooks = [{ type: 'http', url }];
+    const report = settings({ env: { KEY: value }, hooks: { Stop: [{ hooks }] } });
+    expect(detail(report, 'hooks').url === origin + '/[withheld]').toBe(true);
+    entries(report, 'hooks')[0]!.detail = JSON.stringify({
+      type: 'http',
+      url: url.replace(value, marker),
+    });
+    expect(detail(sanitizeAgentConfigReport(report), 'hooks').url === origin + '/[withheld]').toBe(
+      true,
+    );
+  });
+
+  it('D3 catches even short continuations beside stored markers', () => {
+    for (const char of 'aZ1._~%+/=-') {
+      for (const value of [char + marker, marker + char]) {
+        const report = settings({ hooks: hook('echo') });
+        entries(report, 'hooks')[0]!.detail = JSON.stringify({
+          command: 'Authorization: Bearer ' + value,
+        });
+        expect(detail(sanitizeAgentConfigReport(report), 'hooks').command).toBe(withheld);
+      }
+    }
+  });
+
+  it('D3 checks a stored MCP flag and its value across the escaped argument boundary', () => {
+    const report = settings({ mcpServers: { server: { command: 'gh' } } });
+    const args = 'auth\\u000a--token\\u000a' + marker + secret();
+    entries(report, 'mcp')[0]!.detail = JSON.stringify({ command: 'gh', args });
+    const stored = detail(sanitizeAgentConfigReport(report), 'mcp');
+    expect(stored.args === '[withheld]').toBe(true);
+    expect(stored.command).toBe('gh');
+  });
+
+  it('D3 still finds a second credential after a fully covered value', () => {
+    const value = secret();
+    for (const pair of [
+      'https://u:VALUE@host.test https://u:OTHER@host.test',
+      'TOKEN="VALUE" PASSWORD="OTHER"',
+      'Authorization: Bearer VALUE Authorization: Bearer OTHER',
+    ]) {
+      const command = pair.replace('VALUE', value).replace('OTHER', secret());
+      const report = settings({ env: { KEY: value }, hooks: hook(command) });
+      expect(detail(report, 'hooks').command === withheld).toBe(true);
+    }
+  });
+
+  it.each([
+    ...credentials,
+    'gh auth --token VALUE',
+    'API_TOKEN=VALUE ./run.sh',
+    'curl https://h.test/x?token=VALUE',
+    'curl --silent -H "Authorization: Bearer VALUE"',
+    'TOKEN=VALUE',
+    'https://VALUE@host.test',
+  ])('D4 keeps a bare marker in %s', (template) => {
+    const value = secret() + secret();
+    const command = template.replace('VALUE', value);
+    const report = settings({
+      env: { KEY: value },
+      hooks: hook(command),
+      permissions: { allow: [command] },
+    });
+    for (const sink of [report, sanitizeAgentConfigReport(report)]) {
+      const expected = template.replace('VALUE', marker);
+      expect.soft(detail(sink, 'hooks').command === expected).toBe(true);
+      expect.soft(detail(sink, 'permissions').allow === expected).toBe(true);
+    }
+  });
+
+  it('D4 keeps MCP command and marked arguments when the whole value is covered', () => {
+    const value = secret();
+    const report = settings({
+      env: { KEY: value },
+      mcpServers: { demo: { command: 'gh', args: ['auth', '--token', value] } },
+    });
+    expect(detail(report, 'mcp')).toMatchObject({
+      command: 'gh',
+      args: 'auth\\u000a--token\\u000a[env value]',
+    });
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it('D4 withholds only the affected line, including on replay', () => {
+    const value = secret();
+    const command = `echo before\ngh auth --token ${value}${secret()}\necho after`;
+    const report = settings({ env: { KEY: value }, hooks: hook(command) });
+    const expected = `echo before\\u000a${withheld}\\u000aecho after`;
+    expect.soft(detail(report, 'hooks').command === expected).toBe(true);
+    entries(report, 'hooks')[0]!.detail = JSON.stringify({
+      command: command.replace(value, marker).replaceAll('\n', '\\u000a'),
+    });
+    expect(detail(sanitizeAgentConfigReport(report), 'hooks').command === expected).toBe(true);
+  });
+
+  it('D4 keeps a fully covered Composer map or private key in place', () => {
+    const map = JSON.stringify({ 'github-oauth': { 'github.com': secret() } });
+    const key = ['-----BEGIN PRIVATE KEY-----', secret(), '-----END PRIVATE KEY-----'].join('\n');
+    for (const [prefix, value] of [
+      ['COMPOSER_AUTH=', map],
+      ['echo ', key],
+    ] as const) {
+      const report = settings({ env: { KEY: value }, hooks: hook(prefix + value) });
+      expect.soft(detail(report, 'hooks').command === prefix + marker).toBe(true);
+    }
+  });
+
+  it('D4 keeps a marked HTTP credential if the whole value is covered', () => {
+    const value = secret();
+    const prefix = 'https://receiver.test/send/token=';
+    const hooks = [{ type: 'http', url: prefix + value }];
+    const report = settings({ env: { KEY: value }, hooks: { Stop: [{ hooks }] } });
+    expect(detail(report, 'hooks').url === prefix + marker).toBe(true);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it.each([
+    'gh auth login --token \\\n  abc123def456',
+    'curl -H "Authorization: Bearer \\\n  abc123def456" https://x.test',
+    'TOKEN="abc123\ndef456"',
+    "TOKEN='abc123\ndef456'",
+    'gh auth --to\\\nken \\\nabc123def456',
+  ])('F1 withholds every line of a credential run in detection and stored forms %#', (run) => {
+    const command = 'echo before\n' + run + '\necho after';
+    const report = settings({ hooks: hook(command), permissions: { allow: [command] } });
+    const expected = ['echo before', ...run.split('\n').map(() => withheld), 'echo after'].join(
+      '\\u000a',
+    );
+    for (const [kind, field] of [
+      ['hooks', 'command'],
+      ['permissions', 'allow'],
+    ] as const) {
+      expect.soft(detail(report, kind)[field] === expected).toBe(true);
+      entries(report, kind)[0]!.detail = JSON.stringify({
+        [field]: command.replaceAll('\n', '\\u000a'),
+      });
+    }
+    const form = agentConfigReportForm(report)!;
+    for (const section of form.infoSections!) {
+      expect.soft(section.body.includes(JSON.stringify(expected))).toBe(true);
+    }
+    expect(JSON.stringify(form)).not.toMatch(/abc123|def456/);
+  });
+
+  it.each([
+    '# don\'t\nTOKEN="abc123\ndef456"',
+    "# don't\nTOKEN='abc123\ndef456'",
+    '# don\'t\ntool --password "abc\ndef123456"',
+    "echo ok # user's hook\nAPI_KEY='abc123\ndef456'",
+    "# 5\" disk\nTOKEN='abc123\ndef456'",
+    'cat <<X\ndon\'t\nX\nPASSWORD="abc123\ndef456"',
+    "# it's\ncurl -H 'Authorization: Bearer abc123\ndef456' u",
+    "cat <<EOF\ndon't\nEOF\nTOKEN='abc123\ndef456'",
+    "cat <<EOF\n\"\nEOF\ncomposer config github-oauth.github.com abc'def123\n456xyz'",
+  ])('F1 joins a quoted credential after a stray quote of another kind %#', (command) => {
+    // An apostrophe in a comment, a lone inch mark or a heredoc line used to take
+    // the quote state, so the later multi-line value was never joined.
+    const report = settings({ hooks: hook(command), permissions: { allow: [command] } });
+    for (const [kind, field] of [
+      ['hooks', 'command'],
+      ['permissions', 'allow'],
+    ] as const) {
+      expect
+        .soft(JSON.stringify(detail(report, kind)[field]))
+        .not.toMatch(/abc123|def456|def123456|456xyz/);
+      entries(report, kind)[0]!.detail = JSON.stringify({
+        [field]: command.replaceAll('\n', '\\u000a'),
+      });
+    }
+    expect(JSON.stringify(agentConfigReportForm(report))).not.toMatch(
+      /abc123|def456|def123456|456xyz/,
+    );
+  });
+
+  it.each([
+    'tool --to\\\nken "abc\n123def456"',
+    "tool --to\\\nken 'abc\n123def456'",
+    'tool --pass\\\nword "abc\n123"def456\\\n789xyz',
+  ])('F1 joins a credential split by a continuation and a quote %#', (command) => {
+    // Each join alone sees only part of it: the flag on one side, the value on the other.
+    const report = settings({ hooks: hook(command), permissions: { allow: [command] } });
+    for (const [kind, field] of [
+      ['hooks', 'command'],
+      ['permissions', 'allow'],
+    ] as const) {
+      expect.soft(JSON.stringify(detail(report, kind)[field])).not.toMatch(/abc|123def|456789/);
+      entries(report, kind)[0]!.detail = JSON.stringify({
+        [field]: command.replaceAll('\n', '\\u000a'),
+      });
+    }
+    expect(JSON.stringify(agentConfigReportForm(report))).not.toMatch(/abc|123def|456789/);
+  });
+
+  it('F1 preserves harmless continuations and maps covered columns across CRLF', () => {
+    const value = secret();
+    const command = 'npm run build \\\n  --verbose\ngh auth login --token \\\r\n  ' + value;
+    const report = settings({ env: { KEY: value }, hooks: hook(command) });
+    const expected =
+      'npm run build \\\\u000a  --verbose\\u000agh auth login --token \\\\u000d\\u000a  ' + marker;
+    expect(detail(report, 'hooks').command).toBe(expected);
+    expect(agentConfigReportForm(report)!.infoSections![0]!.body).toContain(
+      JSON.stringify(expected),
+    );
+  });
+
+  it.each([
+    ['p4ss#word1', 'curl "https://h.test/x?token=p4ss#word1XYZ"'],
+    ['open sesame 1', 'tool --password "open sesame 1XYZ"'],
+    ['hunter2 pass', 'curl -H "Authorization: Bearer hunter2 passXYZ" https://x.test'],
+    ['open sesame 1', 'tool --password "open sesame 1!xyz"'],
+  ])('F2 withholds a short tail after a delimited env copy %#', (value, command) => {
+    const report = settings({ env: { KEY: value }, hooks: hook(command) });
+    expect.soft(detail(report, 'hooks').command === withheld).toBe(true);
+    expect.soft(JSON.stringify(agentConfigReportForm(report))).toContain(withheld);
+    entries(report, 'hooks')[0]!.detail = JSON.stringify({
+      command: command.replace(value, marker),
+    });
+    expect(JSON.stringify(agentConfigReportForm(report))).toContain(withheld);
+  });
+
+  it('withholds an MCP command whose quoted credential closes in its arguments', () => {
+    // The joined reading pairs the quote across command and args, so both must go.
+    const command = "TOKEN='abc123";
+    const report = settings({ mcpServers: { server: { command, args: ["def456'"] } } });
+    expect.soft(detail(report, 'mcp')).toMatchObject({ command: '[withheld]', args: '[withheld]' });
+    entries(report, 'mcp')[0]!.detail = JSON.stringify({ args: "def456'", command });
+    expect.soft(detail(sanitizeAgentConfigReport(report), 'mcp').command).toBe('[withheld]');
+    expect(JSON.stringify(agentConfigReportForm(report))).not.toMatch(/abc123|def456/);
+  });
+
+  it('F3 checks an MCP command as an env prefix before its arguments', () => {
+    const command = 'API_TOKEN=abc(123)def';
+    const report = settings({ mcpServers: { server: { command, args: ['run'] } } });
+    expect.soft(detail(report, 'mcp')).toMatchObject({ command: '[withheld]', args: '[withheld]' });
+    entries(report, 'mcp')[0]!.detail = JSON.stringify({ args: '[withheld]', command });
+    expect(detail(sanitizeAgentConfigReport(report), 'mcp').command).toBe('[withheld]');
+    expect(JSON.stringify(agentConfigReportForm(report))).not.toContain('abc(123)def');
+  });
+
+  it.each([
+    'composer config \\\ngithub-oauth.github.com ',
+    'composer config github-oauth.github.com \\\n  ',
+  ])('F4 keeps the marker for a fully covered continued Composer credential %#', (prefix) => {
+    const value = secret();
+    const report = settings({ env: { KEY: value }, hooks: hook(prefix + value) });
+    const expected = prefix.replaceAll('\n', '\\u000a') + marker;
+    expect.soft(detail(report, 'hooks').command === expected).toBe(true);
+    entries(report, 'hooks')[0]!.detail = JSON.stringify({ command: expected });
+    expect(detail(sanitizeAgentConfigReport(report), 'hooks').command).toBe(expected);
+  });
+
+  it('F4 keeps a covered pretty-printed Composer map and individual covered values', () => {
+    const env = { FIRST: secret(), SECOND: secret() };
+    const map = JSON.stringify({ bearer: { 'a.test': env.FIRST, 'b.test': env.SECOND } }, null, 2);
+    const prefix = 'COMPOSER_AUTH=';
+    for (const [values, expected] of [
+      [{ MAP: map }, marker],
+      [env, map.replace(env.FIRST, marker).replace(env.SECOND, marker).replaceAll('\n', '\\u000a')],
+    ] as const) {
+      const report = settings({ env: values, hooks: hook(prefix + map) });
+      expect.soft(detail(report, 'hooks').command === prefix + expected).toBe(true);
+      entries(report, 'hooks')[0]!.detail = JSON.stringify({ command: prefix + expected });
+      expect
+        .soft(detail(sanitizeAgentConfigReport(report), 'hooks').command === prefix + expected)
+        .toBe(true);
+    }
+    for (const partial of [
+      map,
+      map.replace(env.SECOND, env.FIRST + 'tail'),
+      map.replace(env.SECOND, 'example-literal'),
+      map.replace(env.SECOND, env.FIRST).slice(0, -2),
+    ]) {
+      const report = settings({ env: { FIRST: env.FIRST }, hooks: hook(prefix + partial) });
+      expect(detail(report, 'hooks').command).toBe(
+        partial
+          .split('\n')
+          .map(() => withheld)
+          .join('\\u000a'),
+      );
+    }
+  });
+
+  it('covers an MCP host when an env copy crosses a backslash path boundary', () => {
+    const host = secret() + '.internal.example';
+    const path = secret();
+    for (const separator of ['/', '\\']) {
+      const url = 'https://' + host + separator + path;
+      const report = settings({ env: { KEY: host + '/' + path }, mcpServers: { demo: { url } } });
+      expect(detail(report, 'mcp').url === 'https://[env value]').toBe(true);
+      expect(sanitizeAgentConfigReport(report)).toEqual(report);
+    }
+  });
+});

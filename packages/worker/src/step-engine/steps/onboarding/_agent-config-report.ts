@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { FormSchema } from '@haive/shared';
 import { pendingImportedMcpServers } from '@haive/shared';
 import { hasAmbiguousGitUserinfo, redactGitUrl } from '@haive/shared/schemas';
-import { CREDENTIAL_WITHHELD, redactCredentialText } from '@haive/shared/credential-scan';
+import { CREDENTIAL_WITHHELD, credentialRedactionLines } from '@haive/shared/credential-scan';
 import { decodeUtf8Strict, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
 import {
   captureProjectTooling,
@@ -280,7 +280,7 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
     budget.exhausted();
     return true;
   }
-  function intervals(text: string): Range[] | null {
+  function scan(text: string): Range[] | null {
     if (!values.length) return [];
     if (exhausted()) return null;
     if (!text.length) return [];
@@ -316,26 +316,24 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
   }
   // Backslash and slash have the same width. Merge both readings before marking
   // so a raw match cannot hide an overlapping match or shift its offsets.
-  function hookMatches(text: string) {
-    const raw = intervals(text);
+  function intervals(text: string): Range[] | null {
+    const raw = scan(text);
     if (!raw || !text.includes('\\')) return raw;
-    const normalized = intervals(text.replaceAll('\\', '/'));
+    const normalized = scan(text.replaceAll('\\', '/'));
     return normalized && union(raw, normalized);
   }
-  function replace(value: string, matches = intervals(value)) {
-    return matches === null ? WITHHELD : mark(value, matches);
-  }
   return {
-    replace,
-    hookMatches,
-    replaceHookCommand: (value: string) => replace(value, hookMatches(value)),
+    replace(value: string) {
+      const matches = intervals(value);
+      return matches === null ? WITHHELD : redactPreview(value, matches);
+    },
     find: intervals,
     /** `replace` of the value, and the same with the ranges of `also` replaced too. */
     widened(value: string, also: Range[]): [string, string] {
       const matches = intervals(value);
       if (matches === null) return [WITHHELD, WITHHELD];
-      const shown = mark(value, matches);
-      return [shown, also.length ? mark(value, union(matches, also)) : shown];
+      const shown = redactPreview(value, matches);
+      return [shown, also.length ? redactPreview(value, union(matches, also)) : shown];
     },
     /** `intervals` of the text, searched only where a match can cross one of the ranges. */
     near(text: string, ranges: Range[]): Range[] | null {
@@ -361,6 +359,13 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
         const window = text.slice(Math.max(0, from - value.length + 1), to + value.length - 1);
         if (budget) budget.remaining -= window.length;
         if (window.includes(value)) return true;
+        // A backslash can split the host from the rest of the same env
+        // value. Charge the second reading within the same bounded window.
+        if (window.includes('\\')) {
+          if (exhausted()) return true;
+          if (budget) budget.remaining -= window.length;
+          if (window.replaceAll('\\', '/').includes(value)) return true;
+        }
       }
       return false;
     },
@@ -372,11 +377,134 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
       return parts.map((part, i) => {
         const inside = clip(matches, offset, part.length);
         offset += part.length + 1;
-        return mark(part, union(inside, also[i] ?? []), glued[i]);
+        const ranges = union(inside, also[i] ?? []);
+        // Check the projected text too. A cut can join previously separate fragments.
+        if (!glued[i]?.length) return redactPreview(part, ranges);
+        if (hasCredential(part, ranges)) return WITHHELD;
+        return mark(part, ranges, glued[i]);
       });
     },
   };
 }
+// Replay has lost the original value's length and digits. Test a visible
+// continuation as a token even when only one character survived. Leave the
+// assignment operator and scheme separator intact for the scanner.
+function continuedMarkers(text: string): string {
+  const token = 'a'.repeat(19) + '1';
+  return text.replace(
+    /([A-Za-z0-9._~%+/=-]?)\[env value\]([A-Za-z0-9._~%+/=-]?)/g,
+    (whole, before: string, after: string, at: number) => {
+      const delimiter =
+        (before === '=' && /[\w-]/.test(text[at - 1] ?? '')) ||
+        (before === '/' && text.slice(at - 2, at) === ':/');
+      const prefix = delimiter ? before : '';
+      // Keep bare markers so covered Composer values remain identifiable.
+      return after || (before && !delimiter) ? prefix + token : whole;
+    },
+  );
+}
+
+// A covered password does not excuse a second match on the line, or even
+// one visible character of the same password.
+function credentialHits(text: string, matches: Range[]): Set<number> {
+  const hits = scanCopies(text, matches);
+  const continued = continuedMarkers(text);
+  if (continued !== text) {
+    for (const line of scanCopies(continued, [])) hits.add(line);
+  }
+  return hits;
+}
+
+function scanCopies(text: string, matches: Range[]): Set<number> {
+  // A slash inside an env copy can look like the end of URL userinfo.
+  // Read each copy as a single word too, preserving offsets and line breaks.
+  // Keep a digit so the secret-looking value rules still see a short tail.
+  // Stored rows carry only the marker, which needs the same treatment.
+  const markers: Range[] = [];
+  for (const match of text.matchAll(/\[env value\]/g))
+    markers.push([match.index, match.index + match[0].length]);
+  matches = union(matches, markers);
+  let reading = '';
+  let cursor = 0;
+  for (const [from, to] of matches) {
+    reading +=
+      text.slice(cursor, from) +
+      text.slice(from, to).replace(/[^\r\n]/g, (_, i: number) => (i % 2 ? '1' : 'e'));
+    cursor = to;
+  }
+  reading += text.slice(cursor);
+  const starts = [0];
+  const ends = new Uint32Array(matches.length ? text.length : 0);
+  if (matches.length) {
+    for (const [from, to] of matches) ends.fill(to, from, to);
+    for (const newline of text.matchAll(/\n/g)) starts.push(newline.index + 1);
+  }
+  const covered = (line: number, from: number, to: number) => {
+    const start = starts[line - 1]!;
+    return ends[start + from]! >= start + to;
+  };
+  const scan = (reading: string) =>
+    credentialRedactionLines(reading, matches.length ? covered : undefined);
+  const hits = scan(text);
+  for (const spelling of new Set([text, reading])) {
+    if (spelling !== text) for (const line of scan(spelling)) hits.add(line);
+    if (spelling.includes('\\')) {
+      // A continuation is shell syntax. Turning it into a slash would
+      // invent a literal Composer password before the covered argument.
+      const normalized = spelling.replace(/\\/g, (slash, at: number) => {
+        const standalone = /[ \t]/.test(spelling[at - 1] ?? '');
+        const newline = spelling[at + 1] === '\n' || spelling.startsWith('\r\n', at + 1);
+        return standalone && newline ? slash : '/';
+      });
+      if (normalized !== spelling) for (const line of scan(normalized)) hits.add(line);
+    }
+  }
+  return hits;
+}
+
+function hasCredential(text: string, matches: Range[]): boolean {
+  return credentialHits(text, matches).size > 0;
+}
+
+// An env prefix needs a following word. Supply one without borrowing a
+// credential from args, so an args-only hit leaves the program visible.
+function commandPrefixHit(command: string, matches: Range[]): boolean {
+  return hasCredential(command + ' x', matches);
+}
+
+// A quoted credential can open in `command` and close in `args`. The joined
+// reading then withholds the command's own lines, and the command must go too.
+function commandJoinsCredential(command: string, execution: string, matches: Range[]): boolean {
+  const lines = command.split('\n').length;
+  for (const line of credentialHits(execution, matches)) if (line <= lines) return true;
+  return false;
+}
+
+// Stored previews spell newlines as the six characters `\u000a`.
+function unescapeNewlines(text: string): string {
+  return text.replace(/\\u000a/g, '\n');
+}
+
+function redactPreview(text: string, matches: Range[] = []): string {
+  if (text.includes('\0')) return CREDENTIAL_WITHHELD;
+  const hits = credentialHits(text, matches);
+  if (!hits.size) return mark(text, matches);
+  // A multiline env copy can cross a withheld line. Clip it at the line
+  // boundaries so that neither end leaks and line numbers stay aligned.
+  let line = 0;
+  let next = 0;
+  return text.replace(/[^\n]*(?:\n|$)/g, (part, at: number) => {
+    if (!part) return part;
+    const ending = part.endsWith('\r\n') ? '\r\n' : part.endsWith('\n') ? '\n' : '';
+    if (hits.has(++line)) return CREDENTIAL_WITHHELD + ending;
+    while (next < matches.length && matches[next]![1] <= at) next++;
+    let last = next;
+    while (last < matches.length && matches[last]![0] < at + part.length) last++;
+    const body = part.slice(0, part.length - ending.length);
+    return mark(body, clip(matches.slice(next, last), at, body.length)) + ending;
+  });
+}
+
 /** Replace env copies and redact each original string BEFORE JSON quoting or truncation. */
 function sanitizer(
   report: AgentConfigReport,
@@ -386,11 +514,18 @@ function sanitizer(
   budget?: EnvReplacementBudget,
 ) {
   const replaceEnv = envReplacer(values, budget);
-  return (value: string, redact = redactCredentialText): string => {
-    const replaced = replaceEnv.replace(value);
-    if (replaced === WITHHELD) return WITHHELD;
+  return (value: string, redact = redactPreview): string => {
+    // A stored preview has escaped physical lines. Restore their boundaries
+    // for the scanner and escape them again below, preserving neighboring lines.
+    if (replay && redact === redactPreview)
+      value = value
+        .replaceAll('\\u000a', '\n')
+        .replaceAll('\\u000d', '\r')
+        .replaceAll('\\u0009', '\t');
+    const matches = replaceEnv.find(value);
+    if (!matches || value === WITHHELD) return WITHHELD;
     // These are raw strings, so C0 characters still need escaping before truncation.
-    let safe = escapeToolingDisplayText(redact(replaced)).replace(
+    let safe = escapeToolingDisplayText(redact(value, matches)).replace(
       /[\u0000-\u001f]/g,
       (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
     );
@@ -407,27 +542,52 @@ function sanitizer(
     return safe;
   };
 }
+// A query-style credential needs the scheme. An assignment can instead
+// start at the beginning of the path, so check both contexts.
+function sensitiveHookPath(origin: string, path: string, matches: Range[]): boolean {
+  const offset = origin.length + 1;
+  return (
+    hasCredential(path, matches) ||
+    hasCredential(
+      origin + '/' + path,
+      matches.map(([from, to]) => [offset + from, offset + to]),
+    )
+  );
+}
+
 // The credential scanner withholds a whole line. Only the path of a parsed hook
 // should disappear when it contains a credential, including on stored-report replay.
 function redactHookPath(preview: string): string {
   const origin = /^https?:\/\/[^/]+/.exec(preview)?.[0];
-  if (!origin) return redactCredentialText(preview);
-  if (redactCredentialText(origin) !== origin) return CREDENTIAL_WITHHELD;
+  if (!origin) return redactPreview(preview);
+  if (hasCredential(origin, [])) return CREDENTIAL_WITHHELD;
   const path = preview.slice(origin.length);
-  // Query-style credentials need the URL scheme to trigger the scanner.
-  return redactCredentialText(preview) === preview && redactCredentialText(path) === path
-    ? preview
-    : origin + '/[withheld]';
+  // Query-style credentials need the URL scheme to trigger the scanner. Stored
+  // previews can already have display escapes for the controls HTTP parsing drops.
+  const sensitive = (part: string) => sensitiveHookPath(origin, part.slice(1), []);
+  const clean = path.replace(/[\t\n\r]|\\u000[9ad]/g, '').replaceAll('\\', '/');
+  // A stored row has no env map to recheck a split value in a discarded segment.
+  const ambiguous = /[\t\n\r]|\\u000[9ad]/.test(path) && /\/(?:\.|%2e){2}(?:\/|$)/i.test(clean);
+  return ambiguous || sensitive(path) || (clean !== path && sensitive(clean))
+    ? origin + '/[withheld]'
+    : preview;
+}
+
+// HTTP parsing drops these characters before resolving dot segments. Both readings
+// need the original offsets to check which written characters a marker covers.
+function hookOffsets(text: string): number[] {
+  const offsets: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (!/[\t\n\r]/.test(text[i]!)) offsets.push(i);
+  }
+  return offsets;
 }
 
 // URL parsing can remove characters before or inside a match. Map its endpoints back
 // to the written path before merging, and withhold the path if the spellings don't align.
 function writtenHookRanges(path: string, shown: string, matches: Range[]): Range[] | null {
   if (!matches.length || path === shown) return matches;
-  const offsets: number[] = [];
-  for (let i = 0; i < path.length; i++) {
-    if (!/[\t\n\r]/.test(path[i]!)) offsets.push(i);
-  }
+  const offsets = hookOffsets(path);
   const clean = path.replace(/[\t\n\r]/g, '').replaceAll('\\', '/');
   // Keep the start of each surviving segment so that ".." removes its offsets too.
   const segments: number[] = [];
@@ -492,7 +652,7 @@ function hookUrlPreview(
 
   // The owner needs the destination even when the host itself is an env value. Only
   // mark the path, but search the whole spelling so a cut at ? or # cannot expose a prefix.
-  const matches = env.raw.hookMatches(value);
+  const matches = env.raw.find(value);
   const hidden = url.origin + '/[withheld]';
   if (!matches) return hidden;
   const shown = redactGitUrl(url.href);
@@ -501,16 +661,39 @@ function hookUrlPreview(
   const offset = url.origin.length + 1;
   const shownPath = shown.slice(offset);
   const visible = clip(normalized, offset, shownPath.length);
+  // Check the parsed spelling before a marker can break a credential into fragments.
+  if ((matches.length || visible.length) && sensitiveHookPath(url.origin, shownPath, visible))
+    return hidden;
   if (matches.length) {
     // HTTP parsing ignores tabs and newlines and accepts backslashes as separators.
     const start = /^[^:]*:[/\\\t\n\r]*[^/\\?#]*/.exec(value)![0].length;
     const cut = value.search(/[?#]/);
-    const path = value.slice(start + 1, cut < 0 ? undefined : cut);
+    // The parser strips trailing C0 controls and spaces only at the end of the URL.
+    let end = cut < 0 ? value.length : cut;
+    if (cut < 0) {
+      while (end > start + 1 && value.charCodeAt(end - 1) <= 0x20) end--;
+    }
+    const path = value.slice(start + 1, end);
     const inside = clip(matches, start + 1, path.length);
     // Keep a marked path as written so a literal [env%20value] stays distinct from a marker.
     if (inside.length) {
       const mapped = writtenHookRanges(path, shownPath, visible);
-      return mapped ? url.origin + '/' + mark(path, union(inside, mapped)) : hidden;
+      if (!mapped) return hidden;
+      const marked = union(inside, mapped);
+      // A split value can disappear from the parsed URL with a ".." segment but
+      // still be visible as written. Check before dot removal, including matches
+      // that cross the authority or query boundary, and keep only covered matches.
+      if (/[\t\n\r]/.test(value)) {
+        const clean = value.replace(/[\t\n\r]/g, '');
+        const split = env.raw.find(clean);
+        if (!split) return hidden;
+        const offsets = hookOffsets(value);
+        const written = split.map<Range>(([from, to]) => [offsets[from]!, offsets[to - 1]! + 1]);
+        const extra = clip(written, start + 1, path.length);
+        if (!isDeepStrictEqual(marked, union(marked, extra))) return hidden;
+      }
+      if (sensitiveHookPath(url.origin, path, marked)) return hidden;
+      return url.origin + '/' + mark(path, marked);
     }
   }
   return visible.length ? url.origin + '/' + mark(shownPath, visible) : shown;
@@ -1038,9 +1221,7 @@ function buildReport(
                     matcher,
                     group: groupIndex,
                     index,
-                    command: full()
-                      ? ''
-                      : fallbackSafe(replaceEnv.replaceHookCommand(hook.command)),
+                    command: safe(hook.command),
                   };
                   if (
                     kind === 'grok' &&
@@ -1107,25 +1288,31 @@ function buildReport(
           )
             unsupported();
           else if (Array.isArray(args) && !full()) {
-            const execution = replaceEnv.replace([detail.command ?? '', ...args].join('\n'));
+            const command = String(detail.command ?? '');
+            const execution = [command, ...args].join('\n');
             // Also as one argv line, so a flag and its value in separate args are read as a pair.
-            const argv = replaceEnv.replace([detail.command ?? '', ...args].join(' '));
-            if (
-              redactCredentialText(execution) !== execution ||
-              redactCredentialText(argv) !== argv
-            ) {
-              detail.command = WITHHELD;
+            const argv = [command, ...args].join(' ');
+            const lines = replaceEnv.find(execution);
+            const words = replaceEnv.find(argv);
+            if (!lines || !words) {
+              if (detail.command !== undefined) detail.command = WITHHELD;
               detail.args = WITHHELD;
             } else {
-              // Display only: the checks above keep reading the raw strings.
-              // No URL pattern crosses a newline, so the joined args cut as each one would.
-              const [command, argumentsPreview] = shownCut(
-                [String(detail.command ?? ''), args.join('\n')],
+              const commandRanges = clip(lines, 0, command.length);
+              const commandHit =
+                hasCredential(command, commandRanges) ||
+                (args.length > 0 && commandPrefixHit(command, commandRanges)) ||
+                commandJoinsCredential(command, execution, lines);
+              const sensitive = hasCredential(execution, lines) || hasCredential(argv, words);
+              // Cut the fields together even if args will be withheld. An env copy
+              // can straddle the join and leave a prefix in the command.
+              const [program, argumentsPreview] = shownCut(
+                [command, args.join('\n')],
                 replaceExecution,
                 replaceRaw,
               );
-              if (detail.command !== undefined) detail.command = command!;
-              detail.args = argumentsPreview!;
+              if (detail.command !== undefined) detail.command = commandHit ? WITHHELD : program!;
+              detail.args = sensitive ? WITHHELD : argumentsPreview!;
               executionReplaced = true;
             }
           }
@@ -1373,6 +1560,31 @@ export function sanitizeAgentConfigReport(
                 continue;
               }
               if (!marked) shown = endpointPreview(value);
+            }
+            if (
+              entry.kind === 'mcp' &&
+              key === 'command' &&
+              typeof parsed.args === 'string' &&
+              parsed.args &&
+              (commandPrefixHit(value, []) ||
+                commandJoinsCredential(
+                  unescapeNewlines(value),
+                  unescapeNewlines(value) + '\n' + unescapeNewlines(parsed.args),
+                  [],
+                ))
+            ) {
+              fields[key] = WITHHELD;
+              continue;
+            }
+            // Older rows can still hold a flag and its marked value in
+            // separate arguments. Rebuild the argv reading before cutting URLs.
+            if (entry.kind === 'mcp' && key === 'args') {
+              const command = typeof parsed.command === 'string' ? parsed.command : '';
+              const argv = (command + ' ' + value).replace(/\\u(?:000[9a-d]|202[89])|\s/g, ' ');
+              if (hasCredential(argv, [])) {
+                fields[key] = WITHHELD;
+                continue;
+              }
             }
             // Stored args are joined by escaped whitespace, which would otherwise read as URL text.
             if (
