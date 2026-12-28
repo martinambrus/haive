@@ -570,6 +570,33 @@ describe('plan integration at the queue and conversation entry points', () => {
   );
 });
 
+it('refresh ignores an extra fetch mapping on both fetch and deepen', async () => {
+  const { dir, data } = await fork.copy();
+  const local = path.join(dir, 'local');
+  await git(local, 'branch', 'personal');
+  await git(
+    local,
+    'config',
+    '--add',
+    'remote.origin.fetch',
+    '+refs/heads/develop:refs/heads/personal',
+  );
+  const { db, userId } = gateContext(local);
+  using fetch = vi.spyOn(transport, 'originGitRun');
+  expect(await fastForward(db, { repositoryId: 'r1', userId, source: 'git_https' }, local)).toMatch(
+    /too shallow/,
+  );
+  expect(await git(local, 'rev-parse', 'personal')).toBe(data.main);
+  expect(await git(local, 'rev-parse', tracking)).toBe(data.tip);
+  expect(await git(local, 'tag', '-l')).toBe('');
+  expect(fetch).toHaveBeenCalledTimes(2);
+  for (const [, args] of fetch.mock.calls) {
+    expect(args).toEqual(
+      expect.arrayContaining(['--refmap=', '--no-tags', `+refs/heads/develop:${tracking}`]),
+    );
+  }
+});
+
 it('base sync ignores an extra fetch mapping into a local branch', async () => {
   const { local, before, tip } = await checkout();
   await git(local, 'branch', 'personal');

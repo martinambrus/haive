@@ -1,3 +1,4 @@
+import { originTrackingArgs } from './git-fetch.js';
 import { suspendCheckoutSessions } from './interactive-checkout.js';
 import { assertRepoJobOwner, ObsoleteRepoJobError, repoJobPredicate } from './job-owner.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
@@ -382,7 +383,7 @@ async function sourceFor(
       try {
         const res = await originGitRun(
           dest,
-          [...argv, 'fetch', ...extra, '--end-of-options', 'origin', `refs/heads/${branch}`],
+          [...argv, 'fetch', ...extra, ...originTrackingArgs(branch)],
           { db, userId: payload.userId },
           env,
         );

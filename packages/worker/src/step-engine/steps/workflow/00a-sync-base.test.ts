@@ -1804,6 +1804,14 @@ it.each(['local edit', 'missing history', 'unrelated untracked', 'direct branch'
     }
     const ctx = mkCtx(local);
     const detected = await syncBaseStep.detect!(ctx);
+    const personal = await git(local, ['rev-parse', 'main']);
+    await git(local, ['branch', 'personal', 'main']);
+    await git(local, [
+      'config',
+      '--add',
+      'remote.origin.fetch',
+      '+refs/heads/main:refs/heads/personal',
+    ]);
     if (mode === 'unrelated untracked') await writeFileNoFollow(local, 'notes', 'keep');
     const boundary = mode === 'local edit' ? 'HEAD' : direct ? 'origin/other' : 'origin/main';
     await writeFileNoFollow(local, '.git/shallow', await git(local, ['rev-parse', boundary]));
@@ -1823,7 +1831,15 @@ it.each(['local edit', 'missing history', 'unrelated untracked', 'direct branch'
           await git(seed, ['rev-parse', 'HEAD']),
         );
         expect(fetch).toHaveBeenCalledTimes(direct ? 3 : 1);
-        expect(fetch.mock.calls[direct ? 1 : 0]![1]).toContain('--deepen=50');
+        expect(await git(local, ['rev-parse', 'personal'])).toBe(personal);
+        expect(fetch.mock.calls[direct ? 1 : 0]![1]).toEqual(
+          expect.arrayContaining([
+            '--deepen=50',
+            '--refmap=',
+            '--no-tags',
+            '+refs/heads/main:refs/remotes/origin/main',
+          ]),
+        );
         expect(merges).toHaveLength(direct ? 0 : 2);
         if (direct) expect(await git(local, ['branch', '--show-current'])).toBe('other\n');
       }
