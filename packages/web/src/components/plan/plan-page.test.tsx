@@ -65,6 +65,7 @@ const net = vi.hoisted(() => ({
   sequence: vi.fn(),
   merge: vi.fn(),
   nodeCount: 1,
+  originUrl: 'https://example.com/repo.git',
   ordering: null as { activeTaskId: string } | null,
   active: vi.fn(),
   overview: vi.fn(),
@@ -112,7 +113,7 @@ vi.mock('@/lib/api-client', async (original) => ({
     pushed: true,
     branch: 'main',
     hasOrigin: true,
-    originUrl: 'https://example.com/repo.git',
+    originUrl: net.originUrl,
   }),
 }));
 
@@ -131,6 +132,7 @@ const failure = {
 beforeEach(() => {
   vi.useFakeTimers();
   net.nodeCount = 1;
+  net.originUrl = 'https://example.com/repo.git';
   net.ordering = null;
   net.active.mockClear();
   net.overview.mockClear();
@@ -282,4 +284,16 @@ it('reports ordering only while the page’s start request is in flight', async 
   resolve({ taskId: 'ordering-task' });
   await flush(view);
   expect(net.active.mock.lastCall?.[0].pending).toBe(false);
+});
+
+it.each([
+  ['https: [withheld]', 'origin (address withheld)'],
+  ['https://example.test/repo@v2', 'https://example.test/repo@v2'],
+])('identifies the snapshot push target for %s', async (origin, label) => {
+  net.originUrl = origin;
+  const view = createRenderer(() => <PlanPage />);
+  await flush(view);
+  expect(buttons(view.tree(), /^save & push$/i)[0]!.props.title).toBe(
+    `Refresh, commit and push the portable plan snapshot to ${label}`,
+  );
 });
