@@ -127,27 +127,25 @@ function pathInventory(maxFiles: number) {
   const counts = { named: 0, cursor: 0, plugins: 0 };
   const root = ({ path, kind }: Listed) =>
     kind === 'rules' ? !path.includes('/') : /^\.(?:grok|cursor|codex)\/[^/]+$/.test(path);
+  const rootRule = (item: Listed) => item.kind === 'rules' && root(item);
   return {
-    add(path: string, kind: Listed['kind']) {
-      const item = { path, kind };
-      const key = pluginPath(path)
-        ? 'plugins'
-        : /(?:^|\/)\.cursor\/rules\//.test(path)
-          ? 'cursor'
-          : 'named';
+    rootRules: () => groups.named.filter(rootRule).length,
+    add(path: string, kind: Listed['kind'], plugin: string | undefined) {
+      const item = { path: plugin ?? path, kind };
+      const key = plugin ? 'plugins' : /(?:^|\/)\.cursor\/rules\//.test(path) ? 'cursor' : 'named';
       counts[key]++;
       if (groups[key].length < maxFiles || (key === 'named' && root(item))) groups[key].push(item);
     },
-    append(
-      report: AgentConfigReport,
-      limits: Limits,
-      safe: (path: string) => string,
-      unread: number,
-    ) {
-      let room = Math.max(0, maxFiles - report.files - unread);
+    append(report: AgentConfigReport, limits: Limits, safe: (path: string) => string) {
+      let room = maxFiles - report.files;
       const { named } = groups;
-      if (named.length > Math.min(room, limits.maxEntries - report.entries.length))
-        named.sort((a, b) => Number(root(b)) - Number(root(a)));
+      const available = Math.min(room, limits.maxEntries - report.entries.length);
+      if (named.length > available) {
+        const prioritizeRules = named.filter(root).length > available;
+        const rank = (item: Listed) =>
+          Number(root(item)) + Number(prioritizeRules && rootRule(item));
+        named.sort((a, b) => rank(b) - rank(a));
+      }
       for (const key of ['named', 'cursor', 'plugins'] as const) {
         const files = Math.min(room, counts[key]);
         const shown = Math.min(files, limits.maxEntries - report.entries.length);
@@ -287,7 +285,7 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
     if (exhausted()) return null;
     if (!text.length) return [];
     // Both text and values come from bounded source bytes. Keep memory linear in text
-    // length even when many values match at the same positions. Search raw text only.
+    // length even when many values match at the same positions. Callers supply each spelling.
     // This array and the merge loop below stay outside the work budget: both are linear in the
     // previewed text and run a few times per preview, so the source-byte caps bound them. The
     // budget bounds what multiplies, one search per env value.
@@ -316,12 +314,21 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
     }
     return merged;
   }
-  function replace(value: string) {
-    const matches = intervals(value);
+  // Backslash and slash have the same width. Merge both readings before marking
+  // so a raw match cannot hide an overlapping match or shift its offsets.
+  function hookMatches(text: string) {
+    const raw = intervals(text);
+    if (!raw || !text.includes('\\')) return raw;
+    const normalized = intervals(text.replaceAll('\\', '/'));
+    return normalized && union(raw, normalized);
+  }
+  function replace(value: string, matches = intervals(value)) {
     return matches === null ? WITHHELD : mark(value, matches);
   }
   return {
     replace,
+    hookMatches,
+    replaceHookCommand: (value: string) => replace(value, hookMatches(value)),
     find: intervals,
     /** `replace` of the value, and the same with the ranges of `also` replaced too. */
     widened(value: string, also: Range[]): [string, string] {
@@ -379,11 +386,11 @@ function sanitizer(
   budget?: EnvReplacementBudget,
 ) {
   const replaceEnv = envReplacer(values, budget);
-  return (value: string): string => {
+  return (value: string, redact = redactCredentialText): string => {
     const replaced = replaceEnv.replace(value);
     if (replaced === WITHHELD) return WITHHELD;
     // These are raw strings, so C0 characters still need escaping before truncation.
-    let safe = escapeToolingDisplayText(redactCredentialText(replaced)).replace(
+    let safe = escapeToolingDisplayText(redact(replaced)).replace(
       /[\u0000-\u001f]/g,
       (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
     );
@@ -400,6 +407,61 @@ function sanitizer(
     return safe;
   };
 }
+// The credential scanner withholds a whole line. Only the path of a parsed hook
+// should disappear when it contains a credential, including on stored-report replay.
+function redactHookPath(preview: string): string {
+  const origin = /^https?:\/\/[^/]+/.exec(preview)?.[0];
+  if (!origin) return redactCredentialText(preview);
+  if (redactCredentialText(origin) !== origin) return CREDENTIAL_WITHHELD;
+  const path = preview.slice(origin.length);
+  // Query-style credentials need the URL scheme to trigger the scanner.
+  return redactCredentialText(preview) === preview && redactCredentialText(path) === path
+    ? preview
+    : origin + '/[withheld]';
+}
+
+// URL parsing can remove characters before or inside a match. Map its endpoints back
+// to the written path before merging, and withhold the path if the spellings don't align.
+function writtenHookRanges(path: string, shown: string, matches: Range[]): Range[] | null {
+  if (!matches.length || path === shown) return matches;
+  const offsets: number[] = [];
+  for (let i = 0; i < path.length; i++) {
+    if (!/[\t\n\r]/.test(path[i]!)) offsets.push(i);
+  }
+  const clean = path.replace(/[\t\n\r]/g, '').replaceAll('\\', '/');
+  // Keep the start of each surviving segment so that ".." removes its offsets too.
+  const segments: number[] = [];
+  const positions: number[] = [];
+  let start = 0;
+  for (const segment of clean.split('/')) {
+    const dots = segment.replace(/%2e/gi, '.');
+    if (dots === '..') positions.length = segments.pop() ?? 0;
+    else if (dots !== '.') {
+      segments.push(positions.length);
+      const end = Math.min(start + segment.length + 1, clean.length);
+      for (let i = start; i < end; i++) positions.push(i);
+    }
+    start += segment.length + 1;
+  }
+  // An encoded character can occupy several positions in the parsed URL. A match
+  // touching any of them must cover the whole character in the written path.
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (let i = 0; i < positions.length;) {
+    const at = positions[i]!;
+    const char = String.fromCodePoint(clean.codePointAt(at)!).toWellFormed();
+    const encoded = shown.startsWith(char, starts.length) ? char : encodeURIComponent(char);
+    if (!shown.startsWith(encoded, starts.length)) return null;
+    for (let j = 0; j < encoded.length; j++) {
+      starts.push(offsets[at]!);
+      ends.push(offsets[at + char.length - 1]! + 1);
+    }
+    i += char.length;
+  }
+  if (starts.length !== shown.length) return null;
+  return matches.map(([from, to]) => [starts[from]!, ends[to - 1]!]);
+}
+
 // Keep HTTP hook paths so the owner can identify the receiver. Parsing first separates a
 // pathless URL's query from the authority even when that query contains an @ sign.
 function hookUrlPreview(
@@ -429,8 +491,15 @@ function hookUrlPreview(
 
   // The owner needs the destination even when the host itself is an env value. Only
   // mark the path, but search the whole spelling so a cut at ? or # cannot expose a prefix.
-  const matches = env.raw.find(value);
-  if (!matches) return url.origin + '/[withheld]';
+  const matches = env.raw.hookMatches(value);
+  const hidden = url.origin + '/[withheld]';
+  if (!matches) return hidden;
+  const shown = redactGitUrl(url.href);
+  const normalized = env.shown.find(shown);
+  if (!normalized) return hidden;
+  const offset = url.origin.length + 1;
+  const shownPath = shown.slice(offset);
+  const visible = clip(normalized, offset, shownPath.length);
   if (matches.length) {
     // HTTP parsing ignores tabs and newlines and accepts backslashes as separators.
     const start = /^[^:]*:[/\\\t\n\r]*[^/\\?#]*/.exec(value)![0].length;
@@ -438,16 +507,12 @@ function hookUrlPreview(
     const path = value.slice(start + 1, cut < 0 ? undefined : cut);
     const inside = clip(matches, start + 1, path.length);
     // Keep a marked path as written so a literal [env%20value] stays distinct from a marker.
-    if (inside.length) return url.origin + '/' + mark(path, inside);
+    if (inside.length) {
+      const mapped = writtenHookRanges(path, shownPath, visible);
+      return mapped ? url.origin + '/' + mark(path, union(inside, mapped)) : hidden;
+    }
   }
-  // Normalization can introduce another match, for example by turning a backslash into a slash.
-  const shown = redactGitUrl(url.href);
-  const normalized = env.shown.find(shown);
-  if (!normalized) return url.origin + '/[withheld]';
-  if (!normalized.length) return shown;
-  const offset = url.origin.length + 1;
-  const path = shown.slice(offset);
-  return url.origin + '/' + mark(path, clip(normalized, offset, path.length));
+  return visible.length ? url.origin + '/' + mark(shownPath, visible) : shown;
 }
 
 /** Match Gemini endpoint disclosure: HTTP(S) origin only, never URL suffixes. */
@@ -780,24 +845,26 @@ function buildReport(
     gemini: new Set<string>(),
     grok: new Set<string>(),
   };
-  // Config sources spend both caps first. A vendored plugin must not displace rules files.
+  // A vendored plugin must not displace rules files.
+  let capturedFiles = 0;
   const plugins = new Set<string>();
   for (const input of inputs) {
     const kind = candidate(input.path);
     if (!kind) continue;
     if (pathOnly(kind)) {
-      const plugin = pluginPath(input.path);
+      // A buffer at the plugin path identifies a loose file in the in-memory inventory.
+      const prefix = pluginPath(input.path);
+      const plugin = prefix === input.path && input.bytes !== null ? undefined : prefix;
       if (plugin && plugins.has(plugin)) continue;
       if (plugin) plugins.add(plugin);
-      paths.add(plugin ?? input.path, kind);
+      paths.add(input.path, kind, plugin);
       continue;
     }
-    if (report.files >= limits.maxFiles) {
+    if (capturedFiles >= limits.maxFiles) {
       report.omittedFiles++;
-      report.partial = true;
       continue;
     }
-    report.files++;
+    capturedFiles++;
     if (input.bytes === null) {
       skipped.push({ source: input.path, reason: 'unreadable' });
       continue;
@@ -822,6 +889,27 @@ function buildReport(
     for (const value of envValues(raw)) values.add(value);
     sources.push({ input, kind, raw });
   }
+  // Root rules can sort after the last captured settings file. Reserve both slots
+  // before making previews, but keep even displaced settings' env values for redaction.
+  const reserved = Math.min(paths.rootRules(), limits.maxFiles, limits.maxEntries);
+  const configFiles = limits.maxFiles - reserved;
+  const configEntries = limits.maxEntries - reserved;
+  const retainedSources = sources.slice(0, configFiles);
+  report.files = retainedSources.length;
+  report.omittedFiles += sources.length - retainedSources.length;
+  const retainedNotes: AgentConfigReport['notes'] = [];
+  for (const failure of [...skipped, ...unread]) {
+    // An inventory-wide failure has no source and consumes no file slot.
+    if (failure.source) {
+      if (report.files >= configFiles) {
+        report.omittedFiles++;
+        continue;
+      }
+      report.files++;
+    }
+    retainedNotes.push(failure);
+  }
+  if (report.omittedFiles) report.partial = true;
   // Grok also reads Claude settings and compatible MCP sources. Keep the union one-way.
   for (const values of [cliValues.claude, cliValues.cursor])
     for (const value of values) cliValues.grok.add(value);
@@ -857,7 +945,7 @@ function buildReport(
     envForms.set(cli, forms);
     return forms;
   };
-  for (const { input, kind, raw } of sources) {
+  for (const { input, kind, raw } of retainedSources) {
     const forms = envFormsOf(cliOf(input.path, kind));
     const sanitize = sanitizer(report, limits, forms.values, false, envBudget);
     const replaceEnv = envReplacer(forms.values, envBudget);
@@ -868,10 +956,10 @@ function buildReport(
     const replaceHosts = envReplacer(forms.hosts, hostBudget);
     const source = pathSafe(input.path);
     // An entry the cap drops spends no replacement work and counts no truncation.
-    const full = () => report.entries.length >= limits.maxEntries;
+    const full = () => report.entries.length >= configEntries;
     const safe = (value: string) => (full() ? '' : sanitize(value));
     const add = (entryKind: Kind, detail: Record<string, string | number>) => {
-      if (report.entries.length >= limits.maxEntries) {
+      if (full()) {
         report.omittedEntries++;
         report.partial = true;
         return;
@@ -939,6 +1027,7 @@ function buildReport(
                       ? ''
                       : fallbackSafe(
                           hookUrlPreview(hook.url, { raw: replaceRaw, shown: replaceEnv }),
+                          redactHookPath,
                         ),
                   });
                 } else if (typeof hook.command === 'string') {
@@ -947,7 +1036,9 @@ function buildReport(
                     matcher,
                     group: groupIndex,
                     index,
-                    command: safe(hook.command),
+                    command: full()
+                      ? ''
+                      : fallbackSafe(replaceEnv.replaceHookCommand(hook.command)),
                   };
                   if (
                     kind === 'grok' &&
@@ -1054,9 +1145,8 @@ function buildReport(
         }
     }
   }
-  paths.append(report, limits, pathSafe, unread.length);
-  for (const { source, reason } of [...skipped, ...unread])
-    note(report, reason, source && pathSafe(source));
+  paths.append(report, limits, pathSafe);
+  for (const { source, reason } of retainedNotes) note(report, reason, source && pathSafe(source));
   return report;
 }
 
@@ -1095,7 +1185,7 @@ export async function scanAgentConfigReport(
   timer.unref();
   if (!limits.timeoutMs) controller.abort();
   const inputs: ToolingInput[] = [];
-  // Held apart so that paths sorting first cannot take a config file's place under maxFiles.
+  // Hold paths apart until the full inventory tells us how many root rules to reserve.
   const paths = pathInventory(limits.maxFiles);
   let lastPlugin: string | undefined;
   const failures: Array<{ source: string; reason: Reason }> = [];
@@ -1126,9 +1216,14 @@ export async function scanAgentConfigReport(
       // Path-only entries are never read, so an outside index must not name one the root lacks.
       // A path the root refuses (a link in it) is not absent: the report stays partial, with no
       // name, since that name came from the outside index.
-      if (external) {
+      let plugin = pluginPath(path);
+      if (external || plugin === path) {
         try {
-          if ((await lstatNoFollow(repoPath, path, { strict: true })) === null) continue;
+          // Git lists submodules and symlinks without descendants. Only a regular file
+          // belongs with the other path-only entries instead of the plugin directories.
+          const entry = await lstatNoFollow(repoPath, path, { strict: external });
+          if (external && entry === null) continue;
+          if (plugin === path && entry?.kind === 'file') plugin = undefined;
         } catch {
           if (!failures.some((f) => f.source === ''))
             failures.push({ source: '', reason: 'unreadable' });
@@ -1137,10 +1232,9 @@ export async function scanAgentConfigReport(
       }
       if (pathOnly(kind)) {
         // Git emits each directory's files together. Remember even an omitted plugin only once.
-        const plugin = pluginPath(path);
         if (plugin && plugin === lastPlugin) continue;
         lastPlugin = plugin;
-        paths.add(plugin ?? path, kind);
+        paths.add(path, kind, plugin);
         continue;
       }
       if (inputs.length + failures.length >= limits.maxFiles) {
@@ -1191,7 +1285,6 @@ export async function scanAgentConfigReport(
   }
   checkCancelled();
   const report = buildReport(inputs, mirror, limits, failures, paths);
-  report.files += failures.filter((f) => f.source !== '').length;
   report.omittedFiles += omittedFiles;
   if (omittedFiles) report.partial = true;
   if (limited || controller.signal.aborted) note(report, 'inventory-limited');
@@ -1273,8 +1366,11 @@ export function sanitizeAgentConfigReport(
             const marked = value.includes('[env value]') && MARKED_URL.test(value);
             let shown = value;
             if (key === 'url') {
-              if (entry.kind === 'hooks' && parsed.type === 'http') shown = hookUrlPreview(value);
-              else if (!marked) shown = endpointPreview(value);
+              if (entry.kind === 'hooks' && parsed.type === 'http') {
+                fields[key] = safe(hookUrlPreview(value), redactHookPath);
+                continue;
+              }
+              if (!marked) shown = endpointPreview(value);
             }
             // Stored args are joined by escaped whitespace, which would otherwise read as URL text.
             if (

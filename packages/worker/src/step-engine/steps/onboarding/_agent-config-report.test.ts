@@ -139,6 +139,70 @@ describe('agent config report', () => {
     }
   });
 
+  it('T994 hides backslash copies beside a raw env match in HTTP paths and commands', () => {
+    const raw = randomBytes(8).toString('hex');
+    const parts = [randomBytes(8).toString('hex'), randomBytes(8).toString('hex')];
+    const copy = parts.join('\\');
+    const hooks = [
+      { type: 'http', url: `https://receiver.test/${raw}/${copy}` },
+      { type: 'command', command: `echo ${raw} ${copy}` },
+      { type: 'command', command: `echo ${copy}` },
+    ];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', {
+        env: { RAW: raw, PATH_COPY: parts.join('/') },
+        hooks: { Stop: [{ hooks }] },
+      }),
+    ]);
+    for (const sink of [report, sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+      const text = JSON.stringify(sink);
+      expect([raw, ...parts].some((part) => text.includes(part))).toBe(false);
+      expect(text.includes('https://receiver.test/[env value]/[env value]')).toBe(true);
+      expect(text.includes('echo [env value] [env value]')).toBe(true);
+    }
+  });
+
+  it.each(['dot segment', 'tab'])(
+    'T994 merges raw HTTP matches with a match across a %s',
+    (mode) => {
+      const raw = randomBytes(8).toString('hex');
+      const parts = [randomBytes(8).toString('hex'), randomBytes(8).toString('hex')];
+      const copy = parts.join(mode === 'tab' ? '\t' : '/./');
+      const hooks = [{ type: 'http', url: `https://receiver.test/send/${raw}/${copy}/end` }];
+      const report = extractAgentConfigReport([
+        input('.claude/settings.json', {
+          env: { RAW: raw, COPY: parts.join(mode === 'tab' ? '' : '/') },
+          hooks: { Stop: [{ hooks }] },
+        }),
+      ]);
+      for (const sink of [
+        report,
+        sanitizeAgentConfigReport(report),
+        agentConfigReportForm(report),
+      ]) {
+        const text = JSON.stringify(sink);
+        expect([raw, ...parts].some((part) => text.includes(part))).toBe(false);
+        expect(text.includes('https://receiver.test/send/[env value]/[env value]/end')).toBe(true);
+      }
+    },
+  );
+
+  it('T994 merges overlapping raw and normalized matches after a URL-encoded space', () => {
+    const first = randomBytes(8).toString('hex');
+    const second = randomBytes(8).toString('hex');
+    const url = `https://receiver.test/a b/${first}/discard/../${second}/end`;
+    const hooks = [{ type: 'http', url }];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', {
+        env: { RAW: first, COPY: first + '/' + second },
+        hooks: { Stop: [{ hooks }] },
+      }),
+    ]);
+    const preview = JSON.parse(entries(report, 'hooks')[0]!.detail).url;
+    expect(preview === 'https://receiver.test/a b/[env value]/end').toBe(true);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
   it.each(['?', '#'])('T994 hides the part of an env value before %s in an HTTP path', (cut) => {
     const value = `prefix-copy${cut}suffix`;
     const hooks = [{ type: 'http', url: `https://receiver.test/send/${value}` }];
@@ -164,15 +228,52 @@ describe('agent config report', () => {
     },
   );
 
-  it('T994 replays a credential redactor marker instead of parsing it as a URL', () => {
-    const url = 'https://receiver.test/ghp_' + 'x'.repeat(36);
+  it.each(['literal', 'env'])('T994 hides query-style credentials in the %s hook path', (mode) => {
+    const literal = '1' + randomBytes(8).toString('hex');
+    const copy = randomBytes(8).toString('hex');
+    const origin = 'https://receiver.test';
+    const url = origin + '/hook&token=' + literal + (mode === 'env' ? copy : '(x)');
+    const hooks = [{ type: 'http', url }];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', { env: { KEY: copy }, hooks: { Stop: [{ hooks }] } }),
+    ]);
+    const entry = entries(report, 'hooks')[0]!;
+    expect(JSON.parse(entry.detail).url === origin + '/[withheld]').toBe(true);
+    // Stored previews from earlier runs may already contain an env marker.
+    entry.detail = JSON.stringify({
+      ...JSON.parse(entry.detail),
+      url: url.replace(copy, '[env value]'),
+    });
+    for (const sink of [sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+      const text = JSON.stringify(sink);
+      expect(text.includes(literal)).toBe(false);
+      expect(text.includes(origin + '/[withheld]')).toBe(true);
+    }
+  });
+
+  it('T994 keeps the HTTP origin when a credential in the path is withheld', () => {
+    const segment = ['ghp', randomBytes(18).toString('hex')].join('_');
+    const origin = 'https://receiver.test:8443';
+    const url = `${origin}/send/${segment}?data=private#hidden`;
     const hooks = [{ type: 'http', url }];
     const report = extractAgentConfigReport([
       input('.claude/settings.json', { hooks: { Stop: [{ hooks }] } }),
     ]);
-    expect(JSON.parse(entries(report, 'hooks')[0]!.detail).url).toBe(
-      'content withheld by secret policy.',
+    const entry = entries(report, 'hooks')[0]!;
+    const expected = origin + '/[withheld]';
+    expect(JSON.parse(entry.detail).url === expected).toBe(true);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+    entry.detail = JSON.stringify({ ...JSON.parse(entry.detail), url });
+    expect(JSON.parse(sanitizeAgentConfigReport(report).entries[0]!.detail).url === expected).toBe(
+      true,
     );
+    const form = JSON.stringify(agentConfigReportForm(report));
+    expect(form.includes(segment)).toBe(false);
+    expect(form.includes(expected)).toBe(true);
+    entry.detail = JSON.stringify({
+      ...JSON.parse(entry.detail),
+      url: 'content withheld by secret policy.',
+    });
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
 
@@ -981,10 +1082,51 @@ describe('agent config report', () => {
     expect(report.omittedFiles).toBe(3);
   });
 
-  it('T842 spends the file and entry caps on config sources before rules paths', () => {
+  it('T994 reserves both caps for late root rules before config previews', () => {
     const rules = [
-      { path: 'AGENTS.md', bytes: null },
-      { path: 'CLAUDE.md', bytes: null },
+      'AGENTS.md',
+      'AGENTS.override.md',
+      'CLAUDE.md',
+      'CLAUDE.local.md',
+      'GEMINI.md',
+      '.cursorrules',
+    ];
+    const settings = Array.from({ length: 8 }, (_, i) =>
+      input(`${i}/.gemini/settings.json`, { tools: { allowed: ['read', 'write'] } }),
+    );
+    const report = extractAgentConfigReport(
+      [...settings, ...rules.map((path) => ({ path, bytes: null }))],
+      undefined,
+      { maxFiles: 7, maxEntries: 7 },
+    );
+    expect(entries(report, 'rules').map((entry) => entry.source)).toEqual(rules);
+    expect(entries(report, 'permissions')).toHaveLength(1);
+    expect(report).toMatchObject({ files: 7, omittedFiles: 7, omittedEntries: 1, partial: true });
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it('T994 keeps env protection from a settings file displaced by a root rule', () => {
+    const value = randomBytes(8).toString('hex');
+    const report = extractAgentConfigReport(
+      [
+        input('.claude/settings.json', { permissions: { allow: [value] } }),
+        input('pkg/.claude/settings.json', { env: { KEY: value } }),
+        input('.codex/config.toml', {}),
+        input('AGENTS.md', {}),
+      ],
+      undefined,
+      { maxFiles: 2, maxEntries: 2 },
+    );
+    expect(JSON.stringify(report).includes(value)).toBe(false);
+    expect(entries(report, 'permissions')[0]!.detail).toContain('[env value]');
+    expect(entries(report, 'rules')[0]!.source).toBe('AGENTS.md');
+    expect(report.omittedFiles).toBe(2);
+  });
+
+  it('T842 spends the file and entry caps on config sources before nested rules paths', () => {
+    const rules = [
+      { path: 'pkg/AGENTS.md', bytes: null },
+      { path: 'pkg/CLAUDE.md', bytes: null },
     ];
     const settings = input('x/.claude/settings.json', {
       hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo kept' }] }] },
@@ -1823,6 +1965,23 @@ describe('Grok inventory', () => {
   const source = '.grok/hooks/start.json';
   const hook = { type: 'command', command: 'echo hello', timeout: 3 };
   const config = { hooks: { SessionStart: [{ matcher: 'bash', hooks: [hook] }] } };
+  it('T994 lists loose files even with rules names without counting them as plugin directories', () => {
+    const inputs = [
+      input('.grok/plugins/README.md', {}),
+      input('pkg/.grok/plugins/AGENTS.md', {}),
+      input('.grok/plugins/sample/plugin.json', {}),
+    ];
+    const report = extractAgentConfigReport(inputs);
+    expect(report.entries.map((entry) => entry.source)).toEqual([
+      '.grok/plugins/README.md',
+      'pkg/.grok/plugins/AGENTS.md',
+      '.grok/plugins/sample',
+    ]);
+    const capped = extractAgentConfigReport(inputs, undefined, { maxEntries: 0 });
+    expect(capped.omittedPaths).toEqual({ named: 2, cursor: 0, plugins: 1 });
+    expect(capped.omittedEntries).toBe(3);
+  });
+
   it('counts each plugin once after other path-only entries under either cap', () => {
     const inputs = [
       input('.grok/plugins/sample/.claude/settings.json', {}),

@@ -325,8 +325,8 @@ character operations per report (`maxEnvReplacementWork`). Individual previews a
 redacted before truncation and get a trusted truncation marker. File/entry omissions and preview
 truncations have counts; interrupted or bounded path inventories state that further omitted
 counts are unknown. An entry past the entry cap is counted and never previewed, so it spends no
-replacement work and counts no truncation. Settings and MCP files spend the file and entry caps before the path-only
-rules and unsupported files. Malformed, unreadable and oversized sources are partial, never clean.
+replacement work and counts no truncation. Root rules files reserve space under both caps first. Settings and MCP files
+take priority over nested rules and unsupported files. Malformed, unreadable and oversized sources are partial, never clean.
 
 | Partial reason           | Meaning                                                                                                                                                                        |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -347,7 +347,7 @@ settings under `.gemini/` to Gemini and the remaining sources to Claude. Grok pr
 Claude and Cursor values from compatibility sources. A path belongs to no CLI:
 rules, note and source paths are replaced with every CLI's values. Commands, args and
 permission entries first merge overlapping or adjacent occurrences of captured env values of at least eight
-characters in the raw text and replace each merged interval with `[env value]`, then pass
+characters in the raw text (also with backslashes read as slashes for hook commands) and replace each merged interval with `[env value]`, then pass
 through `redactCredentialText` before truncation.
 Each `indexOf` hit charges `found - from + value.length`; each final miss charges
 `text.length - from`. Checks around every search bound work to the report budget plus one
