@@ -2,7 +2,8 @@ import {
   credentialFitsGitRemote,
   gitCredentialTarget,
   gitRemoteIdentity,
-  isAllowedGitRemoteUrl,
+  hasAmbiguousGitUserinfo,
+  isAllowedGitTransportUrl,
   redactGitUrl,
   redactGitText,
 } from '@haive/shared/schemas';
@@ -30,7 +31,7 @@ export async function detectOrigin(cwd: string): Promise<boolean> {
   return (await getOriginUrl(cwd)) !== null;
 }
 
-/** An origin address refused by the same rule as a typed remote URL. */
+/** An origin address refused by the transport allowlist. */
 export class OriginUrlError extends Error {
   constructor(
     url: string,
@@ -74,7 +75,7 @@ async function originUrls(cwd: string, signal?: AbortSignal): Promise<string[] |
     }
     const urls = res.stdout.trim().split('\n');
     for (const url of urls) {
-      if (!isAllowedGitRemoteUrl(url)) throw new OriginUrlError(url, push ? 'push' : 'fetch');
+      if (!isAllowedGitTransportUrl(url)) throw new OriginUrlError(url, push ? 'push' : 'fetch');
       all.push(url);
     }
   }
@@ -83,10 +84,13 @@ async function originUrls(cwd: string, signal?: AbortSignal): Promise<string[] |
 
 export async function getOriginUrl(
   cwd: string,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; onWithheld?: () => void } = {},
 ): Promise<string | null> {
   const urls = await originUrls(cwd, options.signal);
-  return urls === null ? null : gitRemoteIdentity(urls[0]!);
+  if (urls === null) return null;
+  // The binding loses the query or fragment that tells a display to hide the host.
+  if (hasAmbiguousGitUserinfo(urls[0]!)) options.onWithheld?.();
+  return gitRemoteIdentity(urls[0]!);
 }
 
 async function gitTransportConfigError(
@@ -186,10 +190,18 @@ async function runOrigin(
       return { code: 128, stdout: '', stderr: `${error.message}\n` };
     }
   }
-  return gitRun(cwd, [...guard.argv, ...args], env, {
+  const result = await gitRun(cwd, [...guard.argv, ...args], env, {
     ...io,
     guardedRemote: guard.argv.length > 0 ? guard.env : undefined,
   });
+  // Git can echo a hostname or path on its own, without a URL for redactGitText to find.
+  if (!urls.some(hasAmbiguousGitUserinfo)) return result;
+  return {
+    ...result,
+    // Only an empty ls-remote exit 2 proves a missing ref.
+    stdout: result.code === 0 || !result.stdout ? result.stdout : '[withheld]',
+    stderr: result.code === 0 ? '' : 'Git could not use the withheld remote address.',
+  };
 }
 
 /** Add `origin` pointing at url, or replace all its URLs when it already exists. Idempotent.
@@ -242,11 +254,15 @@ export async function ensureOrigin(
       url,
     ]);
     if (updated.code !== 0) {
-      throw new Error(`git config origin URL failed: ${updated.stderr || updated.stdout}`);
+      throw new Error(
+        `git config origin URL failed: ${hasAmbiguousGitUserinfo(url) ? 'address withheld' : updated.stderr || updated.stdout}`,
+      );
     }
     return { added: false, updated: true };
   }
-  throw new Error(`git remote add origin failed: ${add.stderr || add.stdout}`);
+  throw new Error(
+    `git remote add origin failed: ${hasAmbiguousGitUserinfo(url) ? 'address withheld' : add.stderr || add.stdout}`,
+  );
 }
 
 /** Build the one-shot inline credential-helper argv + env from a decrypted
@@ -331,7 +347,7 @@ export async function taskRemoteUrl(ctx: {
     if (
       approved &&
       typeof detected?.originUrl === 'string' &&
-      isAllowedGitRemoteUrl(detected.originUrl)
+      isAllowedGitTransportUrl(detected.originUrl)
     )
       return gitRemoteIdentity(detected.originUrl);
   }

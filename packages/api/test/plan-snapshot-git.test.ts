@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -113,12 +114,22 @@ interface Snapshot {
   originUrl: string | null;
 }
 
-async function snapshot(failArg: string | null = null, captureEnv = false): Promise<Snapshot> {
+async function snapshot(
+  failArg: string | null = null,
+  captureEnv = false,
+  remoteUrl: string | null = null,
+): Promise<Snapshot> {
   const fake = createFakeDb({
     repositories: schema.repositories,
     planMirrorState: schema.planMirrorState,
   });
-  fake.insert(schema.repositories, { id: REPO, userId: USER, name: 'repo', storagePath: root });
+  fake.insert(schema.repositories, {
+    id: REPO,
+    userId: USER,
+    name: 'repo',
+    storagePath: root,
+    remoteUrl,
+  });
   fake.insert(schema.planMirrorState, { repositoryId: REPO, revision: 1, writtenRevision: 1 });
   h.db = fake.db;
   await installShim(failArg);
@@ -229,6 +240,28 @@ describe('the plan snapshot git state', () => {
       expect(await snapshot()).toMatchObject({ hasOrigin: false, originUrl: null });
     },
   );
+  it('keeps an ambiguous stored origin usable but withholds its address', async () => {
+    const token = 'x' + randomBytes(8).toString('hex');
+    git(
+      'remote',
+      'set-url',
+      'origin',
+      `https://${token}?${randomBytes(8).toString('hex')}@example.test/repo`,
+    );
+    const result = await snapshot();
+    expect(result.hasOrigin).toBe(true);
+    expect(result.originUrl === 'https:').toBe(true);
+  });
+
+  it('withholds the origin after reconciliation stripped the ambiguous suffix', async () => {
+    const identity = `https://x${randomBytes(8).toString('hex')}`;
+    const remote = `${identity}#${randomBytes(8).toString('hex')}@example.test/repo`;
+    git('remote', 'set-url', 'origin', identity);
+    const result = await snapshot(null, false, remote);
+    expect(result.hasOrigin).toBe(true);
+    expect(result.originUrl === 'https:').toBe(true);
+  });
+
   it('reads clean and pushed', async () => {
     expect(await snapshot()).toMatchObject({
       gitAvailable: true,

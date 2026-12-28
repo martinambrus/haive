@@ -23,6 +23,8 @@ const LOOKUP_TIMEOUT_MS = 10_000;
 const NO_BODY_STATUS = new Set([204, 205, 304]);
 
 export interface ProbeSeams {
+  /** A legacy Git URL can supply a credential fragment as the hostname. */
+  hideHost?: boolean;
   resolve?: Resolver;
   isBlocked?: Classifier;
   allowHosts?: ReadonlySet<string>;
@@ -135,7 +137,7 @@ function probeLookup(
   return (hostname, options, callback) => {
     inner(hostname, options, (err, address, family) => {
       if (err instanceof EgressGuardError) {
-        warnRefused(host);
+        warnRefused(seams.hideHost ? '[withheld]' : host);
         callback(notFound(host), '', 4);
       } else if ((err as NodeJS.ErrnoException | null)?.code === 'ENOTFOUND') {
         callback(notFound(host), '', 4);
@@ -157,7 +159,7 @@ export async function resolveGuardedAddress(
   const lazy = lazyAllowlist(seams);
   if (net.isIP(host)) {
     if (await literalRefused(host, seams, lazy)) {
-      warnRefused(host);
+      warnRefused(seams.hideHost ? '[withheld]' : host);
       throw notFound(host);
     }
     return [host];

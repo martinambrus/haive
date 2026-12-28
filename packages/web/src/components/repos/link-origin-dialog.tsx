@@ -39,7 +39,9 @@ export function LinkOriginDialog({
   onLinked: () => void;
 }) {
   const title = currentUrl ? 'Change the origin remote' : 'Link this repository to an origin';
-  const [url, setUrl] = useState(currentUrl ?? '');
+  // A scheme alone is the API's withheld address. It must never become a replacement URL.
+  const withheld = /^(?:https?|ssh):$/i.test(currentUrl ?? '');
+  const [url, setUrl] = useState(withheld ? '' : (currentUrl ?? ''));
   // Fixed when the dialog opens: the list keeps polling, and a binding that vanishes
   // mid-edit must not turn the selected Keep option into a credential id. Keep sends no
   // credentialsId, so the server keeps whatever the row holds by then.
@@ -125,6 +127,12 @@ export function LinkOriginDialog({
 
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="origin-url">Remote URL</Label>
+          {withheld && (
+            <p className="text-xs text-amber-400">
+              The stored address contains a credential in a form Haive cannot show. Re-enter the
+              address with the credential percent-encoded. Use %3F for ?, %23 for # and %2F for /.
+            </p>
+          )}
           <Input
             id="origin-url"
             type="text"

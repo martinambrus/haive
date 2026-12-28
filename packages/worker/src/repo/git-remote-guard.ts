@@ -2,7 +2,9 @@ import net from 'node:net';
 import { schema, type Database } from '@haive/database';
 import { eq } from 'drizzle-orm';
 import { resolveGuardedAddress } from '@haive/shared/egress';
-import { parseScpLikeGitUrl, redactGitUrl } from '@haive/shared/schemas';
+import { rethrowIfConfigUnavailable } from '@haive/shared';
+import { safeErrorDetails } from '@haive/shared/logger';
+import { hasAmbiguousGitUserinfo, parseScpLikeGitUrl, redactGitUrl } from '@haive/shared/schemas';
 
 export type GitRemoteOwner =
   { db: Database; userId: string } | { readonly trustedAdminModuleSource: true };
@@ -46,9 +48,19 @@ export async function gitRemoteGuardArgs(
     const { host, port, ssh: isSsh } = targetFor(remote);
     let address = addresses.get(host);
     if (!address) {
+      const withheld = hasAmbiguousGitUserinfo(remote);
       try {
-        address = await resolveGuardedAddress(host);
+        address = withheld
+          ? await resolveGuardedAddress(host, { hideHost: true })
+          : await resolveGuardedAddress(host);
       } catch (cause) {
+        // DNS errors also carry the hostname in their message, properties and cause.
+        if (withheld) {
+          rethrowIfConfigUnavailable(cause);
+          throw Object.assign(new Error('Could not resolve host for the withheld Git address.'), {
+            code: safeErrorDetails(cause).code,
+          });
+        }
         if ((cause as NodeJS.ErrnoException)?.code !== 'ENOTFOUND') throw cause;
         const message = isSsh
           ? `ssh: Could not resolve hostname ${host}: Name or service not known\nfatal: Could not read from remote repository.`

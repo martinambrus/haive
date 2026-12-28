@@ -7,7 +7,13 @@ import {
 } from '@haive/database';
 import { insertAuditEvent, logAuditEvent, type AuditEvent } from '../../../audit.js';
 import type { FormSchema } from '@haive/shared';
-import { gitRemoteUrlSchema, parseScpLikeGitUrl, redactGitUrl } from '@haive/shared/schemas';
+import {
+  gitRemoteUrlSchema,
+  gitTransportUrlSchema,
+  hasAmbiguousGitUserinfo,
+  parseScpLikeGitUrl,
+  redactGitUrl,
+} from '@haive/shared/schemas';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import {
@@ -110,16 +116,27 @@ async function persistPushOrigin(
         )
           return false;
         let approvedUrl = remoteUrl;
+        let withholdHost = hasAmbiguousGitUserinfo(remoteUrl);
         if (!addOrigin) {
-          const current = await boundedRemoteGit((signal) => getOriginUrl(workspace, { signal }));
+          const current = await boundedRemoteGit((signal) =>
+            getOriginUrl(workspace, {
+              signal,
+              onWithheld: () => {
+                withholdHost = true;
+              },
+            }),
+          );
           if (current === null)
             throw new Error('Origin disappeared while this push was waiting; retry');
-          const parsed = gitRemoteUrlSchema.safeParse(current);
+          const parsed = gitTransportUrlSchema.safeParse(current);
           if (!parsed.success) throw new Error('Origin is not a valid Git remote');
-          const detected = gitRemoteUrlSchema.safeParse(detectedOriginUrl);
+          const detected = gitTransportUrlSchema.safeParse(detectedOriginUrl);
           if (!detected.success || parsed.data !== detected.data)
             throw new Error('Origin changed since the form was shown; retry this step');
           approvedUrl = detected.data;
+          // The approval identity drops the suffix that told us to withhold this host.
+          // Keep this a one-off push so a later reader cannot display it as a clean URL.
+          if (withholdHost && !hasAmbiguousGitUserinfo(approvedUrl)) return true;
         }
         if (credentialId) await buildCredentialHelper(tx, credentialId, ctx.userId, approvedUrl);
         const patch = {
@@ -139,7 +156,9 @@ async function persistPushOrigin(
               source: 'gate4_push',
               actorKind: 'task_user',
               fields,
-              host: parseScpLikeGitUrl(approvedUrl)?.host ?? new URL(approvedUrl).hostname,
+              host: withholdHost
+                ? '[withheld]'
+                : (parseScpLikeGitUrl(approvedUrl)?.host ?? new URL(approvedUrl).hostname),
               credentialsChanged:
                 patch.credentialsSecretId !== undefined &&
                 patch.credentialsSecretId !== stored.credentialsSecretId,
@@ -212,6 +231,7 @@ interface PushGateDetect {
   branch: string | null;
   hasOrigin: boolean;
   originUrl: string | null;
+  originWithheld?: boolean;
   originError?: string | null;
   recentCommits: string;
   repositoryId: string | null;
@@ -305,9 +325,14 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     const branch = unborn ? null : branchRes.stdout.trim();
 
     let originUrl: string | null = null;
+    let originWithheld = false;
     let originError: string | null = null;
     try {
-      originUrl = await getOriginUrl(workspacePath);
+      originUrl = await getOriginUrl(workspacePath, {
+        onWithheld: () => {
+          originWithheld = true;
+        },
+      });
     } catch (err) {
       if (!(err instanceof OriginUrlError)) throw err;
       originError = err.message;
@@ -329,6 +354,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
       branch,
       hasOrigin,
       originUrl,
+      ...(originWithheld ? { originWithheld } : {}),
       originError,
       recentCommits,
       repositoryId,
@@ -401,7 +427,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
           {
             type: 'checkbox',
             id: 'push',
-            label: `Push ${detected.branch ?? 'HEAD'} to origin (${detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'})`,
+            label: `Push ${detected.branch ?? 'HEAD'} to origin (${detected.originWithheld ? 'address withheld' : detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'})`,
             default: false,
           },
           detected.savedRemoteUrl === null && detected.boundCredentialId != null
@@ -535,7 +561,8 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
       if (!suppliedUrl) {
         throw new Error('origin remote URL is required to push');
       }
-      const parsed = gitRemoteUrlSchema.safeParse(suppliedUrl);
+      const remoteSchema = values.remoteUrl == null ? gitTransportUrlSchema : gitRemoteUrlSchema;
+      const parsed = remoteSchema.safeParse(suppliedUrl);
       if (!parsed.success) throw new Error(parsed.error.issues[0]!.message);
       remoteUrl = parsed.data;
     }

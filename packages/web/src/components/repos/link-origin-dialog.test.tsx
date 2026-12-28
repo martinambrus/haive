@@ -148,3 +148,16 @@ describe('remote dialog credential selection', () => {
     });
   });
 });
+
+it('asks for an encoded replacement without submitting the withheld address', async () => {
+  const t = await mount('https:', saved.id);
+  const input = findAll(t.view.tree(), (n) => n.props.id === 'origin-url')[0]!;
+  expect(valueOf(input)).toBe('');
+  expect(textOf(t.view.tree())).toMatch(/credential.*cannot show.*percent-encode/i);
+  await t.submit();
+  expect(h.link).not.toHaveBeenCalled();
+  fire.type(input, 'https://example.test/r');
+  t.view.draw();
+  await t.submit();
+  expect(h.link).toHaveBeenCalledExactlyOnceWith('repo-1', { remoteUrl: 'https://example.test/r' });
+});

@@ -1,5 +1,9 @@
 import { PLAN_CHAT_MESSAGE_MAX_CHARS, PLAN_CHAT_MESSAGE_LIMIT_TEXT } from './plan-chat.js';
-import { gitRemoteUrlSchema } from './git-url.js';
+import {
+  GIT_CREDENTIAL_ENCODING_MESSAGE,
+  gitRemoteUrlSchema,
+  hasAmbiguousGitUserinfo,
+} from './git-url.js';
 import type { FormValidationFailure, FormValidationSuccess } from '../step-engine/schemas.js';
 
 /** Apply step-specific answer rules before any answer or default is saved. */
@@ -25,8 +29,13 @@ export function normalizeStepFormValues(
   if (raw == null || (typeof raw === 'string' && raw.trim() === ''))
     return { success: true, data: values };
   const parsed = gitRemoteUrlSchema.safeParse(raw);
-  if (!parsed.success)
-    return { success: false, issues: ['remoteUrl: must be a supported Git remote URL'] };
+  if (!parsed.success) {
+    const reason =
+      typeof raw === 'string' && hasAmbiguousGitUserinfo(raw)
+        ? GIT_CREDENTIAL_ENCODING_MESSAGE
+        : 'must be a supported Git remote URL';
+    return { success: false, issues: [`remoteUrl: ${reason}`] };
+  }
   return {
     success: true,
     data: parsed.data === raw ? values : { ...values, remoteUrl: parsed.data },

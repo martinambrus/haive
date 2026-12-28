@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -20,7 +21,9 @@ vi.mock('@haive/shared/egress', async (original) => {
   const real = await original<typeof egress>();
   return {
     ...real,
-    resolveGuardedAddress: vi.fn((host: string) => real.resolveGuardedAddress(host, seams)),
+    resolveGuardedAddress: vi.fn((host: string, options?: egress.ProbeSeams) =>
+      real.resolveGuardedAddress(host, { ...seams, ...options }),
+    ),
   };
 });
 const exec = promisify(execFile);
@@ -659,3 +662,20 @@ it('git appends SSH port, login and remote command without an environment overri
     }
   }
 });
+
+it.each(['https', 'ssh'])(
+  'withholds an ambiguous %s host from resolution errors',
+  async (scheme) => {
+    const name = 'x' + randomBytes(8).toString('hex');
+    const tail = randomBytes(8).toString('hex');
+    const remote = `${scheme}://${name}?${tail}@example.test/repo`;
+    seams.resolve.mockRejectedValue(Object.assign(new Error(name), { code: 'ENOTFOUND' }));
+    const error = await guardArgs([remote], 'user').catch((err: Error) => err);
+    expect(error).toBeInstanceOf(Error);
+    const { message, cause } = error as Error;
+    expect(
+      [message, String(cause)].some((text) => text.includes(name) || text.includes(tail)),
+    ).toBe(false);
+    expect(message).toContain('Could not resolve host');
+  },
+);

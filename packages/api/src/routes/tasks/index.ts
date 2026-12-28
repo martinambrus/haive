@@ -375,6 +375,7 @@ taskRoutes.get('/', async (c) => {
     // A task's pinned prompt steps can run to many KiB; no list reader needs them.
     columns: {
       customSteps: false,
+      prRemoteUrl: false,
       derivedRunPlan: false,
       dataEdgePlan: false,
       executionContract: false,
@@ -1353,6 +1354,7 @@ taskRoutes.get('/:id', async (c) => {
   // Pins feed flags and warnings, but the page never reads their full bodies.
   const warnings = task.derivedRunPlan != null ? derivedTaskWarnings(task.derivedRunPlan) : null;
   const {
+    prRemoteUrl: _prRemoteUrl,
     customSteps: _pinned,
     derivedRunPlan: _plan,
     dataEdgePlan: _edges,

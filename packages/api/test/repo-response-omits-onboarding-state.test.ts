@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { eq, getTableColumns } from 'drizzle-orm';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -273,4 +274,18 @@ it('serializes the structural repository error code in the polled list', async (
   expect(await response.json()).toMatchObject({
     repositories: [expect.objectContaining({ errorCode: 'checkout_repair_needed' })],
   });
+});
+
+it('withholds ambiguous stored addresses without rewriting the row', async () => {
+  const token = 'x' + randomBytes(8).toString('hex');
+  const remoteUrl = `https://${token}?${randomBytes(8).toString('hex')}@example.test/repo`;
+  fake.patch(schema.repositories, REPO, { remoteUrl });
+  for (const path of ['/repos', `/repos/${REPO}`]) {
+    const res = await app.request(path);
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text.includes(token)).toBe(false);
+    expect(text).toContain('"remoteUrl":"https:"');
+  }
+  expect(storedRow(REPO)?.remoteUrl === remoteUrl).toBe(true);
 });

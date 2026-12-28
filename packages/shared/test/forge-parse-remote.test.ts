@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   ForgeError,
@@ -107,4 +108,16 @@ describe('parseRemote', () => {
       'https://git.example.com/api/v1',
     );
   });
+});
+
+it('does not echo an ambiguous remote in a forge error', () => {
+  const name = randomBytes(8).toString('hex');
+  const remote = `https://${name}?${randomBytes(8).toString('hex')}@example.test/repo`;
+  try {
+    parseRemote(remote, 'github');
+    throw new Error('expected a missing path');
+  } catch (error) {
+    expect(error).toBeInstanceOf(ForgeError);
+    expect(String(error).includes(name)).toBe(false);
+  }
 });

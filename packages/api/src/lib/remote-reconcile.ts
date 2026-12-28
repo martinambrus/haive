@@ -7,8 +7,13 @@ import type { DbTx, RootClaimHandle } from '@haive/database';
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, gt, isNotNull, sql } from 'drizzle-orm';
 import { remoteRelinkKey, schema, withSettledTransaction } from '@haive/database';
-import { linkRepoRemoteRequestSchema, logger } from '@haive/shared';
-import { redactEditableGitUrl } from '@haive/shared/schemas';
+import { logger } from '@haive/shared';
+import {
+  gitRemoteIdentity,
+  gitTransportUrlSchema,
+  isAllowedGitTransportUrl,
+  redactGitUrl,
+} from '@haive/shared/schemas';
 import { getDb, withFreshDatabase } from '../db.js';
 import { HttpError } from '../context.js';
 import { NewWorkRefused } from '../middleware/maintenance.js';
@@ -179,11 +184,14 @@ export async function reconcileRemote(
         // A legacy stored URL may still contain credentials. Never copy those to Git.
         let remote: string | null = null;
         if (repo.remoteUrl !== null) {
-          const parsed = linkRepoRemoteRequestSchema.safeParse({
-            remoteUrl: redactEditableGitUrl(repo.remoteUrl),
-          });
+          // Reconciliation restores the saved binding even when the editor must withhold it.
+          const parsed = gitTransportUrlSchema.safeParse(
+            isAllowedGitTransportUrl(repo.remoteUrl)
+              ? gitRemoteIdentity(repo.remoteUrl)
+              : redactGitUrl(repo.remoteUrl),
+          );
           if (!parsed.success) throw new Error('Saved remote needs repair before reconciliation');
-          remote = parsed.data.remoteUrl;
+          remote = parsed.data;
         }
         const git = (args: string[]) => {
           assertCheckoutMutationOwner(checkoutOwner);

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 
@@ -116,3 +117,22 @@ describe.each(operations)('%s pre-spawn remote recheck', (operation) => {
     expect(h.run.mock.calls.at(-1)?.[3]).toMatchObject({ guardedRemote: {} });
   });
 });
+
+it.each(operations)(
+  'runs %s for a legacy origin without echoing failed transport output',
+  async (operation) => {
+    const name = 'x' + randomBytes(8).toString('hex');
+    const remote = `https://${name}?${randomBytes(8).toString('hex')}@example.test/repo`;
+    let spawned = false;
+    h.run.mockImplementation(async (_cwd: string, args: string[]) => {
+      if (args.includes('get-url')) return ok(remote);
+      if (args.includes('--get-regexp')) return { code: 1, stdout: '', stderr: '' };
+      spawned = true;
+      return { code: 128, stdout: '', stderr: `Could not resolve host: ${name}` };
+    });
+    const result = await run(operation);
+    expect(spawned).toBe(true);
+    expect(result.code).toBe(128);
+    expect(result.stderr.includes(name)).toBe(false);
+  },
+);

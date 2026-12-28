@@ -3,6 +3,8 @@ import { randomBytes } from 'node:crypto';
 import { expect, it } from 'vitest';
 import {
   gitRemoteUrlSchema,
+  gitCredentialTarget,
+  isAllowedGitRemoteUrl,
   redactEditableGitUrl,
   redactGitText,
   redactGitUrl,
@@ -249,3 +251,50 @@ it.each([
 ])('keeps editable response policy safe for legacy remote case %#', (raw, expected) => {
   expect(redactEditableGitUrl(raw) === expected).toBe(true);
 });
+
+it.each(['?', '#'])('refuses ambiguous userinfo with %s only on write', (delimiter) => {
+  const name = 'x' + randomBytes(8).toString('hex');
+  const port = randomBytes(2).readUInt16BE();
+  const tail = randomBytes(8).toString('hex');
+  for (const prefix of [name, `${name}:${port}`, `${name}:`, `git@${name}`]) {
+    const raw = `https://${prefix}${delimiter}${tail}@example.test/repo`;
+    expect.soft(isAllowedGitRemoteUrl(raw)).toBe(false);
+    const parsed = gitRemoteUrlSchema.safeParse(raw);
+    expect
+      .soft(!parsed.success && /percent-encode/i.test(parsed.error.issues[0]!.message))
+      .toBe(true);
+    expect.soft(redactEditableGitUrl(raw) === 'https:').toBe(true);
+    const transport = prefix.startsWith('git@') ? raw.replace('git@', '') : raw;
+    expect.soft(redactGitUrl(raw, true) === transport).toBe(true);
+    expect.soft(gitCredentialTarget(raw) !== null).toBe(true);
+  }
+});
+
+it.each([
+  'https://example.test/owner@team/repo',
+  'https://example.test:443/repo?contact=x@y',
+  'https://example.test/repo#x@y',
+  'git@host:path',
+  'ssh://git@example.test:2222/repo',
+  'https://[2001:db8::1]:8443/repo',
+])('keeps network remote case %# usable', (url) => {
+  expect(isAllowedGitRemoteUrl(url)).toBe(true);
+  expect(gitRemoteUrlSchema.parse(url)).toBe(url);
+  expect(redactEditableGitUrl(url)).toBe(url.split(/[?#]/)[0]);
+});
+
+it.each(['%3F', '%23', '%40', '%2F'])('accepts encoded credential case %#', (encoded) => {
+  const token = randomBytes(8).toString('hex') + encoded + randomBytes(8).toString('hex');
+  const url = `https://user:${token}@example.test:443/repo`;
+  expect(isAllowedGitRemoteUrl(url)).toBe(true);
+  expect(gitRemoteUrlSchema.safeParse(url).data === 'https://example.test:443/repo').toBe(true);
+  expect(redactEditableGitUrl(url) === 'https://example.test:443/repo').toBe(true);
+});
+
+it.each(['git://example.test/repo', 'file:///tmp/repo', 'file:/tmp/repo', '/tmp/repo', './repo'])(
+  'keeps the existing display and transport restrictions for case %#',
+  (url) => {
+    expect(isAllowedGitRemoteUrl(url)).toBe(false);
+    expect(redactEditableGitUrl(url)).toBe(url);
+  },
+);

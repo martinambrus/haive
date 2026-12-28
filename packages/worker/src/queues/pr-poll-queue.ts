@@ -13,7 +13,7 @@ import {
   type TaskJobPayload,
 } from '@haive/shared';
 import { OPEN_WAIT_INTO_IDLE_MS, schema, type Database } from '@haive/database';
-import { gitRemoteIdentity, isAllowedGitRemoteUrl } from '@haive/shared/schemas';
+import { gitRemoteIdentity, isAllowedGitTransportUrl } from '@haive/shared/schemas';
 import { getDb } from '../db.js';
 import { getBullRedis } from '../redis.js';
 import { ForgeRateLimitError, resolveForgeContext, resolveForgeProvider } from '../forge/index.js';
@@ -279,7 +279,7 @@ async function legacyPrOrigin(db: Database, task: PrWaitTask): Promise<string | 
     output?.action === 'create_pr' &&
     output.prUrl === task.prUrl &&
     typeof detected?.originUrl === 'string' &&
-    isAllowedGitRemoteUrl(detected.originUrl)
+    isAllowedGitTransportUrl(detected.originUrl)
   ) {
     return gitRemoteIdentity(detected.originUrl);
   }

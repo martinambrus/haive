@@ -333,6 +333,7 @@ interface PostOnboardingDetect {
   /** Whether the repo has a pushable origin remote (gates the push fields). */
   hasOrigin: boolean;
   originUrl: string | null;
+  originWithheld?: boolean;
   /** Why the origin could not be read, so the push is not offered. Optional: a parked step replays a payload without it. */
   originError?: string | null;
   /** Credential bound to the repo — the default selection for the push. */
@@ -1034,10 +1035,15 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     const hasGit = (await gitWorkspaceStatus(ctx.repoPath)) === 'ok';
     let hasOrigin = false;
     let originUrl: string | null = null;
+    let originWithheld = false;
     let originError: string | null = null;
     if (hasGit) {
       try {
-        originUrl = await getOriginUrl(ctx.repoPath);
+        originUrl = await getOriginUrl(ctx.repoPath, {
+          onWithheld: () => {
+            originWithheld = true;
+          },
+        });
         hasOrigin = originUrl !== null;
       } catch (err) {
         originError = err instanceof Error ? err.message : String(err);
@@ -1066,6 +1072,7 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
       hasGit,
       hasOrigin,
       originUrl,
+      ...(originWithheld ? { originWithheld } : {}),
       originError,
       boundCredentialId: repo?.credentialsSecretId ?? null,
       credentials: rows.map((r) => ({ id: r.id, label: r.label, host: r.host })),
@@ -1144,7 +1151,7 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
         {
           type: 'checkbox',
           id: 'pushToOrigin',
-          label: `Push to origin (${detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'}) after committing`,
+          label: `Push to origin (${detected.originWithheld ? 'address withheld' : detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'}) after committing`,
           default: false,
           visibleWhen: { field: 'commit', equals: true },
         },

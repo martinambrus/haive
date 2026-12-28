@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
@@ -8,6 +9,7 @@ import { gate4PushStep } from '../src/step-engine/steps/workflow/11a-gate-4-push
 
 const h = vi.hoisted(() => ({
   origin: null as string | null,
+  withheld: false,
   trace: [] as string[],
   push: vi.fn(async () => {}),
   ensure: vi.fn(),
@@ -16,7 +18,10 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('../src/repo/git-push.js', async (original) => ({
   ...(await original<typeof import('../src/repo/git-push.js')>()),
-  getOriginUrl: vi.fn(async () => h.origin),
+  getOriginUrl: vi.fn(async (_cwd, options) => {
+    if (h.withheld) options?.onWithheld?.();
+    return h.origin;
+  }),
   buildCredentialHelper: h.credential,
   taskRemoteUrl: vi.fn(async () => h.origin),
   ensureOrigin: h.ensure,
@@ -29,6 +34,7 @@ const CREDENTIAL = '00000000-0000-4000-8000-000000000005';
 const URL = 'https://example.com/repo.git';
 beforeEach(() => {
   vi.clearAllMocks();
+  h.withheld = false;
   h.origin = null;
   h.trace = [];
   h.ensure.mockImplementation(
@@ -502,6 +508,16 @@ describe('gate 4 preserves saved repository settings', () => {
 });
 
 describe('gate 4 saved-value submissions', () => {
+  it('pushes without turning a withheld origin identity into a displayable saved remote', async () => {
+    const s = setup();
+    h.origin = `https://x${randomBytes(12).toString('hex')}`;
+    h.withheld = true;
+    const result = await s.apply(true, URL, CREDENTIAL, h.origin, { formValues: { push: true } });
+    expect(result.pushed).toBe(true);
+    expect(s.repo().remoteUrl === null).toBe(true);
+    expect(s.audits()).toEqual([]);
+  });
+
   it('uses the saved values displayed as notes when the form submits only push', async () => {
     const s = setup(URL);
     s.fake.patch(schema.repositories, REPO, { credentialsSecretId: CREDENTIAL });

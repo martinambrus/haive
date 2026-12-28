@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,7 +9,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('../src/logger/index.js', () => ({ logger: { child: () => h.log } }));
 
-import { createGuardedFetch } from '../src/egress/probe-egress.js';
+import { createGuardedFetch, resolveGuardedAddress } from '../src/egress/probe-egress.js';
 import { parseAllowlist } from '../src/egress/allowlist.js';
 
 const privateAllowlist = () => parseAllowlist('');
@@ -107,4 +108,13 @@ describe('refusal warn throttle', () => {
     await refuse(f, 'http://127.0.0.4:9/');
     expect(h.log.warn).toHaveBeenCalledTimes(2);
   });
+});
+
+it('keeps a withheld Git hostname out of private address warnings', async () => {
+  const host = randomBytes(8).toString('hex') + '.test';
+  await expect(
+    resolveGuardedAddress(host, { privateAllowlist, resolve: toPrivate, hideHost: true }),
+  ).rejects.toMatchObject({ code: 'ENOTFOUND' });
+  expect(h.log.warn).toHaveBeenCalledOnce();
+  expect(JSON.stringify(h.log.warn.mock.calls).includes(host)).toBe(false);
 });
