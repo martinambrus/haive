@@ -2552,6 +2552,7 @@ describe('T994u credential previews', () => {
     'cat <<X\ndon\'t\nX\nPASSWORD="abc123\ndef456"',
     "# it's\ncurl -H 'Authorization: Bearer abc123\ndef456' u",
     "cat <<EOF\ndon't\nEOF\nTOKEN='abc123\ndef456'",
+    "cat <<EOF\n\"\nEOF\ncomposer config github-oauth.github.com abc'def123\n456xyz'",
   ])('F1 joins a quoted credential after a stray quote of another kind %#', (command) => {
     // An apostrophe in a comment, a lone inch mark or a heredoc line used to take
     // the quote state, so the later multi-line value was never joined.
@@ -2562,12 +2563,14 @@ describe('T994u credential previews', () => {
     ] as const) {
       expect
         .soft(JSON.stringify(detail(report, kind)[field]))
-        .not.toMatch(/abc123|def456|def123456/);
+        .not.toMatch(/abc123|def456|def123456|456xyz/);
       entries(report, kind)[0]!.detail = JSON.stringify({
         [field]: command.replaceAll('\n', '\\u000a'),
       });
     }
-    expect(JSON.stringify(agentConfigReportForm(report))).not.toMatch(/abc123|def456|def123456/);
+    expect(JSON.stringify(agentConfigReportForm(report))).not.toMatch(
+      /abc123|def456|def123456|456xyz/,
+    );
   });
 
   it('F1 preserves harmless continuations and maps covered columns across CRLF', () => {

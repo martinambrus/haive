@@ -833,7 +833,15 @@ function scanPreviewRuns(lines: string[], hits: Set<number>, covered: LineCovera
   // a lone inch mark keeps a later quoted value from ever being joined. One more
   // pass per quote kind, skipping comments, pairs that kind alone. A pass can only
   // add lines to withhold, and each line joins at most one run per pass.
-  for (const kind of ['"', "'", '`']) {
+  // Two readings of `'`: an apostrophe inside a word is either a real shell quote
+  // (`abc'def`) or prose (`don't`). Each reading only adds lines to withhold.
+  const readings: Array<[string, boolean]> = [
+    ['"', false],
+    ["'", false],
+    ["'", true],
+    ['`', false],
+  ];
+  for (const [kind, skipInWord] of readings) {
     let open = -1;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]!;
@@ -842,10 +850,10 @@ function scanPreviewRuns(lines: string[], hits: Set<number>, covered: LineCovera
         if (c === '\\' && !(kind === "'" && open >= 0)) j++;
         else if (open < 0 && c === '#' && (j === 0 || /\s/.test(line[j - 1]!))) break;
         else if (c === kind) {
-          // An apostrophe inside a word (don't, it's) never opens a quote.
+          // In the prose reading, an apostrophe inside a word (don't) opens no quote.
           if (
             open < 0 &&
-            kind === "'" &&
+            skipInWord &&
             WORD.test(line[j - 1] ?? '') &&
             WORD.test(line[j + 1] ?? '')
           )
