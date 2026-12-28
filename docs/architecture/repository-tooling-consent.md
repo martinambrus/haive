@@ -341,8 +341,8 @@ take priority over nested rules and unsupported files. Malformed, unreadable and
 | `env-replacement-budget` | Shared env-replacement work budget exhausted; unfinished previews from sources of a CLI with captured env values of at least eight characters, and unfinished paths, withheld. |
 
 Env values stay transient and are never inventoried as values. Previews hide values from every
-parsed source of the same CLI, except that an env match in an HTTP hook URL hides only the
-matching path text and leaves the destination origin visible. Grok hook files contribute to Grok, `.cursor/mcp.json` to Cursor,
+parsed source of the same CLI, except that an env match in an HTTP hook URL leaves the destination
+origin visible and hides the matching path text or the whole path when the match is ambiguous. Grok hook files contribute to Grok, `.cursor/mcp.json` to Cursor,
 settings under `.gemini/` to Gemini and the remaining sources to Claude. Grok previews also hide
 Claude and Cursor values from compatibility sources. A path belongs to no CLI:
 rules, note and source paths are replaced with every CLI's values. Commands, args and

@@ -414,20 +414,33 @@ function redactHookPath(preview: string): string {
   if (!origin) return redactCredentialText(preview);
   if (redactCredentialText(origin) !== origin) return CREDENTIAL_WITHHELD;
   const path = preview.slice(origin.length);
-  // Query-style credentials need the URL scheme to trigger the scanner.
-  return redactCredentialText(preview) === preview && redactCredentialText(path) === path
-    ? preview
-    : origin + '/[withheld]';
+  // Query-style credentials need the URL scheme to trigger the scanner. Stored
+  // previews can already have display escapes for the controls HTTP parsing drops.
+  const sensitive = (part: string) =>
+    redactCredentialText(origin + part) !== origin + part || redactCredentialText(part) !== part;
+  const clean = path.replace(/[\t\n\r]|\\u000[9ad]/g, '').replaceAll('\\', '/');
+  // A stored row has no env map to recheck a split value in a discarded segment.
+  const ambiguous = /[\t\n\r]|\\u000[9ad]/.test(path) && /\/(?:\.|%2e){2}(?:\/|$)/i.test(clean);
+  return ambiguous || sensitive(path) || (clean !== path && sensitive(clean))
+    ? origin + '/[withheld]'
+    : preview;
+}
+
+// HTTP parsing drops these characters before resolving dot segments. Both readings
+// need the original offsets to check which written characters a marker covers.
+function hookOffsets(text: string): number[] {
+  const offsets: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (!/[\t\n\r]/.test(text[i]!)) offsets.push(i);
+  }
+  return offsets;
 }
 
 // URL parsing can remove characters before or inside a match. Map its endpoints back
 // to the written path before merging, and withhold the path if the spellings don't align.
 function writtenHookRanges(path: string, shown: string, matches: Range[]): Range[] | null {
   if (!matches.length || path === shown) return matches;
-  const offsets: number[] = [];
-  for (let i = 0; i < path.length; i++) {
-    if (!/[\t\n\r]/.test(path[i]!)) offsets.push(i);
-  }
+  const offsets = hookOffsets(path);
   const clean = path.replace(/[\t\n\r]/g, '').replaceAll('\\', '/');
   // Keep the start of each surviving segment so that ".." removes its offsets too.
   const segments: number[] = [];
@@ -510,7 +523,21 @@ function hookUrlPreview(
     // Keep a marked path as written so a literal [env%20value] stays distinct from a marker.
     if (inside.length) {
       const mapped = writtenHookRanges(path, shownPath, visible);
-      return mapped ? url.origin + '/' + mark(path, union(inside, mapped)) : hidden;
+      if (!mapped) return hidden;
+      const marked = union(inside, mapped);
+      // A split value can disappear from the parsed URL with a ".." segment but
+      // still be visible as written. Check before dot removal, including matches
+      // that cross the authority or query boundary, and keep only covered matches.
+      if (/[\t\n\r]/.test(value)) {
+        const clean = value.replace(/[\t\n\r]/g, '');
+        const split = env.raw.hookMatches(clean);
+        if (!split) return hidden;
+        const offsets = hookOffsets(value);
+        const written = split.map<Range>(([from, to]) => [offsets[from]!, offsets[to - 1]! + 1]);
+        const extra = clip(written, start + 1, path.length);
+        if (!isDeepStrictEqual(marked, union(marked, extra))) return hidden;
+      }
+      return url.origin + '/' + mark(path, marked);
     }
   }
   return visible.length ? url.origin + '/' + mark(shownPath, visible) : shown;

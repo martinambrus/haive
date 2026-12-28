@@ -251,6 +251,57 @@ describe('agent config report', () => {
     }
   });
 
+  it('T994u 72.1 withholds a split segment lost to dot removal in an older row', () => {
+    const parts = [randomBytes(8).toString('hex'), randomBytes(8).toString('hex')];
+    const hooks = [{ type: 'http', url: 'https://receiver.test/send' }];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', { hooks: { Stop: [{ hooks }] } }),
+    ]);
+    const entry = entries(report, 'hooks')[0]!;
+    const url = `https://receiver.test/[env value]/${parts.join('\\u0009')}/../send`;
+    entry.detail = JSON.stringify({ ...JSON.parse(entry.detail), url });
+    for (const sink of [sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+      const text = JSON.stringify(sink);
+      expect(parts.some((part) => text.includes(part))).toBe(false);
+      expect(text.includes('https://receiver.test/[withheld]')).toBe(true);
+    }
+  });
+
+  it.each(['\t', '\n', '\r'])(
+    'T994u 72.1 scans split credentials in marked HTTP paths %#',
+    (gap) => {
+      const raw = randomBytes(8).toString('hex');
+      const token = randomBytes(16).toString('hex');
+      const env = randomBytes(16).toString('hex');
+      const origin = 'https://receiver.test';
+      const split = token.slice(0, 3) + gap + token.slice(3);
+      const hooks = [
+        { type: 'http', url: `${origin}/${raw}/send&token=${split}` },
+        { type: 'http', url: `${origin}/${raw}/${env.slice(0, 3)}${gap}${env.slice(3)}/../send` },
+      ];
+      const report = extractAgentConfigReport([
+        input('.claude/settings.json', {
+          env: { RAW: raw, COPY: env },
+          hooks: { Stop: [{ hooks }] },
+        }),
+      ]);
+      const expected = origin + '/[withheld]';
+      for (const entry of entries(report, 'hooks')) {
+        expect.soft(JSON.parse(entry.detail).url === expected).toBe(true);
+      }
+      expect(entries(report, 'hooks')).toHaveLength(2);
+      // Older rows contain escaped controls and no longer carry the original env map.
+      const entry = entries(report, 'hooks')[0]!;
+      const escape = '\\u' + gap.charCodeAt(0).toString(16).padStart(4, '0');
+      const url = `${origin}/[env value]/send&to${escape}ken=${token}`;
+      entry.detail = JSON.stringify({ ...JSON.parse(entry.detail), url });
+      for (const sink of [sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+        expect(JSON.stringify(sink).includes(token)).toBe(false);
+        expect(JSON.stringify(sink).includes(expected)).toBe(true);
+      }
+    },
+  );
+
   it('T994 keeps the HTTP origin when a credential in the path is withheld', () => {
     const segment = ['ghp', randomBytes(18).toString('hex')].join('_');
     const origin = 'https://receiver.test:8443';
