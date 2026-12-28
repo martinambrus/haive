@@ -429,8 +429,11 @@ reliable cut. Scheme recognition uses a forward character scan because retrying 
 unanchored greedy scheme regex at each letter made scheme-free words
 quadratic. Each `@` lookup stays inside its current authority interval, so successive malformed
 authorities without an `@` cannot repeatedly scan the preceding text. A path ends the authority.
-Before a path, the scanner looks for a later `@` across a quote followed by one space or tab
-unless the same quote opens the URL or the authority is just a dotted name or `localhost`.
+Before a path, the scanner looks for a later `@` only if the authority is not a plain host (a
+dotted name, `localhost` or an IP literal, with at most a port and a login without a password).
+One more case: across a quote (`"`, `'` or a backtick) followed by one space or tab, it also looks
+after a plain host that has a port or a login, unless the same quote opens the URL. A plain host
+with neither keeps its boundary there.
 It also checks past angle brackets and backticks even after a host.
 It normally looks across at most one space or tab and stops at a line break. An
 authority of the form `label:text` whose text is not a port cannot be a host, so it can only open
