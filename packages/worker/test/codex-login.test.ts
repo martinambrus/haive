@@ -276,7 +276,7 @@ it('S verifies the current provider and both labels under the same advisory lock
   const run = vi.fn(async (scope?: credentials.CodexScope) => {
     expect(lock).toHaveBeenCalledWith(db, volume, 15_000);
     expect(release.assertHeld).toHaveBeenCalledOnce();
-    expect(release).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledTimes(2);
     expect(scope?.volume).toBe(volume);
   });
   try {
@@ -284,7 +284,7 @@ it('S verifies the current provider and both labels under the same advisory lock
     source = 'elsewhere';
     await expect(login.withLock(run, 'refresh')).rejects.toThrow('cli_auth_probe_unknown');
     expect(run).toHaveBeenCalledOnce();
-    expect(release).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledTimes(3);
   } finally {
     lock.mockRestore();
   }
@@ -1425,4 +1425,21 @@ it('the helper create guard rechecks a terminal intent arriving after scope veri
     // The publication role belongs to the already-recorded agent obligation.
     expect(await scope!.guard!(undefined, undefined, true)!(create)).toBe(created);
   }, 'refresh');
+});
+
+it('drains an already owed publication at pickup before refusing terminal ownership', async () => {
+  const f = guarded(),
+    a = f.task();
+  a.rotate();
+  const marker = `.haive-codex-run-${a.invocationId}-owed-${a.taskId}-1`;
+  writeFileSync(join(f.login, marker), '');
+  vi.spyOn(f.db.query.codexTerminalAuth, 'findFirst').mockResolvedValue({
+    state: 'draining',
+  } as never);
+  expect(
+    await credentials.codexLoginWait(a.mounts[0]!.source, 1000, a.docker, a.mounts[0]!.codexLogin),
+  ).not.toBe(false);
+  expect(f.markers()).toEqual([]);
+  expect(f.rotated()).toBe(true);
+  expect(a.starts).toEqual([]);
 });

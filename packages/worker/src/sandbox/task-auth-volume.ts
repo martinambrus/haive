@@ -2669,11 +2669,15 @@ export function codexLoginForRun(
           { signal: signal ? AbortSignal.any([signal, timeout]) : timeout },
           async () => {
             entered = true;
-            const allowed = await underLock(async (release) => {
-              const verified = await verify(mode === 'check' ? undefined : taskId);
-              await release.assertHeld();
-              return verified;
-            }, signal);
+            const allowed = await underLock(
+              async (release) => {
+                const verified = await verify(mode === 'check' ? undefined : taskId);
+                await release.assertHeld();
+                return verified;
+              },
+              signal,
+              true,
+            );
             if (!allowed) return run();
             const scope = await codexScope(
               db,
@@ -2685,6 +2689,8 @@ export function codexLoginForRun(
               signal,
               mode === 'check',
             );
+            // Owed publications may drain first; neither that role nor its scope admits a new run.
+            await underLock(async () => {}, signal);
             return run(scope);
           },
         );
