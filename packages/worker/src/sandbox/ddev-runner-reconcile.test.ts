@@ -9,9 +9,10 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const warn = vi.hoisted(() => vi.fn());
+const info = vi.hoisted(() => vi.fn());
 vi.mock('@haive/shared', async (original) => {
   const shared = await original<typeof import('@haive/shared')>();
-  return { ...shared, logger: { child: () => ({ warn, info: vi.fn() }) } };
+  return { ...shared, logger: { child: () => ({ warn, info }) } };
 });
 
 const h = vi.hoisted(() => ({
@@ -1298,6 +1299,9 @@ describe('cold restore series', () => {
         }
       }
       if (command.includes('ddev describe -j')) {
+        if (fault === 'describe')
+          throw Object.assign(new Error('private command'), { code: 9, stderr: 'private stderr' });
+        if (fault === 'invalid') return { stdout: 'private output', stderr: '' };
         if (version === '10.11') events.push('confirm');
         const raw = {
           status: 'running',
@@ -1353,6 +1357,34 @@ describe('cold restore series', () => {
     expect(events).toEqual(['write', 'confirm', 'start 10.11', 'restore 10.11', 'remove']);
     expect(h.owed).toBeUndefined();
   });
+
+  it('logs the selected restore pin and configured series', async () => {
+    info.mockClear();
+    simulate('mariadb_10.11.zst');
+    await ensureDdevStarted(task, subpath);
+    expect(info).toHaveBeenCalledWith(
+      { taskId: task, fileSeries: 'mariadb:10.11', configuredSeries: 'mariadb:11.4' },
+      expect.stringMatching(/restore/i),
+    );
+  });
+
+  it.each([
+    ['describe', 9],
+    ['invalid', 0],
+  ] as const)(
+    'logs a failed restore describe without private output (%s)',
+    async (fault, exitCode) => {
+      warn.mockClear();
+      const events = simulate('mariadb_10.11.zst', fault);
+      await ensureDdevStarted(task, subpath);
+      expect(events).not.toContain('write');
+      expect(warn).toHaveBeenCalledWith(
+        { taskId: task, exitCode, errorClass: expect.any(String) },
+        expect.stringMatching(/restore/i),
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+    },
+  );
 
   it.each(['access', 'mounts'])(
     'restores the promoted slot after replacing the runner for %s',

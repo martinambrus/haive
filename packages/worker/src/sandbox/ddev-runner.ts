@@ -4363,7 +4363,14 @@ async function oweNewDatabase(
   if (!match || (await explicitlyOmitsDatabase(handle))) return null;
   const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
   const effective = described.exitCode === 0 && describedDatabase(described.output);
-  if (!effective || effective.database_type === 'postgres') return null;
+  if (!effective) {
+    log.warn(
+      { taskId, exitCode: described.exitCode, errorClass: described.errorClass ?? 'Error' },
+      'DDEV describe could not identify the configured database. The restore will proceed without a pin.',
+    );
+    return null;
+  }
+  if (effective.database_type === 'postgres') return null;
   const type = match[1] as BackupPin['type'];
   const series = match[2]!;
   if (type === effective.database_type && series === effective.database_version) return null;
@@ -4384,6 +4391,10 @@ async function oweNewDatabase(
     );
     return null;
   }
+  log.info(
+    { taskId, fileSeries: `${type}:${series}`, configuredSeries },
+    'Pinning DDEV to the snapshot series for restore',
+  );
   return { type, series };
 }
 
