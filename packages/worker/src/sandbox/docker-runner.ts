@@ -741,10 +741,17 @@ export const defaultDockerRunner: DockerRunner = {
     createArgs.push('--name', name, ...flagArgs, opts.image, ...opts.cmd);
     const createContainer = () =>
       spawnAndCollect('docker', createArgs, { timeoutMs: 30_000, env: privateEnv });
-    const created = opts.guardCreate
-      ? await opts.guardCreate(createContainer)
-      : await createContainer();
+    let created;
+    try {
+      created = opts.guardCreate
+        ? await opts.guardCreate(createContainer)
+        : await createContainer();
+    } catch (err) {
+      await forceRemove();
+      throw err;
+    }
     if (!created) {
+      await forceRemove();
       return { exitCode: null, stdout: '', stderr: '', durationMs: 0, timedOut: false };
     }
     if (created.exitCode !== 0) {

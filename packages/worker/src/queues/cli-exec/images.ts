@@ -369,13 +369,17 @@ export async function probeCliPath(
   const startRefusal =
     replaced || (provider.name === 'codex' && provider.authMode === 'subscription')
       ? async () => {
-          if (
-            provider.name === 'codex' &&
-            provider.authMode === 'subscription' &&
-            !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
-          )
-            return (loginReplaced = 'A Codex terminal owns this login.');
-          return (loginReplaced = replaced ? await replaced(authMounts) : null);
+          try {
+            if (
+              provider.name === 'codex' &&
+              provider.authMode === 'subscription' &&
+              !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+            )
+              return (loginReplaced = 'A Codex terminal owns this login.');
+            return (loginReplaced = replaced ? await replaced(authMounts) : null);
+          } catch {
+            return (loginReplaced = 'The Codex login ownership could not be read. Try again.');
+          }
         }
       : undefined;
   try {

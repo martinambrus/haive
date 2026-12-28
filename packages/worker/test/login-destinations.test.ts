@@ -340,3 +340,16 @@ describe('probe create fence compatibility', () => {
     expect(docker.commands.find((c) => c.cmd.includes('--version'))?.guarded).toBe(false);
   });
 });
+
+it('turns a late claim-read failure into a probe refusal', async () => {
+  const provider = row();
+  const db = database(provider);
+  docker.barrier.beforeCreate = () => {
+    db.query.codexTerminalAuth.findFirst = async () => {
+      throw new Error('synthetic read failure');
+    };
+  };
+  const result = await probeCliPath(db, cliAdapterRegistry.get('codex'), provider);
+  expect(result.ok).toBe(false);
+  expect(result.error).toMatch(/could not be read/);
+});
