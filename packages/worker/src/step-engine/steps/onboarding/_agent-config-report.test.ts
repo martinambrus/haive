@@ -162,6 +162,47 @@ describe('agent config report', () => {
     }
   });
 
+  it.each(['dot segment', 'tab'])(
+    'T994 merges raw HTTP matches with a match across a %s',
+    (mode) => {
+      const raw = randomBytes(8).toString('hex');
+      const parts = [randomBytes(8).toString('hex'), randomBytes(8).toString('hex')];
+      const copy = parts.join(mode === 'tab' ? '\t' : '/./');
+      const hooks = [{ type: 'http', url: `https://receiver.test/send/${raw}/${copy}/end` }];
+      const report = extractAgentConfigReport([
+        input('.claude/settings.json', {
+          env: { RAW: raw, COPY: parts.join(mode === 'tab' ? '' : '/') },
+          hooks: { Stop: [{ hooks }] },
+        }),
+      ]);
+      for (const sink of [
+        report,
+        sanitizeAgentConfigReport(report),
+        agentConfigReportForm(report),
+      ]) {
+        const text = JSON.stringify(sink);
+        expect([raw, ...parts].some((part) => text.includes(part))).toBe(false);
+        expect(text.includes('https://receiver.test/send/[env value]/[env value]/end')).toBe(true);
+      }
+    },
+  );
+
+  it('T994 merges overlapping raw and normalized matches after a URL-encoded space', () => {
+    const first = randomBytes(8).toString('hex');
+    const second = randomBytes(8).toString('hex');
+    const url = `https://receiver.test/a b/${first}/discard/../${second}/end`;
+    const hooks = [{ type: 'http', url }];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', {
+        env: { RAW: first, COPY: first + '/' + second },
+        hooks: { Stop: [{ hooks }] },
+      }),
+    ]);
+    const preview = JSON.parse(entries(report, 'hooks')[0]!.detail).url;
+    expect(preview === 'https://receiver.test/a b/[env value]/end').toBe(true);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
   it.each(['?', '#'])('T994 hides the part of an env value before %s in an HTTP path', (cut) => {
     const value = `prefix-copy${cut}suffix`;
     const hooks = [{ type: 'http', url: `https://receiver.test/send/${value}` }];

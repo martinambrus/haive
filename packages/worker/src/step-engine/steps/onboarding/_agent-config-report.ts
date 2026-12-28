@@ -420,6 +420,48 @@ function redactHookPath(preview: string): string {
     : origin + '/[withheld]';
 }
 
+// URL parsing can remove characters before or inside a match. Map its endpoints back
+// to the written path before merging, and withhold the path if the spellings don't align.
+function writtenHookRanges(path: string, shown: string, matches: Range[]): Range[] | null {
+  if (!matches.length || path === shown) return matches;
+  const offsets: number[] = [];
+  for (let i = 0; i < path.length; i++) {
+    if (!/[\t\n\r]/.test(path[i]!)) offsets.push(i);
+  }
+  const clean = path.replace(/[\t\n\r]/g, '').replaceAll('\\', '/');
+  // Keep the start of each surviving segment so that ".." removes its offsets too.
+  const segments: number[] = [];
+  const positions: number[] = [];
+  let start = 0;
+  for (const segment of clean.split('/')) {
+    const dots = segment.replace(/%2e/gi, '.');
+    if (dots === '..') positions.length = segments.pop() ?? 0;
+    else if (dots !== '.') {
+      segments.push(positions.length);
+      const end = Math.min(start + segment.length + 1, clean.length);
+      for (let i = start; i < end; i++) positions.push(i);
+    }
+    start += segment.length + 1;
+  }
+  // An encoded character can occupy several positions in the parsed URL. A match
+  // touching any of them must cover the whole character in the written path.
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (let i = 0; i < positions.length;) {
+    const at = positions[i]!;
+    const char = String.fromCodePoint(clean.codePointAt(at)!).toWellFormed();
+    const encoded = shown.startsWith(char, starts.length) ? char : encodeURIComponent(char);
+    if (!shown.startsWith(encoded, starts.length)) return null;
+    for (let j = 0; j < encoded.length; j++) {
+      starts.push(offsets[at]!);
+      ends.push(offsets[at + char.length - 1]! + 1);
+    }
+    i += char.length;
+  }
+  if (starts.length !== shown.length) return null;
+  return matches.map(([from, to]) => [starts[from]!, ends[to - 1]!]);
+}
+
 // Keep HTTP hook paths so the owner can identify the receiver. Parsing first separates a
 // pathless URL's query from the authority even when that query contains an @ sign.
 function hookUrlPreview(
@@ -450,7 +492,14 @@ function hookUrlPreview(
   // The owner needs the destination even when the host itself is an env value. Only
   // mark the path, but search the whole spelling so a cut at ? or # cannot expose a prefix.
   const matches = env.raw.hookMatches(value);
-  if (!matches) return url.origin + '/[withheld]';
+  const hidden = url.origin + '/[withheld]';
+  if (!matches) return hidden;
+  const shown = redactGitUrl(url.href);
+  const normalized = env.shown.find(shown);
+  if (!normalized) return hidden;
+  const offset = url.origin.length + 1;
+  const shownPath = shown.slice(offset);
+  const visible = clip(normalized, offset, shownPath.length);
   if (matches.length) {
     // HTTP parsing ignores tabs and newlines and accepts backslashes as separators.
     const start = /^[^:]*:[/\\\t\n\r]*[^/\\?#]*/.exec(value)![0].length;
@@ -458,16 +507,12 @@ function hookUrlPreview(
     const path = value.slice(start + 1, cut < 0 ? undefined : cut);
     const inside = clip(matches, start + 1, path.length);
     // Keep a marked path as written so a literal [env%20value] stays distinct from a marker.
-    if (inside.length) return url.origin + '/' + mark(path, inside);
+    if (inside.length) {
+      const mapped = writtenHookRanges(path, shownPath, visible);
+      return mapped ? url.origin + '/' + mark(path, union(inside, mapped)) : hidden;
+    }
   }
-  // Normalization can introduce another match, for example by turning a backslash into a slash.
-  const shown = redactGitUrl(url.href);
-  const normalized = env.shown.find(shown);
-  if (!normalized) return url.origin + '/[withheld]';
-  if (!normalized.length) return shown;
-  const offset = url.origin.length + 1;
-  const path = shown.slice(offset);
-  return url.origin + '/' + mark(path, clip(normalized, offset, path.length));
+  return visible.length ? url.origin + '/' + mark(shownPath, visible) : shown;
 }
 
 /** Match Gemini endpoint disclosure: HTTP(S) origin only, never URL suffixes. */
