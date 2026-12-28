@@ -1191,7 +1191,10 @@ export function toolingReview(
     submitLabel: 'Approve',
     description:
       (gemini
-        ? 'Gemini. The restored endpoint receives the active Gemini credential. '
+        ? 'Gemini. ' +
+          (projection.env?.GOOGLE_GEMINI_BASE_URL !== undefined
+            ? 'The restored endpoint receives the active Gemini credential. '
+            : '')
         : 'Claude family: claude-code, zai, ollama, muse and openrouter. ') +
       'Approval applies only to this working directory, including the same directory in task worktrees with identical configuration files.',
     infoSections: [
