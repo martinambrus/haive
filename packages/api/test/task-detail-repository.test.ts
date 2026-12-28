@@ -355,3 +355,19 @@ it('keeps internal Git binding snapshots out of the task response', async () => 
   expect(text.includes(name)).toBe(false);
   expect(text).toContain('"hasOrigin":true');
 });
+
+it('omits the PR binding from a successful rename', async () => {
+  const f = setup({ writable: true });
+  const prRemoteUrl = 'https://x' + randomBytes(8).toString('hex');
+  f.patch(schema.tasks, TASK, { prRemoteUrl });
+  const response = await app.request(`/${TASK}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: 'Renamed' }),
+  });
+  expect(response.status).toBe(200);
+  const body = await response.text();
+  expect(body.includes(prRemoteUrl)).toBe(false);
+  expect(JSON.parse(body).task).not.toHaveProperty('prRemoteUrl');
+  expect(JSON.parse(body).task.title).toBe('Renamed');
+});

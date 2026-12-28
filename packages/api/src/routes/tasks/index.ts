@@ -977,6 +977,7 @@ taskRoutes.post('/', requireNewWorkAllowed, async (c) => {
   if (queued) await enqueueStart(task.id, userId);
 
   const {
+    prRemoteUrl: _prRemoteUrl,
     dataEdgePlan: _dataEdgePlan,
     executionContract: _executionContract,
     ...responseTask
@@ -1618,9 +1619,12 @@ taskRoutes.patch('/:id', async (c) => {
 
   const responseTask =
     updated[0] &&
-    (({ dataEdgePlan: _dataEdgePlan, executionContract: _executionContract, ...row }) => row)(
-      updated[0],
-    );
+    (({
+      prRemoteUrl: _prRemoteUrl,
+      dataEdgePlan: _dataEdgePlan,
+      executionContract: _executionContract,
+      ...row
+    }) => row)(updated[0]);
   return c.json({ task: responseTask });
 });
 
