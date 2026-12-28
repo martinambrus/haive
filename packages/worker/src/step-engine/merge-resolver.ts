@@ -1325,11 +1325,14 @@ async function halt(
         ? await revParse(state.mergeDir, `${state.featureBranch}^{commit}`).catch(() => null)
         : null;
     const mergeHead = open.stdout.trim();
+    // A force-push and fetch can remove the open merge's commit from the ref's ancestry.
+    const incomingSha = recordedIncomingSha(state, params.stepDef?.metadata.id);
     let own =
       open.code === 0 &&
       (state.mode === 'integration'
         ? mergeHead === feature
-        : (baseline && 'mergeHead' in baseline && mergeHead === baseline.mergeHead) ||
+        : mergeHead === incomingSha ||
+          (baseline && 'mergeHead' in baseline && mergeHead === baseline.mergeHead) ||
           mergeHead === feature);
     if (state.mode !== 'integration' && !own && open.code === 0 && feature !== null) {
       try {
@@ -1351,7 +1354,6 @@ async function halt(
       await releaseMergeDir(tx, { mergeDir: state.mergeDir, stepId: current.id });
     }
     // A failed abort can also leave a different merge open in this directory.
-    const incomingSha = recordedIncomingSha(state, params.stepDef?.metadata.id);
     return record(
       tx,
       open.code === 0 && incomingSha && mergeHead === incomingSha

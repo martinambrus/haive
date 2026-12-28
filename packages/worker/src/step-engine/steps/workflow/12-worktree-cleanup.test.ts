@@ -4125,6 +4125,8 @@ describe("merge of origin/main: Haive's own files merge before any agent", () =>
         const sent = h.getState()!;
         const sha = sent.incomingSha!;
         if (reason === 'abort refused') {
+          // A fetch after a force-push takes origin/main off the open merge's history.
+          await git(parent, ['update-ref', 'refs/remotes/origin/main', 'feature/x', sha]);
           await writeFile(path.join(parent, '.git', 'index.lock'), '');
           sent.fixInvocationId = null;
           sent.conflictRetries = 4;
@@ -4151,6 +4153,7 @@ describe("merge of origin/main: Haive's own files merge before any agent", () =>
             ),
           },
         });
+        expect(claimFake.claims.get(parent)?.stepId).toBe('step1');
         expect(halted).toMatchObject({
           result: {
             error: expect.stringContaining(`${sha} is origin/main as fetched for this merge`),
