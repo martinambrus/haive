@@ -2555,6 +2555,21 @@ describe('T994u credential previews', () => {
     );
   });
 
+  it.each([
+    ['p4ss#word1', 'curl "https://h.test/x?token=p4ss#word1XYZ"'],
+    ['open sesame 1', 'tool --password "open sesame 1XYZ"'],
+    ['hunter2 pass', 'curl -H "Authorization: Bearer hunter2 passXYZ" https://x.test'],
+    ['open sesame 1', 'tool --password "open sesame 1!xyz"'],
+  ])('F2 withholds a short tail after a delimited env copy %#', (value, command) => {
+    const report = settings({ env: { KEY: value }, hooks: hook(command) });
+    expect.soft(detail(report, 'hooks').command === withheld).toBe(true);
+    expect.soft(JSON.stringify(agentConfigReportForm(report))).toContain(withheld);
+    entries(report, 'hooks')[0]!.detail = JSON.stringify({
+      command: command.replace(value, marker),
+    });
+    expect(JSON.stringify(agentConfigReportForm(report))).toContain(withheld);
+  });
+
   it('covers an MCP host when an env copy crosses a backslash path boundary', () => {
     const host = secret() + '.internal.example';
     const path = secret();

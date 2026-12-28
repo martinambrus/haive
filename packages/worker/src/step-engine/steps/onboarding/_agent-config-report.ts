@@ -408,6 +408,7 @@ function continuedMarkers(text: string): string {
 function credentialHits(text: string, matches: Range[]): Set<number> {
   // A slash inside an env copy can look like the end of URL userinfo.
   // Read each copy as a single word too, preserving offsets and line breaks.
+  // Keep a digit so the secret-looking value rules still see a short tail.
   // Stored rows carry only the marker, which needs the same treatment.
   const markers: Range[] = [];
   for (const match of text.matchAll(/\[env value\]/g))
@@ -416,7 +417,9 @@ function credentialHits(text: string, matches: Range[]): Set<number> {
   let reading = '';
   let cursor = 0;
   for (const [from, to] of matches) {
-    reading += text.slice(cursor, from) + text.slice(from, to).replace(/[^\r\n]/g, 'e');
+    reading +=
+      text.slice(cursor, from) +
+      text.slice(from, to).replace(/[^\r\n]/g, (_, i: number) => (i % 2 ? '1' : 'e'));
     cursor = to;
   }
   reading += text.slice(cursor);
