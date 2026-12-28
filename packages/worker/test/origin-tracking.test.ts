@@ -196,7 +196,7 @@ it('plan merge refuses when the deepen limit leaves the fork hidden', async () =
   const { db, userId } = gateContext(local);
   const result = await fetchOrigin({ db, userId, repoPath: local, branch: 'develop' });
   await expect(divergence(local, 'develop', result, { db, userId, maxDeepens: 1 })).rejects.toThrow(
-    /after one deeper fetch, Git found no common history with `origin\/develop`.*nothing was merged/i,
+    /after one deeper fetch, Git found no common history with "origin\/develop".*nothing was merged/i,
   );
   expect(await git(local, 'rev-list', '--count', 'HEAD')).toBe('51');
   expect(await git(local, 'rev-parse', 'HEAD')).toBe(data.main);
@@ -442,7 +442,7 @@ describe('plan integration at the queue and conversation entry points', () => {
       const site = planSite(local);
       site.open.mockRejectedValue(new Error('Attempted to merge shallow histories'));
       const message =
-        'This checkout is shallow. After two deeper fetches, Git found no common history with `origin/develop`. Nothing was merged. In the repository terminal, run `git fetch --unshallow <previous address>` if you used Change remote. Replace `<previous address>` with the old remote address. Otherwise, run `git fetch --unshallow`. Then retry. To re-import instead, start from a full clone of the current remote. Re-importing does not carry over this repository’s plan or its local commits.';
+        'This checkout is shallow. After two deeper fetches, Git found no common history with "origin/develop". Nothing was merged. In the repository terminal, run "git fetch --unshallow <previous address>" if you used Change remote. Replace "<previous address>" with the old remote address. Otherwise, run "git fetch --unshallow". Then retry. To re-import instead, start from a full clone of the current remote. Re-importing does not carry over this repository’s plan or its local commits.';
       await expect(site[entry]()).rejects.toMatchObject({ message });
       site.checkFetches(2);
       expect(site.open).not.toHaveBeenCalled();

@@ -52,9 +52,11 @@ const DEFAULT_COMMIT_MESSAGE = 'chore(haive): save Haive data';
 function Reason({ reason }: { reason: HaiveDataRefusal }) {
   return (
     <div className="min-w-0 space-y-1">
-      <MarkdownView
-        body={reason.code === 'shallow_history' ? reason.message : reasons[reason.code]}
-      />
+      {reason.code === 'shallow_history' ? (
+        <div>{reason.message}</div>
+      ) : (
+        <MarkdownView body={reasons[reason.code]} />
+      )}
       <code className="break-all text-xs text-neutral-400">{reason.code}</code>
       {'file' in reason && reason.file && <FileList paths={[reason.file]} />}
       {'units' in reason && <FileList paths={reason.units} />}

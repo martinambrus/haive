@@ -171,20 +171,23 @@ afterEach(() => {
 });
 
 it.each(['pull', 'save & push'])(
-  'renders %s and stored snapshot guidance as inline Markdown alerts',
+  'renders %s and stored snapshot guidance as plain text alerts',
   async (action) => {
-    net.lastError = 'History missing at `origin/main`.';
-    const message = 'Run `git fetch --unshallow`.';
+    net.lastError = 'History missing at "origin/__main__".';
+    const message = 'Run "git fetch --unshallow".';
     net.snapshotAction.mockRejectedValue(new Error(message));
     const view = createRenderer(() => <PlanPage />);
     await flush(view);
     fire.click(buttons(view.tree(), action)[0]!);
     await flush(view);
     const alerts = findAll(view.tree(), (h) => h.props.role === 'alert');
-    const rendered = alerts.flatMap((alert) =>
-      findAll(alert, (h) => h.props['data-markdown'] === true).map((h) => textOf(h)),
-    );
-    expect(rendered).toEqual([message, `Plan snapshot: ${net.lastError}`]);
+    expect(alerts.map((alert) => textOf(alert))).toEqual([
+      message,
+      `Plan snapshot: ${net.lastError}`,
+    ]);
+    for (const alert of alerts) {
+      expect(findAll(alert, (h) => h.props['data-markdown'] === true)).toHaveLength(0);
+    }
   },
 );
 

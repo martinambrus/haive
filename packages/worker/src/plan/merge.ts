@@ -228,11 +228,11 @@ export class ShallowHistoryError extends Error {
 function shallowHistoryError(branch: string | undefined, deepens: number): Error {
   const after =
     deepens === 2 ? 'After two deeper fetches, ' : deepens === 1 ? 'After one deeper fetch, ' : '';
-  const comparison = branch ? `with ${code(`origin/${branch}`)}` : 'between the merge parents';
+  const comparison = branch ? `with "origin/${branch}"` : 'between the merge parents';
   return new ShallowHistoryError(
     `This checkout is shallow. ${after}Git found no common history ${comparison}. Nothing was merged. ` +
-      'In the repository terminal, run `git fetch --unshallow <previous address>` if you used Change remote. ' +
-      'Replace `<previous address>` with the old remote address. Otherwise, run `git fetch --unshallow`. Then retry. ' +
+      'In the repository terminal, run "git fetch --unshallow <previous address>" if you used Change remote. ' +
+      'Replace "<previous address>" with the old remote address. Otherwise, run "git fetch --unshallow". Then retry. ' +
       'To re-import instead, start from a full clone of the current remote. ' +
       'Re-importing does not carry over this repository’s plan or its local commits.',
   );
