@@ -745,7 +745,7 @@ export interface MergeResolveState {
   baseBranch: string;
   /** The branch being merged in (the worktree's feature branch). */
   featureBranch: string;
-  /** The origin commit opened by 00a or 13 survives both fixer ingestion and later fetches. */
+  /** The origin commit opened by 00a, 13 or a step 12 base sync survives both fixer ingestion and later fetches. */
   incomingSha?: string;
   /** Worker-absolute dir the merge runs in: ctx.repoPath (same-branch) or the
    *  base worktree path (cross-branch). */
