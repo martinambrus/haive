@@ -4584,6 +4584,27 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
     },
   );
 
+  it.each(['keep', 'remove_only'])(
+    'puts back projections for a cached heads/main %s row',
+    async (action) => {
+      const { parent, wt } = await setupWorktree(stateFiles({}, AT_FORK));
+      try {
+        await commitIn(wt, stateFiles({}, BY_AGENT), 'agent edits a setting');
+        await git(parent, ['tag', 'main']);
+        const fork = await revOf(parent);
+        const h = makeDb();
+        await worktreeCleanupStep.apply(
+          mkCtx(parent, h.db),
+          applyArgs(det(wt, { baseBranch: 'heads/main', parentBranch: 'heads/main' }), { action }),
+        );
+        expect(await at(parent, 'refs/heads/feature/x', GLOBS)).toBe(await at(parent, fork, GLOBS));
+        expect(putBackEvents(h)).toHaveLength(1);
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('C1 same-branch merge_remove: base holds the fork point, the branch carries the revert, the step warns', async () => {
     const { parent, wt } = await setupWorktree(stateFiles({}, AT_FORK));
     try {
