@@ -1679,6 +1679,37 @@ it.each(['import', 'migrated'])(
   },
 );
 
+it.each(['import', 'migrated'])(
+  'Stop during the %s snapshot version probe ends the snapshot before it starts',
+  async (kind) => {
+    h.direct = false;
+    await ensureDdevStarted(task, subpath);
+    const stop = new AbortController();
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(
+      async (bin: string, args: string[], opts: { signal?: AbortSignal }) => {
+        const command = args.at(-1)!;
+        if (command.includes('SELECT VERSION()') || command.includes('ddev describe -j')) {
+          // The version check is waiting on the lifecycle lock when the person presses Stop.
+          stop.abort();
+          opts?.signal?.throwIfAborted();
+        }
+        return docker(bin, args, opts);
+      },
+    );
+    const handle = {
+      taskId: task,
+      container: ddevRunnerName(task),
+      projectDir: '/repos/user/repo',
+    };
+    const outcome = await ddevSnapshot(handle, 'haive-' + kind + '-' + task, {
+      signal: stop.signal,
+    }).catch((error: unknown) => error);
+    expect(outcome).toBeInstanceOf(DdevBootAbortedError);
+    expect(ran('ddev snapshot --name=')).toBe(false);
+  },
+);
+
 describe('pre-migration backup override', () => {
   const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
   const live = { type: 'mariadb', version: '10.11.18' };

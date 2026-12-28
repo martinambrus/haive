@@ -2490,7 +2490,7 @@ export async function ddevSnapshot(
         handle.taskId,
         async () => {
           const target = ordinary(await durabilityKey(getDb(), handle.taskId));
-          return snapshotInTurn(handle, () => snapshot(target));
+          return snapshotInTurn(handle, () => snapshot(target), undefined, opts.signal);
         },
         opts.signal,
       );
@@ -2727,6 +2727,7 @@ async function backupWithOverrideInTurn<T>(
 async function snapshotOverride(
   handle: DdevRunnerHandle,
   waitSeconds: number,
+  signal?: AbortSignal,
 ): Promise<BackupPin | 'busy' | null> {
   const warn = (errorClass: string, exitCode: number | null, code?: string | number) => {
     log.warn(
@@ -2736,13 +2737,13 @@ async function snapshotOverride(
     return null;
   };
   try {
-    const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
+    const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000, signal });
     const effective = described.exitCode === 0 ? describedDatabase(described.output) : undefined;
     if (!effective) return warn(described.errorClass ?? 'Error', described.exitCode);
     if (effective.database_type === 'postgres') return null;
 
     const probe = buildDdevVersionProbe(handle.projectDir, waitSeconds);
-    const seen = await runnerExec(handle, probe.shell, { timeoutMs: probe.hostTimeoutMs });
+    const seen = await runnerExec(handle, probe.shell, { timeoutMs: probe.hostTimeoutMs, signal });
     // A second lock attempt could succeed without ever confirming the live series.
     if (seen.exitCode === 75) {
       warn(seen.errorClass ?? 'Error', seen.exitCode);
@@ -2755,6 +2756,8 @@ async function snapshotOverride(
       ? null
       : pin;
   } catch (error) {
+    // A Stop is not a failed probe: it must not fall through to a snapshot.
+    if (signal?.aborted) throw new DdevBootAbortedError();
     const { name, code } = safeErrorDetails(error);
     return warn(name, null, code);
   }
@@ -2764,8 +2767,11 @@ async function snapshotInTurn(
   handle: DdevRunnerHandle,
   snapshot: () => Promise<RunnerExecResult>,
   waitSeconds = DDEV_LIFECYCLE_WAIT_SECONDS,
+  signal?: AbortSignal,
 ): Promise<RunnerExecResult> {
-  const pin = await snapshotOverride(handle, waitSeconds);
+  const pin = await snapshotOverride(handle, waitSeconds, signal);
+  // The probe may have waited out the lifecycle lock; a Stop during it ends here.
+  if (signal?.aborted) throw new DdevBootAbortedError();
   if (pin === 'busy')
     return {
       exitCode: 75,
