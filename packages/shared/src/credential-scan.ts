@@ -114,10 +114,15 @@ function hasLiteralAssignment(
   return false;
 }
 
-function hasComposerHeaderCredential(name: string, value: string): boolean {
+function hasComposerHeaderCredential(
+  name: string,
+  value: string,
+  end: number,
+  covered?: Covered,
+): boolean {
   const authorization = /^authorization$/i.test(name);
   if (authorization) value = value.replace(/^(?:bearer|basic|token)[ \t\r]+/i, '');
-  if (!value || placeholder(value)) return false;
+  if (!value || placeholder(value) || covered?.(end - value.length, end)) return false;
   if (authorization || /-(?:token|key)$/i.test(name)) return true;
   // A media type or product/version can pass the length and digit heuristic.
   if (/^(?:accept|user-agent)$/i.test(name) && /^[\w.+*-]+\/[\w.+*-]+$/.test(value)) return false;
@@ -262,9 +267,19 @@ function hasComposerAuth(
       if (key === 'custom-headers') {
         const colon = word.indexOf(':');
         if (colon < 0) break;
+        // Only a plain word or a single enclosing quote pair preserves the
+        // value's columns. A composed shell word still needs whole-word coverage.
+        const literal = quotedWord ? raw.slice(1, -1) : raw;
+        const trimmed = word.trimEnd();
+        const valueEnd = start + Number(quotedWord) + trimmed.length;
         if (
           !hidden &&
-          hasComposerHeaderCredential(word.slice(0, colon).trim(), word.slice(colon + 1).trim())
+          hasComposerHeaderCredential(
+            word.slice(0, colon).trim(),
+            trimmed.slice(colon + 1).trimStart(),
+            valueEnd,
+            literal === word ? covered : undefined,
+          )
         )
           return true;
         continue;
@@ -356,7 +371,11 @@ function placeholderAuthMap(json: string, escaped: boolean, covered?: Covered): 
   const multiline = json.includes('\n');
   let hasCoverage = false;
   try {
-    if (escaped) {
+    if (escaped && covered && !/\\(?!")|(?<!\\)"/.test(json)) {
+      // Move only the quote delimiters, leaving the value at its original
+      // columns. More complex escapes cannot use this coverage shortcut.
+      json = json.replace(/\\"([^"\\]*)\\"/g, ' "$1" ');
+    } else if (escaped) {
       json = JSON.parse('"' + json + '"') as string;
       // Decoding an outer string can change the original coverage offsets.
       covered = undefined;
@@ -537,6 +556,7 @@ function scanCredentials(
   visit: (line: number, kind: CredentialCandidate['kind']) => void,
   limits: CredentialLineLimits,
   covered?: LineCoverage,
+  original?: string[],
 ): void {
   const map = createAuthMap(limits.composerAuthLines);
   let mapStart = 0;
@@ -559,7 +579,16 @@ function scanCredentials(
           const { start, end, escaped } = map.closed;
           const parts = lines.slice(mapStart, i + 1);
           parts[parts.length - 1] = text.slice(0, end);
-          const json = parts.join('\n').slice(start);
+          let json = parts.join('\n').slice(start);
+          // The slash reading turns escaped quotes into /". Restore them
+          // only when the original map differs by those delimiters alone.
+          if (escaped && original) {
+            const written = original
+              .slice(mapStart, i + 1)
+              .join('\n')
+              .slice(start, start + json.length);
+            if (written.replaceAll('\\"', '/"') === json) json = written;
+          }
           const coverage = joinedCoverage(parts, mapStart, covered, 1);
           auth =
             !coverage(start, start + json.length) &&
@@ -895,6 +924,7 @@ function scanPreviewRuns(lines: string[], hits: Set<number>, covered: LineCovera
 export function credentialRedactionLines(
   content: string,
   covered: LineCoverage = () => false,
+  beforeSlashNormalization?: string,
 ): Set<number> {
   const lines = new Set<number>();
   if (content.includes('\0')) {
@@ -903,7 +933,13 @@ export function credentialRedactionLines(
     return lines;
   }
   const physical = content.split(LINE_END);
-  scanCredentials(physical, (line) => lines.add(line), {}, covered);
+  scanCredentials(
+    physical,
+    (line) => lines.add(line),
+    {},
+    covered,
+    beforeSlashNormalization?.split(LINE_END),
+  );
   if (physical.length > 1) scanPreviewRuns(physical, lines, covered);
   return lines;
 }

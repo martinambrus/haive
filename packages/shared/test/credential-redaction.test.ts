@@ -6,6 +6,7 @@ import {
   CREDENTIAL_WITHHELD,
   KEY_PROGRESS_LINES,
   createCredentialLineRedactor,
+  credentialRedactionLines,
   createCredentialRecordScanner,
   createCredentialStreamScanner,
   redactCredentialText,
@@ -951,5 +952,37 @@ describe('common secret shapes beyond key=value', () => {
     ['metadata key', 'a_'.repeat(100_000), ''],
   ])('completes on pathological input: %s', (_name, body, prefix) => {
     expect(scanTextForCredentials('f', prefix + body)).toEqual([]);
+  });
+});
+
+describe('T994w preview coverage', () => {
+  const value = randomBytes(16).toString('hex');
+  const hits = (command: string, trimStart = 0, trimEnd = 0) => {
+    const lines = command.split('\n');
+    return credentialRedactionLines(command, (line, start, end) => {
+      const offset = lines[line - 1]!.indexOf(value);
+      return offset >= 0 && start >= offset + trimStart && end <= offset + value.length - trimEnd;
+    });
+  };
+
+  it.each(['Authorization: Bearer ', 'X-Api-Key:', 'X-Token: '])(
+    'checks only the value of a quoted Composer header %s',
+    (header) => {
+      const command = `composer config custom-headers.host "${header}${value}"`;
+      expect(hits(command, 1)).toEqual(new Set([1]));
+      expect(hits(command, 0, 1)).toEqual(new Set([1]));
+      expect(hits(command + ` "X-Token: ${randomBytes(8).toString('hex')}"`)).toEqual(new Set([1]));
+      expect(hits(command)).toEqual(new Set());
+    },
+  );
+
+  it('maps escaped JSON string boundaries back to physical columns on every line', () => {
+    const map = JSON.stringify({ bearer: { host: value } }, null, 2).replaceAll('"', '\\"');
+    const command = 'COMPOSER_AUTH="' + map + '"';
+    const all = new Set([1, 2, 3, 4, 5]);
+    expect(hits(command, 1)).toEqual(all);
+    expect(hits(command, 0, 1)).toEqual(all);
+    expect(hits(command.replace('  }', ',  }'))).toEqual(all);
+    expect(hits(command)).toEqual(new Set());
   });
 });

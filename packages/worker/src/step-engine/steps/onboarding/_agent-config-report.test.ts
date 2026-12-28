@@ -2629,6 +2629,50 @@ describe('T994u credential previews', () => {
     expect(JSON.stringify(agentConfigReportForm(report))).not.toMatch(/abc123|def456/);
   });
 
+  it('T994w preserves a Composer command with a covered argument and checks both fields', () => {
+    const command = 'composer config github-oauth.github.com';
+    const value = secret();
+    const mcp = (program: string, arg: string) =>
+      settings({
+        env: { KEY: value },
+        mcpServers: { server: { command: program, args: [arg] } },
+      });
+    const report = mcp(command, value);
+    const expected = { command, args: marker };
+    expect.soft(detail(report, 'mcp')).toMatchObject(expected);
+    entries(report, 'mcp')[0]!.detail = JSON.stringify(expected);
+    expect.soft(detail(sanitizeAgentConfigReport(report), 'mcp')).toMatchObject(expected);
+    expect
+      .soft(detail(mcp(command, secret()), 'mcp'))
+      .toMatchObject({ command, args: '[withheld]' });
+    expect(detail(mcp(command + ' ' + secret(), value), 'mcp').command === '[withheld]').toBe(true);
+  });
+
+  it.each([
+    'composer config custom-headers.host "Authorization: Bearer VALUE"',
+    'composer config custom-headers.host "X-Token: VALUE"',
+    'COMPOSER_AUTH="{\n  \\"bearer\\": {\n    \\"host\\": \\"VALUE\\"\n  }\n}"',
+  ])('T994w shows covered Composer values on extraction and replay %#', (template) => {
+    const value = secret();
+    const make = (credential: string) =>
+      settings({
+        env: { KEY: value },
+        hooks: hook(template.replace('VALUE', credential)),
+      });
+    const report = make(value);
+    const expected = template.replace('VALUE', marker).replaceAll('\n', '\\u000a');
+    expect.soft(detail(report, 'hooks').command === expected).toBe(true);
+    entries(report, 'hooks')[0]!.detail = JSON.stringify({ command: expected });
+    expect.soft(detail(sanitizeAgentConfigReport(report), 'hooks').command === expected).toBe(true);
+    for (const partial of [secret() + value, value + secret()]) {
+      const hidden = template
+        .split('\n')
+        .map(() => withheld)
+        .join('\\u000a');
+      expect(detail(make(partial), 'hooks').command === hidden).toBe(true);
+    }
+  });
+
   it('F3 checks an MCP command as an env prefix before its arguments', () => {
     const command = 'API_TOKEN=abc(123)def';
     const report = settings({ mcpServers: { server: { command, args: ['run'] } } });

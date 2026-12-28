@@ -443,8 +443,8 @@ function scanCopies(text: string, matches: Range[]): Set<number> {
     const start = starts[line - 1]!;
     return ends[start + from]! >= start + to;
   };
-  const scan = (reading: string) =>
-    credentialRedactionLines(reading, matches.length ? covered : undefined);
+  const scan = (reading: string, original?: string) =>
+    credentialRedactionLines(reading, matches.length ? covered : undefined, original);
   const hits = scan(text);
   for (const spelling of new Set([text, reading])) {
     if (spelling !== text) for (const line of scan(spelling)) hits.add(line);
@@ -456,7 +456,7 @@ function scanCopies(text: string, matches: Range[]): Set<number> {
         const newline = spelling[at + 1] === '\n' || spelling.startsWith('\r\n', at + 1);
         return standalone && newline ? slash : '/';
       });
-      if (normalized !== spelling) for (const line of scan(normalized)) hits.add(line);
+      if (normalized !== spelling) for (const line of scan(normalized, spelling)) hits.add(line);
     }
   }
   return hits;
@@ -467,9 +467,10 @@ function hasCredential(text: string, matches: Range[]): boolean {
 }
 
 // An env prefix needs a following word. Supply one without borrowing a
-// credential from args, so an args-only hit leaves the program visible.
+// credential from args. A variable reference is also a placeholder when
+// Composer reads this word as its password argument.
 function commandPrefixHit(command: string, matches: Range[]): boolean {
-  return hasCredential(command + ' x', matches);
+  return hasCredential(command + ' $x', matches);
 }
 
 // A quoted credential can open in `command` and close in `args`. The joined
