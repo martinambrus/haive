@@ -74,6 +74,8 @@ so old snapshots retained after conversion to SQLite cannot target an omitted da
 An unreachable or empty configured database cannot waive preservation.
 Snapshot failure leaves the existing runner intact. Cold recovery
 restores that access snapshot and refuses a failed restore rather than serving an empty database.
+When the selected MySQL or MariaDB snapshot names a different series from the merged configuration,
+the fresh runner starts and restores under the file's series, then removes the pin so 07c can see the drift.
 Failed bring-up removes the newly created runner before releasing the boot, so Retry must
 attempt the cold restore again instead of reusing an empty or partly restored database.
 A later import or migration snapshot takes precedence by modification time, retaining the

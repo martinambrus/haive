@@ -1263,6 +1263,128 @@ const runnerCommands = () =>
 
 const backupOverride = '.ddev/config.zz-haive-backup.local.yaml';
 
+describe('cold restore series', () => {
+  function simulate(label: string, fault = '') {
+    h.direct = false;
+    h.presence = '';
+    const name = 'haive-access-' + task + '-0';
+    h.snapshot = name + '-' + label;
+    h.stat.mockImplementation(async (_anchor, file) =>
+      file.endsWith(h.snapshot) ? { kind: 'file', stats: { mtimeMs: 1 } } : null,
+    );
+    let version = '11.4';
+    const events: string[] = [];
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args[0] === 'run') {
+        h.presence = 'running';
+        return { stdout: 'runner-id', stderr: '' };
+      }
+      const command = args.at(-1)!;
+      if (command.includes(backupOverride)) {
+        if (command.includes('set -C')) {
+          events.push('write');
+          if (command.includes('type: mariadb\n  version: "10.11"')) version = '10.11';
+        } else if (command.includes('rm -f --')) {
+          events.push('remove');
+          if (fault === 'remove') throw Object.assign(new Error('failed'), { code: 2 });
+          version = '11.4';
+        }
+      }
+      if (command.includes('ddev describe -j')) {
+        if (version === '10.11') events.push('confirm');
+        const raw = {
+          status: 'running',
+          primary_url: 'https://fixture.ddev.site',
+          database_type: fault === 'postgres' ? 'postgres' : 'mariadb',
+          database_version: fault === 'postgres' ? '16' : fault === 'confirm' ? '11.4' : version,
+        };
+        return { stdout: JSON.stringify({ raw }), stderr: '' };
+      }
+      if (command.includes('SELECT VERSION()'))
+        return { stdout: '10.11.18-MariaDB\tMariaDB Server\n', stderr: '' };
+      if (fault === 'omitted' && command.includes('configyaml'))
+        return { stdout: omitted, stderr: '' };
+      if (command.includes('ddev start')) events.push('start ' + version);
+      if (command.includes('ddev snapshot restore ' + name)) {
+        events.push('restore ' + version);
+        if (fault === 'restore') throw Object.assign(new Error('failed'), { code: 1 });
+      }
+      return docker(bin, args);
+    });
+    return events;
+  }
+
+  it.each(['access', 'mounts'])(
+    'restores the promoted slot after replacing the runner for %s',
+    async (change) => {
+      const events = simulate('mariadb_10.11.zst');
+      h.presence = 'running';
+      h.direct = change === 'access';
+      if (!h.direct) h.mounts = 'outdated';
+      await ensureDdevStarted(task, subpath);
+      expect(saves()).toHaveLength(1);
+      expect(events).toEqual([
+        'write',
+        'confirm',
+        'remove',
+        'write',
+        'confirm',
+        'start 10.11',
+        'restore 10.11',
+        'remove',
+      ]);
+    },
+  );
+
+  it.each(['omitted', 'postgres'])(
+    'ignores a MariaDB label when the configured database is %s',
+    async (config) => {
+      const events = simulate('mariadb_10.11.zst', config);
+      await ensureDdevStarted(task, subpath);
+      expect(events).toEqual(
+        config === 'omitted' ? ['start 11.4'] : ['start 11.4', 'restore 11.4'],
+      );
+    },
+  );
+
+  it.each(['latest', 'owed'])(
+    'starts and restores the %s snapshot under its own series',
+    async (selection) => {
+      const events = simulate('mariadb_10.11.zst');
+      if (selection === 'owed') h.owed = 'haive-access-' + task + '-0';
+      await ensureDdevStarted(task, subpath);
+      expect(events).toEqual(['write', 'confirm', 'start 10.11', 'restore 10.11', 'remove']);
+      expect(h.owed).toBeUndefined();
+    },
+  );
+
+  it.each(['mariadb_11.4.zst', 'mariadb_bad.zst', 'postgres_16.zst', 'legacy'])(
+    'leaves the configuration alone for %s',
+    async (label) => {
+      const events = simulate(label);
+      await ensureDdevStarted(task, subpath);
+      expect(events).toEqual(['start 11.4', 'restore 11.4']);
+    },
+  );
+
+  it.each(['remove', 'confirm', 'restore'])(
+    'refuses a failed %s and attempts cleanup',
+    async (fault) => {
+      const events = simulate('mariadb_10.11.zst', fault);
+      await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(
+        fault === 'remove'
+          ? /remove the DDEV backup override/
+          : fault === 'confirm'
+            ? /confirm the live database/
+            : /could not be restored/,
+      );
+      expect(events.at(-1)).toBe('remove');
+      if (fault === 'confirm') expect(events).not.toContain('start 10.11');
+    },
+  );
+});
+
 describe('access snapshot live pin', () => {
   function simulate(fault = '') {
     warn.mockClear();

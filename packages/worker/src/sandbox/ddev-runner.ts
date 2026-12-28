@@ -3802,41 +3802,50 @@ async function ensureDdevStartedInner(
     const handle = await startDdevRunner({ taskId, repoSubpath, bootScope: scope });
     scope.throwIfAborted();
     // Recorded before `ddev start`: a boot that fails from here can leave an empty database up.
-    await oweNewDatabase(taskId, repoSubpath, opts.restoreSnapshot);
+    const pin = await oweNewDatabase(handle, repoSubpath, opts.restoreSnapshot);
     scope.throwIfAborted();
-    let start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
-    scope.throwIfAborted();
-    // An unsatisfiable ddev_version_constraint cannot be fixed by a second IDENTICAL start,
-    // so only retry once the config itself has changed — i.e. after relaxing the pin/ceiling.
-    if (start.exitCode !== 0 && isDdevVersionConstraintFailure(start.output)) {
-      if (!(await repairVersionConstraint(taskId, repoSubpath, start.output, opts.onProgress))) {
-        throw ddevVersionConstraintError(start.output);
-      }
-      start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
-      scope.throwIfAborted();
-      if (start.exitCode !== 0 && isDdevVersionConstraintFailure(start.output)) {
-        throw ddevVersionConstraintError(start.output);
-      }
+    if (!pin) await startAndRestore();
+    else {
+      const result = await backupWithOverrideInTurn(handle, pin, startAndRestore);
+      if ('refusal' in result) throw new DdevSnapshotRestoreError(result.refusal);
     }
-    if (start.exitCode !== 0) {
-      // A cold first boot builds the project's custom web image, so container
-      // readiness can land right at DDEV's default 120s timeout and fail
-      // transiently. The images are built now, so one retry usually clears it.
-      log.warn({ taskId, ...commandFailureDetails(start) }, 'ddev start failed; retrying once');
-      start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
-      scope.throwIfAborted();
-    }
-    if (start.exitCode !== 0) {
-      const message = await ddevFailureMessage(handle, 'ddev start failed', start.output);
-      throw ddevStartError(message, handle.projectDir, start.output);
-    }
-    // The prior runner (and its nested DB) is gone — destroyed by the worker-boot
-    // reaper, a daemon/host restart, or task time elapsed — so the freshly-started
-    // DB is empty. A durability snapshot may survive on the repo volume; restore it
-    // so downstream verify/browser testing runs against a populated DB. No-op (and
-    // not an error) when none exists.
-    await restoreLatestSnapshot(handle, taskId, opts.restoreSnapshot);
     return handle;
+
+    async function startAndRestore() {
+      scope.throwIfAborted();
+      let start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
+      scope.throwIfAborted();
+      // An unsatisfiable ddev_version_constraint cannot be fixed by a second IDENTICAL start,
+      // so only retry once the config itself has changed — i.e. after relaxing the pin/ceiling.
+      if (start.exitCode !== 0 && isDdevVersionConstraintFailure(start.output)) {
+        if (!(await repairVersionConstraint(taskId, repoSubpath, start.output, opts.onProgress))) {
+          throw ddevVersionConstraintError(start.output);
+        }
+        start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
+        scope.throwIfAborted();
+        if (start.exitCode !== 0 && isDdevVersionConstraintFailure(start.output)) {
+          throw ddevVersionConstraintError(start.output);
+        }
+      }
+      if (start.exitCode !== 0) {
+        // A cold first boot builds the project's custom web image, so container
+        // readiness can land right at DDEV's default 120s timeout and fail
+        // transiently. The images are built now, so one retry usually clears it.
+        log.warn({ taskId, ...commandFailureDetails(start) }, 'ddev start failed; retrying once');
+        start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
+        scope.throwIfAborted();
+      }
+      if (start.exitCode !== 0) {
+        const message = await ddevFailureMessage(handle, 'ddev start failed', start.output);
+        throw ddevStartError(message, handle.projectDir, start.output);
+      }
+      // The prior runner (and its nested DB) is gone — destroyed by the worker-boot
+      // reaper, a daemon/host restart, or task time elapsed — so the freshly-started
+      // DB is empty. A durability snapshot may survive on the repo volume; restore it
+      // so downstream verify/browser testing runs against a populated DB. No-op (and
+      // not an error) when none exists.
+      await restoreLatestSnapshot(handle, taskId, opts.restoreSnapshot);
+    }
   } finally {
     releaseSlot();
   }
@@ -4243,15 +4252,9 @@ async function durabilitySnapshotEntries(
   return candidates;
 }
 
-async function latestDurabilitySnapshot(
-  taskId: string,
-  repoSubpath: string,
-): Promise<string | null> {
+async function latestDurabilitySnapshot(taskId: string, repoSubpath: string) {
   const key = await durabilityKey(getDb(), taskId);
-  const snapshot = selectLatestDurabilitySnapshot(
-    key,
-    await durabilitySnapshotEntries(key, repoSubpath),
-  );
+  const snapshot = selectDurabilityFile(key, await durabilitySnapshotEntries(key, repoSubpath));
   if (!snapshot && key !== taskId && !(await taskHasEnded(taskId)))
     throw new Error(
       'The kept live database snapshot is missing. Check the task workspace before retrying.',
@@ -4265,38 +4268,64 @@ export function selectLatestDurabilitySnapshot(
   taskId: string,
   entries: { name: string; modified: number }[],
 ): string | null {
+  return selectDurabilityFile(taskId, entries)?.name ?? null;
+}
+
+function selectDurabilityFile(taskId: string, entries: { name: string; modified: number }[]) {
   const candidates = entries.flatMap((entry) => {
     const access = accessSnapshotName(taskId, entry.name);
     const ordinary = [ddevMigratedSnapshotName(taskId), ddevImportSnapshotName(taskId)].find(
       (name) => entry.name.startsWith(`${name}-`),
     );
-    return access || ordinary ? [{ name: access ?? ordinary!, modified: entry.modified }] : [];
+    return access || ordinary
+      ? [{ name: access ?? ordinary!, file: entry.name, modified: entry.modified }]
+      : [];
   });
   // A later import/migration snapshot wins over an older access-change snapshot.
-  return candidates.sort((a, b) => b.modified - a.modified)[0]?.name ?? null;
+  return candidates.sort((a, b) => b.modified - a.modified)[0] ?? null;
 }
 
 /** A new runner's database is owed the task's snapshot until `restoreLatestSnapshot` restores it. */
 async function oweNewDatabase(
-  taskId: string,
+  handle: DdevRunnerHandle,
   repoSubpath: string,
   requested: string | null | undefined,
-): Promise<void> {
-  if (requested === null) return;
+): Promise<BackupPin | null> {
+  if (requested === null) return null;
+  const { taskId } = handle;
   const db = getDb();
   const pending = await pendingDatabaseRestore(db, taskId);
-  const snapshot =
-    requested ??
-    (pending?.probeOnly ? undefined : pending?.snapshot) ??
-    (await latestDurabilitySnapshot(taskId, repoSubpath));
-  if (snapshot)
-    await oweDatabaseRestore(
-      db,
-      taskId,
-      snapshot,
-      pending?.snapshot === snapshot ? pending.renameTables : undefined,
-      { eventId: pending?.eventId ?? null },
-    );
+  const wanted = requested ?? (pending?.probeOnly ? undefined : pending?.snapshot);
+  const latest = wanted ? null : await latestDurabilitySnapshot(taskId, repoSubpath);
+  const snapshot = wanted ?? latest?.name;
+  if (!snapshot) return null;
+  await oweDatabaseRestore(
+    db,
+    taskId,
+    snapshot,
+    pending?.snapshot === snapshot ? pending.renameTables : undefined,
+    { eventId: pending?.eventId ?? null },
+  );
+  if (isRenameBackup(taskId, snapshot)) return null;
+
+  // Access replacements and retries already chose a name. Never substitute a
+  // newer recovery point when looking up the label DDEV attached to that name.
+  const file =
+    latest?.file ??
+    (await durabilitySnapshotEntries(taskId, repoSubpath))
+      .filter((entry) => entry.name.startsWith(snapshot + '-'))
+      .sort((a, b) => b.modified - a.modified)[0]?.name;
+  const label = file?.slice(snapshot.length + 1);
+  const match = label && /^(mysql|mariadb)_(\d+\.\d+)\.[a-zA-Z0-9]+$/.exec(label);
+  if (!match || (await explicitlyOmitsDatabase(handle))) return null;
+  const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
+  const effective = described.exitCode === 0 && describedDatabase(described.output);
+  if (!effective || effective.database_type === 'postgres') return null;
+  const type = match[1] as BackupPin['type'];
+  const series = match[2]!;
+  return type === effective.database_type && series === effective.database_version
+    ? null
+    : { type, series };
 }
 
 // Only a failed snapshot command justifies advising a rebuild after a thrown error.
@@ -4541,7 +4570,7 @@ async function restoreDatabaseSnapshot(
   const wanted = requested ?? (pending?.probeOnly ? undefined : pending?.snapshot);
   let snapshot: string | null;
   try {
-    snapshot = wanted ?? (await latestDurabilitySnapshot(taskId, repoSubpath));
+    snapshot = wanted ?? (await latestDurabilitySnapshot(taskId, repoSubpath))?.name ?? null;
   } catch (err) {
     if (!decision) await oweDatabaseRestore(db, taskId, null, undefined, cursor);
     throw err;
