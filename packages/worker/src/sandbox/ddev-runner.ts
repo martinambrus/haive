@@ -2616,6 +2616,15 @@ function backupPin(live: LiveDatabase): BackupPin {
 // DDEV restores the first filename under a name, regardless of its series.
 // Keep the new file in place throughout retirement. If the worker dies between
 // renames, the same operation before restore finishes the interrupted publish.
+/** A short runner script that changes snapshot files, under the runner lifecycle lock. */
+function lockedRunnerScript(handle: DdevRunnerHandle, script: string) {
+  return buildDdevLockedCommand(
+    shellQuote(handle.projectDir),
+    `bash -c ${shellQuote(script)}`,
+    15_000,
+  );
+}
+
 function snapshotSeriesCommand(
   projectDir: string,
   name: string,
@@ -2721,13 +2730,13 @@ export async function ddevSnapshotWritten(
   live?: LiveDatabase,
   publishAs?: string,
 ): Promise<{ written: boolean | null; exitCode: number; output: string }> {
-  const result = await runnerExec(
-    handle,
-    ddevSnapshotWrittenScript(handle.projectDir, name, live, publishAs),
-    {
-      timeoutMs: 15_000,
-    },
-  );
+  const script = ddevSnapshotWrittenScript(handle.projectDir, name, live, publishAs);
+  // Publication renames and retires snapshot files, so it holds the runner lock as the
+  // snapshot did. A busy lock (exit 75) leaves the pending file unpublished.
+  const command = publishAs
+    ? lockedRunnerScript(handle, script)
+    : { shell: script, hostTimeoutMs: 15_000 };
+  const result = await runnerExec(handle, command.shell, { timeoutMs: command.hostTimeoutMs });
   if (result.exitCode !== 0) return { written: null, ...result };
   return { written: result.output.includes('HAIVE_SNAPSHOT_WRITTEN'), ...result };
 }
@@ -4786,14 +4795,18 @@ async function restoreWithReceipt(
   const db = getDb();
   let expected = empty?.owed;
   let started = false;
-  async function start() {
+  /** `locked`: the caller already holds the runner lock (`restoreUnderLock`), so taking
+   *  it again would wait on itself. */
+  async function start(locked: boolean) {
     signal?.throwIfAborted();
     if (!rename && !isRenameBackup(taskId, snapshot)) {
-      const prepared = await runnerExec(
-        handle,
-        snapshotSeriesCommand(handle.projectDir, snapshot, { restore: true }),
-        { timeoutMs: 15_000 },
-      );
+      const prepare = snapshotSeriesCommand(handle.projectDir, snapshot, { restore: true });
+      const command = locked
+        ? { shell: prepare, hostTimeoutMs: 15_000 }
+        : lockedRunnerScript(handle, prepare);
+      const prepared = await runnerExec(handle, command.shell, {
+        timeoutMs: command.hostTimeoutMs,
+      });
       if (prepared.exitCode !== 0)
         throw new DdevSnapshotRestoreError(
           'Could not prepare the DDEV snapshot for restore. The backup was kept. Retry the step.',
@@ -4850,7 +4863,7 @@ async function restoreWithReceipt(
             `Cannot restore ${snapshot}. Found ${tables ?? 'an unknown number of'} tables under the DDEV lifecycle lock. The backup was kept.`,
             'database_not_empty_or_unknown',
           );
-        await start();
+        await start(true);
         return true;
       };
       // Each attempt takes a fresh lock and rechecks authorization. Clear the
@@ -4864,7 +4877,7 @@ async function restoreWithReceipt(
       });
       if (!result) return null;
     } else {
-      await start();
+      await start(false);
       result = await ddevSnapshotRestore(handle, snapshot);
     }
     success = result.exitCode === 0;

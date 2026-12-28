@@ -1426,6 +1426,25 @@ describe('cold restore series', () => {
     }
   });
 
+  it('publishes a snapshot and prepares a plain restore under the runner lock', async () => {
+    const s = await snapshotFixture();
+    try {
+      await s.publish('11.4');
+      await restoreLatestSnapshot(s.handle, task, s.name);
+      expect(s.restored.at(-1)).toBe('11.4');
+      const commands = h.exec.mock.calls.map(([, args]) => String(args.at(-1)));
+      for (const kind of ['"publish":', '"restore":true']) {
+        const matching = commands.filter((command) => command.includes(kind));
+        expect(matching, kind).toHaveLength(1);
+        expect(matching[0]).toContain(
+          'flock --exclusive --conflict-exit-code 75 --timeout 900 /tmp/haive-ddev-lifecycle.lock',
+        );
+      }
+    } finally {
+      await s.remove();
+    }
+  });
+
   it('heals an interrupted publish before DDEV chooses the first file by name', async () => {
     const s = await snapshotFixture();
     try {

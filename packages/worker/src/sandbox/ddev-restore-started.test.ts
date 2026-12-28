@@ -243,6 +243,17 @@ it.each(['0', '4'])('defers a locked restore with %s tables', async (tables) => 
   expect(h.atDispatch).toBeUndefined();
 });
 
+it('prepares a restore under the lock its restore already holds, without taking it again', async () => {
+  h.tables = '0';
+  await restoreEmptyDdevDatabase(handle, 'task');
+  const prepare = h.exec.mock.calls
+    .map(([, args]) => args.join(' '))
+    .filter((command) => command.includes('"restore":true'));
+  expect(prepare).toHaveLength(1);
+  // A second flock from inside the held restore would wait on itself.
+  expect(prepare[0]).not.toContain('flock');
+});
+
 it('keeps a started restore owed on an unreadable count', async () => {
   h.tables = null;
   await restoreEmptyDdevDatabase(handle, 'task');
