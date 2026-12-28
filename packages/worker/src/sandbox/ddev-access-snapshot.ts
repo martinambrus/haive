@@ -41,13 +41,15 @@ async function main() {
     const stamp = entry.plain && entry.name.startsWith(prefix) && /^(\d+)-/.exec(entry.name.slice(prefix.length));
     if (stamp) {
       const name = prefix + stamp[1];
-      names.set(name, Math.max(names.get(name) || 0, entry.modified));
+      // A newer empty slot must be cleaned without displacing the last usable backup.
+      const prior = names.get(name) ?? -Infinity;
+      names.set(name, entry.nonempty ? Math.max(prior, entry.modified) : prior);
     }
   }
   const ordered = [...names.keys()].sort((a, b) => names.get(b) - names.get(a));
-  const previous = ordered[0] || null;
+  const previous = ordered.find(name => names.get(name) !== -Infinity) ?? null;
   const next = previous === prefix + '0' ? prefix + '1' : prefix + '0';
-  for (const stale of ordered.slice(1)) await cleanup(stale);
+  for (const stale of ordered) if (stale !== previous) await cleanup(stale);
   if (before.some(isPending)) await cleanup(pending);
   // Provisional names never qualify as completed access snapshots. A failed or
   // interrupted command cannot displace the previous valid recovery point.

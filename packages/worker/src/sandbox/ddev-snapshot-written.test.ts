@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DDEV_REGISTRY_READ_SCRIPT, ddevSnapshotWrittenScript } from './ddev-runner.js';
@@ -41,6 +41,27 @@ describe('ddevSnapshotWrittenScript', () => {
     expect(check()).toBe('');
     await writeFile(file + '-mariadb_10.11.zst', 'x');
     expect(check()).toContain('HAIVE_SNAPSHOT_WRITTEN');
+  });
+
+  it('publishes only a fresh file for the verified series without losing an earlier backup', async () => {
+    const target = 'haive-migrated-task';
+    const live = { type: 'mariadb', version: '11.4.12' };
+    const publish = () =>
+      execFileSync('sh', ['-c', ddevSnapshotWrittenScript(project, name, live, target)], {
+        encoding: 'utf8',
+      });
+    const file = target + '-mariadb_11.4.zst';
+    await writeFile(path.join(snapshots(), file), 'previous');
+    expect(publish()).toBe('');
+    await writeFile(path.join(snapshots(), name + '-mariadb_10.11.zst'), 'wrong series');
+    expect(publish()).toBe('');
+    const next = path.join(snapshots(), name + '-mariadb_11.4.zst');
+    await writeFile(next, '');
+    expect(publish()).toBe('');
+    expect(await readFile(path.join(snapshots(), file), 'utf8')).toBe('previous');
+    await writeFile(next, 'new');
+    expect(publish().trim()).toBe('HAIVE_SNAPSHOT_WRITTEN=' + file);
+    expect(await readFile(path.join(snapshots(), file), 'utf8')).toBe('new');
   });
 
   it('finds the directory older DDEV wrote', async () => {

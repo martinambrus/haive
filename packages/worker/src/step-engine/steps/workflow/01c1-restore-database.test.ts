@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formSchemaSchema } from '@haive/shared';
@@ -11,6 +12,11 @@ import { databaseRestoreForm, restoreDatabaseStep } from './01c1-restore-databas
 
 // The pending restore has no park to fold. The fake DB cannot run the timing SQL.
 vi.mock('../../../queues/cli-park-timing.js', () => ({ foldCliParkOnResume: async () => {} }));
+const warning = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('../../step-ownership.js', async (original) => ({
+  ...(await original<typeof import('../../step-ownership.js')>()),
+  appendStepWarning: warning,
+}));
 const cleanup = vi.hoisted(() => ({ remove: vi.fn(), snapshot: vi.fn() }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
@@ -88,6 +94,7 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
     dump: { status: string },
     imported = false,
     siblingImported: false | 'state' | 'step' | 'none' = false,
+    siblingStatus = 'completed',
   ): StepContext {
     const fake = createFakeDb({
       tasks: schema.tasks,
@@ -125,7 +132,7 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
     }
     if (siblingImported) {
       const sibling = randomUUID();
-      fake.insert(schema.tasks, { id: sibling, userId, dbUploadId: dumpId, status: 'completed' });
+      fake.insert(schema.tasks, { id: sibling, userId, dbUploadId: dumpId, status: siblingStatus });
       if (siblingImported === 'state')
         fake.insert(schema.taskDatabaseStates, {
           taskId: sibling,
@@ -145,6 +152,21 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
     vi.spyOn(ddevEnvStep, 'shouldRun').mockResolvedValue(true);
     return { db: fake.db, taskId } as unknown as StepContext;
   }
+
+  it('keeps an imported but unconsumed dump available only to its original task', async () => {
+    await expect(
+      restoreDatabaseStep.shouldRun!(failedTask({ status: 'complete' }, true)),
+    ).resolves.toBe(true);
+    await expect(
+      restoreDatabaseStep.shouldRun!(failedTask({ status: 'complete' }, false, 'state', 'failed')),
+    ).rejects.toThrow(/another task/);
+  });
+
+  it('releases the recovery reservation when the holder has ended', async () => {
+    await expect(
+      restoreDatabaseStep.shouldRun!(failedTask({ status: 'complete' }, false, 'state')),
+    ).resolves.toBe(true);
+  });
 
   it('skips, as before T593, a consumed dump no task has a recorded import of', async () => {
     // Imports before T593 stamped no importedAt: this may be the task that consumed it.
@@ -241,11 +263,13 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
 });
 
 describe('uploaded dump cleanup after import', () => {
-  const failures = ['none', 'cleanup', 'snapshot', 'stop'];
-  it.each(failures)('handles the post-import snapshot (failure: %s)', async (failure) => {
-    cleanup.snapshot.mockResolvedValue({
+  const failures = ['none', 'cleanup', 'sibling', 'owed', 'snapshot', 'missing', 'throw', 'stop'];
+  it.each(failures)('T986-76 handles the post-import snapshot (failure: %s)', async (failure) => {
+    warning.mockClear();
+    cleanup.snapshot.mockReset().mockResolvedValue({
       exitCode: failure === 'snapshot' ? 17 : 0,
       output: 'private snapshot output',
+      snapshotFile: failure === 'missing' || failure === 'snapshot' ? undefined : 'saved.zst',
     });
     const fake = createFakeDb({
       dbUploads: schema.dbUploads,
@@ -291,6 +315,10 @@ describe('uploaded dump cleanup after import', () => {
       importedAt: null,
     });
     const stop = new AbortController();
+    if (failure === 'owed')
+      cleanup.snapshot.mockResolvedValueOnce({ exitCode: 1, output: '', restoreOwed: true });
+    if (failure === 'throw')
+      cleanup.snapshot.mockRejectedValueOnce(new Error('private snapshot output'));
     if (failure === 'stop')
       cleanup.snapshot.mockImplementationOnce((_handle, _name, opts) =>
         abortDdevTurn(stop, opts.signal),
@@ -306,27 +334,71 @@ describe('uploaded dump cleanup after import', () => {
       emitProgress: async () => {},
     } as unknown as StepContext;
 
-    const result = restoreDatabaseStep.apply(ctx, {
-      detected: {
-        ...detected,
-        dbUploadId: dumpId,
-        databaseSnapshotId: null,
-        snapshotEngine: null,
-        dumpWorkerPath: `${root}/${rel}`,
-        dumpRunnerPath: `/repos/${rel}`,
-      },
-      formValues: {},
-      iteration: 0,
-      llmOutput: null,
-      previousIterations: [],
-    });
+    const apply = () =>
+      restoreDatabaseStep.apply(ctx, {
+        detected: {
+          ...detected,
+          dbUploadId: dumpId,
+          databaseSnapshotId: null,
+          snapshotEngine: null,
+          dumpWorkerPath: `${root}/${rel}`,
+          dumpRunnerPath: `/repos/${rel}`,
+        },
+        formValues: {},
+        iteration: 0,
+        llmOutput: null,
+        previousIterations: [],
+      });
 
+    if (failure === 'sibling')
+      cleanup.snapshot.mockImplementationOnce(async () => {
+        const sibling = randomUUID();
+        fake.insert(schema.tasks, { id: sibling, userId, dbUploadId: dumpId, status: 'failed' });
+        fake.insert(schema.taskDatabaseStates, {
+          taskId: sibling,
+          repositoryId,
+          baseRevision: 0,
+          importedAt: new Date(),
+        });
+        return { exitCode: 0, output: '', snapshotFile: 'saved.zst' };
+      });
+    const result = apply();
     if (failure === 'stop') {
       await expect(result).rejects.toBeInstanceOf(TaskCancelledError);
       return;
     }
     expect(await result).toEqual({ imported: true });
     expect(cleanup.snapshot.mock.lastCall?.[2].signal).toBe(ctx.signal);
+    if (failure === 'sibling') {
+      expect(fake.rows(schema.taskDatabaseStates)[0]?.importedAt).toBeInstanceOf(Date);
+      expect(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
+      expect(cleanup.remove).not.toHaveBeenCalled();
+      return;
+    }
+    if (failure === 'owed') {
+      expect(warning.mock.calls.flat().join(' ')).toMatch(/restore.*owed/i);
+      expect(cleanup.remove).not.toHaveBeenCalled();
+      return;
+    }
+    if (failure === 'snapshot' || failure === 'missing' || failure === 'throw') {
+      expect(fake.rows(schema.taskDatabaseStates)[0]?.importedAt).toBeInstanceOf(Date);
+      expect(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
+      expect(cleanup.remove).not.toHaveBeenCalled();
+      expect(warning.mock.calls.flat().join(' ')).toMatch(/upload.*kept.*Retry.*recovery point/i);
+      expect(warn).toHaveBeenCalledOnce();
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private snapshot output');
+      // The fake database cannot evaluate the restore event's greatest() timestamp.
+      await fake.db
+        .update(schema.taskEvents)
+        .set({ createdAt: new Date() })
+        .where(eq(schema.taskEvents.taskId, taskId));
+      cleanup.snapshot.mockResolvedValueOnce({
+        exitCode: 0,
+        output: '',
+        snapshotFile: 'saved.zst',
+      });
+      await expect(apply()).resolves.toEqual({ imported: true });
+    }
     expect(cleanup.remove).toHaveBeenCalledExactlyOnceWith(root, rel);
     expect(fake.rows(schema.dbUploads)).toHaveLength(1);
     expect(fake.rows(schema.dbUploads)[0]?.status).toBe('consumed');
@@ -336,9 +408,11 @@ describe('uploaded dump cleanup after import', () => {
         { taskId, exitCode: 17 },
         'ddev import snapshot non-zero (continuing)',
       );
+    } else if (failure === 'missing' || failure === 'throw') {
+      expect(warn).toHaveBeenCalledOnce();
     } else if (failure === 'cleanup') {
       expect(warn).toHaveBeenCalledExactlyOnceWith(
-        { err, taskId: ctx.taskId, dbUploadId: dumpId, rel },
+        { cause: { name: 'Error', code: 'EACCES' }, taskId: ctx.taskId, dbUploadId: dumpId },
         'imported database dump was not removed',
       );
     } else {

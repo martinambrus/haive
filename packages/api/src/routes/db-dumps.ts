@@ -263,7 +263,8 @@ dbDumpRoutes.post('/upload/:id/complete', async (c) => {
   const finalPath = path.join(anchor, finalRel);
 
   // No import job here — the dump waits to be loaded by the task's env-boot /
-  // import step, which deletes it immediately after `ddev import-db`.
+  // import step, which deletes it once a verified durability snapshot of the
+  // imported database exists. Until then it stays as the recovery copy.
   await withCompleteClaim(db, schema.dbUploads, row.id, async (claim) => {
     const size = Number(row.totalSize);
     const staged = await isWholeFile(anchor, dumpRel, size);

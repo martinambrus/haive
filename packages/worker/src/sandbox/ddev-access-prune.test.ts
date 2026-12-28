@@ -60,6 +60,7 @@ it.each([true, false])(
     const files = [
       'haive-access-' + key + '-1-mysql.gz',
       newest,
+      'haive-access-' + key + '-2-mysql.gz',
       'haive-access-pending-' + key + '-mysql.gz',
       'haive-access-task-live-2cd6f159-cf02-4881-8c56-b5baf39e7a1a-0-mysql.gz',
       'haive-access-task-0-mysql.gz',
@@ -67,10 +68,10 @@ it.each([true, false])(
     ];
     for (const [index, name] of files.entries()) {
       const file = path.join(dir, name);
-      await writeFile(file, 'data');
+      await writeFile(file, name.endsWith('-2-mysql.gz') ? '' : 'data');
       await utimes(file, index + 1, index + 1);
     }
-    expect(await pruneTaskAccessSnapshots(db, 'task')).toBe(kept ? 4 : 5);
+    expect(await pruneTaskAccessSnapshots(db, 'task')).toBe(kept ? 5 : 6);
     expect((await readdir(dir)).sort()).toEqual((kept ? [...unrelated, newest] : unrelated).sort());
   },
 );

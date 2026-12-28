@@ -157,6 +157,36 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     },
   );
 
+  it.each(['task', 'retry', 'retry_ai'])(
+    'keeps the approved migration for another snapshot check on %s',
+    async (action) => {
+      const applyReceipt = {
+        id: 'check',
+        kind: 'custom-migration',
+        input: 'command',
+        result: { exitCode: 0, durabilitySnapshotCompleted: true, snapshotFile: 'saved.zst' },
+      };
+      const inputs = {
+        applyReceipt,
+        detectOutput: { framework: 'unknown' },
+        formValues: { migrationCommand: 'node migrate.js' },
+      };
+      const t = setup({ status: 'failed', ...inputs });
+      const res =
+        action === 'task'
+          ? await t.retry()
+          : await app.request('/' + TASK + '/steps/step-b/action', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ action }),
+            });
+      expect(res.status).toBe(200);
+      expect(t.step(TARGET_ROW)).toMatchObject(inputs);
+      // The recheck never parks, and only the park clears the one-shot pause.
+      if (action === 'retry') expect(t.step(TARGET_ROW).pauseFormOnRetry).toBe(false);
+    },
+  );
+
   it('task retry clears a current pending receipt when recovery left no park marker', async () => {
     const t = setup({
       status: 'pending',

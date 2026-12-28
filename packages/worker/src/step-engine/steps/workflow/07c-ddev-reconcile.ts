@@ -1,14 +1,19 @@
 import { isRenameBackup } from '@haive/shared/database-restore';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { owedDatabaseRestore, pendingDatabaseRestore } from '../../../repo/database-restore.js';
 import { baselineDatabase, loadAppliedBaseline, yamlScalar } from '../../../repo/ddev-baseline.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
-import { AdvisedStepError, type StepContext, type StepDefinition } from '../../step-definition.js';
+import {
+  AdvisedStepError,
+  TaskCancelledError,
+  type StepContext,
+  type StepDefinition,
+} from '../../step-definition.js';
 import { appendStepWarning, StepSupersededError } from '../../step-ownership.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { resolveDdevWorkspace, type DdevWorkspace } from './_task-meta.js';
@@ -21,9 +26,11 @@ import {
   liveDatabase,
   runnerExec,
   DdevSnapshotRestoreError,
+  ddevEffectiveDatabase,
   ddevRestart,
   ddevCountTables,
   ddevSnapshot,
+  ddevMigratedSnapshotName,
   ddevSnapshotWritten,
   withDdevBackupOverride,
   ddevMigrateDatabase,
@@ -51,10 +58,56 @@ import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js'
 // step, before validation (07b) and verify (08), brings the runner in line:
 //   - any authored `.ddev/` input change -> `ddev restart` (data preserved).
 //   - MySQL/MariaDB version change -> snapshot + `ddev utility
-//     migrate-database <type>:<version>` (the original dump was consumed at 01c,
-//     so the snapshot is the only rollback), then restart.
+//     migrate-database <type>:<version>` (the uploaded dump may already be gone),
+//     then a recovery snapshot of the verified database and a restart.
 // Gated on 01c having booted + recorded a baseline, so add-ddev tasks (01c skipped,
 // 08/08a fresh-boot the new config) and legacy tasks (no baseline) are left alone.
+
+async function snapshotVerifiedMigration(
+  ctx: StepContext,
+  handle: DdevRunnerHandle,
+  live: NonNullable<ReturnType<typeof liveDatabase>>,
+) {
+  // The pre-migration override and its boot turn have ended. Take a new turn
+  // before restart so even a failed restart leaves a target-series recovery point.
+  ctx.throwIfCancelled();
+  let restoreOwed = false;
+  try {
+    const saved = await withDdevProgress(ctx, 'Snapshotting the migrated database…', (onLine) =>
+      ddevSnapshot(handle, ddevMigratedSnapshotName(ctx.taskId), {
+        onLine,
+        signal: ctx.signal,
+        live,
+      }),
+    ).catch(rethrowDdevStepError);
+    restoreOwed = saved.restoreOwed === true;
+    if (saved.exitCode === 0 && saved.snapshotFile) return;
+    ctx.logger.warn(
+      { taskId: ctx.taskId, exitCode: saved.exitCode },
+      'DDEV migration snapshot not verified',
+    );
+  } catch (error) {
+    if (error instanceof TaskCancelledError || error instanceof StepSupersededError) throw error;
+    ctx.logger.warn(
+      { taskId: ctx.taskId, cause: safeErrorDetails(error) },
+      'DDEV migration snapshot failed',
+    );
+  }
+  ctx.throwIfCancelled();
+  await appendStepWarning(
+    ctx.db,
+    ctx.taskStepId,
+    restoreOwed
+      ? 'The migration succeeded, but a database restore is still owed. The existing recovery snapshot was kept.'
+      : 'The migration succeeded, but its recovery snapshot could not be verified. If DDEV refuses an older snapshot after runner loss, the restore stays owed and the data is kept.',
+  ).catch((error: unknown) => {
+    if (error instanceof StepSupersededError) throw error;
+    ctx.logger.warn(
+      { taskId: ctx.taskId, cause: safeErrorDetails(error) },
+      'Could not record the migration snapshot warning',
+    );
+  });
+}
 
 async function refuseUnrestoredRename(ctx: StepContext): Promise<false> {
   const snapshot = await owedDatabaseRestore(ctx.db, ctx.taskId);
@@ -128,7 +181,7 @@ interface ReconcileApply {
    *  diffs against. Optional because step outputs are persisted and replayed: a payload
    *  written before this field existed carries none and falls back to 01c's boot baseline,
    *  which is exactly the previous behaviour. */
-  appliedBaseline?: DdevBaseline;
+  appliedBaseline?: DdevBaseline & { effectiveDatabase?: string };
 }
 
 /** The project's `.ddev/config.yaml`, split for the anchored walk.
@@ -479,7 +532,10 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     const { repoSubpath, baseline, target, targetHash, drift } = await loadReconcileState(ctx);
     // Stamped on every reconcile that actually applied something, so the next round diffs
     // against what is running rather than against the pre-change boot.
-    const appliedBaseline = appliedBaselineOf(target, targetHash);
+    const appliedBaseline: ReconcileApply['appliedBaseline'] = appliedBaselineOf(
+      target,
+      targetHash,
+    );
 
     const noop = (output: string): ReconcileApply => ({
       action: 'none',
@@ -583,7 +639,17 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       throw err;
     });
     await checkRestoreBeforeReconcile(ctx, handle, null);
-    if (rename) return rename;
+    // The rename callback and the two restart paths share this stamp. Never
+    // describe before startup has applied the new configuration.
+    const stampDatabase = async () => {
+      if (!appliedBaseline) return;
+      const effective = await ddevEffectiveDatabase(handle, ctx.signal).catch(rethrowDdevStepError);
+      if (effective) appliedBaseline.effectiveDatabase = effective;
+    };
+    if (rename) {
+      await stampDatabase();
+      return rename;
+    }
 
     // --- DB migration path (MySQL/MariaDB version change) ---
     if (drift.kind === 'db-migrate' && drift.migrateTarget) {
@@ -853,8 +919,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           );
         }
         await record(true);
+        await snapshotVerifiedMigration(ctx, handle, after);
       } else {
         ctx.logger.info({ live }, 'DDEV database already runs the requested version');
+        // Retry may have lost the worker just after the verification receipt.
+        if (receipt?.verified === true) await snapshotVerifiedMigration(ctx, handle, live);
       }
 
       // A retry can find the verified receipt after a crash before unlink.
@@ -882,6 +951,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         throw migrationRefusal(
           await ddevFailureMessage(handle, 'ddev restart after migrate failed', r.output),
         );
+      await stampDatabase();
       return {
         action: 'migrate',
         reconciled: true,
@@ -903,6 +973,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     );
     if (r.exitCode !== 0)
       throw new Error(await ddevFailureMessage(handle, 'ddev restart failed', r.output));
+    await stampDatabase();
     return {
       action: 'restart',
       reconciled: true,

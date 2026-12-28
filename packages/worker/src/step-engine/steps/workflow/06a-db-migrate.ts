@@ -1,3 +1,6 @@
+import { pendingDatabaseRestore } from '../../../repo/database-restore.js';
+import { restoreRetry } from '../../../sandbox/ddev-restore-guidance.js';
+import { appendStepWarning } from '../../step-ownership.js';
 import { beginApplyEffect, finishApplyEffect } from '../../apply-receipt.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -6,7 +9,13 @@ import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { hasDdevConfig, resolveDdevWorkspace } from './_task-meta.js';
-import { ddevExec, ddevSnapshot, ddevMigratedSnapshotName } from '../../../sandbox/ddev-runner.js';
+import {
+  ddevExec,
+  ddevSnapshot,
+  ddevMigratedSnapshotName,
+  ddevMigrationSnapshotPresent,
+  explicitlyOmitsDatabase,
+} from '../../../sandbox/ddev-runner.js';
 import { rethrowDdevStepError } from './_ddev-cancellation.js';
 import { ensureDdevWithProgress, withDdevProgress } from './_app-runtime.js';
 
@@ -195,6 +204,16 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     const custom = d.framework === 'unknown' || command !== commandFor(d.framework);
     // The runner can be gone since 01c. A handle rebuilt from the task id would exec into nothing.
     const handle = await ensureDdevWithProgress(ctx, d.repoSubpath);
+    const pending = await pendingDatabaseRestore(ctx.db, ctx.taskId);
+    // As in 07c and CLI admission: a project that omits its database has nothing to restore into.
+    if (pending && !(await explicitlyOmitsDatabase(handle))) {
+      const owed = pending.probeOnly ? null : pending.snapshot;
+      throw new Error(
+        'A database restore is still owed. ' +
+          `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'}. ` +
+          restoreRetry(ctx.taskId, pending),
+      );
+    }
     const previous = custom
       ? await ctx.db.query.taskSteps.findFirst({
           where: eq(schema.taskSteps.id, ctx.taskStepId),
@@ -258,7 +277,26 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     let replayed: { exitCode: number; output: string } | undefined;
     if (effect && !effect.fresh) {
       const result = effect.receipt.result;
-      if (!result || (result.exitCode === 0 && result.durabilitySnapshotCompleted !== true)) {
+      // Keep a completed receipt across a failed probe. Only positive
+      // evidence of loss can authorize another run on explicit Retry.
+      let verified = false;
+      if (result?.exitCode === 0 && result.durabilitySnapshotCompleted === true) {
+        const file = result.snapshotFile;
+        const present =
+          file === undefined || typeof file === 'string'
+            ? await ddevMigrationSnapshotPresent(handle, file, ctx.signal).catch(
+                rethrowDdevStepError,
+              )
+            : false;
+        if (present === null)
+          throw new Error(
+            'Could not check the previous migration snapshot. Retry checks the file again without running the migration.',
+          );
+        verified = present;
+        if (!present)
+          await finishApplyEffect(ctx, effect.receipt, { exitCode: 0, output: result.output });
+      }
+      if (!result || (result.exitCode === 0 && !verified)) {
         throw new Error(
           'The previous custom migration may have run, but its outcome is unknown. Inspect the database before choosing Retry to run it again, or Skip to continue.',
         );
@@ -292,10 +330,21 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     const snap = await withDdevProgress(ctx, 'Snapshotting the migrated database…', (onLine) =>
       ddevSnapshot(handle, ddevMigratedSnapshotName(ctx.taskId), { onLine, signal: ctx.signal }),
     ).catch(rethrowDdevStepError);
-    if (snap.exitCode !== 0) {
+    if (snap.restoreOwed) {
+      await appendStepWarning(
+        ctx.db,
+        ctx.taskStepId,
+        'The migration succeeded, but a database restore is still owed. The existing recovery snapshot was kept.',
+      );
+    } else if (snap.exitCode !== 0) {
       ctx.logger.warn(
         { taskId: ctx.taskId, exitCode: snap.exitCode },
         'ddev post-migrate snapshot non-zero (continuing)',
+      );
+    } else if (!snap.snapshotFile) {
+      ctx.logger.warn(
+        { taskId: ctx.taskId, exitCode: snap.exitCode },
+        'ddev post-migrate snapshot not verified (continuing)',
       );
     } else if (effect) {
       // Only a completed durability snapshot proves cold recovery can retain this
@@ -304,6 +353,7 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
         exitCode: res.exitCode,
         output: res.output.slice(-2000),
         durabilitySnapshotCompleted: true,
+        snapshotFile: snap.snapshotFile,
       });
     }
 

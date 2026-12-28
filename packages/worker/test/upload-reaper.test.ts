@@ -172,6 +172,7 @@ function makeFake() {
     customBundleUploads: schema.customBundleUploads,
     customBundles: schema.customBundles,
     tasks: schema.tasks,
+    taskDatabaseStates: schema.taskDatabaseStates,
     repositories: schema.repositories,
   });
 }
@@ -931,6 +932,20 @@ describe('U5: a completed dump whose task ended without importing it', () => {
       updatedAt: new Date(Date.now() - updatedAgoMs),
     });
   }
+
+  it('T986-76 keeps a failed task’s imported dump while its recovery snapshot is missing', async () => {
+    const upload = await dump();
+    task(upload.id, 'failed', 5 * TTL);
+    fake.insert(schema.taskDatabaseStates, {
+      taskId: fake.rows(schema.tasks)[0]!.id,
+      repositoryId: REPO,
+      baseRevision: 0,
+      importedAt: new Date(),
+    });
+    await reapAbandonedUploads(db());
+    expect(rowOf(dumps, upload.id).status).toBe('complete');
+    expect(await exists(upload.file)).toBe(true);
+  });
 
   it.each(ENDED)(
     'removes the dump of a %s task that has been idle 24 h + 1 min',

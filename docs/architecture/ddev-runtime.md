@@ -78,12 +78,19 @@ When the selected MySQL or MariaDB snapshot names a different series from the me
 the fresh runner pins startup and restore to the file's series only if the engine and series match
 the previous runner's database. It removes the pin after restore. The newest applied 07c stamp
 identifies the previous database. If no stamp exists, the runner checks the baseline from the newest
-01c row. An unknown or mismatched series leaves the restore unpinned.
+01c row. Both record the effective database from `ddev describe -j` after startup,
+including defaults and overrides. The pin uses that series when present and falls back
+to the authored baseline for rows without it. The authored fields still drive drift
+detection. An unknown or mismatched series leaves the restore unpinned.
 DDEV's refusal of a mismatched label then leaves the restore owed. Rename backups never get the pin.
 Failed bring-up removes the newly created runner before releasing the boot, so Retry must
 attempt the cold restore again instead of reusing an empty or partly restored database.
 A later import or migration snapshot takes precedence by modification time, retaining the
-winning name even when both ordinary snapshots exist. A known snapshot that fails to restore
+winning name even when both ordinary snapshots exist. Empty files are ignored.
+DDEV restores the first file by name. After publishing a verified file, Haive moves
+older series outside the restore prefix, retaining one superseded copy per series.
+Before restore the boot turn repairs interrupted moves by keeping the newest nonempty file.
+An owed restore blocks 06a migrations and publication of import and migration snapshots. A known snapshot that fails to restore
 does not fall back to an older database. Subsequent cold recovery cannot undo database work
 done after the access change or a later re-import. Snapshot paths use the same
 anchored filesystem primitives as other DDEV inputs. Snapshot listings iterate the held
@@ -358,15 +365,18 @@ unsubmitted, genuinely waiting gates, preserving their evidence and all human de
 **Custom migration approvals survive recovery.** `06a-db-migrate` writes a durable
 `task_steps.apply_receipt` with a unique run identity immediately before execution,
 after DDEV startup and the Drupal connection probe, and records the command's outcome before the optional durability snapshot. A replay reuses a known
-result only when the receipt also records completion of its post-success durability
-snapshot, then still takes the non-fatal migrated-database snapshot. A successful
-command without that completion marker cannot prove its changes survived a cold
+result only when the recorded snapshot file still exists and is nonempty in the current
+set. A completed legacy receipt without a filename requires a nonempty file under that
+migration name. Replay then takes the non-fatal migrated-database snapshot again. A successful
+command without that file and receipt cannot prove its changes survived a cold
 restore; the step fails before any command or snapshot, including on a warm replay
 or an older receipt without the marker. Existing custom receipts bypass the Drupal
 pre-flight skip so an older restored database cannot hide an unconfirmed execution.
 A missing result likewise means the command may have run: the step fails with a clear
 sentence asking the user to inspect the database before choosing Retry or Skip. Retry
-and Retry with AI clear the receipt and authorize a fresh run; Retry with AI keeps
+and Retry with AI preserve a completed receipt and its approved inputs when the file
+check fails, so Retry checks again. A definite miss invalidates the completion marker.
+For an unknown outcome or a missing file, Retry authorizes a fresh run. Retry with AI keeps
 the save-decision generation and approved form values. Edited commands, including commands
 for a detected framework, use this rule. Exact built-in defaults retain their existing
 ledger/version-backed replay: Drupal updatedb, Laravel migrate, Doctrine migrations,

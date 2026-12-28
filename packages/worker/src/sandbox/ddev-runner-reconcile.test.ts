@@ -4,7 +4,7 @@ import { serializeError } from '@haive/shared/logger';
 import { ACCESS_FAILURE_REASON_MAX, bootFailureReason } from './boot-failure.js';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -162,7 +162,7 @@ import {
 } from '@haive/shared';
 import { runnerCheckoutMatches } from './checkout-identity.js';
 import { RunnerProbeError } from './runner-probe.js';
-import { DdevBootAbortedError } from './ddev-boot-cancellation.js';
+import { DdevBootAbortedError, DdevBoots } from './ddev-boot-cancellation.js';
 import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
 import {
   DdevRestoreRefused,
@@ -173,6 +173,9 @@ import {
   ddevHoldsUnrestoredWork,
   ddevSafeRename,
   ddevSnapshot,
+  restoreLatestSnapshot,
+  ddevEffectiveDatabase,
+  ddevMigrationSnapshotPresent,
   ddevRegisteredProjectName,
   DDEV_REGISTRY_READ_SCRIPT,
   withDdevBackupOverride,
@@ -1342,6 +1345,340 @@ describe('cold restore series', () => {
     return events;
   }
 
+  async function snapshotFixture(busy: boolean | number = false) {
+    const projectDir = await mkdtemp(join(tmpdir(), 'restore name '));
+    const dir = join(projectDir, '.ddev/db_snapshots');
+    await mkdir(dir, { recursive: true });
+    const handle = { taskId: task, container: ddevRunnerName(task), projectDir };
+    const name = 'haive-migrated-' + task;
+    const files = async () => (await readdir(dir)).filter((f) => f.startsWith(name + '-')).sort();
+    const docker = h.exec.getMockImplementation()!;
+    const restored: string[] = [];
+    let series = '10.11';
+    let failure = '';
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      const command = args.at(-1)!;
+      const snapshot = /ddev snapshot --name=([a-z0-9-]+)/.exec(command);
+      if (snapshot) {
+        await writeFile(
+          join(dir, snapshot[1] + '-mariadb_' + series + '.zst'),
+          failure === 'empty' ? '' : series,
+        );
+        if (failure === 'exit') throw Object.assign(new Error('failed'), { code: 1 });
+        return { stdout: '', stderr: '' };
+      }
+      if (command.includes('ddev snapshot restore ' + name)) {
+        const first = (await files())[0]!;
+        restored.push(await readFile(join(dir, first), 'utf8'));
+      } else if (
+        command.includes(projectDir) &&
+        (command.includes('HAIVE_SNAPSHOT_WRITTEN') || command.includes('node -e'))
+      ) {
+        // Exercise the real cleanup against a private lock, including the conflict exit.
+        const local = command.replace('/tmp/haive-ddev-lifecycle.lock', 'lifecycle.lock');
+        const result =
+          // A number holds the lock for that many cleanups only.
+          busy && command.includes('const prefixes =') && (busy === true || busy-- > 0)
+            ? spawnSync('flock', ['lifecycle.lock', 'sh', '-c', local], {
+                cwd: projectDir,
+                encoding: 'utf8',
+                timeout: 2000,
+              })
+            : spawnSync('sh', ['-c', local], { encoding: 'utf8' });
+        if (result.status !== 0)
+          throw Object.assign(new Error('runner script failed'), { code: result.status });
+        return result;
+      }
+      return docker(bin, args);
+    });
+    return {
+      dir,
+      name,
+      files,
+      restored,
+      handle,
+      publish(version: string, fault = '') {
+        series = fault === 'mismatch' ? '10.4' : version;
+        failure = fault;
+        return ddevSnapshot(
+          handle,
+          name,
+          version === '10.11' ? {} : { live: { type: 'mariadb', version: version + '.1' } },
+        );
+      },
+      remove: () => rm(projectDir, { recursive: true, force: true }),
+    };
+  }
+
+  it('publishes 06a then two 07c series under one restore name', async () => {
+    const s = await snapshotFixture();
+    try {
+      for (const version of ['10.11', '11.4', '11.8', '11.4', '11.8']) {
+        const file = s.name + '-mariadb_' + version + '.zst';
+        expect((await s.publish(version)).snapshotFile).toBe(file);
+        expect(await s.files()).toEqual([file]);
+        await restoreLatestSnapshot(s.handle, task, s.name);
+        expect(s.restored.at(-1)).toBe(version);
+      }
+      expect(await readdir(s.dir)).toHaveLength(3);
+    } finally {
+      await s.remove();
+    }
+  });
+
+  it('publishes a snapshot and prepares a plain restore under the runner lock', async () => {
+    const s = await snapshotFixture();
+    try {
+      await s.publish('11.4');
+      await restoreLatestSnapshot(s.handle, task, s.name);
+      expect(s.restored.at(-1)).toBe('11.4');
+      const commands = h.exec.mock.calls.map(([, args]) => String(args.at(-1)));
+      for (const kind of ['"publish":', '"restore":true']) {
+        const matching = commands.filter((command) => command.includes(kind));
+        expect(matching, kind).toHaveLength(1);
+        expect(matching[0]).toContain(
+          'flock --exclusive --conflict-exit-code 75 --timeout 900 /tmp/haive-ddev-lifecycle.lock',
+        );
+      }
+    } finally {
+      await s.remove();
+    }
+  });
+
+  it('heals an interrupted publish before DDEV chooses the first file by name', async () => {
+    const s = await snapshotFixture();
+    try {
+      const old = join(s.dir, s.name + '-mariadb_10.11.zst');
+      await writeFile(old, 'old');
+      await utimes(old, 1, 1);
+      await writeFile(join(s.dir, s.name + '-mariadb_11.4.zst'), 'new');
+      const other = s.name + '0-mariadb_10.11.zst';
+      await writeFile(join(s.dir, other), 'other');
+      await restoreLatestSnapshot(s.handle, task, s.name);
+      expect(s.restored).toEqual(['new']);
+      expect(await readFile(join(s.dir, other), 'utf8')).toBe('other');
+      expect(await readdir(s.dir)).toHaveLength(3);
+    } finally {
+      await s.remove();
+    }
+  });
+
+  it.each(['saved', null])(
+    'refuses publication inside the turn with restore %s owed',
+    async (owed) => {
+      const s = await snapshotFixture();
+      try {
+        await s.publish('10.11');
+        h.owed = owed;
+        const result = await s.publish('11.4');
+        expect(result).toMatchObject({ restoreOwed: true });
+        expect(result.snapshotFile).toBeUndefined();
+        expect(await s.files()).toEqual([s.name + '-mariadb_10.11.zst']);
+      } finally {
+        await s.remove();
+      }
+    },
+  );
+
+  it.each(['exit', 'empty', 'mismatch'])(
+    'cleans failed and stale task pending files (%s)',
+    async (fault) => {
+      const s = await snapshotFixture();
+      try {
+        const prefix = 'haive-migrated-pending-';
+        const other = prefix + 'another-123-mariadb_10.11.zst';
+        await writeFile(join(s.dir, other), 'other');
+        await writeFile(join(s.dir, prefix + task + '-123-mariadb_10.11.zst'), 'partial');
+        expect((await s.publish('11.4', fault)).snapshotFile).toBeUndefined();
+        expect(await readdir(s.dir)).toEqual([other]);
+      } finally {
+        await s.remove();
+      }
+    },
+  );
+
+  it('removes an orphaned pending file after publishing once the runner lock is free', async () => {
+    // The first cleanup meets the orphan's writer; the one after publication does not.
+    const s = await snapshotFixture(1);
+    try {
+      const file = 'haive-import-pending-' + task + '-123-mariadb_10.11.zst';
+      await writeFile(join(s.dir, file), 'orphaned');
+      const result = await s.publish('11.4');
+      expect(result.snapshotFile).toBe(s.name + '-mariadb_11.4.zst');
+      expect(await readdir(s.dir)).not.toContain(file);
+      expect(await s.files()).toEqual([s.name + '-mariadb_11.4.zst']);
+    } finally {
+      await s.remove();
+    }
+  });
+
+  it('leaves pending files alone while another snapshot holds the runner lock', async () => {
+    const s = await snapshotFixture(true);
+    try {
+      const file = 'haive-import-pending-' + task + '-123-mariadb_10.11.zst';
+      await writeFile(join(s.dir, file), 'still writing');
+      warn.mockClear();
+      await s.publish('11.4', 'exit');
+      expect(await readdir(s.dir)).toContain(file);
+      const commands = h.exec.mock.calls
+        .map(([, args]) => String(args.at(-1)))
+        .filter((command) => command.includes('const prefixes ='));
+      expect(commands).toHaveLength(2);
+      for (const command of commands) {
+        expect(command).toContain('flock --exclusive --conflict-exit-code 75');
+        expect(command).toContain('/tmp/haive-ddev-lifecycle.lock');
+      }
+      expect(warn).toHaveBeenCalledWith(
+        { taskId: task, exitCode: 75 },
+        'Could not remove pending DDEV snapshots',
+      );
+    } finally {
+      await s.remove();
+    }
+  });
+
+  it('takes the 07c pre-migration snapshot within the real exclusive override turn', async () => {
+    simulate('mariadb_10.11.zst');
+    h.presence = 'running';
+    const handle = {
+      taskId: task,
+      container: ddevRunnerName(task),
+      projectDir: '/repos/' + subpath,
+    };
+    const name = 'haive-pre-migrate-' + task + '-1798300560000';
+    const result = await withDdevBackupOverride(
+      handle,
+      { type: 'mariadb', version: '10.11.18' },
+      name,
+      async () => {
+        expect((await ddevSnapshot(handle, name)).exitCode).toBe(0);
+      },
+    );
+    expect(result).toBeNull();
+    expect(ran('ddev snapshot --name=' + name)).toBe(true);
+  }, 2000);
+
+  it.each([true, false])(
+    'skips an empty newest label when choosing a restore pin (owed %s)',
+    async (owed) => {
+      const events = simulate('mariadb_10.11.zst', 'check-label');
+      const name = h.snapshot.split('-mariadb')[0]!;
+      if (owed) h.owed = name;
+      h.list.mockResolvedValue([{ name: h.snapshot }, { name: name + '-mariadb_11.4.zst' }]);
+      h.stat.mockImplementation(async (_anchor, file) => ({
+        kind: 'file',
+        stats: file.endsWith(h.snapshot) ? { size: 42, mtimeMs: 1 } : { size: 0, mtimeMs: 2 },
+      }));
+      await ensureDdevStarted(task, subpath);
+      expect(events).toContain('restore 10.11');
+    },
+  );
+
+  it('T986-74 verifies and publishes inside one exclusive turn and cold boots the new series', async () => {
+    const name = 'haive-migrated-' + task;
+    const file = name + '-mariadb_11.4.zst';
+    const projectDir = await mkdtemp(join(tmpdir(), 'post migration '));
+    const dir = join(projectDir, '.ddev/db_snapshots');
+    await mkdir(dir, { recursive: true });
+    const old = 'haive-import-' + task + '-mariadb_10.11.zst';
+    await writeFile(join(dir, old), 'old');
+    const turn = vi.spyOn(DdevBoots.prototype, 'exclusive');
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      const command = args.at(-1)!;
+      const snapshot = /ddev snapshot --name=([a-z0-9-]+)/.exec(command);
+      if (snapshot) {
+        expect(turn).toHaveBeenCalledOnce();
+        await writeFile(join(dir, snapshot[1] + '-mariadb_11.4.zst'), 'new');
+        return { stdout: '', stderr: '' };
+      }
+      if (command.includes('HAIVE_SNAPSHOT_WRITTEN')) {
+        expect(turn).toHaveBeenCalledOnce();
+        const result = spawnSync('sh', ['-c', command], { encoding: 'utf8' });
+        expect(result.status).toBe(0);
+        return result;
+      }
+      return docker(bin, args);
+    });
+    try {
+      const result = await ddevSnapshot(
+        { taskId: task, container: ddevRunnerName(task), projectDir },
+        name,
+        { live: { type: 'mariadb', version: '11.4.12' } },
+      );
+      expect(result).toMatchObject({ snapshotFile: file });
+      const files = await readdir(dir);
+      expect(files.sort()).toEqual([old, file]);
+      h.exec.mockImplementation(docker);
+      const events = simulate('mariadb_10.11.zst');
+      h.list.mockResolvedValue(
+        [
+          ...files,
+          h.snapshot,
+          'haive-pre-migrate-' + task + '-1798300560000-mariadb_10.11.zst',
+        ].map((name) => ({ name })),
+      );
+      h.stat.mockImplementation(async (_anchor, path) => ({
+        kind: 'file',
+        stats: { mtimeMs: path.endsWith(file) ? 3 : path.includes('pre-migrate') ? 4 : 1 },
+      }));
+      await ensureDdevStarted(task, subpath);
+      expect(events).toEqual(['start 11.4']);
+      expect(ran('ddev snapshot restore ' + name)).toBe(true);
+    } finally {
+      turn.mockRestore();
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([1, 124, 125])(
+    'keeps a failed file probe distinct from a missing file (exit %i)',
+    async (code) => {
+      const docker = h.exec.getMockImplementation()!;
+      h.exec.mockImplementation(async (bin: string, args: string[]) => {
+        if (args.at(-1)?.includes('db_snapshots'))
+          throw Object.assign(new Error('docker failure'), { code });
+        return docker(bin, args);
+      });
+      expect(
+        await ddevMigrationSnapshotPresent(
+          { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/' + subpath },
+          'haive-migrated-' + task + '-mysql_8.0.zst',
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it('requires the exact receipt file in the current snapshot set on replay', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'receipt '));
+    const dir = join(projectDir, '.ddev/db_snapshots');
+    const handle = { taskId: task, container: ddevRunnerName(task), projectDir };
+    const file = 'haive-migrated-' + task + '-mariadb_11.4.zst';
+    const present = () => ddevMigrationSnapshotPresent(handle, file);
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      const command = args.at(-1)!;
+      if (!command.includes(projectDir)) return docker(bin, args);
+      const result = spawnSync('sh', ['-c', command], { encoding: 'utf8' });
+      if (result.status !== 0) throw Object.assign(new Error('missing'), { code: result.status });
+      return result;
+    });
+    try {
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, file.replace('11.4', '10.11')), 'older');
+      expect(await present()).toBe(false);
+      await writeFile(join(dir, file), '');
+      expect(await present()).toBe(false);
+      await writeFile(join(dir, file), 'new');
+      expect(await ddevMigrationSnapshotPresent(handle, undefined)).toBe(true);
+      expect(await present()).toBe(true);
+      h.key = task + '-live-next';
+      expect(await present()).toBe(false);
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
+
   async function expectUnpinned(configured: string, runningSeries: string) {
     const events = simulate('mariadb_10.11.zst', 'check-label', configured);
     await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/could not be restored/);
@@ -1380,6 +1717,49 @@ describe('cold restore series', () => {
     step('01c-ddev-env', 1, null);
     await expectUnpinned('11.4', 'unknown');
   });
+
+  it.each(['01c', '07c'])(
+    'pins the merged series from %s after removal of an override',
+    async (source) => {
+      const stamp = { ...baseline('11.4'), effectiveDatabase: 'mariadb:10.11' };
+      if (source === '01c')
+        step('01c-ddev-env', 1, {
+          baseline: baseline('11.4'),
+          effectiveDatabase: stamp.effectiveDatabase,
+        });
+      else step('07c-ddev-reconcile', 1, { appliedBaseline: stamp });
+      const events = simulate('mariadb_10.11.zst', 'check-label');
+      await ensureDdevStarted(task, subpath);
+      expect(events).toContain('restore 10.11');
+    },
+  );
+
+  it('pins the described default when the authored configuration has no database block', async () => {
+    step('01c-ddev-env', 1, { baseline: baseline(null), effectiveDatabase: 'mariadb:10.11' });
+    const events = simulate('mariadb_10.11.zst', 'check-label');
+    await ensureDdevStarted(task, subpath);
+    expect(events).toContain('restore 10.11');
+  });
+
+  it('refuses a label that matches only the authored version', async () => {
+    step('01c-ddev-env', 1, { baseline: baseline('10.11'), effectiveDatabase: 'mariadb:11.4' });
+    await expectUnpinned('11.4', 'mariadb:11.4');
+  });
+
+  it.each(['describe', 'invalid', ''])(
+    'reads only a verified describe result (%s)',
+    async (fault) => {
+      simulate('mariadb_10.11.zst', fault);
+      h.presence = 'running';
+      expect(
+        await ddevEffectiveDatabase({
+          taskId: task,
+          container: ddevRunnerName(task),
+          projectDir: '/repos/' + subpath,
+        }),
+      ).toBe(fault ? undefined : 'mariadb:11.4');
+    },
+  );
 
   it('rejects a stale file when only the latest 01c baseline records the change', async () => {
     step('01c-ddev-env', 1, { baseline: baseline('11.4') });

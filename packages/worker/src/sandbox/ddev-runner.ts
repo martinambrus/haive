@@ -101,7 +101,7 @@ import { splitRepoSubpath, splitUploadPath, workspaceAnchor } from '../repo/work
 import { and, eq, inArray } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { getDb } from '../db.js';
-import { baselineDatabase, loadAppliedBaseline, loadBootBaseline } from '../repo/ddev-baseline.js';
+import { loadRunningDatabase } from '../repo/ddev-baseline.js';
 import {
   type RestoreCursor,
   RestoreChanged,
@@ -2472,25 +2472,114 @@ export async function ddevRestart(
   return ddevExec(handle, 'restart', { timeoutMs: 900_000, onLine: opts.onLine });
 }
 
+// These commands run as the runner's unprivileged user. Only a plain
+// directory may contain the snapshots we inspect, move or remove.
+const openSnapshotDirectory = String.raw`
+const fs = require('node:fs');
+for (const path of ['.ddev', '.ddev/db_snapshots']) {
+  const stat = fs.lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) missing();
+  if (!stat.isDirectory()) process.exit(1);
+}
+process.chdir('.ddev/db_snapshots');
+const dir = fs.opendirSync('.');
+`;
+
+// The task id identifies abandoned attempts even when several tasks share
+// one checkout. Cleanup never addresses a published name or another task.
+async function clearPendingSnapshots(handle: DdevRunnerHandle, keepKey?: string): Promise<boolean> {
+  const prefixes = keepKey
+    ? ['haive-access-pending-' + keepKey + '-']
+    : [ddevImportSnapshotName, ddevMigratedSnapshotName].map((name) =>
+        name('pending-' + handle.taskId + '-'),
+      );
+  const script = String.raw`
+function missing() { process.exit(0); }
+${openSnapshotDirectory}
+const prefixes = ${JSON.stringify(prefixes)};
+for (let entry; (entry = dir.readSync());) {
+  if (!prefixes.some(prefix => entry.name.startsWith(prefix))) continue;
+  if (entry.isFile()) fs.unlinkSync(entry.name);
+  // Older DDEV versions can leave a provisional Keep directory.
+  else if (${!!keepKey} && entry.isDirectory()) fs.rmSync(entry.name, { recursive: true });
+}
+dir.closeSync();
+`;
+  // The worker can lose its boot turn while the runner is still writing.
+  // Cleanup is optional, so leave a busy writer's files for the next pass.
+  const command = buildDdevLockedCommand(
+    shellQuote(handle.projectDir),
+    `node -e ${shellQuote(script)}`,
+    15_000,
+    0,
+  );
+  const result = await runnerExec(handle, command.shell, {
+    timeoutMs: command.hostTimeoutMs,
+  }).catch((error: unknown) => {
+    log.warn(
+      { taskId: handle.taskId, cause: safeErrorDetails(error) },
+      'Could not remove pending DDEV snapshots',
+    );
+    return null;
+  });
+  if (!result) return false;
+  if (result.exitCode !== 0) {
+    log.warn(
+      { taskId: handle.taskId, exitCode: result.exitCode },
+      'Could not remove pending DDEV snapshots',
+    );
+    return false;
+  }
+  return true;
+}
+
 /** `ddev snapshot --name=<name>` takes the boot turn only for haive-import-<task>
  *  and haive-migrated-<task>. Rename and pre-migration callers already own it.
  *  Restore with `ddev snapshot restore <name>`. */
 export async function ddevSnapshot(
   handle: DdevRunnerHandle,
   name: string,
-  opts: { onLine?: DdevLineSink; signal?: AbortSignal } = {},
-): Promise<{ exitCode: number; output: string }> {
+  opts: { onLine?: DdevLineSink; signal?: AbortSignal; live?: LiveDatabase } = {},
+): Promise<{ exitCode: number; output: string; snapshotFile?: string; restoreOwed?: true }> {
   const snapshot = (target: string) =>
     ddevExec(handle, `snapshot --name=${target}`, { timeoutMs: 600_000, onLine: opts.onLine });
-  // Import and post-migration snapshots normally reuse their deterministic
+  // Import and post-migration snapshots reuse their deterministic restore
   // names. After Keep those names may still hold the owner's rejected backup.
   for (const ordinary of [ddevImportSnapshotName, ddevMigratedSnapshotName]) {
     if (name === ordinary(handle.taskId)) {
       return ddevBoots.exclusive(
         handle.taskId,
         async () => {
+          // An ensure can return a serving runner with a partial restore. Its
+          // only good backup must survive even a successful migration command.
+          if ((await owedDatabaseRestore(getDb(), handle.taskId)) !== undefined)
+            return { exitCode: 1, output: '', restoreOwed: true as const };
           const target = ordinary(await durabilityKey(getDb(), handle.taskId));
-          return snapshotInTurn(handle, () => snapshot(target), undefined, opts.signal);
+          // A previous file at the deterministic name would pass an existence check
+          // even if DDEV wrote nothing. Publish only this attempt's verified file.
+          await clearPendingSnapshots(handle);
+          const pending = ordinary('pending-' + handle.taskId + '-' + randomUUID());
+          if (!/^[A-Za-z0-9._-]+$/.test(pending)) throw new Error('Invalid DDEV snapshot name');
+          try {
+            const result = await snapshotInTurn(
+              handle,
+              () => snapshot(pending),
+              undefined,
+              opts.signal,
+            );
+            if (result.exitCode !== 0) return result;
+            const check = await ddevSnapshotWritten(handle, pending, opts.live, target);
+            if (!check.written) return { ...result, exitCode: check.exitCode };
+            const snapshotFile = /^HAIVE_SNAPSHOT_WRITTEN=([A-Za-z0-9._-]+)$/m.exec(
+              check.output,
+            )?.[1];
+            if (!snapshotFile?.startsWith(target + '-')) return result;
+            return { ...result, snapshotFile };
+          } finally {
+            // Also after a publish: the cleanup before this snapshot skips an orphaned
+            // writer's file while that writer holds the lock, which is free by now.
+            await clearPendingSnapshots(handle);
+          }
         },
         opts.signal,
       );
@@ -2524,17 +2613,99 @@ function backupPin(live: LiveDatabase): BackupPin {
   return { type: live.type, series };
 }
 
+// DDEV restores the first filename under a name, regardless of its series.
+// Keep the new file in place throughout retirement. If the worker dies between
+// renames, the same operation before restore finishes the interrupted publish.
+/** A short runner script that changes snapshot files, under the runner lifecycle lock. */
+function lockedRunnerScript(handle: DdevRunnerHandle, script: string) {
+  return buildDdevLockedCommand(
+    shellQuote(handle.projectDir),
+    `bash -c ${shellQuote(script)}`,
+    15_000,
+  );
+}
+
+function snapshotSeriesCommand(
+  projectDir: string,
+  name: string,
+  action:
+    { publish: { pending: string; label: string } } | { check: string | null } | { restore: true },
+) {
+  const script = String.raw`
+const {name, publish, check, limit} = ${JSON.stringify({ name, ...action, limit: DDEV_SNAPSHOT_ENTRY_LIMIT })};
+function missing() {
+  if (check !== undefined) fs.writeSync(1, 'HAIVE_SNAPSHOT_MISSING');
+  process.exit(0);
+}
+${openSnapshotDirectory}
+const files = [];
+const pending = [];
+let count = 0;
+for (let entry; (entry = dir.readSync());) {
+  if (++count > limit) process.exit(1);
+  const file = entry.name;
+  const fresh = publish && file.startsWith(publish.pending + '-');
+  if (!fresh && !file.startsWith(name + '-')) continue;
+  const suffix = file.slice((fresh ? publish.pending : name).length + 1);
+  const series = /^([a-zA-Z0-9]+_\d+(?:\.\d+)*)\.[a-zA-Z0-9]+$/.exec(suffix)?.[1];
+  if (!series) continue;
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile()) process.exit(1);
+  if (fresh) {
+    if (!publish.label || publish.label === series) pending.push({file, suffix, series, size: stat.size});
+  } else {
+    files.push({file, series, size: stat.size, modified: stat.mtimeMs});
+  }
+}
+dir.closeSync();
+if (check !== undefined) {
+  if (!files.some(entry => entry.size && (check === null || entry.file === check))) missing();
+  fs.writeSync(1, 'HAIVE_SNAPSHOT_PRESENT');
+  process.exit(0);
+}
+files.sort((a,b) => a.modified - b.modified || (a.file < b.file ? -1 : 1));
+let keep;
+if (publish) {
+  if (pending.length !== 1 || !pending[0].size) process.exit(0);
+  keep = name + '-' + pending[0].suffix;
+  fs.renameSync(pending[0].file, keep);
+} else {
+  keep = files.findLast(entry => entry.size)?.file;
+  if (!keep) process.exit(0);
+}
+for (const {file, series, size} of files) {
+  if (file === keep) continue;
+  if (size) fs.renameSync(file, 'superseded-' + name + '-' + series + '.bak');
+  else fs.unlinkSync(file);
+}
+if (publish) {
+  // Returning to a series replaces its superseded copy only after publication.
+  fs.rmSync('superseded-' + name + '-' + pending[0].series + '.bak', {force: true});
+  process.stdout.write('HAIVE_SNAPSHOT_WRITTEN=' + keep + '\n');
+}
+`;
+  return `cd ${shellQuote(projectDir)} && node -e ${shellQuote(script)}`;
+}
+
 /** The runner-side check behind `ddevSnapshotWritten`: prints HAIVE_SNAPSHOT_WRITTEN when the
  *  project holds a non-empty snapshot file `<name>-<engine>_<version>.<ext>` (DDEV 1.25.3), or the
  *  `<name>` directory older DDEV wrote. Retry requires a file labelled for the live series.
- *  Exits 0 either way. */
+ *  With publishAs it promotes the verified file and prints its final basename. */
 export function ddevSnapshotWrittenScript(
   projectDir: string,
   name: string,
   live?: LiveDatabase,
+  publishAs?: string,
 ): string {
   if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('Invalid DDEV snapshot name');
   const dir = `${shellQuote(projectDir)}/.ddev/db_snapshots`;
+  if (publishAs) {
+    if (!/^[A-Za-z0-9._-]+$/.test(publishAs)) throw new Error('Invalid DDEV snapshot name');
+    // Keep the old recovery point until the rename. The provisional name never
+    // participates in cold recovery, even if the worker dies during the write.
+    const label = live ? live.type + '_' + backupPin(live).series : '';
+    return snapshotSeriesCommand(projectDir, publishAs, { publish: { pending: name, label } });
+  }
   if (live) {
     const { series } = backupPin(live);
     return (
@@ -2557,16 +2728,55 @@ export async function ddevSnapshotWritten(
   handle: DdevRunnerHandle,
   name: string,
   live?: LiveDatabase,
+  publishAs?: string,
 ): Promise<{ written: boolean | null; exitCode: number; output: string }> {
-  const result = await runnerExec(
-    handle,
-    ddevSnapshotWrittenScript(handle.projectDir, name, live),
-    {
-      timeoutMs: 15_000,
-    },
-  );
+  const script = ddevSnapshotWrittenScript(handle.projectDir, name, live, publishAs);
+  // Publication renames and retires snapshot files, so it holds the runner lock as the
+  // snapshot did. A busy lock (exit 75) leaves the pending file unpublished.
+  const command = publishAs
+    ? lockedRunnerScript(handle, script)
+    : { shell: script, hostTimeoutMs: 15_000 };
+  const result = await runnerExec(handle, command.shell, { timeoutMs: command.hostTimeoutMs });
   if (result.exitCode !== 0) return { written: null, ...result };
   return { written: result.output.includes('HAIVE_SNAPSHOT_WRITTEN'), ...result };
+}
+
+// A legacy receipt names only the migration, so accept any nonempty series
+// of that exact name. A failed Docker probe cannot prove the file is absent.
+export async function ddevMigrationSnapshotPresent(
+  handle: DdevRunnerHandle,
+  file: string | undefined,
+  signal?: AbortSignal,
+): Promise<boolean | null> {
+  return ddevBoots.exclusive(
+    handle.taskId,
+    async () => {
+      const name = ddevMigratedSnapshotName(await durabilityKey(getDb(), handle.taskId));
+      if (file !== undefined && !file.startsWith(name + '-')) return false;
+      const result = await runnerExec(
+        handle,
+        snapshotSeriesCommand(handle.projectDir, name, { check: file ?? null }),
+        { timeoutMs: 15_000 },
+      ).catch((error: unknown) => {
+        log.warn(
+          { taskId: handle.taskId, cause: safeErrorDetails(error) },
+          'Could not check the migration snapshot',
+        );
+        return null;
+      });
+      if (!result) return null;
+      if (result.exitCode === 0) {
+        if (result.output.trim() === 'HAIVE_SNAPSHOT_PRESENT') return true;
+        if (result.output.trim() === 'HAIVE_SNAPSHOT_MISSING') return false;
+      }
+      log.warn(
+        { taskId: handle.taskId, exitCode: result.exitCode, errorClass: result.errorClass },
+        'Could not check the migration snapshot',
+      );
+      return null;
+    },
+    signal,
+  );
 }
 
 /** `ddev snapshot restore <name>` — repopulate the DB from a snapshot. Long
@@ -2650,6 +2860,30 @@ function describedDatabase(output: string) {
     }
   }
   return found;
+}
+
+// A default or config.*.yaml override can change the database without
+// changing either of the scalars 07c compares with the authored config.
+export async function ddevEffectiveDatabase(
+  handle: DdevRunnerHandle,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  try {
+    const result = await ddevExec(handle, 'describe -j', { timeoutMs: 30000, signal });
+    const db = result.exitCode === 0 ? describedDatabase(result.output) : undefined;
+    if (db) return db.database_type + ':' + db.database_version;
+    log.warn(
+      { taskId: handle.taskId, exitCode: result.exitCode, errorClass: result.errorClass },
+      'Could not identify the effective DDEV database',
+    );
+  } catch (error) {
+    if (signal?.aborted) throw new DdevBootAbortedError();
+    log.warn(
+      { taskId: handle.taskId, cause: safeErrorDetails(error) },
+      'Could not describe the effective DDEV database',
+    );
+  }
+  return undefined;
 }
 
 function describeFailure(exitCode: number): string {
@@ -3047,7 +3281,7 @@ export function ddevMigratedSnapshotName(taskId: string): string {
 
 /** `ddev utility migrate-database <type>:<version>` — converts the existing DB to a
  *  new dbtype/dbversion IN PLACE (MySQL/MariaDB only; rejects Postgres). The original
- *  dump was consumed at 01c, so this — preceded by ddevSnapshot — is the only safe
+ *  dump may have been consumed at 01c1, so this — preceded by ddevSnapshot — is the only safe
  *  path for a mid-task DB version change. */
 export async function ddevMigrateDatabase(
   handle: DdevRunnerHandle,
@@ -3340,7 +3574,7 @@ export function resolveDdevRestore(
             // RestoreChanged precedes the insert. A lost commit reply could mean
             // this key is already published, so leave it intact on other DB errors.
             if (phase !== 'commit' || error instanceof RestoreChanged)
-              await removeUnpublishedSnapshot(taskId, key, repoSubpath);
+              await removeUnpublishedSnapshot(pinned, key, repoSubpath);
             if (phase !== 'snapshot') throw error;
             log.warn(
               { taskId, exitCode, cause: safeErrorDetails(error) },
@@ -4249,7 +4483,12 @@ async function cleanupAccessSnapshot(
 
 // A refused Keep may have lost its runner or its command output. Only this
 // attempt's fresh UUID identifies its provisional and promoted files.
-async function removeUnpublishedSnapshot(taskId: string, key: string, repoSubpath: string) {
+async function removeUnpublishedSnapshot(
+  handle: DdevRunnerHandle,
+  key: string,
+  repoSubpath: string,
+) {
+  const { taskId } = handle;
   try {
     const { anchor, rel } = splitRepoSubpath(XDEBUG_REPO_STORAGE_ROOT, repoSubpath);
     const dir = joinRel(rel, '.ddev/db_snapshots');
@@ -4257,8 +4496,17 @@ async function removeUnpublishedSnapshot(taskId: string, key: string, repoSubpat
       maxEntries: DDEV_SNAPSHOT_ENTRY_LIMIT,
       strict: true,
     });
+    // A promoted slot is immutable for this UUID. A provisional file can
+    // still have a writer when the Docker client lost the command result.
+    const provisional = (name: string) => name.startsWith(`haive-access-pending-${key}-`);
+    // Without a running runner no writer can exist, so the host removes what the
+    // locked cleanup could not reach.
+    const hostRemovesProvisional =
+      !!entries?.some(({ name }) => provisional(name)) &&
+      !(await clearPendingSnapshots(handle, key)) &&
+      !(await ddevRunnerRunning(handle));
     for (const { name } of entries ?? []) {
-      if (accessSnapshotName(key, name) || name.startsWith(`haive-access-pending-${key}-`))
+      if (accessSnapshotName(key, name) || (hostRemovesProvisional && provisional(name)))
         await removeNoFollow(anchor, joinRel(dir, name), { recursive: true });
     }
   } catch (err) {
@@ -4294,8 +4542,10 @@ async function durabilitySnapshotEntries(
       strict: true,
     });
     if (!stat || (stat.kind !== 'file' && stat.kind !== 'directory')) continue;
-    if (verifyFresh && stat.kind === 'file' && !stat.stats.size)
-      throw new Error('Empty DDEV snapshot');
+    if (stat.kind === 'file' && stat.stats.size === 0) {
+      if (verifyFresh) throw new Error('Empty DDEV snapshot');
+      continue;
+    }
     candidates.push({ name: entry.name, modified: stat.stats.mtimeMs });
   }
   return candidates;
@@ -4331,7 +4581,9 @@ function selectDurabilityFile(taskId: string, entries: { name: string; modified:
       : [];
   });
   // A later import/migration snapshot wins over an older access-change snapshot.
-  return candidates.sort((a, b) => b.modified - a.modified)[0] ?? null;
+  return (
+    candidates.sort((a, b) => b.modified - a.modified || (a.file < b.file ? 1 : -1))[0] ?? null
+  );
 }
 
 /** A new runner's database is owed the task's snapshot until `restoreLatestSnapshot` restores it. */
@@ -4363,7 +4615,7 @@ async function oweNewDatabase(
     latest?.file ??
     (await durabilitySnapshotEntries(taskId, repoSubpath))
       .filter((entry) => entry.name.startsWith(snapshot + '-'))
-      .sort((a, b) => b.modified - a.modified)[0]?.name;
+      .sort((a, b) => b.modified - a.modified || (a.name < b.name ? 1 : -1))[0]?.name;
   const label = file?.slice(snapshot.length + 1);
   const match = label && /^(mysql|mariadb)_(\d+\.\d+)\.[a-zA-Z0-9]+$/.exec(label);
   if (!match || (await explicitlyOmitsDatabase(handle))) return null;
@@ -4388,8 +4640,7 @@ async function oweNewDatabase(
   const context = { taskId, fileSeries, configuredSeries };
   let runningSeries: string | null;
   try {
-    const running = (await loadAppliedBaseline(db, taskId)) ?? (await loadBootBaseline(db, taskId));
-    runningSeries = baselineDatabase(running);
+    runningSeries = await loadRunningDatabase(db, taskId);
   } catch (error) {
     log.info(
       { ...context, runningSeries: 'unknown', cause: safeErrorDetails(error) },
@@ -4544,8 +4795,24 @@ async function restoreWithReceipt(
   const db = getDb();
   let expected = empty?.owed;
   let started = false;
-  async function start() {
+  /** `locked`: the caller already holds the runner lock (`restoreUnderLock`), so taking
+   *  it again would wait on itself. */
+  async function start(locked: boolean) {
     signal?.throwIfAborted();
+    if (!rename && !isRenameBackup(taskId, snapshot)) {
+      const prepare = snapshotSeriesCommand(handle.projectDir, snapshot, { restore: true });
+      const command = locked
+        ? { shell: prepare, hostTimeoutMs: 15_000 }
+        : lockedRunnerScript(handle, prepare);
+      const prepared = await runnerExec(handle, command.shell, {
+        timeoutMs: command.hostTimeoutMs,
+      });
+      if (prepared.exitCode !== 0)
+        throw new DdevSnapshotRestoreError(
+          'Could not prepare the DDEV snapshot for restore. The backup was kept. Retry the step.',
+        );
+      signal?.throwIfAborted();
+    }
     await startDatabaseRestore(db, taskId, snapshot, probeOnly, renameTables, cursor);
     if (!probeOnly) expected = snapshot;
     started = true;
@@ -4596,7 +4863,7 @@ async function restoreWithReceipt(
             `Cannot restore ${snapshot}. Found ${tables ?? 'an unknown number of'} tables under the DDEV lifecycle lock. The backup was kept.`,
             'database_not_empty_or_unknown',
           );
-        await start();
+        await start(true);
         return true;
       };
       // Each attempt takes a fresh lock and rechecks authorization. Clear the
@@ -4610,7 +4877,7 @@ async function restoreWithReceipt(
       });
       if (!result) return null;
     } else {
-      await start();
+      await start(false);
       result = await ddevSnapshotRestore(handle, snapshot);
     }
     success = result.exitCode === 0;

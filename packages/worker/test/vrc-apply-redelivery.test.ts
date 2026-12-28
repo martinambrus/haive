@@ -11,7 +11,12 @@ import { saveDatabaseStep } from '../src/step-engine/steps/workflow/11g-save-dat
 import { fakeDockerRunner } from './fake-docker-runner.js';
 import { resetStepAndDownstream } from '../src/queues/_step-reset.js';
 
-const h = vi.hoisted(() => ({ exec: vi.fn(), snapshot: vi.fn(), ensure: vi.fn() }));
+const h = vi.hoisted(() => ({
+  exec: vi.fn(),
+  present: vi.fn(),
+  snapshot: vi.fn(),
+  ensure: vi.fn(),
+}));
 vi.mock('../src/step-engine/steps/workflow/_app-runtime.js', () => ({
   ensureDdevWithProgress: h.ensure,
   withDdevProgress: async (_ctx: unknown, _label: string, fn: (line: () => void) => unknown) =>
@@ -21,10 +26,12 @@ vi.mock('../src/sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../src/sandbox/ddev-runner.js')>()),
   ddevExec: h.exec,
   ddevSnapshot: h.snapshot,
+  ddevMigrationSnapshotPresent: h.present,
 }));
 
 function context(): StepContext {
   const fake = createFakeDb({
+    taskEvents: schema.taskEvents,
     tasks: schema.tasks,
     taskSteps: schema.taskSteps,
     envTemplates: schema.envTemplates,
@@ -113,7 +120,8 @@ async function redeliver(ctx: StepContext, stepId: string, apply: () => Promise<
 
 describe('deterministic apply redelivery', () => {
   beforeEach(() => {
-    h.snapshot.mockResolvedValue({ exitCode: 0, output: '' });
+    h.present.mockResolvedValue(true);
+    h.snapshot.mockResolvedValue({ exitCode: 0, output: '', snapshotFile: 'saved.zst' });
     h.ensure.mockResolvedValue({ container: 'vrc-fake', projectDir: '/workspace' });
   });
   afterEach(() => vi.resetAllMocks());
@@ -310,13 +318,89 @@ describe('deterministic apply redelivery', () => {
     expect(build).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['missing', 'removed'])(
+    'T986-75 refuses a custom migration replay when its file is %s',
+    async (failure) => {
+      const ctx = context();
+      h.exec.mockResolvedValue({ exitCode: 0, output: 'applied' });
+      if (failure === 'missing')
+        h.snapshot.mockResolvedValueOnce({ exitCode: 0, output: 'private output' });
+      const apply = () =>
+        dbMigrateStep.apply(ctx, {
+          detected: {
+            framework: 'unknown',
+            migrationCommand: 'node migrate.js',
+            repoSubpath: 'repo',
+          },
+          formValues: { runMigration: true, migrationCommand: 'node migrate.js' },
+          iteration: 0,
+          previousIterations: [],
+        });
+      await expect(apply()).resolves.toMatchObject({ passed: true });
+      const row = await ctx.db.query.taskSteps.findFirst();
+      if (failure === 'missing')
+        expect(row?.applyReceipt?.result).not.toHaveProperty('durabilitySnapshotCompleted');
+      else h.present.mockResolvedValue(false);
+      await expect(apply()).rejects.toThrow(/outcome is unknown/);
+      expect(h.exec).toHaveBeenCalledOnce();
+      expect(h.snapshot).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['legacy', 'error', 'missing'])(
+    'rechecks a completed migration receipt (%s)',
+    async (mode) => {
+      const ctx = context();
+      h.exec.mockResolvedValue({ exitCode: 0, output: 'applied' });
+      const apply = () =>
+        dbMigrateStep.apply(ctx, {
+          detected: {
+            framework: 'unknown',
+            migrationCommand: 'node migrate.js',
+            repoSubpath: 'repo',
+          },
+          formValues: { runMigration: true, migrationCommand: 'node migrate.js' },
+          iteration: 0,
+          previousIterations: [],
+        });
+      await apply();
+      const receipt = (await ctx.db.query.taskSteps.findFirst())!.applyReceipt!;
+      if (mode === 'legacy') {
+        delete receipt.result!.snapshotFile;
+        await ctx.db
+          .update(schema.taskSteps)
+          .set({ applyReceipt: receipt })
+          .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      } else if (mode === 'missing') {
+        h.present.mockResolvedValueOnce(false);
+        await expect(apply()).rejects.toThrow(/outcome is unknown/);
+        expect(
+          (await ctx.db.query.taskSteps.findFirst())?.applyReceipt?.result
+            ?.durabilitySnapshotCompleted,
+        ).not.toBe(true);
+        expect(h.exec).toHaveBeenCalledOnce();
+        return;
+      } else {
+        h.present.mockResolvedValueOnce(null);
+        await expect(apply()).rejects.toThrow(/could not check.*Retry/i);
+        expect((await ctx.db.query.taskSteps.findFirst())?.applyReceipt).toEqual(receipt);
+      }
+      await expect(apply()).resolves.toMatchObject({ passed: true });
+      expect(h.exec).toHaveBeenCalledOnce();
+      expect(h.present).toHaveBeenCalledWith(
+        expect.anything(),
+        receipt.result!.snapshotFile,
+        ctx.signal,
+      );
+    },
+  );
+
   it('does not repeat an approved custom migration after its external effect succeeded', async () => {
     let appliedDataChanges = 0;
     h.exec.mockImplementation(async () => {
       appliedDataChanges++;
       return { exitCode: 0, output: 'migration applied' };
     });
-    h.snapshot.mockResolvedValue({ exitCode: 0, output: '' });
     const ctx = context();
     const args = {
       detected: {
@@ -333,10 +417,18 @@ describe('deterministic apply redelivery', () => {
     const row = await ctx.db.query.taskSteps.findFirst({
       where: eq(schema.taskSteps.id, ctx.taskStepId),
     });
-    expect(row!.applyReceipt!.result).toMatchObject({ durabilitySnapshotCompleted: true });
+    expect(row!.applyReceipt!.result).toMatchObject({
+      durabilitySnapshotCompleted: true,
+      snapshotFile: 'saved.zst',
+    });
     h.ensure.mockResolvedValue({ container: 'cold-restored', projectDir: '/workspace' });
     await redeliver(ctx, dbMigrateStep.metadata.id, apply);
     expect(appliedDataChanges).toBe(1);
+    expect(h.present).toHaveBeenCalledWith(
+      expect.objectContaining({ container: 'cold-restored' }),
+      'saved.zst',
+      ctx.signal,
+    );
     // The replay still refreshes the durability snapshot.
     expect(h.snapshot).toHaveBeenCalledTimes(2);
   });

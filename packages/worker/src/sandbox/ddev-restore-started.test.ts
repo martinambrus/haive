@@ -155,6 +155,10 @@ beforeEach(() => {
   h.tables = '4';
   h.exec.mockImplementation(async (_bin: string, args: string[]) => {
     const command = args.join(' ');
+    if (command.includes('haive-access-pending-') && command.includes('const prefixes =')) {
+      if (h.locked) throw Object.assign(new Error('busy'), { code: 75 });
+      h.files = h.files.filter((file) => !file.startsWith('haive-access-pending-'));
+    }
     if (command.includes('flock -n') && h.locked)
       throw Object.assign(new Error('busy'), { code: 75 });
     if (command.includes('ddev snapshot restore')) {
@@ -237,6 +241,17 @@ it.each(['0', '4'])('defers a locked restore with %s tables', async (tables) => 
   await expect(restoreEmptyDdevDatabase(handle, 'task')).rejects.toMatchObject({ retryable: true });
   expect(h.last).toEqual(started);
   expect(h.atDispatch).toBeUndefined();
+});
+
+it('prepares a restore under the lock its restore already holds, without taking it again', async () => {
+  h.tables = '0';
+  await restoreEmptyDdevDatabase(handle, 'task');
+  const prepare = h.exec.mock.calls
+    .map(([, args]) => args.join(' '))
+    .filter((command) => command.includes('"restore":true'));
+  expect(prepare).toHaveLength(1);
+  // A second flock from inside the held restore would wait on itself.
+  expect(prepare[0]).not.toContain('flock');
 });
 
 it('keeps a started restore owed on an unreadable count', async () => {
@@ -761,6 +776,9 @@ it('keeps the rename owed if Docker stops answering during observation', async (
 });
 
 it('identifies the task and thrown probe code without logging private output', async () => {
+  h.last = undefined;
+  // The pending-file cleanup runs before the version probe.
+  vi.mocked(taskRunnerId).mockResolvedValueOnce(handle.container);
   vi.mocked(taskRunnerId).mockRejectedValueOnce(
     Object.assign(new TypeError('private output'), { code: 'EIO' }),
   );
@@ -839,6 +857,7 @@ it('Keep leaves the restore owed and removes the unpublished snapshot if pin rem
 });
 
 it.each(['import', 'migrated'])('holds the live pin through the %s snapshot', async (kind) => {
+  h.last = undefined;
   const events = snapshotSeries();
   const result = await ddevSnapshot(handle, 'haive-' + kind + '-task');
   expect(result.exitCode).toBe(0);
@@ -973,6 +992,36 @@ it('removes the provisional file a failed Keep snapshot command leaves behind', 
   expect(h.files).toEqual([]);
 });
 
+it('leaves a provisional Keep file while its runner command still holds the lock', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.failed = h.leavePending = true;
+  h.atSnapshot.mockImplementationOnce(() => {
+    h.locked = true;
+  });
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'snapshot_failed' });
+  expect(h.files).toEqual([expect.stringMatching(/^haive-access-pending-/)]);
+  expect(h.remove).not.toHaveBeenCalled();
+});
+
+it('removes a provisional Keep file from the host once its runner has stopped', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.failed = h.leavePending = true;
+  // The runner stopped with its lock file still held, so the locked cleanup cannot run.
+  h.atSnapshot.mockImplementationOnce(() => {
+    h.locked = true;
+    h.running = false;
+  });
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'snapshot_failed' });
+  expect(h.files).toEqual([]);
+  expect(h.remove).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.stringMatching(/haive-access-pending-/),
+    { recursive: true },
+  );
+});
+
 it('preserves the Keep refusal when snapshot cleanup fails', async () => {
   runner();
   h.last = { snapshot: 'saved', restored: false };
@@ -1077,9 +1126,10 @@ it.each(['import', 'migrated'])(
     await choose('keep_live');
     const key = h.last.durabilityKey;
     await ddevSnapshot(handle, original);
-    expect(h.exec.mock.calls.at(-1)?.[1].at(-1)).toContain(
-      'snapshot --name=haive-' + kind + '-' + key,
+    const publish = h.exec.mock.calls.find(([, args]) =>
+      args.at(-1).includes('HAIVE_SNAPSHOT_WRITTEN'),
     );
+    expect(publish?.[1].at(-1)).toContain('"name":"haive-' + kind + '-' + key + '"');
   },
 );
 

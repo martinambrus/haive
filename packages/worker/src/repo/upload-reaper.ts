@@ -1,5 +1,17 @@
 import path from 'node:path';
-import { and, eq, getTableName, gte, inArray, lt, notExists, notInArray, or } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  exists,
+  getTableName,
+  gte,
+  inArray,
+  isNotNull,
+  lt,
+  notExists,
+  notInArray,
+  or,
+} from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
 import { lstatNoFollow, readdirNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
@@ -111,8 +123,9 @@ async function claimIdleSessions(db: Database, kind: UploadKind, cutoff: Date): 
     .where(and(inArray(table.status, ['uploading', 'completing']), lt(table.updatedAt, cutoff)));
 }
 
-// A failed task can be retried, so a dump stays a day after its last task changed;
-// one no task names stays a day after the upload, since task creation follows it.
+// An imported dump that is still complete has no verified recovery snapshot.
+// A failed task keeps that dump for Retry. Other dumps stay a day after the
+// last task changed or a day after upload if no task names them.
 async function claimEndedDumps(
   db: Database,
   cutoff: Date,
@@ -128,11 +141,12 @@ async function claimEndedDumps(
     .where(and(eq(schema.dbUploads.status, 'complete'), lt(schema.dbUploads.updatedAt, cutoff)));
   if (dumps.length === 0) return;
 
-  const tasks: { dumpId: string | null; status: string; updatedAt: Date }[] = [];
+  const tasks: { id: string; dumpId: string | null; status: string; updatedAt: Date }[] = [];
   for (let i = 0; i < dumps.length; i += BATCH) {
     tasks.push(
       ...(await db
         .select({
+          id: schema.tasks.id,
           dumpId: schema.tasks.dbUploadId,
           status: schema.tasks.status,
           updatedAt: schema.tasks.updatedAt,
@@ -147,6 +161,25 @@ async function claimEndedDumps(
     );
   }
   const pinned = new Set<string>();
+  const failed = tasks.filter((task) => task.status === 'failed');
+  const state = schema.taskDatabaseStates;
+  for (let i = 0; i < failed.length; i += BATCH) {
+    const batch = failed.slice(i, i + BATCH);
+    const imported = await db
+      .select({ taskId: state.taskId })
+      .from(state)
+      .where(
+        and(
+          inArray(
+            state.taskId,
+            batch.map((task) => task.id),
+          ),
+          isNotNull(state.importedAt),
+        ),
+      );
+    const ids = new Set(imported.map((row) => row.taskId));
+    for (const task of batch) if (task.dumpId && ids.has(task.id)) pinned.add(task.dumpId);
+  }
   for (const task of tasks) {
     if (task.dumpId === null) continue;
     if (
@@ -383,6 +416,20 @@ async function claimDump(db: Database, dumpId: string, cutoff: Date): Promise<bo
         eq(schema.tasks.dbUploadId, dumpId),
         or(
           notInArray(schema.tasks.status, [...ENDED_TASK_STATUSES]),
+          and(
+            eq(schema.tasks.status, 'failed'),
+            exists(
+              db
+                .select({ taskId: schema.taskDatabaseStates.taskId })
+                .from(schema.taskDatabaseStates)
+                .where(
+                  and(
+                    eq(schema.taskDatabaseStates.taskId, schema.tasks.id),
+                    isNotNull(schema.taskDatabaseStates.importedAt),
+                  ),
+                ),
+            ),
+          ),
           gte(schema.tasks.updatedAt, cutoff),
         ),
       ),
