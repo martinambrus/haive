@@ -9,6 +9,7 @@ import {
 } from '@haive/shared/schemas';
 import { schema, type Database } from '@haive/database';
 import { and, desc, eq, inArray } from 'drizzle-orm';
+import { readGitBinding, sealGitBinding } from './git-binding.js';
 import { getDecryptedCredentials } from './credentials.js';
 import { gitSubcommandIndex } from '@haive/shared/git-args';
 import { workspaceAnchor } from './worktree-paths.js';
@@ -86,7 +87,7 @@ export async function getOriginUrl(
   cwd: string,
   options: {
     signal?: AbortSignal;
-    onWithheld?: () => void;
+    onWithheld?: (identity: string) => void;
     /** The repository's saved remote, as written. Reconciliation can leave only its
      *  binding in Git, which no longer shows that a display must hide the host. */
     saved?: string | null;
@@ -97,14 +98,35 @@ export async function getOriginUrl(
   const current = urls[0]!;
   // The binding loses the query or fragment that tells a display to hide the host.
   const saved = options.saved;
-  if (
-    hasAmbiguousGitUserinfo(current) ||
-    (saved &&
-      hasAmbiguousGitUserinfo(saved) &&
-      gitRemoteIdentity(saved) === gitRemoteIdentity(current))
-  )
-    options.onWithheld?.();
-  return gitRemoteIdentity(current);
+  const identity = gitRemoteIdentity(current);
+  const hidden = hasAmbiguousGitUserinfo(current)
+    ? current
+    : saved && hasAmbiguousGitUserinfo(saved) && gitRemoteIdentity(saved) === identity
+      ? saved
+      : null;
+  if (!hidden) return identity;
+  options.onWithheld?.(identity);
+  return redactGitUrl(hidden);
+}
+
+export interface OriginSnapshot {
+  originUrl: string | null;
+  originWithheld?: boolean;
+  originBinding?: string;
+}
+
+/** Keep the display value separate from the destination approved for later Git operations. */
+export async function originSnapshot(cwd: string, saved?: string | null): Promise<OriginSnapshot> {
+  let binding: string | undefined;
+  const originUrl = await getOriginUrl(cwd, {
+    saved,
+    onWithheld: (identity) => {
+      binding = identity;
+    },
+  });
+  return binding
+    ? { originUrl, originWithheld: true, originBinding: await sealGitBinding(binding) }
+    : { originUrl };
 }
 
 /** The task repository's saved remote as written, for `getOriginUrl`'s `saved`. */
@@ -378,13 +400,12 @@ export async function taskRemoteUrl(ctx: {
         : step.stepId === '12-post-onboarding'
           ? values?.pushToOrigin === true
           : values?.pushBase === true || values?.action === 'create_pr';
-    const detected = step.detectOutput as { originUrl?: unknown } | null;
-    if (
-      approved &&
-      typeof detected?.originUrl === 'string' &&
-      isAllowedGitTransportUrl(detected.originUrl)
-    )
-      return gitRemoteIdentity(detected.originUrl);
+    const detected = step.detectOutput as Partial<OriginSnapshot> | null;
+    if (!approved || typeof detected?.originUrl !== 'string') continue;
+    const binding = detected.originBinding
+      ? await readGitBinding(detected.originBinding)
+      : detected.originUrl;
+    if (isAllowedGitTransportUrl(binding)) return gitRemoteIdentity(binding);
   }
   return null;
 }

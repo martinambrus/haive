@@ -44,7 +44,12 @@ import {
 import { toolingUnitOf, withoutMachineLocalTooling } from '@haive/shared/project-state';
 import type { StepDefinition, StepContext } from '../../step-definition.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
-import { getOriginUrl, GIT_MAX_BUFFER, savedTaskRemote } from '../../../repo/git-push.js';
+import {
+  originSnapshot,
+  type OriginSnapshot,
+  GIT_MAX_BUFFER,
+  savedTaskRemote,
+} from '../../../repo/git-push.js';
 import { initGitWorkspace } from '../../../repo/git-init.js';
 import { writePlanMirror } from '../../../plan/mirror.js';
 import {
@@ -325,15 +330,13 @@ const FALLBACK_GIT_IDENTITY = {
   GIT_COMMITTER_EMAIL: 'haive@local',
 };
 
-interface PostOnboardingDetect {
+interface PostOnboardingDetect extends OriginSnapshot {
   /** False for an uploaded / in-place repo that carries no git history. The commit
    *  path then runs `git init` first — without it `git add` fails with
    *  "fatal: not a git repository" and the whole step dies. */
   hasGit: boolean;
   /** Whether the repo has a pushable origin remote (gates the push fields). */
   hasOrigin: boolean;
-  originUrl: string | null;
-  originWithheld?: boolean;
   /** Why the origin could not be read, so the push is not offered. Optional: a parked step replays a payload without it. */
   originError?: string | null;
   /** Credential bound to the repo — the default selection for the push. */
@@ -1034,20 +1037,14 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     // mirror below still have to be written. The commit path re-checks and throws.
     const hasGit = (await gitWorkspaceStatus(ctx.repoPath)) === 'ok';
     let hasOrigin = false;
-    let originUrl: string | null = null;
-    let originWithheld = false;
+    let origin: OriginSnapshot = { originUrl: null };
     let originError: string | null = null;
     if (hasGit) {
       try {
-        originUrl = await getOriginUrl(ctx.repoPath, {
-          saved: await savedTaskRemote(ctx),
-          onWithheld: () => {
-            originWithheld = true;
-          },
-        });
-        hasOrigin = originUrl !== null;
+        origin = await originSnapshot(ctx.repoPath, await savedTaskRemote(ctx));
+        hasOrigin = origin.originUrl !== null;
       } catch (err) {
-        originError = err instanceof Error ? err.message : String(err);
+        originError = safeErrorMessage(err);
       }
     }
 
@@ -1072,8 +1069,7 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
       ...empty,
       hasGit,
       hasOrigin,
-      originUrl,
-      ...(originWithheld ? { originWithheld } : {}),
+      ...origin,
       originError,
       boundCredentialId: repo?.credentialsSecretId ?? null,
       credentials: rows.map((r) => ({ id: r.id, label: r.label, host: r.host })),

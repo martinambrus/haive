@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import { secretsService } from '@haive/shared';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -224,4 +226,20 @@ describe('12-post-onboarding origin read', () => {
     expect(out).not.toHaveProperty('branch');
     expect(git(root, 'rev-parse', '--abbrev-ref', 'HEAD').trim()).toBe('trunk');
   });
+});
+
+it('keeps a withheld address out of the onboarding approval', async () => {
+  vi.spyOn(secretsService, 'getMasterKek').mockResolvedValue(randomBytes(32).toString('hex'));
+  const root = await repo('none');
+  const prefix = 'x' + randomBytes(8).toString('hex');
+  git(
+    root,
+    'remote',
+    'add',
+    'origin',
+    `https://${prefix}#${randomBytes(8).toString('hex')}@example.test/repo`,
+  );
+  const detected = await postOnboardingStep.detect!(ctxFor(root));
+  expect(detected.originWithheld).toBe(true);
+  expect(JSON.stringify(detected).includes(prefix)).toBe(false);
 });

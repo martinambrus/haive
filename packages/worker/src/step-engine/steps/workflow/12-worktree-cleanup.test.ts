@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { gitTemplate } from '../../../../test/support/git-template.js';
 import { fixtureBase, networkGitArgs, httpOrigin } from '../../../../test/support/git-http.js';
 import { execFile } from 'node:child_process';
@@ -24,6 +25,7 @@ import {
   MERGE_CLARIFICATION_ANSWERED_EVENT,
   MERGE_CLARIFICATION_ASKED_EVENT,
   configService,
+  secretsService,
   logger as sharedLogger,
   extractFormDefaults,
   validateFormValues,
@@ -4760,6 +4762,38 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
       }
     },
   );
+
+  it('keeps a withheld legacy approval out of the PR stamp', async () => {
+    const key = vi
+      .spyOn(secretsService, 'getMasterKek')
+      .mockResolvedValue(randomBytes(32).toString('hex'));
+    const { parent, wt } = await setupWorktree();
+    const bare = await pushParentMainToOrigin(parent);
+    try {
+      const prefix = randomBytes(8).toString('hex');
+      const h = makeDb();
+      const detected = det(wt, {
+        hasOrigin: true,
+        originWithheld: true,
+        originUrl: `${httpOrigin(bare)}/${prefix}`,
+        prWorkflowAvailable: true,
+      });
+      await worktreeCleanupStep.apply(
+        mkCtx(parent, h.db),
+        applyArgs(detected, {
+          action: 'create_pr',
+          prCredentialId: 'cred-1',
+          prBaseBranch: 'main',
+        }),
+      );
+      expect(h.taskWrites.some((row) => row.prRemoteUrl)).toBe(true);
+      expect(JSON.stringify(h.taskWrites).includes(prefix)).toBe(false);
+    } finally {
+      key.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
 
   it('C3 create_pr: the branch is pushed with the files put back', async () => {
     const { parent, wt } = await setupWorktree(stateFiles({}, AT_FORK));

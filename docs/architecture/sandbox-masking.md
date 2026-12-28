@@ -400,12 +400,13 @@ Git credentials use the stored remote as their binding. Repository and bundle cr
 check credential ownership and `credentialFitsGitRemote` before persisting or queueing; the
 one-shot helper answers only `get` with the bound protocol and authority. A local-folder import
 without a stored remote uses the sanitized origin persisted in the user's approved push form,
-never a fresh origin read. `getOriginUrl` returns binding identity: userinfo is removed from
-HTTP URLs, SSH keeps its non-secret login, and explicit default ports remain spelled out because
-Git's credential challenge keeps `:443` and `:80`. `gitRemoteIdentity` omits query and fragment
+never a fresh origin read. `getOriginUrl` returns a withheld marker for an ambiguous address
+and otherwise returns the binding identity. HTTP URLs lose userinfo, SSH keeps its non-secret
+login, and explicit default ports remain spelled out because Git's credential challenge keeps
+`:443` and `:80`. `gitRemoteIdentity` omits query and fragment
 values from saved approvals while keeping that authority spelling; display labels separately use
-`redactGitUrl`'s display policy. PR origin stamps and legacy poll fallbacks preserve the same
-sanitized identity.
+`redactGitUrl`'s display policy. Approvals, PR origin stamps and legacy poll fallbacks keep
+withheld bindings under envelope encryption so a later push or poll uses the approved destination.
 
 Repository list/detail `remoteUrl` values and the plan snapshot's `originUrl` seed the origin
 editor, and the `POST /repos` and `PATCH /repos/:id/exclusions` responses answer with the same row,

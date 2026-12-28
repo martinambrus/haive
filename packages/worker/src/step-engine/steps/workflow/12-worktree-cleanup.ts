@@ -20,7 +20,8 @@ import {
   type FormSchema,
 } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
-import { gitRemoteIdentity, redactGitUrl } from '@haive/shared/schemas';
+import { prOriginBinding, readGitBinding } from '../../../repo/git-binding.js';
+import { redactGitUrl } from '@haive/shared/schemas';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import {
   detachedCommit,
@@ -35,7 +36,8 @@ import { readCheckoutBranch, recordedBranch } from '../../../repo/checkout-head.
 import { gitRun } from '../../../repo/git-exec.js';
 import {
   OriginUrlError,
-  getOriginUrl,
+  originSnapshot,
+  type OriginSnapshot,
   pushBranch,
   savedTaskRemote,
   taskRemoteUrl,
@@ -70,7 +72,7 @@ type CleanupAction = 'merge_remove' | 'remove_only' | 'keep' | 'create_pr';
 
 const MAX_LISTED_UNCOMMITTED = 20;
 
-interface WorktreeCleanupDetect {
+interface WorktreeCleanupDetect extends OriginSnapshot {
   mode: 'no-git' | 'inplace' | 'worktree' | 'unknown';
   worktreePath: string | null;
   branchName: string | null;
@@ -87,8 +89,6 @@ interface WorktreeCleanupDetect {
   repositoryId: string | null;
   /** Whether the repo has a pushable `origin` remote (gates the base-push fields). */
   hasOrigin: boolean;
-  originUrl: string | null;
-  originWithheld?: boolean;
   originError?: string | null;
   /** Credential bound to the repo (default selection for the push). */
   boundCredentialId: string | null;
@@ -99,6 +99,7 @@ interface WorktreeCleanupDetect {
    *  toggles are on, an origin remote exists, and at least one credential has a forge
    *  provider set. */
   prWorkflowAvailable: boolean;
+  prCredentialIds?: string[];
   /** Task title/description, used as the PR title/body defaults on the form. */
   taskTitle: string;
   taskDescription: string;
@@ -397,12 +398,12 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     let uncommitted: UncommittedChanges | null = null;
     let projectionEdits: string[] = [];
     let hasOrigin = false;
-    let originUrl: string | null = null;
-    let originWithheld = false;
+    let origin: OriginSnapshot = { originUrl: null };
     let originError: string | null = null;
     let boundCredentialId: string | null = null;
     let credentials: WorktreeCleanupDetect['credentials'] = [];
     let prWorkflowAvailable = false;
+    let prCredentialIds: string[] | undefined;
     if (mode === 'worktree') {
       const { branch, error } = await readCheckoutBranch(ctx.repoPath);
       if (!branch)
@@ -422,13 +423,8 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         });
       }
       try {
-        originUrl = await getOriginUrl(ctx.repoPath, {
-          saved: await savedTaskRemote(ctx),
-          onWithheld: () => {
-            originWithheld = true;
-          },
-        });
-        hasOrigin = originUrl !== null;
+        origin = await originSnapshot(ctx.repoPath, await savedTaskRemote(ctx));
+        hasOrigin = origin.originUrl !== null;
       } catch (err) {
         if (!(err instanceof OriginUrlError)) throw err;
         originError = err.message;
@@ -458,12 +454,13 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         CONFIG_KEYS.PR_WORKFLOW_ENABLED,
         false,
       );
-      prWorkflowAvailable =
-        prGlobalEnabled &&
-        (repo?.prWorkflowEnabled ?? false) &&
-        hasOrigin &&
-        !!originUrl &&
-        credentials.some((c) => credentialUsableForPr(c, originUrl));
+      if (prGlobalEnabled && repo?.prWorkflowEnabled && hasOrigin) {
+        const url = origin.originBinding
+          ? await readGitBinding(origin.originBinding)
+          : origin.originUrl;
+        prCredentialIds = credentials.filter((c) => credentialUsableForPr(c, url)).map((c) => c.id);
+        prWorkflowAvailable = prCredentialIds.length > 0;
+      }
     }
     return {
       mode,
@@ -475,12 +472,12 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       projectionEdits,
       repositoryId,
       hasOrigin,
-      originUrl,
-      ...(originWithheld ? { originWithheld } : {}),
+      ...origin,
       originError,
       boundCredentialId,
       credentials,
       prWorkflowAvailable,
+      ...(prCredentialIds ? { prCredentialIds } : {}),
       taskTitle,
       taskDescription,
     };
@@ -640,7 +637,11 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     // Create-PR fields — shown only when the PR workflow is available for this repo.
     if (detected.prWorkflowAvailable) {
       const prCredentialOptions = detected.credentials
-        .filter((c) => credentialUsableForPr(c, detected.originUrl))
+        .filter(
+          (c) =>
+            detected.prCredentialIds?.includes(c.id) ??
+            credentialUsableForPr(c, detected.originUrl),
+        )
         .map((c) => ({
           value: c.id,
           label: `${c.label} (${c.host} — ${credentialForgeProvider(c.provider, c.host)})`,
@@ -1258,6 +1259,8 @@ async function openPullRequestForCleanup(
       ),
   );
 
+  const prRemoteUrl = d.originBinding ?? (await prOriginBinding(d.originUrl, d.originWithheld));
+  const remoteUrl = await readGitBinding(prRemoteUrl);
   let provider: string;
   let result: OpenPrResult;
   try {
@@ -1265,7 +1268,7 @@ async function openPullRequestForCleanup(
       db: ctx.db,
       userId: ctx.userId,
       credentialId,
-      remoteUrl: d.originUrl,
+      remoteUrl,
     });
     // Make sure the feature branch is on origin. It was pushed at 11a-gate-4-push, but
     // fix loops after that push can add commits. Host-side; git works here (the sandbox
@@ -1275,7 +1278,7 @@ async function openPullRequestForCleanup(
       branch: d.branchName,
       setUpstream: true,
       credentialId,
-      remoteUrl: (await taskRemoteUrl(ctx)) ?? d.originUrl,
+      remoteUrl: (await taskRemoteUrl(ctx)) ?? remoteUrl,
       db: ctx.db,
       userId: ctx.userId,
     });
@@ -1305,7 +1308,7 @@ async function openPullRequestForCleanup(
       prState: 'open',
       prFinalizeMode: finalizeMode,
       prCredentialId: credentialId,
-      prRemoteUrl: gitRemoteIdentity(d.originUrl),
+      prRemoteUrl,
       prPollError: null,
       updatedAt: new Date(),
     })

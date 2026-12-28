@@ -9,6 +9,7 @@ import {
   taskRemoteUrl,
   OriginUrlError,
   getOriginUrl,
+  savedTaskRemote,
   gitRun,
   scrubSecret,
 } from '../../../repo/git-push.js';
@@ -162,7 +163,7 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
     const base = currentBranch && currentBranch !== 'HEAD' ? currentBranch : null;
     let originUrl: string | null;
     try {
-      originUrl = await getOriginUrl(ctx.repoPath);
+      originUrl = await getOriginUrl(ctx.repoPath, { saved: await savedTaskRemote(ctx) });
     } catch (err) {
       if (!(err instanceof OriginUrlError)) throw err;
       return { ...empty, currentBranch, originError: err.message };
