@@ -44,7 +44,22 @@ export async function loadAppliedBaseline(
     .limit(APPLIED_BASELINE_ROUNDS);
   for (const row of rows) {
     const stamp = (row.output as { appliedBaseline?: DdevBaseline } | null)?.appliedBaseline;
-    if (stamp) return stamp;
+    if (stamp == null) continue;
+    // A malformed stamp must not expose an older series as the one that ran.
+    if (typeof stamp !== 'object' || Array.isArray(stamp))
+      throw new TypeError('Invalid applied DDEV baseline');
+    return stamp;
   }
   return null;
+}
+
+/** A retry clears the current 01c output. An older round cannot establish what ran. */
+export async function loadBootBaseline(db: Database, taskId: string): Promise<DdevBaseline | null> {
+  const [row] = await db
+    .select({ output: schema.taskSteps.output })
+    .from(schema.taskSteps)
+    .where(and(eq(schema.taskSteps.taskId, taskId), eq(schema.taskSteps.stepId, '01c-ddev-env')))
+    .orderBy(desc(schema.taskSteps.round))
+    .limit(1);
+  return (row?.output as { baseline?: DdevBaseline } | null)?.baseline ?? null;
 }

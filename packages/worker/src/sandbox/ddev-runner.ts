@@ -101,7 +101,7 @@ import { splitRepoSubpath, splitUploadPath, workspaceAnchor } from '../repo/work
 import { and, eq, inArray } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { getDb } from '../db.js';
-import { baselineDatabase, loadAppliedBaseline } from '../repo/ddev-baseline.js';
+import { baselineDatabase, loadAppliedBaseline, loadBootBaseline } from '../repo/ddev-baseline.js';
 import {
   type RestoreCursor,
   RestoreChanged,
@@ -4375,26 +4375,30 @@ async function oweNewDatabase(
   const series = match[2]!;
   if (type === effective.database_type && series === effective.database_version) return null;
 
-  // Once 07c has applied this configuration, an unchanged tree will never migrate
-  // an older restore again. Let DDEV refuse the label and keep the restore owed.
+  // The configuration may have changed again since a migration. Only override
+  // DDEV's label check for a snapshot of the series the lost runner used.
+  const fileSeries = `${type}:${series}`;
   const configuredSeries = `${effective.database_type}:${effective.database_version}`;
+  const context = { taskId, fileSeries, configuredSeries };
+  let runningSeries: string | null;
   try {
-    const baseline = await loadAppliedBaseline(db, taskId);
-    if (baseline) {
-      const applied = baselineDatabase(baseline);
-      if (!applied || applied === configuredSeries) return null;
-    }
+    const running = (await loadAppliedBaseline(db, taskId)) ?? (await loadBootBaseline(db, taskId));
+    runningSeries = baselineDatabase(running);
   } catch (error) {
-    log.warn(
-      { taskId, cause: safeErrorDetails(error) },
-      'Could not read the applied DDEV baseline. Restoring without a pin.',
+    log.info(
+      { ...context, runningSeries: 'unknown', cause: safeErrorDetails(error) },
+      'Could not read the running DDEV database series. Restoring without a pin.',
     );
     return null;
   }
-  log.info(
-    { taskId, fileSeries: `${type}:${series}`, configuredSeries },
-    'Pinning DDEV to the snapshot series for restore',
-  );
+  if (runningSeries !== fileSeries) {
+    log.info(
+      { ...context, runningSeries: runningSeries ?? 'unknown' },
+      'The snapshot series could not be confirmed as the running DDEV series. Restoring without a pin.',
+    );
+    return null;
+  }
+  log.info(context, 'Pinning DDEV to the snapshot series for restore');
   return { type, series };
 }
 

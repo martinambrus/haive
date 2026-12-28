@@ -1,3 +1,5 @@
+import { schema } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
 import { serializeError } from '@haive/shared/logger';
 import { ACCESS_FAILURE_REASON_MAX, bootFailureReason } from './boot-failure.js';
 import { randomBytes } from 'node:crypto';
@@ -16,7 +18,6 @@ vi.mock('@haive/shared', async (original) => {
 });
 
 const h = vi.hoisted(() => ({
-  appliedRows: vi.fn(),
   key: undefined as string | undefined,
   exec: vi.fn(),
   locked: vi.fn(),
@@ -129,9 +130,7 @@ vi.mock('../repo/worktree-permissions.js', () => ({
 }));
 vi.mock('../db.js', () => ({
   getDb: () => ({
-    select: () => ({
-      from: () => ({ where: () => ({ orderBy: () => ({ limit: h.appliedRows }) }) }),
-    }),
+    select: steps.db.select,
     query: {
       tasks: { findFirst: async () => ({ repositoryId: 'repo', status: 'running', ...h.task }) },
       taskSteps: { findFirst: async () => undefined },
@@ -191,12 +190,14 @@ import {
   beginRunnerReplacement,
 } from './runner-activity.js';
 
-const task = 'progress-fixture';
+const task = '00000000-0000-4000-8000-000000000001';
+const stepDb = () => createFakeDb({ taskSteps: schema.taskSteps });
+let steps: ReturnType<typeof stepDb>;
 const subpath = 'user/repo';
 const reached = new Error('replacement creation reached');
 
 beforeEach(() => {
-  h.appliedRows.mockReset().mockResolvedValue([]);
+  steps = stepDb();
   h.key = undefined;
   h.detachedVolume = undefined;
   h.task = null;
@@ -216,7 +217,7 @@ beforeEach(() => {
   h.settle.mockClear();
   h.down.mockClear();
   h.aptPin = false;
-  h.snapshot = 'haive-import-progress-fixture-mysql.gz';
+  h.snapshot = `haive-import-${task}-mysql.gz`;
   h.list
     .mockReset()
     .mockImplementation(async () => [{ name: h.aptPin ? 'Dockerfile' : h.snapshot }]);
@@ -1271,7 +1272,21 @@ const runnerCommands = () =>
 const backupOverride = '.ddev/config.zz-haive-backup.local.yaml';
 
 describe('cold restore series', () => {
-  function simulate(label: string, fault = '') {
+  const baseline = (dbVersion: string | null) => ({
+    dbType: dbVersion === null ? null : 'mariadb',
+    dbVersion,
+    configHash: 'hash',
+    phpVersion: null,
+  });
+  const step = (stepId: string, round: number, output: unknown) =>
+    steps.insert(schema.taskSteps, { taskId: task, stepId, round, output });
+
+  beforeEach(() => {
+    step('01c-ddev-env', 0, { baseline: baseline('10.11') });
+    info.mockClear();
+  });
+
+  function simulate(label: string, fault = '', configured = '11.4') {
     h.direct = false;
     h.presence = '';
     const name = 'haive-access-' + task + '-0';
@@ -1279,7 +1294,7 @@ describe('cold restore series', () => {
     h.stat.mockImplementation(async (_anchor, file) =>
       file.endsWith(h.snapshot) ? { kind: 'file', stats: { mtimeMs: 1 } } : null,
     );
-    let version = '11.4';
+    let version = configured;
     const events: string[] = [];
     const docker = h.exec.getMockImplementation()!;
     h.exec.mockImplementation(async (bin: string, args: string[]) => {
@@ -1295,7 +1310,7 @@ describe('cold restore series', () => {
         } else if (command.includes('rm -f --')) {
           events.push('remove');
           if (fault === 'remove') throw Object.assign(new Error('failed'), { code: 2 });
-          version = '11.4';
+          version = configured;
         }
       }
       if (command.includes('ddev describe -j')) {
@@ -1307,7 +1322,8 @@ describe('cold restore series', () => {
           status: 'running',
           primary_url: 'https://fixture.ddev.site',
           database_type: fault === 'postgres' ? 'postgres' : 'mariadb',
-          database_version: fault === 'postgres' ? '16' : fault === 'confirm' ? '11.4' : version,
+          database_version:
+            fault === 'postgres' ? '16' : fault === 'confirm' ? configured : version,
         };
         return { stdout: JSON.stringify({ raw }), stderr: '' };
       }
@@ -1326,40 +1342,70 @@ describe('cold restore series', () => {
     return events;
   }
 
-  const stamp = (dbVersion: string) => ({
-    output: {
-      appliedBaseline: { dbType: 'mariadb', dbVersion, configHash: 'applied', phpVersion: null },
-    },
-  });
+  async function expectUnpinned(configured: string, runningSeries: string) {
+    const events = simulate('mariadb_10.11.zst', 'check-label', configured);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/could not be restored/);
+    expect(events).toEqual(['start ' + configured, 'restore ' + configured]);
+    expect(h.owed).toBe('haive-access-' + task + '-0');
+    expect(info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: task,
+        fileSeries: 'mariadb:10.11',
+        configuredSeries: 'mariadb:' + configured,
+        runningSeries,
+      }),
+      expect.stringMatching(/without a pin/i),
+    );
+  }
 
-  it.each(['applied', 'unreadable', 'malformed'])(
-    'keeps the old restore owed when the 07c baseline is %s',
-    async (state) => {
-      const events = simulate('mariadb_10.11.zst', 'check-label');
-      if (state === 'unreadable') h.appliedRows.mockRejectedValueOnce(new Error('private query'));
-      else
-        h.appliedRows.mockResolvedValueOnce([
-          { output: { action: 'none' } },
-          stamp(state === 'applied' ? '11.4' : 'unknown'),
-          stamp('10.11'),
-        ]);
-      await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/could not be restored/);
-      expect(events).toEqual(['start 11.4', 'restore 11.4']);
-      expect(h.owed).toBe('haive-access-' + task + '-0');
+  it.each([
+    ['applied', '11.4', baseline('11.4'), 'mariadb:11.4'],
+    ['third configured series', '12.0', baseline('11.4'), 'mariadb:11.4'],
+    ['different engine', '11.4', { ...baseline('10.11'), dbType: 'mysql' }, 'mysql:10.11'],
+    ['no database block', '11.4', baseline(null), 'unknown'],
+    ['malformed version', '11.4', baseline('unknown'), 'unknown'],
+    ['malformed stamp', '11.4', false, 'unknown'],
+  ] as const)(
+    'keeps the old restore owed without a pin (%s)',
+    async (_state, configured, appliedBaseline, runningSeries) => {
+      step('07c-ddev-reconcile', 0, { appliedBaseline: baseline('10.11') });
+      step('07c-ddev-reconcile', 1, { appliedBaseline });
+      step('07c-ddev-reconcile', 2, { action: 'none' });
+      await expectUnpinned(configured, runningSeries);
     },
   );
 
-  it('pins the file while the configured series still differs from the 07c baseline', async () => {
+  it('keeps the restore owed when a retry from 01c clears both outputs', async () => {
+    step('07c-ddev-reconcile', 0, null);
+    step('01c-ddev-env', 1, null);
+    await expectUnpinned('11.4', 'unknown');
+  });
+
+  it('rejects a stale file when only the latest 01c baseline records the change', async () => {
+    step('01c-ddev-env', 1, { baseline: baseline('11.4') });
+    await expectUnpinned('12.0', 'mariadb:11.4');
+  });
+
+  it.each(['07c', '01c'])('keeps the restore owed when %s is unreadable', async (source) => {
+    let reads = 0;
+    steps.hooks.beforeRead = () => {
+      if (++reads === (source === '07c' ? 1 : 2)) throw new Error('private query');
+    };
+    await expectUnpinned('11.4', 'unknown');
+    expect(JSON.stringify(info.mock.calls)).not.toContain('private');
+  });
+
+  it('pins the last applied series after a declined migration', async () => {
     const events = simulate('mariadb_10.11.zst', 'check-label');
-    h.appliedRows.mockResolvedValueOnce([{ output: { action: 'none' } }, stamp('10.11')]);
+    step('01c-ddev-env', 1, { baseline: baseline('10.4') });
+    step('07c-ddev-reconcile', 0, { appliedBaseline: baseline('10.11') });
+    step('07c-ddev-reconcile', 1, { action: 'none', reconciled: false });
     await ensureDdevStarted(task, subpath);
-    expect(h.appliedRows).toHaveBeenCalledOnce();
     expect(events).toEqual(['write', 'confirm', 'start 10.11', 'restore 10.11', 'remove']);
     expect(h.owed).toBeUndefined();
   });
 
   it('logs the selected restore pin and configured series', async () => {
-    info.mockClear();
     simulate('mariadb_10.11.zst');
     await ensureDdevStarted(task, subpath);
     expect(info).toHaveBeenCalledWith(
@@ -1420,7 +1466,7 @@ describe('cold restore series', () => {
   );
 
   it.each(['latest', 'owed'])(
-    'starts and restores the %s snapshot under its own series',
+    'starts and restores the %s snapshot under the matching 01c series without a 07c stamp',
     async (selection) => {
       const events = simulate('mariadb_10.11.zst');
       if (selection === 'owed') h.owed = 'haive-access-' + task + '-0';
@@ -2687,7 +2733,7 @@ it.each(['3', null])(
 it('ignores an unpublished Keep slot when verifying an empty warm start', async () => {
   h.direct = false;
   h.project = 'stopped';
-  h.snapshot = 'haive-access-progress-fixture-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a-0-mysql.gz';
+  h.snapshot = `haive-access-${task}-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a-0-mysql.gz`;
   h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
   counting('0');
   await expect(ensureDdevStarted(task, subpath)).resolves.toMatchObject({ taskId: task });
