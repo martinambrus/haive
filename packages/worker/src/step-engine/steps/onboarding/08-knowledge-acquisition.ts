@@ -1985,9 +1985,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       });
       const defaults = entries.filter((e) => e.confidence !== 'low').map((e) => e.id);
 
+      const globalNote = entries.some((e) => e.scope === 'global')
+        ? ' `[global]` marks proposed house standards for the global knowledge base, shared across projects. Topics are selected by default unless marked low confidence. If all topics have low confidence, all are selected for review.'
+        : '';
+
       return {
         title: 'Knowledge base — AI discoveries',
-        description: `AI discovered ${entries.length} new knowledge topic${entries.length === 1 ? '' : 's'}${totalSources > 0 ? ` (from ${totalSources} source file${totalSources === 1 ? '' : 's'})` : ''}.${existingKbBits ? ` Existing KB: ${existingKbBits}.` : ''} Review and select the ones to include in your knowledge base.`,
+        description: `AI discovered ${entries.length} new knowledge topic${entries.length === 1 ? '' : 's'}${totalSources > 0 ? ` (from ${totalSources} source file${totalSources === 1 ? '' : 's'})` : ''}.${existingKbBits ? ` Existing KB: ${existingKbBits}.` : ''} Review and select the ones to include in your knowledge base.${globalNote}`,
         fields: [
           {
             type: 'multi-select',

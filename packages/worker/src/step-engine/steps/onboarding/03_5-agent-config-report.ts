@@ -16,6 +16,7 @@ interface AgentConfigReportOutput {
     files: number;
     held: number;
     omittedFiles: number;
+    omittedDirectories?: number;
     omittedEntries: number;
   };
   report: AgentConfigReport;
@@ -64,13 +65,14 @@ export const agentConfigReportStep: StepDefinition<AgentConfigReport, AgentConfi
       files: report.files,
       held: report.held,
       omittedFiles: report.omittedFiles,
+      omittedDirectories: report.omittedDirectories,
       omittedEntries: report.omittedEntries,
     };
     return {
       summary:
         report.state === 'not-a-repository'
           ? 'Agent configuration report: not-a-repository; no committed configuration to inventory.'
-          : `Agent configuration report: ${counts.entries} entries in ${counts.files} tracked files; ${counts.held} MCP declarations already held; ${report.partial ? 'partial coverage' : 'complete inventory'}.`,
+          : `Agent configuration report: ${counts.entries} entries in ${counts.files} tracked paths; ${counts.held} MCP declarations already held; ${report.partial ? 'partial coverage' : 'complete inventory'}.`,
       counts,
       report,
     };

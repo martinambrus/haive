@@ -384,6 +384,18 @@ const promptHook = z
 const hookGroup = z
   .object({ matcher: z.string().optional(), hooks: z.array(z.union([commandHook, promptHook])) })
   .strict();
+// The inventory lists HTTP destinations and hook-local env names. These
+// shapes must never enter the launch projection.
+const hookEnv = { env: z.record(z.string(), z.string()).optional() };
+const reportHookGroup = hookGroup.extend({
+  hooks: z.array(
+    z.union([
+      commandHook.extend(hookEnv),
+      promptHook.extend(hookEnv),
+      z.strictObject({ type: z.literal('http'), url: z.string(), ...hookEnv }),
+    ]),
+  ),
+});
 const events = new Set([
   'SessionStart',
   'SessionEnd',
@@ -527,21 +539,43 @@ export function parseClaudeSettings(
   inputs: ToolingInput[],
   overrides: Partial<ToolingLimits> = {},
 ): ClaudeProjection {
+  return readClaudeSettings(inputs, overrides, 'projection');
+}
+
+export function validateClaudeSettingsForReport(
+  inputs: ToolingInput[],
+  overrides: Partial<ToolingLimits> = {},
+): void {
+  readClaudeSettings(inputs, overrides, 'report');
+}
+
+function readClaudeSettings(
+  inputs: ToolingInput[],
+  overrides: Partial<ToolingLimits>,
+  mode: 'projection' | 'report',
+): ClaudeProjection {
   const limits = { ...TOOLING_LIMITS, ...overrides };
   const raw = parseCapturedSettings(inputs, limits);
   const out: ClaudeProjection = {};
   let entries = 0;
   let hooks = 0;
+  function checkGroups<T extends { hooks: unknown[] }>(schema: z.ZodType<T>, value: unknown): T[] {
+    const parsed = z.array(schema).safeParse(value);
+    if (!parsed.success) fail('malformed');
+    hooks += parsed.data.length + parsed.data.reduce((n, g) => n + g.hooks.length, 0);
+    if (hooks > limits.hooks) fail('bounds');
+    return parsed.data;
+  }
   if (Object.hasOwn(raw, 'hooks')) {
     if (!object(raw.hooks)) fail('malformed');
     const projected: Record<string, HookGroup[]> = Object.create(null);
     for (const [event, value] of Object.entries(raw.hooks)) {
       if (!events.has(event)) fail('malformed');
-      const parsed = z.array(hookGroup).safeParse(value);
-      if (!parsed.success) fail('malformed');
-      hooks += parsed.data.length + parsed.data.reduce((n, g) => n + g.hooks.length, 0);
-      if (hooks > limits.hooks) fail('bounds');
-      const groups = parsed.data
+      if (mode === 'report') {
+        checkGroups(reportHookGroup, value);
+        continue;
+      }
+      const groups = checkGroups(hookGroup, value)
         .map((g) => ({
           ...g,
           hooks: g.hooks.filter(

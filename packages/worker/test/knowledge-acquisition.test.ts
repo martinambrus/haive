@@ -865,3 +865,30 @@ describe.skipIf(process.getuid?.() !== 0)(
     });
   },
 );
+
+it('T994w explains global candidates and confidence defaults without changing topic selection', () => {
+  const topic = {
+    scope: 'global',
+    title: 'Portability',
+    id: 'portable',
+    sections: [{ heading: 'Rule', body: 'Use relative paths.' }],
+  };
+  for (const confidence of ['high', 'low']) {
+    const form = knowledgeAcquisitionStep.form!(makeCtx(tmpRoot), detectedStack(null, null), {
+      entries: [
+        { ...topic, confidence },
+        { ...topic, id: 'local', scope: 'local', confidence: 'low' },
+      ],
+    });
+    expect(form!.fields[0]).toMatchObject({
+      id: 'selectedTopics',
+      options: [
+        { value: 'portable', label: expect.stringContaining('[global]') },
+        { value: 'local' },
+      ],
+      defaults: confidence === 'high' ? ['portable'] : ['portable', 'local'],
+    });
+    expect(form!.description).toMatch(/\[global\].*house standards.*global knowledge base/is);
+    expect(form!.description).toMatch(/selected by default.*low confidence/is);
+  }
+});

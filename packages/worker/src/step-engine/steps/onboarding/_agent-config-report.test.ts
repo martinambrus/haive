@@ -2164,7 +2164,12 @@ describe('Grok inventory', () => {
     const paths = ['CLAUDE.md', 'GEMINI.md', '.cursor/hooks.json', '.grok/plugins/sample'];
     const files = extractAgentConfigReport(inputs, undefined, { maxFiles: 4 });
     expect(files.entries.map((e) => e.source)).toEqual(paths);
-    expect(files).toMatchObject({ files: 4, omittedFiles: 1, partial: true });
+    expect(files).toMatchObject({
+      files: 4,
+      omittedFiles: 0,
+      omittedDirectories: 1,
+      partial: true,
+    });
     const capped = extractAgentConfigReport(inputs, undefined, { maxEntries: 4 });
     expect(capped.entries.map((e) => e.source)).toEqual(paths);
     expect(capped).toMatchObject({ files: 5, omittedEntries: 1, partial: true });
@@ -2733,6 +2738,112 @@ describe('T994u credential previews', () => {
       const report = settings({ env: { KEY: host + '/' + path }, mcpServers: { demo: { url } } });
       expect(detail(report, 'mcp').url === 'https://[env value]').toBe(true);
       expect(sanitizeAgentConfigReport(report)).toEqual(report);
+    }
+  });
+});
+
+describe('T994w report coverage', () => {
+  it.each([
+    [1, 1, '1 file and 1 directory omitted'],
+    [2, 3, '2 files and 3 directories omitted'],
+  ] as const)(
+    'separates omissions of %i files and %i directories',
+    async (files, directories, phrase) => {
+      const detected = extractAgentConfigReport(
+        [
+          ...Array.from({ length: files }, (_, i) => input(`pkg${i}/CLAUDE.md`, {})),
+          ...Array.from({ length: directories }, (_, i) =>
+            input(`.grok/plugins/${i}/plugin.json`, {}),
+          ),
+        ],
+        undefined,
+        { maxFiles: 0 },
+      );
+      const result = await agentConfigReportStep.apply({} as never, {
+        detected,
+        formValues: {},
+        llmOutput: undefined,
+        iteration: 0,
+        previousIterations: [],
+      });
+      expect
+        .soft(result.counts)
+        .toMatchObject({ omittedFiles: files, omittedDirectories: directories });
+      expect(agentConfigReportForm(detected)!.infoSections![0]!.body).toContain(phrase);
+    },
+  );
+
+  it('distinguishes entry limits from directory omissions under the file cap', () => {
+    const report = extractAgentConfigReport(
+      [
+        input('CLAUDE.md', {}),
+        input('.grok/plugins/a/index.js', {}),
+        input('.grok/plugins/b/index.js', {}),
+      ],
+      undefined,
+      { maxFiles: 2, maxEntries: 1 },
+    );
+    expect(report).toMatchObject({ omittedFiles: 0, omittedDirectories: 1, omittedEntries: 1 });
+  });
+
+  it('splits legacy totals only when the stored counts distinguish both caps', () => {
+    const report = extractAgentConfigReport([]);
+    Object.assign(report, {
+      partial: true,
+      omittedFiles: 390,
+      omittedPaths: { named: 70, cursor: 0, plugins: 320 },
+      omittedDirectories: undefined,
+    });
+    const body = () => agentConfigReportForm(report)!.infoSections![0]!.body;
+    expect(body()).toContain('70 files and 320 directories omitted');
+    report.omittedEntries = 1;
+    expect(body()).toContain('390 paths omitted');
+  });
+
+  it('lists an HTTP hook without a projection warning and still flags unsupported siblings', () => {
+    const http = { type: 'http', url: 'https://receiver.example/events' };
+    const source = (hooks: object[]) =>
+      input('.claude/settings.json', { hooks: { Stop: [{ hooks }] } });
+    expect(() => parseClaudeSettings([source([http])])).toThrow();
+    for (const other of [{ type: 'unknown' }, { ...http, extra: true }]) {
+      const mixed = extractAgentConfigReport([source([http, other])]);
+      expect(mixed.notes).toEqual([
+        { source: '.claude/settings.json', reason: 'unsupported-shape' },
+      ]);
+      expect(mixed.entries[0]!.detail).toContain(http.url);
+    }
+    const localEnv = {
+      type: 'command',
+      command: 'echo ok',
+      env: { NAME: randomBytes(16).toString('hex') },
+    };
+    expect(() => parseClaudeSettings([source([localEnv])])).toThrow();
+    const withEnv = extractAgentConfigReport([source([http, localEnv])]);
+    expect(withEnv.partial).toBe(false);
+    expect(entries(withEnv, 'env')).toHaveLength(1);
+    expect(JSON.stringify(withEnv).includes(localEnv.env.NAME)).toBe(false);
+    const report = extractAgentConfigReport([source([http])]);
+    expect(report).toMatchObject({ partial: false, notes: [] });
+    expect(agentConfigReportForm(report)!.infoSections!.map((s) => s.title)).toEqual([
+      'Hooks by event',
+    ]);
+  });
+
+  it('keeps path-only sections in one literal block each', () => {
+    const paths = [
+      '.cursor/rules/a```b',
+      '.codex/config.toml',
+      '.grok/plugins/a/index.js',
+      'CLAUDE.md',
+      'pkg/GEMINI.md',
+    ];
+    const report = extractAgentConfigReport(paths.map((path) => input(path, {})));
+    const sections = agentConfigReportForm(report)!.infoSections!;
+    expect(sections).toHaveLength(2);
+    for (const section of sections) {
+      const kind = section.title === 'Present, not parsed' ? 'notParsed' : 'rules';
+      const fences = scanFences(section.body.split('\n'));
+      expect(fences.map((f) => f.content)).toEqual([entries(report, kind).map((e) => e.source)]);
     }
   });
 });

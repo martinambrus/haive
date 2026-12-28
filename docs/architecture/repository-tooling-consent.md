@@ -304,7 +304,7 @@ state `not-a-repository`: nothing is committed, so the report is empty and retur
 Repository inventories have state `repository`, with complete or partial coverage. A failed
 structural check, missing repository root or any other Git failure remains partial and waits for Continue; Git error
 text never decides the state. Canonical Claude settings reuse PR3's `captureProjectTooling`. Other JSON
-sources use fs-safe. Claude, Gemini and Grok each reuse their exported pure parser, with only the
+sources use fs-safe. Claude uses the shared parser with report-only validation for HTTP hooks and hook-local env names. Gemini and Grok reuse their exported pure parsers, with only the
 settings buffer passed to Gemini so no dotenv is read. Additive report extraction preserves exact
 RTK hooks and recognizable commands that launch projection omits. Unsupported shapes are explicit
 partial coverage while healthy siblings remain visible. This report does not broaden replay.
