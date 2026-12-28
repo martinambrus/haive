@@ -414,7 +414,10 @@ function redactHookPath(preview: string): string {
   if (!origin) return redactCredentialText(preview);
   if (redactCredentialText(origin) !== origin) return CREDENTIAL_WITHHELD;
   const path = preview.slice(origin.length);
-  return redactCredentialText(path) === path ? preview : origin + '/[withheld]';
+  // Query-style credentials need the URL scheme to trigger the scanner.
+  return redactCredentialText(preview) === preview && redactCredentialText(path) === path
+    ? preview
+    : origin + '/[withheld]';
 }
 
 // Keep HTTP hook paths so the owner can identify the receiver. Parsing first separates a

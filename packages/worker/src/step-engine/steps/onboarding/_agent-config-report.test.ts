@@ -187,6 +187,29 @@ describe('agent config report', () => {
     },
   );
 
+  it.each(['literal', 'env'])('T994 hides query-style credentials in the %s hook path', (mode) => {
+    const literal = '1' + randomBytes(8).toString('hex');
+    const copy = randomBytes(8).toString('hex');
+    const origin = 'https://receiver.test';
+    const url = origin + '/hook&token=' + literal + (mode === 'env' ? copy : '(x)');
+    const hooks = [{ type: 'http', url }];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', { env: { KEY: copy }, hooks: { Stop: [{ hooks }] } }),
+    ]);
+    const entry = entries(report, 'hooks')[0]!;
+    expect(JSON.parse(entry.detail).url === origin + '/[withheld]').toBe(true);
+    // Stored previews from earlier runs may already contain an env marker.
+    entry.detail = JSON.stringify({
+      ...JSON.parse(entry.detail),
+      url: url.replace(copy, '[env value]'),
+    });
+    for (const sink of [sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+      const text = JSON.stringify(sink);
+      expect(text.includes(literal)).toBe(false);
+      expect(text.includes(origin + '/[withheld]')).toBe(true);
+    }
+  });
+
   it('T994 keeps the HTTP origin when a credential in the path is withheld', () => {
     const segment = ['ghp', randomBytes(18).toString('hex')].join('_');
     const origin = 'https://receiver.test:8443';
