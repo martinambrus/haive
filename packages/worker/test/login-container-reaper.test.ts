@@ -185,6 +185,10 @@ it('does not overlap a slow sweep with the next periodic pass', async () => {
   expect(list).toHaveBeenCalledOnce();
 });
 
+vi.mock('@haive/database', async (original) => ({
+  ...(await original<object>()),
+  tryCliAuthLock: async () => Object.assign(async () => {}, { assertHeld: async () => {} }),
+}));
 it('labels Docker creation with the API attempt lease before persisting its row', async () => {
   const { createSandboxLoginContainer } = await import('../src/sandbox/login-container.js');
   const { cliAdapterRegistry } = await import('../src/cli-adapters/registry.js');
@@ -241,4 +245,25 @@ it('gives up on a Redis read that never answers and lets the next pass run', asy
   expect(redis.mget).toHaveBeenCalledTimes(2);
   expect(remove).toHaveBeenCalledTimes(2);
   stop();
+});
+
+it('creates no login container while a terminal claim owns its login', async () => {
+  const { createSandboxLoginContainer } = await import('../src/sandbox/login-container.js');
+  const createContainer = vi.fn();
+  const db = { query: { codexTerminalAuth: { findFirst: async () => ({ state: 'active' }) } } };
+  await expect(
+    createSandboxLoginContainer(db as never, {
+      provider: {
+        id: 'provider',
+        userId: 'user',
+        name: 'codex',
+        authMode: 'subscription',
+        isolateAuth: false,
+      } as never,
+      commandSpec: { command: 'codex', args: ['login'], env: {} },
+      imageTag: 'fixture',
+      docker: { createContainer } as never,
+    }),
+  ).rejects.toThrow();
+  expect(createContainer).not.toHaveBeenCalled();
 });

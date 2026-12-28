@@ -98,18 +98,40 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
       cause: { code: '23505' },
     });
   });
-  it('serializes agent admission against intent and rechecks after pickup', async () => {
-    const lock = await tryCliAuthLock(db, cliAuthScope(provider));
-    expect(lock).not.toBeNull();
+  it('serializes real agent admission against intent and rechecks the launch reservation', async () => {
+    const { codexLoginForRun } = await import('../src/sandbox/task-auth-volume.js');
+    const { codexLoginWait } = await import('../src/sandbox/codex-credentials.js');
+    const done = { exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false };
+    const runner = {
+      volumeExists: async () => true,
+      run: async (opts: import('../src/sandbox/docker-runner.js').DockerRunOpts) => {
+        await opts.guardCreate?.(async () => done);
+        return done;
+      },
+    } as unknown as import('../src/sandbox/docker-runner.js').DockerRunner;
+    const login = codexLoginForRun(db, provider, randomUUID(), randomUUID(), runner, 0, 0);
+    expect(await codexLoginWait('unused', 1000, runner, login)).toBe(false);
+    let launch: import('../src/sandbox/docker-runner.js').DockerRunOpts['guardCreate'];
+    await login.withLock(async (scope) => {
+      launch = scope!.guard!();
+    }, 'check');
+    const lock = (await tryCliAuthLock(db, cliAuthScope(provider)))!;
     try {
-      expect(await codexTerminalScopeAllows(db, cliAuthScope(provider))).toBe(true);
-      // Explicit barrier: the agent still holds the scope, so intent cannot commit.
       expect(await createCodexTerminalClaim(db, provider, input())).toBeNull();
+      expect(await codexLoginWait('unused', 1000, runner, login)).toBe('checking');
     } finally {
-      await lock?.();
+      await lock();
     }
     expect(await createCodexTerminalClaim(db, provider, input())).not.toBeNull();
-    expect(await codexTerminalScopeAllows(db, cliAuthScope(provider))).toBe(false);
+    expect(await codexLoginWait('unused', 1000, runner, login)).toBe('checking');
+    let created = false;
+    await expect(
+      launch!(async () => {
+        created = true;
+        return done;
+      }),
+    ).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    expect(created).toBe(false);
     expect(await codexTerminalScopeAllows(db, cliAuthScope(provider), 'publication', true)).toBe(
       true,
     );
@@ -198,6 +220,21 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
     expect(await handleSignOutJob(db, { providerId: provider.id, userId }, runner)).toMatchObject({
       ok: true,
     });
+    expect(await createCodexTerminalClaim(db, provider, input())).not.toBeNull();
+  });
+  it('retires interrupted sign-out exclusion when a newer login supersedes the job', async () => {
+    const { handleSignOutJob } = await import('../src/queues/cli-exec/handlers.js');
+    await db
+      .update(schema.cliProviders)
+      .set({ authSignOutScope: cliAuthScope(provider) })
+      .where(eq(schema.cliProviders.id, provider.id));
+    expect(
+      await handleSignOutJob(
+        db,
+        { providerId: provider.id, userId, authGeneration: randomUUID() },
+        {} as never,
+      ),
+    ).toMatchObject({ ok: true, superseded: true });
     expect(await createCodexTerminalClaim(db, provider, input())).not.toBeNull();
   });
   it('survives coordinator replacement, lock loss and owner deletion, fencing stale generations', async () => {

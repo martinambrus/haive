@@ -101,8 +101,13 @@ describe('reapOrphanedAuthVolumes', () => {
   const db = () => fixture().db as unknown as Database;
 
   it('retains the original login and credential copy after every owner row is gone', async () => {
-    const fake = fixture();
-    const original = cliAuthTaskVolumeName(DONE_TASK, 'codex', 0);
+    const fake = createFakeDb({
+      codexTerminalAuth: schema.codexTerminalAuth,
+      tasks: schema.tasks,
+      cliProviders: schema.cliProviders,
+      users: schema.users,
+    });
+    const original = cliAuthVolumeName(GONE_USER, 'codex', 0);
     fake.insert(schema.codexTerminalAuth, {
       id: '00000000-0000-4000-8000-000000000099',
       state: 'blocked',

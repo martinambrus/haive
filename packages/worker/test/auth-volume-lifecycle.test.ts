@@ -1433,3 +1433,15 @@ it.each(['missing', 'already published'])(
     expect(f.events).toEqual([]);
   },
 );
+
+it('retains an owed task rotation without publishing through an active terminal claim', async () => {
+  const f = fixture();
+  f.fake.insert(schema.codexTerminalAuth, { id: randomUUID(), scope: f.userVol, state: 'active' });
+  const outcome = { retry: false };
+  expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner, 30_000, outcome)).toBe(
+    false,
+  );
+  expect(outcome.retry).toBe(true);
+  expect(f.events).toEqual([]);
+  f.unchanged();
+});

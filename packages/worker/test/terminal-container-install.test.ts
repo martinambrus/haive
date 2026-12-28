@@ -386,3 +386,8 @@ describe('short shell names', () => {
     ).toBe(true);
   });
 });
+
+vi.mock('@haive/database', async (original) => ({
+  ...(await original<object>()),
+  tryCliAuthLock: async () => Object.assign(async () => {}, { assertHeld: async () => {} }),
+}));

@@ -223,6 +223,23 @@ describe('a task copy replaced for a row that connects elsewhere', () => {
     return { runner: runner as unknown as DockerRunner, events, taskVol };
   }
 
+  it('creates no subscription task copy while a terminal owns the scope', async () => {
+    const db = syncDb();
+    vi.spyOn(db.query.codexTerminalAuth, 'findFirst').mockResolvedValue({
+      state: 'active',
+    } as never);
+    const { runner, events } = copyOf('owned-task');
+    runner.volumeExists = async (name) => name === defaultUserVolume;
+    await expect(
+      ensureTaskAuthVolumes(
+        { ...gatewayRow, authMode: 'subscription', destinations: [] },
+        'owned-task',
+        runner,
+        db,
+      ),
+    ).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    expect(events).toEqual([]);
+  });
   it('puts its login back in the volume it came from before replacing it', async () => {
     const { runner, events, taskVol } = copyOf('task-moved');
     await ensureTaskAuthVolumes(gatewayRow, 'task-moved', runner, syncDb());

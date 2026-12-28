@@ -19,8 +19,8 @@ export async function withCodexAuthEffect<T>(
   const release = ownerPid === undefined ? await tryCliAuthLock(db, scope) : undefined;
   if (release === null) throw new CodexLoginBusyError();
   try {
-    if (ownerPid !== undefined) await assertCliAuthLockOwner(db, scope, ownerPid);
     if (!(await codexTerminalScopeAllows(db, scope))) throw new CodexLoginBusyError();
+    if (ownerPid !== undefined) await assertCliAuthLockOwner(db, scope, ownerPid);
     await release?.assertHeld();
     return await effect();
   } finally {

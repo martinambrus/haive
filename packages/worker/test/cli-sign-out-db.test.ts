@@ -129,7 +129,13 @@ describe.skipIf(!url)('sign-out generation and critical section on PostgreSQL', 
       dockerContainerId: 'created-container',
     });
     try {
-      expect(await handleLoginCreateJob(db, { providerId: provider!.id, userId })).toMatchObject({
+      expect(
+        await handleLoginCreateJob(db, {
+          providerId: provider!.id,
+          userId,
+          authLockPid: release!.ownerPid,
+        }),
+      ).toMatchObject({
         ok: true,
         dockerContainerId: 'created-container',
       });
