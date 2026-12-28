@@ -1203,7 +1203,10 @@ async function openPullRequestForCleanup(
   if (!credentialId) {
     throw new Error('Choose a forge credential (with a provider set) to open the pull request.');
   }
-  const baseBranch = values.prBaseBranch?.trim() || d.baseBranch || d.parentBranch;
+  const baseBranch = await recordedBranch(
+    ctx.repoPath,
+    values.prBaseBranch?.trim() || d.baseBranch || d.parentBranch,
+  );
   if (!baseBranch) {
     throw new Error('No base branch to open the pull request against.');
   }

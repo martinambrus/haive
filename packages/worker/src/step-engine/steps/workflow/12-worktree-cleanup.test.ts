@@ -1078,6 +1078,50 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
+  it('retries a stored heads/main merge after the tag is gone', async () => {
+    const spy = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const mergeDir = path.join(parent, '.haive/worktrees/old-base');
+      await git(parent, ['worktree', 'add', '--detach', mergeDir, 'main']);
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            mode: 'cross-branch',
+            phase: 'pending',
+            baseBranch: 'heads/main',
+            featureBranch: 'feature/x',
+            mergeDir,
+            preMergeBaseSha: await revOf(parent),
+          },
+        })
+        .where(null);
+      const detected = await worktreeCleanupStep.detect!(detectCtx(parent, wt, 'heads/main'));
+      expect(await run(detected, { action: 'merge_remove', squashMerge: false })).toMatchObject({
+        resolved: true,
+      });
+      expect(h.getState()).toMatchObject({ baseBranch: 'main', merged: true });
+      expect(await git(parent, ['show', 'main:feature.txt'])).toBe('feature\n');
+    } finally {
+      spy.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('checks containment against a recorded heads/main after a merge', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      await run(det(wt), { action: 'merge_remove', squashMerge: false });
+      const saved = { ...h.getState()!, baseBranch: 'heads/main' };
+      expect(await landing.featureCoverage(parent, 'feature/x', saved)).toBe('contained');
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('uses the new choices when an unrelated commit moved the recorded base', async () => {
     const { parent, wt } = await setupWorktree();
     try {
@@ -4474,34 +4518,37 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
     }
   });
 
-  it('uses the parent for a blank PR base on a recorded HEAD base', async () => {
-    const { parent, wt } = await setupWorktree();
-    const bare = await pushParentMainToOrigin(parent);
-    try {
-      const detected = det(wt, {
-        baseBranch: 'HEAD',
-        parentBranch: 'main',
-        hasOrigin: true,
-        originUrl: httpOrigin(bare),
-        prWorkflowAvailable: true,
-      });
-      await worktreeCleanupStep.apply(
-        mkCtx(parent, makeDb().db),
-        applyArgs(detected, {
-          action: 'create_pr',
-          prCredentialId: 'cred-1',
-          prBaseBranch: '   ',
-        }),
-      );
-      expect(openPullRequest).toHaveBeenLastCalledWith(
-        expect.anything(),
-        expect.objectContaining({ base: 'main' }),
-      );
-    } finally {
-      await rm(parent, { recursive: true, force: true });
-      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
-    }
-  });
+  it.each(['   ', 'heads/main'])(
+    'opens a PR against main for saved base "%s"',
+    async (prBaseBranch) => {
+      const { parent, wt } = await setupWorktree();
+      const bare = await pushParentMainToOrigin(parent);
+      try {
+        const detected = det(wt, {
+          baseBranch: 'HEAD',
+          parentBranch: 'main',
+          hasOrigin: true,
+          originUrl: httpOrigin(bare),
+          prWorkflowAvailable: true,
+        });
+        await worktreeCleanupStep.apply(
+          mkCtx(parent, makeDb().db),
+          applyArgs(detected, {
+            action: 'create_pr',
+            prCredentialId: 'cred-1',
+            prBaseBranch,
+          }),
+        );
+        expect(openPullRequest).toHaveBeenLastCalledWith(
+          expect.anything(),
+          expect.objectContaining({ base: 'main' }),
+        );
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+        await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+      }
+    },
+  );
 
   it('C3 create_pr: the branch is pushed with the files put back', async () => {
     const { parent, wt } = await setupWorktree(stateFiles({}, AT_FORK));

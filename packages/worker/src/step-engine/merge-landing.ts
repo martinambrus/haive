@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { MergeResolveState } from '@haive/database';
 import { logger, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import { recordedBranch } from '../repo/checkout-head.js';
 import { gitRun } from '../repo/git-exec.js';
 import {
   GitReadError,
@@ -109,7 +110,8 @@ export async function featureLanded(
       const head = await revParse(repo, 'HEAD');
       return head && (await isCommitAncestor(repo, before, head)) ? false : null;
     }
-    const head = await revParse(repo, `refs/heads/${state.baseBranch}^{commit}`);
+    const base = await recordedBranch(repo, state.baseBranch);
+    const head = await revParse(repo, `refs/heads/${base}^{commit}`);
     if (!head) return null;
     if (head === before) return false;
     // A commit by someone else can advance the base while this step is stopped.
@@ -144,7 +146,8 @@ export async function featureCoverage(
       if (exists.code !== 0 && exists.code !== 1) throw new GitReadError('show-ref', exists.code);
       return exists.code === 1 ? 'absent' : 'unknown';
     }
-    const base = state.baseBranch === 'HEAD' ? 'HEAD' : `refs/heads/${state.baseBranch}`;
+    const name = await recordedBranch(repo, state.baseBranch);
+    const base = name === 'HEAD' ? 'HEAD' : `refs/heads/${name}`;
     if (await isCommitAncestor(repo, tip, base)) return 'contained';
     if (!state.squashCommitSha) return 'unmerged';
     if (!(await isCommitAncestor(repo, state.squashCommitSha, base))) return 'unmerged';

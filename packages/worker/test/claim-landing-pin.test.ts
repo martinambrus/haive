@@ -8,6 +8,17 @@ import * as merge from '../src/step-engine/git-merge.js';
 import * as projections from '../src/project-state/set-aside.js';
 import { fixture, git } from './support/claim-landing.js';
 
+it('pins main for a waiter with a recorded heads/main base', async () => {
+  const f = await fixture();
+  const setup = f.fake.rows(schema.taskSteps).find((row) => row.stepId === '01-worktree-setup')!;
+  f.fake.patch(schema.taskSteps, String(setup.id), { output: { baseBranch: 'heads/main' } });
+  expect(await f.poll()).toMatchObject({
+    status: 'merging',
+    journal: { baseBranch: 'main', baseCommit: f.tip },
+  });
+  expect(await f.main()).toBe(f.tip);
+});
+
 it('hands back from before the move after another writer advances the base', async () => {
   const f = await fixture();
   const handBack = vi
