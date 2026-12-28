@@ -349,7 +349,13 @@ export function redactGitText(text: string): string {
     const rest = text.slice(authorityStart, end);
     const authority = rest.split(/[?#]/, 1)[0]!;
     const protocol = text.slice(start, authorityStart - 2).toLowerCase();
-    if (!rest.includes('/') && mayCarryUserinfo(protocol, authority) && !plainHost(authority)) {
+    // `<`, `>` and a backtick cannot end an ordinary URL in text, so after one
+    // even a host-shaped prefix (`user.name:123>...@host`) may be userinfo.
+    if (
+      !rest.includes('/') &&
+      mayCarryUserinfo(protocol, authority) &&
+      (!plainHost(authority) || /[<>`]/.test(text[end] ?? ''))
+    ) {
       let ordinaryAuthority = false;
       try {
         const url = new URL(first);

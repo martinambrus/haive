@@ -205,6 +205,16 @@ it.each(['  ', '\n', ' \t'])(
     expect(safe).toContain('then retry');
   },
 );
+it.each(['>', '<', '`'])('keeps a host-shaped password prefix private before %s', (delimiter) => {
+  // `john.doe:123` reads as a host and port, but the delimiter cannot end a URL.
+  const tail = 'se' + randomBytes(4).toString('hex');
+  const safe = redactGitText(
+    `failed 'https://john.doe:123${delimiter}${tail}<@example.test/repo' then retry`,
+  );
+  expect(safe.includes('john.doe')).toBe(false);
+  expect(safe.includes(tail)).toBe(false);
+  expect(safe).toContain('then retry');
+});
 it('does not read later prose or email addresses as userinfo', () => {
   const input = 'see "https://example.test:443/repo" then contact support@example.test';
   expect(redactGitText(input)).toContain('then contact support@example.test');
