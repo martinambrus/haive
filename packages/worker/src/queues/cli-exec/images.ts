@@ -366,15 +366,18 @@ export async function probeCliPath(
   );
   // Asked as each sandbox is made: the image wait above gave a login time to replace a volume.
   let loginReplaced: string | null = null;
-  const startRefusal = async () => {
-    if (
-      provider.name === 'codex' &&
-      provider.authMode === 'subscription' &&
-      !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
-    )
-      return (loginReplaced = 'A Codex terminal owns this login.');
-    return (loginReplaced = replaced ? await replaced(authMounts) : null);
-  };
+  const startRefusal =
+    replaced || (provider.name === 'codex' && provider.authMode === 'subscription')
+      ? async () => {
+          if (
+            provider.name === 'codex' &&
+            provider.authMode === 'subscription' &&
+            !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+          )
+            return (loginReplaced = 'A Codex terminal owns this login.');
+          return (loginReplaced = replaced ? await replaced(authMounts) : null);
+        }
+      : undefined;
   try {
     const versionResult = await spawner(
       {

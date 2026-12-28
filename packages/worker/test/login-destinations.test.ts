@@ -16,7 +16,7 @@ const docker = vi.hoisted(() => {
   /** The mounts each container was run with. */
   const runs: Array<{ source: string; kind?: string }> = [];
   /** Each command run, and what a `codex exec` one answers. */
-  const commands: Array<{ cmd: string[]; env?: Record<string, string> }> = [];
+  const commands: Array<{ cmd: string[]; env?: Record<string, string>; guarded: boolean }> = [];
   const answer = { exitCode: 0, stdout: '', stderr: '' };
   /** Runs as a container is about to be made. */
   const barrier: { beforeCreate?: () => void } = {};
@@ -34,7 +34,7 @@ const docker = vi.hoisted(() => {
         if (!made || made.exitCode !== 0) return made ?? { ...done, exitCode: 1 };
       }
       runs.push(...(opts?.mounts ?? []));
-      if (opts) commands.push({ cmd: opts.cmd, env: opts.env });
+      if (opts) commands.push({ cmd: opts.cmd, env: opts.env, guarded: !!opts.guardCreate });
       if (opts?.cmd.includes('--version')) return { ...done, stdout: 'codex-cli 0.180.0' };
       if (opts?.cmd.includes('exec')) return { ...answer, durationMs: 1, timedOut: false };
       const reads = opts?.cmd[2]?.includes('"/vol/') && holders.has(opts.mounts![0]!.source);
@@ -327,5 +327,16 @@ describe('using the stored login', () => {
         providerId: 'provider',
       } as never),
     ).rejects.toThrow(/Log in to codex/);
+  });
+});
+
+describe('probe create fence compatibility', () => {
+  it.each([
+    ['claude-code', 'subscription'],
+    ['codex', 'api_key'],
+  ] as const)('keeps the plain run path for %s %s at the vendor', async (name, authMode) => {
+    const provider = { ...row(), name, authMode } as CliProviderRecord;
+    await probeCliPath(database(provider), cliAdapterRegistry.get(name), provider);
+    expect(docker.commands.find((c) => c.cmd.includes('--version'))?.guarded).toBe(false);
   });
 });
