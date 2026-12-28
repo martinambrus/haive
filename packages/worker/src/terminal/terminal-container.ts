@@ -38,6 +38,7 @@ import {
   expandPrivateCopies,
   type SandboxExtraFile,
 } from '../sandbox/sandbox-runner.js';
+import { SANDBOX_GID, SANDBOX_UID } from '../sandbox/sandbox-identity.js';
 import { usesPrivateAuthCopy } from '../sandbox/task-auth-volume.js';
 import { loginRefusal, usableLoginMounts, watchLogin } from '../sandbox/login-destinations.js';
 import {
@@ -269,7 +270,7 @@ export async function ensureShellContainer(
   );
   // Read before the check: a login can replace a volume until a container holds it.
   const replaced = await watchLogin(db, provider, storedMounts);
-  // Before a container is reused or made: either would mount the stored login.
+  // Keep the destination refusal before any container is reused or made.
   const refusal = await loginRefusal(db, provider);
   if (refusal) throw new Error(refusal);
 
@@ -290,9 +291,28 @@ export async function ensureShellContainer(
   const containerName = buildShellContainerName(userId, scope, scopeId, providerId);
   const gitCredSecret = process.env.CONFIG_ENCRYPTION_KEY;
 
-  // An api_key row's shell is not given a login made for elsewhere.
-  const authMounts = await usableLoginMounts(db, provider, storedMounts);
+  // Grok rotates single-use refresh tokens; Amp's credential behavior is unmeasured.
+  // Neither shell gets the stored login, even read-only or as a private copy.
+  // Other api_key rows still withhold logins made for elsewhere.
+  const withoutStoredLogin = provider.name === 'grok' || provider.name === 'amp';
+  const authMounts: DockerVolumeMount[] = withoutStoredLogin
+    ? storedMounts.map((mount) => ({
+        ...mount,
+        source: '',
+        readOnly: false,
+        tmpfs: true,
+        tmpfsExec: { uid: SANDBOX_UID, gid: SANDBOX_GID },
+      }))
+    : await usableLoginMounts(db, provider, storedMounts);
   const withheld = new Set(storedMounts.filter((m, i) => authMounts[i] !== m).map((m) => m.source));
+
+  const mountsWithheld = (info: Docker.ContainerInspectInfo) =>
+    withoutStoredLogin
+      ? info.Mounts.some(
+          (m) =>
+            m.Type === 'volume' && storedMounts.some((stored) => stored.target === m.Destination),
+        )
+      : withheld.size > 0 && info.Mounts.some((m) => withheld.has(m.Name!));
 
   // Reuse an existing container when one is still alive — covers the
   // "navigate away then back within 2 min" path described in the plan.
@@ -303,9 +323,8 @@ export async function ensureShellContainer(
     const inspect = await inspectOwnedShell(docker, containerName, opts);
     const containerId = inspect.Id;
     const existing = docker.getContainer(containerId);
-    const mountsWithheld = withheld.size > 0 && inspect.Mounts.some((m) => withheld.has(m.Name!));
     if (
-      mountsWithheld ||
+      mountsWithheld(inspect) ||
       (identity &&
         !(await checkoutMountMatches(
           repoMount!.subpath!,
@@ -490,6 +509,7 @@ export async function ensureShellContainer(
       const sibling = await inspectOwnedShell(docker, containerName, opts);
       if (
         sibling.State.Running &&
+        (!withoutStoredLogin || !mountsWithheld(sibling)) &&
         hasTheseMounts(sibling) &&
         (!identity ||
           (await checkoutMountMatches(
@@ -827,11 +847,11 @@ async function seedClaudeInteractiveState(
  *
  * Unlike the cli-exec sandbox this NEVER bind-mounts — it writes through `docker exec` — but the
  * home it writes into depends on the CLI. In a shell of a private-copy CLI it is the private copy,
- * discarded with the container. In codex/grok/amp shells it is the user's PERMANENT per-provider
- * auth volume, mounted writable (see resolveCliAuthMounts above). So a
- * wholesale `cat >` is only safe for a file Haive owns outright. For grok and codex that same file
- * also holds marketplace sources, installed plugins and user settings, so truncating it breaks the
- * user's real CLI config, permanently, every time a Terminal tab is opened. For gemini it holds
+ * discarded with the container. Grok and amp shells start with empty tmpfs homes and no stored
+ * login. In codex shells it is the user's PERMANENT per-provider auth volume, mounted writable
+ * (see resolveCliAuthMounts above). A wholesale overwrite is only safe for a file Haive owns
+ * outright. Codex config also holds marketplace sources, installed plugins and user settings,
+ * so truncating it would permanently break the user's real CLI config. For gemini it holds
  * `selectedAuthType`, which the CLI in the shell needs.
  *
  * `McpConfigFile.delivery` decides which path applies. Every `cli-merge` provider registers through
@@ -890,7 +910,7 @@ async function addMcpServersViaCli(
 ): Promise<void> {
   const executable = getCliProviderMetadata(cliName).defaultExecutable;
   // The Grok task-volume merge already uses this best-effort remove command.
-  // Limit it to Haive-specific names in the permanent terminal home.
+  // Limit it to Haive-specific names in the terminal's private home.
   for (const name of managedMcpServerNames()) {
     if (isHaiveOwnedMcpName(name))
       await execDrain(docker, containerName, [executable, 'mcp', 'remove', name]);
