@@ -80,6 +80,12 @@ export async function createCodexTerminalClaim(
       )
         return null;
       if (await readCodexTerminalClaim(tx, scope)) return null;
+      if (
+        await tx.query.cliProviders.findFirst({
+          where: eq(schema.cliProviders.authSignOutScope, scope),
+        })
+      )
+        return null;
       await release.assertHeld();
       const [row] = await tx
         .insert(schema.codexTerminalAuth)

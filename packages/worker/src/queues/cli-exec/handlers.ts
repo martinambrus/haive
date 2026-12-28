@@ -1889,6 +1889,13 @@ export async function handleSignOutJob(
       payload.authGeneration !== undefined &&
       payload.authGeneration !== provider.authGeneration
     ) {
+      if (provider.authSignOutScope) {
+        await release.assertHeld();
+        await db
+          .update(schema.cliProviders)
+          .set({ authSignOutScope: null })
+          .where(eq(schema.cliProviders.id, provider.id));
+      }
       log.info({ providerId: provider.id }, 'cli sign-out superseded by a newer login');
       return { ok: true, superseded: true, removed: [], failed: [] };
     }
@@ -1897,8 +1904,21 @@ export async function handleSignOutJob(
       provider.name === 'codex' &&
       provider.authMode === 'subscription' &&
       !(await codexTerminalScopeAllows(db, lockedScope))
-    )
-      throw new Error('A Codex terminal owns this login.');
+    ) {
+      if (!job) throw new CodexLoginBusyError();
+      await deferJob(
+        job,
+        30_000,
+        job.token!,
+        () =>
+          job.updateData({
+            ...job.data,
+            signOutWaitReason: 'auth_busy',
+          }),
+        deadline,
+      );
+      throw new DelayedError();
+    }
     if (
       resuming &&
       job?.data?.signOutScope !== undefined &&
@@ -1915,6 +1935,17 @@ export async function handleSignOutJob(
         job.updateData({ ...job.data, signOutStarted: true, signOutScope: lockedScope }),
       );
       assertInWindow();
+    }
+    if (provider.name === 'codex' && provider.authMode === 'subscription') {
+      await db.transaction(async (tx) => {
+        await release.assertHeld();
+        if (!(await codexTerminalScopeAllows(tx, lockedScope))) throw new CodexLoginBusyError();
+        await tx
+          .update(schema.cliProviders)
+          .set({ authSignOutScope: lockedScope })
+          .where(eq(schema.cliProviders.id, provider!.id));
+        await release.assertHeld();
+      });
     }
     const meta = getCliProviderMetadata(provider.name);
     const removed: string[] = [];
@@ -2013,6 +2044,7 @@ export async function handleSignOutJob(
           .update(schema.cliProviders)
           .set({
             authStatus: 'unknown',
+            authSignOutScope: null,
             authMessage: null,
             // Always advance the check stamp, even when two writes share a clock tick.
             authLastCheckedAt: sql`greatest(clock_timestamp()::timestamp, ${schema.cliProviders.authLastCheckedAt} + interval '1 microsecond')`,

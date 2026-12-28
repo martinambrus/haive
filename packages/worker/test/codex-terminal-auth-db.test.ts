@@ -174,6 +174,32 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
       ),
     ).toMatchObject({ status: 'stale' });
   });
+  it('refuses terminal intent while an interrupted sign-out holds the shared scope', async () => {
+    await db
+      .update(schema.cliProviders)
+      .set({ authSignOutScope: cliAuthScope(provider) })
+      .where(eq(schema.cliProviders.id, provider.id));
+    expect(await createCodexTerminalClaim(db, provider, input())).toBeNull();
+  });
+  it('keeps sign-out exclusion across a worker failure and clears it on completion', async () => {
+    const { handleSignOutJob } = await import('../src/queues/cli-exec/handlers.js');
+    const source = cliAuthScope(provider);
+    const runner = {
+      volumeExists: async (name: string) => name === source,
+      volumeRemove: async () => {
+        throw new Error('synthetic worker death');
+      },
+    } as unknown as import('../src/sandbox/docker-runner.js').DockerRunner;
+    await expect(handleSignOutJob(db, { providerId: provider.id, userId }, runner)).rejects.toThrow(
+      'synthetic worker death',
+    );
+    expect(await createCodexTerminalClaim(db, provider, input())).toBeNull();
+    runner.volumeExists = async () => false;
+    expect(await handleSignOutJob(db, { providerId: provider.id, userId }, runner)).toMatchObject({
+      ok: true,
+    });
+    expect(await createCodexTerminalClaim(db, provider, input())).not.toBeNull();
+  });
   it('survives coordinator replacement, lock loss and owner deletion, fencing stale generations', async () => {
     const claim = (await createCodexTerminalClaim(db, provider, input()))!;
     expect(claim).not.toBeNull();
