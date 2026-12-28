@@ -275,17 +275,26 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     let replayed: { exitCode: number; output: string } | undefined;
     if (effect && !effect.fresh) {
       const result = effect.receipt.result;
-      // An older receipt only knew that DDEV exited zero. Even a verified
-      // receipt can outlive its file or belong to a set rejected by Keep.
-      if (
-        !result ||
-        (result.exitCode === 0 &&
-          (result.durabilitySnapshotCompleted !== true ||
-            typeof result.snapshotFile !== 'string' ||
-            !(await ddevMigrationSnapshotPresent(handle, result.snapshotFile, ctx.signal).catch(
-              rethrowDdevStepError,
-            ))))
-      ) {
+      // Keep a completed receipt across a failed probe. Only positive
+      // evidence of loss can authorize another run on explicit Retry.
+      let verified = false;
+      if (result?.exitCode === 0 && result.durabilitySnapshotCompleted === true) {
+        const file = result.snapshotFile;
+        const present =
+          file === undefined || typeof file === 'string'
+            ? await ddevMigrationSnapshotPresent(handle, file, ctx.signal).catch(
+                rethrowDdevStepError,
+              )
+            : false;
+        if (present === null)
+          throw new Error(
+            'Could not check the previous migration snapshot. Retry checks the file again without running the migration.',
+          );
+        verified = present;
+        if (!present)
+          await finishApplyEffect(ctx, effect.receipt, { exitCode: 0, output: result.output });
+      }
+      if (!result || (result.exitCode === 0 && !verified)) {
         throw new Error(
           'The previous custom migration may have run, but its outcome is unknown. Inspect the database before choosing Retry to run it again, or Skip to continue.',
         );

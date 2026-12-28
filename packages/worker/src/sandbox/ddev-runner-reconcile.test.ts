@@ -1508,6 +1508,24 @@ describe('cold restore series', () => {
     }
   });
 
+  it.each([1, 124, 125])(
+    'keeps a failed file probe distinct from a missing file (exit %i)',
+    async (code) => {
+      const docker = h.exec.getMockImplementation()!;
+      h.exec.mockImplementation(async (bin: string, args: string[]) => {
+        if (args.at(-1)?.includes('db_snapshots'))
+          throw Object.assign(new Error('docker failure'), { code });
+        return docker(bin, args);
+      });
+      expect(
+        await ddevMigrationSnapshotPresent(
+          { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/' + subpath },
+          'haive-migrated-' + task + '-mysql_8.0.zst',
+        ),
+      ).toBeNull();
+    },
+  );
+
   it('requires the exact receipt file in the current snapshot set on replay', async () => {
     const projectDir = await mkdtemp(join(tmpdir(), 'receipt '));
     const dir = join(projectDir, '.ddev/db_snapshots');
@@ -1529,6 +1547,7 @@ describe('cold restore series', () => {
       await writeFile(join(dir, file), '');
       expect(await present()).toBe(false);
       await writeFile(join(dir, file), 'new');
+      expect(await ddevMigrationSnapshotPresent(handle, undefined)).toBe(true);
       expect(await present()).toBe(true);
       h.key = task + '-live-next';
       expect(await present()).toBe(false);

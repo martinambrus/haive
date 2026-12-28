@@ -277,6 +277,18 @@ async function sweepRunsOf(
   if (!opts.lockOnly) await tx.delete(schema.taskStepAgentMinings).where(minings);
 }
 
+// A failed file check leaves the migration's completed receipt intact.
+// Recheck it with its approved inputs. An upstream rerun still invalidates it.
+function migrationToRecheck(row: typeof schema.taskSteps.$inferSelect) {
+  const receipt = row.applyReceipt;
+  return row.status === 'failed' &&
+    receipt?.kind === 'custom-migration' &&
+    receipt.result?.exitCode === 0 &&
+    receipt.result.durabilitySnapshotCompleted === true
+    ? receipt
+    : null;
+}
+
 /** Blank a set of step rows so the worker re-runs them from detect: supersede their live
  *  invocations, drop their agent minings, clear the wedged DAG level, and zero each row's
  *  live state after folding its finishing run into carried_*.
@@ -333,6 +345,7 @@ export async function resetRowsForRerun(
   rows: (typeof schema.taskSteps.$inferSelect)[],
   now: Date,
   opts: {
+    retryId?: string;
     rowsHeld?: boolean;
     rerunFrom?: Pick<typeof schema.taskSteps.$inferSelect, 'round' | 'runSeq' | 'stepIndex'>;
     /** Switch snapshot read by the action before its reset transaction. */
@@ -436,16 +449,17 @@ export async function resetRowsForRerun(
   await supersedeClaimParks(tx, taskId, held);
   await keepLegacyUploadImport(tx, taskId, held);
   for (const r of held) {
+    const recheck = r.id === opts.retryId ? migrationToRecheck(r) : null;
     const contrib = computeFoldContribution(r, now.getTime());
     await tx
       .update(schema.taskSteps)
       .set({
         status: 'pending',
-        detectOutput: null,
-        formSchema: null,
-        formValues: null,
+        detectOutput: recheck ? r.detectOutput : null,
+        formSchema: recheck ? r.formSchema : null,
+        formValues: recheck ? r.formValues : null,
         output: null,
-        applyReceipt: null,
+        applyReceipt: recheck,
         ...(guarded && !opts.preserveGuards ? { guardState: null } : {}),
         ...(opts.preserveGuards && r.guardState != null
           ? {}
@@ -746,6 +760,7 @@ export async function retryTaskAtStep(
     // Runs first and step rows after, the order a pass takes them in.
     const cancelled = await cancelLiveRuns(tx, taskId, 'user', now);
     const extra = await resetRowsForRerun(tx, taskId, reset, now, {
+      retryId: target.id,
       rerunFrom: target,
       executionContract: task.executionContract,
       partialClaims,
@@ -1552,6 +1567,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
           rerunFrom: step,
           executionContract: task.executionContract,
           partialClaims,
+          retryId: step.id,
           refuseGuardOwnedSkipId: step.id,
         },
       );
@@ -2144,7 +2160,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
           status: 'running',
           // Explicit approval to execute apply again after the AI repairs the repository.
           // Keep the save-decision generation: this reopens the same approved form.
-          applyReceipt: null,
+          applyReceipt: migrationToRecheck(held),
           errorMessage: null,
           errorHint: null,
           endedAt: null,

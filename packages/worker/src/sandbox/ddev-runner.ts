@@ -2472,6 +2472,19 @@ export async function ddevRestart(
   return ddevExec(handle, 'restart', { timeoutMs: 900_000, onLine: opts.onLine });
 }
 
+// These commands run as the runner's unprivileged user. Only a plain
+// directory may contain the snapshots we inspect, move or remove.
+const openSnapshotDirectory = String.raw`
+const fs = require('node:fs');
+for (const path of ['.ddev', '.ddev/db_snapshots']) {
+  const stat = fs.lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) missing();
+  if (!stat.isDirectory()) process.exit(1);
+}
+process.chdir('.ddev/db_snapshots');
+const dir = fs.opendirSync('.');
+`;
+
 /** `ddev snapshot --name=<name>` takes the boot turn only for haive-import-<task>
  *  and haive-migrated-<task>. Rename and pre-migration callers already own it.
  *  Restore with `ddev snapshot restore <name>`. */
@@ -2550,18 +2563,16 @@ function backupPin(live: LiveDatabase): BackupPin {
 function snapshotSeriesCommand(
   projectDir: string,
   name: string,
-  publish?: { pending: string; label: string },
+  action:
+    { publish: { pending: string; label: string } } | { check: string | null } | { restore: true },
 ) {
   const script = String.raw`
-const fs = require('node:fs');
-const {name, publish, limit} = ${JSON.stringify({ name, publish, limit: DDEV_SNAPSHOT_ENTRY_LIMIT })};
-for (const path of ['.ddev', '.ddev/db_snapshots']) {
-  const stat = fs.lstatSync(path, { throwIfNoEntry: false });
-  if (!stat) process.exit(0);
-  if (!stat.isDirectory()) process.exit(1);
+const {name, publish, check, limit} = ${JSON.stringify({ name, ...action, limit: DDEV_SNAPSHOT_ENTRY_LIMIT })};
+function missing() {
+  if (check !== undefined) fs.writeSync(1, 'HAIVE_SNAPSHOT_MISSING');
+  process.exit(0);
 }
-process.chdir('.ddev/db_snapshots');
-const dir = fs.opendirSync('.');
+${openSnapshotDirectory}
 const files = [];
 const pending = [];
 let count = 0;
@@ -2582,6 +2593,11 @@ for (let entry; (entry = dir.readSync());) {
   }
 }
 dir.closeSync();
+if (check !== undefined) {
+  if (!files.some(entry => entry.size && (check === null || entry.file === check))) missing();
+  fs.writeSync(1, 'HAIVE_SNAPSHOT_PRESENT');
+  process.exit(0);
+}
 files.sort((a,b) => a.modified - b.modified || (a.file < b.file ? -1 : 1));
 let keep;
 if (publish) {
@@ -2623,7 +2639,7 @@ export function ddevSnapshotWrittenScript(
     // Keep the old recovery point until the rename. The provisional name never
     // participates in cold recovery, even if the worker dies during the write.
     const label = live ? live.type + '_' + backupPin(live).series : '';
-    return snapshotSeriesCommand(projectDir, publishAs, { pending: name, label });
+    return snapshotSeriesCommand(projectDir, publishAs, { publish: { pending: name, label } });
   }
   if (live) {
     const { series } = backupPin(live);
@@ -2660,25 +2676,39 @@ export async function ddevSnapshotWritten(
   return { written: result.output.includes('HAIVE_SNAPSHOT_WRITTEN'), ...result };
 }
 
-/** A replay must find the file that backed the command, even when another
- * series shares its restore name. Check the current Keep inside the boot turn. */
+// A legacy receipt names only the migration, so accept any nonempty series
+// of that exact name. A failed Docker probe cannot prove the file is absent.
 export async function ddevMigrationSnapshotPresent(
   handle: DdevRunnerHandle,
-  file: string,
+  file: string | undefined,
   signal?: AbortSignal,
-): Promise<boolean> {
-  if (!/^[A-Za-z0-9._-]+$/.test(file)) return false;
+): Promise<boolean | null> {
   return ddevBoots.exclusive(
     handle.taskId,
     async () => {
       const name = ddevMigratedSnapshotName(await durabilityKey(getDb(), handle.taskId));
-      if (!file.startsWith(name + '-')) return false;
+      if (file !== undefined && !file.startsWith(name + '-')) return false;
       const result = await runnerExec(
         handle,
-        `f=${shellQuote(handle.projectDir)}/.ddev/db_snapshots/${file}; [ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ]`,
+        snapshotSeriesCommand(handle.projectDir, name, { check: file ?? null }),
         { timeoutMs: 15_000 },
+      ).catch((error: unknown) => {
+        log.warn(
+          { taskId: handle.taskId, cause: safeErrorDetails(error) },
+          'Could not check the migration snapshot',
+        );
+        return null;
+      });
+      if (!result) return null;
+      if (result.exitCode === 0) {
+        if (result.output.trim() === 'HAIVE_SNAPSHOT_PRESENT') return true;
+        if (result.output.trim() === 'HAIVE_SNAPSHOT_MISSING') return false;
+      }
+      log.warn(
+        { taskId: handle.taskId, exitCode: result.exitCode, errorClass: result.errorClass },
+        'Could not check the migration snapshot',
       );
-      return result.exitCode === 0;
+      return null;
     },
     signal,
   );
@@ -4689,7 +4719,7 @@ async function restoreWithReceipt(
     if (!rename && !isRenameBackup(taskId, snapshot)) {
       const prepared = await runnerExec(
         handle,
-        snapshotSeriesCommand(handle.projectDir, snapshot),
+        snapshotSeriesCommand(handle.projectDir, snapshot, { restore: true }),
         { timeoutMs: 15_000 },
       );
       if (prepared.exitCode !== 0)

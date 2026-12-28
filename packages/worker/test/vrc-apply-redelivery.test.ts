@@ -347,6 +347,54 @@ describe('deterministic apply redelivery', () => {
     },
   );
 
+  it.each(['legacy', 'error', 'missing'])(
+    'rechecks a completed migration receipt (%s)',
+    async (mode) => {
+      const ctx = context();
+      h.exec.mockResolvedValue({ exitCode: 0, output: 'applied' });
+      const apply = () =>
+        dbMigrateStep.apply(ctx, {
+          detected: {
+            framework: 'unknown',
+            migrationCommand: 'node migrate.js',
+            repoSubpath: 'repo',
+          },
+          formValues: { runMigration: true, migrationCommand: 'node migrate.js' },
+          iteration: 0,
+          previousIterations: [],
+        });
+      await apply();
+      const receipt = (await ctx.db.query.taskSteps.findFirst())!.applyReceipt!;
+      if (mode === 'legacy') {
+        delete receipt.result!.snapshotFile;
+        await ctx.db
+          .update(schema.taskSteps)
+          .set({ applyReceipt: receipt })
+          .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      } else if (mode === 'missing') {
+        h.present.mockResolvedValueOnce(false);
+        await expect(apply()).rejects.toThrow(/outcome is unknown/);
+        expect(
+          (await ctx.db.query.taskSteps.findFirst())?.applyReceipt?.result
+            ?.durabilitySnapshotCompleted,
+        ).not.toBe(true);
+        expect(h.exec).toHaveBeenCalledOnce();
+        return;
+      } else {
+        h.present.mockResolvedValueOnce(null);
+        await expect(apply()).rejects.toThrow(/could not check.*Retry/i);
+        expect((await ctx.db.query.taskSteps.findFirst())?.applyReceipt).toEqual(receipt);
+      }
+      await expect(apply()).resolves.toMatchObject({ passed: true });
+      expect(h.exec).toHaveBeenCalledOnce();
+      expect(h.present).toHaveBeenCalledWith(
+        expect.anything(),
+        receipt.result!.snapshotFile,
+        ctx.signal,
+      );
+    },
+  );
+
   it('does not repeat an approved custom migration after its external effect succeeded', async () => {
     let appliedDataChanges = 0;
     h.exec.mockImplementation(async () => {
