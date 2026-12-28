@@ -129,14 +129,15 @@ vi.mock('../repo/worktree-permissions.js', () => ({
   ensureSandboxWritableTree: vi.fn(async () => {}),
 }));
 vi.mock('../db.js', () => ({
-  getDb: () => ({
-    select: steps.db.select,
-    query: {
-      tasks: { findFirst: async () => ({ repositoryId: 'repo', status: 'running', ...h.task }) },
-      taskSteps: { findFirst: async () => undefined },
-      taskDatabaseStates: { findFirst: async () => null },
+  getDb: () =>
+    uploadDb?.db ?? {
+      select: steps.db.select,
+      query: {
+        tasks: { findFirst: async () => ({ repositoryId: 'repo', status: 'running', ...h.task }) },
+        taskSteps: { findFirst: async () => undefined },
+        taskDatabaseStates: { findFirst: async () => null },
+      },
     },
-  }),
 }));
 vi.mock('./runtime-admission.js', () => ({
   acquireRuntimeSlot: h.acquire,
@@ -196,11 +197,48 @@ import {
 const task = '00000000-0000-4000-8000-000000000001';
 const stepDb = () => createFakeDb({ taskSteps: schema.taskSteps });
 let steps: ReturnType<typeof stepDb>;
+const recoveryDb = () =>
+  createFakeDb({
+    tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    dbUploads: schema.dbUploads,
+    taskDatabaseStates: schema.taskDatabaseStates,
+  });
+let uploadDb: ReturnType<typeof recoveryDb> | undefined;
+function keptUpload(imported = true, shared = false) {
+  const fake = (uploadDb = recoveryDb());
+  const dbUploadId = '00000000-0000-4000-8000-000000000002';
+  const userId = '00000000-0000-4000-8000-000000000003';
+  const root = process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos';
+  const rel = '_uploads/' + userId + '/db-' + dbUploadId + '.sql';
+  fake.insert(schema.dbUploads, {
+    id: dbUploadId,
+    userId,
+    status: 'complete',
+    dumpPath: root + '/' + rel,
+  });
+  for (const id of shared ? [task, '00000000-0000-4000-8000-000000000005'] : [task]) {
+    fake.insert(schema.tasks, {
+      id,
+      userId,
+      repositoryId: '00000000-0000-4000-8000-000000000004',
+      status: 'running',
+      dbUploadId,
+    });
+    fake.insert(schema.taskDatabaseStates, {
+      taskId: id,
+      repositoryId: '00000000-0000-4000-8000-000000000004',
+      importedAt: imported ? new Date() : null,
+    });
+  }
+  return { status: () => fake.rows(schema.dbUploads)[0]?.status, root, rel };
+}
 const subpath = 'user/repo';
 const reached = new Error('replacement creation reached');
 
 beforeEach(() => {
   steps = stepDb();
+  uploadDb = undefined;
   h.key = undefined;
   h.detachedVolume = undefined;
   h.task = null;
@@ -318,6 +356,13 @@ it('explains a Docker listing outage without reporting a full pool', async () =>
   const onProgress = vi.fn();
   await expect(ensureDdevStarted(task, subpath, { onProgress })).rejects.toBe(reached);
   expect(onProgress).toHaveBeenCalledWith(expect.stringMatching(/waiting for Docker to list/));
+});
+
+it('consumes a kept upload after verified access snapshot promotion', async () => {
+  const upload = keptUpload();
+  await ensureDdevStarted(task, subpath, { removalGuard: async () => false });
+  expect(upload.status()).toBe('consumed');
+  expect(h.remove).toHaveBeenCalledWith(upload.root, upload.rel);
 });
 
 it('rotates access slots under the latest committed Keep identity', async () => {
@@ -1399,6 +1444,26 @@ describe('cold restore series', () => {
       remove: () => rm(projectDir, { recursive: true, force: true }),
     };
   }
+
+  it.each(['06a', '07c', 'shared', 'unimported'] as const)(
+    'only a verified later migration snapshot releases its own recovery upload (%s)',
+    async (source) => {
+      const upload = keptUpload(source !== 'unimported', source === 'shared');
+      const s = await snapshotFixture();
+      try {
+        const version = source === '06a' ? '10.11' : '11.4';
+        expect((await s.publish(version, 'empty')).snapshotFile).toBeUndefined();
+        expect(upload.status()).toBe('complete');
+        expect((await s.publish(version)).snapshotFile).toBeDefined();
+        const release = source === '06a' || source === '07c';
+        expect(upload.status()).toBe(release ? 'consumed' : 'complete');
+        if (release) expect(h.remove).toHaveBeenCalledWith(upload.root, upload.rel);
+        else expect(h.remove).not.toHaveBeenCalledWith(upload.root, upload.rel);
+      } finally {
+        await s.remove();
+      }
+    },
+  );
 
   it('publishes 06a then two 07c series under one restore name', async () => {
     const s = await snapshotFixture();

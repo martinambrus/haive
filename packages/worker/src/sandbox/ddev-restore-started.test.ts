@@ -36,6 +36,7 @@ const h = vi.hoisted(() => ({
   atSnapshot: vi.fn(),
   remove: vi.fn(),
   afterInsert: vi.fn(),
+  consume: vi.fn(),
   eventId: 'event',
   last: undefined as Restore | undefined,
   atDispatch: undefined as Restore | undefined,
@@ -48,6 +49,7 @@ const h = vi.hoisted(() => ({
   exec: vi.fn(),
   spawn: vi.fn(),
 }));
+vi.mock('../repo/database-upload.js', () => ({ consumeImportedUpload: h.consume }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
   removeNoFollow: h.remove,
@@ -861,12 +863,15 @@ it('Keep settles a started ordinary restore only after saving the live tables', 
   h.tables = '0';
   await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'database_empty' });
   expect(h.last).toEqual(started);
+  expect(h.consume).not.toHaveBeenCalled();
   h.tables = '4';
   await expect(choose('restore')).rejects.toThrow(
     /may not have finished.*incomplete.*Keep the live database/i,
   );
   await expect(choose('keep_live')).resolves.toBe('keep_live');
   expect(h.atSnapshot).toHaveBeenCalledOnce();
+  expect(h.consume).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'task', expect.anything());
+  expect(h.afterInsert).toHaveBeenCalledBefore(h.consume);
   expect(h.last).toMatchObject({
     outcome: 'keep_live',
     restored: false,
@@ -995,6 +1000,7 @@ it('retains the Keep slot if the commit acknowledgement is lost', async () => {
     throw new Error('lost acknowledgement');
   });
   await expect(choose('keep_live')).rejects.toThrow('lost acknowledgement');
+  expect(h.consume).not.toHaveBeenCalled();
   expect(h.files).toEqual(['haive-access-' + h.kept?.durabilityKey + '-0-mysql_8.gz']);
   expect(h.remove).not.toHaveBeenCalled();
 });

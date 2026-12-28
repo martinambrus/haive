@@ -118,6 +118,7 @@ import {
   recordDetachedVolume,
   settleDatabaseRestore,
 } from '../repo/database-restore.js';
+import { consumeImportedUpload } from '../repo/database-upload.js';
 import { buildMountArgs, type DockerVolumeMount } from './docker-runner.js';
 import { keepLiveWarning, omittedRestoreOptions, restoreRetry } from './ddev-restore-guidance.js';
 import { runnerSubpathVerdict } from './app-runner.js';
@@ -2563,6 +2564,10 @@ export async function ddevSnapshot(
             )?.[1];
             if (!snapshotFile?.startsWith(target + '-')) return result;
             published = true;
+            // Both 06a and 07c publish here. A pre-migration backup cannot
+            // release an upload because it is outside the cold recovery set.
+            if (ordinary === ddevMigratedSnapshotName)
+              await consumeImportedUpload(getDb(), handle.taskId, log);
             return { ...result, snapshotFile };
           } finally {
             if (!published) await clearPendingSnapshots(handle);
@@ -3563,6 +3568,8 @@ export function resolveDdevRestore(
               'Could not save and verify the live database. The restore is still owed. Check DDEV and retry.',
             );
           }
+          // Only the committed Keep makes this snapshot eligible for recovery.
+          await consumeImportedUpload(db, taskId, log);
           return 'keep_live' as const;
         }
         if (tables > 0)
@@ -4375,6 +4382,7 @@ async function reconcileDdevAccess(
       throw new Error(`${refusal} ${snapshot.output.slice(-1500)}`);
     }
     accessSnapshot = parseAccessSnapshotResult(key, snapshot.output);
+    await consumeImportedUpload(getDb(), taskId, log);
   }
   if (!opts.removeOnly) {
     onPhase?.(
