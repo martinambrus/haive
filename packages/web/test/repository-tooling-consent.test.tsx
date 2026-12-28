@@ -594,7 +594,9 @@ it('leads with the literal Grok subdirectory cause on the card and in review', a
   });
   render(<RepositoryToolingConsent repositoryId="repo" />);
   expect((await screen.findByText('".grok/hooks/__extra__"')).tagName).toBe('CODE');
-  expect(screen.getByText(/Task runs remain protected/).textContent).toMatch(/^Root review/);
+  expect(screen.getByText(/Task runs remain protected/).textContent).toBe(
+    'The subdirectory ".grok/hooks/__extra__" prevents approval of the entire Grok hook set. Task runs remain protected.',
+  );
   await openReview();
   const dialog = within(screen.getByRole('dialog'));
   expect((await dialog.findByText('".grok/hooks/__extra__"')).tagName).toBe('CODE');
@@ -616,7 +618,9 @@ it('scopes malformed Grok hooks to the root card and the linked task review', as
   });
   render(<RepositoryToolingConsent repositoryId="repo" />);
   await screen.findByText(/A Grok hook file is malformed/);
-  expect(screen.getByText(/Task runs remain protected/)).toBeTruthy();
+  expect(screen.getByText(/Task runs remain protected/).textContent).toBe(
+    'A Grok hook file is malformed. Task runs remain protected.',
+  );
   fireEvent.click(screen.getByRole('button', { name: 'Review task context' }));
   const dialog = within(screen.getByRole('dialog'));
   await dialog.findByText(/A Grok hook file is malformed/);

@@ -66,7 +66,7 @@ function loadingRulesVersion(loaderContract: string, markdown = false) {
   const version = toolingDisplayJson(loaderContract);
   return `Loading rules version ${markdown ? toolingInlineCode(version) : version}`;
 }
-function notice(p: Preview, scope = 'root') {
+function notice(p: Preview, scope = 'root', inReview = false) {
   const name = familyNames[p.family];
   if (p.state === 'unprotected')
     return (
@@ -84,7 +84,7 @@ function notice(p: Preview, scope = 'root') {
       case 'unavailable':
         return `The ${scope} Grok hook files are unavailable for review. Task runs remain protected.`;
       case 'unsupported':
-        return `${scope === 'root' ? 'Root' : 'Task'} review — ${p.reason ?? 'This Grok hook set cannot be approved.'} Task runs remain protected.`;
+        return `${inReview ? `${scope === 'root' ? 'Root' : 'Task'} review — ` : ''}${p.reason ?? 'This Grok hook set cannot be approved.'} Task runs remain protected.`;
       default:
         return `There is no approval for the current ${scope} Grok command hooks.`;
     }
@@ -354,7 +354,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
             !emptyReason(review.preview) &&
             (review.preview.family === 'grok' || approved) && (
               <MarkdownView
-                body={notice(review.preview, review.locator === 'root' ? 'root' : 'task')}
+                body={notice(review.preview, review.locator === 'root' ? 'root' : 'task', true)}
               />
             )}
           {review?.preview?.form && (
