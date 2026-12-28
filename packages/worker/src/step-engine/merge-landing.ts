@@ -171,21 +171,24 @@ export async function openResolverMerge(
   stepKey: string,
 ): Promise<ResolverMergeOpen> {
   const { mergeDir: dir, featureBranch: ref, priorSquash } = state;
-  if (remoteIncoming(state, stepKey)) {
+  if (remoteIncoming(state, stepKey) || state.mergeStage === 'base-sync') {
     // Merge by object id so a concurrent fetch cannot change the commit we record.
     const incomingSha = await revParse(dir, `refs/remotes/${ref}^{commit}`);
     if (!incomingSha) return { kind: 'refused', detail: `Cannot resolve refs/remotes/${ref}` };
     const opened = await openMerge(dir, incomingSha, ['-m', `Merge ${ref}`], env);
     return { ...opened, incomingSha };
   }
-  const open = (mergeEnv = env) => openMerge(dir, ref, ['-m', `Merge ${ref}`], mergeEnv);
-  if (!priorSquash || state.mergeStage === 'base-sync') return open();
+  // Local features and onboarding's self-merge both need a branch revision.
+  // Keep the short name only in the merge message.
+  const incoming = `refs/heads/${ref}`;
+  const open = (mergeEnv = env) => openMerge(dir, incoming, ['-m', `Merge ${ref}`], mergeEnv);
+  if (!priorSquash) return open();
   const { commit, merge } = priorSquash;
   if (!(await isCommitAncestor(dir, commit, 'HEAD'))) return open();
   const feature = await revParse(dir, `${merge}^2^{commit}`);
   const base = await revParse(dir, `${commit}^1^{commit}`);
   if (!feature || !base) return { kind: 'refused', detail: null };
-  if (!(await isCommitAncestor(dir, feature, `${ref}^{commit}`))) return open();
+  if (!(await isCommitAncestor(dir, feature, `${incoming}^{commit}`))) return open();
 
   const name = `haive-merge-graft-${randomUUID()}`;
   try {

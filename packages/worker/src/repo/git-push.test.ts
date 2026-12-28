@@ -273,6 +273,8 @@ describe('git-push helpers', () => {
     const { work, bare } = await setupRepoWithBareOrigin();
     try {
       await git(work, ['remote', 'add', 'origin', httpOrigin(bare)]);
+      await git(work, ['tag', 'main']);
+      await git(work, ['commit', '--allow-empty', '-m', 'branch tip']);
       const res = await pushBranch({
         cwd: work,
         branch: 'main',
@@ -281,9 +283,11 @@ describe('git-push helpers', () => {
         userId: 'u1',
       });
       expect(res).toEqual({ pushed: true, remote: 'origin', branch: 'main' });
-      expect((await git(bare, ['log', '--oneline'])).trim()).toContain('one');
-      expect((await git(work, ['rev-parse', '--abbrev-ref', 'main@{upstream}'])).trim()).toBe(
-        'origin/main',
+      expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(
+        await git(work, ['rev-parse', 'HEAD']),
+      );
+      expect((await git(work, ['rev-parse', '--symbolic-full-name', '@{upstream}'])).trim()).toBe(
+        'refs/remotes/origin/main',
       );
     } finally {
       await rm(work, { recursive: true, force: true });
@@ -298,6 +302,7 @@ describe('git-push helpers', () => {
       const sha = (await git(work, ['rev-parse', 'main'])).trim();
       await writeFile(path.join(work, 'f.txt'), 'two\n', 'utf8');
       await git(work, ['commit', '-am', 'two']);
+      await git(work, ['tag', 'origin/main']);
       const res = await pushBranch({
         cwd: work,
         branch: 'main',
@@ -308,8 +313,8 @@ describe('git-push helpers', () => {
       });
       expect(res).toEqual({ pushed: true, remote: 'origin', branch: 'main' });
       expect((await git(bare, ['rev-parse', 'main'])).trim()).toBe(sha);
-      expect((await git(work, ['rev-parse', '--abbrev-ref', 'main@{upstream}'])).trim()).toBe(
-        'origin/main',
+      expect((await git(work, ['rev-parse', '--symbolic-full-name', '@{upstream}'])).trim()).toBe(
+        'refs/remotes/origin/main',
       );
     } finally {
       await rm(work, { recursive: true, force: true });

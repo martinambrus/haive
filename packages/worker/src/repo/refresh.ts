@@ -410,11 +410,13 @@ async function fastForwardInMove(
   payload: RepoJobPayload,
   dest: string,
 ): Promise<string | null> {
-  const head = await gitRun(dest, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const head = await gitRun(dest, ['symbolic-ref', '-q', 'HEAD']);
   if (head.code === 1) return 'Not refreshed: the checkout is not on a branch.';
   if (head.code !== 0)
     return `Not refreshed: could not read the checkout's branch (${firstLine(head.stderr || head.stdout)}).`;
-  const branch = head.stdout.trim();
+  const ref = head.stdout.trim();
+  if (!ref.startsWith('refs/heads/')) return 'Not refreshed: the checkout is not on a branch.';
+  const branch = ref.slice('refs/heads/'.length);
   let source: RefreshSource | null;
   try {
     source = await sourceFor(db, payload, dest);

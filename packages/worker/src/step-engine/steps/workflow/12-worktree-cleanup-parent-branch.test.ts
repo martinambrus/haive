@@ -14,7 +14,7 @@ const exec = promisify(execFile);
 const tmpDirs: string[] = [];
 let shim: FakeGit | null = null;
 const logger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
-const ARGV = ['rev-parse', '--abbrev-ref', 'HEAD'];
+const ARGV = ['symbolic-ref', '-q', 'HEAD'];
 
 async function git(cwd: string, args: string[]): Promise<void> {
   await exec('git', ['-c', 'gc.auto=0', ...args], {
@@ -43,10 +43,10 @@ async function setupWorktree(): Promise<{ parent: string; wt: string }> {
   return { parent, wt };
 }
 
-function detectCtx(parent: string, wt: string): StepContext {
+function detectCtx(parent: string, wt: string, baseBranch = 'main'): StepContext {
   const setup = {
     detectOutput: null,
-    output: { mode: 'worktree', worktreePath: wt, branchName: 'feature/x', baseBranch: 'main' },
+    output: { mode: 'worktree', worktreePath: wt, branchName: 'feature/x', baseBranch },
     iterations: [],
   };
   return {
@@ -91,10 +91,54 @@ describe('12-worktree-cleanup detect: the parent checkout branch', () => {
 
   it('rejects when the branch read exits 128', async () => {
     const { parent, wt } = await setupWorktree();
-    shim = await failGit(ARGV, { exit: 128 });
+    shim = await failGit(ARGV, { exit: 128, stderr: 'fatal: dubious ownership in /private/repo' });
     await expect(worktreeCleanupStep.detect!(detectCtx(parent, wt))).rejects.toThrow(
-      /could not read the parent checkout's branch/,
+      "could not read the parent checkout's branch: fatal: dubious ownership in [path]",
     );
+  });
+
+  it('keeps the reason when verifying the tip fails', async () => {
+    const { parent, wt } = await setupWorktree();
+    shim = await failGit(['rev-parse', '-q', '--verify', 'HEAD']);
+    await expect(worktreeCleanupStep.detect!(detectCtx(parent, wt))).rejects.toThrow(
+      'fatal: simulated failure',
+    );
+  });
+
+  it('records the parent branch when a tag has the same name', async () => {
+    const { parent, wt } = await setupWorktree();
+    await git(parent, ['tag', 'main']);
+    await git(parent, ['commit', '--allow-empty', '-m', 'new tip']);
+    expect(await worktreeCleanupStep.detect!(detectCtx(parent, wt))).toMatchObject({
+      parentBranch: 'main',
+    });
+  });
+
+  it('recognises a legacy heads/main even after the tag is gone', async () => {
+    const { parent, wt } = await setupWorktree();
+    const d = await worktreeCleanupStep.detect!(detectCtx(parent, wt, 'heads/main'));
+    expect(d.baseBranch).toBe('main');
+  });
+
+  it('keeps a real heads/main branch even when main exists too', async () => {
+    const { parent, wt } = await setupWorktree();
+    await git(parent, ['branch', 'heads/main', 'feature/x']);
+    const d = await worktreeCleanupStep.detect!(detectCtx(parent, wt, 'heads/main'));
+    expect(d.baseBranch).toBe('heads/main');
+  });
+
+  it('does not redirect a recorded branch when the existence check failed', async () => {
+    const { parent, wt } = await setupWorktree();
+    shim = await failGit(['show-ref', '--verify', '--quiet', 'refs/heads/heads/main']);
+    await expect(worktreeCleanupStep.detect!(detectCtx(parent, wt, 'heads/main'))).rejects.toThrow(
+      'simulated failure',
+    );
+  });
+
+  it('keeps a recorded heads/missing when neither branch exists', async () => {
+    const { parent, wt } = await setupWorktree();
+    const d = await worktreeCleanupStep.detect!(detectCtx(parent, wt, 'heads/missing'));
+    expect(d.baseBranch).toBe('heads/missing');
   });
 
   it('reports the parent branch of a healthy checkout', async () => {

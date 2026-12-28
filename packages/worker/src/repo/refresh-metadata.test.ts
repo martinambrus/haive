@@ -18,7 +18,7 @@ vi.mock('./git-push.js', async (original) => ({
     if (args[0] === 'merge') h.moved = true;
     const stdout =
       args[0] === 'symbolic-ref'
-        ? 'main'
+        ? 'refs/heads/main'
         : args[0] === 'rev-list'
           ? '0 1'
           : args[0] === 'merge-base'

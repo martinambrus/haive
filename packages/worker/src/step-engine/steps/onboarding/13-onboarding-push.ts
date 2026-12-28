@@ -12,7 +12,7 @@ import {
   gitRun,
   scrubSecret,
 } from '../../../repo/git-push.js';
-import { gitGaveNoAnswer } from '../../../repo/git-exec.js';
+import { readCheckoutBranch } from '../../../repo/checkout-head.js';
 import { buildMergeFixPrompt, mergeClarificationDescription } from '../../git-merge.js';
 import { loadPreviousStepOutput } from './_helpers.js';
 
@@ -156,18 +156,9 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
       setUpstream,
     };
 
-    const cur = await gitRun(ctx.repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
-    if (cur.code !== 0) {
-      // An unborn HEAD is an explicit absence (exit 1), not every failure of the branch read.
-      if (!gitGaveNoAnswer(cur)) {
-        const head = await gitRun(ctx.repoPath, ['rev-parse', '-q', '--verify', 'HEAD']);
-        if (head.code === 1) return empty;
-      }
-      throw new Error(
-        `could not read the checkout's current branch: ${(cur.stderr || cur.stdout).trim()}`,
-      );
-    }
-    const currentBranch = cur.stdout.trim();
+    const { branch: currentBranch, error } = await readCheckoutBranch(ctx.repoPath);
+    if (error) throw new Error(`could not read the checkout's current branch: ${error}`);
+    if (currentBranch === null) return empty;
     const base = currentBranch && currentBranch !== 'HEAD' ? currentBranch : null;
     let originUrl: string | null;
     try {
@@ -191,19 +182,22 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
     // origin/<base> may exist (from the clone / this fetch) or not (a branch never
     // pushed). When present we merge it in (the pull); when absent we self-merge <base>
     // (a no-op) so resolveMergePhase still proceeds to push and CREATE the branch.
-    const originRef = `origin/${base}`;
+    const localRef = `refs/heads/${base}`;
+    const originRef = `refs/remotes/origin/${base}`;
     const originRead = await gitRun(ctx.repoPath, ['rev-parse', '--verify', '--quiet', originRef]);
     if (originRead.code !== 0 && originRead.code !== 1) {
       throw new Error(
-        `git rev-parse ${originRef} failed in ${ctx.repoPath}: ${(originRead.stderr || originRead.stdout).trim()}`,
+        `git rev-parse origin/${base} failed in ${ctx.repoPath}: ${(originRead.stderr || originRead.stdout).trim()}`,
       );
     }
     const originRefExists = originRead.code === 0;
-    const branchName = originRefExists ? originRef : base;
+    const branchName = originRefExists ? `origin/${base}` : base;
     const behindBy = originRefExists
-      ? await countCommits(ctx.repoPath, `${base}..${originRef}`)
+      ? await countCommits(ctx.repoPath, `${localRef}..${originRef}`)
       : 0;
-    const aheadBy = originRefExists ? await countCommits(ctx.repoPath, `${originRef}..${base}`) : 0;
+    const aheadBy = originRefExists
+      ? await countCommits(ctx.repoPath, `${originRef}..${localRef}`)
+      : 0;
 
     return {
       ...empty,

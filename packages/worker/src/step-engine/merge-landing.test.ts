@@ -28,7 +28,7 @@ vi.mock('../repo/git-push.js', () => ({
       const ancestor =
         (tip === 'incoming' && head === 'base') ||
         (tip === 'commit' && head === 'HEAD') ||
-        (tip === 'feature' && head === 'origin/main^{commit}');
+        (tip === 'feature' && head === 'refs/heads/origin/main^{commit}');
       return { code: ancestor ? 0 : 1 };
     }
     const ref = args.at(-1)!;
@@ -68,8 +68,8 @@ it('appends graft advice to the merge command configuration', async () => {
   );
   expect(openMerge).toHaveBeenCalledWith(
     'repo',
-    'origin/main',
-    expect.any(Array),
+    'refs/heads/origin/main',
+    ['-m', 'Merge origin/main'],
     expect.objectContaining({
       ...env,
       GIT_CONFIG_COUNT: '2',

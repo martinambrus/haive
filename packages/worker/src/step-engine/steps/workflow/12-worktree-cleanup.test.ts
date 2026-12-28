@@ -563,10 +563,10 @@ function mkCtx(parent: string, db: unknown): StepContext {
   } as unknown as StepContext;
 }
 /** A ctx whose db answers detect's reads: 01-worktree-setup put a task with no repository in `wt`. */
-function detectCtx(parent: string, wt: string): StepContext {
+function detectCtx(parent: string, wt: string, baseBranch = 'main'): StepContext {
   const setup = {
     detectOutput: null,
-    output: { mode: 'worktree', worktreePath: wt, branchName: 'feature/x', baseBranch: 'main' },
+    output: { mode: 'worktree', worktreePath: wt, branchName: 'feature/x', baseBranch },
     iterations: [],
   };
   return {
@@ -5057,6 +5057,41 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
 });
 
 describe('12 pre-push base sync (origin advanced after 00a)', () => {
+  it('retries a recorded heads/main through merge and push despite shadowing tags', async () => {
+    const spy = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    const { parent, wt } = await setupWorktree();
+    const bare = await pushParentMainToOrigin(parent);
+    try {
+      await advanceOrigin(bare, 'new.txt', 'from origin');
+      await git(parent, ['fetch', 'origin']);
+      await git(parent, ['tag', 'main', 'refs/remotes/origin/main']);
+      await git(parent, ['tag', 'origin/main', 'HEAD']);
+      await git(parent, ['tag', 'feature/x', 'HEAD']);
+      const d = await worktreeCleanupStep.detect!(detectCtx(parent, wt, 'heads/main'));
+      const { state } = await mergeThenApply(parent, d, {
+        action: 'merge_remove',
+        pushBase: true,
+        squashMerge: false,
+      });
+      expect(state).toMatchObject({
+        mode: 'same-branch',
+        baseBranch: 'main',
+        baseSyncRounds: 1,
+        pushed: true,
+      });
+      expect(
+        (await git(bare, ['log', '-2', '--format=%s', 'refs/heads/main'])).trim().split('\n'),
+      ).toEqual(['Merge origin/main', 'Merge feature/x']);
+      expect(await git(bare, ['show', 'main:new.txt'])).toBe('from origin');
+      expect(await gitCode(bare, ['show', 'main:feature.txt'])).toBe(0);
+      expect((await git(parent, ['symbolic-ref', 'HEAD'])).trim()).toBe('refs/heads/main');
+    } finally {
+      spy.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it('a claim lost during fetch leaves shared refs and FETCH_HEAD untouched', async () => {
     const { parent, wt } = await setupWorktree();
     const bare = await pushParentMainToOrigin(parent);
