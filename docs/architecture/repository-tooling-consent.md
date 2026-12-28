@@ -345,10 +345,11 @@ parsed source of the same CLI, except that an env match in an HTTP hook URL leav
 origin visible and hides the matching path text or the whole path when the match is ambiguous. Grok hook files contribute to Grok, `.cursor/mcp.json` to Cursor,
 settings under `.gemini/` to Gemini and the remaining sources to Claude. Grok previews also hide
 Claude and Cursor values from compatibility sources. A path belongs to no CLI:
-rules, note and source paths are replaced with every CLI's values. Commands, args and
-permission entries first merge overlapping or adjacent occurrences of captured env values of at least eight
-characters in the raw text (also with backslashes read as slashes) and replace each merged interval with `[env value]`, then pass
-through `redactCredentialText` before truncation.
+rules, note and source paths are replaced with every CLI's values. Before env replacement and truncation, previews scan for credentials in the
+written text and with backslashes read as slashes. Overlapping or adjacent copies of env values
+of at least eight characters merge into one interval. A credential wholly covered by that interval
+shows as `[env value]`. A visible credential prefix or tail withholds its line, or just the path
+of an HTTP hook URL. Stored previews recheck both sides of each marker in credential contexts.
 Each `indexOf` hit charges `found - from + value.length`; each final miss charges
 `text.length - from`. Checks around every search bound work to the report budget plus one
 value's scan. The position array and merge loop are outside the budget: linear in the previewed text
@@ -385,9 +386,10 @@ mark different parts, or a report replay would not read the result, the whole UR
 `scheme://[env value]`.
 Hook commands and permission entries are not cut: the reviewer must read what a hook sends and
 where, and cutting query values would hide an exfiltration such as `?d=$(cat …)` or a payload URL
-while leaving a webhook's path token. Redaction still withholds a userinfo password, a token-like
-userinfo and a credential-named query parameter.
-Command and args are checked together so private keys split across arguments are withheld. Each neighboring command is independent. Paths,
+while leaving a webhook's path token. The same coverage rule applies to userinfo passwords,
+token-like userinfo and credential-named query parameters.
+MCP command and args are checked together for split credentials. A hit in args withholds args
+and leaves a clean command visible. Each neighboring command is independent. Paths,
 matchers, names and env keys receive the same sanitizer. **Redaction is not a guarantee:** an
 unknown opaque or encoded credential can evade recognition. There is no reveal or secret hash.
 Repository strings are control/bidi-escaped and rendered only as literal, content-sized fences
