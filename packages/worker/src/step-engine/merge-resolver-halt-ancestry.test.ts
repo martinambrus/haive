@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   ancestryCode: null as number | null,
   ancestryThrows: false,
   featureUnreadable: false,
+  featureReadsFailed: 0,
   mergeHeadUnreadable: false,
 }));
 vi.mock('./merge-dir-claim.js', async (original) => ({
@@ -41,10 +42,11 @@ vi.mock('../repo/git-push.js', async (original) => {
           return { code: h.ancestryCode, stdout: '', stderr: '' };
         }
       }
-      if (
-        (h.featureUnreadable && args[1].includes('feature^{commit}')) ||
-        (h.mergeHeadUnreadable && args[1].includes('MERGE_HEAD'))
-      ) {
+      if (h.featureUnreadable && args[1].includes('refs/heads/feature^{commit}')) {
+        h.featureReadsFailed++;
+        return { code: 128, stdout: '', stderr: 'fatal: unreadable' };
+      }
+      if (h.mergeHeadUnreadable && args[1].includes('MERGE_HEAD')) {
         return { code: 128, stdout: '', stderr: 'fatal: unreadable' };
       }
       return actual.gitRun(...args);
@@ -72,6 +74,7 @@ beforeEach(() => {
   h.ancestryCode = null;
   h.ancestryThrows = false;
   h.featureUnreadable = false;
+  h.featureReadsFailed = 0;
   h.mergeHeadUnreadable = false;
 });
 afterEach(async () => {
@@ -217,6 +220,7 @@ describe('#280 fix5 halt ownership with an advanced feature and no fix baseline'
     const state = await openMerge(false);
     h.featureUnreadable = true;
     await halt(state);
+    expect(h.featureReadsFailed).toBeGreaterThan(0);
     expect(claimFake.claims.has(state.mergeDir)).toBe(true);
     expect(claimFake.released).toEqual([]);
   });
