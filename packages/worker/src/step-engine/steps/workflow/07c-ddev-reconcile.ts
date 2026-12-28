@@ -99,7 +99,7 @@ async function snapshotVerifiedMigration(
     ctx.taskStepId,
     restoreOwed
       ? 'The migration succeeded, but a database restore is still owed. The existing recovery snapshot was kept.'
-      : 'The migration succeeded, but its recovery snapshot could not be verified. Losing the runner would restore pre-migration data.',
+      : 'The migration succeeded, but its recovery snapshot could not be verified. If DDEV refuses an older snapshot after runner loss, the restore stays owed and the data is kept.',
   ).catch((error: unknown) => {
     if (error instanceof StepSupersededError) throw error;
     ctx.logger.warn(

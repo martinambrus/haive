@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { access, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -73,6 +73,15 @@ describe('atomic access snapshot transaction', () => {
       'haive-access-task-0-postgres_17.zst',
       'haive-access-task-1-postgres_17.zst',
     ]);
+  });
+
+  it('keeps the previous nonempty slot if rotation fails beside a newer empty file', async () => {
+    const valid = path.join(snapshots, 'haive-access-task-0-postgres_17.zst');
+    await writeFile(valid, 'data');
+    await utimes(valid, 1, 1);
+    await writeFile(path.join(snapshots, 'haive-access-task-1-postgres_17.zst'), '');
+    await expect(snapshot({ FAIL_SNAPSHOT: '1' })).rejects.toThrow();
+    await expect(access(valid)).resolves.toBeUndefined();
   });
 
   it('ignores a pending Keep left behind when rotating the base key', async () => {

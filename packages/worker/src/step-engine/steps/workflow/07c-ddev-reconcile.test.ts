@@ -1339,7 +1339,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       expect(m.appendStepWarning).toHaveBeenCalledWith(
         expect.anything(),
         expect.anything(),
-        expect.stringMatching(/restore pre-migration data/i),
+        expect.stringMatching(/restore.*owed.*data.*kept/i),
       );
       expect(JSON.stringify([warn.mock.calls, m.appendStepWarning.mock.calls])).not.toContain(
         'private stderr',

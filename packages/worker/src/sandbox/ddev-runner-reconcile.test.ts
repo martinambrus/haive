@@ -1388,7 +1388,7 @@ describe('cold restore series', () => {
       restored,
       handle,
       publish(version: string, fault = '') {
-        series = version;
+        series = fault === 'mismatch' ? '10.4' : version;
         failure = fault;
         return ddevSnapshot(
           handle,
@@ -1448,6 +1448,60 @@ describe('cold restore series', () => {
       } finally {
         await s.remove();
       }
+    },
+  );
+
+  it.each(['exit', 'empty', 'mismatch'])(
+    'cleans failed and stale task pending files (%s)',
+    async (fault) => {
+      const s = await snapshotFixture();
+      try {
+        const prefix = 'haive-migrated-pending-';
+        const other = prefix + 'another-123-mariadb_10.11.zst';
+        await writeFile(join(s.dir, other), 'other');
+        await writeFile(join(s.dir, prefix + task + '-123-mariadb_10.11.zst'), 'partial');
+        expect((await s.publish('11.4', fault)).snapshotFile).toBeUndefined();
+        expect(await readdir(s.dir)).toEqual([other]);
+      } finally {
+        await s.remove();
+      }
+    },
+  );
+
+  it('takes the 07c pre-migration snapshot within the real exclusive override turn', async () => {
+    simulate('mariadb_10.11.zst');
+    h.presence = 'running';
+    const handle = {
+      taskId: task,
+      container: ddevRunnerName(task),
+      projectDir: '/repos/' + subpath,
+    };
+    const name = 'haive-pre-migrate-' + task + '-1798300560000';
+    const result = await withDdevBackupOverride(
+      handle,
+      { type: 'mariadb', version: '10.11.18' },
+      name,
+      async () => {
+        expect((await ddevSnapshot(handle, name)).exitCode).toBe(0);
+      },
+    );
+    expect(result).toBeNull();
+    expect(ran('ddev snapshot --name=' + name)).toBe(true);
+  }, 2000);
+
+  it.each([true, false])(
+    'skips an empty newest label when choosing a restore pin (owed %s)',
+    async (owed) => {
+      const events = simulate('mariadb_10.11.zst', 'check-label');
+      const name = h.snapshot.split('-mariadb')[0]!;
+      if (owed) h.owed = name;
+      h.list.mockResolvedValue([{ name: h.snapshot }, { name: name + '-mariadb_11.4.zst' }]);
+      h.stat.mockImplementation(async (_anchor, file) => ({
+        kind: 'file',
+        stats: file.endsWith(h.snapshot) ? { size: 42, mtimeMs: 1 } : { size: 0, mtimeMs: 2 },
+      }));
+      await ensureDdevStarted(task, subpath);
+      expect(events).toContain('restore 10.11');
     },
   );
 

@@ -60,6 +60,7 @@ export async function pruneTaskAccessSnapshots(db: Database, taskId: string): Pr
         const info = await lstatNoFollow(anchor, rel, { strict: true });
         if (info?.kind !== 'file' && info?.kind !== 'directory') continue;
         candidates.push(rel);
+        if (info.kind === 'file' && info.stats.size === 0) continue;
         if (key !== taskId && accessSnapshotName(key, entry.name)) {
           const modified = info.stats.mtimeMs;
           if (!newest || modified > newest.modified) newest = { rel, modified };

@@ -2485,6 +2485,41 @@ process.chdir('.ddev/db_snapshots');
 const dir = fs.opendirSync('.');
 `;
 
+// The task id identifies abandoned attempts even when several tasks share
+// one checkout. Cleanup never addresses a published name or another task.
+async function clearPendingSnapshots(handle: DdevRunnerHandle) {
+  const prefixes = [ddevImportSnapshotName, ddevMigratedSnapshotName].map((name) =>
+    name('pending-' + handle.taskId + '-'),
+  );
+  const script = String.raw`
+function missing() { process.exit(0); }
+${openSnapshotDirectory}
+const prefixes = ${JSON.stringify(prefixes)};
+for (let entry; (entry = dir.readSync());) {
+  if (prefixes.some(prefix => entry.name.startsWith(prefix)) && entry.isFile())
+    fs.unlinkSync(entry.name);
+}
+dir.closeSync();
+`;
+  const result = await runnerExec(
+    handle,
+    `cd ${shellQuote(handle.projectDir)} && node -e ${shellQuote(script)}`,
+    { timeoutMs: 15_000 },
+  ).catch((error: unknown) => {
+    log.warn(
+      { taskId: handle.taskId, cause: safeErrorDetails(error) },
+      'Could not remove pending DDEV snapshots',
+    );
+    return null;
+  });
+  if (!result) return;
+  if (result.exitCode !== 0)
+    log.warn(
+      { taskId: handle.taskId, exitCode: result.exitCode },
+      'Could not remove pending DDEV snapshots',
+    );
+}
+
 /** `ddev snapshot --name=<name>` takes the boot turn only for haive-import-<task>
  *  and haive-migrated-<task>. Rename and pre-migration callers already own it.
  *  Restore with `ddev snapshot restore <name>`. */
@@ -2509,21 +2544,29 @@ export async function ddevSnapshot(
           const target = ordinary(await durabilityKey(getDb(), handle.taskId));
           // A previous file at the deterministic name would pass an existence check
           // even if DDEV wrote nothing. Publish only this attempt's verified file.
-          const pending = ordinary('pending-' + randomUUID());
-          const result = await snapshotInTurn(
-            handle,
-            () => snapshot(pending),
-            undefined,
-            opts.signal,
-          );
-          if (result.exitCode !== 0) return result;
-          const check = await ddevSnapshotWritten(handle, pending, opts.live, target);
-          if (!check.written) return { ...result, exitCode: check.exitCode };
-          const snapshotFile = /^HAIVE_SNAPSHOT_WRITTEN=([A-Za-z0-9._-]+)$/m.exec(
-            check.output,
-          )?.[1];
-          if (!snapshotFile?.startsWith(target + '-')) return result;
-          return { ...result, snapshotFile };
+          await clearPendingSnapshots(handle);
+          const pending = ordinary('pending-' + handle.taskId + '-' + randomUUID());
+          if (!/^[A-Za-z0-9._-]+$/.test(pending)) throw new Error('Invalid DDEV snapshot name');
+          let published = false;
+          try {
+            const result = await snapshotInTurn(
+              handle,
+              () => snapshot(pending),
+              undefined,
+              opts.signal,
+            );
+            if (result.exitCode !== 0) return result;
+            const check = await ddevSnapshotWritten(handle, pending, opts.live, target);
+            if (!check.written) return { ...result, exitCode: check.exitCode };
+            const snapshotFile = /^HAIVE_SNAPSHOT_WRITTEN=([A-Za-z0-9._-]+)$/m.exec(
+              check.output,
+            )?.[1];
+            if (!snapshotFile?.startsWith(target + '-')) return result;
+            published = true;
+            return { ...result, snapshotFile };
+          } finally {
+            if (!published) await clearPendingSnapshots(handle);
+          }
         },
         opts.signal,
       );
@@ -4463,8 +4506,10 @@ async function durabilitySnapshotEntries(
       strict: true,
     });
     if (!stat || (stat.kind !== 'file' && stat.kind !== 'directory')) continue;
-    if (verifyFresh && stat.kind === 'file' && !stat.stats.size)
-      throw new Error('Empty DDEV snapshot');
+    if (stat.kind === 'file' && stat.stats.size === 0) {
+      if (verifyFresh) throw new Error('Empty DDEV snapshot');
+      continue;
+    }
     candidates.push({ name: entry.name, modified: stat.stats.mtimeMs });
   }
   return candidates;

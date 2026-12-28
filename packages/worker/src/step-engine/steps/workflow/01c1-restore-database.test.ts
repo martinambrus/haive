@@ -94,6 +94,7 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
     dump: { status: string },
     imported = false,
     siblingImported: false | 'state' | 'step' | 'none' = false,
+    siblingStatus = 'completed',
   ): StepContext {
     const fake = createFakeDb({
       tasks: schema.tasks,
@@ -131,7 +132,7 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
     }
     if (siblingImported) {
       const sibling = randomUUID();
-      fake.insert(schema.tasks, { id: sibling, userId, dbUploadId: dumpId, status: 'completed' });
+      fake.insert(schema.tasks, { id: sibling, userId, dbUploadId: dumpId, status: siblingStatus });
       if (siblingImported === 'state')
         fake.insert(schema.taskDatabaseStates, {
           taskId: sibling,
@@ -157,8 +158,14 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
       restoreDatabaseStep.shouldRun!(failedTask({ status: 'complete' }, true)),
     ).resolves.toBe(true);
     await expect(
-      restoreDatabaseStep.shouldRun!(failedTask({ status: 'complete' }, false, 'state')),
+      restoreDatabaseStep.shouldRun!(failedTask({ status: 'complete' }, false, 'state', 'failed')),
     ).rejects.toThrow(/another task/);
+  });
+
+  it('releases the recovery reservation when the holder has ended', async () => {
+    await expect(
+      restoreDatabaseStep.shouldRun!(failedTask({ status: 'complete' }, false, 'state')),
+    ).resolves.toBe(true);
   });
 
   it('skips, as before T593, a consumed dump no task has a recorded import of', async () => {
@@ -256,7 +263,7 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
 });
 
 describe('uploaded dump cleanup after import', () => {
-  const failures = ['none', 'cleanup', 'owed', 'snapshot', 'missing', 'throw', 'stop'];
+  const failures = ['none', 'cleanup', 'sibling', 'owed', 'snapshot', 'missing', 'throw', 'stop'];
   it.each(failures)('T986-76 handles the post-import snapshot (failure: %s)', async (failure) => {
     warning.mockClear();
     cleanup.snapshot.mockReset().mockResolvedValue({
@@ -343,6 +350,18 @@ describe('uploaded dump cleanup after import', () => {
         previousIterations: [],
       });
 
+    if (failure === 'sibling')
+      cleanup.snapshot.mockImplementationOnce(async () => {
+        const sibling = randomUUID();
+        fake.insert(schema.tasks, { id: sibling, userId, dbUploadId: dumpId, status: 'failed' });
+        fake.insert(schema.taskDatabaseStates, {
+          taskId: sibling,
+          repositoryId,
+          baseRevision: 0,
+          importedAt: new Date(),
+        });
+        return { exitCode: 0, output: '', snapshotFile: 'saved.zst' };
+      });
     const result = apply();
     if (failure === 'stop') {
       await expect(result).rejects.toBeInstanceOf(TaskCancelledError);
@@ -350,6 +369,12 @@ describe('uploaded dump cleanup after import', () => {
     }
     expect(await result).toEqual({ imported: true });
     expect(cleanup.snapshot.mock.lastCall?.[2].signal).toBe(ctx.signal);
+    if (failure === 'sibling') {
+      expect(fake.rows(schema.taskDatabaseStates)[0]?.importedAt).toBeInstanceOf(Date);
+      expect(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
+      expect(cleanup.remove).not.toHaveBeenCalled();
+      return;
+    }
     if (failure === 'owed') {
       expect(warning.mock.calls.flat().join(' ')).toMatch(/restore.*owed/i);
       expect(cleanup.remove).not.toHaveBeenCalled();
@@ -359,6 +384,7 @@ describe('uploaded dump cleanup after import', () => {
       expect(fake.rows(schema.taskDatabaseStates)[0]?.importedAt).toBeInstanceOf(Date);
       expect(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
       expect(cleanup.remove).not.toHaveBeenCalled();
+      expect(warning.mock.calls.flat().join(' ')).toMatch(/upload.*kept.*Retry.*recovery point/i);
       expect(warn).toHaveBeenCalledOnce();
       expect(JSON.stringify(warn.mock.calls)).not.toContain('private snapshot output');
       // The fake database cannot evaluate the restore event's greatest() timestamp.

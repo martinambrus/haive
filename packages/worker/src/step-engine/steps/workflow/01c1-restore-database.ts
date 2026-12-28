@@ -1,4 +1,8 @@
-import { isRenameBackup, pendingDatabaseRestore } from '@haive/shared/database-restore';
+import {
+  discardOnly,
+  isRenameBackup,
+  pendingDatabaseRestore,
+} from '@haive/shared/database-restore';
 import { and, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import type { FormSchema } from '@haive/shared';
 import { safeErrorDetails } from '@haive/shared/logger';
@@ -54,14 +58,22 @@ async function readUpload(ctx: StepContext, id: string, importedAt?: Date | null
     where: eq(schema.dbUploads.id, id),
     columns: { id: true, dumpPath: true, status: true },
   });
-  if (upload?.status === 'complete') await assertUploadAvailable(ctx, id);
-  if (upload?.status === 'consumed') {
+  if (upload?.status === 'complete' || upload?.status === 'consumed') {
     if (importedAt === undefined) {
       const state = await ctx.db.query.taskDatabaseStates.findFirst({
         where: eq(schema.taskDatabaseStates.taskId, ctx.taskId),
         columns: { importedAt: true },
       });
       importedAt = state?.importedAt;
+    }
+    // Two imports can finish together. Each holder can still retry its own
+    // snapshot while the shared upload remains reserved against new imports.
+    if (upload.status === 'complete') {
+      if (!importedAt && (await siblingImported(ctx, id, true)))
+        throw new Error(
+          'This uploaded dump is reserved for recovery by another task. Upload a separate copy for this task.',
+        );
+      return upload;
     }
     // Refuse only on positive evidence that ANOTHER task imported it. Imports before T593 did
     // not stamp `importedAt`, so a task that consumed its own upload back then has none, and
@@ -75,21 +87,21 @@ async function readUpload(ctx: StepContext, id: string, importedAt?: Date | null
   return upload;
 }
 
-async function assertUploadAvailable(ctx: StepContext, id: string, tx?: DbTx) {
-  if (await siblingImported(ctx, id, tx))
-    throw new Error(
-      'This uploaded dump is reserved for recovery by another task. Upload a separate copy for this task.',
-    );
-}
-
-async function siblingImported(ctx: StepContext, uploadId: string, tx?: DbTx): Promise<boolean> {
+async function siblingImported(
+  ctx: StepContext,
+  uploadId: string,
+  recoveryOnly = false,
+  tx?: DbTx,
+): Promise<boolean> {
   const db = tx ?? ctx.db;
   const siblings = await db.query.tasks.findMany({
     where: and(eq(schema.tasks.dbUploadId, uploadId), ne(schema.tasks.id, ctx.taskId)),
-    columns: { id: true },
+    columns: { id: true, status: true },
   });
-  if (siblings.length === 0) return false;
-  const ids = siblings.map((task) => task.id);
+  const ids = siblings
+    .filter((task) => !recoveryOnly || !discardOnly(task.status))
+    .map((task) => task.id);
+  if (!ids.length) return false;
   const imported = await db.query.taskDatabaseStates.findFirst({
     where: and(
       inArray(schema.taskDatabaseStates.taskId, ids),
@@ -469,7 +481,9 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
       // Record consumption and this task's import together. A Retry must never see
       // its own upload as consumed by a sibling, even if cleanup fails.
       if (importEpoch === undefined) throw new Error('The task is unavailable');
-      const consumed = await withSnapshotStep(ctx, importEpoch, async (tx) => {
+      const uploadState = await withSnapshotStep(ctx, importEpoch, async (tx) => {
+        let available = false;
+        let reserved = false;
         if (d.dbUploadId) {
           // A sibling may have imported while DDEV ran. Serialise publication
           // of importedAt with consumption across tasks, even across repositories.
@@ -478,7 +492,8 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
             .from(schema.dbUploads)
             .where(eq(schema.dbUploads.id, d.dbUploadId))
             .for('update');
-          if (current?.status === 'complete') await assertUploadAvailable(ctx, d.dbUploadId, tx);
+          available = current?.status === 'complete';
+          if (available && durable) reserved = await siblingImported(ctx, d.dbUploadId, true, tx);
         }
         await tx
           .update(schema.taskDatabaseStates)
@@ -489,7 +504,8 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
           .where(eq(schema.taskDatabaseStates.taskId, ctx.taskId));
         // A complete upload with importedAt is still the task's recovery copy.
         // Leave it available to 01c1 on Retry until publication succeeds.
-        if (!d.dbUploadId || !durable) return false;
+        if (!d.dbUploadId || !available || reserved) return 'unavailable';
+        if (!durable) return 'kept';
         const [claimed] = await tx
           .update(schema.dbUploads)
           .set({ status: 'consumed', updatedAt: new Date() })
@@ -497,15 +513,29 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
             and(eq(schema.dbUploads.id, d.dbUploadId), eq(schema.dbUploads.status, 'complete')),
           )
           .returning({ id: schema.dbUploads.id });
-        return !!claimed;
+        return claimed ? 'consumed' : 'unavailable';
       });
-      if (snap?.restoreOwed)
+      if (!durable) {
+        const reason = snap?.restoreOwed
+          ? 'A database restore is still owed. The existing recovery snapshot was kept.'
+          : 'The recovery snapshot could not be verified.';
+        const retry =
+          uploadState === 'kept'
+            ? ' The uploaded dump was kept. Retry this step to import it again and save the recovery point.'
+            : '';
         await appendStepWarning(
           ctx.db,
           ctx.taskStepId,
-          'The import succeeded, but a database restore is still owed. The existing recovery snapshot was kept.',
-        );
-      if (consumed && dump)
+          'The import succeeded. ' + reason + retry,
+        ).catch((error: unknown) => {
+          if (error instanceof StepSupersededError) throw error;
+          ctx.logger.warn(
+            { taskId: ctx.taskId, cause: safeErrorDetails(error) },
+            'Could not record the import snapshot warning',
+          );
+        });
+      }
+      if (uploadState === 'consumed' && dump)
         await removeNoFollow(dump.anchor, dump.rel).catch((err: unknown) => {
           ctx.logger.warn(
             { cause: safeErrorDetails(err), taskId: ctx.taskId, dbUploadId: d.dbUploadId },

@@ -762,6 +762,8 @@ it('keeps the rename owed if Docker stops answering during observation', async (
 
 it('identifies the task and thrown probe code without logging private output', async () => {
   h.last = undefined;
+  // The pending-file cleanup runs before the version probe.
+  vi.mocked(taskRunnerId).mockResolvedValueOnce(handle.container);
   vi.mocked(taskRunnerId).mockRejectedValueOnce(
     Object.assign(new TypeError('private output'), { code: 'EIO' }),
   );

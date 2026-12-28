@@ -31,7 +31,11 @@ via pipefail. No container recreation, additional mount or temporary dump copy i
 dumps keep their existing read-only mount. A successful saved import records `imported_at` and
 sets the save baseline to the offered revision under step/task ownership fencing; retrying cached
 detect data must not re-import over subsequent work. The existing task-local DDEV durability
-snapshot supports cold runtime recovery. A saved project dump is never consumed or deleted as
+snapshot supports cold runtime recovery. A verified publication moves other series
+of the same name outside DDEV’s restore prefix. Before restore, Haive repairs a
+duplicate name by keeping the newest nonempty file. A restore pin checks the
+effective database reported after 07c or 01c startup, including overrides and defaults,
+with the authored baseline as fallback when that field is absent. A saved project dump is never consumed or deleted as
 though it were an uploaded dump. Even a consumed upload suppresses fallback to a saved checkpoint.
 
 ## Saving and concurrent tasks
@@ -47,7 +51,9 @@ is neither. A `ddev.database.restore` task event records each restore owed and e
 leaves one owed. An ensure that finds the runner serving restores it first when the database has no
 tables. Existing tables may hold later work, so recovery leaves them intact. Saving fails with that
 reason and reopens the form. **Rebuild DDEV** restores the owed snapshot, ahead of any newer one, and
-Retry saves. While it is owed, a browser-access change takes no snapshot of the database, which would
+Retry saves. While a restore is owed, 06a refuses to migrate and the boot turn
+blocks publication of import and migration snapshots. A browser-access change
+also takes no snapshot of the database, which would
 outrank the one it is owed, so a runner whose database has tables, or cannot be counted, is kept
 rather than replaced.
 
@@ -97,7 +103,9 @@ because they cannot identify whether recovery or an upstream reset moved the epo
 migrations. It shares startup’s DDEV eligibility check: an upload alone cannot start DDEV in a
 non-DDEV workflow. An explicitly selected saved database reports missing DDEV eligibility rather
 than continuing without the requested restore. Already imported saved snapshots and consumed
-uploads are skipped on retry.
+uploads are skipped on retry. An upload stays available to its importer for Retry
+if no recovery snapshot was verified. See [Worker restarts](worker-restarts.md) for
+shared uploads and expiry.
 
 ## Cleanup
 

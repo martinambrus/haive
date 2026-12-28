@@ -73,6 +73,7 @@ vi.mock('../../../repo/git-exec.js', () => ({ gitRun: async () => null }));
 
 const uploadId = randomUUID();
 const fake = createFakeDb({
+  taskDatabaseStates: schema.taskDatabaseStates,
   dbUploads: schema.dbUploads,
   taskEvents: schema.taskEvents,
   tasks: schema.tasks,
