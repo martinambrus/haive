@@ -16,6 +16,7 @@ vi.mock('../src/sandbox/ddev-runner.js', () => ({
   ddevExec: vi.fn(),
   ddevSnapshot: vi.fn(async () => ({ exitCode: 0, output: '', snapshotFile: 'saved.zst' })),
   ddevMigratedSnapshotName: vi.fn(() => 'migrated-snap'),
+  explicitlyOmitsDatabase: vi.fn(async () => false),
 }));
 
 // withDdevProgress just wraps a streaming call; invoke its callback with a noop
@@ -29,7 +30,7 @@ vi.mock('../src/step-engine/steps/workflow/_app-runtime.js', () => ({
 }));
 
 import { dbMigrateStep } from '../src/step-engine/steps/workflow/06a-db-migrate.js';
-import { ddevExec, ddevSnapshot } from '../src/sandbox/ddev-runner.js';
+import { ddevExec, ddevSnapshot, explicitlyOmitsDatabase } from '../src/sandbox/ddev-runner.js';
 import { ensureDdevWithProgress } from '../src/step-engine/steps/workflow/_app-runtime.js';
 
 const warning = vi.hoisted(() => vi.fn(async () => {}));
@@ -161,6 +162,15 @@ describe('06a-db-migrate apply', () => {
       expect(ddevSnapshot).not.toHaveBeenCalled();
     },
   );
+
+  it('runs the migration when the owed restore has no database to go into', async () => {
+    // 07c and CLI admission admit a project that omits its database; 06a does the same.
+    owed.mockResolvedValueOnce({ snapshot: 'saved' });
+    vi.mocked(explicitlyOmitsDatabase).mockResolvedValueOnce(true);
+    vi.mocked(ddevExec).mockResolvedValue({ exitCode: 0, output: 'Connected' });
+    await expect(dbMigrateStep.apply(ctx, applyArgs(drupalDetect, {}))).resolves.toBeDefined();
+    expect(ddevExec).toHaveBeenCalled();
+  });
 
   it('warns when a new restore obligation prevented publication', async () => {
     vi.mocked(ddevExec).mockResolvedValue({ exitCode: 0, output: 'Connected' });

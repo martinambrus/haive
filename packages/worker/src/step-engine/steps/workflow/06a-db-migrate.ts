@@ -14,6 +14,7 @@ import {
   ddevSnapshot,
   ddevMigratedSnapshotName,
   ddevMigrationSnapshotPresent,
+  explicitlyOmitsDatabase,
 } from '../../../sandbox/ddev-runner.js';
 import { rethrowDdevStepError } from './_ddev-cancellation.js';
 import { ensureDdevWithProgress, withDdevProgress } from './_app-runtime.js';
@@ -204,7 +205,8 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     // The runner can be gone since 01c. A handle rebuilt from the task id would exec into nothing.
     const handle = await ensureDdevWithProgress(ctx, d.repoSubpath);
     const pending = await pendingDatabaseRestore(ctx.db, ctx.taskId);
-    if (pending) {
+    // As in 07c and CLI admission: a project that omits its database has nothing to restore into.
+    if (pending && !(await explicitlyOmitsDatabase(handle))) {
       const owed = pending.probeOnly ? null : pending.snapshot;
       throw new Error(
         'A database restore is still owed. ' +
