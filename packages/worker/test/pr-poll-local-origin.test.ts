@@ -221,13 +221,19 @@ it('a PR without its URL records no merged event or advance', async () => {
   expect(db.query.taskSteps.findFirst).not.toHaveBeenCalled();
 });
 
-it.each(['stamp', 'repository', 'approval'])(
-  'keeps a withheld %s private across polls',
-  async (source) => {
+it.each([
+  { source: 'stamp', port: '', separator: '?' },
+  { source: 'repository', port: '', separator: '?' },
+  { source: 'approval', port: '', separator: '?' },
+  { source: 'stamp', port: ':' + randomBytes(2).readUInt16BE(), separator: '?' },
+  { source: 'repository', port: ':', separator: '#' },
+])(
+  'keeps a withheld $source private across polls, case %#',
+  async ({ source, port, separator }) => {
     vi.spyOn(secretsService, 'getMasterKek').mockResolvedValue(randomBytes(32).toString('hex'));
     const prefix = 'x' + randomBytes(8).toString('hex');
-    const binding = `https://${prefix}/acme/app`;
-    const raw = `${binding}?${randomBytes(8).toString('hex')}@example.test`;
+    const binding = `https://${prefix}${port ? '.test' + port : ''}/acme/app`;
+    const raw = `${binding}${separator}${randomBytes(8).toString('hex')}@example.test`;
     const { db, writes } = fixture({
       prRemoteUrl: source === 'stamp' ? raw : null,
       repoRemote: source === 'repository' ? raw : null,

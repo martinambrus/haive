@@ -168,12 +168,15 @@ export function hasAmbiguousGitUserinfo(value: string): boolean {
   // prefix look exactly like a host and port followed by a query or fragment.
   if (rest[end] !== '/') return true;
   if (!plainHost(authority)) return true;
-  // A port and a second host in the path leave the address ambiguous.
-  // An ordinary ref or a contact in the query does not change the display.
+  // Check before dropping a query or fragment so a withheld identity stays
+  // protected when it is saved. Numeric version labels alone are ordinary refs.
   if (!/:\d*$/.test(authority)) return false;
-  const path = rest.slice(end).split(/[?#]/, 1)[0]!;
-  for (const [, word] of path.matchAll(/@([\w.-]+)/g)) {
-    if (word!.toLowerCase() === 'localhost' || DOTTED_HOST.test(word!)) return true;
+  for (const match of rest.slice(end).matchAll(/@(\[[\da-f:.]+\]|[\w.-]+)/gi)) {
+    const word = match[1]!;
+    if (!plainHost(word)) continue;
+    if (word.startsWith('[') || /^[\d.]+$/.test(word)) return true;
+    const name = word.replace(/\.$/, '');
+    if (/[a-z]/i.test(name.slice(name.lastIndexOf('.') + 1))) return true;
   }
   return false;
 }
