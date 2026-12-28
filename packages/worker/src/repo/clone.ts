@@ -45,7 +45,11 @@ import {
   type RepoJobPayload,
 } from '@haive/shared';
 import { convergeRtkQuestion } from '@haive/shared/rtk-enabled';
-import { isAllowedGitRemoteUrl, redactGitUrl } from '@haive/shared/schemas';
+import {
+  hasAmbiguousGitUserinfo,
+  isAllowedGitTransportUrl,
+  redactGitUrl,
+} from '@haive/shared/schemas';
 import { markProjectStateDirty } from '@haive/shared/project-state-outbox';
 import {
   ENVIRONMENT_UNIT,
@@ -105,17 +109,19 @@ export async function gitClone(
     { guardedRemote: guard.argv.length > 0 ? guard.env : undefined },
   );
   if (result.code !== 0) {
-    const msg = scrubSecret(result.stderr, auth?.secret ?? null).trim();
+    const msg = hasAmbiguousGitUserinfo(url)
+      ? 'Git could not use the withheld remote address.'
+      : scrubSecret(result.stderr, auth?.secret ?? null).trim();
     throw new Error(`git clone failed (exit ${result.code}): ${msg}`);
   }
 }
 
-/** Legacy database rows cross the same URL boundary as newly submitted remotes. */
+/** Legacy database rows still have to pass the transport allowlist. */
 export function assertCloneUrl(
   url: string,
   context: 'clone' | 'refresh' | 'bundle' = 'clone',
 ): void {
-  if (!isAllowedGitRemoteUrl(url)) throw new OriginUrlError(url, 'fetch', context);
+  if (!isAllowedGitTransportUrl(url)) throw new OriginUrlError(url, 'fetch', context);
 }
 
 const MIRROR_READ_CAP = 1024 * 1024;

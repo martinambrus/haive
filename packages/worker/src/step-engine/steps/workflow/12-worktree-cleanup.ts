@@ -33,7 +33,13 @@ import {
 import { buildMergeFixPrompt } from '../../git-merge.js';
 import { readCheckoutBranch, recordedBranch } from '../../../repo/checkout-head.js';
 import { gitRun } from '../../../repo/git-exec.js';
-import { OriginUrlError, getOriginUrl, pushBranch, taskRemoteUrl } from '../../../repo/git-push.js';
+import {
+  OriginUrlError,
+  getOriginUrl,
+  pushBranch,
+  savedTaskRemote,
+  taskRemoteUrl,
+} from '../../../repo/git-push.js';
 import { worktreesHoldingBranch } from '../../../repo/git-workspace.js';
 import { removeWorktreeDir } from '../../../repo/worktree-remove.js';
 import { submoduleHistoryAtRisk } from '../../../repo/submodule-history.js';
@@ -82,6 +88,7 @@ interface WorktreeCleanupDetect {
   /** Whether the repo has a pushable `origin` remote (gates the base-push fields). */
   hasOrigin: boolean;
   originUrl: string | null;
+  originWithheld?: boolean;
   originError?: string | null;
   /** Credential bound to the repo (default selection for the push). */
   boundCredentialId: string | null;
@@ -387,6 +394,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     let projectionEdits: string[] = [];
     let hasOrigin = false;
     let originUrl: string | null = null;
+    let originWithheld = false;
     let originError: string | null = null;
     let boundCredentialId: string | null = null;
     let credentials: WorktreeCleanupDetect['credentials'] = [];
@@ -410,7 +418,12 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         });
       }
       try {
-        originUrl = await getOriginUrl(ctx.repoPath);
+        originUrl = await getOriginUrl(ctx.repoPath, {
+          saved: await savedTaskRemote(ctx),
+          onWithheld: () => {
+            originWithheld = true;
+          },
+        });
         hasOrigin = originUrl !== null;
       } catch (err) {
         if (!(err instanceof OriginUrlError)) throw err;
@@ -459,6 +472,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       repositoryId,
       hasOrigin,
       originUrl,
+      ...(originWithheld ? { originWithheld } : {}),
       originError,
       boundCredentialId,
       credentials,
@@ -699,7 +713,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         {
           type: 'checkbox',
           id: 'pushBase',
-          label: `Push ${base} to origin (${detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'}) after merging`,
+          label: `Push ${base} to origin (${detected.originWithheld ? 'address withheld' : detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'}) after merging`,
           default: false,
           visibleWhen: { field: 'action', equals: 'merge_remove' },
         },

@@ -414,3 +414,13 @@ it.each(['draining', 'maintenance'])(
     }
   },
 );
+
+it('keeps the existing binding for a withheld remote during reconciliation', async () => {
+  const host = 'x' + randomBytes(8).toString('hex');
+  const remoteUrl = `https://${host}?${randomBytes(8).toString('hex')}@example.test/repo`;
+  fake.patch(schema.repositories, id, { remoteUrl });
+  await reconcileRemote(id, userId);
+  expect(JSON.stringify(h.git.mock.calls).includes(`"https://${host}"`)).toBe(true);
+  expect(JSON.stringify(info.mock.calls).includes(host)).toBe(false);
+  expect(pending()).toBeNull();
+});

@@ -3,6 +3,8 @@ import { randomBytes } from 'node:crypto';
 import { expect, it } from 'vitest';
 import {
   gitRemoteUrlSchema,
+  gitCredentialTarget,
+  isAllowedGitRemoteUrl,
   redactEditableGitUrl,
   redactGitText,
   redactGitUrl,
@@ -59,6 +61,22 @@ it.each([
   expect(redactGitText(input)).toBe(expected);
 });
 
+it.each([
+  'see https://example.test then contact support@example.test',
+  'npm notice see https://nodejs.org for details\nnpm error code E404\nnpm error 404 pkg@1.0.0 not found',
+  'Listening on http://localhost:3000\n\n> app@1.0.0 dev\n> vite',
+  'Fetching https://example.test\nfrom origin of git@example.test:org/repo',
+  'see https://example.test support@example.test',
+  'see https://host\napp@1.0.0',
+  'see https://host\r\napp@1.0.0',
+  'see https://host more app@1.0.0',
+  'see https://host  app@1.0.0',
+  'see https://host\rapp@1.0.0',
+])('keeps diagnostic text after a bare URL, case %#', (input) => {
+  // Display normalization adds the root slash to bare HTTP URLs.
+  expect(redactGitText(input)).toBe(input.replace(/https?:\/\/\S+/, '$&/'));
+});
+
 // Assertions deliberately compare booleans so a red control never prints a secret.
 it.each(["'", '"', '<', '>', '`', '?', '#'])(
   'redacts delimiter case %# without consuming prose',
@@ -73,7 +91,7 @@ it.each(["'", '"', '<', '>', '`', '?', '#'])(
     expect(safe.includes(left)).toBe(false);
     expect(safe).toContain('then retry https://other.test/public');
     if (delimiter === '?' || delimiter === '#')
-      expect(safe === "failed 'https:' then retry https://other.test/public").toBe(true);
+      expect(safe === "failed 'https: [withheld]' then retry https://other.test/public").toBe(true);
     else expect(safe).toContain('https://example.test/repo.git');
   },
 );
@@ -108,21 +126,19 @@ it('retains quoted URL boundaries, adjacent prose and independent URLs', () => {
 });
 
 it.each([
-  'example.test?data=x@private',
-  'example.test?data=x@private/y',
   'user:{left}?{right}@host/x',
   'user:{left}#{right}@host',
   'u:{left}?{right}@host:443',
   'u:{left}?{right}@host:',
   '{left}?{right}@host',
   'owner@host#data=x@private/y',
-])('shows only the scheme for ambiguous Git userinfo: case %#', (shape) => {
+])('marks the withheld scheme for ambiguous Git userinfo: case %#', (shape) => {
   const url =
     'https://' +
     shape
       .replace('{left}', randomBytes(8).toString('hex'))
       .replace('{right}', randomBytes(8).toString('hex'));
-  expect(redactGitUrl(url) === 'https:').toBe(true);
+  expect(redactGitUrl(url) === 'https: [withheld]').toBe(true);
 });
 
 it.each([
@@ -153,6 +169,52 @@ it.each([' ', '\t', '\r', '\n'])(
     expect(safe).toContain('then retry');
   },
 );
+it.each([
+  ['', ' ', ' word'],
+  ['', '  ', ''],
+  ['', '\n', ''],
+  ['', '\r\n', ''],
+  ['"', ' ', ' word'],
+  ["'", '\n', ''],
+])(
+  'keeps a split password private when its prefix cannot be a host: case %#',
+  (quote, space, more) => {
+    // `user:<text>` with a non-numeric text can only open userinfo, so its @ may come later.
+    const prefix = 'pa' + randomBytes(4).toString('hex');
+    const suffix = 'ss' + randomBytes(4).toString('hex');
+    const safe = redactGitText(
+      `failed https://user:${prefix}${quote}${space}${suffix}${more}@example.test/repo then retry`,
+    );
+    expect(safe.includes(prefix)).toBe(false);
+    expect(safe.includes(suffix)).toBe(false);
+    expect(safe).toContain('then retry');
+  },
+);
+it.each(['  ', '\n', ' \t'])(
+  'keeps a split password private when it already holds an @: case %#',
+  (space) => {
+    const prefix = 'pa' + randomBytes(4).toString('hex');
+    const middle = 'ss' + randomBytes(4).toString('hex');
+    const suffix = 'su' + randomBytes(4).toString('hex');
+    const safe = redactGitText(
+      `failed 'https://user:${prefix}@${middle}${space}${suffix}@example.test/repo' then retry`,
+    );
+    expect(safe.includes(prefix)).toBe(false);
+    expect(safe.includes(middle)).toBe(false);
+    expect(safe.includes(suffix)).toBe(false);
+    expect(safe).toContain('then retry');
+  },
+);
+it.each(['>', '<', '`'])('keeps a host-shaped password prefix private before %s', (delimiter) => {
+  // `john.doe:123` reads as a host and port, but the delimiter cannot end a URL.
+  const tail = 'se' + randomBytes(4).toString('hex');
+  const safe = redactGitText(
+    `failed 'https://john.doe:123${delimiter}${tail}<@example.test/repo' then retry`,
+  );
+  expect(safe.includes('john.doe')).toBe(false);
+  expect(safe.includes(tail)).toBe(false);
+  expect(safe).toContain('then retry');
+});
 it('does not read later prose or email addresses as userinfo', () => {
   const input = 'see "https://example.test:443/repo" then contact support@example.test';
   expect(redactGitText(input)).toContain('then contact support@example.test');
@@ -248,4 +310,92 @@ it.each([
   ['file://user:fixture-password@example.test/repo', 'file:'],
 ])('keeps editable response policy safe for legacy remote case %#', (raw, expected) => {
   expect(redactEditableGitUrl(raw) === expected).toBe(true);
+});
+
+it.each(['?', '#'])('refuses ambiguous userinfo with %s only on write', (delimiter) => {
+  const name = 'x' + randomBytes(8).toString('hex');
+  const port = randomBytes(2).readUInt16BE();
+  const tail = randomBytes(8).toString('hex');
+  for (const prefix of [name, `${name}:${port}`, `${name}:`, `git@${name}`]) {
+    const raw = `https://${prefix}${delimiter}${tail}@example.test/repo`;
+    expect.soft(isAllowedGitRemoteUrl(raw)).toBe(false);
+    const parsed = gitRemoteUrlSchema.safeParse(raw);
+    expect
+      .soft(!parsed.success && /percent-encode/i.test(parsed.error.issues[0]!.message))
+      .toBe(true);
+    expect.soft(redactEditableGitUrl(raw) === 'https: [withheld]').toBe(true);
+    const transport = prefix.startsWith('git@') ? raw.replace('git@', '') : raw;
+    expect.soft(redactGitUrl(raw, true) === transport).toBe(true);
+    expect.soft(gitCredentialTarget(raw) !== null).toBe(true);
+  }
+});
+
+it.each([
+  'https://[2001:db8::1]:8443/owner@team/repo',
+  'https://example.test:443/repo?contact=x@y',
+  'https://example.test/repo#x@y',
+  'git@host:path',
+  'ssh://git@example.test:2222/repo',
+  'https://[2001:db8::1]:8443/repo',
+])('keeps network remote case %# usable', (url) => {
+  expect(isAllowedGitRemoteUrl(url)).toBe(true);
+  expect(gitRemoteUrlSchema.parse(url)).toBe(url);
+  expect(redactEditableGitUrl(url)).toBe(url.split(/[?#]/)[0]);
+});
+
+it.each(['%3F', '%23', '%40', '%2F'])('accepts encoded credential case %#', (encoded) => {
+  const token = randomBytes(8).toString('hex') + encoded + randomBytes(8).toString('hex');
+  const url = `https://user:${token}@example.test:443/repo`;
+  expect(isAllowedGitRemoteUrl(url)).toBe(true);
+  expect(gitRemoteUrlSchema.safeParse(url).data === 'https://example.test:443/repo').toBe(true);
+  expect(redactEditableGitUrl(url) === 'https://example.test:443/repo').toBe(true);
+});
+
+it.each(['git://example.test/repo', 'file:///tmp/repo', 'file:/tmp/repo', '/tmp/repo', './repo'])(
+  'keeps the existing display and transport restrictions for case %#',
+  (url) => {
+    expect(isAllowedGitRemoteUrl(url)).toBe(false);
+    expect(redactEditableGitUrl(url)).toBe(url);
+  },
+);
+
+it.each([
+  'file:///tmp/a@b',
+  'file:///home/me@corp.example/x.git',
+  'file:///app/node_modules/.pnpm/@scope+pkg@1.0.0/node_modules/@scope/pkg/dist/index.js:12:3',
+  'webpack://app/./node_modules/@scope/pkg/index.js',
+  'webpack:///./node_modules/@scope/pkg/index.js',
+  'custom:///path@host',
+])('keeps local paths in diagnostics without allowing the transport, case %#', (url) => {
+  const display = new URL(url).href;
+  expect(redactGitUrl(url)).toBe(display);
+  expect(redactEditableGitUrl(url)).toBe(display);
+  expect(redactGitText('at ' + url)).toBe('at ' + display);
+  expect(isAllowedGitRemoteUrl(url)).toBe(false);
+});
+
+it.each(['http', 'https', 'ssh', 'git'])(
+  'withholds an empty %s authority before a split token',
+  (scheme) => {
+    const url = scheme + ':///tokA/tokB@example.test/repo';
+    expect(redactGitUrl(url) === scheme + ': [withheld]').toBe(true);
+  },
+);
+
+// A credential before ? or # cannot be distinguished from a host followed by a query or fragment.
+it.each([
+  'https://example.test?data=x@private/y',
+  'https://example.test#data=x@private',
+  'https://example.test?contact=x@y',
+  'https://john.doe:12?pwB@example.test/repo',
+  'https://john.doe?pwB@example.test/repo',
+  'https://john.doe:12#pwB@example.test/repo',
+  'https://john.doe#pwB@example.test/repo',
+])('withholds and refuses an ambiguous query or fragment, case %#', (url) => {
+  expect(isAllowedGitRemoteUrl(url)).toBe(false);
+  expect(gitRemoteUrlSchema.safeParse(url).success).toBe(false);
+  for (const redact of [redactGitUrl, redactEditableGitUrl, redactGitText]) {
+    expect(redact(url) === 'https: [withheld]').toBe(true);
+  }
+  expect(redactGitUrl(url, true) === url).toBe(true);
 });

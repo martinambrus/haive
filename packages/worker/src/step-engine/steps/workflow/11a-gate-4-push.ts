@@ -7,7 +7,13 @@ import {
 } from '@haive/database';
 import { insertAuditEvent, logAuditEvent, type AuditEvent } from '../../../audit.js';
 import type { FormSchema } from '@haive/shared';
-import { gitRemoteUrlSchema, parseScpLikeGitUrl, redactGitUrl } from '@haive/shared/schemas';
+import {
+  gitRemoteUrlSchema,
+  gitTransportUrlSchema,
+  hasAmbiguousGitUserinfo,
+  parseScpLikeGitUrl,
+  redactGitUrl,
+} from '@haive/shared/schemas';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import {
@@ -52,6 +58,7 @@ async function persistPushOrigin(
   if (!addOrigin && initial.remoteUrl !== null) return true;
 
   let accepted = true;
+  let skippedBinding = false;
   let addedOrigin = false;
   let restoreFailure: Error | undefined;
   let event: AuditEvent | undefined;
@@ -110,16 +117,30 @@ async function persistPushOrigin(
         )
           return false;
         let approvedUrl = remoteUrl;
+        let withholdHost = hasAmbiguousGitUserinfo(remoteUrl);
         if (!addOrigin) {
-          const current = await boundedRemoteGit((signal) => getOriginUrl(workspace, { signal }));
+          const current = await boundedRemoteGit((signal) =>
+            getOriginUrl(workspace, {
+              signal,
+              onWithheld: () => {
+                withholdHost = true;
+              },
+            }),
+          );
           if (current === null)
             throw new Error('Origin disappeared while this push was waiting; retry');
-          const parsed = gitRemoteUrlSchema.safeParse(current);
+          const parsed = gitTransportUrlSchema.safeParse(current);
           if (!parsed.success) throw new Error('Origin is not a valid Git remote');
-          const detected = gitRemoteUrlSchema.safeParse(detectedOriginUrl);
+          const detected = gitTransportUrlSchema.safeParse(detectedOriginUrl);
           if (!detected.success || parsed.data !== detected.data)
             throw new Error('Origin changed since the form was shown; retry this step');
           approvedUrl = detected.data;
+          // A checkout origin can still be used for this push. Its approval identity
+          // may already have lost the suffix that made the original unsafe to save.
+          if (withholdHost || hasAmbiguousGitUserinfo(approvedUrl)) {
+            skippedBinding = true;
+            return true;
+          }
         }
         if (credentialId) await buildCredentialHelper(tx, credentialId, ctx.userId, approvedUrl);
         const patch = {
@@ -139,7 +160,9 @@ async function persistPushOrigin(
               source: 'gate4_push',
               actorKind: 'task_user',
               fields,
-              host: parseScpLikeGitUrl(approvedUrl)?.host ?? new URL(approvedUrl).hostname,
+              host: withholdHost
+                ? '[withheld]'
+                : (parseScpLikeGitUrl(approvedUrl)?.host ?? new URL(approvedUrl).hostname),
               credentialsChanged:
                 patch.credentialsSecretId !== undefined &&
                 patch.credentialsSecretId !== stored.credentialsSecretId,
@@ -183,6 +206,11 @@ async function persistPushOrigin(
     }
     await restore(err);
   }
+  if (skippedBinding) {
+    await warnStep(ctx, [
+      'Haive did not save the origin address or credential because the address may contain a credential Haive cannot show. Use Change remote on the Repositories page to save a corrected address.',
+    ]);
+  }
   if (event) logAuditEvent(event);
   return accepted;
 }
@@ -212,6 +240,7 @@ interface PushGateDetect {
   branch: string | null;
   hasOrigin: boolean;
   originUrl: string | null;
+  originWithheld?: boolean;
   originError?: string | null;
   recentCommits: string;
   repositoryId: string | null;
@@ -296,9 +325,15 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     if (error) throw new Error(`could not read the checkout's current branch: ${error}`);
 
     let originUrl: string | null = null;
+    let originWithheld = false;
     let originError: string | null = null;
     try {
-      originUrl = await getOriginUrl(workspacePath);
+      originUrl = await getOriginUrl(workspacePath, {
+        saved: repo?.remoteUrl ?? null,
+        onWithheld: () => {
+          originWithheld = true;
+        },
+      });
     } catch (err) {
       if (!(err instanceof OriginUrlError)) throw err;
       originError = err.message;
@@ -321,6 +356,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
       branch,
       hasOrigin,
       originUrl,
+      ...(originWithheld ? { originWithheld } : {}),
       originError,
       recentCommits,
       repositoryId,
@@ -393,7 +429,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
           {
             type: 'checkbox',
             id: 'push',
-            label: `Push ${detected.branch ?? 'HEAD'} to origin (${detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'})`,
+            label: `Push ${detected.branch ?? 'HEAD'} to origin (${detected.originWithheld ? 'address withheld' : detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'})`,
             default: false,
           },
           detected.savedRemoteUrl === null && detected.boundCredentialId != null
@@ -408,7 +444,9 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
                 id: 'credentialId',
                 label: 'Credential to push with',
                 description:
-                  'Used for this push. If the repository has no remote saved yet, this push also saves its address and fills an empty credential slot. To change a saved remote or credential, use Change remote on the [Repositories page](/repos). The token is never written to git config. Choose "manually" for SSH or public remotes.',
+                  detected.originWithheld && detected.savedRemoteUrl == null
+                    ? 'Used for this push only. Haive will not save the withheld address or credential. Use Change remote on the [Repositories page](/repos) to save a corrected address.'
+                    : 'Used for this push. If the repository has no remote saved yet and the address can be shown, this push also saves its address and fills an empty credential slot. To change a saved remote or credential, use Change remote on the [Repositories page](/repos). The token is never written to git config. Choose "manually" for SSH or public remotes.',
                 options: credentialOptions,
                 default: defaultCredential,
               },
@@ -472,7 +510,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
               id: 'credentialId',
               label: 'Credential to push with',
               description:
-                'Used for this push. This push also saves the address above and this credential in empty repository slots, so later tasks use them too. To change a saved remote or credential, use Change remote on the [Repositories page](/repos). The token is never written to git config. Choose "manually" for SSH or public remotes.',
+                'When Haive adds the origin, it saves the address above and this credential in empty repository slots for later tasks. To change a saved remote or credential, use Change remote on the [Repositories page](/repos). The token is never written to git config. Choose "manually" for SSH or public remotes.',
               options: credentialOptions,
               default: defaultCredential,
               visibleWhen: { field: 'push', equals: true },
@@ -527,7 +565,8 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
       if (!suppliedUrl) {
         throw new Error('origin remote URL is required to push');
       }
-      const parsed = gitRemoteUrlSchema.safeParse(suppliedUrl);
+      const remoteSchema = values.remoteUrl == null ? gitTransportUrlSchema : gitRemoteUrlSchema;
+      const parsed = remoteSchema.safeParse(suppliedUrl);
       if (!parsed.success) throw new Error(parsed.error.issues[0]!.message);
       remoteUrl = parsed.data;
     }

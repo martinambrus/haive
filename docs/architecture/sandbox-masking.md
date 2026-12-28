@@ -424,14 +424,16 @@ applies `redactGitText`, so git's echo of the remote keeps no userinfo, query or
 (`repo-status-message-redaction.test.ts` pins it against real git).
 
 `redactGitText` scans URL authorities once instead of treating each quote or whitespace as a
-reliable cut. Scheme recognition uses a forward character scan at both the next-URL and ambiguous
-authority lookahead sites; retrying an unanchored greedy scheme regex made scheme-free words
+reliable cut. Scheme recognition uses a forward character scan because retrying an
+unanchored greedy scheme regex at each letter made scheme-free words
 quadratic. Each `@` lookup stays inside its current authority interval, so successive malformed
 authorities without an `@` cannot repeatedly scan the preceding text. A path ends the authority.
-Before a path, an invalid or userinfo-bearing prefix is ambiguous: the scanner looks through
-combined quote/whitespace delimiters to the last `@` before
-the path or another URL, then redacts the whole authority. This deliberately hides intervening
-ambiguous text rather than exposing a credential suffix. A syntactically complete ordinary URL
+Before a path, the scanner looks for a later `@` only if the authority is not a plain host.
+It looks across at most one space or tab and stops at a line break, with two exceptions. An
+authority of the form `label:text` whose text is not a port cannot be a host, so it can only open
+userinfo: its `@` is looked for up to the next path or URL, across whitespace and line breaks. A
+single-quoted malformed `label:text` authority may also wrap onto one more line, up to its
+closing quote. A plain host
 without userinfo keeps its normal text boundary, so following prose and email addresses survive.
 This is URL diagnostic redaction, not arbitrary-text secret recognition: it cannot infer a
 credential whose prefix is indistinguishable from a complete ordinary URL followed by prose,

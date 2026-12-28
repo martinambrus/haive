@@ -103,7 +103,69 @@ function looksLikeUrl(value: string): boolean {
   return value.includes('://');
 }
 
+function ambiguousAuthority(text: string, at: number): boolean {
+  return at >= 0 && /[?#]/.test(text.slice(0, at));
+}
+
+// Local paths and source maps can include package names such as @scope/pkg.
+function mayCarryUserinfo(protocol: string, authority: string): boolean {
+  if (protocol === 'file:' || protocol === 'webpack:') return false;
+  return !!authority || protocol === 'git:' || ALLOWED_GIT_URL_SCHEMES.has(protocol);
+}
+
+// URL hosts can contain underscores. The scp-style grammar stays stricter.
+const URL_HOST_LABEL = '[a-zA-Z0-9_](?:[a-zA-Z0-9_-]*[a-zA-Z0-9_])?';
+const DOTTED_HOST = new RegExp(`^${URL_HOST_LABEL}(?:\\.${URL_HOST_LABEL})+\\.?$`);
+
+function credentialPrefix(authority: string): boolean {
+  // A password before an @ is userinfo already, so a later @ can still end it.
+  const at = authority.indexOf('@');
+  if (at >= 0) return authority.slice(0, at).includes(':');
+  return /^[^:\s]*:(?!\d*$)\S*$/.test(authority);
+}
+
+function plainHost(authority: string): boolean {
+  // A login alone does not turn a path @ into a password delimiter.
+  const at = authority.lastIndexOf('@');
+  if (at >= 0 && authority.slice(0, at).includes(':')) return false;
+  const host = authority.slice(at + 1).replace(/:\d*$/, '');
+  if (host.startsWith('[')) {
+    return /^\[[\da-f:.]+\]$/i.test(host) && URL.canParse(`http://${host}`);
+  }
+  if (/^[\d.]+$/.test(host)) {
+    const octets = host.split('.');
+    return (
+      octets.length === 4 && octets.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+    );
+  }
+  return host.toLowerCase() === 'localhost' || DOTTED_HOST.test(host);
+}
+
+/** Inspect the original spelling before a parser or binding helper drops the suffix.
+ * Git ends the authority at the first slash, question mark or hash. A later @
+ * can terminate a split credential even if the authority already contains one. */
+export function hasAmbiguousGitUserinfo(value: string): boolean {
+  const scheme = value.indexOf('://');
+  if (scheme < 0) return false;
+  const rest = value.slice(scheme + 3);
+  const end = rest.search(/[/?#]/);
+  if (end < 0 || !rest.includes('@', end)) return false;
+  const authority = rest.slice(0, end);
+  const protocol = value.slice(0, scheme + 1).toLowerCase();
+  if (!mayCarryUserinfo(protocol, authority)) return false;
+  // Without a path boundary, even a dotted username and numeric password
+  // prefix look exactly like a host and port followed by a query or fragment.
+  if (rest[end] !== '/') return true;
+  return !plainHost(authority);
+}
+
 export function isAllowedGitRemoteUrl(value: string): boolean {
+  return !hasAmbiguousGitUserinfo(value) && isAllowedGitTransportUrl(value);
+}
+
+/** Existing remotes retain the network and host checks they passed when saved.
+ * Requiring the new credential spelling here would strand their fetches and pushes. */
+export function isAllowedGitTransportUrl(value: string): boolean {
   if (/[\s\x00-\x1f\x7f]/.test(value) || REMOTE_HELPER_SYNTAX.test(value)) return false;
   if (looksLikeUrl(value)) {
     let parsed: URL;
@@ -135,7 +197,7 @@ export function credentialFitsGitRemote(
   credential: { host: string },
   remote: string | null | undefined,
 ): boolean {
-  if (!remote || !isAllowedGitRemoteUrl(remote)) return false;
+  if (!remote || !isAllowedGitTransportUrl(remote)) return false;
   const host = credential.host?.trim().toLowerCase();
   if (!host) return false;
   if (!remote.includes('://'))
@@ -154,12 +216,27 @@ export function credentialFitsGitRemote(
 export function gitCredentialTarget(
   remote: string | null | undefined,
 ): { protocol: string; host: string } | null {
-  if (!remote || !isAllowedGitRemoteUrl(remote) || !/^https?:\/\//i.test(remote)) return null;
+  if (!remote || !isAllowedGitTransportUrl(remote) || !/^https?:\/\//i.test(remote)) return null;
   const url = new URL(remote);
   // Unlike URL.host, Git's credential protocol keeps an explicitly written default port.
   const authority = remote.slice(remote.indexOf('://') + 3).split(/[/?#]/)[0]!;
   const host = authority.slice(authority.lastIndexOf('@') + 1).toLowerCase();
   return { protocol: url.protocol.slice(0, -1), host };
+}
+
+// A malformed URL also falls back to its scheme. Only this marker asks the user to repair a credential.
+const WITHHELD = ' [withheld]';
+
+function withheldGitUrl(url: string): string {
+  return (url.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:/)?.[0] ?? '(unparseable URL)') + WITHHELD;
+}
+
+export function isWithheldGitUrl(value: string | null | undefined): boolean {
+  return (
+    !!value &&
+    value.endsWith(WITHHELD) &&
+    /^[a-z][a-z0-9+.-]*:$/i.test(value.slice(0, -WITHHELD.length))
+  );
 }
 
 /** Remove URL credentials from display/persistence. Transport keeps a non-secret SSH login
@@ -182,19 +259,16 @@ export function redactGitUrl(url: string, forTransport = false): string {
       return url.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:/)?.[0] ?? '(unparseable URL)';
     }
   }
-  // A query or fragment containing @ is indistinguishable from malformed userinfo.
-  const ambiguous = (text: string, at: number) => at >= 0 && /[?#]/.test(text.slice(0, at));
   let safe = url;
   if (safe.includes('://')) {
     const schemeOnly = () => url.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:/)?.[0] ?? '(unparseable URL)';
     try {
       const start = safe.indexOf('://') + 3;
-      const end = safe.indexOf('/', start);
-      const authority = safe.slice(start, end < 0 ? undefined : end);
+      if (hasAmbiguousGitUserinfo(safe)) return withheldGitUrl(safe);
+      const authority = safe.slice(start).split(/[/?#]/, 1)[0]!;
       const at = authority.lastIndexOf('@');
       // file URLs cannot carry userinfo; retain the scheme-only malformed fallback.
       if (at >= 0 && /^file:/i.test(safe)) return 'file:';
-      if (ambiguous(authority, at)) return schemeOnly();
       const parsed = new URL(at >= 0 ? safe.slice(0, start) + safe.slice(start + at + 1) : safe);
       parsed.username = '';
       parsed.password = '';
@@ -204,7 +278,7 @@ export function redactGitUrl(url: string, forTransport = false): string {
         // Opaque URLs have no authority for URL to separate from userinfo.
         const start = safe.indexOf('://') + 3;
         const at = safe.lastIndexOf('@');
-        if (at >= start && ambiguous(safe, at)) return schemeOnly();
+        if (at >= start && ambiguousAuthority(safe, at)) return schemeOnly();
         if (at >= start) safe = safe.slice(0, start) + safe.slice(at + 1);
         safe = safe.split(/[?#]/)[0]!;
       } else {
@@ -216,7 +290,7 @@ export function redactGitUrl(url: string, forTransport = false): string {
     }
   } else {
     const at = safe.lastIndexOf('@');
-    if (ambiguous(safe, at)) return '(unparseable URL)';
+    if (ambiguousAuthority(safe, at)) return '(unparseable URL)';
     safe = safe.slice(at + 1).split(/[?#]/)[0]!;
   }
   return safe;
@@ -232,7 +306,9 @@ export function gitRemoteIdentity(url: string): string {
  *  addresses keep their login and spelling; malformed legacy values still use
  *  conservative display redaction rather than transport's schemeless passthrough. */
 export function redactEditableGitUrl(url: string): string {
-  return isAllowedGitRemoteUrl(url) ? gitRemoteIdentity(url) : redactGitUrl(url);
+  return !hasAmbiguousGitUserinfo(url) && isAllowedGitTransportUrl(url)
+    ? gitRemoteIdentity(url)
+    : redactGitUrl(url);
 }
 
 /** Find the first letter-led scheme in one forward pass. Retrying a greedy
@@ -268,10 +344,18 @@ export function redactGitText(text: string): string {
     const delimiter = text.slice(authorityStart).search(/[\s'"<>`]/);
     let end = delimiter < 0 ? text.length : authorityStart + delimiter;
     const first = text.slice(start, end);
-    const slash = text.indexOf('/', authorityStart);
-    // A path establishes the authority's end. Before a path, malformed userinfo
-    // can contain quotes AND whitespace, so a text delimiter alone proves nothing.
-    if (slash < 0 || slash >= end) {
+    // A path or a plain host establishes a boundary. Otherwise the next word
+    // can finish a split credential, but later prose belongs to the diagnostic.
+    const rest = text.slice(authorityStart, end);
+    const authority = rest.split(/[?#]/, 1)[0]!;
+    const protocol = text.slice(start, authorityStart - 2).toLowerCase();
+    // `<`, `>` and a backtick cannot end an ordinary URL in text, so after one
+    // even a host-shaped prefix (`user.name:123>...@host`) may be userinfo.
+    if (
+      !rest.includes('/') &&
+      mayCarryUserinfo(protocol, authority) &&
+      (!plainHost(authority) || /[<>`]/.test(text[end] ?? ''))
+    ) {
       let ordinaryAuthority = false;
       try {
         const url = new URL(first);
@@ -279,43 +363,91 @@ export function redactGitText(text: string): string {
       } catch {
         // An invalid authority is ambiguous: look for its @ before accepting a cut.
       }
-      // Git can replace a password with text containing URL-invalid characters.
-      // Even a valid prefix (e.g. https://user:) then belongs to userinfo if an @
-      // follows before the authority ends. An ordinary URL still stops at a
-      // whitespace/quote boundary, so a later prose email is never its userinfo.
-      if (!ordinaryAuthority || /[<>`]/.test(text[end] ?? '')) {
-        const next = findUrlScheme(text, authorityStart);
-        let bound = Math.min(slash < 0 ? text.length : slash, next?.start ?? text.length);
-        if (ordinaryAuthority) {
-          const boundary = text.slice(end, bound).search(/[\s'"]/);
-          if (boundary >= 0) bound = end + boundary;
-        }
-        // Never search earlier authorities again when this interval has no @.
-        const relativeAt = text.slice(authorityStart, bound).lastIndexOf('@');
-        if (relativeAt >= 0) {
-          const at = authorityStart + relativeAt;
-          const suffixEnd = text.slice(at + 1).search(/[\s'"<>`]/);
-          end = suffixEnd < 0 ? text.length : at + 1 + suffixEnd;
+      // Git can replace a password with URL-invalid text. Even a parseable
+      // prefix may be the first word of a credential. A closing quote or
+      // bracket around an ordinary URL still separates it from prose.
+      const boundary = text[end] ?? '';
+      if (!ordinaryAuthority || /[ \t<>`]/.test(boundary)) {
+        const tail = text.slice(end);
+        // Keep a quoted, malformed password private even when it wraps onto
+        // a second line. Its closing quote bounds it without looking for an @.
+        const wrapped =
+          !ordinaryAuthority && text[start - 1] === "'" && /^[^:@]+:[^@]+$/.test(authority)
+            ? /^['"<>`]?(?:\r\n?|\n)[^\s'"]+(?=')/.exec(tail)
+            : null;
+        if (wrapped) {
+          end += wrapped[0].length;
+        } else if (!ordinaryAuthority && credentialPrefix(authority)) {
+          // `label:text` with a non-numeric text is neither a host nor host:port,
+          // so it can only open userinfo: its @ may follow after any whitespace.
+          const next = findUrlScheme(text, end);
+          const slash = text.indexOf('/', end);
+          const bound = Math.min(slash < 0 ? text.length : slash, next?.start ?? text.length);
+          const relativeAt = text.slice(end, bound).lastIndexOf('@');
+          if (relativeAt >= 0) {
+            const at = end + relativeAt;
+            const suffixEnd = text.slice(at + 1).search(/[\s'"<>`]/);
+            end = suffixEnd < 0 ? text.length : at + 1 + suffixEnd;
+          }
+        } else {
+          const continuation = ordinaryAuthority ? /^[ \t]?[^\s/'"]*/ : /^['"<>`]?[ \t]?[^\s/]*/;
+          const relativeAt = continuation.exec(tail)![0].lastIndexOf('@');
+          if (relativeAt >= 0) {
+            const at = end + relativeAt;
+            const suffixEnd = text.slice(at + 1).search(/[\s'"<>`]/);
+            end = suffixEnd < 0 ? text.length : at + 1 + suffixEnd;
+          }
         }
       }
     }
-    output += text.slice(cursor, start) + redactGitUrl(text.slice(start, end));
+    const candidate = text.slice(start, end);
+    output +=
+      text.slice(cursor, start) +
+      (/\s/.test(candidate) ? withheldGitUrl(candidate) : redactGitUrl(candidate));
     cursor = end;
   }
   return output + text.slice(cursor);
 }
 
-export const gitRemoteUrlSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(2048)
+export const GIT_CREDENTIAL_ENCODING_MESSAGE =
+  'Percent-encode the credential in the Git address. Use %3F for ?, %23 for # and %2F for /. For an @ in the path, use %40.';
+
+const gitAddress = z.string().trim().min(1).max(2048);
+
+const INVALID_GIT_REMOTE =
+  'must be an https, http or ssh URL, or an scp-style address with a user or a ' +
+  'dotted host (git@github.com:owner/repo.git). A local file:// path is not a ' +
+  'remote; for a single-word host write ssh://host/path. ' +
+  'Write the host as a URL parser prints it (e.g. punycode for a non-ASCII name).';
+
+export const gitTransportUrlSchema = gitAddress
+  .refine(isAllowedGitTransportUrl, { message: INVALID_GIT_REMOTE })
+  .transform((value) => redactGitUrl(value, true));
+
+/** A split password can look like an invalid port or an empty authority.
+ * Keep independent transport failures on their own repair path. */
+export function needsGitCredentialEncoding(value: string): boolean {
+  if (!hasAmbiguousGitUserinfo(value) || /[\s\x00-\x1f\x7f]/.test(value)) return false;
+  const scheme = value.indexOf('://');
+  if (!ALLOWED_GIT_URL_SCHEMES.has(value.slice(0, scheme + 1).toLowerCase())) return false;
+  const authority = value.slice(scheme + 3).split(/[/?#]/, 1)[0]!;
+  if (authority.includes('\\')) return false;
+  // In user:pa/ss@host the apparent port is part of the password.
+  const colon = authority.indexOf(':');
+  const splitPassword =
+    colon > 0 &&
+    !authority.startsWith('[') &&
+    !authority.includes('@') &&
+    /\D/.test(authority.slice(colon + 1));
+  return !authority || splitPassword || isAllowedGitTransportUrl(value);
+}
+
+export const gitRemoteUrlSchema = gitAddress
   .refine(isAllowedGitRemoteUrl, {
-    message:
-      'must be an https, http or ssh URL, or an scp-style address with a user or a ' +
-      'dotted host (git@github.com:owner/repo.git). A local file:// path is not a ' +
-      'remote; for a single-word host write ssh://host/path. ' +
-      'Write the host as a URL parser prints it (e.g. punycode for a non-ASCII name).',
+    error: ({ input }) =>
+      typeof input === 'string' && needsGitCredentialEncoding(input)
+        ? GIT_CREDENTIAL_ENCODING_MESSAGE
+        : INVALID_GIT_REMOTE,
   })
   .transform((value) => redactGitUrl(value, true));
 

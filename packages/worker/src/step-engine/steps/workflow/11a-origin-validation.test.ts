@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -22,7 +23,7 @@ const detected = {
   recentCommits: '',
 };
 const ctx = { db: {}, userId: 'u', logger: { info: vi.fn() } } as unknown as StepContext;
-const apply = (d: typeof detected, values: Record<string, unknown>) =>
+const apply = (d: typeof detected & { savedRemoteUrl?: string }, values: Record<string, unknown>) =>
   gate4PushStep.apply!(ctx, {
     detected: d,
     formValues: values,
@@ -63,4 +64,24 @@ describe('11a apply reads the current origin and validates a typed URL', () => {
     );
     expect(h.pushBranch).not.toHaveBeenCalled();
   });
+});
+
+it('keeps the saved fallback usable when a typed copy requires encoding', async () => {
+  const savedRemoteUrl = `https://x${randomBytes(8).toString('hex')}?${randomBytes(8).toString('hex')}@example.test/r`;
+  await apply({ ...detected, savedRemoteUrl }, { push: true });
+  expect(h.ensureOrigin.mock.calls[0]?.[1] === savedRemoteUrl).toBe(true);
+  await expect(apply(detected, { push: true, remoteUrl: savedRemoteUrl })).rejects.toThrow(
+    /percent-encode/i,
+  );
+});
+
+it('explains that a withheld checkout origin cannot be saved', () => {
+  const form = gate4PushStep.form!(
+    ctx,
+    { ...detected, hasOrigin: true, originWithheld: true, savedRemoteUrl: null },
+    undefined,
+  );
+  const text = JSON.stringify(form);
+  expect(text).toMatch(/will not save.*address.*credential/i);
+  expect(text).not.toContain('this push also saves');
 });

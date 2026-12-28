@@ -20,7 +20,7 @@ import {
 } from '@haive/shared/haive-data';
 import { scrubErrorPaths } from '@haive/shared/logger';
 import { PROJECT_STATE_DIR } from '@haive/shared/project-state';
-import { isAllowedGitRemoteUrl, redactGitText } from '@haive/shared/schemas';
+import { isAllowedGitTransportUrl, redactGitText } from '@haive/shared/schemas';
 
 /* The facts below are the ones the worker's locked check builds (`factsAt`,
  * worker/src/project-state/save.ts), read without its locks and re-implemented here because the api
@@ -117,7 +117,7 @@ async function hasOrigin(repoPath: string): Promise<boolean> {
     if (!push && read.code === 2) return false;
     if (!read.ok) throw new Error('could not read the origin');
     for (const url of read.stdout.toString().trim().split('\n')) {
-      if (!isAllowedGitRemoteUrl(url)) throw new Error('the origin address is not allowed');
+      if (!isAllowedGitTransportUrl(url)) throw new Error('the origin address is not allowed');
     }
   }
   return true;

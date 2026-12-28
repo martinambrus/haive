@@ -7,7 +7,7 @@ import {
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import { hardenGitArgs } from '@haive/shared/git-args';
-import { isAllowedGitRemoteUrl } from '@haive/shared/schemas';
+import { isAllowedGitRemoteUrl, needsGitCredentialEncoding } from '@haive/shared/schemas';
 import { runTool } from './tool-spawn.js';
 import { runGitTool } from './git-tool.js';
 
@@ -48,7 +48,8 @@ function quote(value: string): string {
   );
 }
 
-function safeConfig(list: string): string {
+function safeConfig(list: string): { config: string; note: string } {
+  let omittedAddress = false;
   const kept: string[] = [];
   let versionSeen = false;
   for (const record of list.split('\0').slice(0, -1)) {
@@ -86,14 +87,22 @@ function safeConfig(list: string): string {
       section === 'remote' &&
       ['url', 'pushurl'].includes(name) &&
       (value === null || !isAllowedGitRemoteUrl(value))
-    )
+    ) {
+      if (value && needsGitCredentialEncoding(value)) omittedAddress = true;
       continue;
+    }
     kept.push(
       `[${section}${subsection === null ? '' : ' ' + quote(subsection)}]\n\t${name}${value === null ? '' : ' = ' + quote(value)}\n`,
     );
   }
   if (!versionSeen) throw new Error(REFUSAL);
-  return kept.join('');
+  return {
+    config: kept.join(''),
+    note: omittedAddress
+      ? IMPORT_GIT_CONFIG_NOTE +
+        ' A remote address was left out because its credential is written in a form Haive cannot show.'
+      : IMPORT_GIT_CONFIG_NOTE,
+  };
 }
 
 /** Only for an uploaded repository, while its candidate is still private. Never applied to a
@@ -135,7 +144,7 @@ export async function sanitizeImportedGitConfig(
     const configRel = `${gitRel}/config`;
     const config = await openFileNoFollow(anchor, configRel, 'read', { strict: true });
     if (!config) throw new Error(REFUSAL);
-    let sanitized: string;
+    let sanitized: ReturnType<typeof safeConfig>;
     try {
       if ((await config.stat()).size > 1024 * 1024) throw new Error(REFUSAL);
       if (decodeUtf8Strict(await config.readFile()) === null) throw new Error(REFUSAL);
@@ -148,7 +157,7 @@ export async function sanitizeImportedGitConfig(
     } finally {
       await config.close();
     }
-    await writeFileNoFollow(anchor, configRel, sanitized, { mode: 'overwrite-in-place' });
+    await writeFileNoFollow(anchor, configRel, sanitized.config, { mode: 'overwrite-in-place' });
 
     // A missing object is a refusal, never permission to fetch from an uploaded promisor. The
     // config now has no promisor/transport programs, and no pack promises survived the check above.
@@ -174,7 +183,7 @@ export async function sanitizeImportedGitConfig(
     } finally {
       await gitDir.close();
     }
-    return IMPORT_GIT_CONFIG_NOTE;
+    return sanitized.note;
   } catch {
     // Git's parser and fsck diagnostics can contain config values, refs or paths from the upload.
     // Keep the refusal actionable without ever storing or logging those untrusted diagnostics.

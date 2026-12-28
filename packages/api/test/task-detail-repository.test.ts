@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 const USER = vi.hoisted(() => '00000000-0000-4000-8000-0000000000a1');
@@ -332,4 +333,41 @@ it('GET /tasks/:id shows the refusal for the pending obligation until it settles
   });
   receipt(true);
   expect(await detail()).toMatchObject({ pendingRestore: null });
+});
+
+it('keeps internal Git binding snapshots out of the task response', async () => {
+  const f = setup({ writable: true });
+  const name = 'x' + randomBytes(8).toString('hex');
+  const originUrl = `https://${name}`;
+  const savedRemoteUrl = `${originUrl}?${randomBytes(8).toString('hex')}@example.test/repo`;
+  f.patch(schema.tasks, TASK, { prRemoteUrl: originUrl });
+  f.insert(schema.taskSteps, {
+    id: REPO,
+    taskId: TASK,
+    stepId: '11a-gate-4-push',
+    status: 'done',
+    round: 0,
+    detectOutput: { originUrl, savedRemoteUrl, hasOrigin: true },
+  });
+  const response = await app.request(`/${TASK}`);
+  expect(response.status).toBe(200);
+  const text = await response.text();
+  expect(text.includes(name)).toBe(false);
+  expect(text).toContain('"hasOrigin":true');
+});
+
+it('omits the PR binding from a successful rename', async () => {
+  const f = setup({ writable: true });
+  const prRemoteUrl = 'https://x' + randomBytes(8).toString('hex');
+  f.patch(schema.tasks, TASK, { prRemoteUrl });
+  const response = await app.request(`/${TASK}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: 'Renamed' }),
+  });
+  expect(response.status).toBe(200);
+  const body = await response.text();
+  expect(body.includes(prRemoteUrl)).toBe(false);
+  expect(JSON.parse(body).task).not.toHaveProperty('prRemoteUrl');
+  expect(JSON.parse(body).task.title).toBe('Renamed');
 });

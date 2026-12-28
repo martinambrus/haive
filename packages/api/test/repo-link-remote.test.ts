@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeSync, constants, existsSync, openSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -1202,3 +1203,40 @@ it.each(['cloning', 'claimed'])(
     expect(h.git).not.toHaveBeenCalled();
   },
 );
+
+it('refuses ambiguous userinfo before relink or audit and explains the repair', async () => {
+  const name = 'x' + randomBytes(8).toString('hex');
+  const tail = randomBytes(8).toString('hex');
+  const response = await link(
+    `https://${name}:${randomBytes(2).readUInt16BE()}#${tail}@example.test/r`,
+  );
+  expect(response.status).toBe(400);
+  const text = await response.text();
+  expect(text.includes(name) || text.includes(tail)).toBe(false);
+  expect(text).toMatch(/percent-encode/i);
+  expect(h.git).not.toHaveBeenCalled();
+  expect(fake.rows(schema.auditEvents)).toHaveLength(0);
+});
+
+it('refuses a possible slash-split credential before relink or audit', async () => {
+  const name = 'x' + randomBytes(8).toString('hex');
+  const tail = randomBytes(8).toString('hex');
+  const remote = `https://${name}:${randomBytes(2).readUInt16BE()}/${tail}@example.test/repo`;
+  const response = await link(remote);
+  expect(response.status).toBe(400);
+  const text = await response.text();
+  expect(text.includes(name) || text.includes(tail)).toBe(false);
+  expect(text).toMatch(/percent-encode/i);
+  expect(h.git).not.toHaveBeenCalled();
+  expect(fake.rows(schema.auditEvents)).toHaveLength(0);
+});
+
+it('keeps the dotted host in the audit and the path @ in the response', async () => {
+  const remoteUrl = 'https://example.test:8443/org/repo@v2';
+  h.git.mockResolvedValueOnce({ stdout: 'true', stderr: '' });
+  const response = await link(remoteUrl);
+  expect(response.status).toBe(200);
+  expect(fake.rows(schema.repositories)[0]!.remoteUrl).toBe(remoteUrl);
+  expect(await response.json()).toMatchObject({ remoteUrl });
+  expect(fake.rows(schema.auditEvents)[0]!.metadata).toMatchObject({ host: 'example.test' });
+});

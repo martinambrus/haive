@@ -63,6 +63,7 @@ import { PlanTree } from '@/components/plan/plan-tree';
 import { PlanDeleteDialog } from '@/components/plan/plan-delete-dialog';
 import { PlanStarter } from '@/components/plan/plan-starter';
 import { PlanMergePanel } from '@/components/plan/plan-merge-panel';
+import { isWithheldGitUrl } from '@haive/shared/schemas';
 import { LinkOriginDialog } from '@/components/repos/link-origin-dialog';
 import { ProjectStateConflictsBanner } from '@/components/project-state-conflicts-banner';
 import { pullReportLines } from '@/lib/plan-pull-report';
@@ -950,7 +951,7 @@ export default function PlanPage() {
                     title={
                       merge
                         ? 'Finish or discard the open merge conversation first'
-                        : `Refresh, commit and push the portable plan snapshot to ${snapshot?.originUrl ?? 'origin'}`
+                        : `Refresh, commit and push the portable plan snapshot to ${isWithheldGitUrl(snapshot?.originUrl) ? 'origin (address withheld)' : (snapshot?.originUrl ?? 'origin')}`
                     }
                   >
                     <CloudUpload className="mr-1 h-3.5 w-3.5" />

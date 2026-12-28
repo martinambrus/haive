@@ -22,6 +22,26 @@ export async function projectTaskStepOutputRoles<T extends { stepId: string }>(
     pin = { ...task, runListStrategy: definition?.runListStrategy };
   }
   return projectStepOutputRoles(pin, steps).map((step) => {
+    // These are private Git bindings. A legacy snapshot may already have lost
+    // the delimiter that would tell a display redactor to withhold its host.
+    if (
+      [
+        '11a-gate-4-push',
+        '12-worktree-cleanup',
+        '12-post-onboarding',
+        '13-onboarding-push',
+      ].includes(step.stepId) &&
+      'detectOutput' in step &&
+      step.detectOutput &&
+      typeof step.detectOutput === 'object'
+    ) {
+      const {
+        originUrl: _origin,
+        savedRemoteUrl: _saved,
+        ...visible
+      } = step.detectOutput as Record<string, unknown>;
+      step = { ...step, detectOutput: visible };
+    }
     if (!('formSchema' in step)) return step;
     const previous = step.formSchema as FormSchema | null;
     const formSchema = upgradeRunConfigSchema(step.stepId, previous);

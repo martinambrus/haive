@@ -14,6 +14,9 @@ vi.mock('./github-oauth-connect', async (original) => ({
   ...(await original<typeof import('./github-oauth-connect')>()),
   GithubOauthConnect: () => null,
 }));
+vi.mock('@/components/markdown/inline-markdown', () => ({
+  InlineMarkdown: ({ body }: { body: string }) => <span data-markdown>{body}</span>,
+}));
 const h = vi.hoisted(() => ({ get: vi.fn(), link: vi.fn() }));
 vi.mock('@/lib/api-client', () => ({ api: { get: h.get }, linkRepositoryRemote: h.link }));
 
@@ -147,4 +150,26 @@ describe('remote dialog credential selection', () => {
       remoteUrl: 'https://old.example.test/repo.git',
     });
   });
+});
+
+it('asks for an encoded replacement without submitting the withheld address', async () => {
+  const t = await mount('https: [withheld]', saved.id);
+  const input = findAll(t.view.tree(), (n) => n.props.id === 'origin-url')[0]!;
+  expect(valueOf(input)).toBe('');
+  expect(textOf(findAll(t.view.tree(), (n) => n.props['data-markdown'] === true)[0]!)).toMatch(
+    /credential.*cannot show.*percent-encode.*%40/i,
+  );
+  await t.submit();
+  expect(h.link).not.toHaveBeenCalled();
+  fire.type(input, 'https://example.test/r');
+  t.view.draw();
+  await t.submit();
+  expect(h.link).toHaveBeenCalledExactlyOnceWith('repo-1', { remoteUrl: 'https://example.test/r' });
+});
+
+it('does not diagnose a malformed scheme-only address as a credential', async () => {
+  const t = await mount('https:', saved.id);
+  expect(textOf(t.view.tree())).not.toMatch(/percent-encode/i);
+  await t.submit();
+  expect(h.link).not.toHaveBeenCalled();
 });

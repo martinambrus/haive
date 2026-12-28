@@ -375,6 +375,7 @@ taskRoutes.get('/', async (c) => {
     // A task's pinned prompt steps can run to many KiB; no list reader needs them.
     columns: {
       customSteps: false,
+      prRemoteUrl: false,
       derivedRunPlan: false,
       dataEdgePlan: false,
       executionContract: false,
@@ -976,6 +977,7 @@ taskRoutes.post('/', requireNewWorkAllowed, async (c) => {
   if (queued) await enqueueStart(task.id, userId);
 
   const {
+    prRemoteUrl: _prRemoteUrl,
     dataEdgePlan: _dataEdgePlan,
     executionContract: _executionContract,
     ...responseTask
@@ -1353,6 +1355,7 @@ taskRoutes.get('/:id', async (c) => {
   // Pins feed flags and warnings, but the page never reads their full bodies.
   const warnings = task.derivedRunPlan != null ? derivedTaskWarnings(task.derivedRunPlan) : null;
   const {
+    prRemoteUrl: _prRemoteUrl,
     customSteps: _pinned,
     derivedRunPlan: _plan,
     dataEdgePlan: _edges,
@@ -1616,9 +1619,12 @@ taskRoutes.patch('/:id', async (c) => {
 
   const responseTask =
     updated[0] &&
-    (({ dataEdgePlan: _dataEdgePlan, executionContract: _executionContract, ...row }) => row)(
-      updated[0],
-    );
+    (({
+      prRemoteUrl: _prRemoteUrl,
+      dataEdgePlan: _dataEdgePlan,
+      executionContract: _executionContract,
+      ...row
+    }) => row)(updated[0]);
   return c.json({ task: responseTask });
 });
 

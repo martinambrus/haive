@@ -11,7 +11,12 @@ import { access } from 'node:fs/promises';
 import { lstatNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { isAllowedGitRemoteUrl, redactEditableGitUrl } from '@haive/shared/schemas';
+import {
+  gitRemoteIdentity,
+  hasAmbiguousGitUserinfo,
+  isAllowedGitTransportUrl,
+  redactEditableGitUrl,
+} from '@haive/shared/schemas';
 import { hardenGitArgs } from '@haive/shared/git-args';
 import { and, asc, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import {
@@ -129,6 +134,7 @@ async function requireOwnedRepo(c: {
       name: true,
       storagePath: true,
       localPath: true,
+      remoteUrl: true,
       source: true,
       writable: true,
     },
@@ -443,8 +449,18 @@ planRoutes.get('/:id/plan/snapshot', async (c) => {
         ]);
         if (pushOrigin.ok) {
           const urls = [...origin.stdout.split('\n'), ...pushOrigin.stdout.split('\n')];
-          hasOrigin = urls.every(isAllowedGitRemoteUrl);
-          originUrl = hasOrigin ? redactEditableGitUrl(origin.stdout.split('\n')[0]!) : null;
+          hasOrigin = urls.every(isAllowedGitTransportUrl);
+          if (hasOrigin) {
+            // Reconciliation can leave only the binding in Git. Consult the saved
+            // spelling for display when it still describes this exact origin.
+            const saved = repo.remoteUrl;
+            const current = urls[0]!;
+            originUrl = redactEditableGitUrl(
+              saved && hasAmbiguousGitUserinfo(saved) && gitRemoteIdentity(saved) === current
+                ? saved
+                : current,
+            );
+          }
         } else hasOrigin = null;
       } else hasOrigin = origin.code === 2 ? false : null;
       const [trackedResults, status, branchResult, upstream] = await Promise.all([

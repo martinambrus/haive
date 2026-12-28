@@ -66,14 +66,14 @@ export function parseRemote(
     try {
       u = new URL(trimmed);
     } catch {
-      throw new ForgeError(`Cannot parse remote URL: ${remoteUrl}`);
+      throw new ForgeError('Cannot parse remote URL');
     }
     host = hostOf(u);
     rawPath = u.pathname;
   } else {
     // scp-like: [user@]host:owner/repo(.git)
     const m = trimmed.match(/^(?:[^@]+@)?([^:/]+):(.+)$/);
-    if (!m || !m[1] || !m[2]) throw new ForgeError(`Cannot parse remote URL: ${remoteUrl}`);
+    if (!m || !m[1] || !m[2]) throw new ForgeError('Cannot parse remote URL');
     host = m[1].toLowerCase();
     rawPath = `/${m[2]}`;
   }
@@ -91,7 +91,7 @@ export function parseRemote(
   const repo = segments[segments.length - 1];
   const ownerSegments = segments.slice(0, -1);
   if (!repo || ownerSegments.length === 0) {
-    throw new ForgeError(`Remote URL has no owner/repo path: ${remoteUrl}`);
+    throw new ForgeError('Remote URL has no owner/repo path');
   }
   const owner = ownerSegments.join('/');
   return { host, owner, repo };
