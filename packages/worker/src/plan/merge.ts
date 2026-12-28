@@ -264,19 +264,16 @@ export async function divergence(
     return n;
   };
   if (originBranch === 'absent') return { ahead: await count('HEAD'), behind: 0, unrelated: true };
-  const ref = await gitRun(repoPath, [
-    'rev-parse',
-    '--verify',
-    '--quiet',
-    `origin/${branch}^{commit}`,
-  ]);
+  // By full name: a tag called `origin/<branch>` would win over the remote-tracking ref.
+  const remote = `refs/remotes/origin/${branch}`;
+  const ref = await gitRun(repoPath, ['rev-parse', '--verify', '--quiet', `${remote}^{commit}`]);
   if (ref.code === 1) return { ahead: await count('HEAD'), behind: 0, unrelated: true };
   if (ref.code !== 0) throw failed('rev-parse', ref);
   // Exit 1 only rules out a common ancestor in the history Git can see.
   // Recheck both the ancestry and the boundary after each fetch.
   let unrelated = false;
   for (let round = 0; ; round++) {
-    const base = await gitRun(repoPath, ['merge-base', 'HEAD', `origin/${branch}`]);
+    const base = await gitRun(repoPath, ['merge-base', 'HEAD', remote]);
     if (base.code === 0) break;
     if (base.code !== 1) throw failed('merge-base', base);
     if (!(await isShallow(repoPath))) {
@@ -291,11 +288,11 @@ export async function divergence(
   // With no common ancestor the two-dot ranges are meaningless (git errors), so the
   // whole of each side counts as unmerged. `behind > 0` is what callers branch on.
   if (unrelated) {
-    return { ahead: await count('HEAD'), behind: await count(`origin/${branch}`), unrelated };
+    return { ahead: await count('HEAD'), behind: await count(remote), unrelated };
   }
   return {
-    ahead: await count(`origin/${branch}..HEAD`),
-    behind: await count(`HEAD..origin/${branch}`),
+    ahead: await count(`${remote}..HEAD`),
+    behind: await count(`HEAD..${remote}`),
     unrelated,
   };
 }
@@ -370,8 +367,14 @@ export async function mergeOriginInto(
 ): Promise<PlanMergeAttempt> {
   // A checkout can become shallow between the comparison and opening the scratch merge.
   if (unrelated) await requireCompleteHistory(worktreePath, branch);
-  const flags = ['--no-edit', ...(unrelated ? ['--allow-unrelated-histories'] : [])];
-  const opened = await openMerge(worktreePath, `origin/${branch}`, flags, gitEnv);
+  // Merged by full name (a same-named tag would win), with the message the short name gives.
+  const flags = [
+    '--no-edit',
+    '-m',
+    `Merge remote-tracking branch 'origin/${branch}'`,
+    ...(unrelated ? ['--allow-unrelated-histories'] : []),
+  ];
+  const opened = await openMerge(worktreePath, `refs/remotes/origin/${branch}`, flags, gitEnv);
   if (opened.kind === 'merged') {
     return {
       clean: true,

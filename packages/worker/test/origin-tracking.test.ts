@@ -133,6 +133,25 @@ it('plan merge compares against the new develop tip instead of a stale tracking 
   await checkTracking();
 });
 
+it('plan merge reads and merges origin/develop by full name when a tag shares that name', async () => {
+  const { local, before, tip } = await checkout();
+  // `git rev-parse origin/develop` prefers refs/tags/origin/develop over the tracking ref.
+  await git(local, 'update-ref', 'refs/tags/origin/develop', before);
+  const result = await fetchOrigin({ ...gateContext(local), branch: 'develop' });
+  expect(await divergence(local, 'develop', result)).toEqual({
+    ahead: 0,
+    behind: 1,
+    unrelated: false,
+  });
+  const worktree = await ensurePlanMergeWorktree(local);
+  const attempt = await mergeOriginInto(worktree, 'develop', false, identity);
+  expect(attempt.clean).toBe(true);
+  expect(await git(worktree, 'show', '-s', '--format=%P', 'HEAD')).toBe(`${before} ${tip}`);
+  expect(await git(worktree, 'show', '-s', '--format=%s', 'HEAD')).toBe(
+    "Merge remote-tracking branch 'origin/develop'",
+  );
+});
+
 // The first 50 commits still leave the fork just beyond the shallow boundary.
 const fork = gitTemplate(async (root) => {
   const { dir, data } = await template.copy();
