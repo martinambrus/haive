@@ -365,12 +365,14 @@ it('keeps inactive contracts revocable separately from a current grant at the sa
     { cwdRel: '.', loaderContract: 'old' },
     { cwdRel: 'app', loaderContract: 'older' },
     { cwdRel: 'other', loaderContract: grant.loaderContract },
+    { cwdRel: 'other', loaderContract: 'old' },
   ];
   const grants = [
     grant,
     { ...grant, ...inactiveGrants[0] },
     { ...grant, ...inactiveGrants[1] },
     { ...grant, ...inactiveGrants[2], acceptedBy: randomUUID() },
+    { ...grant, ...inactiveGrants[3], acceptedBy: randomUUID() },
     { ...grant, family: 'gemini', loaderContract: 'old' },
   ];
   await fake.db
@@ -384,6 +386,7 @@ it('keeps inactive contracts revocable separately from a current grant at the sa
     { ...inactiveGrants[0], reason: 'older_contract' },
     { ...inactiveGrants[1], reason: 'older_contract' },
     { ...inactiveGrants[2], reason: 'former_owner' },
+    { ...inactiveGrants[3], reason: 'former_owner' },
   ]);
   expect(result).toMatchObject({
     generation,
