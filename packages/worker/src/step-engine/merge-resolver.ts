@@ -7,6 +7,7 @@ import {
   featureCoverage,
   featureLanded,
   openResolverMerge,
+  recordedIncomingSha,
   type ResolverMergeOpen,
   UNVERIFIED_MERGE,
   unverifiedMerge,
@@ -56,6 +57,7 @@ import {
   completeMergeHostSide,
   fixerIndexHeldNote,
   fixerLeftoversWarning,
+  incomingMarkerNote,
   landedFeatureMerge,
   mergeCommitted,
   mergeOpenFor,
@@ -310,6 +312,7 @@ async function parkForGuidance(
   const formSchema = spec.buildClarificationForm({
     baseBranch: state.baseBranch,
     featureBranch: state.featureBranch,
+    incomingSha: state.incomingSha,
     conflictFiles: await conflictFiles(state.mergeDir),
     uncertainty: state.pendingQuestion?.uncertainty ?? '',
   });
@@ -1186,6 +1189,7 @@ async function dispatchFixAgent(
     spec.buildFixPrompt({
       baseBranch: state.baseBranch,
       featureBranch: state.featureBranch,
+      incomingSha: state.incomingSha,
       conflictFiles: await conflictFiles(state.mergeDir),
       guidance,
     }) + FIX_RESULT_CONTRACT,
@@ -1271,11 +1275,12 @@ async function halt(
   message: string | BaseWorktreeAddFailed | BaseCheckoutError,
   beforeRecord?: BeforeHalt,
 ): Promise<TaskStepRow> {
-  const record = async (conn: Tx) => {
-    await params.claimMergeHalt?.(conn, scrubWorkerErrorPaths(message));
+  const record = async (conn: Tx, note?: string) => {
+    const errorMessage = scrubWorkerErrorPaths(message) + (note ? ` ${note}` : '');
+    await params.claimMergeHalt?.(conn, errorMessage);
     return setStepStatus(conn, current.id, {
       status: 'failed',
-      errorMessage: scrubWorkerErrorPaths(message),
+      errorMessage,
       endedAt: new Date(),
     });
   };
@@ -1320,11 +1325,14 @@ async function halt(
         ? await revParse(state.mergeDir, `${state.featureBranch}^{commit}`).catch(() => null)
         : null;
     const mergeHead = open.stdout.trim();
+    // A force-push and fetch can remove the open merge's commit from the ref's ancestry.
+    const incomingSha = recordedIncomingSha(state, params.stepDef?.metadata.id);
     let own =
       open.code === 0 &&
       (state.mode === 'integration'
         ? mergeHead === feature
-        : (baseline && 'mergeHead' in baseline && mergeHead === baseline.mergeHead) ||
+        : mergeHead === incomingSha ||
+          (baseline && 'mergeHead' in baseline && mergeHead === baseline.mergeHead) ||
           mergeHead === feature);
     if (state.mode !== 'integration' && !own && open.code === 0 && feature !== null) {
       try {
@@ -1345,7 +1353,13 @@ async function halt(
     if (!landedUnpushed && (open.code === 1 || (open.code === 0 && feature !== null && !own))) {
       await releaseMergeDir(tx, { mergeDir: state.mergeDir, stepId: current.id });
     }
-    return record(tx);
+    // A failed abort can also leave a different merge open in this directory.
+    return record(
+      tx,
+      open.code === 0 && incomingSha && mergeHead === incomingSha
+        ? incomingMarkerNote(state.featureBranch, incomingSha)
+        : undefined,
+    );
   });
 }
 
@@ -1556,6 +1570,11 @@ async function resolveMergePhaseInMove(
   const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
 
   let state = current.mergeResolveState as MergeResolveState | null;
+  // Preserve a legacy pin before ingestion spends the baseline, including across a guidance park.
+  if (state && !state.incomingSha) {
+    const incomingSha = recordedIncomingSha(state, stepDef.metadata.id);
+    if (incomingSha) state = { ...state, incomingSha };
+  }
   const section = <T>(mergeDir: string, fn: (tx: Tx) => Promise<T>) =>
     state?.mode === 'integration' && state.phase === 'resolving'
       ? inMergeDir(db, current, params, mergeDir, async (tx) => {

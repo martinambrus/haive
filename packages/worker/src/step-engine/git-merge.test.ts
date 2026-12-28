@@ -101,6 +101,11 @@ describe('buildMergeFixPrompt', () => {
     expect(p).toContain('<<<<<<< / ======= / >>>>>>>');
     expect(p).toContain('Do NOT run git');
   });
+  it('formats the incoming marker id as safely as the ref', () => {
+    const prompt = buildMergeFixPrompt('origin/main', undefined, '', true, 'abc\nnext');
+    expect(prompt).toContain('abc_next');
+    expect(prompt).not.toContain('\nnext');
+  });
   it('omits the parenthetical when no title', () => {
     expect(buildMergeFixPrompt('feature/x')).toContain('Conflicting branch: feature/x.');
   });

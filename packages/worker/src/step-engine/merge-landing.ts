@@ -37,6 +37,20 @@ function remoteIncoming(state: MergeResolveState, stepKey?: string): boolean {
   );
 }
 
+/** Older rows only recorded the fetched commit in the fixer's baseline. */
+export function recordedIncomingSha(
+  state: MergeResolveState,
+  stepKey?: string,
+): string | undefined {
+  if (!remoteIncoming(state, stepKey)) return undefined;
+  return (
+    state.incomingSha ??
+    (state.fixBaseline && 'mergeHead' in state.fixBaseline
+      ? state.fixBaseline.mergeHead
+      : undefined)
+  );
+}
+
 function warnLandingRead(err: unknown, stepId?: string, stepKey?: string): void {
   const failure = err instanceof Error && err.cause instanceof GitReadError ? err.cause : err;
   // Only the Git read cause has a message guaranteed to exclude tool output.
@@ -101,10 +115,7 @@ export async function featureLanded(
     // A commit by someone else can advance the base while this step is stopped.
     // A fetch can move origin after the merge opened. Older rows may only have a fixer pin.
     const tip = remoteIncoming(state, stepKey)
-      ? (state.incomingSha ??
-        (state.fixBaseline && 'mergeHead' in state.fixBaseline
-          ? state.fixBaseline.mergeHead
-          : null))
+      ? recordedIncomingSha(state, stepKey)
       : (state.squashCommitSha ??
         state.squashMergeSha ??
         (await revParse(repo, `refs/heads/${state.featureBranch}^{commit}`)));

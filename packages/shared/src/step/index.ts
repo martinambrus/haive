@@ -527,6 +527,8 @@ export interface MergeResolveSpec {
   buildFixPrompt(args: {
     baseBranch: string;
     featureBranch: string;
+    /** Git labels the incoming side with this commit when the merge opened by ID. */
+    incomingSha?: string;
     conflictFiles: string[];
     guidance: string;
   }): string;
@@ -536,6 +538,8 @@ export interface MergeResolveSpec {
   buildClarificationForm(args: {
     baseBranch: string;
     featureBranch: string;
+    /** Git labels the incoming side with this commit when the merge opened by ID. */
+    incomingSha?: string;
     conflictFiles: string[];
     uncertainty: string;
   }): FormSchema;

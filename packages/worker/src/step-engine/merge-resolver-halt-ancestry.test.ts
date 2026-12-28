@@ -113,19 +113,52 @@ async function openMerge(foreign: boolean): Promise<MergeResolveState> {
   } as MergeResolveState;
 }
 
-async function halt(state: MergeResolveState) {
+async function halt(state: MergeResolveState, stepId?: string, error = 'blocked') {
   const result = await haltFailed(
     {} as Database,
     { id: 's1' } as TaskStepRow,
-    { taskId: 't1' } as AdvanceStepParams,
+    { taskId: 't1', stepDef: { metadata: { id: stepId } } } as AdvanceStepParams,
     state,
     'blocked',
     'fallback',
   );
-  expect(result).toMatchObject({ resolved: false, result: { status: 'failed', error: 'blocked' } });
+  expect(result).toMatchObject({ resolved: false, result: { status: 'failed', error } });
 }
 
 describe('#280 fix5 halt ownership with an advanced feature and no fix baseline', () => {
+  it('preserves the exact release ref in the plain-text halt', async () => {
+    const state = await openMerge(false);
+    const incomingSha = await git(state.mergeDir, ['rev-parse', 'MERGE_HEAD']);
+    await git(state.mergeDir, ['update-ref', 'refs/remotes/origin/release/1.0+rc', incomingSha]);
+    await halt(
+      {
+        ...state,
+        baseBranch: 'release/1.0+rc',
+        featureBranch: 'origin/release/1.0+rc',
+        incomingSha,
+      },
+      '00a-sync-base',
+      `blocked In the conflict markers, ${incomingSha} is origin/release/1.0+rc as fetched for this merge.`,
+    );
+  });
+
+  it.each(['00a-sync-base', '13-onboarding-push'])(
+    '%s omits the marker note for an open merge of a different commit',
+    async (stepId) => {
+      const state = await openMerge(false);
+      const incomingSha = await git(state.mergeDir, ['rev-parse', 'feature']);
+      const mergeHead = await git(state.mergeDir, ['rev-parse', 'MERGE_HEAD']);
+      expect(mergeHead).not.toBe(incomingSha);
+      // Even if the current tracking ref matches, the markers belong to a different commit.
+      await git(state.mergeDir, ['update-ref', 'refs/remotes/origin/main', mergeHead]);
+      await halt(
+        { ...state, baseBranch: 'main', featureBranch: 'origin/main', incomingSha },
+        stepId,
+      );
+      expect(claimFake.claims.has(state.mergeDir)).toBe(true);
+    },
+  );
+
   it('keeps the claim when MERGE_HEAD is an ancestor of the advanced feature', async () => {
     const state = await openMerge(false);
     expect(state.fixBaseline).toBeUndefined();
