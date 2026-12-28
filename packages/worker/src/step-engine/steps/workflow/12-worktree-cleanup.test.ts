@@ -1110,6 +1110,30 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
+  it.each(['landed', 'cached'])('full-ref Retry control: old %s row', async (kind) => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const values = { action: 'merge_remove', squashMerge: false };
+      if (kind === 'landed') {
+        expect((await run(det(wt), values)).resolved).toBe(true);
+        await h.db
+          .update()
+          .set({
+            mergeResolveState: { ...h.getState()!, baseBranch: 'heads/main', phase: 'resolving' },
+          })
+          .where(null);
+      }
+      await git(parent, ['tag', 'main', 'HEAD']);
+      h.startRow();
+      const detected = det(wt, { baseBranch: 'heads/main', parentBranch: 'heads/main' });
+      expect((await run(detected, values)).resolved).toBe(true);
+      expect(h.getState()).toMatchObject({ baseBranch: 'main', merged: true });
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it.each([false, true])('full-ref feature control: squash %s', async (squashMerge) => {
     const { parent, wt } = await setupWorktree();
     try {

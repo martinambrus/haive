@@ -47,6 +47,7 @@ import {
   scrubSecret,
 } from '../repo/git-push.js';
 import { gitOperationInProgress, mergeStateHeld } from '../repo/git-operation.js';
+import { recordedBranch } from '../repo/checkout-head.js';
 import { readUncommittedChanges } from '../repo/worktree-changes.js';
 import { isWorktreeRegistered } from '../repo/git-workspace.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
@@ -1579,6 +1580,9 @@ async function resolveMergePhaseInMove(
   const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
 
   let state = current.mergeResolveState as MergeResolveState | null;
+  if (state && state.mode !== 'integration') {
+    state = { ...state, baseBranch: await recordedBranch(ctx.repoPath, state.baseBranch) };
+  }
   // Preserve a legacy pin before ingestion spends the baseline, including across a guidance park.
   if (state && !state.incomingSha) {
     const incomingSha = recordedIncomingSha(state, stepDef.metadata.id);
@@ -1754,11 +1758,13 @@ async function resolveMergePhaseInMove(
     parentBranch?: string | null;
   };
   const integration = params.claimIntegrationSync;
-  const parentBranch = det.parentBranch ?? null;
+  const parentBranch = await recordedBranch(ctx.repoPath, det.parentBranch ?? null);
   const base =
     integration?.branch ??
-    (det.baseBranch === 'HEAD' && parentBranch ? null : det.baseBranch) ??
-    null;
+    (await recordedBranch(
+      ctx.repoPath,
+      (det.baseBranch === 'HEAD' && parentBranch ? null : det.baseBranch) ?? null,
+    ));
   // The merge lands on the recorded base, or the parent's current branch when no
   // base was recorded (older tasks) — the natural integration point.
   const mergeTarget = base ?? parentBranch;
