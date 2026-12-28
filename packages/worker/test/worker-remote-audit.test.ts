@@ -10,6 +10,7 @@ import { gate4PushStep } from '../src/step-engine/steps/workflow/11a-gate-4-push
 const h = vi.hoisted(() => ({
   origin: null as string | null,
   withheld: false,
+  warn: vi.fn(),
   trace: [] as string[],
   push: vi.fn(async () => {}),
   ensure: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock('../src/repo/git-push.js', async (original) => ({
   gitRun: h.git,
   pushBranch: h.push,
 }));
+vi.mock('../src/project-state/branch-revert.js', () => ({ warnStep: h.warn }));
 const OWNER = '00000000-0000-4000-8000-000000000001';
 const REPO = '00000000-0000-4000-8000-000000000003';
 const CREDENTIAL = '00000000-0000-4000-8000-000000000005';
@@ -508,15 +510,26 @@ describe('gate 4 preserves saved repository settings', () => {
 });
 
 describe('gate 4 saved-value submissions', () => {
-  it('pushes without turning a withheld origin identity into a displayable saved remote', async () => {
-    const s = setup();
-    h.origin = `https://x${randomBytes(12).toString('hex')}`;
-    h.withheld = true;
-    const result = await s.apply(true, URL, CREDENTIAL, h.origin, { formValues: { push: true } });
-    expect(result.pushed).toBe(true);
-    expect(s.repo().remoteUrl === null).toBe(true);
-    expect(s.audits()).toEqual([]);
-  });
+  it.each(['', '/part@example.test/repo'])(
+    'warns without saving a withheld checkout origin, case %#',
+    async (path) => {
+      const s = setup();
+      const prefix = 'x' + randomBytes(12).toString('hex');
+      h.origin = `https://${prefix}${path}`;
+      h.withheld = true;
+      const result = await s.apply(true, URL, CREDENTIAL, h.origin, {
+        formValues: { push: true, credentialId: CREDENTIAL },
+      });
+      expect(result.pushed).toBe(true);
+      expect(s.repo().remoteUrl === null).toBe(true);
+      expect(s.repo().credentialsSecretId).toBeNull();
+      expect(s.audits()).toEqual([]);
+      const notes = JSON.stringify(h.warn.mock.calls[0]?.[1] ?? []);
+      expect(notes.includes(prefix)).toBe(false);
+      expect(notes).not.toMatch(/https|example.test/);
+      expect(notes).toMatch(/did not save.*address.*credential/i);
+    },
+  );
 
   it('uses the saved values displayed as notes when the form submits only push', async () => {
     const s = setup(URL);

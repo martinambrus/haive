@@ -58,6 +58,7 @@ async function persistPushOrigin(
   if (!addOrigin && initial.remoteUrl !== null) return true;
 
   let accepted = true;
+  let skippedBinding = false;
   let addedOrigin = false;
   let restoreFailure: Error | undefined;
   let event: AuditEvent | undefined;
@@ -134,9 +135,12 @@ async function persistPushOrigin(
           if (!detected.success || parsed.data !== detected.data)
             throw new Error('Origin changed since the form was shown; retry this step');
           approvedUrl = detected.data;
-          // The approval identity drops the suffix that told us to withhold this host.
-          // Keep this a one-off push so a later reader cannot display it as a clean URL.
-          if (withholdHost && !hasAmbiguousGitUserinfo(approvedUrl)) return true;
+          // A checkout origin can still be used for this push. Its approval identity
+          // may already have lost the suffix that made the original unsafe to save.
+          if (withholdHost || hasAmbiguousGitUserinfo(approvedUrl)) {
+            skippedBinding = true;
+            return true;
+          }
         }
         if (credentialId) await buildCredentialHelper(tx, credentialId, ctx.userId, approvedUrl);
         const patch = {
@@ -201,6 +205,11 @@ async function persistPushOrigin(
       await restore(new Error('Repository is busy. Retry this step in a moment.'));
     }
     await restore(err);
+  }
+  if (skippedBinding) {
+    await warnStep(ctx, [
+      'Haive did not save the origin address or credential because the address may contain a credential Haive cannot show. Use Change remote on the Repositories page to save a corrected address.',
+    ]);
   }
   if (event) logAuditEvent(event);
   return accepted;
@@ -442,7 +451,9 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
                 id: 'credentialId',
                 label: 'Credential to push with',
                 description:
-                  'Used for this push. If the repository has no remote saved yet, this push also saves its address and fills an empty credential slot. To change a saved remote or credential, use Change remote on the [Repositories page](/repos). The token is never written to git config. Choose "manually" for SSH or public remotes.',
+                  detected.originWithheld && detected.savedRemoteUrl == null
+                    ? 'Used for this push only. Haive will not save the withheld address or credential. Use Change remote on the [Repositories page](/repos) to save a corrected address.'
+                    : 'Used for this push. If the repository has no remote saved yet and the address can be shown, this push also saves its address and fills an empty credential slot. To change a saved remote or credential, use Change remote on the [Repositories page](/repos). The token is never written to git config. Choose "manually" for SSH or public remotes.',
                 options: credentialOptions,
                 default: defaultCredential,
               },
@@ -506,7 +517,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
               id: 'credentialId',
               label: 'Credential to push with',
               description:
-                'Used for this push. This push also saves the address above and this credential in empty repository slots, so later tasks use them too. To change a saved remote or credential, use Change remote on the [Repositories page](/repos). The token is never written to git config. Choose "manually" for SSH or public remotes.',
+                'When Haive adds the origin, it saves the address above and this credential in empty repository slots for later tasks. To change a saved remote or credential, use Change remote on the [Repositories page](/repos). The token is never written to git config. Choose "manually" for SSH or public remotes.',
               options: credentialOptions,
               default: defaultCredential,
               visibleWhen: { field: 'push', equals: true },

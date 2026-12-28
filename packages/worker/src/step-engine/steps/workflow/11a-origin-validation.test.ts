@@ -74,3 +74,14 @@ it('keeps the saved fallback usable when a typed copy requires encoding', async 
     /percent-encode/i,
   );
 });
+
+it('explains that a withheld checkout origin cannot be saved', () => {
+  const form = gate4PushStep.form!(
+    ctx,
+    { ...detected, hasOrigin: true, originWithheld: true, savedRemoteUrl: null },
+    undefined,
+  );
+  const text = JSON.stringify(form);
+  expect(text).toMatch(/will not save.*address.*credential/i);
+  expect(text).not.toContain('this push also saves');
+});
