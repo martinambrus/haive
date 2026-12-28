@@ -44,7 +44,7 @@ import {
 import { toolingUnitOf, withoutMachineLocalTooling } from '@haive/shared/project-state';
 import type { StepDefinition, StepContext } from '../../step-definition.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
-import { getOriginUrl, GIT_MAX_BUFFER } from '../../../repo/git-push.js';
+import { getOriginUrl, GIT_MAX_BUFFER, savedTaskRemote } from '../../../repo/git-push.js';
 import { initGitWorkspace } from '../../../repo/git-init.js';
 import { writePlanMirror } from '../../../plan/mirror.js';
 import {
@@ -1040,6 +1040,7 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     if (hasGit) {
       try {
         originUrl = await getOriginUrl(ctx.repoPath, {
+          saved: await savedTaskRemote(ctx),
           onWithheld: () => {
             originWithheld = true;
           },

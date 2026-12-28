@@ -84,13 +84,48 @@ async function originUrls(cwd: string, signal?: AbortSignal): Promise<string[] |
 
 export async function getOriginUrl(
   cwd: string,
-  options: { signal?: AbortSignal; onWithheld?: () => void } = {},
+  options: {
+    signal?: AbortSignal;
+    onWithheld?: () => void;
+    /** The repository's saved remote, as written. Reconciliation can leave only its
+     *  binding in Git, which no longer shows that a display must hide the host. */
+    saved?: string | null;
+  } = {},
 ): Promise<string | null> {
   const urls = await originUrls(cwd, options.signal);
   if (urls === null) return null;
+  const current = urls[0]!;
   // The binding loses the query or fragment that tells a display to hide the host.
-  if (hasAmbiguousGitUserinfo(urls[0]!)) options.onWithheld?.();
-  return gitRemoteIdentity(urls[0]!);
+  const saved = options.saved;
+  if (
+    hasAmbiguousGitUserinfo(current) ||
+    (saved &&
+      hasAmbiguousGitUserinfo(saved) &&
+      gitRemoteIdentity(saved) === gitRemoteIdentity(current))
+  )
+    options.onWithheld?.();
+  return gitRemoteIdentity(current);
+}
+
+/** The task repository's saved remote as written, for `getOriginUrl`'s `saved`. */
+export async function savedTaskRemote(ctx: {
+  db: Database;
+  taskId: string;
+  userId: string;
+}): Promise<string | null> {
+  const task = await ctx.db.query.tasks.findFirst({
+    where: and(eq(schema.tasks.id, ctx.taskId), eq(schema.tasks.userId, ctx.userId)),
+    columns: { repositoryId: true },
+  });
+  if (!task?.repositoryId) return null;
+  const repo = await ctx.db.query.repositories.findFirst({
+    where: and(
+      eq(schema.repositories.id, task.repositoryId),
+      eq(schema.repositories.userId, ctx.userId),
+    ),
+    columns: { remoteUrl: true },
+  });
+  return repo?.remoteUrl ?? null;
 }
 
 async function gitTransportConfigError(

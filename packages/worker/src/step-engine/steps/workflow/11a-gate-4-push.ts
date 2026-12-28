@@ -338,6 +338,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     let originError: string | null = null;
     try {
       originUrl = await getOriginUrl(workspacePath, {
+        saved: repo?.remoteUrl ?? null,
         onWithheld: () => {
           originWithheld = true;
         },

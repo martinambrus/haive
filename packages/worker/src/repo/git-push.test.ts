@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { adminGitOwner } from '../../test/support/git-owner.js';
 import { fixtureBase, networkGitArgs, httpOrigin } from '../../test/support/git-http.js';
 import { execFile } from 'node:child_process';
@@ -119,6 +120,21 @@ describe('detectOrigin / getOriginUrl read a failed git as an error', () => {
     const dir = await repo(withOrigin);
     expect(await detectOrigin(dir)).toBe(true);
     expect(await getOriginUrl(dir)).toBe('https://example.com/x.git');
+  });
+
+  it.each([
+    ['the saved spelling of this binding', true],
+    ['the saved spelling of another origin', false],
+  ])('withholds the stripped binding when %s is ambiguous', async (_, same) => {
+    // Reconciliation leaves only `https://<prefix>` in Git, which reads as a plain host.
+    const prefix = 'x' + randomBytes(4).toString('hex');
+    const dir = await repo(async (d) => {
+      await git(d, ['remote', 'add', 'origin', `https://${prefix}`]);
+    });
+    const saved = `https://${same ? prefix : 'other'}?tail@example.test/repo`;
+    let withheld = false;
+    await getOriginUrl(dir, { saved, onWithheld: () => (withheld = true) });
+    expect(withheld).toBe(same);
   });
 
   it('origin with only a fetch refspec refuses the non-URL fallback', async () => {

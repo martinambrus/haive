@@ -32,7 +32,13 @@ import {
 } from '../../merge-landing.js';
 import { buildMergeFixPrompt } from '../../git-merge.js';
 import { gitRun } from '../../../repo/git-exec.js';
-import { OriginUrlError, getOriginUrl, pushBranch, taskRemoteUrl } from '../../../repo/git-push.js';
+import {
+  OriginUrlError,
+  getOriginUrl,
+  pushBranch,
+  savedTaskRemote,
+  taskRemoteUrl,
+} from '../../../repo/git-push.js';
 import { worktreesHoldingBranch } from '../../../repo/git-workspace.js';
 import { removeWorktreeDir } from '../../../repo/worktree-remove.js';
 import { submoduleHistoryAtRisk } from '../../../repo/submodule-history.js';
@@ -412,6 +418,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       }
       try {
         originUrl = await getOriginUrl(ctx.repoPath, {
+          saved: await savedTaskRemote(ctx),
           onWithheld: () => {
             originWithheld = true;
           },
