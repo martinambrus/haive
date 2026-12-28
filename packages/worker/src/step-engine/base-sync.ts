@@ -285,14 +285,7 @@ export async function fastForwardBase(
           ])
         : await originGitRun(
             ctx.repoPath,
-            [
-              'fetch',
-              '--refmap=',
-              '--no-tags',
-              '--end-of-options',
-              'origin',
-              `refs/heads/${base}:refs/heads/${base}`,
-            ],
+            ['fetch', ...originTrackingArgs(base), `refs/heads/${base}:refs/heads/${base}`],
             { db, userId: ctx.userId },
           );
       return { ...res, after: onCurrent ? await headCommit(ctx.repoPath) : before };

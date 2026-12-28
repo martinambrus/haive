@@ -634,7 +634,7 @@ describe('00a-sync-base detect + apply (real git)', () => {
     }
   });
 
-  it('a base that is not the checked-out branch moves a ref only, so nothing is set aside', async () => {
+  it('a direct base fetch updates the branch and its tracking ref without setting files aside', async () => {
     const { bare, seed } = await seedOrigin();
     await git(seed, ['checkout', '-b', 'dev']);
     await git(seed, ['push', 'origin', 'dev']);
@@ -649,6 +649,9 @@ describe('00a-sync-base detect + apply (real git)', () => {
       const d = await syncBaseStep.detect!(ctx);
       const out = await syncBaseStep.apply(ctx, applyArgs(d, { base: 'dev' }));
       expect(out).toMatchObject({ synced: true, base: 'dev', strategy: 'ff' });
+      const tip = await git(seed, ['rev-parse', 'HEAD']);
+      expect(await git(local, ['rev-parse', 'dev'])).toBe(tip);
+      expect(await git(local, ['rev-parse', 'refs/remotes/origin/dev'])).toBe(tip);
       expect(projections.setAside).not.toHaveBeenCalled();
       expect(projections.resync).not.toHaveBeenCalled();
     } finally {
