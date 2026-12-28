@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { logger } from '@haive/shared';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { fetchBundleTarget } from '../scripts/advance-bundle-items.js';
@@ -490,12 +491,30 @@ describe('plan integration at the queue and conversation entry points', () => {
         return result;
       });
       await expect(site[entry]()).rejects.toMatchObject({
-        message: 'Could not deepen the shallow history (git fetch exit 128). Nothing was merged.',
+        message: expect.stringMatching(/Could not deepen.*exit 128.*develop/),
       });
       site.checkFetches(1);
       expect(site.open).not.toHaveBeenCalled();
     },
   );
+
+  it('reports the scrubbed deepen cause and logs only structured diagnostics', async () => {
+    const { dir } = await fork.copy();
+    const local = path.join(dir, 'local');
+    const site = planSite(local);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    site.fetch
+      .mockImplementationOnce((cwd, args, _owner, env) =>
+        gitRun(cwd, args, env, { allowFileTransport: true }),
+      )
+      .mockResolvedValueOnce({ code: 128, stdout: '', stderr: 'transport refused private-value' });
+    await expect(site.integrate()).rejects.toThrow(/transport refused \*\*\*/);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 128 }),
+      expect.stringMatching(/deepen/i),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('transport refused');
+  });
 
   it.each([true, false])(
     'reads the open scratch merge even after origin/develop moved (unrelated: %s)',

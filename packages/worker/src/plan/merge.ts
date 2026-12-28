@@ -1,6 +1,11 @@
 import { originTrackingArgs } from '../repo/git-fetch.js';
 import { HAIVE_DATA_FILES, logger } from '@haive/shared';
-import { safeErrorMessage } from '@haive/shared/logger';
+import {
+  LOG_DETAILS_ONLY,
+  safeErrorDetails,
+  safeErrorMessage,
+  scrubErrorPaths,
+} from '@haive/shared/logger';
 import { gitGaveNoAnswer } from '../repo/git-exec.js';
 import { code } from '../step-engine/markdown-literal.js';
 import { mergeBlockers } from '../repo/merge-blockers.js';
@@ -184,9 +189,15 @@ export async function fetchOrigin(
   // Deepening only starts with a known tracking ref. If the branch disappeared
   // meanwhile, that ref can no longer tell us what to merge.
   if (args.deepen) {
-    throw new Error(
-      `Could not deepen the shallow history (git fetch exit ${res.code}). Nothing was merged.`,
+    const detail = scrubErrorPaths(scrubSecret(res.stderr || res.stdout, secret).trim());
+    const error = Object.assign(
+      new Error(
+        `Could not deepen the shallow history (git fetch exit ${res.code}). Nothing was merged.${detail ? ` ${detail}` : ''}`,
+      ),
+      { code: res.code, [LOG_DETAILS_ONLY]: true },
     );
+    logger.warn({ ...safeErrorDetails(error), userId: args.userId }, 'Plan merge deepen failed');
+    throw error;
   }
   // ls-remote --exit-code exits 2 only when the remote answered with no matching
   // refs. Empty stdout with exit 0, malformed output, authentication/transport
