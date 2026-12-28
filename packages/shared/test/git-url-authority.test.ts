@@ -239,3 +239,22 @@ it('withholds a hook with an explicit port and a dotted name in its path', () =>
   expect(isAllowedGitTransportUrl(url)).toBe(true);
   expect(redactGitUrl(url)).toBe('http: [withheld]');
 });
+
+it.each(['?', '#', '/repo?', '/repo#', ':part/'])(
+  'omits path advice for other encoding refusals, case %#',
+  (separator) => {
+    const prefix = 'x' + randomBytes(8).toString('hex');
+    const suffix = randomBytes(8).toString('hex');
+    const gap = separator.replace('part', 'x' + randomBytes(8).toString('hex'));
+    const remoteUrl = `https://${prefix}${gap}${suffix}@example.test/repo`;
+    const parsed = gitRemoteUrlSchema.safeParse(remoteUrl);
+    const gate = normalizeStepFormValues('11a-gate-4-push', { remoteUrl });
+    for (const reason of [
+      !parsed.success && parsed.error.issues[0]?.message,
+      !gate.success && gate.issues[0],
+    ]) {
+      expect(reason).toMatch(/percent-encode/i);
+      expect.soft(reason).not.toContain('%40');
+    }
+  },
+);

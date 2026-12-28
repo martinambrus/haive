@@ -157,8 +157,9 @@ it('asks for an encoded replacement without submitting the withheld address', as
   const input = findAll(t.view.tree(), (n) => n.props.id === 'origin-url')[0]!;
   expect(valueOf(input)).toBe('');
   expect(textOf(findAll(t.view.tree(), (n) => n.props['data-markdown'] === true)[0]!)).toMatch(
-    /credential.*cannot show.*percent-encode.*%40/i,
+    /credential.*cannot show.*percent-encode/i,
   );
+  expect(textOf(t.view.tree())).not.toContain('%40');
   await t.submit();
   expect(h.link).not.toHaveBeenCalled();
   fire.type(input, 'https://example.test/r');

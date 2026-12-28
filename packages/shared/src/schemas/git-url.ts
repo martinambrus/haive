@@ -421,7 +421,7 @@ export function redactGitText(text: string): string {
 }
 
 export const GIT_CREDENTIAL_ENCODING_MESSAGE =
-  'Percent-encode the credential in the Git address. Use %3F for ?, %23 for # and %2F for /. For an @ in the path, use %40.';
+  'Percent-encode the credential in the Git address. Use %3F for ?, %23 for # and %2F for /.';
 
 const gitAddress = z.string().trim().min(1).max(2048);
 
@@ -453,12 +453,27 @@ export function needsGitCredentialEncoding(value: string): boolean {
   return !authority || splitPassword || isAllowedGitTransportUrl(value);
 }
 
+export function gitCredentialEncodingMessage(value: string): string | null {
+  if (!needsGitCredentialEncoding(value)) return null;
+  // Offer path advice only if that edit alone makes the remote acceptable.
+  const start = value.indexOf('://') + 3;
+  const beforeSuffix = value.slice(start).split(/[?#]/, 1)[0]!;
+  const slash = beforeSuffix.indexOf('/');
+  if (slash >= 0 && beforeSuffix.includes('@', slash)) {
+    const encoded =
+      value.slice(0, start + slash) +
+      beforeSuffix.slice(slash).replaceAll('@', '%40') +
+      value.slice(start + beforeSuffix.length);
+    if (isAllowedGitRemoteUrl(encoded))
+      return GIT_CREDENTIAL_ENCODING_MESSAGE + ' For an @ in the path, use %40.';
+  }
+  return GIT_CREDENTIAL_ENCODING_MESSAGE;
+}
+
 export const gitRemoteUrlSchema = gitAddress
   .refine(isAllowedGitRemoteUrl, {
     error: ({ input }) =>
-      typeof input === 'string' && needsGitCredentialEncoding(input)
-        ? GIT_CREDENTIAL_ENCODING_MESSAGE
-        : INVALID_GIT_REMOTE,
+      (typeof input === 'string' && gitCredentialEncodingMessage(input)) || INVALID_GIT_REMOTE,
   })
   .transform((value) => redactGitUrl(value, true));
 
