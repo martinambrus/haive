@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { abortDdevTurn } from './support/ddev-turn.js';
 import { TaskCancelledError, type StepContext } from '../src/step-engine/step-definition.js';
 
 // The raw handle is what runnerHandleForTask rebuilds from the task id alone, with no check that
@@ -124,6 +125,20 @@ describe('06a-db-migrate apply', () => {
 
     expect(out).toMatchObject({ ran: true, skipped: false, passed: true });
     expect(vi.mocked(ddevExec).mock.calls[1]?.[1]).toBe('exec drush updatedb -y');
+  });
+
+  it('cancels a Stop while waiting for the post-migration snapshot turn', async () => {
+    const stop = new AbortController();
+    vi.mocked(ddevExec).mockReset().mockResolvedValue({ exitCode: 0, output: 'Connected' });
+    vi.mocked(ddevSnapshot).mockImplementationOnce((_handle, _name, opts) =>
+      abortDdevTurn(stop, opts?.signal),
+    );
+    await expect(
+      dbMigrateStep.apply(
+        { ...ctx, signal: stop.signal },
+        applyArgs(drupalDetect, { runMigration: true }),
+      ),
+    ).rejects.toBeInstanceOf(TaskCancelledError);
   });
 
   it('logs only the task and exit code when the post-migration snapshot fails', async () => {

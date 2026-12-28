@@ -61,7 +61,8 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
 
 import { appliedBaselineOf, classifyDrift, ddevReconcileStep } from './07c-ddev-reconcile.js';
 import { DdevBoots } from '../../../sandbox/ddev-boot-cancellation.js';
-import { AdvisedStepError } from '../../step-definition.js';
+import { abortDdevTurn } from '../../../../test/support/ddev-turn.js';
+import { AdvisedStepError, TaskCancelledError } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import {
   DdevSnapshotRestoreError,
@@ -1285,6 +1286,21 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     `Then run \`ddev config --database=<type>:<series>\` and \`ddev snapshot restore ${backup}\`.`;
   const absent = { exitCode: 0, output: '' };
 
+  it('cancels a Stop while waiting for the pre-migration backup turn', async () => {
+    await writeConfig('10.11');
+    const stop = new AbortController();
+    m.withDdevBackupOverride.mockImplementationOnce((_handle, _live, _name, _run, signal) =>
+      abortDdevTurn(stop, signal),
+    );
+    await expect(
+      ddevReconcileStep.apply(
+        { ...(ctx as object), signal: stop.signal } as never,
+        { formValues: { confirmDbMigration: true } } as never,
+      ),
+    ).rejects.toBeInstanceOf(TaskCancelledError);
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+  });
+
   it('shows the original series and restore order before the snapshot has a name', async () => {
     await writeConfig('10.11');
     const detected = await ddevReconcileStep.detect!(ctx);
@@ -1890,6 +1906,27 @@ describe('07c-ddev-reconcile: the baseline a reconcile last applied', () => {
   });
 
   describe('shouldRun', () => {
+    it.each(['shouldRun', 'detect', 'apply'])(
+      'cancels a Stop during %s override cleanup',
+      async (phase) => {
+        const stop = new AbortController();
+        const step = { ...(ctx as object), signal: stop.signal } as never;
+        const turn = vi
+          .spyOn(DdevBoots.prototype, 'exclusive')
+          .mockImplementationOnce((_task, _run, signal) => abortDdevTurn(stop, signal));
+        onTestFinished(() => {
+          turn.mockRestore();
+        });
+        const result =
+          phase === 'shouldRun'
+            ? ddevReconcileStep.shouldRun!(step)
+            : phase === 'detect'
+              ? ddevReconcileStep.detect!(step)
+              : ddevReconcileStep.apply(step, {} as never);
+        await expect(result).rejects.toBeInstanceOf(TaskCancelledError);
+      },
+    );
+
     it.each(['shouldRun', 'detect', 'apply'])(
       'removes crashed DDEV overrides before %s hashes the inputs',
       async (phase) => {

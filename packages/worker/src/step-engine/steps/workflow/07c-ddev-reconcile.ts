@@ -35,6 +35,7 @@ import {
   explicitlyOmitsDatabase,
   ddevFailureMessage,
 } from '../../../sandbox/ddev-runner.js';
+import { rethrowDdevStepError } from './_ddev-cancellation.js';
 import { ensureDdevWithProgress, withDdevProgress } from './_app-runtime.js';
 import { omittedRestoreOptions, restoreRetry } from '../../../sandbox/ddev-restore-guidance.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
@@ -313,7 +314,7 @@ async function loadReconcileState(ctx: StepContext): Promise<{
   let targetHash: string | null = null;
   let unreadable: string | null = null;
   if (workspace) {
-    await clearDdevOverrides(ctx.taskId, workspace, ctx.signal);
+    await clearDdevOverrides(ctx.taskId, workspace, ctx.signal).catch(rethrowDdevStepError);
     const cfg = ddevConfigRef(workspace);
     const text = await readTextNoFollow(cfg.anchor, cfg.rel);
     if (text !== null) {
@@ -402,7 +403,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // `pathExists` was `stat`-based: it followed a link and read a dangling one as absent. A linked
     // config now reads as ABSENT, so this step skips rather than reconciling against a file outside
     // the tree — the same verdict `01c-ddev-env` reaches for the same file.
-    await clearDdevOverrides(ctx.taskId, ws.workspace, ctx.signal);
+    await clearDdevOverrides(ctx.taskId, ws.workspace, ctx.signal).catch(rethrowDdevStepError);
     const cfg = ddevConfigRef(ws.workspace);
     if ((await lstatNoFollow(cfg.anchor, cfg.rel))?.kind !== 'file')
       return refuseUnrestoredRename(ctx);
@@ -769,7 +770,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
               }
             },
             ctx.signal,
-          );
+          ).catch(rethrowDdevStepError);
           if (refusal) throw migrationRefusal(refusal);
           snapshotName = name;
         }

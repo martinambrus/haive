@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formSchemaSchema } from '@haive/shared';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import type { StepContext } from '../../step-definition.js';
+import { abortDdevTurn } from '../../../../test/support/ddev-turn.js';
+import { TaskCancelledError, type StepContext } from '../../step-definition.js';
 import { advanceStep, willSkipBeforeAdmission } from '../../step-runner.js';
 import { ddevEnvStep } from './01c-ddev-env.js';
 import { databaseRestoreForm, restoreDatabaseStep } from './01c1-restore-database.js';
@@ -240,8 +241,8 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
 });
 
 describe('uploaded dump cleanup after import', () => {
-  const failures = ['none', 'cleanup', 'snapshot'];
-  it.each(failures)('consumes the upload after import (failure: %s)', async (failure) => {
+  const failures = ['none', 'cleanup', 'snapshot', 'stop'];
+  it.each(failures)('handles the post-import snapshot (failure: %s)', async (failure) => {
     cleanup.snapshot.mockResolvedValue({
       exitCode: failure === 'snapshot' ? 17 : 0,
       output: 'private snapshot output',
@@ -289,6 +290,11 @@ describe('uploaded dump cleanup after import', () => {
       baseRevision: 0,
       importedAt: null,
     });
+    const stop = new AbortController();
+    if (failure === 'stop')
+      cleanup.snapshot.mockImplementationOnce((_handle, _name, opts) =>
+        abortDdevTurn(stop, opts.signal),
+      );
     const warn = vi.fn();
     const ctx = {
       db: fake.db,
@@ -296,11 +302,11 @@ describe('uploaded dump cleanup after import', () => {
       taskStepId,
       throwIfCancelled() {},
       logger: { warn },
-      signal: new AbortController().signal,
+      signal: stop.signal,
       emitProgress: async () => {},
     } as unknown as StepContext;
 
-    const result = await restoreDatabaseStep.apply(ctx, {
+    const result = restoreDatabaseStep.apply(ctx, {
       detected: {
         ...detected,
         dbUploadId: dumpId,
@@ -315,7 +321,11 @@ describe('uploaded dump cleanup after import', () => {
       previousIterations: [],
     });
 
-    expect(result).toEqual({ imported: true });
+    if (failure === 'stop') {
+      await expect(result).rejects.toBeInstanceOf(TaskCancelledError);
+      return;
+    }
+    expect(await result).toEqual({ imported: true });
     expect(cleanup.snapshot.mock.lastCall?.[2].signal).toBe(ctx.signal);
     expect(cleanup.remove).toHaveBeenCalledExactlyOnceWith(root, rel);
     expect(fake.rows(schema.dbUploads)).toHaveLength(1);
