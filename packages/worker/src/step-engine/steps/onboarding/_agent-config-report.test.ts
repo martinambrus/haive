@@ -2551,6 +2551,7 @@ describe('T994u credential previews', () => {
     "# 5\" disk\nTOKEN='abc123\ndef456'",
     'cat <<X\ndon\'t\nX\nPASSWORD="abc123\ndef456"',
     "# it's\ncurl -H 'Authorization: Bearer abc123\ndef456' u",
+    "cat <<EOF\ndon't\nEOF\nTOKEN='abc123\ndef456'",
   ])('F1 joins a quoted credential after a stray quote of another kind %#', (command) => {
     // An apostrophe in a comment, a lone inch mark or a heredoc line used to take
     // the quote state, so the later multi-line value was never joined.
@@ -2596,6 +2597,16 @@ describe('T994u credential previews', () => {
     expect(JSON.stringify(agentConfigReportForm(report))).toContain(withheld);
   });
 
+  it('withholds an MCP command whose quoted credential closes in its arguments', () => {
+    // The joined reading pairs the quote across command and args, so both must go.
+    const command = "TOKEN='abc123";
+    const report = settings({ mcpServers: { server: { command, args: ["def456'"] } } });
+    expect.soft(detail(report, 'mcp')).toMatchObject({ command: '[withheld]', args: '[withheld]' });
+    entries(report, 'mcp')[0]!.detail = JSON.stringify({ args: "def456'", command });
+    expect.soft(detail(sanitizeAgentConfigReport(report), 'mcp').command).toBe('[withheld]');
+    expect(JSON.stringify(agentConfigReportForm(report))).not.toMatch(/abc123|def456/);
+  });
+
   it('F3 checks an MCP command as an env prefix before its arguments', () => {
     const command = 'API_TOKEN=abc(123)def';
     const report = settings({ mcpServers: { server: { command, args: ['run'] } } });
@@ -2611,7 +2622,7 @@ describe('T994u credential previews', () => {
   ])('F4 keeps the marker for a fully covered continued Composer credential %#', (prefix) => {
     const value = secret();
     const report = settings({ env: { KEY: value }, hooks: hook(prefix + value) });
-    const expected = prefix.replace('\n', '\\u000a') + marker;
+    const expected = prefix.replaceAll('\n', '\\u000a') + marker;
     expect.soft(detail(report, 'hooks').command === expected).toBe(true);
     entries(report, 'hooks')[0]!.detail = JSON.stringify({ command: expected });
     expect(detail(sanitizeAgentConfigReport(report), 'hooks').command).toBe(expected);

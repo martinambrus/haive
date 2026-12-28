@@ -472,6 +472,19 @@ function commandPrefixHit(command: string, matches: Range[]): boolean {
   return hasCredential(command + ' x', matches);
 }
 
+// A quoted credential can open in `command` and close in `args`. The joined
+// reading then withholds the command's own lines, and the command must go too.
+function commandJoinsCredential(command: string, execution: string, matches: Range[]): boolean {
+  const lines = command.split('\n').length;
+  for (const line of credentialHits(execution, matches)) if (line <= lines) return true;
+  return false;
+}
+
+// Stored previews spell newlines as the six characters `\u000a`.
+function unescapeNewlines(text: string): string {
+  return text.replace(/\\u000a/g, '\n');
+}
+
 function redactPreview(text: string, matches: Range[] = []): string {
   if (text.includes('\0')) return CREDENTIAL_WITHHELD;
   const hits = credentialHits(text, matches);
@@ -1288,7 +1301,8 @@ function buildReport(
               const commandRanges = clip(lines, 0, command.length);
               const commandHit =
                 hasCredential(command, commandRanges) ||
-                (args.length > 0 && commandPrefixHit(command, commandRanges));
+                (args.length > 0 && commandPrefixHit(command, commandRanges)) ||
+                commandJoinsCredential(command, execution, lines);
               const sensitive = hasCredential(execution, lines) || hasCredential(argv, words);
               // Cut the fields together even if args will be withheld. An env copy
               // can straddle the join and leave a prefix in the command.
@@ -1552,7 +1566,12 @@ export function sanitizeAgentConfigReport(
               key === 'command' &&
               typeof parsed.args === 'string' &&
               parsed.args &&
-              commandPrefixHit(value, [])
+              (commandPrefixHit(value, []) ||
+                commandJoinsCredential(
+                  unescapeNewlines(value),
+                  unescapeNewlines(value) + '\n' + unescapeNewlines(parsed.args),
+                  [],
+                ))
             ) {
               fields[key] = WITHHELD;
               continue;

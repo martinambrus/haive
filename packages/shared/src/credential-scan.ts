@@ -788,6 +788,8 @@ function joinedCoverage(parts: string[], first: number, covered: LineCoverage, g
 
 // A preview can revisit the whole command. Scan each continuation run once
 // and pair quotes separately so ordinary neighboring lines stay visible.
+const WORD = /[\p{L}\p{N}]/u;
+
 function scanPreviewRuns(lines: string[], hits: Set<number>, covered: LineCoverage) {
   function check(first: number, last: number, continuation: boolean) {
     const parts = lines.slice(first, last + 1);
@@ -840,6 +842,14 @@ function scanPreviewRuns(lines: string[], hits: Set<number>, covered: LineCovera
         if (c === '\\' && !(kind === "'" && open >= 0)) j++;
         else if (open < 0 && c === '#' && (j === 0 || /\s/.test(line[j - 1]!))) break;
         else if (c === kind) {
+          // An apostrophe inside a word (don't, it's) never opens a quote.
+          if (
+            open < 0 &&
+            kind === "'" &&
+            WORD.test(line[j - 1] ?? '') &&
+            WORD.test(line[j + 1] ?? '')
+          )
+            continue;
           if (open < 0) open = i;
           else {
             if (open < i) check(open, i, false);
