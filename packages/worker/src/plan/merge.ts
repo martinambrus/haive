@@ -94,20 +94,18 @@ export async function preparePlanMergeWorktree(repoPath: string): Promise<string
       throw new Error(`git worktree add (plan merge) failed: ${add.stderr || add.stdout}`);
     }
   } else {
+    await finishScratchMove(worktreePath);
     const scratch = await headCommit(worktreePath);
     if (scratch !== head && (await idleScratch(repoPath, worktreePath))) {
       // A detached commit outside the checkout's history may be the agent's answer.
       const landed = await gitRun(repoPath, ['merge-base', '--is-ancestor', scratch, head]);
       if (landed.code === 0) {
-        const move = await gitRun(worktreePath, [
+        await moveScratch(worktreePath, scratch, head, [
           'checkout',
           '--detach',
           '--no-overwrite-ignore',
           head,
         ]);
-        if (move.code !== 0)
-          throw new Error(`git checkout (plan merge) failed (exit ${move.code}).`);
-        await handBackAfterMove(worktreePath, scratch);
       } else if (landed.code !== 1) {
         throw new Error(`git merge-base (plan merge) failed (exit ${landed.code}).`);
       }
@@ -115,6 +113,42 @@ export async function preparePlanMergeWorktree(repoPath: string): Promise<string
   }
   await ensureSandboxWritableTree(repoPath, relUnder(repoPath, worktreePath));
   return created ? head : null;
+}
+
+/** Per worktree, so no other checkout reads it. The sandbox cannot write it, since `.git` is masked
+ *  there. It holds the commit a scratch move started from until what the move wrote is handed back. */
+export const PLAN_MOVE_REF = 'refs/worktree/haive-plan-move-from';
+
+/** Run a git command that moves the scratch worktree from `from` to `to`, and hand back what it
+ *  wrote. Git can write files and then fail, and the worker can stop before the hand-back. In both
+ *  cases the recorded start lets a later pass finish it, since the scratch HEAD alone no longer
+ *  says what moved. */
+async function moveScratch(dir: string, from: string, to: string, args: string[]): Promise<void> {
+  const record = await gitRun(dir, ['update-ref', PLAN_MOVE_REF, from]);
+  if (record.code !== 0)
+    throw new Error(`git update-ref (plan merge) failed (exit ${record.code}).`);
+  const move = await gitRun(dir, args);
+  if (move.code !== 0) {
+    await handBackAfterMove(dir, from, false, to);
+    await clearScratchMove(dir);
+    throw new Error(`git ${args[0]} (plan merge) failed (exit ${move.code}).`);
+  }
+  await handBackAfterMove(dir, from);
+  await clearScratchMove(dir);
+}
+
+/** Hand back what an earlier scratch move wrote when that pass did not, then drop its record. */
+async function finishScratchMove(dir: string): Promise<void> {
+  const from = await commitOf(dir, PLAN_MOVE_REF);
+  if (from === null) return;
+  await handBackAfterMove(dir, from);
+  await clearScratchMove(dir);
+}
+
+async function clearScratchMove(dir: string): Promise<void> {
+  const cleared = await gitRun(dir, ['update-ref', '-d', PLAN_MOVE_REF]);
+  if (cleared.code !== 0)
+    throw new Error(`git update-ref (plan merge) failed (exit ${cleared.code}).`);
 }
 
 async function idleScratch(repoPath: string, worktreePath: string): Promise<boolean> {
@@ -491,11 +525,7 @@ export async function reopenResolvedMerge(args: {
   prior: string;
 }): Promise<PlanMergeAttempt> {
   const { worktreePath, branch, prior } = args;
-  const reset = await gitRun(worktreePath, ['reset', '--hard', `${prior}^1`]);
-  if (reset.code !== 0) {
-    throw new Error(`git reset (plan merge) failed: ${reset.stderr || reset.stdout}`);
-  }
-  await handBackAfterMove(worktreePath, prior);
+  await moveScratch(worktreePath, prior, `${prior}^1`, ['reset', '--hard', `${prior}^1`]);
   return mergeOriginInto(worktreePath, branch, args.unrelated, args.gitEnv);
 }
 

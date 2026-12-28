@@ -29,6 +29,7 @@ import {
   ensurePlanMergeWorktree,
   landPlanMerge,
   mergeOriginInto,
+  PLAN_MOVE_REF,
   planMergeWorktreePath,
   removePlanMergeWorktree,
   reopenResolvedMerge,
@@ -279,6 +280,28 @@ describe('ensurePlanMergeWorktree', () => {
     await git(wt, ['reset', '--hard', initial.trim()]);
     await ensurePlanMergeWorktree(local);
     expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(await git(local, ['rev-parse', 'HEAD']));
+  });
+
+  it('finishes the hand-back of a scratch move the worker did not complete', async () => {
+    const { local } = await unrelatedPair();
+    const wt = await ensurePlanMergeWorktree(local);
+    const prior = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+    await write(local, 'README.md', 'changed');
+    await git(local, ['commit', '-am', 'change the file']);
+    // The worker recorded the move and checked out, then stopped before the hand-back.
+    await git(wt, ['update-ref', PLAN_MOVE_REF, prior]);
+    await git(wt, ['checkout', '--detach', (await git(local, ['rev-parse', 'HEAD'])).trim()]);
+    const asRoot = vi.spyOn(process, 'getuid').mockReturnValue(0);
+    try {
+      handBack.asRoot = true;
+      await ensurePlanMergeWorktree(local);
+      expect(handBack.chowned).toContain('.haive/worktrees/plan-merge/README.md');
+    } finally {
+      handBack.asRoot = false;
+      handBack.chowned = [];
+      asRoot.mockRestore();
+    }
+    await expect(git(wt, ['rev-parse', '-q', '--verify', PLAN_MOVE_REF])).rejects.toThrow();
   });
 
   it.each(['advance', 'revise'])('hands back files rewritten by a scratch %s', async (move) => {
