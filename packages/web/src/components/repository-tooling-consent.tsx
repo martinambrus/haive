@@ -95,6 +95,13 @@ function notice(p: Preview, scope = 'root') {
       ? 'The current root configuration cannot be reviewed completely. Task runs remain protected.'
       : `Repository ${name} tooling is inactive for the current root configuration. Review it to enable the supported subset.`;
 }
+function approvalDisabledReason(p: Preview) {
+  if (p.state === 'unprotected' && p.form) {
+    const name = familyNames[p.family];
+    return `The administrator turned off protection for ${name}. You can’t approve ${name} tooling until protection is back on.`;
+  }
+  return p.reason;
+}
 function emptyReason(p: Preview) {
   if (!p.previewToken && (p.state === 'missing' || p.state === 'changed' || p.state === 'applied'))
     return p.reason;
@@ -266,6 +273,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     }
   }
   const approved = review?.preview?.state === 'applied';
+  const reason = review?.preview && approvalDisabledReason(review.preview);
   return (
     <Card className="border-amber-500/40 bg-amber-950/20">
       <h2 className="text-lg font-semibold text-amber-200">Repository tooling consent</h2>
@@ -377,10 +385,9 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           <FormError message={review?.error ?? null} />
           {review?.preview && (
             <>
-              {review.preview.reason &&
-                (review.stale || review.preview.state !== 'unsupported') && (
-                  <MarkdownView body={review.preview.reason} />
-                )}
+              {reason && (review.stale || review.preview.state !== 'unsupported') && (
+                <MarkdownView body={reason} />
+              )}
               {review.preview.hasGrant && <MarkdownView body={revokeNotice} />}
               <MarkdownView body="Environment values are never revealed." />
               <div className="flex gap-2">

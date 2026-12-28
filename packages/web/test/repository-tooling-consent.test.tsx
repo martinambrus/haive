@@ -99,7 +99,10 @@ it('shows a protection refusal immediately after the approval form in the named 
   const approve = dialog.getByRole('button', { name: 'Approve' }) as HTMLButtonElement;
   expect(alert.previousElementSibling).toBe(approve.form);
   expect(approve.disabled).toBe(true);
-  expect(dialog.getByRole('button', { name: 'Review again' })).toBeTruthy();
+  fireEvent.click(dialog.getByRole('button', { name: 'Review again' }));
+  await dialog.findByRole('button', { name: 'Approve' });
+  expect(dialog.queryByRole('alert')).toBeNull();
+  expect(dialog.getByText(message)).toBeTruthy();
 });
 
 it('announces a review failure even when no preview loaded', async () => {
@@ -109,6 +112,25 @@ it('announces a review failure even when no preview loaded', async () => {
   const dialog = within(screen.getByRole('dialog', { name: 'Review repository tooling' }));
   expect((await dialog.findByRole('alert')).textContent).toBe('Review unavailable');
 });
+
+it.each(['Claude', 'Gemini', 'Grok'])(
+  'explains why Approve is disabled when %s protection is off',
+  async (name) => {
+    const family = name.toLowerCase();
+    window.history.replaceState(null, '', '/?toolingFamily=' + family);
+    h.get.mockResolvedValue({ ...reply, family, state: 'unprotected', previewToken: null });
+    render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    const dialog = within(screen.getByRole('dialog'));
+    const approve = await dialog.findByRole('button', { name: 'Approve' });
+    expect((approve as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      dialog.getByText(
+        `The administrator turned off protection for ${name}. You can’t approve ${name} tooling until protection is back on.`,
+      ),
+    ).toBeTruthy();
+  },
+);
 
 it('a stale-token rejection disables approval until a new review', async () => {
   h.get.mockResolvedValue(reply);
