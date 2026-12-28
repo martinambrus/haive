@@ -57,8 +57,8 @@ interface StreamJsonCollector {
    *  stream got mangled (chunk corruption, partial flush, mixed protocol). */
   getMalformedLineCount: () => number;
   /** Token usage: the sum of the result events' usage when present (claude/zai — wins,
-   *  never summed with assistant usages; each result of a steered run reports its own
-   *  turn), else the sum of the per-message
+   *  each result of a steered run reports its own turn), plus assistant usage first seen
+   *  after the last result, with output unknown until that turn's result. Else the sum of the per-message
    *  assistant usages (amp emits no result usage). Either way peakPromptTokens is the
    *  largest single message's prompt, and contextWindow is the window the result's modelUsage
    *  entry for the init/served model reports. Null when no usage is reported or the
@@ -169,6 +169,10 @@ export function createStreamJsonCollector(
   // CLI's own result (a message arrives as one event per content block, each repeating its usage).
   const assistantUsageByMessage = new Map<string | CliTokenUsage, CliTokenUsage>();
   const completedAmpUsage = new Set<string | CliTokenUsage>();
+  // Remember first sight even without usage: a late content block for an old id belongs
+  // to the result that already covered it, not to the unfinished turn after that result.
+  const seenAssistantKeys = new Set<string | CliTokenUsage>();
+  let assistantKeysAtLastResult = new Set<string | CliTokenUsage>();
   // Model identity. `requestedModel` comes from the init event (what the binary
   // asked for) and `servedModel` from the assistant events (what the endpoint
   // returned) — they are NOT the same value and can disagree, which is the entire
@@ -366,6 +370,7 @@ export function createStreamJsonCollector(
     if (type === 'result' && event.parent_tool_use_id == null) {
       clearResultFailure();
       resultCount++;
+      assistantKeysAtLastResult = new Set(seenAssistantKeys);
       const strictResult = claudeRequestUsage(event.usage, 'result', null);
       strictWholeRun = strictResult;
       if (!strictResult) requestIssues.add('invalid-result-usage');
@@ -527,8 +532,9 @@ export function createStreamJsonCollector(
         event.parent_tool_use_id == null &&
         event.error == null &&
         (msg?.stop_reason === 'end_turn' || msg?.stop_reason === 'tool_use');
-      if (usage) {
-        const key = typeof msg?.id === 'string' && msg.id ? msg.id : usage;
+      const key = typeof msg?.id === 'string' && msg.id ? msg.id : usage;
+      if (key) seenAssistantKeys.add(key);
+      if (usage && key) {
         assistantUsageByMessage.set(key, usage);
         const rawUsage = record(msg?.usage ?? event.usage);
         if (
@@ -902,12 +908,15 @@ export function createStreamJsonCollector(
         processLine(buffer);
         buffer = '';
       }
-      // The result events' summed usage is authoritative — prefer
-      // it outright. Before it arrives (live snapshots), use the per-message fallback.
+      // Results cover completed turns. Only new message keys after the last result can
+      // add unfinished-turn usage; repeated content blocks retain one usage per message.
       let assistantUsage: CliTokenUsage | null = null;
+      let postResultUsage: CliTokenUsage | null = null;
       let peakPrompt = 0;
-      for (const u of assistantUsageByMessage.values()) {
+      for (const [key, u] of assistantUsageByMessage) {
         assistantUsage = sumTokenUsage(assistantUsage, u);
+        if (resultUsage && !assistantKeysAtLastResult.has(key))
+          postResultUsage = sumTokenUsage(postResultUsage, u);
         peakPrompt = Math.max(
           peakPrompt,
           u.inputTokens + (u.cacheReadTokens ?? 0) + (u.cacheCreationTokens ?? 0),
@@ -921,13 +930,14 @@ export function createStreamJsonCollector(
           (resultUsage.cacheReadTokens ?? 0) +
           (resultUsage.cacheCreationTokens ?? 0);
       }
-      const base = resultUsage ?? assistantUsage;
+      const base = resultUsage ? sumTokenUsage(resultUsage, postResultUsage) : assistantUsage;
       if (!base) return null;
       // Keep placeholders unknown. Amp's completed assistant usage is independently verified;
       // every retained assistant must qualify before its summed output can be trusted.
       const ampOutputKnown =
         assistantUsageByMessage.size > 0 && completedAmpUsage.size === assistantUsageByMessage.size;
-      const outputUnknown = resultUsage === null && resultCount === 0 && !ampOutputKnown;
+      const outputUnknown =
+        postResultUsage !== null || (resultUsage === null && resultCount === 0 && !ampOutputKnown);
       const totalTokens = outputUnknown
         ? base.inputTokens + (base.cacheReadTokens ?? 0) + (base.cacheCreationTokens ?? 0)
         : base.totalTokens;
