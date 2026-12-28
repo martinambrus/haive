@@ -17,6 +17,7 @@ import type { DdevBaseline, DdevEnvApply } from './01c-ddev-env.js';
 import {
   type DdevRunnerHandle,
   buildDdevVersionProbe,
+  liveDatabase,
   runnerExec,
   DdevSnapshotRestoreError,
   ddevRestart,
@@ -251,17 +252,6 @@ export function classifyDrift(
   }
 
   return { kind: 'restart', migrateTarget: null, unsupportedReason: null };
-}
-
-// mysql -N -B prints a tab-separated row. Require one identifiable server,
-// allowing DDEV's own log lines and distro suffixes on the patch version.
-function liveDatabase(output: string): { type: string; version: string } | null {
-  const rows = output.split(/\r?\n/).filter((line) => /^\d.*\t/.test(line));
-  if (rows.length !== 1) return null;
-  const match = /^(\d+\.\d+\.\d+)(?:-[^\t]*)?\t[^\t]+$/.exec(rows[0]!);
-  if (!match) return null;
-  const maria = /MariaDB/i.test(match[0]);
-  return { type: maria ? 'mariadb' : 'mysql', version: match[1]! };
 }
 
 function versionMatches(live: string, configured: string): boolean {

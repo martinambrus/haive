@@ -757,6 +757,75 @@ it('keeps the rename owed if Docker stops answering during observation', async (
   expect(h.eventId).toBe('event');
 });
 
+function snapshotSeries(removalFails = false) {
+  const events: string[] = [];
+  const base = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    const command = args.at(-1)!;
+    if (command.includes('SELECT VERSION(), @@version_comment')) {
+      events.push('probe');
+      return { stdout: '10.11.18-MariaDB-ubu2204-log\tMariaDB Server\n', stderr: '' };
+    }
+    if (command.includes('config.zz-haive-backup.local.yaml')) {
+      if (command.includes('set -C')) {
+        events.push(command);
+      } else if (command.includes('rm -f --')) {
+        events.push('remove');
+        if (removalFails) throw Object.assign(new Error('failed'), { code: 2 });
+      }
+    }
+    if (command.includes('ddev describe -j')) {
+      const version = events.length ? '10.11' : '11.4';
+      events.push('describe ' + version);
+      return {
+        stdout: JSON.stringify({ raw: { database_type: 'mariadb', database_version: version } }),
+        stderr: '',
+      };
+    }
+    if (command.includes('ddev snapshot --name=')) events.push('snapshot');
+    return base(bin, args);
+  });
+  return events;
+}
+
+const pinnedSnapshot = [
+  'describe 11.4',
+  'probe',
+  expect.stringContaining('database:\n  type: mariadb\n  version: "10.11"'),
+  'describe 10.11',
+  'snapshot',
+  'remove',
+];
+
+it('Keep holds the live pin through the snapshot in its existing exclusive turn', async () => {
+  runner();
+  h.last = started;
+  const events = snapshotSeries();
+  h.atSnapshot.mockImplementationOnce(() => events.push('snapshot'));
+  await expect(choose('keep_live')).resolves.toBe('keep_live');
+  expect(events).toEqual(pinnedSnapshot);
+});
+
+it('Keep leaves the restore owed and removes the unpublished snapshot if pin removal fails', async () => {
+  runner();
+  h.last = started;
+  snapshotSeries(true);
+  await expect(choose('keep_live')).rejects.toMatchObject({
+    reason: 'snapshot_failed',
+    message: expect.stringMatching(/restore is still owed/i),
+  });
+  expect(h.atSnapshot).toHaveBeenCalledOnce();
+  expect(h.last).toEqual(started);
+  expect(h.files).toEqual([]);
+});
+
+it.each(['import', 'migrated'])('holds the live pin through the %s snapshot', async (kind) => {
+  const events = snapshotSeries();
+  const result = await ddevSnapshot(handle, 'haive-' + kind + '-task');
+  expect(result.exitCode).toBe(0);
+  expect(events).toEqual(pinnedSnapshot);
+});
+
 it('Keep settles a started ordinary restore only after saving the live tables', async () => {
   runner();
   h.last = started;

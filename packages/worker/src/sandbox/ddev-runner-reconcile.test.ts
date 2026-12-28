@@ -1263,6 +1263,96 @@ const runnerCommands = () =>
 
 const backupOverride = '.ddev/config.zz-haive-backup.local.yaml';
 
+describe('access snapshot live pin', () => {
+  function simulate(fault = '') {
+    warn.mockClear();
+    const events: string[] = [];
+    const docker = h.exec.getMockImplementation()!;
+    const spawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementation((bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('node -e')) events.push('snapshot');
+      return spawn(bin, args);
+    });
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      const command = args.at(-1)!;
+      if (command.includes('ddev describe -j')) {
+        const pinned = events.includes('write') && fault !== 'confirm';
+        if (pinned) events.push('confirm');
+        const raw = {
+          status: 'running',
+          database_type: fault === 'postgres' ? 'postgres' : pinned ? 'mysql' : 'mariadb',
+          database_version: fault === 'postgres' ? '16' : pinned ? '8.0' : '10.11',
+        };
+        return { stdout: JSON.stringify({ raw }), stderr: '' };
+      }
+      if (command.includes('SELECT VERSION(), @@version_comment')) {
+        events.push('probe');
+        if (fault === 'probe')
+          throw Object.assign(new Error('private output'), { code: 75, stderr: 'private output' });
+        const row = '8.0.36\tMySQL Community Server\n';
+        return {
+          stdout:
+            fault === 'ambiguous'
+              ? row + row
+              : fault === 'match'
+                ? '10.11.18-MariaDB\tMariaDB\n'
+                : row,
+          stderr: '',
+        };
+      }
+      if (command.includes(backupOverride)) {
+        if (command.includes('set -C')) events.push('write');
+        if (command.includes('rm -f --')) {
+          events.push('remove');
+          if (fault === 'remove') throw Object.assign(new Error('failed'), { code: 2 });
+        }
+      }
+      return docker(bin, args);
+    });
+    return events;
+  }
+
+  it.each(['access', 'mounts'])(
+    'pins the live engine and series before changing %s',
+    async (change) => {
+      if (change === 'mounts') {
+        h.direct = false;
+        h.mounts = 'outdated';
+      }
+      const events = simulate();
+      await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+      expect(events).toEqual(['probe', 'write', 'confirm', 'snapshot', 'remove']);
+      expect(ran('database:\n  type: mysql\n  version: "8.0"')).toBe(true);
+    },
+  );
+
+  it.each(['confirm', 'remove'])('keeps the runner on %s failure', async (fault) => {
+    const events = simulate(fault);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(
+      /cannot change.*snapshot failed/i,
+    );
+    expect(saves()).toHaveLength(fault === 'confirm' ? 0 : 1);
+    expect(events.at(-1)).toBe('remove');
+    expect(verbs()).not.toContain('rm');
+  });
+
+  it.each(['match', 'postgres', 'probe', 'ambiguous'])(
+    'saves without an override on %s',
+    async (fault) => {
+      const events = simulate(fault);
+      await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+      expect(events).toEqual(fault === 'postgres' ? ['snapshot'] : ['probe', 'snapshot']);
+      if (fault === 'probe' || fault === 'ambiguous') {
+        expect(warn).toHaveBeenCalledWith(
+          { errorClass: expect.any(String), exitCode: fault === 'probe' ? 75 : 0 },
+          expect.stringMatching(/version/i),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('private output');
+      } else expect(warn).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('pre-migration backup override', () => {
   const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
   const live = { type: 'mariadb', version: '10.11.18' };
