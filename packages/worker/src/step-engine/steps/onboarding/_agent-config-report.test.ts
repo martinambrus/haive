@@ -2341,4 +2341,21 @@ describe('T994u fix-1', () => {
     expect(detail(report, 'mcp').command).toBe('curl');
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
+
+  it.each(credentials)('D2 checks exact and backslash credentials in %s', (template) => {
+    const parts = [secret(), secret()];
+    const value = parts.join('/');
+    for (const copy of [value, parts.join('\\')]) {
+      for (const literal of [copy + secret(), secret() + copy]) {
+        const command = template.replace('VALUE', literal);
+        const report = settings({
+          env: { KEY: value },
+          hooks: hook(command),
+          permissions: { allow: [`Bash(${command})`] },
+        });
+        expect.soft(detail(report, 'hooks').command === withheld).toBe(true);
+        expect.soft(detail(report, 'permissions').allow === withheld).toBe(true);
+      }
+    }
+  });
 });

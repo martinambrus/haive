@@ -386,14 +386,20 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
 // Both readings have identical offsets. A covered password does not excuse a
 // second match on the line, or even one visible character of the same password.
 function credentialHits(text: string, matches: Range[]): Set<number> {
-  // Stored rows no longer have an env map. Read each marker as one word
-  // of the same width, with no digits, and exempt only its exact columns.
+  // A slash inside an env copy can look like the end of URL userinfo.
+  // Read each copy as a single word too, preserving offsets and line breaks.
+  // Stored rows carry only the marker, which needs the same treatment.
   const markers: Range[] = [];
-  const reading = text.replaceAll('[env value]', (_, at: number) => {
-    markers.push([at, at + '[env value]'.length]);
-    return 'env_preview';
-  });
+  for (const match of text.matchAll(/\[env value\]/g))
+    markers.push([match.index, match.index + match[0].length]);
   matches = union(matches, markers);
+  let reading = '';
+  let cursor = 0;
+  for (const [from, to] of matches) {
+    reading += text.slice(cursor, from) + text.slice(from, to).replace(/[^\r\n]/g, 'e');
+    cursor = to;
+  }
+  reading += text.slice(cursor);
   const starts = [0];
   const ends = new Uint32Array(matches.length ? text.length : 0);
   if (matches.length) {
