@@ -345,11 +345,16 @@ parsed source of the same CLI, except that an env match in an HTTP hook URL leav
 origin visible and hides the matching path text or the whole path when the match is ambiguous. Grok hook files contribute to Grok, `.cursor/mcp.json` to Cursor,
 settings under `.gemini/` to Gemini and the remaining sources to Claude. Grok previews also hide
 Claude and Cursor values from compatibility sources. A path belongs to no CLI:
-rules, note and source paths are replaced with every CLI's values. Before env replacement and truncation, previews scan for credentials in the
-written text and with backslashes read as slashes. Overlapping or adjacent copies of env values
+rules, note and source paths are replaced with every CLI's values. Before env replacement and
+truncation, both env matching and credential scanning read the text as written and with backslashes
+read as slashes. Overlapping or adjacent copies of env values
 of at least eight characters merge into one interval. A credential wholly covered by that interval
-shows as `[env value]`. A visible credential prefix or tail withholds its line, or just the path
-of an HTTP hook URL. Stored previews recheck both sides of each marker in credential contexts.
+shows as `[env value]`. Composer `custom-headers` can still withhold a covered value because the
+same word includes the Authorization, token or key header name. A visible credential prefix or tail
+withholds its line, or just the path of an HTTP hook URL. Extraction and replay also scan each run
+of continued lines with backslash-newline pairs removed and each multiline quoted string with
+newlines removed. A hit in either joined reading withholds every physical line of that run.
+Stored previews recheck both sides of each marker in credential contexts.
 Each `indexOf` hit charges `found - from + value.length`; each final miss charges
 `text.length - from`. Checks around every search bound work to the report budget plus one
 value's scan. The position array and merge loop are outside the budget: linear in the previewed text
