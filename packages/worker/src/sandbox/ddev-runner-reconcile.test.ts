@@ -174,6 +174,7 @@ import {
   ddevSafeRename,
   ddevSnapshot,
   restoreLatestSnapshot,
+  ddevEffectiveDatabase,
   ddevMigrationSnapshotPresent,
   ddevRegisteredProjectName,
   DDEV_REGISTRY_READ_SCRIPT,
@@ -1574,6 +1575,49 @@ describe('cold restore series', () => {
     step('01c-ddev-env', 1, null);
     await expectUnpinned('11.4', 'unknown');
   });
+
+  it.each(['01c', '07c'])(
+    'pins the merged series from %s after removal of an override',
+    async (source) => {
+      const stamp = { ...baseline('11.4'), effectiveDatabase: 'mariadb:10.11' };
+      if (source === '01c')
+        step('01c-ddev-env', 1, {
+          baseline: baseline('11.4'),
+          effectiveDatabase: stamp.effectiveDatabase,
+        });
+      else step('07c-ddev-reconcile', 1, { appliedBaseline: stamp });
+      const events = simulate('mariadb_10.11.zst', 'check-label');
+      await ensureDdevStarted(task, subpath);
+      expect(events).toContain('restore 10.11');
+    },
+  );
+
+  it('pins the described default when the authored configuration has no database block', async () => {
+    step('01c-ddev-env', 1, { baseline: baseline(null), effectiveDatabase: 'mariadb:10.11' });
+    const events = simulate('mariadb_10.11.zst', 'check-label');
+    await ensureDdevStarted(task, subpath);
+    expect(events).toContain('restore 10.11');
+  });
+
+  it('refuses a label that matches only the authored version', async () => {
+    step('01c-ddev-env', 1, { baseline: baseline('10.11'), effectiveDatabase: 'mariadb:11.4' });
+    await expectUnpinned('11.4', 'mariadb:11.4');
+  });
+
+  it.each(['describe', 'invalid', ''])(
+    'reads only a verified describe result (%s)',
+    async (fault) => {
+      simulate('mariadb_10.11.zst', fault);
+      h.presence = 'running';
+      expect(
+        await ddevEffectiveDatabase({
+          taskId: task,
+          container: ddevRunnerName(task),
+          projectDir: '/repos/' + subpath,
+        }),
+      ).toBe(fault ? undefined : 'mariadb:11.4');
+    },
+  );
 
   it('rejects a stale file when only the latest 01c baseline records the change', async () => {
     step('01c-ddev-env', 1, { baseline: baseline('11.4') });

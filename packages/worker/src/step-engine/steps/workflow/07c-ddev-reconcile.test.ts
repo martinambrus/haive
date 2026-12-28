@@ -20,6 +20,7 @@ const m = vi.hoisted(() => ({
   ddevSnapshotWritten: vi.fn(),
   ddevMigrateDatabase: vi.fn(),
   ddevFailureMessage: vi.fn(),
+  effective: vi.fn(async () => undefined as string | undefined),
   ddevRestart: vi.fn(),
   ddevExec: vi.fn(),
   ddevRegisteredProjectName: vi.fn(),
@@ -53,6 +54,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ddevSnapshotWritten: m.ddevSnapshotWritten,
   ddevMigrateDatabase: m.ddevMigrateDatabase,
   ddevFailureMessage: m.ddevFailureMessage,
+  ddevEffectiveDatabase: m.effective,
   ddevRestart: m.ddevRestart,
   ddevExec: m.ddevExec,
   ddevRegisteredProjectName: m.ddevRegisteredProjectName,
@@ -1292,6 +1294,18 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     'If the server was converted, first run `ddev utility migrate-database <type>:<series>`. ' +
     `Then run \`ddev config --database=<type>:<series>\` and \`ddev snapshot restore ${backup}\`.`;
   const absent = { exitCode: 0, output: '' };
+
+  it('stamps the merged database after restart without changing the authored baseline', async () => {
+    await writeConfig('10.11');
+    m.effective.mockResolvedValueOnce('mariadb:11.4');
+    expect((await migrate()).appliedBaseline).toMatchObject({
+      dbVersion: '10.11',
+      effectiveDatabase: 'mariadb:11.4',
+    });
+    expect(m.effective.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      m.ddevRestart.mock.invocationCallOrder.at(-1)!,
+    );
+  });
 
   it('T986-74 saves the verified series before restarting and refreshes it on verified Retry', async () => {
     await writeConfig('10.11');

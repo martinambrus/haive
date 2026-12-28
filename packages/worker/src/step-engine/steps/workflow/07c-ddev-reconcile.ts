@@ -26,6 +26,7 @@ import {
   liveDatabase,
   runnerExec,
   DdevSnapshotRestoreError,
+  ddevEffectiveDatabase,
   ddevRestart,
   ddevCountTables,
   ddevSnapshot,
@@ -180,7 +181,7 @@ interface ReconcileApply {
    *  diffs against. Optional because step outputs are persisted and replayed: a payload
    *  written before this field existed carries none and falls back to 01c's boot baseline,
    *  which is exactly the previous behaviour. */
-  appliedBaseline?: DdevBaseline;
+  appliedBaseline?: DdevBaseline & { effectiveDatabase?: string };
 }
 
 /** The project's `.ddev/config.yaml`, split for the anchored walk.
@@ -531,7 +532,10 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     const { repoSubpath, baseline, target, targetHash, drift } = await loadReconcileState(ctx);
     // Stamped on every reconcile that actually applied something, so the next round diffs
     // against what is running rather than against the pre-change boot.
-    const appliedBaseline = appliedBaselineOf(target, targetHash);
+    const appliedBaseline: ReconcileApply['appliedBaseline'] = appliedBaselineOf(
+      target,
+      targetHash,
+    );
 
     const noop = (output: string): ReconcileApply => ({
       action: 'none',
@@ -635,7 +639,17 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       throw err;
     });
     await checkRestoreBeforeReconcile(ctx, handle, null);
-    if (rename) return rename;
+    // The rename callback and the two restart paths share this stamp. Never
+    // describe before startup has applied the new configuration.
+    const stampDatabase = async () => {
+      if (!appliedBaseline) return;
+      const effective = await ddevEffectiveDatabase(handle, ctx.signal).catch(rethrowDdevStepError);
+      if (effective) appliedBaseline.effectiveDatabase = effective;
+    };
+    if (rename) {
+      await stampDatabase();
+      return rename;
+    }
 
     // --- DB migration path (MySQL/MariaDB version change) ---
     if (drift.kind === 'db-migrate' && drift.migrateTarget) {
@@ -937,6 +951,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         throw migrationRefusal(
           await ddevFailureMessage(handle, 'ddev restart after migrate failed', r.output),
         );
+      await stampDatabase();
       return {
         action: 'migrate',
         reconciled: true,
@@ -958,6 +973,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     );
     if (r.exitCode !== 0)
       throw new Error(await ddevFailureMessage(handle, 'ddev restart failed', r.output));
+    await stampDatabase();
     return {
       action: 'restart',
       reconciled: true,

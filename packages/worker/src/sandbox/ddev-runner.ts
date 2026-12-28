@@ -101,7 +101,7 @@ import { splitRepoSubpath, splitUploadPath, workspaceAnchor } from '../repo/work
 import { and, eq, inArray } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { getDb } from '../db.js';
-import { baselineDatabase, loadAppliedBaseline, loadBootBaseline } from '../repo/ddev-baseline.js';
+import { loadRunningDatabase } from '../repo/ddev-baseline.js';
 import {
   type RestoreCursor,
   RestoreChanged,
@@ -2767,6 +2767,30 @@ function describedDatabase(output: string) {
   return found;
 }
 
+// A default or config.*.yaml override can change the database without
+// changing either of the scalars 07c compares with the authored config.
+export async function ddevEffectiveDatabase(
+  handle: DdevRunnerHandle,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  try {
+    const result = await ddevExec(handle, 'describe -j', { timeoutMs: 30000, signal });
+    const db = result.exitCode === 0 ? describedDatabase(result.output) : undefined;
+    if (db) return db.database_type + ':' + db.database_version;
+    log.warn(
+      { taskId: handle.taskId, exitCode: result.exitCode, errorClass: result.errorClass },
+      'Could not identify the effective DDEV database',
+    );
+  } catch (error) {
+    if (signal?.aborted) throw new DdevBootAbortedError();
+    log.warn(
+      { taskId: handle.taskId, cause: safeErrorDetails(error) },
+      'Could not describe the effective DDEV database',
+    );
+  }
+  return undefined;
+}
+
 function describeFailure(exitCode: number): string {
   return exitCode === 124
     ? 'ddev describe -j timed out.'
@@ -4505,8 +4529,7 @@ async function oweNewDatabase(
   const context = { taskId, fileSeries, configuredSeries };
   let runningSeries: string | null;
   try {
-    const running = (await loadAppliedBaseline(db, taskId)) ?? (await loadBootBaseline(db, taskId));
-    runningSeries = baselineDatabase(running);
+    runningSeries = await loadRunningDatabase(db, taskId);
   } catch (error) {
     log.info(
       { ...context, runningSeries: 'unknown', cause: safeErrorDetails(error) },

@@ -18,6 +18,8 @@ import { resolveDdevWorkspace } from './_task-meta.js';
 import { parseDdevConfig, renderDdevConfig } from '../_ddev-config.js';
 import { hashDdevInputs } from '../_ddev-inputs-hash.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
+import { ddevEffectiveDatabase } from '../../../sandbox/ddev-runner.js';
+import { rethrowDdevStepError } from './_ddev-cancellation.js';
 import { ensureDdevWithProgress } from './_app-runtime.js';
 
 // Boots the project's DDEV environment in a per-task nested-Docker runner.
@@ -54,6 +56,7 @@ export interface DdevBaseline {
 }
 
 export interface DdevEnvApply {
+  effectiveDatabase?: string;
   started: boolean;
   imported: boolean;
   skipped: boolean;
@@ -325,7 +328,10 @@ export const ddevEnvStep: StepDefinition<DdevEnvDetect, DdevEnvApply> = {
     }
 
     await ctx.emitProgress('Starting DDEV environment (nested Docker)…');
-    await ensureDdevWithProgress(ctx, d.repoSubpath);
+    const handle = await ensureDdevWithProgress(ctx, d.repoSubpath);
+    const effectiveDatabase = await ddevEffectiveDatabase(handle, ctx.signal).catch(
+      rethrowDdevStepError,
+    );
     const imported = false;
 
     const baseline = await readDdevBaseline(d.workspace, ctx.logger);
@@ -334,6 +340,7 @@ export const ddevEnvStep: StepDefinition<DdevEnvDetect, DdevEnvApply> = {
       started: true,
       imported,
       skipped: false,
+      ...(effectiveDatabase ? { effectiveDatabase } : {}),
       output: 'DDEV started',
       baseline,
     };

@@ -12,6 +12,9 @@ import { ddevEnvStep, readDdevBaseline } from './01c-ddev-env.js';
 
 vi.mock('./_app-runtime.js', () => ({ ensureDdevWithProgress: vi.fn() }));
 
+const effective = vi.hoisted(() => vi.fn(async () => undefined as string | undefined));
+vi.mock('../../../sandbox/ddev-runner.js', () => ({ ddevEffectiveDatabase: effective }));
+
 const CONFIG = 'php_version: "8.3"\n';
 const dirs: string[] = [];
 let restore: (() => Promise<void>) | null = null;
@@ -38,41 +41,62 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
 });
 
-it('excludes the repository journal from the DDEV ownership walk', async () => {
-  const repo = await makeDir(false);
-  const ctx = {
-    repoPath: repo,
-    logger: makeLogger(),
-    emitProgress: vi.fn(),
-  } as unknown as StepContext;
-  const walk = vi.spyOn(fsSafe, 'applyTreeNoFollow').mockResolvedValue({
-    entries: 0,
-    changed: 0,
-    linksSkipped: 0,
-  });
-  try {
-    await ddevEnvStep.apply(ctx, {
-      detected: {
-        ddevConfigured: true,
-        repoSubpath: 'user/repo',
-        workspace: repo,
-        needsConfig: false,
-        proposedConfig: null,
-      },
-      formValues: {},
-      iteration: 0,
-      previousIterations: [],
+it.each([
+  { database: 'mariadb:10.11', authored: null },
+  { database: 'mariadb:10.11', authored: '11.4' },
+  { database: undefined, authored: null },
+])(
+  'excludes the journal and records the effective series $database separately from $authored',
+  async ({ database, authored }) => {
+    effective.mockResolvedValue(database);
+    const repo = await makeDir(false);
+    if (authored) {
+      await writeFile(
+        path.join(repo, '.ddev/config.yaml'),
+        CONFIG + 'database: {type: mariadb, version: "11.4"}\n',
+      );
+      await writeFile(
+        path.join(repo, '.ddev/config.local.yaml'),
+        'database: {type: mariadb, version: "10.11"}\n',
+      );
+    }
+    const ctx = {
+      repoPath: repo,
+      logger: makeLogger(),
+      emitProgress: vi.fn(),
+    } as unknown as StepContext;
+    const walk = vi.spyOn(fsSafe, 'applyTreeNoFollow').mockResolvedValue({
+      entries: 0,
+      changed: 0,
+      linksSkipped: 0,
     });
-    const [anchor, rel, options] = walk.mock.calls[0]!;
-    expect([anchor, rel, options?.owner]).toEqual([repo, '', { uid: 1000, gid: 1000 }]);
-    expect(options?.exclude?.('.haive-data/.state-writes')).toBe(true);
-    expect(options?.exclude?.('.haive-data/.state-writes.haive-tmp-file')).toBe(true);
-    expect(options?.exclude?.('.haive/worktrees/topic/.haive-data/.state-writes')).toBe(false);
-    expect(options?.exclude?.('.ddev')).toBe(false);
-  } finally {
-    walk.mockRestore();
-  }
-});
+    try {
+      const result = await ddevEnvStep.apply(ctx, {
+        detected: {
+          ddevConfigured: true,
+          repoSubpath: 'user/repo',
+          workspace: repo,
+          needsConfig: false,
+          proposedConfig: null,
+        },
+        formValues: {},
+        iteration: 0,
+        previousIterations: [],
+      });
+      expect(result.baseline?.dbVersion).toBe(authored);
+      if (database) expect(result).toHaveProperty('effectiveDatabase', database);
+      else expect(result).not.toHaveProperty('effectiveDatabase');
+      const [anchor, rel, options] = walk.mock.calls[0]!;
+      expect([anchor, rel, options?.owner]).toEqual([repo, '', { uid: 1000, gid: 1000 }]);
+      expect(options?.exclude?.('.haive-data/.state-writes')).toBe(true);
+      expect(options?.exclude?.('.haive-data/.state-writes.haive-tmp-file')).toBe(true);
+      expect(options?.exclude?.('.haive/worktrees/topic/.haive-data/.state-writes')).toBe(false);
+      expect(options?.exclude?.('.ddev')).toBe(false);
+    } finally {
+      walk.mockRestore();
+    }
+  },
+);
 
 describe('readDdevBaseline when the .ddev/ listing gave no answer', () => {
   it('records no baseline and warns', async () => {

@@ -1,6 +1,8 @@
 import { schema, type Database } from '@haive/database';
 import { and, desc, eq, isNotNull } from 'drizzle-orm';
-import type { DdevBaseline } from '../step-engine/steps/workflow/01c-ddev-env.js';
+import type { DdevBaseline, DdevEnvApply } from '../step-engine/steps/workflow/01c-ddev-env.js';
+
+type RunningBaseline = DdevBaseline & { effectiveDatabase?: string };
 
 /** A captured scalar as YAML reads it: one pair of quotes, or a trailing " # comment", removed. */
 export function yamlScalar(raw: string): string {
@@ -29,7 +31,7 @@ const APPLIED_BASELINE_ROUNDS = 100;
 export async function loadAppliedBaseline(
   db: Database,
   taskId: string,
-): Promise<DdevBaseline | null> {
+): Promise<RunningBaseline | null> {
   const rows = await db
     .select({ output: schema.taskSteps.output })
     .from(schema.taskSteps)
@@ -43,7 +45,7 @@ export async function loadAppliedBaseline(
     .orderBy(desc(schema.taskSteps.round))
     .limit(APPLIED_BASELINE_ROUNDS);
   for (const row of rows) {
-    const stamp = (row.output as { appliedBaseline?: DdevBaseline } | null)?.appliedBaseline;
+    const stamp = (row.output as { appliedBaseline?: RunningBaseline } | null)?.appliedBaseline;
     if (stamp == null) continue;
     // A malformed stamp must not expose an older series as the one that ran.
     if (typeof stamp !== 'object' || Array.isArray(stamp))
@@ -54,12 +56,26 @@ export async function loadAppliedBaseline(
 }
 
 /** A retry clears the current 01c output. An older round cannot establish what ran. */
-export async function loadBootBaseline(db: Database, taskId: string): Promise<DdevBaseline | null> {
+async function loadBootBaseline(db: Database, taskId: string): Promise<DdevEnvApply | null> {
   const [row] = await db
     .select({ output: schema.taskSteps.output })
     .from(schema.taskSteps)
     .where(and(eq(schema.taskSteps.taskId, taskId), eq(schema.taskSteps.stepId, '01c-ddev-env')))
     .orderBy(desc(schema.taskSteps.round))
     .limit(1);
-  return (row?.output as { baseline?: DdevBaseline } | null)?.baseline ?? null;
+  return (row?.output as DdevEnvApply | null) ?? null;
+}
+
+/** Only rows without an effective series need the authored baseline fallback. */
+export async function loadRunningDatabase(db: Database, taskId: string): Promise<string | null> {
+  const applied = await loadAppliedBaseline(db, taskId);
+  const boot = applied ? null : await loadBootBaseline(db, taskId);
+  const running = applied ?? boot;
+  if (running && 'effectiveDatabase' in running) {
+    const value = running.effectiveDatabase;
+    return typeof value === 'string' && /^(?:(?:mysql|mariadb):\d+\.\d+|postgres:\d+)$/.test(value)
+      ? value
+      : null;
+  }
+  return baselineDatabase(applied ?? boot?.baseline ?? null);
 }
