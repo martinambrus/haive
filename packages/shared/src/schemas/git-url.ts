@@ -107,19 +107,30 @@ function ambiguousAuthority(text: string, at: number): boolean {
   return at >= 0 && /[?#]/.test(text.slice(0, at));
 }
 
-/** A query or fragment before the final @ can turn a credential into the parsed host.
- * Inspect the original spelling before any parser or binding helper drops the suffix. */
-export function hasAmbiguousGitUserinfo(value: string): boolean {
+/** Inspect the original spelling before a parser or binding helper drops the suffix.
+ * Git ends the authority at the first slash. A slash inside a password usually makes
+ * the port invalid, but an empty or numeric prefix (or a split token) can leave a
+ * usable host and path. Keep transport working while withholding that display. */
+function ambiguousGitDelimiter(value: string): 'query' | 'path' | null {
   const scheme = value.indexOf('://');
-  if (scheme < 0) return false;
+  if (scheme < 0) return null;
   const start = scheme + 3;
   const slash = value.indexOf('/', start);
   const authority = value.slice(start, slash < 0 ? undefined : slash);
-  return ambiguousAuthority(authority, authority.lastIndexOf('@'));
+  const at = authority.lastIndexOf('@');
+  if (ambiguousAuthority(authority, at)) return 'query';
+  if (slash < 0 || at >= 0 || !authority || authority.startsWith('[')) return null;
+  // A query after a path can contain an ordinary email address.
+  const path = value.slice(slash).split(/[?#]/, 1)[0]!;
+  return path.includes('@') ? 'path' : null;
+}
+
+export function hasAmbiguousGitUserinfo(value: string): boolean {
+  return ambiguousGitDelimiter(value) !== null;
 }
 
 export function isAllowedGitRemoteUrl(value: string): boolean {
-  return !hasAmbiguousGitUserinfo(value) && isAllowedGitTransportUrl(value);
+  return ambiguousGitDelimiter(value) !== 'query' && isAllowedGitTransportUrl(value);
 }
 
 /** Existing remotes retain the network and host checks they passed when saved.
@@ -251,7 +262,9 @@ export function gitRemoteIdentity(url: string): string {
  *  addresses keep their login and spelling; malformed legacy values still use
  *  conservative display redaction rather than transport's schemeless passthrough. */
 export function redactEditableGitUrl(url: string): string {
-  return isAllowedGitRemoteUrl(url) ? gitRemoteIdentity(url) : redactGitUrl(url);
+  return !hasAmbiguousGitUserinfo(url) && isAllowedGitTransportUrl(url)
+    ? gitRemoteIdentity(url)
+    : redactGitUrl(url);
 }
 
 /** Find the first letter-led scheme in one forward pass. Retrying a greedy
@@ -325,23 +338,28 @@ export function redactGitText(text: string): string {
 }
 
 export const GIT_CREDENTIAL_ENCODING_MESSAGE =
-  'Percent-encode the credential in the Git address. Use %3F for ? and %23 for #.';
+  'Percent-encode the credential in the Git address. Use %3F for ?, %23 for # and %2F for /.';
 
 const gitAddress = z.string().trim().min(1).max(2048);
 
+const INVALID_GIT_REMOTE =
+  'must be an https, http or ssh URL, or an scp-style address with a user or a ' +
+  'dotted host (git@github.com:owner/repo.git). A local file:// path is not a ' +
+  'remote; for a single-word host write ssh://host/path. ' +
+  'Write the host as a URL parser prints it (e.g. punycode for a non-ASCII name).';
+
 export const gitTransportUrlSchema = gitAddress
-  .refine(isAllowedGitTransportUrl, {
-    message:
-      'must be an https, http or ssh URL, or an scp-style address with a user or a ' +
-      'dotted host (git@github.com:owner/repo.git). A local file:// path is not a ' +
-      'remote; for a single-word host write ssh://host/path. ' +
-      'Write the host as a URL parser prints it (e.g. punycode for a non-ASCII name).',
-  })
+  .refine(isAllowedGitTransportUrl, { message: INVALID_GIT_REMOTE })
   .transform((value) => redactGitUrl(value, true));
 
 export const gitRemoteUrlSchema = gitAddress
-  .refine((value) => !hasAmbiguousGitUserinfo(value), { message: GIT_CREDENTIAL_ENCODING_MESSAGE })
-  .pipe(gitTransportUrlSchema);
+  .refine(isAllowedGitRemoteUrl, {
+    error: ({ input }) =>
+      typeof input === 'string' && hasAmbiguousGitUserinfo(input)
+        ? GIT_CREDENTIAL_ENCODING_MESSAGE
+        : INVALID_GIT_REMOTE,
+  })
+  .transform((value) => redactGitUrl(value, true));
 
 /* MEASURED against git 2.54.0, which is what decides whether any of this is
  * right:

@@ -271,7 +271,7 @@ it.each(['?', '#'])('refuses ambiguous userinfo with %s only on write', (delimit
 });
 
 it.each([
-  'https://example.test/owner@team/repo',
+  'https://[2001:db8::1]:8443/owner@team/repo',
   'https://example.test:443/repo?contact=x@y',
   'https://example.test/repo#x@y',
   'git@host:path',

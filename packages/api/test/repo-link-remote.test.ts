@@ -1217,3 +1217,15 @@ it('refuses ambiguous userinfo before relink or audit and explains the repair', 
   expect(h.git).not.toHaveBeenCalled();
   expect(fake.rows(schema.auditEvents)).toHaveLength(0);
 });
+
+it('accepts a port and path @ but withholds a possible slash-split credential from the audit and response', async () => {
+  const name = 'x' + randomBytes(8).toString('hex');
+  const tail = randomBytes(8).toString('hex');
+  const remote = `https://${name}:${randomBytes(2).readUInt16BE()}/${tail}@example.test/repo`;
+  h.git.mockResolvedValueOnce({ stdout: 'true', stderr: '' });
+  const response = await link(remote);
+  expect(response.status).toBe(200);
+  expect(fake.rows(schema.repositories)[0]!.remoteUrl === remote).toBe(true);
+  const text = (await response.text()) + JSON.stringify(fake.rows(schema.auditEvents));
+  expect(text.includes(name) || text.includes(tail)).toBe(false);
+});

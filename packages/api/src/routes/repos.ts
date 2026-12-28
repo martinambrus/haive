@@ -116,6 +116,7 @@ import {
 import { buildScopeTree } from '@haive/shared/scope-tree';
 import {
   credentialFitsGitRemote,
+  hasAmbiguousGitUserinfo,
   parseScpLikeGitUrl,
   redactEditableGitUrl,
   redactGitUrl,
@@ -204,7 +205,7 @@ function deriveRepoName(opts: {
   filename?: string;
 }): string {
   if (opts.name?.trim()) return opts.name.trim();
-  if (opts.remoteUrl) {
+  if (opts.remoteUrl && !hasAmbiguousGitUserinfo(opts.remoteUrl)) {
     // An scp-style address (`git@github.com:owner/repo.git`) is not a URL and
     // makes `new URL` throw, so it is parsed on its own terms first. Without
     // this the whole branch falls through and the repository is named from
@@ -3056,7 +3057,9 @@ repoRoutes.post('/:id/remote', remoteCheckoutAccess, async (c) => {
           tx,
           body.credentialsId === undefined ? stored.credentialsSecretId : body.credentialsId,
         );
-        const host = parseScpLikeGitUrl(body.remoteUrl)?.host ?? new URL(body.remoteUrl).hostname;
+        const host = hasAmbiguousGitUserinfo(body.remoteUrl)
+          ? '[withheld]'
+          : (parseScpLikeGitUrl(body.remoteUrl)?.host ?? new URL(body.remoteUrl).hostname);
         const patch = {
           remoteUrl: body.remoteUrl,
           ...(body.credentialsId !== undefined ? { credentialsSecretId: body.credentialsId } : {}),
@@ -3239,7 +3242,11 @@ repoRoutes.post('/:id/remote', remoteCheckoutAccess, async (c) => {
   }
   logAuditEvent(event!);
 
-  return c.json({ ok: true, remoteUrl: body.remoteUrl, relinked: repo.remoteUrl !== null });
+  return c.json({
+    ok: true,
+    remoteUrl: redactEditableGitUrl(body.remoteUrl),
+    relinked: repo.remoteUrl !== null,
+  });
 });
 
 /** The repo's on-disk root, or a 404/409 explaining why there isn't one.
