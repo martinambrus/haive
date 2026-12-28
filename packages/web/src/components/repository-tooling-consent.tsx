@@ -340,7 +340,6 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
             <DialogTitle>Review repository tooling</DialogTitle>
           </DialogHeader>
           <Button onClick={close}>Close review</Button>
-          <FormError message={review?.error ?? null} />
           {review?.preview &&
             !review.stale &&
             !emptyReason(review.preview) &&
@@ -379,6 +378,11 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
               {review.preview.reason && <MarkdownView body={review.preview.reason} />}
               {review.preview.hasGrant && <MarkdownView body={revokeNotice} />}
               <MarkdownView body="Environment values are never revealed." />
+            </>
+          )}
+          <FormError message={review?.error ?? null} />
+          {review?.preview && (
+            <>
               <div className="flex gap-2">
                 {review.preview.withheld && review.preview.previewToken && !review.reveal && (
                   <Button

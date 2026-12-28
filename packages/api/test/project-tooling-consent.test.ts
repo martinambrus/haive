@@ -270,7 +270,13 @@ it.each(['claude', 'gemini', 'grok'] as const)(
     vi.mocked(configService.getBoolean).mockImplementation(
       async (key) => key !== `config:sandbox:${family}ProjectSettingsProtection`,
     );
-    expect((await post({ action: 'approve', acknowledge: true, previewToken })).status).toBe(409);
+    const refused = await post({ action: 'approve', acknowledge: true, previewToken });
+    expect(refused.status).toBe(409);
+    const name = { claude: 'Claude', gemini: 'Gemini', grok: 'Grok' }[family];
+    expect(await refused.json()).toMatchObject({
+      code: 'configuration_changed',
+      error: `The administrator turned off protection for ${name}. You can’t approve ${name} tooling until protection is back on.`,
+    });
     expect(h.decide).not.toHaveBeenCalled();
     const revoke = {
       action: 'revoke',

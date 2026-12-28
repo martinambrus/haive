@@ -75,6 +75,34 @@ it('a slow closed review cannot populate a reopened context and reveal is cleare
   release({ ...reply, form: { ...reply.form, description: 'Stale review' } });
   await waitFor(() => expect(screen.queryByText('Stale review')).toBeNull());
 });
+it('shows a protection refusal beside the actions in the named review dialog', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  const message =
+    'The administrator turned off protection for Grok. You can’t approve Grok tooling until protection is back on.';
+  const grok = { ...reply, family: 'grok' };
+  h.get
+    .mockResolvedValueOnce(grok)
+    .mockResolvedValueOnce(grok)
+    .mockResolvedValue({
+      ...grok,
+      state: 'unprotected',
+      previewToken: null,
+    });
+  h.post.mockRejectedValue(new Error(message));
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  fireEvent.click(await screen.findByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Review repository tooling' }));
+  const alert = await dialog.findByRole('alert');
+  expect(alert.textContent).toBe(message);
+  const retry = dialog.getByRole('button', { name: 'Review again' });
+  expect(alert.nextElementSibling).toBe(retry.parentElement);
+  expect((dialog.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+});
+
 it('a stale-token rejection disables approval until a new review', async () => {
   h.get.mockResolvedValue(reply);
   h.post.mockRejectedValue(new Error('Configuration changed; review again.'));
