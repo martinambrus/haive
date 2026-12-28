@@ -80,7 +80,7 @@ function notice(p: Preview, scope = 'root') {
       case 'unavailable':
         return `The ${scope} Grok hook files are unavailable for review. Task runs remain protected.`;
       case 'unsupported':
-        return `The ${scope} Grok hook files contain unsupported declarations. Task runs remain protected.`;
+        return `${p.reason ?? 'This Grok hook set cannot be approved.'} Task runs remain protected.`;
       default:
         return `There is no approval for the current ${scope} Grok command hooks.`;
     }
@@ -98,8 +98,6 @@ function emptyReason(p: Preview) {
 function rootNotice(p: Preview) {
   const reason = emptyReason(p);
   if (reason) return reason;
-  if (p.family === 'grok' && p.state === 'unsupported' && p.reason)
-    return `${p.reason} Task runs remain protected.`;
   if (p.family === 'grok' && p.state === 'missing' && p.previewToken)
     return 'This repository has Grok command hooks to review. None are approved for the repository root.';
   return notice(p);
@@ -375,7 +373,10 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
           )}
           {review?.preview && (
             <>
-              {review.preview.reason && <MarkdownView body={review.preview.reason} />}
+              {review.preview.reason &&
+                (review.stale || review.preview.state !== 'unsupported') && (
+                  <MarkdownView body={review.preview.reason} />
+                )}
               {review.preview.hasGrant && <MarkdownView body={revokeNotice} />}
               <MarkdownView body="Environment values are never revealed." />
             </>

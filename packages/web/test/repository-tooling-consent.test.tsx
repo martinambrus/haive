@@ -549,7 +549,7 @@ it('names a revoked directory as literal text in the success notice', async () =
   expect(status.querySelector('strong')).toBeNull();
 });
 
-it('shows the Grok subdirectory refusal on the card with the name kept literal', async () => {
+it('leads with the literal Grok subdirectory cause on the card and in review', async () => {
   window.history.replaceState(null, '', '/?toolingFamily=grok');
   h.get.mockResolvedValue({
     ...reply,
@@ -563,6 +563,13 @@ it('shows the Grok subdirectory refusal on the card with the name kept literal',
   render(<RepositoryToolingConsent repositoryId="repo" />);
   expect((await screen.findByText('".grok/hooks/__extra__"')).tagName).toBe('CODE');
   expect(screen.getByText(/Task runs remain protected/)).toBeTruthy();
+  await openReview();
+  const dialog = within(screen.getByRole('dialog'));
+  expect((await dialog.findByText('".grok/hooks/__extra__"')).tagName).toBe('CODE');
+  expect(dialog.queryByText(/unsupported declarations/)).toBeNull();
+  expect(dialog.getByText(/^The subdirectory/).textContent).toContain(
+    'Task runs remain protected.',
+  );
 });
 
 it('confirms that managed calls remain protected for malformed Grok hooks', async () => {
@@ -578,6 +585,12 @@ it('confirms that managed calls remain protected for malformed Grok hooks', asyn
   render(<RepositoryToolingConsent repositoryId="repo" />);
   await screen.findByText(/A Grok hook file is malformed/);
   expect(screen.getByText(/Task runs remain protected/)).toBeTruthy();
+  await openReview();
+  const dialog = within(screen.getByRole('dialog'));
+  await dialog.findByText(/A Grok hook file is malformed/);
+  expect(dialog.getByText(/Task runs remain protected/).textContent).toMatch(
+    /^A Grok hook file is malformed/,
+  );
 });
 
 it('flags reviewable Grok hooks on the card before opening the dialog', async () => {
