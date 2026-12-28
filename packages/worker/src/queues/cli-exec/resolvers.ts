@@ -1,3 +1,5 @@
+import { cliAuthScope, codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
+import { CodexLoginBusyError } from '../../sandbox/codex-credentials.js';
 import { appendInvocationStepWarning } from '../../step-engine/step-ownership.js';
 import { codexMcpInventory } from '../../sandbox/codex-mcp.js';
 import { enqueueClaimParkPoll } from '@haive/shared/task-claims';
@@ -1220,6 +1222,8 @@ export async function resolveAuthMounts(
  */
 async function assertUserAuthReady(db: Database, provider: CliProviderRecord): Promise<void> {
   if (provider.authMode !== 'subscription') return;
+  if (provider.name === 'codex' && !(await codexTerminalScopeAllows(db, cliAuthScope(provider))))
+    throw new CodexLoginBusyError();
   const providerName = provider.name as CliProviderName;
   const hasVolume = await userAuthVolumeExists({
     userId: provider.userId,

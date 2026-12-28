@@ -353,3 +353,15 @@ it('turns a late claim-read failure into a probe refusal', async () => {
   expect(result.ok).toBe(false);
   expect(result.error).toMatch(/could not be read/);
 });
+
+it('defers ownership at auth resolution without expiring the login', async () => {
+  stored();
+  const provider = row();
+  const db = database(provider);
+  const update = vi.spyOn(db, 'update');
+  vi.spyOn(db.query.codexTerminalAuth, 'findFirst').mockResolvedValue({ state: 'active' } as never);
+  await expect(resolveAuthMounts(db, provider, 'task', null)).rejects.toMatchObject({
+    name: 'CodexLoginBusyError',
+  });
+  expect(update).not.toHaveBeenCalled();
+});

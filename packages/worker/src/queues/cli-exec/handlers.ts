@@ -582,7 +582,6 @@ async function runCliExecJob(
   const timeout = () => new Error('Timed out waiting for the Codex login.');
   const wait =
     row.cliProvider?.name === 'codex' &&
-    !row.startedAt &&
     (await codexLoginWait(
       cliAuthTaskVolumeName(payload.taskId, 'codex', 0),
       payload.timeoutMs,

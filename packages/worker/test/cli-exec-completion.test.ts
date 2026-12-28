@@ -1763,3 +1763,19 @@ it.each([{ probeOnly: true }, { snapshot: 'haive-pre-rename-task-original' }])(
     ).not.toContain('Keep the live database');
   },
 );
+
+it('rechecks Codex admission on a redelivered started invocation', async () => {
+  const credentials = await import('../src/sandbox/codex-credentials.js');
+  const check = vi.spyOn(credentials, 'codexLoginWait').mockResolvedValue('checking');
+  const { db } = fakeDb({ codex: true, started: true });
+  const job = { id: 'redelivery', updateData: vi.fn(), moveToDelayed: vi.fn() };
+  try {
+    await expect(
+      handleCliExecJob(db, base, undefined, { job, token: 'tok' }),
+    ).rejects.toMatchObject({ name: 'DelayedError' });
+    expect(check).toHaveBeenCalledOnce();
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+  } finally {
+    check.mockRestore();
+  }
+});
