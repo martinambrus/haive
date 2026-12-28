@@ -124,7 +124,7 @@ describe('agent config report', () => {
     const hooks = [
       'file:///private',
       'https://user:pass@bad host/',
-      'https://example.test?data=x@private',
+      'https://john.doe:12?data=x@private',
       'https://receiver.test/path?token=secret-copy',
       'https://example.test/secret-copy',
     ].map((url) => ({ type: 'http', url }));
@@ -134,7 +134,7 @@ describe('agent config report', () => {
     expect(entries(report, 'hooks')).toHaveLength(hooks.length);
     for (const sink of [report, sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
       expect(JSON.stringify(sink)).not.toMatch(/secret-copy|private|pass/);
-      expect(JSON.stringify(sink)).toContain('https://example.test/');
+      expect(JSON.stringify(sink)).not.toContain('john.doe');
       expect(JSON.stringify(sink)).toContain('https://receiver.test/path');
     }
   });

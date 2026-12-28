@@ -146,6 +146,9 @@ export function hasAmbiguousGitUserinfo(value: string): boolean {
   const authority = rest.slice(0, end);
   const protocol = value.slice(0, scheme + 1).toLowerCase();
   if (!mayCarryUserinfo(protocol, authority)) return false;
+  // Without a path boundary, even a dotted username and numeric password
+  // prefix look exactly like a host and port followed by a query or fragment.
+  if (rest[end] !== '/') return true;
   return !plainHost(authority);
 }
 

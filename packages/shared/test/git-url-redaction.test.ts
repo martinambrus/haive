@@ -286,7 +286,6 @@ it.each(['?', '#'])('refuses ambiguous userinfo with %s only on write', (delimit
 
 it.each([
   'https://[2001:db8::1]:8443/owner@team/repo',
-  'https://example.test?contact=x@y',
   'https://example.test:443/repo?contact=x@y',
   'https://example.test/repo#x@y',
   'git@host:path',
@@ -337,7 +336,20 @@ it.each(['http', 'https', 'ssh', 'git'])(
   },
 );
 
-it('drops a plain host query without mistaking its @ for userinfo', () => {
-  expect(redactGitUrl('https://example.test?data=x@private/y')).toBe('https://example.test/');
-  expect(redactGitUrl('https://example.test#data=x@private')).toBe('https://example.test/');
+// A credential before ? or # cannot be distinguished from a host followed by a query or fragment.
+it.each([
+  'https://example.test?data=x@private/y',
+  'https://example.test#data=x@private',
+  'https://example.test?contact=x@y',
+  'https://john.doe:12?pwB@example.test/repo',
+  'https://john.doe?pwB@example.test/repo',
+  'https://john.doe:12#pwB@example.test/repo',
+  'https://john.doe#pwB@example.test/repo',
+])('withholds and refuses an ambiguous query or fragment, case %#', (url) => {
+  expect(isAllowedGitRemoteUrl(url)).toBe(false);
+  expect(gitRemoteUrlSchema.safeParse(url).success).toBe(false);
+  for (const redact of [redactGitUrl, redactEditableGitUrl, redactGitText]) {
+    expect(redact(url) === 'https: [withheld]').toBe(true);
+  }
+  expect(redactGitUrl(url, true) === url).toBe(true);
 });
