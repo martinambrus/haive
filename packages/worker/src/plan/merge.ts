@@ -5,7 +5,7 @@ import { gitGaveNoAnswer } from '../repo/git-exec.js';
 import { code } from '../step-engine/markdown-literal.js';
 import { mergeBlockers } from '../repo/merge-blockers.js';
 import { originGitRun, buildCredentialHelper, gitRun, scrubSecret } from '../repo/git-push.js';
-import { mergeStateHeld } from '../repo/git-operation.js';
+import { gitOperationInProgress, mergeStateHeld } from '../repo/git-operation.js';
 import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { WORKTREE_SUBDIR } from '../repo/worktree-paths.js';
@@ -65,21 +65,72 @@ export { PLAN_MERGE_LIVE_STATUSES } from '@haive/shared';
 
 export async function ensurePlanMergeWorktree(repoPath: string): Promise<string> {
   const worktreePath = planMergeWorktreePath(repoPath);
+  await preparePlanMergeWorktree(repoPath);
+  return worktreePath;
+}
+
+/** Only a checkout this pass created can be discarded on refusal. Pin its starting commit
+ * so that a commit made while the fetch is in flight survives too. */
+export async function preparePlanMergeWorktree(repoPath: string): Promise<string | null> {
+  const worktreePath = planMergeWorktreePath(repoPath);
   await gitRun(repoPath, ['worktree', 'prune']);
-  if (!(await isWorktreeRegistered(repoPath, worktreePath))) {
+  const head = await headCommit(repoPath);
+  const created = !(await isWorktreeRegistered(repoPath, worktreePath));
+  if (created) {
     // Anchored on the repository root, with the worktree walked below it. A LINK planted at that
     // path still answers non-null and is still removed — a name taken is not free space, the same
     // reading `_kb-legacy` settled on — but it is no longer followed to decide that.
     if ((await lstatNoFollow(repoPath, `${WORKTREE_SUBDIR}/${PLAN_MERGE_DIR}`)) !== null) {
       await gitRun(repoPath, ['worktree', 'remove', '--force', worktreePath]);
     }
-    const add = await gitRun(repoPath, ['worktree', 'add', '--detach', worktreePath, 'HEAD']);
+    const add = await gitRun(repoPath, ['worktree', 'add', '--detach', worktreePath, head]);
     if (add.code !== 0) {
       throw new Error(`git worktree add (plan merge) failed: ${add.stderr || add.stdout}`);
     }
+  } else {
+    const scratch = await headCommit(worktreePath);
+    if (scratch !== head && (await idleScratch(repoPath, worktreePath))) {
+      // A detached commit outside the checkout's history may be the agent's answer.
+      const landed = await gitRun(repoPath, ['merge-base', '--is-ancestor', scratch, head]);
+      if (landed.code === 0) {
+        const move = await gitRun(worktreePath, [
+          'checkout',
+          '--detach',
+          '--no-overwrite-ignore',
+          head,
+        ]);
+        if (move.code !== 0)
+          throw new Error(`git checkout (plan merge) failed (exit ${move.code}).`);
+      } else if (landed.code !== 1) {
+        throw new Error(`git merge-base (plan merge) failed (exit ${landed.code}).`);
+      }
+    }
   }
   await ensureSandboxWritableTree(repoPath, relUnder(repoPath, worktreePath));
-  return worktreePath;
+  return created ? head : null;
+}
+
+async function idleScratch(repoPath: string, worktreePath: string): Promise<boolean> {
+  if (await gitOperationInProgress(worktreePath, repoPath)) return false;
+  const status = await gitRun(worktreePath, [
+    'status',
+    '--porcelain',
+    '--untracked-files=all',
+    '--ignored',
+  ]);
+  if (status.code !== 0) throw new Error(`git status (plan merge) failed (exit ${status.code}).`);
+  return !status.stdout;
+}
+
+export async function removeUnusedPlanMergeWorktree(
+  repoPath: string,
+  initial: string,
+): Promise<void> {
+  const path = planMergeWorktreePath(repoPath);
+  if ((await headCommit(path)) !== initial || !(await idleScratch(repoPath, path))) return;
+  const removed = await gitRun(repoPath, ['worktree', 'remove', path]);
+  if (removed.code !== 0)
+    logger.warn({ code: removed.code }, 'Could not remove unused plan merge worktree');
 }
 
 export async function removePlanMergeWorktree(repoPath: string): Promise<void> {

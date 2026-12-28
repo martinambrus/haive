@@ -13,7 +13,7 @@ import {
 } from '@haive/shared';
 import { lockPlanMerge } from '@haive/shared/plan';
 import type { Database, DbTx } from '@haive/database';
-import { logger } from '@haive/shared/logger';
+import { logger, safeErrorDetails } from '@haive/shared/logger';
 import type { StepDefinition } from '../../step-definition.js';
 import {
   abortMerge as abortGitMerge,
@@ -42,7 +42,9 @@ import {
   conflictCount,
   conflictedPaths,
   divergence,
-  ensurePlanMergeWorktree,
+  preparePlanMergeWorktree,
+  removeUnusedPlanMergeWorktree,
+  ShallowHistoryError,
   PLAN_MERGE_LIVE_STATUSES,
   fetchOrigin,
   headCommit,
@@ -340,54 +342,66 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     // The merge is (re)established here rather than in apply, so a step reset — which
     // the revise loop does on every cycle — cannot leave the conversation talking
     // about a worktree that no longer has a merge in it.
-    await ensurePlanMergeWorktree(ctx.repoPath);
+    const createdAt = await preparePlanMergeWorktree(ctx.repoPath);
     let open = await mergeIsOpen(worktreePath);
     let opened = false;
     let unrelated = false;
     let priorRef = recordedPrior;
     if (!open) {
-      const identity = await resolveGitEnv(ctx.db, { userId: ctx.userId, repositoryId });
-      const repo = await ctx.db.query.repositories.findFirst({
-        where: eq(schema.repositories.id, repositoryId),
-        columns: { credentialsSecretId: true, remoteUrl: true },
-      });
-      const access = {
-        db: ctx.db,
-        userId: ctx.userId,
-        remoteUrl: repo?.remoteUrl,
-        ...(repo?.credentialsSecretId ? { credentialId: repo.credentialsSecretId } : {}),
-      };
-      const originBranch = await fetchOrigin({ ...access, repoPath: ctx.repoPath, branch });
-      const gap = await divergence(ctx.repoPath, branch, originBranch, access);
-      unrelated = gap.unrelated;
-      if (gap.behind > 0) {
-        const unlanded =
-          last?.role === 'user'
-            ? await unlandedResolvedMerge({ repoPath: ctx.repoPath, worktreePath, branch })
+      try {
+        const identity = await resolveGitEnv(ctx.db, { userId: ctx.userId, repositoryId });
+        const repo = await ctx.db.query.repositories.findFirst({
+          where: eq(schema.repositories.id, repositoryId),
+          columns: { credentialsSecretId: true, remoteUrl: true },
+        });
+        const access = {
+          db: ctx.db,
+          userId: ctx.userId,
+          remoteUrl: repo?.remoteUrl,
+          ...(repo?.credentialsSecretId ? { credentialId: repo.credentialsSecretId } : {}),
+        };
+        const originBranch = await fetchOrigin({ ...access, repoPath: ctx.repoPath, branch });
+        const gap = await divergence(ctx.repoPath, branch, originBranch, access);
+        unrelated = gap.unrelated;
+        if (gap.behind > 0) {
+          const unlanded =
+            last?.role === 'user'
+              ? await unlandedResolvedMerge({ repoPath: ctx.repoPath, worktreePath, branch })
+              : null;
+          // Before the reset takes the answer back, and not twice for one that a crash left half taken.
+          if (unlanded && unlanded.sha !== priorRef?.sha) {
+            await ctx.db.insert(schema.taskEvents).values({
+              taskId: ctx.taskId,
+              taskStepId: ctx.taskStepId,
+              eventType: PLAN_MERGE_PRIOR_EVENT,
+              payload: unlanded,
+            });
+            priorRef = unlanded;
+          }
+          const reopened = unlanded
+            ? await reopenResolvedMerge({
+                worktreePath,
+                branch,
+                unrelated: gap.unrelated,
+                gitEnv: identity,
+                prior: unlanded.sha,
+              })
             : null;
-        // Before the reset takes the answer back, and not twice for one that a crash left half taken.
-        if (unlanded && unlanded.sha !== priorRef?.sha) {
-          await ctx.db.insert(schema.taskEvents).values({
-            taskId: ctx.taskId,
-            taskStepId: ctx.taskStepId,
-            eventType: PLAN_MERGE_PRIOR_EVENT,
-            payload: unlanded,
-          });
-          priorRef = unlanded;
+          const attempt =
+            reopened ?? (await mergeOriginInto(worktreePath, branch, gap.unrelated, identity));
+          open = !attempt.clean;
+          opened = open;
         }
-        const reopened = unlanded
-          ? await reopenResolvedMerge({
-              worktreePath,
-              branch,
-              unrelated: gap.unrelated,
-              gitEnv: identity,
-              prior: unlanded.sha,
-            })
-          : null;
-        const attempt =
-          reopened ?? (await mergeOriginInto(worktreePath, branch, gap.unrelated, identity));
-        open = !attempt.clean;
-        opened = open;
+      } catch (err) {
+        if (createdAt && err instanceof ShallowHistoryError) {
+          await removeUnusedPlanMergeWorktree(ctx.repoPath, createdAt).catch((cleanupError) => {
+            logger.warn(
+              { repositoryId, ...safeErrorDetails(cleanupError) },
+              'Could not check unused plan merge worktree',
+            );
+          });
+        }
+        throw err;
       }
     } else {
       // A retry resumes these two commits even if the checkout or its tracking ref moved.

@@ -417,6 +417,17 @@ describe('plan integration at the queue and conversation entry points', () => {
     expect(await git(local, 'show', '-s', '--format=%P', 'HEAD')).toBe(`${data.main} ${other}`);
   });
 
+  it('leaves no new scratch worktree after a shallow refusal', async () => {
+    const { dir } = await fork.copy();
+    const local = path.join(dir, 'local');
+    await repoint(local);
+    const site = planSite(local);
+    await expect(site.detect()).rejects.toThrow(/checkout is shallow/);
+    expect(await git(local, 'worktree', 'list', '--porcelain')).not.toContain(
+      planMergeWorktreePath(local),
+    );
+  });
+
   it.each(['save', 'pull', 'detect'] as const)(
     '%s explains both ways out after Change remote',
     async (entry) => {

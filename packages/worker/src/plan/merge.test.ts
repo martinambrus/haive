@@ -259,6 +259,24 @@ describe('ensurePlanMergeWorktree', () => {
     await expect(ensurePlanMergeWorktree(local)).resolves.toBe(first);
   });
 
+  it('moves a clean stale scratch checkout to HEAD and preserves local work', async () => {
+    const { local } = await unrelatedPair();
+    const wt = await ensurePlanMergeWorktree(local);
+    const initial = await git(wt, ['rev-parse', 'HEAD']);
+    await git(local, ['commit', '--allow-empty', '-m', 'advance']);
+    await write(wt, 'notes', 'keep');
+    await ensurePlanMergeWorktree(local);
+    expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(initial);
+    await git(wt, ['add', 'notes']);
+    await git(wt, ['commit', '-m', 'scratch only']);
+    const own = await git(wt, ['rev-parse', 'HEAD']);
+    await ensurePlanMergeWorktree(local);
+    expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(own);
+    await git(wt, ['reset', '--hard', initial.trim()]);
+    await ensurePlanMergeWorktree(local);
+    expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(await git(local, ['rev-parse', 'HEAD']));
+  });
+
   it('removes cleanly', async () => {
     const { local } = await unrelatedPair();
     await ensurePlanMergeWorktree(local);
