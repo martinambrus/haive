@@ -31,6 +31,7 @@ vi.mock('../src/sandbox/ddev-runner.js', async (original) => ({
 
 function context(): StepContext {
   const fake = createFakeDb({
+    taskEvents: schema.taskEvents,
     tasks: schema.tasks,
     taskSteps: schema.taskSteps,
     envTemplates: schema.envTemplates,

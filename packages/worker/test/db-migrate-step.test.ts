@@ -38,6 +38,9 @@ vi.mock('../src/step-engine/step-ownership.js', async (original) => ({
   appendStepWarning: warning,
 }));
 
+const owed = vi.hoisted(() => vi.fn());
+vi.mock('../src/repo/database-restore.js', () => ({ pendingDatabaseRestore: owed }));
+
 const DRUSH_PROBE = 'exec drush status --field=db-status';
 
 const ctx = {
@@ -146,6 +149,18 @@ describe('06a-db-migrate apply', () => {
       ),
     ).rejects.toBeInstanceOf(TaskCancelledError);
   });
+
+  it.each([null, 'saved'])(
+    'blocks the migration before the preflight when a restore is owed (%s)',
+    async (name) => {
+      owed.mockResolvedValueOnce({ snapshot: name });
+      await expect(dbMigrateStep.apply(ctx, applyArgs(drupalDetect, {}))).rejects.toThrow(
+        /restore is still owed.*Retry/i,
+      );
+      expect(ddevExec).not.toHaveBeenCalled();
+      expect(ddevSnapshot).not.toHaveBeenCalled();
+    },
+  );
 
   it('warns when a new restore obligation prevented publication', async () => {
     vi.mocked(ddevExec).mockResolvedValue({ exitCode: 0, output: 'Connected' });

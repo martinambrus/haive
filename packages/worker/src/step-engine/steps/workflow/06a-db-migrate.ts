@@ -1,3 +1,5 @@
+import { pendingDatabaseRestore } from '../../../repo/database-restore.js';
+import { restoreRetry } from '../../../sandbox/ddev-restore-guidance.js';
 import { appendStepWarning } from '../../step-ownership.js';
 import { beginApplyEffect, finishApplyEffect } from '../../apply-receipt.js';
 import { eq } from 'drizzle-orm';
@@ -201,6 +203,15 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     const custom = d.framework === 'unknown' || command !== commandFor(d.framework);
     // The runner can be gone since 01c. A handle rebuilt from the task id would exec into nothing.
     const handle = await ensureDdevWithProgress(ctx, d.repoSubpath);
+    const pending = await pendingDatabaseRestore(ctx.db, ctx.taskId);
+    if (pending) {
+      const owed = pending.probeOnly ? null : pending.snapshot;
+      throw new Error(
+        'A database restore is still owed. ' +
+          `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'}. ` +
+          restoreRetry(ctx.taskId, pending),
+      );
+    }
     const previous = custom
       ? await ctx.db.query.taskSteps.findFirst({
           where: eq(schema.taskSteps.id, ctx.taskStepId),
