@@ -97,10 +97,11 @@ import {
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
-import { splitRepoSubpath, splitUploadPath } from '../repo/worktree-paths.js';
+import { splitRepoSubpath, splitUploadPath, workspaceAnchor } from '../repo/worktree-paths.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { getDb } from '../db.js';
+import { baselineDatabase, loadAppliedBaseline, loadBootBaseline } from '../repo/ddev-baseline.js';
 import {
   type RestoreCursor,
   RestoreChanged,
@@ -2251,14 +2252,14 @@ export function buildDdevTableCountCommand(
   return `cd ${projectDir} && ${deadline} ddev mysql -N -B -e "${sql}${predicate}"`;
 }
 
-// Never sample a server midway through an orphaned migration. Like the migration,
-// refuse a busy lock immediately so Retry has to make a fresh decision.
-export function buildDdevVersionProbe(projectDir: string) {
+// Never sample a server midway through an orphaned migration. Migration checks
+// refuse a busy lock immediately. Snapshot probes share their snapshot's wait.
+export function buildDdevVersionProbe(projectDir: string, waitSeconds = 0) {
   return buildDdevLockedCommand(
     projectDir,
     'ddev mysql -N -B -e "SELECT VERSION(), @@version_comment"',
     15_000,
-    0,
+    waitSeconds,
   );
 }
 
@@ -2471,32 +2472,56 @@ export async function ddevRestart(
   return ddevExec(handle, 'restart', { timeoutMs: 900_000, onLine: opts.onLine });
 }
 
-/** `ddev snapshot --name=<name>` — db backup taken before a destructive migrate.
+/** `ddev snapshot --name=<name>` takes the boot turn only for haive-import-<task>
+ *  and haive-migrated-<task>. Rename and pre-migration callers already own it.
  *  Restore with `ddev snapshot restore <name>`. */
 export async function ddevSnapshot(
   handle: DdevRunnerHandle,
   name: string,
-  opts: { onLine?: DdevLineSink } = {},
+  opts: { onLine?: DdevLineSink; signal?: AbortSignal } = {},
 ): Promise<{ exitCode: number; output: string }> {
+  const snapshot = (target: string) =>
+    ddevExec(handle, `snapshot --name=${target}`, { timeoutMs: 600_000, onLine: opts.onLine });
   // Import and post-migration snapshots normally reuse their deterministic
   // names. After Keep those names may still hold the owner's rejected backup.
   for (const ordinary of [ddevImportSnapshotName, ddevMigratedSnapshotName]) {
     if (name === ordinary(handle.taskId)) {
-      name = ordinary(await durabilityKey(getDb(), handle.taskId));
-      break;
+      return ddevBoots.exclusive(
+        handle.taskId,
+        async () => {
+          const target = ordinary(await durabilityKey(getDb(), handle.taskId));
+          return snapshotInTurn(handle, () => snapshot(target), undefined, opts.signal);
+        },
+        opts.signal,
+      );
     }
   }
-  return ddevExec(handle, `snapshot --name=${name}`, { timeoutMs: 600_000, onLine: opts.onLine });
+  // Rename already started the old volume against the merged configuration.
+  // The pre-migration backup already holds the turn and pins its own version.
+  return snapshot(name);
 }
 
 type LiveDatabase = { type: string; version: string };
 
-function backupSeries(live: LiveDatabase): string {
+// mysql -N -B prints a tab-separated row. Require one identifiable server,
+// allowing DDEV's own log lines and distro suffixes on the patch version.
+export function liveDatabase(output: string): LiveDatabase | null {
+  const rows = output.split(/\r?\n/).filter((line) => /^\d.*\t/.test(line));
+  if (rows.length !== 1) return null;
+  const match = /^(\d+\.\d+\.\d+)(?:-[^\t]*)?\t[^\t]+$/.exec(rows[0]!);
+  if (!match) return null;
+  const maria = /MariaDB/i.test(match[0]);
+  return { type: maria ? 'mariadb' : 'mysql', version: match[1]! };
+}
+
+type BackupPin = { type: 'mysql' | 'mariadb'; series: string };
+
+function backupPin(live: LiveDatabase): BackupPin {
   // DDEV names the major.minor series. SELECT VERSION() includes the patch level.
   const series = /^(\d+\.\d+)\.\d+$/.exec(live.version)?.[1];
   if (!series || (live.type !== 'mysql' && live.type !== 'mariadb'))
     throw new Error('Invalid live DDEV database type or version');
-  return series;
+  return { type: live.type, series };
 }
 
 /** The runner-side check behind `ddevSnapshotWritten`: prints HAIVE_SNAPSHOT_WRITTEN when the
@@ -2511,7 +2536,7 @@ export function ddevSnapshotWrittenScript(
   if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('Invalid DDEV snapshot name');
   const dir = `${shellQuote(projectDir)}/.ddev/db_snapshots`;
   if (live) {
-    const series = backupSeries(live);
+    const { series } = backupPin(live);
     return (
       `for f in ${dir}/${name}-${live.type}_${series}.*; do ` +
       `if [ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ]; then echo HAIVE_SNAPSHOT_WRITTEN; break; fi; done; true`
@@ -2565,6 +2590,26 @@ export const DDEV_TEMPORARY_OVERRIDES = [
 ] as const;
 const DDEV_PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+async function removeOverridesInTurn(anchor: string, prefix: string) {
+  for (const file of DDEV_TEMPORARY_OVERRIDES) await removeNoFollow(anchor, prefix + file);
+}
+
+// A worker can die before the runner removes its temporary override. Clear it
+// before hashing or parsing, including on Retry when detect may be cached.
+// Only the boot turn can distinguish a leftover from another operation's pin.
+export function clearDdevOverrides(
+  taskId: string,
+  workspace: string,
+  signal?: AbortSignal,
+  mode: 'wait' | 'if-idle' = 'wait',
+) {
+  const { anchor, prefix } = workspaceAnchor(workspace);
+  const remove = () => removeOverridesInTurn(anchor, prefix);
+  return mode === 'if-idle'
+    ? ddevBoots.tryExclusive(taskId, remove, signal)
+    : ddevBoots.exclusive(taskId, remove, signal);
+}
+
 function ddevOverride(
   handle: DdevRunnerHandle,
   path: typeof DDEV_RENAME_OVERRIDE | typeof DDEV_BACKUP_OVERRIDE,
@@ -2590,9 +2635,11 @@ function describedDatabase(output: string) {
       if (raw?.database_type === undefined && raw?.database_version === undefined) continue;
       const { database_type, database_version } = raw;
       if (
-        (database_type !== 'mysql' && database_type !== 'mariadb') ||
+        (database_type !== 'mysql' &&
+          database_type !== 'mariadb' &&
+          database_type !== 'postgres') ||
         typeof database_version !== 'string' ||
-        !/^\d+\.\d+$/.test(database_version) ||
+        !(database_type === 'postgres' ? /^\d+$/ : /^\d+\.\d+$/).test(database_version) ||
         (found &&
           (found.database_type !== database_type || found.database_version !== database_version))
       )
@@ -2621,50 +2668,118 @@ export async function withDdevBackupOverride(
   backup: () => Promise<void>,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  const series = backupSeries(live);
-  return ddevBoots.exclusive(
+  const pin = backupPin(live);
+  const result = await ddevBoots.exclusive(
     handle.taskId,
-    async () => {
-      const refuse = (exitCode: number, message: string) => {
-        log.warn({ taskId: handle.taskId, exitCode }, message);
-        return message;
-      };
-      const override = ddevOverride(handle, DDEV_BACKUP_OVERRIDE);
-      const write = await override.write(`database:\n  type: ${live.type}\n  version: "${series}"`);
-      if (write.exitCode !== 0)
-        return refuse(
-          write.exitCode,
-          'Could not write the DDEV backup override. Nothing was migrated. Retry the step.',
-        );
-      let removalCode: number;
-      try {
-        const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
-        if (described.exitCode !== 0)
-          return refuse(
-            described.exitCode,
-            `${describeFailure(described.exitCode)} Nothing was migrated. Retry the step.`,
-          );
-        const effective = describedDatabase(described.output);
-        if (effective?.database_type !== live.type || effective.database_version !== series)
-          return refuse(
-            described.exitCode,
-            'Could not confirm the live database type and version in DDEV. Check the configuration overrides and retry.',
-          );
-        await backup();
-      } finally {
-        removalCode = (await override.remove()).exitCode;
-        if (removalCode !== 0)
-          log.warn(
-            { taskId: handle.taskId, exitCode: removalCode },
-            'Could not remove the DDEV backup override',
-          );
-      }
-      return removalCode === 0
-        ? null
-        : `Could not remove the DDEV backup override. Backup ${name} was kept. Nothing was migrated. Retry the step.`;
-    },
+    () => backupWithOverrideInTurn(handle, pin, backup, name),
     signal,
   );
+  return 'refusal' in result ? result.refusal : null;
+}
+
+// Keep, retirement and access reconciliation already own the non-reentrant boot turn.
+async function backupWithOverrideInTurn<T>(
+  handle: DdevRunnerHandle,
+  { type, series }: BackupPin,
+  backup: () => Promise<T>,
+  migrationName?: string,
+): Promise<{ value: T } | { refusal: string }> {
+  const retry =
+    migrationName === undefined ? 'Check DDEV and retry.' : 'Nothing was migrated. Retry the step.';
+  const refuse = (exitCode: number, refusal: string) => {
+    log.warn({ taskId: handle.taskId, exitCode }, refusal);
+    return { refusal };
+  };
+  const override = ddevOverride(handle, DDEV_BACKUP_OVERRIDE);
+  const write = await override.write(`database:\n  type: ${type}\n  version: "${series}"`);
+  if (write.exitCode !== 0)
+    return refuse(write.exitCode, `Could not write the DDEV backup override. ${retry}`);
+  let removalCode: number;
+  let value: T;
+  try {
+    const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
+    if (described.exitCode !== 0)
+      return refuse(described.exitCode, `${describeFailure(described.exitCode)} ${retry}`);
+    const effective = describedDatabase(described.output);
+    if (effective?.database_type !== type || effective.database_version !== series)
+      return refuse(
+        described.exitCode,
+        'Could not confirm the live database type and version in DDEV. Check the configuration overrides and retry.',
+      );
+    value = await backup();
+  } finally {
+    removalCode = (await override.remove()).exitCode;
+    if (removalCode !== 0)
+      log.warn(
+        { taskId: handle.taskId, exitCode: removalCode },
+        'Could not remove the DDEV backup override',
+      );
+  }
+  if (removalCode !== 0) {
+    const kept = migrationName === undefined ? '' : ` Backup ${migrationName} was kept.`;
+    return { refusal: `Could not remove the DDEV backup override.${kept} ${retry}` };
+  }
+  return { value };
+}
+
+// A failed probe must not cost a recovery point. Only a confirmed mismatch
+// requires an override, whose own confirmation and cleanup are mandatory.
+async function snapshotOverride(
+  handle: DdevRunnerHandle,
+  waitSeconds: number,
+  signal?: AbortSignal,
+): Promise<BackupPin | 'busy' | null> {
+  const warn = (errorClass: string, exitCode: number | null, code?: string | number) => {
+    log.warn(
+      { taskId: handle.taskId, errorClass, exitCode, code },
+      'Could not verify the DDEV database version before snapshot',
+    );
+    return null;
+  };
+  try {
+    const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000, signal });
+    const effective = described.exitCode === 0 ? describedDatabase(described.output) : undefined;
+    if (!effective) return warn(described.errorClass ?? 'Error', described.exitCode);
+    if (effective.database_type === 'postgres') return null;
+
+    const probe = buildDdevVersionProbe(handle.projectDir, waitSeconds);
+    const seen = await runnerExec(handle, probe.shell, { timeoutMs: probe.hostTimeoutMs, signal });
+    // A second lock attempt could succeed without ever confirming the live series.
+    if (seen.exitCode === 75) {
+      warn(seen.errorClass ?? 'Error', seen.exitCode);
+      return 'busy';
+    }
+    const live = seen.exitCode === 0 ? liveDatabase(seen.output) : null;
+    if (!live) return warn(seen.errorClass ?? 'Error', seen.exitCode);
+    const pin = backupPin(live);
+    return pin.type === effective.database_type && pin.series === effective.database_version
+      ? null
+      : pin;
+  } catch (error) {
+    // A Stop is not a failed probe: it must not fall through to a snapshot.
+    if (signal?.aborted) throw new DdevBootAbortedError();
+    const { name, code } = safeErrorDetails(error);
+    return warn(name, null, code);
+  }
+}
+
+async function snapshotInTurn(
+  handle: DdevRunnerHandle,
+  snapshot: () => Promise<RunnerExecResult>,
+  waitSeconds = DDEV_LIFECYCLE_WAIT_SECONDS,
+  signal?: AbortSignal,
+): Promise<RunnerExecResult> {
+  const pin = await snapshotOverride(handle, waitSeconds, signal);
+  // The probe may have waited out the lifecycle lock; a Stop during it ends here.
+  if (signal?.aborted) throw new DdevBootAbortedError();
+  if (pin === 'busy')
+    return {
+      exitCode: 75,
+      output: 'The DDEV lifecycle lock is busy. Retry after the active operation finishes.',
+    };
+  if (!pin) return snapshot();
+  const result = await backupWithOverrideInTurn(handle, pin, snapshot);
+  return 'refusal' in result ? { exitCode: 1, output: result.refusal } : result.value;
 }
 
 // Like the URL probe, tolerate log lines around the describe record. A conflicting
@@ -3605,7 +3720,7 @@ async function ensureDdevStartedInner(
   }
   // The boot turn excludes a concurrent rename or backup. Clear leftovers before
   // describe or a cold start can use the old project name or database version.
-  for (const file of DDEV_TEMPORARY_OVERRIDES) await removeNoFollow(anchor, joinRel(rel, file));
+  await removeOverridesInTurn(anchor, rel ? rel + '/' : '');
   const recovery = await probeDdevRecovery(existing, repoSubpath);
   if (resume && recovery === 'cold-boot')
     throw resumeFailure(
@@ -3734,41 +3849,50 @@ async function ensureDdevStartedInner(
     const handle = await startDdevRunner({ taskId, repoSubpath, bootScope: scope });
     scope.throwIfAborted();
     // Recorded before `ddev start`: a boot that fails from here can leave an empty database up.
-    await oweNewDatabase(taskId, repoSubpath, opts.restoreSnapshot);
+    const pin = await oweNewDatabase(handle, repoSubpath, opts.restoreSnapshot);
     scope.throwIfAborted();
-    let start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
-    scope.throwIfAborted();
-    // An unsatisfiable ddev_version_constraint cannot be fixed by a second IDENTICAL start,
-    // so only retry once the config itself has changed — i.e. after relaxing the pin/ceiling.
-    if (start.exitCode !== 0 && isDdevVersionConstraintFailure(start.output)) {
-      if (!(await repairVersionConstraint(taskId, repoSubpath, start.output, opts.onProgress))) {
-        throw ddevVersionConstraintError(start.output);
-      }
-      start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
-      scope.throwIfAborted();
-      if (start.exitCode !== 0 && isDdevVersionConstraintFailure(start.output)) {
-        throw ddevVersionConstraintError(start.output);
-      }
+    if (!pin) await startAndRestore();
+    else {
+      const result = await backupWithOverrideInTurn(handle, pin, startAndRestore);
+      if ('refusal' in result) throw new DdevSnapshotRestoreError(result.refusal);
     }
-    if (start.exitCode !== 0) {
-      // A cold first boot builds the project's custom web image, so container
-      // readiness can land right at DDEV's default 120s timeout and fail
-      // transiently. The images are built now, so one retry usually clears it.
-      log.warn({ taskId, ...commandFailureDetails(start) }, 'ddev start failed; retrying once');
-      start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
-      scope.throwIfAborted();
-    }
-    if (start.exitCode !== 0) {
-      const message = await ddevFailureMessage(handle, 'ddev start failed', start.output);
-      throw ddevStartError(message, handle.projectDir, start.output);
-    }
-    // The prior runner (and its nested DB) is gone — destroyed by the worker-boot
-    // reaper, a daemon/host restart, or task time elapsed — so the freshly-started
-    // DB is empty. A durability snapshot may survive on the repo volume; restore it
-    // so downstream verify/browser testing runs against a populated DB. No-op (and
-    // not an error) when none exists.
-    await restoreLatestSnapshot(handle, taskId, opts.restoreSnapshot);
     return handle;
+
+    async function startAndRestore() {
+      scope.throwIfAborted();
+      let start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
+      scope.throwIfAborted();
+      // An unsatisfiable ddev_version_constraint cannot be fixed by a second IDENTICAL start,
+      // so only retry once the config itself has changed — i.e. after relaxing the pin/ceiling.
+      if (start.exitCode !== 0 && isDdevVersionConstraintFailure(start.output)) {
+        if (!(await repairVersionConstraint(taskId, repoSubpath, start.output, opts.onProgress))) {
+          throw ddevVersionConstraintError(start.output);
+        }
+        start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
+        scope.throwIfAborted();
+        if (start.exitCode !== 0 && isDdevVersionConstraintFailure(start.output)) {
+          throw ddevVersionConstraintError(start.output);
+        }
+      }
+      if (start.exitCode !== 0) {
+        // A cold first boot builds the project's custom web image, so container
+        // readiness can land right at DDEV's default 120s timeout and fail
+        // transiently. The images are built now, so one retry usually clears it.
+        log.warn({ taskId, ...commandFailureDetails(start) }, 'ddev start failed; retrying once');
+        start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
+        scope.throwIfAborted();
+      }
+      if (start.exitCode !== 0) {
+        const message = await ddevFailureMessage(handle, 'ddev start failed', start.output);
+        throw ddevStartError(message, handle.projectDir, start.output);
+      }
+      // The prior runner (and its nested DB) is gone — destroyed by the worker-boot
+      // reaper, a daemon/host restart, or task time elapsed — so the freshly-started
+      // DB is empty. A durability snapshot may survive on the repo volume; restore it
+      // so downstream verify/browser testing runs against a populated DB. No-op (and
+      // not an error) when none exists.
+      await restoreLatestSnapshot(handle, taskId, opts.restoreSnapshot);
+    }
   } finally {
     releaseSlot();
   }
@@ -3956,7 +4080,11 @@ async function runAccessSnapshot(
     600_000,
     waitSeconds,
   );
-  return runnerShellStreaming(handle, command.shell, onProgress, command.hostTimeoutMs);
+  return snapshotInTurn(
+    handle,
+    () => runnerShellStreaming(handle, command.shell, onProgress, command.hostTimeoutMs),
+    waitSeconds,
+  );
 }
 
 /** Ports and mounts are immutable. A retried viewing choice, or a runner created with the
@@ -4173,15 +4301,9 @@ async function durabilitySnapshotEntries(
   return candidates;
 }
 
-async function latestDurabilitySnapshot(
-  taskId: string,
-  repoSubpath: string,
-): Promise<string | null> {
+async function latestDurabilitySnapshot(taskId: string, repoSubpath: string) {
   const key = await durabilityKey(getDb(), taskId);
-  const snapshot = selectLatestDurabilitySnapshot(
-    key,
-    await durabilitySnapshotEntries(key, repoSubpath),
-  );
+  const snapshot = selectDurabilityFile(key, await durabilitySnapshotEntries(key, repoSubpath));
   if (!snapshot && key !== taskId && !(await taskHasEnded(taskId)))
     throw new Error(
       'The kept live database snapshot is missing. Check the task workspace before retrying.',
@@ -4195,38 +4317,95 @@ export function selectLatestDurabilitySnapshot(
   taskId: string,
   entries: { name: string; modified: number }[],
 ): string | null {
+  return selectDurabilityFile(taskId, entries)?.name ?? null;
+}
+
+function selectDurabilityFile(taskId: string, entries: { name: string; modified: number }[]) {
   const candidates = entries.flatMap((entry) => {
     const access = accessSnapshotName(taskId, entry.name);
     const ordinary = [ddevMigratedSnapshotName(taskId), ddevImportSnapshotName(taskId)].find(
       (name) => entry.name.startsWith(`${name}-`),
     );
-    return access || ordinary ? [{ name: access ?? ordinary!, modified: entry.modified }] : [];
+    return access || ordinary
+      ? [{ name: access ?? ordinary!, file: entry.name, modified: entry.modified }]
+      : [];
   });
   // A later import/migration snapshot wins over an older access-change snapshot.
-  return candidates.sort((a, b) => b.modified - a.modified)[0]?.name ?? null;
+  return candidates.sort((a, b) => b.modified - a.modified)[0] ?? null;
 }
 
 /** A new runner's database is owed the task's snapshot until `restoreLatestSnapshot` restores it. */
 async function oweNewDatabase(
-  taskId: string,
+  handle: DdevRunnerHandle,
   repoSubpath: string,
   requested: string | null | undefined,
-): Promise<void> {
-  if (requested === null) return;
+): Promise<BackupPin | null> {
+  if (requested === null) return null;
+  const { taskId } = handle;
   const db = getDb();
   const pending = await pendingDatabaseRestore(db, taskId);
-  const snapshot =
-    requested ??
-    (pending?.probeOnly ? undefined : pending?.snapshot) ??
-    (await latestDurabilitySnapshot(taskId, repoSubpath));
-  if (snapshot)
-    await oweDatabaseRestore(
-      db,
-      taskId,
-      snapshot,
-      pending?.snapshot === snapshot ? pending.renameTables : undefined,
-      { eventId: pending?.eventId ?? null },
+  const wanted = requested ?? (pending?.probeOnly ? undefined : pending?.snapshot);
+  const latest = wanted ? null : await latestDurabilitySnapshot(taskId, repoSubpath);
+  const snapshot = wanted ?? latest?.name;
+  if (!snapshot) return null;
+  await oweDatabaseRestore(
+    db,
+    taskId,
+    snapshot,
+    pending?.snapshot === snapshot ? pending.renameTables : undefined,
+    { eventId: pending?.eventId ?? null },
+  );
+  if (isRenameBackup(taskId, snapshot)) return null;
+
+  // Access replacements and retries already chose a name. Never substitute a
+  // newer recovery point when looking up the label DDEV attached to that name.
+  const file =
+    latest?.file ??
+    (await durabilitySnapshotEntries(taskId, repoSubpath))
+      .filter((entry) => entry.name.startsWith(snapshot + '-'))
+      .sort((a, b) => b.modified - a.modified)[0]?.name;
+  const label = file?.slice(snapshot.length + 1);
+  const match = label && /^(mysql|mariadb)_(\d+\.\d+)\.[a-zA-Z0-9]+$/.exec(label);
+  if (!match || (await explicitlyOmitsDatabase(handle))) return null;
+  const described = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
+  const effective = described.exitCode === 0 && describedDatabase(described.output);
+  if (!effective) {
+    log.warn(
+      { taskId, exitCode: described.exitCode, errorClass: described.errorClass ?? 'Error' },
+      'DDEV describe could not identify the configured database. The restore will proceed without a pin.',
     );
+    return null;
+  }
+  if (effective.database_type === 'postgres') return null;
+  const type = match[1] as BackupPin['type'];
+  const series = match[2]!;
+  if (type === effective.database_type && series === effective.database_version) return null;
+
+  // The configuration may have changed again since a migration. Only override
+  // DDEV's label check for a snapshot of the series the lost runner used.
+  const fileSeries = `${type}:${series}`;
+  const configuredSeries = `${effective.database_type}:${effective.database_version}`;
+  const context = { taskId, fileSeries, configuredSeries };
+  let runningSeries: string | null;
+  try {
+    const running = (await loadAppliedBaseline(db, taskId)) ?? (await loadBootBaseline(db, taskId));
+    runningSeries = baselineDatabase(running);
+  } catch (error) {
+    log.info(
+      { ...context, runningSeries: 'unknown', cause: safeErrorDetails(error) },
+      'Could not read the running DDEV database series. Restoring without a pin.',
+    );
+    return null;
+  }
+  if (runningSeries !== fileSeries) {
+    log.info(
+      { ...context, runningSeries: runningSeries ?? 'unknown' },
+      'The snapshot series could not be confirmed as the running DDEV series. Restoring without a pin.',
+    );
+    return null;
+  }
+  log.info(context, 'Pinning DDEV to the snapshot series for restore');
+  return { type, series };
 }
 
 // Only a failed snapshot command justifies advising a rebuild after a thrown error.
@@ -4471,7 +4650,7 @@ async function restoreDatabaseSnapshot(
   const wanted = requested ?? (pending?.probeOnly ? undefined : pending?.snapshot);
   let snapshot: string | null;
   try {
-    snapshot = wanted ?? (await latestDurabilitySnapshot(taskId, repoSubpath));
+    snapshot = wanted ?? (await latestDurabilitySnapshot(taskId, repoSubpath))?.name ?? null;
   } catch (err) {
     if (!decision) await oweDatabaseRestore(db, taskId, null, undefined, cursor);
     throw err;

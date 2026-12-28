@@ -27,6 +27,16 @@ type BootEntry<T> =
 export class DdevBoots<T> {
   private readonly inFlight = new Map<string, BootEntry<T>>();
 
+  /** Skip optional work if a boot owns the turn. The check and reservation are synchronous. */
+  async tryExclusive(
+    taskId: string,
+    run: () => Promise<void>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (this.inFlight.has(taskId)) return;
+    return this.exclusive(taskId, run, signal);
+  }
+
   /** Reserve the same task entry for a destructive lifecycle operation. Unlike an
    * ensure, it must run after an earlier boot, including one that failed warm. */
   async exclusive<R>(taskId: string, run: () => Promise<R>, signal?: AbortSignal): Promise<R> {

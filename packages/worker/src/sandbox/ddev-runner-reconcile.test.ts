@@ -1,3 +1,5 @@
+import { schema } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
 import { serializeError } from '@haive/shared/logger';
 import { ACCESS_FAILURE_REASON_MAX, bootFailureReason } from './boot-failure.js';
 import { randomBytes } from 'node:crypto';
@@ -9,9 +11,10 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const warn = vi.hoisted(() => vi.fn());
+const info = vi.hoisted(() => vi.fn());
 vi.mock('@haive/shared', async (original) => {
   const shared = await original<typeof import('@haive/shared')>();
-  return { ...shared, logger: { child: () => ({ warn, info: vi.fn() }) } };
+  return { ...shared, logger: { child: () => ({ warn, info }) } };
 });
 
 const h = vi.hoisted(() => ({
@@ -127,6 +130,7 @@ vi.mock('../repo/worktree-permissions.js', () => ({
 }));
 vi.mock('../db.js', () => ({
   getDb: () => ({
+    select: steps.db.select,
     query: {
       tasks: { findFirst: async () => ({ repositoryId: 'repo', status: 'running', ...h.task }) },
       taskSteps: { findFirst: async () => undefined },
@@ -168,6 +172,7 @@ import {
   ddevAccessUrls,
   ddevHoldsUnrestoredWork,
   ddevSafeRename,
+  ddevSnapshot,
   ddevRegisteredProjectName,
   DDEV_REGISTRY_READ_SCRIPT,
   withDdevBackupOverride,
@@ -185,11 +190,14 @@ import {
   beginRunnerReplacement,
 } from './runner-activity.js';
 
-const task = 'progress-fixture';
+const task = '00000000-0000-4000-8000-000000000001';
+const stepDb = () => createFakeDb({ taskSteps: schema.taskSteps });
+let steps: ReturnType<typeof stepDb>;
 const subpath = 'user/repo';
 const reached = new Error('replacement creation reached');
 
 beforeEach(() => {
+  steps = stepDb();
   h.key = undefined;
   h.detachedVolume = undefined;
   h.task = null;
@@ -209,7 +217,7 @@ beforeEach(() => {
   h.settle.mockClear();
   h.down.mockClear();
   h.aptPin = false;
-  h.snapshot = 'haive-import-progress-fixture-mysql.gz';
+  h.snapshot = `haive-import-${task}-mysql.gz`;
   h.list
     .mockReset()
     .mockImplementation(async () => [{ name: h.aptPin ? 'Dockerfile' : h.snapshot }]);
@@ -1262,6 +1270,445 @@ const runnerCommands = () =>
     .map(([, args]) => args.at(-1) as string);
 
 const backupOverride = '.ddev/config.zz-haive-backup.local.yaml';
+
+describe('cold restore series', () => {
+  const baseline = (dbVersion: string | null) => ({
+    dbType: dbVersion === null ? null : 'mariadb',
+    dbVersion,
+    configHash: 'hash',
+    phpVersion: null,
+  });
+  const step = (stepId: string, round: number, output: unknown) =>
+    steps.insert(schema.taskSteps, { taskId: task, stepId, round, output });
+
+  beforeEach(() => {
+    step('01c-ddev-env', 0, { baseline: baseline('10.11') });
+    info.mockClear();
+  });
+
+  function simulate(label: string, fault = '', configured = '11.4') {
+    h.direct = false;
+    h.presence = '';
+    const name = 'haive-access-' + task + '-0';
+    h.snapshot = name + '-' + label;
+    h.stat.mockImplementation(async (_anchor, file) =>
+      file.endsWith(h.snapshot) ? { kind: 'file', stats: { mtimeMs: 1 } } : null,
+    );
+    let version = configured;
+    const events: string[] = [];
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args[0] === 'run') {
+        h.presence = 'running';
+        return { stdout: 'runner-id', stderr: '' };
+      }
+      const command = args.at(-1)!;
+      if (command.includes(backupOverride)) {
+        if (command.includes('set -C')) {
+          events.push('write');
+          if (command.includes('type: mariadb\n  version: "10.11"')) version = '10.11';
+        } else if (command.includes('rm -f --')) {
+          events.push('remove');
+          if (fault === 'remove') throw Object.assign(new Error('failed'), { code: 2 });
+          version = configured;
+        }
+      }
+      if (command.includes('ddev describe -j')) {
+        if (fault === 'describe')
+          throw Object.assign(new Error('private command'), { code: 9, stderr: 'private stderr' });
+        if (fault === 'invalid') return { stdout: 'private output', stderr: '' };
+        if (version === '10.11') events.push('confirm');
+        const raw = {
+          status: 'running',
+          primary_url: 'https://fixture.ddev.site',
+          database_type: fault === 'postgres' ? 'postgres' : 'mariadb',
+          database_version:
+            fault === 'postgres' ? '16' : fault === 'confirm' ? configured : version,
+        };
+        return { stdout: JSON.stringify({ raw }), stderr: '' };
+      }
+      if (command.includes('SELECT VERSION()'))
+        return { stdout: '10.11.18-MariaDB\tMariaDB Server\n', stderr: '' };
+      if (fault === 'omitted' && command.includes('configyaml'))
+        return { stdout: omitted, stderr: '' };
+      if (command.includes('ddev start')) events.push('start ' + version);
+      if (command.includes('ddev snapshot restore ' + name)) {
+        events.push('restore ' + version);
+        if (fault === 'restore' || (fault === 'check-label' && version !== '10.11'))
+          throw Object.assign(new Error('failed'), { code: 1 });
+      }
+      return docker(bin, args);
+    });
+    return events;
+  }
+
+  async function expectUnpinned(configured: string, runningSeries: string) {
+    const events = simulate('mariadb_10.11.zst', 'check-label', configured);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/could not be restored/);
+    expect(events).toEqual(['start ' + configured, 'restore ' + configured]);
+    expect(h.owed).toBe('haive-access-' + task + '-0');
+    expect(info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: task,
+        fileSeries: 'mariadb:10.11',
+        configuredSeries: 'mariadb:' + configured,
+        runningSeries,
+      }),
+      expect.stringMatching(/without a pin/i),
+    );
+  }
+
+  it.each([
+    ['applied', '11.4', baseline('11.4'), 'mariadb:11.4'],
+    ['third configured series', '12.0', baseline('11.4'), 'mariadb:11.4'],
+    ['different engine', '11.4', { ...baseline('10.11'), dbType: 'mysql' }, 'mysql:10.11'],
+    ['no database block', '11.4', baseline(null), 'unknown'],
+    ['malformed version', '11.4', baseline('unknown'), 'unknown'],
+    ['malformed stamp', '11.4', false, 'unknown'],
+  ] as const)(
+    'keeps the old restore owed without a pin (%s)',
+    async (_state, configured, appliedBaseline, runningSeries) => {
+      step('07c-ddev-reconcile', 0, { appliedBaseline: baseline('10.11') });
+      step('07c-ddev-reconcile', 1, { appliedBaseline });
+      step('07c-ddev-reconcile', 2, { action: 'none' });
+      await expectUnpinned(configured, runningSeries);
+    },
+  );
+
+  it('keeps the restore owed when a retry from 01c clears both outputs', async () => {
+    step('07c-ddev-reconcile', 0, null);
+    step('01c-ddev-env', 1, null);
+    await expectUnpinned('11.4', 'unknown');
+  });
+
+  it('rejects a stale file when only the latest 01c baseline records the change', async () => {
+    step('01c-ddev-env', 1, { baseline: baseline('11.4') });
+    await expectUnpinned('12.0', 'mariadb:11.4');
+  });
+
+  it.each(['07c', '01c'])('keeps the restore owed when %s is unreadable', async (source) => {
+    let reads = 0;
+    steps.hooks.beforeRead = () => {
+      if (++reads === (source === '07c' ? 1 : 2)) throw new Error('private query');
+    };
+    await expectUnpinned('11.4', 'unknown');
+    expect(JSON.stringify(info.mock.calls)).not.toContain('private');
+  });
+
+  it('pins the last applied series after a declined migration', async () => {
+    const events = simulate('mariadb_10.11.zst', 'check-label');
+    step('01c-ddev-env', 1, { baseline: baseline('10.4') });
+    step('07c-ddev-reconcile', 0, { appliedBaseline: baseline('10.11') });
+    step('07c-ddev-reconcile', 1, { action: 'none', reconciled: false });
+    await ensureDdevStarted(task, subpath);
+    expect(events).toEqual(['write', 'confirm', 'start 10.11', 'restore 10.11', 'remove']);
+    expect(h.owed).toBeUndefined();
+  });
+
+  it('logs the selected restore pin and configured series', async () => {
+    simulate('mariadb_10.11.zst');
+    await ensureDdevStarted(task, subpath);
+    expect(info).toHaveBeenCalledWith(
+      { taskId: task, fileSeries: 'mariadb:10.11', configuredSeries: 'mariadb:11.4' },
+      expect.stringMatching(/restore/i),
+    );
+  });
+
+  it.each([
+    ['describe', 9],
+    ['invalid', 0],
+  ] as const)(
+    'logs a failed restore describe without private output (%s)',
+    async (fault, exitCode) => {
+      warn.mockClear();
+      const events = simulate('mariadb_10.11.zst', fault);
+      await ensureDdevStarted(task, subpath);
+      expect(events).not.toContain('write');
+      expect(warn).toHaveBeenCalledWith(
+        { taskId: task, exitCode, errorClass: expect.any(String) },
+        expect.stringMatching(/restore/i),
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+    },
+  );
+
+  it.each(['access', 'mounts'])(
+    'restores the promoted slot after replacing the runner for %s',
+    async (change) => {
+      const events = simulate('mariadb_10.11.zst');
+      h.presence = 'running';
+      h.direct = change === 'access';
+      if (!h.direct) h.mounts = 'outdated';
+      await ensureDdevStarted(task, subpath);
+      expect(saves()).toHaveLength(1);
+      expect(events).toEqual([
+        'write',
+        'confirm',
+        'remove',
+        'write',
+        'confirm',
+        'start 10.11',
+        'restore 10.11',
+        'remove',
+      ]);
+    },
+  );
+
+  it.each(['omitted', 'postgres'])(
+    'ignores a MariaDB label when the configured database is %s',
+    async (config) => {
+      const events = simulate('mariadb_10.11.zst', config);
+      await ensureDdevStarted(task, subpath);
+      expect(events).toEqual(
+        config === 'omitted' ? ['start 11.4'] : ['start 11.4', 'restore 11.4'],
+      );
+    },
+  );
+
+  it.each(['latest', 'owed'])(
+    'starts and restores the %s snapshot under the matching 01c series without a 07c stamp',
+    async (selection) => {
+      const events = simulate('mariadb_10.11.zst');
+      if (selection === 'owed') h.owed = 'haive-access-' + task + '-0';
+      await ensureDdevStarted(task, subpath);
+      expect(events).toEqual(['write', 'confirm', 'start 10.11', 'restore 10.11', 'remove']);
+      expect(h.owed).toBeUndefined();
+    },
+  );
+
+  it.each(['mariadb_11.4.zst', 'mariadb_bad.zst', 'postgres_16.zst', 'legacy'])(
+    'leaves the configuration alone for %s',
+    async (label) => {
+      const events = simulate(label);
+      await ensureDdevStarted(task, subpath);
+      expect(events).toEqual(['start 11.4', 'restore 11.4']);
+    },
+  );
+
+  it.each(['remove', 'confirm', 'restore'])(
+    'refuses a failed %s and attempts cleanup',
+    async (fault) => {
+      const events = simulate('mariadb_10.11.zst', fault);
+      await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(
+        fault === 'remove'
+          ? /remove the DDEV backup override/
+          : fault === 'confirm'
+            ? /confirm the live database/
+            : /could not be restored/,
+      );
+      expect(events.at(-1)).toBe('remove');
+      if (fault === 'confirm') expect(events).not.toContain('start 10.11');
+    },
+  );
+});
+
+describe('access snapshot live pin', () => {
+  function simulate(fault = '') {
+    warn.mockClear();
+    const events: string[] = [];
+    const docker = h.exec.getMockImplementation()!;
+    const spawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementation((bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('node -e')) events.push('snapshot');
+      return spawn(bin, args);
+    });
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      const command = args.at(-1)!;
+      if (command.includes('ddev describe -j')) {
+        const pinned = events.includes('write') && fault !== 'confirm';
+        if (pinned) events.push('confirm');
+        const raw = {
+          status: 'running',
+          database_type: fault === 'postgres' ? 'postgres' : pinned ? 'mysql' : 'mariadb',
+          database_version: fault === 'postgres' ? '16' : pinned ? '8.0' : '10.11',
+        };
+        return { stdout: JSON.stringify({ raw }), stderr: '' };
+      }
+      if (command.includes('SELECT VERSION(), @@version_comment')) {
+        events.push('probe');
+        if (fault === 'timeout' || (fault === 'busy' && !command.includes('--timeout 900 ')))
+          throw Object.assign(new Error('busy'), { code: 75 });
+        if (fault === 'probe')
+          throw Object.assign(new Error('private output'), { code: 1, stderr: 'private output' });
+        const row = '8.0.36\tMySQL Community Server\n';
+        return {
+          stdout:
+            fault === 'ambiguous'
+              ? row + row
+              : fault === 'match'
+                ? '10.11.18-MariaDB\tMariaDB\n'
+                : row,
+          stderr: '',
+        };
+      }
+      if (command.includes(backupOverride)) {
+        if (command.includes('set -C')) events.push('write');
+        if (command.includes('rm -f --')) {
+          events.push('remove');
+          if (fault === 'remove') throw Object.assign(new Error('failed'), { code: 2 });
+        }
+      }
+      return docker(bin, args);
+    });
+    return events;
+  }
+
+  it.each(['import', 'migrated'])(
+    'a concurrent ensure waits for the %s snapshot to remove its pin',
+    async (kind) => {
+      h.direct = false;
+      const events = simulate();
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const docker = h.exec.getMockImplementation()!;
+      h.exec.mockImplementation(async (bin: string, args: string[]) => {
+        if (args.at(-1)?.includes('ddev snapshot --name=')) {
+          entered.resolve();
+          await release.promise;
+        }
+        return docker(bin, args);
+      });
+      h.remove.mockImplementation(async (_anchor, file) => {
+        if (file === backupOverride) events.push('ensure cleanup');
+      });
+      const handle = {
+        taskId: task,
+        container: ddevRunnerName(task),
+        projectDir: '/repos/user/repo',
+      };
+      const snapshot = ddevSnapshot(handle, 'haive-' + kind + '-' + task);
+      await entered.promise;
+      const ensure = ensureDdevStarted(task, subpath);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      release.resolve();
+      await Promise.all([snapshot, ensure]);
+      expect(events.filter((event) => event !== 'confirm')).toEqual([
+        'probe',
+        'write',
+        'remove',
+        'ensure cleanup',
+      ]);
+    },
+  );
+
+  it('pins after a busy lifecycle lock frees within the access snapshot wait', async () => {
+    const events = simulate('busy');
+    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+    expect(events).toEqual(['probe', 'write', 'confirm', 'snapshot', 'remove']);
+  });
+
+  it('keeps the runner when the snapshot probe exhausts its lock wait', async () => {
+    const events = simulate('timeout');
+    await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/snapshot failed/i);
+    expect(events).toEqual(['probe']);
+    expect(verbs()).not.toContain('rm');
+  });
+
+  it.each(['access', 'mounts'])(
+    'pins the live engine and series before changing %s',
+    async (change) => {
+      if (change === 'mounts') {
+        h.direct = false;
+        h.mounts = 'outdated';
+      }
+      const events = simulate();
+      await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+      expect(events).toEqual(['probe', 'write', 'confirm', 'snapshot', 'remove']);
+      expect(ran('database:\n  type: mysql\n  version: "8.0"')).toBe(true);
+    },
+  );
+
+  it.each(['confirm', 'remove'])('keeps the runner on %s failure', async (fault) => {
+    const events = simulate(fault);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(
+      /cannot change.*snapshot failed/i,
+    );
+    expect(saves()).toHaveLength(fault === 'confirm' ? 0 : 1);
+    expect(events.at(-1)).toBe('remove');
+    expect(verbs()).not.toContain('rm');
+  });
+
+  it.each(['match', 'postgres', 'probe', 'ambiguous'])(
+    'saves without an override on %s',
+    async (fault) => {
+      const events = simulate(fault);
+      await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+      expect(events).toEqual(fault === 'postgres' ? ['snapshot'] : ['probe', 'snapshot']);
+      if (fault === 'probe' || fault === 'ambiguous') {
+        expect(warn).toHaveBeenCalledWith(
+          { taskId: task, errorClass: expect.any(String), exitCode: fault === 'probe' ? 1 : 0 },
+          expect.stringMatching(/version/i),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('private output');
+      } else expect(warn).not.toHaveBeenCalled();
+    },
+  );
+});
+
+it.each(['import', 'migrated'])(
+  'Stop interrupts a queued %s snapshot before boot finishes',
+  async (kind) => {
+    h.direct = false;
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const boot = ensureDdevStarted(task, subpath, {
+      onReady: async () => {
+        ready.resolve();
+        await release.promise;
+      },
+    });
+    await ready.promise;
+    const stop = new AbortController();
+    const handle = {
+      taskId: task,
+      container: ddevRunnerName(task),
+      projectDir: '/repos/user/repo',
+    };
+    const snapshot = ddevSnapshot(handle, 'haive-' + kind + '-' + task, {
+      signal: stop.signal,
+    }).catch((error) => error);
+    stop.abort();
+    const outcome = await Promise.race([
+      snapshot,
+      new Promise<void>((resolve) => setImmediate(resolve)),
+    ]);
+    release.resolve();
+    await Promise.all([boot, snapshot]);
+    expect(outcome).toBeInstanceOf(DdevBootAbortedError);
+    expect(ran('ddev snapshot --name=')).toBe(false);
+  },
+);
+
+it.each(['import', 'migrated'])(
+  'Stop during the %s snapshot version probe ends the snapshot before it starts',
+  async (kind) => {
+    h.direct = false;
+    await ensureDdevStarted(task, subpath);
+    const stop = new AbortController();
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(
+      async (bin: string, args: string[], opts: { signal?: AbortSignal }) => {
+        const command = args.at(-1)!;
+        if (command.includes('SELECT VERSION()') || command.includes('ddev describe -j')) {
+          // The version check is waiting on the lifecycle lock when the person presses Stop.
+          stop.abort();
+          opts?.signal?.throwIfAborted();
+        }
+        return docker(bin, args, opts);
+      },
+    );
+    const handle = {
+      taskId: task,
+      container: ddevRunnerName(task),
+      projectDir: '/repos/user/repo',
+    };
+    const outcome = await ddevSnapshot(handle, 'haive-' + kind + '-' + task, {
+      signal: stop.signal,
+    }).catch((error: unknown) => error);
+    expect(outcome).toBeInstanceOf(DdevBootAbortedError);
+    expect(ran('ddev snapshot --name=')).toBe(false);
+  },
+);
 
 describe('pre-migration backup override', () => {
   const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };
@@ -2317,7 +2764,7 @@ it.each(['3', null])(
 it('ignores an unpublished Keep slot when verifying an empty warm start', async () => {
   h.direct = false;
   h.project = 'stopped';
-  h.snapshot = 'haive-access-progress-fixture-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a-0-mysql.gz';
+  h.snapshot = `haive-access-${task}-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a-0-mysql.gz`;
   h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
   counting('0');
   await expect(ensureDdevStarted(task, subpath)).resolves.toMatchObject({ taskId: task });

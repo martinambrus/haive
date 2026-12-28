@@ -106,8 +106,10 @@ vi.mock('../db.js', () => ({
 vi.mock('./runner-probe.js', async (original) => ({
   ...(await original<typeof import('./runner-probe.js')>()),
   findTaskRunner: async () => (h.absent ? null : { id: 'immutable', running: h.running }),
-  taskRunnerId: async ({ container, pinnedId }: { container: string; pinnedId?: string }) =>
-    pinnedId ?? container,
+  taskRunnerId: vi.fn(
+    async ({ container, pinnedId }: { container: string; pinnedId?: string }) =>
+      pinnedId ?? container,
+  ),
 }));
 vi.mock('node:child_process', async (original) => {
   const { withRestoreInput } = await import('../../test/support/ddev-restore-exec.js');
@@ -119,6 +121,7 @@ vi.mock('node:child_process', async (original) => {
   };
 });
 
+import { taskRunnerId } from './runner-probe.js';
 import {
   ddevSnapshot,
   keepDdevDatabase,
@@ -755,6 +758,94 @@ it('keeps the rename owed if Docker stops answering during observation', async (
   await expect(choose('discard_rename')).rejects.toMatchObject({ reason: 'busy' });
   expect(h.spawn).toHaveBeenCalledOnce();
   expect(h.eventId).toBe('event');
+});
+
+it('identifies the task and thrown probe code without logging private output', async () => {
+  vi.mocked(taskRunnerId).mockRejectedValueOnce(
+    Object.assign(new TypeError('private output'), { code: 'EIO' }),
+  );
+  const result = await ddevSnapshot(handle, 'haive-import-task');
+  expect(result.exitCode).toBe(0);
+  expect(warn).toHaveBeenCalledWith(
+    { taskId: 'task', errorClass: 'TypeError', code: 'EIO', exitCode: null },
+    expect.stringMatching(/version/i),
+  );
+  expect(JSON.stringify(warn.mock.calls)).not.toContain('private output');
+});
+
+function snapshotSeries(removalFails = false) {
+  const events: string[] = [];
+  const base = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    const command = args.at(-1)!;
+    if (command.includes('SELECT VERSION(), @@version_comment')) {
+      events.push('probe');
+      return { stdout: '10.11.18-MariaDB-ubu2204-log\tMariaDB Server\n', stderr: '' };
+    }
+    if (command.includes('config.zz-haive-backup.local.yaml')) {
+      if (command.includes('set -C')) {
+        events.push(command);
+      } else if (command.includes('rm -f --')) {
+        events.push('remove');
+        if (removalFails) throw Object.assign(new Error('failed'), { code: 2 });
+      }
+    }
+    if (command.includes('ddev describe -j')) {
+      const version = events.length ? '10.11' : '11.4';
+      events.push('describe ' + version);
+      return {
+        stdout: JSON.stringify({ raw: { database_type: 'mariadb', database_version: version } }),
+        stderr: '',
+      };
+    }
+    if (command.includes('ddev snapshot --name=')) events.push('snapshot');
+    return base(bin, args);
+  });
+  return events;
+}
+
+const pinnedSnapshot = [
+  'describe 11.4',
+  'probe',
+  expect.stringContaining('database:\n  type: mariadb\n  version: "10.11"'),
+  'describe 10.11',
+  'snapshot',
+  'remove',
+];
+
+it('Keep holds the live pin through the snapshot in its existing exclusive turn', async () => {
+  runner();
+  h.last = started;
+  const events = snapshotSeries();
+  h.atSnapshot.mockImplementationOnce(() => events.push('snapshot'));
+  await expect(choose('keep_live')).resolves.toBe('keep_live');
+  expect(events).toEqual(pinnedSnapshot);
+  expect(
+    h.exec.mock.calls.find(([, args]) => args.at(-1).includes('SELECT VERSION()'))?.[1].at(-1),
+  ).toContain('--nonblock');
+});
+
+it('Keep leaves the restore owed and removes the unpublished snapshot if pin removal fails', async () => {
+  runner();
+  h.last = started;
+  snapshotSeries(true);
+  await expect(choose('keep_live')).rejects.toMatchObject({
+    reason: 'snapshot_failed',
+    message: expect.stringMatching(/restore is still owed/i),
+  });
+  expect(h.atSnapshot).toHaveBeenCalledOnce();
+  expect(h.last).toEqual(started);
+  expect(h.files).toEqual([]);
+});
+
+it.each(['import', 'migrated'])('holds the live pin through the %s snapshot', async (kind) => {
+  const events = snapshotSeries();
+  const result = await ddevSnapshot(handle, 'haive-' + kind + '-task');
+  expect(result.exitCode).toBe(0);
+  expect(events).toEqual(pinnedSnapshot);
+  expect(
+    h.exec.mock.calls.find(([, args]) => args.at(-1).includes('SELECT VERSION()'))?.[1].at(-1),
+  ).toContain('--timeout 900 ');
 });
 
 it('Keep settles a started ordinary restore only after saving the live tables', async () => {

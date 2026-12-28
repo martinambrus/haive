@@ -7,6 +7,7 @@ import type { FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { hasDdevConfig, resolveDdevWorkspace } from './_task-meta.js';
 import { ddevExec, ddevSnapshot, ddevMigratedSnapshotName } from '../../../sandbox/ddev-runner.js';
+import { rethrowDdevStepError } from './_ddev-cancellation.js';
 import { ensureDdevWithProgress, withDdevProgress } from './_app-runtime.js';
 
 // Runs the framework's DB migrations inside the task's DDEV environment, after
@@ -289,8 +290,8 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     // restores the MIGRATED state, not the pre-migration import. Lives on the repo
     // volume; ensureDdevStarted prefers it over the import snapshot. Non-fatal.
     const snap = await withDdevProgress(ctx, 'Snapshotting the migrated database…', (onLine) =>
-      ddevSnapshot(handle, ddevMigratedSnapshotName(ctx.taskId), { onLine }),
-    );
+      ddevSnapshot(handle, ddevMigratedSnapshotName(ctx.taskId), { onLine, signal: ctx.signal }),
+    ).catch(rethrowDdevStepError);
     if (snap.exitCode !== 0) {
       ctx.logger.warn(
         { taskId: ctx.taskId, exitCode: snap.exitCode },

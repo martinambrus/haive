@@ -60,9 +60,12 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
 }));
 
 import { appliedBaselineOf, classifyDrift, ddevReconcileStep } from './07c-ddev-reconcile.js';
-import { AdvisedStepError } from '../../step-definition.js';
+import { DdevBoots } from '../../../sandbox/ddev-boot-cancellation.js';
+import { abortDdevTurn } from '../../../../test/support/ddev-turn.js';
+import { AdvisedStepError, TaskCancelledError } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import {
+  clearDdevOverrides,
   DdevSnapshotRestoreError,
   parseDdevProjectListForApproot,
 } from '../../../sandbox/ddev-runner.js';
@@ -1284,6 +1287,21 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     `Then run \`ddev config --database=<type>:<series>\` and \`ddev snapshot restore ${backup}\`.`;
   const absent = { exitCode: 0, output: '' };
 
+  it('cancels a Stop while waiting for the pre-migration backup turn', async () => {
+    await writeConfig('10.11');
+    const stop = new AbortController();
+    m.withDdevBackupOverride.mockImplementationOnce((_handle, _live, _name, _run, signal) =>
+      abortDdevTurn(stop, signal),
+    );
+    await expect(
+      ddevReconcileStep.apply(
+        { ...(ctx as object), signal: stop.signal } as never,
+        { formValues: { confirmDbMigration: true } } as never,
+      ),
+    ).rejects.toBeInstanceOf(TaskCancelledError);
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+  });
+
   it('shows the original series and restore order before the snapshot has a name', async () => {
     await writeConfig('10.11');
     const detected = await ddevReconcileStep.detect!(ctx);
@@ -1889,6 +1907,51 @@ describe('07c-ddev-reconcile: the baseline a reconcile last applied', () => {
   });
 
   describe('shouldRun', () => {
+    it('skips both cleanup waits in shouldRun while a boot owns the override', async () => {
+      const pin = path.join(workspace, '.ddev/config.zz-haive-backup.local.yaml');
+      await writeFile(pin, 'active');
+      const release = Promise.withResolvers<void>();
+      // Hold the real runner's boot map and fail immediately if either cleanup queues.
+      const turn = vi
+        .spyOn(DdevBoots.prototype, 'exclusive')
+        .mockImplementationOnce(function (this: DdevBoots<unknown>, taskId) {
+          return this.ensure(taskId, undefined, () => release.promise);
+        })
+        .mockRejectedValue(new Error('shouldRun waited for the boot'));
+      const boot = clearDdevOverrides('task-1', workspace);
+      try {
+        expect(await ddevReconcileStep.shouldRun!(ctx)).toBe(true);
+        expect(await readFile(pin, 'utf8')).toBe('active');
+      } finally {
+        release.resolve();
+        await boot;
+        turn.mockRestore();
+      }
+      await ddevReconcileStep.detect!(ctx);
+      expect(await readdir(path.join(workspace, '.ddev'))).not.toContain(path.basename(pin));
+    });
+
+    it.each(['shouldRun', 'detect', 'apply'])(
+      'cancels a Stop during %s override cleanup',
+      async (phase) => {
+        const stop = new AbortController();
+        const step = { ...(ctx as object), signal: stop.signal } as never;
+        const turn = vi
+          .spyOn(DdevBoots.prototype, 'exclusive')
+          .mockImplementationOnce((_task, _run, signal) => abortDdevTurn(stop, signal));
+        onTestFinished(() => {
+          turn.mockRestore();
+        });
+        const result =
+          phase === 'shouldRun'
+            ? ddevReconcileStep.shouldRun!(step)
+            : phase === 'detect'
+              ? ddevReconcileStep.detect!(step)
+              : ddevReconcileStep.apply(step, {} as never);
+        await expect(result).rejects.toBeInstanceOf(TaskCancelledError);
+      },
+    );
+
     it.each(['shouldRun', 'detect', 'apply'])(
       'removes crashed DDEV overrides before %s hashes the inputs',
       async (phase) => {
@@ -1898,6 +1961,11 @@ describe('07c-ddev-reconcile: the baseline a reconcile last applied', () => {
           'config.zz-haive-backup.local.yaml',
         ])
           await writeFile(path.join(workspace, '.ddev', file), 'name: before\n');
+        m.hashDdevInputs.mockClear();
+        const turn = vi.spyOn(DdevBoots.prototype, 'exclusive');
+        onTestFinished(() => {
+          turn.mockRestore();
+        });
         let files: string[] | undefined;
         m.hashDdevInputs.mockImplementationOnce(async () => {
           files = await readdir(path.join(workspace, '.ddev'));
@@ -1907,6 +1975,8 @@ describe('07c-ddev-reconcile: the baseline a reconcile last applied', () => {
         else if (phase === 'detect') await ddevReconcileStep.detect!(ctx);
         else await ddevReconcileStep.apply(ctx, {} as never);
         expect(files).toEqual(['config.yaml']);
+        expect(turn).toHaveBeenCalledWith('task-1', expect.any(Function), undefined);
+        expect(turn).toHaveBeenCalledBefore(m.hashDdevInputs);
       },
     );
 

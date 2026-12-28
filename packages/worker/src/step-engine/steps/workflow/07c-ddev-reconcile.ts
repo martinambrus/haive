@@ -1,22 +1,24 @@
 import { isRenameBackup } from '@haive/shared/database-restore';
-import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatNoFollow, readTextNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
+import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { owedDatabaseRestore, pendingDatabaseRestore } from '../../../repo/database-restore.js';
+import { baselineDatabase, loadAppliedBaseline, yamlScalar } from '../../../repo/ddev-baseline.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
 import { AdvisedStepError, type StepContext, type StepDefinition } from '../../step-definition.js';
 import { appendStepWarning, StepSupersededError } from '../../step-ownership.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
-import { resolveDdevWorkspace } from './_task-meta.js';
+import { resolveDdevWorkspace, type DdevWorkspace } from './_task-meta.js';
 import { ddevConfigUnreadable, parseDdevConfig, type DdevConfigFields } from '../_ddev-config.js';
 import { hashDdevInputs } from '../_ddev-inputs-hash.js';
 import type { DdevBaseline, DdevEnvApply } from './01c-ddev-env.js';
 import {
   type DdevRunnerHandle,
   buildDdevVersionProbe,
+  liveDatabase,
   runnerExec,
   DdevSnapshotRestoreError,
   ddevRestart,
@@ -29,10 +31,11 @@ import {
   describedProjectName,
   ddevRegisteredProjectName,
   ddevSafeRename,
-  DDEV_TEMPORARY_OVERRIDES,
+  clearDdevOverrides,
   explicitlyOmitsDatabase,
   ddevFailureMessage,
 } from '../../../sandbox/ddev-runner.js';
+import { rethrowDdevStepError } from './_ddev-cancellation.js';
 import { ensureDdevWithProgress, withDdevProgress } from './_app-runtime.js';
 import { omittedRestoreOptions, restoreRetry } from '../../../sandbox/ddev-restore-guidance.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
@@ -135,19 +138,6 @@ interface ReconcileApply {
 function ddevConfigRef(workspace: string): { anchor: string; rel: string } {
   const { anchor, prefix } = workspaceAnchor(workspace);
   return { anchor, rel: `${prefix}.ddev/config.yaml` };
-}
-
-// A worker can die before the runner removes its temporary override. Clear it
-// before hashing or parsing, including on Retry when detect may be cached.
-async function clearDdevOverrides(workspace: string): Promise<void> {
-  const { anchor, prefix } = workspaceAnchor(workspace);
-  for (const file of DDEV_TEMPORARY_OVERRIDES) await removeNoFollow(anchor, prefix + file);
-}
-
-/** A captured scalar as YAML reads it: one pair of quotes, or a trailing " # comment", removed. */
-function yamlScalar(raw: string): string {
-  const text = raw.replace(/[ \t]#.*$/, '').trim();
-  return /^(["'])(.*)\1$/.exec(text)?.[2] ?? text;
 }
 
 /** A database type and version as YAML reads them, or null when either is missing. */
@@ -253,17 +243,6 @@ export function classifyDrift(
   return { kind: 'restart', migrateTarget: null, unsupportedReason: null };
 }
 
-// mysql -N -B prints a tab-separated row. Require one identifiable server,
-// allowing DDEV's own log lines and distro suffixes on the patch version.
-function liveDatabase(output: string): { type: string; version: string } | null {
-  const rows = output.split(/\r?\n/).filter((line) => /^\d.*\t/.test(line));
-  if (rows.length !== 1) return null;
-  const match = /^(\d+\.\d+\.\d+)(?:-[^\t]*)?\t[^\t]+$/.exec(rows[0]!);
-  if (!match) return null;
-  const maria = /MariaDB/i.test(match[0]);
-  return { type: maria ? 'mariadb' : 'mysql', version: match[1]! };
-}
-
 function versionMatches(live: string, configured: string): boolean {
   return live === configured || live.startsWith(configured + '.');
 }
@@ -271,14 +250,6 @@ function versionMatches(live: string, configured: string): boolean {
 const MIGRATION_EVENT = 'ddev.database.migration';
 const BACKUP_CHECK_FAILED = 'Could not check the DDEV database backup. Retry the step.';
 const MIGRATION_SKIP = 'After checking the database, choose Skip to accept the database as it is.';
-
-// The form predates the live probe; restore advice uses the recorded source instead.
-function baselineDatabase(baseline: DdevBaseline | null): string | null {
-  if (!baseline?.dbVersion) return null;
-  const type = baseline.dbType ? yamlScalar(baseline.dbType) : 'mariadb';
-  const series = /^(\d+\.\d+)(?:\.\d+)?$/.exec(yamlScalar(baseline.dbVersion))?.[1];
-  return series && (type === 'mysql' || type === 'mariadb') ? `${type}:${series}` : null;
-}
 
 function restoreAdvice(source: string | null, snapshot: string): string {
   const database = source ?? '<type>:<series>';
@@ -303,36 +274,6 @@ function migrationRefusal(reason: string): Error {
   return new Error(reason + ' ' + MIGRATION_SKIP);
 }
 
-const APPLIED_BASELINE_ROUNDS = 100;
-
-/**
- * The `.ddev/` state a PREVIOUS reconcile applied, or null when none has run yet.
- *
- * Deliberately not loadPreviousStepOutput: that returns the HIGHEST-round row, which during
- * this step's own run is this row with a null output — so the prior round's answer would
- * never be seen and the stamp would do nothing. Filtering on a written output also makes a
- * retry correct for free, since resetRowsForRerun nulls the column. A no-op round has no stamp: skip it.
- */
-async function loadAppliedBaseline(ctx: StepContext): Promise<DdevBaseline | null> {
-  const rows = await ctx.db
-    .select({ output: schema.taskSteps.output })
-    .from(schema.taskSteps)
-    .where(
-      and(
-        eq(schema.taskSteps.taskId, ctx.taskId),
-        eq(schema.taskSteps.stepId, '07c-ddev-reconcile'),
-        isNotNull(schema.taskSteps.output),
-      ),
-    )
-    .orderBy(desc(schema.taskSteps.round))
-    .limit(APPLIED_BASELINE_ROUNDS);
-  for (const row of rows) {
-    const stamp = (row.output as ReconcileApply | null)?.appliedBaseline;
-    if (stamp) return stamp;
-  }
-  return null;
-}
-
 /** The baseline to stamp on a reconcile that succeeded: what is on disk now, which is what
  *  the restarted runtime is running. */
 export function appliedBaselineOf(
@@ -350,7 +291,10 @@ export function appliedBaselineOf(
 
 /** Shared loader for detect (form rendering) and apply (authoritative — detect
  *  output is cached and not re-run on retry, so apply re-reads from scratch). */
-async function loadReconcileState(ctx: StepContext): Promise<{
+async function loadReconcileState(
+  ctx: StepContext,
+  prechecked?: DdevWorkspace,
+): Promise<{
   repoSubpath: string | null;
   workspace: string | null;
   baseline: DdevBaseline | null;
@@ -358,7 +302,7 @@ async function loadReconcileState(ctx: StepContext): Promise<{
   targetHash: string | null;
   drift: { kind: DriftKind; migrateTarget: string | null; unsupportedReason: string | null };
 }> {
-  const ws = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
+  const ws = prechecked ?? (await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath));
   const row = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01c-ddev-env');
   const booted = ((row?.output ?? null) as DdevEnvApply | null)?.baseline ?? null;
   // What an earlier reconcile ACTUALLY applied outranks 01c's boot baseline. Diffing against
@@ -366,14 +310,15 @@ async function loadReconcileState(ctx: StepContext): Promise<{
   // round restarts DDEV again — MEASURED on task 681f0f99: rounds 1, 2 and 3 all recorded
   // `action: restart` with php unchanged (8.3 -> 8.3). A restart RECREATES the containers, so
   // that also discarded everything the previous round had installed in them.
-  const baseline = (await loadAppliedBaseline(ctx)) ?? booted;
+  const baseline = (await loadAppliedBaseline(ctx.db, ctx.taskId)) ?? booted;
   const workspace = ws?.workspace ?? null;
 
   let target: DdevConfigFields | null = null;
   let targetHash: string | null = null;
   let unreadable: string | null = null;
   if (workspace) {
-    await clearDdevOverrides(workspace);
+    if (!prechecked)
+      await clearDdevOverrides(ctx.taskId, workspace, ctx.signal).catch(rethrowDdevStepError);
     const cfg = ddevConfigRef(workspace);
     const text = await readTextNoFollow(cfg.anchor, cfg.rel);
     if (text !== null) {
@@ -462,12 +407,15 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // `pathExists` was `stat`-based: it followed a link and read a dangling one as absent. A linked
     // config now reads as ABSENT, so this step skips rather than reconciling against a file outside
     // the tree — the same verdict `01c-ddev-env` reaches for the same file.
-    await clearDdevOverrides(ws.workspace);
+    // Pre-admission shouldRun has no Stop signal. Leave a busy turn to detect or apply.
+    await clearDdevOverrides(ctx.taskId, ws.workspace, ctx.signal, 'if-idle').catch(
+      rethrowDdevStepError,
+    );
     const cfg = ddevConfigRef(ws.workspace);
     if ((await lstatNoFollow(cfg.anchor, cfg.rel))?.kind !== 'file')
       return refuseUnrestoredRename(ctx);
     // No drift needs no runner, so decide it here, before runtime admission; apply keeps its own check.
-    return (await loadReconcileState(ctx)).drift.kind !== 'none' || refuseUnrestoredRename(ctx);
+    return (await loadReconcileState(ctx, ws)).drift.kind !== 'none' || refuseUnrestoredRename(ctx);
   },
 
   async detect(ctx: StepContext): Promise<ReconcileDetect> {
@@ -829,7 +777,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
               }
             },
             ctx.signal,
-          );
+          ).catch(rethrowDdevStepError);
           if (refusal) throw migrationRefusal(refusal);
           snapshotName = name;
         }

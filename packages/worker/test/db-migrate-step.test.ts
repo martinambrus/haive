@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { abortDdevTurn } from './support/ddev-turn.js';
 import { TaskCancelledError, type StepContext } from '../src/step-engine/step-definition.js';
 
 // The raw handle is what runnerHandleForTask rebuilds from the task id alone, with no check that
@@ -34,6 +35,7 @@ import { ensureDdevWithProgress } from '../src/step-engine/steps/workflow/_app-r
 const DRUSH_PROBE = 'exec drush status --field=db-status';
 
 const ctx = {
+  signal: new AbortController().signal,
   taskId: 'task-1',
   logger: {
     info: () => undefined,
@@ -125,10 +127,25 @@ describe('06a-db-migrate apply', () => {
     expect(vi.mocked(ddevExec).mock.calls[1]?.[1]).toBe('exec drush updatedb -y');
   });
 
+  it('cancels a Stop while waiting for the post-migration snapshot turn', async () => {
+    const stop = new AbortController();
+    vi.mocked(ddevExec).mockReset().mockResolvedValue({ exitCode: 0, output: 'Connected' });
+    vi.mocked(ddevSnapshot).mockImplementationOnce((_handle, _name, opts) =>
+      abortDdevTurn(stop, opts?.signal),
+    );
+    await expect(
+      dbMigrateStep.apply(
+        { ...ctx, signal: stop.signal },
+        applyArgs(drupalDetect, { runMigration: true }),
+      ),
+    ).rejects.toBeInstanceOf(TaskCancelledError);
+  });
+
   it('logs only the task and exit code when the post-migration snapshot fails', async () => {
     vi.mocked(ddevExec).mockReset().mockResolvedValue({ exitCode: 0, output: 'Connected' });
     vi.mocked(ddevSnapshot).mockResolvedValueOnce({ exitCode: 7, output: 'private output' });
     await dbMigrateStep.apply(ctx, applyArgs(drupalDetect, { runMigration: true }));
+    expect(vi.mocked(ddevSnapshot).mock.lastCall?.[2]?.signal).toBe(ctx.signal);
     expect(ctx.logger.warn).toHaveBeenCalledWith(
       { taskId: ctx.taskId, exitCode: 7 },
       'ddev post-migrate snapshot non-zero (continuing)',

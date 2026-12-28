@@ -74,6 +74,12 @@ so old snapshots retained after conversion to SQLite cannot target an omitted da
 An unreachable or empty configured database cannot waive preservation.
 Snapshot failure leaves the existing runner intact. Cold recovery
 restores that access snapshot and refuses a failed restore rather than serving an empty database.
+When the selected MySQL or MariaDB snapshot names a different series from the merged configuration,
+the fresh runner pins startup and restore to the file's series only if the engine and series match
+the previous runner's database. It removes the pin after restore. The newest applied 07c stamp
+identifies the previous database. If no stamp exists, the runner checks the baseline from the newest
+01c row. An unknown or mismatched series leaves the restore unpinned.
+DDEV's refusal of a mismatched label then leaves the restore owed. Rename backups never get the pin.
 Failed bring-up removes the newly created runner before releasing the boot, so Retry must
 attempt the cold restore again instead of reusing an empty or partly restored database.
 A later import or migration snapshot takes precedence by modification time, retaining the
@@ -204,7 +210,7 @@ on a stale live version check. On a surviving runner 07c itself first waits up t
 seconds for the lock, reads the registry while holding it, and reads the live
 version only after that wait, so an orphaned migration that ends within it needs no Retry. The migration gets 1,800 seconds inside the runner,
 ten more before KILL and a 1,815-second host deadline.
-The version probe takes the same nonblocking lock. After exit 0, 07c verifies the target
+The 07c version probe takes the same nonblocking lock. After exit 0, 07c verifies the target
 version and at least the original table count, then records success in task_events (`ddev.database.migration`).
 `ddev describe -j` supplies status and URLs. For the live version 07c asks
 `ddev mysql -N -B` for `SELECT VERSION(), @@version_comment`. At the target, 07c checks the latest
@@ -565,6 +571,11 @@ type and series. If the check finds no matching backup, 07c keeps the old file a
 under the override. If the check cannot run, 07c stops for Retry and leaves the marker in place.
 07c therefore refuses a change between MariaDB and MySQL in either direction before offering
 a migration. Skip leaves the configuration naming a database the volume does not hold.
+Snapshots for browser access changes, outdated runner mounts, **Keep the live database**, imports
+and completed migrations use the same pin when the live MySQL or MariaDB type or series differs
+from the merged configuration. The version probe waits for the lifecycle lock as long as the
+snapshot does (900 seconds, zero for Keep). A busy lock refuses the snapshot. Other failed or
+ambiguous probes let the snapshot proceed without a pin.
 
 The DDEV project's Mailpit is surfaced at every step that already shows the running app (08a, Gate 2, `99-run-app-ready`), and the URL is always what `ddev describe -j` REPORTS (`parseDdevMailpitUrls`), never one we compose. That is what makes a single string right in both viewing modes: the headed browser runs INSIDE the runner and dials the same `*.ddev.site` name the host does, so the VNC half needs nothing published — MEASURED, `curl http://<project>.ddev.site:8025` from inside a runner answers 200. The host half publishes slots 3/4 at runner create (the DB-port argument: `01c` boots before the browser choice is known) and pins `ddev config global --mailpit-{http,https}-port` to the same numbers, in the exec that already sets `--router-*-port`; global config is per-runner, so no repo file is touched and nothing lands in review scope. NOTHING gets a `localhost` twin: the runner's whole traefik config carries one rule, `HostRegexp(^<project>\.ddev\.site$)`, with no catch-all, so `Host: localhost` is answered 404 on every entrypoint while `Host: <project>.ddev.site:9999` answers 200 — the router strips the port and matches the NAME (all MEASURED), and nothing here registers `additional_hostnames`. The app had carried such an entry since `83897d67` without it ever routing; it was removed rather than fixed, since the two `*.ddev.site` URLs already cover the case. `kind: 'localhost'` stays correct for `appRunnerAccessUrls`, whose port is published straight off the container with no router in front. Routing itself survives a port mismatch (the router strips the port before matching, MEASURED at 200 on a deliberately wrong one); the pin exists so the printed URL is right, and `decideMailpitHostUrls` drops a host link whose reported port disagrees with the published one, since a project's own `.ddev/config.yaml` OVERRIDES the global pin. The in-app "Open Mailpit" button is its own `runtime-ensure` job name, NOT a field on ENSURE — BullMQ coalesces requests with the same job ID, dropping a second payload silently — and it carries no URL, which the worker resolves itself so the route cannot aim that browser anywhere else. It navigates to the http URL: the runner's Chromium keeps a trust store separate from the system one curl uses, and an interstitial would land the user on a warning page instead of their mailbox.
 
