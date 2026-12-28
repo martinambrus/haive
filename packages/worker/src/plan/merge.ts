@@ -17,6 +17,7 @@ import { WORKTREE_SUBDIR } from '../repo/worktree-paths.js';
 import { isWorktreeRegistered } from '../repo/git-workspace.js';
 import {
   abortMerge as abortGitMerge,
+  handBackAfterMove,
   mergeBlockerPaths,
   openMerge,
   utf8Name,
@@ -106,6 +107,7 @@ export async function preparePlanMergeWorktree(repoPath: string): Promise<string
         ]);
         if (move.code !== 0)
           throw new Error(`git checkout (plan merge) failed (exit ${move.code}).`);
+        await handBackAfterMove(worktreePath, scratch);
       } else if (landed.code !== 1) {
         throw new Error(`git merge-base (plan merge) failed (exit ${landed.code}).`);
       }
@@ -489,6 +491,7 @@ export async function reopenResolvedMerge(args: {
   if (reset.code !== 0) {
     throw new Error(`git reset (plan merge) failed: ${reset.stderr || reset.stdout}`);
   }
+  await handBackAfterMove(worktreePath, prior);
   return mergeOriginInto(worktreePath, branch, args.unrelated, args.gitEnv);
 }
 

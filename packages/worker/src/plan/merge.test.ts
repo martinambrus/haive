@@ -31,13 +31,13 @@ import {
   mergeOriginInto,
   planMergeWorktreePath,
   removePlanMergeWorktree,
+  reopenResolvedMerge,
   resolvedWithOrigin,
   unlandedResolvedMerge,
 } from './merge.js';
 import { handBackAfterMove } from '../step-engine/git-merge.js';
 
-// As the root worker, which the hand-back after a move is for: every path reads as the worker's own,
-// and a hand-back is recorded instead of made.
+// Simulate the root worker writing files and record each hand-back without changing ownership.
 const handBack = vi.hoisted(() => ({ asRoot: false, chowned: [] as string[] }));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
   const real = await importOriginal<typeof import('@haive/shared/fs-safe')>();
@@ -45,7 +45,10 @@ vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
     ...real,
     lstatNoFollow: async (...args: Parameters<typeof real.lstatNoFollow>) => {
       const info = await real.lstatNoFollow(...args);
-      return handBack.asRoot && info ? { ...info, stats: { ...info.stats, uid: 0 } } : info;
+      if (!handBack.asRoot || !info) return info;
+      // The scratch root was already repaired before Git rewrote the files below it.
+      const uid = args[1] === '.haive/worktrees/plan-merge' ? 1000 : 0;
+      return { ...info, stats: Object.assign(info.stats, { uid }) };
     },
     chownNoFollow: async (...args: Parameters<typeof real.chownNoFollow>) => {
       if (handBack.asRoot) handBack.chowned.push(args[1]);
@@ -276,6 +279,36 @@ describe('ensurePlanMergeWorktree', () => {
     await git(wt, ['reset', '--hard', initial.trim()]);
     await ensurePlanMergeWorktree(local);
     expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(await git(local, ['rev-parse', 'HEAD']));
+  });
+
+  it.each(['advance', 'revise'])('hands back files rewritten by a scratch %s', async (move) => {
+    const { local } = await unrelatedPair();
+    const wt = await ensurePlanMergeWorktree(local);
+    const dir = move === 'advance' ? local : wt;
+    await write(dir, 'README.md', 'changed');
+    await git(dir, ['commit', '-am', 'change the file']);
+    const prior = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+    const asRoot = vi.spyOn(process, 'getuid').mockReturnValue(0);
+    try {
+      handBack.asRoot = true;
+      if (move === 'advance') {
+        await ensurePlanMergeWorktree(local);
+      } else {
+        await git(local, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+        await reopenResolvedMerge({
+          worktreePath: wt,
+          branch: 'main',
+          unrelated: false,
+          prior,
+          gitEnv: COMMIT_ENV,
+        });
+      }
+      expect(handBack.chowned).toContain('.haive/worktrees/plan-merge/README.md');
+    } finally {
+      handBack.asRoot = false;
+      handBack.chowned = [];
+      asRoot.mockRestore();
+    }
   });
 
   it('removes cleanly', async () => {
