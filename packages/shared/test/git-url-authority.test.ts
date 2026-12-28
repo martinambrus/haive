@@ -100,7 +100,8 @@ it.each([
   'A/B?C@example.test/repo',
   'A/B#C@example.test/repo',
   '/A/B@example.test/repo',
-  'user@host.test/A@v2',
+  'user:pass@host.test/A@v2',
+  'user@host/A@v2',
   'user.test:A/B@host',
 ])('withholds the whole ambiguous address and refuses the write, case %#', (shape) => {
   const raw = 'https://' + shape.replace(/[ABC]/g, () => 'x' + randomBytes(8).toString('hex'));
@@ -117,6 +118,7 @@ it.each([
 });
 
 it.each([
+  'https://my_git.corp.local/a@b',
   'https://example.test/org/repo@v2',
   'https://example.test/@scope/repo',
   'http://127.0.0.1:3000/hooks/a@example.test',
@@ -129,6 +131,25 @@ it.each([
   expect(redactEditableGitUrl(url)).toBe(url);
   expect(redactGitUrl(url)).toBe(new URL(url).href);
   expect(redactGitText(`failed '${url}'`)).toBe(`failed '${new URL(url).href}'`);
+});
+
+it.each([
+  ['https://user@host.example/org/repo@v2', 'https://host.example/org/repo@v2'],
+  ['ssh://git@host.example/org/repo@v2', 'ssh://git@host.example/org/repo@v2'],
+  ['ssh://git@[::1]:2222/a@b', 'ssh://git@[::1]:2222/a@b'],
+])('keeps a path @ after a login and plain host, case %#', (url, saved) => {
+  expect(isAllowedGitRemoteUrl(url)).toBe(true);
+  expect(gitRemoteUrlSchema.parse(url)).toBe(saved);
+  expect(redactEditableGitUrl(url)).toBe(saved);
+  const display = saved.replace('git@', '');
+  expect(redactGitUrl(url)).toBe(display);
+  expect(redactGitText(url)).toBe(display);
+});
+
+it('keeps prose after an SSH login with a plain host', () => {
+  expect(redactGitText('ssh://git@host.example owner@corp.test')).toBe(
+    'ssh://host.example owner@corp.test',
+  );
 });
 
 it.each([' ', '\t', ' #', '? '])('withholds split diagnostic tokens, case %#', (gap) => {

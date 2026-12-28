@@ -113,10 +113,15 @@ function mayCarryUserinfo(protocol: string, authority: string): boolean {
   return !!authority || protocol === 'git:' || ALLOWED_GIT_URL_SCHEMES.has(protocol);
 }
 
-const DOTTED_HOST = new RegExp(`^${SCP_HOST_LABEL}(?:\\.${SCP_HOST_LABEL})+\\.?$`);
+// URL hosts can contain underscores. The scp-style grammar stays stricter.
+const URL_HOST_LABEL = '[a-zA-Z0-9_](?:[a-zA-Z0-9_-]*[a-zA-Z0-9_])?';
+const DOTTED_HOST = new RegExp(`^${URL_HOST_LABEL}(?:\\.${URL_HOST_LABEL})+\\.?$`);
 
 function plainHost(authority: string): boolean {
-  const host = authority.replace(/:\d*$/, '');
+  // A login alone does not turn a path @ into a password delimiter.
+  const at = authority.lastIndexOf('@');
+  if (at >= 0 && authority.slice(0, at).includes(':')) return false;
+  const host = authority.slice(at + 1).replace(/:\d*$/, '');
   if (host.startsWith('[')) {
     return /^\[[\da-f:.]+\]$/i.test(host) && URL.canParse(`http://${host}`);
   }
@@ -141,7 +146,7 @@ export function hasAmbiguousGitUserinfo(value: string): boolean {
   const authority = rest.slice(0, end);
   const protocol = value.slice(0, scheme + 1).toLowerCase();
   if (!mayCarryUserinfo(protocol, authority)) return false;
-  return authority.includes('@') || !plainHost(authority);
+  return !plainHost(authority);
 }
 
 export function isAllowedGitRemoteUrl(value: string): boolean {
