@@ -2573,6 +2573,25 @@ describe('T994u credential previews', () => {
     );
   });
 
+  it.each([
+    'tool --to\\\nken "abc\n123def456"',
+    "tool --to\\\nken 'abc\n123def456'",
+    'tool --pass\\\nword "abc\n123"def456\\\n789xyz',
+  ])('F1 joins a credential split by a continuation and a quote %#', (command) => {
+    // Each join alone sees only part of it: the flag on one side, the value on the other.
+    const report = settings({ hooks: hook(command), permissions: { allow: [command] } });
+    for (const [kind, field] of [
+      ['hooks', 'command'],
+      ['permissions', 'allow'],
+    ] as const) {
+      expect.soft(JSON.stringify(detail(report, kind)[field])).not.toMatch(/abc|123def|456789/);
+      entries(report, kind)[0]!.detail = JSON.stringify({
+        [field]: command.replaceAll('\n', '\\u000a'),
+      });
+    }
+    expect(JSON.stringify(agentConfigReportForm(report))).not.toMatch(/abc|123def|456789/);
+  });
+
   it('F1 preserves harmless continuations and maps covered columns across CRLF', () => {
     const value = secret();
     const command = 'npm run build \\\n  --verbose\ngh auth login --token \\\r\n  ' + value;

@@ -791,10 +791,11 @@ function joinedCoverage(parts: string[], first: number, covered: LineCoverage, g
 const WORD = /[\p{L}\p{N}]/u;
 
 function scanPreviewRuns(lines: string[], hits: Set<number>, covered: LineCoverage) {
-  function check(first: number, last: number, continuation: boolean) {
+  /** `strip(k)`: line k ends in a continuation the shell removes. */
+  function check(first: number, last: number, strip: (line: number) => boolean) {
     const parts = lines.slice(first, last + 1);
-    if (continuation) {
-      for (let i = 0; i < parts.length - 1; i++) parts[i] = parts[i]!.slice(0, -1);
+    for (let i = 0; i < parts.length - 1; i++) {
+      if (strip(first + i)) parts[i] = parts[i]!.slice(0, -1);
     }
     const hidden = joinedCoverage(parts, first, covered);
     scanCredentials(
@@ -807,26 +808,44 @@ function scanPreviewRuns(lines: string[], hits: Set<number>, covered: LineCovera
     );
   }
 
+  const always = () => true;
+  const never = () => false;
+  // Both joins together, as the shell reads them: a line joins the next while it
+  // ends in a continuation or inside a quote. A credential split once by each
+  // (`--to\` then `ken "abc` then `123"`) is whole only in this reading. Inside a
+  // single quote a final backslash is part of the value, so it stays.
+  const strip: boolean[] = [];
+  const byShell = (k: number) => strip[k]!;
+  function joinCommand(i: number, group: number, open: boolean, single: boolean): number {
+    const line = lines[i]!;
+    strip[i] = continues(line) && !single;
+    if (i < lines.length - 1 && (open || continues(line))) return group;
+    if (i > group) check(group, i, byShell);
+    return i + 1;
+  }
+
   let first = 0;
   let quote = '';
   let opening = 0;
+  let group = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     if (i === lines.length - 1 || !continues(line)) {
-      if (i > first) check(first, i, true);
+      if (i > first) check(first, i, always);
       first = i + 1;
     }
     for (let j = 0; j < line.length; j++) {
       const c = line[j]!;
       if (c === '\\' && quote !== "'") j++;
       else if (c === quote) {
-        if (opening < i) check(opening, i, false);
+        if (opening < i) check(opening, i, never);
         quote = '';
       } else if (!quote && (c === '"' || c === "'" || c === '`')) {
         quote = c;
         opening = i;
       }
     }
+    group = joinCommand(i, group, quote !== '', quote === "'");
   }
 
   // The walk above lets any quote take the state, so an apostrophe in a comment or
@@ -843,6 +862,7 @@ function scanPreviewRuns(lines: string[], hits: Set<number>, covered: LineCovera
   ];
   for (const [kind, skipInWord] of readings) {
     let open = -1;
+    let group = 0;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]!;
       for (let j = 0; j < line.length; j++) {
@@ -860,11 +880,12 @@ function scanPreviewRuns(lines: string[], hits: Set<number>, covered: LineCovera
             continue;
           if (open < 0) open = i;
           else {
-            if (open < i) check(open, i, false);
+            if (open < i) check(open, i, never);
             open = -1;
           }
         }
       }
+      group = joinCommand(i, group, open >= 0, open >= 0 && kind === "'");
     }
   }
 }
