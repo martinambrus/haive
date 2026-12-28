@@ -31,7 +31,7 @@ import {
   unverifiedMerge,
 } from '../../merge-landing.js';
 import { buildMergeFixPrompt } from '../../git-merge.js';
-import { readCheckoutBranch, recordedBranch } from '../../../repo/checkout-head.js';
+import { readCheckoutBranch, recordedBranch, recordedPrBase } from '../../../repo/checkout-head.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { OriginUrlError, getOriginUrl, pushBranch, taskRemoteUrl } from '../../../repo/git-push.js';
 import { worktreesHoldingBranch } from '../../../repo/git-workspace.js';
@@ -1203,7 +1203,7 @@ async function openPullRequestForCleanup(
   if (!credentialId) {
     throw new Error('Choose a forge credential (with a provider set) to open the pull request.');
   }
-  const baseBranch = await recordedBranch(
+  const baseBranch = await recordedPrBase(
     ctx.repoPath,
     values.prBaseBranch?.trim() || d.baseBranch || d.parentBranch,
   );

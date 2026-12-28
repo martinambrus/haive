@@ -36,6 +36,23 @@ export async function recordedBranch(
   return !(await exists(name)) && (await exists(short)) ? short : name;
 }
 
+/** A pull request base goes to the forge, which may hold a real heads/<x> branch that this
+ * checkout has only as origin's: keep a name origin has, otherwise read it as recordedBranch does. */
+export async function recordedPrBase(
+  repoPath: string,
+  name: string | null,
+): Promise<string | null> {
+  if (!name?.startsWith('heads/')) return name;
+  const remote = await gitRun(repoPath, [
+    'show-ref',
+    '--verify',
+    '--quiet',
+    `refs/remotes/origin/${name}`,
+  ]);
+  if (remote.code !== 0 && remote.code !== 1) throw new Error(readFailure('show-ref', remote));
+  return remote.code === 0 ? name : recordedBranch(repoPath, name);
+}
+
 /** Short ref names can become heads/main when a tag is also named main.
  * Preserve the steps' HEAD marker for a detached checkout and null for an unborn branch. */
 export async function readCheckoutBranch(
