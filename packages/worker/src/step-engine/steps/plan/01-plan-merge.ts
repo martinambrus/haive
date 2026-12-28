@@ -375,7 +375,16 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           : await divergence(ctx.repoPath, branch, originBranch, access);
         unrelated = gap?.unrelated ?? false;
         // A moved or missing remote can leave a different merge in the scratch worktree.
-        if (!createdAt && !confirming) await checkPlanMergeHistory(worktreePath, 'HEAD', branch);
+        // Only a merge still waiting to land: an idle scratch sits at the checkout's own HEAD,
+        // whose merge commits are the person's history, not this step's result.
+        if (!createdAt && !confirming) {
+          const waiting = await unlandedResolvedMerge({
+            repoPath: ctx.repoPath,
+            worktreePath,
+            branch,
+          });
+          if (waiting) await checkPlanMergeHistory(worktreePath, waiting.sha, branch);
+        }
         if (gap && gap.behind > 0) {
           const unlanded =
             last?.role === 'user'
@@ -609,7 +618,12 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
         );
       }
       if (leftovers?.indexHeld) throw new Error(fixerIndexHeldNote(leftovers.indexHeld));
-      const committed = await completeMergeHostSide(d.worktreePath, identity, `origin/${d.branch}`);
+      // By full name: `completeMergeHostSide` resolves it, and a same-named tag would win.
+      const committed = await completeMergeHostSide(
+        d.worktreePath,
+        identity,
+        `refs/remotes/origin/${d.branch}`,
+      );
       const left = await conflictedPaths(d.worktreePath);
       result.resolved = committed && conflictCount(left) === 0;
       result.summary = [

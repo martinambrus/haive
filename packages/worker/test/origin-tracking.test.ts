@@ -148,7 +148,7 @@ it('plan merge reads and merges origin/develop by full name when a tag shares th
   expect(attempt.clean).toBe(true);
   expect(await git(worktree, 'show', '-s', '--format=%P', 'HEAD')).toBe(`${before} ${tip}`);
   expect(await git(worktree, 'show', '-s', '--format=%s', 'HEAD')).toBe(
-    "Merge remote-tracking branch 'origin/develop'",
+    "Merge remote-tracking branch 'origin/develop' into HEAD",
   );
 });
 
@@ -437,6 +437,44 @@ describe('plan integration at the queue and conversation entry points', () => {
     expect(await git(local, 'rev-parse', '--is-shallow-repository')).toBe('false');
     await expect(site.integrate()).resolves.toMatchObject({ landed: true });
     expect(await git(local, 'show', '-s', '--format=%P', 'HEAD')).toBe(`${data.main} ${other}`);
+  });
+
+  it("does not refuse the checkout's own merge commit beyond the shallow boundary", async () => {
+    const { dir } = await template.copy();
+    const origin = path.join(dir, 'origin.git');
+    const base = await git(origin, 'rev-parse', 'main');
+    const left = await git(origin, 'commit-tree', 'main^{tree}', '-p', base, '-m', 'left');
+    const right = await git(origin, 'commit-tree', 'main^{tree}', '-p', base, '-m', 'right');
+    const merged = await git(
+      origin,
+      'commit-tree',
+      'main^{tree}',
+      '-p',
+      left,
+      '-p',
+      right,
+      '-m',
+      'merge',
+    );
+    await git(origin, 'update-ref', 'refs/heads/develop', merged);
+    // Depth 2 holds the merge and both parents, but not the fork they share.
+    await git(
+      dir,
+      'clone',
+      '--depth',
+      '2',
+      '--branch',
+      'develop',
+      pathToFileURL(origin).href,
+      'merged',
+    );
+    const local = path.join(dir, 'merged');
+    const next = await git(origin, 'commit-tree', 'main^{tree}', '-p', merged, '-m', 'next');
+    await git(origin, 'update-ref', 'refs/heads/develop', next);
+    // An idle scratch from an earlier pass sits at the checkout's own HEAD.
+    await ensurePlanMergeWorktree(local);
+    const site = planSite(local);
+    await expect(site.detect()).resolves.toBeDefined();
   });
 
   it('leaves no new scratch worktree after a shallow refusal', async () => {

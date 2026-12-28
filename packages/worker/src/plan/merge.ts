@@ -371,7 +371,8 @@ export async function mergeOriginInto(
   const flags = [
     '--no-edit',
     '-m',
-    `Merge remote-tracking branch 'origin/${branch}'`,
+    // The scratch worktree is detached, so git's own message names HEAD as the destination.
+    `Merge remote-tracking branch 'origin/${branch}' into HEAD`,
     ...(unrelated ? ['--allow-unrelated-histories'] : []),
   ];
   const opened = await openMerge(worktreePath, `refs/remotes/origin/${branch}`, flags, gitEnv);
