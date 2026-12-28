@@ -31,6 +31,7 @@ import {
   mergeOriginInto,
   planMergeWorktreePath,
   removePlanMergeWorktree,
+  resolvedWithOrigin,
   unlandedResolvedMerge,
 } from './merge.js';
 import { handBackAfterMove } from '../step-engine/git-merge.js';
@@ -1338,6 +1339,15 @@ describe('unlandedResolvedMerge', () => {
     const sha = (await git(wt, ['rev-parse', 'HEAD'])).trim();
     return { local, wt, sha };
   }
+
+  it('reports a failed parent merge-base without exposing git output', async () => {
+    const { local, wt, sha } = await mergedInScratch();
+    await git(local, ['update-ref', 'refs/remotes/origin/main', `${sha}^2`]);
+    shim = await failGit(['merge-base', `${sha}^1`, `${sha}^2`], { stderr: 'private-value' });
+    await expect(
+      resolvedWithOrigin({ repoPath: local, worktreePath: wt, branch: 'main' }),
+    ).rejects.toMatchObject({ message: 'git merge-base (plan merge) failed (exit 128).' });
+  });
 
   it('names the merge until it lands, then null', async () => {
     const { local, wt, sha } = await mergedInScratch();

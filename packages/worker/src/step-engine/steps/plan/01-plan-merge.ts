@@ -38,6 +38,7 @@ import {
   type KeptFiles,
 } from '../../../project-state/set-aside.js';
 import {
+  checkPlanMergeHistory,
   commitMerge,
   conflictCount,
   conflictedPaths,
@@ -52,6 +53,7 @@ import {
   planMergeWorktreePath,
   removePlanMergeWorktree,
   reopenResolvedMerge,
+  requireCompleteHistory,
   resolvedWithOrigin,
   unlandedResolvedMerge,
   type ConflictedPaths,
@@ -372,6 +374,8 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           ? null
           : await divergence(ctx.repoPath, branch, originBranch, access);
         unrelated = gap?.unrelated ?? false;
+        // A moved or missing remote can leave a different merge in the scratch worktree.
+        if (!createdAt && !confirming) await checkPlanMergeHistory(worktreePath, 'HEAD', branch);
         if (gap && gap.behind > 0) {
           const unlanded =
             last?.role === 'user'
@@ -422,6 +426,9 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     }
 
     const unmerged = await conflictedPaths(worktreePath);
+    if (open && unrelated && conflictCount(unmerged) === 0) {
+      await requireCompleteHistory(worktreePath, branch);
+    }
     const found: PlanMergeDetect = {
       repositoryId,
       branch,

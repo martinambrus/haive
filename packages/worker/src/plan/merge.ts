@@ -225,11 +225,12 @@ export class ShallowHistoryError extends Error {
   override readonly name = 'ShallowHistoryError';
 }
 
-function shallowHistoryError(branch: string, deepens: number): Error {
+function shallowHistoryError(branch: string | undefined, deepens: number): Error {
   const after =
     deepens === 2 ? 'After two deeper fetches, ' : deepens === 1 ? 'After one deeper fetch, ' : '';
+  const comparison = branch ? `with ${code(`origin/${branch}`)}` : 'between the merge parents';
   return new ShallowHistoryError(
-    `This checkout is shallow. ${after}Git found no common history with ${code(`origin/${branch}`)}. Nothing was merged. ` +
+    `This checkout is shallow. ${after}Git found no common history ${comparison}. Nothing was merged. ` +
       'In the repository terminal, run `git fetch --unshallow <previous address>` if you used Change remote. ' +
       'Replace `<previous address>` with the old remote address. Otherwise, run `git fetch --unshallow`. Then retry. ' +
       'To re-import instead, start from a full clone of the current remote. ' +
@@ -366,7 +367,7 @@ export async function mergeOriginInto(
   gitEnv: Record<string, string>,
 ): Promise<PlanMergeAttempt> {
   // A checkout can become shallow between the comparison and opening the scratch merge.
-  if (unrelated && (await isShallow(worktreePath))) throw shallowHistoryError(branch, 0);
+  if (unrelated) await requireCompleteHistory(worktreePath, branch);
   const flags = ['--no-edit', ...(unrelated ? ['--allow-unrelated-histories'] : [])];
   const opened = await openMerge(worktreePath, `origin/${branch}`, flags, gitEnv);
   if (opened.kind === 'merged') {
@@ -433,8 +434,30 @@ export async function unlandedResolvedMerge(args: {
   throw new Error(`git merge-base failed: ${(landed.stderr || landed.stdout).trim()}`);
 }
 
+export async function requireCompleteHistory(dir: string, branch: string): Promise<void> {
+  if (await isShallow(dir)) throw shallowHistoryError(branch, 0);
+}
+
+async function parentsShareHistory(dir: string, sha: string): Promise<boolean> {
+  const base = await gitRun(dir, ['merge-base', `${sha}^1`, `${sha}^2`]);
+  if (base.code === 0) return true;
+  if (base.code === 1) return false;
+  throw new Error(`git merge-base (plan merge) failed (exit ${base.code}).`);
+}
+
+// A scratch result may predate the shallow-history guard or a change of remote.
+export async function checkPlanMergeHistory(
+  dir: string,
+  sha: string,
+  branch?: string,
+): Promise<void> {
+  if (!(await isShallow(dir)) || !(await commitOf(dir, `${sha}^2`))) return;
+  if (!(await parentsShareHistory(dir, sha))) throw shallowHistoryError(branch, 0);
+}
+
 /** The confirmation pass needs no new merge when the fetched tip is already a parent
- * of the answer. A stale tracking ref after a verified absence cannot establish that. */
+ * of the answer and its parents share visible history. A stale tracking ref after a verified
+ * absence cannot establish that. */
 export async function resolvedWithOrigin(args: {
   repoPath: string;
   worktreePath: string;
@@ -445,7 +468,8 @@ export async function resolvedWithOrigin(args: {
   const tip = await commitOf(args.repoPath, `refs/remotes/origin/${args.branch}`);
   return (
     tip !== null &&
-    (resolved.head === tip || (await commitOf(args.worktreePath, `${resolved.sha}^2`)) === tip)
+    (resolved.head === tip || (await commitOf(args.worktreePath, `${resolved.sha}^2`)) === tip) &&
+    (await parentsShareHistory(args.worktreePath, resolved.sha))
   );
 }
 
@@ -526,8 +550,14 @@ export class PlanLandingError extends Error {
  * Returns the HEAD it moved from; the caller hands the written files back (`handBackAfterMove`)
  * once it has let go of the task-creation lock.
  */
-export async function landPlanMerge(repoPath: string, sha: string): Promise<string> {
+export async function landPlanMerge(
+  repoPath: string,
+  sha: string,
+  branch?: string,
+): Promise<string> {
   const before = await headCommit(repoPath);
+  // A parked confirmation can outlive the history that was visible at detection.
+  if (sha !== before) await checkPlanMergeHistory(repoPath, sha, branch);
   let res;
   try {
     res = await gitRun(

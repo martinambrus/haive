@@ -10,8 +10,10 @@ import {
   divergence,
   ensurePlanMergeWorktree,
   fetchOrigin,
+  landPlanMerge,
   mergeOriginInto,
   planMergeWorktreePath,
+  resolvedWithOrigin,
 } from '../src/plan/merge.js';
 import * as database from '../src/db.js';
 import * as mirror from '../src/plan/mirror.js';
@@ -516,7 +518,7 @@ describe('plan integration at the queue and conversation entry points', () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain('transport refused');
   });
 
-  it('offers confirmation when the scratch merge already includes the fetched tip', async () => {
+  it('refuses a scratch merge of independent shallow histories even with the fetched tip', async () => {
     const { dir, data } = await fork.copy();
     const local = path.join(dir, 'local');
     const other = await repoint(local);
@@ -535,7 +537,45 @@ describe('plan integration at the queue and conversation entry points', () => {
     );
     await git(scratch, 'reset', '--hard', resolved);
     const site = planSite(local);
+    await expect(site.detect()).rejects.toThrow(/git fetch --unshallow/);
+    site.checkFetches(2);
+    expect(site.open).not.toHaveBeenCalled();
+    expect(await git(scratch, 'rev-parse', 'HEAD')).toBe(resolved);
+    expect(await git(local, 'rev-parse', 'HEAD')).toBe(data.main);
+  });
+
+  it('refuses to land an unrelated scratch merge from a stale confirmation while shallow', async () => {
+    const { local, before } = await checkout();
+    const other = await git(local, 'commit-tree', 'HEAD^{tree}', '-m', 'independent');
+    const sha = await git(
+      local,
+      'commit-tree',
+      'HEAD^{tree}',
+      '-p',
+      before,
+      '-p',
+      other,
+      '-m',
+      'resolved',
+    );
+    await expect(landPlanMerge(local, sha)).rejects.toThrow(/git fetch --unshallow/);
+    expect(await git(local, 'rev-parse', 'HEAD')).toBe(before);
+  });
+
+  it('offers confirmation when the scratch merge parents share a visible ancestor', async () => {
+    const { local, before, tip } = await checkout();
+    await git(local, 'commit', '--allow-empty', '-m', 'local');
+    const scratch = await ensurePlanMergeWorktree(local);
+    await git(local, 'fetch', 'origin', 'develop');
+    await git(scratch, 'merge', '--no-ff', '--no-edit', tip);
+    const resolved = await git(scratch, 'rev-parse', 'HEAD');
+    expect(await git(scratch, 'merge-base', 'HEAD^1', 'HEAD^2')).toBe(before);
+    expect(await git(local, 'rev-parse', '--is-shallow-repository')).toBe('true');
+    const site = planSite(local);
     const found = await site.detect();
+    expect(
+      await resolvedWithOrigin({ repoPath: local, worktreePath: scratch, branch: 'develop' }),
+    ).toBe(true);
     const form = await planMergeStep.form!(gateContext(local), found);
     expect(form?.fields).toContainEqual(
       expect.objectContaining({ id: 'decision', default: 'confirm' }),
@@ -563,7 +603,12 @@ describe('plan integration at the queue and conversation entry points', () => {
       );
       await git(local, 'update-ref', tracking, unrelated ? child : other);
       const site = planSite(local);
-      await expect(site.detect()).resolves.toMatchObject({ mergeOpen: true, unrelated });
+      if (unrelated) {
+        await expect(site.detect()).rejects.toThrow(/git fetch --unshallow/);
+        expect(await git(scratch, 'rev-parse', 'MERGE_HEAD')).toBe(other);
+      } else {
+        await expect(site.detect()).resolves.toMatchObject({ mergeOpen: true, unrelated });
+      }
       expect(site.fetch).not.toHaveBeenCalled();
       expect(site.open).not.toHaveBeenCalled();
     },
