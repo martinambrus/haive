@@ -107,30 +107,37 @@ function ambiguousAuthority(text: string, at: number): boolean {
   return at >= 0 && /[?#]/.test(text.slice(0, at));
 }
 
-/** Inspect the original spelling before a parser or binding helper drops the suffix.
- * Git ends the authority at the first slash. A slash inside a password usually makes
- * the port invalid, but an empty or numeric prefix (or a split token) can leave a
- * usable host and path. Keep transport working while withholding that display. */
-function ambiguousGitDelimiter(value: string): 'query' | 'path' | null {
-  const scheme = value.indexOf('://');
-  if (scheme < 0) return null;
-  const start = scheme + 3;
-  const slash = value.indexOf('/', start);
-  const authority = value.slice(start, slash < 0 ? undefined : slash);
-  const at = authority.lastIndexOf('@');
-  if (ambiguousAuthority(authority, at)) return 'query';
-  if (slash < 0 || at >= 0 || !authority || authority.startsWith('[')) return null;
-  // A query after a path can contain an ordinary email address.
-  const path = value.slice(slash).split(/[?#]/, 1)[0]!;
-  return path.includes('@') ? 'path' : null;
+const DOTTED_HOST = new RegExp(`^${SCP_HOST_LABEL}(?:\\.${SCP_HOST_LABEL})+\\.?$`);
+
+function plainHost(authority: string): boolean {
+  const host = authority.replace(/:\d*$/, '');
+  if (host.startsWith('[')) {
+    return /^\[[\da-f:.]+\]$/i.test(host) && URL.canParse(`http://${host}`);
+  }
+  if (/^[\d.]+$/.test(host)) {
+    const octets = host.split('.');
+    return (
+      octets.length === 4 && octets.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+    );
+  }
+  return host.toLowerCase() === 'localhost' || DOTTED_HOST.test(host);
 }
 
+/** Inspect the original spelling before a parser or binding helper drops the suffix.
+ * Git ends the authority at the first slash, question mark or hash. A later @
+ * can terminate a split credential even if the authority already contains one. */
 export function hasAmbiguousGitUserinfo(value: string): boolean {
-  return ambiguousGitDelimiter(value) !== null;
+  const scheme = value.indexOf('://');
+  if (scheme < 0) return false;
+  const rest = value.slice(scheme + 3);
+  const end = rest.search(/[/?#]/);
+  if (end < 0 || !rest.includes('@', end)) return false;
+  const authority = rest.slice(0, end);
+  return authority.includes('@') || !plainHost(authority);
 }
 
 export function isAllowedGitRemoteUrl(value: string): boolean {
-  return ambiguousGitDelimiter(value) !== 'query' && isAllowedGitTransportUrl(value);
+  return !hasAmbiguousGitUserinfo(value) && isAllowedGitTransportUrl(value);
 }
 
 /** Existing remotes retain the network and host checks they passed when saved.
@@ -194,6 +201,21 @@ export function gitCredentialTarget(
   return { protocol: url.protocol.slice(0, -1), host };
 }
 
+// A malformed URL also falls back to its scheme. Only this marker asks the user to repair a credential.
+const WITHHELD = ' [withheld]';
+
+function withheldGitUrl(url: string): string {
+  return (url.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:/)?.[0] ?? '(unparseable URL)') + WITHHELD;
+}
+
+export function isWithheldGitUrl(value: string | null | undefined): boolean {
+  return (
+    !!value &&
+    value.endsWith(WITHHELD) &&
+    /^[a-z][a-z0-9+.-]*:$/i.test(value.slice(0, -WITHHELD.length))
+  );
+}
+
 /** Remove URL credentials from display/persistence. Transport keeps a non-secret SSH login
  *  and the original address shape; diagnostics also omit query/fragment and malformed userinfo. */
 export function redactGitUrl(url: string, forTransport = false): string {
@@ -219,12 +241,11 @@ export function redactGitUrl(url: string, forTransport = false): string {
     const schemeOnly = () => url.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:/)?.[0] ?? '(unparseable URL)';
     try {
       const start = safe.indexOf('://') + 3;
-      const end = safe.indexOf('/', start);
-      const authority = safe.slice(start, end < 0 ? undefined : end);
+      if (hasAmbiguousGitUserinfo(safe)) return withheldGitUrl(safe);
+      const authority = safe.slice(start).split(/[/?#]/, 1)[0]!;
       const at = authority.lastIndexOf('@');
       // file URLs cannot carry userinfo; retain the scheme-only malformed fallback.
       if (at >= 0 && /^file:/i.test(safe)) return 'file:';
-      if (hasAmbiguousGitUserinfo(safe)) return schemeOnly();
       const parsed = new URL(at >= 0 ? safe.slice(0, start) + safe.slice(start + at + 1) : safe);
       parsed.username = '';
       parsed.password = '';
@@ -311,27 +332,29 @@ export function redactGitText(text: string): string {
       } catch {
         // An invalid authority is ambiguous: look for its @ before accepting a cut.
       }
-      // Git can replace a password with text containing URL-invalid characters.
-      // Even a valid prefix (e.g. https://user:) then belongs to userinfo if an @
-      // follows before the authority ends. An ordinary URL still stops at a
-      // whitespace/quote boundary, so a later prose email is never its userinfo.
-      if (!ordinaryAuthority || /[<>`]/.test(text[end] ?? '')) {
+      // Git can replace a password with URL-invalid text. Even a parseable
+      // prefix may be the first word of a credential. A closing quote or
+      // bracket around an ordinary URL still separates it from prose.
+      const boundary = text[end] ?? '';
+      if (!ordinaryAuthority || /[\s<>`]/.test(boundary)) {
         const next = findUrlScheme(text, authorityStart);
         let bound = Math.min(slash < 0 ? text.length : slash, next?.start ?? text.length);
-        if (ordinaryAuthority) {
-          const boundary = text.slice(end, bound).search(/[\s'"]/);
-          if (boundary >= 0) bound = end + boundary;
+        if (ordinaryAuthority && !/\s/.test(boundary)) {
+          const stop = text.slice(end, bound).search(/[\s'"]/);
+          if (stop >= 0) bound = end + stop;
         }
-        // Never search earlier authorities again when this interval has no @.
-        const relativeAt = text.slice(authorityStart, bound).lastIndexOf('@');
+        const relativeAt = text.slice(end, bound).lastIndexOf('@');
         if (relativeAt >= 0) {
-          const at = authorityStart + relativeAt;
+          const at = end + relativeAt;
           const suffixEnd = text.slice(at + 1).search(/[\s'"<>`]/);
           end = suffixEnd < 0 ? text.length : at + 1 + suffixEnd;
         }
       }
     }
-    output += text.slice(cursor, start) + redactGitUrl(text.slice(start, end));
+    const candidate = text.slice(start, end);
+    output +=
+      text.slice(cursor, start) +
+      (/\s/.test(candidate) ? withheldGitUrl(candidate) : redactGitUrl(candidate));
     cursor = end;
   }
   return output + text.slice(cursor);

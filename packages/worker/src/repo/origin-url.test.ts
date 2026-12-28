@@ -118,18 +118,18 @@ describe('origin URL boundary', () => {
     ['file://user:secret@host/repo', 'file:'],
     ['ext://user:secret@host/repo', 'ext://host/repo'],
     ['ext:://user:secret@host/repo', 'ext:://host/repo'],
-    ['https://user:pa/ss@host/x', 'https:'],
+    ['https://user:pa/ss@host/x', 'https: [withheld]'],
     ['user:secret@host:repo', 'host:repo'],
     ['user:pa@ss@host:path', 'host:path'],
     // A question mark before @ could start a query. Showing the apparent host
     // would expose the query tail even in a schemeless address.
     ['user:pa?ss@host:path', '(unparseable URL)'],
     ['user:pa?ss@host/path', '(unparseable URL)'],
-    ['git://u:12?x@host/x', 'git:'],
+    ['git://u:12?x@host/x', 'git: [withheld]'],
     ['git://host/x#secret', 'git://host/x'],
     ['user:secret@host:path#secret', 'host:path'],
     ['git://host/x?token=secret', 'git://host/x'],
-    ['file:///home/me@corp/x.git', 'file:///home/me@corp/x.git'],
+    ['file:///home/me@corp/x.git', 'file: [withheld]'],
     ['ext://user:secret@host/x?token=secret', 'ext://host/x'],
   ])('removes userinfo from refused URL %s', async (url, safe) => {
     const work = await repo();

@@ -5,6 +5,7 @@ import {
   gitCredentialTarget,
   gitRemoteUrlSchema,
   isAllowedGitRemoteUrl,
+  isAllowedGitTransportUrl,
   redactEditableGitUrl,
   redactGitText,
   redactGitUrl,
@@ -65,23 +66,78 @@ it.each(['invalid', 'numeric', 'empty'])(
           : 'x' + randomBytes(4).toString('hex');
     const suffix = randomBytes(8).toString('hex');
     const remote = `https://${user}:${prefix}/${suffix}@example.test/repo`;
-    expect(isAllowedGitRemoteUrl(remote)).toBe(kind !== 'invalid');
+    expect(isAllowedGitTransportUrl(remote)).toBe(kind !== 'invalid');
+    expect(isAllowedGitRemoteUrl(remote)).toBe(false);
     const parsed = gitRemoteUrlSchema.safeParse(remote);
-    expect(parsed.success).toBe(kind !== 'invalid');
+    expect(parsed.success).toBe(false);
     if (!parsed.success) expect(parsed.error.issues[0]?.message).toMatch(/percent-encode/i);
-    expect.soft(redactGitUrl(remote) === 'https:').toBe(true);
-    expect.soft(redactEditableGitUrl(remote) === 'https:').toBe(true);
+    expect.soft(redactGitUrl(remote) === 'https: [withheld]').toBe(true);
+    expect.soft(redactEditableGitUrl(remote) === 'https: [withheld]').toBe(true);
     expect
-      .soft(redactGitText(`failed '${remote}' then retry`) === "failed 'https:' then retry")
+      .soft(
+        redactGitText(`failed '${remote}' then retry`) === "failed 'https: [withheld]' then retry",
+      )
       .toBe(true);
   },
 );
 
-it('keeps a path @ usable but withholds a possible slash-split token', () => {
+it('keeps a slash-split token usable only for stored transport', () => {
   const name = 'x' + randomBytes(8).toString('hex');
   const tail = randomBytes(8).toString('hex');
   const remote = `https://${name}/${tail}@example.test/repo`;
-  expect(gitRemoteUrlSchema.safeParse(remote).data === remote).toBe(true);
-  expect(redactGitUrl(remote) === 'https:').toBe(true);
-  expect(redactEditableGitUrl(remote) === 'https:').toBe(true);
+  expect(isAllowedGitTransportUrl(remote)).toBe(true);
+  expect(gitRemoteUrlSchema.safeParse(remote).success).toBe(false);
+  expect(redactGitUrl(remote) === 'https: [withheld]').toBe(true);
+  expect(redactEditableGitUrl(remote) === 'https: [withheld]').toBe(true);
 });
+
+it.each([
+  'user:A@B/C@example.test/repo',
+  'user:A@B#/C@example.test/repo',
+  'user:12/A?B@example.test/repo',
+  'user:12/A#B@example.test/repo',
+  'A/B?C@example.test/repo',
+  'A/B#C@example.test/repo',
+  '/A/B@example.test/repo',
+  'user@host.test/A@v2',
+  'user.test:A/B@host',
+])('withholds the whole ambiguous address and refuses the write, case %#', (shape) => {
+  const raw = 'https://' + shape.replace(/[ABC]/g, () => 'x' + randomBytes(8).toString('hex'));
+  expect.soft(isAllowedGitRemoteUrl(raw)).toBe(false);
+  const parsed = gitRemoteUrlSchema.safeParse(raw);
+  expect
+    .soft(!parsed.success && /percent-encode/i.test(parsed.error.issues[0]!.message))
+    .toBe(true);
+  expect.soft(redactGitUrl(raw) === 'https: [withheld]').toBe(true);
+  expect.soft(redactEditableGitUrl(raw) === 'https: [withheld]').toBe(true);
+  expect
+    .soft(redactGitText(`failed '${raw}' retry`) === "failed 'https: [withheld]' retry")
+    .toBe(true);
+});
+
+it.each([
+  'https://example.test/org/repo@v2',
+  'https://example.test/@scope/repo',
+  'http://127.0.0.1:3000/hooks/a@example.test',
+  'http://localhost:3000/@scope',
+  'https://[::1]:8443/hooks/a@b',
+  'https://example.test:/org@team',
+])('keeps the plain host and path visible for %s', (url) => {
+  expect(isAllowedGitRemoteUrl(url)).toBe(true);
+  expect(gitRemoteUrlSchema.parse(url)).toBe(url);
+  expect(redactEditableGitUrl(url)).toBe(url);
+  expect(redactGitUrl(url)).toBe(new URL(url).href);
+  expect(redactGitText(`failed '${url}'`)).toBe(`failed '${new URL(url).href}'`);
+});
+
+it.each([' ', '\t', '\n', ' #', '? ', ' more '])(
+  'withholds split diagnostic tokens, case %#',
+  (gap) => {
+    const left = 'x' + randomBytes(8).toString('hex');
+    const right = randomBytes(8).toString('hex');
+    const raw = `https://${left}${gap}${right}@example.test/repo`;
+    expect(
+      redactGitText(`failed ${raw} then retry`) === 'failed https: [withheld] then retry',
+    ).toBe(true);
+  },
+);

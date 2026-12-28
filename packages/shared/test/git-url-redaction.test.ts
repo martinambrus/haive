@@ -53,7 +53,7 @@ it.each(['<hidden>', '>hidden<', '`hidden`'])(
 it.each([
   ['https://u:pw@host/r?tok=1', 'https://host/r'],
   ['<https://host/r>', '<https://host/r>'],
-  ['see https://host then contact x@y', 'see https://host/ then contact x@y'],
+  ['see https://host then contact x@y', 'see https: [withheld]'],
   ['see "https://host" then contact x@y', 'see "https://host/" then contact x@y'],
   ['see <https://host> then contact x@y', 'see <https://host/> then contact x@y'],
   ['see `https://host` then contact x@y', 'see `https://host/` then contact x@y'],
@@ -75,7 +75,7 @@ it.each(["'", '"', '<', '>', '`', '?', '#'])(
     expect(safe.includes(left)).toBe(false);
     expect(safe).toContain('then retry https://other.test/public');
     if (delimiter === '?' || delimiter === '#')
-      expect(safe === "failed 'https:' then retry https://other.test/public").toBe(true);
+      expect(safe === "failed 'https: [withheld]' then retry https://other.test/public").toBe(true);
     else expect(safe).toContain('https://example.test/repo.git');
   },
 );
@@ -110,21 +110,19 @@ it('retains quoted URL boundaries, adjacent prose and independent URLs', () => {
 });
 
 it.each([
-  'example.test?data=x@private',
-  'example.test?data=x@private/y',
   'user:{left}?{right}@host/x',
   'user:{left}#{right}@host',
   'u:{left}?{right}@host:443',
   'u:{left}?{right}@host:',
   '{left}?{right}@host',
   'owner@host#data=x@private/y',
-])('shows only the scheme for ambiguous Git userinfo: case %#', (shape) => {
+])('marks the withheld scheme for ambiguous Git userinfo: case %#', (shape) => {
   const url =
     'https://' +
     shape
       .replace('{left}', randomBytes(8).toString('hex'))
       .replace('{right}', randomBytes(8).toString('hex'));
-  expect(redactGitUrl(url) === 'https:').toBe(true);
+  expect(redactGitUrl(url) === 'https: [withheld]').toBe(true);
 });
 
 it.each([
@@ -171,7 +169,7 @@ it.each(
   expect(safe).toContain('then retry');
 });
 it.each([
-  'see https://example.test then contact support@example.test',
+  'see https://example.test/ then contact support@example.test',
   'see "https://example.test:443" then contact support@example.test',
   'see https://example.test/repo then retry https://other.test/repo',
 ])('preserves standalone ordinary URL prose: case %#', (text) => {
@@ -263,7 +261,7 @@ it.each(['?', '#'])('refuses ambiguous userinfo with %s only on write', (delimit
     expect
       .soft(!parsed.success && /percent-encode/i.test(parsed.error.issues[0]!.message))
       .toBe(true);
-    expect.soft(redactEditableGitUrl(raw) === 'https:').toBe(true);
+    expect.soft(redactEditableGitUrl(raw) === 'https: [withheld]').toBe(true);
     const transport = prefix.startsWith('git@') ? raw.replace('git@', '') : raw;
     expect.soft(redactGitUrl(raw, true) === transport).toBe(true);
     expect.soft(gitCredentialTarget(raw) !== null).toBe(true);
@@ -272,6 +270,7 @@ it.each(['?', '#'])('refuses ambiguous userinfo with %s only on write', (delimit
 
 it.each([
   'https://[2001:db8::1]:8443/owner@team/repo',
+  'https://example.test?contact=x@y',
   'https://example.test:443/repo?contact=x@y',
   'https://example.test/repo#x@y',
   'git@host:path',
@@ -298,3 +297,8 @@ it.each(['git://example.test/repo', 'file:///tmp/repo', 'file:/tmp/repo', '/tmp/
     expect(redactEditableGitUrl(url)).toBe(url);
   },
 );
+
+it('drops a plain host query without mistaking its @ for userinfo', () => {
+  expect(redactGitUrl('https://example.test?data=x@private/y')).toBe('https://example.test/');
+  expect(redactGitUrl('https://example.test#data=x@private')).toBe('https://example.test/');
+});

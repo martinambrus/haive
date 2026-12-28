@@ -285,7 +285,7 @@ it('withholds ambiguous stored addresses without rewriting the row', async () =>
     expect(res.status).toBe(200);
     const text = await res.text();
     expect(text.includes(token)).toBe(false);
-    expect(text).toContain('"remoteUrl":"https:"');
+    expect(text).toContain('"remoteUrl":"https: [withheld]"');
   }
   expect(storedRow(REPO)?.remoteUrl === remoteUrl).toBe(true);
 });

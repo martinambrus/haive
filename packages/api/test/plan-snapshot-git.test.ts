@@ -250,7 +250,7 @@ describe('the plan snapshot git state', () => {
     );
     const result = await snapshot();
     expect(result.hasOrigin).toBe(true);
-    expect(result.originUrl === 'https:').toBe(true);
+    expect(result.originUrl === 'https: [withheld]').toBe(true);
   });
 
   it('withholds the origin after reconciliation stripped the ambiguous suffix', async () => {
@@ -259,7 +259,7 @@ describe('the plan snapshot git state', () => {
     git('remote', 'set-url', 'origin', identity);
     const result = await snapshot(null, false, remote);
     expect(result.hasOrigin).toBe(true);
-    expect(result.originUrl === 'https:').toBe(true);
+    expect(result.originUrl === 'https: [withheld]').toBe(true);
   });
 
   it('reads clean and pushed', async () => {
