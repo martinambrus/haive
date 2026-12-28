@@ -75,7 +75,7 @@ it('a slow closed review cannot populate a reopened context and reveal is cleare
   release({ ...reply, form: { ...reply.form, description: 'Stale review' } });
   await waitFor(() => expect(screen.queryByText('Stale review')).toBeNull());
 });
-it('shows a protection refusal beside the actions in the named review dialog', async () => {
+it('shows a protection refusal immediately after the approval form in the named review dialog', async () => {
   window.history.replaceState(null, '', '/?toolingFamily=grok');
   const message =
     'The administrator turned off protection for Grok. You can’t approve Grok tooling until protection is back on.';
@@ -96,11 +96,18 @@ it('shows a protection refusal beside the actions in the named review dialog', a
   const dialog = within(screen.getByRole('dialog', { name: 'Review repository tooling' }));
   const alert = await dialog.findByRole('alert');
   expect(alert.textContent).toBe(message);
-  const retry = dialog.getByRole('button', { name: 'Review again' });
-  expect(alert.nextElementSibling).toBe(retry.parentElement);
-  expect((dialog.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(
-    true,
-  );
+  const approve = dialog.getByRole('button', { name: 'Approve' }) as HTMLButtonElement;
+  expect(alert.previousElementSibling).toBe(approve.form);
+  expect(approve.disabled).toBe(true);
+  expect(dialog.getByRole('button', { name: 'Review again' })).toBeTruthy();
+});
+
+it('announces a review failure even when no preview loaded', async () => {
+  h.get.mockResolvedValueOnce(reply).mockRejectedValueOnce(new Error('Review unavailable'));
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  const dialog = within(screen.getByRole('dialog', { name: 'Review repository tooling' }));
+  expect((await dialog.findByRole('alert')).textContent).toBe('Review unavailable');
 });
 
 it('a stale-token rejection disables approval until a new review', async () => {

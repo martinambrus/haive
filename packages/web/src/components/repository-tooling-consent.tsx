@@ -371,6 +371,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
               }
             />
           )}
+          <FormError message={review?.error ?? null} />
           {review?.preview && (
             <>
               {review.preview.reason &&
@@ -379,11 +380,6 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
                 )}
               {review.preview.hasGrant && <MarkdownView body={revokeNotice} />}
               <MarkdownView body="Environment values are never revealed." />
-            </>
-          )}
-          <FormError message={review?.error ?? null} />
-          {review?.preview && (
-            <>
               <div className="flex gap-2">
                 {review.preview.withheld && review.preview.previewToken && !review.reveal && (
                   <Button
