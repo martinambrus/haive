@@ -66,7 +66,7 @@ function loadingRulesVersion(loaderContract: string, markdown = false) {
   const version = toolingDisplayJson(loaderContract);
   return `Loading rules version ${markdown ? toolingInlineCode(version) : version}`;
 }
-function notice(p: Preview, scope = 'root') {
+function notice(p: Preview, scope = 'root', inReview = false) {
   const name = familyNames[p.family];
   if (p.state === 'unprotected')
     return (
@@ -84,7 +84,7 @@ function notice(p: Preview, scope = 'root') {
       case 'unavailable':
         return `The ${scope} Grok hook files are unavailable for review. Task runs remain protected.`;
       case 'unsupported':
-        return `${scope === 'root' ? 'Root' : 'Task'} review — ${p.reason ?? 'This Grok hook set cannot be approved.'} Task runs remain protected.`;
+        return `${inReview ? `${scope === 'root' ? 'Root' : 'Task'} review — ` : ''}${p.reason ?? 'This Grok hook set cannot be approved.'} Task runs remain protected.`;
       default:
         return `There is no approval for the current ${scope} Grok command hooks.`;
     }
@@ -126,6 +126,10 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
   const [success, setSuccess] = useState<string | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [context, setContext] = useState('root');
+  const refusalRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (review?.error) refusalRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [review?.error]);
   const request = useRef<object | null>(null);
   const rootRequest = useRef<object | null>(null);
   const activeRepository = useRef<string | null>(null);
@@ -354,7 +358,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
             !emptyReason(review.preview) &&
             (review.preview.family === 'grok' || approved) && (
               <MarkdownView
-                body={notice(review.preview, review.locator === 'root' ? 'root' : 'task')}
+                body={notice(review.preview, review.locator === 'root' ? 'root' : 'task', true)}
               />
             )}
           {review?.preview?.form && (
@@ -382,7 +386,11 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
               }
             />
           )}
-          <FormError message={review?.error ?? null} />
+          {review?.error && (
+            <div ref={refusalRef} className="mt-3">
+              <FormError message={review.error} />
+            </div>
+          )}
           {review?.preview && (
             <>
               {reason && (review.stale || review.preview.state !== 'unsupported') && (

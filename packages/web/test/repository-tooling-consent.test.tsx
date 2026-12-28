@@ -5,8 +5,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { RepositoryToolingConsent } from '../src/components/repository-tooling-consent';
 const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('@/lib/api-client', () => ({ api: h }));
+const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
 afterEach(() => {
   cleanup();
+  if (originalScrollIntoView)
+    Object.defineProperty(Element.prototype, 'scrollIntoView', originalScrollIntoView);
+  else Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
   vi.clearAllMocks();
   vi.restoreAllMocks();
   window.history.replaceState(null, '', '/');
@@ -75,7 +79,12 @@ it('a slow closed review cannot populate a reopened context and reveal is cleare
   release({ ...reply, form: { ...reply.form, description: 'Stale review' } });
   await waitFor(() => expect(screen.queryByText('Stale review')).toBeNull());
 });
-it('shows a protection refusal immediately after the approval form in the named review dialog', async () => {
+it('scrolls a protection refusal into view once after the approval form in the named review dialog', async () => {
+  const scrollIntoView = vi.fn();
+  Object.defineProperty(Element.prototype, 'scrollIntoView', {
+    configurable: true,
+    value: scrollIntoView,
+  });
   window.history.replaceState(null, '', '/?toolingFamily=grok');
   const message =
     'The administrator turned off protection for Grok. You can’t approve Grok tooling until protection is back on.';
@@ -92,17 +101,25 @@ it('shows a protection refusal immediately after the approval form in the named 
   render(<RepositoryToolingConsent repositoryId="repo" />);
   await openReview();
   fireEvent.click(await screen.findByRole('checkbox'));
+  expect(scrollIntoView).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
   const dialog = within(screen.getByRole('dialog', { name: 'Review repository tooling' }));
   const alert = await dialog.findByRole('alert');
   expect(alert.textContent).toBe(message);
   const approve = dialog.getByRole('button', { name: 'Approve' }) as HTMLButtonElement;
-  expect(alert.previousElementSibling).toBe(approve.form);
+  const refusal = approve.form!.nextElementSibling!;
+  expect(refusal.contains(alert)).toBe(true);
+  expect(refusal.classList.contains('mt-3')).toBe(true);
+  expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' });
+  expect(scrollIntoView.mock.contexts[0]).toBe(refusal);
   expect(approve.disabled).toBe(true);
   fireEvent.click(dialog.getByRole('button', { name: 'Review again' }));
   await dialog.findByRole('button', { name: 'Approve' });
   expect(dialog.queryByRole('alert')).toBeNull();
+  const refreshedApprove = dialog.getByRole('button', { name: 'Approve' }) as HTMLButtonElement;
+  expect(refreshedApprove.form!.nextElementSibling?.classList.contains('mt-3')).toBe(false);
   expect(dialog.getByText(message)).toBeTruthy();
+  expect(scrollIntoView).toHaveBeenCalledTimes(1);
 });
 
 it('announces a review failure even when no preview loaded', async () => {
@@ -594,7 +611,9 @@ it('leads with the literal Grok subdirectory cause on the card and in review', a
   });
   render(<RepositoryToolingConsent repositoryId="repo" />);
   expect((await screen.findByText('".grok/hooks/__extra__"')).tagName).toBe('CODE');
-  expect(screen.getByText(/Task runs remain protected/).textContent).toMatch(/^Root review/);
+  expect(screen.getByText(/Task runs remain protected/).textContent).toBe(
+    'The subdirectory ".grok/hooks/__extra__" prevents approval of the entire Grok hook set. Task runs remain protected.',
+  );
   await openReview();
   const dialog = within(screen.getByRole('dialog'));
   expect((await dialog.findByText('".grok/hooks/__extra__"')).tagName).toBe('CODE');
@@ -616,7 +635,9 @@ it('scopes malformed Grok hooks to the root card and the linked task review', as
   });
   render(<RepositoryToolingConsent repositoryId="repo" />);
   await screen.findByText(/A Grok hook file is malformed/);
-  expect(screen.getByText(/Task runs remain protected/)).toBeTruthy();
+  expect(screen.getByText(/Task runs remain protected/).textContent).toBe(
+    'A Grok hook file is malformed. Task runs remain protected.',
+  );
   fireEvent.click(screen.getByRole('button', { name: 'Review task context' }));
   const dialog = within(screen.getByRole('dialog'));
   await dialog.findByText(/A Grok hook file is malformed/);

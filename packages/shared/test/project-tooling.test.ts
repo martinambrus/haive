@@ -957,10 +957,22 @@ describe('approval offers', () => {
         null,
         'now',
       );
+    const hooksOnly = review(
+      '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo test"}]}]}}',
+      '',
+    );
+    expect(hooksOnly.empty).toBe(false);
+    expect(hooksOnly.form.description).toBe(
+      'Gemini. Approval applies only to this working directory, including the same directory in task worktrees with identical configuration files.',
+    );
+    expect(hooksOnly.form.fields[0]!.label).not.toContain('active Gemini credential');
     expect(review(null, 'OTHER=1').empty).toBe(true);
     expect(review(buildGeminiSettingsJson(), '').empty).toBe(true);
     const endpoint = review(null, null);
     expect(endpoint.empty).toBe(false);
+    expect(endpoint.form.description).toContain(
+      'Gemini. The restored endpoint receives the active Gemini credential. ',
+    );
     expect(endpoint.form.fields[0]!.label).toContain('active Gemini credential');
     expect(endpoint.form.fields[0]!.label).not.toContain('these Gemini repository hooks');
     expect(
