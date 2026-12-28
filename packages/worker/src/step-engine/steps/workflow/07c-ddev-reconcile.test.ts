@@ -65,6 +65,7 @@ import { abortDdevTurn } from '../../../../test/support/ddev-turn.js';
 import { AdvisedStepError, TaskCancelledError } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import {
+  clearDdevOverrides,
   DdevSnapshotRestoreError,
   parseDdevProjectListForApproot,
 } from '../../../sandbox/ddev-runner.js';
@@ -1906,6 +1907,30 @@ describe('07c-ddev-reconcile: the baseline a reconcile last applied', () => {
   });
 
   describe('shouldRun', () => {
+    it('skips both cleanup waits in shouldRun while a boot owns the override', async () => {
+      const pin = path.join(workspace, '.ddev/config.zz-haive-backup.local.yaml');
+      await writeFile(pin, 'active');
+      const release = Promise.withResolvers<void>();
+      // Hold the real runner's boot map and fail immediately if either cleanup queues.
+      const turn = vi
+        .spyOn(DdevBoots.prototype, 'exclusive')
+        .mockImplementationOnce(function (this: DdevBoots<unknown>, taskId) {
+          return this.ensure(taskId, undefined, () => release.promise);
+        })
+        .mockRejectedValue(new Error('shouldRun waited for the boot'));
+      const boot = clearDdevOverrides('task-1', workspace);
+      try {
+        expect(await ddevReconcileStep.shouldRun!(ctx)).toBe(true);
+        expect(await readFile(pin, 'utf8')).toBe('active');
+      } finally {
+        release.resolve();
+        await boot;
+        turn.mockRestore();
+      }
+      await ddevReconcileStep.detect!(ctx);
+      expect(await readdir(path.join(workspace, '.ddev'))).not.toContain(path.basename(pin));
+    });
+
     it.each(['shouldRun', 'detect', 'apply'])(
       'cancels a Stop during %s override cleanup',
       async (phase) => {

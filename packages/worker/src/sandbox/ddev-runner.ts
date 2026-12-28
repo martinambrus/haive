@@ -2597,9 +2597,17 @@ async function removeOverridesInTurn(anchor: string, prefix: string) {
 // A worker can die before the runner removes its temporary override. Clear it
 // before hashing or parsing, including on Retry when detect may be cached.
 // Only the boot turn can distinguish a leftover from another operation's pin.
-export function clearDdevOverrides(taskId: string, workspace: string, signal?: AbortSignal) {
+export function clearDdevOverrides(
+  taskId: string,
+  workspace: string,
+  signal?: AbortSignal,
+  mode: 'wait' | 'if-idle' = 'wait',
+) {
   const { anchor, prefix } = workspaceAnchor(workspace);
-  return ddevBoots.exclusive(taskId, () => removeOverridesInTurn(anchor, prefix), signal);
+  const remove = () => removeOverridesInTurn(anchor, prefix);
+  return mode === 'if-idle'
+    ? ddevBoots.tryExclusive(taskId, remove, signal)
+    : ddevBoots.exclusive(taskId, remove, signal);
 }
 
 function ddevOverride(

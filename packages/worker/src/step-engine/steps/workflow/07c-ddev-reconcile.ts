@@ -11,7 +11,7 @@ import type { FormSchema } from '@haive/shared';
 import { AdvisedStepError, type StepContext, type StepDefinition } from '../../step-definition.js';
 import { appendStepWarning, StepSupersededError } from '../../step-ownership.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
-import { resolveDdevWorkspace } from './_task-meta.js';
+import { resolveDdevWorkspace, type DdevWorkspace } from './_task-meta.js';
 import { ddevConfigUnreadable, parseDdevConfig, type DdevConfigFields } from '../_ddev-config.js';
 import { hashDdevInputs } from '../_ddev-inputs-hash.js';
 import type { DdevBaseline, DdevEnvApply } from './01c-ddev-env.js';
@@ -291,7 +291,10 @@ export function appliedBaselineOf(
 
 /** Shared loader for detect (form rendering) and apply (authoritative — detect
  *  output is cached and not re-run on retry, so apply re-reads from scratch). */
-async function loadReconcileState(ctx: StepContext): Promise<{
+async function loadReconcileState(
+  ctx: StepContext,
+  prechecked?: DdevWorkspace,
+): Promise<{
   repoSubpath: string | null;
   workspace: string | null;
   baseline: DdevBaseline | null;
@@ -299,7 +302,7 @@ async function loadReconcileState(ctx: StepContext): Promise<{
   targetHash: string | null;
   drift: { kind: DriftKind; migrateTarget: string | null; unsupportedReason: string | null };
 }> {
-  const ws = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
+  const ws = prechecked ?? (await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath));
   const row = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01c-ddev-env');
   const booted = ((row?.output ?? null) as DdevEnvApply | null)?.baseline ?? null;
   // What an earlier reconcile ACTUALLY applied outranks 01c's boot baseline. Diffing against
@@ -314,7 +317,8 @@ async function loadReconcileState(ctx: StepContext): Promise<{
   let targetHash: string | null = null;
   let unreadable: string | null = null;
   if (workspace) {
-    await clearDdevOverrides(ctx.taskId, workspace, ctx.signal).catch(rethrowDdevStepError);
+    if (!prechecked)
+      await clearDdevOverrides(ctx.taskId, workspace, ctx.signal).catch(rethrowDdevStepError);
     const cfg = ddevConfigRef(workspace);
     const text = await readTextNoFollow(cfg.anchor, cfg.rel);
     if (text !== null) {
@@ -403,12 +407,15 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // `pathExists` was `stat`-based: it followed a link and read a dangling one as absent. A linked
     // config now reads as ABSENT, so this step skips rather than reconciling against a file outside
     // the tree — the same verdict `01c-ddev-env` reaches for the same file.
-    await clearDdevOverrides(ctx.taskId, ws.workspace, ctx.signal).catch(rethrowDdevStepError);
+    // Pre-admission shouldRun has no Stop signal. Leave a busy turn to detect or apply.
+    await clearDdevOverrides(ctx.taskId, ws.workspace, ctx.signal, 'if-idle').catch(
+      rethrowDdevStepError,
+    );
     const cfg = ddevConfigRef(ws.workspace);
     if ((await lstatNoFollow(cfg.anchor, cfg.rel))?.kind !== 'file')
       return refuseUnrestoredRename(ctx);
     // No drift needs no runner, so decide it here, before runtime admission; apply keeps its own check.
-    return (await loadReconcileState(ctx)).drift.kind !== 'none' || refuseUnrestoredRename(ctx);
+    return (await loadReconcileState(ctx, ws)).drift.kind !== 'none' || refuseUnrestoredRename(ctx);
   },
 
   async detect(ctx: StepContext): Promise<ReconcileDetect> {
