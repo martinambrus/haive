@@ -173,6 +173,7 @@ import {
   ddevHoldsUnrestoredWork,
   ddevSafeRename,
   ddevSnapshot,
+  ddevMigrationSnapshotPresent,
   ddevRegisteredProjectName,
   DDEV_REGISTRY_READ_SCRIPT,
   withDdevBackupOverride,
@@ -1395,6 +1396,35 @@ describe('cold restore series', () => {
       expect(ran('ddev snapshot restore ' + name)).toBe(true);
     } finally {
       turn.mockRestore();
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  it('requires the exact receipt file in the current snapshot set on replay', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'receipt '));
+    const dir = join(projectDir, '.ddev/db_snapshots');
+    const handle = { taskId: task, container: ddevRunnerName(task), projectDir };
+    const file = 'haive-migrated-' + task + '-mariadb_11.4.zst';
+    const present = () => ddevMigrationSnapshotPresent(handle, file);
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      const command = args.at(-1)!;
+      if (!command.includes(projectDir)) return docker(bin, args);
+      const result = spawnSync('sh', ['-c', command], { encoding: 'utf8' });
+      if (result.status !== 0) throw Object.assign(new Error('missing'), { code: result.status });
+      return result;
+    });
+    try {
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, file.replace('11.4', '10.11')), 'older');
+      expect(await present()).toBe(false);
+      await writeFile(join(dir, file), '');
+      expect(await present()).toBe(false);
+      await writeFile(join(dir, file), 'new');
+      expect(await present()).toBe(true);
+      h.key = task + '-live-next';
+      expect(await present()).toBe(false);
+    } finally {
       await rm(projectDir, { recursive: true, force: true });
     }
   });

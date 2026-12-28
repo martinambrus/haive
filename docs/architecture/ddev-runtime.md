@@ -358,9 +358,9 @@ unsubmitted, genuinely waiting gates, preserving their evidence and all human de
 **Custom migration approvals survive recovery.** `06a-db-migrate` writes a durable
 `task_steps.apply_receipt` with a unique run identity immediately before execution,
 after DDEV startup and the Drupal connection probe, and records the command's outcome before the optional durability snapshot. A replay reuses a known
-result only when the receipt also records completion of its post-success durability
-snapshot, then still takes the non-fatal migrated-database snapshot. A successful
-command without that completion marker cannot prove its changes survived a cold
+result only when the receipt names a verified post-success snapshot file that still
+exists in the current set, then still takes the non-fatal migrated-database snapshot. A successful
+command without that file and receipt cannot prove its changes survived a cold
 restore; the step fails before any command or snapshot, including on a warm replay
 or an older receipt without the marker. Existing custom receipts bypass the Drupal
 pre-flight skip so an older restored database cannot hide an unconfirmed execution.

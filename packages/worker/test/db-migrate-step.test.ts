@@ -14,7 +14,7 @@ const { RAW_HANDLE, ENSURED_HANDLE } = vi.hoisted(() => ({
 vi.mock('../src/sandbox/ddev-runner.js', () => ({
   runnerHandleForTask: vi.fn(() => RAW_HANDLE),
   ddevExec: vi.fn(),
-  ddevSnapshot: vi.fn(async () => ({ exitCode: 0, output: '' })),
+  ddevSnapshot: vi.fn(async () => ({ exitCode: 0, output: '', snapshotFile: 'saved.zst' })),
   ddevMigratedSnapshotName: vi.fn(() => 'migrated-snap'),
 }));
 
@@ -149,6 +149,18 @@ describe('06a-db-migrate apply', () => {
     expect(ctx.logger.warn).toHaveBeenCalledWith(
       { taskId: ctx.taskId, exitCode: 7 },
       'ddev post-migrate snapshot non-zero (continuing)',
+    );
+  });
+
+  it('warns when DDEV exits zero without a verified migration file', async () => {
+    vi.mocked(ddevExec).mockReset().mockResolvedValue({ exitCode: 0, output: 'Connected' });
+    vi.mocked(ddevSnapshot).mockResolvedValueOnce({ exitCode: 0, output: 'private output' });
+    await expect(
+      dbMigrateStep.apply(ctx, applyArgs(drupalDetect, { runMigration: true })),
+    ).resolves.toMatchObject({ passed: true });
+    expect(ctx.logger.warn).toHaveBeenCalledWith(
+      { taskId: ctx.taskId, exitCode: 0 },
+      'ddev post-migrate snapshot not verified (continuing)',
     );
   });
 

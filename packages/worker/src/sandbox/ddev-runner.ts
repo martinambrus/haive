@@ -2601,6 +2601,30 @@ export async function ddevSnapshotWritten(
   return { written: result.output.includes('HAIVE_SNAPSHOT_WRITTEN'), ...result };
 }
 
+/** A replay must find the file that backed the command, even when another
+ * series shares its restore name. Check the current Keep inside the boot turn. */
+export async function ddevMigrationSnapshotPresent(
+  handle: DdevRunnerHandle,
+  file: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (!/^[A-Za-z0-9._-]+$/.test(file)) return false;
+  return ddevBoots.exclusive(
+    handle.taskId,
+    async () => {
+      const name = ddevMigratedSnapshotName(await durabilityKey(getDb(), handle.taskId));
+      if (!file.startsWith(name + '-')) return false;
+      const result = await runnerExec(
+        handle,
+        `f=${shellQuote(handle.projectDir)}/.ddev/db_snapshots/${file}; [ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ]`,
+        { timeoutMs: 15_000 },
+      );
+      return result.exitCode === 0;
+    },
+    signal,
+  );
+}
+
 /** `ddev snapshot restore <name>` — repopulate the DB from a snapshot. Long
  *  timeout for large dumps. */
 export async function ddevSnapshotRestore(

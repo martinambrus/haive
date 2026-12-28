@@ -6,7 +6,12 @@ import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { hasDdevConfig, resolveDdevWorkspace } from './_task-meta.js';
-import { ddevExec, ddevSnapshot, ddevMigratedSnapshotName } from '../../../sandbox/ddev-runner.js';
+import {
+  ddevExec,
+  ddevSnapshot,
+  ddevMigratedSnapshotName,
+  ddevMigrationSnapshotPresent,
+} from '../../../sandbox/ddev-runner.js';
 import { rethrowDdevStepError } from './_ddev-cancellation.js';
 import { ensureDdevWithProgress, withDdevProgress } from './_app-runtime.js';
 
@@ -258,7 +263,17 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     let replayed: { exitCode: number; output: string } | undefined;
     if (effect && !effect.fresh) {
       const result = effect.receipt.result;
-      if (!result || (result.exitCode === 0 && result.durabilitySnapshotCompleted !== true)) {
+      // An older receipt only knew that DDEV exited zero. Even a verified
+      // receipt can outlive its file or belong to a set rejected by Keep.
+      if (
+        !result ||
+        (result.exitCode === 0 &&
+          (result.durabilitySnapshotCompleted !== true ||
+            typeof result.snapshotFile !== 'string' ||
+            !(await ddevMigrationSnapshotPresent(handle, result.snapshotFile, ctx.signal).catch(
+              rethrowDdevStepError,
+            ))))
+      ) {
         throw new Error(
           'The previous custom migration may have run, but its outcome is unknown. Inspect the database before choosing Retry to run it again, or Skip to continue.',
         );
@@ -297,6 +312,11 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
         { taskId: ctx.taskId, exitCode: snap.exitCode },
         'ddev post-migrate snapshot non-zero (continuing)',
       );
+    } else if (!snap.snapshotFile) {
+      ctx.logger.warn(
+        { taskId: ctx.taskId, exitCode: snap.exitCode },
+        'ddev post-migrate snapshot not verified (continuing)',
+      );
     } else if (effect) {
       // Only a completed durability snapshot proves cold recovery can retain this
       // command's changes. A success receipt alone can outlive the live database.
@@ -304,6 +324,7 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
         exitCode: res.exitCode,
         output: res.output.slice(-2000),
         durabilitySnapshotCompleted: true,
+        snapshotFile: snap.snapshotFile,
       });
     }
 
