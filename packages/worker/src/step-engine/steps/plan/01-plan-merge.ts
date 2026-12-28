@@ -52,6 +52,7 @@ import {
   planMergeWorktreePath,
   removePlanMergeWorktree,
   reopenResolvedMerge,
+  resolvedWithOrigin,
   unlandedResolvedMerge,
   type ConflictedPaths,
 } from '../../../plan/merge.js';
@@ -361,9 +362,17 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           ...(repo?.credentialsSecretId ? { credentialId: repo.credentialsSecretId } : {}),
         };
         const originBranch = await fetchOrigin({ ...access, repoPath: ctx.repoPath, branch });
-        const gap = await divergence(ctx.repoPath, branch, originBranch, access);
-        unrelated = gap.unrelated;
-        if (gap.behind > 0) {
+        // A revision opens a new merge and must still prove its ancestry.
+        const confirming =
+          !createdAt &&
+          last?.role !== 'user' &&
+          originBranch === 'present' &&
+          (await resolvedWithOrigin({ repoPath: ctx.repoPath, worktreePath, branch }));
+        const gap = confirming
+          ? null
+          : await divergence(ctx.repoPath, branch, originBranch, access);
+        unrelated = gap?.unrelated ?? false;
+        if (gap && gap.behind > 0) {
           const unlanded =
             last?.role === 'user'
               ? await unlandedResolvedMerge({ repoPath: ctx.repoPath, worktreePath, branch })

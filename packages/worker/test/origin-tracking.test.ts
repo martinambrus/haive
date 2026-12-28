@@ -516,6 +516,35 @@ describe('plan integration at the queue and conversation entry points', () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain('transport refused');
   });
 
+  it('offers confirmation when the scratch merge already includes the fetched tip', async () => {
+    const { dir, data } = await fork.copy();
+    const local = path.join(dir, 'local');
+    const other = await repoint(local);
+    const scratch = await ensurePlanMergeWorktree(local);
+    await git(local, 'fetch', 'origin', 'develop');
+    const resolved = await git(
+      scratch,
+      'commit-tree',
+      'HEAD^{tree}',
+      '-p',
+      data.main,
+      '-p',
+      other,
+      '-m',
+      'resolved',
+    );
+    await git(scratch, 'reset', '--hard', resolved);
+    const site = planSite(local);
+    const found = await site.detect();
+    const form = await planMergeStep.form!(gateContext(local), found);
+    expect(form?.fields).toContainEqual(
+      expect.objectContaining({ id: 'decision', default: 'confirm' }),
+    );
+    expect(await git(scratch, 'rev-parse', 'HEAD')).toBe(resolved);
+    expect(site.open).not.toHaveBeenCalled();
+    site.checkFetches(0);
+  });
+
   it.each([true, false])(
     'reads the open scratch merge even after origin/develop moved (unrelated: %s)',
     async (unrelated) => {

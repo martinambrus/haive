@@ -433,6 +433,22 @@ export async function unlandedResolvedMerge(args: {
   throw new Error(`git merge-base failed: ${(landed.stderr || landed.stdout).trim()}`);
 }
 
+/** The confirmation pass needs no new merge when the fetched tip is already a parent
+ * of the answer. A stale tracking ref after a verified absence cannot establish that. */
+export async function resolvedWithOrigin(args: {
+  repoPath: string;
+  worktreePath: string;
+  branch: string;
+}): Promise<boolean> {
+  const resolved = await unlandedResolvedMerge(args);
+  if (!resolved) return false;
+  const tip = await commitOf(args.repoPath, `refs/remotes/origin/${args.branch}`);
+  return (
+    tip !== null &&
+    (resolved.head === tip || (await commitOf(args.worktreePath, `${resolved.sha}^2`)) === tip)
+  );
+}
+
 /** Reopen the unlanded resolved merge `prior` at its conflicts, as git opens them, for the agent to
  *  resolve again under the new guidance. Only the scratch worktree is written. Nothing of the previous
  *  answer is copied back: its paths, modes and directory/file choices are git's to restore, not a
