@@ -729,7 +729,7 @@ async function reachDone(
         current,
         params,
         pushing,
-        `could not read ${state.baseBranch}'s tip; the merge is saved locally, retry`,
+        `could not read ${state.baseBranch}'s tip; the local ${state.baseBranch} keeps its commits, retry`,
         'base tip unreadable',
       );
     }
@@ -752,9 +752,10 @@ async function reachDone(
         current,
         params,
         pushing,
-        `Merge committed, but pushing '${state.baseBranch}' to origin failed: ${
+        // The base may only have been ahead of origin, with nothing merged.
+        `Pushing '${state.baseBranch}' to origin failed: ${
           (err as Error).message
-        } The merge is saved locally — retry the push.`,
+        } The local '${state.baseBranch}' keeps its commits — retry the push.`,
       );
       return {
         resolved: false,
@@ -1122,7 +1123,7 @@ async function prePushSync(
       current,
       params,
       state,
-      `origin/${base} keeps advancing (${behind} commits behind after ${state.baseSyncRounds ?? 0} sync attempts). Pull ${base} and push it manually — the merge is saved locally.`,
+      `origin/${base} keeps advancing (${behind} commits behind after ${state.baseSyncRounds ?? 0} sync attempts). Pull ${base} and push it manually — the local ${base} keeps its commits.`,
     );
     return {
       resolved: false,
