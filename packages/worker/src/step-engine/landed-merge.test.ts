@@ -106,7 +106,7 @@ describe('step-12 durable landed merge', () => {
   it('keeps a landing report when optional feature evidence cannot be read', async () => {
     const { dir, state, after } = await landed();
     const { db, events } = fake();
-    const shim = await failGit(['rev-parse', '-q', '--verify', 'feature^{commit}']);
+    const shim = await failGit(['rev-parse', '-q', '--verify', 'refs/heads/feature^{commit}']);
     try {
       await recordLandedMerge(db as unknown as Database, {
         taskId: 't',

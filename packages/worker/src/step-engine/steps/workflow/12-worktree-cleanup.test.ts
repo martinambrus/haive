@@ -1110,6 +1110,27 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
+  it.each([false, true])('full-ref feature control: squash %s', async (squashMerge) => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      await git(parent, ['tag', 'feature/x', 'HEAD']);
+      const before = await revOf(parent);
+      expect((await run(det(wt), { action: 'merge_remove', squashMerge })).resolved).toBe(true);
+      expect(h.getState()).toMatchObject({ merged: true });
+      if (squashMerge) {
+        expect(h.getState()!.squashCommitSha).toBe(await revOf(parent));
+        expect(
+          (await git(parent, ['rev-list', '--parents', '-1', 'HEAD'])).trim().split(/\s+/),
+        ).toHaveLength(2);
+      }
+      expect(await revOf(parent)).not.toBe(before);
+      expect(await git(parent, ['show', 'HEAD:feature.txt'])).toBe('feature\n');
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('checks containment against a recorded heads/main after a merge', async () => {
     const { parent, wt } = await setupWorktree();
     try {

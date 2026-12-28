@@ -347,7 +347,7 @@ describe('D5 squashMergeCommit', () => {
     const { dir, before } = await merged();
     const head = await sha(dir);
     const skipped: string[] = [];
-    await failing(verify('feature/x^{commit}'), async () => {
+    await failing(verify('refs/heads/feature/x^{commit}'), async () => {
       await expect(
         squashMergeCommit(dir, before, 'sq', IDENTITY, 'feature/x', (s) => skipped.push(s)),
       ).rejects.toThrow(FAILED);

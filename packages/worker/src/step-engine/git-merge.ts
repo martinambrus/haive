@@ -1570,7 +1570,7 @@ export async function landedFeatureMerge(
   }
   const commits = parents.stdout.trim().split(/\s+/);
   if (commits.length !== 3 || commits[1] !== base) return null;
-  const feature = await revParse(dir, `${featureRef}^{commit}`);
+  const feature = await revParse(dir, `refs/heads/${featureRef}^{commit}`);
   if (feature === null || !(await isCommitAncestor(dir, commits[2]!, feature))) return null;
   return commits[0]!;
 }
@@ -1591,7 +1591,7 @@ export async function squashMergeCommit(
   const headCommits = headParents.stdout.trim().split(/\s+/);
   let feature = await revParse(
     worktreePath,
-    squashMergeSha ? `${squashMergeSha}^2^{commit}` : `${featureRef}^{commit}`,
+    squashMergeSha ? `${squashMergeSha}^2^{commit}` : `refs/heads/${featureRef}^{commit}`,
   );
   if (feature && !squashMergeSha && headParents.code === 0) {
     const featureMerge =

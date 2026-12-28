@@ -8,6 +8,7 @@ import {
   featureLanded,
   openResolverMerge,
   recordedIncomingSha,
+  resolverMergeRef,
   type ResolverMergeOpen,
   UNVERIFIED_MERGE,
   unverifiedMerge,
@@ -519,7 +520,7 @@ async function mergeStartTip(state: MergeResolveState, head: string): Promise<st
   return recorded &&
     head !== recorded &&
     (await landedFeatureMerge(state.mergeDir, recorded, state.featureBranch)) &&
-    (await isCommitAncestor(state.mergeDir, `${state.featureBranch}^{commit}`, head))
+    (await isCommitAncestor(state.mergeDir, `refs/heads/${state.featureBranch}^{commit}`, head))
     ? recorded
     : head;
 }
@@ -1326,7 +1327,10 @@ async function halt(
     const baseline = state.fixBaseline;
     const feature =
       open.code === 0
-        ? await revParse(state.mergeDir, `${state.featureBranch}^{commit}`).catch(() => null)
+        ? await revParse(
+            state.mergeDir,
+            `${resolverMergeRef(state, params.stepDef?.metadata.id)}^{commit}`,
+          ).catch(() => null)
         : null;
     const mergeHead = open.stdout.trim();
     // A force-push and fetch can remove the open merge's commit from the ref's ancestry.
@@ -1434,7 +1438,8 @@ async function putBackBeforeFeatureMerge(
   if (!spec.putBackBeforeMerge || (state.mergeStage ?? 'feature') !== 'feature') return { current };
   let notes: string[];
   try {
-    if (await mergeOpenFor(state.mergeDir, state.featureBranch)) return { current };
+    if (await mergeOpenFor(state.mergeDir, resolverMergeRef(state, '12-worktree-cleanup')))
+      return { current };
     notes = await spec.putBackBeforeMerge({
       ctx,
       worktreePath,
@@ -2082,7 +2087,7 @@ async function resolveMergePhaseInMove(
       const cleared =
         armed.mode === 'integration'
           ? { ok: true as const }
-          : await abortOtherMerge(armed.mergeDir, armed.featureBranch);
+          : await abortOtherMerge(armed.mergeDir, resolverMergeRef(armed, stepDef.metadata.id));
       const stale =
         armed.mode === 'integration'
           ? cleared
@@ -2100,7 +2105,11 @@ async function resolveMergePhaseInMove(
       if (opened.incomingSha) armed = { ...armed, incomingSha: opened.incomingSha };
       const settled =
         opened.kind === 'conflict'
-          ? await settleOwnFiles(armed.mergeDir, armed.featureBranch, commitEnv)
+          ? await settleOwnFiles(
+              armed.mergeDir,
+              resolverMergeRef(armed, stepDef.metadata.id),
+              commitEnv,
+            )
           : { merged: false, warnings: [] };
       const result: ResolverMergeOpen = settled.merged ? { kind: 'merged' } : opened;
       // Recorded in the same transaction, so a landed merge the squash has yet to reset is held too.
@@ -2133,7 +2142,10 @@ async function resolveMergePhaseInMove(
         let recorded: MergeResolveState = { ...from, preMergeBaseSha: head };
         const feature =
           from.preMergeBaseSha && from.squashAfterMerge
-            ? await revParse(from.mergeDir, `${from.featureBranch}^{commit}`)
+            ? await revParse(
+                from.mergeDir,
+                `${resolverMergeRef(from, stepDef.metadata.id)}^{commit}`,
+              )
             : null;
         if (feature && (await isCommitAncestor(from.mergeDir, feature, head))) {
           // The warning is markdown and the status line is plain, so the branch is passed in.
@@ -2255,7 +2267,10 @@ async function resolveMergePhaseInMove(
     }
     // A live conflict can resume in place. Once it closes, a different branch
     // could make the ancestry check mistake its own history for a manual resolution.
-    if (checkOnResume && !(await mergeOpenFor(state.mergeDir, state.featureBranch)))
+    if (
+      checkOnResume &&
+      !(await mergeOpenFor(state.mergeDir, resolverMergeRef(state, stepDef.metadata.id)))
+    )
       await onBaseBranch(ctx, state);
     let truncatedOnce = false;
     // (1) Ingest an in-flight fix agent.
@@ -2388,7 +2403,7 @@ async function resolveMergePhaseInMove(
             const committed = await completeMergeHostSide(
               completing.mergeDir,
               commitEnv,
-              completing.featureBranch,
+              resolverMergeRef(completing, stepDef.metadata.id),
             );
             if (committed) await saveLandedState(tx, current, ctx, params, completing);
             return committed;
@@ -2413,7 +2428,7 @@ async function resolveMergePhaseInMove(
     // any halt below can fire again. Abort the live merge before halting so a failed phase never
     // leaves the parent repo stuck mid-merge (a later "Retry with AI" re-creates the conflict on
     // demand).
-    if (await mergeCommitted(state.mergeDir, state.featureBranch)) {
+    if (await mergeCommitted(state.mergeDir, resolverMergeRef(state, stepDef.metadata.id))) {
       const committed = state;
       await section(committed.mergeDir, (tx) =>
         saveLandedState(tx, current, ctx, params, committed),
@@ -2439,7 +2454,7 @@ async function resolveMergePhaseInMove(
     }
     // Recreate the live merge if it isn't open (after an abort or a crash). One open for another
     // ref is not this conflict, and a fixer must never be sent into it.
-    const feature = state.featureBranch;
+    const feature = resolverMergeRef(state, stepDef.metadata.id);
     const baselineSource = await maskSourceOnce(db, params.taskId);
     const putBackFirst = await putBackBeforeFeatureMerge(
       db,

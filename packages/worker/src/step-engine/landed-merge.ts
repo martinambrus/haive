@@ -53,9 +53,10 @@ export async function recordLandedMerge(
         );
       if (!sameMerge.some((m) => m?.baseShaAfter === after)) {
         // Optional undo evidence must never prevent the durable landing record.
-        const featureSha = await revParse(repoPath, `${state.featureBranch}^{commit}`).catch(
-          () => null,
-        );
+        const featureSha = await revParse(
+          repoPath,
+          `refs/heads/${state.featureBranch}^{commit}`,
+        ).catch(() => null);
         await tx.insert(schema.taskEvents).values({
           taskId,
           taskStepId: stepId,
