@@ -404,6 +404,19 @@ describe('plan integration at the queue and conversation entry points', () => {
     expect(site.lastError()).toBeNull();
   });
 
+  it('integrates after unshallowing from the previous address without losing either tip', async () => {
+    const { dir, data } = await fork.copy();
+    const local = path.join(dir, 'local');
+    const previous = await git(local, 'remote', 'get-url', 'origin');
+    const other = await repoint(local);
+    const site = planSite(local);
+    await expect(site.integrate()).rejects.toThrow(/checkout is shallow/);
+    await git(local, 'fetch', '--unshallow', previous);
+    expect(await git(local, 'rev-parse', '--is-shallow-repository')).toBe('false');
+    await expect(site.integrate()).resolves.toMatchObject({ landed: true });
+    expect(await git(local, 'show', '-s', '--format=%P', 'HEAD')).toBe(`${data.main} ${other}`);
+  });
+
   it.each(['save', 'pull', 'detect'] as const)(
     '%s explains both ways out after Change remote',
     async (entry) => {
@@ -415,7 +428,7 @@ describe('plan integration at the queue and conversation entry points', () => {
       const site = planSite(local);
       site.open.mockRejectedValue(new Error('Attempted to merge shallow histories'));
       const message =
-        'This checkout is shallow. After two deeper fetches, Git found no common history with `origin/develop`. Nothing was merged. The remote may not share this history, for example after using Change remote. Run `git fetch --unshallow` in the repository terminal and retry, or re-import the repository.';
+        'This checkout is shallow. After two deeper fetches, Git found no common history with `origin/develop`. Nothing was merged. In the repository terminal, run `git fetch --unshallow <previous address>` if you used Change remote. Replace `<previous address>` with the old remote address. Otherwise, run `git fetch --unshallow`. Then retry. To re-import instead, start from a full clone of the current remote. Re-importing does not carry over this repository’s plan or its local commits.';
       await expect(site[entry]()).rejects.toMatchObject({ message });
       site.checkFetches(2);
       expect(site.open).not.toHaveBeenCalled();

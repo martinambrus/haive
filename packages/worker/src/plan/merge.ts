@@ -168,8 +168,10 @@ function shallowHistoryError(branch: string, deepens: number): Error {
     deepens === 2 ? 'After two deeper fetches, ' : deepens === 1 ? 'After one deeper fetch, ' : '';
   return new ShallowHistoryError(
     `This checkout is shallow. ${after}Git found no common history with ${code(`origin/${branch}`)}. Nothing was merged. ` +
-      'The remote may not share this history, for example after using Change remote. ' +
-      'Run `git fetch --unshallow` in the repository terminal and retry, or re-import the repository.',
+      'In the repository terminal, run `git fetch --unshallow <previous address>` if you used Change remote. ' +
+      'Replace `<previous address>` with the old remote address. Otherwise, run `git fetch --unshallow`. Then retry. ' +
+      'To re-import instead, start from a full clone of the current remote. ' +
+      'Re-importing does not carry over this repository’s plan or its local commits.',
   );
 }
 
