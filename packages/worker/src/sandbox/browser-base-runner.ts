@@ -3,6 +3,7 @@ import type { Readable, Writable } from 'node:stream';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { installLabel, logger, RUNNER_SUBPATH_LABEL, APP_RUNNER_LABEL } from '@haive/shared';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { exportReplayTree, type SnapshotOptions } from '../repo/committed-snapshot.js';
 import { scrubBootOutput } from './boot-failure.js';
 import { whileRunnerBusy } from './runner-activity.js';
@@ -57,17 +58,30 @@ const lifecycle = {
   remove: removeReplay,
 };
 const TEARDOWN_MS = 10000;
-async function bounded<T>(action: () => Promise<T>, id: string, ms: number) {
+async function bounded<T>(
+  action: 'waitForCreate' | 'closeDesktop' | 'remove',
+  id: string,
+  ms: number,
+  run: () => Promise<T>,
+) {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
-      action(),
+      run(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('cleanup deadline')), ms);
+        timer = setTimeout(
+          () => reject(Object.assign(new Error('cleanup deadline'), { code: 'ETIMEDOUT' })),
+          ms,
+        );
       }),
     ]);
-  } catch {
-    logger.warn({ id }, 'Replay teardown incomplete, sweep will retry removal');
+  } catch (error) {
+    logger.warn(
+      { id, action, cause: safeErrorDetails(error) },
+      action === 'remove'
+        ? 'Replay removal failed, sweep will retry removal'
+        : 'Replay teardown action failed',
+    );
     return undefined;
   } finally {
     clearTimeout(timer);
@@ -133,24 +147,25 @@ export async function withBaseRunner<T>(
     const pending = signal.aborted ? creating : undefined;
     controller.abort();
     // A cancelled create can still return a full ID. It never started a desktop.
-    const target = id ?? (pending && (await bounded(() => pending, name, teardownMs)));
+    const target =
+      id ?? (pending && (await bounded('waitForCreate', name, teardownMs, () => pending)));
+    const remove = (containerId: string) =>
+      bounded('remove', containerId, teardownMs, async () => {
+        await io.remove(containerId);
+        return containerId;
+      });
     // A reply later than the wait is removed when it arrives, not a sweep later.
-    if (pending && !target) void pending.then(io.remove).catch(() => {});
+    if (pending && !target) void pending.then(remove).catch(() => {});
     let confirmed: string | undefined;
     if (target) {
       // The desktop stop alone can exceed the shutdown budget. Go straight
       // to forced removal, even if shutdown arrives during a normal close.
       if (id && !replayShutdown.aborted) {
-        await bounded(() => untilAbort(replayShutdown, io.close(target)), target, teardownMs);
+        await bounded('closeDesktop', target, teardownMs, () =>
+          untilAbort(replayShutdown, io.close(target)),
+        );
       }
-      confirmed = await bounded(
-        async () => {
-          await io.remove(target);
-          return target;
-        },
-        target,
-        teardownMs,
-      );
+      confirmed = await remove(target);
     }
     activeReplays.delete(name);
     reservation?.release();

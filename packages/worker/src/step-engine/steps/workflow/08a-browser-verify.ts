@@ -1236,6 +1236,74 @@ async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): 
 
 // --- MCP tester loop apply -------------------------------------------------
 
+function replayCandidate(
+  detected: BrowserVerifyDetect,
+  verdict: NonNullable<ReturnType<typeof parseBrowserTestOutput>>,
+  health: AppHealth,
+) {
+  // Only a task with an app runtime can ever replay: claim nothing for the others.
+  if (detected.ddevMode) return { ddevMode: true } as const;
+  if (
+    !detected.appRunnerMode ||
+    (!verdict.failures.length && !health.failures.length) ||
+    verdict.visualVerdict === 'UNSTYLED' ||
+    verdict.visualVerdict === 'NEEDS_POLISH' ||
+    detected.appLogin?.attempted
+  )
+    return null;
+
+  const hint = verdict.failures[0];
+  // Never substitute the landing page for a later failed navigation, or
+  // let a paired HTTP response settle an independent assertion.
+  const tester =
+    !verdict.passed &&
+    hint?.kind === 'navigation_blocked' &&
+    hint.method === 'GET' &&
+    hint.read_only === true &&
+    hint.description.trim() &&
+    verdict.failures.length === 1
+      ? hint
+      : undefined;
+  const measured = verdict.passed && !verdict.failures.length ? health : undefined;
+  const url = measured?.url ?? tester?.requested_page;
+  const status = measured?.observation?.httpStatus ?? tester?.status;
+  // A fragment change does not make a new HTTP request. Missing evidence on
+  // the selected request must never fall back to the tester's citation.
+  const selected = detected.appUrl && URL.parse(detected.appUrl);
+  const requested = url && URL.parse(url);
+  // A fragment never reaches the server, so it does not change the request.
+  const same =
+    selected && requested && selected.href.split('#')[0] === requested.href.split('#')[0];
+  const later = selected && requested && !same;
+  const original = measured ? measured.observation : same ? detected.preparation : undefined;
+  // A later tester navigation has no preparation sample. Require a specific
+  // project location and confirm every such citation on the task runner.
+  // A named exception must agree as well.
+  const citation = tester ? [tester.description, tester.evidence].join('\n') : undefined;
+  const citations = later && citation ? testerFrame(citation) : undefined;
+  const identifier = original
+    ? original.identifier
+    : citations?.length && errorIdentifier({ bodyText: citation });
+  if (
+    !url ||
+    !status ||
+    status < 200 ||
+    status > 599 ||
+    (original && original.httpStatus !== status) ||
+    !identifier
+  )
+    return null;
+  return {
+    ddevMode: false,
+    url,
+    status,
+    identifier,
+    citation,
+    citations,
+    page: original?.page,
+  } as const;
+}
+
 async function applyMcp(
   ctx: StepContext,
   args: { iteration: number; llmOutput?: unknown; previousIterations: StepLoopPassRecord[] },
@@ -1307,12 +1375,7 @@ async function applyMcp(
   const verdict = parseBrowserTestOutput(args.llmOutput ?? null);
   const fixesSoFar = accumulatedFixes(args.previousIterations);
   const shotsSoFar = accumulatedScreenshots(args.previousIterations);
-  // Only a task with an app runtime can ever replay: claim nothing for the others.
-  const replayable = !!(detected.appRunnerMode || detected.ddevMode);
   if (!verdict) {
-    const claim = replayable ? await claimReplay(ctx, args.iteration) : null;
-    if (claim)
-      await recordReplay(ctx, claim, { kind: 'inconclusive', reason: 'unparseable tester report' });
     ctx.logger.warn('browser tester output unparseable — treating as failed');
     // Captions are lost with the unparseable report, but the files it wrote are real —
     // scan anyway so the reviewer still sees what the tester saw.
@@ -1403,7 +1466,8 @@ async function applyMcp(
       ? candidate
       : null;
   failures.push(...health.failures);
-  if (!passed) {
+  const replay = !passed && !environmentFailure ? replayCandidate(detected, verdict, health) : null;
+  if (replay) {
     const evidence = createHash('sha256')
       .update(
         JSON.stringify([
@@ -1418,93 +1482,42 @@ async function applyMcp(
         ]),
       )
       .digest('hex');
-    const claim = replayable ? await claimReplay(ctx, args.iteration, evidence) : null;
+    const claim = await claimReplay(ctx, args.iteration, evidence);
     if (claim) {
-      let result: ReplayOutcome = {
-        kind: 'inconclusive',
-        reason: 'not eligible',
-      };
-      if (!environmentFailure && detected.ddevMode) {
-        result = await replayFailure(ctx, { ddevMode: true }, claim.attempt);
-      } else if (
-        !environmentFailure &&
-        !visualFail &&
-        verdict.visualVerdict !== 'NEEDS_POLISH' &&
-        !detected.appLogin?.attempted &&
-        failures.length > 0
-      ) {
-        const hint = verdict.failures[0];
-        // Never substitute the landing page for a later failed navigation, or
-        // let a paired HTTP response settle an independent assertion.
-        const tester =
-          !verdict.passed &&
-          hint?.kind === 'navigation_blocked' &&
-          hint.method === 'GET' &&
-          hint.read_only === true &&
-          hint.description.trim() &&
-          verdict.failures.length === 1
-            ? hint
-            : undefined;
-        const measured = verdict.passed && !verdict.failures.length ? health : undefined;
-        const url = measured?.url ?? tester?.requested_page;
-        const status = measured?.observation?.httpStatus ?? tester?.status;
-        // A fragment change does not make a new HTTP request. Missing evidence on
-        // the selected request must never fall back to the tester's citation.
-        const selected = detected.appUrl && URL.parse(detected.appUrl);
-        const requested = url && URL.parse(url);
-        // A fragment never reaches the server, so it does not change the request.
-        const same =
-          selected && requested && selected.href.split('#')[0] === requested.href.split('#')[0];
-        const later = selected && requested && !same;
-        const original = measured ? measured.observation : same ? detected.preparation : undefined;
-        // A later tester navigation has no preparation sample. Require a specific
-        // project location and confirm every such citation on the task runner.
-        // A named exception must agree as well.
-        const citation = tester ? [tester.description, tester.evidence].join('\n') : undefined;
-        const citations = later && citation ? testerFrame(citation) : undefined;
-        const identifier = original
-          ? original.identifier
-          : citations?.length && errorIdentifier({ bodyText: citation });
-        if (
-          detected.appRunnerMode &&
-          url &&
-          status &&
-          status >= 200 &&
-          status <= 599 &&
-          (!original || original.httpStatus === status) &&
-          identifier
-        ) {
-          // The tester may have seen only a section index. Check the complete
-          // acceptance criteria as well as the original brief before any boot.
-          const [meta, spec] = await Promise.all([
-            loadTaskMeta(ctx.db, ctx.taskId),
-            resolveApprovedSpec(ctx),
-          ]);
-          const taskText = [meta.title, meta.description, detected.spec, spec].join('\n');
-          result = taskNamesFailure(taskText, url, identifier, citation)
-            ? { kind: 'inconclusive', reason: 'the task may be meant to fix this failure' }
-            : await replayFailure(
-                ctx,
-                {
-                  url,
-                  status,
-                  ddevMode: false,
-                  identifier,
-                  taskText,
-                  ...(citations && citation
-                    ? {
-                        testerCitations: citations,
-                        citesException: namesException(citation),
-                      }
-                    : { page: original?.page }),
-                  isErrorPage: (probe) =>
-                    errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !==
-                    null,
-                },
-                claim.attempt,
-                claim.previous,
-              );
-        }
+      let result: ReplayOutcome;
+      if (replay.ddevMode) {
+        result = await replayFailure(ctx, replay, claim.attempt);
+      } else {
+        const { url, status, identifier, citation, citations, page } = replay;
+        // The tester may have seen only a section index. Check the complete
+        // acceptance criteria as well as the original brief before any boot.
+        const [meta, spec] = await Promise.all([
+          loadTaskMeta(ctx.db, ctx.taskId),
+          resolveApprovedSpec(ctx),
+        ]);
+        const taskText = [meta.title, meta.description, detected.spec, spec].join('\n');
+        result = taskNamesFailure(taskText, url, identifier, citation)
+          ? { kind: 'inconclusive', reason: 'the task may be meant to fix this failure' }
+          : await replayFailure(
+              ctx,
+              {
+                url,
+                status,
+                ddevMode: false,
+                identifier,
+                taskText,
+                ...(citations && citation
+                  ? {
+                      testerCitations: citations,
+                      citesException: namesException(citation),
+                    }
+                  : { page }),
+                isErrorPage: (probe) =>
+                  errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !== null,
+              },
+              claim.attempt,
+              claim.previous,
+            );
       }
       await recordReplay(ctx, claim, result);
       if (result.kind === 'reproduced')

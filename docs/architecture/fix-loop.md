@@ -144,7 +144,7 @@ A mixed report keeps every failure at the gate. The fixer prompt and diagnosis g
 status as context and list only unresolved failures for repair. A fixer pass keeps all failures
 without exclusions until a re-test establishes a new verdict.
 
-The first failed 08a tester pass in a START can also establish `base_reproduced` on an
+The first eligible failed 08a tester pass in a START can also establish `base_reproduced` on an
 app-runner project. This covers a single blocked read-only GET or the failures from one
 health probe. Before booting the base, the worker checks the first fresh task sample
 against the digest of the original probe's normalized title and body. At the character limit the

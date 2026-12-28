@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { installId, INSTALL_LABEL, logger } from '@haive/shared';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { confirmedBatchRemovalIds } from './runtime-runner-removal.js';
 import { replayExecLive } from './runner-activity.js';
 import { REPLAY_LABEL, EXPIRES_LABEL, replayName } from './replay-identity.js';
@@ -98,9 +99,14 @@ export async function shutdownReplays(budgetMs: number) {
   });
   try {
     const owners = abortReplays([...activeReplays.values()], removed);
-    const orphans = sweepOwnedReplays(docker, Date.now(), removed, 'shutdown').catch(() => {
-      logger.warn('Shutdown replay listing failed, next boot will retry cleanup');
-    });
+    const orphans = sweepOwnedReplays(docker, Date.now(), removed, 'shutdown').catch(
+      (error: unknown) => {
+        logger.warn(
+          { cause: safeErrorDetails(error) },
+          'Shutdown replay listing failed, next boot will retry cleanup',
+        );
+      },
+    );
     await Promise.race([Promise.all([owners, orphans]), cut]);
     return removed.size;
   } finally {
@@ -117,8 +123,11 @@ export async function cancelTaskReplays(taskId: string) {
   await abortReplays(active, removed);
   try {
     return await sweepOwnedReplays(docker, Date.now(), removed, { cancelledTask: taskId });
-  } catch {
-    logger.warn({ taskId }, 'Cancelled replay listing failed, sweep will retry');
+  } catch (error) {
+    logger.warn(
+      { taskId, cause: safeErrorDetails(error) },
+      'Cancelled replay listing failed, sweep will retry',
+    );
     return removed.size;
   }
 }
@@ -171,8 +180,11 @@ async function sweepOwnedReplays(
       if (activeReplays.has(name)) continue;
       await io.remove(id);
       removed.add(id);
-    } catch {
-      logger.warn({ id }, 'Replay cleanup deferred to the next sweep');
+    } catch (error) {
+      logger.warn(
+        { id, cause: safeErrorDetails(error) },
+        'Replay cleanup deferred to the next sweep',
+      );
     }
   }
   return removed.size;

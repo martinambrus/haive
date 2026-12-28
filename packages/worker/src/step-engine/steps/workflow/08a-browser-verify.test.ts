@@ -1375,10 +1375,17 @@ describe('08a automatic repair for a measured environment failure', () => {
       nav.mockRestore();
     }
   });
+  const request = { ...blocked, method: 'GET', read_only: true };
+  const eligible = () => ({
+    ...detect(scan('bootstrap.php')),
+    appRunnerMode: true,
+    preparation: { httpStatus: 503, identifier: 'a'.repeat(64), referencesProse: false },
+  });
   it('does not turn a failed completion write into a routing result', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.replay.mockResolvedValueOnce({ kind: 'healthy' });
     m.finish.mockRejectedValueOnce(new Error('completion failed'));
-    await expect(apply({ ...detect(), appRunnerMode: true }, failed)).rejects.toThrow(
+    await expect(apply(eligible(), { ...failed, failures: [request] })).rejects.toThrow(
       'completion failed',
     );
   });
@@ -1388,12 +1395,35 @@ describe('08a automatic repair for a measured environment failure', () => {
     await apply(detect(), { passed: true });
     expect(m.claim).not.toHaveBeenCalled();
   });
-  const request = { ...blocked, method: 'GET', read_only: true };
-  const eligible = () => ({
-    ...detect(scan('bootstrap.php')),
-    appRunnerMode: true,
-    preparation: { httpStatus: 503, identifier: 'a'.repeat(64) },
-  });
+  it.each(['app', 'ddev'])(
+    'leaves the replay claim unspent after a prose-only verdict on %s',
+    async (mode) => {
+      const warn = (ctx as { logger: { warn: ReturnType<typeof vi.fn> } }).logger.warn;
+      warn.mockClear();
+      const claim = { attempt: 'deadbeef' };
+      m.claim.mockClear().mockResolvedValueOnce(claim as never);
+      m.finish.mockClear();
+      m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });
+      const d = {
+        ...eligible(),
+        appRunnerMode: mode === 'app',
+        ddevMode: mode === 'ddev',
+      };
+      const report = { ...failed, failures: [request] };
+      const out = await apply({ ...d, implementationFiles: scan() }, report);
+      expect(out.environmentFailure?.reason).toBe('prose_only_5xx');
+      expect.soft(m.claim).not.toHaveBeenCalled();
+      expect.soft(m.finish).not.toHaveBeenCalled();
+      expect.soft(m.replay).not.toHaveBeenCalled();
+      expect.soft(warn).not.toHaveBeenCalledWith(expect.anything(), '08a base replay inconclusive');
+
+      await apply(d, report);
+      expect(m.claim).toHaveBeenCalledOnce();
+      expect(m.replay).toHaveBeenCalledOnce();
+      expect(m.replay.mock.calls[0]?.[1]).toMatchObject({ ddevMode: mode === 'ddev' });
+      expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, { kind: 'healthy' });
+    },
+  );
   it.each([
     ['Fix /install', '', ''],
     ['', 'Handle the DatabaseException', ''],
@@ -1461,8 +1491,8 @@ describe('08a automatic repair for a measured environment failure', () => {
   it.each([url, url.replace('app.', 'APP.').replace('#start', '#other')])(
     'never substitutes citations for missing selected-page evidence at %s',
     async (requested_page) => {
-      m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
-      m.replay.mockClear().mockResolvedValue({ kind: 'healthy' });
+      m.claim.mockClear();
+      m.replay.mockClear();
       const result = await apply(
         { ...eligible(), preparation: undefined },
         {
@@ -1470,6 +1500,7 @@ describe('08a automatic repair for a measured environment failure', () => {
           failures: [{ ...request, requested_page, evidence: 'db.php:5' }],
         },
       );
+      expect(m.claim).not.toHaveBeenCalled();
       expect(m.replay).not.toHaveBeenCalled();
       expect(repair(result)).not.toBeNull();
     },
@@ -1477,12 +1508,13 @@ describe('08a automatic repair for a measured environment failure', () => {
   it.each(['app.ddev.site:8443', 'vendor/shared.php:1', 'core/lib/Db.php:2'])(
     'refuses later navigation with only a weak tester citation %s',
     async (evidence) => {
-      m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
-      m.replay.mockClear().mockResolvedValue({ kind: 'healthy' });
+      m.claim.mockClear();
+      m.replay.mockClear();
       const result = await apply(eligible(), {
         ...failed,
         failures: [{ ...request, requested_page: 'http://localhost:3000/later', evidence }],
       });
+      expect(m.claim).not.toHaveBeenCalled();
       expect(m.replay).not.toHaveBeenCalled();
       expect(repair(result)).not.toBeNull();
     },
@@ -1550,6 +1582,8 @@ describe('08a automatic repair for a measured environment failure', () => {
     expect(m.replay).toHaveBeenCalledOnce();
   });
   it.each([
+    ['unparseable report', { passed: undefined }, {}],
+    ['no failures', { failures: [] }, {}],
     ['assertion', { failures: [{ ...request, kind: 'assertion' }] }, {}],
     ['missing method', { failures: [{ ...request, method: undefined }] }, {}],
     ['missing read_only', { failures: [{ ...request, read_only: undefined }] }, {}],
@@ -1560,17 +1594,14 @@ describe('08a automatic repair for a measured environment failure', () => {
     ['status mismatch', { failures: [{ ...request, status: 500 }] }, {}],
     ['missing identifier', {}, { preparation: { httpStatus: 503, identifier: null } }],
     ['empty description', { failures: [{ ...request, description: '  ' }] }, {}],
-  ] as const)('records %s as not eligible without booting', async (_, report, runtime) => {
-    const claim = { attempt: 'deadbeef' };
-    m.claim.mockResolvedValueOnce(claim as never);
+  ] as const)('leaves the replay unclaimed for %s', async (_, report, runtime) => {
+    m.claim.mockClear();
     m.replay.mockClear();
     m.finish.mockClear();
     await apply({ ...eligible(), ...runtime }, { ...failed, failures: [request], ...report });
+    expect(m.claim).not.toHaveBeenCalled();
     expect(m.replay).not.toHaveBeenCalled();
-    expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, {
-      kind: 'inconclusive',
-      reason: 'not eligible',
-    });
+    expect(m.finish).not.toHaveBeenCalled();
   });
   it('keeps a tester-first matching 503 actionable for a code change', async () => {
     const d = detect(scan('bootstrap.php'));
