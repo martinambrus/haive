@@ -1,4 +1,5 @@
-import { parseScpLikeGitUrl } from '../schemas/git-url.js';
+import { createHash } from 'node:crypto';
+import { hasAmbiguousGitUserinfo, parseScpLikeGitUrl } from '../schemas/git-url.js';
 import type { ProjectStateBundle, ProjectStateClaim } from './record.js';
 
 /** A custom bundle as this install holds it: its local id, the source another install can find
@@ -58,6 +59,10 @@ function standardHttpUrl(url: string): string | null {
  *  since each can carry a token. An http(s) URL is the standard's serialization; elsewhere the host
  *  is the standard's and the path stays as typed, since the remote's own filesystem resolves it. */
 function portableRemote(url: string): string {
+  // A shared placeholder would let unrelated bundles claim each other's files.
+  // Keep the source distinct without committing any part of the address.
+  if (hasAmbiguousGitUserinfo(url))
+    return 'withheld:' + createHash('sha256').update(url).digest('hex');
   if (/^https?:\/\//i.test(url)) {
     const standard = standardHttpUrl(url);
     if (standard) return standard;

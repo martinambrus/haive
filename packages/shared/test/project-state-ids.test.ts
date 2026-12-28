@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   FOREIGN_TEMPLATE,
@@ -157,4 +158,30 @@ describe('bundleDescriptors', () => {
       ),
     ).toEqual([{ source, name: 'mine' }]);
   });
+});
+
+describe('portable Git bundle source compatibility', () => {
+  const id = (gitUrl: string) =>
+    portableBundleSource({ sourceType: 'git', gitUrl, gitBranch: null, name: 'b' });
+  it.each([
+    ['https://example.com/p@th/b.git', 'git:https%3A%2F%2Fexample.com%2Fp%40th%2Fb.git#'],
+    ['HTTPS://EXAMPLE.COM:443/a/../b?x@y', 'git:https%3A%2F%2Fexample.com%2Fb#'],
+    ['ssh://Git@EXAMPLE.com:22/b', 'git:ssh%3A%2F%2FGit%40example.com%2Fb#'],
+    ['git@example.com:org/b', 'git:git%40example.com%3Aorg%2Fb#'],
+    ['http://localhost:3000/a@b', 'git:http%3A%2F%2Flocalhost%3A3000%2Fa%40b#'],
+  ])('keeps the exact source id for %s', (url, expected) => expect(id(url)).toBe(expected));
+
+  it.each(['?', '#', '/', '/x?', '@x/'])(
+    'omits all parts of an ambiguous source, case %#',
+    (separator) => {
+      const prefix = 'x' + randomBytes(8).toString('hex');
+      const suffix = randomBytes(8).toString('hex');
+      const url = `https://${prefix}${separator}${suffix}@example.test/repo`;
+      const source = decodeURIComponent(id(url));
+      for (const part of [prefix, suffix, 'example.test'])
+        expect(source.includes(part)).toBe(false);
+      expect(id(url) === id(url)).toBe(true);
+      expect(id(url) === id(url + '2')).toBe(false);
+    },
+  );
 });
