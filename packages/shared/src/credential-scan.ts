@@ -85,10 +85,15 @@ function secretLooking(value: string): boolean {
   return (value.length >= 6 && /\d/.test(value)) || value.length >= 24;
 }
 
+// Evidence previews can hide a value in place. A covered match must not end the
+// search, since another credential on the same line can still be visible.
+type Covered = (start: number, end: number) => boolean;
+
 function hasLiteralAssignment(
   text: string,
   pattern: RegExp,
   group: number,
+  covered?: Covered,
   keyPattern: RegExp = CREDENTIAL_NAME,
   valueTest: (value: string) => boolean = () => true,
 ): boolean {
@@ -101,7 +106,10 @@ function hasLiteralAssignment(
     const value = match[group]!;
     // `apiKeySource: "ANTHROPIC_API_KEY"` names where a credential came from; a secret there still counts.
     if (/^source$/i.test(last) && !secretLooking(value)) continue;
-    if (keyPattern.test(key) && !placeholder(value) && valueTest(value)) return true;
+    if (!keyPattern.test(key) || placeholder(value) || !valueTest(value)) continue;
+    // The value ends the match except for the closing quote of a quoted assignment.
+    const end = match.index + match[0].length - (pattern === ASSIGNMENT ? 1 : 0);
+    if (!covered?.(end - value.length, end)) return true;
   }
   return false;
 }
@@ -160,6 +168,7 @@ function hasComposerAuth(
   text: string,
   continuation?: ComposerContinuation,
   checkNested = true,
+  covered?: Covered,
 ): boolean {
   let ambiguous = false;
   const command = new RegExp(COMPOSER);
@@ -247,10 +256,16 @@ function hasComposerAuth(
         }
         continue;
       }
+      // Shell quotes around a credential are syntax. Keep offsets in the original word.
+      const quotedWord = /^["']/.test(raw) && raw.at(-1) === raw[0];
+      const hidden = covered?.(start + Number(quotedWord), end - Number(quotedWord));
       if (key === 'custom-headers') {
         const colon = word.indexOf(':');
         if (colon < 0) break;
-        if (hasComposerHeaderCredential(word.slice(0, colon).trim(), word.slice(colon + 1).trim()))
+        if (
+          !hidden &&
+          hasComposerHeaderCredential(word.slice(0, colon).trim(), word.slice(colon + 1).trim())
+        )
           return true;
         continue;
       }
@@ -258,7 +273,7 @@ function hasComposerAuth(
       // secret, and GitLab accepts either a token alone or a user and token.
       position++;
       if (key === 'http-basic' && position === 1) continue;
-      if (!word || shellPlaceholder(raw, word)) continue;
+      if (hidden || !word || shellPlaceholder(raw, word)) continue;
       // Short passwords count at a command boundary. Prose continues with more words.
       // Anchored, disjoint runs of blanks and optional redirect descriptor digits.
       if (
@@ -278,18 +293,48 @@ function hasComposerAuth(
   }
   // The mention may instead be a legitimate argument like -d "composer dir".
   // Try that reading once for the whole line, never once per ambiguous word.
-  return ambiguous && hasComposerAuth(text, continuation, false);
+  return ambiguous && hasComposerAuth(text, continuation, false, covered);
 }
 
-function hasAuthHeader(text: string): boolean {
-  for (const match of text.matchAll(AUTH_HEADER))
-    if (!placeholder(match[1]!) && secretLooking(match[1]!)) return true;
+function hasAuthHeader(text: string, covered?: Covered): boolean {
+  for (const match of text.matchAll(AUTH_HEADER)) {
+    const end = match.index + match[0].length;
+    if (
+      !placeholder(match[1]!) &&
+      secretLooking(match[1]!) &&
+      !covered?.(end - match[1]!.length, end)
+    )
+      return true;
+  }
   return false;
 }
 
-function hasTokenUserinfo(text: string): boolean {
-  for (const [, userinfo] of text.matchAll(TOKEN_USERINFO))
-    if (/\d/.test(userinfo!) && /[A-Za-z]/.test(userinfo!) && !placeholder(userinfo!)) return true;
+function hasProviderKey(text: string, covered?: Covered): boolean {
+  if (!covered) return PROVIDER_KEY.test(text);
+  for (const match of text.matchAll(new RegExp(PROVIDER_KEY, 'g')))
+    if (!covered(match.index, match.index + match[0].length)) return true;
+  return false;
+}
+
+function hasCredentialUrl(text: string, covered?: Covered): boolean {
+  // A covered password must not hide a second URL. The password begins
+  // immediately after the first colon following the scheme separator.
+  for (const match of text.matchAll(new RegExp(CREDENTIAL_URL, 'gi'))) {
+    const start = match.index + match[0].indexOf(':', match[0].indexOf('//') + 2) + 1;
+    if (!placeholder(match[1]!) && !covered?.(start, start + match[1]!.length)) return true;
+    if (!covered) break;
+  }
+  for (const match of text.matchAll(TOKEN_USERINFO)) {
+    const userinfo = match[1]!;
+    const start = match.index + match[0].indexOf('//') + 2;
+    if (
+      /\d/.test(userinfo) &&
+      /[A-Za-z]/.test(userinfo) &&
+      !placeholder(userinfo) &&
+      !covered?.(start, start + userinfo.length)
+    )
+      return true;
+  }
   return false;
 }
 
@@ -451,6 +496,15 @@ export function visitCredentials(
   visit: (line: number, kind: CredentialCandidate['kind']) => void,
   limits: CredentialLineLimits = {},
 ): void {
+  scanCredentials(content, visit, limits);
+}
+
+function scanCredentials(
+  content: string,
+  visit: (line: number, kind: CredentialCandidate['kind']) => void,
+  limits: CredentialLineLimits,
+  covered?: (line: number, start: number, end: number) => boolean,
+): void {
   if (content.includes('\0')) return;
   // A CR that ends the text without a newline still ends its line, or a short value on a
   // final CRLF line would fail every end-of-command test.
@@ -460,6 +514,7 @@ export function visitCredentials(
   let composerCredential = false;
   for (let i = 0; i < lines.length; i++) {
     const text = lines[i]!;
+    const hidden = covered && ((start: number, end: number) => covered(i + 1, start, end));
     const auth = inAuth(text);
     if (i > continuedThrough && continues(text)) {
       continuedThrough = i;
@@ -473,30 +528,36 @@ export function visitCredentials(
     // One location per line keeps accountability unambiguous when multiple patterns match.
     let kind: CredentialCandidate['kind'] | undefined;
     if (PRIVATE_KEY.test(text)) kind = 'private key';
-    else if (PROVIDER_KEY.test(text) && !text.includes('AKIAIOSFODNN7EXAMPLE'))
+    else if (hasProviderKey(text, hidden) && !text.includes('AKIAIOSFODNN7EXAMPLE'))
       kind = 'provider key';
-    else if (auth || hasLiteralAssignment(text, ASSIGNMENT, 3)) kind = 'credential assignment';
+    else if (auth || hasLiteralAssignment(text, ASSIGNMENT, 3, hidden))
+      kind = 'credential assignment';
     else if (
-      hasLiteralAssignment(text, UNQUOTED_ASSIGNMENT, 2) ||
-      hasLiteralAssignment(text, QUOTE_TERMINATED_ASSIGNMENT, 2, CREDENTIAL_NAME, secretLooking)
+      hasLiteralAssignment(text, UNQUOTED_ASSIGNMENT, 2, hidden) ||
+      hasLiteralAssignment(
+        text,
+        QUOTE_TERMINATED_ASSIGNMENT,
+        2,
+        hidden,
+        CREDENTIAL_NAME,
+        secretLooking,
+      )
     )
       kind = 'credential assignment';
-    else if (hasLiteralAssignment(text, FLAG_VALUE, 2, FLAG_NAME_END, secretLooking))
+    else if (hasLiteralAssignment(text, FLAG_VALUE, 2, hidden, FLAG_NAME_END, secretLooking))
       kind = 'credential assignment';
-    else if (hasLiteralAssignment(text, ENV_PREFIX, 2, CREDENTIAL_NAME, secretLooking))
+    else if (hasLiteralAssignment(text, ENV_PREFIX, 2, hidden, CREDENTIAL_NAME, secretLooking))
       kind = 'credential assignment';
     else if (
       (i <= continuedThrough && composerCredential) ||
-      hasAuthHeader(text) ||
-      hasComposerAuth(text)
+      hasAuthHeader(text, hidden) ||
+      hasComposerAuth(text, undefined, true, hidden)
     )
       kind = 'credential assignment';
     else if (text.includes('://')) {
-      const url = CREDENTIAL_URL.exec(text);
-      if (url && !placeholder(url[1]!)) kind = 'credential URL';
-      else if (
-        hasTokenUserinfo(text) ||
-        hasLiteralAssignment(text, QUERY_PARAM, 2, CREDENTIAL_NAME, secretLooking)
+      if (
+        hasCredentialUrl(text, hidden) ||
+        hasLiteralAssignment(text, QUERY_PARAM, 2, hidden, CREDENTIAL_NAME, secretLooking)
       )
         kind = 'credential URL';
     }
@@ -641,6 +702,29 @@ export function createCredentialRecordScanner(limits: CredentialLineLimits = {})
  * bytes and line endings. A private-key marker also withholds its multiline body
  * through the corresponding end marker (or EOF for an unfinished key). */
 export const CREDENTIAL_WITHHELD = 'content withheld by secret policy.';
+/** One-based physical lines that need withholding. A preview may already cover
+ * entire credential values, identified by half-open UTF-16 columns on that line. */
+export function credentialRedactionLines(
+  content: string,
+  covered?: (line: number, start: number, end: number) => boolean,
+): Set<number> {
+  const lines = new Set<number>();
+  if (content.includes('\0')) {
+    const count = content.split('\n').length;
+    for (let i = 1; i <= count; i++) lines.add(i);
+    return lines;
+  }
+  scanCredentials(content, (line) => lines.add(line), {}, covered);
+  if (!lines.size) return lines;
+  const inKey = privateKeyLines('evidence');
+  let line = 0;
+  for (const text of content.split('\n')) {
+    line++;
+    if (inKey(text)) lines.add(line);
+  }
+  return lines;
+}
+
 export function redactCredentialText(content: string, limits: CredentialLineLimits = {}): string {
   // Discovery skips binary text. Evidence sinks must never retain its unscanned bytes.
   if (content.includes('\0')) return CREDENTIAL_WITHHELD;

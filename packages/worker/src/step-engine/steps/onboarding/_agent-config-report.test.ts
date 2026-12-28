@@ -2300,3 +2300,45 @@ it.each(['/', 'user:x@', ''])(
     }
   },
 );
+
+describe('T994u fix-1', () => {
+  const marker = '[env value]';
+  const withheld = 'content withheld by secret policy.';
+  const secret = () => 'a1' + randomBytes(8).toString('hex');
+  const settings = (data: object) =>
+    extractAgentConfigReport([input('.claude/settings.json', data)]);
+  const hook = (command: string) => ({ Stop: [{ hooks: [{ type: 'command', command }] }] });
+  const detail = (report: ReturnType<typeof settings>, kind: string) =>
+    JSON.parse(entries(report, kind)[0]!.detail);
+  const credentials = [
+    'curl -H "Authorization: Bearer VALUE" https://x.test',
+    'git push https://u:VALUE@host.test/repo',
+    'composer config github-oauth.github.com VALUE',
+  ];
+
+  it.each(credentials)('D1 checks a backslash copy in %s', (template) => {
+    const parts = [secret(), secret()];
+    const tail = secret();
+    const text = template.replace('VALUE', parts.join('\\') + tail);
+    const report = settings({
+      env: { KEY: parts.join('/'), [text]: 'x' },
+      permissions: { allow: [`Bash(${text})`] },
+      hooks: { [text]: [{ matcher: text, hooks: [{ type: 'command', command: 'echo ok' }] }] },
+      mcpServers: { server: { command: text, cwd: text, type: text, transport: text } },
+    });
+    for (const sink of [report, sanitizeAgentConfigReport(report), agentConfigReportForm(report)])
+      expect(JSON.stringify(sink).includes(tail)).toBe(false);
+  });
+
+  it('D1 withholds MCP header arguments and keeps curl', () => {
+    const parts = [secret(), secret()];
+    const header = 'Authorization: Bearer ' + parts.join('\\') + secret();
+    const report = settings({
+      env: { KEY: parts.join('/') },
+      mcpServers: { server: { command: 'curl', args: ['-H', header] } },
+    });
+    expect(detail(report, 'mcp').args === '[withheld]').toBe(true);
+    expect(detail(report, 'mcp').command).toBe('curl');
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+});

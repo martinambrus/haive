@@ -3,7 +3,11 @@ import { isDeepStrictEqual } from 'node:util';
 import type { FormSchema } from '@haive/shared';
 import { pendingImportedMcpServers } from '@haive/shared';
 import { hasAmbiguousGitUserinfo, redactGitUrl } from '@haive/shared/schemas';
-import { CREDENTIAL_WITHHELD, redactCredentialText } from '@haive/shared/credential-scan';
+import {
+  CREDENTIAL_WITHHELD,
+  credentialRedactionLines,
+  redactCredentialText,
+} from '@haive/shared/credential-scan';
 import { decodeUtf8Strict, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
 import {
   captureProjectTooling,
@@ -370,19 +374,69 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
       return parts.map((part, i) => {
         const inside = clip(matches, offset, part.length);
         offset += part.length + 1;
-        return mark(part, union(inside, also[i] ?? []), glued[i]);
+        const ranges = union(inside, also[i] ?? []);
+        // Check the projected text too. A cut can join previously separate fragments.
+        if (!glued[i]?.length) return redactPreview(part, ranges);
+        if (hasCredential(part, ranges)) return WITHHELD;
+        return mark(part, ranges, glued[i]);
       });
     },
   };
 }
-// An env marker's space ends a query or flag value early. Scan its URL spelling too so
-// a literal tail cannot survive extraction or replay of an already marked row.
-function redactPreview(text: string): string {
-  if (text.includes('[env value]') && (text.includes('=') || text.includes('--'))) {
-    const encoded = text.replaceAll('[env value]', '[env%20value]');
-    if (redactCredentialText(encoded) !== encoded) return CREDENTIAL_WITHHELD;
+// Both readings have identical offsets. A covered password does not excuse a
+// second match on the line, or even one visible character of the same password.
+function credentialHits(text: string, matches: Range[]): Set<number> {
+  // Stored rows no longer have an env map. Read each marker as one word
+  // of the same width, with no digits, and exempt only its exact columns.
+  const markers: Range[] = [];
+  const reading = text.replaceAll('[env value]', (_, at: number) => {
+    markers.push([at, at + '[env value]'.length]);
+    return 'env_preview';
+  });
+  matches = union(matches, markers);
+  const starts = [0];
+  const ends = new Uint32Array(matches.length ? text.length : 0);
+  if (matches.length) {
+    for (const [from, to] of matches) ends.fill(to, from, to);
+    for (const newline of text.matchAll(/\n/g)) starts.push(newline.index + 1);
   }
-  return redactCredentialText(text);
+  const covered = (line: number, from: number, to: number) => {
+    const start = starts[line - 1]!;
+    return ends[start + from]! >= start + to;
+  };
+  const scan = (reading: string) =>
+    credentialRedactionLines(reading, matches.length ? covered : undefined);
+  const hits = scan(text);
+  for (const spelling of new Set([text, reading])) {
+    if (spelling !== text) for (const line of scan(spelling)) hits.add(line);
+    if (spelling.includes('\\'))
+      for (const line of scan(spelling.replaceAll('\\', '/'))) hits.add(line);
+  }
+  return hits;
+}
+
+function hasCredential(text: string, matches: Range[]): boolean {
+  return credentialHits(text, matches).size > 0;
+}
+
+function redactPreview(text: string, matches: Range[] = []): string {
+  if (text.includes('\0')) return CREDENTIAL_WITHHELD;
+  const hits = credentialHits(text, matches);
+  if (!hits.size) return mark(text, matches);
+  // A multiline env copy can cross a withheld line. Clip it at the line
+  // boundaries so that neither end leaks and line numbers stay aligned.
+  let line = 0;
+  let next = 0;
+  return text.replace(/[^\n]*(?:\n|$)/g, (part, at: number) => {
+    if (!part) return part;
+    const ending = part.endsWith('\r\n') ? '\r\n' : part.endsWith('\n') ? '\n' : '';
+    if (hits.has(++line)) return CREDENTIAL_WITHHELD + ending;
+    while (next < matches.length && matches[next]![1] <= at) next++;
+    let last = next;
+    while (last < matches.length && matches[last]![0] < at + part.length) last++;
+    const body = part.slice(0, part.length - ending.length);
+    return mark(body, clip(matches.slice(next, last), at, body.length)) + ending;
+  });
 }
 
 /** Replace env copies and redact each original string BEFORE JSON quoting or truncation. */
@@ -395,10 +449,10 @@ function sanitizer(
 ) {
   const replaceEnv = envReplacer(values, budget);
   return (value: string, redact = redactPreview): string => {
-    const replaced = replaceEnv.replace(value);
-    if (replaced === WITHHELD) return WITHHELD;
+    const matches = replaceEnv.find(value);
+    if (!matches || value === WITHHELD) return WITHHELD;
     // These are raw strings, so C0 characters still need escaping before truncation.
-    let safe = escapeToolingDisplayText(redact(replaced)).replace(
+    let safe = escapeToolingDisplayText(redact(value, matches)).replace(
       /[\u0000-\u001f]/g,
       (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
     );
@@ -1147,22 +1201,27 @@ function buildReport(
           )
             unsupported();
           else if (Array.isArray(args) && !full()) {
-            const execution = replaceEnv.replace([detail.command ?? '', ...args].join('\n'));
+            const command = String(detail.command ?? '');
+            const execution = [command, ...args].join('\n');
             // Also as one argv line, so a flag and its value in separate args are read as a pair.
-            const argv = replaceEnv.replace([detail.command ?? '', ...args].join(' '));
-            if (redactPreview(execution) !== execution || redactPreview(argv) !== argv) {
-              detail.command = WITHHELD;
+            const argv = [command, ...args].join(' ');
+            const lines = replaceEnv.find(execution);
+            const words = replaceEnv.find(argv);
+            if (!lines || !words) {
+              if (detail.command !== undefined) detail.command = WITHHELD;
               detail.args = WITHHELD;
             } else {
-              // Display only: the checks above keep reading the raw strings.
-              // No URL pattern crosses a newline, so the joined args cut as each one would.
-              const [command, argumentsPreview] = shownCut(
-                [String(detail.command ?? ''), args.join('\n')],
+              const commandHit = hasCredential(command, clip(lines, 0, command.length));
+              const sensitive = hasCredential(execution, lines) || hasCredential(argv, words);
+              // Cut the fields together even if args will be withheld. An env copy
+              // can straddle the join and leave a prefix in the command.
+              const [program, argumentsPreview] = shownCut(
+                [command, args.join('\n')],
                 replaceExecution,
                 replaceRaw,
               );
-              if (detail.command !== undefined) detail.command = command!;
-              detail.args = argumentsPreview!;
+              if (detail.command !== undefined) detail.command = commandHit ? WITHHELD : program!;
+              detail.args = sensitive ? WITHHELD : argumentsPreview!;
               executionReplaced = true;
             }
           }
