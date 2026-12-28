@@ -3,11 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { FormSchema } from '@haive/shared';
 import { pendingImportedMcpServers } from '@haive/shared';
 import { hasAmbiguousGitUserinfo, redactGitUrl } from '@haive/shared/schemas';
-import {
-  CREDENTIAL_WITHHELD,
-  credentialRedactionLines,
-  redactCredentialText,
-} from '@haive/shared/credential-scan';
+import { CREDENTIAL_WITHHELD, credentialRedactionLines } from '@haive/shared/credential-scan';
 import { decodeUtf8Strict, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
 import {
   captureProjectTooling,
@@ -329,15 +325,15 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
   return {
     replace(value: string) {
       const matches = intervals(value);
-      return matches === null ? WITHHELD : mark(value, matches);
+      return matches === null ? WITHHELD : redactPreview(value, matches);
     },
     find: intervals,
     /** `replace` of the value, and the same with the ranges of `also` replaced too. */
     widened(value: string, also: Range[]): [string, string] {
       const matches = intervals(value);
       if (matches === null) return [WITHHELD, WITHHELD];
-      const shown = mark(value, matches);
-      return [shown, also.length ? mark(value, union(matches, also)) : shown];
+      const shown = redactPreview(value, matches);
+      return [shown, also.length ? redactPreview(value, union(matches, also)) : shown];
     },
     /** `intervals` of the text, searched only where a match can cross one of the ranges. */
     near(text: string, ranges: Range[]): Range[] | null {
@@ -475,6 +471,13 @@ function sanitizer(
 ) {
   const replaceEnv = envReplacer(values, budget);
   return (value: string, redact = redactPreview): string => {
+    // A stored preview has escaped physical lines. Restore their boundaries
+    // for the scanner and escape them again below, preserving neighboring lines.
+    if (replay && redact === redactPreview)
+      value = value
+        .replaceAll('\\u000a', '\n')
+        .replaceAll('\\u000d', '\r')
+        .replaceAll('\\u0009', '\t');
     const matches = replaceEnv.find(value);
     if (!matches || value === WITHHELD) return WITHHELD;
     // These are raw strings, so C0 characters still need escaping before truncation.
@@ -513,7 +516,7 @@ function sensitiveHookPath(origin: string, path: string, matches: Range[]): bool
 function redactHookPath(preview: string): string {
   const origin = /^https?:\/\/[^/]+/.exec(preview)?.[0];
   if (!origin) return redactPreview(preview);
-  if (redactCredentialText(origin) !== origin) return CREDENTIAL_WITHHELD;
+  if (hasCredential(origin, [])) return CREDENTIAL_WITHHELD;
   const path = preview.slice(origin.length);
   // Query-style credentials need the URL scheme to trigger the scanner. Stored
   // previews can already have display escapes for the controls HTTP parsing drops.

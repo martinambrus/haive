@@ -2445,4 +2445,73 @@ describe('T994u fix-1', () => {
       expect(detail(report, 'hooks').command === withheld).toBe(true);
     }
   });
+
+  it.each([
+    ...credentials,
+    'gh auth --token VALUE',
+    'API_TOKEN=VALUE ./run.sh',
+    'curl https://h.test/x?token=VALUE',
+    'curl --silent -H "Authorization: Bearer VALUE"',
+    'TOKEN=VALUE',
+    'https://VALUE@host.test',
+  ])('D4 keeps a bare marker in %s', (template) => {
+    const value = secret() + secret();
+    const command = template.replace('VALUE', value);
+    const report = settings({
+      env: { KEY: value },
+      hooks: hook(command),
+      permissions: { allow: [command] },
+    });
+    for (const sink of [report, sanitizeAgentConfigReport(report)]) {
+      const expected = template.replace('VALUE', marker);
+      expect.soft(detail(sink, 'hooks').command === expected).toBe(true);
+      expect.soft(detail(sink, 'permissions').allow === expected).toBe(true);
+    }
+  });
+
+  it('D4 keeps MCP command and marked arguments when the whole value is covered', () => {
+    const value = secret();
+    const report = settings({
+      env: { KEY: value },
+      mcpServers: { demo: { command: 'gh', args: ['auth', '--token', value] } },
+    });
+    expect(detail(report, 'mcp')).toMatchObject({
+      command: 'gh',
+      args: 'auth\\u000a--token\\u000a[env value]',
+    });
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it('D4 withholds only the affected line, including on replay', () => {
+    const value = secret();
+    const command = `echo before\ngh auth --token ${value}${secret()}\necho after`;
+    const report = settings({ env: { KEY: value }, hooks: hook(command) });
+    const expected = `echo before\\u000a${withheld}\\u000aecho after`;
+    expect.soft(detail(report, 'hooks').command === expected).toBe(true);
+    entries(report, 'hooks')[0]!.detail = JSON.stringify({
+      command: command.replace(value, marker).replaceAll('\n', '\\u000a'),
+    });
+    expect(detail(sanitizeAgentConfigReport(report), 'hooks').command === expected).toBe(true);
+  });
+
+  it('D4 keeps a fully covered Composer map or private key in place', () => {
+    const map = JSON.stringify({ 'github-oauth': { 'github.com': secret() } });
+    const key = ['-----BEGIN PRIVATE KEY-----', secret(), '-----END PRIVATE KEY-----'].join('\n');
+    for (const [prefix, value] of [
+      ['COMPOSER_AUTH=', map],
+      ['echo ', key],
+    ] as const) {
+      const report = settings({ env: { KEY: value }, hooks: hook(prefix + value) });
+      expect.soft(detail(report, 'hooks').command === prefix + marker).toBe(true);
+    }
+  });
+
+  it('D4 keeps a marked HTTP credential if the whole value is covered', () => {
+    const value = secret();
+    const prefix = 'https://receiver.test/send/token=';
+    const hooks = [{ type: 'http', url: prefix + value }];
+    const report = settings({ env: { KEY: value }, hooks: { Stop: [{ hooks }] } });
+    expect(detail(report, 'hooks').url === prefix + marker).toBe(true);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
 });

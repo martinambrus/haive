@@ -402,7 +402,7 @@ function createAuthMap(limit = COMPOSER_AUTH_LINES) {
   let depth = 0;
   let quoted = false;
   let innerEscape = false;
-  function scan(line: string, record?: number): boolean {
+  function scan(line: string, record?: number, covered?: Covered): boolean {
     // Decoded fields share their physical line's budget. Without a record
     // number, each call is a new line as in the plain-text scanner.
     const newRecord = record === undefined || record !== previousRecord;
@@ -462,7 +462,10 @@ function createAuthMap(limit = COMPOSER_AUTH_LINES) {
       else if (!quoted && c === '{') depth++;
       else if (!quoted && c === '}' && --depth === 0) {
         remaining = 0;
-        if (start && placeholderAuthMap(line.slice(start - 1, i + 1), escaped)) {
+        if (
+          start &&
+          (covered?.(start - 1, i + 1) || placeholderAuthMap(line.slice(start - 1, i + 1), escaped))
+        ) {
           return COMPOSER_AUTH_JSON.test(line.slice(i + 1));
         }
         break;
@@ -510,12 +513,15 @@ function scanCredentials(
   // final CRLF line would fail every end-of-command test.
   const lines = content.split(/\r?\n|\r$/);
   const inAuth = composerAuthLines(limits.composerAuthLines);
+  // Discovery reports only the opening marker. A preview must also check
+  // the body, even when the opening marker is covered by an env copy.
+  const inKey = covered && privateKeyLines('evidence');
   let continuedThrough = -1;
   let composerCredential = false;
   for (let i = 0; i < lines.length; i++) {
     const text = lines[i]!;
     const hidden = covered && ((start: number, end: number) => covered(i + 1, start, end));
-    const auth = inAuth(text);
+    const auth = inAuth(text, undefined, hidden);
     if (i > continuedThrough && continues(text)) {
       continuedThrough = i;
       const parts: string[] = [];
@@ -527,7 +533,7 @@ function scanCredentials(
     }
     // One location per line keeps accountability unambiguous when multiple patterns match.
     let kind: CredentialCandidate['kind'] | undefined;
-    if (PRIVATE_KEY.test(text)) kind = 'private key';
+    if (inKey ? inKey(text, hidden) : PRIVATE_KEY.test(text)) kind = 'private key';
     else if (hasProviderKey(text, hidden) && !text.includes('AKIAIOSFODNN7EXAMPLE'))
       kind = 'provider key';
     else if (auth || hasLiteralAssignment(text, ASSIGNMENT, 3, hidden))
@@ -586,15 +592,19 @@ function privateKeyLines(mode: 'progress' | 'evidence', limit = KEY_PROGRESS_LIN
 function createKeyTracker(mode: 'progress' | 'evidence', limit = KEY_PROGRESS_LINES) {
   let end: string | undefined;
   let withheld = 0;
-  function scan(line: string): boolean {
-    if (PRIVATE_KEY.test(line)) withheld = 0;
-    end ??= PRIVATE_KEY.exec(line)?.[0].replace('-----BEGIN ', '-----END ');
+  function scan(line: string, covered?: Covered): boolean {
+    const begin = PRIVATE_KEY.exec(line);
+    if (begin) withheld = 0;
+    const start = end ? 0 : begin?.index;
+    end ??= begin?.[0].replace('-----BEGIN ', '-----END ');
     if (!end) return false;
-    if (line.includes(end) || (mode === 'progress' && ++withheld >= limit)) {
+    const close = line.indexOf(end);
+    const hidden = covered?.(start ?? 0, close < 0 ? line.length : close + end.length);
+    if (close >= 0 || (mode === 'progress' && ++withheld >= limit)) {
       end = undefined;
       withheld = 0;
     }
-    return true;
+    return !hidden;
   }
   return { scan, isOpen: () => !!end };
 }
@@ -714,14 +724,7 @@ export function credentialRedactionLines(
     for (let i = 1; i <= count; i++) lines.add(i);
     return lines;
   }
-  scanCredentials(content, (line) => lines.add(line), {}, covered);
-  if (!lines.size) return lines;
-  const inKey = privateKeyLines('evidence');
-  let line = 0;
-  for (const text of content.split('\n')) {
-    line++;
-    if (inKey(text)) lines.add(line);
-  }
+  scanCredentials(content, (line) => lines.add(line), {}, covered ?? (() => false));
   return lines;
 }
 
