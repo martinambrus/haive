@@ -2719,9 +2719,9 @@ async function snapshotOverride(
   handle: DdevRunnerHandle,
   waitSeconds: number,
 ): Promise<BackupPin | 'busy' | null> {
-  const warn = (errorClass: string, exitCode: number | null) => {
+  const warn = (errorClass: string, exitCode: number | null, code?: string | number) => {
     log.warn(
-      { errorClass, exitCode },
+      { taskId: handle.taskId, errorClass, exitCode, code },
       'Could not verify the DDEV database version before snapshot',
     );
     return null;
@@ -2746,7 +2746,8 @@ async function snapshotOverride(
       ? null
       : pin;
   } catch (error) {
-    return warn(safeErrorDetails(error).name, null);
+    const { name, code } = safeErrorDetails(error);
+    return warn(name, null, code);
   }
 }
 

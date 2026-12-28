@@ -1482,7 +1482,7 @@ describe('access snapshot live pin', () => {
       expect(events).toEqual(fault === 'postgres' ? ['snapshot'] : ['probe', 'snapshot']);
       if (fault === 'probe' || fault === 'ambiguous') {
         expect(warn).toHaveBeenCalledWith(
-          { errorClass: expect.any(String), exitCode: fault === 'probe' ? 1 : 0 },
+          { taskId: task, errorClass: expect.any(String), exitCode: fault === 'probe' ? 1 : 0 },
           expect.stringMatching(/version/i),
         );
         expect(JSON.stringify(warn.mock.calls)).not.toContain('private output');

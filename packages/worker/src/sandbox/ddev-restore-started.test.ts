@@ -106,8 +106,10 @@ vi.mock('../db.js', () => ({
 vi.mock('./runner-probe.js', async (original) => ({
   ...(await original<typeof import('./runner-probe.js')>()),
   findTaskRunner: async () => (h.absent ? null : { id: 'immutable', running: h.running }),
-  taskRunnerId: async ({ container, pinnedId }: { container: string; pinnedId?: string }) =>
-    pinnedId ?? container,
+  taskRunnerId: vi.fn(
+    async ({ container, pinnedId }: { container: string; pinnedId?: string }) =>
+      pinnedId ?? container,
+  ),
 }));
 vi.mock('node:child_process', async (original) => {
   const { withRestoreInput } = await import('../../test/support/ddev-restore-exec.js');
@@ -119,6 +121,7 @@ vi.mock('node:child_process', async (original) => {
   };
 });
 
+import { taskRunnerId } from './runner-probe.js';
 import {
   ddevSnapshot,
   keepDdevDatabase,
@@ -755,6 +758,19 @@ it('keeps the rename owed if Docker stops answering during observation', async (
   await expect(choose('discard_rename')).rejects.toMatchObject({ reason: 'busy' });
   expect(h.spawn).toHaveBeenCalledOnce();
   expect(h.eventId).toBe('event');
+});
+
+it('identifies the task and thrown probe code without logging private output', async () => {
+  vi.mocked(taskRunnerId).mockRejectedValueOnce(
+    Object.assign(new TypeError('private output'), { code: 'EIO' }),
+  );
+  const result = await ddevSnapshot(handle, 'haive-import-task');
+  expect(result.exitCode).toBe(0);
+  expect(warn).toHaveBeenCalledWith(
+    { taskId: 'task', errorClass: 'TypeError', code: 'EIO', exitCode: null },
+    expect.stringMatching(/version/i),
+  );
+  expect(JSON.stringify(warn.mock.calls)).not.toContain('private output');
 });
 
 function snapshotSeries(removalFails = false) {
