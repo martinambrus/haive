@@ -30,3 +30,4 @@ export * from './modules.js';
 export * from './module-sources.js';
 export * from './fix-test-blobs.js';
 export * from './task-claims.js';
+export * from './codex-terminal-auth.js';

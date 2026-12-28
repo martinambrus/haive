@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, type SQL } from 'drizzle-orm';
+import { and, eq, ne, type SQL } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { resolveCliAuthUserVolumeName } from './cli-providers/auth-volume.js';
 import { lockLoginSet } from './cli-providers/login-set.js';
@@ -11,6 +11,44 @@ export interface CliAuthProvider {
   name: CliProviderName;
   authMode: AuthMode;
   isolateAuth: boolean;
+}
+
+export type CodexTerminalOperation = 'admission' | 'publication';
+
+/** Unknown states block. Publication is a separate permission for a recorded agent obligation. */
+export function codexTerminalAllows(
+  claim: { state: string } | undefined,
+  operation: CodexTerminalOperation,
+  recordedAgentObligation = false,
+): boolean {
+  return (
+    !claim ||
+    claim.state === 'released' ||
+    (claim.state === 'draining' && operation === 'publication' && recordedAgentObligation)
+  );
+}
+
+/** Caller holds cliAuthScope's advisory lock; SQL writers pass their write transaction here. */
+export async function readCodexTerminalClaim(db: Pick<Database, 'query'>, scope: string) {
+  return db.query.codexTerminalAuth.findFirst({
+    where: and(
+      eq(schema.codexTerminalAuth.scope, scope),
+      ne(schema.codexTerminalAuth.state, 'released'),
+    ),
+  });
+}
+
+export async function codexTerminalScopeAllows(
+  db: Pick<Database, 'query'>,
+  scope: string,
+  operation: CodexTerminalOperation = 'admission',
+  recordedAgentObligation = false,
+): Promise<boolean> {
+  return codexTerminalAllows(
+    await readCodexTerminalClaim(db, scope),
+    operation,
+    recordedAgentObligation,
+  );
 }
 
 /** Shared rows must serialize on the actual credential namespace, not their row ids. */
