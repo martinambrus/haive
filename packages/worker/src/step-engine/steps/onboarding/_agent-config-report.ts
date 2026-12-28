@@ -377,6 +377,16 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
     },
   };
 }
+// An env marker's space ends a query or flag value early. Scan its URL spelling too so
+// a literal tail cannot survive extraction or replay of an already marked row.
+function redactPreview(text: string): string {
+  if (text.includes('[env value]') && (text.includes('=') || text.includes('--'))) {
+    const encoded = text.replaceAll('[env value]', '[env%20value]');
+    if (redactCredentialText(encoded) !== encoded) return CREDENTIAL_WITHHELD;
+  }
+  return redactCredentialText(text);
+}
+
 /** Replace env copies and redact each original string BEFORE JSON quoting or truncation. */
 function sanitizer(
   report: AgentConfigReport,
@@ -386,7 +396,7 @@ function sanitizer(
   budget?: EnvReplacementBudget,
 ) {
   const replaceEnv = envReplacer(values, budget);
-  return (value: string, redact = redactCredentialText): string => {
+  return (value: string, redact = redactPreview): string => {
     const replaced = replaceEnv.replace(value);
     if (replaced === WITHHELD) return WITHHELD;
     // These are raw strings, so C0 characters still need escaping before truncation.
@@ -411,13 +421,13 @@ function sanitizer(
 // should disappear when it contains a credential, including on stored-report replay.
 function redactHookPath(preview: string): string {
   const origin = /^https?:\/\/[^/]+/.exec(preview)?.[0];
-  if (!origin) return redactCredentialText(preview);
+  if (!origin) return redactPreview(preview);
   if (redactCredentialText(origin) !== origin) return CREDENTIAL_WITHHELD;
   const path = preview.slice(origin.length);
   // Query-style credentials need the URL scheme to trigger the scanner. Stored
   // previews can already have display escapes for the controls HTTP parsing drops.
   const sensitive = (part: string) =>
-    redactCredentialText(origin + part) !== origin + part || redactCredentialText(part) !== part;
+    redactPreview(origin + part) !== origin + part || redactPreview(part) !== part;
   const clean = path.replace(/[\t\n\r]|\\u000[9ad]/g, '').replaceAll('\\', '/');
   // A stored row has no env map to recheck a split value in a discarded segment.
   const ambiguous = /[\t\n\r]|\\u000[9ad]/.test(path) && /\/(?:\.|%2e){2}(?:\/|$)/i.test(clean);
@@ -514,6 +524,8 @@ function hookUrlPreview(
   const offset = url.origin.length + 1;
   const shownPath = shown.slice(offset);
   const visible = clip(normalized, offset, shownPath.length);
+  // Check the parsed spelling before a marker can break a credential into fragments.
+  if ((matches.length || visible.length) && redactHookPath(shown) !== shown) return hidden;
   if (matches.length) {
     // HTTP parsing ignores tabs and newlines and accepts backslashes as separators.
     const start = /^[^:]*:[/\\\t\n\r]*[^/\\?#]*/.exec(value)![0].length;
@@ -1137,10 +1149,7 @@ function buildReport(
             const execution = replaceEnv.replace([detail.command ?? '', ...args].join('\n'));
             // Also as one argv line, so a flag and its value in separate args are read as a pair.
             const argv = replaceEnv.replace([detail.command ?? '', ...args].join(' '));
-            if (
-              redactCredentialText(execution) !== execution ||
-              redactCredentialText(argv) !== argv
-            ) {
+            if (redactPreview(execution) !== execution || redactPreview(argv) !== argv) {
               detail.command = WITHHELD;
               detail.args = WITHHELD;
             } else {
