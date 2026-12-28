@@ -1417,6 +1417,10 @@ export function fixerLeftoversWarning(taskId: string, leftovers: FixerLeftovers)
 export const HAIVE_OWN_FILES_LINE =
   'Leave `.haive-data/plan.json`, `.haive-data/plan.md` and everything under `.haive-data/state/` alone: Haive merges those itself. Every other conflicted file is yours to resolve.';
 
+export function incomingMarkerNote(branch: string, incomingSha: string): string {
+  return `In the conflict markers, ${safeRef(incomingSha)} is ${safeRef(branch)} as fetched for this merge.`;
+}
+
 /** Build the conflict-resolution agent's prompt. `title` is an optional
  *  human-readable label for the branch; `guidance` is the user's free-text answer
  *  to a prior clarification (omitted when none). The static instructions are the
@@ -1427,11 +1431,13 @@ export function buildMergeFixPrompt(
   title?: string,
   guidance?: string,
   haiveMergesItsFiles = false,
+  incomingSha?: string,
 ): string {
   return [
     'A git merge conflict occurred while merging an implemented issue branch into the integration branch.',
     'Your working directory is the integration worktree, MID-MERGE — the conflict markers are live in the files.',
     `Conflicting branch: ${safeRef(branch)}${title ? ` (${safeTitle(title)})` : ''}.`,
+    ...(incomingSha ? [incomingMarkerNote(branch, incomingSha)] : []),
     '',
     // Its OWN variant, not the coder's. This agent edits files and the host stages and commits
     // the result, so it needs the tree-is-data protection — but the acting variant tells an

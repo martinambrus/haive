@@ -6,7 +6,7 @@ import { isBranchName } from '@haive/shared/git-args';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { detectOrigin, gitRun, OriginUrlError } from '../../../repo/git-push.js';
 import { gitGaveNoAnswer } from '../../../repo/git-exec.js';
-import { buildMergeFixPrompt } from '../../git-merge.js';
+import { buildMergeFixPrompt, incomingMarkerNote } from '../../git-merge.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { fastForwardBase, fetchOrigin } from '../../base-sync.js';
 import { releaseMergeDir } from '../../merge-dir-claim.js';
@@ -276,11 +276,13 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
   mergeResolve: {
     requiredCapabilities: ['tool_use', 'file_write'],
     selectedMerge: (formValues) => formValues.syncAction === 'merge',
-    buildFixPrompt: ({ featureBranch, guidance }) =>
-      buildMergeFixPrompt(featureBranch, undefined, guidance, true),
-    buildClarificationForm: ({ baseBranch, featureBranch, uncertainty }) => ({
+    buildFixPrompt: ({ featureBranch, guidance, incomingSha }) =>
+      buildMergeFixPrompt(featureBranch, undefined, guidance, true, incomingSha),
+    buildClarificationForm: ({ baseBranch, featureBranch, uncertainty, incomingSha }) => ({
       title: 'Sync conflict — your input needed',
-      description: `The AI is unsure how to merge ${featureBranch} into ${baseBranch}.`,
+      description:
+        `The AI is unsure how to merge ${featureBranch} into ${baseBranch}.` +
+        (incomingSha ? ` ${incomingMarkerNote(featureBranch, incomingSha)}` : ''),
       fields: [
         {
           type: 'note',

@@ -13,7 +13,7 @@ import {
   scrubSecret,
 } from '../../../repo/git-push.js';
 import { gitGaveNoAnswer } from '../../../repo/git-exec.js';
-import { buildMergeFixPrompt } from '../../git-merge.js';
+import { buildMergeFixPrompt, incomingMarkerNote } from '../../git-merge.js';
 import { loadPreviousStepOutput } from './_helpers.js';
 
 // 12-post-onboarding commits the generated files on the current branch. This step
@@ -292,11 +292,13 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
   mergeResolve: {
     requiredCapabilities: ['tool_use', 'file_write'],
     selectedMerge: (formValues) => formValues.pushBase === true,
-    buildFixPrompt: ({ featureBranch, guidance }) =>
-      buildMergeFixPrompt(featureBranch, undefined, guidance, true),
-    buildClarificationForm: ({ baseBranch, featureBranch, uncertainty }) => ({
+    buildFixPrompt: ({ featureBranch, guidance, incomingSha }) =>
+      buildMergeFixPrompt(featureBranch, undefined, guidance, true, incomingSha),
+    buildClarificationForm: ({ baseBranch, featureBranch, uncertainty, incomingSha }) => ({
       title: 'Push conflict - your input needed',
-      description: `The AI is unsure how to merge ${featureBranch} into ${baseBranch}.`,
+      description:
+        `The AI is unsure how to merge ${featureBranch} into ${baseBranch}.` +
+        (incomingSha ? ` ${incomingMarkerNote(featureBranch, incomingSha)}` : ''),
       fields: [
         {
           type: 'note',

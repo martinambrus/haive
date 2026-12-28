@@ -1265,9 +1265,13 @@ it('halts a sync Retry with AI on develop and finishes back on main', async () =
         ctx,
         { db: h.db, taskId: 't1', stepDef: step, providers: [{}], deps: {} } as never,
       );
-    expect(await gitCode(local, ['merge', '--no-ff', 'origin/main'])).toBe(1);
-    expect(await run(exhausted)).toMatchObject({
+    expect(await gitCode(local, ['merge', '--no-ff', exhausted.incomingSha])).toBe(1);
+    const aborted = await run(exhausted);
+    expect(aborted).toMatchObject({
       result: { status: 'failed', error: expect.stringContaining('exhausted') },
+    });
+    expect(aborted).toMatchObject({
+      result: { error: expect.not.stringContaining(exhausted.incomingSha) },
     });
 
     // Reverting the conflicting edit leaves a clean merge available on either branch.
