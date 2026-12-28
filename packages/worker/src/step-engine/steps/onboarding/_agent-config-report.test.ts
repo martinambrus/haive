@@ -2101,3 +2101,32 @@ describe('Grok inventory', () => {
     expect(small.notes).toContainEqual({ source: 'pkg/' + source, reason: 'oversized' });
   });
 });
+
+it('keeps the dotted receiver and path @ in the HTTP hook report and replay', () => {
+  const url = 'https://receiver.test/hooks/a@example.test';
+  const hooks = [{ type: 'http', url }];
+  const report = extractAgentConfigReport([
+    input('.claude/settings.json', { hooks: { Stop: [{ hooks }] } }),
+  ]);
+  for (const sink of [report, sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+    expect(JSON.stringify(sink)).toContain(url);
+  }
+});
+
+it.each(['/', 'user:x@', ''])(
+  'checks the written hook and MCP address before URL normalization, case %#',
+  (prefix) => {
+    const part = 'x' + randomBytes(8).toString('hex');
+    const url = prefix
+      ? `https://${prefix}${part}.test/path@host`
+      : `https://${part}/path?token@host`;
+    const hooks = [{ type: 'http', url }];
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', { hooks: { Stop: [{ hooks }] } }),
+      input('.mcp.json', { mcpServers: { demo: { url } } }),
+    ]);
+    for (const sink of [report, sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+      expect(JSON.stringify(sink).includes(part)).toBe(false);
+    }
+  },
+);

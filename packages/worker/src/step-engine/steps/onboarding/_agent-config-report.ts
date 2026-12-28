@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { FormSchema } from '@haive/shared';
 import { pendingImportedMcpServers } from '@haive/shared';
-import { redactGitUrl } from '@haive/shared/schemas';
+import { hasAmbiguousGitUserinfo, redactGitUrl } from '@haive/shared/schemas';
 import { CREDENTIAL_WITHHELD, redactCredentialText } from '@haive/shared/credential-scan';
 import { decodeUtf8Strict, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
 import {
@@ -462,8 +462,8 @@ function writtenHookRanges(path: string, shown: string, matches: Range[]): Range
   return matches.map(([from, to]) => [starts[from]!, ends[to - 1]!]);
 }
 
-// Keep HTTP hook paths so the owner can identify the receiver. Parsing first separates a
-// pathless URL's query from the authority even when that query contains an @ sign.
+// Keep HTTP hook paths so the owner can identify the receiver. Check the original spelling
+// first because URL normalization can turn a split token into an ordinary-looking host.
 function hookUrlPreview(
   value: string,
   env?: { raw: ReturnType<typeof envReplacer>; shown: ReturnType<typeof envReplacer> },
@@ -472,6 +472,7 @@ function hookUrlPreview(
   // and count a second truncation.
   const suffix = !env && value.endsWith(TRUNCATED) ? TRUNCATED : '';
   const text = suffix ? value.slice(0, -suffix.length) : value;
+  if (hasAmbiguousGitUserinfo(text)) return WITHHELD;
   if (!env && text === CREDENTIAL_WITHHELD) return value;
   if (!env && (suffix || text.includes('[env value]'))) {
     // Stored paths are display text. Recheck the authority separately so the parser cannot
@@ -517,6 +518,7 @@ function hookUrlPreview(
 
 /** Match Gemini endpoint disclosure: HTTP(S) origin only, never URL suffixes. */
 function endpointPreview(value: string): string {
+  if (hasAmbiguousGitUserinfo(value)) return WITHHELD;
   try {
     const url = new URL(value);
     return ['http:', 'https:'].includes(url.protocol) && url.origin !== 'null'

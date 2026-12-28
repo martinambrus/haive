@@ -679,3 +679,21 @@ it.each(['https', 'ssh'])(
     expect(message).toContain('Could not resolve host');
   },
 );
+
+it.each([0, 128])(
+  'keeps Git diagnostics for a dotted origin with a path @ (exit %i)',
+  async (code) => {
+    const target = 'https://example.test/org/repo@v2';
+    const stderr = code ? 'push rejected' : 'up to date';
+    vi.spyOn(gitExec, 'gitRun').mockImplementation(async (_cwd, args) =>
+      args.includes('get-url')
+        ? { code: 0, stdout: target, stderr: '' }
+        : { code, stdout: '', stderr },
+    );
+    const result = await originGitRun(root, ['push', 'origin'], {
+      db: dbFor('admin'),
+      userId: 'owner',
+    });
+    expect(result).toMatchObject({ code, stderr });
+  },
+);
