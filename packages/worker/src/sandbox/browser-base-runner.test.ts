@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { randomUUID } from 'node:crypto';
-import { expect, it, vi } from 'vitest';
-import { installLabel, appRunnerName } from '@haive/shared';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { installLabel, appRunnerName, logger } from '@haive/shared';
 import { replayCreateArgs, replayName } from './app-runner.js';
 import { errorSignature } from '../step-engine/steps/workflow/_browser-base-repro.js';
 import { withBaseRunner } from './browser-base-runner.js';
@@ -102,7 +102,35 @@ it.each(['reserve', 'create', 'start', 'use', 'close', 'remove', 'success'])(
     );
   },
 );
+it.each(['closeDesktop', 'remove'] as const)(
+  'reports only the failed replay teardown action and safe cause for %s',
+  async (action) => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const fail = async () => {
+      throw Object.assign(new TypeError('private command'), { code: 17, stderr: 'private output' });
+    };
+    const remove = vi.fn(action === 'remove' ? fail : async () => {});
+    await withBaseRunner(input, async () => true, {
+      reserve: async () => ({ caps, weightMb: 2560, release: vi.fn() }),
+      create: async () => id,
+      start: async () => {},
+      close: action === 'closeDesktop' ? fail : async () => {},
+      remove,
+    });
+    expect(remove).toHaveBeenCalledExactlyOnceWith(id);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      { id, action, cause: { name: 'TypeError', code: 17 } },
+      action === 'remove'
+        ? expect.stringContaining('sweep will retry removal')
+        : expect.not.stringContaining('retry removal'),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+  },
+);
 it('bounds teardown and still attempts removal after a stalled close', async () => {
+  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+  onTestFinished(() => warn.mockRestore());
   vi.useFakeTimers();
   try {
     const release = vi.fn(),
@@ -122,10 +150,60 @@ it('bounds teardown and still attempts removal after a stalled close', async () 
     await vi.advanceTimersByTimeAsync(10);
     expect(await work).toBe(true);
     expect(remove).toHaveBeenCalledWith(id);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      { id, action: 'closeDesktop', cause: { name: 'Error', code: 'ETIMEDOUT' } },
+      expect.not.stringContaining('retry removal'),
+    );
     expect(release).toHaveBeenCalledOnce();
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('distinguishes a cancelled create timeout from a failed late removal', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+  onTestFinished(() => warn.mockRestore());
+  const parent = new AbortController();
+  const creating = Promise.withResolvers<string>();
+  const started = Promise.withResolvers<void>();
+  const work = withBaseRunner(
+    { ...input, signal: parent.signal },
+    async () => true,
+    {
+      reserve: async () => ({ caps, weightMb: 2560, release: vi.fn() }),
+      create: () => {
+        started.resolve();
+        return creating.promise;
+      },
+      start: vi.fn(),
+      close: vi.fn(),
+      remove: vi.fn().mockRejectedValue(new Error('private command')),
+    },
+    5,
+  );
+  await started.promise;
+  parent.abort();
+  const cancelled = expect(work).rejects.toBe(parent.signal.reason);
+  await vi.advanceTimersByTimeAsync(5);
+  await cancelled;
+  expect(warn).toHaveBeenCalledExactlyOnceWith(
+    {
+      id: replayName(taskId, attempt),
+      action: 'waitForCreate',
+      cause: { name: 'Error', code: 'ETIMEDOUT' },
+    },
+    expect.not.stringContaining('retry removal'),
+  );
+  creating.resolve(id);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(warn).toHaveBeenLastCalledWith(
+    { id, action: 'remove', cause: { name: 'Error' } },
+    expect.stringContaining('sweep will retry removal'),
+  );
 });
 
 it('aborts a blocked boot and releases the reservation after teardown', async () => {
