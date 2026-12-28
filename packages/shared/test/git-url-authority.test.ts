@@ -191,3 +191,15 @@ it.each(['user:A@B/C@host', 'user:12/A?B@host', 'A/B#C@host'])(
     expect(!result.success && result.issues[0]).toMatch(/percent-encode/i);
   },
 );
+
+it.each(['ssh://git@host/a@b', 'http://gitea:3000/org/repo@v2'])(
+  'explains how to encode a path @ for case %#',
+  (remoteUrl) => {
+    const parsed = gitRemoteUrlSchema.safeParse(remoteUrl);
+    expect(!parsed.success && parsed.error.issues[0]?.message).toContain('%40');
+    const gate = normalizeStepFormValues('11a-gate-4-push', { remoteUrl });
+    expect(!gate.success && gate.issues[0]).toContain('%40');
+    const encoded = remoteUrl.replace(/@([^@]+)$/, '%40$1');
+    expect(gitRemoteUrlSchema.parse(encoded)).toBe(encoded);
+  },
+);

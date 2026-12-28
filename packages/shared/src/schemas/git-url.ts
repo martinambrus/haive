@@ -385,7 +385,7 @@ export function redactGitText(text: string): string {
 }
 
 export const GIT_CREDENTIAL_ENCODING_MESSAGE =
-  'Percent-encode the credential in the Git address. Use %3F for ?, %23 for # and %2F for /.';
+  'Percent-encode the credential in the Git address. Use %3F for ?, %23 for # and %2F for /. For an @ in the path, use %40.';
 
 const gitAddress = z.string().trim().min(1).max(2048);
 

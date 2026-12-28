@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { isWithheldGitUrl } from '@haive/shared/schemas';
+import { GIT_CREDENTIAL_ENCODING_MESSAGE, isWithheldGitUrl } from '@haive/shared/schemas';
 import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { api, linkRepositoryRemote } from '@/lib/api-client';
 import { Button, FormError, Input, Label } from '@/components/ui';
@@ -134,7 +134,7 @@ export function LinkOriginDialog({
           {withheld && (
             <InlineMarkdown
               className="text-xs text-amber-400"
-              body="The stored address may contain a credential in a form Haive cannot show. Re-enter the address with the credential percent-encoded. Use %3F for ?, %23 for # and %2F for /."
+              body={`The stored address may contain a credential in a form Haive cannot show. Re-enter the address. ${GIT_CREDENTIAL_ENCODING_MESSAGE}`}
             />
           )}
           <Input
