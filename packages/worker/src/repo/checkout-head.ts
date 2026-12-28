@@ -47,8 +47,9 @@ export async function readCheckoutBranch(
   const ref = head.stdout.trim();
   if (!ref.startsWith('refs/heads/'))
     return { branch: null, error: 'HEAD does not name a local branch' };
-  // A symbolic ref exists even before the first commit.
-  const tip = await gitRun(repoPath, ['rev-parse', '-q', '--verify', 'HEAD']);
+  // A symbolic ref exists even before the first commit. Verify the branch's own tip by its full
+  // name, so this read stays distinct from the HEAD reads the merge steps make (and fault-inject).
+  const tip = await gitRun(repoPath, ['rev-parse', '-q', '--verify', `${ref}^{commit}`]);
   if (tip.code === 1) return { branch: null, error: null };
   if (tip.code !== 0) return { branch: null, error: readFailure('rev-parse', tip) };
   return { branch: ref.slice('refs/heads/'.length), error: null };

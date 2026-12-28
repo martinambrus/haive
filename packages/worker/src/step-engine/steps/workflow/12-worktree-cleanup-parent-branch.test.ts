@@ -99,7 +99,7 @@ describe('12-worktree-cleanup detect: the parent checkout branch', () => {
 
   it('keeps the reason when verifying the tip fails', async () => {
     const { parent, wt } = await setupWorktree();
-    shim = await failGit(['rev-parse', '-q', '--verify', 'HEAD']);
+    shim = await failGit(['rev-parse', '-q', '--verify', 'refs/heads/main^{commit}']);
     await expect(worktreeCleanupStep.detect!(detectCtx(parent, wt))).rejects.toThrow(
       'fatal: simulated failure',
     );
