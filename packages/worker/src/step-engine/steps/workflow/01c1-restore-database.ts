@@ -1,10 +1,14 @@
-import { isRenameBackup, pendingDatabaseRestore } from '@haive/shared/database-restore';
-import { eq } from 'drizzle-orm';
+import {
+  discardOnly,
+  isRenameBackup,
+  pendingDatabaseRestore,
+} from '@haive/shared/database-restore';
+import { and, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import type { FormSchema } from '@haive/shared';
 import { safeErrorDetails } from '@haive/shared/logger';
-import { schema } from '@haive/database';
+import { schema, type DbTx } from '@haive/database';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
-import { readTextNoFollow } from '@haive/shared/fs-safe';
+import { readTextNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 import { splitUploadPath, workspaceAnchor } from '../../../repo/worktree-paths.js';
 import {
   ReopenStepFormError,
@@ -36,12 +40,6 @@ import {
   offerDatabaseRestore,
   sweepDatabaseSnapshots,
 } from '../../../repo/database-snapshots.js';
-import {
-  consumeImportedUpload,
-  lockCompleteUpload,
-  restoreDatabaseStepId,
-  siblingImported,
-} from '../../../repo/database-upload.js';
 import { settleDatabaseRestore } from '../../../repo/database-restore.js';
 
 import { importDdevDatabaseSnapshot } from '../../../sandbox/ddev-database-import.js';
@@ -51,6 +49,8 @@ function ddevConfigRef(workspace: string) {
   const { anchor, prefix } = workspaceAnchor(workspace);
   return { anchor, rel: `${prefix}.ddev/config.yaml` };
 }
+
+const restoreDatabaseStepId = '01c1-restore-database';
 
 // Another task can consume the upload between shouldRun, detect and a cached apply.
 async function readUpload(ctx: StepContext, id: string, importedAt?: Date | null) {
@@ -69,7 +69,7 @@ async function readUpload(ctx: StepContext, id: string, importedAt?: Date | null
     // Two imports can finish together. Each holder can still retry its own
     // snapshot while the shared upload remains reserved against new imports.
     if (upload.status === 'complete') {
-      if (!importedAt && (await siblingImported(ctx.db, ctx.taskId, id, true)))
+      if (!importedAt && (await siblingImported(ctx, id, true)))
         throw new Error(
           'This uploaded dump is reserved for recovery by another task. Upload a separate copy for this task.',
         );
@@ -79,12 +79,47 @@ async function readUpload(ctx: StepContext, id: string, importedAt?: Date | null
     // not stamp `importedAt`, so a task that consumed its own upload back then has none, and
     // refusing on its absence alone would turn that task's Retry into this refusal. The sibling
     // query excludes this task, so its own step output never counts as a sibling's.
-    if (!importedAt && (await siblingImported(ctx.db, ctx.taskId, id)))
+    if (!importedAt && (await siblingImported(ctx, id)))
       throw new Error(
         'The uploaded database dump was already used by another task and is no longer stored. Upload it again and start a new task with it.',
       );
   }
   return upload;
+}
+
+async function siblingImported(
+  ctx: StepContext,
+  uploadId: string,
+  recoveryOnly = false,
+  tx?: DbTx,
+): Promise<boolean> {
+  const db = tx ?? ctx.db;
+  const siblings = await db.query.tasks.findMany({
+    where: and(eq(schema.tasks.dbUploadId, uploadId), ne(schema.tasks.id, ctx.taskId)),
+    columns: { id: true, status: true },
+  });
+  const ids = siblings
+    .filter((task) => !recoveryOnly || !discardOnly(task.status))
+    .map((task) => task.id);
+  if (!ids.length) return false;
+  const imported = await db.query.taskDatabaseStates.findFirst({
+    where: and(
+      inArray(schema.taskDatabaseStates.taskId, ids),
+      isNotNull(schema.taskDatabaseStates.importedAt),
+    ),
+    columns: { taskId: true },
+  });
+  if (imported) return true;
+  // Imports before T593 left no `importedAt`, and a deleted repository cascades the state row
+  // away while the task keeps its link. The sibling's restore step row still says it imported.
+  const steps = await db.query.taskSteps.findMany({
+    where: and(
+      inArray(schema.taskSteps.taskId, ids),
+      eq(schema.taskSteps.stepId, restoreDatabaseStepId),
+    ),
+    columns: { output: true },
+  });
+  return steps.some((step) => (step.output as { imported?: unknown } | null)?.imported === true);
 }
 
 interface RestoreDetect {
@@ -268,20 +303,6 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
         ? (await ctx.db.query.tasks.findFirst({ where: eq(schema.tasks.id, ctx.taskId) }))
             ?.orchestrationEpoch
         : undefined;
-    const recordImport = async () => {
-      if (importEpoch === undefined) throw new Error('The task is unavailable');
-      return withSnapshotStep(ctx, importEpoch, async (tx) => {
-        const available = d.dbUploadId && (await lockCompleteUpload(tx, d.dbUploadId));
-        await tx
-          .update(schema.taskDatabaseStates)
-          .set({
-            importedAt: new Date(),
-            ...(d.snapshotRevision !== undefined ? { baseRevision: d.snapshotRevision } : {}),
-          })
-          .where(eq(schema.taskDatabaseStates.taskId, ctx.taskId));
-        return !!available;
-      });
-    };
     if (d.databaseSnapshotId && !d.dbUploadId) {
       const state = await ctx.db.query.taskDatabaseStates.findFirst({
         where: eq(schema.taskDatabaseStates.taskId, ctx.taskId),
@@ -311,20 +332,14 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
     const handle = await ensureDdevWithProgress(ctx, d.repoSubpath);
     let imported = false;
     const dumpRunnerPath = d.dumpRunnerPath;
-    const savedState =
-      d.databaseSnapshotId || d.dbUploadId
-        ? await ctx.db.query.taskDatabaseStates.findFirst({
-            where: eq(schema.taskDatabaseStates.taskId, ctx.taskId),
-          })
-        : null;
-    const upload = d.dbUploadId
-      ? await readUpload(ctx, d.dbUploadId, savedState?.importedAt ?? null)
+    const upload = d.dbUploadId ? await readUpload(ctx, d.dbUploadId) : null;
+    const pendingUpload = upload?.status === 'complete';
+    const savedState = d.databaseSnapshotId
+      ? await ctx.db.query.taskDatabaseStates.findFirst({
+          where: eq(schema.taskDatabaseStates.taskId, ctx.taskId),
+        })
       : null;
-    let pendingUpload = upload?.status === 'complete';
-    // Cached detect data can still name the original dump after an upstream Retry.
-    // Once imported, only the live database can contain subsequent work.
-    const retrySnapshot = pendingUpload && !!savedState?.importedAt;
-    if (!savedState?.importedAt && ((dumpRunnerPath && pendingUpload) || d.databaseSnapshotId)) {
+    if ((dumpRunnerPath && pendingUpload) || (d.databaseSnapshotId && !savedState?.importedAt)) {
       let snapshotForImport: typeof schema.databaseSnapshots.$inferSelect | null = null;
       if (d.databaseSnapshotId) {
         const snapshot = await ctx.db.query.databaseSnapshots.findFirst({
@@ -436,17 +451,12 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
         { eventId: pending?.eventId ?? null },
         'report',
       );
-      // A Stop during the snapshot must not turn a verified import into a new
-      // import on Retry. Reserve the upload before starting that command.
-      if (d.dbUploadId) pendingUpload = await recordImport();
-    }
-    if (imported || retrySnapshot) {
-      // The durability snapshot of the current database lives on the repo
+      // Durability snapshot of the freshly-imported DB. It lives on the repo
       // volume (.ddev/db_snapshots), so it survives the worker-boot reaper /
       // daemon / host restart that destroys the runner's nested DB —
       // ensureDdevStarted restores it on a cold boot. Non-fatal: the import
       // already succeeded, and a prior attempt's snapshot may already exist.
-      const snap = await withDdevProgress(ctx, 'Snapshotting the live database…', (onLine) =>
+      const snap = await withDdevProgress(ctx, 'Snapshotting the imported database…', (onLine) =>
         ddevSnapshot(handle, ddevImportSnapshotName(ctx.taskId), { onLine, signal: ctx.signal }),
       )
         .catch(rethrowDdevStepError)
@@ -468,15 +478,51 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
             : 'ddev import snapshot non-zero (continuing)',
         );
       }
-      if (d.databaseSnapshotId && !d.dbUploadId) await recordImport();
-      if (durable && d.dbUploadId) await consumeImportedUpload(ctx.db, ctx.taskId, ctx.logger);
+      // Record consumption and this task's import together. A Retry must never see
+      // its own upload as consumed by a sibling, even if cleanup fails.
+      if (importEpoch === undefined) throw new Error('The task is unavailable');
+      const uploadState = await withSnapshotStep(ctx, importEpoch, async (tx) => {
+        let available = false;
+        let reserved = false;
+        if (d.dbUploadId) {
+          // A sibling may have imported while DDEV ran. Serialise publication
+          // of importedAt with consumption across tasks, even across repositories.
+          const [current] = await tx
+            .select({ status: schema.dbUploads.status })
+            .from(schema.dbUploads)
+            .where(eq(schema.dbUploads.id, d.dbUploadId))
+            .for('update');
+          available = current?.status === 'complete';
+          if (available && durable) reserved = await siblingImported(ctx, d.dbUploadId, true, tx);
+        }
+        await tx
+          .update(schema.taskDatabaseStates)
+          .set({
+            importedAt: new Date(),
+            ...(d.snapshotRevision !== undefined ? { baseRevision: d.snapshotRevision } : {}),
+          })
+          .where(eq(schema.taskDatabaseStates.taskId, ctx.taskId));
+        // A complete upload with importedAt is still the task's recovery copy.
+        // Leave it available to 01c1 on Retry until publication succeeds.
+        if (!d.dbUploadId || !available || reserved) return 'unavailable';
+        if (!durable) return 'kept';
+        const [claimed] = await tx
+          .update(schema.dbUploads)
+          .set({ status: 'consumed', updatedAt: new Date() })
+          .where(
+            and(eq(schema.dbUploads.id, d.dbUploadId), eq(schema.dbUploads.status, 'complete')),
+          )
+          .returning({ id: schema.dbUploads.id });
+        return claimed ? 'consumed' : 'unavailable';
+      });
       if (!durable) {
         const reason = snap?.restoreOwed
           ? 'A database restore is still owed. The existing recovery snapshot was kept.'
           : 'The recovery snapshot could not be verified.';
-        const retry = pendingUpload
-          ? ' The uploaded dump was kept. Retry this step to save a recovery point of the live database.'
-          : '';
+        const retry =
+          uploadState === 'kept'
+            ? ' The uploaded dump was kept. Retry this step to import it again and save the recovery point.'
+            : '';
         await appendStepWarning(
           ctx.db,
           ctx.taskStepId,
@@ -489,8 +535,15 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
           );
         });
       }
+      if (uploadState === 'consumed' && dump)
+        await removeNoFollow(dump.anchor, dump.rel).catch((err: unknown) => {
+          ctx.logger.warn(
+            { cause: safeErrorDetails(err), taskId: ctx.taskId, dbUploadId: d.dbUploadId },
+            'imported database dump was not removed',
+          );
+        });
     }
 
-    return { imported: imported || retrySnapshot };
+    return { imported };
   },
 };

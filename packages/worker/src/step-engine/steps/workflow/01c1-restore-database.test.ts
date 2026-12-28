@@ -17,11 +17,7 @@ vi.mock('../../step-ownership.js', async (original) => ({
   ...(await original<typeof import('../../step-ownership.js')>()),
   appendStepWarning: warning,
 }));
-const cleanup = vi.hoisted(() => ({
-  remove: vi.fn(),
-  snapshot: vi.fn(),
-  importDb: vi.fn(async () => ({ exitCode: 0, output: 'imported' })),
-}));
+const cleanup = vi.hoisted(() => ({ remove: vi.fn(), snapshot: vi.fn() }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
   removeNoFollow: cleanup.remove,
@@ -33,7 +29,7 @@ vi.mock('./_app-runtime.js', () => ({
 }));
 vi.mock('../../../sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../../../sandbox/ddev-runner.js')>()),
-  ddevImportDb: cleanup.importDb,
+  ddevImportDb: async () => ({ exitCode: 0, output: 'imported' }),
   ddevCountTables: async () => 1,
   ddevSnapshot: cleanup.snapshot,
   sniffDumpFormat: async () => ({ pgRestore: false, gzipped: false }),
@@ -270,7 +266,6 @@ describe('uploaded dump cleanup after import', () => {
   const failures = ['none', 'cleanup', 'sibling', 'owed', 'snapshot', 'missing', 'throw', 'stop'];
   it.each(failures)('T986-76 handles the post-import snapshot (failure: %s)', async (failure) => {
     warning.mockClear();
-    cleanup.importDb.mockClear();
     cleanup.snapshot.mockReset().mockResolvedValue({
       exitCode: failure === 'snapshot' ? 17 : 0,
       output: 'private snapshot output',
@@ -370,9 +365,6 @@ describe('uploaded dump cleanup after import', () => {
     const result = apply();
     if (failure === 'stop') {
       await expect(result).rejects.toBeInstanceOf(TaskCancelledError);
-      expect(fake.rows(schema.taskDatabaseStates)[0]?.importedAt).toBeInstanceOf(Date);
-      expect(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
-      expect(cleanup.remove).not.toHaveBeenCalled();
       return;
     }
     expect(await result).toEqual({ imported: true });
@@ -400,31 +392,12 @@ describe('uploaded dump cleanup after import', () => {
         .update(schema.taskEvents)
         .set({ createdAt: new Date() })
         .where(eq(schema.taskEvents.taskId, taskId));
-      const importedAt = fake.rows(schema.taskDatabaseStates)[0]?.importedAt;
-      const events = fake.rows(schema.taskEvents).length;
-      const eligible = vi.spyOn(ddevEnvStep, 'shouldRun').mockResolvedValue(true);
-      try {
-        expect(await restoreDatabaseStep.shouldRun!(ctx)).toBe(true);
-        const sibling = randomUUID();
-        fake.insert(schema.tasks, { id: sibling, userId, dbUploadId: dumpId, status: 'running' });
-        await expect(restoreDatabaseStep.shouldRun!({ ...ctx, taskId: sibling })).rejects.toThrow(
-          /reserved for recovery/,
-        );
-      } finally {
-        eligible.mockRestore();
-      }
-      // An upstream Retry can reuse the original detect data after later database work.
       cleanup.snapshot.mockResolvedValueOnce({
         exitCode: 0,
         output: '',
         snapshotFile: 'saved.zst',
       });
       await expect(apply()).resolves.toEqual({ imported: true });
-      expect(cleanup.importDb).toHaveBeenCalledOnce();
-      expect(cleanup.snapshot).toHaveBeenCalledTimes(2);
-      expect(fake.rows(schema.taskEvents)).toHaveLength(events);
-      expect(fake.rows(schema.taskDatabaseStates)[0]?.importedAt).toEqual(importedAt);
-      expect(warning.mock.calls.flat().join(' ')).not.toMatch(/import it again/i);
     }
     expect(cleanup.remove).toHaveBeenCalledExactlyOnceWith(root, rel);
     expect(fake.rows(schema.dbUploads)).toHaveLength(1);
