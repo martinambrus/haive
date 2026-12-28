@@ -169,6 +169,20 @@ describe('Haive data actions and status', () => {
     expect(textOf(view.tree())).toContain('Pushed to origin.');
   });
 
+  it('shows the recovery guidance for a shallow Save & push refusal', async () => {
+    const message =
+      'This checkout is shallow. Run `git fetch --unshallow` in the repository terminal and retry, or re-import the repository.';
+    h.post.mockResolvedValue(
+      saved({ outcome: 'refused', refusal: { code: 'shallow_history', message } }),
+    );
+    const view = createRenderer(() => <HaiveDataPanel repositoryId="repo" />);
+    await settle(view);
+    await pushAndConfirm(view);
+    expect(textOf(view.tree())).toContain(message);
+    expect(textOf(view.tree())).toContain('shallow_history');
+    expect(textOf(view.tree())).toContain('123abc');
+  });
+
   it('preserves a committed result when push fails and lists skipped files', async () => {
     h.post.mockResolvedValue(
       saved({

@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/d
 import { MarkdownView } from '@/components/markdown/markdown-view';
 import { ProjectStateConflictsBanner } from '@/components/project-state-conflicts-banner';
 
-const reasons: Record<HaiveDataRefusal['code'], string> = {
+const reasons: Record<Exclude<HaiveDataRefusal['code'], 'shallow_history'>, string> = {
   checkout_unreadable: 'The checkout could not be read.',
   branch_unreadable: 'The current branch could not be read.',
   origin_unreadable: 'The origin could not be read or its address is not supported.',
@@ -52,7 +52,9 @@ const DEFAULT_COMMIT_MESSAGE = 'chore(haive): save Haive data';
 function Reason({ reason }: { reason: HaiveDataRefusal }) {
   return (
     <div className="min-w-0 space-y-1">
-      <MarkdownView body={reasons[reason.code]} />
+      <MarkdownView
+        body={reason.code === 'shallow_history' ? reason.message : reasons[reason.code]}
+      />
       <code className="break-all text-xs text-neutral-400">{reason.code}</code>
       {'file' in reason && reason.file && <FileList paths={[reason.file]} />}
       {'units' in reason && <FileList paths={reason.units} />}

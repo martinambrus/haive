@@ -159,10 +159,14 @@ async function isShallow(repoPath: string): Promise<boolean> {
   return state === 'true';
 }
 
+export class ShallowHistoryError extends Error {
+  override readonly name = 'ShallowHistoryError';
+}
+
 function shallowHistoryError(branch: string, deepens: number): Error {
   const after =
     deepens === 2 ? 'After two deeper fetches, ' : deepens === 1 ? 'After one deeper fetch, ' : '';
-  return new Error(
+  return new ShallowHistoryError(
     `This checkout is shallow. ${after}Git found no common history with ${code(`origin/${branch}`)}. Nothing was merged. ` +
       'The remote may not share this history, for example after using Change remote. ' +
       'Run `git fetch --unshallow` in the repository terminal and retry, or re-import the repository.',

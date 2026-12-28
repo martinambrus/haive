@@ -15,6 +15,9 @@ import {
 import * as database from '../src/db.js';
 import * as mirror from '../src/plan/mirror.js';
 import * as snapshot from '../src/plan/snapshot-git.js';
+import * as stateRefresh from '../src/project-state/refresh.js';
+import * as stateCommit from '../src/project-state/commit.js';
+import { saveHaiveData } from '../src/project-state/save.js';
 import * as projections from '../src/project-state/set-aside.js';
 import { integrateOrigin, pull, save } from '../src/queues/plan-mirror-queue.js';
 import { planMergeStep } from '../src/step-engine/steps/plan/01-plan-merge.js';
@@ -278,6 +281,8 @@ function planSite(local: string) {
     tasks: schema.tasks,
     taskEvents: schema.taskEvents,
     repoCredentials: schema.repoCredentials,
+    projectStateOutbox: schema.projectStateOutbox,
+    projectStateConflicts: schema.projectStateConflicts,
     planMirrorState: schema.planMirrorState,
   });
   fake.insert(schema.repositories, {
@@ -330,6 +335,7 @@ function planSite(local: string) {
   return {
     detect,
     integrate,
+    saveData: () => saveHaiveData(payload),
     save: () => save(payload),
     pull: () => pull(payload),
     open,
@@ -367,6 +373,36 @@ describe('plan integration at the queue and conversation entry points', () => {
       );
     },
   );
+
+  it('keeps the shallow refusal and local commit through Haive data Save & push', async () => {
+    const { dir, data } = await fork.copy();
+    const local = path.join(dir, 'local');
+    await repoint(local);
+    const site = planSite(local);
+    vi.spyOn(stateRefresh, 'refreshProjectStateOutcome').mockResolvedValue({ outcome: 'written' });
+    vi.spyOn(stateCommit, 'commitHaiveProjections').mockResolvedValue({
+      committed: true,
+      commitSha: data.main,
+      files: ['.haive-data/plan.json'],
+      skipped: [],
+      indexSynced: true,
+    });
+    const result = await site.saveData();
+    expect(result).toMatchObject({
+      outcome: 'refused',
+      refusal: {
+        code: 'shallow_history',
+        message: expect.stringContaining('git fetch --unshallow'),
+      },
+      committed: true,
+      commitSha: data.main,
+      pushed: false,
+      branch: 'develop',
+    });
+    site.checkFetches(2);
+    expect(site.open).not.toHaveBeenCalled();
+    expect(site.lastError()).toBeNull();
+  });
 
   it.each(['save', 'pull', 'detect'] as const)(
     '%s explains both ways out after Change remote',

@@ -15,7 +15,7 @@ import { lockPlanMerge } from '@haive/shared/plan';
 import { withoutPlanMirrorErrors } from '../plan/error-scope.js';
 import { getDb } from '../db.js';
 import { lockPlanMirror, PlanMirrorHeldError } from '../plan/mirror.js';
-import { PLAN_MERGE_LIVE_STATUSES } from '../plan/merge.js';
+import { PLAN_MERGE_LIVE_STATUSES, ShallowHistoryError } from '../plan/merge.js';
 import { checkoutMissing } from '../repo/checkout-head.js';
 import { gitOperationInProgress } from '../repo/git-operation.js';
 import { detectOrigin, gitRun } from '../repo/git-push.js';
@@ -368,6 +368,14 @@ async function saveHaiveDataInScope(payload: HaiveDataSavePayload): Promise<Haiv
       ...(saved.conflict ? { conflict: saved.conflict } : {}),
     };
   } catch (err) {
+    if (err instanceof ShallowHistoryError) {
+      return {
+        ...result,
+        outcome: 'refused',
+        branch: expectedBranch,
+        refusal: { code: 'shallow_history', message: err.message },
+      };
+    }
     if (!(err instanceof PlanMirrorRefusal) && !(err instanceof SavePreconditionError)) {
       logger.error({ err, repositoryId: repo.id, code: failureCode }, 'Haive data Save failed');
       return {
