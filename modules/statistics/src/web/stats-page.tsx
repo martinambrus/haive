@@ -838,7 +838,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                 <p className="text-[11px] text-neutral-400">
                   Output has not been reported by {summary.tokens.outputUnknownRuns}{' '}
                   {summary.tokens.outputUnknownRuns === 1 ? 'run' : 'runs'} (still running, or
-                  killed before their result), so the token figures above leave it out.
+                  killed before a turn's result), so the token figures above leave it out.
                 </p>
               )}
 

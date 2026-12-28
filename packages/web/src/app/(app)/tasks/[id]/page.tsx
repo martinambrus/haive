@@ -3375,7 +3375,7 @@ function StepTokens({
   const title =
     `CLI tokens (provider-native, incl. any summary pass): in ${inputTokens.toLocaleString()} / out ${fullTokens(outputTokens, outputUnknownRuns ?? 0)} / total ${totalTokens.toLocaleString()}` +
     (outputTokens === null
-      ? ' (output unknown: not reported yet, or the run was killed before its result; the total leaves it out)'
+      ? " (output unknown: not reported yet, or the run was killed before a turn's result; the total leaves it out)"
       : '') +
     (cacheReadTokens ? `, cache read ${cacheReadTokens.toLocaleString()}` : '') +
     (cacheCreationTokens ? `, cache write ${cacheCreationTokens.toLocaleString()}` : '') +

@@ -100,10 +100,19 @@ reports a real zero. Nonzero input or cache tokens still preserve the fallback, 
 assistant events' `output_tokens` are placeholders, so the stored `outputTokens` is null (never 0) and `totalTokens`
 counts the other buckets only; a fallback whose only non-zero field is output is NULL.
 Amp is the verified exception: its adapter stamps the collector protocol, and when every retained
-assistant has an error-free top-level `end_turn` with finite nonnegative output usage, the completed
-output is kept even before result. Missing or incomplete usage does not qualify. A `result` event
-without usage (amp) keeps its per-message sum, since amp's assistant usage is real. Persistence keeps NULL, cost resolution returns
-NULL for no usage and an unpriced row (`unpricedBuckets: ['output']`) for unknown output, and throughput excludes
+assistant is error-free and top-level, with `stop_reason` `end_turn` or `tool_use` and finite nonnegative output
+usage, the completed output is kept even before result (MEASURED: amp's completed tool-use replies carry real
+output, 339 + 81 + 114 = 534 stored on a completed run, and the sum of all assistant outputs equals the stored figure
+on every stored completed amp run). Any other stop reason, missing or incomplete usage does not qualify; the stdin
+close still fires on `end_turn` only. A `result` event
+without usage (amp) keeps its per-message sum, since amp's assistant usage is real.
+After a result, the usage of assistant messages first seen after the LAST result (a CLI-authored placeholder model
+such as `<synthetic>` excepted) is added to the summed results, so
+a steered run killed during a later turn, or a live snapshot between two results, keeps the later turn's prompt
+tokens; their output is placeholder, so `outputTokens` is null and `totalTokens` counts the other buckets, as in
+the no-result fallback. `costUsd` stays the last result's cumulative figure: an unfinished later turn reports no cost. Persistence keeps NULL, cost resolution returns
+NULL for no usage and an unpriced row (`unpricedBuckets: ['output']`) for unknown output, except where the CLI
+reported its own cost (a claude-code row with no manual rate keeps `source: 'reported'`), and throughput excludes
 unmeasured runs.
 
 ## Where a provider sends its key
