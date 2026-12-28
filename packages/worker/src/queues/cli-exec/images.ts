@@ -39,7 +39,11 @@ import { log } from './_shared.js';
 import { createSandboxSpawner } from './exec-core.js';
 import { handleBuildSandboxImageJob } from './handlers.js';
 import { providerPlainEnv } from '../../secrets/provider-secrets.js';
-import { loginRefusal, usableLoginMounts, watchLogin } from '../../sandbox/login-destinations.js';
+import {
+  storedLoginRefusal,
+  usableLoginMounts,
+  watchLogin,
+} from '../../sandbox/login-destinations.js';
 
 /** How long a background caller waits for ANOTHER builder to finish the image it needs,
  *  and how often it re-checks. Giving up instantly instead turns a routine rebuild into a
@@ -327,7 +331,17 @@ export async function probeCliPath(
     );
     // Read before the check: a login can replace a volume until a container holds it.
     replaced = await watchLogin(db, provider, mounts);
-    const refusal = await loginRefusal(db, provider);
+    if (
+      provider.name === 'codex' &&
+      provider.authMode === 'subscription' &&
+      !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+    )
+      return {
+        ok: false,
+        error: 'A Codex terminal owns this login.',
+        durationMs: Date.now() - startedAt,
+      };
+    const refusal = await storedLoginRefusal(db, provider);
     if (refusal) {
       return {
         ok: false,

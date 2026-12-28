@@ -365,3 +365,13 @@ it('defers ownership at auth resolution without expiring the login', async () =>
   });
   expect(update).not.toHaveBeenCalled();
 });
+
+it('returns Test ownership refusal without changing authentication health', async () => {
+  const provider = row();
+  const db = database(provider);
+  vi.spyOn(db.query.codexTerminalAuth, 'findFirst').mockResolvedValue({ state: 'active' } as never);
+  const result = await probeCliPath(db, cliAdapterRegistry.get('codex'), provider);
+  expect(result).toMatchObject({ ok: false, error: 'A Codex terminal owns this login.' });
+  expect(result.authStatus).toBeUndefined();
+  expect(docker.commands).toEqual([]);
+});

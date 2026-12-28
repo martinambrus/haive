@@ -133,6 +133,16 @@ export async function loginRefusal(
     !(await codexTerminalScopeAllows(db, cliAuthScope(row)))
   )
     return 'A Codex terminal owns this login.';
+  return storedLoginRefusal(db, row, runner);
+}
+
+/** Destination compatibility only; ownership is handled separately by admission callers. */
+export async function storedLoginRefusal(
+  db: Database,
+  row: LoginRow,
+  runner: DockerRunner = defaultDockerRunner,
+): Promise<string | null> {
+  if (!usesVolumeLogin(row)) return null;
   const destinations = await rowLoginDestinations(db, row);
   if (!needsLabelCheck(row.name, destinations)) return null;
   for (const volume of loginVolumes(row)) {

@@ -92,7 +92,7 @@ import {
 } from '../../sandbox/task-auth-volume.js';
 import {
   keepsVolumeLogin,
-  loginRefusal,
+  storedLoginRefusal,
   rowLoginDestinations,
 } from '../../sandbox/login-destinations.js';
 import { getDb } from '../../db.js';
@@ -1232,7 +1232,7 @@ async function assertUserAuthReady(db: Database, provider: CliProviderRecord): P
     authMode: provider.authMode,
     isolateAuth: provider.isolateAuth,
   });
-  const refusal = hasVolume ? await loginRefusal(db, provider) : null;
+  const refusal = hasVolume ? await storedLoginRefusal(db, provider) : null;
   if (hasVolume && !refusal) return;
 
   if (provider.authStatus === 'ok') {
