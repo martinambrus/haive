@@ -493,25 +493,27 @@ function createAuthMap(limit = COMPOSER_AUTH_LINES) {
   };
 }
 
+// A CR that ends the text without a newline still ends its line, or a short value on a
+// final CRLF line would fail every end-of-command test.
+const LINE_END = /\r?\n|\r$/;
+
 /** Visit matches without accumulating source text, regex matches or candidate objects. */
 export function visitCredentials(
   content: string,
   visit: (line: number, kind: CredentialCandidate['kind']) => void,
   limits: CredentialLineLimits = {},
 ): void {
-  scanCredentials(content, visit, limits);
+  if (!content.includes('\0')) scanCredentials(content.split(LINE_END), visit, limits);
 }
 
+type LineCoverage = (line: number, start: number, end: number) => boolean;
+
 function scanCredentials(
-  content: string,
+  lines: string[],
   visit: (line: number, kind: CredentialCandidate['kind']) => void,
   limits: CredentialLineLimits,
-  covered?: (line: number, start: number, end: number) => boolean,
+  covered?: LineCoverage,
 ): void {
-  if (content.includes('\0')) return;
-  // A CR that ends the text without a newline still ends its line, or a short value on a
-  // final CRLF line would fail every end-of-command test.
-  const lines = content.split(/\r?\n|\r$/);
   const inAuth = composerAuthLines(limits.composerAuthLines);
   // Discovery reports only the opening marker. A preview must also check
   // the body, even when the opening marker is covered by an env copy.
@@ -712,11 +714,80 @@ export function createCredentialRecordScanner(limits: CredentialLineLimits = {})
  * bytes and line endings. A private-key marker also withholds its multiline body
  * through the corresponding end marker (or EOF for an unfinished key). */
 export const CREDENTIAL_WITHHELD = 'content withheld by secret policy.';
+
+// A value can cross several removed line breaks. Check each surviving piece
+// against the original UTF-16 columns, including matches starting after a join.
+function joinedCoverage(parts: string[], first: number, covered: LineCoverage): Covered {
+  const starts: number[] = [];
+  let length = 0;
+  for (const part of parts) {
+    starts.push(length);
+    length += part.length;
+  }
+  return (from, to) => {
+    let low = 0;
+    let high = parts.length;
+    while (low + 1 < high) {
+      const mid = (low + high) >>> 1;
+      if (starts[mid]! <= from) low = mid;
+      else high = mid;
+    }
+    for (let i = low; i < parts.length && starts[i]! < to; i++) {
+      const start = starts[i]!;
+      const end = Math.min(to - start, parts[i]!.length);
+      if (end && !covered(first + i + 1, Math.max(0, from - start), end)) return false;
+    }
+    return true;
+  };
+}
+
+// A preview can revisit the whole command. Scan each continuation run once
+// and pair quotes separately so ordinary neighboring lines stay visible.
+function scanPreviewRuns(lines: string[], hits: Set<number>, covered: LineCoverage) {
+  function check(first: number, last: number, continuation: boolean) {
+    const parts = lines.slice(first, last + 1);
+    if (continuation) {
+      for (let i = 0; i < parts.length - 1; i++) parts[i] = parts[i]!.slice(0, -1);
+    }
+    const hidden = joinedCoverage(parts, first, covered);
+    scanCredentials(
+      [parts.join('')],
+      () => {
+        for (let i = first; i <= last; i++) hits.add(i + 1);
+      },
+      {},
+      (_, from, to) => hidden(from, to),
+    );
+  }
+
+  let first = 0;
+  let quote = '';
+  let opening = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (i === lines.length - 1 || !continues(line)) {
+      if (i > first) check(first, i, true);
+      first = i + 1;
+    }
+    for (let j = 0; j < line.length; j++) {
+      const c = line[j]!;
+      if (c === '\\' && quote !== "'") j++;
+      else if (c === quote) {
+        if (opening < i) check(opening, i, false);
+        quote = '';
+      } else if (!quote && (c === '"' || c === "'" || c === '`')) {
+        quote = c;
+        opening = i;
+      }
+    }
+  }
+}
+
 /** One-based physical lines that need withholding. A preview may already cover
  * entire credential values, identified by half-open UTF-16 columns on that line. */
 export function credentialRedactionLines(
   content: string,
-  covered?: (line: number, start: number, end: number) => boolean,
+  covered: LineCoverage = () => false,
 ): Set<number> {
   const lines = new Set<number>();
   if (content.includes('\0')) {
@@ -724,7 +795,9 @@ export function credentialRedactionLines(
     for (let i = 1; i <= count; i++) lines.add(i);
     return lines;
   }
-  scanCredentials(content, (line) => lines.add(line), {}, covered ?? (() => false));
+  const physical = content.split(LINE_END);
+  scanCredentials(physical, (line) => lines.add(line), {}, covered);
+  if (physical.length > 1) scanPreviewRuns(physical, lines, covered);
   return lines;
 }
 

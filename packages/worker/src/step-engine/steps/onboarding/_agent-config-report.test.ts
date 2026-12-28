@@ -2301,7 +2301,7 @@ it.each(['/', 'user:x@', ''])(
   },
 );
 
-describe('T994u fix-1', () => {
+describe('T994u credential previews', () => {
   const marker = '[env value]';
   const withheld = 'content withheld by secret policy.';
   const secret = () => 'a1' + randomBytes(8).toString('hex');
@@ -2513,6 +2513,46 @@ describe('T994u fix-1', () => {
     const report = settings({ env: { KEY: value }, hooks: { Stop: [{ hooks }] } });
     expect(detail(report, 'hooks').url === prefix + marker).toBe(true);
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it.each([
+    'gh auth login --token \\\n  abc123def456',
+    'curl -H "Authorization: Bearer \\\n  abc123def456" https://x.test',
+    'TOKEN="abc123\ndef456"',
+    "TOKEN='abc123\ndef456'",
+    'gh auth --to\\\nken \\\nabc123def456',
+  ])('F1 withholds every line of a credential run in detection and stored forms %#', (run) => {
+    const command = 'echo before\n' + run + '\necho after';
+    const report = settings({ hooks: hook(command), permissions: { allow: [command] } });
+    const expected = ['echo before', ...run.split('\n').map(() => withheld), 'echo after'].join(
+      '\\u000a',
+    );
+    for (const [kind, field] of [
+      ['hooks', 'command'],
+      ['permissions', 'allow'],
+    ] as const) {
+      expect.soft(detail(report, kind)[field] === expected).toBe(true);
+      entries(report, kind)[0]!.detail = JSON.stringify({
+        [field]: command.replaceAll('\n', '\\u000a'),
+      });
+    }
+    const form = agentConfigReportForm(report)!;
+    for (const section of form.infoSections!) {
+      expect.soft(section.body.includes(JSON.stringify(expected))).toBe(true);
+    }
+    expect(JSON.stringify(form)).not.toMatch(/abc123|def456/);
+  });
+
+  it('F1 preserves harmless continuations and maps covered columns across CRLF', () => {
+    const value = secret();
+    const command = 'npm run build \\\n  --verbose\ngh auth login --token \\\r\n  ' + value;
+    const report = settings({ env: { KEY: value }, hooks: hook(command) });
+    const expected =
+      'npm run build \\\\u000a  --verbose\\u000agh auth login --token \\\\u000d\\u000a  ' + marker;
+    expect(detail(report, 'hooks').command).toBe(expected);
+    expect(agentConfigReportForm(report)!.infoSections![0]!.body).toContain(
+      JSON.stringify(expected),
+    );
   });
 
   it('covers an MCP host when an env copy crosses a backslash path boundary', () => {
