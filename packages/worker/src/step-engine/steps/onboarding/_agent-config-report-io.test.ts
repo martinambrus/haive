@@ -141,6 +141,28 @@ it('T994 keeps named rules and CLI files ahead of a full Cursor inventory', asyn
   );
 });
 
+it.each([
+  ['directory', '.grok/plugins/submodule', 1],
+  ['symlink', 'pkg/.grok/plugins/link', 1],
+  ['symlink', '.grok/plugins', 1],
+  ['file', 'pkg/.grok/plugins/AGENTS.md', 0],
+] as const)(
+  'T994 lists a tracked %s at %s even without descendants',
+  async (kind, path, plugins) => {
+    vi.spyOn(inventory, 'trackedPaths').mockImplementation(async function* () {
+      yield path;
+    });
+    vi.mocked(fsSafe.lstatNoFollow).mockImplementation(
+      async (_root, rel) => ({ kind: rel === path ? kind : 'directory' }) as never,
+    );
+    const report = await scanAgentConfigReport('/unused');
+    expect(report.entries.map((entry) => entry.source)).toEqual([path]);
+    expect(agentConfigReportForm(report)).not.toBeNull();
+    const capped = await scanAgentConfigReport('/unused', undefined, { limits: { maxEntries: 0 } });
+    expect(capped.omittedPaths).toEqual({ named: 1 - plugins, cursor: 0, plugins });
+  },
+);
+
 it('keeps rules ahead of plugins even when tracked plugin files exceed the file cap', async () => {
   vi.spyOn(inventory, 'trackedPaths').mockImplementation(async function* () {
     for (let i = 0; i < 4; i++) yield `.grok/plugins/sample/src/${i}.ts`;

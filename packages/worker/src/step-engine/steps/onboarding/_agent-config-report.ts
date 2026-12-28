@@ -88,9 +88,7 @@ function pluginPath(path: string): string | undefined {
 }
 function candidate(path: string): Kind | 'claude' | 'gemini' | null {
   // Plugin contents stay path-only even if a nested file resembles another CLI's settings.
-  // Only a tracked descendant establishes a directory. A loose file is not a plugin.
-  const plugin = pluginPath(path);
-  if (plugin) return plugin === path ? null : 'notParsed';
+  if (pluginPath(path)) return 'notParsed';
   if (/(?:^|\/)\.grok\/hooks\/[^/]*\.json$/.test(path)) return 'grok';
   if (
     /(?:^|\/)\.grok\/(?:config\.toml|lsp\.json)$/.test(path) ||
@@ -132,13 +130,9 @@ function pathInventory(maxFiles: number) {
   const rootRule = (item: Listed) => item.kind === 'rules' && root(item);
   return {
     rootRules: () => groups.named.filter(rootRule).length,
-    add(path: string, kind: Listed['kind']) {
-      const item = { path, kind };
-      const key = pluginPath(path)
-        ? 'plugins'
-        : /(?:^|\/)\.cursor\/rules\//.test(path)
-          ? 'cursor'
-          : 'named';
+    add(path: string, kind: Listed['kind'], plugin: string | undefined) {
+      const item = { path: plugin ?? path, kind };
+      const key = plugin ? 'plugins' : /(?:^|\/)\.cursor\/rules\//.test(path) ? 'cursor' : 'named';
       counts[key]++;
       if (groups[key].length < maxFiles || (key === 'named' && root(item))) groups[key].push(item);
     },
@@ -810,10 +804,12 @@ function buildReport(
     const kind = candidate(input.path);
     if (!kind) continue;
     if (pathOnly(kind)) {
-      const plugin = pluginPath(input.path);
+      // A buffer at the plugin path identifies a loose file in the in-memory inventory.
+      const prefix = pluginPath(input.path);
+      const plugin = prefix === input.path && input.bytes !== null ? undefined : prefix;
       if (plugin && plugins.has(plugin)) continue;
       if (plugin) plugins.add(plugin);
-      paths.add(plugin ?? input.path, kind);
+      paths.add(input.path, kind, plugin);
       continue;
     }
     if (capturedFiles >= limits.maxFiles) {
@@ -1172,9 +1168,14 @@ export async function scanAgentConfigReport(
       // Path-only entries are never read, so an outside index must not name one the root lacks.
       // A path the root refuses (a link in it) is not absent: the report stays partial, with no
       // name, since that name came from the outside index.
-      if (external) {
+      let plugin = pluginPath(path);
+      if (external || plugin === path) {
         try {
-          if ((await lstatNoFollow(repoPath, path, { strict: true })) === null) continue;
+          // Git lists submodules and symlinks without descendants. Only a regular file
+          // belongs with the other path-only entries instead of the plugin directories.
+          const entry = await lstatNoFollow(repoPath, path, { strict: external });
+          if (external && entry === null) continue;
+          if (plugin === path && entry?.kind === 'file') plugin = undefined;
         } catch {
           if (!failures.some((f) => f.source === ''))
             failures.push({ source: '', reason: 'unreadable' });
@@ -1183,10 +1184,9 @@ export async function scanAgentConfigReport(
       }
       if (pathOnly(kind)) {
         // Git emits each directory's files together. Remember even an omitted plugin only once.
-        const plugin = pluginPath(path);
         if (plugin && plugin === lastPlugin) continue;
         lastPlugin = plugin;
-        paths.add(plugin ?? path, kind);
+        paths.add(path, kind, plugin);
         continue;
       }
       if (inputs.length + failures.length >= limits.maxFiles) {

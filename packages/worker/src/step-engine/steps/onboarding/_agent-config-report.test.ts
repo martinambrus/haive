@@ -1901,17 +1901,21 @@ describe('Grok inventory', () => {
   const source = '.grok/hooks/start.json';
   const hook = { type: 'command', command: 'echo hello', timeout: 3 };
   const config = { hooks: { SessionStart: [{ matcher: 'bash', hooks: [hook] }] } };
-  it('T994 counts only plugin directories, ignoring loose files even with rules names', () => {
+  it('T994 lists loose files even with rules names without counting them as plugin directories', () => {
     const inputs = [
       input('.grok/plugins/README.md', {}),
       input('pkg/.grok/plugins/AGENTS.md', {}),
       input('.grok/plugins/sample/plugin.json', {}),
     ];
     const report = extractAgentConfigReport(inputs);
-    expect(report.entries.map((entry) => entry.source)).toEqual(['.grok/plugins/sample']);
+    expect(report.entries.map((entry) => entry.source)).toEqual([
+      '.grok/plugins/README.md',
+      'pkg/.grok/plugins/AGENTS.md',
+      '.grok/plugins/sample',
+    ]);
     const capped = extractAgentConfigReport(inputs, undefined, { maxEntries: 0 });
-    expect(capped.omittedPaths.plugins).toBe(1);
-    expect(capped.omittedEntries).toBe(1);
+    expect(capped.omittedPaths).toEqual({ named: 2, cursor: 0, plugins: 1 });
+    expect(capped.omittedEntries).toBe(3);
   });
 
   it('counts each plugin once after other path-only entries under either cap', () => {
