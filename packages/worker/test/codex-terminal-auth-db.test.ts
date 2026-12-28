@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createDatabase, schema, tryCliAuthLock } from '@haive/database';
+import { createDatabase, schema, tryCliAuthLock, assertCliAuthLockOwner } from '@haive/database';
 import {
   cliAuthScope,
   codexTerminalScopeAllows,
@@ -67,6 +67,21 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
     sourceLabels: {},
     destinations: ['https://api.openai.com'],
     loginGeneration: p.authGeneration,
+  });
+  it('verifies a delegated login backend against the exact scope and rejects lock loss', async () => {
+    const scope = cliAuthScope(provider);
+    const holder = (await tryCliAuthLock(db, scope))!;
+    try {
+      await expect(assertCliAuthLockOwner(db, scope, holder.ownerPid!)).resolves.toBeUndefined();
+      await expect(
+        assertCliAuthLockOwner(db, scope + '-other', holder.ownerPid!),
+      ).rejects.toMatchObject({ name: 'CliAuthLockLostError' });
+    } finally {
+      await holder();
+    }
+    await expect(assertCliAuthLockOwner(db, scope, holder.ownerPid!)).rejects.toMatchObject({
+      name: 'CliAuthLockLostError',
+    });
   });
   it('admits exactly one simultaneous intent, and the partial unique index rejects a second obligation', async () => {
     const start = Promise.withResolvers<void>();

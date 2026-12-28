@@ -13,6 +13,7 @@ export interface CliAuthLock {
   (): Promise<void>;
   /** Throws permanently once the owning backend is lost or this handle is released. */
   assertHeld(): Promise<void>;
+  readonly ownerPid?: number;
 }
 
 export class CliAuthLockLostError extends Error {
@@ -77,6 +78,7 @@ export async function tryCliAuthLock(db: Database, scope: string): Promise<CliAu
       await close();
     };
     return Object.assign(release, {
+      ownerPid: Number(row.pid),
       assertHeld: async () => {
         if (released || lost) throw new CliAuthLockLostError();
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -104,4 +106,23 @@ export async function tryCliAuthLock(db: Database, scope: string): Promise<CliAu
     await close();
     throw err;
   }
+}
+
+/** Verify a lock delegated by an API login job, including the actual scope namespace.
+ * A lost backend is never replaced with a newly acquired lock. */
+export async function assertCliAuthLockOwner(
+  db: Database,
+  scope: string,
+  pid: number,
+): Promise<void> {
+  const [row] = await db.$client`
+    select exists (
+      select 1 from pg_locks
+      where locktype = 'advisory' and granted and pid = ${pid}
+        and database = (select oid from pg_database where datname = current_database())
+        and classid::bigint = ((hashtextextended(${`cli-auth:${scope}`}, 0) >> 32) & 4294967295)
+        and objid::bigint = (hashtextextended(${`cli-auth:${scope}`}, 0) & 4294967295)
+        and objsubid = 1
+    ) as held`;
+  if (!row?.held) throw new CliAuthLockLostError();
 }

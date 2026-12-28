@@ -1,3 +1,4 @@
+import { withCodexAuthEffect } from '../sandbox/codex-auth-effect.js';
 import { RunnerCollisionError } from '../sandbox/runner-probe.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -258,272 +259,111 @@ export async function ensureShellContainer(
   if (!provider.enabled) {
     throw new TerminalProviderDisabledError();
   }
-  const storedMounts = resolveCliAuthMounts(
-    {
-      userId: provider.userId,
-      providerId: provider.id,
-      providerName: provider.name,
-      authMode: provider.authMode,
-      isolateAuth: provider.isolateAuth,
-    },
-    { writable: true },
-  );
-  // Read before the check: a login can replace a volume until a container holds it.
-  const replaced = await watchLogin(db, provider, storedMounts);
-  // Keep the destination refusal before any container is reused or made.
-  const refusal = await loginRefusal(db, provider);
-  if (refusal) throw new Error(refusal);
-
-  // Resolve the same composed sandbox image cli-exec-queue uses so the
-  // terminal sees the same toolchain (CLI binary + ripgrep + uv + env-template
-  // packages) the orchestrator does. May trigger a build on first use.
-  const imageTag = await resolveSandboxImageTag(db, scope === 'task' ? scopeId : null, {
-    id: provider.id,
-    userId: provider.userId,
-    name: provider.name,
-    cliVersion: provider.cliVersion,
-    sandboxDockerfileExtra: provider.sandboxDockerfileExtra,
-  });
-  if (!imageTag) {
-    throw new Error(`no sandbox image available for provider ${provider.name}`);
-  }
-
-  const containerName = buildShellContainerName(userId, scope, scopeId, providerId);
-  const gitCredSecret = process.env.CONFIG_ENCRYPTION_KEY;
-
-  // Grok rotates single-use refresh tokens; Amp's credential behavior is unmeasured.
-  // Neither shell gets the stored login, even read-only or as a private copy.
-  // Other api_key rows still withhold logins made for elsewhere.
-  const withoutStoredLogin = provider.name === 'grok' || provider.name === 'amp';
-  const authMounts: DockerVolumeMount[] = withoutStoredLogin
-    ? storedMounts.map((mount) => ({
-        ...mount,
-        source: '',
-        readOnly: false,
-        tmpfs: true,
-        tmpfsExec: { uid: SANDBOX_UID, gid: SANDBOX_GID },
-      }))
-    : await usableLoginMounts(db, provider, storedMounts);
-  const withheld = new Set(storedMounts.filter((m, i) => authMounts[i] !== m).map((m) => m.source));
-
-  const mountsWithheld = (info: Docker.ContainerInspectInfo) =>
-    withoutStoredLogin
-      ? info.Mounts.some(
-          (m) =>
-            m.Type === 'volume' && storedMounts.some((stored) => stored.target === m.Destination),
-        )
-      : withheld.size > 0 && info.Mounts.some((m) => withheld.has(m.Name!));
-
-  // Reuse an existing container when one is still alive — covers the
-  // "navigate away then back within 2 min" path described in the plan.
-  const identity = repoMount?.subpath ? await checkoutIdentity(repoMount.subpath) : null;
-  const hasTheseMounts = (info: Docker.ContainerInspectInfo) =>
-    !opts.mountsIdentity || info.Config.Labels?.[SHELL_MOUNTS_LABEL] === opts.mountsIdentity;
-  try {
-    const inspect = await inspectOwnedShell(docker, containerName, opts);
-    const containerId = inspect.Id;
-    const existing = docker.getContainer(containerId);
-    if (
-      mountsWithheld(inspect) ||
-      (identity &&
-        !(await checkoutMountMatches(
-          repoMount!.subpath!,
-          inspect.Config.Labels?.[CHECKOUT_IDENTITY_LABEL],
-          identity,
-        )))
-    ) {
-      if (inspect.State.Running) await existing.stop({ t: 10 });
-      await existing.remove({ force: false });
-      try {
-        await existing.inspect();
-        throw new Error('Old shell remains after removal');
-      } catch (error) {
-        if (!isNotFoundError(error)) throw error;
-      }
-    } else if (inspect.State.Running && hasTheseMounts(inspect)) {
-      const shell = await detectShell(docker, containerId);
-      // A container that has been alive since before a tmux setting changed never
-      // re-reads the conf, so push the settings at the live server too. Best-effort.
-      await applyTmuxSettings(docker, containerId).catch((err) => {
-        log.warn({ err, containerName }, 'tmux settings not applied to reused container');
-      });
-      // A reused container's token may be near expiry and its helper may predate the token file.
-      const gitCredMintedAt =
-        scope === 'repo' && gitCredSecret
-          ? await provisionGitCredential(
-              docker,
-              containerId,
-              scopeId,
-              userId,
-              gitCredSecret,
-              'reuse',
-            )
-          : undefined;
-      log.info({ containerName, scope, scopeId, providerId }, 'reusing existing shell container');
-      return {
-        containerName,
-        containerId,
-        created: false,
-        shell,
-        imageTag,
-        cliName: provider.name,
-        gitCredMintedAt,
-      };
-    } else {
-      // Container exists but isn't running, or has other mounts. Remove it and recreate cleanly.
-      if (inspect.State.Running) {
-        log.info({ containerName }, 'shell container was created with other mounts; recreating');
-      }
-      await existing.remove({ force: true }).catch(() => undefined);
-    }
-  } catch (err) {
-    if (!isNotFoundError(err)) throw err;
-  }
-
-  const privateCopy = usesPrivateAuthCopy(provider.name);
-  const auth = expandPrivateCopies(
-    privateCopy
-      ? authMounts.map((m) => (m.tmpfs ? m : { ...m, privateCopy: true as const }))
-      : authMounts,
-  );
-  const binds: string[] = [];
-  const tmpfs: Record<string, string> = {};
-  for (const m of auth.mounts) {
-    if (m.tmpfsExec) tmpfs[m.target] = tmpfsExecOptions(m.tmpfsExec);
-    else binds.push(`${m.source}:${m.target}${m.readOnly ? ':ro' : ''}`);
-  }
-  // Subpath volume mounts use the modern Mounts API (Binds doesn't support
-  // VolumeOptions.Subpath). Plain bind/named-volume mounts go via Binds for
-  // parity with login-container.ts.
-  const mounts: Array<{
-    Type: 'volume' | 'bind';
-    Source: string;
-    Target: string;
-    ReadOnly?: boolean;
-    VolumeOptions?: { Subpath?: string; NoCopy?: boolean };
-  }> = [];
-  const maskMounts = await mountMaskFiles(containerName, opts.masks ?? []);
-  const nestedMounts = [...(opts.nestedMounts ?? []), ...maskMounts];
-  // Nested first: docker refuses two mounts on one target, and a nested read-only entry has to
-  // survive beside the repo mount it sits inside rather than replacing it.
-  for (const nested of nestedMounts) {
-    if (!nested.subpath) continue;
-    mounts.push({
-      Type: 'volume',
-      Source: nested.source,
-      Target: nested.target,
-      ReadOnly: nested.readOnly ?? false,
-      VolumeOptions: { Subpath: nested.subpath, NoCopy: true },
-    });
-  }
-  if (repoMount) {
-    if (repoMount.subpath) {
-      mounts.push({
-        Type: 'volume',
-        Source: repoMount.source,
-        Target: repoMount.target,
-        ReadOnly: repoMount.readOnly ?? false,
-        // `NoCopy` for the same reason `buildMountArgs` sets `volume-nocopy=true` — read its
-        // header. Docker SEEDS an empty volume subpath from the image directory at the same
-        // target and copies that directory's OWNERSHIP onto it, so a scratch workspace chowned
-        // to 1000:1000 comes back root:root and the terminal's own user cannot write its CWD.
-        // Only reachable since a repo-less task started getting a mount here, and only while the
-        // workspace is still empty — which is exactly when someone opens a recovery terminal.
-        // Inert for a repository, whose tree is never empty.
-        VolumeOptions: { Subpath: repoMount.subpath, NoCopy: true },
-      });
-    } else {
-      const suffix = repoMount.readOnly ? ':ro' : '';
-      binds.push(`${repoMount.source}:${repoMount.target}${suffix}`);
-    }
-  }
-
-  // sleep infinity keeps PID 1 alive forever; attached sessions are
-  // independent. PID 1 receives SIGTERM on `docker rm -f` so reaping is clean.
-  // dockerode's HostConfig.Mounts type insists on NoCopy/Labels/DriverConfig
-  // being required; the daemon accepts partial values, so cast to bypass the
-  // overspec'd .d.ts.
-  const hostConfig: Record<string, unknown> = {
-    AutoRemove: false,
-    Binds: binds,
-  };
-  if (mounts.length > 0) hostConfig.Mounts = mounts;
-  if (Object.keys(tmpfs).length > 0) hostConfig.Tmpfs = tmpfs;
-  // Declare a UTF-8 locale. The sandbox image defaults to POSIX/C, under which
-  // interactive TUIs (Claude Code, etc.) detect "no Unicode" and fall back to
-  // ASCII glyphs that render as `_` for box-drawing/spinner/bullet characters.
-  // C.UTF-8 ships in the node:bookworm base (see `locale -a`).
-  const envList = [
-    `HOME=${SANDBOX_USER_HOME}`,
-    'TERM=xterm-256color',
-    'LANG=C.UTF-8',
-    'LC_ALL=C.UTF-8',
-  ];
-  if (providerEnv) {
-    for (const [k, v] of Object.entries(providerEnv)) {
-      if (RESERVED_ENV_KEYS.has(k)) continue;
-      if (typeof v !== 'string') continue;
-      envList.push(`${k}=${v}`);
-    }
-  }
-  // Repo-scope shells get an on-demand git credential helper: a signed,
-  // repo-scoped token (no DB creds) the in-container helper exchanges with the
-  // API for the repo's bound push credential, so `git push` works without ever
-  // persisting the secret in the container. Task shells skip this (the workflow
-  // pushes server-side). The token is written to a file once the container
-  // runs: an env var cannot change, and the token expires.
-  if (scope === 'repo' && gitCredSecret) {
-    const apiBase = internalApiUrl();
-    envList.push(`HAIVE_GIT_CRED_URL=${apiBase}/internal/git-credential`);
-  }
-  let shellContainer: Docker.Container;
-  try {
-    shellContainer = await docker.createContainer({
-      Image: imageTag,
-      name: containerName,
-      Cmd: ['sleep', 'infinity'],
-      Tty: false,
-      User: SANDBOX_USER,
-      WorkingDir: SANDBOX_WORKDIR,
-      Env: envList,
-      HostConfig: hostConfig as never,
-      Labels: {
-        ...(identity
-          ? { [CHECKOUT_IDENTITY_LABEL]: identity, [RUNNER_SUBPATH_LABEL]: repoMount!.subpath! }
-          : {}),
-        [INSTALL_LABEL]: installId(),
-        ...(opts.mountsIdentity ? { [SHELL_MOUNTS_LABEL]: opts.mountsIdentity } : {}),
-        'haive.role': 'terminal-shell',
-        'haive.scope': scope,
-        'haive.user.id': userId,
-        'haive.provider.id': providerId,
-        ...(scope === 'repo' ? { 'haive.repository.id': scopeId } : { 'haive.task.id': scopeId }),
+  return withCodexAuthEffect(db, provider, async () => {
+    const storedMounts = resolveCliAuthMounts(
+      {
+        userId: provider.userId,
+        providerId: provider.id,
+        providerName: provider.name,
+        authMode: provider.authMode,
+        isolateAuth: provider.isolateAuth,
       },
+      { writable: true },
+    );
+    // Read before the check: a login can replace a volume until a container holds it.
+    const replaced = await watchLogin(db, provider, storedMounts);
+    // Keep the destination refusal before any container is reused or made.
+    const refusal = await loginRefusal(db, provider);
+    if (refusal) throw new Error(refusal);
+
+    // Resolve the same composed sandbox image cli-exec-queue uses so the
+    // terminal sees the same toolchain (CLI binary + ripgrep + uv + env-template
+    // packages) the orchestrator does. May trigger a build on first use.
+    const imageTag = await resolveSandboxImageTag(db, scope === 'task' ? scopeId : null, {
+      id: provider.id,
+      userId: provider.userId,
+      name: provider.name,
+      cliVersion: provider.cliVersion,
+      sandboxDockerfileExtra: provider.sandboxDockerfileExtra,
     });
-  } catch (err) {
-    // Race: a sibling open (React StrictMode double-mount, or two tabs
-    // hitting the same WS at once) won the create call. Fall back to the
-    // existing container if it's running. We can't trust the inspect we did
-    // above because the create happened in the gap.
-    if (isConflictError(err)) {
-      const sibling = await inspectOwnedShell(docker, containerName, opts);
+    if (!imageTag) {
+      throw new Error(`no sandbox image available for provider ${provider.name}`);
+    }
+
+    const containerName = buildShellContainerName(userId, scope, scopeId, providerId);
+    const gitCredSecret = process.env.CONFIG_ENCRYPTION_KEY;
+
+    // Grok rotates single-use refresh tokens; Amp's credential behavior is unmeasured.
+    // Neither shell gets the stored login, even read-only or as a private copy.
+    // Other api_key rows still withhold logins made for elsewhere.
+    const withoutStoredLogin = provider.name === 'grok' || provider.name === 'amp';
+    const authMounts: DockerVolumeMount[] = withoutStoredLogin
+      ? storedMounts.map((mount) => ({
+          ...mount,
+          source: '',
+          readOnly: false,
+          tmpfs: true,
+          tmpfsExec: { uid: SANDBOX_UID, gid: SANDBOX_GID },
+        }))
+      : await usableLoginMounts(db, provider, storedMounts);
+    const withheld = new Set(
+      storedMounts.filter((m, i) => authMounts[i] !== m).map((m) => m.source),
+    );
+
+    const mountsWithheld = (info: Docker.ContainerInspectInfo) =>
+      withoutStoredLogin
+        ? info.Mounts.some(
+            (m) =>
+              m.Type === 'volume' && storedMounts.some((stored) => stored.target === m.Destination),
+          )
+        : withheld.size > 0 && info.Mounts.some((m) => withheld.has(m.Name!));
+
+    // Reuse an existing container when one is still alive — covers the
+    // "navigate away then back within 2 min" path described in the plan.
+    const identity = repoMount?.subpath ? await checkoutIdentity(repoMount.subpath) : null;
+    const hasTheseMounts = (info: Docker.ContainerInspectInfo) =>
+      !opts.mountsIdentity || info.Config.Labels?.[SHELL_MOUNTS_LABEL] === opts.mountsIdentity;
+    try {
+      const inspect = await inspectOwnedShell(docker, containerName, opts);
+      const containerId = inspect.Id;
+      const existing = docker.getContainer(containerId);
       if (
-        sibling.State.Running &&
-        (!withoutStoredLogin || !mountsWithheld(sibling)) &&
-        hasTheseMounts(sibling) &&
-        (!identity ||
-          (await checkoutMountMatches(
+        mountsWithheld(inspect) ||
+        (identity &&
+          !(await checkoutMountMatches(
             repoMount!.subpath!,
-            sibling.Config.Labels?.[CHECKOUT_IDENTITY_LABEL],
+            inspect.Config.Labels?.[CHECKOUT_IDENTITY_LABEL],
             identity,
           )))
       ) {
-        const containerId = sibling.Id;
+        if (inspect.State.Running) await existing.stop({ t: 10 });
+        await existing.remove({ force: false });
+        try {
+          await existing.inspect();
+          throw new Error('Old shell remains after removal');
+        } catch (error) {
+          if (!isNotFoundError(error)) throw error;
+        }
+      } else if (inspect.State.Running && hasTheseMounts(inspect)) {
         const shell = await detectShell(docker, containerId);
-        log.info(
-          { containerName, scope, scopeId, providerId },
-          'reusing concurrently-created shell container',
-        );
+        // A container that has been alive since before a tmux setting changed never
+        // re-reads the conf, so push the settings at the live server too. Best-effort.
+        await applyTmuxSettings(docker, containerId).catch((err) => {
+          log.warn({ err, containerName }, 'tmux settings not applied to reused container');
+        });
+        // A reused container's token may be near expiry and its helper may predate the token file.
+        const gitCredMintedAt =
+          scope === 'repo' && gitCredSecret
+            ? await provisionGitCredential(
+                docker,
+                containerId,
+                scopeId,
+                userId,
+                gitCredSecret,
+                'reuse',
+              )
+            : undefined;
+        log.info({ containerName, scope, scopeId, providerId }, 'reusing existing shell container');
         return {
           containerName,
           containerId,
@@ -531,152 +371,317 @@ export async function ensureShellContainer(
           shell,
           imageTag,
           cliName: provider.name,
+          gitCredMintedAt,
         };
+      } else {
+        // Container exists but isn't running, or has other mounts. Remove it and recreate cleanly.
+        if (inspect.State.Running) {
+          log.info({ containerName }, 'shell container was created with other mounts; recreating');
+        }
+        await existing.remove({ force: true }).catch(() => undefined);
       }
-    }
-    throw err;
-  }
-  const containerId = shellContainer.id;
-  // The container holds its volumes now; the image build above gave a login time to replace one.
-  const late = await replaced?.(authMounts);
-  if (late) {
-    await shellContainer.remove({ force: true }).catch(() => undefined);
-    throw new Error(late);
-  }
-  await shellContainer.start().catch((err) => {
-    if (!isAlreadyRunningError(err)) throw err;
-  });
-
-  if (auth.seed) {
-    try {
-      // Root: an old login volume can hold root-owned files. The auth chown below hands the copy on.
-      const code = await execDrain(docker, containerId, ['sh', '-c', auth.seed], '0:0');
-      if (code !== 0) throw new Error(`copy exited ${code}`);
     } catch (err) {
-      await shellContainer.remove({ force: true }).catch((removeErr) => {
-        log.warn({ err: removeErr, containerName }, 'half-filled shell container not removed');
-      });
-      throw new Error('The CLI login could not be copied into the terminal.', { cause: err });
+      if (!isNotFoundError(err)) throw err;
     }
-  }
 
-  // Chown the workdir mount to the sandbox user. The named haive_repos
-  // volume can have root-owned files (clone/ingest steps run as root) which
-  // makes the workdir unwritable for `node` (uid 1000) — surfaces as
-  // "Permission denied" the first time a user tries to edit a file from the
-  // shell. One-shot fix per fresh spawn; reused containers skip it.
-  if (repoMount) {
-    const readOnlyNested = nestedMounts.filter((m) => m.readOnly).map((m) => m.target);
-    const isUnder = (path: string, parent: string) => path.startsWith(`${parent}/`);
-    // A writable mount inside a read-only one is pruned with its parent, so it gets its own pass.
-    const prunedWritable = nestedMounts
-      .filter((m) => !m.readOnly && readOnlyNested.some((ro) => isUnder(m.target, ro)))
-      .map((m) => m.target);
-    for (const target of [repoMount.target, ...prunedWritable]) {
-      const skip = readOnlyNested.filter((ro) => isUnder(ro, target));
-      // The terminal keeps .haive-data writable, but only the worker owns its private journal.
-      if (
-        target === repoMount.target &&
-        (!repoMount.subpath || repoMount.subpath.split('/').length === 2)
-      ) {
-        skip.push(
-          `${target}/${PROJECT_STATE_JOURNAL_DIR}`,
-          `${target}/${PROJECT_STATE_JOURNAL_TEMP_PREFIX}*`,
-        );
+    const privateCopy = usesPrivateAuthCopy(provider.name);
+    const auth = expandPrivateCopies(
+      privateCopy
+        ? authMounts.map((m) => (m.tmpfs ? m : { ...m, privateCopy: true as const }))
+        : authMounts,
+    );
+    const binds: string[] = [];
+    const tmpfs: Record<string, string> = {};
+    for (const m of auth.mounts) {
+      if (m.tmpfsExec) tmpfs[m.target] = tmpfsExecOptions(m.tmpfsExec);
+      else binds.push(`${m.source}:${m.target}${m.readOnly ? ':ro' : ''}`);
+    }
+    // Subpath volume mounts use the modern Mounts API (Binds doesn't support
+    // VolumeOptions.Subpath). Plain bind/named-volume mounts go via Binds for
+    // parity with login-container.ts.
+    const mounts: Array<{
+      Type: 'volume' | 'bind';
+      Source: string;
+      Target: string;
+      ReadOnly?: boolean;
+      VolumeOptions?: { Subpath?: string; NoCopy?: boolean };
+    }> = [];
+    const maskMounts = await mountMaskFiles(containerName, opts.masks ?? []);
+    const nestedMounts = [...(opts.nestedMounts ?? []), ...maskMounts];
+    // Nested first: docker refuses two mounts on one target, and a nested read-only entry has to
+    // survive beside the repo mount it sits inside rather than replacing it.
+    for (const nested of nestedMounts) {
+      if (!nested.subpath) continue;
+      mounts.push({
+        Type: 'volume',
+        Source: nested.source,
+        Target: nested.target,
+        ReadOnly: nested.readOnly ?? false,
+        VolumeOptions: { Subpath: nested.subpath, NoCopy: true },
+      });
+    }
+    if (repoMount) {
+      if (repoMount.subpath) {
+        mounts.push({
+          Type: 'volume',
+          Source: repoMount.source,
+          Target: repoMount.target,
+          ReadOnly: repoMount.readOnly ?? false,
+          // `NoCopy` for the same reason `buildMountArgs` sets `volume-nocopy=true` — read its
+          // header. Docker SEEDS an empty volume subpath from the image directory at the same
+          // target and copies that directory's OWNERSHIP onto it, so a scratch workspace chowned
+          // to 1000:1000 comes back root:root and the terminal's own user cannot write its CWD.
+          // Only reachable since a repo-less task started getting a mount here, and only while the
+          // workspace is still empty — which is exactly when someone opens a recovery terminal.
+          // Inert for a repository, whose tree is never empty.
+          VolumeOptions: { Subpath: repoMount.subpath, NoCopy: true },
+        });
+      } else {
+        const suffix = repoMount.readOnly ? ':ro' : '';
+        binds.push(`${repoMount.source}:${repoMount.target}${suffix}`);
       }
-      await chownWorkdir(docker, containerId, target, skip).catch((err) => {
-        log.warn({ err, containerName, target }, 'workdir chown failed — writes may be denied');
+    }
+
+    // sleep infinity keeps PID 1 alive forever; attached sessions are
+    // independent. PID 1 receives SIGTERM on `docker rm -f` so reaping is clean.
+    // dockerode's HostConfig.Mounts type insists on NoCopy/Labels/DriverConfig
+    // being required; the daemon accepts partial values, so cast to bypass the
+    // overspec'd .d.ts.
+    const hostConfig: Record<string, unknown> = {
+      AutoRemove: false,
+      Binds: binds,
+    };
+    if (mounts.length > 0) hostConfig.Mounts = mounts;
+    if (Object.keys(tmpfs).length > 0) hostConfig.Tmpfs = tmpfs;
+    // Declare a UTF-8 locale. The sandbox image defaults to POSIX/C, under which
+    // interactive TUIs (Claude Code, etc.) detect "no Unicode" and fall back to
+    // ASCII glyphs that render as `_` for box-drawing/spinner/bullet characters.
+    // C.UTF-8 ships in the node:bookworm base (see `locale -a`).
+    const envList = [
+      `HOME=${SANDBOX_USER_HOME}`,
+      'TERM=xterm-256color',
+      'LANG=C.UTF-8',
+      'LC_ALL=C.UTF-8',
+    ];
+    if (providerEnv) {
+      for (const [k, v] of Object.entries(providerEnv)) {
+        if (RESERVED_ENV_KEYS.has(k)) continue;
+        if (typeof v !== 'string') continue;
+        envList.push(`${k}=${v}`);
+      }
+    }
+    // Repo-scope shells get an on-demand git credential helper: a signed,
+    // repo-scoped token (no DB creds) the in-container helper exchanges with the
+    // API for the repo's bound push credential, so `git push` works without ever
+    // persisting the secret in the container. Task shells skip this (the workflow
+    // pushes server-side). The token is written to a file once the container
+    // runs: an env var cannot change, and the token expires.
+    if (scope === 'repo' && gitCredSecret) {
+      const apiBase = internalApiUrl();
+      envList.push(`HAIVE_GIT_CRED_URL=${apiBase}/internal/git-credential`);
+    }
+    let shellContainer: Docker.Container;
+    try {
+      shellContainer = await docker.createContainer({
+        Image: imageTag,
+        name: containerName,
+        Cmd: ['sleep', 'infinity'],
+        Tty: false,
+        User: SANDBOX_USER,
+        WorkingDir: SANDBOX_WORKDIR,
+        Env: envList,
+        HostConfig: hostConfig as never,
+        Labels: {
+          ...(identity
+            ? { [CHECKOUT_IDENTITY_LABEL]: identity, [RUNNER_SUBPATH_LABEL]: repoMount!.subpath! }
+            : {}),
+          [INSTALL_LABEL]: installId(),
+          ...(opts.mountsIdentity ? { [SHELL_MOUNTS_LABEL]: opts.mountsIdentity } : {}),
+          'haive.role': 'terminal-shell',
+          'haive.scope': scope,
+          'haive.user.id': userId,
+          'haive.provider.id': providerId,
+          ...(scope === 'repo' ? { 'haive.repository.id': scopeId } : { 'haive.task.id': scopeId }),
+        },
+      });
+    } catch (err) {
+      // Race: a sibling open (React StrictMode double-mount, or two tabs
+      // hitting the same WS at once) won the create call. Fall back to the
+      // existing container if it's running. We can't trust the inspect we did
+      // above because the create happened in the gap.
+      if (isConflictError(err)) {
+        const sibling = await inspectOwnedShell(docker, containerName, opts);
+        if (
+          sibling.State.Running &&
+          (!withoutStoredLogin || !mountsWithheld(sibling)) &&
+          hasTheseMounts(sibling) &&
+          (!identity ||
+            (await checkoutMountMatches(
+              repoMount!.subpath!,
+              sibling.Config.Labels?.[CHECKOUT_IDENTITY_LABEL],
+              identity,
+            )))
+        ) {
+          const containerId = sibling.Id;
+          const shell = await detectShell(docker, containerId);
+          log.info(
+            { containerName, scope, scopeId, providerId },
+            'reusing concurrently-created shell container',
+          );
+          return {
+            containerName,
+            containerId,
+            created: false,
+            shell,
+            imageTag,
+            cliName: provider.name,
+          };
+        }
+      }
+      throw err;
+    }
+    const containerId = shellContainer.id;
+    // The container holds its volumes now; the image build above gave a login time to replace one.
+    const late = await replaced?.(authMounts);
+    if (late) {
+      await shellContainer.remove({ force: true }).catch(() => undefined);
+      throw new Error(late);
+    }
+    await shellContainer.start().catch((err) => {
+      if (!isAlreadyRunningError(err)) throw err;
+    });
+
+    if (auth.seed) {
+      try {
+        // Root: an old login volume can hold root-owned files. The auth chown below hands the copy on.
+        const code = await execDrain(docker, containerId, ['sh', '-c', auth.seed], '0:0');
+        if (code !== 0) throw new Error(`copy exited ${code}`);
+      } catch (err) {
+        await shellContainer.remove({ force: true }).catch((removeErr) => {
+          log.warn({ err: removeErr, containerName }, 'half-filled shell container not removed');
+        });
+        throw new Error('The CLI login could not be copied into the terminal.', { cause: err });
+      }
+    }
+
+    // Chown the workdir mount to the sandbox user. The named haive_repos
+    // volume can have root-owned files (clone/ingest steps run as root) which
+    // makes the workdir unwritable for `node` (uid 1000) — surfaces as
+    // "Permission denied" the first time a user tries to edit a file from the
+    // shell. One-shot fix per fresh spawn; reused containers skip it.
+    if (repoMount) {
+      const readOnlyNested = nestedMounts.filter((m) => m.readOnly).map((m) => m.target);
+      const isUnder = (path: string, parent: string) => path.startsWith(`${parent}/`);
+      // A writable mount inside a read-only one is pruned with its parent, so it gets its own pass.
+      const prunedWritable = nestedMounts
+        .filter((m) => !m.readOnly && readOnlyNested.some((ro) => isUnder(m.target, ro)))
+        .map((m) => m.target);
+      for (const target of [repoMount.target, ...prunedWritable]) {
+        const skip = readOnlyNested.filter((ro) => isUnder(ro, target));
+        // The terminal keeps .haive-data writable, but only the worker owns its private journal.
+        if (
+          target === repoMount.target &&
+          (!repoMount.subpath || repoMount.subpath.split('/').length === 2)
+        ) {
+          skip.push(
+            `${target}/${PROJECT_STATE_JOURNAL_DIR}`,
+            `${target}/${PROJECT_STATE_JOURNAL_TEMP_PREFIX}*`,
+          );
+        }
+        await chownWorkdir(docker, containerId, target, skip).catch((err) => {
+          log.warn({ err, containerName, target }, 'workdir chown failed — writes may be denied');
+        });
+      }
+    }
+
+    // Chown auth mount roots (e.g. ~/.claude, ~/.config/claude) to the
+    // sandbox user. User auth volumes created before the sandbox-image
+    // started pre-creating /home/node/.claude with node:node can have a
+    // root-owned mount root, which makes claude unable to mkdir
+    // ~/.claude/session-env (or any sibling). Idempotent; runs only on
+    // fresh container spawn.
+    for (const m of authMounts) {
+      await chownWorkdir(docker, containerId, m.target).catch((err) => {
+        log.warn(
+          { err, containerName, target: m.target },
+          'auth mount chown failed — claude may hit Permission denied',
+        );
       });
     }
-  }
 
-  // Chown auth mount roots (e.g. ~/.claude, ~/.config/claude) to the
-  // sandbox user. User auth volumes created before the sandbox-image
-  // started pre-creating /home/node/.claude with node:node can have a
-  // root-owned mount root, which makes claude unable to mkdir
-  // ~/.claude/session-env (or any sibling). Idempotent; runs only on
-  // fresh container spawn.
-  for (const m of authMounts) {
-    await chownWorkdir(docker, containerId, m.target).catch((err) => {
-      log.warn(
-        { err, containerName, target: m.target },
-        'auth mount chown failed — claude may hit Permission denied',
-      );
+    await seedClaudeInteractiveState(docker, containerId, provider.name, [
+      ...(repoMount ? [repoMount.target] : []),
+      ...(trustedWorkdirs ?? []),
+    ]).catch((err) => {
+      log.warn({ err, containerName }, 'claude first-run seed failed — terminal may ask to log in');
     });
-  }
 
-  await seedClaudeInteractiveState(docker, containerId, provider.name, [
-    ...(repoMount ? [repoMount.target] : []),
-    ...(trustedWorkdirs ?? []),
-  ]).catch((err) => {
-    log.warn({ err, containerName }, 'claude first-run seed failed — terminal may ask to log in');
-  });
-
-  // Best-effort MCP injection: if it fails, the user can still use the
-  // shell — only CLI commands that need MCP would be affected.
-  // An image built before the git MCP layer existed has no server tree; declaring it there only
-  // shows the user a failed server. The inspect is skipped when no git server is offered.
-  const hasGit = mcpServers.some((s) => s.name === 'git');
-  const gitDeclared = !hasGit || (await imageCarriesGitMcp(imageTag, defaultDockerRunner));
-  if (!gitDeclared)
-    log.warn(
-      { containerName, imageTag },
-      'sandbox image carries no baked git MCP server, so it is not declared',
-    );
-  const servers = gitDeclared ? mcpServers : mcpServers.filter((s) => s.name !== 'git');
-  await writeMcpConfigInto(
-    docker,
-    containerId,
-    provider.name,
-    servers,
-    scope === 'task' ? scopeId : undefined,
-  ).catch((err) => {
-    log.warn({ err, containerName }, 'failed to write mcp config into shell container');
-  });
-
-  // Written before the first attach so the tmux server reads the conf when it starts.
-  await applyTmuxSettings(docker, containerId).catch((err) => {
-    log.warn(
-      { err, containerName },
-      'failed to apply tmux settings — wheel scrollback and clipboard may not work',
-    );
-  });
-
-  // Repo-scope: dual-home onto the internal sandbox network so the git
-  // credential helper can reach the API, then install the helper + git config
-  // and its token. Best-effort — on failure `git push` just falls back to manual auth.
-  let gitCredMintedAt: number | undefined;
-  if (scope === 'repo' && gitCredSecret) {
-    await connectSandboxNetwork(docker, containerId).catch((err) => {
+    // Best-effort MCP injection: if it fails, the user can still use the
+    // shell — only CLI commands that need MCP would be affected.
+    // An image built before the git MCP layer existed has no server tree; declaring it there only
+    // shows the user a failed server. The inspect is skipped when no git server is offered.
+    const hasGit = mcpServers.some((s) => s.name === 'git');
+    const gitDeclared = !hasGit || (await imageCarriesGitMcp(imageTag, defaultDockerRunner));
+    if (!gitDeclared)
       log.warn(
-        { err, containerName },
-        'sandbox network connect failed — git push helper unreachable',
+        { containerName, imageTag },
+        'sandbox image carries no baked git MCP server, so it is not declared',
       );
-    });
-    gitCredMintedAt = await provisionGitCredential(
+    const servers = gitDeclared ? mcpServers : mcpServers.filter((s) => s.name !== 'git');
+    await writeMcpConfigInto(
       docker,
       containerId,
-      scopeId,
-      userId,
-      gitCredSecret,
-      'create',
-    );
-  }
+      provider.name,
+      servers,
+      scope === 'task' ? scopeId : undefined,
+    ).catch((err) => {
+      log.warn({ err, containerName }, 'failed to write mcp config into shell container');
+    });
 
-  const shell = await detectShell(docker, containerId);
-  log.info(
-    { containerName, scope, scopeId, providerId, imageTag, shell },
-    'spawned shell container',
-  );
-  return {
-    containerName,
-    containerId,
-    created: true,
-    shell,
-    imageTag,
-    cliName: provider.name,
-    gitCredMintedAt,
-  };
+    // Written before the first attach so the tmux server reads the conf when it starts.
+    await applyTmuxSettings(docker, containerId).catch((err) => {
+      log.warn(
+        { err, containerName },
+        'failed to apply tmux settings — wheel scrollback and clipboard may not work',
+      );
+    });
+
+    // Repo-scope: dual-home onto the internal sandbox network so the git
+    // credential helper can reach the API, then install the helper + git config
+    // and its token. Best-effort — on failure `git push` just falls back to manual auth.
+    let gitCredMintedAt: number | undefined;
+    if (scope === 'repo' && gitCredSecret) {
+      await connectSandboxNetwork(docker, containerId).catch((err) => {
+        log.warn(
+          { err, containerName },
+          'sandbox network connect failed — git push helper unreachable',
+        );
+      });
+      gitCredMintedAt = await provisionGitCredential(
+        docker,
+        containerId,
+        scopeId,
+        userId,
+        gitCredSecret,
+        'create',
+      );
+    }
+
+    const shell = await detectShell(docker, containerId);
+    log.info(
+      { containerName, scope, scopeId, providerId, imageTag, shell },
+      'spawned shell container',
+    );
+    return {
+      containerName,
+      containerId,
+      created: true,
+      shell,
+      imageTag,
+      cliName: provider.name,
+      gitCredMintedAt,
+    };
+  });
 }
 
 /** Force-remove the container if it exists. Safe to call concurrently with

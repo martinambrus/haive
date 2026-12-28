@@ -630,6 +630,7 @@ async function runBannerSession(opts: RunBannerOpts): Promise<void> {
       })());
     },
     {
+      ownerPid: heldAuth.ownerPid,
       assertHeld: async () => {
         lease?.assertHeld();
         await heldAuth.assertHeld();
@@ -675,6 +676,7 @@ async function runBannerSession(opts: RunBannerOpts): Promise<void> {
     ws,
     pending,
     lease.id,
+    opts.releaseAuth.ownerPid,
   ).catch(async (err) => {
     await opts.releaseAuth();
     throw err;
@@ -1549,6 +1551,8 @@ async function runProbeAndSave(session: BannerSession): Promise<void> {
       session.abort,
       session.ws,
       session.pending,
+      undefined,
+      session.releaseAuth.ownerPid,
     );
     log.info(
       {
@@ -1679,9 +1683,10 @@ async function enqueueLoginCreate(
   ws: WebSocket,
   pending: { job: Job | null },
   leaseId: string,
+  authLockPid?: number,
 ): Promise<CliLoginCreateResult> {
   const queue = getCliExecQueue();
-  const payload: CliLoginCreateJobPayload = { providerId, userId, leaseId };
+  const payload: CliLoginCreateJobPayload = { providerId, userId, leaseId, authLockPid };
   const job = await boundedAdd(() =>
     queue.add(CLI_EXEC_JOB_NAMES.LOGIN_CREATE, payload, {
       removeOnComplete: true,
@@ -1699,6 +1704,7 @@ async function enqueueProbe(
   ws: WebSocket,
   pending: { job: Job | null },
   oauthCandidate?: EnvelopeEncrypted,
+  authLockPid?: number,
 ): Promise<CliProbeResult> {
   if (abort.aborted) throw new LoginCancelled();
   const queue = getCliExecQueue();
@@ -1706,6 +1712,7 @@ async function enqueueProbe(
     providerId,
     userId,
     targetMode: 'cli',
+    authLockPid,
     ...(oauthCandidate ? { oauthCandidate } : {}),
   };
   const job = await boundedAdd(() =>

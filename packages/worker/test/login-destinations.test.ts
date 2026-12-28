@@ -67,6 +67,7 @@ const docker = vi.hoisted(() => {
   };
   return { volumes, inUse, removed, created, holders, runs, commands, answer, barrier, runner };
 });
+const scopeLock = vi.hoisted(() => ({ held: false }));
 const login = vi.hoisted(() => ({ create: vi.fn() }));
 
 vi.mock('../src/sandbox/docker-runner.js', async (original) => ({
@@ -86,7 +87,15 @@ vi.mock('../src/sandbox/image-cache.js', async (original) => ({
 // A task copy is made under the login volume's lock, which needs a real connection.
 vi.mock('@haive/database', async (original) => ({
   ...(await original<typeof import('@haive/database')>()),
-  tryCliAuthLock: async () => Object.assign(async () => {}, { assertHeld: async () => {} }),
+  tryCliAuthLock: async () => {
+    scopeLock.held = true;
+    return Object.assign(
+      async () => {
+        scopeLock.held = false;
+      },
+      { assertHeld: async () => {} },
+    );
+  },
 }));
 
 const { handleLoginCreateJob } = await import('../src/queues/cli-exec/handlers.js');
@@ -374,4 +383,29 @@ it('returns Test ownership refusal without changing authentication health', asyn
   expect(result).toMatchObject({ ok: false, error: 'A Codex terminal owns this login.' });
   expect(result.authStatus).toBeUndefined();
   expect(docker.commands).toEqual([]);
+});
+
+it('holds the scope through a standalone login volume replacement', async () => {
+  const { prepareLoginVolumes } = await import('../src/sandbox/login-destinations.js');
+  stored();
+  const remove = vi.spyOn(docker.runner, 'volumeRemove');
+  remove.mockImplementationOnce(async () => {
+    expect(scopeLock.held).toBe(true);
+    return { ok: false, stderr: 'synthetic refusal' };
+  });
+  try {
+    await prepareLoginVolumes(database(row(GATEWAY)), row(GATEWAY));
+  } finally {
+    remove.mockRestore();
+  }
+  expect(scopeLock.held).toBe(false);
+});
+
+it('holds the scope while the Test runs against the permanent login', async () => {
+  docker.barrier.beforeCreate = () => expect(scopeLock.held).toBe(true);
+  const provider = row();
+  expect(
+    (await probeCliPath(database(provider), cliAdapterRegistry.get('codex'), provider)).ok,
+  ).toBe(true);
+  expect(scopeLock.held).toBe(false);
 });

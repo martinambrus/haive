@@ -1,3 +1,4 @@
+import { withCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
 import { codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import { calculateInvocationCompletion } from './invocation-completion.js';
 import {
@@ -1166,7 +1167,10 @@ async function probeProvider(
     secrets = await resolveProviderSecrets(db, payload.providerId);
   }
 
-  const probed = await probeCliPath(db, adapter, provider, secrets, { candidateOnly });
+  const probed = await probeCliPath(db, adapter, provider, secrets, {
+    candidateOnly,
+    authLockPid: payload.authLockPid,
+  });
   // CLI diagnostics can echo its environment. A candidate's raw output never enters the
   // persisted queue result, provider health, or logs, including version/unknown failures.
   const cli = candidateOnly
@@ -1718,7 +1722,12 @@ export async function handleLoginCreateJob(
 
   // A login made for another address is removed before this one mounts the volume.
   try {
-    const refusal = await prepareLoginVolumes(db, provider);
+    const refusal = await prepareLoginVolumes(
+      db,
+      provider,
+      defaultDockerRunner,
+      payload.authLockPid,
+    );
     if (refusal) return { ok: false, error: refusal };
   } catch (err) {
     log.error({ err, providerId: provider.id }, 'login auth volume could not be prepared');
@@ -1736,14 +1745,20 @@ export async function handleLoginCreateJob(
   for (let idx = 0; idx < authMeta.authConfigPaths.length; idx += 1) {
     const vol = authVolumeFor(provider, idx);
     try {
-      const chownRes = await defaultDockerRunner.run({
-        image: authHelperImage,
-        cmd: ['sh', '-c', 'chown -R 1000:1000 /v'],
-        mounts: [{ source: vol, target: '/v', readOnly: false }],
-        entrypoint: '',
-        user: 'root',
-        timeoutMs: 30_000,
-      });
+      const chownRes = await withCodexAuthEffect(
+        db,
+        provider,
+        () =>
+          defaultDockerRunner.run({
+            image: authHelperImage,
+            cmd: ['sh', '-c', 'chown -R 1000:1000 /v'],
+            mounts: [{ source: vol, target: '/v', readOnly: false }],
+            entrypoint: '',
+            user: 'root',
+            timeoutMs: 30_000,
+          }),
+        payload.authLockPid,
+      );
       if (chownRes.exitCode !== 0) {
         log.warn(
           { vol, exitCode: chownRes.exitCode, reason: 'auth_volume_chown_failed' },
@@ -1763,6 +1778,7 @@ export async function handleLoginCreateJob(
     const docker = new Docker();
     const created = await createSandboxLoginContainer(db, {
       leaseId: payload.leaseId,
+      authLockPid: payload.authLockPid,
       provider,
       commandSpec,
       imageTag,

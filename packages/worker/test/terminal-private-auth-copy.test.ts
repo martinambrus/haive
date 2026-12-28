@@ -5,6 +5,19 @@ import type { AuthMode, CliProviderName } from '@haive/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveCliAuthMounts } from '../src/sandbox/cli-auth-volume.js';
 
+const authLock = vi.hoisted(() => ({ held: false }));
+vi.mock('@haive/database', async (original) => ({
+  ...(await original<object>()),
+  tryCliAuthLock: async () => {
+    authLock.held = true;
+    return Object.assign(
+      async () => {
+        authLock.held = false;
+      },
+      { assertHeld: async () => {} },
+    );
+  },
+}));
 vi.mock('../src/queues/cli-exec-queue.js', () => ({
   resolveSandboxImageTag: vi.fn(async () => 'tib-sandbox:test'),
 }));
@@ -399,4 +412,10 @@ describe('a terminal whose login is replaced while it is made', () => {
     expect(start).toHaveBeenCalledTimes(starts ? 1 : 0);
     expect(remove).toHaveBeenCalledTimes(starts ? 0 : 1);
   });
+});
+
+it('holds Codex scope ownership through terminal creation', async () => {
+  const { open } = harness('codex', 0, { onCreate: () => expect(authLock.held).toBe(true) });
+  await open('repo');
+  expect(authLock.held).toBe(false);
 });
