@@ -121,9 +121,11 @@ describe('origin URL boundary', () => {
     ['https://user:pa/ss@host/x', 'https:'],
     ['user:secret@host:repo', 'host:repo'],
     ['user:pa@ss@host:path', 'host:path'],
-    ['user:pa?ss@host:path', 'host:path'],
-    ['user:pa?ss@host/path', 'host/path'],
-    ['git://u:12?x@host/x', 'git://host/x'],
+    // A question mark before @ could start a query. Showing the apparent host
+    // would expose the query tail even in a schemeless address.
+    ['user:pa?ss@host:path', '(unparseable URL)'],
+    ['user:pa?ss@host/path', '(unparseable URL)'],
+    ['git://u:12?x@host/x', 'git:'],
     ['git://host/x#secret', 'git://host/x'],
     ['user:secret@host:path#secret', 'host:path'],
     ['git://host/x?token=secret', 'git://host/x'],
