@@ -107,6 +107,12 @@ function ambiguousAuthority(text: string, at: number): boolean {
   return at >= 0 && /[?#]/.test(text.slice(0, at));
 }
 
+// Local paths and source maps can include package names such as @scope/pkg.
+function mayCarryUserinfo(protocol: string, authority: string): boolean {
+  if (protocol === 'file:' || protocol === 'webpack:') return false;
+  return !!authority || protocol === 'git:' || ALLOWED_GIT_URL_SCHEMES.has(protocol);
+}
+
 const DOTTED_HOST = new RegExp(`^${SCP_HOST_LABEL}(?:\\.${SCP_HOST_LABEL})+\\.?$`);
 
 function plainHost(authority: string): boolean {
@@ -133,6 +139,8 @@ export function hasAmbiguousGitUserinfo(value: string): boolean {
   const end = rest.search(/[/?#]/);
   if (end < 0 || !rest.includes('@', end)) return false;
   const authority = rest.slice(0, end);
+  const protocol = value.slice(0, scheme + 1).toLowerCase();
+  if (!mayCarryUserinfo(protocol, authority)) return false;
   return authority.includes('@') || !plainHost(authority);
 }
 
@@ -325,7 +333,8 @@ export function redactGitText(text: string): string {
     // can finish a split credential, but later prose belongs to the diagnostic.
     const rest = text.slice(authorityStart, end);
     const authority = rest.split(/[?#]/, 1)[0]!;
-    if (!rest.includes('/') && !plainHost(authority)) {
+    const protocol = text.slice(start, authorityStart - 2).toLowerCase();
+    if (!rest.includes('/') && mayCarryUserinfo(protocol, authority) && !plainHost(authority)) {
       let ordinaryAuthority = false;
       try {
         const url = new URL(first);

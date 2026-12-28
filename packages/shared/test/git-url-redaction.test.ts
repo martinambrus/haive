@@ -314,6 +314,29 @@ it.each(['git://example.test/repo', 'file:///tmp/repo', 'file:/tmp/repo', '/tmp/
   },
 );
 
+it.each([
+  'file:///tmp/a@b',
+  'file:///home/me@corp.example/x.git',
+  'file:///app/node_modules/.pnpm/@scope+pkg@1.0.0/node_modules/@scope/pkg/dist/index.js:12:3',
+  'webpack://app/./node_modules/@scope/pkg/index.js',
+  'webpack:///./node_modules/@scope/pkg/index.js',
+  'custom:///path@host',
+])('keeps local paths in diagnostics without allowing the transport, case %#', (url) => {
+  const display = new URL(url).href;
+  expect(redactGitUrl(url)).toBe(display);
+  expect(redactEditableGitUrl(url)).toBe(display);
+  expect(redactGitText('at ' + url)).toBe('at ' + display);
+  expect(isAllowedGitRemoteUrl(url)).toBe(false);
+});
+
+it.each(['http', 'https', 'ssh', 'git'])(
+  'withholds an empty %s authority before a split token',
+  (scheme) => {
+    const url = scheme + ':///tokA/tokB@example.test/repo';
+    expect(redactGitUrl(url) === scheme + ': [withheld]').toBe(true);
+  },
+);
+
 it('drops a plain host query without mistaking its @ for userinfo', () => {
   expect(redactGitUrl('https://example.test?data=x@private/y')).toBe('https://example.test/');
   expect(redactGitUrl('https://example.test#data=x@private')).toBe('https://example.test/');

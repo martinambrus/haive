@@ -129,7 +129,7 @@ describe('origin URL boundary', () => {
     ['git://host/x#secret', 'git://host/x'],
     ['user:secret@host:path#secret', 'host:path'],
     ['git://host/x?token=secret', 'git://host/x'],
-    ['file:///home/me@corp/x.git', 'file: [withheld]'],
+    ['file:///home/me@corp/x.git', 'file:///home/me@corp/x.git'],
     ['ext://user:secret@host/x?token=secret', 'ext://host/x'],
   ])('removes userinfo from refused URL %s', async (url, safe) => {
     const work = await repo();
