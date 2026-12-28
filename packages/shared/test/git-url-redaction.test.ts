@@ -169,6 +169,27 @@ it.each([' ', '\t', '\r', '\n'])(
     expect(safe).toContain('then retry');
   },
 );
+it.each([
+  ['', ' ', ' word'],
+  ['', '  ', ''],
+  ['', '\n', ''],
+  ['', '\r\n', ''],
+  ['"', ' ', ' word'],
+  ["'", '\n', ''],
+])(
+  'keeps a split password private when its prefix cannot be a host: case %#',
+  (quote, space, more) => {
+    // `user:<text>` with a non-numeric text can only open userinfo, so its @ may come later.
+    const prefix = 'pa' + randomBytes(4).toString('hex');
+    const suffix = 'ss' + randomBytes(4).toString('hex');
+    const safe = redactGitText(
+      `failed https://user:${prefix}${quote}${space}${suffix}${more}@example.test/repo then retry`,
+    );
+    expect(safe.includes(prefix)).toBe(false);
+    expect(safe.includes(suffix)).toBe(false);
+    expect(safe).toContain('then retry');
+  },
+);
 it('does not read later prose or email addresses as userinfo', () => {
   const input = 'see "https://example.test:443/repo" then contact support@example.test';
   expect(redactGitText(input)).toContain('then contact support@example.test');

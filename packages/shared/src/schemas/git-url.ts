@@ -117,6 +117,10 @@ function mayCarryUserinfo(protocol: string, authority: string): boolean {
 const URL_HOST_LABEL = '[a-zA-Z0-9_](?:[a-zA-Z0-9_-]*[a-zA-Z0-9_])?';
 const DOTTED_HOST = new RegExp(`^${URL_HOST_LABEL}(?:\\.${URL_HOST_LABEL})+\\.?$`);
 
+function credentialPrefix(authority: string): boolean {
+  return /^[^@:\s]*:(?!\d*$)[^@\s]*$/.test(authority);
+}
+
 function plainHost(authority: string): boolean {
   // A login alone does not turn a path @ into a password delimiter.
   const at = authority.lastIndexOf('@');
@@ -364,6 +368,18 @@ export function redactGitText(text: string): string {
             : null;
         if (wrapped) {
           end += wrapped[0].length;
+        } else if (!ordinaryAuthority && credentialPrefix(authority)) {
+          // `label:text` with a non-numeric text is neither a host nor host:port,
+          // so it can only open userinfo: its @ may follow after any whitespace.
+          const next = findUrlScheme(text, end);
+          const slash = text.indexOf('/', end);
+          const bound = Math.min(slash < 0 ? text.length : slash, next?.start ?? text.length);
+          const relativeAt = text.slice(end, bound).lastIndexOf('@');
+          if (relativeAt >= 0) {
+            const at = end + relativeAt;
+            const suffixEnd = text.slice(at + 1).search(/[\s'"<>`]/);
+            end = suffixEnd < 0 ? text.length : at + 1 + suffixEnd;
+          }
         } else {
           const continuation = ordinaryAuthority ? /^[ \t]?[^\s/'"]*/ : /^['"<>`]?[ \t]?[^\s/]*/;
           const relativeAt = continuation.exec(tail)![0].lastIndexOf('@');
