@@ -1876,7 +1876,7 @@ Leftovers from T1018a (2026-12-27; #1843):
 17. [parked: diminishing returns] (T1018a review 5) The rename-plus-database refusal does not say which `.ddev/config*.yaml` to look in or to Retry after reverting. Trivial.
 18. [parked: diminishing returns] (T1018a review 5) Warm start counts tables after `ddev start` (`sandbox/ddev-runner.ts` ~:3408, ~:3450), so a post-start hook that creates a table stops the durability restore of an empty database. PRE-EXISTING, conditional, minor.
 
-19. (T1018b reviews, PRE-EXISTING, minor) Raw `err` objects are logged at `sandbox/ddev-runner.ts` ~:342, ~:778, ~:836 (runner check, version-constraint repair, apt-pin repair), and raw `err` plus the workspace path at `07c-ddev-reconcile.ts` ~:380 (`.ddev/` hash warning). Use `safeErrorDetails`.
+19. TAKEN by TASKS_04@ACTIVIT21 as T1018d (2026-12-28T18:26:14Z; built at ac3635dfb, stacked on T986N #1873, PR after that merges) · (T1018b reviews, PRE-EXISTING, minor) Raw `err` objects are logged at `sandbox/ddev-runner.ts` ~:342, ~:778, ~:836 (runner check, version-constraint repair, apt-pin repair), and raw `err` plus the workspace path at `07c-ddev-reconcile.ts` ~:380 (`.ddev/` hash warning). Use `safeErrorDetails`.
 
 20. (T1018b reviews, PRE-EXISTING, minor) After a refused rename only 07c passes `beforeProjectStart`; another ensure does a plain `ddev start` under the new name, which collides with the old registration (`sandbox/ddev-runner.ts` ~:3630).
 
