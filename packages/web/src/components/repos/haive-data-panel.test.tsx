@@ -6,6 +6,7 @@ import {
   buttons,
   controls,
   createRenderer,
+  findAll,
   fire,
   isDisabled,
   textOf,
@@ -167,6 +168,23 @@ describe('Haive data actions and status', () => {
     await pushAndConfirm(view);
     expect(textOf(view.tree())).toContain('No new commit needed');
     expect(textOf(view.tree())).toContain('Pushed to origin.');
+  });
+
+  it('shows the recovery guidance for a shallow Save & push refusal', async () => {
+    const message =
+      'This checkout is shallow. In the repository terminal, run "git fetch --unshallow <previous address>" if you used Change remote. Replace "<previous address>" with the old remote address. Otherwise, run "git fetch --unshallow". Then retry. To re-import instead, clone the current remote in full on your own machine and add it with Upload archive (zip/tar) or Local directory. Re-importing does not carry over this repository’s plan or its local commits.';
+    h.post.mockResolvedValue(
+      saved({ outcome: 'refused', refusal: { code: 'shallow_history', message } }),
+    );
+    const view = createRenderer(() => <HaiveDataPanel repositoryId="repo" />);
+    await settle(view);
+    await pushAndConfirm(view);
+    expect(textOf(view.tree())).toContain(message);
+    expect(
+      findAll(view.tree(), (h) => h.props['data-markdown'] === true && textOf(h) === message),
+    ).toHaveLength(0);
+    expect(textOf(view.tree())).toContain('shallow_history');
+    expect(textOf(view.tree())).toContain('123abc');
   });
 
   it('preserves a committed result when push fails and lists skipped files', async () => {

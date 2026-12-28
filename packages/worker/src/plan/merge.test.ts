@@ -29,14 +29,16 @@ import {
   ensurePlanMergeWorktree,
   landPlanMerge,
   mergeOriginInto,
+  PLAN_MOVE_REF,
   planMergeWorktreePath,
   removePlanMergeWorktree,
+  reopenResolvedMerge,
+  resolvedWithOrigin,
   unlandedResolvedMerge,
 } from './merge.js';
 import { handBackAfterMove } from '../step-engine/git-merge.js';
 
-// As the root worker, which the hand-back after a move is for: every path reads as the worker's own,
-// and a hand-back is recorded instead of made.
+// Simulate the root worker writing files and record each hand-back without changing ownership.
 const handBack = vi.hoisted(() => ({ asRoot: false, chowned: [] as string[] }));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
   const real = await importOriginal<typeof import('@haive/shared/fs-safe')>();
@@ -44,7 +46,10 @@ vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
     ...real,
     lstatNoFollow: async (...args: Parameters<typeof real.lstatNoFollow>) => {
       const info = await real.lstatNoFollow(...args);
-      return handBack.asRoot && info ? { ...info, stats: { ...info.stats, uid: 0 } } : info;
+      if (!handBack.asRoot || !info) return info;
+      // The scratch root was already repaired before Git rewrote the files below it.
+      const uid = args[1] === '.haive/worktrees/plan-merge' ? 1000 : 0;
+      return { ...info, stats: Object.assign(info.stats, { uid }) };
     },
     chownNoFollow: async (...args: Parameters<typeof real.chownNoFollow>) => {
       if (handBack.asRoot) handBack.chowned.push(args[1]);
@@ -257,6 +262,76 @@ describe('ensurePlanMergeWorktree', () => {
       (await git(local, ['rev-parse', 'HEAD'])).trim(),
     );
     await expect(ensurePlanMergeWorktree(local)).resolves.toBe(first);
+  });
+
+  it('moves a clean stale scratch checkout to HEAD and preserves local work', async () => {
+    const { local } = await unrelatedPair();
+    const wt = await ensurePlanMergeWorktree(local);
+    const initial = await git(wt, ['rev-parse', 'HEAD']);
+    await git(local, ['commit', '--allow-empty', '-m', 'advance']);
+    await write(wt, 'notes', 'keep');
+    await ensurePlanMergeWorktree(local);
+    expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(initial);
+    await git(wt, ['add', 'notes']);
+    await git(wt, ['commit', '-m', 'scratch only']);
+    const own = await git(wt, ['rev-parse', 'HEAD']);
+    await ensurePlanMergeWorktree(local);
+    expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(own);
+    await git(wt, ['reset', '--hard', initial.trim()]);
+    await ensurePlanMergeWorktree(local);
+    expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(await git(local, ['rev-parse', 'HEAD']));
+  });
+
+  it('finishes the hand-back of a scratch move the worker did not complete', async () => {
+    const { local } = await unrelatedPair();
+    const wt = await ensurePlanMergeWorktree(local);
+    const prior = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+    await write(local, 'README.md', 'changed');
+    await git(local, ['commit', '-am', 'change the file']);
+    // The worker recorded the move and checked out, then stopped before the hand-back.
+    await git(wt, ['update-ref', PLAN_MOVE_REF, prior]);
+    await git(wt, ['checkout', '--detach', (await git(local, ['rev-parse', 'HEAD'])).trim()]);
+    const asRoot = vi.spyOn(process, 'getuid').mockReturnValue(0);
+    try {
+      handBack.asRoot = true;
+      await ensurePlanMergeWorktree(local);
+      expect(handBack.chowned).toContain('.haive/worktrees/plan-merge/README.md');
+    } finally {
+      handBack.asRoot = false;
+      handBack.chowned = [];
+      asRoot.mockRestore();
+    }
+    await expect(git(wt, ['rev-parse', '-q', '--verify', PLAN_MOVE_REF])).rejects.toThrow();
+  });
+
+  it.each(['advance', 'revise'])('hands back files rewritten by a scratch %s', async (move) => {
+    const { local } = await unrelatedPair();
+    const wt = await ensurePlanMergeWorktree(local);
+    const dir = move === 'advance' ? local : wt;
+    await write(dir, 'README.md', 'changed');
+    await git(dir, ['commit', '-am', 'change the file']);
+    const prior = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+    const asRoot = vi.spyOn(process, 'getuid').mockReturnValue(0);
+    try {
+      handBack.asRoot = true;
+      if (move === 'advance') {
+        await ensurePlanMergeWorktree(local);
+      } else {
+        await git(local, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+        await reopenResolvedMerge({
+          worktreePath: wt,
+          branch: 'main',
+          unrelated: false,
+          prior,
+          gitEnv: COMMIT_ENV,
+        });
+      }
+      expect(handBack.chowned).toContain('.haive/worktrees/plan-merge/README.md');
+    } finally {
+      handBack.asRoot = false;
+      handBack.chowned = [];
+      asRoot.mockRestore();
+    }
   });
 
   it('removes cleanly', async () => {
@@ -1320,6 +1395,15 @@ describe('unlandedResolvedMerge', () => {
     const sha = (await git(wt, ['rev-parse', 'HEAD'])).trim();
     return { local, wt, sha };
   }
+
+  it('reports a failed parent merge-base without exposing git output', async () => {
+    const { local, wt, sha } = await mergedInScratch();
+    await git(local, ['update-ref', 'refs/remotes/origin/main', `${sha}^2`]);
+    shim = await failGit(['merge-base', `${sha}^1`, `${sha}^2`], { stderr: 'private-value' });
+    await expect(
+      resolvedWithOrigin({ repoPath: local, worktreePath: wt, branch: 'main' }),
+    ).rejects.toMatchObject({ message: 'git merge-base (plan merge) failed (exit 128).' });
+  });
 
   it('names the merge until it lands, then null', async () => {
     const { local, wt, sha } = await mergedInScratch();

@@ -634,7 +634,7 @@ describe('00a-sync-base detect + apply (real git)', () => {
     }
   });
 
-  it('a base that is not the checked-out branch moves a ref only, so nothing is set aside', async () => {
+  it('a direct base fetch updates the branch and its tracking ref without setting files aside', async () => {
     const { bare, seed } = await seedOrigin();
     await git(seed, ['checkout', '-b', 'dev']);
     await git(seed, ['push', 'origin', 'dev']);
@@ -649,6 +649,9 @@ describe('00a-sync-base detect + apply (real git)', () => {
       const d = await syncBaseStep.detect!(ctx);
       const out = await syncBaseStep.apply(ctx, applyArgs(d, { base: 'dev' }));
       expect(out).toMatchObject({ synced: true, base: 'dev', strategy: 'ff' });
+      const tip = await git(seed, ['rev-parse', 'HEAD']);
+      expect(await git(local, ['rev-parse', 'dev'])).toBe(tip);
+      expect(await git(local, ['rev-parse', 'refs/remotes/origin/dev'])).toBe(tip);
       expect(projections.setAside).not.toHaveBeenCalled();
       expect(projections.resync).not.toHaveBeenCalled();
     } finally {
@@ -1804,6 +1807,14 @@ it.each(['local edit', 'missing history', 'unrelated untracked', 'direct branch'
     }
     const ctx = mkCtx(local);
     const detected = await syncBaseStep.detect!(ctx);
+    const personal = await git(local, ['rev-parse', 'main']);
+    await git(local, ['branch', 'personal', 'main']);
+    await git(local, [
+      'config',
+      '--add',
+      'remote.origin.fetch',
+      '+refs/heads/main:refs/heads/personal',
+    ]);
     if (mode === 'unrelated untracked') await writeFileNoFollow(local, 'notes', 'keep');
     const boundary = mode === 'local edit' ? 'HEAD' : direct ? 'origin/other' : 'origin/main';
     await writeFileNoFollow(local, '.git/shallow', await git(local, ['rev-parse', boundary]));
@@ -1823,7 +1834,15 @@ it.each(['local edit', 'missing history', 'unrelated untracked', 'direct branch'
           await git(seed, ['rev-parse', 'HEAD']),
         );
         expect(fetch).toHaveBeenCalledTimes(direct ? 3 : 1);
-        expect(fetch.mock.calls[direct ? 1 : 0]![1]).toContain('--deepen=50');
+        expect(await git(local, ['rev-parse', 'personal'])).toBe(personal);
+        expect(fetch.mock.calls[direct ? 1 : 0]![1]).toEqual(
+          expect.arrayContaining([
+            '--deepen=50',
+            '--refmap=',
+            '--no-tags',
+            '+refs/heads/main:refs/remotes/origin/main',
+          ]),
+        );
         expect(merges).toHaveLength(direct ? 0 : 2);
         if (direct) expect(await git(local, ['branch', '--show-current'])).toBe('other\n');
       }

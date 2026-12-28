@@ -1,16 +1,23 @@
+import { headBoundaryWants, originTrackingArgs } from '../repo/git-fetch.js';
 import { HAIVE_DATA_FILES, logger } from '@haive/shared';
-import { safeErrorMessage } from '@haive/shared/logger';
+import {
+  LOG_DETAILS_ONLY,
+  safeErrorDetails,
+  safeErrorMessage,
+  scrubErrorPaths,
+} from '@haive/shared/logger';
 import { gitGaveNoAnswer } from '../repo/git-exec.js';
 import { code } from '../step-engine/markdown-literal.js';
 import { mergeBlockers } from '../repo/merge-blockers.js';
 import { originGitRun, buildCredentialHelper, gitRun, scrubSecret } from '../repo/git-push.js';
-import { mergeStateHeld } from '../repo/git-operation.js';
+import { gitOperationInProgress, mergeStateHeld } from '../repo/git-operation.js';
 import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { WORKTREE_SUBDIR } from '../repo/worktree-paths.js';
 import { isWorktreeRegistered } from '../repo/git-workspace.js';
 import {
   abortMerge as abortGitMerge,
+  handBackAfterMove,
   mergeBlockerPaths,
   openMerge,
   utf8Name,
@@ -28,8 +35,8 @@ import type { Database } from '@haive/database';
  * created with a README — the ordinary way to create one — because a blank Haive
  * repo and a GitHub-initialised one share NO commit at all.
  *
- * Everything here is pure git: no task, no step row, no database except the one
- * credential lookup. That is deliberate — the mirror queue (a plain BullMQ job) and
+ * Everything here is pure git: no task, no step row, no database except for
+ * credential lookups. That is deliberate — the mirror queue (a plain BullMQ job) and
  * the conflict-resolution step both drive it, and only one of them has a task.
  */
 
@@ -64,21 +71,108 @@ export { PLAN_MERGE_LIVE_STATUSES } from '@haive/shared';
 
 export async function ensurePlanMergeWorktree(repoPath: string): Promise<string> {
   const worktreePath = planMergeWorktreePath(repoPath);
+  await preparePlanMergeWorktree(repoPath);
+  return worktreePath;
+}
+
+/** Only a checkout this pass created can be discarded on refusal. Pin its starting commit
+ * so that a commit made while the fetch is in flight survives too. */
+export async function preparePlanMergeWorktree(repoPath: string): Promise<string | null> {
+  const worktreePath = planMergeWorktreePath(repoPath);
   await gitRun(repoPath, ['worktree', 'prune']);
-  if (!(await isWorktreeRegistered(repoPath, worktreePath))) {
+  const head = await headCommit(repoPath);
+  const created = !(await isWorktreeRegistered(repoPath, worktreePath));
+  if (created) {
     // Anchored on the repository root, with the worktree walked below it. A LINK planted at that
     // path still answers non-null and is still removed — a name taken is not free space, the same
     // reading `_kb-legacy` settled on — but it is no longer followed to decide that.
     if ((await lstatNoFollow(repoPath, `${WORKTREE_SUBDIR}/${PLAN_MERGE_DIR}`)) !== null) {
       await gitRun(repoPath, ['worktree', 'remove', '--force', worktreePath]);
     }
-    const add = await gitRun(repoPath, ['worktree', 'add', '--detach', worktreePath, 'HEAD']);
+    const add = await gitRun(repoPath, ['worktree', 'add', '--detach', worktreePath, head]);
     if (add.code !== 0) {
       throw new Error(`git worktree add (plan merge) failed: ${add.stderr || add.stdout}`);
     }
+  } else {
+    await finishScratchMove(worktreePath);
+    const scratch = await headCommit(worktreePath);
+    if (scratch !== head && (await idleScratch(repoPath, worktreePath))) {
+      // A detached commit outside the checkout's history may be the agent's answer.
+      const landed = await gitRun(repoPath, ['merge-base', '--is-ancestor', scratch, head]);
+      if (landed.code === 0) {
+        await moveScratch(worktreePath, scratch, head, [
+          'checkout',
+          '--detach',
+          '--no-overwrite-ignore',
+          head,
+        ]);
+      } else if (landed.code !== 1) {
+        throw new Error(`git merge-base (plan merge) failed (exit ${landed.code}).`);
+      }
+    }
   }
   await ensureSandboxWritableTree(repoPath, relUnder(repoPath, worktreePath));
-  return worktreePath;
+  return created ? head : null;
+}
+
+/** Per worktree, so no other checkout reads it. The sandbox cannot write it, since `.git` is masked
+ *  there. It holds the commit a scratch move started from until what the move wrote is handed back. */
+export const PLAN_MOVE_REF = 'refs/worktree/haive-plan-move-from';
+
+/** Run a git command that moves the scratch worktree from `from` to `to`, and hand back what it
+ *  wrote. Git can write files and then fail, and the worker can stop before the hand-back. In both
+ *  cases the recorded start lets a later pass finish it, since the scratch HEAD alone no longer
+ *  says what moved. */
+async function moveScratch(dir: string, from: string, to: string, args: string[]): Promise<void> {
+  const record = await gitRun(dir, ['update-ref', PLAN_MOVE_REF, from]);
+  if (record.code !== 0)
+    throw new Error(`git update-ref (plan merge) failed (exit ${record.code}).`);
+  const move = await gitRun(dir, args);
+  if (move.code !== 0) {
+    await handBackAfterMove(dir, from, false, to);
+    await clearScratchMove(dir);
+    throw new Error(`git ${args[0]} (plan merge) failed (exit ${move.code}).`);
+  }
+  await handBackAfterMove(dir, from);
+  await clearScratchMove(dir);
+}
+
+/** Hand back what an earlier scratch move wrote when that pass did not, then drop its record. */
+async function finishScratchMove(dir: string): Promise<void> {
+  const from = await commitOf(dir, PLAN_MOVE_REF);
+  if (from === null) return;
+  await handBackAfterMove(dir, from);
+  await clearScratchMove(dir);
+}
+
+async function clearScratchMove(dir: string): Promise<void> {
+  const cleared = await gitRun(dir, ['update-ref', '-d', PLAN_MOVE_REF]);
+  if (cleared.code !== 0)
+    throw new Error(`git update-ref (plan merge) failed (exit ${cleared.code}).`);
+}
+
+async function idleScratch(repoPath: string, worktreePath: string): Promise<boolean> {
+  if (await gitOperationInProgress(worktreePath, repoPath)) return false;
+  const status = await gitRun(worktreePath, [
+    '--no-optional-locks',
+    'status',
+    '--porcelain',
+    '--untracked-files=all',
+    '--ignored',
+  ]);
+  if (status.code !== 0) throw new Error(`git status (plan merge) failed (exit ${status.code}).`);
+  return !status.stdout;
+}
+
+export async function removeUnusedPlanMergeWorktree(
+  repoPath: string,
+  initial: string,
+): Promise<void> {
+  const path = planMergeWorktreePath(repoPath);
+  if ((await headCommit(path)) !== initial || !(await idleScratch(repoPath, path))) return;
+  const removed = await gitRun(repoPath, ['worktree', 'remove', path]);
+  if (removed.code !== 0)
+    logger.warn({ code: removed.code }, 'Could not remove unused plan merge worktree');
 }
 
 export async function removePlanMergeWorktree(repoPath: string): Promise<void> {
@@ -89,17 +183,25 @@ export async function removePlanMergeWorktree(repoPath: string): Promise<void> {
 
 export type OriginBranch = 'present' | 'absent';
 
-/** Authenticated fetch, with an exact remote read after failure to distinguish an
- * empty origin from a failed transport. A verified absence belongs to this attempt,
- * not to the potentially stale origin/<branch> ref, which is left untouched. */
-export async function fetchOrigin(args: {
-  repoPath: string;
-  branch: string;
+export const MAX_PLAN_DEEPENS = 2;
+
+interface OriginAccess {
   db: Database;
   userId: string;
   credentialId?: string | null;
   remoteUrl?: string | null;
-}): Promise<OriginBranch> {
+}
+
+/** The initial authenticated fetch uses an exact remote read after failure to
+ * distinguish an empty origin from a failed transport. A verified absence belongs to this attempt,
+ * not to the potentially stale origin/<branch> ref, which is left untouched. */
+export async function fetchOrigin(
+  args: OriginAccess & {
+    repoPath: string;
+    branch: string;
+    deepen?: boolean;
+  },
+): Promise<OriginBranch> {
   const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' };
   const argv: string[] = [];
   let secret: string | null = null;
@@ -114,13 +216,43 @@ export async function fetchOrigin(args: {
     Object.assign(env, helper.env);
     argv.push(...helper.argv);
   }
-  const res = await originGitRun(
-    args.repoPath,
-    [...argv, 'fetch', '--end-of-options', 'origin', `refs/heads/${args.branch}`],
-    { db: args.db, userId: args.userId },
-    env,
-  );
+  const run = (wants: string[]) =>
+    originGitRun(
+      args.repoPath,
+      [
+        ...argv,
+        'fetch',
+        ...(args.deepen ? ['--deepen=50'] : []),
+        ...originTrackingArgs(args.branch),
+        ...wants,
+      ],
+      { db: args.db, userId: args.userId },
+      env,
+    );
+  // A deepen also asks for HEAD's own boundaries, so both sides of the fork deepen.
+  const wants = args.deepen ? await headBoundaryWants(args.repoPath) : [];
+  let res = await run(wants);
+  if (res.code !== 0 && wants.length > 0) {
+    logger.warn(
+      { userId: args.userId, code: res.code },
+      'Plan merge deepen of the checkout side was refused; deepening the branch only',
+    );
+    res = await run([]);
+  }
   if (res.code === 0) return 'present';
+  // Deepening only starts with a known tracking ref. If the branch disappeared
+  // meanwhile, that ref can no longer tell us what to merge.
+  if (args.deepen) {
+    const detail = scrubErrorPaths(scrubSecret(res.stderr || res.stdout, secret).trim());
+    const error = Object.assign(
+      new Error(
+        `Could not deepen the shallow history (git fetch exit ${res.code}). Nothing was merged.${detail ? ` ${detail}` : ''}`,
+      ),
+      { code: res.code, [LOG_DETAILS_ONLY]: true },
+    );
+    logger.warn({ ...safeErrorDetails(error), userId: args.userId }, 'Plan merge deepen failed');
+    throw error;
+  }
   // ls-remote --exit-code exits 2 only when the remote answered with no matching
   // refs. Empty stdout with exit 0, malformed output, authentication/transport
   // errors and a run that gave no answer are all still failures, never absence.
@@ -132,6 +264,32 @@ export async function fetchOrigin(args: {
   );
   if (probe.code === 2 && probe.stdout === '') return 'absent';
   throw new Error(`git fetch failed: ${scrubSecret(res.stderr || res.stdout, secret)}`);
+}
+
+async function isShallow(repoPath: string): Promise<boolean> {
+  const result = await gitRun(repoPath, ['rev-parse', '--is-shallow-repository']);
+  const state = result.stdout.trim();
+  if (result.code !== 0 || (state !== 'true' && state !== 'false')) {
+    throw new Error(`git rev-parse --is-shallow-repository failed (exit ${result.code}).`);
+  }
+  return state === 'true';
+}
+
+export class ShallowHistoryError extends Error {
+  override readonly name = 'ShallowHistoryError';
+}
+
+function shallowHistoryError(branch: string | undefined, deepens: number): Error {
+  const after =
+    deepens === 2 ? 'After two deeper fetches, ' : deepens === 1 ? 'After one deeper fetch, ' : '';
+  const comparison = branch ? `with "origin/${branch}"` : 'between the merge parents';
+  return new ShallowHistoryError(
+    `This checkout is shallow. ${after}Git found no common history ${comparison}. Nothing was merged. ` +
+      'In the repository terminal, run "git fetch --unshallow <previous address>" if you used Change remote. ' +
+      'Replace "<previous address>" with the old remote address. Otherwise, run "git fetch --unshallow". Then retry. ' +
+      'To re-import instead, clone the current remote in full on your own machine and add it with Upload archive (zip/tar) or Local directory. ' +
+      'Re-importing does not carry over this repository’s plan or its local commits.',
+  );
 }
 
 /** How far apart the checkout and the fetched remote are.
@@ -147,6 +305,7 @@ export async function divergence(
   repoPath: string,
   branch: string,
   originBranch: OriginBranch = 'present',
+  access?: OriginAccess & { maxDeepens?: 0 | 1 | typeof MAX_PLAN_DEEPENS },
 ): Promise<{ ahead: number; behind: number; unrelated: boolean }> {
   const failed = (cmd: string, res: { stdout: string; stderr: string }): Error =>
     new Error(`git ${cmd} failed in ${repoPath}: ${res.stderr.trim() || res.stdout.trim()}`);
@@ -157,25 +316,35 @@ export async function divergence(
     return n;
   };
   if (originBranch === 'absent') return { ahead: await count('HEAD'), behind: 0, unrelated: true };
-  const ref = await gitRun(repoPath, [
-    'rev-parse',
-    '--verify',
-    '--quiet',
-    `origin/${branch}^{commit}`,
-  ]);
+  // By full name: a tag called `origin/<branch>` would win over the remote-tracking ref.
+  const remote = `refs/remotes/origin/${branch}`;
+  const ref = await gitRun(repoPath, ['rev-parse', '--verify', '--quiet', `${remote}^{commit}`]);
   if (ref.code === 1) return { ahead: await count('HEAD'), behind: 0, unrelated: true };
   if (ref.code !== 0) throw failed('rev-parse', ref);
-  const base = await gitRun(repoPath, ['merge-base', 'HEAD', `origin/${branch}`]);
-  if (base.code !== 0 && base.code !== 1) throw failed('merge-base', base);
-  const unrelated = base.code === 1;
+  // Exit 1 only rules out a common ancestor in the history Git can see.
+  // Recheck both the ancestry and the boundary after each fetch.
+  let unrelated = false;
+  for (let round = 0; ; round++) {
+    const base = await gitRun(repoPath, ['merge-base', 'HEAD', remote]);
+    if (base.code === 0) break;
+    if (base.code !== 1) throw failed('merge-base', base);
+    if (!(await isShallow(repoPath))) {
+      unrelated = true;
+      break;
+    }
+    if (!access || round >= (access.maxDeepens ?? MAX_PLAN_DEEPENS)) {
+      throw shallowHistoryError(branch, round);
+    }
+    await fetchOrigin({ ...access, repoPath, branch, deepen: true });
+  }
   // With no common ancestor the two-dot ranges are meaningless (git errors), so the
   // whole of each side counts as unmerged. `behind > 0` is what callers branch on.
   if (unrelated) {
-    return { ahead: await count('HEAD'), behind: await count(`origin/${branch}`), unrelated };
+    return { ahead: await count('HEAD'), behind: await count(remote), unrelated };
   }
   return {
-    ahead: await count(`origin/${branch}..HEAD`),
-    behind: await count(`HEAD..origin/${branch}`),
+    ahead: await count(`${remote}..HEAD`),
+    behind: await count(`HEAD..${remote}`),
     unrelated,
   };
 }
@@ -235,8 +404,8 @@ export interface PlanMergeAttempt {
  * Merge `origin/<branch>` into the scratch worktree and report what is left.
  *
  * `--allow-unrelated-histories` only when there genuinely is no common ancestor,
- * decided by `merge-base`'s exit code rather than passed always: the flag exists to
- * stop an accidental merge of two unrelated projects, and a blanket pass would
+ * as determined by `merge-base` with complete history. The flag exists to stop
+ * an accidental merge of two unrelated projects, and a blanket pass would
  * disable that guard for every ordinary merge too.
  */
 export async function mergeOriginInto(
@@ -248,8 +417,17 @@ export async function mergeOriginInto(
   // on "Committer identity unknown" — the container runs as root with no git config.
   gitEnv: Record<string, string>,
 ): Promise<PlanMergeAttempt> {
-  const flags = ['--no-edit', ...(unrelated ? ['--allow-unrelated-histories'] : [])];
-  const opened = await openMerge(worktreePath, `origin/${branch}`, flags, gitEnv);
+  // A checkout can become shallow between the comparison and opening the scratch merge.
+  if (unrelated) await requireCompleteHistory(worktreePath, branch);
+  // Merged by full name (a same-named tag would win), with the message the short name gives.
+  const flags = [
+    '--no-edit',
+    '-m',
+    // The scratch worktree is detached, so git's own message names HEAD as the destination.
+    `Merge remote-tracking branch 'origin/${branch}' into HEAD`,
+    ...(unrelated ? ['--allow-unrelated-histories'] : []),
+  ];
+  const opened = await openMerge(worktreePath, `refs/remotes/origin/${branch}`, flags, gitEnv);
   if (opened.kind === 'merged') {
     return {
       clean: true,
@@ -314,6 +492,45 @@ export async function unlandedResolvedMerge(args: {
   throw new Error(`git merge-base failed: ${(landed.stderr || landed.stdout).trim()}`);
 }
 
+export async function requireCompleteHistory(dir: string, branch: string): Promise<void> {
+  if (await isShallow(dir)) throw shallowHistoryError(branch, 0);
+}
+
+async function parentsShareHistory(dir: string, sha: string): Promise<boolean> {
+  const base = await gitRun(dir, ['merge-base', `${sha}^1`, `${sha}^2`]);
+  if (base.code === 0) return true;
+  if (base.code === 1) return false;
+  throw new Error(`git merge-base (plan merge) failed (exit ${base.code}).`);
+}
+
+// A scratch result may predate the shallow-history guard or a change of remote.
+export async function checkPlanMergeHistory(
+  dir: string,
+  sha: string,
+  branch?: string,
+): Promise<void> {
+  if (!(await isShallow(dir)) || !(await commitOf(dir, `${sha}^2`))) return;
+  if (!(await parentsShareHistory(dir, sha))) throw shallowHistoryError(branch, 0);
+}
+
+/** The confirmation pass needs no new merge when the fetched tip is already a parent
+ * of the answer and its parents share visible history. A stale tracking ref after a verified
+ * absence cannot establish that. */
+export async function resolvedWithOrigin(args: {
+  repoPath: string;
+  worktreePath: string;
+  branch: string;
+}): Promise<boolean> {
+  const resolved = await unlandedResolvedMerge(args);
+  if (!resolved) return false;
+  const tip = await commitOf(args.repoPath, `refs/remotes/origin/${args.branch}`);
+  return (
+    tip !== null &&
+    (resolved.head === tip || (await commitOf(args.worktreePath, `${resolved.sha}^2`)) === tip) &&
+    (await parentsShareHistory(args.worktreePath, resolved.sha))
+  );
+}
+
 /** Reopen the unlanded resolved merge `prior` at its conflicts, as git opens them, for the agent to
  *  resolve again under the new guidance. Only the scratch worktree is written. Nothing of the previous
  *  answer is copied back: its paths, modes and directory/file choices are git's to restore, not a
@@ -326,10 +543,7 @@ export async function reopenResolvedMerge(args: {
   prior: string;
 }): Promise<PlanMergeAttempt> {
   const { worktreePath, branch, prior } = args;
-  const reset = await gitRun(worktreePath, ['reset', '--hard', `${prior}^1`]);
-  if (reset.code !== 0) {
-    throw new Error(`git reset (plan merge) failed: ${reset.stderr || reset.stdout}`);
-  }
+  await moveScratch(worktreePath, prior, `${prior}^1`, ['reset', '--hard', `${prior}^1`]);
   return mergeOriginInto(worktreePath, branch, args.unrelated, args.gitEnv);
 }
 
@@ -391,8 +605,14 @@ export class PlanLandingError extends Error {
  * Returns the HEAD it moved from; the caller hands the written files back (`handBackAfterMove`)
  * once it has let go of the task-creation lock.
  */
-export async function landPlanMerge(repoPath: string, sha: string): Promise<string> {
+export async function landPlanMerge(
+  repoPath: string,
+  sha: string,
+  branch?: string,
+): Promise<string> {
   const before = await headCommit(repoPath);
+  // A parked confirmation can outlive the history that was visible at detection.
+  if (sha !== before) await checkPlanMergeHistory(repoPath, sha, branch);
   let res;
   try {
     res = await gitRun(

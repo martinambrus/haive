@@ -75,6 +75,7 @@ export type HaiveDataRefusal =
         | 'integration_refused'
         | 'resync_failed';
     }
+  | { code: 'shallow_history'; message: string }
   | { code: 'integration_held'; count: number }
   | { code: 'unowned_malformed_rtk'; file: string }
   | {

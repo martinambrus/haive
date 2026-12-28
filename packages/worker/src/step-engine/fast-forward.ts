@@ -144,7 +144,7 @@ export async function landPlanMergeWithRecovery(
   tip: string,
 ): Promise<string> {
   try {
-    return await landPlanMerge(repoPath, tip);
+    return await landPlanMerge(repoPath, tip, branch);
   } catch (err) {
     if (!(err instanceof PlanLandingError)) throw err;
     const status = await recoverFailedMove(

@@ -39,7 +39,7 @@ vi.mock('lucide-react', () => ({
 vi.mock('@/components/markdown/markdown-view', () => ({ MarkdownView: () => null }));
 vi.mock('@/lib/use-page-title', () => ({ usePageTitle: () => {} }));
 vi.mock('@/components/markdown/inline-markdown', () => ({
-  InlineMarkdown: ({ body }: { body: string }) => <span>{body}</span>,
+  InlineMarkdown: ({ body }: { body: string }) => <span data-markdown>{body}</span>,
 }));
 vi.mock('./plan-card-grid', () => ({ PlanCardGrid: () => null }));
 vi.mock('./plan-detail-panel', () => ({
@@ -62,6 +62,8 @@ vi.mock('@/components/project-state-conflicts-banner', () => ({
 }));
 
 const net = vi.hoisted(() => ({
+  snapshotAction: vi.fn(),
+  lastError: null as string | null,
   sequence: vi.fn(),
   merge: vi.fn(),
   nodeCount: 1,
@@ -99,12 +101,14 @@ vi.mock('@/lib/api-client', async (original) => ({
   getPlanUnread: async () => ({ counts: {} }),
   getPlanMerge: net.merge,
   getRepoOnboardingStatus: async () => ({ onboarded: true }),
+  savePlanSnapshot: net.snapshotAction,
+  pullPlanSnapshot: net.snapshotAction,
   getPlanSnapshot: async () => ({
     revision: 1,
     writtenRevision: 1,
     snapshotState: 'written',
     snapshotWritten: true,
-    lastError: null,
+    lastError: net.lastError,
     filesExist: true,
     gitAvailable: true,
     tracked: true,
@@ -131,6 +135,7 @@ const failure = {
 };
 beforeEach(() => {
   vi.useFakeTimers();
+  net.lastError = null;
   net.nodeCount = 1;
   net.originUrl = 'https://example.com/repo.git';
   net.ordering = null;
@@ -140,6 +145,7 @@ beforeEach(() => {
   net.starter.mockClear();
   net.merge.mockReset().mockResolvedValue({ merge: null, failedMerge: failure });
   vi.stubGlobal('window', {
+    confirm: () => true,
     location: { search: '', href: 'http://localhost/repos/repo-1/plan' },
     history: { replaceState: vi.fn() },
     matchMedia: () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
@@ -163,6 +169,27 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+it.each(['pull', 'save & push'])(
+  'renders %s and stored snapshot guidance as plain text alerts',
+  async (action) => {
+    net.lastError = 'History missing at "origin/__main__".';
+    const message = 'Run "git fetch --unshallow".';
+    net.snapshotAction.mockRejectedValue(new Error(message));
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    fire.click(buttons(view.tree(), action)[0]!);
+    await flush(view);
+    const alerts = findAll(view.tree(), (h) => h.props.role === 'alert');
+    expect(alerts.map((alert) => textOf(alert))).toEqual([
+      message,
+      `Plan snapshot: ${net.lastError}`,
+    ]);
+    for (const alert of alerts) {
+      expect(findAll(alert, (h) => h.props['data-markdown'] === true)).toHaveLength(0);
+    }
+  },
+);
 
 describe('plan page failed merge recovery', () => {
   it('shows the unresolved failure and task Retry link on a fresh page load', async () => {

@@ -285,7 +285,7 @@ export async function fastForwardBase(
           ])
         : await originGitRun(
             ctx.repoPath,
-            ['fetch', '--end-of-options', 'origin', `refs/heads/${base}:refs/heads/${base}`],
+            ['fetch', ...originTrackingArgs(base), `refs/heads/${base}:refs/heads/${base}`],
             { db, userId: ctx.userId },
           );
       return { ...res, after: onCurrent ? await headCommit(ctx.repoPath) : before };
@@ -374,7 +374,7 @@ export async function fastForwardBase(
         }
         const deepen = await originGitRun(
           ctx.repoPath,
-          ['fetch', '--deepen=50', '--end-of-options', 'origin', `refs/heads/${base}`],
+          ['fetch', '--deepen=50', ...originTrackingArgs(base)],
           { db, userId: ctx.userId },
         );
         if (deepen.code === 0) res = await ffLocked();
