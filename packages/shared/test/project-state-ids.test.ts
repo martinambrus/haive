@@ -164,12 +164,20 @@ describe('portable Git bundle source compatibility', () => {
   const id = (gitUrl: string) =>
     portableBundleSource({ sourceType: 'git', gitUrl, gitBranch: null, name: 'b' });
   it.each([
+    ['ssh://git@host.example/org/repo@v2', 'git:ssh%3A%2F%2Fgit%40host.example%2Forg%2Frepo%40v2#'],
     ['https://example.com/p@th/b.git', 'git:https%3A%2F%2Fexample.com%2Fp%40th%2Fb.git#'],
     ['HTTPS://EXAMPLE.COM:443/a/../b?x@y', 'git:https%3A%2F%2Fexample.com%2Fb#'],
     ['ssh://Git@EXAMPLE.com:22/b', 'git:ssh%3A%2F%2FGit%40example.com%2Fb#'],
     ['git@example.com:org/b', 'git:git%40example.com%3Aorg%2Fb#'],
     ['http://localhost:3000/a@b', 'git:http%3A%2F%2Flocalhost%3A3000%2Fa%40b#'],
   ])('keeps the exact source id for %s', (url, expected) => expect(id(url)).toBe(expected));
+
+  it('uses the last @ before the end of the destination path', () => {
+    const source = id('https://user:a@b/c@host.test/repo');
+    for (const prefix of ['user:d@e#/f', 'user:12/a?b', 'token/part?tail', '/a/b', 'a/b@c']) {
+      expect(id(`https://${prefix}@host.test/repo`) === source).toBe(true);
+    }
+  });
 
   it.each(['?', '#', '/', '/x?', '@x/'])(
     'omits all parts of an ambiguous source, case %#',
@@ -180,7 +188,13 @@ describe('portable Git bundle source compatibility', () => {
       const source = decodeURIComponent(id(url));
       for (const part of [prefix, suffix, 'example.test'])
         expect(source.includes(part)).toBe(false);
-      expect(id(url) === id(url)).toBe(true);
+      const rotated = `https://other${separator}replacement@example.test/repo`;
+      expect(id(url) === id(rotated)).toBe(true);
+      expect(id(url) === id(rotated + '?token=private#hidden')).toBe(true);
+      expect(id(url) === id(rotated + '?contact=a@b')).toBe(true);
+      expect(id(url) === id(rotated + '#owner@team')).toBe(true);
+      expect(id(url) === id(rotated.replace('example.test', 'other.test'))).toBe(false);
+      expect(id(url) === id(rotated.replace('https:', 'ssh:'))).toBe(false);
       expect(id(url) === id(url + '2')).toBe(false);
     },
   );

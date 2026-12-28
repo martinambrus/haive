@@ -59,10 +59,24 @@ function standardHttpUrl(url: string): string | null {
  *  since each can carry a token. An http(s) URL is the standard's serialization; elsewhere the host
  *  is the standard's and the path stays as typed, since the remote's own filesystem resolves it. */
 function portableRemote(url: string): string {
-  // A shared placeholder would let unrelated bundles claim each other's files.
-  // Keep the source distinct without committing any part of the address.
-  if (hasAmbiguousGitUserinfo(url))
-    return 'withheld:' + createHash('sha256').update(url).digest('hex');
+  if (hasAmbiguousGitUserinfo(url)) {
+    // A shared placeholder would let unrelated bundles claim each other's files.
+    // Hash only the destination so rotating the credential cannot change the id
+    // or leave a password verifier in committed state.
+    const scheme = url.slice(0, url.indexOf('://') + 3).toLowerCase();
+    // The first @ beyond the apparent authority may itself follow a ? or #.
+    // Only a query or fragment after that point can end the destination path.
+    const rest = url.slice(scheme.length);
+    const first = rest.indexOf('@', rest.search(/[/?#]/));
+    const path = rest.slice(first + 1).split(/[?#]/, 1)[0]!;
+    const destination = path.slice(path.lastIndexOf('@') + 1);
+    return (
+      'withheld:' +
+      createHash('sha256')
+        .update(scheme + destination)
+        .digest('hex')
+    );
+  }
   if (/^https?:\/\//i.test(url)) {
     const standard = standardHttpUrl(url);
     if (standard) return standard;
