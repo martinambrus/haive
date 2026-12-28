@@ -182,6 +182,8 @@ describe('a task Retry re-runs the step the task stopped on', () => {
             });
       expect(res.status).toBe(200);
       expect(t.step(TARGET_ROW)).toMatchObject(inputs);
+      // The recheck never parks, and only the park clears the one-shot pause.
+      if (action === 'retry') expect(t.step(TARGET_ROW).pauseFormOnRetry).toBe(false);
     },
   );
 

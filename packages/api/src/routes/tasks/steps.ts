@@ -1596,7 +1596,9 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
         .update(schema.taskSteps)
         .set({
           localModelOverride: body.overrideLocalModel === true,
-          pauseFormOnRetry: body.overrideLocalModel !== true,
+          // A kept migration receipt rechecks its file without parking at the form,
+          // and only the park clears this flag, so it must not be set for that row.
+          pauseFormOnRetry: body.overrideLocalModel !== true && !migrationToRecheck(step),
           cliTimeoutOverrideMs: pinnedTimeoutMs,
           ...(pinnedTimeoutMs
             ? {
