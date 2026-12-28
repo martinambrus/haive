@@ -4518,14 +4518,18 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
     }
   });
 
-  it.each(['   ', 'heads/main'])(
-    'opens a PR against main for saved base "%s"',
-    async (prBaseBranch) => {
+  it.each([
+    ['   ', 'main', 'main'],
+    ['   ', 'heads/main', 'main'],
+    ['heads/main', 'main', 'heads/main'],
+  ])(
+    'opens a PR for saved base "%s" and recorded base %s against %s',
+    async (prBaseBranch, baseBranch, expected) => {
       const { parent, wt } = await setupWorktree();
       const bare = await pushParentMainToOrigin(parent);
       try {
         const detected = det(wt, {
-          baseBranch: 'HEAD',
+          baseBranch,
           parentBranch: 'main',
           hasOrigin: true,
           originUrl: httpOrigin(bare),
@@ -4541,7 +4545,7 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
         );
         expect(openPullRequest).toHaveBeenLastCalledWith(
           expect.anything(),
-          expect.objectContaining({ base: 'main' }),
+          expect.objectContaining({ base: expected }),
         );
       } finally {
         await rm(parent, { recursive: true, force: true });
@@ -4549,36 +4553,6 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
       }
     },
   );
-
-  it('keeps a saved PR base heads/main that origin holds as a branch', async () => {
-    const { parent, wt } = await setupWorktree();
-    const bare = await pushParentMainToOrigin(parent);
-    try {
-      await git(parent, ['update-ref', 'refs/remotes/origin/heads/main', 'HEAD']);
-      const detected = det(wt, {
-        baseBranch: 'HEAD',
-        parentBranch: 'main',
-        hasOrigin: true,
-        originUrl: httpOrigin(bare),
-        prWorkflowAvailable: true,
-      });
-      await worktreeCleanupStep.apply(
-        mkCtx(parent, makeDb().db),
-        applyArgs(detected, {
-          action: 'create_pr',
-          prCredentialId: 'cred-1',
-          prBaseBranch: 'heads/main',
-        }),
-      );
-      expect(openPullRequest).toHaveBeenLastCalledWith(
-        expect.anything(),
-        expect.objectContaining({ base: 'heads/main' }),
-      );
-    } finally {
-      await rm(parent, { recursive: true, force: true });
-      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
-    }
-  });
 
   it('C3 create_pr: the branch is pushed with the files put back', async () => {
     const { parent, wt } = await setupWorktree(stateFiles({}, AT_FORK));
