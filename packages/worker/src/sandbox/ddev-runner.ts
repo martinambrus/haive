@@ -2540,6 +2540,68 @@ function backupPin(live: LiveDatabase): BackupPin {
   return { type: live.type, series };
 }
 
+// DDEV restores the first filename under a name, regardless of its series.
+// Keep the new file in place throughout retirement. If the worker dies between
+// renames, the same operation before restore finishes the interrupted publish.
+function snapshotSeriesCommand(
+  projectDir: string,
+  name: string,
+  publish?: { pending: string; label: string },
+) {
+  const script = String.raw`
+const fs = require('node:fs');
+const {name, publish, limit} = ${JSON.stringify({ name, publish, limit: DDEV_SNAPSHOT_ENTRY_LIMIT })};
+for (const path of ['.ddev', '.ddev/db_snapshots']) {
+  const stat = fs.lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) process.exit(0);
+  if (!stat.isDirectory()) process.exit(1);
+}
+process.chdir('.ddev/db_snapshots');
+const dir = fs.opendirSync('.');
+const files = [];
+const pending = [];
+let count = 0;
+for (let entry; (entry = dir.readSync());) {
+  if (++count > limit) process.exit(1);
+  const file = entry.name;
+  const fresh = publish && file.startsWith(publish.pending + '-');
+  if (!fresh && !file.startsWith(name + '-')) continue;
+  const suffix = file.slice((fresh ? publish.pending : name).length + 1);
+  const series = /^([a-zA-Z0-9]+_\d+(?:\.\d+)*)\.[a-zA-Z0-9]+$/.exec(suffix)?.[1];
+  if (!series) continue;
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile()) process.exit(1);
+  if (fresh) {
+    if (!publish.label || publish.label === series) pending.push({file, suffix, series, size: stat.size});
+  } else {
+    files.push({file, series, size: stat.size, modified: stat.mtimeMs});
+  }
+}
+dir.closeSync();
+files.sort((a,b) => a.modified - b.modified || (a.file < b.file ? -1 : 1));
+let keep;
+if (publish) {
+  if (pending.length !== 1 || !pending[0].size) process.exit(0);
+  keep = name + '-' + pending[0].suffix;
+  fs.renameSync(pending[0].file, keep);
+} else {
+  keep = files.findLast(entry => entry.size)?.file;
+  if (!keep) process.exit(0);
+}
+for (const {file, series, size} of files) {
+  if (file === keep) continue;
+  if (size) fs.renameSync(file, 'superseded-' + name + '-' + series + '.bak');
+  else fs.unlinkSync(file);
+}
+if (publish) {
+  // Returning to a series replaces its superseded copy only after publication.
+  fs.rmSync('superseded-' + name + '-' + pending[0].series + '.bak', {force: true});
+  process.stdout.write('HAIVE_SNAPSHOT_WRITTEN=' + keep + '\n');
+}
+`;
+  return `cd ${shellQuote(projectDir)} && node -e ${shellQuote(script)}`;
+}
+
 /** The runner-side check behind `ddevSnapshotWritten`: prints HAIVE_SNAPSHOT_WRITTEN when the
  *  project holds a non-empty snapshot file `<name>-<engine>_<version>.<ext>` (DDEV 1.25.3), or the
  *  `<name>` directory older DDEV wrote. Retry requires a file labelled for the live series.
@@ -2556,15 +2618,8 @@ export function ddevSnapshotWrittenScript(
     if (!/^[A-Za-z0-9._-]+$/.test(publishAs)) throw new Error('Invalid DDEV snapshot name');
     // Keep the old recovery point until the rename. The provisional name never
     // participates in cold recovery, even if the worker dies during the write.
-    const label = live ? `${live.type}_${backupPin(live).series}.` : '';
-    return (
-      `[ ! -L ${shellQuote(projectDir)}/.ddev ] && [ ! -L ${dir} ] || exit 1; ` +
-      `cd ${dir} || exit 1; set -- ${name}-${label}*; ` +
-      `[ "$#" = 1 ] && [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] || exit 0; ` +
-      `case "$1" in *[!A-Za-z0-9._-]*) exit 1;; esac; ` +
-      `file=${publishAs}\${1#${name}}; mv -fT -- "$1" "$file" || exit 1; ` +
-      `echo "HAIVE_SNAPSHOT_WRITTEN=$file"`
-    );
+    const label = live ? live.type + '_' + backupPin(live).series : '';
+    return snapshotSeriesCommand(projectDir, publishAs, { pending: name, label });
   }
   if (live) {
     const { series } = backupPin(live);
@@ -4387,7 +4442,9 @@ function selectDurabilityFile(taskId: string, entries: { name: string; modified:
       : [];
   });
   // A later import/migration snapshot wins over an older access-change snapshot.
-  return candidates.sort((a, b) => b.modified - a.modified)[0] ?? null;
+  return (
+    candidates.sort((a, b) => b.modified - a.modified || (a.file < b.file ? 1 : -1))[0] ?? null
+  );
 }
 
 /** A new runner's database is owed the task's snapshot until `restoreLatestSnapshot` restores it. */
@@ -4419,7 +4476,7 @@ async function oweNewDatabase(
     latest?.file ??
     (await durabilitySnapshotEntries(taskId, repoSubpath))
       .filter((entry) => entry.name.startsWith(snapshot + '-'))
-      .sort((a, b) => b.modified - a.modified)[0]?.name;
+      .sort((a, b) => b.modified - a.modified || (a.name < b.name ? 1 : -1))[0]?.name;
   const label = file?.slice(snapshot.length + 1);
   const match = label && /^(mysql|mariadb)_(\d+\.\d+)\.[a-zA-Z0-9]+$/.exec(label);
   if (!match || (await explicitlyOmitsDatabase(handle))) return null;
@@ -4602,6 +4659,18 @@ async function restoreWithReceipt(
   let started = false;
   async function start() {
     signal?.throwIfAborted();
+    if (!rename && !isRenameBackup(taskId, snapshot)) {
+      const prepared = await runnerExec(
+        handle,
+        snapshotSeriesCommand(handle.projectDir, snapshot),
+        { timeoutMs: 15_000 },
+      );
+      if (prepared.exitCode !== 0)
+        throw new DdevSnapshotRestoreError(
+          'Could not prepare the DDEV snapshot for restore. The backup was kept. Retry the step.',
+        );
+      signal?.throwIfAborted();
+    }
     await startDatabaseRestore(db, taskId, snapshot, probeOnly, renameTables, cursor);
     if (!probeOnly) expected = snapshot;
     started = true;

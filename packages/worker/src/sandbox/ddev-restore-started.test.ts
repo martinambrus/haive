@@ -1077,7 +1077,10 @@ it.each(['import', 'migrated'])(
     await choose('keep_live');
     const key = h.last.durabilityKey;
     await ddevSnapshot(handle, original);
-    expect(h.exec.mock.calls.at(-1)?.[1].at(-1)).toContain('file=haive-' + kind + '-' + key);
+    const publish = h.exec.mock.calls.find(([, args]) =>
+      args.at(-1).includes('HAIVE_SNAPSHOT_WRITTEN'),
+    );
+    expect(publish?.[1].at(-1)).toContain('"name":"haive-' + kind + '-' + key + '"');
   },
 );
 

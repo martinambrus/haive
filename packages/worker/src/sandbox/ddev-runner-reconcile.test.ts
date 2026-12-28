@@ -4,7 +4,7 @@ import { serializeError } from '@haive/shared/logger';
 import { ACCESS_FAILURE_REASON_MAX, bootFailureReason } from './boot-failure.js';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -173,6 +173,7 @@ import {
   ddevHoldsUnrestoredWork,
   ddevSafeRename,
   ddevSnapshot,
+  restoreLatestSnapshot,
   ddevMigrationSnapshotPresent,
   ddevRegisteredProjectName,
   DDEV_REGISTRY_READ_SCRIPT,
@@ -1342,6 +1343,95 @@ describe('cold restore series', () => {
     });
     return events;
   }
+
+  async function snapshotFixture() {
+    const projectDir = await mkdtemp(join(tmpdir(), 'restore name '));
+    const dir = join(projectDir, '.ddev/db_snapshots');
+    await mkdir(dir, { recursive: true });
+    const handle = { taskId: task, container: ddevRunnerName(task), projectDir };
+    const name = 'haive-migrated-' + task;
+    const files = async () => (await readdir(dir)).filter((f) => f.startsWith(name + '-')).sort();
+    const docker = h.exec.getMockImplementation()!;
+    const restored: string[] = [];
+    let series = '10.11';
+    let failure = '';
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      const command = args.at(-1)!;
+      const snapshot = /ddev snapshot --name=([a-z0-9-]+)/.exec(command);
+      if (snapshot) {
+        await writeFile(
+          join(dir, snapshot[1] + '-mariadb_' + series + '.zst'),
+          failure === 'empty' ? '' : series,
+        );
+        if (failure === 'exit') throw Object.assign(new Error('failed'), { code: 1 });
+        return { stdout: '', stderr: '' };
+      }
+      if (command.includes('ddev snapshot restore ' + name)) {
+        const first = (await files())[0]!;
+        restored.push(await readFile(join(dir, first), 'utf8'));
+      } else if (
+        command.includes(projectDir) &&
+        (command.includes('HAIVE_SNAPSHOT_WRITTEN') || command.includes('node -e'))
+      ) {
+        const result = spawnSync('sh', ['-c', command], { encoding: 'utf8' });
+        if (result.status !== 0)
+          throw Object.assign(new Error('runner script failed'), { code: result.status });
+        return result;
+      }
+      return docker(bin, args);
+    });
+    return {
+      dir,
+      name,
+      files,
+      restored,
+      handle,
+      publish(version: string, fault = '') {
+        series = version;
+        failure = fault;
+        return ddevSnapshot(
+          handle,
+          name,
+          version === '10.11' ? {} : { live: { type: 'mariadb', version: version + '.1' } },
+        );
+      },
+      remove: () => rm(projectDir, { recursive: true, force: true }),
+    };
+  }
+
+  it('publishes 06a then two 07c series under one restore name', async () => {
+    const s = await snapshotFixture();
+    try {
+      for (const version of ['10.11', '11.4', '11.8', '11.4', '11.8']) {
+        const file = s.name + '-mariadb_' + version + '.zst';
+        expect((await s.publish(version)).snapshotFile).toBe(file);
+        expect(await s.files()).toEqual([file]);
+        await restoreLatestSnapshot(s.handle, task, s.name);
+        expect(s.restored.at(-1)).toBe(version);
+      }
+      expect(await readdir(s.dir)).toHaveLength(3);
+    } finally {
+      await s.remove();
+    }
+  });
+
+  it('heals an interrupted publish before DDEV chooses the first file by name', async () => {
+    const s = await snapshotFixture();
+    try {
+      const old = join(s.dir, s.name + '-mariadb_10.11.zst');
+      await writeFile(old, 'old');
+      await utimes(old, 1, 1);
+      await writeFile(join(s.dir, s.name + '-mariadb_11.4.zst'), 'new');
+      const other = s.name + '0-mariadb_10.11.zst';
+      await writeFile(join(s.dir, other), 'other');
+      await restoreLatestSnapshot(s.handle, task, s.name);
+      expect(s.restored).toEqual(['new']);
+      expect(await readFile(join(s.dir, other), 'utf8')).toBe('other');
+      expect(await readdir(s.dir)).toHaveLength(3);
+    } finally {
+      await s.remove();
+    }
+  });
 
   it('T986-74 verifies and publishes inside one exclusive turn and cold boots the new series', async () => {
     const name = 'haive-migrated-' + task;
