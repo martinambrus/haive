@@ -451,6 +451,12 @@ function hasCredential(text: string, matches: Range[]): boolean {
   return credentialHits(text, matches).size > 0;
 }
 
+// An env prefix needs a following word. Supply one without borrowing a
+// credential from args, so an args-only hit leaves the program visible.
+function commandPrefixHit(command: string, matches: Range[]): boolean {
+  return hasCredential(command + ' x', matches);
+}
+
 function redactPreview(text: string, matches: Range[] = []): string {
   if (text.includes('\0')) return CREDENTIAL_WITHHELD;
   const hits = credentialHits(text, matches);
@@ -1264,7 +1270,10 @@ function buildReport(
               if (detail.command !== undefined) detail.command = WITHHELD;
               detail.args = WITHHELD;
             } else {
-              const commandHit = hasCredential(command, clip(lines, 0, command.length));
+              const commandRanges = clip(lines, 0, command.length);
+              const commandHit =
+                hasCredential(command, commandRanges) ||
+                (args.length > 0 && commandPrefixHit(command, commandRanges));
               const sensitive = hasCredential(execution, lines) || hasCredential(argv, words);
               // Cut the fields together even if args will be withheld. An env copy
               // can straddle the join and leave a prefix in the command.
@@ -1522,6 +1531,16 @@ export function sanitizeAgentConfigReport(
                 continue;
               }
               if (!marked) shown = endpointPreview(value);
+            }
+            if (
+              entry.kind === 'mcp' &&
+              key === 'command' &&
+              typeof parsed.args === 'string' &&
+              parsed.args &&
+              commandPrefixHit(value, [])
+            ) {
+              fields[key] = WITHHELD;
+              continue;
             }
             // Older rows can still hold a flag and its marked value in
             // separate arguments. Rebuild the argv reading before cutting URLs.

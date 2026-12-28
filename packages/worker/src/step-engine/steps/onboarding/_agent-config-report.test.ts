@@ -2570,6 +2570,15 @@ describe('T994u credential previews', () => {
     expect(JSON.stringify(agentConfigReportForm(report))).toContain(withheld);
   });
 
+  it('F3 checks an MCP command as an env prefix before its arguments', () => {
+    const command = 'API_TOKEN=abc(123)def';
+    const report = settings({ mcpServers: { server: { command, args: ['run'] } } });
+    expect.soft(detail(report, 'mcp')).toMatchObject({ command: '[withheld]', args: '[withheld]' });
+    entries(report, 'mcp')[0]!.detail = JSON.stringify({ args: '[withheld]', command });
+    expect(detail(sanitizeAgentConfigReport(report), 'mcp').command).toBe('[withheld]');
+    expect(JSON.stringify(agentConfigReportForm(report))).not.toContain('abc(123)def');
+  });
+
   it('covers an MCP host when an env copy crosses a backslash path boundary', () => {
     const host = secret() + '.internal.example';
     const path = secret();
