@@ -316,6 +316,25 @@ describe('git-push helpers', () => {
     }
   });
 
+  it('pushBranch preserves Git’s detached HEAD diagnostic', async () => {
+    const { work, bare } = await setupRepoWithBareOrigin();
+    try {
+      await git(work, ['remote', 'add', 'origin', httpOrigin(bare)]);
+      await git(work, ['switch', '--detach']);
+      // Git versions differ in how they describe a missing destination for HEAD.
+      const { stderr } = await exec('git', ['push', '-u', 'origin', 'HEAD'], { cwd: work }).catch(
+        (err: { stderr: string }) => err,
+      );
+      expect(stderr.trim()).not.toBe('');
+      await expect(
+        pushBranch({ cwd: work, branch: 'HEAD', setUpstream: true, db: stubDb, userId: 'u1' }),
+      ).rejects.toThrow(stderr.trim().split('\n')[0]);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it('pushBranch with a sha pushes that commit, not where the branch has moved to, and sets upstream', async () => {
     const { work, bare } = await setupRepoWithBareOrigin();
     try {
