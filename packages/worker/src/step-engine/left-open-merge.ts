@@ -1,3 +1,4 @@
+import { resolverMergeRef } from './merge-landing.js';
 import { recordLeftCommittedMerge } from './left-committed-merge.js';
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
@@ -53,6 +54,7 @@ export interface OpenMerge {
 interface RecordedMerge {
   dir: string;
   ref: string;
+  stepKey?: string;
   stepId: string;
   fixInvocationId: string | null;
   fixBaseline: FixBaseline | FixBaselineUnavailable | null;
@@ -75,14 +77,19 @@ async function recordedMerges(
 ): Promise<RecordedMerge[]> {
   const merges: RecordedMerge[] = [];
   const steps = await db
-    .select({ id: schema.taskSteps.id, state: schema.taskSteps.mergeResolveState })
+    .select({
+      id: schema.taskSteps.id,
+      stepKey: schema.taskSteps.stepId,
+      state: schema.taskSteps.mergeResolveState,
+    })
     .from(schema.taskSteps)
     .where(and(eq(schema.taskSteps.taskId, taskId), isNotNull(schema.taskSteps.mergeResolveState)));
-  for (const { id, state } of steps) {
+  for (const { id, stepKey, state } of steps) {
     if (!state || (!includeLanded && !MID_MERGE_PHASES.has(state.phase))) continue;
     merges.push({
       dir: state.mergeDir,
       ref: state.featureBranch,
+      stepKey,
       stepId: id,
       fixInvocationId: state.fixInvocationId,
       fixBaseline: state.fixBaseline ?? null,
@@ -264,7 +271,16 @@ export async function recordLeftOpenMerges(db: Database, taskId: string): Promis
       // that spent the baseline still leaves the commit this task opened its merge with.
       const fromIncoming =
         recorded.state?.incomingSha !== undefined && recorded.state.incomingSha === open.mergeHead;
-      if (!fromBaseline && !fromIncoming && !(await mergeOpenFor(recorded.dir, recorded.ref)))
+      if (
+        !fromBaseline &&
+        !fromIncoming &&
+        !(await mergeOpenFor(
+          recorded.dir,
+          recorded.state
+            ? resolverMergeRef(recorded.state, recorded.stepKey)
+            : `refs/heads/${recorded.ref}`,
+        ))
+      )
         return null;
       if (known.some((k) => k.dir === recorded.dir && k.mergeHead === open.mergeHead)) return null;
       const reported = { dir: recorded.dir, ref: recorded.ref, ...open };

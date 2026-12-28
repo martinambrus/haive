@@ -103,10 +103,25 @@ describe('step-12 durable landed merge', () => {
     });
     expect(await git(dir, 'rev-parse', 'main')).toBe(after);
   });
+  it('records featureSha for a base-sync landing from the tracking ref', async () => {
+    const { dir, state } = await landed();
+    const featureSha = await git(dir, 'rev-parse', 'refs/heads/feature');
+    await git(dir, 'update-ref', 'refs/remotes/origin/main', featureSha);
+    await git(dir, 'tag', 'origin/main', state.baseShaBefore!);
+    const { db, events } = fake();
+    await recordLandedMerge(db as unknown as Database, {
+      taskId: 't',
+      stepId: 's',
+      stepKey: '12-worktree-cleanup',
+      repoPath: dir,
+      state: { ...state, featureBranch: 'origin/main', mergeStage: 'base-sync' },
+    });
+    expect(events[0]?.payload).toMatchObject({ featureSha, mergeStage: 'base-sync' });
+  });
   it('keeps a landing report when optional feature evidence cannot be read', async () => {
     const { dir, state, after } = await landed();
     const { db, events } = fake();
-    const shim = await failGit(['rev-parse', '-q', '--verify', 'feature^{commit}']);
+    const shim = await failGit(['rev-parse', '-q', '--verify', 'refs/heads/feature^{commit}']);
     try {
       await recordLandedMerge(db as unknown as Database, {
         taskId: 't',

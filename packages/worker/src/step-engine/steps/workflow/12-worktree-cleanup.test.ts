@@ -684,6 +684,147 @@ describe('12 branch outcome sentence', () => {
   });
 });
 
+describe('13 legacy cached Retry', () => {
+  it.each([false, true])('settles the heads/main self-merge (saved state: %s)', async (saved) => {
+    const { parent } = await setupWorktree();
+    try {
+      await git(parent, ['tag', 'main', 'HEAD']);
+      const h = makeDb();
+      const ctx = mkCtx(parent, h.db);
+      const detected = {
+        ready: true,
+        branchName: 'heads/main',
+        baseBranch: 'heads/main',
+        parentBranch: 'heads/main',
+        behindBy: 0,
+      };
+      const state = saved
+        ? ({
+            mode: 'same-branch',
+            phase: 'pending',
+            baseBranch: 'heads/main',
+            featureBranch: 'heads/main',
+            mergeDir: parent,
+            sandboxMergeDir: parent,
+            conflictRetries: 0,
+            pushAfterMerge: false,
+          } as MergeResolveState)
+        : null;
+      const push = vi.spyOn(gitPush, 'pushBranch').mockResolvedValue({} as never);
+      const def = onboardingPushStep as unknown as StepDefinition;
+      const result = await resolveMergePhase(
+        h.db as never,
+        def,
+        mkCurrent(detected as unknown as Det, { pushBase: true }, state),
+        ctx,
+        mkParams(h.db, { stepDef: def }),
+      );
+      expect(result.resolved).toBe(true);
+      expect(h.getState()).toMatchObject({ phase: 'done', merged: true });
+      const out = await onboardingPushStep.apply(ctx, {
+        detected,
+        formValues: {},
+        iteration: 0,
+        previousIterations: [],
+      } as never);
+      expect(out.branch).toBe('main');
+      expect(out.message).not.toContain('heads/main');
+      push.mockRestore();
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('review conflict and old halted Retry controls', () => {
+  it.each([false, true])(
+    'does not call an aborted conflict landed (finished fixer: %s)',
+    async (fixer) => {
+      const { parent, wt } = await setupWorktree();
+      try {
+        await git(parent, ['tag', 'feature/x', 'HEAD']);
+        await divergeBase(parent, wt);
+        expect(
+          await gitCode(parent, ['merge', '--no-ff', 'refs/heads/feature/x', '-m', 'conflict']),
+        ).toBe(1);
+        await git(parent, ['merge', '--abort']);
+        const before = await revOf(parent);
+        const h = makeDb(
+          fixer
+            ? {
+                invocation: {
+                  id: 'inv1',
+                  endedAt: new Date(),
+                  exitCode: 0,
+                  rawOutput: '{"status":"resolved"}',
+                },
+              }
+            : {},
+        );
+        const state = {
+          mode: 'same-branch',
+          phase: 'resolving',
+          baseBranch: 'main',
+          featureBranch: 'feature/x',
+          mergeDir: parent,
+          sandboxMergeDir: parent,
+          fixInvocationId: fixer ? 'inv1' : null,
+          conflictRetries: 4,
+          pushAfterMerge: false,
+        } as MergeResolveState;
+        const result = await resolveMergePhase(
+          h.db as never,
+          step,
+          mkCurrent(det(wt), { action: 'merge_remove' }, state),
+          mkCtx(parent, h.db),
+          mkParams(h.db),
+        );
+        expect(result.resolved).toBe(false);
+        expect(h.getState()?.merged).not.toBe(true);
+        expect(await revOf(parent)).toBe(before);
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('resumes a real legacy pending halt when the base already holds the feature', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const before = await revOf(parent);
+      await git(parent, ['merge', '--no-ff', 'refs/heads/feature/x', '-m', 'landed']);
+      await git(parent, ['tag', 'main', before]);
+      const h = makeDb();
+      const state = {
+        mode: 'same-branch',
+        phase: 'pending',
+        baseBranch: 'heads/main',
+        featureBranch: 'feature/x',
+        mergeDir: parent,
+        sandboxMergeDir: parent,
+        baseShaBefore: before,
+        conflictRetries: 0,
+        pushAfterMerge: false,
+      } as MergeResolveState;
+      const result = await resolveMergePhase(
+        h.db as never,
+        step,
+        mkCurrent(
+          det(wt, { baseBranch: 'heads/main', parentBranch: 'heads/main' }),
+          { action: 'merge_remove', squashMerge: false },
+          state,
+        ),
+        mkCtx(parent, h.db),
+        mkParams(h.db),
+      );
+      expect(result.resolved).toBe(true);
+      expect(h.getState()).toMatchObject({ phase: 'done', merged: true });
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('12 merge choices on Retry', () => {
   function passes(parent: string) {
     const opts: NonNullable<Parameters<typeof makeDb>[0]> = {};
@@ -1106,6 +1247,51 @@ describe('12 merge choices on Retry', () => {
       expect(await git(parent, ['show', 'main:feature.txt'])).toBe('feature\n');
     } finally {
       spy.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['landed', 'cached'])('full-ref Retry control: old %s row', async (kind) => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const values = { action: 'merge_remove', squashMerge: false };
+      if (kind === 'landed') {
+        expect((await run(det(wt), values)).resolved).toBe(true);
+        await h.db
+          .update()
+          .set({
+            mergeResolveState: { ...h.getState()!, baseBranch: 'heads/main', phase: 'resolving' },
+          })
+          .where(null);
+      }
+      await git(parent, ['tag', 'main', 'HEAD']);
+      h.startRow();
+      const detected = det(wt, { baseBranch: 'heads/main', parentBranch: 'heads/main' });
+      expect((await run(detected, values)).resolved).toBe(true);
+      expect(h.getState()).toMatchObject({ baseBranch: 'main', merged: true });
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it.each([false, true])('full-ref feature control: squash %s', async (squashMerge) => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      await git(parent, ['tag', 'feature/x', 'HEAD']);
+      const before = await revOf(parent);
+      expect((await run(det(wt), { action: 'merge_remove', squashMerge })).resolved).toBe(true);
+      expect(h.getState()).toMatchObject({ merged: true });
+      if (squashMerge) {
+        expect(h.getState()!.squashCommitSha).toBe(await revOf(parent));
+        expect(
+          (await git(parent, ['rev-list', '--parents', '-1', 'HEAD'])).trim().split(/\s+/),
+        ).toHaveLength(2);
+      }
+      expect(await revOf(parent)).not.toBe(before);
+      expect(await git(parent, ['show', 'HEAD:feature.txt'])).toBe('feature\n');
+    } finally {
       await rm(parent, { recursive: true, force: true });
     }
   });
@@ -4441,6 +4627,27 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
         expect(claimFake.released).toEqual([{ mergeDir: parent, inSection: true }]);
       } finally {
         logWrite.mockRestore();
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(['keep', 'remove_only'])(
+    'puts back projections for a cached heads/main %s row',
+    async (action) => {
+      const { parent, wt } = await setupWorktree(stateFiles({}, AT_FORK));
+      try {
+        await commitIn(wt, stateFiles({}, BY_AGENT), 'agent edits a setting');
+        await git(parent, ['tag', 'main']);
+        const fork = await revOf(parent);
+        const h = makeDb();
+        await worktreeCleanupStep.apply(
+          mkCtx(parent, h.db),
+          applyArgs(det(wt, { baseBranch: 'heads/main', parentBranch: 'heads/main' }), { action }),
+        );
+        expect(await at(parent, 'refs/heads/feature/x', GLOBS)).toBe(await at(parent, fork, GLOBS));
+        expect(putBackEvents(h)).toHaveLength(1);
+      } finally {
         await rm(parent, { recursive: true, force: true });
       }
     },

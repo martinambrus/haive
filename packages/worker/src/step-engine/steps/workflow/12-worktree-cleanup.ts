@@ -239,7 +239,11 @@ async function noteHaiveFiles(
   action: CleanupAction,
 ): Promise<void> {
   if ((action === 'keep' || action === 'remove_only') && d.branchName) {
-    const target = [d.baseBranch, d.parentBranch].filter((b): b is string => !!b);
+    const target = await Promise.all(
+      [d.baseBranch, d.parentBranch]
+        .filter((b): b is string => !!b)
+        .map((b) => recordedBranch(ctx.repoPath, b)),
+    );
     const branch = d.branchName;
     await warnStep(
       ctx,

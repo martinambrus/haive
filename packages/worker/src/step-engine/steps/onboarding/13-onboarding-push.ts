@@ -12,7 +12,7 @@ import {
   gitRun,
   scrubSecret,
 } from '../../../repo/git-push.js';
-import { readCheckoutBranch } from '../../../repo/checkout-head.js';
+import { readCheckoutBranch, recordedBranch } from '../../../repo/checkout-head.js';
 import { buildMergeFixPrompt, mergeClarificationDescription } from '../../git-merge.js';
 import { loadPreviousStepOutput } from './_helpers.js';
 
@@ -316,7 +316,7 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
   // the step's merge_resolve_state. Read it to report. No worktree to remove.
   async apply(ctx, args): Promise<OnboardingPushApply> {
     const d = args.detected;
-    const base = d.baseBranch;
+    const base = await recordedBranch(ctx.repoPath, d.baseBranch);
     if (!d.ready || !base) {
       return {
         pushed: false,

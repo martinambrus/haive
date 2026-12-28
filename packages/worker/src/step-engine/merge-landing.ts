@@ -38,6 +38,14 @@ function remoteIncoming(state: MergeResolveState, stepKey?: string): boolean {
   );
 }
 
+/** Revision used by the resolver; persisted names remain display and branch names. */
+export function resolverMergeRef(state: MergeResolveState, stepKey?: string): string {
+  if (state.mode === 'integration') return state.featureBranch;
+  if (remoteIncoming(state, stepKey) || state.mergeStage === 'base-sync')
+    return `refs/remotes/${state.featureBranch}`;
+  return `refs/heads/${state.featureBranch}`;
+}
+
 /** Older rows only recorded the fetched commit in the fixer's baseline. */
 export function recordedIncomingSha(
   state: MergeResolveState,
@@ -183,7 +191,7 @@ export async function openResolverMerge(
   }
   // Local features and onboarding's self-merge both need a branch revision.
   // Keep the short name only in the merge message.
-  const incoming = `refs/heads/${ref}`;
+  const incoming = resolverMergeRef(state, stepKey);
   const open = (mergeEnv = env) => openMerge(dir, incoming, ['-m', `Merge ${ref}`], mergeEnv);
   if (!priorSquash) return open();
   const { commit, merge } = priorSquash;

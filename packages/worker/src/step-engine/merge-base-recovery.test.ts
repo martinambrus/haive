@@ -594,7 +594,7 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     ['the parents of the tip', (argv: string[]) => argv[0] === 'rev-list'],
     [
       'the feature tip',
-      (argv: string[]) => argv[0] === 'rev-parse' && argv.includes('feature^{commit}'),
+      (argv: string[]) => argv[0] === 'rev-parse' && argv.includes('refs/heads/feature^{commit}'),
     ],
     ['whether the feature is in the tip', (argv: string[]) => argv[0] === 'merge-base'],
   ])(
