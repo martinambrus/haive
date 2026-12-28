@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { fetchBundleTarget } from '../scripts/advance-bundle-items.js';
@@ -10,7 +10,14 @@ import {
   ensurePlanMergeWorktree,
   fetchOrigin,
   mergeOriginInto,
+  planMergeWorktreePath,
 } from '../src/plan/merge.js';
+import * as database from '../src/db.js';
+import * as mirror from '../src/plan/mirror.js';
+import * as snapshot from '../src/plan/snapshot-git.js';
+import * as projections from '../src/project-state/set-aside.js';
+import { integrateOrigin, pull, save } from '../src/queues/plan-mirror-queue.js';
+import { planMergeStep } from '../src/step-engine/steps/plan/01-plan-merge.js';
 import { runBundleGitSyncTick } from '../src/repo/bundle-sync.js';
 import { gitRun } from '../src/repo/git-exec.js';
 import * as transport from '../src/repo/git-push.js';
@@ -239,6 +246,220 @@ it('plan merge reports genuinely unrelated histories in a complete clone', async
   const local = path.join(dir, 'full');
   expect(await git(local, 'rev-parse', '--is-shallow-repository')).toBe('false');
   expect(await divergence(local, 'develop')).toEqual({ ahead: 1, behind: 1, unrelated: true });
+});
+
+const independent = gitTemplate(async (root) => {
+  await git(root, 'init', '-b', 'develop', 'seed');
+  await git(root, '-C', 'seed', 'commit', '--allow-empty', '-m', 'independent');
+  await git(root, 'clone', '--bare', 'seed', 'independent.git');
+  return git(root, '-C', 'independent.git', 'rev-parse', 'HEAD');
+});
+
+async function repoint(local: string) {
+  const { dir, data } = await independent.copy();
+  await git(
+    local,
+    'remote',
+    'set-url',
+    'origin',
+    pathToFileURL(path.join(dir, 'independent.git')).href,
+  );
+  return data;
+}
+
+function planSite(local: string) {
+  const repositoryId = '00000000-0000-4000-8000-000000000001';
+  const userId = '00000000-0000-4000-8000-000000000002';
+  const taskId = '00000000-0000-4000-8000-000000000003';
+  const credentialId = '00000000-0000-4000-8000-000000000004';
+  const remoteUrl = 'https://example.invalid/repo';
+  const fake = createFakeDb({
+    repositories: schema.repositories,
+    tasks: schema.tasks,
+    taskEvents: schema.taskEvents,
+    repoCredentials: schema.repoCredentials,
+    planMirrorState: schema.planMirrorState,
+  });
+  fake.insert(schema.repositories, {
+    id: repositoryId,
+    userId,
+    storagePath: local,
+    status: 'ready',
+    credentialsSecretId: credentialId,
+    remoteUrl,
+  });
+  fake.insert(schema.repoCredentials, {
+    id: credentialId,
+    gitName: 'T',
+    gitEmail: 't@haive.local',
+  });
+  fake.insert(schema.tasks, { id: taskId, repositoryId, userId, status: 'completed' });
+  fake.insert(schema.planMirrorState, { repositoryId, revision: 1, writtenRevision: 1 });
+  const db = fake.db as unknown as Database;
+  vi.spyOn(database, 'getDb').mockReturnValue(db);
+  vi.spyOn(projections, 'setAsideHaiveProjections').mockResolvedValue({ outcome: 'clean' });
+  vi.spyOn(projections, 'restoreProjectionsInTx').mockResolvedValue({ outcome: 'clean' });
+  vi.spyOn(mirror, 'seedPlanBaseFromCheckout').mockResolvedValue(undefined);
+  vi.spyOn(mirror, 'flushPlanMirrorForRepository').mockResolvedValue({
+    files: ['.haive-data/plan.json'],
+    repoPath: local,
+  });
+  vi.spyOn(snapshot, 'commitPlanSnapshotFiles').mockResolvedValue({
+    committed: false,
+    commitSha: null,
+  });
+  const helper = vi.spyOn(transport, 'buildCredentialHelper').mockResolvedValue({
+    argv: ['-c', 'credential.helper='],
+    env: { GIT_HAIVE_USER: 'fixture' },
+    secret: 'private-value',
+  });
+  const fetch = vi.spyOn(transport, 'originGitRun');
+  const open = vi.spyOn(merge, 'openMerge');
+  const payload = { repositoryId, userId, push: true };
+  const detect = () => planMergeStep.detect!({ ...gateContext(local), db, taskId, userId });
+  const integrate = () =>
+    integrateOrigin({
+      repositoryId,
+      userId,
+      repoPath: local,
+      branch: 'develop',
+      credentialId,
+      identity,
+      kept: new Map(),
+    });
+  return {
+    detect,
+    integrate,
+    save: () => save(payload),
+    pull: () => pull(payload),
+    open,
+    fetch,
+    lastError: () => fake.rows(schema.planMirrorState)[0]?.lastError,
+    checkFetches(deepens: number) {
+      expect(fetch.mock.calls.map(([, args]) => args.includes('--deepen=50'))).toEqual([
+        false,
+        ...Array(deepens).fill(true),
+      ]);
+      expect(helper).toHaveBeenCalledTimes(deepens + 1);
+      for (const [, id, user, url] of helper.mock.calls) {
+        expect([id, user, url]).toEqual([credentialId, userId, remoteUrl]);
+      }
+    },
+  };
+}
+
+describe('plan integration at the queue and conversation entry points', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(['integrate', 'detect'] as const)(
+    '%s reaches a fork 51 commits back on its second deepen',
+    async (entry) => {
+      const { dir, data } = await fork.copy();
+      const local = path.join(dir, 'local');
+      const site = planSite(local);
+      await site[entry]();
+      site.checkFetches(2);
+      expect(site.open).toHaveBeenCalledTimes(1);
+      expect(site.open.mock.calls[0]![2]).not.toContain('--allow-unrelated-histories');
+      const landed = entry === 'detect' ? planMergeWorktreePath(local) : local;
+      expect(await git(landed, 'show', '-s', '--format=%P', 'HEAD')).toBe(
+        `${data.main} ${data.tip}`,
+      );
+    },
+  );
+
+  it.each(['save', 'pull', 'detect'] as const)(
+    '%s explains both ways out after Change remote',
+    async (entry) => {
+      const { dir, data } = await fork.copy();
+      const local = path.join(dir, 'local');
+      const other = await repoint(local);
+      // Even the old fetch updates this ref, so the control isolates the unsafe merge decision.
+      await git(local, 'config', 'remote.origin.fetch', '+refs/heads/develop:' + tracking);
+      const site = planSite(local);
+      site.open.mockRejectedValue(new Error('Attempted to merge shallow histories'));
+      const message =
+        'This checkout is shallow. After two deeper fetches, Git found no common history with `origin/develop`. Nothing was merged. The remote may not share this history, for example after using Change remote. Run `git fetch --unshallow` in the repository terminal and retry, or re-import the repository.';
+      await expect(site[entry]()).rejects.toMatchObject({ message });
+      site.checkFetches(2);
+      expect(site.open).not.toHaveBeenCalled();
+      expect(await git(local, 'rev-parse', tracking)).toBe(other);
+      expect(await git(local, 'rev-parse', 'HEAD')).toBe(data.main);
+      expect(await git(local, 'rev-parse', '--is-shallow-repository')).toBe('true');
+      if (entry !== 'detect') expect(site.lastError()).toBe(message);
+    },
+  );
+
+  it.each(['integrate', 'detect'] as const)(
+    '%s still merges independent complete histories',
+    async (entry) => {
+      const { dir, data } = await template.copy();
+      await git(dir, 'clone', 'origin.git', 'full');
+      const local = path.join(dir, 'full');
+      await git(local, 'switch', '-c', 'develop');
+      const other = await repoint(local);
+      const site = planSite(local);
+      await site[entry]();
+      site.checkFetches(0);
+      expect(site.open.mock.calls[0]![2]).toContain('--allow-unrelated-histories');
+      const landed = entry === 'detect' ? planMergeWorktreePath(local) : local;
+      expect(await git(landed, 'show', '-s', '--format=%P', 'HEAD')).toBe(
+        `${data.before} ${other}`,
+      );
+    },
+  );
+
+  it.each(['integrate', 'detect'] as const)(
+    '%s stops on a failed deepen without probing for absence',
+    async (entry) => {
+      const { dir } = await fork.copy();
+      const local = path.join(dir, 'local');
+      const site = planSite(local);
+      // The branch disappears after the initial fetch. A deepen must fail even though
+      // an absence probe against the new origin would succeed.
+      await git(dir, 'init', '--bare', 'empty.git');
+      site.fetch.mockImplementationOnce(async (cwd, args, _owner, env) => {
+        const result = await gitRun(cwd, args, env, { allowFileTransport: true });
+        await git(
+          local,
+          'remote',
+          'set-url',
+          'origin',
+          pathToFileURL(path.join(dir, 'empty.git')).href,
+        );
+        return result;
+      });
+      await expect(site[entry]()).rejects.toMatchObject({
+        message: 'Could not deepen the shallow history (git fetch exit 128). Nothing was merged.',
+      });
+      site.checkFetches(1);
+      expect(site.open).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    'reads the open scratch merge even after origin/develop moved (unrelated: %s)',
+    async (unrelated) => {
+      const { dir } = await fork.copy();
+      const local = path.join(dir, 'local');
+      const scratch = await ensurePlanMergeWorktree(local);
+      const child = await git(local, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'child');
+      const other = await git(local, 'commit-tree', 'HEAD^{tree}', '-m', 'other');
+      await git(
+        scratch,
+        'merge',
+        '--no-ff',
+        '--no-commit',
+        '--allow-unrelated-histories',
+        unrelated ? other : child,
+      );
+      await git(local, 'update-ref', tracking, unrelated ? child : other);
+      const site = planSite(local);
+      await expect(site.detect()).resolves.toMatchObject({ mergeOpen: true, unrelated });
+      expect(site.fetch).not.toHaveBeenCalled();
+      expect(site.open).not.toHaveBeenCalled();
+    },
+  );
 });
 
 it('base sync ignores an extra fetch mapping into a local branch', async () => {
