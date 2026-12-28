@@ -121,7 +121,7 @@ it.each([
   'https://my_git.corp.local/a@b',
   'https://example.test/org/repo@v2',
   'https://example.test/@scope/repo',
-  'http://127.0.0.1:3000/hooks/a@example.test',
+  'http://127.0.0.1:3000/hooks/a@ref',
   'http://localhost:3000/@scope',
   'https://[::1]:8443/hooks/a@b',
   'https://example.test:/org@team',
@@ -203,3 +203,39 @@ it.each(['ssh://git@host/a@b', 'http://gitea:3000/org/repo@v2'])(
     expect(gitRemoteUrlSchema.parse(encoded)).toBe(encoded);
   },
 );
+
+it.each(['numeric', 'empty'])(
+  'withholds a dotted name with port type %s and a host in the path',
+  (kind) => {
+    const name = 'x' + randomBytes(8).toString('hex') + '.test';
+    const port = kind === 'numeric' ? randomBytes(2).readUInt16BE() : '';
+    const part = randomBytes(8).toString('hex');
+    for (const host of ['example.test', 'LOCALHOST', 'sub.example.test:443']) {
+      const url = `https://${name}:${port}/org/${part}@${host}/repo`;
+      expect(isAllowedGitTransportUrl(url)).toBe(true);
+      expect(redactGitUrl(url, true) === url).toBe(true);
+      expect.soft(isAllowedGitRemoteUrl(url)).toBe(false);
+      for (const redact of [redactGitUrl, redactEditableGitUrl, redactGitText]) {
+        expect.soft(redact(url) === 'https: [withheld]').toBe(true);
+      }
+    }
+  },
+);
+
+it.each([
+  'https://receiver.test/hooks/a@example.test',
+  'https://example.test:8443/org/repo@ref',
+  'https://example.test:8443/org/repo@localhost-dev',
+  'https://example.test:8443/org/repo?contact=a@example.test',
+])('keeps an ordinary path or suffix visible, case %#', (url) => {
+  expect(isAllowedGitRemoteUrl(url)).toBe(true);
+  for (const redact of [redactGitUrl, redactEditableGitUrl, redactGitText]) {
+    expect(redact(url)).toBe(url.split('?')[0]);
+  }
+});
+
+it('withholds a hook with an explicit port and a dotted name in its path', () => {
+  const url = 'http://127.0.0.1:3000/hooks/a@example.test';
+  expect(isAllowedGitTransportUrl(url)).toBe(true);
+  expect(redactGitUrl(url)).toBe('http: [withheld]');
+});
