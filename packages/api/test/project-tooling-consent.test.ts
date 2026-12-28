@@ -374,7 +374,11 @@ it('keeps inactive contracts revocable separately from a current grant at the sa
     })
     .where(eq(schema.repositories.id, repoId));
   const result = (await (await get()).json()) as any;
-  expect(result.inactiveGrants).toEqual(inactiveGrants);
+  expect(result.inactiveGrants).toEqual([
+    { ...inactiveGrants[0], reason: 'older_contract' },
+    { ...inactiveGrants[1], reason: 'older_contract' },
+    { ...inactiveGrants[2], reason: 'former_owner' },
+  ]);
   expect(result).toMatchObject({
     generation,
     hasGrant: true,
@@ -384,7 +388,8 @@ it('keeps inactive contracts revocable separately from a current grant at the sa
   const revoke = {
     action: 'revoke',
     family: 'claude',
-    ...result.inactiveGrants[0],
+    cwdRel: result.inactiveGrants[0].cwdRel,
+    loaderContract: result.inactiveGrants[0].loaderContract,
     expectedGeneration: generation,
   };
   expect((await post(revoke)).status).toBe(200);

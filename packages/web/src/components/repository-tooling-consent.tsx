@@ -15,12 +15,13 @@ import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { MarkdownView } from '@/components/markdown/markdown-view';
 
 type GrantKey = { cwdRel: string; loaderContract: string };
+type InactiveGrant = GrantKey & { reason: 'former_owner' | 'older_contract' };
 type Preview = GrantKey & {
   state: string;
   reason?: string;
   family: Family;
   otherGrantCwds?: string[];
-  inactiveGrants?: GrantKey[];
+  inactiveGrants?: InactiveGrant[];
   generation: string | null;
   hasGrant: boolean;
   previewToken: string | null;
@@ -49,6 +50,18 @@ const revokeNotice =
   'Revoke affects future runs only. CLI runs already in progress keep their settings.';
 const approvalCheck =
   'Each time a task starts a CLI, Haive checks again whether the approval still applies. The files must match the approved versions exactly.';
+function inactiveReason(grant: InactiveGrant) {
+  if (grant.reason === 'former_owner')
+    return 'A former owner granted this approval, so it no longer applies.';
+  if (grant.reason === 'older_contract')
+    return 'This approval was for an older version of the loading rules and no longer applies.';
+  return 'This approval no longer applies.';
+}
+function grantLocation(cwdRel: string, markdown = false) {
+  if (cwdRel === '.') return 'the repository root';
+  const path = toolingDisplayJson(cwdRel);
+  return markdown ? toolingInlineCode(path) : path;
+}
 function notice(p: Preview, scope = 'root') {
   const name = familyNames[p.family];
   if (p.state === 'unprotected')
@@ -175,19 +188,18 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     action: 'approve' | 'revoke',
     p: Preview,
     r: Review | null,
-    inactive?: GrantKey,
+    inactive?: InactiveGrant,
   ) {
     const name = familyNames[p.family];
     const { cwdRel, loaderContract } = inactive ?? p;
-    const location = cwdRel === '.' ? 'the repository root' : toolingDisplayJson(cwdRel);
-    const contract = inactive ? toolingDisplayJson(loaderContract) : null;
+    const location = grantLocation(cwdRel);
     // The notice is Markdown: a directory such as __pkg__ must not turn into bold text.
-    const shownLocation = cwdRel === '.' ? location : toolingInlineCode(location);
+    const shownLocation = grantLocation(cwdRel, true);
     if (
       action === 'revoke' &&
       !window.confirm(
-        contract
-          ? `Revoke inactive ${name} tooling approval for ${location} under contract ${contract}? ${revokeNotice}`
+        inactive
+          ? `Revoke inactive ${name} tooling approval for ${location}? ${inactiveReason(inactive)} ${revokeNotice}\n\n${toolingDisplayJson(loaderContract)}`
           : `Revoke ${name} tooling approval for ${location}? ${revokeNotice}`,
       )
     )
@@ -218,8 +230,8 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
       setSuccess(
         action === 'approve'
           ? `${name} tooling approved for ${shownLocation}.`
-          : contract
-            ? `Inactive ${name} tooling approval for ${shownLocation} under contract ${toolingInlineCode(contract)} revoked.`
+          : inactive
+            ? `Inactive ${name} tooling approval for ${shownLocation} revoked. ${toolingInlineCode(toolingDisplayJson(loaderContract))}`
             : `${name} tooling approval for ${shownLocation} revoked.`,
       );
       await refresh();
@@ -271,6 +283,9 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         </select>
       </div>
       <MarkdownView body={root ? rootNotice(root) : 'Checking the current root configuration…'} />
+      {!!root?.inactiveGrants?.length && !root.hasGrant && !root.otherGrantCwds?.length && (
+        <MarkdownView body="Haive keeps the inactive approvals below so you can revoke them." />
+      )}
       {success && (
         <div role="status" className="text-sm text-emerald-300">
           <InlineMarkdown body={success} />
@@ -292,17 +307,27 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
             Revoke {familyNames[root.family]} approval for {toolingDisplayJson(cwdRel)}
           </Button>
         ))}
-        {root?.inactiveGrants?.map((grant) => (
-          <Button
-            key={JSON.stringify([grant.cwdRel, grant.loaderContract])}
-            onClick={() => void decide('revoke', root, null, grant)}
-          >
-            Revoke inactive {familyNames[root.family]} approval for{' '}
-            {grant.cwdRel === '.' ? 'the repository root' : toolingDisplayJson(grant.cwdRel)} under
-            contract {toolingDisplayJson(grant.loaderContract)}
-          </Button>
-        ))}
       </div>
+      {root?.inactiveGrants?.map((grant) => {
+        const name = familyNames[root.family];
+        const contract = toolingDisplayJson(grant.loaderContract);
+        return (
+          <div
+            key={JSON.stringify([grant.cwdRel, grant.loaderContract])}
+            className="mt-3 flex flex-wrap items-center gap-2 text-sm"
+          >
+            <InlineMarkdown
+              body={`${name} approval for ${grantLocation(grant.cwdRel, true)}. ${inactiveReason(grant)} ${toolingInlineCode(contract)}`}
+            />
+            <Button
+              aria-label={`Revoke inactive ${name} approval for ${grantLocation(grant.cwdRel)} (${contract})`}
+              onClick={() => void decide('revoke', root, null, grant)}
+            >
+              Revoke inactive {name} approval
+            </Button>
+          </div>
+        );
+      })}
       <Dialog
         className="max-w-3xl"
         open={review !== null}

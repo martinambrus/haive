@@ -411,16 +411,48 @@ it.each(['claude', 'gemini', 'grok'])(
   },
 );
 
+it('explains why only inactive Grok approvals are listed and identifies each one', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  h.get.mockResolvedValue({
+    ...reply,
+    family: 'grok',
+    loaderContract: 'grok-hooks-v1',
+    inactiveGrants: [
+      { cwdRel: '.', loaderContract: 'grok-hooks-v1', reason: 'former_owner' },
+      { cwdRel: '__pkg__', loaderContract: 'old__loader__', reason: 'older_contract' },
+    ],
+  });
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await screen.findByText(/None are approved for the repository root/);
+  expect(screen.getByText(/inactive approvals below/i)).toBeTruthy();
+  const former = screen.getByRole('button', { name: /Revoke inactive Grok.*repository root/ });
+  expect(former.parentElement?.textContent).toMatch(/former owner.*no longer applies/i);
+  const older = screen.getByRole('button', { name: /Revoke inactive Grok.*__pkg__/ });
+  expect(older.parentElement?.textContent).toMatch(/older.*loading rules.*no longer applies/i);
+  expect(within(older.parentElement!).getByText('"old__loader__"').tagName).toBe('CODE');
+  fireEvent.click(former);
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/former owner.*no longer applies/i));
+  expect(h.post).not.toHaveBeenCalled();
+});
+
 it('revokes an inactive grant by its own contract while keeping the current root control', async () => {
   const generation = randomUUID();
   const inactive = { cwdRel: '.', loaderContract: 'old__loader__' };
-  h.get.mockResolvedValue({ ...reply, generation, hasGrant: true, inactiveGrants: [inactive] });
+  h.get.mockResolvedValue({
+    ...reply,
+    generation,
+    hasGrant: true,
+    inactiveGrants: [{ ...inactive, reason: 'older_contract' }],
+  });
   h.post.mockResolvedValue({});
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
   render(<RepositoryToolingConsent repositoryId="repo" />);
   await screen.findByRole('button', { name: 'Revoke root approval' });
   fireEvent.click(screen.getByRole('button', { name: /Revoke inactive Claude.*old__loader__/ }));
+  expect(screen.queryByText(/inactive approvals below/i)).toBeNull();
   expect(confirm).toHaveBeenCalledWith(expect.stringContaining(inactive.loaderContract));
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/older.*loading rules/i));
   expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
     action: 'revoke',
     family: 'claude',

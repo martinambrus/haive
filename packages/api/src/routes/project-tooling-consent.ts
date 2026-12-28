@@ -196,7 +196,11 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
           locator === 'root'
             ? stored
                 .filter((g) => !current(g))
-                .map(({ cwdRel, loaderContract }) => ({ cwdRel, loaderContract }))
+                .map(({ cwdRel, loaderContract, acceptedBy }) => ({
+                  cwdRel,
+                  loaderContract,
+                  reason: acceptedBy !== ownerId ? 'former_owner' : 'older_contract',
+                }))
             : undefined,
       },
     };
