@@ -390,7 +390,12 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
         opened = open;
       }
     } else {
-      unrelated = (await divergence(ctx.repoPath, branch)).unrelated;
+      // A retry resumes these two commits even if the checkout or its tracking ref moved.
+      const base = await gitRun(worktreePath, ['merge-base', 'HEAD', 'MERGE_HEAD']);
+      if (base.code !== 0 && base.code !== 1) {
+        throw new Error(`git merge-base HEAD MERGE_HEAD failed (exit ${base.code}).`);
+      }
+      unrelated = base.code === 1;
     }
 
     const unmerged = await conflictedPaths(worktreePath);
