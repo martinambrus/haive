@@ -80,7 +80,7 @@ function notice(p: Preview, scope = 'root') {
       case 'unavailable':
         return `The ${scope} Grok hook files are unavailable for review. Task runs remain protected.`;
       case 'unsupported':
-        return `${p.reason ?? 'This Grok hook set cannot be approved.'} Task runs remain protected.`;
+        return `${scope === 'root' ? 'Root' : 'Task'} review — ${p.reason ?? 'This Grok hook set cannot be approved.'} Task runs remain protected.`;
       default:
         return `There is no approval for the current ${scope} Grok command hooks.`;
     }
