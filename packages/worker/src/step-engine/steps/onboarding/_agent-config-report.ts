@@ -383,6 +383,23 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
     },
   };
 }
+// Replay has lost the original value's length and digits. Test a visible
+// continuation as a token even when only one character survived. Leave the
+// assignment operator and scheme separator intact for the scanner.
+function continuedMarkers(text: string): string {
+  const token = 'a'.repeat(19) + '1';
+  return text.replace(
+    /([A-Za-z0-9._~%+/=-]?)\[env value\]([A-Za-z0-9._~%+/=-]?)/g,
+    (_, before: string, after: string, at: number) => {
+      const delimiter =
+        (before === '=' && /[\w-]/.test(text[at - 1] ?? '')) ||
+        (before === '/' && text.slice(at - 2, at) === ':/');
+      const prefix = delimiter ? before : '';
+      return prefix + (after || (before && !delimiter) ? token : 'none');
+    },
+  );
+}
+
 // Both readings have identical offsets. A covered password does not excuse a
 // second match on the line, or even one visible character of the same password.
 function credentialHits(text: string, matches: Range[]): Set<number> {
@@ -417,6 +434,9 @@ function credentialHits(text: string, matches: Range[]): Set<number> {
     if (spelling !== text) for (const line of scan(spelling)) hits.add(line);
     if (spelling.includes('\\'))
       for (const line of scan(spelling.replaceAll('\\', '/'))) hits.add(line);
+  }
+  if (markers.length) {
+    for (const line of credentialRedactionLines(continuedMarkers(text))) hits.add(line);
   }
   return hits;
 }
@@ -475,6 +495,19 @@ function sanitizer(
     return safe;
   };
 }
+// A query-style credential needs the scheme. An assignment can instead
+// start at the beginning of the path, so check both contexts.
+function sensitiveHookPath(origin: string, path: string, matches: Range[]): boolean {
+  const offset = origin.length + 1;
+  return (
+    hasCredential(path, matches) ||
+    hasCredential(
+      origin + '/' + path,
+      matches.map(([from, to]) => [offset + from, offset + to]),
+    )
+  );
+}
+
 // The credential scanner withholds a whole line. Only the path of a parsed hook
 // should disappear when it contains a credential, including on stored-report replay.
 function redactHookPath(preview: string): string {
@@ -484,8 +517,7 @@ function redactHookPath(preview: string): string {
   const path = preview.slice(origin.length);
   // Query-style credentials need the URL scheme to trigger the scanner. Stored
   // previews can already have display escapes for the controls HTTP parsing drops.
-  const sensitive = (part: string) =>
-    redactPreview(origin + part) !== origin + part || redactPreview(part) !== part;
+  const sensitive = (part: string) => sensitiveHookPath(origin, part.slice(1), []);
   const clean = path.replace(/[\t\n\r]|\\u000[9ad]/g, '').replaceAll('\\', '/');
   // A stored row has no env map to recheck a split value in a discarded segment.
   const ambiguous = /[\t\n\r]|\\u000[9ad]/.test(path) && /\/(?:\.|%2e){2}(?:\/|$)/i.test(clean);
@@ -583,7 +615,8 @@ function hookUrlPreview(
   const shownPath = shown.slice(offset);
   const visible = clip(normalized, offset, shownPath.length);
   // Check the parsed spelling before a marker can break a credential into fragments.
-  if ((matches.length || visible.length) && redactHookPath(shown) !== shown) return hidden;
+  if ((matches.length || visible.length) && sensitiveHookPath(url.origin, shownPath, visible))
+    return hidden;
   if (matches.length) {
     // HTTP parsing ignores tabs and newlines and accepts backslashes as separators.
     const start = /^[^:]*:[/\\\t\n\r]*[^/\\?#]*/.exec(value)![0].length;
@@ -612,6 +645,7 @@ function hookUrlPreview(
         const extra = clip(written, start + 1, path.length);
         if (!isDeepStrictEqual(marked, union(marked, extra))) return hidden;
       }
+      if (sensitiveHookPath(url.origin, path, marked)) return hidden;
       return url.origin + '/' + mark(path, marked);
     }
   }
@@ -1475,6 +1509,16 @@ export function sanitizeAgentConfigReport(
                 continue;
               }
               if (!marked) shown = endpointPreview(value);
+            }
+            // Older rows can still hold a flag and its marked value in
+            // separate arguments. Rebuild the argv reading before cutting URLs.
+            if (entry.kind === 'mcp' && key === 'args') {
+              const command = typeof parsed.command === 'string' ? parsed.command : '';
+              const argv = (command + ' ' + value).replace(/\\u(?:000[9a-d]|202[89])|\s/g, ' ');
+              if (hasCredential(argv, [])) {
+                fields[key] = WITHHELD;
+                continue;
+              }
             }
             // Stored args are joined by escaped whitespace, which would otherwise read as URL text.
             if (

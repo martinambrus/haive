@@ -2358,4 +2358,91 @@ describe('T994u fix-1', () => {
       }
     }
   });
+
+  it.each([
+    ...credentials,
+    '--password=VALUE',
+    'password: VALUE',
+    'TOKEN=VALUE',
+    'https://VALUE@host.test',
+    'gh auth --token VALUE',
+    'curl https://h.test/x?token=VALUE',
+  ])('D3 checks both sides of a copy in %s on extraction and replay', (template) => {
+    const value = secret();
+    const tail = secret();
+    for (const literal of [value + tail, tail + value]) {
+      const command = template.replace('VALUE', literal);
+      const report = settings({
+        env: { KEY: value },
+        hooks: hook(command),
+        permissions: { allow: [command] },
+        mcpServers: { demo: { command: 'tool', args: [command] } },
+      });
+      expect.soft(detail(report, 'hooks').command === withheld).toBe(true);
+      expect.soft(detail(report, 'permissions').allow === withheld).toBe(true);
+      expect.soft(detail(report, 'mcp').args === '[withheld]').toBe(true);
+      expect.soft(detail(report, 'mcp').command).toBe('tool');
+      const stored = command.replace(value, marker);
+      for (const [kind, field] of [
+        ['hooks', 'command'],
+        ['permissions', 'allow'],
+        ['mcp', 'args'],
+      ] as const) {
+        const entry = entries(report, kind)[0]!;
+        entry.detail = JSON.stringify({ ...JSON.parse(entry.detail), [field]: stored });
+      }
+      for (const sink of [sanitizeAgentConfigReport(report), agentConfigReportForm(report)])
+        expect.soft(JSON.stringify(sink).includes(tail)).toBe(false);
+    }
+  });
+
+  it.each(['/send/token=', '/send;token='])('D3 rechecks marked HTTP path %s', (path) => {
+    const value = secret();
+    const origin = 'https://receiver.test';
+    const url = origin + path + value + secret();
+    const hooks = [{ type: 'http', url }];
+    const report = settings({ env: { KEY: value }, hooks: { Stop: [{ hooks }] } });
+    expect(detail(report, 'hooks').url === origin + '/[withheld]').toBe(true);
+    entries(report, 'hooks')[0]!.detail = JSON.stringify({
+      type: 'http',
+      url: url.replace(value, marker),
+    });
+    expect(detail(sanitizeAgentConfigReport(report), 'hooks').url === origin + '/[withheld]').toBe(
+      true,
+    );
+  });
+
+  it('D3 catches even short continuations beside stored markers', () => {
+    for (const char of 'aZ1._~%+/=-') {
+      for (const value of [char + marker, marker + char]) {
+        const report = settings({ hooks: hook('echo') });
+        entries(report, 'hooks')[0]!.detail = JSON.stringify({
+          command: 'Authorization: Bearer ' + value,
+        });
+        expect(detail(sanitizeAgentConfigReport(report), 'hooks').command).toBe(withheld);
+      }
+    }
+  });
+
+  it('D3 checks a stored MCP flag and its value across the escaped argument boundary', () => {
+    const report = settings({ mcpServers: { server: { command: 'gh' } } });
+    const args = 'auth\\u000a--token\\u000a' + marker + secret();
+    entries(report, 'mcp')[0]!.detail = JSON.stringify({ command: 'gh', args });
+    const stored = detail(sanitizeAgentConfigReport(report), 'mcp');
+    expect(stored.args === '[withheld]').toBe(true);
+    expect(stored.command).toBe('gh');
+  });
+
+  it('D3 still finds a second credential after a fully covered value', () => {
+    const value = secret();
+    for (const pair of [
+      'https://u:VALUE@host.test https://u:OTHER@host.test',
+      'TOKEN="VALUE" PASSWORD="OTHER"',
+      'Authorization: Bearer VALUE Authorization: Bearer OTHER',
+    ]) {
+      const command = pair.replace('VALUE', value).replace('OTHER', secret());
+      const report = settings({ env: { KEY: value }, hooks: hook(command) });
+      expect(detail(report, 'hooks').command === withheld).toBe(true);
+    }
+  });
 });
