@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readdirSync, rmSync } from 'node:fs';
 import {
@@ -151,6 +152,24 @@ describe('extractArchive', () => {
     await g(dest, 'add', '-A');
     expect(await readdir(tmpRoot)).not.toContain('filter-marker');
     expect(report.note).toContain('Git configuration');
+    expect(report.note).not.toContain('left out');
+  });
+
+  it('records an omitted fetch or push address without copying the credential', async () => {
+    const src = await gitFixture();
+    const prefix = 'x' + randomBytes(8).toString('hex');
+    const tail = randomBytes(8).toString('hex');
+    await g(src, 'config', 'remote.origin.url', `https://${prefix}?${tail}@example.test/repo`);
+    await g(src, 'config', 'remote.origin.pushurl', `https://${prefix}#${tail}@example.test/repo`);
+    await g(src, 'config', 'remote.other.url', 'https://example.test/repo@v2');
+    await packGitFixture();
+    const report = await extractArchive(at('git.tar.gz'), 'tar.gz', at('out-git'), {
+      repositoryImport: true,
+    });
+    const config = await readFile(path.join(tmpRoot, 'out-git/.git/config'), 'utf8');
+    for (const part of [prefix, tail]) expect((config + report.note).includes(part)).toBe(false);
+    expect(config).toContain('https://example.test/repo@v2');
+    expect(report.note).toMatch(/address.*left out.*credential.*cannot show/i);
   });
 
   it('uses Git grammar without following includes and retains only safe metadata', async () => {
