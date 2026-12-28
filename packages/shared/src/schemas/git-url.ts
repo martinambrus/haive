@@ -108,6 +108,8 @@ function ambiguousAuthority(text: string, at: number): boolean {
 }
 
 // Local paths and source maps can include package names such as @scope/pkg.
+const SOURCE_MAP_SCHEMES = new Set(['vite:', 'rollup:', 'esbuild:', 'turbopack:']);
+
 function mayCarryUserinfo(protocol: string, authority: string): boolean {
   if (protocol === 'file:' || protocol === 'webpack:') return false;
   return !!authority || protocol === 'git:' || ALLOWED_GIT_URL_SCHEMES.has(protocol);
@@ -153,6 +155,15 @@ export function hasAmbiguousGitUserinfo(value: string): boolean {
   const authority = rest.slice(0, end);
   const protocol = value.slice(0, scheme + 1).toLowerCase();
   if (!mayCarryUserinfo(protocol, authority)) return false;
+  // A named source map can contain scoped packages. Keep checking explicit
+  // userinfo and port syntax even when the scheme belongs to a bundler.
+  if (
+    SOURCE_MAP_SCHEMES.has(protocol) &&
+    /^[\w.-]+$/.test(authority) &&
+    rest[end] === '/' &&
+    /\/(?:node_modules\/|@[\w.-]+\/|[\w.-]+@\d)/.test(rest.slice(end).split(/[?#]/, 1)[0]!)
+  )
+    return false;
   // Without a path boundary, even a dotted username and numeric password
   // prefix look exactly like a host and port followed by a query or fragment.
   if (rest[end] !== '/') return true;

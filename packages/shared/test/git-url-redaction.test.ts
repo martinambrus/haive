@@ -420,3 +420,26 @@ it('withholds a dotted token separated by an unmatched quote', () => {
   const output = redactGitText(`failed https://${left}" ${right}@host/repo then retry`);
   expect(output === 'failed https: [withheld] then retry').toBe(true);
 });
+
+it.each(['vite', 'rollup', 'esbuild', 'turbopack'])(
+  'keeps %s package paths visible in diagnostics',
+  (scheme) => {
+    const url = `${scheme}://app/./node_modules/@scope/pkg/index.js`;
+    expect(isAllowedGitRemoteUrl(url)).toBe(false);
+    for (const redact of [redactGitUrl, redactEditableGitUrl, redactGitText]) {
+      expect.soft(redact(url)).toBe(new URL(url).href);
+    }
+    const secret = randomBytes(8).toString('hex');
+    expect(redactGitText(`${scheme}://user:${secret}@app/src/index.js`).includes(secret)).toBe(
+      false,
+    );
+    expect(redactGitText(`${scheme}://user:${secret}/part@app/src/index.js`).includes(secret)).toBe(
+      false,
+    );
+  },
+);
+
+it('keeps a versioned package path in a Vite source map', () => {
+  const url = 'vite://app/src/pkg@1.2.3/index.js';
+  expect(redactGitText(url)).toBe(url);
+});
