@@ -1581,7 +1581,11 @@ async function resolveMergePhaseInMove(
 
   let state = current.mergeResolveState as MergeResolveState | null;
   if (state && state.mode !== 'integration') {
-    state = { ...state, baseBranch: await recordedBranch(ctx.repoPath, state.baseBranch) };
+    state = {
+      ...state,
+      baseBranch: await recordedBranch(ctx.repoPath, state.baseBranch),
+      featureBranch: await recordedBranch(ctx.repoPath, state.featureBranch),
+    };
   }
   // Preserve a legacy pin before ingestion spends the baseline, including across a guidance park.
   if (state && !state.incomingSha) {
@@ -1784,7 +1788,8 @@ async function resolveMergePhaseInMove(
   }
   if (!state || refresh || newLanding) {
     const previous = state;
-    const featureBranch = integration?.pinnedCommit ?? det.branchName ?? '';
+    const featureBranch =
+      integration?.pinnedCommit ?? (await recordedBranch(ctx.repoPath, det.branchName ?? ''));
     const base0: MergeResolveState = {
       // A prior attempt may have adopted projection metadata before the refusal.
       keptMetadata: previous?.keptMetadata,

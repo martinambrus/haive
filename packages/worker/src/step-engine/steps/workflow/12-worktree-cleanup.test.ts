@@ -684,6 +684,58 @@ describe('12 branch outcome sentence', () => {
   });
 });
 
+describe('13 legacy cached Retry', () => {
+  it.each([false, true])('settles the heads/main self-merge (saved state: %s)', async (saved) => {
+    const { parent } = await setupWorktree();
+    try {
+      await git(parent, ['tag', 'main', 'HEAD']);
+      const h = makeDb();
+      const ctx = mkCtx(parent, h.db);
+      const detected = {
+        ready: true,
+        branchName: 'heads/main',
+        baseBranch: 'heads/main',
+        parentBranch: 'heads/main',
+        behindBy: 0,
+      };
+      const state = saved
+        ? ({
+            mode: 'same-branch',
+            phase: 'pending',
+            baseBranch: 'heads/main',
+            featureBranch: 'heads/main',
+            mergeDir: parent,
+            sandboxMergeDir: parent,
+            conflictRetries: 0,
+            pushAfterMerge: false,
+          } as MergeResolveState)
+        : null;
+      const push = vi.spyOn(gitPush, 'pushBranch').mockResolvedValue({} as never);
+      const def = onboardingPushStep as unknown as StepDefinition;
+      const result = await resolveMergePhase(
+        h.db as never,
+        def,
+        mkCurrent(detected as unknown as Det, { pushBase: true }, state),
+        ctx,
+        mkParams(h.db, { stepDef: def }),
+      );
+      expect(result.resolved).toBe(true);
+      expect(h.getState()).toMatchObject({ phase: 'done', merged: true });
+      const out = await onboardingPushStep.apply(ctx, {
+        detected,
+        formValues: {},
+        iteration: 0,
+        previousIterations: [],
+      } as never);
+      expect(out.branch).toBe('main');
+      expect(out.message).not.toContain('heads/main');
+      push.mockRestore();
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('12 merge choices on Retry', () => {
   function passes(parent: string) {
     const opts: NonNullable<Parameters<typeof makeDb>[0]> = {};
