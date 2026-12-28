@@ -15,6 +15,7 @@ vi.mock('@haive/shared', async (original) => {
 });
 
 const h = vi.hoisted(() => ({
+  appliedRows: vi.fn(),
   key: undefined as string | undefined,
   exec: vi.fn(),
   locked: vi.fn(),
@@ -127,6 +128,9 @@ vi.mock('../repo/worktree-permissions.js', () => ({
 }));
 vi.mock('../db.js', () => ({
   getDb: () => ({
+    select: () => ({
+      from: () => ({ where: () => ({ orderBy: () => ({ limit: h.appliedRows }) }) }),
+    }),
     query: {
       tasks: { findFirst: async () => ({ repositoryId: 'repo', status: 'running', ...h.task }) },
       taskSteps: { findFirst: async () => undefined },
@@ -191,6 +195,7 @@ const subpath = 'user/repo';
 const reached = new Error('replacement creation reached');
 
 beforeEach(() => {
+  h.appliedRows.mockReset().mockResolvedValue([]);
   h.key = undefined;
   h.detachedVolume = undefined;
   h.task = null;
@@ -1309,12 +1314,45 @@ describe('cold restore series', () => {
       if (command.includes('ddev start')) events.push('start ' + version);
       if (command.includes('ddev snapshot restore ' + name)) {
         events.push('restore ' + version);
-        if (fault === 'restore') throw Object.assign(new Error('failed'), { code: 1 });
+        if (fault === 'restore' || (fault === 'check-label' && version !== '10.11'))
+          throw Object.assign(new Error('failed'), { code: 1 });
       }
       return docker(bin, args);
     });
     return events;
   }
+
+  const stamp = (dbVersion: string) => ({
+    output: {
+      appliedBaseline: { dbType: 'mariadb', dbVersion, configHash: 'applied', phpVersion: null },
+    },
+  });
+
+  it.each(['applied', 'unreadable', 'malformed'])(
+    'keeps the old restore owed when the 07c baseline is %s',
+    async (state) => {
+      const events = simulate('mariadb_10.11.zst', 'check-label');
+      if (state === 'unreadable') h.appliedRows.mockRejectedValueOnce(new Error('private query'));
+      else
+        h.appliedRows.mockResolvedValueOnce([
+          { output: { action: 'none' } },
+          stamp(state === 'applied' ? '11.4' : 'unknown'),
+          stamp('10.11'),
+        ]);
+      await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/could not be restored/);
+      expect(events).toEqual(['start 11.4', 'restore 11.4']);
+      expect(h.owed).toBe('haive-access-' + task + '-0');
+    },
+  );
+
+  it('pins the file while the configured series still differs from the 07c baseline', async () => {
+    const events = simulate('mariadb_10.11.zst', 'check-label');
+    h.appliedRows.mockResolvedValueOnce([{ output: { action: 'none' } }, stamp('10.11')]);
+    await ensureDdevStarted(task, subpath);
+    expect(h.appliedRows).toHaveBeenCalledOnce();
+    expect(events).toEqual(['write', 'confirm', 'start 10.11', 'restore 10.11', 'remove']);
+    expect(h.owed).toBeUndefined();
+  });
 
   it.each(['access', 'mounts'])(
     'restores the promoted slot after replacing the runner for %s',

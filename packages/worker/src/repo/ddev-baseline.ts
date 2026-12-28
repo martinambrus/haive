@@ -1,0 +1,50 @@
+import { schema, type Database } from '@haive/database';
+import { and, desc, eq, isNotNull } from 'drizzle-orm';
+import type { DdevBaseline } from '../step-engine/steps/workflow/01c-ddev-env.js';
+
+/** A captured scalar as YAML reads it: one pair of quotes, or a trailing " # comment", removed. */
+export function yamlScalar(raw: string): string {
+  const text = raw.replace(/[ \t]#.*$/, '').trim();
+  return /^(["'])(.*)\1$/.exec(text)?.[2] ?? text;
+}
+
+// The form predates the live probe; restore advice uses the recorded source instead.
+export function baselineDatabase(baseline: DdevBaseline | null): string | null {
+  if (!baseline?.dbVersion) return null;
+  const type = baseline.dbType ? yamlScalar(baseline.dbType) : 'mariadb';
+  const series = /^(\d+\.\d+)(?:\.\d+)?$/.exec(yamlScalar(baseline.dbVersion))?.[1];
+  return series && (type === 'mysql' || type === 'mariadb') ? `${type}:${series}` : null;
+}
+
+const APPLIED_BASELINE_ROUNDS = 100;
+
+/**
+ * The `.ddev/` state a PREVIOUS reconcile applied, or null when none has run yet.
+ *
+ * Deliberately not loadPreviousStepOutput: that returns the HIGHEST-round row, which during
+ * this step's own run is this row with a null output — so the prior round's answer would
+ * never be seen and the stamp would do nothing. Filtering on a written output also makes a
+ * retry correct for free, since resetRowsForRerun nulls the column. A no-op round has no stamp: skip it.
+ */
+export async function loadAppliedBaseline(
+  db: Database,
+  taskId: string,
+): Promise<DdevBaseline | null> {
+  const rows = await db
+    .select({ output: schema.taskSteps.output })
+    .from(schema.taskSteps)
+    .where(
+      and(
+        eq(schema.taskSteps.taskId, taskId),
+        eq(schema.taskSteps.stepId, '07c-ddev-reconcile'),
+        isNotNull(schema.taskSteps.output),
+      ),
+    )
+    .orderBy(desc(schema.taskSteps.round))
+    .limit(APPLIED_BASELINE_ROUNDS);
+  for (const row of rows) {
+    const stamp = (row.output as { appliedBaseline?: DdevBaseline } | null)?.appliedBaseline;
+    if (stamp) return stamp;
+  }
+  return null;
+}

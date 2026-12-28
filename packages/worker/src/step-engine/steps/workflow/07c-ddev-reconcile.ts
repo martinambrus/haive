@@ -1,10 +1,11 @@
 import { isRenameBackup } from '@haive/shared/database-restore';
-import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { owedDatabaseRestore, pendingDatabaseRestore } from '../../../repo/database-restore.js';
+import { baselineDatabase, loadAppliedBaseline, yamlScalar } from '../../../repo/ddev-baseline.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
 import { AdvisedStepError, type StepContext, type StepDefinition } from '../../step-definition.js';
@@ -138,12 +139,6 @@ function ddevConfigRef(workspace: string): { anchor: string; rel: string } {
   return { anchor, rel: `${prefix}.ddev/config.yaml` };
 }
 
-/** A captured scalar as YAML reads it: one pair of quotes, or a trailing " # comment", removed. */
-function yamlScalar(raw: string): string {
-  const text = raw.replace(/[ \t]#.*$/, '').trim();
-  return /^(["'])(.*)\1$/.exec(text)?.[2] ?? text;
-}
-
 /** A database type and version as YAML reads them, or null when either is missing. */
 function yamlDatabase(
   type: string | null,
@@ -255,14 +250,6 @@ const MIGRATION_EVENT = 'ddev.database.migration';
 const BACKUP_CHECK_FAILED = 'Could not check the DDEV database backup. Retry the step.';
 const MIGRATION_SKIP = 'After checking the database, choose Skip to accept the database as it is.';
 
-// The form predates the live probe; restore advice uses the recorded source instead.
-function baselineDatabase(baseline: DdevBaseline | null): string | null {
-  if (!baseline?.dbVersion) return null;
-  const type = baseline.dbType ? yamlScalar(baseline.dbType) : 'mariadb';
-  const series = /^(\d+\.\d+)(?:\.\d+)?$/.exec(yamlScalar(baseline.dbVersion))?.[1];
-  return series && (type === 'mysql' || type === 'mariadb') ? `${type}:${series}` : null;
-}
-
 function restoreAdvice(source: string | null, snapshot: string): string {
   const database = source ?? '<type>:<series>';
   const label = source
@@ -284,36 +271,6 @@ function routesToFixLoop(message: string): boolean {
 
 function migrationRefusal(reason: string): Error {
   return new Error(reason + ' ' + MIGRATION_SKIP);
-}
-
-const APPLIED_BASELINE_ROUNDS = 100;
-
-/**
- * The `.ddev/` state a PREVIOUS reconcile applied, or null when none has run yet.
- *
- * Deliberately not loadPreviousStepOutput: that returns the HIGHEST-round row, which during
- * this step's own run is this row with a null output — so the prior round's answer would
- * never be seen and the stamp would do nothing. Filtering on a written output also makes a
- * retry correct for free, since resetRowsForRerun nulls the column. A no-op round has no stamp: skip it.
- */
-async function loadAppliedBaseline(ctx: StepContext): Promise<DdevBaseline | null> {
-  const rows = await ctx.db
-    .select({ output: schema.taskSteps.output })
-    .from(schema.taskSteps)
-    .where(
-      and(
-        eq(schema.taskSteps.taskId, ctx.taskId),
-        eq(schema.taskSteps.stepId, '07c-ddev-reconcile'),
-        isNotNull(schema.taskSteps.output),
-      ),
-    )
-    .orderBy(desc(schema.taskSteps.round))
-    .limit(APPLIED_BASELINE_ROUNDS);
-  for (const row of rows) {
-    const stamp = (row.output as ReconcileApply | null)?.appliedBaseline;
-    if (stamp) return stamp;
-  }
-  return null;
 }
 
 /** The baseline to stamp on a reconcile that succeeded: what is on disk now, which is what
@@ -349,7 +306,7 @@ async function loadReconcileState(ctx: StepContext): Promise<{
   // round restarts DDEV again — MEASURED on task 681f0f99: rounds 1, 2 and 3 all recorded
   // `action: restart` with php unchanged (8.3 -> 8.3). A restart RECREATES the containers, so
   // that also discarded everything the previous round had installed in them.
-  const baseline = (await loadAppliedBaseline(ctx)) ?? booted;
+  const baseline = (await loadAppliedBaseline(ctx.db, ctx.taskId)) ?? booted;
   const workspace = ws?.workspace ?? null;
 
   let target: DdevConfigFields | null = null;

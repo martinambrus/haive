@@ -101,6 +101,7 @@ import { splitRepoSubpath, splitUploadPath, workspaceAnchor } from '../repo/work
 import { and, eq, inArray } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { getDb } from '../db.js';
+import { baselineDatabase, loadAppliedBaseline } from '../repo/ddev-baseline.js';
 import {
   type RestoreCursor,
   RestoreChanged,
@@ -4357,9 +4358,25 @@ async function oweNewDatabase(
   if (!effective || effective.database_type === 'postgres') return null;
   const type = match[1] as BackupPin['type'];
   const series = match[2]!;
-  return type === effective.database_type && series === effective.database_version
-    ? null
-    : { type, series };
+  if (type === effective.database_type && series === effective.database_version) return null;
+
+  // Once 07c has applied this configuration, an unchanged tree will never migrate
+  // an older restore again. Let DDEV refuse the label and keep the restore owed.
+  const configuredSeries = `${effective.database_type}:${effective.database_version}`;
+  try {
+    const baseline = await loadAppliedBaseline(db, taskId);
+    if (baseline) {
+      const applied = baselineDatabase(baseline);
+      if (!applied || applied === configuredSeries) return null;
+    }
+  } catch (error) {
+    log.warn(
+      { taskId, cause: safeErrorDetails(error) },
+      'Could not read the applied DDEV baseline. Restoring without a pin.',
+    );
+    return null;
+  }
+  return { type, series };
 }
 
 // Only a failed snapshot command justifies advising a rebuild after a thrown error.
