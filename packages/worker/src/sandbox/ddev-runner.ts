@@ -2479,7 +2479,7 @@ export async function ddevSnapshot(
   handle: DdevRunnerHandle,
   name: string,
   opts: { onLine?: DdevLineSink; signal?: AbortSignal; live?: LiveDatabase } = {},
-): Promise<{ exitCode: number; output: string; snapshotFile?: string }> {
+): Promise<{ exitCode: number; output: string; snapshotFile?: string; restoreOwed?: true }> {
   const snapshot = (target: string) =>
     ddevExec(handle, `snapshot --name=${target}`, { timeoutMs: 600_000, onLine: opts.onLine });
   // Import and post-migration snapshots reuse their deterministic restore
@@ -2489,6 +2489,10 @@ export async function ddevSnapshot(
       return ddevBoots.exclusive(
         handle.taskId,
         async () => {
+          // An ensure can return a serving runner with a partial restore. Its
+          // only good backup must survive even a successful migration command.
+          if ((await owedDatabaseRestore(getDb(), handle.taskId)) !== undefined)
+            return { exitCode: 1, output: '', restoreOwed: true as const };
           const target = ordinary(await durabilityKey(getDb(), handle.taskId));
           // A previous file at the deterministic name would pass an existence check
           // even if DDEV wrote nothing. Publish only this attempt's verified file.

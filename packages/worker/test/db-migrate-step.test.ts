@@ -32,6 +32,12 @@ import { dbMigrateStep } from '../src/step-engine/steps/workflow/06a-db-migrate.
 import { ddevExec, ddevSnapshot } from '../src/sandbox/ddev-runner.js';
 import { ensureDdevWithProgress } from '../src/step-engine/steps/workflow/_app-runtime.js';
 
+const warning = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('../src/step-engine/step-ownership.js', async (original) => ({
+  ...(await original<typeof import('../src/step-engine/step-ownership.js')>()),
+  appendStepWarning: warning,
+}));
+
 const DRUSH_PROBE = 'exec drush status --field=db-status';
 
 const ctx = {
@@ -139,6 +145,13 @@ describe('06a-db-migrate apply', () => {
         applyArgs(drupalDetect, { runMigration: true }),
       ),
     ).rejects.toBeInstanceOf(TaskCancelledError);
+  });
+
+  it('warns when a new restore obligation prevented publication', async () => {
+    vi.mocked(ddevExec).mockResolvedValue({ exitCode: 0, output: 'Connected' });
+    vi.mocked(ddevSnapshot).mockResolvedValueOnce({ exitCode: 1, output: '', restoreOwed: true });
+    await dbMigrateStep.apply(ctx, applyArgs(drupalDetect, {}));
+    expect(warning.mock.calls.flat().join(' ')).toMatch(/restore.*owed/i);
   });
 
   it('logs only the task and exit code when the post-migration snapshot fails', async () => {

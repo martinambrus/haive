@@ -761,6 +761,7 @@ it('keeps the rename owed if Docker stops answering during observation', async (
 });
 
 it('identifies the task and thrown probe code without logging private output', async () => {
+  h.last = undefined;
   vi.mocked(taskRunnerId).mockRejectedValueOnce(
     Object.assign(new TypeError('private output'), { code: 'EIO' }),
   );
@@ -839,6 +840,7 @@ it('Keep leaves the restore owed and removes the unpublished snapshot if pin rem
 });
 
 it.each(['import', 'migrated'])('holds the live pin through the %s snapshot', async (kind) => {
+  h.last = undefined;
   const events = snapshotSeries();
   const result = await ddevSnapshot(handle, 'haive-' + kind + '-task');
   expect(result.exitCode).toBe(0);

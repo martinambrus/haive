@@ -1333,6 +1333,15 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     },
   );
 
+  it('warns when the verified database cannot be published over an owed restore', async () => {
+    await writeConfig('10.11');
+    m.ddevSnapshot
+      .mockResolvedValueOnce(absent)
+      .mockResolvedValueOnce({ ...absent, restoreOwed: true });
+    await migrate();
+    expect(m.appendStepWarning.mock.calls.flat().join(' ')).toMatch(/restore.*owed/i);
+  });
+
   it('T986-74 honours Stop while waiting for the verified snapshot turn', async () => {
     await writeConfig('10.11');
     const stop = new AbortController();

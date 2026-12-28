@@ -12,6 +12,11 @@ import { databaseRestoreForm, restoreDatabaseStep } from './01c1-restore-databas
 
 // The pending restore has no park to fold. The fake DB cannot run the timing SQL.
 vi.mock('../../../queues/cli-park-timing.js', () => ({ foldCliParkOnResume: async () => {} }));
+const warning = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('../../step-ownership.js', async (original) => ({
+  ...(await original<typeof import('../../step-ownership.js')>()),
+  appendStepWarning: warning,
+}));
 const cleanup = vi.hoisted(() => ({ remove: vi.fn(), snapshot: vi.fn() }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
@@ -251,8 +256,9 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
 });
 
 describe('uploaded dump cleanup after import', () => {
-  const failures = ['none', 'cleanup', 'snapshot', 'missing', 'throw', 'stop'];
+  const failures = ['none', 'cleanup', 'owed', 'snapshot', 'missing', 'throw', 'stop'];
   it.each(failures)('T986-76 handles the post-import snapshot (failure: %s)', async (failure) => {
+    warning.mockClear();
     cleanup.snapshot.mockReset().mockResolvedValue({
       exitCode: failure === 'snapshot' ? 17 : 0,
       output: 'private snapshot output',
@@ -302,6 +308,8 @@ describe('uploaded dump cleanup after import', () => {
       importedAt: null,
     });
     const stop = new AbortController();
+    if (failure === 'owed')
+      cleanup.snapshot.mockResolvedValueOnce({ exitCode: 1, output: '', restoreOwed: true });
     if (failure === 'throw')
       cleanup.snapshot.mockRejectedValueOnce(new Error('private snapshot output'));
     if (failure === 'stop')
@@ -342,6 +350,11 @@ describe('uploaded dump cleanup after import', () => {
     }
     expect(await result).toEqual({ imported: true });
     expect(cleanup.snapshot.mock.lastCall?.[2].signal).toBe(ctx.signal);
+    if (failure === 'owed') {
+      expect(warning.mock.calls.flat().join(' ')).toMatch(/restore.*owed/i);
+      expect(cleanup.remove).not.toHaveBeenCalled();
+      return;
+    }
     if (failure === 'snapshot' || failure === 'missing' || failure === 'throw') {
       expect(fake.rows(schema.taskDatabaseStates)[0]?.importedAt).toBeInstanceOf(Date);
       expect(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');

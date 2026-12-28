@@ -13,6 +13,7 @@ import {
   type StepContext,
   type StepDefinition,
 } from '../../step-definition.js';
+import { appendStepWarning } from '../../step-ownership.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
 import { ddevEnvStep } from './01c-ddev-env.js';
 import { parseDdevConfig } from '../_ddev-config.js';
@@ -498,6 +499,12 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
           .returning({ id: schema.dbUploads.id });
         return !!claimed;
       });
+      if (snap?.restoreOwed)
+        await appendStepWarning(
+          ctx.db,
+          ctx.taskStepId,
+          'The import succeeded, but a database restore is still owed. The existing recovery snapshot was kept.',
+        );
       if (consumed && dump)
         await removeNoFollow(dump.anchor, dump.rel).catch((err: unknown) => {
           ctx.logger.warn(

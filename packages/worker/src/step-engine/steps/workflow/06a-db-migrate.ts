@@ -1,3 +1,4 @@
+import { appendStepWarning } from '../../step-ownership.js';
 import { beginApplyEffect, finishApplyEffect } from '../../apply-receipt.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -307,7 +308,13 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     const snap = await withDdevProgress(ctx, 'Snapshotting the migrated database…', (onLine) =>
       ddevSnapshot(handle, ddevMigratedSnapshotName(ctx.taskId), { onLine, signal: ctx.signal }),
     ).catch(rethrowDdevStepError);
-    if (snap.exitCode !== 0) {
+    if (snap.restoreOwed) {
+      await appendStepWarning(
+        ctx.db,
+        ctx.taskStepId,
+        'The migration succeeded, but a database restore is still owed. The existing recovery snapshot was kept.',
+      );
+    } else if (snap.exitCode !== 0) {
       ctx.logger.warn(
         { taskId: ctx.taskId, exitCode: snap.exitCode },
         'ddev post-migrate snapshot non-zero (continuing)',

@@ -1433,6 +1433,23 @@ describe('cold restore series', () => {
     }
   });
 
+  it.each(['saved', null])(
+    'refuses publication inside the turn with restore %s owed',
+    async (owed) => {
+      const s = await snapshotFixture();
+      try {
+        await s.publish('10.11');
+        h.owed = owed;
+        const result = await s.publish('11.4');
+        expect(result).toMatchObject({ restoreOwed: true });
+        expect(result.snapshotFile).toBeUndefined();
+        expect(await s.files()).toEqual([s.name + '-mariadb_10.11.zst']);
+      } finally {
+        await s.remove();
+      }
+    },
+  );
+
   it('T986-74 verifies and publishes inside one exclusive turn and cold boots the new series', async () => {
     const name = 'haive-migrated-' + task;
     const file = name + '-mariadb_11.4.zst';
