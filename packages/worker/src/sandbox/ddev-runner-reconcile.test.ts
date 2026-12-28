@@ -1409,8 +1409,10 @@ describe('access snapshot live pin', () => {
       }
       if (command.includes('SELECT VERSION(), @@version_comment')) {
         events.push('probe');
+        if (fault === 'timeout' || (fault === 'busy' && !command.includes('--timeout 900 ')))
+          throw Object.assign(new Error('busy'), { code: 75 });
         if (fault === 'probe')
-          throw Object.assign(new Error('private output'), { code: 75, stderr: 'private output' });
+          throw Object.assign(new Error('private output'), { code: 1, stderr: 'private output' });
         const row = '8.0.36\tMySQL Community Server\n';
         return {
           stdout:
@@ -1433,6 +1435,19 @@ describe('access snapshot live pin', () => {
     });
     return events;
   }
+
+  it('pins after a busy lifecycle lock frees within the access snapshot wait', async () => {
+    const events = simulate('busy');
+    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+    expect(events).toEqual(['probe', 'write', 'confirm', 'snapshot', 'remove']);
+  });
+
+  it('keeps the runner when the snapshot probe exhausts its lock wait', async () => {
+    const events = simulate('timeout');
+    await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/snapshot failed/i);
+    expect(events).toEqual(['probe']);
+    expect(verbs()).not.toContain('rm');
+  });
 
   it.each(['access', 'mounts'])(
     'pins the live engine and series before changing %s',
@@ -1466,7 +1481,7 @@ describe('access snapshot live pin', () => {
       expect(events).toEqual(fault === 'postgres' ? ['snapshot'] : ['probe', 'snapshot']);
       if (fault === 'probe' || fault === 'ambiguous') {
         expect(warn).toHaveBeenCalledWith(
-          { errorClass: expect.any(String), exitCode: fault === 'probe' ? 75 : 0 },
+          { errorClass: expect.any(String), exitCode: fault === 'probe' ? 1 : 0 },
           expect.stringMatching(/version/i),
         );
         expect(JSON.stringify(warn.mock.calls)).not.toContain('private output');

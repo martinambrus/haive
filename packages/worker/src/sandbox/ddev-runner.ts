@@ -2251,14 +2251,14 @@ export function buildDdevTableCountCommand(
   return `cd ${projectDir} && ${deadline} ddev mysql -N -B -e "${sql}${predicate}"`;
 }
 
-// Never sample a server midway through an orphaned migration. Like the migration,
-// refuse a busy lock immediately so Retry has to make a fresh decision.
-export function buildDdevVersionProbe(projectDir: string) {
+// Never sample a server midway through an orphaned migration. Migration checks
+// refuse a busy lock immediately. Snapshot probes share their snapshot's wait.
+export function buildDdevVersionProbe(projectDir: string, waitSeconds = 0) {
   return buildDdevLockedCommand(
     projectDir,
     'ddev mysql -N -B -e "SELECT VERSION(), @@version_comment"',
     15_000,
-    0,
+    waitSeconds,
   );
 }
 
@@ -2698,7 +2698,10 @@ async function backupWithOverrideInTurn<T>(
 
 // A failed probe must not cost a recovery point. Only a confirmed mismatch
 // requires an override, whose own confirmation and cleanup are mandatory.
-async function snapshotOverride(handle: DdevRunnerHandle): Promise<BackupPin | null> {
+async function snapshotOverride(
+  handle: DdevRunnerHandle,
+  waitSeconds: number,
+): Promise<BackupPin | 'busy' | null> {
   const warn = (errorClass: string, exitCode: number | null) => {
     log.warn(
       { errorClass, exitCode },
@@ -2712,8 +2715,13 @@ async function snapshotOverride(handle: DdevRunnerHandle): Promise<BackupPin | n
     if (!effective) return warn(described.errorClass ?? 'Error', described.exitCode);
     if (effective.database_type === 'postgres') return null;
 
-    const probe = buildDdevVersionProbe(handle.projectDir);
+    const probe = buildDdevVersionProbe(handle.projectDir, waitSeconds);
     const seen = await runnerExec(handle, probe.shell, { timeoutMs: probe.hostTimeoutMs });
+    // A second lock attempt could succeed without ever confirming the live series.
+    if (seen.exitCode === 75) {
+      warn(seen.errorClass ?? 'Error', seen.exitCode);
+      return 'busy';
+    }
     const live = seen.exitCode === 0 ? liveDatabase(seen.output) : null;
     if (!live) return warn(seen.errorClass ?? 'Error', seen.exitCode);
     const pin = backupPin(live);
@@ -2728,8 +2736,14 @@ async function snapshotOverride(handle: DdevRunnerHandle): Promise<BackupPin | n
 async function snapshotInTurn(
   handle: DdevRunnerHandle,
   snapshot: () => Promise<RunnerExecResult>,
+  waitSeconds = DDEV_LIFECYCLE_WAIT_SECONDS,
 ): Promise<RunnerExecResult> {
-  const pin = await snapshotOverride(handle);
+  const pin = await snapshotOverride(handle, waitSeconds);
+  if (pin === 'busy')
+    return {
+      exitCode: 75,
+      output: 'The DDEV lifecycle lock is busy. Retry after the active operation finishes.',
+    };
   if (!pin) return snapshot();
   const result = await backupWithOverrideInTurn(handle, pin, snapshot);
   return 'refusal' in result ? { exitCode: 1, output: result.refusal } : result.value;
@@ -4033,8 +4047,10 @@ async function runAccessSnapshot(
     600_000,
     waitSeconds,
   );
-  return snapshotInTurn(handle, () =>
-    runnerShellStreaming(handle, command.shell, onProgress, command.hostTimeoutMs),
+  return snapshotInTurn(
+    handle,
+    () => runnerShellStreaming(handle, command.shell, onProgress, command.hostTimeoutMs),
+    waitSeconds,
   );
 }
 

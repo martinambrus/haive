@@ -804,6 +804,9 @@ it('Keep holds the live pin through the snapshot in its existing exclusive turn'
   h.atSnapshot.mockImplementationOnce(() => events.push('snapshot'));
   await expect(choose('keep_live')).resolves.toBe('keep_live');
   expect(events).toEqual(pinnedSnapshot);
+  expect(
+    h.exec.mock.calls.find(([, args]) => args.at(-1).includes('SELECT VERSION()'))?.[1].at(-1),
+  ).toContain('--nonblock');
 });
 
 it('Keep leaves the restore owed and removes the unpublished snapshot if pin removal fails', async () => {
@@ -824,6 +827,9 @@ it.each(['import', 'migrated'])('holds the live pin through the %s snapshot', as
   const result = await ddevSnapshot(handle, 'haive-' + kind + '-task');
   expect(result.exitCode).toBe(0);
   expect(events).toEqual(pinnedSnapshot);
+  expect(
+    h.exec.mock.calls.find(([, args]) => args.at(-1).includes('SELECT VERSION()'))?.[1].at(-1),
+  ).toContain('--timeout 900 ');
 });
 
 it('Keep settles a started ordinary restore only after saving the live tables', async () => {
