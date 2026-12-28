@@ -53,12 +53,28 @@ it.each(['<hidden>', '>hidden<', '`hidden`'])(
 it.each([
   ['https://u:pw@host/r?tok=1', 'https://host/r'],
   ['<https://host/r>', '<https://host/r>'],
-  ['see https://host then contact x@y', 'see https: [withheld]'],
+  ['see https://host then contact x@y', 'see https://host/ then contact x@y'],
   ['see "https://host" then contact x@y', 'see "https://host/" then contact x@y'],
   ['see <https://host> then contact x@y', 'see <https://host/> then contact x@y'],
   ['see `https://host` then contact x@y', 'see `https://host/` then contact x@y'],
 ])('preserves diagnostic URL boundaries: case %#', (input, expected) => {
   expect(redactGitText(input)).toBe(expected);
+});
+
+it.each([
+  'see https://example.test then contact support@example.test',
+  'npm notice see https://nodejs.org for details\nnpm error code E404\nnpm error 404 pkg@1.0.0 not found',
+  'Listening on http://localhost:3000\n\n> app@1.0.0 dev\n> vite',
+  'Fetching https://example.test\nfrom origin of git@example.test:org/repo',
+  'see https://example.test support@example.test',
+  'see https://host\napp@1.0.0',
+  'see https://host\r\napp@1.0.0',
+  'see https://host more app@1.0.0',
+  'see https://host  app@1.0.0',
+  'see https://host\rapp@1.0.0',
+])('keeps diagnostic text after a bare URL, case %#', (input) => {
+  // Display normalization adds the root slash to bare HTTP URLs.
+  expect(redactGitText(input)).toBe(input.replace(/https?:\/\/\S+/, '$&/'));
 });
 
 // Assertions deliberately compare booleans so a red control never prints a secret.
@@ -169,7 +185,7 @@ it.each(
   expect(safe).toContain('then retry');
 });
 it.each([
-  'see https://example.test/ then contact support@example.test',
+  'see https://example.test then contact support@example.test',
   'see "https://example.test:443" then contact support@example.test',
   'see https://example.test/repo then retry https://other.test/repo',
 ])('preserves standalone ordinary URL prose: case %#', (text) => {

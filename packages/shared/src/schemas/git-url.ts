@@ -321,10 +321,11 @@ export function redactGitText(text: string): string {
     const delimiter = text.slice(authorityStart).search(/[\s'"<>`]/);
     let end = delimiter < 0 ? text.length : authorityStart + delimiter;
     const first = text.slice(start, end);
-    const slash = text.indexOf('/', authorityStart);
-    // A path establishes the authority's end. Before a path, malformed userinfo
-    // can contain quotes AND whitespace, so a text delimiter alone proves nothing.
-    if (slash < 0 || slash >= end) {
+    // A path or a plain host establishes a boundary. Otherwise the next word
+    // can finish a split credential, but later prose belongs to the diagnostic.
+    const rest = text.slice(authorityStart, end);
+    const authority = rest.split(/[?#]/, 1)[0]!;
+    if (!rest.includes('/') && !plainHost(authority)) {
       let ordinaryAuthority = false;
       try {
         const url = new URL(first);
@@ -336,18 +337,24 @@ export function redactGitText(text: string): string {
       // prefix may be the first word of a credential. A closing quote or
       // bracket around an ordinary URL still separates it from prose.
       const boundary = text[end] ?? '';
-      if (!ordinaryAuthority || /[\s<>`]/.test(boundary)) {
-        const next = findUrlScheme(text, authorityStart);
-        let bound = Math.min(slash < 0 ? text.length : slash, next?.start ?? text.length);
-        if (ordinaryAuthority && !/\s/.test(boundary)) {
-          const stop = text.slice(end, bound).search(/[\s'"]/);
-          if (stop >= 0) bound = end + stop;
-        }
-        const relativeAt = text.slice(end, bound).lastIndexOf('@');
-        if (relativeAt >= 0) {
-          const at = end + relativeAt;
-          const suffixEnd = text.slice(at + 1).search(/[\s'"<>`]/);
-          end = suffixEnd < 0 ? text.length : at + 1 + suffixEnd;
+      if (!ordinaryAuthority || /[ \t<>`]/.test(boundary)) {
+        const tail = text.slice(end);
+        // Keep a quoted, malformed password private even when it wraps onto
+        // a second line. Its closing quote bounds it without looking for an @.
+        const wrapped =
+          !ordinaryAuthority && text[start - 1] === "'" && /^[^:@]+:[^@]+$/.test(authority)
+            ? /^['"<>`]?(?:\r\n?|\n)[^\s'"]+(?=')/.exec(tail)
+            : null;
+        if (wrapped) {
+          end += wrapped[0].length;
+        } else {
+          const continuation = ordinaryAuthority ? /^[ \t]?[^\s/'"]*/ : /^['"<>`]?[ \t]?[^\s/]*/;
+          const relativeAt = continuation.exec(tail)![0].lastIndexOf('@');
+          if (relativeAt >= 0) {
+            const at = end + relativeAt;
+            const suffixEnd = text.slice(at + 1).search(/[\s'"<>`]/);
+            end = suffixEnd < 0 ? text.length : at + 1 + suffixEnd;
+          }
         }
       }
     }
