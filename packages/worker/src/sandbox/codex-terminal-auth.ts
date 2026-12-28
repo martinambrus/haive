@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { schema, tryCliAuthLock, type Database } from '@haive/database';
 import {
@@ -98,10 +99,15 @@ export async function transitionCodexTerminalClaim(
   from: TerminalState,
   to: TerminalState,
   proof?: SettlementProof,
-): Promise<boolean> {
-  if (!terminalTransitionAllowed(from, to, proof)) return false;
+  reasonCode:
+    | 'recovery_required'
+    | 'writer_removal_failed'
+    | 'publication_failed'
+    | 'source_changed' = 'recovery_required',
+): Promise<{ status: 'transitioned'; claim: Claim } | { status: 'invalid' | 'busy' | 'stale' }> {
+  if (!terminalTransitionAllowed(from, to, proof)) return { status: 'invalid' };
   const release = await tryCliAuthLock(db, owner.scope);
-  if (!release) return false;
+  if (!release) return { status: 'busy' };
   try {
     return await db.transaction(async (tx) => {
       await release.assertHeld();
@@ -109,6 +115,8 @@ export async function transitionCodexTerminalClaim(
         .update(schema.codexTerminalAuth)
         .set({
           state: to,
+          ...(from === 'blocked' && to !== 'released' ? { generation: randomUUID() } : {}),
+          reasonCode: to === 'blocked' ? reasonCode : null,
           updatedAt: new Date(),
           ...(to === 'released' ? { releasedAt: new Date(), reasonCode: proof } : {}),
         })
@@ -120,8 +128,10 @@ export async function transitionCodexTerminalClaim(
             eq(schema.codexTerminalAuth.state, from),
           ),
         )
-        .returning({ id: schema.codexTerminalAuth.id });
-      return rows.length === 1;
+        .returning();
+      return rows[0]
+        ? { status: 'transitioned' as const, claim: rows[0] }
+        : { status: 'stale' as const };
     });
   } finally {
     await release();

@@ -142,6 +142,38 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
         ?.isolateAuth,
     ).toBe(false);
   });
+  it('advances recovery generations and records why a pass blocked', async () => {
+    const claim = (await createCodexTerminalClaim(db, provider, input()))!;
+    await transitionCodexTerminalClaim(db, claim, 'draining', 'blocked');
+    const blocked = (await readCodexTerminalClaim(db, claim.scope))!;
+    expect(blocked.reasonCode).toBe('recovery_required');
+    await transitionCodexTerminalClaim(db, blocked, 'blocked', 'stopping');
+    const recovered = (await readCodexTerminalClaim(db, claim.scope))!;
+    expect(recovered.generation).not.toBe(claim.generation);
+    await transitionCodexTerminalClaim(db, recovered, 'stopping', 'blocked');
+    await transitionCodexTerminalClaim(db, recovered, 'blocked', 'stopping');
+    await transitionCodexTerminalClaim(db, recovered, 'stopping', 'publishing');
+    expect((await readCodexTerminalClaim(db, claim.scope))?.state).toBe('stopping');
+  });
+  it('distinguishes scope contention from stale callback authority', async () => {
+    const claim = (await createCodexTerminalClaim(db, provider, input()))!;
+    const holder = (await tryCliAuthLock(db, claim.scope))!;
+    try {
+      expect(await transitionCodexTerminalClaim(db, claim, 'draining', 'preparing')).toMatchObject({
+        status: 'busy',
+      });
+    } finally {
+      await holder();
+    }
+    expect(
+      await transitionCodexTerminalClaim(
+        db,
+        { ...claim, generation: randomUUID() },
+        'draining',
+        'preparing',
+      ),
+    ).toMatchObject({ status: 'stale' });
+  });
   it('survives coordinator replacement, lock loss and owner deletion, fencing stale generations', async () => {
     const claim = (await createCodexTerminalClaim(db, provider, input()))!;
     expect(claim).not.toBeNull();
@@ -168,12 +200,16 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
         'draining',
         'preparing',
       ),
-    ).toBe(false);
-    expect(await transitionCodexTerminalClaim(db, claim, 'draining', 'blocked')).toBe(true);
+    ).toMatchObject({ status: 'stale' });
+    expect(await transitionCodexTerminalClaim(db, claim, 'draining', 'blocked')).toMatchObject({
+      status: 'transitioned',
+    });
     await db.delete(schema.users).where(eq(schema.users.id, userId));
     expect((await readCodexTerminalClaim(db, claim.scope))?.providerId).toBe(provider.id);
     expect(await codexTerminalScopeAllows(db, claim.scope)).toBe(false);
-    expect(await transitionCodexTerminalClaim(db, claim, 'blocked', 'released')).toBe(false);
+    expect(await transitionCodexTerminalClaim(db, claim, 'blocked', 'released')).toMatchObject({
+      status: 'invalid',
+    });
     expect(
       await transitionCodexTerminalClaim(
         db,
@@ -182,7 +218,7 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
         'released',
         'discarded_after_writer_removal',
       ),
-    ).toBe(true);
+    ).toMatchObject({ status: 'transitioned' });
     expect(await codexTerminalScopeAllows(db, claim.scope)).toBe(true);
   });
 });
