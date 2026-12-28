@@ -1390,7 +1390,7 @@ describe('cold restore series', () => {
     return events;
   }
 
-  async function snapshotFixture() {
+  async function snapshotFixture(busy = false) {
     const projectDir = await mkdtemp(join(tmpdir(), 'restore name '));
     const dir = join(projectDir, '.ddev/db_snapshots');
     await mkdir(dir, { recursive: true });
@@ -1419,7 +1419,16 @@ describe('cold restore series', () => {
         command.includes(projectDir) &&
         (command.includes('HAIVE_SNAPSHOT_WRITTEN') || command.includes('node -e'))
       ) {
-        const result = spawnSync('sh', ['-c', command], { encoding: 'utf8' });
+        // Exercise the real cleanup against a private lock, including the conflict exit.
+        const local = command.replace('/tmp/haive-ddev-lifecycle.lock', 'lifecycle.lock');
+        const result =
+          busy && command.includes('const prefixes =')
+            ? spawnSync('flock', ['lifecycle.lock', 'sh', '-c', local], {
+                cwd: projectDir,
+                encoding: 'utf8',
+                timeout: 2000,
+              })
+            : spawnSync('sh', ['-c', local], { encoding: 'utf8' });
         if (result.status !== 0)
           throw Object.assign(new Error('runner script failed'), { code: result.status });
         return result;
@@ -1532,6 +1541,31 @@ describe('cold restore series', () => {
       }
     },
   );
+
+  it('leaves pending files alone while another snapshot holds the runner lock', async () => {
+    const s = await snapshotFixture(true);
+    try {
+      const file = 'haive-import-pending-' + task + '-123-mariadb_10.11.zst';
+      await writeFile(join(s.dir, file), 'still writing');
+      warn.mockClear();
+      await s.publish('11.4', 'exit');
+      expect(await readdir(s.dir)).toContain(file);
+      const commands = h.exec.mock.calls
+        .map(([, args]) => String(args.at(-1)))
+        .filter((command) => command.includes('const prefixes ='));
+      expect(commands).toHaveLength(2);
+      for (const command of commands) {
+        expect(command).toContain('flock --exclusive --conflict-exit-code 75');
+        expect(command).toContain('/tmp/haive-ddev-lifecycle.lock');
+      }
+      expect(warn).toHaveBeenCalledWith(
+        { taskId: task, exitCode: 75 },
+        'Could not remove pending DDEV snapshots',
+      );
+    } finally {
+      await s.remove();
+    }
+  });
 
   it('takes the 07c pre-migration snapshot within the real exclusive override turn', async () => {
     simulate('mariadb_10.11.zst');

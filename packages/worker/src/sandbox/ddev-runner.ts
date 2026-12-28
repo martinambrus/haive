@@ -2488,25 +2488,35 @@ const dir = fs.opendirSync('.');
 
 // The task id identifies abandoned attempts even when several tasks share
 // one checkout. Cleanup never addresses a published name or another task.
-async function clearPendingSnapshots(handle: DdevRunnerHandle) {
-  const prefixes = [ddevImportSnapshotName, ddevMigratedSnapshotName].map((name) =>
-    name('pending-' + handle.taskId + '-'),
-  );
+async function clearPendingSnapshots(handle: DdevRunnerHandle, keepKey?: string) {
+  const prefixes = keepKey
+    ? ['haive-access-pending-' + keepKey + '-']
+    : [ddevImportSnapshotName, ddevMigratedSnapshotName].map((name) =>
+        name('pending-' + handle.taskId + '-'),
+      );
   const script = String.raw`
 function missing() { process.exit(0); }
 ${openSnapshotDirectory}
 const prefixes = ${JSON.stringify(prefixes)};
 for (let entry; (entry = dir.readSync());) {
-  if (prefixes.some(prefix => entry.name.startsWith(prefix)) && entry.isFile())
-    fs.unlinkSync(entry.name);
+  if (!prefixes.some(prefix => entry.name.startsWith(prefix))) continue;
+  if (entry.isFile()) fs.unlinkSync(entry.name);
+  // Older DDEV versions can leave a provisional Keep directory.
+  else if (${!!keepKey} && entry.isDirectory()) fs.rmSync(entry.name, { recursive: true });
 }
 dir.closeSync();
 `;
-  const result = await runnerExec(
-    handle,
-    `cd ${shellQuote(handle.projectDir)} && node -e ${shellQuote(script)}`,
-    { timeoutMs: 15_000 },
-  ).catch((error: unknown) => {
+  // The worker can lose its boot turn while the runner is still writing.
+  // Cleanup is optional, so leave a busy writer's files for the next pass.
+  const command = buildDdevLockedCommand(
+    shellQuote(handle.projectDir),
+    `node -e ${shellQuote(script)}`,
+    15_000,
+    0,
+  );
+  const result = await runnerExec(handle, command.shell, {
+    timeoutMs: command.hostTimeoutMs,
+  }).catch((error: unknown) => {
     log.warn(
       { taskId: handle.taskId, cause: safeErrorDetails(error) },
       'Could not remove pending DDEV snapshots',
@@ -3557,7 +3567,7 @@ export function resolveDdevRestore(
             // RestoreChanged precedes the insert. A lost commit reply could mean
             // this key is already published, so leave it intact on other DB errors.
             if (phase !== 'commit' || error instanceof RestoreChanged)
-              await removeUnpublishedSnapshot(taskId, key, repoSubpath);
+              await removeUnpublishedSnapshot(pinned, key, repoSubpath);
             if (phase !== 'snapshot') throw error;
             log.warn(
               { taskId, exitCode, cause: safeErrorDetails(error) },
@@ -4469,7 +4479,12 @@ async function cleanupAccessSnapshot(
 
 // A refused Keep may have lost its runner or its command output. Only this
 // attempt's fresh UUID identifies its provisional and promoted files.
-async function removeUnpublishedSnapshot(taskId: string, key: string, repoSubpath: string) {
+async function removeUnpublishedSnapshot(
+  handle: DdevRunnerHandle,
+  key: string,
+  repoSubpath: string,
+) {
+  const { taskId } = handle;
   try {
     const { anchor, rel } = splitRepoSubpath(XDEBUG_REPO_STORAGE_ROOT, repoSubpath);
     const dir = joinRel(rel, '.ddev/db_snapshots');
@@ -4477,8 +4492,12 @@ async function removeUnpublishedSnapshot(taskId: string, key: string, repoSubpat
       maxEntries: DDEV_SNAPSHOT_ENTRY_LIMIT,
       strict: true,
     });
+    // A promoted slot is immutable for this UUID. A provisional file can
+    // still have a writer when the Docker client lost the command result.
+    if (entries?.some(({ name }) => name.startsWith(`haive-access-pending-${key}-`)))
+      await clearPendingSnapshots(handle, key);
     for (const { name } of entries ?? []) {
-      if (accessSnapshotName(key, name) || name.startsWith(`haive-access-pending-${key}-`))
+      if (accessSnapshotName(key, name))
         await removeNoFollow(anchor, joinRel(dir, name), { recursive: true });
     }
   } catch (err) {

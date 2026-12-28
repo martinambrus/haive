@@ -157,6 +157,10 @@ beforeEach(() => {
   h.tables = '4';
   h.exec.mockImplementation(async (_bin: string, args: string[]) => {
     const command = args.join(' ');
+    if (command.includes('haive-access-pending-') && command.includes('const prefixes =')) {
+      if (h.locked) throw Object.assign(new Error('busy'), { code: 75 });
+      h.files = h.files.filter((file) => !file.startsWith('haive-access-pending-'));
+    }
     if (command.includes('flock -n') && h.locked)
       throw Object.assign(new Error('busy'), { code: 75 });
     if (command.includes('ddev snapshot restore')) {
@@ -980,6 +984,18 @@ it('removes the provisional file a failed Keep snapshot command leaves behind', 
   expect(h.atSnapshot).toHaveBeenCalledOnce();
   expect(h.eventId).toBe('event');
   expect(h.files).toEqual([]);
+});
+
+it('leaves a provisional Keep file while its runner command still holds the lock', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.failed = h.leavePending = true;
+  h.atSnapshot.mockImplementationOnce(() => {
+    h.locked = true;
+  });
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'snapshot_failed' });
+  expect(h.files).toEqual([expect.stringMatching(/^haive-access-pending-/)]);
+  expect(h.remove).not.toHaveBeenCalled();
 });
 
 it('preserves the Keep refusal when snapshot cleanup fails', async () => {
