@@ -2,7 +2,7 @@ import { PLAN_CHAT_MESSAGE_MAX_CHARS, PLAN_CHAT_MESSAGE_LIMIT_TEXT } from './pla
 import {
   GIT_CREDENTIAL_ENCODING_MESSAGE,
   gitRemoteUrlSchema,
-  hasAmbiguousGitUserinfo,
+  needsGitCredentialEncoding,
 } from './git-url.js';
 import type { FormValidationFailure, FormValidationSuccess } from '../step-engine/schemas.js';
 
@@ -31,7 +31,7 @@ export function normalizeStepFormValues(
   const parsed = gitRemoteUrlSchema.safeParse(raw);
   if (!parsed.success) {
     const reason =
-      typeof raw === 'string' && hasAmbiguousGitUserinfo(raw)
+      typeof raw === 'string' && needsGitCredentialEncoding(raw.trim())
         ? GIT_CREDENTIAL_ENCODING_MESSAGE
         : 'must be a supported Git remote URL';
     return { success: false, issues: [`remoteUrl: ${reason}`] };

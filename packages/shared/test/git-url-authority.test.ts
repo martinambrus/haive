@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { normalizeStepFormValues } from '../src/schemas/step-form-values.js';
 import { expect, it } from 'vitest';
 import {
   credentialFitsGitRemote,
@@ -139,5 +140,36 @@ it.each([' ', '\t', '\n', ' #', '? ', ' more '])(
     expect(
       redactGitText(`failed ${raw} then retry`) === 'failed https: [withheld] then retry',
     ).toBe(true);
+  },
+);
+
+it.each([
+  'git://example.test/a@b',
+  'git://token/a@b',
+  'file:///path@host',
+  'https://user name/x@host',
+  'https://127.1/a@b',
+  'https://[bad]/a@host',
+  'https://user:99999/a@host',
+])('keeps the transport refusal for %s', (remoteUrl) => {
+  const parsed = gitRemoteUrlSchema.safeParse(remoteUrl);
+  expect(!parsed.success && parsed.error.issues[0]!.message).toMatch(/must be an https/);
+  expect(normalizeStepFormValues('11a-gate-4-push', { remoteUrl })).toEqual({
+    success: false,
+    issues: ['remoteUrl: must be a supported Git remote URL'],
+  });
+});
+
+it.each(['user:A@B/C@host', 'user:12/A?B@host', 'A/B#C@host'])(
+  'keeps stored transport for ambiguous case %#',
+  (shape) => {
+    const url = 'https://' + shape.replace(/[ABC]/g, () => 'x' + randomBytes(8).toString('hex'));
+    expect(isAllowedGitTransportUrl(url)).toBe(true);
+    const transport = shape.startsWith('user:A@')
+      ? 'https://' + url.split('@').slice(1).join('@')
+      : url;
+    expect(redactGitUrl(url, true) === transport).toBe(true);
+    const result = normalizeStepFormValues('11a-gate-4-push', { remoteUrl: url });
+    expect(!result.success && result.issues[0]).toMatch(/percent-encode/i);
   },
 );

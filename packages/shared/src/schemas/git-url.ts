@@ -375,10 +375,28 @@ export const gitTransportUrlSchema = gitAddress
   .refine(isAllowedGitTransportUrl, { message: INVALID_GIT_REMOTE })
   .transform((value) => redactGitUrl(value, true));
 
+/** A split password can look like an invalid port or an empty authority.
+ * Keep independent transport failures on their own repair path. */
+export function needsGitCredentialEncoding(value: string): boolean {
+  if (!hasAmbiguousGitUserinfo(value) || /[\s\x00-\x1f\x7f]/.test(value)) return false;
+  const scheme = value.indexOf('://');
+  if (!ALLOWED_GIT_URL_SCHEMES.has(value.slice(0, scheme + 1).toLowerCase())) return false;
+  const authority = value.slice(scheme + 3).split(/[/?#]/, 1)[0]!;
+  if (authority.includes('\\')) return false;
+  // In user:pa/ss@host the apparent port is part of the password.
+  const colon = authority.indexOf(':');
+  const splitPassword =
+    colon > 0 &&
+    !authority.startsWith('[') &&
+    !authority.includes('@') &&
+    /\D/.test(authority.slice(colon + 1));
+  return !authority || splitPassword || isAllowedGitTransportUrl(value);
+}
+
 export const gitRemoteUrlSchema = gitAddress
   .refine(isAllowedGitRemoteUrl, {
     error: ({ input }) =>
-      typeof input === 'string' && hasAmbiguousGitUserinfo(input)
+      typeof input === 'string' && needsGitCredentialEncoding(input)
         ? GIT_CREDENTIAL_ENCODING_MESSAGE
         : INVALID_GIT_REMOTE,
   })
