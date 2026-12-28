@@ -139,7 +139,7 @@ COMPOSITION and never size (size is the figure beside the name), and a segment t
 colour or position between the total and a provider row would make that reading wrong rather
 than merely inconsistent. The legend is rendered once, on the total.
 
-**Unknown output is never zero.** A run killed before its `result` event, or a steered run killed during a later turn, stores `outputTokens: null` (see [Model pricing and
+**Unknown output is never zero.** A run killed before its `result` event, or a steered run killed during a later turn once that turn has streamed a new model message (results that carry usage, so not amp), stores `outputTokens: null` (see [Model pricing and
 spend](model-pricing.md)) and its `totalTokens` counts the other buckets only; so does every live running claude-family
 invocation until its result arrives. Every aggregate keeps that. The SQL sums (`outputTokensSumSql`, `outputUnknownRunsSql`,
 `outputUnknownRowSql` in `shared/src/stats-server/output-tokens.ts`) carry no outer coalesce, so a group where no run
@@ -150,7 +150,7 @@ the per-step and tasks-list `tokenUsage` DTOs (`outputUnknownRuns?`, present abo
 and `/steps`, and each timeline day carry both fields. The client shows null as a dash and a figure with unknown runs as
 `≥ n` (`formatOutputTokens`, `formatTokensAtLeast` in web-kit); totals count the known buckets, so they are lower bounds. The
 share bar drops a zero segment, so an unknown output would vanish from it: the statistics page prints one line with the
-count of runs that have not reported their output (still running, or killed before their result) and labels the Output
+count of runs that have not reported their output (still running, or killed before a turn's result) and labels the Output
 legend entry "at least". Throughput already excluded a null output, and the Files read share needs `resultSeen`, so a killed
 run never enters it. The `/overview/kpi/tokens` dashboard tile keeps its numeric known-buckets total and adds the host KPI
 response's `unit: 'at least'` when any run's output is unknown. Rows stored before this keep their fabricated output 0 and

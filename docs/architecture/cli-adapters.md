@@ -111,7 +111,8 @@ such as `<synthetic>` excepted) is added to the summed results, so
 a steered run killed during a later turn, or a live snapshot between two results, keeps the later turn's prompt
 tokens; their output is placeholder, so `outputTokens` is null and `totalTokens` counts the other buckets, as in
 the no-result fallback. `costUsd` stays the last result's cumulative figure: an unfinished later turn reports no cost. Persistence keeps NULL, cost resolution returns
-NULL for no usage and an unpriced row (`unpricedBuckets: ['output']`) for unknown output, and throughput excludes
+NULL for no usage and an unpriced row (`unpricedBuckets: ['output']`) for unknown output, except where the CLI
+reported its own cost (a claude-code row with no manual rate keeps `source: 'reported'`), and throughput excludes
 unmeasured runs.
 
 ## Where a provider sends its key
