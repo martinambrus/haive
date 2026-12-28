@@ -1412,3 +1412,24 @@ it('T994b keeps a newer permanent login written between the snapshot check and r
   expect(f.events).toEqual(['copy']);
   f.unchanged();
 });
+
+it.each(['missing', 'already published'])(
+  'permits teardown under a terminal claim with %s task credentials',
+  async (kind) => {
+    const f = fixture();
+    f.fake.insert(schema.codexTerminalAuth, {
+      id: randomUUID(),
+      scope: f.userVol,
+      state: 'active',
+    });
+    const taskFile = join(f.dirs.get(f.taskVol)!, 'auth.json');
+    if (kind === 'missing') rmSync(taskFile);
+    else writeFileSync(taskFile, readFileSync(join(f.dirs.get(f.userVol)!, 'auth.json')));
+    const outcome = { retry: false };
+    expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner, 30_000, outcome)).toBe(
+      false,
+    );
+    expect(outcome.retry).toBe(false);
+    expect(f.events).toEqual([]);
+  },
+);

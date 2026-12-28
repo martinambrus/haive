@@ -2840,12 +2840,6 @@ export async function syncProviderAuthBack(
       }
       return false;
     }
-    if (
-      provider.name === 'codex' &&
-      provider.authMode === 'subscription' &&
-      !(await codexTerminalScopeAllows(db, userVol, 'publication', true))
-    )
-      throw new CodexLoginBusyError();
     if (!(await runner.volumeExists(taskVol, { throwOnFailure: true }))) return false;
     // Re-read after waiting: a settings save holds both old and new scope locks.
     const ledger = { missingProvider: false };
@@ -2984,7 +2978,11 @@ export async function syncProviderAuthBack(
       }
     }
     if (provider.name === 'codex') {
-      if (lockWaitMs === 0 && provider.authMode === 'subscription')
+      if (
+        lockWaitMs === 0 &&
+        provider.authMode === 'subscription' &&
+        (await codexTerminalScopeAllows(db, userVol, 'publication', true))
+      )
         await codexScope(db, provider, runner);
       const mirrored = await mirrorCodexCredentials(taskVol, runner);
       if (mirrored === false) {
@@ -3016,6 +3014,12 @@ export async function syncProviderAuthBack(
     if (!shouldSyncAuthBack(taskToken, userToken, taskMtime, userMtime)) return false;
 
     await release.assertHeld();
+    if (
+      provider.name === 'codex' &&
+      provider.authMode === 'subscription' &&
+      !(await codexTerminalScopeAllows(db, userVol, 'publication', true))
+    )
+      throw new CodexLoginBusyError();
     const copied = await copyAuthFileBack(
       taskVol,
       userVol,
