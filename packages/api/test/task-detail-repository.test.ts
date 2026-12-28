@@ -335,26 +335,39 @@ it('GET /tasks/:id shows the refusal for the pending obligation until it settles
   expect(await detail()).toMatchObject({ pendingRestore: null });
 });
 
-it('keeps internal Git binding snapshots out of the task response', async () => {
-  const f = setup({ writable: true });
-  const name = 'x' + randomBytes(8).toString('hex');
-  const originUrl = `https://${name}`;
-  const savedRemoteUrl = `${originUrl}?${randomBytes(8).toString('hex')}@example.test/repo`;
-  f.patch(schema.tasks, TASK, { prRemoteUrl: originUrl });
-  f.insert(schema.taskSteps, {
-    id: REPO,
-    taskId: TASK,
-    stepId: '11a-gate-4-push',
-    status: 'done',
-    round: 0,
-    detectOutput: { originUrl, savedRemoteUrl, hasOrigin: true },
-  });
-  const response = await app.request(`/${TASK}`);
-  expect(response.status).toBe(200);
-  const text = await response.text();
-  expect(text.includes(name)).toBe(false);
-  expect(text).toContain('"hasOrigin":true');
-});
+it.each(['', '/steps'])(
+  'keeps internal Git binding snapshots out of the task response at /:id%s',
+  async (route) => {
+    const f = setup({ writable: true });
+    const name = 'x' + randomBytes(8).toString('hex');
+    const originUrl = `https://${name}`;
+    const savedRemoteUrl = `${originUrl}?${randomBytes(8).toString('hex')}@example.test/repo`;
+    const originBinding = randomBytes(16).toString('hex');
+    const savedRemoteBinding = randomBytes(16).toString('hex');
+    f.patch(schema.tasks, TASK, { prRemoteUrl: originUrl });
+    f.insert(schema.taskSteps, {
+      id: REPO,
+      taskId: TASK,
+      stepId: '11a-gate-4-push',
+      status: 'done',
+      round: 0,
+      detectOutput: {
+        originUrl,
+        savedRemoteUrl,
+        originBinding,
+        savedRemoteBinding,
+        hasOrigin: true,
+      },
+    });
+    const response = await app.request(`/${TASK}${route}`);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    for (const value of [name, originBinding, savedRemoteBinding]) {
+      expect.soft(text.includes(value)).toBe(false);
+    }
+    expect(Object.keys(JSON.parse(text).steps[0].detectOutput)).toEqual(['hasOrigin']);
+  },
+);
 
 it('omits the PR binding from a successful rename', async () => {
   const f = setup({ writable: true });

@@ -38,6 +38,8 @@ export async function projectTaskStepOutputRoles<T extends { stepId: string }>(
       const {
         originUrl: _origin,
         savedRemoteUrl: _saved,
+        originBinding: _originBinding,
+        savedRemoteBinding: _savedRemoteBinding,
         ...visible
       } = step.detectOutput as Record<string, unknown>;
       step = { ...step, detectOutput: visible };
