@@ -1418,7 +1418,19 @@ export const HAIVE_OWN_FILES_LINE =
   'Leave `.haive-data/plan.json`, `.haive-data/plan.md` and everything under `.haive-data/state/` alone: Haive merges those itself. Every other conflicted file is yours to resolve.';
 
 export function incomingMarkerNote(branch: string, incomingSha: string): string {
-  return `In the conflict markers, ${safeRef(incomingSha)} is ${safeRef(branch)} as fetched for this merge.`;
+  return `In the conflict markers, ${incomingSha} is ${branch} as fetched for this merge.`;
+}
+
+export function mergeClarificationDescription(
+  baseBranch: string,
+  featureBranch: string,
+  incomingSha?: string,
+): string {
+  const feature = code(featureBranch);
+  return (
+    `The AI is unsure how to merge ${feature} into ${code(baseBranch)}.` +
+    (incomingSha ? ` ${incomingMarkerNote(feature, code(incomingSha))}` : '')
+  );
 }
 
 /** Build the conflict-resolution agent's prompt. `title` is an optional
@@ -1437,7 +1449,7 @@ export function buildMergeFixPrompt(
     'A git merge conflict occurred while merging an implemented issue branch into the integration branch.',
     'Your working directory is the integration worktree, MID-MERGE — the conflict markers are live in the files.',
     `Conflicting branch: ${safeRef(branch)}${title ? ` (${safeTitle(title)})` : ''}.`,
-    ...(incomingSha ? [incomingMarkerNote(branch, incomingSha)] : []),
+    ...(incomingSha ? [incomingMarkerNote(safeRef(branch), safeRef(incomingSha))] : []),
     '',
     // Its OWN variant, not the coder's. This agent edits files and the host stages and commits
     // the result, so it needs the tree-is-data protection — but the acting variant tells an

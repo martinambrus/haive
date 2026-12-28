@@ -4064,6 +4064,25 @@ describe("merge of origin/main: Haive's own files merge before any agent", () =>
   });
 
   it.each([sync, onboardingPushStep as unknown as StepDefinition])(
+    '$metadata.id preserves the exact release ref in the form and sanitizes it in the prompt',
+    ({ mergeResolve }) => {
+      const args = {
+        baseBranch: 'release/1.0+rc',
+        featureBranch: 'origin/release/1.0+rc',
+        incomingSha: 'abc123',
+        conflictFiles: ['base.txt'],
+      };
+      expect(mergeResolve!.buildFixPrompt({ ...args, guidance: '' })).toContain(
+        'abc123 is origin/release/1.0_rc as fetched for this merge',
+      );
+      expect(mergeResolve!.buildClarificationForm({ ...args, uncertainty: '' }).description).toBe(
+        'The AI is unsure how to merge `origin/release/1.0+rc` into `release/1.0+rc`. ' +
+          'In the conflict markers, `abc123` is `origin/release/1.0+rc` as fetched for this merge.',
+      );
+    },
+  );
+
+  it.each([sync, onboardingPushStep as unknown as StepDefinition])(
     '$metadata.id names the incoming marker in the fixer prompt and clarification',
     async (stepDef) => {
       const { parent } = await setupWorktree();
@@ -4105,7 +4124,11 @@ describe("merge of origin/main: Haive's own files merge before any agent", () =>
         expect(await run(sent)).toMatchObject({
           result: {
             status: 'waiting_form',
-            formSchema: { description: expect.stringContaining(note) },
+            formSchema: {
+              description: expect.stringContaining(
+                `In the conflict markers, \`${sha}\` is \`origin/main\` as fetched for this merge.`,
+              ),
+            },
           },
         });
       } finally {
