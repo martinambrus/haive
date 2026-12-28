@@ -289,7 +289,7 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     // restores the MIGRATED state, not the pre-migration import. Lives on the repo
     // volume; ensureDdevStarted prefers it over the import snapshot. Non-fatal.
     const snap = await withDdevProgress(ctx, 'Snapshotting the migrated database…', (onLine) =>
-      ddevSnapshot(handle, ddevMigratedSnapshotName(ctx.taskId), { onLine }),
+      ddevSnapshot(handle, ddevMigratedSnapshotName(ctx.taskId), { onLine, signal: ctx.signal }),
     );
     if (snap.exitCode !== 0) {
       ctx.logger.warn(

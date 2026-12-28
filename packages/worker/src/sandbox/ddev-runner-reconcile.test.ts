@@ -168,6 +168,7 @@ import {
   ddevAccessUrls,
   ddevHoldsUnrestoredWork,
   ddevSafeRename,
+  ddevSnapshot,
   ddevRegisteredProjectName,
   DDEV_REGISTRY_READ_SCRIPT,
   withDdevBackupOverride,
@@ -1489,6 +1490,40 @@ describe('access snapshot live pin', () => {
     },
   );
 });
+
+it.each(['import', 'migrated'])(
+  'Stop interrupts a queued %s snapshot before boot finishes',
+  async (kind) => {
+    h.direct = false;
+    const ready = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const boot = ensureDdevStarted(task, subpath, {
+      onReady: async () => {
+        ready.resolve();
+        await release.promise;
+      },
+    });
+    await ready.promise;
+    const stop = new AbortController();
+    const handle = {
+      taskId: task,
+      container: ddevRunnerName(task),
+      projectDir: '/repos/user/repo',
+    };
+    const snapshot = ddevSnapshot(handle, 'haive-' + kind + '-' + task, {
+      signal: stop.signal,
+    }).catch((error) => error);
+    stop.abort();
+    const outcome = await Promise.race([
+      snapshot,
+      new Promise<void>((resolve) => setImmediate(resolve)),
+    ]);
+    release.resolve();
+    await Promise.all([boot, snapshot]);
+    expect(outcome).toBeInstanceOf(DdevBootAbortedError);
+    expect(ran('ddev snapshot --name=')).toBe(false);
+  },
+);
 
 describe('pre-migration backup override', () => {
   const handle = { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' };

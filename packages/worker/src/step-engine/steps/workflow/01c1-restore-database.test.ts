@@ -296,6 +296,7 @@ describe('uploaded dump cleanup after import', () => {
       taskStepId,
       throwIfCancelled() {},
       logger: { warn },
+      signal: new AbortController().signal,
       emitProgress: async () => {},
     } as unknown as StepContext;
 
@@ -315,6 +316,7 @@ describe('uploaded dump cleanup after import', () => {
     });
 
     expect(result).toEqual({ imported: true });
+    expect(cleanup.snapshot.mock.lastCall?.[2].signal).toBe(ctx.signal);
     expect(cleanup.remove).toHaveBeenCalledExactlyOnceWith(root, rel);
     expect(fake.rows(schema.dbUploads)).toHaveLength(1);
     expect(fake.rows(schema.dbUploads)[0]?.status).toBe('consumed');

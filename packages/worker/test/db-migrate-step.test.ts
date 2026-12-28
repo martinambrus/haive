@@ -34,6 +34,7 @@ import { ensureDdevWithProgress } from '../src/step-engine/steps/workflow/_app-r
 const DRUSH_PROBE = 'exec drush status --field=db-status';
 
 const ctx = {
+  signal: new AbortController().signal,
   taskId: 'task-1',
   logger: {
     info: () => undefined,
@@ -129,6 +130,7 @@ describe('06a-db-migrate apply', () => {
     vi.mocked(ddevExec).mockReset().mockResolvedValue({ exitCode: 0, output: 'Connected' });
     vi.mocked(ddevSnapshot).mockResolvedValueOnce({ exitCode: 7, output: 'private output' });
     await dbMigrateStep.apply(ctx, applyArgs(drupalDetect, { runMigration: true }));
+    expect(vi.mocked(ddevSnapshot).mock.lastCall?.[2]?.signal).toBe(ctx.signal);
     expect(ctx.logger.warn).toHaveBeenCalledWith(
       { taskId: ctx.taskId, exitCode: 7 },
       'ddev post-migrate snapshot non-zero (continuing)',

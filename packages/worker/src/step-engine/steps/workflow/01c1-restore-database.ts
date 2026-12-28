@@ -431,7 +431,7 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
       // ensureDdevStarted restores it on a cold boot. Non-fatal: the import
       // already succeeded, and a prior attempt's snapshot may already exist.
       const snap = await withDdevProgress(ctx, 'Snapshotting the imported database…', (onLine) =>
-        ddevSnapshot(handle, ddevImportSnapshotName(ctx.taskId), { onLine }),
+        ddevSnapshot(handle, ddevImportSnapshotName(ctx.taskId), { onLine, signal: ctx.signal }),
       );
       if (snap.exitCode !== 0) {
         ctx.logger.warn(

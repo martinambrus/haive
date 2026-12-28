@@ -2471,12 +2471,13 @@ export async function ddevRestart(
   return ddevExec(handle, 'restart', { timeoutMs: 900_000, onLine: opts.onLine });
 }
 
-/** `ddev snapshot --name=<name>` — db backup taken before a destructive migrate.
+/** `ddev snapshot --name=<name>` takes the boot turn only for haive-import-<task>
+ *  and haive-migrated-<task>. Rename and pre-migration callers already own it.
  *  Restore with `ddev snapshot restore <name>`. */
 export async function ddevSnapshot(
   handle: DdevRunnerHandle,
   name: string,
-  opts: { onLine?: DdevLineSink } = {},
+  opts: { onLine?: DdevLineSink; signal?: AbortSignal } = {},
 ): Promise<{ exitCode: number; output: string }> {
   const snapshot = (target: string) =>
     ddevExec(handle, `snapshot --name=${target}`, { timeoutMs: 600_000, onLine: opts.onLine });
@@ -2484,10 +2485,14 @@ export async function ddevSnapshot(
   // names. After Keep those names may still hold the owner's rejected backup.
   for (const ordinary of [ddevImportSnapshotName, ddevMigratedSnapshotName]) {
     if (name === ordinary(handle.taskId)) {
-      return ddevBoots.exclusive(handle.taskId, async () => {
-        const target = ordinary(await durabilityKey(getDb(), handle.taskId));
-        return snapshotInTurn(handle, () => snapshot(target));
-      });
+      return ddevBoots.exclusive(
+        handle.taskId,
+        async () => {
+          const target = ordinary(await durabilityKey(getDb(), handle.taskId));
+          return snapshotInTurn(handle, () => snapshot(target));
+        },
+        opts.signal,
+      );
     }
   }
   // Rename already started the old volume against the merged configuration.
