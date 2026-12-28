@@ -3,6 +3,7 @@ import { schema, type MergeResolveState } from '@haive/database';
 import { MERGE_LANDED_EVENT, readLandedMerge } from '@haive/shared/merge-left-open';
 import { isHostCheckout, revParse } from './git-merge.js';
 import type { DbHandle } from './merge-dir-claim.js';
+import { resolverMergeRef } from './merge-landing.js';
 import { StepSupersededError, updateOwnedStep } from './step-ownership.js';
 
 /** Called inside the section that commits the merge (and its replacement squash). The event
@@ -55,7 +56,7 @@ export async function recordLandedMerge(
         // Optional undo evidence must never prevent the durable landing record.
         const featureSha = await revParse(
           repoPath,
-          `refs/heads/${state.featureBranch}^{commit}`,
+          `${resolverMergeRef(state, stepKey)}^{commit}`,
         ).catch(() => null);
         await tx.insert(schema.taskEvents).values({
           taskId,
