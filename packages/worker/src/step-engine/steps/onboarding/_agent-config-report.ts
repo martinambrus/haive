@@ -393,19 +393,29 @@ function continuedMarkers(text: string): string {
   const token = 'a'.repeat(19) + '1';
   return text.replace(
     /([A-Za-z0-9._~%+/=-]?)\[env value\]([A-Za-z0-9._~%+/=-]?)/g,
-    (_, before: string, after: string, at: number) => {
+    (whole, before: string, after: string, at: number) => {
       const delimiter =
         (before === '=' && /[\w-]/.test(text[at - 1] ?? '')) ||
         (before === '/' && text.slice(at - 2, at) === ':/');
       const prefix = delimiter ? before : '';
-      return prefix + (after || (before && !delimiter) ? token : 'none');
+      // Keep bare markers so covered Composer values remain identifiable.
+      return after || (before && !delimiter) ? prefix + token : whole;
     },
   );
 }
 
-// Both readings have identical offsets. A covered password does not excuse a
-// second match on the line, or even one visible character of the same password.
+// A covered password does not excuse a second match on the line, or even
+// one visible character of the same password.
 function credentialHits(text: string, matches: Range[]): Set<number> {
+  const hits = scanCopies(text, matches);
+  const continued = continuedMarkers(text);
+  if (continued !== text) {
+    for (const line of scanCopies(continued, [])) hits.add(line);
+  }
+  return hits;
+}
+
+function scanCopies(text: string, matches: Range[]): Set<number> {
   // A slash inside an env copy can look like the end of URL userinfo.
   // Read each copy as a single word too, preserving offsets and line breaks.
   // Keep a digit so the secret-looking value rules still see a short tail.
@@ -438,11 +448,16 @@ function credentialHits(text: string, matches: Range[]): Set<number> {
   const hits = scan(text);
   for (const spelling of new Set([text, reading])) {
     if (spelling !== text) for (const line of scan(spelling)) hits.add(line);
-    if (spelling.includes('\\'))
-      for (const line of scan(spelling.replaceAll('\\', '/'))) hits.add(line);
-  }
-  if (markers.length) {
-    for (const line of credentialRedactionLines(continuedMarkers(text))) hits.add(line);
+    if (spelling.includes('\\')) {
+      // A continuation is shell syntax. Turning it into a slash would
+      // invent a literal Composer password before the covered argument.
+      const normalized = spelling.replace(/\\/g, (slash, at: number) => {
+        const standalone = /[ \t]/.test(spelling[at - 1] ?? '');
+        const newline = spelling[at + 1] === '\n' || spelling.startsWith('\r\n', at + 1);
+        return standalone && newline ? slash : '/';
+      });
+      if (normalized !== spelling) for (const line of scan(normalized)) hits.add(line);
+    }
   }
   return hits;
 }

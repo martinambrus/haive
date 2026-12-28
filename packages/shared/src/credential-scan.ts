@@ -346,13 +346,21 @@ function continues(line: string): boolean {
   return (line.length - i) % 2 === 1;
 }
 
-// Only exempt complete, single-line maps. Walks the text itself rather than a parsed value:
+// Only exempt complete maps. Walk the text itself rather than a parsed value:
 // JSON.parse keeps only the last of two duplicate keys, so a literal before a placeholder of
 // the same name would never be seen. A string followed by a colon is a key; every other string
-// must be a placeholder, and nothing but strings and punctuation may appear.
-function placeholderAuthMap(json: string, escaped: boolean): boolean {
+// must be covered or a placeholder, and nothing but strings and punctuation may appear.
+function placeholderAuthMap(json: string, escaped: boolean, covered?: Covered): boolean {
+  // The placeholder heuristic only exempted single-line maps. A buffered
+  // multiline map must have actual coverage for every string value.
+  const multiline = json.includes('\n');
+  let hasCoverage = false;
   try {
-    if (escaped) json = JSON.parse('"' + json + '"') as string;
+    if (escaped) {
+      json = JSON.parse('"' + json + '"') as string;
+      // Decoding an outer string can change the original coverage offsets.
+      covered = undefined;
+    }
     JSON.parse(json);
     for (let i = 0; i < json.length; i++) {
       const c = json[i]!;
@@ -365,10 +373,13 @@ function placeholderAuthMap(json: string, escaped: boolean): boolean {
       const value = JSON.parse(json.slice(i, end + 1)) as string;
       let next = end + 1;
       while (' \t\r\n'.includes(json[next] ?? '.')) next++;
-      if (json[next] !== ':' && !mapPlaceholder(value)) return false;
+      if (json[next] !== ':') {
+        if (covered?.(i + 1, end)) hasCoverage = true;
+        else if (multiline || !mapPlaceholder(value)) return false;
+      }
       i = end;
     }
-    return true;
+    return !multiline || hasCoverage;
   } catch {
     return false;
   }
@@ -402,11 +413,14 @@ function createAuthMap(limit = COMPOSER_AUTH_LINES) {
   let depth = 0;
   let quoted = false;
   let innerEscape = false;
+  let opening = 0;
+  let closed: { start: number; end: number; escaped: boolean } | undefined;
   function scan(line: string, record?: number, covered?: Covered): boolean {
     // Decoded fields share their physical line's budget. Without a record
     // number, each call is a new line as in the plain-text scanner.
     const newRecord = record === undefined || record !== previousRecord;
     previousRecord = record;
+    closed = undefined;
     let start = 0;
     // A JSON string never spans lines, so an escape never carries over.
     innerEscape = false;
@@ -444,6 +458,7 @@ function createAuthMap(limit = COMPOSER_AUTH_LINES) {
         remaining = limit;
       }
       quoted = false;
+      opening = start - 1;
       depth = 1;
     }
     for (let i = start; i < line.length; i++) {
@@ -462,9 +477,15 @@ function createAuthMap(limit = COMPOSER_AUTH_LINES) {
       else if (!quoted && c === '{') depth++;
       else if (!quoted && c === '}' && --depth === 0) {
         remaining = 0;
+        if (covered) closed = { start: opening, end: i + 1, escaped };
         if (
           start &&
-          (covered?.(start - 1, i + 1) || placeholderAuthMap(line.slice(start - 1, i + 1), escaped))
+          (covered?.(start - 1, i + 1) ||
+            placeholderAuthMap(
+              line.slice(start - 1, i + 1),
+              escaped,
+              covered && ((from, to) => covered(opening + from, opening + to)),
+            ))
         ) {
           return COMPOSER_AUTH_JSON.test(line.slice(i + 1));
         }
@@ -478,6 +499,9 @@ function createAuthMap(limit = COMPOSER_AUTH_LINES) {
 
   return {
     scan,
+    get closed() {
+      return closed;
+    },
     get open() {
       return depth > 0;
     },
@@ -514,7 +538,8 @@ function scanCredentials(
   limits: CredentialLineLimits,
   covered?: LineCoverage,
 ): void {
-  const inAuth = composerAuthLines(limits.composerAuthLines);
+  const map = createAuthMap(limits.composerAuthLines);
+  let mapStart = 0;
   // Discovery reports only the opening marker. A preview must also check
   // the body, even when the opening marker is covered by an env copy.
   const inKey = covered && privateKeyLines('evidence');
@@ -523,8 +548,28 @@ function scanCredentials(
   for (let i = 0; i < lines.length; i++) {
     const text = lines[i]!;
     const hidden = covered && ((start: number, end: number) => covered(i + 1, start, end));
-    const auth = inAuth(text, undefined, hidden);
-    if (i > continuedThrough && continues(text)) {
+    if (!map.open) mapStart = i;
+    let auth = map.scan(text, undefined, hidden);
+    // Only buffered previews can defer the map verdict. Other rules still
+    // check every line, even when the map itself turns out to be covered.
+    if (covered && auth) {
+      if (map.open && i + 1 < lines.length) auth = false;
+      else if (mapStart < i) {
+        if (map.closed && !COMPOSER_AUTH_JSON.test(text.slice(map.closed.end))) {
+          const { start, end, escaped } = map.closed;
+          const parts = lines.slice(mapStart, i + 1);
+          parts[parts.length - 1] = text.slice(0, end);
+          const json = parts.join('\n').slice(start);
+          const coverage = joinedCoverage(parts, mapStart, covered, 1);
+          auth =
+            !coverage(start, start + json.length) &&
+            !placeholderAuthMap(json, escaped, (from, to) => coverage(start + from, start + to));
+        }
+        if (auth) for (let j = mapStart; j < i; j++) visit(j + 1, 'credential assignment');
+      }
+    }
+    // Previews already scan the joined command with its physical coverage.
+    if (!covered && i > continuedThrough && continues(text)) {
       continuedThrough = i;
       const parts: string[] = [];
       while (continuedThrough + 1 < lines.length && continues(lines[continuedThrough]!)) {
@@ -717,12 +762,12 @@ export const CREDENTIAL_WITHHELD = 'content withheld by secret policy.';
 
 // A value can cross several removed line breaks. Check each surviving piece
 // against the original UTF-16 columns, including matches starting after a join.
-function joinedCoverage(parts: string[], first: number, covered: LineCoverage): Covered {
+function joinedCoverage(parts: string[], first: number, covered: LineCoverage, gap = 0): Covered {
   const starts: number[] = [];
   let length = 0;
   for (const part of parts) {
     starts.push(length);
-    length += part.length;
+    length += part.length + gap;
   }
   return (from, to) => {
     let low = 0;

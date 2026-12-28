@@ -2579,6 +2579,49 @@ describe('T994u credential previews', () => {
     expect(JSON.stringify(agentConfigReportForm(report))).not.toContain('abc(123)def');
   });
 
+  it.each([
+    'composer config \\\ngithub-oauth.github.com ',
+    'composer config github-oauth.github.com \\\n  ',
+  ])('F4 keeps the marker for a fully covered continued Composer credential %#', (prefix) => {
+    const value = secret();
+    const report = settings({ env: { KEY: value }, hooks: hook(prefix + value) });
+    const expected = prefix.replace('\n', '\\u000a') + marker;
+    expect.soft(detail(report, 'hooks').command === expected).toBe(true);
+    entries(report, 'hooks')[0]!.detail = JSON.stringify({ command: expected });
+    expect(detail(sanitizeAgentConfigReport(report), 'hooks').command).toBe(expected);
+  });
+
+  it('F4 keeps a covered pretty-printed Composer map and individual covered values', () => {
+    const env = { FIRST: secret(), SECOND: secret() };
+    const map = JSON.stringify({ bearer: { 'a.test': env.FIRST, 'b.test': env.SECOND } }, null, 2);
+    const prefix = 'COMPOSER_AUTH=';
+    for (const [values, expected] of [
+      [{ MAP: map }, marker],
+      [env, map.replace(env.FIRST, marker).replace(env.SECOND, marker).replaceAll('\n', '\\u000a')],
+    ] as const) {
+      const report = settings({ env: values, hooks: hook(prefix + map) });
+      expect.soft(detail(report, 'hooks').command === prefix + expected).toBe(true);
+      entries(report, 'hooks')[0]!.detail = JSON.stringify({ command: prefix + expected });
+      expect
+        .soft(detail(sanitizeAgentConfigReport(report), 'hooks').command === prefix + expected)
+        .toBe(true);
+    }
+    for (const partial of [
+      map,
+      map.replace(env.SECOND, env.FIRST + 'tail'),
+      map.replace(env.SECOND, 'example-literal'),
+      map.replace(env.SECOND, env.FIRST).slice(0, -2),
+    ]) {
+      const report = settings({ env: { FIRST: env.FIRST }, hooks: hook(prefix + partial) });
+      expect(detail(report, 'hooks').command).toBe(
+        partial
+          .split('\n')
+          .map(() => withheld)
+          .join('\\u000a'),
+      );
+    }
+  });
+
   it('covers an MCP host when an env copy crosses a backslash path boundary', () => {
     const host = secret() + '.internal.example';
     const path = secret();
