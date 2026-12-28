@@ -369,7 +369,8 @@ export async function pushBranch(args: {
   if (setUpstream && !sha) pushArgs.push('-u');
   // A short source matches both the branch and a tag with the same name.
   const ref = `refs/heads/${branch}`;
-  pushArgs.push('origin', `${sha || ref}:${ref}`);
+  // A branch source without a destination lets Git apply the checkout's push mapping.
+  pushArgs.push('origin', sha ? `${sha}:${ref}` : ref);
 
   const res = await originGitRun(cwd, pushArgs, { db, userId }, env);
   if (res.code !== 0) {

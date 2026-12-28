@@ -295,6 +295,27 @@ describe('git-push helpers', () => {
     }
   });
 
+  it.each([
+    ['remote.origin.push', 'refs/heads/*:refs/for/*', 'refs/for/main'],
+    ['push.default', 'upstream', 'refs/heads/review'],
+  ])('pushBranch follows %s when pushing a branch by name', async (key, value, target) => {
+    const { work, bare } = await setupRepoWithBareOrigin();
+    try {
+      await git(work, ['remote', 'add', 'origin', httpOrigin(bare)]);
+      await git(work, ['config', key, value]);
+      if (key === 'push.default') {
+        await git(work, ['config', 'branch.main.remote', 'origin']);
+        await git(work, ['config', 'branch.main.merge', target]);
+      }
+      await pushBranch({ cwd: work, branch: 'main', setUpstream: false, db: stubDb, userId: 'u1' });
+      const tip = (await git(work, ['rev-parse', 'HEAD'])).trim();
+      expect((await git(bare, ['show-ref'])).trim()).toBe(`${tip} ${target}`);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it('pushBranch with a sha pushes that commit, not where the branch has moved to, and sets upstream', async () => {
     const { work, bare } = await setupRepoWithBareOrigin();
     try {
@@ -303,6 +324,7 @@ describe('git-push helpers', () => {
       await writeFile(path.join(work, 'f.txt'), 'two\n', 'utf8');
       await git(work, ['commit', '-am', 'two']);
       await git(work, ['tag', 'origin/main']);
+      await git(work, ['config', 'remote.origin.push', 'refs/heads/*:refs/for/*']);
       const res = await pushBranch({
         cwd: work,
         branch: 'main',
