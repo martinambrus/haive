@@ -67,6 +67,25 @@ describe('usage after the last result', () => {
     expect(c.getRequestUsage().wholeRun).toBeUndefined();
   });
 
+  it.each(['<synthetic>', '<future-placeholder>', 'model'])(
+    'only a real-model zero-usage message after two results makes output unknown: %s',
+    (model) => {
+      const c = twoTurns();
+      c.onChunk(
+        line({
+          type: 'assistant',
+          message: { id: 'c', model, content: [], usage: usage(0) },
+        }),
+      );
+      expect(c.getTokenUsage()).toMatchObject({
+        inputTokens: 3,
+        outputTokens: model === 'model' ? null : 6,
+        totalTokens: model === 'model' ? 24 : 30,
+        costUsd: 0.2,
+      });
+    },
+  );
+
   it('deduplicates later blocks and replaces their usage until the next result', () => {
     const c = twoTurns();
     for (const n of [10, 10, 11]) c.onChunk(line(assistant('c', n)));

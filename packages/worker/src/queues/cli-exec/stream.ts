@@ -169,6 +169,7 @@ export function createStreamJsonCollector(
   // CLI's own result (a message arrives as one event per content block, each repeating its usage).
   const assistantUsageByMessage = new Map<string | CliTokenUsage, CliTokenUsage>();
   const completedAmpUsage = new Set<string | CliTokenUsage>();
+  const placeholderAssistantKeys = new Set<string | CliTokenUsage>();
   // Remember first sight even without usage: a late content block for an old id belongs
   // to the result that already covered it, not to the unfinished turn after that result.
   const seenAssistantKeys = new Set<string | CliTokenUsage>();
@@ -536,6 +537,9 @@ export function createStreamJsonCollector(
       if (key) seenAssistantKeys.add(key);
       if (usage && key) {
         assistantUsageByMessage.set(key, usage);
+        if (typeof msg?.model === 'string' && isPlaceholderModel(msg.model))
+          placeholderAssistantKeys.add(key);
+        else placeholderAssistantKeys.delete(key);
         const rawUsage = record(msg?.usage ?? event.usage);
         if (
           ampAssistantCompleted &&
@@ -915,7 +919,11 @@ export function createStreamJsonCollector(
       let peakPrompt = 0;
       for (const [key, u] of assistantUsageByMessage) {
         assistantUsage = sumTokenUsage(assistantUsage, u);
-        if (resultUsage && !assistantKeysAtLastResult.has(key))
+        if (
+          resultUsage &&
+          !assistantKeysAtLastResult.has(key) &&
+          !placeholderAssistantKeys.has(key)
+        )
           postResultUsage = sumTokenUsage(postResultUsage, u);
         peakPrompt = Math.max(
           peakPrompt,
