@@ -77,8 +77,8 @@ made it. A move never counts toward
   complete, and fail with inspect/Retry/Skip guidance when their outcome or durability
   is unknown, rather than executing again.
 
-08a consumes its base replay opportunity on the first failed tester pass, including
-an ineligible failure. `browser.base_replay_claimed` and `browser.base_replay_finished`
+08a claims its first eligible tester failure for base replay, skipping failures
+already explained by the prose-only check. `browser.base_replay_claimed` and `browser.base_replay_finished`
 are task events keyed by the latest `task.running` ID. Each write holds
 `assertPassOwnsStep` in a short transaction. The claim commits before replay work.
 An interrupted claim is inconclusive. Retry, redelivery, a fixer re-test and later
