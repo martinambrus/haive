@@ -97,7 +97,7 @@ import {
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
-import { splitRepoSubpath, splitUploadPath } from '../repo/worktree-paths.js';
+import { splitRepoSubpath, splitUploadPath, workspaceAnchor } from '../repo/worktree-paths.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { getDb } from '../db.js';
@@ -2584,6 +2584,18 @@ export const DDEV_TEMPORARY_OVERRIDES = [
 ] as const;
 const DDEV_PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+async function removeOverridesInTurn(anchor: string, prefix: string) {
+  for (const file of DDEV_TEMPORARY_OVERRIDES) await removeNoFollow(anchor, prefix + file);
+}
+
+// A worker can die before the runner removes its temporary override. Clear it
+// before hashing or parsing, including on Retry when detect may be cached.
+// Only the boot turn can distinguish a leftover from another operation's pin.
+export function clearDdevOverrides(taskId: string, workspace: string, signal?: AbortSignal) {
+  const { anchor, prefix } = workspaceAnchor(workspace);
+  return ddevBoots.exclusive(taskId, () => removeOverridesInTurn(anchor, prefix), signal);
+}
+
 function ddevOverride(
   handle: DdevRunnerHandle,
   path: typeof DDEV_RENAME_OVERRIDE | typeof DDEV_BACKUP_OVERRIDE,
@@ -3687,7 +3699,7 @@ async function ensureDdevStartedInner(
   }
   // The boot turn excludes a concurrent rename or backup. Clear leftovers before
   // describe or a cold start can use the old project name or database version.
-  for (const file of DDEV_TEMPORARY_OVERRIDES) await removeNoFollow(anchor, joinRel(rel, file));
+  await removeOverridesInTurn(anchor, rel ? rel + '/' : '');
   const recovery = await probeDdevRecovery(existing, repoSubpath);
   if (resume && recovery === 'cold-boot')
     throw resumeFailure(

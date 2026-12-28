@@ -3,7 +3,7 @@ import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatNoFollow, readTextNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
+import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { owedDatabaseRestore, pendingDatabaseRestore } from '../../../repo/database-restore.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
@@ -30,7 +30,7 @@ import {
   describedProjectName,
   ddevRegisteredProjectName,
   ddevSafeRename,
-  DDEV_TEMPORARY_OVERRIDES,
+  clearDdevOverrides,
   explicitlyOmitsDatabase,
   ddevFailureMessage,
 } from '../../../sandbox/ddev-runner.js';
@@ -136,13 +136,6 @@ interface ReconcileApply {
 function ddevConfigRef(workspace: string): { anchor: string; rel: string } {
   const { anchor, prefix } = workspaceAnchor(workspace);
   return { anchor, rel: `${prefix}.ddev/config.yaml` };
-}
-
-// A worker can die before the runner removes its temporary override. Clear it
-// before hashing or parsing, including on Retry when detect may be cached.
-async function clearDdevOverrides(workspace: string): Promise<void> {
-  const { anchor, prefix } = workspaceAnchor(workspace);
-  for (const file of DDEV_TEMPORARY_OVERRIDES) await removeNoFollow(anchor, prefix + file);
 }
 
 /** A captured scalar as YAML reads it: one pair of quotes, or a trailing " # comment", removed. */
@@ -363,7 +356,7 @@ async function loadReconcileState(ctx: StepContext): Promise<{
   let targetHash: string | null = null;
   let unreadable: string | null = null;
   if (workspace) {
-    await clearDdevOverrides(workspace);
+    await clearDdevOverrides(ctx.taskId, workspace, ctx.signal);
     const cfg = ddevConfigRef(workspace);
     const text = await readTextNoFollow(cfg.anchor, cfg.rel);
     if (text !== null) {
@@ -452,7 +445,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // `pathExists` was `stat`-based: it followed a link and read a dangling one as absent. A linked
     // config now reads as ABSENT, so this step skips rather than reconciling against a file outside
     // the tree — the same verdict `01c-ddev-env` reaches for the same file.
-    await clearDdevOverrides(ws.workspace);
+    await clearDdevOverrides(ctx.taskId, ws.workspace, ctx.signal);
     const cfg = ddevConfigRef(ws.workspace);
     if ((await lstatNoFollow(cfg.anchor, cfg.rel))?.kind !== 'file')
       return refuseUnrestoredRename(ctx);

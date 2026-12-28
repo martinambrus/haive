@@ -60,6 +60,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
 }));
 
 import { appliedBaselineOf, classifyDrift, ddevReconcileStep } from './07c-ddev-reconcile.js';
+import { DdevBoots } from '../../../sandbox/ddev-boot-cancellation.js';
 import { AdvisedStepError } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import {
@@ -1898,6 +1899,11 @@ describe('07c-ddev-reconcile: the baseline a reconcile last applied', () => {
           'config.zz-haive-backup.local.yaml',
         ])
           await writeFile(path.join(workspace, '.ddev', file), 'name: before\n');
+        m.hashDdevInputs.mockClear();
+        const turn = vi.spyOn(DdevBoots.prototype, 'exclusive');
+        onTestFinished(() => {
+          turn.mockRestore();
+        });
         let files: string[] | undefined;
         m.hashDdevInputs.mockImplementationOnce(async () => {
           files = await readdir(path.join(workspace, '.ddev'));
@@ -1907,6 +1913,8 @@ describe('07c-ddev-reconcile: the baseline a reconcile last applied', () => {
         else if (phase === 'detect') await ddevReconcileStep.detect!(ctx);
         else await ddevReconcileStep.apply(ctx, {} as never);
         expect(files).toEqual(['config.yaml']);
+        expect(turn).toHaveBeenCalledWith('task-1', expect.any(Function), undefined);
+        expect(turn).toHaveBeenCalledBefore(m.hashDdevInputs);
       },
     );
 
