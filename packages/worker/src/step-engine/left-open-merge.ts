@@ -260,7 +260,12 @@ export async function recordLeftOpenMerges(db: Database, taskId: string): Promis
         'mergeHead' in baseline &&
         baseline.mergeHead === open.mergeHead &&
         baseline.head === open.head;
-      if (!fromBaseline && !(await mergeOpenFor(recorded.dir, recorded.ref))) return null;
+      // 00a and 13 merge the recorded commit by id, so a later fetch or an ingested fixer reply
+      // that spent the baseline still leaves the commit this task opened its merge with.
+      const fromIncoming =
+        recorded.state?.incomingSha !== undefined && recorded.state.incomingSha === open.mergeHead;
+      if (!fromBaseline && !fromIncoming && !(await mergeOpenFor(recorded.dir, recorded.ref)))
+        return null;
       if (known.some((k) => k.dir === recorded.dir && k.mergeHead === open.mergeHead)) return null;
       const reported = { dir: recorded.dir, ref: recorded.ref, ...open };
       await tx.insert(schema.taskEvents).values({

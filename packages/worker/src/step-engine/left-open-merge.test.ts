@@ -157,6 +157,23 @@ describe('recordLeftOpenMerges on a re-driven cancel', () => {
     ]);
   });
 
+  it.each([
+    ['reports', 'm1', 1],
+    ['does not report', 'm-other', 0],
+  ])(
+    '%s a merge by recorded commit after a fetch moved the ref and the baseline was spent (incoming %s)',
+    async (_verb, incomingSha, reports) => {
+      lock.txResults = [[{ taskId: 'task-1' }]];
+      git.mergeOpenFor.mockResolvedValue(false);
+      const pinned = [
+        { id: 'step-1', state: { ...steps[0]!.state, incomingSha, fixBaseline: null } },
+      ];
+      const { db } = chainDb([[], pinned, [{ worktreePath: null }]]);
+      await recordLeftOpenMerges(db, 'task-1');
+      expect(lock.inserted).toHaveLength(reports);
+    },
+  );
+
   it('reports the open merge while the claim is still this task’s', async () => {
     lock.txResults = [[{ taskId: 'task-1' }]];
     const { db } = chainDb([[], steps, [{ worktreePath: null }]]);
