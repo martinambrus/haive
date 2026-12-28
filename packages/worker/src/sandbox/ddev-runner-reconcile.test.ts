@@ -1345,7 +1345,7 @@ describe('cold restore series', () => {
     return events;
   }
 
-  async function snapshotFixture(busy = false) {
+  async function snapshotFixture(busy: boolean | number = false) {
     const projectDir = await mkdtemp(join(tmpdir(), 'restore name '));
     const dir = join(projectDir, '.ddev/db_snapshots');
     await mkdir(dir, { recursive: true });
@@ -1377,7 +1377,8 @@ describe('cold restore series', () => {
         // Exercise the real cleanup against a private lock, including the conflict exit.
         const local = command.replace('/tmp/haive-ddev-lifecycle.lock', 'lifecycle.lock');
         const result =
-          busy && command.includes('const prefixes =')
+          // A number holds the lock for that many cleanups only.
+          busy && command.includes('const prefixes =') && (busy === true || busy-- > 0)
             ? spawnSync('flock', ['lifecycle.lock', 'sh', '-c', local], {
                 cwd: projectDir,
                 encoding: 'utf8',
@@ -1476,6 +1477,21 @@ describe('cold restore series', () => {
       }
     },
   );
+
+  it('removes an orphaned pending file after publishing once the runner lock is free', async () => {
+    // The first cleanup meets the orphan's writer; the one after publication does not.
+    const s = await snapshotFixture(1);
+    try {
+      const file = 'haive-import-pending-' + task + '-123-mariadb_10.11.zst';
+      await writeFile(join(s.dir, file), 'orphaned');
+      const result = await s.publish('11.4');
+      expect(result.snapshotFile).toBe(s.name + '-mariadb_11.4.zst');
+      expect(await readdir(s.dir)).not.toContain(file);
+      expect(await s.files()).toEqual([s.name + '-mariadb_11.4.zst']);
+    } finally {
+      await s.remove();
+    }
+  });
 
   it('leaves pending files alone while another snapshot holds the runner lock', async () => {
     const s = await snapshotFixture(true);

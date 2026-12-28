@@ -2487,7 +2487,7 @@ const dir = fs.opendirSync('.');
 
 // The task id identifies abandoned attempts even when several tasks share
 // one checkout. Cleanup never addresses a published name or another task.
-async function clearPendingSnapshots(handle: DdevRunnerHandle, keepKey?: string) {
+async function clearPendingSnapshots(handle: DdevRunnerHandle, keepKey?: string): Promise<boolean> {
   const prefixes = keepKey
     ? ['haive-access-pending-' + keepKey + '-']
     : [ddevImportSnapshotName, ddevMigratedSnapshotName].map((name) =>
@@ -2522,12 +2522,15 @@ dir.closeSync();
     );
     return null;
   });
-  if (!result) return;
-  if (result.exitCode !== 0)
+  if (!result) return false;
+  if (result.exitCode !== 0) {
     log.warn(
       { taskId: handle.taskId, exitCode: result.exitCode },
       'Could not remove pending DDEV snapshots',
     );
+    return false;
+  }
+  return true;
 }
 
 /** `ddev snapshot --name=<name>` takes the boot turn only for haive-import-<task>
@@ -2557,7 +2560,6 @@ export async function ddevSnapshot(
           await clearPendingSnapshots(handle);
           const pending = ordinary('pending-' + handle.taskId + '-' + randomUUID());
           if (!/^[A-Za-z0-9._-]+$/.test(pending)) throw new Error('Invalid DDEV snapshot name');
-          let published = false;
           try {
             const result = await snapshotInTurn(
               handle,
@@ -2572,10 +2574,11 @@ export async function ddevSnapshot(
               check.output,
             )?.[1];
             if (!snapshotFile?.startsWith(target + '-')) return result;
-            published = true;
             return { ...result, snapshotFile };
           } finally {
-            if (!published) await clearPendingSnapshots(handle);
+            // Also after a publish: the cleanup before this snapshot skips an orphaned
+            // writer's file while that writer holds the lock, which is free by now.
+            await clearPendingSnapshots(handle);
           }
         },
         opts.signal,
@@ -4486,10 +4489,15 @@ async function removeUnpublishedSnapshot(
     });
     // A promoted slot is immutable for this UUID. A provisional file can
     // still have a writer when the Docker client lost the command result.
-    if (entries?.some(({ name }) => name.startsWith(`haive-access-pending-${key}-`)))
-      await clearPendingSnapshots(handle, key);
+    const provisional = (name: string) => name.startsWith(`haive-access-pending-${key}-`);
+    // Without a running runner no writer can exist, so the host removes what the
+    // locked cleanup could not reach.
+    const hostRemovesProvisional =
+      !!entries?.some(({ name }) => provisional(name)) &&
+      !(await clearPendingSnapshots(handle, key)) &&
+      !(await ddevRunnerRunning(handle));
     for (const { name } of entries ?? []) {
-      if (accessSnapshotName(key, name))
+      if (accessSnapshotName(key, name) || (hostRemovesProvisional && provisional(name)))
         await removeNoFollow(anchor, joinRel(dir, name), { recursive: true });
     }
   } catch (err) {

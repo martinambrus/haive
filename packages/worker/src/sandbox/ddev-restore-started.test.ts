@@ -993,6 +993,24 @@ it('leaves a provisional Keep file while its runner command still holds the lock
   expect(h.remove).not.toHaveBeenCalled();
 });
 
+it('removes a provisional Keep file from the host once its runner has stopped', async () => {
+  runner();
+  h.last = { snapshot: 'saved', restored: false };
+  h.failed = h.leavePending = true;
+  // The runner stopped with its lock file still held, so the locked cleanup cannot run.
+  h.atSnapshot.mockImplementationOnce(() => {
+    h.locked = true;
+    h.running = false;
+  });
+  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'snapshot_failed' });
+  expect(h.files).toEqual([]);
+  expect(h.remove).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.stringMatching(/haive-access-pending-/),
+    { recursive: true },
+  );
+});
+
 it('preserves the Keep refusal when snapshot cleanup fails', async () => {
   runner();
   h.last = { snapshot: 'saved', restored: false };
