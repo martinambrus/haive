@@ -126,6 +126,10 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
   const [success, setSuccess] = useState<string | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [context, setContext] = useState('root');
+  const refusalRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (review?.error) refusalRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [review?.error]);
   const request = useRef<object | null>(null);
   const rootRequest = useRef<object | null>(null);
   const activeRepository = useRef<string | null>(null);
@@ -383,7 +387,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
             />
           )}
           {review?.error && (
-            <div className="mt-3">
+            <div ref={refusalRef} className="mt-3">
               <FormError message={review.error} />
             </div>
           )}
