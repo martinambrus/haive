@@ -2514,4 +2514,15 @@ describe('T994u fix-1', () => {
     expect(detail(report, 'hooks').url === prefix + marker).toBe(true);
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
+
+  it('covers an MCP host when an env copy crosses a backslash path boundary', () => {
+    const host = secret() + '.internal.example';
+    const path = secret();
+    for (const separator of ['/', '\\']) {
+      const url = 'https://' + host + separator + path;
+      const report = settings({ env: { KEY: host + '/' + path }, mcpServers: { demo: { url } } });
+      expect(detail(report, 'mcp').url === 'https://[env value]').toBe(true);
+      expect(sanitizeAgentConfigReport(report)).toEqual(report);
+    }
+  });
 });

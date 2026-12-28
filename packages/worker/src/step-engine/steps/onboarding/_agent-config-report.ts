@@ -359,6 +359,13 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
         const window = text.slice(Math.max(0, from - value.length + 1), to + value.length - 1);
         if (budget) budget.remaining -= window.length;
         if (window.includes(value)) return true;
+        // A backslash can split the host from the rest of the same env
+        // value. Charge the second reading within the same bounded window.
+        if (window.includes('\\')) {
+          if (exhausted()) return true;
+          if (budget) budget.remaining -= window.length;
+          if (window.replaceAll('\\', '/').includes(value)) return true;
+        }
       }
       return false;
     },
