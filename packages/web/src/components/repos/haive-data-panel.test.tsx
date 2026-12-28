@@ -172,7 +172,7 @@ describe('Haive data actions and status', () => {
 
   it('shows the recovery guidance for a shallow Save & push refusal', async () => {
     const message =
-      'This checkout is shallow. In the repository terminal, run "git fetch --unshallow <previous address>" if you used Change remote. Replace "<previous address>" with the old remote address. Otherwise, run "git fetch --unshallow". Then retry. To re-import instead, start from a full clone of the current remote. Re-importing does not carry over this repository’s plan or its local commits.';
+      'This checkout is shallow. In the repository terminal, run "git fetch --unshallow <previous address>" if you used Change remote. Replace "<previous address>" with the old remote address. Otherwise, run "git fetch --unshallow". Then retry. To re-import instead, clone the current remote in full on your own machine and add it with Upload archive (zip/tar) or Local directory. Re-importing does not carry over this repository’s plan or its local commits.';
     h.post.mockResolvedValue(
       saved({ outcome: 'refused', refusal: { code: 'shallow_history', message } }),
     );

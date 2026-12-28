@@ -395,7 +395,7 @@ describe('plan integration at the queue and conversation entry points', () => {
       outcome: 'refused',
       refusal: {
         code: 'shallow_history',
-        message: expect.stringContaining('git fetch --unshallow'),
+        message: expect.stringContaining('Upload archive (zip/tar) or Local directory'),
       },
       committed: true,
       commitSha: data.main,
@@ -442,7 +442,7 @@ describe('plan integration at the queue and conversation entry points', () => {
       const site = planSite(local);
       site.open.mockRejectedValue(new Error('Attempted to merge shallow histories'));
       const message =
-        'This checkout is shallow. After two deeper fetches, Git found no common history with "origin/develop". Nothing was merged. In the repository terminal, run "git fetch --unshallow <previous address>" if you used Change remote. Replace "<previous address>" with the old remote address. Otherwise, run "git fetch --unshallow". Then retry. To re-import instead, start from a full clone of the current remote. Re-importing does not carry over this repository’s plan or its local commits.';
+        'This checkout is shallow. After two deeper fetches, Git found no common history with "origin/develop". Nothing was merged. In the repository terminal, run "git fetch --unshallow <previous address>" if you used Change remote. Replace "<previous address>" with the old remote address. Otherwise, run "git fetch --unshallow". Then retry. To re-import instead, clone the current remote in full on your own machine and add it with Upload archive (zip/tar) or Local directory. Re-importing does not carry over this repository’s plan or its local commits.';
       await expect(site[entry]()).rejects.toMatchObject({ message });
       site.checkFetches(2);
       expect(site.open).not.toHaveBeenCalled();
