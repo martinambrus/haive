@@ -190,6 +190,21 @@ it.each([
     expect(safe).toContain('then retry');
   },
 );
+it.each(['  ', '\n', ' \t'])(
+  'keeps a split password private when it already holds an @: case %#',
+  (space) => {
+    const prefix = 'pa' + randomBytes(4).toString('hex');
+    const middle = 'ss' + randomBytes(4).toString('hex');
+    const suffix = 'su' + randomBytes(4).toString('hex');
+    const safe = redactGitText(
+      `failed 'https://user:${prefix}@${middle}${space}${suffix}@example.test/repo' then retry`,
+    );
+    expect(safe.includes(prefix)).toBe(false);
+    expect(safe.includes(middle)).toBe(false);
+    expect(safe.includes(suffix)).toBe(false);
+    expect(safe).toContain('then retry');
+  },
+);
 it('does not read later prose or email addresses as userinfo', () => {
   const input = 'see "https://example.test:443/repo" then contact support@example.test';
   expect(redactGitText(input)).toContain('then contact support@example.test');

@@ -118,7 +118,10 @@ const URL_HOST_LABEL = '[a-zA-Z0-9_](?:[a-zA-Z0-9_-]*[a-zA-Z0-9_])?';
 const DOTTED_HOST = new RegExp(`^${URL_HOST_LABEL}(?:\\.${URL_HOST_LABEL})+\\.?$`);
 
 function credentialPrefix(authority: string): boolean {
-  return /^[^@:\s]*:(?!\d*$)[^@\s]*$/.test(authority);
+  // A password before an @ is userinfo already, so a later @ can still end it.
+  const at = authority.indexOf('@');
+  if (at >= 0) return authority.slice(0, at).includes(':');
+  return /^[^:\s]*:(?!\d*$)\S*$/.test(authority);
 }
 
 function plainHost(authority: string): boolean {
