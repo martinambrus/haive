@@ -1437,6 +1437,44 @@ describe('access snapshot live pin', () => {
     return events;
   }
 
+  it.each(['import', 'migrated'])(
+    'a concurrent ensure waits for the %s snapshot to remove its pin',
+    async (kind) => {
+      h.direct = false;
+      const events = simulate();
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const docker = h.exec.getMockImplementation()!;
+      h.exec.mockImplementation(async (bin: string, args: string[]) => {
+        if (args.at(-1)?.includes('ddev snapshot --name=')) {
+          entered.resolve();
+          await release.promise;
+        }
+        return docker(bin, args);
+      });
+      h.remove.mockImplementation(async (_anchor, file) => {
+        if (file === backupOverride) events.push('ensure cleanup');
+      });
+      const handle = {
+        taskId: task,
+        container: ddevRunnerName(task),
+        projectDir: '/repos/user/repo',
+      };
+      const snapshot = ddevSnapshot(handle, 'haive-' + kind + '-' + task);
+      await entered.promise;
+      const ensure = ensureDdevStarted(task, subpath);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      release.resolve();
+      await Promise.all([snapshot, ensure]);
+      expect(events.filter((event) => event !== 'confirm')).toEqual([
+        'probe',
+        'write',
+        'remove',
+        'ensure cleanup',
+      ]);
+    },
+  );
+
   it('pins after a busy lifecycle lock frees within the access snapshot wait', async () => {
     const events = simulate('busy');
     await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
