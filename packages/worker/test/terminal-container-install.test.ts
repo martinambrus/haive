@@ -48,6 +48,7 @@ it.each(['task', 'repo'] as const)('stamps the install on a new %s shell', async
   } as unknown as Docker;
   const db = {
     query: {
+      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: {
         findFirst: async () => ({
           id: PROVIDER,
@@ -87,6 +88,7 @@ it.each(['task', 'repo'] as const)(
     const getContainer = vi.fn();
     const db = {
       query: {
+        codexTerminalAuth: { findFirst: async () => undefined },
         cliProviders: {
           findFirst: async () => ({ id: PROVIDER, userId: USER, enabled: false }),
         },
@@ -112,6 +114,7 @@ it.each(['task', 'repo'] as const)(
 it('checks provider ownership before disclosing that it is disabled', async () => {
   const db = {
     query: {
+      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: {
         findFirst: async () => ({ id: PROVIDER, userId: 'another-user', enabled: false }),
       },
@@ -164,6 +167,7 @@ it.each([
   } as unknown as Docker;
   const db = {
     query: {
+      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: {
         findFirst: async () => ({
           id: PROVIDER,
@@ -253,6 +257,7 @@ it.each([
     } as unknown as Docker;
     const db = {
       query: {
+        codexTerminalAuth: { findFirst: async () => undefined },
         cliProviders: {
           findFirst: async () => ({
             id: PROVIDER,
@@ -338,6 +343,7 @@ describe('short shell names', () => {
       ensureShellContainer({
         db: {
           query: {
+            codexTerminalAuth: { findFirst: async () => undefined },
             cliProviders: { findFirst: async () => provider },
             cliProviderSecrets: { findMany: async () => [] },
           },

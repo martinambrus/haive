@@ -1,3 +1,4 @@
+import { codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import { calculateInvocationCompletion } from './invocation-completion.js';
 import {
   taskWriteTarget,
@@ -1660,6 +1661,12 @@ export async function handleLoginCreateJob(
 
   // The API login session already owns this scope. A socket closed during creation
   // can release it before the helper ends; sign-out retries transient removal failures.
+  if (
+    provider.name === 'codex' &&
+    provider.authMode === 'subscription' &&
+    !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+  )
+    return { ok: false, error: 'A Codex terminal owns this login.' };
   const adapter = cliAdapterRegistry.get(provider.name);
   const executable =
     provider.wrapperPath?.trim() || provider.executablePath?.trim() || adapter.defaultExecutable;
@@ -1871,6 +1878,12 @@ export async function handleSignOutJob(
       return { ok: true, superseded: true, removed: [], failed: [] };
     }
     assertInWindow();
+    if (
+      provider.name === 'codex' &&
+      provider.authMode === 'subscription' &&
+      !(await codexTerminalScopeAllows(db, lockedScope))
+    )
+      throw new Error('A Codex terminal owns this login.');
     if (
       resuming &&
       job?.data?.signOutScope !== undefined &&

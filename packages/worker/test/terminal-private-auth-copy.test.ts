@@ -143,6 +143,7 @@ function harness(
   } as unknown as Docker;
   const db = {
     query: {
+      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: { findFirst: async () => provider },
       cliProviderSecrets: { findMany: async () => [] },
     },

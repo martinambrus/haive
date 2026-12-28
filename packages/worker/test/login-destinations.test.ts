@@ -132,6 +132,7 @@ const stored = (destinations?: string[]) =>
 function database(provider: CliProviderRecord): Database {
   return {
     query: {
+      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: { findFirst: async () => ({ ...provider }) },
       cliProviderSecrets: { findMany: async () => [] },
     },

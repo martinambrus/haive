@@ -1,3 +1,4 @@
+import { cliAuthScope, codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import type { Database } from '@haive/database';
 import {
   getCliProviderMetadata,
@@ -126,6 +127,12 @@ export async function loginRefusal(
   runner: DockerRunner = defaultDockerRunner,
 ): Promise<string | null> {
   if (!usesVolumeLogin(row)) return null;
+  if (
+    row.name === 'codex' &&
+    row.authMode === 'subscription' &&
+    !(await codexTerminalScopeAllows(db, cliAuthScope(row)))
+  )
+    return 'A Codex terminal owns this login.';
   const destinations = await rowLoginDestinations(db, row);
   if (!needsLabelCheck(row.name, destinations)) return null;
   for (const volume of loginVolumes(row)) {
@@ -211,6 +218,12 @@ export async function prepareLoginVolumes(
   runner: DockerRunner = defaultDockerRunner,
 ): Promise<string | null> {
   if (!usesVolumeLogin(row)) return null;
+  if (
+    row.name === 'codex' &&
+    row.authMode === 'subscription' &&
+    !(await codexTerminalScopeAllows(db, cliAuthScope(row)))
+  )
+    return 'A Codex terminal owns this login.';
   const madeFor = loginDestinations(row.name, await rowLoginDestinations(db, row));
   for (const volume of loginVolumes(row)) {
     if (await runner.volumeExists(volume, { throwOnFailure: true })) {

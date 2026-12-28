@@ -1,3 +1,4 @@
+import { cliAuthScope, codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import { ComposedImageNotVerifiedError } from '../../lsp/composed-image-refs.js';
 import { asc, eq, inArray, ne, or } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
@@ -365,7 +366,15 @@ export async function probeCliPath(
   );
   // Asked as each sandbox is made: the image wait above gave a login time to replace a volume.
   let loginReplaced: string | null = null;
-  const startRefusal = replaced && (async () => (loginReplaced = await replaced(authMounts)));
+  const startRefusal = async () => {
+    if (
+      provider.name === 'codex' &&
+      provider.authMode === 'subscription' &&
+      !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+    )
+      return (loginReplaced = 'A Codex terminal owns this login.');
+    return (loginReplaced = replaced ? await replaced(authMounts) : null);
+  };
   try {
     const versionResult = await spawner(
       {

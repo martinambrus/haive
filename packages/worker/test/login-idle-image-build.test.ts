@@ -77,6 +77,7 @@ const tagFor = (name = 'codex', cliVersion = '1.2.3', id = A) =>
 
 function setup(...rows: Record<string, unknown>[]) {
   const fake = createFakeDb({
+    codexTerminalAuth: schema.codexTerminalAuth,
     cliProviders: schema.cliProviders,
     cliProviderSecrets: schema.cliProviderSecrets,
     containers: schema.containers,

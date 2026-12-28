@@ -60,6 +60,7 @@ function fixture() {
     {
       tasks: schema.tasks,
       users: schema.users,
+      codexTerminalAuth: schema.codexTerminalAuth,
       cliProviders: schema.cliProviders,
       cliInvocations: schema.cliInvocations,
       auditEvents: schema.auditEvents,

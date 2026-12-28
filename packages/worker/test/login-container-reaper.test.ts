@@ -192,7 +192,10 @@ it('labels Docker creation with the API attempt lease before persisting its row'
   const { INSTALL_LABEL, installId } = await import('@haive/shared');
   vi.spyOn(cliAdapterRegistry, 'has').mockReturnValue(true);
   const createContainer = vi.fn(async () => ({ id: 'new-login', remove: vi.fn() }));
-  const db = { insert: () => ({ values: () => ({ returning: async () => [{ id: 'row' }] }) }) };
+  const db = {
+    query: { codexTerminalAuth: { findFirst: async () => undefined } },
+    insert: () => ({ values: () => ({ returning: async () => [{ id: 'row' }] }) }),
+  };
   await createSandboxLoginContainer(db as never, {
     leaseId: 'api-attempt',
     provider: {

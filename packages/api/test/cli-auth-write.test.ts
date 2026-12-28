@@ -26,6 +26,38 @@ const lockWith = (options?: { waitMs?: number }, write = vi.fn(async () => 'writ
 const busy = { status: 409, code: 'cli_auth_busy' };
 
 describe('withCliAuthLocks wait', () => {
+  it('rechecks the claim in the same transaction as the guarded write', async () => {
+    h.tryLock.mockResolvedValue(stubLock());
+    const tx = {
+      query: { codexTerminalAuth: { findFirst: vi.fn(async () => ({ state: 'draining' })) } },
+    };
+    const db = { query: { codexTerminalAuth: { findFirst: async () => undefined } } };
+    const effect = vi.fn();
+    await expect(
+      withCliAuthLocks(db as any, [{ ...provider, name: 'codex' }], async (assertHeld) => {
+        await assertHeld(tx as any);
+        effect();
+      }),
+    ).rejects.toMatchObject(busy);
+    expect(tx.query.codexTerminalAuth.findFirst).toHaveBeenCalledOnce();
+    expect(effect).not.toHaveBeenCalled();
+  });
+  it('refuses a durable Codex claim after acquiring the advisory lock', async () => {
+    const lock = stubLock();
+    h.tryLock.mockResolvedValue(lock);
+    const read = vi.fn(async () => ({ state: 'active' }));
+    const write = vi.fn(async () => 'written');
+    await expect(
+      withCliAuthLocks(
+        { query: { codexTerminalAuth: { findFirst: read } } } as any,
+        [{ ...provider, name: 'codex' }],
+        write,
+      ),
+    ).rejects.toMatchObject(busy);
+    expect(read).toHaveBeenCalledOnce();
+    expect(write).not.toHaveBeenCalled();
+    expect(lock).toHaveBeenCalledOnce();
+  });
   beforeEach(() => {
     vi.useFakeTimers();
     h.tryLock.mockReset();

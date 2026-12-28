@@ -39,7 +39,10 @@ const provider = {
 function syncDb() {
   return {
     selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: provider.id }] }) }),
-    query: { cliProviders: { findFirst: async () => provider } },
+    query: {
+      codexTerminalAuth: { findFirst: async () => undefined, findMany: async () => [] },
+      cliProviders: { findFirst: async () => provider },
+    },
   } as unknown as Database;
 }
 function sourceLabel(userVolume: string, authMode = 'subscription', isolateAuth = false) {
@@ -78,7 +81,7 @@ describe('task auth sync shares the sign-out critical section', () => {
     const pending = syncProviderAuthBack(
       'task',
       provider,
-      {} as Database,
+      syncDb(),
       runner as unknown as DockerRunner,
     );
     await vi.advanceTimersByTimeAsync(500);
@@ -332,6 +335,7 @@ it.each([
   async (authMode, isolateAuth, expectedUserVolume) => {
     const fake = createFakeDb({
       cliInvocations: schema.cliInvocations,
+      codexTerminalAuth: schema.codexTerminalAuth,
       cliProviders: schema.cliProviders,
     });
     const providerId = '00000000-0000-4000-8000-000000000010';
@@ -466,7 +470,10 @@ describe('an API-key copy of a login made through a gateway', () => {
     } as unknown as DockerRunner;
     const db = {
       selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: row.id }] }) }),
-      query: { cliProviders: { findFirst: async () => row } },
+      query: {
+        codexTerminalAuth: { findFirst: async () => undefined, findMany: async () => [] },
+        cliProviders: { findFirst: async () => row },
+      },
     } as unknown as Database;
     await ensureTaskAuthVolumes(ctx, 'task-key', runner, db);
     expect(JSON.parse(volumes.get(taskVol)![LABEL]!)).toEqual(both);

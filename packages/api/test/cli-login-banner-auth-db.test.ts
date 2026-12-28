@@ -75,6 +75,9 @@ describe.skipIf(!url)('login banner refusal transport on Postgres', () => {
   afterEach(async () => {
     for (const client of clients.splice(0)) client.terminate();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await db
+      .delete(schema.codexTerminalAuth)
+      .where(eq(schema.codexTerminalAuth.userId, provider.userId));
     await cleanActor(db, provider.userId);
     expect(h.add).not.toHaveBeenCalled();
   });
@@ -107,6 +110,33 @@ describe.skipIf(!url)('login banner refusal transport on Postgres', () => {
       await release?.();
     }
   }
+
+  it('refuses a Codex terminal intent committed between the initial provider read and the advisory lock', async () => {
+    await db
+      .update(schema.cliProviders)
+      .set({ name: 'codex' })
+      .where(eq(schema.cliProviders.id, provider.id));
+    const codex = { ...provider, name: 'codex' as const };
+    h.beforeLock = async () => {
+      h.beforeLock = undefined;
+      await db.insert(schema.codexTerminalAuth).values({
+        scope: cliAuthScope(codex),
+        sourceVolume: cliAuthScope(codex),
+        userId: provider.userId,
+        providerId: provider.id,
+        repositoryId: randomUUID(),
+        terminalScope: 'repo',
+        ownerKey: randomUUID(),
+        credentialVolume: 'synthetic-terminal-copy',
+        containerName: 'synthetic-terminal-shell',
+        sourceLabels: {},
+        destinations: [],
+        loginGeneration: provider.authGeneration,
+      });
+    };
+    expect(await connect()).toEqual({ opened: true, code: CLI_LOGIN_CLOSE_CODES.AUTH_BUSY });
+    await expectScopeFree(cliAuthScope(codex));
+  });
 
   it('accepts an owned unsupported provider then closes without starting login work', async () => {
     await db

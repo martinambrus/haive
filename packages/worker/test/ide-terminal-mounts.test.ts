@@ -299,6 +299,7 @@ const dockerode = {
 let fake: ReturnType<typeof makeDb>;
 function makeDb() {
   const db = createFakeDb({
+    codexTerminalAuth: schema.codexTerminalAuth,
     repositories: schema.repositories,
     tasks: schema.tasks,
     taskSteps: schema.taskSteps,

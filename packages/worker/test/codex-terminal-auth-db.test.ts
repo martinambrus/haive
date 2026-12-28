@@ -1,0 +1,173 @@
+import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createDatabase, schema, tryCliAuthLock } from '@haive/database';
+import {
+  cliAuthScope,
+  codexTerminalScopeAllows,
+  readCodexTerminalClaim,
+} from '@haive/shared/cli-auth-state';
+import {
+  createCodexTerminalClaim,
+  transitionCodexTerminalClaim,
+} from '../src/sandbox/codex-terminal-auth.js';
+// Test-only cross-package seam. Resolve at runtime so worker's rootDir remains its package.
+const apiGuardModule = new URL('../../api/src/lib/cli-auth-write.ts', import.meta.url).href;
+const { withCliAuthLocks } = (await import(apiGuardModule)) as {
+  withCliAuthLocks: <T>(
+    db: import('@haive/database').Database,
+    providers: import('@haive/shared/cli-auth-state').CliAuthProvider[],
+    write: (
+      assertHeld: (tx?: Pick<import('@haive/database').Database, 'query'>) => Promise<void>,
+    ) => Promise<T>,
+  ) => Promise<T>;
+};
+
+const url = process.env.CODEX_TERMINAL_AUTH_TEST_URL;
+if (url && new URL(url).pathname !== '/codex_terminal_auth_test')
+  throw new Error('Use a dedicated codex_terminal_auth_test database');
+
+describe.skipIf(!url)('durable terminal claims on Postgres', () => {
+  let db: ReturnType<typeof createDatabase>;
+  let provider: typeof schema.cliProviders.$inferSelect;
+  let userId: string;
+  beforeAll(() => {
+    db = createDatabase(url!);
+  });
+  afterAll(async () => {
+    await db.$client.end({ timeout: 5 });
+  });
+  beforeEach(async () => {
+    userId = randomUUID();
+    await db.insert(schema.users).values({
+      id: userId,
+      emailEncrypted: 'synthetic',
+      emailBlindIndex: randomUUID(),
+      passwordHash: 'synthetic',
+    });
+    [provider] = (await db
+      .insert(schema.cliProviders)
+      .values({ userId, name: 'codex', label: 'terminal fixture', authMode: 'subscription' })
+      .returning()) as [typeof provider];
+  });
+  afterEach(async () => {
+    await db.delete(schema.codexTerminalAuth).where(eq(schema.codexTerminalAuth.userId, userId));
+    await db.delete(schema.users).where(eq(schema.users.id, userId));
+  });
+  const input = (p = provider) => ({
+    scope: cliAuthScope(p),
+    sourceVolume: cliAuthScope(p),
+    providerId: p.id,
+    userId,
+    terminalScope: 'repo' as const,
+    ownerKey: randomUUID(),
+    repositoryId: randomUUID(),
+    credentialVolume: `terminal-test-${randomUUID()}`,
+    containerName: `terminal-test-${randomUUID()}`,
+    sourceLabels: {},
+    destinations: ['https://api.openai.com'],
+    loginGeneration: p.authGeneration,
+  });
+  it('admits exactly one simultaneous intent, and the partial unique index rejects a second obligation', async () => {
+    const start = Promise.withResolvers<void>();
+    const attempt = async () => {
+      await start.promise;
+      return createCodexTerminalClaim(db, provider, input());
+    };
+    const first = attempt(),
+      second = attempt();
+    start.resolve();
+    const claims = await Promise.all([first, second]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    await expect(db.insert(schema.codexTerminalAuth).values(input())).rejects.toMatchObject({
+      cause: { code: '23505' },
+    });
+  });
+  it('serializes agent admission against intent and rechecks after pickup', async () => {
+    const lock = await tryCliAuthLock(db, cliAuthScope(provider));
+    expect(lock).not.toBeNull();
+    try {
+      expect(await codexTerminalScopeAllows(db, cliAuthScope(provider))).toBe(true);
+      // Explicit barrier: the agent still holds the scope, so intent cannot commit.
+      expect(await createCodexTerminalClaim(db, provider, input())).toBeNull();
+    } finally {
+      await lock?.();
+    }
+    expect(await createCodexTerminalClaim(db, provider, input())).not.toBeNull();
+    expect(await codexTerminalScopeAllows(db, cliAuthScope(provider))).toBe(false);
+    expect(await codexTerminalScopeAllows(db, cliAuthScope(provider), 'publication', true)).toBe(
+      true,
+    );
+  });
+  it('uses shared scope across rows, leaves unrelated scopes free, and refuses both sides of a provider move', async () => {
+    const claim = await createCodexTerminalClaim(db, provider, input());
+    expect(claim).not.toBeNull();
+    const shared = { ...provider, id: randomUUID() };
+    const isolated = { ...provider, isolateAuth: true };
+    expect(await codexTerminalScopeAllows(db, cliAuthScope(shared))).toBe(false);
+    expect(await codexTerminalScopeAllows(db, cliAuthScope(isolated))).toBe(true);
+    for (const pair of [
+      [provider, isolated],
+      [isolated, provider],
+    ]) {
+      await expect(
+        withCliAuthLocks(db, pair, async (assertHeld) =>
+          db.transaction(async (tx) => {
+            await assertHeld(tx);
+            await tx
+              .update(schema.cliProviders)
+              .set({ isolateAuth: true })
+              .where(eq(schema.cliProviders.id, provider.id));
+          }),
+        ),
+      ).rejects.toMatchObject({ code: 'cli_auth_busy' });
+    }
+    expect(
+      (await db.query.cliProviders.findFirst({ where: eq(schema.cliProviders.id, provider.id) }))
+        ?.isolateAuth,
+    ).toBe(false);
+  });
+  it('survives coordinator replacement, lock loss and owner deletion, fencing stale generations', async () => {
+    const claim = (await createCodexTerminalClaim(db, provider, input()))!;
+    expect(claim).not.toBeNull();
+    const holder = await tryCliAuthLock(db, claim.scope);
+    try {
+      const locks =
+        await db.$client`select pid from pg_locks where locktype = 'advisory' and granted`;
+      expect(locks).toHaveLength(1);
+      await db.$client`select pg_terminate_backend(${locks[0]!.pid})`;
+      await expect(holder!.assertHeld()).rejects.toThrow();
+    } finally {
+      await holder?.();
+    }
+    const fresh = createDatabase(url!);
+    try {
+      expect((await readCodexTerminalClaim(fresh, claim.scope))?.id).toBe(claim.id);
+    } finally {
+      await fresh.$client.end({ timeout: 5 });
+    }
+    expect(
+      await transitionCodexTerminalClaim(
+        db,
+        { ...claim, generation: randomUUID() },
+        'draining',
+        'preparing',
+      ),
+    ).toBe(false);
+    expect(await transitionCodexTerminalClaim(db, claim, 'draining', 'blocked')).toBe(true);
+    await db.delete(schema.users).where(eq(schema.users.id, userId));
+    expect((await readCodexTerminalClaim(db, claim.scope))?.providerId).toBe(provider.id);
+    expect(await codexTerminalScopeAllows(db, claim.scope)).toBe(false);
+    expect(await transitionCodexTerminalClaim(db, claim, 'blocked', 'released')).toBe(false);
+    expect(
+      await transitionCodexTerminalClaim(
+        db,
+        claim,
+        'blocked',
+        'released',
+        'discarded_after_writer_removal',
+      ),
+    ).toBe(true);
+    expect(await codexTerminalScopeAllows(db, claim.scope)).toBe(true);
+  });
+});

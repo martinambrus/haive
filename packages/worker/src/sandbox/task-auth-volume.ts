@@ -1,3 +1,4 @@
+import { codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import {
   drainCodexPublications,
   CODEX_ACCOUNT_CHANGED,
@@ -1194,7 +1195,19 @@ async function ensureTaskAuthVolumesUnlocked(
           )
         : undefined;
     try {
-      if (release) ({ userHasData } = await readSource());
+      if (release) {
+        if (
+          ctx.providerName === 'codex' &&
+          ctx.authMode === 'subscription' &&
+          db &&
+          !(await codexTerminalScopeAllows(
+            db,
+            cliAuthScope({ ...ctx, name: ctx.providerName, id: ctx.providerId }),
+          ))
+        )
+          throw new CodexLoginBusyError();
+        ({ userHasData } = await readSource());
+      }
       await makeTaskCopy(ctx, taskId, runner, idx, userHasData, invocationId);
     } finally {
       await release?.();
@@ -2600,11 +2613,21 @@ export function codexLoginForRun(
       const underLock = async <T>(
         work: (release: CliAuthLock) => Promise<T>,
         cancel?: AbortSignal,
+        publication = false,
       ) => {
         const release = await waitForCliAuthLock(db, volume, waitMs, ...(cancel ? [cancel] : []));
         if (!release) throw new CodexLoginBusyError();
         try {
           cancel?.throwIfAborted();
+          if (
+            !(await codexTerminalScopeAllows(
+              db,
+              volume,
+              mode === 'mirror' || publication ? 'publication' : 'admission',
+              mode === 'mirror' || publication,
+            ))
+          )
+            throw new CodexLoginBusyError();
           return await work(release);
         } finally {
           await release();
@@ -2624,13 +2647,17 @@ export function codexLoginForRun(
           throw new CliAuthRetryableError('cli_auth_probe_unknown');
         return verifyCodexCopy(db, provider, copy, runner, copy !== taskId);
       };
-      const guard: CodexScope['guard'] = (copy, cancel) => (create) =>
-        underLock(async (release) => {
-          if (!(await verify(copy))) return null;
-          await release.assertHeld();
-          cancel?.throwIfAborted();
-          return create();
-        }, cancel);
+      const guard: CodexScope['guard'] = (copy, cancel, publication) => (create) =>
+        underLock(
+          async (release) => {
+            if (!(await verify(copy))) return null;
+            await release.assertHeld();
+            cancel?.throwIfAborted();
+            return create();
+          },
+          cancel,
+          publication,
+        );
       // Pickup precedes the sandbox watcher. A sequence can also
       // release after its last sandbox watcher has stopped.
       const watch = !signal && mode !== 'refresh' ? watchSupersededRun(invocationId) : undefined;
@@ -2813,6 +2840,12 @@ export async function syncProviderAuthBack(
       }
       return false;
     }
+    if (
+      provider.name === 'codex' &&
+      provider.authMode === 'subscription' &&
+      !(await codexTerminalScopeAllows(db, userVol, 'publication', true))
+    )
+      throw new CodexLoginBusyError();
     if (!(await runner.volumeExists(taskVol, { throwOnFailure: true }))) return false;
     // Re-read after waiting: a settings save holds both old and new scope locks.
     const ledger = { missingProvider: false };

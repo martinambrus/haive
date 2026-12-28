@@ -1,3 +1,4 @@
+import { cliAuthScope, codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import { CLI_LOGIN_LABEL, CLI_LOGIN_LEASE_LABEL } from '@haive/shared/cli-login-lease';
 import { INSTALL_LABEL, installId } from '@haive/shared';
 import Docker from 'dockerode';
@@ -75,6 +76,12 @@ export async function createSandboxLoginContainer(
   const mergedEnv: Record<string, string> = { ...HEADLESS_AUTH_ENV, ...commandSpec.env };
   const envArr = Object.entries(mergedEnv).map(([k, v]) => `${k}=${v}`);
 
+  if (
+    provider.name === 'codex' &&
+    provider.authMode === 'subscription' &&
+    !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+  )
+    throw new Error('A Codex terminal owns this login.');
   const dockerContainer = await docker.createContainer({
     Labels: {
       [CLI_LOGIN_LABEL]: '1',
