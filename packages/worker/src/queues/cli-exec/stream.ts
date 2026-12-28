@@ -520,19 +520,19 @@ export function createStreamJsonCollector(
       // a top-level usage, preferring message.usage, counted ONCE per message.
       const usage = normalizeClaudeUsage(msg?.usage ?? event.usage);
       // An event without a usable id (amp) is its own message.
-      // In both inspected Amp builds end_turn is emitted only for state.type=complete
-      // with no tool_use. Unlike Claude wrappers, that assistant's output is measured.
-      const ampTurnEnded =
+      // Amp measures output for completed tool-use and end-turn assistants. Only end_turn
+      // closes stdin: a completed tool call still needs the rest of its turn to run.
+      const ampAssistantCompleted =
         options.provider === 'amp' &&
         event.parent_tool_use_id == null &&
         event.error == null &&
-        msg?.stop_reason === 'end_turn';
+        (msg?.stop_reason === 'end_turn' || msg?.stop_reason === 'tool_use');
       if (usage) {
         const key = typeof msg?.id === 'string' && msg.id ? msg.id : usage;
         assistantUsageByMessage.set(key, usage);
         const rawUsage = record(msg?.usage ?? event.usage);
         if (
-          ampTurnEnded &&
+          ampAssistantCompleted &&
           typeof rawUsage?.output_tokens === 'number' &&
           Number.isFinite(rawUsage.output_tokens) &&
           rawUsage.output_tokens >= 0
@@ -562,7 +562,7 @@ export function createStreamJsonCollector(
       }
       // Do not synthesize a result: Amp still supplies the success/error result after EOF.
       // Fire after prose so the final answer is collected before the pipe is closed.
-      if (ampTurnEnded) options.onTurnEnd?.();
+      if (ampAssistantCompleted && msg?.stop_reason === 'end_turn') options.onTurnEnd?.();
     }
 
     // A `user` event carrying a tool_result marks a completed tool call — the
@@ -923,7 +923,7 @@ export function createStreamJsonCollector(
       }
       const base = resultUsage ?? assistantUsage;
       if (!base) return null;
-      // Keep placeholders unknown. Amp's completed end_turn usage is independently verified;
+      // Keep placeholders unknown. Amp's completed assistant usage is independently verified;
       // every retained assistant must qualify before its summed output can be trusted.
       const ampOutputKnown =
         assistantUsageByMessage.size > 0 && completedAmpUsage.size === assistantUsageByMessage.size;

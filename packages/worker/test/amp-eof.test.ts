@@ -184,7 +184,7 @@ describe('Amp EOF completion', () => {
     });
   });
 
-  it.each([undefined, 'tool_use', null])(
+  it.each([undefined, null, 'max_tokens'])(
     'keeps output unknown and stdin open for stop_reason %s',
     (stop_reason) => {
       const onTurnEnd = vi.fn();
@@ -194,6 +194,39 @@ describe('Amp EOF completion', () => {
       expect(c.getTokenUsage()).toMatchObject({ outputTokens: null, totalTokens: 46161 });
     },
   );
+
+  it('keeps measured tool-use output without closing stdin, including a killed run', () => {
+    const onTurnEnd = vi.fn();
+    const c = collector('amp', onTurnEnd);
+    for (const [stop_reason, output_tokens] of [
+      ['tool_use', 339],
+      ['tool_use', 81],
+      ['end_turn', 114],
+    ] as const) {
+      c.onChunk(
+        line({
+          ...completed,
+          message: { ...completed.message, stop_reason, usage: { input_tokens: 4, output_tokens } },
+        }),
+      );
+      if (stop_reason === 'tool_use') expect(onTurnEnd).not.toHaveBeenCalled();
+    }
+    expect(c.getTokenUsage()).toMatchObject({
+      inputTokens: 12,
+      outputTokens: 534,
+      totalTokens: 546,
+    });
+    expect(c.getResult()).toBeNull();
+    expect(onTurnEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps unknown output when a tool-use turn is followed by an incomplete assistant', () => {
+    const c = collector('amp');
+    for (const stop_reason of ['tool_use', null]) {
+      c.onChunk(line({ ...completed, message: { ...completed.message, stop_reason } }));
+    }
+    expect(c.getTokenUsage()).toMatchObject({ outputTokens: null, totalTokens: 92322 });
+  });
 
   it('does not trust another provider with the same final message shape', () => {
     const onTurnEnd = vi.fn();
