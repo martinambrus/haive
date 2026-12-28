@@ -53,6 +53,8 @@ function harness(
     envVars?: Record<string, string>;
     mounted?: string;
     racingMount?: string;
+    mountTarget?: string;
+    mountType?: string;
     scope?: 'task' | 'repo';
     onCreate?: () => void;
   } = {},
@@ -96,7 +98,13 @@ function harness(
     inspect: async () => {
       const mounted = opts.mounted ?? (raced ? opts.racingMount : undefined);
       if (mounted && remove.mock.calls.length === 0) {
-        const Mounts = [{ Type: 'volume', Name: mounted }];
+        const Mounts = [
+          {
+            Type: opts.mountType ?? 'volume',
+            Name: mounted,
+            Destination: opts.mountTarget ?? auth[0]!.target,
+          },
+        ];
         return {
           Id: container.id,
           State: { Running: true },
@@ -275,6 +283,61 @@ describe('terminals without the stored login', () => {
     const { open, execs } = harness('grok', 0, { racingMount, scope });
     await expect(open(scope)).rejects.toThrow('create conflict');
     expect(execs).toEqual([]);
+  });
+
+  it.each(
+    SCOPES.flatMap((scope) =>
+      (
+        [
+          ['grok', 0],
+          ['amp', 0],
+          ['amp', 1],
+        ] as const
+      ).flatMap(([name, index]) =>
+        (['reuse', 'sibling'] as const).map((path) => [scope, name, index, path] as const),
+      ),
+    ),
+  )(
+    '%s %s auth target %i rejects a differently named login volume on the %s path',
+    async (scope, name, index, path) => {
+      const auth = harness(name).auth;
+      const mounted = `${auth[index]!.source}_previous_scope`;
+      const { open, created, remove, execs } = harness(name, 0, {
+        scope,
+        mountTarget: auth[index]!.target,
+        ...(path === 'reuse' ? { mounted } : { racingMount: mounted }),
+      });
+      if (path === 'sibling') {
+        await expect(open(scope)).rejects.toThrow('create conflict');
+        expect(execs).toEqual([]);
+        expect(remove).not.toHaveBeenCalled();
+      } else {
+        expect((await open(scope)).created).toBe(true);
+        expect(remove).toHaveBeenCalledExactlyOnceWith({ force: false });
+        expect(created).toHaveLength(1);
+        expect(created[0]!.HostConfig.Binds).toEqual([]);
+      }
+    },
+  );
+
+  it.each(
+    (['grok', 'amp'] as const).flatMap((name) =>
+      (['reuse', 'sibling'] as const).flatMap((path) =>
+        (['bind', 'other-target'] as const).map((kind) => [name, path, kind] as const),
+      ),
+    ),
+  )('reuses %s on the %s path with a %s mount', async (name, path, kind) => {
+    const auth = harness(name).auth;
+    const mounted = `${auth[0]!.source}_unrelated`;
+    const { open, created, remove } = harness(name, 0, {
+      scope: 'repo',
+      mountType: kind === 'bind' ? 'bind' : 'volume',
+      mountTarget: kind === 'bind' ? auth[0]!.target : '/unrelated',
+      ...(path === 'reuse' ? { mounted } : { racingMount: mounted }),
+    });
+    expect((await open('repo')).created).toBe(false);
+    expect(remove).not.toHaveBeenCalled();
+    expect(created).toHaveLength(0);
   });
 
   it.each(SCOPES)('replaces a running %s grok shell holding the stored login', async (scope) => {

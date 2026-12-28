@@ -307,7 +307,12 @@ export async function ensureShellContainer(
   const withheld = new Set(storedMounts.filter((m, i) => authMounts[i] !== m).map((m) => m.source));
 
   const mountsWithheld = (info: Docker.ContainerInspectInfo) =>
-    withheld.size > 0 && info.Mounts.some((m) => withheld.has(m.Name!));
+    withoutStoredLogin
+      ? info.Mounts.some(
+          (m) =>
+            m.Type === 'volume' && storedMounts.some((stored) => stored.target === m.Destination),
+        )
+      : withheld.size > 0 && info.Mounts.some((m) => withheld.has(m.Name!));
 
   // Reuse an existing container when one is still alive — covers the
   // "navigate away then back within 2 min" path described in the plan.
