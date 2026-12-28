@@ -127,14 +127,6 @@ export async function reapOrphanedAuthVolumes(
   const names = await deps.listAuthVolumes();
   if (names.length === 0) return 0;
 
-  // Owner deletion never cancels a terminal's publication obligation. Protect both
-  // resources before considering owner liveness or removing any container mounting them.
-  const claims = await db.query.codexTerminalAuth.findMany({
-    where: ne(schema.codexTerminalAuth.state, 'released'),
-    columns: { sourceVolume: true, credentialVolume: true },
-  });
-  const retained = new Set(claims.flatMap((claim) => [claim.sourceVolume, claim.credentialVolume]));
-
   const slugs = (rows: { id: string }[]) => new Set(rows.map((r) => cliAuthIdSlug(r.id)));
   // Keep the full id for ledger-based sync-back. A volume's truncated slug alone cannot
   // identify the provider row (in particular an isolated provider's user volume).
@@ -153,6 +145,14 @@ export async function reapOrphanedAuthVolumes(
     providers: slugs(await db.select({ id: schema.cliProviders.id }).from(schema.cliProviders)),
     users: slugs(await db.select({ id: schema.users.id }).from(schema.users)),
   };
+
+  // Owner deletion never cancels a terminal's publication obligation. Protect both
+  // resources before considering owner liveness or removing any container mounting them.
+  const claims = await db.query.codexTerminalAuth.findMany({
+    where: ne(schema.codexTerminalAuth.state, 'released'),
+    columns: { sourceVolume: true, credentialVolume: true },
+  });
+  const retained = new Set(claims.flatMap((claim) => [claim.sourceVolume, claim.credentialVolume]));
 
   const orphans = selectOrphanAuthVolumes(names, live).filter((name) => !retained.has(name));
   if (orphans.length === 0) return 0;
