@@ -46,6 +46,10 @@ const availableFamily = (family: unknown): Family => {
   if (!parsed.success) throw new HttpError(400, 'Invalid tooling family');
   return parsed.data;
 };
+const familyNames = { claude: 'Claude', gemini: 'Gemini', grok: 'Grok' } satisfies Record<
+  Family,
+  string
+>;
 const protection = {
   claude: CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION,
   gemini: CONFIG_KEYS.GEMINI_PROJECT_SETTINGS_PROTECTION,
@@ -196,7 +200,11 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
           locator === 'root'
             ? stored
                 .filter((g) => !current(g))
-                .map(({ cwdRel, loaderContract }) => ({ cwdRel, loaderContract }))
+                .map(({ cwdRel, loaderContract, acceptedBy }) => ({
+                  cwdRel,
+                  loaderContract,
+                  reason: acceptedBy !== ownerId ? 'former_owner' : 'older_contract',
+                }))
             : undefined,
       },
     };
@@ -239,7 +247,7 @@ projectToolingRoutes.get('/:id/tooling-consent', noStore, requireAuth, async (c)
       new Date().toISOString(),
     );
     if (review.empty) {
-      const name = { claude: 'Claude', gemini: 'Gemini', grok: 'Grok' }[family];
+      const name = familyNames[family];
       return c.json({
         ...details,
         state,
@@ -330,7 +338,14 @@ projectToolingRoutes.post('/:id/tooling-consent', noStore, requireAuth, async (c
       ownerId,
       body.data.previewToken,
     );
-    if (!(await configService.getBoolean(protection[preview.family], true))) throw changed();
+    if (!(await configService.getBoolean(protection[preview.family], true))) {
+      const name = familyNames[preview.family];
+      throw new HttpError(
+        409,
+        `The administrator turned off protection for ${name}. You can’t approve ${name} tooling until protection is back on.`,
+        'configuration_changed',
+      );
+    }
     // Parsing the full projection is mandatory even if the HTTP caller fabricated acknowledgement.
     const review = toolingReview(
       captured.binding,

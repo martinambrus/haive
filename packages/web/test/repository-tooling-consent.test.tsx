@@ -75,6 +75,63 @@ it('a slow closed review cannot populate a reopened context and reveal is cleare
   release({ ...reply, form: { ...reply.form, description: 'Stale review' } });
   await waitFor(() => expect(screen.queryByText('Stale review')).toBeNull());
 });
+it('shows a protection refusal immediately after the approval form in the named review dialog', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  const message =
+    'The administrator turned off protection for Grok. You can’t approve Grok tooling until protection is back on.';
+  const grok = { ...reply, family: 'grok' };
+  h.get
+    .mockResolvedValueOnce(grok)
+    .mockResolvedValueOnce(grok)
+    .mockResolvedValue({
+      ...grok,
+      state: 'unprotected',
+      previewToken: null,
+    });
+  h.post.mockRejectedValue(new Error(message));
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  fireEvent.click(await screen.findByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Review repository tooling' }));
+  const alert = await dialog.findByRole('alert');
+  expect(alert.textContent).toBe(message);
+  const approve = dialog.getByRole('button', { name: 'Approve' }) as HTMLButtonElement;
+  expect(alert.previousElementSibling).toBe(approve.form);
+  expect(approve.disabled).toBe(true);
+  fireEvent.click(dialog.getByRole('button', { name: 'Review again' }));
+  await dialog.findByRole('button', { name: 'Approve' });
+  expect(dialog.queryByRole('alert')).toBeNull();
+  expect(dialog.getByText(message)).toBeTruthy();
+});
+
+it('announces a review failure even when no preview loaded', async () => {
+  h.get.mockResolvedValueOnce(reply).mockRejectedValueOnce(new Error('Review unavailable'));
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  const dialog = within(screen.getByRole('dialog', { name: 'Review repository tooling' }));
+  expect((await dialog.findByRole('alert')).textContent).toBe('Review unavailable');
+});
+
+it.each(['Claude', 'Gemini', 'Grok'])(
+  'explains why Approve is disabled when %s protection is off',
+  async (name) => {
+    const family = name.toLowerCase();
+    window.history.replaceState(null, '', '/?toolingFamily=' + family);
+    h.get.mockResolvedValue({ ...reply, family, state: 'unprotected', previewToken: null });
+    render(<RepositoryToolingConsent repositoryId="repo" />);
+    await openReview();
+    const dialog = within(screen.getByRole('dialog'));
+    const approve = await dialog.findByRole('button', { name: 'Approve' });
+    expect((approve as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      dialog.getByText(
+        `The administrator turned off protection for ${name}. You can’t approve ${name} tooling until protection is back on.`,
+      ),
+    ).toBeTruthy();
+  },
+);
+
 it('a stale-token rejection disables approval until a new review', async () => {
   h.get.mockResolvedValue(reply);
   h.post.mockRejectedValue(new Error('Configuration changed; review again.'));
@@ -411,16 +468,51 @@ it.each(['claude', 'gemini', 'grok'])(
   },
 );
 
+it('explains why only inactive Grok approvals are listed and identifies each one', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok');
+  h.get.mockResolvedValue({
+    ...reply,
+    family: 'grok',
+    loaderContract: 'grok-hooks-v1',
+    inactiveGrants: [
+      { cwdRel: '.', loaderContract: 'grok-hooks-v1', reason: 'former_owner' },
+      { cwdRel: '__pkg__', loaderContract: 'old__loader__', reason: 'older_contract' },
+    ],
+  });
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await screen.findByText(/None are approved for the repository root/);
+  expect(screen.getByText(/inactive approvals below/i)).toBeTruthy();
+  const former = screen.getByRole('button', { name: /Revoke inactive Grok.*repository root/ });
+  expect(former.parentElement?.textContent).toMatch(/former owner.*no longer applies/i);
+  const older = screen.getByRole('button', { name: /Revoke inactive Grok.*__pkg__/ });
+  expect(older.parentElement?.textContent).toMatch(/older.*loading rules.*no longer applies/i);
+  expect(within(older.parentElement!).getByText('"old__loader__"').tagName).toBe('CODE');
+  expect(former.parentElement?.textContent).toContain('Loading rules version "grok-hooks-v1"');
+  expect(former.getAttribute('aria-label')).toContain('Loading rules version "grok-hooks-v1"');
+  fireEvent.click(former);
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/former owner.*no longer applies/i));
+  expect(h.post).not.toHaveBeenCalled();
+});
+
 it('revokes an inactive grant by its own contract while keeping the current root control', async () => {
   const generation = randomUUID();
   const inactive = { cwdRel: '.', loaderContract: 'old__loader__' };
-  h.get.mockResolvedValue({ ...reply, generation, hasGrant: true, inactiveGrants: [inactive] });
+  h.get.mockResolvedValue({
+    ...reply,
+    generation,
+    hasGrant: true,
+    inactiveGrants: [{ ...inactive, reason: 'older_contract' }],
+  });
   h.post.mockResolvedValue({});
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
   render(<RepositoryToolingConsent repositoryId="repo" />);
   await screen.findByRole('button', { name: 'Revoke root approval' });
   fireEvent.click(screen.getByRole('button', { name: /Revoke inactive Claude.*old__loader__/ }));
-  expect(confirm).toHaveBeenCalledWith(expect.stringContaining(inactive.loaderContract));
+  expect(screen.queryByText(/inactive approvals below/i)).toBeNull();
+  const version = 'Loading rules version "old__loader__"';
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining(version));
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/older.*loading rules/i));
   expect(h.post).toHaveBeenCalledWith('/repositories/repo/tooling-consent', {
     action: 'revoke',
     family: 'claude',
@@ -428,7 +520,7 @@ it('revokes an inactive grant by its own contract while keeping the current root
     expectedGeneration: generation,
   });
   const status = await screen.findByRole('status');
-  expect(status.textContent).toContain(inactive.loaderContract);
+  expect(status.textContent).toContain(version);
 });
 
 it('drops the approved notice once a failed reveal marks the review stale', async () => {
@@ -489,7 +581,7 @@ it('names a revoked directory as literal text in the success notice', async () =
   expect(status.querySelector('strong')).toBeNull();
 });
 
-it('shows the Grok subdirectory refusal on the card with the name kept literal', async () => {
+it('leads with the literal Grok subdirectory cause on the card and in review', async () => {
   window.history.replaceState(null, '', '/?toolingFamily=grok');
   h.get.mockResolvedValue({
     ...reply,
@@ -502,11 +594,18 @@ it('shows the Grok subdirectory refusal on the card with the name kept literal',
   });
   render(<RepositoryToolingConsent repositoryId="repo" />);
   expect((await screen.findByText('".grok/hooks/__extra__"')).tagName).toBe('CODE');
-  expect(screen.getByText(/Task runs remain protected/)).toBeTruthy();
+  expect(screen.getByText(/Task runs remain protected/).textContent).toMatch(/^Root review/);
+  await openReview();
+  const dialog = within(screen.getByRole('dialog'));
+  expect((await dialog.findByText('".grok/hooks/__extra__"')).tagName).toBe('CODE');
+  expect(dialog.queryByText(/unsupported declarations/)).toBeNull();
+  expect(dialog.getByText(/^Root review.*The subdirectory/).textContent).toContain(
+    'Task runs remain protected.',
+  );
 });
 
-it('confirms that managed calls remain protected for malformed Grok hooks', async () => {
-  window.history.replaceState(null, '', '/?toolingFamily=grok');
+it('scopes malformed Grok hooks to the root card and the linked task review', async () => {
+  window.history.replaceState(null, '', '/?toolingFamily=grok&toolingContext=' + randomUUID());
   h.get.mockResolvedValue({
     ...reply,
     family: 'grok',
@@ -518,6 +617,12 @@ it('confirms that managed calls remain protected for malformed Grok hooks', asyn
   render(<RepositoryToolingConsent repositoryId="repo" />);
   await screen.findByText(/A Grok hook file is malformed/);
   expect(screen.getByText(/Task runs remain protected/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Review task context' }));
+  const dialog = within(screen.getByRole('dialog'));
+  await dialog.findByText(/A Grok hook file is malformed/);
+  expect(dialog.getByText(/Task runs remain protected/).textContent).toMatch(
+    /^Task review.*A Grok hook file is malformed/,
+  );
 });
 
 it('flags reviewable Grok hooks on the card before opening the dialog', async () => {

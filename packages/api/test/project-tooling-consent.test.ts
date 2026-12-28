@@ -270,7 +270,13 @@ it.each(['claude', 'gemini', 'grok'] as const)(
     vi.mocked(configService.getBoolean).mockImplementation(
       async (key) => key !== `config:sandbox:${family}ProjectSettingsProtection`,
     );
-    expect((await post({ action: 'approve', acknowledge: true, previewToken })).status).toBe(409);
+    const refused = await post({ action: 'approve', acknowledge: true, previewToken });
+    expect(refused.status).toBe(409);
+    const name = { claude: 'Claude', gemini: 'Gemini', grok: 'Grok' }[family];
+    expect(await refused.json()).toMatchObject({
+      code: 'configuration_changed',
+      error: `The administrator turned off protection for ${name}. You can’t approve ${name} tooling until protection is back on.`,
+    });
     expect(h.decide).not.toHaveBeenCalled();
     const revoke = {
       action: 'revoke',
@@ -359,12 +365,14 @@ it('keeps inactive contracts revocable separately from a current grant at the sa
     { cwdRel: '.', loaderContract: 'old' },
     { cwdRel: 'app', loaderContract: 'older' },
     { cwdRel: 'other', loaderContract: grant.loaderContract },
+    { cwdRel: 'other', loaderContract: 'old' },
   ];
   const grants = [
     grant,
     { ...grant, ...inactiveGrants[0] },
     { ...grant, ...inactiveGrants[1] },
     { ...grant, ...inactiveGrants[2], acceptedBy: randomUUID() },
+    { ...grant, ...inactiveGrants[3], acceptedBy: randomUUID() },
     { ...grant, family: 'gemini', loaderContract: 'old' },
   ];
   await fake.db
@@ -374,7 +382,12 @@ it('keeps inactive contracts revocable separately from a current grant at the sa
     })
     .where(eq(schema.repositories.id, repoId));
   const result = (await (await get()).json()) as any;
-  expect(result.inactiveGrants).toEqual(inactiveGrants);
+  expect(result.inactiveGrants).toEqual([
+    { ...inactiveGrants[0], reason: 'older_contract' },
+    { ...inactiveGrants[1], reason: 'older_contract' },
+    { ...inactiveGrants[2], reason: 'former_owner' },
+    { ...inactiveGrants[3], reason: 'former_owner' },
+  ]);
   expect(result).toMatchObject({
     generation,
     hasGrant: true,
@@ -384,7 +397,8 @@ it('keeps inactive contracts revocable separately from a current grant at the sa
   const revoke = {
     action: 'revoke',
     family: 'claude',
-    ...result.inactiveGrants[0],
+    cwdRel: result.inactiveGrants[0].cwdRel,
+    loaderContract: result.inactiveGrants[0].loaderContract,
     expectedGeneration: generation,
   };
   expect((await post(revoke)).status).toBe(200);

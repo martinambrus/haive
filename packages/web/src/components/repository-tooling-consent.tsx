@@ -15,12 +15,13 @@ import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { MarkdownView } from '@/components/markdown/markdown-view';
 
 type GrantKey = { cwdRel: string; loaderContract: string };
+type InactiveGrant = GrantKey & { reason: 'former_owner' | 'older_contract' };
 type Preview = GrantKey & {
   state: string;
   reason?: string;
   family: Family;
   otherGrantCwds?: string[];
-  inactiveGrants?: GrantKey[];
+  inactiveGrants?: InactiveGrant[];
   generation: string | null;
   hasGrant: boolean;
   previewToken: string | null;
@@ -49,6 +50,22 @@ const revokeNotice =
   'Revoke affects future runs only. CLI runs already in progress keep their settings.';
 const approvalCheck =
   'Each time a task starts a CLI, Haive checks again whether the approval still applies. The files must match the approved versions exactly.';
+function inactiveReason(grant: InactiveGrant) {
+  if (grant.reason === 'former_owner')
+    return 'A former owner granted this approval, so it no longer applies.';
+  if (grant.reason === 'older_contract')
+    return 'This approval was for an older version of the loading rules and no longer applies.';
+  return 'This approval no longer applies.';
+}
+function grantLocation(cwdRel: string, markdown = false) {
+  if (cwdRel === '.') return 'the repository root';
+  const path = toolingDisplayJson(cwdRel);
+  return markdown ? toolingInlineCode(path) : path;
+}
+function loadingRulesVersion(loaderContract: string, markdown = false) {
+  const version = toolingDisplayJson(loaderContract);
+  return `Loading rules version ${markdown ? toolingInlineCode(version) : version}`;
+}
 function notice(p: Preview, scope = 'root') {
   const name = familyNames[p.family];
   if (p.state === 'unprotected')
@@ -67,7 +84,7 @@ function notice(p: Preview, scope = 'root') {
       case 'unavailable':
         return `The ${scope} Grok hook files are unavailable for review. Task runs remain protected.`;
       case 'unsupported':
-        return `The ${scope} Grok hook files contain unsupported declarations. Task runs remain protected.`;
+        return `${scope === 'root' ? 'Root' : 'Task'} review — ${p.reason ?? 'This Grok hook set cannot be approved.'} Task runs remain protected.`;
       default:
         return `There is no approval for the current ${scope} Grok command hooks.`;
     }
@@ -78,6 +95,13 @@ function notice(p: Preview, scope = 'root') {
       ? 'The current root configuration cannot be reviewed completely. Task runs remain protected.'
       : `Repository ${name} tooling is inactive for the current root configuration. Review it to enable the supported subset.`;
 }
+function approvalDisabledReason(p: Preview) {
+  if (p.state === 'unprotected' && p.form) {
+    const name = familyNames[p.family];
+    return `The administrator turned off protection for ${name}. You can’t approve ${name} tooling until protection is back on.`;
+  }
+  return p.reason;
+}
 function emptyReason(p: Preview) {
   if (!p.previewToken && (p.state === 'missing' || p.state === 'changed' || p.state === 'applied'))
     return p.reason;
@@ -85,8 +109,6 @@ function emptyReason(p: Preview) {
 function rootNotice(p: Preview) {
   const reason = emptyReason(p);
   if (reason) return reason;
-  if (p.family === 'grok' && p.state === 'unsupported' && p.reason)
-    return `${p.reason} Task runs remain protected.`;
   if (p.family === 'grok' && p.state === 'missing' && p.previewToken)
     return 'This repository has Grok command hooks to review. None are approved for the repository root.';
   return notice(p);
@@ -175,19 +197,18 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     action: 'approve' | 'revoke',
     p: Preview,
     r: Review | null,
-    inactive?: GrantKey,
+    inactive?: InactiveGrant,
   ) {
     const name = familyNames[p.family];
     const { cwdRel, loaderContract } = inactive ?? p;
-    const location = cwdRel === '.' ? 'the repository root' : toolingDisplayJson(cwdRel);
-    const contract = inactive ? toolingDisplayJson(loaderContract) : null;
+    const location = grantLocation(cwdRel);
     // The notice is Markdown: a directory such as __pkg__ must not turn into bold text.
-    const shownLocation = cwdRel === '.' ? location : toolingInlineCode(location);
+    const shownLocation = grantLocation(cwdRel, true);
     if (
       action === 'revoke' &&
       !window.confirm(
-        contract
-          ? `Revoke inactive ${name} tooling approval for ${location} under contract ${contract}? ${revokeNotice}`
+        inactive
+          ? `Revoke inactive ${name} tooling approval for ${location}? ${inactiveReason(inactive)} ${revokeNotice}\n\n${loadingRulesVersion(loaderContract)}`
           : `Revoke ${name} tooling approval for ${location}? ${revokeNotice}`,
       )
     )
@@ -218,8 +239,8 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
       setSuccess(
         action === 'approve'
           ? `${name} tooling approved for ${shownLocation}.`
-          : contract
-            ? `Inactive ${name} tooling approval for ${shownLocation} under contract ${toolingInlineCode(contract)} revoked.`
+          : inactive
+            ? `Inactive ${name} tooling approval for ${shownLocation} revoked. ${loadingRulesVersion(loaderContract, true)}`
             : `${name} tooling approval for ${shownLocation} revoked.`,
       );
       await refresh();
@@ -252,6 +273,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     }
   }
   const approved = review?.preview?.state === 'applied';
+  const reason = review?.preview && approvalDisabledReason(review.preview);
   return (
     <Card className="border-amber-500/40 bg-amber-950/20">
       <h2 className="text-lg font-semibold text-amber-200">Repository tooling consent</h2>
@@ -271,6 +293,9 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         </select>
       </div>
       <MarkdownView body={root ? rootNotice(root) : 'Checking the current root configuration…'} />
+      {!!root?.inactiveGrants?.length && !root.hasGrant && !root.otherGrantCwds?.length && (
+        <MarkdownView body="Haive keeps the inactive approvals below so you can revoke them." />
+      )}
       {success && (
         <div role="status" className="text-sm text-emerald-300">
           <InlineMarkdown body={success} />
@@ -292,17 +317,26 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
             Revoke {familyNames[root.family]} approval for {toolingDisplayJson(cwdRel)}
           </Button>
         ))}
-        {root?.inactiveGrants?.map((grant) => (
-          <Button
-            key={JSON.stringify([grant.cwdRel, grant.loaderContract])}
-            onClick={() => void decide('revoke', root, null, grant)}
-          >
-            Revoke inactive {familyNames[root.family]} approval for{' '}
-            {grant.cwdRel === '.' ? 'the repository root' : toolingDisplayJson(grant.cwdRel)} under
-            contract {toolingDisplayJson(grant.loaderContract)}
-          </Button>
-        ))}
       </div>
+      {root?.inactiveGrants?.map((grant) => {
+        const name = familyNames[root.family];
+        return (
+          <div
+            key={JSON.stringify([grant.cwdRel, grant.loaderContract])}
+            className="mt-3 flex flex-wrap items-center gap-2 text-sm"
+          >
+            <InlineMarkdown
+              body={`${name} approval for ${grantLocation(grant.cwdRel, true)}. ${inactiveReason(grant)} ${loadingRulesVersion(grant.loaderContract, true)}`}
+            />
+            <Button
+              aria-label={`Revoke inactive ${name} approval for ${grantLocation(grant.cwdRel)} (${loadingRulesVersion(grant.loaderContract)})`}
+              onClick={() => void decide('revoke', root, null, grant)}
+            >
+              Revoke inactive {name} approval
+            </Button>
+          </div>
+        );
+      })}
       <Dialog
         className="max-w-3xl"
         open={review !== null}
@@ -315,7 +349,6 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
             <DialogTitle>Review repository tooling</DialogTitle>
           </DialogHeader>
           <Button onClick={close}>Close review</Button>
-          <FormError message={review?.error ?? null} />
           {review?.preview &&
             !review.stale &&
             !emptyReason(review.preview) &&
@@ -349,9 +382,12 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
               }
             />
           )}
+          <FormError message={review?.error ?? null} />
           {review?.preview && (
             <>
-              {review.preview.reason && <MarkdownView body={review.preview.reason} />}
+              {reason && (review.stale || review.preview.state !== 'unsupported') && (
+                <MarkdownView body={reason} />
+              )}
               {review.preview.hasGrant && <MarkdownView body={revokeNotice} />}
               <MarkdownView body="Environment values are never revealed." />
               <div className="flex gap-2">
