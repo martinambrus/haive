@@ -2478,11 +2478,11 @@ export async function ddevRestart(
 export async function ddevSnapshot(
   handle: DdevRunnerHandle,
   name: string,
-  opts: { onLine?: DdevLineSink; signal?: AbortSignal } = {},
-): Promise<{ exitCode: number; output: string }> {
+  opts: { onLine?: DdevLineSink; signal?: AbortSignal; live?: LiveDatabase } = {},
+): Promise<{ exitCode: number; output: string; snapshotFile?: string }> {
   const snapshot = (target: string) =>
     ddevExec(handle, `snapshot --name=${target}`, { timeoutMs: 600_000, onLine: opts.onLine });
-  // Import and post-migration snapshots normally reuse their deterministic
+  // Import and post-migration snapshots reuse their deterministic restore
   // names. After Keep those names may still hold the owner's rejected backup.
   for (const ordinary of [ddevImportSnapshotName, ddevMigratedSnapshotName]) {
     if (name === ordinary(handle.taskId)) {
@@ -2490,7 +2490,23 @@ export async function ddevSnapshot(
         handle.taskId,
         async () => {
           const target = ordinary(await durabilityKey(getDb(), handle.taskId));
-          return snapshotInTurn(handle, () => snapshot(target), undefined, opts.signal);
+          // A previous file at the deterministic name would pass an existence check
+          // even if DDEV wrote nothing. Publish only this attempt's verified file.
+          const pending = ordinary('pending-' + randomUUID());
+          const result = await snapshotInTurn(
+            handle,
+            () => snapshot(pending),
+            undefined,
+            opts.signal,
+          );
+          if (result.exitCode !== 0) return result;
+          const check = await ddevSnapshotWritten(handle, pending, opts.live, target);
+          if (!check.written) return { ...result, exitCode: check.exitCode };
+          const snapshotFile = /^HAIVE_SNAPSHOT_WRITTEN=([A-Za-z0-9._-]+)$/m.exec(
+            check.output,
+          )?.[1];
+          if (!snapshotFile?.startsWith(target + '-')) return result;
+          return { ...result, snapshotFile };
         },
         opts.signal,
       );
@@ -2527,14 +2543,29 @@ function backupPin(live: LiveDatabase): BackupPin {
 /** The runner-side check behind `ddevSnapshotWritten`: prints HAIVE_SNAPSHOT_WRITTEN when the
  *  project holds a non-empty snapshot file `<name>-<engine>_<version>.<ext>` (DDEV 1.25.3), or the
  *  `<name>` directory older DDEV wrote. Retry requires a file labelled for the live series.
- *  Exits 0 either way. */
+ *  With publishAs it promotes the verified file and prints its final basename. */
 export function ddevSnapshotWrittenScript(
   projectDir: string,
   name: string,
   live?: LiveDatabase,
+  publishAs?: string,
 ): string {
   if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('Invalid DDEV snapshot name');
   const dir = `${shellQuote(projectDir)}/.ddev/db_snapshots`;
+  if (publishAs) {
+    if (!/^[A-Za-z0-9._-]+$/.test(publishAs)) throw new Error('Invalid DDEV snapshot name');
+    // Keep the old recovery point until the rename. The provisional name never
+    // participates in cold recovery, even if the worker dies during the write.
+    const label = live ? `${live.type}_${backupPin(live).series}.` : '';
+    return (
+      `[ ! -L ${shellQuote(projectDir)}/.ddev ] && [ ! -L ${dir} ] || exit 1; ` +
+      `cd ${dir} || exit 1; set -- ${name}-${label}*; ` +
+      `[ "$#" = 1 ] && [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] || exit 0; ` +
+      `case "$1" in *[!A-Za-z0-9._-]*) exit 1;; esac; ` +
+      `file=${publishAs}\${1#${name}}; mv -fT -- "$1" "$file" || exit 1; ` +
+      `echo "HAIVE_SNAPSHOT_WRITTEN=$file"`
+    );
+  }
   if (live) {
     const { series } = backupPin(live);
     return (
@@ -2557,10 +2588,11 @@ export async function ddevSnapshotWritten(
   handle: DdevRunnerHandle,
   name: string,
   live?: LiveDatabase,
+  publishAs?: string,
 ): Promise<{ written: boolean | null; exitCode: number; output: string }> {
   const result = await runnerExec(
     handle,
-    ddevSnapshotWrittenScript(handle.projectDir, name, live),
+    ddevSnapshotWrittenScript(handle.projectDir, name, live, publishAs),
     {
       timeoutMs: 15_000,
     },
@@ -3047,7 +3079,7 @@ export function ddevMigratedSnapshotName(taskId: string): string {
 
 /** `ddev utility migrate-database <type>:<version>` — converts the existing DB to a
  *  new dbtype/dbversion IN PLACE (MySQL/MariaDB only; rejects Postgres). The original
- *  dump was consumed at 01c, so this — preceded by ddevSnapshot — is the only safe
+ *  dump may have been consumed at 01c1, so this — preceded by ddevSnapshot — is the only safe
  *  path for a mid-task DB version change. */
 export async function ddevMigrateDatabase(
   handle: DdevRunnerHandle,

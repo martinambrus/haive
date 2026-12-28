@@ -162,7 +162,7 @@ import {
 } from '@haive/shared';
 import { runnerCheckoutMatches } from './checkout-identity.js';
 import { RunnerProbeError } from './runner-probe.js';
-import { DdevBootAbortedError } from './ddev-boot-cancellation.js';
+import { DdevBootAbortedError, DdevBoots } from './ddev-boot-cancellation.js';
 import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
 import {
   DdevRestoreRefused,
@@ -1341,6 +1341,63 @@ describe('cold restore series', () => {
     });
     return events;
   }
+
+  it('T986-74 verifies and publishes inside one exclusive turn and cold boots the new series', async () => {
+    const name = 'haive-migrated-' + task;
+    const file = name + '-mariadb_11.4.zst';
+    const projectDir = await mkdtemp(join(tmpdir(), 'post migration '));
+    const dir = join(projectDir, '.ddev/db_snapshots');
+    await mkdir(dir, { recursive: true });
+    const old = 'haive-import-' + task + '-mariadb_10.11.zst';
+    await writeFile(join(dir, old), 'old');
+    const turn = vi.spyOn(DdevBoots.prototype, 'exclusive');
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      const command = args.at(-1)!;
+      const snapshot = /ddev snapshot --name=([a-z0-9-]+)/.exec(command);
+      if (snapshot) {
+        expect(turn).toHaveBeenCalledOnce();
+        await writeFile(join(dir, snapshot[1] + '-mariadb_11.4.zst'), 'new');
+        return { stdout: '', stderr: '' };
+      }
+      if (command.includes('HAIVE_SNAPSHOT_WRITTEN')) {
+        expect(turn).toHaveBeenCalledOnce();
+        const result = spawnSync('sh', ['-c', command], { encoding: 'utf8' });
+        expect(result.status).toBe(0);
+        return result;
+      }
+      return docker(bin, args);
+    });
+    try {
+      const result = await ddevSnapshot(
+        { taskId: task, container: ddevRunnerName(task), projectDir },
+        name,
+        { live: { type: 'mariadb', version: '11.4.12' } },
+      );
+      expect(result).toMatchObject({ snapshotFile: file });
+      const files = await readdir(dir);
+      expect(files.sort()).toEqual([old, file]);
+      h.exec.mockImplementation(docker);
+      const events = simulate('mariadb_10.11.zst');
+      h.list.mockResolvedValue(
+        [
+          ...files,
+          h.snapshot,
+          'haive-pre-migrate-' + task + '-1798300560000-mariadb_10.11.zst',
+        ].map((name) => ({ name })),
+      );
+      h.stat.mockImplementation(async (_anchor, path) => ({
+        kind: 'file',
+        stats: { mtimeMs: path.endsWith(file) ? 3 : path.includes('pre-migrate') ? 4 : 1 },
+      }));
+      await ensureDdevStarted(task, subpath);
+      expect(events).toEqual(['start 11.4']);
+      expect(ran('ddev snapshot restore ' + name)).toBe(true);
+    } finally {
+      turn.mockRestore();
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
 
   async function expectUnpinned(configured: string, runningSeries: string) {
     const events = simulate('mariadb_10.11.zst', 'check-label', configured);

@@ -803,6 +803,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   const warn = vi.fn();
   const ctx = {
     taskId: 'task-1',
+    taskStepId: 'step-07c',
     repoPath: '/tmp/r',
     db: {
       insert: () => ({ values: record }),
@@ -852,7 +853,12 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       await run();
       return null;
     });
-    m.ddevSnapshot.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
+    m.appendStepWarning.mockReset().mockResolvedValue({});
+    m.ddevSnapshot.mockReset().mockResolvedValue({
+      exitCode: 0,
+      output: '',
+      snapshotFile: 'haive-migrated-task-1-mariadb_10.11.zst',
+    });
     m.ddevSnapshotWritten
       .mockReset()
       .mockResolvedValue({ written: true, exitCode: 0, output: 'HAIVE_SNAPSHOT_WRITTEN\n' });
@@ -1287,6 +1293,61 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     `Then run \`ddev config --database=<type>:<series>\` and \`ddev snapshot restore ${backup}\`.`;
   const absent = { exitCode: 0, output: '' };
 
+  it('T986-74 saves the verified series before restarting and refreshes it on verified Retry', async () => {
+    await writeConfig('10.11');
+    await migrate();
+    expect(m.ddevSnapshot).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'haive-migrated-task-1',
+      expect.objectContaining({ live: { type: 'mariadb', version: '10.11.9' } }),
+    );
+    const saved = m.ddevSnapshot.mock.invocationCallOrder[1]!;
+    expect(saved).toBeGreaterThan(record.mock.invocationCallOrder[1]!);
+    expect(saved).toBeLessThan(m.ddevRestart.mock.invocationCallOrder[0]!);
+    await migrate();
+    expect(m.ddevMigrateDatabase).toHaveBeenCalledOnce();
+    expect(m.ddevSnapshot).toHaveBeenCalledTimes(3);
+    expect(m.appendStepWarning).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'exit', 'throw'])(
+    'T986-74 warns after a verified migration if the recovery snapshot fails (%s)',
+    async (failure) => {
+      await writeConfig('10.11');
+      m.ddevSnapshot.mockResolvedValueOnce(absent);
+      if (failure === 'throw') m.ddevSnapshot.mockRejectedValueOnce(new Error('private stderr'));
+      else
+        m.ddevSnapshot.mockResolvedValueOnce({
+          exitCode: failure === 'exit' ? 17 : 0,
+          output: 'private stderr',
+        });
+      await expect(migrate()).resolves.toMatchObject({ action: 'migrate', reconciled: true });
+      expect(m.appendStepWarning).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.stringMatching(/restore pre-migration data/i),
+      );
+      expect(JSON.stringify([warn.mock.calls, m.appendStepWarning.mock.calls])).not.toContain(
+        'private stderr',
+      );
+    },
+  );
+
+  it('T986-74 honours Stop while waiting for the verified snapshot turn', async () => {
+    await writeConfig('10.11');
+    const stop = new AbortController();
+    m.ddevSnapshot
+      .mockResolvedValueOnce(absent)
+      .mockImplementationOnce((_handle, _name, opts) => abortDdevTurn(stop, opts.signal));
+    await expect(
+      ddevReconcileStep.apply(
+        { ...(ctx as object), signal: stop.signal } as never,
+        { formValues: { confirmDbMigration: true } } as never,
+      ),
+    ).rejects.toBeInstanceOf(TaskCancelledError);
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
   it('cancels a Stop while waiting for the pre-migration backup turn', async () => {
     await writeConfig('10.11');
     const stop = new AbortController();
@@ -1508,7 +1569,10 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       type: 'mariadb',
       version: '10.4.34',
     });
-    expect(m.ddevSnapshot).toHaveBeenCalledOnce();
+    expect(m.ddevSnapshot.mock.calls.map(([, name]) => name)).toEqual([
+      name,
+      'haive-migrated-task-1',
+    ]);
     expect(m.withDdevBackupOverride).toHaveBeenCalledOnce();
     expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(2);
     expect(m.ddevRestart).toHaveBeenCalledOnce();
@@ -1675,7 +1739,12 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       output: { baseline: { dbType: 'mariadb', dbVersion: '10.11', configHash: 'first' } },
     });
     await migrate();
-    expect(m.ddevSnapshot).toHaveBeenCalledTimes(2);
+    expect(m.ddevSnapshot.mock.calls.map(([, name]) => name)).toEqual([
+      expect.stringMatching(/^haive-pre-migrate-/),
+      'haive-migrated-task-1',
+      expect.stringMatching(/^haive-pre-migrate-/),
+      'haive-migrated-task-1',
+    ]);
     expect(marker).toBe('');
   });
 
