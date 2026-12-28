@@ -280,7 +280,7 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
     budget.exhausted();
     return true;
   }
-  function intervals(text: string): Range[] | null {
+  function scan(text: string): Range[] | null {
     if (!values.length) return [];
     if (exhausted()) return null;
     if (!text.length) return [];
@@ -316,19 +316,17 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
   }
   // Backslash and slash have the same width. Merge both readings before marking
   // so a raw match cannot hide an overlapping match or shift its offsets.
-  function hookMatches(text: string) {
-    const raw = intervals(text);
+  function intervals(text: string): Range[] | null {
+    const raw = scan(text);
     if (!raw || !text.includes('\\')) return raw;
-    const normalized = intervals(text.replaceAll('\\', '/'));
+    const normalized = scan(text.replaceAll('\\', '/'));
     return normalized && union(raw, normalized);
   }
-  function replace(value: string, matches = intervals(value)) {
-    return matches === null ? WITHHELD : mark(value, matches);
-  }
   return {
-    replace,
-    hookMatches,
-    replaceHookCommand: (value: string) => replace(value, hookMatches(value)),
+    replace(value: string) {
+      const matches = intervals(value);
+      return matches === null ? WITHHELD : mark(value, matches);
+    },
     find: intervals,
     /** `replace` of the value, and the same with the ranges of `also` replaced too. */
     widened(value: string, also: Range[]): [string, string] {
@@ -515,7 +513,7 @@ function hookUrlPreview(
 
   // The owner needs the destination even when the host itself is an env value. Only
   // mark the path, but search the whole spelling so a cut at ? or # cannot expose a prefix.
-  const matches = env.raw.hookMatches(value);
+  const matches = env.raw.find(value);
   const hidden = url.origin + '/[withheld]';
   if (!matches) return hidden;
   const shown = redactGitUrl(url.href);
@@ -547,7 +545,7 @@ function hookUrlPreview(
       // that cross the authority or query boundary, and keep only covered matches.
       if (/[\t\n\r]/.test(value)) {
         const clean = value.replace(/[\t\n\r]/g, '');
-        const split = env.raw.hookMatches(clean);
+        const split = env.raw.find(clean);
         if (!split) return hidden;
         const offsets = hookOffsets(value);
         const written = split.map<Range>(([from, to]) => [offsets[from]!, offsets[to - 1]! + 1]);
@@ -1082,9 +1080,7 @@ function buildReport(
                     matcher,
                     group: groupIndex,
                     index,
-                    command: full()
-                      ? ''
-                      : fallbackSafe(replaceEnv.replaceHookCommand(hook.command)),
+                    command: safe(hook.command),
                   };
                   if (
                     kind === 'grok' &&

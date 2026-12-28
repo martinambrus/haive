@@ -347,7 +347,7 @@ settings under `.gemini/` to Gemini and the remaining sources to Claude. Grok pr
 Claude and Cursor values from compatibility sources. A path belongs to no CLI:
 rules, note and source paths are replaced with every CLI's values. Commands, args and
 permission entries first merge overlapping or adjacent occurrences of captured env values of at least eight
-characters in the raw text (also with backslashes read as slashes for hook commands) and replace each merged interval with `[env value]`, then pass
+characters in the raw text (also with backslashes read as slashes) and replace each merged interval with `[env value]`, then pass
 through `redactCredentialText` before truncation.
 Each `indexOf` hit charges `found - from + value.length`; each final miss charges
 `text.length - from`. Checks around every search bound work to the report budget plus one

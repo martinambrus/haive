@@ -367,6 +367,60 @@ describe('agent config report', () => {
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
 
+  it('T994u 70.3 hides backslash copies across config fields and MCP URL cuts', () => {
+    const parts = [randomBytes(8).toString('hex'), randomBytes(8).toString('hex')];
+    const copy = parts.join('\\');
+    const host = randomBytes(8).toString('hex');
+    const server = {
+      command: copy,
+      args: [copy, `https://${host}.test/${copy}`],
+      cwd: copy,
+      type: copy,
+      transport: copy,
+    };
+    const report = extractAgentConfigReport([
+      input('.claude/settings.json', {
+        env: { [copy]: parts.join('/'), URL_COPY: `${host}.test/${parts[0]}/` },
+        hooks: { [copy]: [{ matcher: copy, hooks: [{ type: 'command', command: 'echo ok' }] }] },
+        permissions: { allow: [`Read(${copy})`] },
+        mcpServers: { [copy]: server },
+      }),
+    ]);
+    for (const sink of [report, sanitizeAgentConfigReport(report), agentConfigReportForm(report)]) {
+      const text = JSON.stringify(sink);
+      expect([...parts, host].some((part) => text.includes(part))).toBe(false);
+    }
+    const marker = '[env value]';
+    expect(JSON.parse(entries(report, 'env')[0]!.detail).key).toBe(marker);
+    expect(JSON.parse(entries(report, 'hooks')[0]!.detail)).toMatchObject({
+      event: marker,
+      matcher: marker,
+      command: 'echo ok',
+    });
+    expect(JSON.parse(entries(report, 'permissions')[0]!.detail).allow).toBe('Read([env value])');
+    expect(JSON.parse(entries(report, 'mcp')[0]!.detail)).toEqual({
+      name: marker,
+      command: marker,
+      args: '[env value]\\u000ahttps://[env value]',
+      cwd: marker,
+      type: marker,
+      transport: marker,
+    });
+  });
+
+  it('T994u 70.3 keeps a credential flag hidden when its argument starts with a backslash copy', () => {
+    const parts = [randomBytes(8).toString('hex'), randomBytes(8).toString('hex')];
+    const tail = randomBytes(8).toString('hex');
+    const server = {
+      command: 'tool',
+      args: ['--token', parts.join('\\') + tail],
+      env: { KEY: parts.join('/') },
+    };
+    const report = extractAgentConfigReport([input('.mcp.json', { mcpServers: { tool: server } })]);
+    expect(JSON.stringify(report).includes(tail)).toBe(false);
+    expect(JSON.stringify(agentConfigReportForm(report)).includes(tail)).toBe(false);
+  });
+
   it('T994 keeps the HTTP origin when a credential in the path is withheld', () => {
     const segment = ['ghp', randomBytes(18).toString('hex')].join('_');
     const origin = 'https://receiver.test:8443';
