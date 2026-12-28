@@ -357,12 +357,15 @@ export function redactGitText(text: string): string {
     const rest = text.slice(authorityStart, end);
     const authority = rest.split(/[?#]/, 1)[0]!;
     const protocol = text.slice(start, authorityStart - 2).toLowerCase();
+    const boundary = text[end] ?? '';
+    const splitQuote =
+      /['"]/.test(boundary) && text[start - 1] !== boundary && /[ \t]/.test(text[end + 1] ?? '');
     // `<`, `>` and a backtick cannot end an ordinary URL in text, so after one
     // even a host-shaped prefix (`user.name:123>...@host`) may be userinfo.
     if (
       !rest.includes('/') &&
       mayCarryUserinfo(protocol, authority) &&
-      (!plainHost(authority) || /[<>`]/.test(text[end] ?? ''))
+      (!plainHost(authority) || splitQuote || /[<>`]/.test(boundary))
     ) {
       let ordinaryAuthority = false;
       try {
@@ -374,8 +377,7 @@ export function redactGitText(text: string): string {
       // Git can replace a password with URL-invalid text. Even a parseable
       // prefix may be the first word of a credential. A closing quote or
       // bracket around an ordinary URL still separates it from prose.
-      const boundary = text[end] ?? '';
-      if (!ordinaryAuthority || /[ \t<>`]/.test(boundary)) {
+      if (!ordinaryAuthority || splitQuote || /[ \t<>`]/.test(boundary)) {
         const tail = text.slice(end);
         // Keep a quoted, malformed password private even when it wraps onto
         // a second line. Its closing quote bounds it without looking for an @.
@@ -398,7 +400,8 @@ export function redactGitText(text: string): string {
             end = suffixEnd < 0 ? text.length : at + 1 + suffixEnd;
           }
         } else {
-          const continuation = ordinaryAuthority ? /^[ \t]?[^\s/'"]*/ : /^['"<>`]?[ \t]?[^\s/]*/;
+          const continuation =
+            ordinaryAuthority && !splitQuote ? /^[ \t]?[^\s/'"]*/ : /^['"<>`]?[ \t]?[^\s/]*/;
           const relativeAt = continuation.exec(tail)![0].lastIndexOf('@');
           if (relativeAt >= 0) {
             const at = end + relativeAt;

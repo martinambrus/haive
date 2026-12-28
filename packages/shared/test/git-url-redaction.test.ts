@@ -399,3 +399,24 @@ it.each([
   }
   expect(redactGitUrl(url, true) === url).toBe(true);
 });
+
+it.each(['" ', "' ", '"\t', "'\t"])('withholds quoted split diagnostic tokens, case %#', (gap) => {
+  const left = 'x' + randomBytes(8).toString('hex');
+  const right = randomBytes(8).toString('hex');
+  const output = redactGitText(`failed https://${left}${gap}${right}@host/repo then retry`);
+  expect.soft(output.includes(left)).toBe(false);
+  expect.soft(output.includes(right)).toBe(false);
+  expect(output.endsWith(' then retry')).toBe(true);
+});
+
+it.each(['"', "'"])('keeps the closing %s around a standalone URL', (quote) => {
+  const input = `see ${quote}https://host${quote} support@example.test`;
+  expect(redactGitText(input)).toBe(input.replace('://host', '://host/'));
+});
+
+it('withholds a dotted token separated by an unmatched quote', () => {
+  const left = 'x' + randomBytes(8).toString('hex') + '.test';
+  const right = randomBytes(8).toString('hex');
+  const output = redactGitText(`failed https://${left}" ${right}@host/repo then retry`);
+  expect(output === 'failed https: [withheld] then retry').toBe(true);
+});
