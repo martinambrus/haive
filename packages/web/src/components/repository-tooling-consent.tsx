@@ -382,7 +382,11 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
               }
             />
           )}
-          <FormError message={review?.error ?? null} />
+          {review?.error && (
+            <div className="mt-3">
+              <FormError message={review.error} />
+            </div>
+          )}
           {review?.preview && (
             <>
               {reason && (review.stale || review.preview.state !== 'unsupported') && (

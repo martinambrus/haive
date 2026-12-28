@@ -97,7 +97,9 @@ it('shows a protection refusal immediately after the approval form in the named 
   const alert = await dialog.findByRole('alert');
   expect(alert.textContent).toBe(message);
   const approve = dialog.getByRole('button', { name: 'Approve' }) as HTMLButtonElement;
-  expect(alert.previousElementSibling).toBe(approve.form);
+  const refusal = approve.form!.nextElementSibling!;
+  expect(refusal.contains(alert)).toBe(true);
+  expect(refusal.classList.contains('mt-3')).toBe(true);
   expect(approve.disabled).toBe(true);
   fireEvent.click(dialog.getByRole('button', { name: 'Review again' }));
   await dialog.findByRole('button', { name: 'Approve' });
