@@ -1,4 +1,4 @@
-import { originTrackingArgs } from '../repo/git-fetch.js';
+import { headBoundaryWants, originTrackingArgs } from '../repo/git-fetch.js';
 import { HAIVE_DATA_FILES, logger } from '@haive/shared';
 import {
   LOG_DETAILS_ONLY,
@@ -154,6 +154,7 @@ async function clearScratchMove(dir: string): Promise<void> {
 async function idleScratch(repoPath: string, worktreePath: string): Promise<boolean> {
   if (await gitOperationInProgress(worktreePath, repoPath)) return false;
   const status = await gitRun(worktreePath, [
+    '--no-optional-locks',
     'status',
     '--porcelain',
     '--untracked-files=all',
@@ -215,12 +216,29 @@ export async function fetchOrigin(
     Object.assign(env, helper.env);
     argv.push(...helper.argv);
   }
-  const res = await originGitRun(
-    args.repoPath,
-    [...argv, 'fetch', ...(args.deepen ? ['--deepen=50'] : []), ...originTrackingArgs(args.branch)],
-    { db: args.db, userId: args.userId },
-    env,
-  );
+  const run = (wants: string[]) =>
+    originGitRun(
+      args.repoPath,
+      [
+        ...argv,
+        'fetch',
+        ...(args.deepen ? ['--deepen=50'] : []),
+        ...originTrackingArgs(args.branch),
+        ...wants,
+      ],
+      { db: args.db, userId: args.userId },
+      env,
+    );
+  // A deepen also asks for HEAD's own boundaries, so both sides of the fork deepen.
+  const wants = args.deepen ? await headBoundaryWants(args.repoPath) : [];
+  let res = await run(wants);
+  if (res.code !== 0 && wants.length > 0) {
+    logger.warn(
+      { userId: args.userId, code: res.code },
+      'Plan merge deepen of the checkout side was refused; deepening the branch only',
+    );
+    res = await run([]);
+  }
   if (res.code === 0) return 'present';
   // Deepening only starts with a known tracking ref. If the branch disappeared
   // meanwhile, that ref can no longer tell us what to merge.

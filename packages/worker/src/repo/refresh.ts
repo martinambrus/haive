@@ -1,4 +1,4 @@
-import { originTrackingArgs } from './git-fetch.js';
+import { headBoundaryWants, originTrackingArgs } from './git-fetch.js';
 import { suspendCheckoutSessions } from './interactive-checkout.js';
 import { assertRepoJobOwner, ObsoleteRepoJobError, repoJobPredicate } from './job-owner.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
@@ -333,8 +333,8 @@ export async function usableCheckout(
 
 interface RefreshSource {
   label: string;
-  /** Fetches `branch` into FETCH_HEAD; answers git's first error line, or null. */
-  fetch(branch: string, extra: string[]): Promise<string | null>;
+  /** Fetches `branch` into FETCH_HEAD, then any `wants`; answers git's first error line, or null. */
+  fetch(branch: string, extra: string[], wants?: string[]): Promise<string | null>;
 }
 
 async function sourceFor(
@@ -347,10 +347,10 @@ async function sourceFor(
     if (!folder) return null;
     return {
       label: 'the folder it was imported from',
-      fetch: async (branch, extra) => {
+      fetch: async (branch, extra, wants = []) => {
         const res = await gitRun(
           dest,
-          ['fetch', ...extra, '--', folder, `refs/heads/${branch}`],
+          ['fetch', ...extra, '--', folder, `refs/heads/${branch}`, ...wants],
           undefined,
           { allowFileTransport: true },
         );
@@ -361,7 +361,7 @@ async function sourceFor(
   if (!(await detectOrigin(dest))) return null;
   return {
     label: 'its remote',
-    fetch: async (branch, extra) => {
+    fetch: async (branch, extra, wants = []) => {
       const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' };
       const argv: string[] = [];
       let secret: string | null = null;
@@ -383,7 +383,7 @@ async function sourceFor(
       try {
         const res = await originGitRun(
           dest,
-          [...argv, 'fetch', ...extra, ...originTrackingArgs(branch)],
+          [...argv, 'fetch', ...extra, ...originTrackingArgs(branch), ...wants],
           { db, userId: payload.userId },
           env,
         );
@@ -447,7 +447,11 @@ async function fastForwardInMove(
       return `Not refreshed: this checkout and ${source.label} have no history in common.`;
     }
     if (round > 0) return 'Not refreshed: the history is too shallow to find the common ancestor.';
-    const deepenError = await source.fetch(branch, ['--deepen=50']);
+    // Also ask for HEAD's own boundaries, so both sides of the fork deepen. The
+    // target was read from FETCH_HEAD above, so these extra entries do not move it.
+    const wants = await headBoundaryWants(dest);
+    let deepenError = await source.fetch(branch, ['--deepen=50'], wants);
+    if (deepenError && wants.length > 0) deepenError = await source.fetch(branch, ['--deepen=50']);
     if (deepenError)
       return `Not refreshed: could not deepen ${branch} from ${source.label} (${deepenError}).`;
     base = await gitRun(dest, ['merge-base', 'HEAD', target]);

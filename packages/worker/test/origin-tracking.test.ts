@@ -186,7 +186,9 @@ it('plan merge deepens to the hidden fork before merging develop normally', asyn
   expect(helper).toHaveBeenCalledWith(db, access.credentialId, userId, access.remoteUrl);
   expect(MAX_PLAN_DEEPENS).toBe(2);
   expect(fetch).toHaveBeenCalledTimes(3);
-  for (const call of fetch.mock.calls.slice(1)) {
+  // Each deepen also asks for HEAD's boundary, so the checkout's own side deepens too.
+  const boundaries = [data.main, expect.stringMatching(/^[0-9a-f]{40}$/)];
+  for (const [i, call] of fetch.mock.calls.slice(1).entries()) {
     expect(call).toEqual([
       local,
       [
@@ -198,6 +200,7 @@ it('plan merge deepens to the hidden fork before merging develop normally', asyn
         '--end-of-options',
         'origin',
         `+refs/heads/develop:${tracking}`,
+        boundaries[i],
       ],
       { db, userId },
       { ...env, GIT_TERMINAL_PROMPT: '0' },
@@ -207,6 +210,55 @@ it('plan merge deepens to the hidden fork before merging develop normally', asyn
   expect((await mergeOriginInto(worktree, 'develop', gap.unrelated, identity)).clean).toBe(true);
   expect(open.mock.calls[0]![2]).not.toContain('--allow-unrelated-histories');
   expect(await git(worktree, 'show', '-s', '--format=%P', 'HEAD')).toBe(`${data.main} ${data.tip}`);
+});
+
+// A root the remote never had makes it refuse the whole fetch ("not our ref").
+async function withLocalRoot(local: string): Promise<string> {
+  const orphan = await git(local, 'commit-tree', 'HEAD^{tree}', '-m', 'local root');
+  const join = await git(
+    local,
+    'commit-tree',
+    'HEAD^{tree}',
+    '-p',
+    'HEAD',
+    '-p',
+    orphan,
+    '-m',
+    'join',
+  );
+  await git(local, 'reset', '--hard', join);
+  return orphan;
+}
+
+it('plan merge deepens the branch alone when the remote refuses a checkout boundary', async () => {
+  const { dir } = await fork.copy();
+  const local = path.join(dir, 'local');
+  const orphan = await withLocalRoot(local);
+  const { db, userId } = gateContext(local);
+  using fetch = vi.spyOn(transport, 'originGitRun');
+  const result = await fetchOrigin({ db, userId, repoPath: local, branch: 'develop' });
+  const outcome = await divergence(local, 'develop', result, { db, userId, maxDeepens: 1 }).catch(
+    (error: unknown) => error,
+  );
+  expect(String(outcome)).not.toMatch(/could not deepen/i);
+  const deepens = fetch.mock.calls.map(([, args]) => args).filter((a) => a.includes('--deepen=50'));
+  expect(deepens).toHaveLength(2);
+  expect(deepens[0]).toContain(orphan);
+  expect(deepens[1]!.at(-1)).toBe(`+refs/heads/develop:${tracking}`);
+});
+
+it('refresh deepens the branch alone when the folder refuses a checkout boundary', async () => {
+  const { dir, data } = await fork.copy();
+  const local = path.join(dir, 'local');
+  await withLocalRoot(local);
+  const { db, userId } = gateContext(local);
+  const notice = await fastForward(
+    db,
+    { repositoryId: 'r1', userId, source: 'local_path', localPath: data.origin },
+    local,
+  );
+  expect(notice).not.toMatch(/could not deepen/i);
+  expect(notice).toMatch(/^Not refreshed/);
 });
 
 it('plan merge refuses when the deepen limit leaves the fork hidden', async () => {
@@ -363,11 +415,18 @@ function planSite(local: string) {
     open,
     fetch,
     lastError: () => fake.rows(schema.planMirrorState)[0]?.lastError,
-    checkFetches(deepens: number) {
-      expect(fetch.mock.calls.map(([, args]) => args.includes('--deepen=50'))).toEqual([
+    /** `attempts` 2: each deepen was refused with the checkout's boundaries, then retried without. */
+    checkFetches(deepens: number, attempts: 1 | 2 = 1) {
+      const calls = fetch.mock.calls.map(([, args]) => args);
+      expect(calls.map((args) => args.includes('--deepen=50'))).toEqual([
         false,
-        ...Array(deepens).fill(true),
+        ...Array(deepens * attempts).fill(true),
       ]);
+      if (attempts === 2) {
+        for (const [i, args] of calls.slice(1).entries()) {
+          expect(args.at(-1) === `+refs/heads/develop:${tracking}`).toBe(i % 2 === 1);
+        }
+      }
       expect(helper).toHaveBeenCalledTimes(deepens + 1);
       for (const [, id, user, url] of helper.mock.calls) {
         expect([id, user, url]).toEqual([credentialId, userId, remoteUrl]);
@@ -421,7 +480,8 @@ describe('plan integration at the queue and conversation entry points', () => {
       pushed: false,
       branch: 'develop',
     });
-    site.checkFetches(2);
+    // The new remote never had the old boundary, so each deepen retries the branch alone.
+    site.checkFetches(2, 2);
     expect(site.open).not.toHaveBeenCalled();
     expect(site.lastError()).toBeNull();
   });
@@ -501,7 +561,8 @@ describe('plan integration at the queue and conversation entry points', () => {
       const message =
         'This checkout is shallow. After two deeper fetches, Git found no common history with "origin/develop". Nothing was merged. In the repository terminal, run "git fetch --unshallow <previous address>" if you used Change remote. Replace "<previous address>" with the old remote address. Otherwise, run "git fetch --unshallow". Then retry. To re-import instead, clone the current remote in full on your own machine and add it with Upload archive (zip/tar) or Local directory. Re-importing does not carry over this repository’s plan or its local commits.';
       await expect(site[entry]()).rejects.toMatchObject({ message });
-      site.checkFetches(2);
+      // The new remote never had the old boundary, so each deepen retries the branch alone.
+      site.checkFetches(2, 2);
       expect(site.open).not.toHaveBeenCalled();
       expect(await git(local, 'rev-parse', tracking)).toBe(other);
       expect(await git(local, 'rev-parse', 'HEAD')).toBe(data.main);
@@ -552,7 +613,7 @@ describe('plan integration at the queue and conversation entry points', () => {
       await expect(site[entry]()).rejects.toMatchObject({
         message: expect.stringMatching(/Could not deepen.*exit 128.*develop/),
       });
-      site.checkFetches(1);
+      site.checkFetches(1, 2);
       expect(site.open).not.toHaveBeenCalled();
     },
   );
@@ -566,7 +627,7 @@ describe('plan integration at the queue and conversation entry points', () => {
       .mockImplementationOnce((cwd, args, _owner, env) =>
         gitRun(cwd, args, env, { allowFileTransport: true }),
       )
-      .mockResolvedValueOnce({ code: 128, stdout: '', stderr: 'transport refused private-value' });
+      .mockResolvedValue({ code: 128, stdout: '', stderr: 'transport refused private-value' });
     await expect(site.integrate()).rejects.toThrow(/transport refused \*\*\*/);
     expect(warn).toHaveBeenCalledWith(
       expect.objectContaining({ code: 128 }),
@@ -595,7 +656,8 @@ describe('plan integration at the queue and conversation entry points', () => {
     await git(scratch, 'reset', '--hard', resolved);
     const site = planSite(local);
     await expect(site.detect()).rejects.toThrow(/git fetch --unshallow/);
-    site.checkFetches(2);
+    // The new remote never had the old boundary, so each deepen retries the branch alone.
+    site.checkFetches(2, 2);
     expect(site.open).not.toHaveBeenCalled();
     expect(await git(scratch, 'rev-parse', 'HEAD')).toBe(resolved);
     expect(await git(local, 'rev-parse', 'HEAD')).toBe(data.main);
