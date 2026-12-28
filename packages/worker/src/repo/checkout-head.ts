@@ -1,6 +1,59 @@
+import { isBranchName } from '@haive/shared/git-args';
+import { scrubErrorPaths } from '@haive/shared/logger';
+import { redactGitText } from '@haive/shared/schemas';
 import { lstatNoFollow } from '@haive/shared/fs-safe';
-import { gitRun } from './git-exec.js';
+import { gitRun, type GitRunResult } from './git-exec.js';
 import { gitWorkspaceStatus } from './git-workspace.js';
+
+function readFailure(command: string, result: GitRunResult): string {
+  const reason = scrubErrorPaths(redactGitText(result.stderr || result.stdout))
+    .trim()
+    .slice(0, 500);
+  return reason || `git ${command} failed (exit ${result.code})`;
+}
+
+/** Older tasks stored Git's disambiguated heads/main. A real branch with that
+ * name takes precedence, and a failed lookup must never redirect a merge. */
+export function recordedBranch(repoPath: string, name: string): Promise<string>;
+export function recordedBranch(repoPath: string, name: string | null): Promise<string | null>;
+export async function recordedBranch(
+  repoPath: string,
+  name: string | null,
+): Promise<string | null> {
+  if (!name?.startsWith('heads/')) return name;
+  const short = name.slice('heads/'.length);
+  if (!isBranchName(short)) return name;
+  const exists = async (branch: string) => {
+    const result = await gitRun(repoPath, [
+      'show-ref',
+      '--verify',
+      '--quiet',
+      `refs/heads/${branch}`,
+    ]);
+    if (result.code !== 0 && result.code !== 1) throw new Error(readFailure('show-ref', result));
+    return result.code === 0;
+  };
+  return !(await exists(name)) && (await exists(short)) ? short : name;
+}
+
+/** Short ref names can become heads/main when a tag is also named main.
+ * Preserve the steps' HEAD marker for a detached checkout and null for an unborn branch. */
+export async function readCheckoutBranch(
+  repoPath: string,
+): Promise<{ branch: string | null; error: string | null }> {
+  const head = await gitRun(repoPath, ['symbolic-ref', '-q', 'HEAD']);
+  if (head.code === 1) return { branch: 'HEAD', error: null };
+  if (head.code !== 0) return { branch: null, error: readFailure('symbolic-ref', head) };
+  const ref = head.stdout.trim();
+  if (!ref.startsWith('refs/heads/'))
+    return { branch: null, error: 'HEAD does not name a local branch' };
+  // A symbolic ref exists even before the first commit. Verify the branch's own tip by its full
+  // name, so this read stays distinct from the HEAD reads the merge steps make (and fault-inject).
+  const tip = await gitRun(repoPath, ['rev-parse', '-q', '--verify', `${ref}^{commit}`]);
+  if (tip.code === 1) return { branch: null, error: null };
+  if (tip.code !== 0) return { branch: null, error: readFailure('rev-parse', tip) };
+  return { branch: ref.slice('refs/heads/'.length), error: null };
+}
 
 export interface NamedCheckout {
   ref: string;

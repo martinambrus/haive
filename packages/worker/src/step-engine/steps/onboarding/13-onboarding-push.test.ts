@@ -16,6 +16,8 @@ vi.mock('./_helpers.js', async (importOriginal) => ({
   }),
 }));
 
+import type { MergeResolveState } from '@haive/database';
+import { openResolverMerge } from '../../merge-landing.js';
 import { onboardingPushStep } from './13-onboarding-push.js';
 
 const exec = promisify(execFile);
@@ -110,10 +112,52 @@ describe('13-onboarding-push detect', () => {
     });
   });
 
+  it('compares branch tips when tags shadow the local and tracking names', async () => {
+    const dir = await makeRepo();
+    await addBareOrigin(dir);
+    await git(dir, ['tag', 'main']);
+    await git(dir, ['commit', '--allow-empty', '-m', 'local tip']);
+    await git(dir, ['tag', 'origin/main']);
+    expect(await onboardingPushStep.detect!(mkCtx(dir))).toMatchObject({
+      currentBranch: 'main',
+      fetchOk: true,
+      branchName: 'origin/main',
+      aheadBy: 1,
+      behindBy: 0,
+    });
+  });
+
+  it('self-merges without pulling in the tag before the first push', async () => {
+    const dir = await makeRepo();
+    const bare = await mkTmp('new-origin-');
+    await git(bare, ['init', '--bare', '-b', 'main']);
+    await git(dir, ['remote', 'add', 'origin', httpOrigin(bare)]);
+    await git(dir, ['switch', '-c', 'other']);
+    await git(dir, ['commit', '--allow-empty', '-m', 'unrelated work']);
+    await git(dir, ['tag', 'main']);
+    await git(dir, ['tag', 'origin/main']);
+    await git(dir, ['switch', 'main']);
+    const d = await onboardingPushStep.detect!(mkCtx(dir));
+    const head = async () => (await exec('git', ['rev-parse', 'HEAD'], { cwd: dir })).stdout;
+    const before = await head();
+    const opened = await openResolverMerge(
+      {
+        mergeDir: dir,
+        featureBranch: d.branchName!,
+        baseBranch: d.baseBranch!,
+      } as MergeResolveState,
+      { GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' },
+      '13-onboarding-push',
+    );
+    expect(opened.kind).toBe('merged');
+    expect(await head()).toBe(before);
+    expect(d.branchName).toBe('main');
+  });
+
   it('rejects when the branch read ends with no exit status', async () => {
     const dir = await makeRepo();
     await addBareOrigin(dir);
-    shim = await killGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+    shim = await killGit(['symbolic-ref', '-q', 'HEAD']);
     await expect(onboardingPushStep.detect!(mkCtx(dir))).rejects.toThrow(
       /could not read the checkout's current branch/,
     );
@@ -149,14 +193,14 @@ describe('13-onboarding-push detect', () => {
 // An ordinary git error is no answer either.
 it('rejects exit 128 from the current branch read', async () => {
   const dir = await makeRepo();
-  shim = await failGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+  shim = await failGit(['symbolic-ref', '-q', 'HEAD']);
   await expect(onboardingPushStep.detect!(mkCtx(dir))).rejects.toThrow(/current branch/);
 });
 
 it('a failed origin-ref read cannot supply zero commit counts', async () => {
   const dir = await makeRepo();
   await addBareOrigin(dir);
-  shim = await failGit(['rev-parse', '--verify', '--quiet', 'origin/main']);
+  shim = await failGit(['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main']);
   await expect(onboardingPushStep.detect!(mkCtx(dir))).rejects.toThrow(
     /git rev-parse origin\/main failed/,
   );

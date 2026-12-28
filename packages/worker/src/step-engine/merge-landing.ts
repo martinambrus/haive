@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { MergeResolveState } from '@haive/database';
 import { logger, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import { recordedBranch } from '../repo/checkout-head.js';
 import { gitRun } from '../repo/git-exec.js';
 import {
   GitReadError,
@@ -109,7 +110,8 @@ export async function featureLanded(
       const head = await revParse(repo, 'HEAD');
       return head && (await isCommitAncestor(repo, before, head)) ? false : null;
     }
-    const head = await revParse(repo, `refs/heads/${state.baseBranch}^{commit}`);
+    const base = await recordedBranch(repo, state.baseBranch);
+    const head = await revParse(repo, `refs/heads/${base}^{commit}`);
     if (!head) return null;
     if (head === before) return false;
     // A commit by someone else can advance the base while this step is stopped.
@@ -144,7 +146,8 @@ export async function featureCoverage(
       if (exists.code !== 0 && exists.code !== 1) throw new GitReadError('show-ref', exists.code);
       return exists.code === 1 ? 'absent' : 'unknown';
     }
-    const base = state.baseBranch === 'HEAD' ? 'HEAD' : `refs/heads/${state.baseBranch}`;
+    const name = await recordedBranch(repo, state.baseBranch);
+    const base = name === 'HEAD' ? 'HEAD' : `refs/heads/${name}`;
     if (await isCommitAncestor(repo, tip, base)) return 'contained';
     if (!state.squashCommitSha) return 'unmerged';
     if (!(await isCommitAncestor(repo, state.squashCommitSha, base))) return 'unmerged';
@@ -171,21 +174,24 @@ export async function openResolverMerge(
   stepKey: string,
 ): Promise<ResolverMergeOpen> {
   const { mergeDir: dir, featureBranch: ref, priorSquash } = state;
-  if (remoteIncoming(state, stepKey)) {
+  if (remoteIncoming(state, stepKey) || state.mergeStage === 'base-sync') {
     // Merge by object id so a concurrent fetch cannot change the commit we record.
     const incomingSha = await revParse(dir, `refs/remotes/${ref}^{commit}`);
     if (!incomingSha) return { kind: 'refused', detail: `Cannot resolve refs/remotes/${ref}` };
     const opened = await openMerge(dir, incomingSha, ['-m', `Merge ${ref}`], env);
     return { ...opened, incomingSha };
   }
-  const open = (mergeEnv = env) => openMerge(dir, ref, ['-m', `Merge ${ref}`], mergeEnv);
-  if (!priorSquash || state.mergeStage === 'base-sync') return open();
+  // Local features and onboarding's self-merge both need a branch revision.
+  // Keep the short name only in the merge message.
+  const incoming = `refs/heads/${ref}`;
+  const open = (mergeEnv = env) => openMerge(dir, incoming, ['-m', `Merge ${ref}`], mergeEnv);
+  if (!priorSquash) return open();
   const { commit, merge } = priorSquash;
   if (!(await isCommitAncestor(dir, commit, 'HEAD'))) return open();
   const feature = await revParse(dir, `${merge}^2^{commit}`);
   const base = await revParse(dir, `${commit}^1^{commit}`);
   if (!feature || !base) return { kind: 'refused', detail: null };
-  if (!(await isCommitAncestor(dir, feature, `${ref}^{commit}`))) return open();
+  if (!(await isCommitAncestor(dir, feature, `${incoming}^{commit}`))) return open();
 
   const name = `haive-merge-graft-${randomUUID()}`;
   try {

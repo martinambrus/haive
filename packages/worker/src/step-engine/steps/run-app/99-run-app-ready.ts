@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
 import { CONFIG_KEYS, configService } from '@haive/shared';
-import { safeErrorDetails } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import {
   TaskCancelledError,
   ReopenStepFormError,
@@ -24,6 +24,7 @@ import { resolveTaskDirectAccess } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { buildCommitDiffArtifact } from '../workflow/_commit-diff.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
+import { readCheckoutBranch, recordedBranch } from '../../../repo/checkout-head.js';
 import { detectOrigin, gitRun, pushBranch } from '../../../repo/git-push.js';
 import {
   unregisteredGitlinks,
@@ -214,12 +215,12 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     let commitPreview: GitPreview | null = null;
     let commitPreviewError: string | null = null;
     if (hasGit) {
-      const branchRes = await gitRun(workspacePath, ['rev-parse', '--abbrev-ref', 'HEAD']);
-      branch = branchRes.code === 0 ? branchRes.stdout.trim() : null;
-      if (branchRes.code !== 0) {
-        branchError = `could not read the checkout's current branch: ${(branchRes.stderr || branchRes.stdout).trim()}`;
+      const current = await readCheckoutBranch(workspacePath);
+      branch = current.branch;
+      if (!branch) {
+        branchError = `could not read the checkout's current branch: ${current.error ?? 'unborn HEAD'}`;
         ctx.logger.warn(
-          { workspacePath, branchError },
+          { taskId: ctx.taskId, stepId: ctx.taskStepId },
           'run-app-ready: branch unreadable; push not offered',
         );
       }
@@ -503,7 +504,8 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         ? 'nothing to commit'
         : 'committed'
       : 'finished without committing';
-    const pushTo = values.push && detected.hasOrigin ? detected.branch : null;
+    const pushTo =
+      values.push && detected.hasOrigin ? await recordedBranch(workspace, detected.branch) : null;
     if (values.push && detected.hasOrigin && !pushTo) {
       await warnStep(ctx, [
         `The push you asked for was not made: ${detected.branchError ? literal(detected.branchError) : "the checkout's current branch was not read."}`,
@@ -529,7 +531,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     if (pushTo) {
       // Not best effort: a put-back that fails fails the step, and its Retry finishes it.
       if (detected.baseBranch) {
-        const target = detected.baseBranch;
+        const target = await recordedBranch(workspace, detected.baseBranch);
         if (values.commit && detected.commitPreview)
           await assertGitPreviewBranch(workspace, detected.commitPreview, !nothing);
         await warnStep(
@@ -561,8 +563,11 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         });
         pushed = true;
       } catch (err) {
-        pushNote = ` (push failed: ${err instanceof Error ? err.message : String(err)})`;
-        ctx.logger.warn({ err, taskId: ctx.taskId }, 'run-app-ready: push failed');
+        pushNote = ` (push failed: ${safeErrorMessage(err)})`;
+        ctx.logger.warn(
+          { ...safeErrorDetails(err), taskId: ctx.taskId },
+          'run-app-ready: push failed',
+        );
       }
     }
 

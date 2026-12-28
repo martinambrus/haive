@@ -20,6 +20,7 @@ vi.mock('../src/repo/credentials.js', () => ({
   })),
 }));
 
+import * as branchRevert from '../src/project-state/branch-revert.js';
 import { gate4PushStep } from '../src/step-engine/steps/workflow/11a-gate-4-push.js';
 import { getDecryptedCredentials } from '../src/repo/credentials.js';
 
@@ -326,9 +327,55 @@ describe('gate-4 push: apply', () => {
   });
 });
 
+it('pushes the feature tip and sets upstream when a tag has the same name', async () => {
+  const { dir, bare } = await makeRepo(true);
+  await git(dir, ['tag', BRANCH]);
+  await git(dir, ['commit', '--allow-empty', '-m', 'feature tip']);
+  const { ctx } = makeCtx(dir);
+  const detected = await gate4PushStep.detect!(ctx);
+  const out = await gate4PushStep.apply(
+    ctx,
+    applyArgs(detected, { push: true, setUpstream: true }),
+  );
+  expect(out).toMatchObject({ pushed: true, branch: BRANCH });
+  const read = async (cwd: string, ...args: string[]) =>
+    (await exec('git', args, { cwd })).stdout.trim();
+  expect(await read(bare!, 'rev-parse', `refs/heads/${BRANCH}`)).toBe(
+    await read(dir, 'rev-parse', 'HEAD'),
+  );
+  expect(await read(dir, 'rev-parse', '--symbolic-full-name', '@{upstream}')).toBe(
+    `refs/remotes/origin/${BRANCH}`,
+  );
+  expect(await read(bare!, 'tag', '--list')).toBe('');
+});
+
+it('pushes a recorded heads/ branch and restores projections from the recorded base', async () => {
+  const { dir, bare } = await makeRepo(true);
+  await git(dir, ['branch', 'main']);
+  const { ctx } = makeCtx(dir);
+  const detected = await gate4PushStep.detect!(ctx);
+  const putBack = vi.spyOn(branchRevert, 'putBackProjections').mockResolvedValue([]);
+  try {
+    const out = await gate4PushStep.apply(
+      ctx,
+      applyArgs(
+        { ...detected, branch: `heads/${BRANCH}`, baseBranch: 'heads/main' },
+        { push: true },
+      ),
+    );
+    expect(putBack).toHaveBeenCalledWith(
+      expect.objectContaining({ branch: BRANCH, target: 'main' }),
+    );
+    expect(out).toMatchObject({ pushed: true, branch: BRANCH });
+    expect(await bareHasBranch(bare!)).toBe(true);
+  } finally {
+    putBack.mockRestore();
+  }
+});
+
 it('a failed branch read fails the push gate', async () => {
   const { dir } = await makeRepo(false);
-  const shim = await failGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+  const shim = await failGit(['symbolic-ref', '-q', 'HEAD']);
   try {
     await expect(gate4PushStep.detect!(makeCtx(dir).ctx)).rejects.toThrow(/current branch/);
   } finally {

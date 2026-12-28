@@ -563,10 +563,10 @@ function mkCtx(parent: string, db: unknown): StepContext {
   } as unknown as StepContext;
 }
 /** A ctx whose db answers detect's reads: 01-worktree-setup put a task with no repository in `wt`. */
-function detectCtx(parent: string, wt: string): StepContext {
+function detectCtx(parent: string, wt: string, baseBranch = 'main'): StepContext {
   const setup = {
     detectOutput: null,
-    output: { mode: 'worktree', worktreePath: wt, branchName: 'feature/x', baseBranch: 'main' },
+    output: { mode: 'worktree', worktreePath: wt, branchName: 'feature/x', baseBranch },
     iterations: [],
   };
   return {
@@ -1073,6 +1073,50 @@ describe('12 merge choices on Retry', () => {
       expect(result.resolved).toBe(true);
       expect(await git(parent, ['show', 'main:feature.txt'])).toBe('feature\n');
       expect(await revOf(parent)).toBe(halted.baseShaBefore);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('retries a stored heads/main merge after the tag is gone', async () => {
+    const spy = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      const mergeDir = path.join(parent, '.haive/worktrees/old-base');
+      await git(parent, ['worktree', 'add', '--detach', mergeDir, 'main']);
+      await h.db
+        .update()
+        .set({
+          mergeResolveState: {
+            mode: 'cross-branch',
+            phase: 'pending',
+            baseBranch: 'heads/main',
+            featureBranch: 'feature/x',
+            mergeDir,
+            preMergeBaseSha: await revOf(parent),
+          },
+        })
+        .where(null);
+      const detected = await worktreeCleanupStep.detect!(detectCtx(parent, wt, 'heads/main'));
+      expect(await run(detected, { action: 'merge_remove', squashMerge: false })).toMatchObject({
+        resolved: true,
+      });
+      expect(h.getState()).toMatchObject({ baseBranch: 'main', merged: true });
+      expect(await git(parent, ['show', 'main:feature.txt'])).toBe('feature\n');
+    } finally {
+      spy.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('checks containment against a recorded heads/main after a merge', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, run } = passes(parent);
+      await run(det(wt), { action: 'merge_remove', squashMerge: false });
+      const saved = { ...h.getState()!, baseBranch: 'heads/main' };
+      expect(await landing.featureCoverage(parent, 'feature/x', saved)).toBe('contained');
     } finally {
       await rm(parent, { recursive: true, force: true });
     }
@@ -4474,34 +4518,41 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
     }
   });
 
-  it('uses the parent for a blank PR base on a recorded HEAD base', async () => {
-    const { parent, wt } = await setupWorktree();
-    const bare = await pushParentMainToOrigin(parent);
-    try {
-      const detected = det(wt, {
-        baseBranch: 'HEAD',
-        parentBranch: 'main',
-        hasOrigin: true,
-        originUrl: httpOrigin(bare),
-        prWorkflowAvailable: true,
-      });
-      await worktreeCleanupStep.apply(
-        mkCtx(parent, makeDb().db),
-        applyArgs(detected, {
-          action: 'create_pr',
-          prCredentialId: 'cred-1',
-          prBaseBranch: '   ',
-        }),
-      );
-      expect(openPullRequest).toHaveBeenLastCalledWith(
-        expect.anything(),
-        expect.objectContaining({ base: 'main' }),
-      );
-    } finally {
-      await rm(parent, { recursive: true, force: true });
-      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
-    }
-  });
+  it.each([
+    ['   ', 'main', 'main'],
+    ['   ', 'heads/main', 'main'],
+    ['heads/main', 'main', 'heads/main'],
+  ])(
+    'opens a PR for saved base "%s" and recorded base %s against %s',
+    async (prBaseBranch, baseBranch, expected) => {
+      const { parent, wt } = await setupWorktree();
+      const bare = await pushParentMainToOrigin(parent);
+      try {
+        const detected = det(wt, {
+          baseBranch,
+          parentBranch: 'main',
+          hasOrigin: true,
+          originUrl: httpOrigin(bare),
+          prWorkflowAvailable: true,
+        });
+        await worktreeCleanupStep.apply(
+          mkCtx(parent, makeDb().db),
+          applyArgs(detected, {
+            action: 'create_pr',
+            prCredentialId: 'cred-1',
+            prBaseBranch,
+          }),
+        );
+        expect(openPullRequest).toHaveBeenLastCalledWith(
+          expect.anything(),
+          expect.objectContaining({ base: expected }),
+        );
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+        await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+      }
+    },
+  );
 
   it('C3 create_pr: the branch is pushed with the files put back', async () => {
     const { parent, wt } = await setupWorktree(stateFiles({}, AT_FORK));
@@ -5057,6 +5108,41 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
 });
 
 describe('12 pre-push base sync (origin advanced after 00a)', () => {
+  it('retries a recorded heads/main through merge and push despite shadowing tags', async () => {
+    const spy = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    const { parent, wt } = await setupWorktree();
+    const bare = await pushParentMainToOrigin(parent);
+    try {
+      await advanceOrigin(bare, 'new.txt', 'from origin');
+      await git(parent, ['fetch', 'origin']);
+      await git(parent, ['tag', 'main', 'refs/remotes/origin/main']);
+      await git(parent, ['tag', 'origin/main', 'HEAD']);
+      await git(parent, ['tag', 'feature/x', 'HEAD']);
+      const d = await worktreeCleanupStep.detect!(detectCtx(parent, wt, 'heads/main'));
+      const { state } = await mergeThenApply(parent, d, {
+        action: 'merge_remove',
+        pushBase: true,
+        squashMerge: false,
+      });
+      expect(state).toMatchObject({
+        mode: 'same-branch',
+        baseBranch: 'main',
+        baseSyncRounds: 1,
+        pushed: true,
+      });
+      expect(
+        (await git(bare, ['log', '-2', '--format=%s', 'refs/heads/main'])).trim().split('\n'),
+      ).toEqual(['Merge origin/main', 'Merge feature/x']);
+      expect(await git(bare, ['show', 'main:new.txt'])).toBe('from origin');
+      expect(await gitCode(bare, ['show', 'main:feature.txt'])).toBe(0);
+      expect((await git(parent, ['symbolic-ref', 'HEAD'])).trim()).toBe('refs/heads/main');
+    } finally {
+      spy.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it('a claim lost during fetch leaves shared refs and FETCH_HEAD untouched', async () => {
     const { parent, wt } = await setupWorktree();
     const bare = await pushParentMainToOrigin(parent);

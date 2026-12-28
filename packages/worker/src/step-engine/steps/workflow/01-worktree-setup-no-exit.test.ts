@@ -92,7 +92,7 @@ function notes(ctx: StepContext, d: Detect) {
 describe('01 worktree setup: a branch read that gave no answer', () => {
   it('records why and warns on the form when no earlier step recorded a base', async () => {
     const root = await mkRepo(true);
-    shim = await killGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+    shim = await killGit(['symbolic-ref', '-q', 'HEAD']);
     const ctx = mkCtx(root);
     const d = await worktreeSetupStep.detect!(ctx);
     expect(d.currentBranch).toBeNull();
@@ -106,12 +106,38 @@ describe('01 worktree setup: a branch read that gave no answer', () => {
 
   it('keeps the error in detect but shows no note when 00a recorded a base', async () => {
     const root = await mkRepo(true);
-    shim = await killGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+    shim = await killGit(['symbolic-ref', '-q', 'HEAD']);
     const ctx = mkCtx(root, DEVELOP_ROW);
     const d = await worktreeSetupStep.detect!(ctx);
     expect(d.syncedBase).toBe('develop');
     expect(d.currentBranchError).toMatch(/could not read the checkout's current branch/);
     expect(notes(ctx, d)).toHaveLength(0);
+  });
+
+  it('records the current branch when a tag has the same name', async () => {
+    const root = await mkRepo(true);
+    await git(root, ['tag', 'main']);
+    await git(root, ['commit', '--allow-empty', '-m', 'main tip']);
+    const detected = await worktreeSetupStep.detect!(
+      mkCtx(root, [{ output: { base: 'heads/main' } }]),
+    );
+    expect(detected).toMatchObject({ currentBranch: 'main', syncedBase: 'main' });
+  });
+
+  it('forks the local tip from a legacy heads/main form value', async () => {
+    vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    const root = await mkRepo(true);
+    await git(root, ['tag', 'main']);
+    await git(root, ['commit', '--allow-empty', '-m', 'main tip']);
+    const out = await worktreeSetupStep.apply(
+      mkApplyCtx(root),
+      applyArgs({}, { baseBranch: 'heads/main' }),
+    );
+    expect(out.baseBranch).toBe('main');
+    expect(out.baseCommit).toBe(await gitOut(root, ['rev-parse', 'HEAD']));
+    expect(await gitOut(out.worktreePath, ['symbolic-ref', '-q', 'HEAD'])).toBe(
+      'refs/heads/feature/x',
+    );
   });
 
   it('negative control: a healthy read has the branch, no error, no note', async () => {
@@ -235,7 +261,7 @@ describe('01 worktree setup apply: a base that cannot be told', () => {
 
   it('R3: a real unreadable detect, applied, refuses with the same text', async () => {
     const root = await mkRepo(true);
-    shim = await killGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+    shim = await killGit(['symbolic-ref', '-q', 'HEAD']);
     const d = await worktreeSetupStep.detect!(mkCtx(root));
     expect(d.currentBranchError).toBeTruthy();
     await expect(
@@ -295,7 +321,7 @@ it('exit 128 retains the recorded base through detect and apply', async () => {
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   const root = await mkRepo(true);
   await git(root, ['branch', 'develop']);
-  shim = await failGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+  shim = await failGit(['symbolic-ref', '-q', 'HEAD']);
   const d = await worktreeSetupStep.detect!(mkCtx(root, DEVELOP_ROW));
   expect(d.currentBranchError).toMatch(/could not read.*current branch/);
   expect(notes(mkCtx(root, DEVELOP_ROW), d)).toHaveLength(0);
@@ -308,7 +334,7 @@ it('exit 128 retains the recorded base through detect and apply', async () => {
 
 it('exit 128 without a recorded base warns on the form and refuses apply', async () => {
   const root = await mkRepo(true);
-  shim = await failGit(['rev-parse', '--abbrev-ref', 'HEAD'], { exit: 128 });
+  shim = await failGit(['symbolic-ref', '-q', 'HEAD'], { exit: 128 });
   const ctx = mkCtx(root);
   const d = await worktreeSetupStep.detect!(ctx);
   expect(d.currentBranch).toBeNull();

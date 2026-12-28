@@ -275,6 +275,14 @@ describe('no-change cleanup with real Git', () => {
     git(root, 'symbolic-ref', 'refs/heads/task', 'refs/heads/main');
     await preserved(/the worktree is on a different branch/);
   });
+  it('checks containment against a recorded heads/main', async () => {
+    state.setup.baseBranch = 'heads/main';
+    expect(await run()).toMatchObject({ removed: true, branchDeleted: true });
+  });
+  it('refuses a recorded base that resolves to the task branch itself', async () => {
+    state.setup.baseBranch = 'heads/task';
+    await preserved(/separate worktree and branch/);
+  });
   it('refuses missing base history before touching the worktree', async () => {
     state.setup.baseBranch = 'missing';
     await preserved(/base commit/i);

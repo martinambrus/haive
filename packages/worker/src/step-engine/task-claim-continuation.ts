@@ -33,6 +33,7 @@ import {
   syncClaimLanding,
   type LandingFetchOptions,
 } from './claim-landing-sync.js';
+import { recordedBranch } from '../repo/checkout-head.js';
 import { loadTaskBaseBranch } from '../repo/task-worktree.js';
 import { currentBuildStamp } from '../build-stamp.js';
 import { buildMergeFixPrompt, isCommitAncestor, revParse } from './git-merge.js';
@@ -517,7 +518,10 @@ export async function advanceClaimContinuation(
           const recovery = await recoverClaimLanding(ctx, waiter.repositoryId, undefined, seams);
           if (recovery) return hold(recovery);
         }
-        baseBranch = await loadTaskBaseBranch(ctx.db, ctx.taskId);
+        baseBranch = await recordedBranch(
+          ctx.repoPath,
+          await loadTaskBaseBranch(ctx.db, ctx.taskId),
+        );
         if (!baseBranch)
           return hold('The recorded base is unavailable; holder landing cannot be proven.');
         const pin =

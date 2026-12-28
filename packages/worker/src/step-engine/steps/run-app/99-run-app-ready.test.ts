@@ -19,6 +19,10 @@ vi.mock('../workflow/_app-runtime.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../workflow/_app-runtime.js')>()),
   ensureAppServing: m.ensureAppServing,
 }));
+vi.mock('../../../repo/checkout-head.js', async (original) => ({
+  ...(await original<typeof import('../../../repo/checkout-head.js')>()),
+  readCheckoutBranch: async () => ({ branch: 'main', error: null }),
+}));
 vi.mock('../../../repo/git-workspace.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../repo/git-workspace.js')>()),
   gitWorkspaceStatus: m.gitWorkspaceStatus,

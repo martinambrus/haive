@@ -2,12 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import type { StepContext } from '../../step-definition.js';
-import { killGit, type KilledGit } from '../../../../test/support/kill-git.js';
+import * as gitExec from '../../../repo/git-exec.js';
 import { recordWritten } from '../../../../test/support/upgrade-apply-record.js';
 import { REFERENCE_CONTEXT } from '../../template-manifest.js';
 import { postOnboardingStep } from './12-post-onboarding.js';
@@ -17,10 +17,8 @@ const REPO = '00000000-0000-4000-8000-0000000000b1';
 const TASK = '00000000-0000-4000-8000-0000000000c1';
 
 const dirs: string[] = [];
-let killed: KilledGit | null = null;
 afterEach(async () => {
-  await killed?.restore();
-  killed = null;
+  vi.restoreAllMocks();
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 
@@ -179,20 +177,17 @@ describe('12-post-onboarding origin read', () => {
     expect(out).toMatchObject({ commitPerformed: false, pushRequested: false });
   });
 
-  it('reads no branch in detect', async () => {
+  it('reads no branch in detect, even if a failed read would be ignored', async () => {
     const ctx = ctxFor(await repo('good'));
-
+    const run = vi.spyOn(gitExec, 'gitRun');
     const detected = await postOnboardingStep.detect!(ctx);
 
+    expect(run.mock.calls.map(([, args]) => args)).not.toContainEqual([
+      'symbolic-ref',
+      '-q',
+      'HEAD',
+    ]);
     expect(detected).not.toHaveProperty('currentBranch');
-  });
-
-  it('answers detect the same when the branch read is killed', async () => {
-    const ctx = ctxFor(await repo('good'));
-    killed = await killGit(['rev-parse', '--abbrev-ref', 'HEAD']);
-
-    const detected = await postOnboardingStep.detect!(ctx);
-
     expect(detected).toMatchObject({
       hasGit: true,
       hasOrigin: true,

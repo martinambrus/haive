@@ -434,6 +434,7 @@ async function ensureBaseWorktree(ctx: StepContext, state: MergeResolveState): P
   await gitRun(ctx.repoPath, ['worktree', 'prune']);
   const created = !(await isWorktreeRegistered(ctx.repoPath, worktreePath));
   if (created) {
+    // Git would detach the worktree if we passed the full ref here.
     const res = await gitRun(ctx.repoPath, ['worktree', 'add', worktreePath, base]);
     if (res.code !== 0) {
       throw new BaseWorktreeAddFailed(state, res.stderr || res.stdout);
@@ -1076,7 +1077,10 @@ async function prePushSync(
         return {
           error: `could not record origin/${base}: ${promoted.stderr || promoted.stdout}`.trim(),
         };
-      const behind = await countAhead(state.mergeDir, `${base}..origin/${base}`);
+      const behind = await countAhead(
+        state.mergeDir,
+        `refs/heads/${base}..refs/remotes/origin/${base}`,
+      );
       if (behind === 0 || (state.baseSyncRounds ?? 0) >= MAX_BASE_SYNC_ROUNDS) {
         return { behind, next: null };
       }

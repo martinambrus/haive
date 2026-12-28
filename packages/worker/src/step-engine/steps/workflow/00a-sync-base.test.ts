@@ -679,7 +679,11 @@ describe('00a-sync-base detect + apply (real git)', () => {
   it('a commit count that fails after a good fetch → skipped, never noop', async () => {
     const { bare, seed } = await seedOrigin();
     const local = await cloneLocal(bare);
-    const shim = await failGit(['rev-list', '--count', 'main..origin/main']);
+    const shim = await failGit([
+      'rev-list',
+      '--count',
+      'refs/heads/main..refs/remotes/origin/main',
+    ]);
     try {
       const ctx = mkCtx(local);
       const d = await syncBaseStep.detect!(ctx);
@@ -699,7 +703,11 @@ describe('00a-sync-base detect + apply (real git)', () => {
   it('a failed commit count does not skip a base the user typed instead', async () => {
     const { bare, seed } = await seedOrigin();
     const local = await cloneLocal(bare);
-    const shim = await failGit(['rev-list', '--count', 'main..origin/main']);
+    const shim = await failGit([
+      'rev-list',
+      '--count',
+      'refs/heads/main..refs/remotes/origin/main',
+    ]);
     try {
       await git(local, ['branch', 'other']);
       const ctx = mkCtx(local);
@@ -961,9 +969,17 @@ describe('00a-sync-base divergence (real git + merge phase)', () => {
     // ...while origin advances on a different file → genuine divergence, clean merge.
     await advanceOrigin(seed, 'origin.txt');
     try {
+      await git(local, ['tag', 'main', 'HEAD~1']);
+      await git(local, ['tag', 'origin/main', 'HEAD']);
       const ctx = mkCtx(local);
       const d = await syncBaseStep.detect!(ctx);
-      expect(d.diverged).toBe(true);
+      expect(d).toMatchObject({
+        baseBranch: 'main',
+        parentBranch: 'main',
+        diverged: true,
+        aheadBy: 1,
+        behindBy: 1,
+      });
 
       const h = makeMergeDb();
       const step = syncBaseStep as unknown as StepDefinition;
@@ -988,8 +1004,8 @@ describe('00a-sync-base divergence (real git + merge phase)', () => {
       expect(merge.resolved).toBe(true);
       expect(h.getState()?.merged).toBe(true);
       // Both sides are now on local main.
-      expect(await gitCode(local, ['show', 'main:origin.txt'])).toBe(0);
-      expect(await gitCode(local, ['show', 'main:local.txt'])).toBe(0);
+      expect(await gitCode(local, ['show', 'refs/heads/main:origin.txt'])).toBe(0);
+      expect(await gitCode(local, ['show', 'refs/heads/main:local.txt'])).toBe(0);
 
       const out = await syncBaseStep.apply(
         ctx,

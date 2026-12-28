@@ -23,7 +23,8 @@ import {
   sandboxWorktreePath,
   worktreeDirName,
 } from '../../../repo/worktree-paths.js';
-import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
+import { readCheckoutBranch, recordedBranch } from '../../../repo/checkout-head.js';
+import { gitRun } from '../../../repo/git-exec.js';
 import { isWorktreeRegistered } from '../../../repo/git-workspace.js';
 import { literal } from '../../markdown-literal.js';
 
@@ -238,15 +239,10 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
         proposalIsOwnBranch: false,
       };
     }
-    const branch = await gitRun(ctx.repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
-    const unborn =
-      branch.code !== 0 &&
-      !gitGaveNoAnswer(branch) &&
-      (await gitRun(ctx.repoPath, ['rev-parse', '-q', '--verify', 'HEAD'])).code === 1;
-    const currentBranchError =
-      branch.code !== 0 && !unborn
-        ? `could not read the checkout's current branch: ${(branch.stderr || branch.stdout).trim()}`
-        : null;
+    const { branch: currentBranch, error } = await readCheckoutBranch(ctx.repoPath);
+    const currentBranchError = error
+      ? `could not read the checkout's current branch: ${error}`
+      : null;
     const status = await gitRun(ctx.repoPath, ['--no-optional-locks', 'status', '--porcelain']);
     // Never PROPOSE a name that already exists here. `git worktree add <path> <branch>`
     // adopts an existing branch and its commits instead of forking the base 00a-sync-base
@@ -266,11 +262,11 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
         );
     return {
       hasGit: true,
-      currentBranch: branch.code === 0 ? branch.stdout.trim() : null,
+      currentBranch,
       isClean: status.code === 0 && status.stdout.trim().length === 0,
       proposedBranch,
       proposalBumpedFrom: isOwn || proposedBranch === baseProposal ? null : baseProposal,
-      syncedBase,
+      syncedBase: await recordedBranch(ctx.repoPath, syncedBase),
       proposalIsOwnBranch: isOwn,
       currentBranchError,
     };
@@ -404,7 +400,7 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
       if ((known === null || known === undefined) && args.detected.currentBranchError) {
         throw new Error(baseUnreadableText(args.detected.currentBranchError));
       }
-      base = known ?? 'main';
+      base = (await recordedBranch(ctx.repoPath, known ?? null)) ?? 'main';
     }
     // A base from an older task's form or 00a output was never checked; it reaches git below.
     if (!isBranchName(base)) {
@@ -440,6 +436,8 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
         });
         ctx.logger.warn({ worktreePath }, 'removed orphan worktree directory before re-add');
       }
+      // Git detaches HEAD if given the full ref of the branch to check out.
+      // Only the starting revision for a new branch takes a full ref.
       let addArgs = ['worktree', 'add', worktreePath, branchName];
       if (branchExists.code !== 0) {
         // A tag named like the base would make the plain name ambiguous.

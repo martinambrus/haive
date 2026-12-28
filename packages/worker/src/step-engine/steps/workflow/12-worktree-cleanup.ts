@@ -31,6 +31,7 @@ import {
   unverifiedMerge,
 } from '../../merge-landing.js';
 import { buildMergeFixPrompt } from '../../git-merge.js';
+import { readCheckoutBranch, recordedBranch } from '../../../repo/checkout-head.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { OriginUrlError, getOriginUrl, pushBranch, taskRemoteUrl } from '../../../repo/git-push.js';
 import { worktreesHoldingBranch } from '../../../repo/git-workspace.js';
@@ -380,6 +381,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
 
     // Only the worktree mode needs the parent branch (merge target) and the push
     // affordances (origin presence + the user's credentials).
+    let baseBranch = output.baseBranch ?? null;
     let parentBranch: string | null = null;
     let uncommitted: UncommittedChanges | null = null;
     let projectionEdits: string[] = [];
@@ -390,19 +392,18 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     let credentials: WorktreeCleanupDetect['credentials'] = [];
     let prWorkflowAvailable = false;
     if (mode === 'worktree') {
-      const res = await gitRun(ctx.repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
-      if (res.code !== 0)
-        throw new Error(
-          `could not read the parent checkout's branch: ${(res.stderr || res.stdout).trim()}`,
-        );
-      parentBranch = res.stdout.trim();
+      const { branch, error } = await readCheckoutBranch(ctx.repoPath);
+      if (!branch)
+        throw new Error(`could not read the parent checkout's branch: ${error ?? 'unborn HEAD'}`);
+      parentBranch = branch;
+      baseBranch = await recordedBranch(ctx.repoPath, baseBranch);
       if (output.worktreePath)
         uncommitted = await readUncommittedChanges(output.worktreePath, MAX_LISTED_UNCOMMITTED);
       if (output.branchName) {
         projectionEdits = await listBranchProjectionEdits({
           repoPath: ctx.repoPath,
           branch: output.branchName,
-          target: [output.baseBranch, parentBranch].filter((b): b is string => !!b),
+          target: [baseBranch, parentBranch].filter((b): b is string => !!b),
         }).catch((err: unknown) => {
           ctx.logger.warn({ err }, "the branch's Haive project file edits could not be listed");
           return [];
@@ -451,7 +452,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       mode,
       worktreePath: output.worktreePath ?? null,
       branchName: output.branchName ?? null,
-      baseBranch: output.baseBranch ?? null,
+      baseBranch,
       parentBranch,
       uncommitted,
       projectionEdits,
@@ -1202,7 +1203,12 @@ async function openPullRequestForCleanup(
   if (!credentialId) {
     throw new Error('Choose a forge credential (with a provider set) to open the pull request.');
   }
-  const baseBranch = values.prBaseBranch?.trim() || d.baseBranch || d.parentBranch;
+  // A base the person entered goes to the forge as written: this checkout cannot tell whether
+  // origin holds a heads/<x> branch, and a forge refusal is better than a pull request against
+  // the wrong branch. Only the recorded fallback may hold an older task's heads/<x> spelling.
+  const baseBranch =
+    values.prBaseBranch?.trim() ||
+    (await recordedBranch(ctx.repoPath, d.baseBranch || d.parentBranch));
   if (!baseBranch) {
     throw new Error('No base branch to open the pull request against.');
   }

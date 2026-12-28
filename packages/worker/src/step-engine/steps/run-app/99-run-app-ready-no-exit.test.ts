@@ -21,11 +21,13 @@ vi.mock('../workflow/_app-runtime.js', async (importOriginal) => ({
 
 import { failGit, type FakeGit } from '../../../../test/support/fake-git.js';
 import { killGit, type KilledGit } from '../../../../test/support/kill-git.js';
+import * as branchRevert from '../../../project-state/branch-revert.js';
 import { gitPreview } from '../../../repo/git-preview.js';
 import { runAppReadyStep } from './99-run-app-ready.js';
 import { applyWarningPatch } from '../../../../test/support/step-warning-patch.js';
 
-const BRANCH_READ = ['rev-parse', '--abbrev-ref', 'HEAD'];
+// Only fail the first read because commit preview reads the same ref independently.
+const BRANCH_READ = ['symbolic-ref', '-q', 'HEAD'];
 
 const warn = vi.fn();
 const ctx = {
@@ -81,7 +83,7 @@ describe('run-app ready gate when the branch read gives no answer', () => {
 
   it('records why and offers no push when the branch read is killed', async () => {
     await makeRepo(true);
-    shim = await killGit(BRANCH_READ);
+    shim = await killGit(BRANCH_READ, { times: 1 });
 
     const detected = await detect();
     const form = runAppReadyStep.form!(ctx, detected)!;
@@ -110,9 +112,11 @@ describe('run-app ready gate when the branch read gives no answer', () => {
 
   it('records why and offers no push when the branch read exits non-zero', async () => {
     await makeRepo(true);
-    shim = await failGit(BRANCH_READ, { exit: 128 });
+    shim = await failGit(BRANCH_READ, { exit: 128, until: 1 });
 
     const detected = await detect();
+    expect(detected.branchError).toContain('fatal: simulated failure');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('simulated failure');
     const form = runAppReadyStep.form!(ctx, detected)!;
     const notes = form.fields.filter((f) => f.type === 'note');
 
@@ -126,7 +130,7 @@ describe('run-app ready gate when the branch read gives no answer', () => {
 
   it('shows no note and no push for a killed read with no origin remote (negative control)', async () => {
     await makeRepo(false);
-    shim = await killGit(BRANCH_READ);
+    shim = await killGit(BRANCH_READ, { times: 1 });
 
     const detected = await detect();
     const form = runAppReadyStep.form!(ctx, detected)!;
@@ -138,7 +142,7 @@ describe('run-app ready gate when the branch read gives no answer', () => {
 
   it('shows no note and no push for a non-zero branch read with no origin remote (negative control)', async () => {
     await makeRepo(false);
-    shim = await failGit(BRANCH_READ, { exit: 128 });
+    shim = await failGit(BRANCH_READ, { exit: 128, until: 1 });
 
     const detected = await detect();
     const form = runAppReadyStep.form!(ctx, detected)!;
@@ -278,6 +282,45 @@ describe('run-app ready gate apply when a push is asked for', () => {
 
     expect(out).toMatchObject({ committed: false, pushed: false, message: 'nothing to commit' });
     expect(warning()).toContain('not made');
+  });
+
+  it('pushes the detected branch tip when a tag has the same name', async () => {
+    const repo = await makeRepo(true, true);
+    git(repo, ['tag', 'main']);
+    git(repo, ['commit', '--allow-empty', '-m', 'branch tip']);
+    m.loadPreviousStepOutput.mockImplementation(async (_db: unknown, _id: string, step: string) =>
+      step === '01-worktree-setup' ? { output: { worktreePath: repo } } : null,
+    );
+    m.ensureAppServing.mockResolvedValue({ mode: 'host', url: 'http://app.local' });
+    const detected = await runAppReadyStep.detect!(ctx);
+    const { out } = await apply(repo, { ...detected }, { commit: false, push: true });
+    expect(out.pushed).toBe(true);
+    expect(detected.branch).toBe('main');
+    expect(git(repo, ['ls-remote', 'origin', 'refs/heads/main']).toString()).toContain(
+      git(repo, ['rev-parse', 'HEAD']).toString().trim(),
+    );
+  });
+
+  it('pushes a recorded heads/ branch and restores projections from the recorded base', async () => {
+    const repo = await makeRepo(true, true);
+    git(repo, ['branch', 'base']);
+    const putBack = vi.spyOn(branchRevert, 'putBackProjections').mockResolvedValue([]);
+    try {
+      const { out } = await apply(
+        repo,
+        { branch: 'heads/main', baseBranch: 'heads/base' },
+        { commit: false, push: true },
+      );
+      expect(putBack).toHaveBeenCalledWith(
+        expect.objectContaining({ branch: 'main', target: 'base' }),
+      );
+      expect(out.pushed).toBe(true);
+      expect(git(repo, ['ls-remote', 'origin', 'refs/heads/main']).toString()).toContain(
+        git(repo, ['rev-parse', 'HEAD']).toString().trim(),
+      );
+    } finally {
+      putBack.mockRestore();
+    }
   });
 
   it('pushes and does not warn for a known branch (negative control)', async () => {

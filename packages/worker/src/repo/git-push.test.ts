@@ -273,6 +273,8 @@ describe('git-push helpers', () => {
     const { work, bare } = await setupRepoWithBareOrigin();
     try {
       await git(work, ['remote', 'add', 'origin', httpOrigin(bare)]);
+      await git(work, ['tag', 'main']);
+      await git(work, ['commit', '--allow-empty', '-m', 'branch tip']);
       const res = await pushBranch({
         cwd: work,
         branch: 'main',
@@ -281,10 +283,52 @@ describe('git-push helpers', () => {
         userId: 'u1',
       });
       expect(res).toEqual({ pushed: true, remote: 'origin', branch: 'main' });
-      expect((await git(bare, ['log', '--oneline'])).trim()).toContain('one');
-      expect((await git(work, ['rev-parse', '--abbrev-ref', 'main@{upstream}'])).trim()).toBe(
-        'origin/main',
+      expect(await git(bare, ['rev-parse', 'refs/heads/main'])).toBe(
+        await git(work, ['rev-parse', 'HEAD']),
       );
+      expect((await git(work, ['rev-parse', '--symbolic-full-name', '@{upstream}'])).trim()).toBe(
+        'refs/remotes/origin/main',
+      );
+    } finally {
+      await rm(work, { recursive: true, force: true });
+      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+  it.each([
+    ['remote.origin.push', 'refs/heads/*:refs/for/*', 'refs/for/main'],
+    ['push.default', 'upstream', 'refs/heads/review'],
+  ])('pushBranch follows %s when pushing a branch by name', async (key, value, target) => {
+    const { work, bare } = await setupRepoWithBareOrigin();
+    try {
+      await git(work, ['remote', 'add', 'origin', httpOrigin(bare)]);
+      await git(work, ['config', key, value]);
+      if (key === 'push.default') {
+        await git(work, ['config', 'branch.main.remote', 'origin']);
+        await git(work, ['config', 'branch.main.merge', target]);
+      }
+      await pushBranch({ cwd: work, branch: 'main', setUpstream: false, db: stubDb, userId: 'u1' });
+      const tip = (await git(work, ['rev-parse', 'HEAD'])).trim();
+      expect((await git(bare, ['show-ref'])).trim()).toBe(`${tip} ${target}`);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+  it('pushBranch preserves Git’s detached HEAD diagnostic', async () => {
+    const { work, bare } = await setupRepoWithBareOrigin();
+    try {
+      await git(work, ['remote', 'add', 'origin', httpOrigin(bare)]);
+      await git(work, ['switch', '--detach']);
+      // Git versions differ in how they describe a missing destination for HEAD.
+      const { stderr } = await exec('git', ['push', '-u', 'origin', 'HEAD'], { cwd: work }).catch(
+        (err: { stderr: string }) => err,
+      );
+      expect(stderr.trim()).not.toBe('');
+      await expect(
+        pushBranch({ cwd: work, branch: 'HEAD', setUpstream: true, db: stubDb, userId: 'u1' }),
+      ).rejects.toThrow(stderr.trim().split('\n')[0]);
     } finally {
       await rm(work, { recursive: true, force: true });
       await rm(bare, { recursive: true, force: true, maxRetries: 5 });
@@ -298,6 +342,8 @@ describe('git-push helpers', () => {
       const sha = (await git(work, ['rev-parse', 'main'])).trim();
       await writeFile(path.join(work, 'f.txt'), 'two\n', 'utf8');
       await git(work, ['commit', '-am', 'two']);
+      await git(work, ['tag', 'origin/main']);
+      await git(work, ['config', 'remote.origin.push', 'refs/heads/*:refs/for/*']);
       const res = await pushBranch({
         cwd: work,
         branch: 'main',
@@ -308,8 +354,8 @@ describe('git-push helpers', () => {
       });
       expect(res).toEqual({ pushed: true, remote: 'origin', branch: 'main' });
       expect((await git(bare, ['rev-parse', 'main'])).trim()).toBe(sha);
-      expect((await git(work, ['rev-parse', '--abbrev-ref', 'main@{upstream}'])).trim()).toBe(
-        'origin/main',
+      expect((await git(work, ['rev-parse', '--symbolic-full-name', '@{upstream}'])).trim()).toBe(
+        'refs/remotes/origin/main',
       );
     } finally {
       await rm(work, { recursive: true, force: true });

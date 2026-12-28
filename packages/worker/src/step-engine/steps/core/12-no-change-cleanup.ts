@@ -27,6 +27,7 @@ import {
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { assertOwnsStep, StepSupersededError, taskWriteTarget } from '../../step-ownership.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
+import { recordedBranch } from '../../../repo/checkout-head.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { gitOperationMarker } from '../../../repo/git-operation.js';
 import { isWorktreeLocked, worktreesHoldingBranch } from '../../../repo/git-workspace.js';
@@ -342,8 +343,9 @@ export const noChangeCleanupStep: StepDefinition<
   async apply(ctx) {
     // Never trust a cached detect snapshot for a destructive operation.
     const setup = await noChangeCleanupStep.detect!(ctx);
+    const baseBranch = await recordedBranch(ctx.repoPath, setup.baseBranch);
     const split = splitWorktreePath(setup.worktreePath);
-    if (!split || split.anchor !== resolve(ctx.repoPath) || setup.branchName === setup.baseBranch)
+    if (!split || split.anchor !== resolve(ctx.repoPath) || setup.branchName === baseBranch)
       return refuse('the task does not name a separate worktree and branch in this repository');
     if (
       await findWorktreePathClaimant(ctx.db, {
@@ -353,7 +355,7 @@ export const noChangeCleanupStep: StepDefinition<
     )
       return refuse('another task still holds this worktree');
     const branchRef = `refs/heads/${setup.branchName}`;
-    const baseRef = `refs/heads/${setup.baseBranch}`;
+    const baseRef = `refs/heads/${baseBranch}`;
     const base = await command(
       ctx.repoPath,
       ['rev-parse', '--verify', `${baseRef}^{commit}`],
