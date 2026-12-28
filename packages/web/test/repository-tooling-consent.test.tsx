@@ -116,6 +116,8 @@ it('scrolls a protection refusal into view once after the approval form in the n
   fireEvent.click(dialog.getByRole('button', { name: 'Review again' }));
   await dialog.findByRole('button', { name: 'Approve' });
   expect(dialog.queryByRole('alert')).toBeNull();
+  const refreshedApprove = dialog.getByRole('button', { name: 'Approve' }) as HTMLButtonElement;
+  expect(refreshedApprove.form!.nextElementSibling?.classList.contains('mt-3')).toBe(false);
   expect(dialog.getByText(message)).toBeTruthy();
   expect(scrollIntoView).toHaveBeenCalledTimes(1);
 });
