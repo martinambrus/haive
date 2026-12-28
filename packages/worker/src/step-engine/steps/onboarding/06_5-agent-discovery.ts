@@ -1428,7 +1428,7 @@ export const agentDiscoveryStep: StepDefinition<AgentDiscoveryDetect, AgentDisco
     ]);
     const options = enriched.map((c) => ({
       value: c.id,
-      label: `${c.label}${c.count > 0 ? ` (${c.count} files)` : ''} — ${c.hint}`,
+      label: `${c.label}${c.count > 0 ? ` (${c.count} ${c.count === 1 ? 'file' : 'files'})` : ''} — ${c.hint}`,
       ...(c.declineReason
         ? {
             description: ALWAYS_SELECTED.has(c.id)
