@@ -353,7 +353,10 @@ shows as `[env value]`. Composer `custom-headers` can still withhold a covered v
 same word includes the Authorization, token or key header name. A visible credential prefix or tail
 withholds its line, or just the path of an HTTP hook URL. Extraction and replay also scan each run
 of continued lines with backslash-newline pairs removed and each multiline quoted string with
-newlines removed. A hit in either joined reading withholds every physical line of that run.
+newlines removed. Quotes are paired once across all kinds and once per kind with `#` comments
+skipped, so an apostrophe in a comment or a lone `"` cannot keep a later quoted value from being
+joined. A hit in any joined reading withholds every physical line of that run. A pretty-printed
+`COMPOSER_AUTH` map written with escaped quotes is withheld even when its values are env copies.
 Stored previews recheck both sides of each marker in credential contexts.
 Each `indexOf` hit charges `found - from + value.length`; each final miss charges
 `text.length - from`. Checks around every search bound work to the report budget plus one

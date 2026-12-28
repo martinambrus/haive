@@ -2543,6 +2543,32 @@ describe('T994u credential previews', () => {
     expect(JSON.stringify(form)).not.toMatch(/abc123|def456/);
   });
 
+  it.each([
+    '# don\'t\nTOKEN="abc123\ndef456"',
+    "# don't\nTOKEN='abc123\ndef456'",
+    '# don\'t\ntool --password "abc\ndef123456"',
+    "echo ok # user's hook\nAPI_KEY='abc123\ndef456'",
+    "# 5\" disk\nTOKEN='abc123\ndef456'",
+    'cat <<X\ndon\'t\nX\nPASSWORD="abc123\ndef456"',
+    "# it's\ncurl -H 'Authorization: Bearer abc123\ndef456' u",
+  ])('F1 joins a quoted credential after a stray quote of another kind %#', (command) => {
+    // An apostrophe in a comment, a lone inch mark or a heredoc line used to take
+    // the quote state, so the later multi-line value was never joined.
+    const report = settings({ hooks: hook(command), permissions: { allow: [command] } });
+    for (const [kind, field] of [
+      ['hooks', 'command'],
+      ['permissions', 'allow'],
+    ] as const) {
+      expect
+        .soft(JSON.stringify(detail(report, kind)[field]))
+        .not.toMatch(/abc123|def456|def123456/);
+      entries(report, kind)[0]!.detail = JSON.stringify({
+        [field]: command.replaceAll('\n', '\\u000a'),
+      });
+    }
+    expect(JSON.stringify(agentConfigReportForm(report))).not.toMatch(/abc123|def456|def123456/);
+  });
+
   it('F1 preserves harmless continuations and maps covered columns across CRLF', () => {
     const value = secret();
     const command = 'npm run build \\\n  --verbose\ngh auth login --token \\\r\n  ' + value;

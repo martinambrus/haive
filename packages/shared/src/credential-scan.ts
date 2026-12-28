@@ -826,6 +826,29 @@ function scanPreviewRuns(lines: string[], hits: Set<number>, covered: LineCovera
       }
     }
   }
+
+  // The walk above lets any quote take the state, so an apostrophe in a comment or
+  // a lone inch mark keeps a later quoted value from ever being joined. One more
+  // pass per quote kind, skipping comments, pairs that kind alone. A pass can only
+  // add lines to withhold, and each line joins at most one run per pass.
+  for (const kind of ['"', "'", '`']) {
+    let open = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      for (let j = 0; j < line.length; j++) {
+        const c = line[j]!;
+        if (c === '\\' && !(kind === "'" && open >= 0)) j++;
+        else if (open < 0 && c === '#' && (j === 0 || /\s/.test(line[j - 1]!))) break;
+        else if (c === kind) {
+          if (open < 0) open = i;
+          else {
+            if (open < i) check(open, i, false);
+            open = -1;
+          }
+        }
+      }
+    }
+  }
 }
 
 /** One-based physical lines that need withholding. A preview may already cover
