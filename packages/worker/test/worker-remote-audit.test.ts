@@ -531,6 +531,27 @@ describe('gate 4 saved-value submissions', () => {
     },
   );
 
+  it('uses the approved destination from a legacy withheld 11a snapshot', async () => {
+    const s = setup();
+    const approved = `https://x${randomBytes(8).toString('hex')}.test/repo`;
+    const snapshot = {
+      detected: { originUrl: approved, originWithheld: true, savedRemoteUrl: null },
+      formValues: { push: true, credentialId: CREDENTIAL },
+    };
+    h.origin = URL;
+    await expect(s.apply(true, URL, CREDENTIAL, approved, snapshot)).rejects.toThrow(
+      'Origin changed',
+    );
+    expect(h.push).not.toHaveBeenCalled();
+
+    h.origin = approved;
+    const result = await s.apply(true, URL, CREDENTIAL, approved, snapshot);
+    expect(result.pushed).toBe(true);
+    expect(h.push).toHaveBeenCalledWith(expect.objectContaining({ remoteUrl: approved }));
+    expect(s.repo().remoteUrl).toBeNull();
+    expect(s.audits()).toEqual([]);
+  });
+
   it('uses the saved values displayed as notes when the form submits only push', async () => {
     const s = setup(URL);
     s.fake.patch(schema.repositories, REPO, { credentialsSecretId: CREDENTIAL });
