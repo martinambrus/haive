@@ -340,26 +340,25 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     // The merge is (re)established here rather than in apply, so a step reset — which
     // the revise loop does on every cycle — cannot leave the conversation talking
     // about a worktree that no longer has a merge in it.
-    const identity = await resolveGitEnv(ctx.db, { userId: ctx.userId, repositoryId });
-    const repo = await ctx.db.query.repositories.findFirst({
-      where: eq(schema.repositories.id, repositoryId),
-      columns: { credentialsSecretId: true, remoteUrl: true },
-    });
     await ensurePlanMergeWorktree(ctx.repoPath);
     let open = await mergeIsOpen(worktreePath);
     let opened = false;
     let unrelated = false;
     let priorRef = recordedPrior;
     if (!open) {
-      const originBranch = await fetchOrigin({
-        repoPath: ctx.repoPath,
-        branch,
+      const identity = await resolveGitEnv(ctx.db, { userId: ctx.userId, repositoryId });
+      const repo = await ctx.db.query.repositories.findFirst({
+        where: eq(schema.repositories.id, repositoryId),
+        columns: { credentialsSecretId: true, remoteUrl: true },
+      });
+      const access = {
         db: ctx.db,
         userId: ctx.userId,
         remoteUrl: repo?.remoteUrl,
         ...(repo?.credentialsSecretId ? { credentialId: repo.credentialsSecretId } : {}),
-      });
-      const gap = await divergence(ctx.repoPath, branch, originBranch);
+      };
+      const originBranch = await fetchOrigin({ ...access, repoPath: ctx.repoPath, branch });
+      const gap = await divergence(ctx.repoPath, branch, originBranch, access);
       unrelated = gap.unrelated;
       if (gap.behind > 0) {
         const unlanded =
