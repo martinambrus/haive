@@ -1983,7 +1983,7 @@ status: in progress 2026-12-29T20:56Z by TASKS_03@DESKTOP-IUBG9OP (/codex-sonnet
 
 ### T1023 · FNF[test-git-config-isolation] · `post-onboarding-record.test.ts` CRLF case fails on a host whose global git config sets core.autocrlf
 
-status: in review 2026-12-29T20:56Z by TASKS_03@DESKTOP-IUBG9OP: PR #1899 (bots clean, CI running) · filed: 2026-12-29T19:46Z by TASKS_03@DESKTOP-IUBG9OP · found: T1020 fix 3 driver, baseline `.claude/tmp/codex-run/DAY-1228/t1020/fix3/caller-baseline.log` · priority: P4
+status: done 2026-12-29T21:20Z by TASKS_03@DESKTOP-IUBG9OP: MERGED #1899 as 82f195bcb (fixtures run git with GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_NOSYSTEM=1; red on main 1 failed, green 76; Codex and Greptile 5/5 clean, CI 25/25; test-only, nothing to install) · filed: 2026-12-29T19:46Z by TASKS_03@DESKTOP-IUBG9OP · found: T1020 fix 3 driver, baseline `.claude/tmp/codex-run/DAY-1228/t1020/fix3/caller-baseline.log` · priority: P4
 
 1. PRE-EXISTING, minor, test only: `packages/worker/test/post-onboarding-record.test.ts` "12 commits a checked file whatever git does to it on add", case "keeps CRLF in" (~:537-567), runs `git` with the developer's environment. With `core.autocrlf=input` in `~/.gitconfig` (this PC), the seed `add` turns CRLF into LF, so the index never holds CRLF and the assertion (~:566) fails. CI has no global config and passes. Fix: give the test's `git` calls `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, as `fork-base.test.ts` (~:48) and `judge-instructions.test.ts` (~:79) already do; check the file's other git-running tests while there.
 
