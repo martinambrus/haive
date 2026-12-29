@@ -807,8 +807,8 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   const latest = async ({ where }: { where: SQL }) => {
     const { sql, params } = dialect.sqlToQuery(where);
     const [taskId, eventType, value] = params;
-    const field = /->>'(snapshot|target)'/.exec(sql)?.[1];
-    if (!field) throw new Error('Expected a migration lookup by snapshot or target');
+    const field = /->>'(snapshot|target|stepId)'/.exec(sql)?.[1];
+    if (!field) throw new Error('Expected a migration or Skip lookup');
     return record.mock.calls.findLast(
       ([row]) =>
         row.taskId === taskId && row.eventType === eventType && row.payload[field] === value,
@@ -1816,6 +1816,57 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       expect(result.snapshotName).not.toBe(backup);
       expect(m.ddevSnapshot.mock.calls[0]![1]).toBe(result.snapshotName);
       expect(m.runnerExec.mock.calls[2]![1]).toContain(backup);
+    },
+  );
+
+  const skipReconcile = () =>
+    record({
+      id: 'skip-07c',
+      taskId: 'task-1',
+      taskStepId: 'step-07c',
+      eventType: 'step.skip',
+      payload: { stepId: '07c-ddev-reconcile' },
+    });
+
+  it('T986U-86 refuses an unverified target without recommending a pre-Skip restore', async () => {
+    await writeConfig('10.11');
+    seedMigration({ snapshot: backup, target: 'mariadb:10.11', verified: false });
+    skipReconcile();
+    m.runnerExec.mockResolvedValueOnce(target);
+    const failure = migrate();
+    await expect(failure).rejects.toThrow(/import was not verified/);
+    await expect(failure).rejects.not.toThrow(/snapshot restore/);
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+  });
+
+  it.each(['present', 'lost'])(
+    'T986U-86 takes a new backup and resets rollback advice on Retry after Skip (marker %s)',
+    async (marker) => {
+      await writeConfig('10.11');
+      m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: 'interrupted' });
+      await expect(migrate()).rejects.toThrow(AdvisedStepError);
+      const stale = m.ddevSnapshot.mock.calls[0]![1];
+      skipReconcile();
+      // The owner kept writing to the source database. Retry reopens the same row.
+      const next = Object.assign({}, ctx, { rerunGeneration: 1 });
+      const retry = () =>
+        ddevReconcileStep.apply(next, { formValues: { confirmDbMigration: true } } as never);
+      m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce({
+        ...absent,
+        output: marker === 'present' ? stale : '',
+      });
+      const failure = retry();
+      await expect(failure).rejects.toThrow(AdvisedStepError);
+      expect(m.ddevSnapshot).toHaveBeenCalledTimes(2);
+      const fresh = m.ddevSnapshot.mock.calls[1]![1];
+      expect(fresh).not.toBe(stale);
+      expect(m.ddevSnapshot.mock.invocationCallOrder[1]).toBeLessThan(
+        m.ddevMigrateDatabase.mock.invocationCallOrder[1]!,
+      );
+      await expect(failure).rejects.toThrow(`ddev snapshot restore ${fresh}`);
+      await expect(failure).rejects.not.toThrow(stale);
+      // A replacement runner sees only the receipt when the target is already up.
+      await expect(retry()).rejects.toThrow(`ddev snapshot restore ${fresh}`);
     },
   );
 

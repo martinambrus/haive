@@ -718,7 +718,28 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           `Live database ${live.type}:${live.version}, ${expected}. Check the database before retrying.`,
         );
       }
-      const unverified = (snapshot: unknown, source?: unknown, latestSnapshot?: unknown) => {
+      // Retry resets the same row. Skip accepts the live database, so even the
+      // rollback name recovered without a marker must belong to the time since then.
+      const { taskEvents } = schema;
+      const lastSkip = await ctx.db.query.taskEvents.findFirst({
+        where: and(
+          eq(taskEvents.taskId, ctx.taskId),
+          eq(taskEvents.eventType, 'step.skip'),
+          sql`${taskEvents.payload}->>'stepId' = ${ddevReconcileStep.metadata.id}`,
+        ),
+        orderBy: [desc(taskEvents.createdAt), desc(taskEvents.id)],
+        columns: { id: true },
+      });
+      const unverified = (
+        snapshot: unknown,
+        source?: unknown,
+        latestSnapshot?: unknown,
+        skipId?: unknown,
+      ) => {
+        if (lastSkip && lastSkip.id !== skipId)
+          return migrationRefusal(
+            'The database matches the target, but the import was not verified. No backup from after Skip could be confirmed. Check the live database before continuing.',
+          );
         // Older backups can carry the target label even when the baseline was different.
         const original =
           typeof source === 'string' && /^(mysql|mariadb):\d+\.\d+$/.test(source) ? source : null;
@@ -737,7 +758,6 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         );
       };
       // A replacement runner loses /tmp even when it restores a partial import.
-      const { taskEvents } = schema;
       const latestMigration = (match: SQL) =>
         ctx.db.query.taskEvents.findFirst({
           where: and(
@@ -756,6 +776,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           receipt?.originalSnapshot ?? receipt?.snapshot,
           receipt?.source,
           receipt?.snapshot,
+          receipt?.skipId,
         );
       // A retry can find a partially migrated database. Keep the original backup even
       // then, and accept only a name we could have written for this task as restore advice.
@@ -822,6 +843,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             ? previous.snapshot
             : null);
         const originalSnapshot =
+          previous?.skipId === lastSkip?.id &&
           previous?.verified === false &&
           typeof original === 'string' &&
           validBackup(original) &&
@@ -833,7 +855,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         // Before events named their step, a matching marker alone sufficed.
         // A missing event still means the worker may have stopped before dispatch.
         const legacy = prior && prior.taskStepId == null && attempt === undefined;
-        const reusable = legacy || (prior?.taskStepId === ctx.taskStepId && canReuse);
+        const reusable =
+          prior?.payload?.skipId === lastSkip?.id &&
+          (legacy || (prior?.taskStepId === ctx.taskStepId && canReuse));
         if (!snapshotName || !reusable) {
           const stale = snapshotName;
           let now = Date.now();
@@ -929,6 +953,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             eventType: MIGRATION_EVENT,
             payload: {
               snapshot: snapshotName,
+              ...(lastSkip && { skipId: lastSkip.id }),
               ...(originalSnapshot ? { originalSnapshot } : {}),
               source,
               target: drift.migrateTarget,

@@ -27,6 +27,7 @@ import { TASK_JOB_NAMES, configService } from '@haive/shared';
 import { taskRoutes } from '../src/routes/tasks/index.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import { reofferParkedSteps, settleActiveStepsIn } from '../src/lib/task-control.js';
+import { seedStepCatalog } from './step-flags-fixture.js';
 import type { AppEnv } from '../src/context.js';
 
 const TASK = '00000000-0000-4000-8000-000000000001';
@@ -125,6 +126,32 @@ function setup(target: Record<string, unknown>) {
 }
 
 const queued = () => h.add.mock.calls.map(([name, data]) => ({ name, data }));
+
+it('T986U-86 keeps the 07c row when Retry follows Skip in the same round', async () => {
+  const stepId = '07c-ddev-reconcile';
+  const t = setup({ stepId, status: 'failed', rerunGeneration: 2 });
+  seedStepCatalog(t.fake);
+  t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+  const act = (action: string) =>
+    app.request(`/${TASK}/steps/${stepId}/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action, round: 0 }),
+    });
+  const skip = await act('skip');
+  expect(skip.status, await skip.text()).toBe(200);
+  expect(t.step(TARGET_ROW)).toMatchObject({ status: 'skipped', round: 0 });
+  const retry = await act('retry');
+  expect(retry.status, await retry.text()).toBe(200);
+  expect(t.step(TARGET_ROW)).toMatchObject({ status: 'pending', round: 0, rerunGeneration: 3 });
+  expect(t.fake.rows(schema.taskEvents)).toContainEqual(
+    expect.objectContaining({
+      eventType: 'step.skip',
+      taskStepId: TARGET_ROW,
+      payload: expect.objectContaining({ stepId }),
+    }),
+  );
+});
 
 describe('a task Retry re-runs the step the task stopped on', () => {
   it.each(['failed', 'waiting_form', 'pending'] as const)(
