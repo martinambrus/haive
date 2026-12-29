@@ -904,7 +904,10 @@ describe('12 merge choices on Retry', () => {
       await h.db.update().set({ mergeResolveState: state }).where(null);
       const retry = detectCtx(parent, wt, 'main', state);
       const detected = await worktreeCleanupStep.detect!(retry);
-      const form = formOf(retry, detected);
+      const form = formOf(retry, { ...detected, hasOrigin: true });
+      const ids = form.fields.map((field) => field.id);
+      for (const id of ['deleteBranch', 'pushBase', 'credentialId', 'setUpstream'])
+        expect(ids).not.toContain(id);
       expect(form.description).toMatch(/skipped.*keep the worktree/i);
       expect(JSON.stringify(form)).not.toContain('Remove the worktree and finish cleanup');
       await run(detected, values);

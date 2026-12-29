@@ -720,15 +720,16 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         default: true,
         visibleWhen: { field: 'action', equals: 'merge_remove' },
       });
-    fields.push({
-      type: 'checkbox',
-      id: 'deleteBranch',
-      label: landing
-        ? `Delete the ${branch} branch only if fully merged`
-        : `Delete the ${branch} branch after merging (safe — only if fully merged)`,
-      default: true,
-      visibleWhen: { field: 'action', equals: 'merge_remove' },
-    });
+    if (landing?.cleanup !== 'skipped')
+      fields.push({
+        type: 'checkbox',
+        id: 'deleteBranch',
+        label: landing
+          ? `Delete the ${branch} branch only if fully merged`
+          : `Delete the ${branch} branch after merging (safe — only if fully merged)`,
+        default: true,
+        visibleWhen: { field: 'action', equals: 'merge_remove' },
+      });
     if (!worktreeRemoved)
       fields.push({
         type: 'note',
@@ -811,7 +812,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
 
     // Base-branch push — offered only when the repo has a pushable origin. Hidden
     // entirely for local-only repos (push is impossible there).
-    if (detected.hasOrigin && !landing?.pushed) {
+    if (detected.hasOrigin && !landing?.pushed && landing?.cleanup !== 'skipped') {
       const credentialOptions = [
         ...detected.credentials.map((c) => ({ value: c.id, label: `${c.label} (${c.host})` })),
         { value: '', label: 'Authenticate manually (no stored credential)' },
