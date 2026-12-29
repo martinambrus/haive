@@ -225,7 +225,8 @@ record for this task and target first. An unverified import stops the step and n
 even after runner replacement. A marker also requires a matching verified record.
 With neither a record nor a marker, restart alone suffices. An unreadable or
 ambiguous answer or a version outside both the known baseline and target stops the step.
-The runner marker for the original backup still names the rollback snapshot.
+The runner marker names the current backup. After a lock refusal following a failed migration,
+the migration event keeps the original snapshot name for rollback advice.
 A warm recovery whose lock wait expires fails without rebuilding or deleting the existing
 runner: the earlier operation may still be restoring its live database. Snapshot locking
 also prevents a re-driven access change from reusing a slot while an orphaned snapshot writes it.
@@ -577,7 +578,10 @@ and removes the override after the backup and before migration. The measured
 type change (MariaDB 10.11 to MySQL 8.0) could not: DDEV's own `utility migrate-database` takes the same snapshot first, fails it, and stops
 with exit 1 and the data untouched. 07c records the backup's name in a runner marker once the
 snapshot is written. Retry reuses the backup only if its filename matches the live database
-type and series. If the check finds no matching backup, 07c keeps the old file and takes a new backup
+type and series and the latest migration event for that backup belongs to the same step row.
+An older event without a `taskStepId` also qualifies. A lock refusal (exit 75) disqualifies
+the backup before 07c clears the matching marker. An attempt with no recorded outcome also
+requires a fresh backup. If the check finds no matching backup, 07c keeps the old file and takes a new backup
 under the override. If the check cannot run, 07c stops for Retry and leaves the marker in place.
 07c therefore refuses a change between MariaDB and MySQL in either direction before offering
 a migration. Skip leaves the configuration naming a database the volume does not hold.

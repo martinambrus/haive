@@ -1616,6 +1616,20 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(3);
   });
 
+  it('T986S-3 documents which migration backups Retry can reuse', async () => {
+    const doc = await readFile(
+      new URL('../../../../../../docs/architecture/ddev-runtime.md', import.meta.url),
+      'utf8',
+    );
+    const rule = doc
+      .slice(doc.indexOf('Before 07c migrates'), doc.indexOf('07c therefore refuses'))
+      .replace(/\s+/g, ' ');
+    expect(rule).toMatch(/filename matches the live database type and series/);
+    expect(rule).toMatch(/migration event.*same step row/);
+    expect(rule).toMatch(/lock refusal.*75.*(disqualifies|prevents reuse)/);
+    expect(rule).toContain('taskStepId');
+  });
+
   it('reports contention without suggesting a restore over an active migration', async () => {
     await writeConfig('10.11');
     latest.mockResolvedValueOnce({ taskStepId: 'step-07c' });
