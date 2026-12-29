@@ -5,7 +5,8 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { logger } from '@haive/shared/logger';
 import { gitTimeoutLimits } from './git-exec.js';
 import { failGit, noGit, type FakeGit } from '../../test/support/fake-git.js';
 import { detectOrigin, ensureOrigin, getOriginUrl, pushBranch, scrubSecret } from './git-push.js';
@@ -407,6 +408,55 @@ describe('git-push helpers', () => {
         expect((await git(work, ['config', 'branch.main.remote'])).trim()).toBe('origin');
         expect((await git(work, ['config', 'branch.main.merge'])).trim()).toBe('refs/heads/main');
       } finally {
+        await rm(work, { recursive: true, force: true });
+        await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+      }
+    },
+  );
+
+  it.each(['mapped', 'partial'])(
+    'reports a %s tracking failure without exposing stderr',
+    async (kind) => {
+      const { work, bare } = await setupRepoWithBareOrigin();
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      let shim: FakeGit | undefined;
+      try {
+        await git(work, ['remote', 'add', 'origin', httpOrigin(bare)]);
+        const sha = (await git(work, ['rev-parse', 'main'])).trim();
+        if (kind === 'partial')
+          await git(work, [
+            'config',
+            'remote.origin.fetch',
+            '+refs/heads/seed:refs/remotes/origin/seed',
+          ]);
+        shim = await failGit(
+          kind === 'mapped'
+            ? ['branch', '--set-upstream-to=refs/remotes/origin/main']
+            : ['config', '--local', '--replace-all', 'branch.main.merge'],
+          { exit: 91, stderr: 'secret diagnostics' },
+        );
+        const result = await pushBranch({
+          cwd: work,
+          branch: 'main',
+          sha,
+          setUpstream: true,
+          db: stubDb,
+          userId: 'u1',
+        });
+        expect(result.pushed).toBe(true);
+        if (kind === 'partial') {
+          expect((await git(work, ['config', 'branch.main.remote'])).trim()).toBe('origin');
+          expect(result.upstreamError).toMatch(/saved.*remote.*origin.*could not save.*merge/i);
+        } else {
+          expect(warn).toHaveBeenCalledWith(
+            expect.objectContaining({ name: 'GitUpstreamError', code: 91 }),
+            expect.any(String),
+          );
+        }
+        expect(JSON.stringify([warn.mock.calls, result])).not.toContain('secret diagnostics');
+      } finally {
+        await shim?.restore();
+        warn.mockRestore();
         await rm(work, { recursive: true, force: true });
         await rm(bare, { recursive: true, force: true, maxRetries: 5 });
       }

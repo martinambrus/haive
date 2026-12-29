@@ -7415,7 +7415,7 @@ describe('#280 fix1 squash warnings and halt', () => {
         ).resolved,
       ).toBe(true);
       expect(h.getWarning()).toContain('merge first parent differs');
-      expect(h.getWarning()).toContain('tracking unavailable');
+      expect(h.getWarning()).toContain('was pushed. tracking unavailable');
     } finally {
       await rm(parent, { recursive: true, force: true });
       await rm(bare, { recursive: true, force: true, maxRetries: 5 });

@@ -773,7 +773,7 @@ async function reachDone(
       current = await appendStepWarning(
         db,
         current.id,
-        `${code(state.baseBranch)} was pushed, but git could not set its upstream: ${literal(upstreamError)}`,
+        `${code(state.baseBranch)} was pushed. ${upstreamError}`,
       );
     }
   }

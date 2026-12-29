@@ -7,6 +7,7 @@ import {
   redactGitUrl,
   redactGitText,
 } from '@haive/shared/schemas';
+import { logger, safeErrorDetails } from '@haive/shared/logger';
 import { schema, type Database } from '@haive/database';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { readGitBinding, sealGitBinding } from './git-binding.js';
@@ -410,15 +411,27 @@ export async function taskRemoteUrl(ctx: {
   return null;
 }
 
+class GitUpstreamError extends Error {
+  constructor(readonly code: number) {
+    super('Git could not set the upstream');
+  }
+}
+
 // A tracking ref from the pre-push sync may have no fetch mapping, or
 // origin/main may even track a different source branch. Only ask Git to
 // infer the upstream when this mapping identifies the branch we pushed.
 async function setPinnedUpstream(cwd: string, branch: string): Promise<string | undefined> {
   const ref = `refs/heads/${branch}`;
   const tracking = `refs/remotes/origin/${branch}`;
-  const failed = 'Check the local branch and repository configuration.';
+  const failed = (
+    code: number,
+    message = 'Git could not set the upstream. Check the local branch and repository configuration.',
+  ) => {
+    logger.warn(safeErrorDetails(new GitUpstreamError(code)), 'upstream setup failed after push');
+    return message;
+  };
   const fetch = await gitRun(cwd, ['config', '--null', '--get-all', 'remote.origin.fetch']);
-  if (fetch.code !== 0 && fetch.code !== 1) return failed;
+  if (fetch.code !== 0 && fetch.code !== 1) return failed(fetch.code);
   const specs = fetch.stdout.split('\0').filter(Boolean);
   // The wildcard in a fetch destination must expand to the same part of
   // the ref as the wildcard in its source. A negative source vetoes the pair.
@@ -444,11 +457,12 @@ async function setPinnedUpstream(cwd: string, branch: string): Promise<string | 
   });
   if (mapped && !excluded) {
     const result = await gitRun(cwd, ['branch', `--set-upstream-to=${tracking}`, '--', branch]);
-    return result.code === 0 ? undefined : failed;
+    return result.code === 0 ? undefined : failed(result.code);
   }
 
   // A branch deleted during the push must not leave orphan configuration.
-  if ((await gitRun(cwd, ['show-ref', '--verify', '--quiet', ref])).code !== 0) return failed;
+  const local = await gitRun(cwd, ['show-ref', '--verify', '--quiet', ref]);
+  if (local.code !== 0) return failed(local.code);
   // Match push -u without changing which branches a future fetch will update.
   for (const [key, value] of [
     ['remote', 'origin'],
@@ -462,7 +476,12 @@ async function setPinnedUpstream(cwd: string, branch: string): Promise<string | 
       value,
     ]);
     if (write.code !== 0)
-      return 'No tracking was set because the fetch mapping excludes this branch and Git could not save the upstream settings.';
+      return failed(
+        write.code,
+        key === 'merge'
+          ? 'Git saved the upstream remote as origin but could not save the merge ref. Check the branch tracking settings.'
+          : 'No tracking was set because the fetch mapping excludes this branch and Git could not save the upstream settings.',
+      );
   }
 }
 
