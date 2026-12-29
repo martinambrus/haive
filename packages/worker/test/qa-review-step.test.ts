@@ -189,6 +189,55 @@ describe('knowledgeQaReviewStep.apply', () => {
     };
   }
 
+  it.each(['corrections', 'new answers'] as const)(
+    'T1022-3 ignores two blank %s through apply',
+    async (group) => {
+      await writeFile(path.join(kbDir, 'AUTH.md'), '# Already correct\n');
+      const questions = ['', ' \n\t\u0085 '];
+      const detected = detect({
+        reviewable:
+          group === 'corrections'
+            ? questions.map((question, i) => ({
+                key: String(i),
+                question,
+                answer: 'Old',
+                source: 'code',
+              }))
+            : [],
+        unanswered:
+          group === 'new answers'
+            ? questions.map((question, i) => ({
+                key: String(i),
+                question,
+                reason: 'Unknown',
+              }))
+            : [],
+        passthrough: [],
+        kbBefore: await snapshotKnowledgeBase(tmpRoot),
+      });
+      const prefix = group === 'corrections' ? 'review' : 'unanswered';
+      const formValues = { [`${prefix}__0`]: 'Answer', [`${prefix}__1`]: 'Answer' };
+      const review = collectReview(detected, formValues);
+      expect.soft(review.corrections).toEqual([]);
+      expect.soft(review.newAnswers).toEqual([]);
+      const out = await knowledgeQaReviewStep.apply(makeCtx(), {
+        iteration: 0,
+        previousIterations: [],
+        detected,
+        formValues,
+        llmOutput: fence({
+          kbUnchanged: ['', '(question 2)'].map((question) => ({
+            question,
+            relPath: 'AUTH.md',
+            reason: 'Already correct',
+          })),
+        }),
+      });
+      expect(out.correctedCount).toBe(0);
+      expect(out.newlyAnsweredCount).toBe(0);
+    },
+  );
+
   it.each(['write', 'unchanged'])(
     'accepts collapsed question echoes in %s summaries',
     async (kind) => {

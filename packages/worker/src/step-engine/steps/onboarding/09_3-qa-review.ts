@@ -125,6 +125,7 @@ export function collectReview(
   let confirmedCount = 0;
 
   for (const r of detected.reviewable) {
+    if (!collapseToLine(r.question)) continue;
     const raw = values[`${REVIEW_PREFIX}${r.key}`];
     const val = typeof raw === 'string' ? raw.trim() : '';
     if (val.length === 0 || val === CONFIRM_VALUE) {
@@ -144,6 +145,7 @@ export function collectReview(
 
   const newAnswers: NewAnswer[] = [];
   for (const u of detected.unanswered) {
+    if (!collapseToLine(u.question)) continue;
     const raw = values[`${UNANSWERED_PREFIX}${u.key}`];
     const val = typeof raw === 'string' ? raw.trim() : '';
     if (val.length === 0 || val === SKIP_VALUE) continue;
