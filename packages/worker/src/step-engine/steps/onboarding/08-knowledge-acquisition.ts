@@ -2033,10 +2033,11 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         // rather than throwing: this expression failing is what took the whole step down
         // once already, and a label is not worth a failed run.
         const sectionCount = e.sections?.length ?? detected.__sectionCounts?.[e.id] ?? 0;
+        const sections = `${sectionCount} section${sectionCount === 1 ? '' : 's'}`;
         const detail =
           srcCount > 0
-            ? `${sectionCount} sections from ${srcCount} source files`
-            : `${sectionCount} sections`;
+            ? `${sections} from ${srcCount} source file${srcCount === 1 ? '' : 's'}`
+            : sections;
         return {
           value: e.id,
           label: `${detected.__globalTopics?.[index] ? '[global] ' : ''}${codeLine(e.title)} — ${detail}`,

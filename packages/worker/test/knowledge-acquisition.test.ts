@@ -866,6 +866,26 @@ describe.skipIf(process.getuid?.() !== 0)(
   },
 );
 
+it('T994w-2 pluralizes section and source counts independently', () => {
+  const section = { heading: 'Use', body: 'Read it.' };
+  const form = knowledgeAcquisitionStep.form!(makeCtx(tmpRoot), detectedStack(null, null), {
+    entries: [
+      { id: 'one', title: 'One', sections: [section] },
+      { id: 'both', title: 'Both', sections: [section], sourceFiles: ['a'] },
+      { id: 'many', title: 'Many', sections: [section, section], sourceFiles: ['a'] },
+      { id: 'files', title: 'Files', sections: [section], sourceFiles: ['a', 'b'] },
+    ],
+  })!;
+  expect(form.fields[0]).toMatchObject({
+    options: [
+      '1 section',
+      '1 section from 1 source file',
+      '2 sections from 1 source file',
+      '1 section from 2 source files',
+    ].map((detail) => ({ label: expect.stringMatching(new RegExp(' — ' + detail + '$')) })),
+  });
+});
+
 async function preparedTopicForm(output: unknown) {
   const ctx = makeCtx(tmpRoot);
   const detected = { ...detectedStack('drupal', 'php'), frameworkMajor: '11' };
