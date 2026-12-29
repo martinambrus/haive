@@ -1956,7 +1956,7 @@ status: items 1-4 DONE #1849 (merged 2026-12-27T18:40:42Z, 353961d6c; TASKS_02, 
 
 ### T1020 · FNF[onboarding-kb-prompt-fence] · repository-derived text enters two onboarding KB prompts unfenced (live L3 scan) (+2)
 
-status: open · filed: 2026-12-29T15:20Z by TASKS_03@DESKTOP-IUBG9OP · found: live check L3, Deep Analysis security-only scan on haive-private-copy at 079f4254e (task f67245d2, Codex gpt-6.2-sol; each finding confirmed by 3 of 3 refuters), evidence `.claude/tmp/codex-run/DAY-1228/live-batch/report-3.md` · kind: fnf · priority: P3
+status: in progress 2026-12-29T15:23Z by TASKS_03@DESKTOP-IUBG9OP (/codex-sonnet) · filed: 2026-12-29T15:20Z by TASKS_03@DESKTOP-IUBG9OP · found: live check L3, Deep Analysis security-only scan on haive-private-copy at 079f4254e (task f67245d2, Codex gpt-6.2-sol; each finding confirmed by 3 of 3 refuters), evidence `.claude/tmp/codex-run/DAY-1228/live-batch/report-3.md` · kind: fnf · priority: P3
 
 Rule: [Prompt containment](docs/architecture/prompt-containment.md). Both are re-read on main e37853663: no `fencedAgentBlock` or REPO_IS_DATA guard in either file.
 
