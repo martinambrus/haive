@@ -91,6 +91,11 @@ describe('recovery files available to the DDEV user', () => {
     [file, 1000, 1000, 0o044, false],
     [file, 0, 1000, 0o004, false],
     [file, 0, 1000, 0o040, true],
+    // Offline recovery cannot tell whether this group belongs to the runner.
+    [file, 0, 81, 0o040, false],
+    [file, 0, 81, 0o004, false],
+    [file, 0, 81, 0o044, true],
+    ['.ddev', 0, 81, 0o045, false],
     ['.ddev', 0, 0, 0o005, true],
     [file, 0, 0, 0o004, true],
   ] as const)('checks %s owned by %i:%i with mode %i', async (path, uid, gid, mode, present) => {

@@ -7,16 +7,25 @@ export function snapshotReadable(
   directory: boolean,
   uid: number,
   gid: number,
+  supplementary?: readonly number[],
 ): boolean {
   // POSIX selects exactly one class. A directory needs both read and search.
-  const shift = stat.uid === uid ? 6 : stat.gid === gid ? 3 : 0;
   const required = directory ? 0o5 : 0o4;
-  return ((stat.mode >> shift) & required) === required;
+  let bits = stat.mode;
+  if (stat.uid === uid) bits >>= 6;
+  else if (stat.gid === gid || supplementary?.includes(stat.gid)) bits >>= 3;
+  else if (!supplementary && stat.gid !== 0) {
+    // The image adds docker and sudo by name, with no fixed GIDs. Offline we
+    // can exclude root, but any other unknown group must allow both classes.
+    bits &= stat.mode >> 3;
+  }
+  return (bits & required) === required;
 }
 
 export const snapshotAccessScript = `
+const groups = process.getgroups();
 const readable = (stat, directory) =>
-  (${snapshotReadable.toString()})(stat, directory, process.getuid(), process.getgid());
+  (${snapshotReadable.toString()})(stat, directory, process.getuid(), process.getgid(), groups);
 `;
 
 /** Runs as ddev inside the task runner, under its lifecycle flock. Selection, cleanup,
