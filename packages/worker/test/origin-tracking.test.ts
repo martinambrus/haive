@@ -758,7 +758,7 @@ describe('plan integration at the queue and conversation entry points', () => {
     expect(await git(local, 'rev-parse', 'HEAD')).toBe(data.main);
   });
 
-  it('refuses an unrelated merge below a newer idle scratch tip during Save or Pull', async () => {
+  it('ignores a retained scratch with a hidden fork during Save or Pull', async () => {
     const { local, before } = await checkout();
     const scratch = await ensurePlanMergeWorktree(local);
     const other = await git(local, 'commit-tree', 'HEAD^{tree}', '-m', 'independent');
@@ -766,10 +766,11 @@ describe('plan integration at the queue and conversation entry points', () => {
     await git(scratch, 'commit', '--allow-empty', '-m', 'newer scratch commit');
     const tip = await git(scratch, 'rev-parse', 'HEAD');
     const site = planSite(local);
-    await expect(site.integrate()).rejects.toThrow(/git fetch --unshallow/);
     await expect(site.detect()).rejects.toThrow(/git fetch --unshallow/);
     expect(site.open).not.toHaveBeenCalled();
-    expect(await git(local, 'rev-parse', 'HEAD')).toBe(before);
+    await expect(site.integrate()).resolves.toMatchObject({ landed: true });
+    expect(await git(local, 'rev-parse', 'HEAD^1')).toBe(before);
+    expect(await git(local, 'rev-parse', 'HEAD^2')).toBe(await git(local, 'rev-parse', tracking));
     expect(await git(scratch, 'rev-parse', 'HEAD')).toBe(tip);
   });
 

@@ -72,7 +72,6 @@ import {
 import { commitPlanSnapshotFiles } from '../plan/snapshot-git.js';
 import {
   abortMerge,
-  checkPlanMergeHistory,
   commitMerge,
   divergence,
   planMergeWorktreePath,
@@ -405,8 +404,6 @@ async function mergeInScratch(
   const scratch = planMergeWorktreePath(args.repoPath);
   const head = await headCommit(args.repoPath);
   const saved = await headCommit(scratch);
-  // Landing checks the final range again against the checkout at the time of the move.
-  await checkPlanMergeHistory(args.repoPath, head, saved, args.branch);
 
   // A failed conversation is no longer live, but its detached commit or staged answer
   // still needs confirmation. Leave both the answer and its reference intact for Retry.
