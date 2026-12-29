@@ -455,11 +455,11 @@ it('keeps the original rename volume while its started restore holds the lock', 
   expect(h.atSettlement).not.toHaveBeenCalled();
 });
 
-it('keeps the runner when the lifecycle lock becomes busy before access settlement', async () => {
+it('refuses as busy, as before, when the lifecycle lock is taken before access settlement', async () => {
   completedRestore('event saved\n', () => {
     h.locked = true;
   });
-  await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(true);
+  await expect(ddevHoldsUnrestoredWork(handle, 'task')).rejects.toMatchObject({ reason: 'busy' });
   expect(h.last).toEqual(started);
 });
 

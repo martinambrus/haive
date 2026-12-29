@@ -5091,9 +5091,10 @@ export async function ddevHoldsUnrestoredWork(
       if (!result || result.tables === null) return true;
       return !result.settled && result.tables !== 0;
     } catch (error) {
-      // A fenced restore can finish while the probe waits. Leave removal
-      // to a fresh check if the event changed or another operation began.
-      if (error instanceof DdevRestoreRefused && error.reason === 'busy') return true;
+      // A fenced restore can finish while the probe waits. Leave removal to a fresh
+      // check if the event changed, or if another operation holds a rename's lock.
+      // An ordinary restore keeps main's retryable busy refusal for its callers.
+      if (error instanceof DdevRestoreRefused && error.reason === 'busy' && rename) return true;
       if (error instanceof RestoreChanged) return true;
       throw error;
     }
