@@ -793,13 +793,17 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           : undefined;
         // Once the target is running, a retry can no longer probe the original series.
         const source = `${live.type}:${live.version.replace(/\.\d+$/, '')}`;
-        // A refusal can clear the marker after a failed migration already changed
-        // the data. A fresh backup protects later writes, but rollback still needs
-        // the file from before that first failure.
+        // A failed or interrupted migration may have changed the data. The marker
+        // can disappear or point to a newer backup before its attempt is recorded.
+        // A fresh backup protects later writes, but rollback still needs the first file.
         const previous = (prior ?? (await latestMigration(forTarget)))?.payload;
         const attempt = prior?.payload?.attempt;
         const canReuse = attempt === 'failed' || attempt === undefined;
-        const original = previous?.originalSnapshot ?? (prior && canReuse ? snapshotName : null);
+        const original =
+          previous?.originalSnapshot ??
+          (previous?.verified === false && previous.attempt !== 'refused'
+            ? previous.snapshot
+            : null);
         const originalSnapshot =
           previous?.verified === false &&
           typeof original === 'string' &&

@@ -1580,12 +1580,55 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       m.runnerExec
         .mockResolvedValueOnce(source)
         .mockResolvedValueOnce({ exitCode: 0, output: stale });
-      const result = await migrate();
-      expect(result.snapshotName).not.toBe(stale);
-      expect(m.ddevSnapshot.mock.calls[1]![1]).toBe(result.snapshotName);
+      m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'interrupted' });
+      const retry = migrate();
+      await expect(retry).rejects.toThrow(AdvisedStepError);
+      const fresh = m.ddevSnapshot.mock.calls[1]![1];
+      expect(fresh).not.toBe(stale);
+      const rollback = fault === 'lost result' ? stale : fresh;
+      await expect(retry).rejects.toThrow(`ddev snapshot restore ${rollback}`);
+      if (fault === 'lost result')
+        expect(record.mock.calls[1]![0].payload).toMatchObject({
+          attempt: 'pending',
+          snapshot: fresh,
+          originalSnapshot: stale,
+        });
       expect(m.ddevSnapshot.mock.invocationCallOrder[1]).toBeLessThan(
         m.ddevMigrateDatabase.mock.invocationCallOrder[1]!,
       );
+    },
+  );
+
+  it.each(['lost marker', 'new marker without an event'])(
+    'T986S-6 retains the first failed backup after a %s',
+    async (fault) => {
+      await writeConfig('10.11');
+      m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: 'interrupted' });
+      await expect(migrate()).rejects.toThrow(AdvisedStepError);
+      const first = m.ddevSnapshot.mock.calls[0]![1];
+      const next = Object.assign({}, ctx, { taskStepId: 'next-round' });
+      const retry = () =>
+        ddevReconcileStep.apply(next, { formValues: { confirmDbMigration: true } } as never);
+      let marker = '';
+      if (fault === 'new marker without an event') {
+        // A later round published its backup but could not count tables before dispatch.
+        m.runnerExec
+          .mockResolvedValueOnce(source)
+          .mockResolvedValueOnce({ ...absent, output: first });
+        m.count.mockResolvedValueOnce(null);
+        await expect(retry()).rejects.toThrow(/Cannot count tables/);
+        marker = m.ddevSnapshot.mock.calls[1]![1];
+        expect(marker).not.toBe(first);
+        expect(record).toHaveBeenCalledTimes(2);
+      }
+      m.runnerExec
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ ...absent, output: marker });
+      await expect(retry()).rejects.toThrow(`ddev snapshot restore ${first}`);
+      const fresh = m.ddevSnapshot.mock.calls.at(-1)![1];
+      expect([first, marker]).not.toContain(fresh);
+      for (const [row] of record.mock.calls.slice(-2))
+        expect(row.payload).toMatchObject({ snapshot: fresh, originalSnapshot: first });
     },
   );
 
