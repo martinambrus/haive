@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { schema, type DbTx } from '@haive/database';
 import { lstatNoFollow, readTextNoFollow, writeFileNoFollow } from '../fs-safe.js';
 import { hardenGitArgs } from '../git-args.js';
+import { PLAN_MERGE_LIVE_STATUSES } from '../schemas/tasks.js';
 import { WORKTREE_SUBDIR } from '../task-worktree.js';
 
 const exec = promisify(execFile);
@@ -100,11 +101,23 @@ export async function planScratchRefusal(
   tx: DbTx,
   repositoryId: string,
   root: string,
+  reviving?: string,
 ): Promise<PlanScratchRefusal | null> {
   const scope = and(
     eq(schema.tasks.repositoryId, repositoryId),
     eq(schema.tasks.type, 'plan_merge'),
   );
+  if (reviving) {
+    const live = await tx.query.tasks.findFirst({
+      where: and(
+        scope,
+        ne(schema.tasks.id, reviving),
+        inArray(schema.tasks.status, [...PLAN_MERGE_LIVE_STATUSES]),
+      ),
+      columns: { id: true },
+    });
+    if (live) return { reason: 'plan_merge_open', taskId: live.id };
+  }
   const scratch = await scratchState(root);
   if (!scratch || !(await holdsAnswer(root, scratch))) return null;
   const candidates = await tx.query.tasks.findMany({
@@ -137,5 +150,6 @@ export async function planScratchRefusal(
     });
     return { reason: 'plan_merge_cancelled', taskId, finished: !!finished };
   }
+  if (taskId === reviving) return null;
   return { reason: holder.status === 'failed' ? 'plan_merge_failed' : 'plan_merge_open', taskId };
 }

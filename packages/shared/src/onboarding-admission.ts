@@ -675,8 +675,8 @@ export async function reviveRefusal(
       columns: { storagePath: true, localPath: true },
     });
     const root = repo?.storagePath ?? repo?.localPath;
-    const refusal = root && (await planScratchRefusal(tx, revived.repositoryId, root));
-    if (refusal && refusal.reason !== 'plan_merge_failed') return { task: revived, refusal };
+    const refusal = root && (await planScratchRefusal(tx, revived.repositoryId, root, taskId));
+    if (refusal) return { task: revived, refusal };
   }
   if (!check) return null;
   if (check.refusal) return { task: check.task, refusal: check.refusal };

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -60,6 +60,21 @@ describe('reviving a task', () => {
       expect
         .soft(await retry(TASK))
         .toMatchObject({ refusal: { reason: 'plan_merge_cancelled', taskId: holder } });
+      fake.patch(schema.tasks, holder, { status: 'failed' });
+      expect
+        .soft(await retry(TASK))
+        .toMatchObject({ refusal: { reason: 'plan_merge_failed', taskId: holder } });
+      expect(await retry(holder)).toBeNull();
+      // A retry can make the earlier conversation the owner of the current answer.
+      writeFileSync(path.join(root, '.git/worktrees/plan-merge/haive-plan-task'), TASK);
+      expect
+        .soft(await retry(holder))
+        .toMatchObject({ refusal: { reason: 'plan_merge_failed', taskId: TASK } });
+      expect(await retry(TASK)).toBeNull();
+      fake.patch(schema.tasks, holder, { status: 'running' });
+      expect(await retry(TASK)).toMatchObject({
+        refusal: { reason: 'plan_merge_open', taskId: holder },
+      });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
