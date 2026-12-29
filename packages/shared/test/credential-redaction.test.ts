@@ -1056,6 +1056,11 @@ describe('T994w preview coverage', () => {
     expect.soft(scanTextForCredentials('f', prefix + 'admin #ci')).toHaveLength(0);
     expect.soft(hits(prefix + value + ' #ci')).toEqual(new Set());
     expect.soft(hits(prefix + randomUUID() + ' #ci')).toEqual(new Set([1]));
+    // A longer word without a digit is a password a shell may pass literally.
+    const letters =
+      '#' + Array.from(randomBytes(12), (b) => String.fromCharCode(97 + (b % 26))).join('');
+    expect.soft(hits(prefix + 'admin ' + letters)).toEqual(new Set([1]));
+    expect.soft(hits(JSON.stringify([prefix + 'admin ' + letters]))).toEqual(new Set([1]));
     const password = '#' + randomBytes(2).toString('hex');
     expect.soft(hits(prefix + "admin '" + password + "'")).toEqual(new Set([1]));
     expect.soft(hits(prefix + 'admin \\' + password)).toEqual(new Set([1]));

@@ -437,7 +437,8 @@ its closing quote. A separately quoted argument starts a new word. A plain host
 with neither keeps its boundary there.
 It also checks past angle brackets and backticks even after a host. A bare mention can follow
 the first URL in an open backtick span on the same line when the host is a short name without
-digits or a ported local or example host. Punctuation or an earlier URL in the span keeps
+digits, or `localhost` or a one-label `.test` or `.example` name with a port; `127.0.0.1`, `[::1]`,
+longer names and names with digits keep the stricter check. Punctuation or an earlier URL in the span keeps
 the stricter check because the apparent host and port could be a login and password.
 Without a quote it normally looks across at most one space or tab and stops at a line break. An
 authority of the form `label:text` whose text is not a port cannot be a host, so it can only open

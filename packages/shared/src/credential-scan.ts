@@ -291,10 +291,11 @@ function hasComposerAuth(
       }
       const word = unquoteShellWord(raw);
       // A shell may pass a hash word literally. Keep checking a possible password
-      // and never let a comment clear a token in the user slot.
+      // and never let a comment clear a token in the user slot. Only a short tag
+      // (`#ci`) ends the command; any longer hash word is read as main read it.
       if (key === 'http-basic' && position === 1 && raw.startsWith('#')) {
         if (basicUserToken) return true;
-        if (!secretLooking(word)) break;
+        if (!secretLooking(word) && /^#[a-z]{0,3}$/i.test(raw)) break;
       }
       // A closing quote on a Composer mention can look like the start of
       // a quoted fragment. Resume before a command swallowed by that word.
