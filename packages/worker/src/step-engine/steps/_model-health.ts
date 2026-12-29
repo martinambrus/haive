@@ -1,6 +1,7 @@
-import { and, desc, eq, isNotNull } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { configService, CONFIG_KEYS, type ModelIdentity } from '@haive/shared';
+import { safeErrorDetails } from '@haive/shared/logger';
 import type { StepContext, StepDefinition } from '../step-definition.js';
 import { extractFencedJson } from './_fenced-json.js';
 import {
@@ -93,6 +94,11 @@ export function validateCanary(raw: unknown): void {
   }
 }
 
+interface CanaryResult {
+  modelIdentity: ModelIdentity | null;
+  summary?: string;
+}
+
 /** Record which model actually answered the canary, and decide whether that is a
  *  problem. Runs after validateCanary, on the invocation the canary just made — so
  *  the identity costs no extra call, no extra tokens and no extra latency.
@@ -108,52 +114,64 @@ export function validateCanary(raw: unknown): void {
  *  the permanent state for codex and amp. */
 async function recordModelIdentity(
   ctx: StepContext,
-  transportNote: string | null,
-): Promise<ModelIdentity | null> {
-  let identity: ModelIdentity | null = null;
+  invocationId: string | null,
+): Promise<CanaryResult> {
+  if (!invocationId) return { modelIdentity: null };
   try {
-    // The canary's own invocation. Ordered newest-first because an llm.retry re-roll
-    // leaves earlier rows behind, and the last one is the run that actually passed.
-    const invocation = await ctx.db.query.cliInvocations.findFirst({
-      where: and(
-        eq(schema.cliInvocations.taskStepId, ctx.taskStepId),
-        isNotNull(schema.cliInvocations.modelIdentity),
-      ),
-      orderBy: [desc(schema.cliInvocations.createdAt)],
-      columns: { modelIdentity: true },
+    // A CLI switch can leave several runs on this step. Hold the run that supplied
+    // the reply through the task write so a concurrent supersede cannot split them.
+    const invocation = await ctx.db.transaction(async (tx) => {
+      const runs = schema.cliInvocations;
+      const [run] = await tx
+        .select({ modelIdentity: runs.modelIdentity, cliProviderId: runs.cliProviderId })
+        .from(runs)
+        .where(
+          and(
+            eq(runs.id, invocationId),
+            eq(runs.taskStepId, ctx.taskStepId),
+            isNull(runs.supersededAt),
+          ),
+        )
+        .for('share');
+      if (!run) return null;
+      // A null identity clears the previous CLI's answer on the task too.
+      await tx
+        .update(schema.tasks)
+        .set({ modelIdentity: run.modelIdentity, updatedAt: new Date() })
+        .where(eq(schema.tasks.id, ctx.taskId));
+      return run;
     });
-    identity = (invocation?.modelIdentity as ModelIdentity | undefined) ?? null;
-    if (!identity) {
-      if (transportNote) await ctx.emitProgress(transportNote);
-      return null;
-    }
+    if (!invocation) return { modelIdentity: null };
 
-    await ctx.db
-      .update(schema.tasks)
-      .set({ modelIdentity: identity, updatedAt: new Date() })
-      .where(eq(schema.tasks.id, ctx.taskId));
-
-    const served = identity.served ?? identity.requested ?? 'unknown model';
-    const verdictLine =
-      identity.match === 'differs'
-        ? `Model mismatch: configured ${identity.requested ?? 'unknown'}, but ${served} answered.`
-        : `Healthy — running ${served}.`;
+    const { modelIdentity, cliProviderId } = invocation;
+    const transportNote = await codexAppServerNote(ctx, cliProviderId);
+    const verdictLine = !modelIdentity?.served
+      ? 'Health check passed. The CLI did not report which model answered.'
+      : modelIdentity.match === 'differs'
+        ? `Model mismatch: configured ${modelIdentity.requested ?? 'unknown'}, but ${modelIdentity.served} answered.`
+        : `Healthy — running ${modelIdentity.served}.`;
     await ctx.emitProgress(transportNote ? `${verdictLine} ${transportNote}` : verdictLine);
+    // Completion clears progress, and there is no model badge without a served name.
+    return modelIdentity?.served ? { modelIdentity } : { modelIdentity, summary: verdictLine };
   } catch (err) {
-    ctx.logger.warn({ err }, 'model identity capture failed; canary result stands');
-    return null;
+    ctx.logger.warn(
+      { ...safeErrorDetails(err), invocationId },
+      'model identity capture failed; canary result stands',
+    );
+    return { modelIdentity: null };
   }
-  return identity;
 }
 
-/** When the task's provider is codex, which transport its steerable runs use: the verdict this
- *  canary's own dispatch just took (dispatcher.resolveTaskDispatch). Display copy only — a read
- *  fault answers null rather than failing a model that passed. */
-async function codexAppServerNote(ctx: StepContext): Promise<string | null> {
-  if (!ctx.cliProviderId) return null;
+/** Use the canary's provider because a step-level choice can override the task default.
+ *  A transport lookup failure must not fail a model that passed. */
+async function codexAppServerNote(
+  ctx: StepContext,
+  cliProviderId: string | null,
+): Promise<string | null> {
+  if (!cliProviderId) return null;
   try {
     const provider = await ctx.db.query.cliProviders.findFirst({
-      where: eq(schema.cliProviders.id, ctx.cliProviderId),
+      where: eq(schema.cliProviders.id, cliProviderId),
       columns: { id: true, name: true, cliVersion: true },
     });
     if (!provider || provider.name !== 'codex') return null;
@@ -166,7 +184,10 @@ async function codexAppServerNote(ctx: StepContext): Promise<string | null> {
       ? 'codex app-server verified: steering available.'
       : `codex app-server unavailable (${verdict.stage ?? 'unknown stage'}): using codex exec.`;
   } catch (err) {
-    ctx.logger.warn({ err }, 'codex app-server verdict read failed; canary result stands');
+    ctx.logger.warn(
+      { ...safeErrorDetails(err), cliProviderId },
+      'codex app-server verdict read failed; canary result stands',
+    );
     return null;
   }
 }
@@ -176,7 +197,7 @@ async function codexAppServerNote(ctx: StepContext): Promise<string | null> {
  *  single workflowType. */
 export function makeModelHealthStep(
   workflowType: string,
-): StepDefinition<null, { ok: true; modelIdentity: ModelIdentity | null }> {
+): StepDefinition<null, CanaryResult & { ok: true }> {
   return {
     metadata: {
       // Globally-unique per pipeline: the registry keys steps by id alone and one
@@ -214,9 +235,10 @@ export function makeModelHealthStep(
       bypassStub: () => HEALTHY_OUTPUT,
     },
 
-    async apply(ctx, args): Promise<{ ok: true; modelIdentity: ModelIdentity | null }> {
+    async apply(ctx, args) {
       validateCanary(args.llmOutput ?? null);
-      const modelIdentity = await recordModelIdentity(ctx, await codexAppServerNote(ctx));
+      const result = await recordModelIdentity(ctx, args.llmInvocationId ?? null);
+      const { modelIdentity } = result;
 
       // Opt-in hard stop. Default off because a mismatch is not inherently wrong —
       // claude-code legitimately resolves an alias to a dated snapshot — so failing
@@ -242,7 +264,7 @@ export function makeModelHealthStep(
           );
         }
       }
-      return { ok: true, modelIdentity };
+      return { ok: true, ...result };
     },
   };
 }
