@@ -7,6 +7,7 @@ import {
   isRenameBackup,
   STOPPED_RUNNER_RESTORE_MESSAGE,
   type RestoreChoice,
+  type PendingDatabaseRestore,
 } from '@haive/shared/database-restore';
 import { connectNewRunner } from './runner-network.js';
 import {
@@ -99,7 +100,7 @@ import {
 } from '@haive/shared/fs-safe';
 import { splitRepoSubpath, splitUploadPath, workspaceAnchor } from '../repo/worktree-paths.js';
 import { and, eq, inArray } from 'drizzle-orm';
-import { schema } from '@haive/database';
+import { schema, type Database } from '@haive/database';
 import { getDb } from '../db.js';
 import { loadRunningDatabase } from '../repo/ddev-baseline.js';
 import {
@@ -2812,17 +2813,6 @@ export async function ddevMigrationSnapshotPresent(
   );
 }
 
-/** `ddev snapshot restore <name>` — repopulate the DB from a snapshot. Long
- *  timeout for large dumps. */
-export async function ddevSnapshotRestore(
-  handle: DdevRunnerHandle,
-  name: string,
-): Promise<{ exitCode: number; output: string }> {
-  // Aborting docker exec only kills the host client. Keep its result so a successful
-  // restore inside the runner can settle the obligation before pickup honours Stop.
-  return ddevExec(handle, `snapshot restore ${name}`, { timeoutMs: 1_800_000 });
-}
-
 const DDEV_RENAME_OVERRIDE = '.ddev/config.zz-haive-rename.local.yaml';
 const DDEV_BACKUP_OVERRIDE = '.ddev/config.zz-haive-backup.local.yaml';
 // An earlier worker may have left the original, non-ignored filename behind.
@@ -3619,6 +3609,17 @@ export function resolveDdevRestore(
             );
           }
           return 'keep_live' as const;
+        }
+        if (tables > 0 && pending.started) {
+          const proof = await probeLifecycleLock(pinned, true);
+          if (proof === undefined) throw unknownLifecycleLock();
+          if (matchesRestoreResult(pending, proof)) {
+            await settleCompletedRestore(pinned, pending, tables, db, {
+              eventId: pending.eventId,
+              choice,
+            });
+            return 'restored' as const;
+          }
         }
         if (tables > 0)
           throw new DdevRestoreRefused(
@@ -4785,28 +4786,49 @@ type EmptyRecovery = {
   verifyWarmStart?: boolean;
 };
 
+// The runner keeps one result outside the checkout. Each start gets a new
+// event ID, even when it retries the same snapshot.
+const RESTORE_COMPLETED = '/tmp/haive-restore-completed';
+
 // Hold the actual runner flock across the worker's Postgres read, table count
 // and dispatch. EOF or a lost client before authorization cannot start DDEV.
 // After authorization the runner keeps the lock even if the worker dies.
-async function restoreUnderLock(
+/** `ddev snapshot restore <name>` — repopulate the DB from a snapshot. Long
+ *  timeout for large dumps. */
+export async function ddevSnapshotRestore(
   handle: DdevRunnerHandle,
   snapshot: string,
-  authorize: (pinned: DdevRunnerHandle) => Promise<boolean>,
+  authorize: (pinned: DdevRunnerHandle) => Promise<string | null>,
+  { cold = false, rename = false }: { cold?: boolean; rename?: boolean } = {},
 ) {
   if (!/^[A-Za-z0-9._-]+$/.test(snapshot)) throw new Error('Invalid DDEV snapshot name');
   return whileRunnerBusy(handle.container, async () => {
     const id = await taskRunnerId(handle);
+    // A separate exec could outlive both its worker and the waiting flock
+    // holder. Prepare the files inside the authorized command itself.
+    const prepare =
+      rename || isRenameBackup(handle.taskId, snapshot)
+        ? ''
+        : `{ timeout --kill-after=5s 15s bash -c ${shellQuote(snapshotSeriesCommand('.', snapshot, { restore: true }))} ` +
+          '2>/dev/null || { printf HAIVE_PREPARE_FAILED; exit 1; }; } && ';
     // One readiness byte cannot split across chunks. Allow both 60s count
     // probes plus the receipt write before the separate 1800s restore budget.
+    // Publish only after a witnessed zero exit, still under the same lock.
+    // Failure to save the proof must not turn a live success into a retry.
     const script =
-      'printf R && read -r -t 150 answer && test "$answer" = restore && ' +
-      `exec timeout --kill-after=10s 1800s ddev snapshot restore ${snapshot}`;
+      'printf R && read -r -t 150 answer receipt && test "$answer" = restore && test -n "$receipt" && ' +
+      prepare +
+      `timeout --kill-after=10s 1800s ddev snapshot restore ${snapshot} && { ` +
+      `file=$(mktemp ${RESTORE_COMPLETED}.XXXXXXXX) && ` +
+      `printf '%s %s\\n' "$receipt" ${snapshot} > "$file" && mv -fT "$file" ${RESTORE_COMPLETED} || :; }`;
     const command = buildDdevLockedCommand(
-      handle.projectDir,
+      shellQuote(handle.projectDir),
       `bash -c ${shellQuote(script)}`,
-      1_965_000,
-      0,
+      1_985_000,
+      cold ? DDEV_LIFECYCLE_WAIT_SECONDS : 0,
     );
+    // Aborting docker exec only kills the host client. Keep its result so a successful
+    // restore inside the runner can settle the obligation before pickup honours Stop.
     const running = exec('docker', ['exec', '-i', '-u', 'ddev', id, 'bash', '-lc', command.shell], {
       timeout: command.hostTimeoutMs,
       maxBuffer: 10 * 1024 * 1024,
@@ -4819,13 +4841,21 @@ async function restoreUnderLock(
     stdout!.once('data', (data: Buffer) => ready.resolve(data.toString() === 'R'));
     const finished = running.then(
       ({ stdout, stderr }) => ({ exitCode: 0, output: ddevOutputTail(stdout.slice(1), stderr) }),
-      (err: { code?: number; stdout?: string; stderr?: string }) => ({
-        exitCode: typeof err.code === 'number' ? err.code : 1,
-        output: scrubBootOutput(
-          redactRunnerPipes(err.stdout?.replace(/^R/, ''), err.stderr),
-          handle.projectDir,
-        ).slice(-8000),
-      }),
+      (err: { code?: number; stdout?: string; stderr?: string }) => {
+        // A preparation error is not a speculative miss. Never fall back
+        // to an older snapshot after failing to select the right file.
+        if (err.stdout === 'RHAIVE_PREPARE_FAILED')
+          throw new DdevSnapshotRestoreError(
+            'Could not prepare the DDEV snapshot for restore. The backup was kept. Retry the step.',
+          );
+        return {
+          exitCode: typeof err.code === 'number' ? err.code : 1,
+          output: scrubBootOutput(
+            redactRunnerPipes(err.stdout?.replace(/^R/, ''), err.stderr),
+            handle.projectDir,
+          ).slice(-8000),
+        };
+      },
     );
     if (!(await Promise.race([ready.promise, finished.then(() => false)]))) {
       stdin!.end();
@@ -4834,14 +4864,14 @@ async function restoreUnderLock(
         ? result
         : { exitCode: 1, output: 'Could not confirm the DDEV restore lock.' };
     }
-    let approved = false;
+    let receipt: string | null = null;
     try {
-      approved = await authorize({ ...handle, pinnedId: id });
+      receipt = await authorize({ ...handle, pinnedId: id });
     } finally {
-      stdin!.end(approved ? 'restore\n' : undefined);
-      if (!approved) await finished;
+      stdin!.end(receipt ? `restore ${receipt}\n` : undefined);
+      if (!receipt) await finished;
     }
-    return approved ? finished : null;
+    return receipt ? finished : null;
   });
 }
 
@@ -4870,28 +4900,14 @@ async function restoreWithReceipt(
   const db = getDb();
   let expected = empty?.owed;
   let started = false;
-  /** `locked`: the caller already holds the runner lock (`restoreUnderLock`), so taking
-   *  it again would wait on itself. */
-  async function start(locked: boolean) {
+  async function start() {
     signal?.throwIfAborted();
-    if (!rename && !isRenameBackup(taskId, snapshot)) {
-      const prepare = snapshotSeriesCommand(handle.projectDir, snapshot, { restore: true });
-      const command = locked
-        ? { shell: prepare, hostTimeoutMs: 15_000 }
-        : lockedRunnerScript(handle, prepare);
-      const prepared = await runnerExec(handle, command.shell, {
-        timeoutMs: command.hostTimeoutMs,
-      });
-      if (prepared.exitCode !== 0)
-        throw new DdevSnapshotRestoreError(
-          'Could not prepare the DDEV snapshot for restore. The backup was kept. Retry the step.',
-        );
-      signal?.throwIfAborted();
-    }
     await startDatabaseRestore(db, taskId, snapshot, probeOnly, renameTables, cursor);
     if (!probeOnly) expected = snapshot;
     started = true;
     signal?.throwIfAborted();
+    if (!cursor.eventId) throw new RestoreChanged();
+    return cursor.eventId;
   }
   async function failedAttempt() {
     // A speculative miss must never become an obligation on first boot.
@@ -4901,60 +4917,59 @@ async function restoreWithReceipt(
   }
   let success = false;
   try {
-    let result;
-    if (empty || rename) {
-      // Warm start can discover a snapshot without an existing obligation.
-      // Keep it owed even if the runner never grants the lock.
-      // A rename already recorded its obligation before starting the new project.
-      // An existing receipt must survive a busy lock unchanged, including its started flag.
-      const newlyOwed = !probeOnly && !rename && !cursor.choice && empty?.owed === undefined;
-      if (newlyOwed) await oweDatabaseRestore(db, taskId, snapshot, renameTables, cursor);
-      if (rename || newlyOwed) expected = snapshot;
-      const authorize = async (pinned: DdevRunnerHandle, repairedBuildError?: string) => {
-        signal?.throwIfAborted();
-        // Only the immediate rename may replace tables created by post-start hooks.
-        const tables = rename ? undefined : await countDdevTablesUnknownEngine(pinned, signal);
-        const owed = await owedDatabaseRestore(db, taskId);
-        if (owed !== expected) {
-          if (owed === undefined) return false;
-          throw new DdevSnapshotRestoreError(
-            `Restore changed to ${owed ?? 'an unnamed snapshot'} while waiting. Kept ${snapshot}. Retry the step.`,
-            'restore_changed_under_lock',
-          );
-        }
-        if (tables === null && repairedBuildError) {
-          const pins = parseUnresolvableAptPins(repairedBuildError)
-            .map((pin) => `${pin.package}=${pin.version}`)
-            .join(', ');
-          throw new DdevSnapshotRestoreError(
-            `The build failed because apt could not find ${scrubBootOutput(pins, handle.projectDir).slice(0, 300)}. ` +
-              `Haive repaired the version pin but could not count tables under the DDEV lifecycle lock. ` +
-              `The retry did not run. The backup ${snapshot} was kept.`,
-            'table_count_failed_after_repair',
-          );
-        }
-        if (!rename && tables !== 0)
-          throw new DdevSnapshotRestoreError(
-            `Cannot restore ${snapshot}. Found ${tables ?? 'an unknown number of'} tables under the DDEV lifecycle lock. The backup was kept.`,
-            'database_not_empty_or_unknown',
-          );
-        await start(true);
-        return true;
-      };
-      // Each attempt takes a fresh lock and rechecks authorization. Clear the
-      // started receipt before repair so a retry cannot look like a lost success.
-      result = await withAptPinRepair(handle, async (repairedBuildError) => {
-        const attempt = await restoreUnderLock(handle, snapshot, (pinned) =>
-          authorize(pinned, repairedBuildError),
+    // Startup can discover a snapshot without an existing obligation.
+    // Keep it owed even if the runner never grants the lock.
+    // A rename already recorded its obligation before starting the new project.
+    // An existing receipt must survive a busy lock unchanged, including its started flag.
+    const newlyOwed = !probeOnly && !rename && !cursor.choice && cursor.eventId === null;
+    if (newlyOwed) await oweDatabaseRestore(db, taskId, snapshot, renameTables, cursor);
+    if (rename || newlyOwed) expected = snapshot;
+    const authorize = async (pinned: DdevRunnerHandle, repairedBuildError?: string) => {
+      // A new runner needs no empty-table guard. Its start receipt still
+      // has to commit before the runner can begin the restore.
+      if (!empty && !rename) return start();
+      signal?.throwIfAborted();
+      // Only the immediate rename may replace tables created by post-start hooks.
+      const tables = rename ? undefined : await countDdevTablesUnknownEngine(pinned, signal);
+      const owed = await owedDatabaseRestore(db, taskId);
+      if (owed !== expected) {
+        if (owed === undefined) return null;
+        throw new DdevSnapshotRestoreError(
+          `Restore changed to ${owed ?? 'an unnamed snapshot'} while waiting. Kept ${snapshot}. Retry the step.`,
+          'restore_changed_under_lock',
         );
-        if (started && attempt?.exitCode !== 0) await failedAttempt();
-        return attempt;
-      });
-      if (!result) return null;
-    } else {
-      await start(false);
-      result = await ddevSnapshotRestore(handle, snapshot);
-    }
+      }
+      if (tables === null && repairedBuildError) {
+        const pins = parseUnresolvableAptPins(repairedBuildError)
+          .map((pin) => `${pin.package}=${pin.version}`)
+          .join(', ');
+        throw new DdevSnapshotRestoreError(
+          `The build failed because apt could not find ${scrubBootOutput(pins, handle.projectDir).slice(0, 300)}. ` +
+            `Haive repaired the version pin but could not count tables under the DDEV lifecycle lock. ` +
+            `The retry did not run. The backup ${snapshot} was kept.`,
+          'table_count_failed_after_repair',
+        );
+      }
+      if (!rename && tables !== 0)
+        throw new DdevSnapshotRestoreError(
+          `Cannot restore ${snapshot}. Found ${tables ?? 'an unknown number of'} tables under the DDEV lifecycle lock. The backup was kept.`,
+          'database_not_empty_or_unknown',
+        );
+      return start();
+    };
+    // Each attempt takes a fresh lock and rechecks authorization. Clear the
+    // started receipt before repair so a retry cannot look like a lost success.
+    const result = await withAptPinRepair(handle, async (repairedBuildError) => {
+      const attempt = await ddevSnapshotRestore(
+        handle,
+        snapshot,
+        (pinned) => authorize(pinned, repairedBuildError),
+        { cold: !empty && !rename, rename },
+      );
+      if (started && attempt?.exitCode !== 0) await failedAttempt();
+      return attempt;
+    });
+    if (!result) return null;
     success = result.exitCode === 0;
     return result;
   } finally {
@@ -5136,8 +5151,22 @@ export async function ddevHoldsUnrestoredWork(
   // Counts describe the new project only. The old project's volume still
   // lives inside the same runner, even when the new database has no tables.
   if (rename && !pending.detachedVolume) return true;
-  // A free lock proves the command ended. Partial tables can survive a failure.
-  if (!rename && pending.started) return (await countAfterRestore(handle)) !== 0;
+  if (pending.started && typeof runner !== 'string') {
+    try {
+      const result = await recoverAfterRestore(handle, db, pending);
+      if (!result || result.tables === null) return true;
+      return !result.settled && result.tables !== 0;
+    } catch (error) {
+      // A fenced restore can finish while the probe waits. Leave removal to a fresh
+      // check if the event changed, or if another operation holds a rename's lock.
+      // An ordinary restore keeps main's retryable busy refusal for its callers.
+      if (error instanceof DdevRestoreRefused && error.reason === 'busy' && rename) return true;
+      if (error instanceof RestoreChanged) return true;
+      throw error;
+    }
+  }
+  // Removal by ID alone cannot authorize settlement.
+  if (!rename && pending.started) return (await recoverAfterRestore(handle, db))?.tables !== 0;
   // The runner can hold the lock before the started receipt is written.
   // An unreadable lock must also block the omitted-database exception.
   const lockFree = async () => {
@@ -5185,8 +5214,9 @@ export function restoreExistingDdevDatabase(
   signal: AbortSignal,
 ): Promise<'workspace-mismatch' | 'database-omitted' | 'database-omitted-running' | 'checked'> {
   return withSubpathInteractiveCheckout(repoSubpath, async () => {
-    const handle = runnerHandleForTask(taskId, repoSubpath);
-    const id = await taskRunnerId(handle);
+    const runner = runnerHandleForTask(taskId, repoSubpath);
+    const id = await taskRunnerId(runner);
+    const handle = { ...runner, pinnedId: id };
     const workspace = await runnerSubpathVerdict(id, repoSubpath);
     if (workspace === 'absent')
       throw new RunnerProbeError(handle.container, new Error('Cannot read runner workspace label'));
@@ -5208,9 +5238,19 @@ export function restoreExistingDdevDatabase(
 }
 
 async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal): Promise<boolean> {
+  return (await probeLifecycleLock(handle, false, signal)) !== undefined;
+}
+
+// A missing result is normal for old runners and unsuccessful attempts.
+// Read it under the final nonblocking lock, bounded and without following links.
+async function probeLifecycleLock(
+  handle: DdevRunnerHandle,
+  readResult: boolean,
+  signal?: AbortSignal,
+) {
   signal?.throwIfAborted();
   try {
-    await whileRunnerBusy(handle.container, async () =>
+    const { stdout } = await whileRunnerBusy(handle.container, async () =>
       exec(
         'docker',
         [
@@ -5223,18 +5263,24 @@ async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal)
           '--conflict-exit-code',
           '75',
           DDEV_LIFECYCLE_LOCK,
-          'true',
+          ...(readResult
+            ? [
+                'bash',
+                '-c',
+                `if test -f ${RESTORE_COMPLETED} && ! test -L ${RESTORE_COMPLETED}; then dd bs=1024 count=1 iflag=nofollow,nonblock status=none if=${RESTORE_COMPLETED}; fi`,
+              ]
+            : ['true']),
         ],
         { timeout: 10_000, signal },
       ),
     );
-    return true;
+    return stdout;
   } catch (err) {
     signal?.throwIfAborted();
     if (err instanceof RunnerCollisionError) throw err;
     // Docker itself exits 1 for an unavailable runner. Only flock can report contention.
     if (err instanceof Error && 'code' in err && err.code === 75) throw ddevLifecycleBusyError();
-    return false;
+    return undefined;
   }
 }
 
@@ -5252,15 +5298,41 @@ function unknownLifecycleLock() {
 // Check before counting (a partial database can look populated or empty)
 // and again even if neither engine answered. An unknown lock (undefined)
 // prevents reuse, while an unreadable count (null) still allows a repair import.
-async function countAfterRestore(
+async function recoverAfterRestore(
   handle: DdevRunnerHandle,
+  db: Database,
+  pending?: PendingDatabaseRestore,
   signal?: AbortSignal,
-): Promise<number | null | undefined> {
-  if (!(await lifecycleLockFree(handle, signal))) return undefined;
-  const tables = await countDdevTablesUnknownEngine(handle, signal);
-  if (!(await lifecycleLockFree(handle, signal))) return undefined;
+) {
+  const pinned = { ...handle, pinnedId: await taskRunnerId(handle) };
+  if (!(await lifecycleLockFree(pinned, signal))) return undefined;
+  const tables = await countDdevTablesUnknownEngine(pinned, signal);
+  const proof = await probeLifecycleLock(pinned, !!pending?.started, signal);
+  if (proof === undefined) return undefined;
   signal?.throwIfAborted();
-  return tables;
+  // The nested database can disappear after a successful restore. Zero tables
+  // allow a replay with a fresh event ID that the old result cannot match.
+  if (
+    !pending ||
+    !matchesRestoreResult(pending, proof) ||
+    tables === null ||
+    !Number.isSafeInteger(tables) ||
+    tables <= 0 ||
+    (await explicitlyOmitsDatabase(pinned, signal))
+  )
+    return { tables, settled: false };
+  if (!(await lifecycleLockFree(pinned, signal))) return undefined;
+  signal?.throwIfAborted();
+  await settleCompletedRestore(pinned, pending, tables, db);
+  return { tables, settled: true };
+}
+
+function matchesRestoreResult(pending: PendingDatabaseRestore, proof: string) {
+  return (
+    pending.started &&
+    pending.snapshot !== null &&
+    proof === `${pending.eventId} ${pending.snapshot}\n`
+  );
 }
 
 // Only delete the unique dump named by this completed restore. No prefix
@@ -5295,9 +5367,20 @@ async function settleRestoredSnapshot(
     return false;
   }
   await settleDatabaseRestore(db, taskId, cursor, 'report');
-  if (!rename) return true;
+  if (rename) await cleanupRestoredRename(handle, taskId, snapshot, renameTables, tables, db);
+  return true;
+}
+
+async function cleanupRestoredRename(
+  handle: DdevRunnerHandle,
+  taskId: string,
+  snapshot: string,
+  renameTables: number | null | undefined,
+  tables: number | null,
+  db: Database,
+) {
   const suffix = snapshot.slice(`haive-pre-rename-${taskId}-`.length);
-  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(suffix)) return true;
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(suffix)) return;
   try {
     // Cleanup additionally requires the original table count when known.
     if (tables === null || tables === 0 || renameTables === null || tables < (renameTables ?? 0)) {
@@ -5305,9 +5388,9 @@ async function settleRestoredSnapshot(
         { taskId, snapshot, renameTables, tables },
         'Kept the DDEV rename snapshot after restore',
       );
-      return true;
+      return;
     }
-    if ((await owedDatabaseRestore(db, taskId)) !== undefined) return true;
+    if ((await owedDatabaseRestore(db, taskId)) !== undefined) return;
     const result = await ddevExec(
       handle,
       `snapshot --cleanup --name=${shellQuote(snapshot)} --yes`,
@@ -5326,21 +5409,41 @@ async function settleRestoredSnapshot(
       'Could not clean up the restored DDEV rename snapshot',
     );
   }
-  return true;
+}
+
+// A successful command can outlive its worker. Recheck the exact event
+// under the task lock and retain the live pass fence for this recovery.
+async function settleCompletedRestore(
+  handle: DdevRunnerHandle,
+  pending: PendingDatabaseRestore,
+  tables: number,
+  db: Database,
+  cursor: RestoreCursor = { eventId: pending.eventId },
+) {
+  const { taskId } = handle;
+  await settleDatabaseRestore(db, taskId, cursor);
+  if (pending.snapshot && isRenameBackup(taskId, pending.snapshot))
+    await cleanupRestoredRename(handle, taskId, pending.snapshot, pending.renameTables, tables, db);
 }
 
 async function recoveryTableCount(handle: DdevRunnerHandle, taskId: string, signal?: AbortSignal) {
-  const pending = await pendingDatabaseRestore(getDb(), taskId);
-  // A lost result stays owed. Only zero tables permit a fresh, witnessed restore.
+  const db = getDb();
+  const pending = await pendingDatabaseRestore(db, taskId);
+  if (!pending)
+    return {
+      tables: await countDdevTablesUnknownEngine(handle, signal),
+      owed: undefined,
+      eventId: null,
+    };
   // The runner can already hold the lock before the started receipt is written.
-  const tables = pending
-    ? await countAfterRestore(handle, signal)
-    : await countDdevTablesUnknownEngine(handle, signal);
-  if (tables === undefined) throw unknownLifecycleLock();
+  const result = await recoverAfterRestore(handle, db, pending, signal);
+  if (!result) throw unknownLifecycleLock();
+  const { tables, settled } = result;
+  if (settled) return { tables, owed: undefined, eventId: null };
   return {
     tables,
-    owed: pending?.probeOnly ? null : pending?.snapshot,
-    eventId: pending?.eventId ?? null,
+    owed: pending.probeOnly ? null : pending.snapshot,
+    eventId: pending.eventId,
   };
 }
 

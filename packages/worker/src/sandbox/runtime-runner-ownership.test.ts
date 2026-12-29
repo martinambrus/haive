@@ -584,7 +584,8 @@ describe('runner name collision', () => {
       'snapshot restore',
       ddevRunnerName,
       'haive.ddev',
-      () => ddevSnapshotRestore(runnerHandleForTask(other, workspace), 'saved'),
+      () =>
+        ddevSnapshotRestore(runnerHandleForTask(other, workspace), 'saved', async () => 'receipt'),
     ],
     [
       'app ensure',

@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 export function withRestoreInput(
   exec: (...args: unknown[]) => unknown,
   locked?: () => 'busy' | void,
+  receipt?: () => string,
 ) {
   return (bin: string, args: string[], opts: unknown) => {
     const command = args.at(-1) ?? '';
@@ -21,7 +22,12 @@ export function withRestoreInput(
     const stdout = new EventEmitter();
     const stdin = Object.assign(new EventEmitter(), {
       end: (answer?: string) => {
-        if (answer === 'restore\n') result.resolve(exec(bin, args, opts));
+        if (
+          answer &&
+          /^restore [\w-]+\n$/.test(answer) &&
+          (!receipt || answer === 'restore ' + receipt() + '\n')
+        )
+          result.resolve(exec(bin, args, opts));
         else result.reject(Object.assign(new Error('not authorized'), { code: 1 }));
       },
     });

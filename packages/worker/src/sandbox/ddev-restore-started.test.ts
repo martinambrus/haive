@@ -126,7 +126,9 @@ vi.mock('node:child_process', async (original) => {
   const { promisify } = await import('node:util');
   return {
     ...(await original<typeof import('node:child_process')>()),
-    execFile: Object.assign(vi.fn(), { [promisify.custom]: withRestoreInput(h.exec) }),
+    execFile: Object.assign(vi.fn(), {
+      [promisify.custom]: withRestoreInput(h.exec, undefined, () => h.eventId),
+    }),
     spawn: h.spawn,
   };
 });
@@ -160,6 +162,7 @@ beforeEach(() => {
   h.snapshotMode = 0o600;
   h.snapshotBusy = false;
   h.leavePending = false;
+  h.eventId = 'event';
   h.last = { ...started };
   h.atDispatch = undefined;
   h.stopped = h.locked = h.failed = false;
@@ -235,6 +238,153 @@ it('retains the pre-rename count through failure and keeps a smaller restore on 
   expect(h.exec.mock.calls.some(([, args]) => args.join(' ').includes('--cleanup'))).toBe(false);
 });
 
+function completedRestore(proof: string, onRead?: () => void) {
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.includes('flock') && args.join(' ').includes('haive-restore-completed')) {
+      onRead?.();
+      return { stdout: proof, stderr: '' };
+    }
+    return docker(bin, args);
+  });
+}
+
+it.each(['older saved\n', 'event different\n', 'event saved\nextra'])(
+  'rejects mismatched restore proof %j after worker death',
+  async (proof) => {
+    completedRestore(proof);
+    await restoreEmptyDdevDatabase(handle, 'task');
+    expect(h.last).toEqual(started);
+    expect(h.atDispatch).toBeUndefined();
+  },
+);
+
+it('checks the event again when the same snapshot is requested during recovery after worker death', async () => {
+  completedRestore('event saved\n', () => {
+    h.eventId = 'newer';
+  });
+  await expect(restoreEmptyDdevDatabase(handle, 'task')).rejects.toMatchObject({
+    code: 'stale_restore',
+  });
+  expect(h.last).toEqual(started);
+});
+
+it('keeps a completed restore owed after worker death with an unreadable count', async () => {
+  h.tables = null;
+  completedRestore('event saved\n');
+  await restoreEmptyDdevDatabase(handle, 'task');
+  expect(h.last).toEqual(started);
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it('replays a completed restore with a fresh event when the database has no tables', async () => {
+  h.tables = '0';
+  completedRestore('event saved\n');
+  const docker = h.exec.getMockImplementation()!;
+  let dispatchId: string | undefined;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('ddev snapshot restore')) dispatchId = h.eventId;
+    return docker(bin, args);
+  });
+  await restoreEmptyDdevDatabase(handle, 'task');
+  expect(h.atDispatch).toMatchObject(started);
+  expect(dispatchId).toBeDefined();
+  expect(dispatchId).not.toBe('event');
+  expect(h.last?.restored).toBe(true);
+});
+
+it('replays a completed zero-table rename and keeps its backup', async () => {
+  const snapshot = 'haive-pre-rename-task-12345678-1234-4123-8123-123456789abc';
+  h.last = { ...started, snapshot, renameTables: 0 };
+  h.tables = '0';
+  completedRestore('event ' + snapshot + '\n');
+  await restoreEmptyDdevDatabase(handle, 'task');
+  expect(h.atDispatch).toMatchObject({ ...started, snapshot, renameTables: 0 });
+  expect(h.last.restored).toBe(true);
+  expect(h.exec.mock.calls.some(([, args]) => args.join(' ').includes('--cleanup'))).toBe(false);
+});
+
+it('settles the exact rename after worker death but keeps its larger backup', async () => {
+  const snapshot = 'haive-pre-rename-task-12345678-1234-4123-8123-123456789abc';
+  h.last = { ...started, snapshot, renameTables: 5 };
+  completedRestore('event ' + snapshot + '\n');
+  await restoreEmptyDdevDatabase(handle, 'task');
+  expect(h.last.restored).toBe(true);
+  expect(h.exec.mock.calls.some(([, args]) => args.join(' ').includes('--cleanup'))).toBe(false);
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it('recognizes a completed restore after worker death on an owner retry', async () => {
+  runner();
+  completedRestore('event ' + name + '\n');
+  await expect(choose('restore')).resolves.toBe('restored');
+  expect(h.last?.restored).toBe(true);
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it('settles a completed first-boot probe only for its actual snapshot', async () => {
+  h.last = { ...started, probe: 'started' };
+  completedRestore('event saved\n');
+  await restoreEmptyDdevDatabase(handle, 'task');
+  expect(h.last.restored).toBe(true);
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it('does not settle a completed restore after the database is omitted', async () => {
+  runner(true);
+  completedRestore('event ' + name + '\n');
+  await restoreEmptyDdevDatabase(handle, 'task');
+  expect(h.last?.started).toBe(true);
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it('leaves a completed restore owed if its recovery pass lost ownership', async () => {
+  const { bindStepPass, runFencedPass, StepSupersededError } =
+    await import('../step-engine/step-ownership.js');
+  completedRestore('event saved\n', () => {
+    h.stopped = true;
+  });
+  await expect(
+    runFencedPass('task', 1, async () => {
+      bindStepPass({
+        taskId: 'task',
+        taskStepId: 'step',
+        userId: 'owner',
+        round: 0,
+        epoch: 1,
+        rerunGeneration: 0,
+      } as never);
+      await restoreEmptyDdevDatabase(handle, 'task');
+    }),
+  ).rejects.toBeInstanceOf(StepSupersededError);
+  expect(h.last).toEqual(started);
+});
+
+it('leaves the completed restore owed if another lifecycle command starts before settlement', async () => {
+  completedRestore('event saved\n', () => {
+    h.locked = true;
+  });
+  await expect(restoreEmptyDdevDatabase(handle, 'task')).rejects.toMatchObject({ reason: 'busy' });
+  expect(h.last).toEqual(started);
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it('does not try another legacy snapshot after failing to prepare the first', async () => {
+  h.last = undefined;
+  const docker = h.exec.getMockImplementation()!;
+  const attempts: string[] = [];
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('ddev snapshot restore')) {
+      attempts.push(args.at(-1)!);
+      throw Object.assign(new Error('failed'), { code: 1, stdout: 'RHAIVE_PREPARE_FAILED' });
+    }
+    return docker(bin, args);
+  });
+  await expect(restoreLatestSnapshot(handle, 'task')).rejects.toThrow('Could not prepare');
+  expect(attempts).toHaveLength(1);
+  expect(h.atSettlement).not.toHaveBeenCalled();
+});
+
 it('keeps a started restore with tables owed even after the runner lock is free', async () => {
   await restoreEmptyDdevDatabase(handle, 'task');
   expect(
@@ -262,7 +412,8 @@ it('prepares a restore under the lock its restore already holds, without taking 
     .filter((command) => command.includes('"restore":true'));
   expect(prepare).toHaveLength(1);
   // A second flock from inside the held restore would wait on itself.
-  expect(prepare[0]).not.toContain('flock');
+  expect(prepare[0]!.match(/flock --exclusive/g)).toHaveLength(1);
+  expect(prepare[0]).toContain('ddev snapshot restore saved');
 });
 
 it('keeps a started restore owed on an unreadable count', async () => {
@@ -291,6 +442,35 @@ it('checks the lock again when a restore takes the lock during the count', async
     return spawn();
   });
   await expect(restoreEmptyDdevDatabase(handle, 'task')).rejects.toMatchObject({ retryable: true });
+  expect(h.last).toEqual(started);
+});
+
+it.each(['settled', 'replaced'])(
+  'keeps the runner when the restore is %s during the access check',
+  async (change) => {
+    completedRestore('event saved\n', () => {
+      h.eventId = 'newer';
+      h.last = change === 'settled' ? { snapshot: null, restored: true } : { ...started };
+    });
+    await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(true);
+    expect(h.eventId).toBe('newer');
+    expect(h.atSettlement).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps the original rename volume while its started restore holds the lock', async () => {
+  h.last = { ...started, snapshot: 'haive-pre-rename-task-12345678-1234-4123-8123-123456789abc' };
+  h.locked = true;
+  await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(true);
+  expect(h.exec).not.toHaveBeenCalled();
+  expect(h.atSettlement).not.toHaveBeenCalled();
+});
+
+it('refuses as busy, as before, when the lifecycle lock is taken before access settlement', async () => {
+  completedRestore('event saved\n', () => {
+    h.locked = true;
+  });
+  await expect(ddevHoldsUnrestoredWork(handle, 'task')).rejects.toMatchObject({ reason: 'busy' });
   expect(h.last).toEqual(started);
 });
 

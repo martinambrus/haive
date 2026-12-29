@@ -54,7 +54,10 @@ vi.mock('../repo/database-restore.js', () => ({
     _task: string,
     snapshot: string,
     probeOnly: boolean,
+    _tables: unknown,
+    cursor: { eventId: string | null },
   ) => {
+    cursor.eventId = 'receipt';
     h.owed = snapshot;
     h.probeOnly = probeOnly;
     h.started = true;
@@ -1368,6 +1371,17 @@ describe('cold restore series', () => {
         return { stdout: '', stderr: '' };
       }
       if (command.includes('ddev snapshot restore ' + name)) {
+        const local = command
+          .replace('/tmp/haive-ddev-lifecycle.lock', 'lifecycle.lock')
+          .replaceAll('/tmp/haive-restore-completed', 'completed')
+          .replace('ddev snapshot restore ' + name, 'true');
+        const result = spawnSync('bash', ['-c', local], {
+          cwd: projectDir,
+          encoding: 'utf8',
+          input: 'restore receipt\n',
+          timeout: 2000,
+        });
+        expect(result.status).toBe(0);
         const first = (await files())[0]!;
         restored.push(await readFile(join(dir, first), 'utf8'));
       } else if (
@@ -3176,6 +3190,64 @@ it('restores and verifies an empty database after repairing a warm version const
   expect(h.spawn).toHaveBeenCalledTimes(3);
 });
 
+function completedRestore() {
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.includes('flock') && args.join(' ').includes('haive-restore-completed')) {
+      expect(args).toContain('runner-id');
+      expect(args).toContain('-n');
+      return { stdout: 'receipt saved\n', stderr: '' };
+    }
+    return docker(bin, args);
+  });
+}
+
+it.each(['CLI', 'serving', 'warm'])(
+  'replays a completed restore over an empty database at %s pickup',
+  async (mode) => {
+    h.direct = false;
+    h.project = mode === 'warm' ? 'stopped' : 'running';
+    h.owed = 'saved';
+    h.started = true;
+    // Warm recovery must repopulate the lost database. The other paths accept an empty snapshot.
+    countAfterDispatch(mode === 'warm' ? '3' : '0');
+    completedRestore();
+    if (mode === 'CLI')
+      await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+    else await ensureDdevStarted(task, subpath);
+    expect(ran('ddev snapshot restore saved')).toBe(true);
+    expect(h.locked).toHaveBeenCalledOnce();
+    expect(h.settle).toHaveBeenCalledOnce();
+    expect(h.owed).toBeUndefined();
+  },
+);
+
+it.each(['CLI', 'serving', 'warm', 'access'])(
+  'settles a completed restore after worker death at %s pickup without replay',
+  async (mode) => {
+    h.direct = false;
+    h.project = mode === 'warm' ? 'stopped' : 'running';
+    h.owed = 'saved';
+    h.started = true;
+    counting('3');
+    completedRestore();
+    if (mode === 'CLI')
+      await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+    else if (mode === 'access')
+      expect(
+        await ddevHoldsUnrestoredWork(
+          { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
+          task,
+        ),
+      ).toBe(false);
+    else await ensureDdevStarted(task, subpath);
+    expect(h.owed).toBeUndefined();
+    expect(h.settle).toHaveBeenCalledOnce();
+    expect(ran('ddev snapshot restore')).toBe(false);
+    expect(verbs()).not.toContain('rm');
+  },
+);
+
 it.each(['CLI', 'serving', 'warm'])(
   'keeps an interrupted restore with tables owed at %s pickup',
   async (mode) => {
@@ -3313,6 +3385,73 @@ it.each(['named', 'unnamed', 'probe-only'])(
   },
 );
 
+it.each(['cold', 'replay'])(
+  'records proof for worker death only on a successful %s restore under flock',
+  async (mode) => {
+    h.owed = 'saved';
+    countAfterDispatch('3');
+    if (mode === 'cold') {
+      await restoreLatestSnapshot(
+        { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
+        task,
+      );
+    } else await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+    const sent = h.exec.mock.calls
+      .map(([, args]) => String(args.at(-1)))
+      .find((cmd) => cmd.includes('ddev snapshot restore saved'))!;
+    const script = sent
+      .replace("cd '/repos/user/repo'", 'true')
+      .replace('/tmp/haive-ddev-lifecycle.lock', 'lifecycle.lock')
+      .replaceAll('/tmp/haive-restore-completed', 'completed')
+      .replace('ddev snapshot restore saved', 'bash -c "exit $RESULT"');
+    expect(script).not.toContain('ddev snapshot restore');
+    const cwd = await mkdtemp(join(tmpdir(), 'restore-proof-'));
+    try {
+      const run = (status: number) =>
+        spawnSync('bash', ['-c', script], {
+          cwd,
+          input: 'restore receipt\n',
+          encoding: 'utf8',
+          timeout: 2000,
+          env: { RESULT: String(status) },
+        });
+      // A file where the snapshots directory should be must stop dispatch.
+      await writeFile(join(cwd, '.ddev'), 'invalid');
+      expect(run(0)).toMatchObject({ status: 1, stdout: 'RHAIVE_PREPARE_FAILED' });
+      await rm(join(cwd, '.ddev'));
+      expect(run(7).status).toBe(7);
+      expect(await readdir(cwd)).not.toContain('completed');
+      expect(run(0).status).toBe(0);
+      expect(await readFile(join(cwd, 'completed'), 'utf8')).toBe('receipt saved\n');
+      // Recover with just the committed start and the surviving runner's file.
+      h.owed = 'saved';
+      h.started = true;
+      h.settle.mockClear();
+      counting('3');
+      const docker = h.exec.getMockImplementation()!;
+      h.exec.mockImplementation(async (bin: string, args: string[]) => {
+        if (!args.includes('flock')) return docker(bin, args);
+        const probe = args
+          .slice(args.indexOf('flock') + 1)
+          .map((arg) =>
+            arg
+              .replace('/tmp/haive-ddev-lifecycle.lock', 'lifecycle.lock')
+              .replaceAll('/tmp/haive-restore-completed', 'completed'),
+          );
+        const result = spawnSync('flock', probe, { cwd, encoding: 'utf8', timeout: 2000 });
+        if (result.status !== 0)
+          throw Object.assign(new Error('probe failed'), { code: result.status });
+        return result;
+      });
+      await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+      expect(h.settle).toHaveBeenCalledOnce();
+      expect(h.owed).toBeUndefined();
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
 it('holds the real lifecycle flock through authorization and dispatch, refusing EOF', async () => {
   h.owed = 'saved';
   countAfterDispatch('3');
@@ -3322,16 +3461,17 @@ it('holds the real lifecycle flock through authorization and dispatch, refusing 
     .find((cmd) => cmd.includes('ddev snapshot restore saved'))!;
   // Replace DDEV with a competing lock attempt at the exact dispatch point.
   const script = sent
-    .replace('cd /repos/user/repo', 'true')
+    .replace("cd '/repos/user/repo'", 'true')
     .replace('/tmp/haive-ddev-lifecycle.lock', 'lifecycle.lock')
+    .replaceAll('/tmp/haive-restore-completed', 'completed')
     .replace('ddev snapshot restore saved', 'flock -n --conflict-exit-code 75 lifecycle.lock true');
-  expect(script).not.toContain('ddev');
+  expect(script).not.toContain('ddev snapshot restore');
   const cwd = await mkdtemp(join(tmpdir(), 'restore-lock-'));
   try {
     const run = (input: string) =>
       spawnSync('bash', ['-c', script], { cwd, input, encoding: 'utf8', timeout: 2000 });
     expect(run('')).toMatchObject({ status: 1, stdout: 'R' });
-    expect(run('restore\n')).toMatchObject({ status: 75, stdout: 'R' });
+    expect(run('restore receipt\n')).toMatchObject({ status: 75, stdout: 'R' });
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }

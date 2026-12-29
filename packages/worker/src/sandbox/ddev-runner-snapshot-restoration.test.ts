@@ -18,7 +18,11 @@ const { run, listing, stat, spawned, restore } = vi.hoisted(() => ({
 }));
 vi.mock('../repo/database-restore.js', () => ({
   durabilityKey: async (_db: unknown, id: string) => id,
-  startDatabaseRestore: async () => {},
+  startDatabaseRestore: async (
+    ...args: Parameters<typeof import('../repo/database-restore.js').startDatabaseRestore>
+  ) => {
+    args[5].eventId = 'receipt';
+  },
   recordDatabaseProbeMiss: async () => {},
   pendingDatabaseRestore: async () => {
     const snapshot = await restore.owed();
