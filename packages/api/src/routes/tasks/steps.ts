@@ -2201,7 +2201,6 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
             priorError: held.errorMessage ?? '',
             priorOutput: (lastInv[0]?.rawOutput ?? '').slice(-2000),
           },
-          mergeResolveState: ZERO_MERGE_RETRIES,
           updatedAt: now,
         })
         .where(eq(schema.taskSteps.id, step.id));

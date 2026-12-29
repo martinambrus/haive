@@ -767,6 +767,7 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     const t = setup({
       status: 'failed',
       errorMessage: 'column missing',
+      mergeResolveState: null,
       applyReceipt: {
         id: 'failed-command',
         kind: 'custom-migration',
@@ -791,6 +792,7 @@ describe('a task Retry re-runs the step the task stopped on', () => {
       formValues: inputs,
       aiFixContext: { priorError: 'column missing' },
     });
+    expect(t.step(TARGET_ROW).mergeResolveState).toBeNull();
   });
 
   it('resets the failed row and advances to it at a new epoch, with no START', async () => {
