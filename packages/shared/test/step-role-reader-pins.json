@@ -3001,6 +3001,14 @@
   },
   {
     "file": "packages/shared/src/stats/time-cost.ts",
+    "symbol": "testExecution",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08b-test-management",
+    "count": 1,
+    "reason": "The selective test runner can record a test command. Its physical step marks historical coverage eligibility even without a check record."
+  },
+  {
+    "file": "packages/shared/src/stats/time-cost.ts",
     "symbol": "testExecution.results",
     "context": "EqualsEqualsEqualsToken",
     "value": "08-phase-5-verify",

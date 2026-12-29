@@ -28,7 +28,8 @@ const LABELS: Record<TimeCategory, string> = {
   other: 'Other',
 };
 export const reportDuration = (ms: number | null) => (ms === null ? '—' : formatDuration(ms));
-export function reportTestPhase(ms: number | null, execution: TestExecution) {
+export function reportTestPhase(ms: number | null, execution: TestExecution | null) {
+  if (execution === null) return reportDuration(ms);
   return `${reportDuration(ms)} · ${execution === 'not_run' ? 'not run' : execution === 'ran' ? 'command ran' : 'execution not recorded'}`;
 }
 export function reportTestExecution(counts: Record<TestExecution, number>) {
@@ -225,7 +226,8 @@ export function TimeCostReport({
               'does not prove that tests executed. Suite time sums finished test checks, including ' +
               'selective runs and retries; lint and typecheck are excluded. Suite time can include ' +
               'agent-slot wait and the 08b post-failure enumerate probe. Not-run and incomplete checks ' +
-              'are excluded from pass share. A task with test check records uses those for execution ' +
+              'are excluded from pass share. Command coverage includes tasks with a verification step, ' +
+              'a test management step or a recorded test check. A task with test check records uses those for execution ' +
               'coverage: passed or failed means ran, only not-run records means not run, otherwise ' +
               'execution is unrecorded. Tasks without test check records fall back to surviving ' +
               'verification output; earlier attempts may be unrecorded. Test commands run by agents ' +

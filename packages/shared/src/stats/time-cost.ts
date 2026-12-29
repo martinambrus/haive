@@ -162,7 +162,8 @@ export interface TimeCostRow extends ReturnType<typeof summarizeTestChecks> {
   unsnapshottedInvocations: number;
   unattributedInvocations: number;
   lowerBound: boolean;
-  testExecution: TestExecution;
+  /** Null excludes tasks without a test command step or recorded test check from coverage. */
+  testExecution: TestExecution | null;
 }
 export const TIME_COST_ROW_LIMIT = 200;
 
@@ -178,7 +179,7 @@ function groupByTask<T extends { taskId: string }>(rows: T[]) {
 
 /** Before check-run recording, only the deterministic verify output proves command execution.
  * Other test-phase agents' elapsed spans say nothing about whether a command ran. */
-function testExecution(steps: TimeCostStep[], checks: TimeCostCheckRun[]): TestExecution {
+function testExecution(steps: TimeCostStep[], checks: TimeCostCheckRun[]): TestExecution | null {
   const tests = checks.filter((r) => r.slot === 'test');
   if (tests.length > 0) {
     if (tests.some((r) => r.outcome === 'passed' || r.outcome === 'failed')) return 'ran';
@@ -191,6 +192,9 @@ function testExecution(steps: TimeCostStep[], checks: TimeCostCheckRun[]): TestE
       const output = s.output as { test?: { ran?: unknown } } | null;
       return output?.test?.ran;
     });
+  // Only verification and selective test management can record a test command.
+  // A step still counts when it was skipped or lost its output on reset.
+  if (!results.length && !steps.some((s) => s.stepId === '08b-test-management')) return null;
   if (results.includes(true)) return 'ran';
   if (results.length > 0 && results.every((r) => r === false)) return 'not_run';
   return 'unrecorded';

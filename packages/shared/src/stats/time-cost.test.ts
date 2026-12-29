@@ -204,6 +204,42 @@ describe('time and cost report', () => {
     expect(empty.rows[0]?.testSuiteMs).toBeNull();
     expect(empty.totals.testPassShare).toEqual({ ratio: null, n: 0, sufficient: false });
   });
+  it('keeps onboarding in work totals but out of test command coverage', () => {
+    const report = buildTimeCostReport({
+      tasks: ['workflow', 'onboarding'].map((taskId) => ({ taskId, completedAt: new Date(1000) })),
+      steps: [
+        step({ taskId: 'workflow', output: { test: { ran: true } } }),
+        step({ taskId: 'onboarding', stepId: '00-model-health-onboarding' }),
+      ],
+      events: [],
+      invocations: [],
+    });
+
+    expect(report.taskCount).toBe(2);
+    expect(report.totals.workMs).toBe(240);
+    expect(report.totals.testExecutionCounts).toEqual({ ran: 1, not_run: 0, unrecorded: 0 });
+    expect(report.rows.find((row) => row.taskId === 'onboarding')?.testExecution).toBeNull();
+  });
+
+  it('counts missing results for command steps but excludes setup alone before the row cap', () => {
+    const report = buildTimeCostReport({
+      tasks: ['setup', 'selective', 'verify'].map((taskId) => ({
+        taskId,
+        completedAt: new Date(1000),
+      })),
+      steps: [
+        step({ taskId: 'setup', stepId: '08a-browser-setup', carriedWorkMs: 500 }),
+        step({ taskId: 'selective', stepId: '08b-test-management' }),
+        step({ taskId: 'verify', status: 'skipped', startedAt: null }),
+      ],
+      events: [],
+      invocations: [],
+      limit: 1,
+    });
+    expect(report.totals.testExecutionCounts).toEqual({ ran: 0, not_run: 0, unrecorded: 2 });
+    expect(report.rows[0]).toMatchObject({ taskId: 'setup', testsMs: 590, testExecution: null });
+  });
+
   it('counts every execution state across the population before limiting rows', () => {
     const report = buildTimeCostReport({
       tasks: ['ran', 'not_run', 'unrecorded'].map((taskId) => ({
@@ -286,7 +322,7 @@ describe('time and cost report', () => {
       testsMs: null,
       userActiveMs: null,
       realUsd: null,
-      testExecution: 'unrecorded',
+      testExecution: null,
     });
     expect(report.totals.workMs).toBe(0);
     expect(report.totals.realUsd).toBeNull();

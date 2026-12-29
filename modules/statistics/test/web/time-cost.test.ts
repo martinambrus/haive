@@ -38,6 +38,8 @@ describe('report measurements', () => {
     expect(reportTestPhase(60_000, 'not_run')).toBe('1m 0s · not run');
     expect(reportTestPhase(60_000, 'unrecorded')).toBe('1m 0s · execution not recorded');
     expect(reportTestPhase(null, 'unrecorded')).toBe('— · execution not recorded');
+    expect(reportTestPhase(null, null)).toBe('—');
+    expect(reportTestPhase(60_000, null)).toBe('1m 0s');
     expect(reportTestPhase(60_000, 'ran')).toBe('1m 0s · command ran');
   });
   it('keeps entity colours legible on the report surface', () => {

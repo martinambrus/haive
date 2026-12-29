@@ -491,8 +491,8 @@ at one hour. These are attention estimates, never proof of reading or completed-
 
 The **Time & cost report** tab lazily loads `GET /m/statistics/time-cost` and caches a
 loaded report while the window and facets stay unchanged. Reopening the tab reuses it;
-a changed window or facet fetches a new report when the tab opens. Every figure
-covers the same population as `/summary` effort: tasks completed in the half-open window,
+a changed window or facet fetches a new report when the tab opens. The report starts
+with the same population as `/summary` effort: tasks completed in the half-open window,
 filtered by owner, repository and class. The route re-checks `allUsers` against the caller's
 admin role. Provider filtering is ignored and disclosed because step work has no provider.
 Costs and form events cover each completed task's whole history, so report costs can differ
@@ -537,7 +537,7 @@ check means ran; only not-run checks means not run; otherwise execution is unrec
 incomplete counts alongside. If no test check row exists, the PR-1 heuristic remains:
 surviving `08-phase-5-verify` output.test.ran true means ran, all explicitly false means not
 run, and missing evidence is unrecorded. Lint-only rows do not replace this fallback. Counts
-are per task across the full population. Commands agents run during implementation remain
+include each task with a test check or a recorded verification or test management step once, before the row cap. Commands agents run during implementation remain
 in Implementation.
 
 The recording date comes from the singleton `task_check_recording`, seeded once with the
