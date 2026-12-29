@@ -663,3 +663,27 @@ it('collapses both review question headings at prompt-build time', () => {
   expect(prompt).not.toContain('Where\nis');
   expect(prompt).not.toContain('Why\nnightly');
 });
+
+it('counts omitted cited filenames exactly', () => {
+  const prompt = knowledgeQaReviewStep.llm!.buildPrompt({
+    detected: detect({
+      reviewable: [
+        { key: '0', question: 'Q?', answer: 'A', source: 'kb', citedFile: 'BAD\nfile.md' },
+        { key: '1', question: 'Q2?', answer: 'A2', source: 'code', citedFile: 'BAD====.md' },
+      ],
+    }),
+    formValues: { review__0: 'Correct', review__1: 'Correct' },
+  });
+  expect(prompt).toContain(
+    '(2 cited files have names that cannot be listed safely and are left out.)',
+  );
+  expect(prompt).not.toContain('BAD');
+});
+
+it('keeps a listable cited filename in the quoted citation', () => {
+  const prompt = knowledgeQaReviewStep.llm!.buildPrompt({
+    detected: detect(),
+    formValues: { review__0: 'Correct' },
+  });
+  expect(prompt).toContain(quoteData('Originally cited: src/order.ts'));
+});
