@@ -307,6 +307,8 @@ const CLI_CHOICE_EVENTS = [
   'step.cli_role_provider_changed',
 ];
 const BACKUP_EVENT = 'ddev.database.backup';
+const BACKUP_UNREADABLE =
+  'The ddev user cannot read the database backup. Nothing was migrated. Retry the step.';
 const BACKUP_CHECK_FAILED = 'Could not check the DDEV database backup. Retry the step.';
 const MIGRATION_SKIP = 'After checking the database, choose Skip to accept the database as it is.';
 
@@ -913,7 +915,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             { taskId: ctx.taskId, checkExitCode: label.exitCode },
             'Could not check the DDEV database backup label',
           );
-          throw migrationRefusal(BACKUP_CHECK_FAILED);
+          throw migrationRefusal(label.unreadable ? BACKUP_UNREADABLE : BACKUP_CHECK_FAILED);
         }
         // A skipped round can leave a marker if cleanup failed or the worker stopped
         // before recording the attempt. Later writes need a new backup in either case.
@@ -982,18 +984,19 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
               // names another database type (see ddevSnapshotWritten). No file, no migration.
               const stored = await ddevSnapshotWritten(handle, name);
               if (stored.written !== true) {
-                const checked = stored.written !== null;
                 ctx.logger.warn(
                   {
                     taskId: ctx.taskId,
                     checkExitCode: stored.exitCode,
                   },
-                  'DDEV snapshot left no backup before migration',
+                  'Could not verify the DDEV backup before migration',
                 );
+                if (stored.written === null)
+                  throw migrationRefusal(
+                    stored.unreadable ? BACKUP_UNREADABLE : BACKUP_CHECK_FAILED,
+                  );
                 throw migrationRefusal(
-                  !checked
-                    ? BACKUP_CHECK_FAILED
-                    : '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. Retry the step.',
+                  '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. Retry the step.',
                 );
               }
               // Bind the file before publishing its marker. A failed table count

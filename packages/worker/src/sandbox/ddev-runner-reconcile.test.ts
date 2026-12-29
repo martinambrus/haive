@@ -2637,11 +2637,10 @@ it('refuses an invalid registered name before writing or unlisting', async () =>
   expect(h.exec).not.toHaveBeenCalled();
 });
 
-function renameProject() {
+function renameProject(check = 'HAIVE_SNAPSHOT_WRITTEN') {
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {
-    if (args.at(-1)?.includes('HAIVE_SNAPSHOT_WRITTEN'))
-      return { stdout: 'HAIVE_SNAPSHOT_WRITTEN', stderr: '' };
+    if (args.at(-1)?.includes('HAIVE_SNAPSHOT_WRITTEN')) return { stdout: check, stderr: '' };
     return docker(bin, args);
   });
   return ddevSafeRename(
@@ -3093,6 +3092,15 @@ it('reports rename restore lock contention separately and keeps the snapshot owe
   const output = await renameWithRestoreError(75, '');
   expect(output).toMatch(/another DDEV operation is running.*Retry/i);
   expect(output).not.toMatch(/restore failed/i);
+});
+
+it('keeps the old project when the ddev user cannot read the rename backup', async () => {
+  counting('2');
+  const result = await renameProject('HAIVE_SNAPSHOT_UNREADABLE');
+  expect(result.exitCode).not.toBe(0);
+  expect(result.output).toMatch(/ddev user cannot read.*old project was kept/i);
+  expect(ran('stop --unlist')).toBe(false);
+  expect(h.owed).toBeUndefined();
 });
 
 it('keeps the original registration if snapshot exited zero without writing a backup', async () => {

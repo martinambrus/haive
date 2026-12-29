@@ -2247,6 +2247,28 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevRestart).toHaveBeenCalledOnce();
   });
 
+  it.each([false, true])(
+    'stops when the ddev user cannot read the migration backup (retry %s)',
+    async (retry) => {
+      await writeConfig('10.11');
+      if (retry)
+        m.runnerExec
+          .mockResolvedValueOnce(source)
+          .mockResolvedValueOnce({ exitCode: 0, output: backup });
+      m.ddevSnapshotWritten.mockResolvedValueOnce({
+        written: null,
+        unreadable: true,
+        exitCode: 0,
+        output: 'HAIVE_SNAPSHOT_UNREADABLE',
+      });
+      await expect(migrate()).rejects.toThrow(/ddev user cannot read.*backup.*Retry/i);
+      expect(m.runnerExec).toHaveBeenCalledTimes(2);
+      expect(m.ddevSnapshot).toHaveBeenCalledTimes(retry ? 0 : 1);
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+      expect(record).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps the marker and stops when the backup label check cannot run', async () => {
     await writeConfig('10.11');
     m.runnerExec

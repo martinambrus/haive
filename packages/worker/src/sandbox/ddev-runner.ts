@@ -2486,14 +2486,14 @@ export async function ddevRestart(
 
 // These commands run as the runner's unprivileged user. Only a plain
 // directory may contain the snapshots we inspect, move or remove.
-const openSnapshotDirectory = (verify: boolean) => String.raw`
+const openSnapshotDirectory = (verify: boolean, deny = 'process.exit(1)') => String.raw`
 ${verify ? snapshotAccessScript : ''}
 const fs = require('node:fs');
 for (const path of ['.ddev', '.ddev/db_snapshots']) {
   const stat = fs.lstatSync(path, { throwIfNoEntry: false });
   if (!stat) missing();
   if (!stat.isDirectory()) process.exit(1);
-  ${verify ? 'if (!readable(stat, true)) process.exit(1);' : ''}
+  ${verify ? `if (!readable(stat, true)) ${deny};` : ''}
 }
 process.chdir('.ddev/db_snapshots');
 const dir = fs.opendirSync('.');
@@ -2722,7 +2722,7 @@ if (publish) {
 }
 
 /** The runner-side check behind `ddevSnapshotWritten`: prints HAIVE_SNAPSHOT_WRITTEN when the
- *  project holds a non-empty snapshot file `<name>-<engine>_<version>.<ext>` (DDEV 1.25.3), or the
+ *  project holds a readable, non-empty snapshot file `<name>-<engine>_<version>.<ext>` (DDEV 1.25.3), or the
  *  `<name>` directory older DDEV wrote. Retry requires a file labelled for the live series.
  *  With publishAs it promotes the verified file and prints its final basename. */
 export function ddevSnapshotWrittenScript(
@@ -2732,7 +2732,6 @@ export function ddevSnapshotWrittenScript(
   publishAs?: string,
 ): string {
   if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('Invalid DDEV snapshot name');
-  const dir = `${shellQuote(projectDir)}/.ddev/db_snapshots`;
   if (publishAs) {
     if (!/^[A-Za-z0-9._-]+$/.test(publishAs)) throw new Error('Invalid DDEV snapshot name');
     // Keep the old recovery point until the rename. The provisional name never
@@ -2740,30 +2739,45 @@ export function ddevSnapshotWrittenScript(
     const label = live ? live.type + '_' + backupPin(live).series : '';
     return snapshotSeriesCommand(projectDir, publishAs, { publish: { pending: name, label } });
   }
-  if (live) {
-    const { series } = backupPin(live);
-    return (
-      `for f in ${dir}/${name}-${live.type}_${series}.*; do ` +
-      `if [ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ]; then echo HAIVE_SNAPSHOT_WRITTEN; break; fi; done; true`
-    );
-  }
-  return (
-    `for f in ${dir}/${name}-* ${dir}/${name}; do ` +
-    `if [ -s "$f" ] || [ -d "$f" ]; then echo HAIVE_SNAPSHOT_WRITTEN; break; fi; done; true`
-  );
+  // The runner checks its own permissions before a rename, a migration or a retry.
+  // Never let another readable match mask a backup that DDEV might select first.
+  const label = live ? live.type + '_' + backupPin(live).series + '.' : null;
+  const script = String.raw`
+const {name, label, limit} = ${JSON.stringify({ name, label, limit: DDEV_SNAPSHOT_ENTRY_LIMIT })};
+function missing() { process.exit(0); }
+function unreadable() {
+  fs.writeSync(1, 'HAIVE_SNAPSHOT_UNREADABLE');
+  process.exit(0);
+}
+${openSnapshotDirectory(true, 'unreadable()')}
+let found = false;
+let count = 0;
+for (let entry; (entry = dir.readSync());) {
+  if (++count > limit) process.exit(1);
+  const legacy = !label && entry.name === name;
+  if (!legacy && !entry.name.startsWith(name + '-' + (label ?? ''))) continue;
+  const stat = fs.lstatSync(entry.name);
+  if (legacy ? !stat.isDirectory() : !stat.isFile() || !stat.size) continue;
+  if (!readable(stat, legacy)) unreadable();
+  found = true;
+}
+dir.closeSync();
+if (found) fs.writeSync(1, 'HAIVE_SNAPSHOT_WRITTEN');
+`;
+  return `cd ${shellQuote(projectDir)} && node -e ${shellQuote(script)}`;
 }
 
 /** Whether `ddev snapshot --name=<name>` left a snapshot behind; its exit code is not enough.
  *  MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming
  *  MySQL 8.0: the snapshot printed "Failed to snapshot <project>: exit status 127", wrote nothing
- *  and exited 0. A version change within MariaDB (10.11 to 11.4) wrote its file. Null when the
- *  check itself could not run; the check's own exit code comes back for the log. */
+ *  and exited 0. A version change within MariaDB (10.11 to 11.4) wrote its file. An unreadable
+ *  backup or failed check returns null so Retry cannot replace the marker as if the file were missing. */
 export async function ddevSnapshotWritten(
   handle: DdevRunnerHandle,
   name: string,
   live?: LiveDatabase,
   publishAs?: string,
-): Promise<{ written: boolean | null; exitCode: number; output: string }> {
+): Promise<{ written: boolean | null; unreadable?: true; exitCode: number; output: string }> {
   const script = ddevSnapshotWrittenScript(handle.projectDir, name, live, publishAs);
   // Publication renames and retires snapshot files, so it holds the runner lock as the
   // snapshot did. A busy lock (exit 75) leaves the pending file unpublished.
@@ -2772,6 +2786,8 @@ export async function ddevSnapshotWritten(
     : { shell: script, hostTimeoutMs: 15_000 };
   const result = await runnerExec(handle, command.shell, { timeoutMs: command.hostTimeoutMs });
   if (result.exitCode !== 0) return { written: null, ...result };
+  if (result.output.includes('HAIVE_SNAPSHOT_UNREADABLE'))
+    return { written: null, unreadable: true, ...result };
   return { written: result.output.includes('HAIVE_SNAPSHOT_WRITTEN'), ...result };
 }
 
@@ -3145,8 +3161,9 @@ export async function ddevSafeRename(
             "The old DDEV project's database is empty while a saved snapshot exists. Revert the name change and Retry, or use Rebuild DDEV.",
         };
       const snap = await ddevSnapshot(handle, snapshotName);
-      hadSnapshot =
-        snap.exitCode === 0 && (await ddevSnapshotWritten(handle, snapshotName)).written === true;
+      const check =
+        snap.exitCode === 0 ? await ddevSnapshotWritten(handle, snapshotName) : undefined;
+      hadSnapshot = check?.written === true;
       if (!hadSnapshot) {
         log.warn(
           { taskId: opts.taskId, oldName, snapshotName, exitCode: snap.exitCode },
@@ -3154,8 +3171,9 @@ export async function ddevSafeRename(
         );
         return {
           exitCode: snap.exitCode || 1,
-          output:
-            'Could not confirm a database snapshot. The old project was kept. Retry the step.',
+          output: check?.unreadable
+            ? 'The ddev user cannot read the database backup. The old project was kept. Retry the step.'
+            : 'Could not confirm a database snapshot. The old project was kept. Retry the step.',
         };
       }
     }

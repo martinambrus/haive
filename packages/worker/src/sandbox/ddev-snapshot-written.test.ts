@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DDEV_REGISTRY_READ_SCRIPT, ddevSnapshotWrittenScript } from './ddev-runner.js';
@@ -24,6 +24,30 @@ describe('ddevSnapshotWrittenScript', () => {
   it('finds the file DDEV 1.25.3 writes', async () => {
     await writeFile(path.join(snapshots(), `${name}-mariadb_11.4.zst`), 'x');
     expect(run()).toContain('HAIVE_SNAPSHOT_WRITTEN');
+  });
+
+  it.each([undefined, { type: 'mariadb', version: '10.11.18' }])(
+    'reports a write-only backup without changing its mode (live %j)',
+    async (live) => {
+      const file = path.join(snapshots(), name + '-mariadb_10.11.zst');
+      await writeFile(file, 'backup', { mode: 0o200 });
+      const output = execFileSync('sh', ['-c', ddevSnapshotWrittenScript(project, name, live)], {
+        encoding: 'utf8',
+      });
+      expect(output.trim()).toBe('HAIVE_SNAPSHOT_UNREADABLE');
+      expect((await stat(file)).mode & 0o777).toBe(0o200);
+    },
+  );
+
+  it('requires search permission on a legacy backup directory', async () => {
+    await mkdir(path.join(snapshots(), name), { mode: 0o400 });
+    expect(run().trim()).toBe('HAIVE_SNAPSHOT_UNREADABLE');
+  });
+
+  it('does not follow a link to a readable backup', async () => {
+    await writeFile(path.join(project, 'other'), 'data');
+    await symlink(path.join(project, 'other'), path.join(snapshots(), name + '-postgres_17.zst'));
+    expect(run()).not.toContain('HAIVE_SNAPSHOT_WRITTEN');
   });
 
   it('requires the exact live label and a nonempty file for reuse', async () => {
