@@ -34,6 +34,7 @@ export function reportTestPhase(ms: number | null, execution: TestExecution | nu
 }
 export function reportTestExecution(counts: Record<TestExecution, number>) {
   const total = counts.ran + counts.not_run + counts.unrecorded;
+  if (total === 0) return undefined;
   return `${counts.ran} of ${total} tasks ran a test command · ${counts.not_run} not run · ${counts.unrecorded} execution not recorded`;
 }
 type TestChecks = ReturnType<typeof summarizeTestChecks>;
