@@ -35,9 +35,12 @@ export function claimReplay(
   ctx: Pass,
   iteration: number,
   evidence?: string,
+  reservation?: { attempt: string; signal: AbortSignal },
 ): Promise<ReplayClaim | null> {
   return checkReplay(ctx, iteration, evidence, async (tx, startEventId) => {
-    const claim = { startEventId, attempt: randomBytes(4).toString('hex') };
+    // A deadline can expire while the transaction waits for the step lock.
+    reservation?.signal.throwIfAborted();
+    const claim = { startEventId, attempt: reservation?.attempt ?? randomBytes(4).toString('hex') };
     await tx.insert(events).values({
       taskId: ctx.taskId,
       taskStepId: ctx.taskStepId,
@@ -50,6 +53,7 @@ export function claimReplay(
         generation: ctx.rerunGeneration,
       },
     });
+    reservation?.signal.throwIfAborted();
     return claim;
   });
 }

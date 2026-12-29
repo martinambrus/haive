@@ -1500,10 +1500,13 @@ async function applyMcp(
       // A competing delivery can win while the live runtime and the first task
       // sample are checked. Only a fresh claim can start a base runner.
       let pending: Promise<ReplayClaim | null> | undefined;
-      const acquire = async () => {
-        pending = claimReplay(ctx, args.iteration, evidence);
-        const claim = await pending;
-        return claim?.previous ?? claim?.attempt ?? null;
+      const acquire = (attempt: string, signal: AbortSignal) => {
+        pending = claimReplay(ctx, args.iteration, evidence, { attempt, signal }).catch((error) => {
+          // A deadline that rolled back the claim already has a replay outcome.
+          if (signal.aborted && error === signal.reason) return null;
+          throw error;
+        });
+        return pending;
       };
       const { url, status, identifier, citation, citations, page } = replay;
       // The tester may have seen only a section index. Check the complete
@@ -1536,7 +1539,7 @@ async function applyMcp(
       // The replay deadline handles probe errors. A failed claim write must
       // still propagate, even if the deadline elapsed during the transaction.
       const claim = prior !== 'available' ? prior : await pending;
-      if (!pending || claim) await recordReplay(ctx, claim ?? null, result);
+      await recordReplay(ctx, claim ?? null, result);
       if (result.kind === 'reproduced')
         environmentFailure = {
           reason: 'base_reproduced',

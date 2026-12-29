@@ -1253,7 +1253,7 @@ describe('08a automatic repair for a measured environment failure', () => {
       .mockResolvedValue({ mode: 'ddev', handle: {}, url: 'https://app.ddev.site' });
     m.exit.mockClear();
     m.runReplay.mockImplementation(async (ctx, input, acquire) =>
-      (await acquire())
+      (await acquire('deadbeef', ctx.signal))
         ? m.replay(ctx, input)
         : { kind: 'inconclusive', reason: 'already claimed' },
     );
@@ -1567,7 +1567,7 @@ describe('08a automatic repair for a measured environment failure', () => {
       httpStatus: 503,
       treeDigest: tree.validationSnapshotDigest({}).sha256,
     };
-    return { check, point, setup, reserve, create, release, probe, page, previous, pin };
+    return { check, point, setup, reserve, create, release, probe, page, previous, pin, snapshot };
   }
 
   it('records an unconfirmed sample and boots once in a later round of the same START', async () => {
@@ -1687,6 +1687,47 @@ describe('08a automatic repair for a measured environment failure', () => {
       expect(m.finish).not.toHaveBeenCalled();
     },
   );
+  it.each(['base', 'point', 'capacity'])(
+    'does not spend a claim on unavailable %s',
+    async (failure) => {
+      const { check, setup, point, reserve, create, release } = await replayPass();
+      if (failure === 'base') setup.mockResolvedValueOnce(null as never);
+      if (failure === 'point') point.mockResolvedValueOnce(null);
+      if (failure === 'capacity') reserve.mockResolvedValueOnce(null);
+      await check();
+      expect(m.claim).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      const reason =
+        failure === 'capacity'
+          ? 'insufficient runtime capacity'
+          : 'task fork ' + failure + ' unavailable';
+      expect(m.exit).toHaveBeenCalledWith(expect.anything(), { kind: 'inconclusive', reason });
+      expect((await check(1)).environmentFailure?.reason).toBe('base_reproduced');
+      expect(m.claim).toHaveBeenCalledOnce();
+      expect(m.claim).toHaveBeenCalledBefore(create);
+      expect(create).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
+  it('releases reserved capacity when the locked claim write fails', async () => {
+    const { check, create, release } = await replayPass();
+    // Once eligible, a refused claim write must escape the probe's error handling.
+    m.claim.mockReset().mockRejectedValueOnce(new Error('claim failed'));
+    await expect(check()).rejects.toThrow('claim failed');
+    expect(create).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+    expect(m.finish).not.toHaveBeenCalled();
+  });
+  it('rechecks the tree if a competing delivery finished during admission', async () => {
+    const { check, previous, create, release, snapshot } = await replayPass();
+    m.claim.mockReset().mockImplementationOnce(async () => {
+      snapshot.mockResolvedValue({ 'db.php': 'edited' });
+      return { attempt: 'abcdef12', previous } as never;
+    });
+    expect((await check()).environmentFailure).toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+  });
   it('does not turn a failed completion write into a routing result', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.replay.mockResolvedValueOnce({ kind: 'healthy' });
@@ -1724,7 +1765,12 @@ describe('08a automatic repair for a measured environment failure', () => {
       );
 
     await apply(eligible(), report, [{}, {}]);
-    expect(m.claim).toHaveBeenCalledExactlyOnceWith(ctx, 2, expect.any(String));
+    expect(m.claim).toHaveBeenCalledExactlyOnceWith(
+      ctx,
+      2,
+      expect.any(String),
+      expect.objectContaining({ attempt: 'deadbeef' }),
+    );
     expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, { kind: 'healthy' });
   });
   it('leaves the claim available when the runtime changed to DDEV after detection', async () => {
@@ -1842,12 +1888,6 @@ describe('08a automatic repair for a measured environment failure', () => {
       );
       expect.soft(m.claim).not.toHaveBeenCalled();
       expect(m.finish).not.toHaveBeenCalled();
-
-      // Once eligible, a refused claim write must escape the probe's error handling.
-      m.claim.mockReset().mockRejectedValueOnce(new Error('claim failed'));
-      m.runReplay.mockImplementationOnce(actual.replayFailure);
-      await expect(apply(d, report, [{}, {}])).rejects.toThrow('claim failed');
-      expect(m.finish).not.toHaveBeenCalled();
     } finally {
       classify.mockRestore();
       pin.mockRestore();
@@ -1909,7 +1949,12 @@ describe('08a automatic repair for a measured environment failure', () => {
       evidence: 'db.php:5',
     };
     await apply(eligible(), { ...failed, failures: [other] }, [{}, {}]);
-    expect(m.claim).toHaveBeenCalledExactlyOnceWith(ctx, 2, expect.any(String));
+    expect(m.claim).toHaveBeenCalledExactlyOnceWith(
+      ctx,
+      2,
+      expect.any(String),
+      expect.objectContaining({ attempt: 'deadbeef' }),
+    );
     expect(m.replay).toHaveBeenCalledOnce();
     expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, { kind: 'healthy' });
   });
@@ -2010,7 +2055,7 @@ describe('08a automatic repair for a measured environment failure', () => {
         ]),
       )
       .digest('hex');
-    expect(m.claim).toHaveBeenCalledWith(ctx, 0, hash);
+    expect(m.claim).toHaveBeenCalledWith(ctx, 0, hash, expect.anything());
   });
   it('passes a later tester navigation citation for confirmation against task frames', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);

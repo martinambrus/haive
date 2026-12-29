@@ -1,7 +1,7 @@
 import { schema, type Database } from '@haive/database';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { expect, it } from 'vitest';
-import { inspectReplay, recordReplayExit } from './_browser-base-claim.js';
+import { claimReplay, inspectReplay, recordReplayExit } from './_browser-base-claim.js';
 
 // Compile the ownership checks and event queries without a PostgreSQL connection.
 function replayPass() {
@@ -68,4 +68,16 @@ it('inspects the latest START for a claim without writing one', async () => {
     expect.arrayContaining(['task', 'browser.base_replay_claimed', 'start']),
   ]);
   expect(writes).toEqual([]);
+});
+
+it('claims the reserved name only while the replay is still live', async () => {
+  const { ctx, writes } = replayPass();
+  const attempt = 'abcd1234';
+  const stopped = { attempt, signal: AbortSignal.abort() };
+  await expect(claimReplay(ctx, 0, 'evidence', stopped)).rejects.toBe(stopped.signal.reason);
+  expect(writes).toEqual([]);
+  const active = { attempt, signal: new AbortController().signal };
+  expect(await claimReplay(ctx, 0, 'evidence', active)).toEqual({ attempt, startEventId: 'start' });
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(String(writes[0]?.at(-1)))).toMatchObject({ attempt, startEventId: 'start' });
 });

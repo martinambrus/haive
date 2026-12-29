@@ -1,7 +1,7 @@
 import type { BrowserObservation } from './_browser-env-guard.js';
 import { browserFrameKind } from './_dependency-policy.js';
 import { extractReport } from './_browser-report.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { openDirNoFollow } from '@haive/shared/fs-safe';
@@ -28,7 +28,7 @@ import {
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { classifyRuntime, launchRecordedApp } from './_app-runtime.js';
 import { readValidationSnapshot, validationSnapshotDigest } from './_validation-snapshot.js';
-import type { ReplayResult, Reproduction } from './_browser-base-claim.js';
+import type { ReplayClaim, ReplayResult, Reproduction } from './_browser-base-claim.js';
 
 export const REPLAY_MS = 10 * 60_000;
 const inconclusive = (reason: string) => ({ kind: 'inconclusive' as const, reason });
@@ -589,7 +589,7 @@ export async function resolveBase(ctx: StepContext, workspace: string, signal: A
 export async function replayFailure(
   ctx: StepContext,
   input: ReplayInput,
-  claim: () => Promise<string | Reproduction | null>,
+  claim: (attempt: string, signal: AbortSignal) => Promise<ReplayClaim | null>,
   previous?: Reproduction,
   timeoutMs = REPLAY_MS,
 ): Promise<ReplayOutcome> {
@@ -612,14 +612,16 @@ export async function replayFailure(
         const origin = 'http://localhost:' + port;
         const url = replayUrl(input.url, origin, origin, 'GET');
         if (!url) return inconclusive('request is not a safe same-origin GET');
-        const reuse = (match: Reproduction, current: Awaited<ReturnType<typeof resolveBase>>) =>
-          current.treeDigest &&
-          current.treeDigest === match.treeDigest &&
-          match.baseSha === current.baseSha &&
-          match.httpStatus === input.status
+        const reuse = async (match: Reproduction) => {
+          const current = await resolveBase(ctx, workspace, signal);
+          return current.treeDigest &&
+            current.treeDigest === match.treeDigest &&
+            match.baseSha === current.baseSha &&
+            match.httpStatus === input.status
             ? match
             : inconclusive('previous attempt no longer matches');
-        if (previous) return reuse(previous, await resolveBase(ctx, workspace, signal));
+        };
+        if (previous) return reuse(previous);
         const { primary, image } = await pinPrimary(
           appRunnerHandleForTask(ctx.taskId, repoSubpath),
           signal,
@@ -659,14 +661,28 @@ export async function replayFailure(
           // The fresh page can name a task target absent from the tester's report.
           // Wait for both checks before committing the one claim for this START.
           signal.throwIfAborted();
-          const attempt = await claim();
-          signal.throwIfAborted();
-          if (!attempt) return inconclusive('base replay already claimed');
           const base = await resolveBase(ctx, workspace, signal);
-          Object.assign(matched, base);
-          if (typeof attempt !== 'string') return reuse(attempt, base);
-          runner = withBaseRunner(
-            { taskId: ctx.taskId, attempt, expires, image, signal },
+          // Admission needs a unique name, but a refusal must leave the START available.
+          const attempt = randomBytes(4).toString('hex');
+          runner = withBaseRunner<Decision>(
+            {
+              taskId: ctx.taskId,
+              attempt,
+              expires,
+              image,
+              signal,
+              beforeCreate: async (live) => {
+                const acquired = await claim(attempt, live);
+                if (!acquired) return inconclusive('base replay already claimed');
+                // Admission may have waited while the task tree changed.
+                if (acquired.previous) {
+                  Object.assign(matched, acquired.previous);
+                  return reuse(acquired.previous);
+                }
+                Object.assign(matched, base);
+                return undefined;
+              },
+            },
             async (handle) => {
               await populateReplay(handle, base.baseSha, {
                 repositoryRoot: ctx.repoPath,

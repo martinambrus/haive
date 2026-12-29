@@ -834,9 +834,11 @@ it('drives the exact installer request on two pinned runners and refuses stale e
       image: 'image',
     }));
     const base = { container: 'base', pinnedId: 'base', taskId, projectDir: '/private', signal };
-    const boot = vi
-      .spyOn(replay, 'withBaseRunner')
-      .mockImplementation(async (_input, use) => use(base));
+    const boot = vi.fn(() => base);
+    vi.spyOn(replay, 'withBaseRunner').mockImplementation(async (input, use) => {
+      const decision = await input.beforeCreate?.(signal);
+      return decision ?? use(boot());
+    });
     const exportTree = vi.spyOn(replay, 'populateReplay').mockResolvedValue(undefined);
     const launch = vi.spyOn(runtime, 'launchRecordedApp').mockResolvedValue({ answered: true });
     let sampleBody: string | undefined;
@@ -863,7 +865,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     await replayFailure(ctx, input, async () => null);
     expect(boot).not.toHaveBeenCalled();
     samples.length = 0;
-    const claim = vi.fn(async () => '01234567');
+    const claim = vi.fn(async (attempt: string) => ({ attempt, startEventId: 'start' }));
     const result = await replayFailure(ctx, input, claim);
     expect(result).toMatchObject({ kind: 'reproduced', baseSha: sha });
     expect(claim).toHaveBeenCalledOnce();

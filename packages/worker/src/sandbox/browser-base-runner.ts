@@ -27,8 +27,11 @@ export class ReplayTransferError extends ReplayUnavailable {
     this.receiverStderr = scrubBootOutput(stderr).trim().slice(0, 512);
   }
 }
-type ReplayInput = Omit<Parameters<typeof createReplayApp>[0], 'caps' | 'weightMb'> & {
+type ReplayInput<T> = Omit<Parameters<typeof createReplayApp>[0], 'caps' | 'weightMb'> & {
   signal: AbortSignal;
+  /** A competing delivery may have finished while admission was pending.
+   * Returning a decision releases the reservation without creating a runner. */
+  beforeCreate?: (signal: AbortSignal) => Promise<T | undefined>;
 };
 type Pinned = AppRunnerHandle & { pinnedId: string; signal: AbortSignal };
 
@@ -102,7 +105,7 @@ async function untilAbort<T>(signal: AbortSignal, work: Promise<T>) {
 /** No task runner lookup or ensure on the disposable side. The project is
  * private to the writable layer, removed (including anonymous volumes) by ID. */
 export async function withBaseRunner<T>(
-  { signal: parent, ...input }: ReplayInput,
+  { signal: parent, beforeCreate, ...input }: ReplayInput<T>,
   use: (handle: Pinned) => Promise<T>,
   io = lifecycle,
   teardownMs = TEARDOWN_MS,
@@ -130,6 +133,12 @@ export async function withBaseRunner<T>(
     });
     if (!reservation) throw new ReplayUnavailable('insufficient runtime capacity');
     signal.throwIfAborted();
+    if (beforeCreate) {
+      // Stop must release the reservation even if the step lock is still busy.
+      const decision = await untilAbort(signal, beforeCreate(signal));
+      signal.throwIfAborted();
+      if (decision !== undefined) return decision;
+    }
     creating = io.create({ ...input, ...reservation });
     id = await untilAbort(signal, creating);
     const handle = {

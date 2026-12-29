@@ -206,6 +206,44 @@ it('distinguishes a cancelled create timeout from a failed late removal', async 
   );
 });
 
+it('releases admission on Stop while the replay claim is waiting for its lock', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const parent = new AbortController();
+  const waiting = Promise.withResolvers<void>();
+  const claim = Promise.withResolvers<undefined>();
+  const release = vi.fn();
+  const create = vi.fn(async () => id);
+  const work = withBaseRunner(
+    {
+      ...input,
+      signal: parent.signal,
+      beforeCreate: () => {
+        waiting.resolve();
+        return claim.promise;
+      },
+    },
+    async () => true,
+    {
+      reserve: async () => ({ caps, weightMb: 2560, release }),
+      create,
+      start: vi.fn(),
+      close: vi.fn(),
+      remove: vi.fn(),
+    },
+  );
+  await waiting.promise;
+  parent.abort();
+  const cancelled = expect(work).rejects.toBe(parent.signal.reason);
+  await vi.advanceTimersByTimeAsync(0);
+  expect.soft(release).toHaveBeenCalledOnce();
+  claim.resolve(undefined);
+  await cancelled;
+  expect(create).not.toHaveBeenCalled();
+});
+
 it('aborts a blocked boot and releases the reservation after teardown', async () => {
   const c = new AbortController();
   const started = Promise.withResolvers<void>();
