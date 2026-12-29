@@ -875,9 +875,43 @@ describe('12 merge choices on Retry', () => {
       expect(form.description).toContain(wt);
       expect(JSON.stringify(form)).not.toContain('Merge feature/x into main');
       await git(wt, ['commit', '--allow-empty', '-m', 'new work']);
+      const retry = formOf(ctx, await worktreeCleanupStep.detect!(ctx));
+      expect(retry.description).toMatch(/unmerged commits.*keep the worktree/i);
+      expect(JSON.stringify(retry)).not.toContain('Remove the worktree and finish cleanup');
       const rerun = detectCtx(parent, wt, 'main', { ...state, recheckFeature: true });
       const fresh = formOf(rerun, await worktreeCleanupStep.detect!(rerun));
       expect(JSON.stringify(fresh)).toContain('Merge feature/x into main');
+    } finally {
+      config.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('explains why Finish keeps a worktree after a skipped merge was completed by hand', async () => {
+    const { parent, wt } = await setupWorktree();
+    const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    try {
+      const { run, h, ctx } = passes(parent);
+      const values = { action: 'merge_remove', squashMerge: false };
+      const before = await revOf(parent);
+      await run(det(wt), values);
+      const state = {
+        ...h.getState()!,
+        merged: false,
+        baseShaBefore: before,
+        skipReason: 'skipped',
+      };
+      await h.db.update().set({ mergeResolveState: state }).where(null);
+      const retry = detectCtx(parent, wt, 'main', state);
+      const detected = await worktreeCleanupStep.detect!(retry);
+      const form = formOf(retry, detected);
+      expect(form.description).toMatch(/skipped.*keep the worktree/i);
+      expect(JSON.stringify(form)).not.toContain('Remove the worktree and finish cleanup');
+      await run(detected, values);
+      expect(await worktreeCleanupStep.apply(ctx, applyArgs(detected, values))).toMatchObject({
+        removed: false,
+        merged: false,
+      });
     } finally {
       config.mockRestore();
       await rm(parent, { recursive: true, force: true });
@@ -2479,6 +2513,15 @@ describe('12 merge choices on Retry', () => {
       await run(det(wt), { action: 'merge_remove' });
       const squashing = h.stateWrites.find((s) => s.phase === 'squashing' && !s.squashCommitSha)!;
       await git(parent, ['reset', '--soft', squashing.baseShaBefore!]);
+      const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+      try {
+        const retry = detectCtx(parent, wt, 'main', squashing);
+        const form = formOf(retry, await worktreeCleanupStep.detect!(retry));
+        expect(form.description).toMatch(/staged.*not committed.*resume.*squash/i);
+        expect(form.description).not.toContain('already landed');
+      } finally {
+        config.mockRestore();
+      }
       await h.db.update().set({ mergeResolveState: squashing }).where(null);
       const values = { action: 'keep' };
       await run(det(wt), values);

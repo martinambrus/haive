@@ -77,7 +77,12 @@ interface WorktreeCleanupDetect extends OriginSnapshot {
   mode: 'no-git' | 'inplace' | 'worktree' | 'unknown';
   worktreePath: string | null;
   worktreeRemoved?: boolean;
-  landing?: { base: string; squashed: boolean; pushed: boolean };
+  landing?: {
+    base: string;
+    squashed: boolean;
+    pushed: boolean;
+    cleanup?: 'staged' | 'squashing' | 'skipped' | 'unmerged' | 'unverified';
+  };
   branchName: string | null;
   /** Branch the worktree was created FROM (01-worktree-setup output). */
   baseBranch: string | null;
@@ -434,16 +439,26 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         state &&
         (await featureLanded(ctx.repoPath, state, '12-worktree-cleanup', ctx.taskStepId))
       ) {
-        const newWork =
-          state.recheckFeature &&
-          (await featureCoverage(ctx.repoPath, output.branchName, state, ctx.taskStepId)) ===
-            'unmerged';
-        if (!newWork)
+        // A squash can stop between its soft reset and commit. The resolver
+        // finishes that operation before it checks for newer feature commits.
+        const squashing =
+          state.phase === 'squashing' && state.squashAfterMerge && !state.squashCommitSha;
+        const coverage = squashing
+          ? null
+          : await featureCoverage(ctx.repoPath, output.branchName, state, ctx.taskStepId);
+        if (!(state.recheckFeature && coverage === 'unmerged')) {
           landing = {
             base: state.baseBranch,
             squashed: !!state.squashCommitSha,
             pushed: state.pushed,
           };
+          if (squashing) {
+            const staged = await gitRun(state.mergeDir, ['diff', '--cached', '--quiet']);
+            landing.cleanup = staged.code === 1 ? 'staged' : 'squashing';
+          } else if (state.phase === 'done' && !state.merged) landing.cleanup = 'skipped';
+          else if (coverage === 'unmerged' || coverage === 'unknown')
+            landing.cleanup = coverage === 'unmerged' ? 'unmerged' : 'unverified';
+        }
       }
       if (output.branchName) {
         projectionEdits = await listBranchProjectionEdits({
@@ -609,18 +624,19 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       });
     }
 
-    const actionOptions = [
-      {
-        value: 'merge_remove',
-        label: landing
-          ? worktreeRemoved
-            ? `Finish cleanup on ${base}`
-            : 'Remove the worktree and finish cleanup'
-          : worktreeRemoved
-            ? `Merge ${branch} into ${base}`
-            : `Merge ${branch} into ${base}, then remove the worktree`,
-      },
-    ];
+    const finishLabel = () => {
+      if (!landing)
+        return worktreeRemoved
+          ? `Merge ${branch} into ${base}`
+          : `Merge ${branch} into ${base}, then remove the worktree`;
+      if (landing.cleanup === 'staged' || landing.cleanup === 'squashing')
+        return 'Resume the squash and finish cleanup';
+      if (worktreeRemoved) return `Finish cleanup on ${base}`;
+      return landing.cleanup
+        ? 'Finish cleanup and keep the worktree'
+        : 'Remove the worktree and finish cleanup';
+    };
+    const actionOptions = [{ value: 'merge_remove', label: finishLabel() }];
     if (offerPr) {
       actionOptions.push({
         value: 'create_pr',
@@ -797,17 +813,34 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       );
     }
 
+    const outcome = () => {
+      if (!landing) return [];
+      if (landing.cleanup === 'staged' || landing.cleanup === 'squashing') {
+        const status =
+          landing.cleanup === 'staged'
+            ? 'Changes are staged but not committed.'
+            : 'The squash was interrupted.';
+        return [`${status} Choose “Resume the squash and finish cleanup” to continue on ${base}.`];
+      }
+      const target = base === 'HEAD' ? 'a detached checkout' : base;
+      const push = landing.pushed ? ' It was pushed to origin.' : '';
+      const kept = worktreeRemoved ? '' : ' Choosing Finish cleanup will keep the worktree.';
+      if (landing.cleanup === 'skipped')
+        return [`${target} contains ${branch}, but Haive skipped the merge.${kept}`];
+      const landed = `The merge of ${branch} already landed on ${target}${landing.squashed ? ' as a single squashed commit' : ''}.${push}`;
+      if (landing.cleanup === 'unmerged')
+        return [`${landed} ${branch} has unmerged commits.${kept}`];
+      if (landing.cleanup === 'unverified')
+        return [`${landed} Haive could not verify the current feature tip.${kept}`];
+      return [landed];
+    };
     return {
       title: 'Worktree cleanup',
       description: [
         worktreeRemoved
           ? 'The worktree has already been removed.'
           : `Worktree at ${detected.worktreePath} on branch ${branch}.`,
-        ...(landing
-          ? [
-              `The merge of ${branch} already landed on ${base === 'HEAD' ? 'a detached checkout' : base}${landing.squashed ? ' as a single squashed commit' : ''}.${landing.pushed ? ' It was pushed to origin.' : ''}`,
-            ]
-          : []),
+        ...outcome(),
         `Base branch: ${base}. Parent repo is on: ${detected.parentBranch ?? 'unknown'}.`,
       ].join('\n'),
       fields,
