@@ -144,7 +144,7 @@ export class CodexAdapter extends BaseCliAdapter {
   readonly supportsPlugins = false;
   readonly defaultAuthMode = 'subscription' as const;
   readonly apiKeyEnvName = 'OPENAI_API_KEY';
-  readonly defaultModel = 'gpt-5.6-sol';
+  readonly defaultModel = 'gpt-6.2-sol';
   readonly rulesFile = 'AGENTS.md';
   readonly rulesFileMode = 'native' as const;
   override readonly effortScale = CODEX_EFFORT_SCALE;

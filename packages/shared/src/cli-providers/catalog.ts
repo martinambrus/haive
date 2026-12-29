@@ -197,7 +197,7 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     supportsLsp: false,
     defaultAuthMode: 'subscription',
     apiKeyEnvName: 'OPENAI_API_KEY',
-    defaultModel: 'gpt-5.6-sol',
+    defaultModel: 'gpt-6.2-sol',
     supportsModelSelection: true,
     authConfigPaths: ['~/.codex'],
     effortScale: CODEX_EFFORT_SCALE,
