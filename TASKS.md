@@ -1971,6 +1971,19 @@ status: open · filed: 2026-12-29T19:43Z by TASKS_03@DESKTOP-IUBG9OP · found: T
 
 PRE-EXISTING. The directories a person unticks at 06_7 scope selection are honoured by Haive's own enumeration (`isDeniedFile`, `onboarding/_scope.ts` ~:56, used by the walkers). The agent's own reads are bounded only by the prompt's "Mining scope — HARD CONSTRAINT" block (`scopeInstructionLines`), because the sandbox mounts the whole repository. Nothing at apply time refuses a KB write or a citation that names an excluded path either. Sites the driver named: `08-knowledge-acquisition.ts` ~:235, `queues/cli-exec/resolvers.ts` ~:953, `09_2-qa-resolve.ts` ~:425, `09_3-qa-review.ts` ~:586. Since T1020, an excluded directory whose name cannot be listed is left out of that block, which says how many and forbids reading them. A name the prompt cannot carry is therefore kept out of the agent's reads by the instruction alone. Decide whether scope should be a privacy or cost boundary (then enforce it: mask the excluded paths in the sandbox, or refuse citations and writes under them at apply time) or remain guidance (then document it as advisory in an architecture topic). Needs an owner decision if enforcement is chosen; a person may untick a directory to keep it away from the agent.
 
+### T1022 · FNF[onboarding-kb-prompt-followups] · two minor wording leftovers in the onboarding KB prompts after T1020
+
+status: open · filed: 2026-12-29T19:46Z by TASKS_03@DESKTOP-IUBG9OP · found: T1020 reviews 1-2 (`.claude/tmp/codex-run/DAY-1228/t1020/review-1.md`, `review-2.md`) · priority: P4
+
+1. PRE-EXISTING, minor: `onboarding/09_2-qa-resolve.ts` `buildPrompt` says "Do NOT write any files yourself — emit the proposed write inline" (~:234) and then "WRITE EACH PROPOSED SECTION TO A FILE" (~:266, the staged `.haive/kb-draft/` body, see staged-agent-bodies.md). The agent gets two contradictory orders. Fix: reword ~:234 to forbid writing knowledge-base files directly and point at the staged draft file.
+2. PRE-EXISTING, minor, not reachable today: `onboarding/09_5b-skill-repair.ts` puts the skill id on a prompt line (~:239) without `isListableName`; ids come from Haive-written skill directories, so no current input carries a line break. Fix if the file is touched: refuse a non-listable id before dispatch, as 11d does since T1020.
+
+### T1023 · FNF[test-git-config-isolation] · `post-onboarding-record.test.ts` CRLF case fails on a host whose global git config sets core.autocrlf
+
+status: open · filed: 2026-12-29T19:46Z by TASKS_03@DESKTOP-IUBG9OP · found: T1020 fix 3 driver, baseline `.claude/tmp/codex-run/DAY-1228/t1020/fix3/caller-baseline.log` · priority: P4
+
+1. PRE-EXISTING, minor, test only: `packages/worker/test/post-onboarding-record.test.ts` "12 commits a checked file whatever git does to it on add", case "keeps CRLF in" (~:537-567), runs `git` with the developer's environment. With `core.autocrlf=input` in `~/.gitconfig` (this PC), the seed `add` turns CRLF into LF, so the index never holds CRLF and the assertion (~:566) fails. CI has no global config and passes. Fix: give the test's `git` calls `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, as `fork-base.test.ts` (~:48) and `judge-instructions.test.ts` (~:79) already do; check the file's other git-running tests while there.
+
 ### T997 · FNF[tailwind-module-sources] · Tailwind does not scan registry modules' web parts either
 
 status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 (latent: no registry module ships classes of its own yet; resume when one with a web part is published or a channel build shows an unstyled module page) · filed: 2026-12-26T15:05Z by TASKS_02@ACTIVIT21 · found: T995 review (PR 1777) · kind: fix · priority: P4 · PRE-EXISTING
