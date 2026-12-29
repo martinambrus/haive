@@ -392,7 +392,12 @@ function findUrlScheme(
 // A quote inside a credential can match the one Git put around the address.
 // In that case require another closing quote on the next word, so a contact
 // following a complete quoted URL stays separate.
-function afterQuote(text: string, cursor: number, start: number, end: number): number | undefined {
+function afterQuote(
+  text: string,
+  start: number,
+  end: number,
+  inCommand: boolean,
+): number | undefined {
   const quote = text[end];
   if (!quote || !/['"`]/.test(quote)) return undefined;
   let next = end + 1;
@@ -402,7 +407,7 @@ function afterQuote(text: string, cursor: number, start: number, end: number): n
     let close = next;
     while (close < text.length && !/[\s'"`]/.test(text[close]!)) close++;
     if (text[close] !== quote) return undefined;
-  } else if (quote === '`' && text[next] === '@' && text.slice(cursor, start).includes('`')) {
+  } else if (quote === '`' && text[next] === '@' && inCommand) {
     // A bare mention after a backtick-quoted command belongs to the prose.
     // Keep checking a possible host followed by a path.
     let stop = next + 1;
@@ -416,8 +421,17 @@ function afterQuote(text: string, cursor: number, start: number, end: number): n
 export function redactGitText(text: string): string {
   let output = '';
   let cursor = 0;
+  let scanned = 0;
+  let openBacktick = -1;
   for (let match = findUrlScheme(text, cursor); match; match = findUrlScheme(text, cursor)) {
     const { start, authorityStart } = match;
+    // A previous URL may have opened or closed a span. Count each backtick
+    // once, including delimiters consumed while withholding a split address.
+    for (; scanned < start; scanned++) {
+      const c = text[scanned];
+      if (c === '\r' || c === '\n') openBacktick = -1;
+      else if (c === '`') openBacktick = openBacktick < 0 ? scanned : -1;
+    }
     const delimiter = text.slice(authorityStart).search(/[\s'"<>`]/);
     let end = delimiter < 0 ? text.length : authorityStart + delimiter;
     const first = text.slice(start, end);
@@ -429,7 +443,9 @@ export function redactGitText(text: string): string {
     const boundary = text[end] ?? '';
     const isHost = plainHost(authority);
     const nextWord =
-      !isHost || /[:@]/.test(authority) ? afterQuote(text, cursor, start, end) : undefined;
+      !isHost || /[:@]/.test(authority)
+        ? afterQuote(text, start, end, openBacktick >= cursor)
+        : undefined;
     const splitQuote = nextWord !== undefined;
     // With no space after a delimiter even a host-shaped prefix
     // (`user.name:123>...@host`) may be userinfo.

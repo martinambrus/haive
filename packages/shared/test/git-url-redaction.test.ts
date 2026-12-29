@@ -428,6 +428,18 @@ it.each(['"  ', "' \t", '`  '])('withholds split tokens across multiple blanks, 
   expect(output === 'failed https: [withheld] then retry').toBe(true);
 });
 
+it.each(['`x` ', '`x\n', '`x\r', '`x` `y` ', '`curl http://a.test/` '])(
+  'withholds a split credential outside a backtick span, case %#',
+  (prefix) => {
+    const token = 'x' + randomBytes(8).toString('hex');
+    const digits = randomBytes(2).readUInt16BE();
+    for (const authority of [token, 'user.name:' + digits]) {
+      const output = redactGitText(prefix + 'https://' + authority + '` @gitserver');
+      expect.soft(output === prefix + 'https: [withheld]').toBe(true);
+    }
+  },
+);
+
 it.each(['gitserver', 'localhost:3000', 'example.test:8080'])(
   'keeps a backtick-quoted command before a mention, case %#',
   (host) => {
