@@ -50,6 +50,12 @@ async function main() {
   const previous = ordered.find(name => names.get(name) !== -Infinity) ?? null;
   const next = previous === prefix + '0' ? prefix + '1' : prefix + '0';
   for (const stale of ordered) if (stale !== previous) await cleanup(stale);
+  // DDEV refuses the base name even when only a provisional Keep matches
+  // its prefix. The lifecycle lock excludes the writer of that partial copy.
+  for (const entry of before) {
+    if (entry.plain && entry.name.startsWith(pending + '-live-'))
+      await fs.rm(directory + '/' + entry.name, { recursive: true });
+  }
   if (before.some(isPending)) await cleanup(pending);
   // Provisional names never qualify as completed access snapshots. A failed or
   // interrupted command cannot displace the previous valid recovery point.

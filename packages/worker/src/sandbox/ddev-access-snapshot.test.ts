@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { access, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -28,6 +28,8 @@ async function main() {
     for (const file of await fs.readdir(directory)) if (file === name + '-postgres_17.zst') await fs.rm(directory + '/' + file, { recursive: true });
     return;
   }
+  // DDEV refuses a prefix collision with exit zero and writes nothing.
+  if ((await fs.readdir(directory)).some(file => file.startsWith(name + '-'))) return;
   await fs.writeFile('snapshot-started', '');
   await new Promise(resolve => setTimeout(resolve, 200));
   await fs.writeFile(directory + '/' + name + '-postgres_17.zst', process.env.EMPTY ? '' : 'database', { flag: 'wx' });
@@ -84,15 +86,16 @@ describe('atomic access snapshot transaction', () => {
     await expect(access(valid)).resolves.toBeUndefined();
   });
 
-  it('ignores a pending Keep left behind when rotating the base key', async () => {
+  it('creates a base snapshot after an interrupted Keep despite prefix refusal', async () => {
     const leftover =
       'haive-access-pending-task-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a-postgres_17.zst';
+    const other = leftover.replace('task-live-', 'other-live-');
+    await writeFile(path.join(snapshots, other), 'other');
     await writeFile(path.join(snapshots, leftover), 'interrupted');
     expect(await snapshot()).toEqual({ next: 'haive-access-task-0', previous: null });
-    expect((await readdir(snapshots)).sort()).toEqual([
-      leftover,
-      'haive-access-task-0-postgres_17.zst',
-    ]);
+    const promoted = 'haive-access-task-0-postgres_17.zst';
+    expect((await readdir(snapshots)).sort()).toEqual([other, promoted]);
+    expect(await readFile(path.join(snapshots, promoted), 'utf8')).toBe('database');
   });
 
   it('leaves an interrupted copy provisional and retains the previous completed recovery point', async () => {
