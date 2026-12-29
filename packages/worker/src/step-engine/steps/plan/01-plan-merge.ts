@@ -423,7 +423,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
         if (unlanded && gap?.behind === 0 && !gap.unrelated) {
           throw new Error(
             `The checkout already contains origin/${branch}. There is nothing left to merge. ` +
-              `Review the saved resolution at ${unlanded.sha} in the repository terminal, keep any changes you want, then discard this merge conversation.`,
+              `Review the saved resolution at ${unlanded.sha} in the repository terminal and keep any changes you want. Then choose Cancel on the task page to discard this merge conversation.`,
           );
         }
         if (gap && gap.behind > 0) {

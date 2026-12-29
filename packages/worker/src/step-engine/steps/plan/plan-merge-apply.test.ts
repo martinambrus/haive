@@ -448,7 +448,9 @@ it('refuses revision with a next step when the checkout already merged origin', 
   await write(local, 'README.md', 'manual\n');
   await git(local, ['commit', '-am', 'hand merge']);
   await revise(ctx, collect);
-  await expect(planMergeStep.detect!(ctx)).rejects.toThrow(/already contains.*origin.*discard/i);
+  await expect(planMergeStep.detect!(ctx)).rejects.toThrow(
+    /already contains.*origin.*Cancel.*task page/i,
+  );
   expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(answer);
   expect(await git(local, ['show', 'HEAD:README.md'])).toBe('manual\n');
 });
