@@ -72,6 +72,7 @@ import {
 import { commitPlanSnapshotFiles } from '../plan/snapshot-git.js';
 import {
   abortMerge,
+  checkPlanMergeHistory,
   commitMerge,
   divergence,
   ensurePlanMergeWorktree,
@@ -395,6 +396,14 @@ async function mergeInScratch(
 ): Promise<IntegrateOutcome & { retry?: true; movedFrom?: string }> {
   // What an abandoned conversation's fixers left was moved aside and reported before this.
   const worktree = await ensurePlanMergeWorktree(args.repoPath);
+  // Refuse an unsafe scratch before the cleanup below can discard its unlanded commits.
+  // Landing checks the final range again against the checkout at the time of the move.
+  await checkPlanMergeHistory(
+    args.repoPath,
+    await headCommit(args.repoPath),
+    await headCommit(worktree),
+    args.branch,
+  );
   let removed = false;
   try {
     const attempt = await mergeOriginInto(worktree, args.branch, gap.unrelated, args.identity);

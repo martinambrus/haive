@@ -103,6 +103,21 @@ describe('plan merge: where the agent works', () => {
 });
 
 describe('plan merge: the agent budget', () => {
+  it('describes a review without claiming there are conflicts', async () => {
+    const d = detect({ reviewPaths: ['README.md'], pendingGuidance: 'keep both' });
+    const prompt = await planMergeStep.llm!.buildPrompt({
+      detected: d,
+      formValues: {},
+      iteration: 0,
+    });
+    expect.soft(prompt).not.toMatch(/Conflicting files \(0\)|<<<<<<<|every conflict marker/i);
+    expect(prompt).toContain('- README.md');
+    const form = formOf({ ...d, attempts: 4 })!;
+    expect.soft(form.description).not.toMatch(/still conflicted|conflict markers/i);
+    expect(form.description).toMatch(/review.*README\.md/i);
+    expect(JSON.stringify(form.fields)).not.toContain('"confirm"');
+  });
+
   it('runs the agent while conflicts remain and the budget holds', () => {
     const d = detect({ conflicts: ['README.md'], attempts: 3 });
     expect(skips(d)).toBe(false);

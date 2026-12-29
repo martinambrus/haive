@@ -1050,7 +1050,7 @@ describe('PlanMergePanel with a merge task', () => {
       .filter((child) => typeof child === 'string')
       .join('');
     expect(footer).toContain(
-      'The merge is prepared in a scratch worktree. Confirm merges it into your checkout and pushes it.',
+      'If your branch advanced, Confirm adds a merge with the new checkout commits and pushes them too.',
     );
   });
 

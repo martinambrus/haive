@@ -135,6 +135,7 @@ import {
   divergence,
   ensurePlanMergeWorktree,
   mergeOriginInto,
+  planRevisionBase,
   planMergeWorktreePath,
 } from '../src/plan/merge.js';
 
@@ -362,6 +363,46 @@ describe('a confirm landing', () => {
       if (when === 'form wait') expect(h.setAside).not.toHaveBeenCalled();
     },
   );
+
+  it.each(['drop', 'amend', 'legacy'])('refuses a divergent checkout after %s', async (change) => {
+    fixture(false);
+    git(h.repo, 'switch', '-qc', 'side');
+    git(h.repo, 'commit', '--allow-empty', '-qm', 'side');
+    git(h.repo, 'switch', '-q', 'main');
+    git(h.repo, 'merge', '--no-ff', '-qm', 'checkout merge', 'side');
+    const base = git(h.repo, 'rev-parse', 'HEAD');
+    const wt = await ensurePlanMergeWorktree(h.repo);
+    await mergeOriginInto(wt, 'main', false, COMMIT_ENV);
+    const sha = git(wt, 'rev-parse', 'HEAD');
+    if (change === 'legacy') git(wt, 'update-ref', '-d', 'refs/worktree/haive-plan-base');
+    if (change === 'drop') git(h.repo, 'reset', '--hard', 'HEAD~1');
+    git(h.repo, 'commit', change === 'amend' ? '--amend' : '--allow-empty', '-qm', 'new tip');
+    const current = git(h.repo, 'rev-parse', 'HEAD');
+
+    await expect.soft(planRevisionBase(h.repo, 'main', { sha, head: base })).resolves.toBe(base);
+    await expect.soft(confirm()).rejects.toThrow(/could not be fast-forwarded/);
+    expect.soft(git(h.repo, 'rev-parse', 'HEAD')).toBe(current);
+    expect(git(wt, 'rev-parse', 'HEAD')).toBe(sha);
+  });
+
+  it('confirms a resolved merge on top of a later checkout commit', async () => {
+    fixture(true);
+    const wt = await ensurePlanMergeWorktree(h.repo);
+    expect((await mergeOriginInto(wt, 'main', false, COMMIT_ENV)).conflicts).toEqual(['a.txt']);
+    writeFileSync(path.join(wt, 'a.txt'), 'chosen resolution\n');
+    git(wt, 'add', 'a.txt');
+    const answer = await commitMerge(wt, 'resolved', COMMIT_ENV);
+    writeFileSync(path.join(h.repo, 'mine.txt'), 'later edit\n');
+    git(h.repo, 'add', 'mine.txt');
+    git(h.repo, 'commit', '-am', 'meanwhile');
+    const current = git(h.repo, 'rev-parse', 'HEAD');
+
+    await expect(confirm()).rejects.toThrow('stop after the move');
+    expect(git(h.repo, 'rev-parse', 'HEAD^1')).toBe(current);
+    expect(git(h.repo, 'merge-base', 'HEAD', answer)).toBe(answer);
+    expect(git(h.repo, 'show', 'HEAD:a.txt')).toBe('chosen resolution');
+    expect(git(h.repo, 'show', 'HEAD:mine.txt')).toBe('later edit');
+  });
 
   it('hands back once, after the transaction has let go of the creation lock', async () => {
     fixture(false);

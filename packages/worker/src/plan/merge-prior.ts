@@ -15,7 +15,7 @@ export const PRIOR_MAX_PATHS = 40;
 export const PRIOR_HISTORY_MAX_CHARS = 12_000;
 const PRIOR_READ_MAX_BYTES = 1024 * 1024;
 
-/** The merge commit a reopen took back, and the first parent the worktree stands on afterwards. */
+/** The merge commit a reopen took back, and the base the worktree stands on afterwards. */
 export interface PriorRef {
   sha: string;
   head: string;
@@ -197,14 +197,14 @@ export function priorResolutionLines(
     '',
     '## Your previous resolution',
     'REFERENCE ONLY. This is how you resolved these files before the user asked for a change. It is',
-    'not the merge in front of you: git has opened the conflicts again, and what you edit and',
-    "resolve is the conflict state in your working directory. The user's guidance above takes",
+    'not the merge in front of you. Review the current files, including any that Git merged',
+    "cleanly. The user's guidance above takes",
     'priority; where it does not change a decision, keep that decision. The remote may also have',
     'moved since, so resolve what git shows now, not what it showed then.',
     '',
     ...(prior.unavailable
       ? [
-          '(previous resolution unavailable: its commit can no longer be read; resolve the conflicts as git shows them)',
+          '(previous resolution unavailable: its commit can no longer be read. Work from the current files.)',
         ]
       : [
           ...shown.flatMap(entryLines),

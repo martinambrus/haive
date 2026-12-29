@@ -1,3 +1,5 @@
+import { gitTemplate } from '../../../../test/support/git-template.js';
+import { planConfirmationTip } from '../../../plan/merge.js';
 import { fixtureBase, networkGitArgs } from '../../../../test/support/git-http.js';
 import { execFile } from 'node:child_process';
 import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -386,14 +388,255 @@ const revise = (
     previousIterations: [],
   });
 
+const parked = gitTemplate(async (root) => {
+  const remote = path.join(root, 'remote');
+  const local = path.join(root, 'local');
+  await git(root, ['init', '-b', 'main', remote]);
+  await git(remote, ['config', 'gc.auto', '0']);
+  await write(remote, 'README.md', 'a\n');
+  await git(remote, ['add', '.']);
+  await git(remote, ['commit', '-m', 'base']);
+  await git(root, ['clone', '--depth', '1', remote, local]);
+  await git(local, ['config', 'gc.auto', '0']);
+  await write(local, 'README.md', 'b\n');
+  await git(local, ['commit', '-am', 'ours']);
+  await write(remote, 'README.md', 'c\n');
+  await git(remote, ['commit', '-am', 'theirs']);
+}, fixtureBase);
+
+async function parkedAnswer() {
+  const { dir } = await parked.copy();
+  const remote = path.join(dir, 'remote');
+  const local = path.join(dir, 'local');
+  await git(local, ['remote', 'set-url', 'origin', remote]);
+  const { db } = fakeDb();
+  return { local, remote, ...(await resolved(local, db, 'b c\n')) };
+}
+
+it.each(['checkout first', 'origin first'])('recovers a stacked answer with %s', async (order) => {
+  const { local, remote, ctx, wt } = await parkedAnswer();
+  const advance = () => git(local, ['commit', '--allow-empty', '-m', 'checkout advanced']);
+  if (order === 'checkout first') await advance();
+  await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);
+  const collect = await planMergeStep.detect!(ctx);
+  if (order === 'origin first') await advance();
+  const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  expect(await git(wt, ['rev-list', '--first-parent', '--merges', '--count', 'main..HEAD'])).toBe(
+    '2\n',
+  );
+  const tip = await planConfirmationTip(local, head, answer, {
+    GIT_AUTHOR_NAME: 'T',
+    GIT_AUTHOR_EMAIL: 't@haive.local',
+    GIT_COMMITTER_NAME: 'T',
+    GIT_COMMITTER_EMAIL: 't@haive.local',
+  });
+  expect.soft((await git(local, ['rev-parse', tip + '^1'])).trim()).toBe(head);
+  expect(await git(local, ['show', tip + ':README.md'])).toBe('b c\n');
+  await revise(ctx, collect);
+  const next = await planMergeStep.detect!(ctx);
+  expect.soft(next.conflicts).toEqual(['README.md']);
+  expect.soft(next.priorResolution?.sha).toBe(answer);
+  expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(head);
+});
+
+it('refuses revision with a next step when the checkout already merged origin', async () => {
+  const { local, ctx, wt } = await parkedAnswer();
+  const collect = await planMergeStep.detect!(ctx);
+  const answer = await git(wt, ['rev-parse', 'HEAD']);
+  expect(await gitCode(local, ['merge', '--no-edit', 'origin/main'])).toBe(1);
+  await write(local, 'README.md', 'manual\n');
+  await git(local, ['commit', '-am', 'hand merge']);
+  await revise(ctx, collect);
+  await expect(planMergeStep.detect!(ctx)).rejects.toThrow(
+    /already contains.*origin.*Cancel.*task page/i,
+  );
+  expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(answer);
+  expect(await git(local, ['show', 'HEAD:README.md'])).toBe('manual\n');
+});
+
+it('fetches again after a clean revision and reports unused guidance', async () => {
+  const { dir } = await parked.copy();
+  const remote = path.join(dir, 'remote');
+  const local = path.join(dir, 'local');
+  await git(local, ['remote', 'set-url', 'origin', remote]);
+  const { db, events } = fakeDb();
+  const { ctx, wt } = await resolved(local, db, 'c\n');
+  const collect = await planMergeStep.detect!(ctx);
+  await write(local, 'README.md', 'c\n');
+  await git(local, ['commit', '-am', 'copied the resolution']);
+  await revise(ctx, collect);
+  const clean = await planMergeStep.detect!(ctx);
+  const form = await planMergeStep.form!(ctx, clean, undefined);
+  expect.soft(form?.description).toMatch(/guidance was not applied/i);
+  expect.soft(events.at(-1)?.payload).toMatchObject({
+    role: 'assistant',
+    body: expect.stringMatching(/guidance was not applied/i),
+  });
+  expect.soft(await gitCode(wt, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).toBe(1);
+  await write(remote, 'README.md', 'newer\n');
+  await git(remote, ['commit', '-am', 'newer origin']);
+  await revise(ctx, clean);
+  const next = await planMergeStep.detect!(ctx);
+  expect.soft(next.conflicts).toEqual(['README.md']);
+  expect(await git(wt, ['rev-parse', 'MERGE_HEAD'])).toBe(await git(remote, ['rev-parse', 'HEAD']));
+});
+
+it('closes a mirror-only first merge so Revise reads the new origin', async () => {
+  const { dir } = await parked.copy();
+  const remote = path.join(dir, 'remote');
+  const local = path.join(dir, 'local');
+  await git(local, ['remote', 'set-url', 'origin', remote]);
+  for (const where of [local, remote]) {
+    await write(where, 'README.md', 'agreed\n');
+    await write(where, '.haive-data/plan.md', path.basename(where));
+    await git(where, ['add', '-A']);
+    await git(where, ['commit', '-m', 'only the mirror differs']);
+  }
+  const ctx = contextFor(local, fakeDb().db);
+  const first = await planMergeStep.detect!(ctx);
+  expect
+    .soft(await gitCode(first.worktreePath, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']))
+    .toBe(1);
+  await write(remote, 'README.md', 'newer\n');
+  await git(remote, ['commit', '-am', 'newer origin']);
+  await revise(ctx, first);
+  expect((await planMergeStep.detect!(ctx)).conflicts).toEqual(['README.md']);
+});
+
+it('shows paths replaced cleanly even while another conflict remains', async () => {
+  const { dir } = await parked.copy();
+  const remote = path.join(dir, 'remote');
+  const local = path.join(dir, 'local');
+  await git(local, ['remote', 'set-url', 'origin', remote]);
+  for (const [where, text] of [
+    [local, 'ours'],
+    [remote, 'theirs'],
+  ] as const) {
+    await write(where, 'second', text);
+    await git(where, ['add', 'second']);
+    await git(where, ['commit', '-m', 'another conflict']);
+  }
+  const ctx = contextFor(local, fakeDb().db);
+  const detected = await planMergeStep.detect!(ctx);
+  await write(detected.worktreePath, 'README.md', 'b c\n');
+  await write(detected.worktreePath, 'second', 'combined\n');
+  await planMergeStep.apply(ctx, {
+    detected,
+    formValues: {},
+    llmOutput: 'Combined.',
+    iteration: 0,
+    previousIterations: [],
+  });
+  await write(local, 'README.md', 'c\n');
+  await git(local, ['commit', '-am', 'copied origin']);
+  await revise(ctx, await planMergeStep.detect!(ctx));
+  const next = await planMergeStep.detect!(ctx);
+  expect(next.conflicts).toEqual(['second']);
+  expect(promptOf(next)).toContain('combined');
+  expect(promptOf(next)).toContain('b c');
+});
+
+it('reviews a clean replacement with the guidance and reports it before confirmation', async () => {
+  const { local, ctx, wt } = await parkedAnswer();
+  const collect = await planMergeStep.detect!(ctx);
+  await write(local, 'README.md', 'c\n');
+  await write(local, 'other', 'independent\n');
+  await git(local, ['add', '.']);
+  await git(local, ['commit', '-m', 'copied origin']);
+  await revise(ctx, collect);
+  const next = await planMergeStep.detect!(ctx);
+  expect(planMergeStep.llm!.skipIf!({ detected: next, formValues: {}, iteration: 0 })).toBe(false);
+  expect(promptOf(next)).toContain('also keep the forge heading');
+  expect(promptOf(next)).toContain('b c');
+  expect(promptOf(next)).not.toContain('independent');
+  const retry = await planMergeStep.detect!(ctx);
+  expect(promptOf(retry)).toBe(promptOf(next));
+  await write(wt, 'README.md', 'guided\n');
+  await write(wt, 'other', 'stray\n');
+  const result = await planMergeStep.apply(ctx, {
+    detected: retry,
+    formValues: {},
+    llmOutput: 'Applied guidance.',
+    iteration: 0,
+    previousIterations: [],
+  });
+  expect(result.resolved).toBe(true);
+  expect(await git(wt, ['show', 'HEAD:README.md'])).toBe('guided\n');
+  expect(await git(wt, ['show', 'HEAD:other'])).toBe('independent\n');
+  const final = await planMergeStep.detect!(ctx);
+  const form = await planMergeStep.form!(ctx, final, undefined);
+  expect(form?.description).toMatch(/previous resolution.*README\.md/i);
+  expect(await git(local, ['show', 'HEAD:README.md'])).toBe('c\n');
+});
+
+it('confirms a projection-only conflict and discloses the extra merge', async () => {
+  const { local, ctx, wt } = await parkedAnswer();
+  const file = '.haive-data/plan.md';
+  await write(wt, file, 'from answer\n');
+  await git(wt, ['add', '-f', file]);
+  await git(wt, ['commit', '--amend', '--no-edit']);
+  const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  await write(local, file, 'from checkout\n');
+  await git(local, ['add', '-f', file]);
+  await git(local, ['commit', '-m', 'new projection']);
+  const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  const collect = await planMergeStep.detect!(ctx);
+  const form = await planMergeStep.form!(ctx, collect, undefined);
+  expect.soft(JSON.stringify(form)).toMatch(/merge.*new checkout commits.*push/i);
+  const tip = await planConfirmationTip(local, head, answer, {
+    GIT_AUTHOR_NAME: 'T',
+    GIT_AUTHOR_EMAIL: 't@haive.local',
+    GIT_COMMITTER_NAME: 'T',
+    GIT_COMMITTER_EMAIL: 't@haive.local',
+  });
+  expect(tip).not.toBeNull();
+  expect(await git(local, ['show', tip + ':' + file])).toBe('from answer\n');
+  expect(await git(local, ['show', tip + ':README.md'])).toBe('b c\n');
+  expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(answer + '\n');
+  expect(await git(local, ['rev-parse', 'HEAD'])).toBe(head + '\n');
+  expect(await git(local, ['worktree', 'list', '--porcelain'])).not.toContain('plan-confirm-');
+});
+
 describe('plan merge: asking for a change after the merge was resolved', () => {
+  it('keeps the answer for Revise when a checkout commit conflicts on Confirm', async () => {
+    const local = await unrelatedPair();
+    const { db } = fakeDb();
+    const { ctx, wt } = await resolved(local, db);
+    const collect = await planMergeStep.detect!(ctx);
+    const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+    await write(local, 'README.md', 'a new local edit\n');
+    await git(local, ['commit', '-am', 'meanwhile']);
+    const current = (await git(local, ['rev-parse', 'HEAD'])).trim();
+
+    const result = await planMergeStep.apply(ctx, {
+      detected: collect,
+      formValues: { decision: 'confirm' },
+      llmOutput: undefined,
+      iteration: 0,
+      previousIterations: [],
+    });
+    expect(result.continueRequested).toBe(true);
+    expect(result.landed).toBe(false);
+    expect(result.summary).toMatch(/conflict.*change something/i);
+    expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(answer);
+    await revise(ctx, await planMergeStep.detect!(ctx));
+    const next = await planMergeStep.detect!(ctx);
+    expect(next.conflicts).toEqual(['README.md']);
+    expect(next.priorResolution?.sha).toBe(answer);
+    expect(promptOf(next)).toContain('both sides');
+    expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(current);
+    expect((await git(local, ['rev-parse', 'HEAD'])).trim()).toBe(current);
+  });
+
   it('reopens the conflicts as git opens them, under the new guidance', async () => {
     const local = await unrelatedPair();
     const { db } = fakeDb();
-    const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
     const { ctx, wt } = await resolved(local, db);
     const collect = await planMergeStep.detect!(ctx);
     expect(collect.conflicts).toEqual([]);
+    await git(local, ['commit', '--allow-empty', '-m', 'meanwhile']);
+    const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
     expect((await revise(ctx, collect)).continueRequested).toBe(true);
 
     const next = await planMergeStep.detect!(ctx);
@@ -715,6 +958,41 @@ describe("plan merge: discarding a cancelled conversation's merge", () => {
   }
   const registered = async (local: string, wt: string): Promise<boolean> =>
     (await git(local, ['worktree', 'list', '--porcelain'])).includes(`worktree ${wt}`);
+
+  it('reaps abandoned confirmation worktrees only after the last holder leaves', async () => {
+    const local = await unrelatedPair();
+    const { db, flags } = fakeDb();
+    flags.repoPath = local;
+    const { wt } = await open(local, db);
+    const stale = path.join(path.dirname(wt), 'plan-confirm-11111111-2222-4333-8444-555555555555');
+    const other = path.join(path.dirname(wt), 'plan-confirm-notes');
+    await git(local, ['worktree', 'add', '--detach', stale, 'HEAD']);
+    await git(local, ['worktree', 'add', '--detach', other, 'HEAD']);
+    expect(await gitCode(stale, ['merge', '--allow-unrelated-histories', 'origin/main'])).toBe(1);
+    flags.others = [{ id: 't2' }];
+    await discardPlanMerge(db as never, 't1');
+    expect(await registered(local, stale)).toBe(true);
+    flags.others = [];
+    await discardPlanMerge(db as never, 't2');
+    expect(await registered(local, other)).toBe(true);
+    expect.soft(await registered(local, stale)).toBe(false);
+    await expect(lstat(stale)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('reaps a confirmation worktree left locked by a worker killed while adding it', async () => {
+    const local = await unrelatedPair();
+    const { db, flags } = fakeDb();
+    flags.repoPath = local;
+    const { wt } = await open(local, db);
+    const stale = path.join(path.dirname(wt), 'plan-confirm-11111111-2222-4333-8444-555555555556');
+    await git(local, ['worktree', 'add', '--detach', stale, 'HEAD']);
+    // git holds an "initializing" lock until the checkout of `worktree add` finishes.
+    await git(local, ['worktree', 'lock', '--reason', 'initializing', stale]);
+    flags.others = [];
+    await discardPlanMerge(db as never, 't1');
+    expect(await registered(local, stale)).toBe(false);
+    await expect(lstat(stale)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 
   it('removes the scratch worktree, so the next conversation starts the merge afresh', async () => {
     const local = await unrelatedPair();

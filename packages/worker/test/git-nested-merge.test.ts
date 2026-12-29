@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { NestedQueryFailed, planNestedGit } from '../src/repo/git-nested.js';
+import { NestedQueryFailed, needsNestedPlan, planNestedGit } from '../src/repo/git-nested.js';
 
 it.each(['merge', 'pull'])(
   'refuses to plan %s when the receiving branch read fails',
@@ -20,3 +20,19 @@ it.each(['merge', 'pull'])(
     await expect(plan).rejects.toMatchObject({ result: failure });
   },
 );
+
+it('limits merge-tree lookups like merge', async () => {
+  const args = ['merge-tree', '--write-tree', 'HEAD', 'answer'];
+  expect(needsNestedPlan(args)).toBe(true);
+  const plan = await planNestedGit({
+    cwd: '/unused',
+    args,
+    env: undefined,
+    input: undefined,
+    encoding: undefined,
+    allowFileTransport: false,
+    run: vi.fn(),
+    query: async () => ({ code: 1, stdout: '', stderr: '' }),
+  });
+  expect(plan.env).toMatchObject({ GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'http:https:ssh' });
+});

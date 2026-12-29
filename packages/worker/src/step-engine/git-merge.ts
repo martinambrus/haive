@@ -1483,6 +1483,7 @@ export async function completeMergeHostSide(
   worktreePath: string,
   gitEnv: Record<string, string>,
   branch: string,
+  reviewPaths: string[] = [],
 ): Promise<boolean> {
   // Fast path: already committed (e.g. an environment where git did work).
   if (await mergeCommitted(worktreePath, branch)) return true;
@@ -1502,13 +1503,40 @@ export async function completeMergeHostSide(
     if (decoded === null) return false;
     files.push(decoded);
   }
+  // A guided plan revision can reopen a previous resolution even though Git
+  // merged the path cleanly this time. Verify and stage it like the other edits.
   const resolving = await resolvingPaths(worktreePath, files);
+  const review = reviewPaths.filter((path) => !resolving.includes(path));
+  files.push(...review);
   // The worktree is under `.haive/`, which the sandbox mounts read-write, so it is SPLIT rather
   // than used as the anchor: every path git reported is walked a component at a time.
   const { anchor, prefix } = workspaceAnchor(worktreePath);
   for (const f of files) {
     try {
+      if (review.includes(f)) {
+        // A file under review can have become a directory that Git merged cleanly, and
+        // the agent may rightly keep it: git add stages its tree, and git reported no
+        // conflict inside it.
+        const entry = await lstatNoFollow(anchor, `${prefix}${f}`, { strict: true });
+        if (entry?.kind === 'directory') {
+          resolving.push(f);
+          continue;
+        }
+      }
       const content = await readTextNoFollow(anchor, `${prefix}${f}`, { strict: true });
+      if (review.includes(f)) {
+        // If Git already staged the deletion and the agent kept it, there is
+        // no index or worktree path for git add to match.
+        if (content === null) {
+          const tracked = await gitRun(worktreePath, ['ls-files', '-z', '--', f], {
+            GIT_LITERAL_PATHSPECS: '1',
+          });
+          if (tracked.code !== 0)
+            throw new Error(`git ls-files (plan review) failed (exit ${tracked.code}).`);
+          if (!tracked.stdout) continue;
+        }
+        resolving.push(f);
+      }
       if (content === null) continue; // deleted as part of the resolution
       if (/^(<{7}|>{7})( |$)/m.test(content)) return false; // markers remain
     } catch (err) {

@@ -29,6 +29,7 @@ import {
   ensurePlanMergeWorktree,
   landPlanMerge,
   mergeOriginInto,
+  planConfirmationTip,
   PLAN_MOVE_REF,
   planMergeWorktreePath,
   removePlanMergeWorktree,
@@ -323,6 +324,7 @@ describe('ensurePlanMergeWorktree', () => {
           branch: 'main',
           unrelated: false,
           prior,
+          head: (await git(local, ['rev-parse', 'HEAD'])).trim(),
           gitEnv: COMMIT_ENV,
         });
       }
@@ -332,6 +334,21 @@ describe('ensurePlanMergeWorktree', () => {
       handBack.chowned = [];
       asRoot.mockRestore();
     }
+  });
+
+  it('records the checkout base on creation, an idle advance and recovery of a move', async () => {
+    const { local } = await unrelatedPair();
+    const wt = await ensurePlanMergeWorktree(local);
+    const base = () => git(wt, ['rev-parse', '--verify', 'refs/worktree/haive-plan-base']);
+    expect(await base()).toBe(await git(local, ['rev-parse', 'HEAD']));
+    await git(local, ['commit', '--allow-empty', '-m', 'advance']);
+    await ensurePlanMergeWorktree(local);
+    expect(await base()).toBe(await git(local, ['rev-parse', 'HEAD']));
+    await git(wt, ['update-ref', PLAN_MOVE_REF, 'HEAD']);
+    await git(local, ['commit', '--allow-empty', '-m', 'advance again']);
+    await git(wt, ['checkout', '--detach', 'main']);
+    await ensurePlanMergeWorktree(local);
+    expect(await base()).toBe(await git(local, ['rev-parse', 'HEAD']));
   });
 
   it('removes cleanly', async () => {
@@ -1008,6 +1025,31 @@ async function committedRecord(wt: string): Promise<ProjectStateRecord> {
 
 const unmergedUnderState = async (wt: string): Promise<string> =>
   (await git(wt, ['ls-files', '-u', '--', PROJECT_STATE_DIR])).trim();
+
+it('lands the parked answer for a plan field a newer checkout commit also changed', async () => {
+  const files = (name: string): Files => {
+    const plan = planOf([[NODE_X, name]]);
+    return {
+      [PLAN_JSON]: serializePlanMirror(plan),
+      [PLAN_MD]: renderPlanMarkdownFromMirror(plan),
+    };
+  };
+  const { local, wt } = await relatedFilesPair(files('base'), files('ours'), files('remote'));
+  await mergeAndCommit(local, wt);
+  const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  for (const [file, text] of Object.entries(files('checkout'))) {
+    if (text !== null) await write(local, file, text);
+  }
+  await git(local, ['commit', '-am', 'new checkout projection']);
+  const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  const tip = await planConfirmationTip(local, head, answer, COMMIT_ENV);
+  expect(tip).not.toBeNull();
+  // The checkout's plan.json is written from the database, so the reconcile after landing can
+  // only ask about the remote's value if the landed file carries it.
+  const landed = parsePlan(await git(local, ['show', tip + ':' + PLAN_JSON]));
+  expect(nodeOf(landed, NODE_X)).toMatchObject({ title: 'remote' });
+  expect(await git(local, ['rev-parse', tip + '^1'])).toBe(head + '\n');
+});
 
 describe('mergeOriginInto: the project state record merges three-way', () => {
   const base = recordOf();
