@@ -64,6 +64,20 @@ describe('ddevSnapshotWrittenScript', () => {
     expect(await readFile(path.join(snapshots(), file), 'utf8')).toBe('new');
   });
 
+  it('does not replace a recovery file with a write-only snapshot', async () => {
+    const target = 'haive-import-task';
+    const suffix = '-postgres_17.zst';
+    const previous = path.join(snapshots(), target + suffix);
+    await writeFile(previous, 'previous');
+    await writeFile(path.join(snapshots(), name + suffix), 'new', { mode: 0o200 });
+    const output = execFileSync('sh', [
+      '-c',
+      ddevSnapshotWrittenScript(project, name, undefined, target),
+    ]);
+    expect(output.toString()).toBe('');
+    expect(await readFile(previous, 'utf8')).toBe('previous');
+  });
+
   it.each(['zst', 'gz'])(
     'keeps the superseded compression extension .%s until this series returns',
     async (ext) => {

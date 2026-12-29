@@ -133,6 +133,8 @@ import {
   accessSnapshotName,
   accessSnapshotProgram,
   parseAccessSnapshotResult,
+  snapshotAccessScript,
+  snapshotReadable,
 } from './ddev-access-snapshot.js';
 import { shellQuote } from './shell-quote.js';
 import {
@@ -2483,12 +2485,14 @@ export async function ddevRestart(
 
 // These commands run as the runner's unprivileged user. Only a plain
 // directory may contain the snapshots we inspect, move or remove.
-const openSnapshotDirectory = String.raw`
+const openSnapshotDirectory = (verify: boolean) => String.raw`
+${verify ? snapshotAccessScript : ''}
 const fs = require('node:fs');
 for (const path of ['.ddev', '.ddev/db_snapshots']) {
   const stat = fs.lstatSync(path, { throwIfNoEntry: false });
   if (!stat) missing();
   if (!stat.isDirectory()) process.exit(1);
+  ${verify ? 'if (!readable(stat, true)) process.exit(1);' : ''}
 }
 process.chdir('.ddev/db_snapshots');
 const dir = fs.opendirSync('.');
@@ -2504,7 +2508,7 @@ async function clearPendingSnapshots(handle: DdevRunnerHandle, keepKey?: string)
       );
   const script = String.raw`
 function missing() { process.exit(0); }
-${openSnapshotDirectory}
+${openSnapshotDirectory(false)}
 const prefixes = ${JSON.stringify(prefixes)};
 for (let entry; (entry = dir.readSync());) {
   if (!prefixes.some(prefix => entry.name.startsWith(prefix))) continue;
@@ -2646,7 +2650,7 @@ function missing() {
   if (check !== undefined) fs.writeSync(1, 'HAIVE_SNAPSHOT_MISSING');
   process.exit(0);
 }
-${openSnapshotDirectory}
+${openSnapshotDirectory(!('restore' in action))}
 const files = [];
 const pending = [];
 const backups = new Map();
@@ -2668,8 +2672,11 @@ for (let entry; (entry = dir.readSync());) {
   const stat = fs.lstatSync(file);
   if (!stat.isFile()) process.exit(1);
   if (fresh) {
+    if (!readable(stat, false)) process.exit(0);
     if (!publish.label || publish.label === series) pending.push({file, suffix, series, size: stat.size});
   } else {
+    // An inaccessible receipt must remain available for a later permission repair.
+    if (check !== undefined && (check === null || file === check) && !readable(stat, false)) process.exit(1);
     files.push({file, series, size: stat.size, modified: stat.mtimeMs});
   }
 }
@@ -4549,7 +4556,21 @@ async function durabilitySnapshotEntries(
   mode: 'restore' | 'fresh' | 'files' = 'restore',
 ): Promise<{ name: string; modified: number }[]> {
   const { anchor, rel } = splitRepoSubpath(XDEBUG_REPO_STORAGE_ROOT, repoSubpath);
-  const entries = await readdirNoFollow(anchor, joinRel(rel, '.ddev/db_snapshots'), {
+  const dir = joinRel(rel, '.ddev/db_snapshots');
+  // The runner's ddev account shares the sandbox identity. Root can list files
+  // ddev cannot read. Restore must still discover an inaccessible backup and fail
+  // with the restore owed instead of silently falling back to an older database.
+  if (mode !== 'restore') {
+    for (const path of [joinRel(rel, '.ddev'), dir]) {
+      const entry = await lstatNoFollow(anchor, path, { strict: true });
+      if (
+        entry?.kind !== 'directory' ||
+        !snapshotReadable(entry.stats, true, SANDBOX_UID, SANDBOX_GID)
+      )
+        return [];
+    }
+  }
+  const entries = await readdirNoFollow(anchor, dir, {
     maxEntries: DDEV_SNAPSHOT_ENTRY_LIMIT,
     strict: true,
   });
@@ -4564,11 +4585,16 @@ async function durabilitySnapshotEntries(
       continue;
     // Strict: an empty list now settles an unnamed restore, so a stat that failed (EIO, EMFILE)
     // must throw and keep the restore owed rather than read as "no snapshot".
-    const stat = await lstatNoFollow(anchor, joinRel(rel, `.ddev/db_snapshots/${entry.name}`), {
-      strict: true,
-    });
+    const stat = await lstatNoFollow(anchor, joinRel(dir, entry.name), { strict: true });
     if (!stat || (stat.kind !== 'file' && stat.kind !== 'directory')) continue;
     if (mode === 'files' && stat.kind !== 'file') continue;
+    if (
+      mode !== 'restore' &&
+      !snapshotReadable(stat.stats, stat.kind === 'directory', SANDBOX_UID, SANDBOX_GID)
+    ) {
+      if (mode === 'fresh') throw new Error('Unreadable DDEV snapshot');
+      continue;
+    }
     if (stat.kind === 'file' && stat.stats.size === 0) {
       if (mode === 'fresh') throw new Error('Empty DDEV snapshot');
       continue;

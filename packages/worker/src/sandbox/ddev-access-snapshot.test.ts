@@ -32,7 +32,7 @@ async function main() {
   if ((await fs.readdir(directory)).some(file => file.startsWith(name + '-'))) return;
   await fs.writeFile('snapshot-started', '');
   await new Promise(resolve => setTimeout(resolve, 200));
-  await fs.writeFile(directory + '/' + name + '-postgres_17.zst', process.env.EMPTY ? '' : 'database', { flag: 'wx' });
+  await fs.writeFile(directory + '/' + name + '-postgres_17.zst', process.env.EMPTY ? '' : 'database', { flag: 'wx', mode: process.env.WRITE_ONLY ? 0o200 : 0o600 });
   if (process.env.FAIL_SNAPSHOT) process.exitCode = 1;
 }
 main().catch(error => { process.stderr.write(error.message); process.exitCode = 1; });
@@ -144,6 +144,11 @@ describe('atomic access snapshot transaction', () => {
     }
     expect(() => parseAccessSnapshotResult('task', 'missing metadata')).toThrow();
   });
+});
+
+it('leaves a write-only snapshot provisional despite a successful command', async () => {
+  await expect(snapshot({ WRITE_ONLY: '1' })).rejects.toThrow();
+  expect(await readdir(snapshots)).toEqual(['haive-access-pending-task-postgres_17.zst']);
 });
 
 it('rejects a zero-byte snapshot despite a successful command', async () => {

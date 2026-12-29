@@ -26,6 +26,13 @@ vi.mock('../../../repo/database-restore.js', async (original) => ({
   ...(await original<typeof import('../../../repo/database-restore.js')>()),
   durabilityKey: recovery.key,
 }));
+function recoveryStat(_anchor: string, rel: string) {
+  const file = rel.includes('db_snapshots/');
+  return {
+    kind: file ? 'file' : 'directory',
+    stats: { uid: 1000, gid: 1000, mode: file ? 0o600 : 0o700, size: 1, mtimeMs: 1 },
+  };
+}
 const cleanup = vi.hoisted(() => ({
   tables: vi.fn(async (): Promise<number | null> => 1),
   remove: vi.fn(),
@@ -246,7 +253,7 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
           ? [{ name: `haive-migrated-${ctx.taskId}-postgres_17.zst` }]
           : [{ name: `superseded-haive-import-${ctx.taskId}-postgres_17.zst` }],
       );
-      recovery.stat.mockResolvedValue({ kind: 'file', stats: { size: 1, mtimeMs: 1 } });
+      recovery.stat.mockImplementation(recoveryStat);
       if (scenario !== 'cached') {
         expect(await restoreDatabaseStep.shouldRun!(ctx)).toBe(scenario === 'missing');
         expect(warning).not.toHaveBeenCalled();
@@ -304,6 +311,7 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
       .where(eq(schema.tasks.id, ctx.taskId));
     warning.mockClear();
     recovery.key.mockImplementation(async (_db, id) => id);
+    recovery.stat.mockImplementation(recoveryStat);
     recovery.list.mockRejectedValue(Object.assign(new Error('read failed'), { code: 'EIO' }));
     expect(await restoreDatabaseStep.shouldRun!(ctx)).toBe(true);
     const detected = await restoreDatabaseStep.detect!(ctx);
@@ -572,6 +580,8 @@ describe('Shared dump before expiry', () => {
     'empty',
     'directory',
     'unreadable',
+    'write-only file',
+    'unreadable directory',
     'moved',
     'legacy',
     'old key',
@@ -685,10 +695,16 @@ describe('Shared dump before expiry', () => {
         if (scenario === 'missing') return null;
         return [{ name: file(first.taskId) }];
       });
-      recovery.stat.mockImplementation(async (anchor: string) => ({
-        kind: anchor === first.repoPath && scenario === 'directory' ? 'directory' : 'file',
-        stats: { size: anchor === first.repoPath && scenario === 'empty' ? 0 : 1, mtimeMs: 1 },
-      }));
+      recovery.stat.mockImplementation((anchor: string, rel: string) => {
+        const entry = recoveryStat(anchor, rel);
+        if (anchor !== first.repoPath) return entry;
+        if (entry.kind === 'file') {
+          if (scenario === 'directory') entry.kind = 'directory';
+          if (scenario === 'empty') entry.stats.size = 0;
+          if (scenario === 'write-only file') entry.stats.mode = 0o200;
+        } else if (scenario === 'unreadable directory') entry.stats.mode = 0o300;
+        return entry;
+      });
       cleanup.snapshot.mockReset().mockImplementation(async (_handle, name: string) => ({
         exitCode: 0,
         output: '',

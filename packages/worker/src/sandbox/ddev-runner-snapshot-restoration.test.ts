@@ -52,20 +52,51 @@ vi.mock('@haive/shared/fs-safe', async () => ({
 
 import {
   DdevSnapshotRestoreError,
+  ddevRecoveryFilePresent,
   restoreEmptyDdevDatabase,
   restoreLatestSnapshot,
 } from './ddev-runner.js';
 
 const handle = { taskId: 'task', container: 'runner', projectDir: '/repos/user/project' };
 const config = (yaml: string) => '# Complete processed project configuration:\n' + yaml;
+function snapshotStat(_anchor: string, rel: string) {
+  const file = rel.includes('db_snapshots/');
+  return {
+    kind: file ? 'file' : 'directory',
+    stats: { uid: 1000, gid: 1000, mode: file ? 0o400 : 0o500, size: 1, mtimeMs: 1 },
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   listing.mockResolvedValue([{ name: 'haive-import-task-postgres_17.zst' }]);
-  stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  stat.mockImplementation(snapshotStat);
   restore.owe.mockImplementation(async (_db, _task, snapshot) => {
     restore.owed.mockResolvedValue(snapshot);
   });
   restore.owed.mockResolvedValue(undefined);
+});
+
+describe('recovery files available to the DDEV user', () => {
+  const file = '.ddev/db_snapshots/haive-import-task-postgres_17.zst';
+  it.each([
+    [file, 1000, 1000, 0o200, false],
+    ['.ddev', 1000, 1000, 0o300, false],
+    ['.ddev/db_snapshots', 1000, 1000, 0o300, false],
+    ['.ddev/db_snapshots', 1000, 1000, 0o400, false],
+    [file, 1000, 1000, 0o044, false],
+    [file, 0, 1000, 0o004, false],
+    [file, 0, 1000, 0o040, true],
+    ['.ddev', 0, 0, 0o005, true],
+    [file, 0, 0, 0o004, true],
+  ] as const)('checks %s owned by %i:%i with mode %i', async (path, uid, gid, mode, present) => {
+    stat.mockImplementation((anchor: string, rel: string) => {
+      const entry = snapshotStat(anchor, rel);
+      if (rel === path) Object.assign(entry.stats, { uid, gid, mode });
+      return entry;
+    });
+    expect(await ddevRecoveryFilePresent('task', 'user/project')).toBe(present);
+  });
 });
 
 /** A DDEV whose database is configured; `ddev snapshot restore` fails while `fails` says so. */
