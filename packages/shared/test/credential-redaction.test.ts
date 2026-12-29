@@ -1030,6 +1030,16 @@ describe('T994w preview coverage', () => {
     },
   );
 
+  it('withholds a secret-looking HTTP basic password starting with a hash', () => {
+    const prefix = 'composer config http-basic.host admin #';
+    for (const password of [randomBytes(4).toString('hex') + '1', randomUUID()]) {
+      const line = prefix + password;
+      expect.soft(hits(line)).toEqual(new Set([1]));
+      expect.soft(scanTextForCredentials('f', line)).toHaveLength(1);
+      expect.soft(createCredentialLineRedactor()(line) === CREDENTIAL_WITHHELD).toBe(true);
+    }
+  });
+
   it('ends HTTP basic at an unquoted one-word comment', () => {
     const prefix = 'composer config http-basic.host ';
     expect.soft(hits(prefix + 'admin #ci')).toEqual(new Set());

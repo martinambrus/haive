@@ -250,8 +250,6 @@ function hasComposerAuth(
         break;
       }
       if (start === end) break;
-      // An unquoted comment starts a new shell word and leaves the user without a password.
-      if (key === 'http-basic' && position === 1 && text[start] === '#') break;
       arg.lastIndex = start;
       const next = arg.exec(text);
       if (!next) break;
@@ -280,6 +278,12 @@ function hasComposerAuth(
         }
       }
       const word = unquoteShellWord(raw);
+      // A shell may pass a hash word literally. Keep checking a possible password
+      // and never let a comment clear a token in the user slot.
+      if (key === 'http-basic' && position === 1 && raw.startsWith('#')) {
+        if (basicUserToken) return true;
+        if (!secretLooking(word)) break;
+      }
       // A closing quote on a Composer mention can look like the start of
       // a quoted fragment. Resume before a command swallowed by that word.
       if (
