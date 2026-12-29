@@ -188,7 +188,11 @@ function hasComposerAuth(
   let ambiguous = false;
   const command = new RegExp(COMPOSER);
   const arg = new RegExp(SHELL_WORD);
-  while (command.exec(text)) {
+  // Consume even an unterminated string once, so a run of escaped quotes
+  // cannot restart the search at each quote.
+  const jsonString = /"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)/g;
+  let match: RegExpExecArray | null;
+  while ((match = command.exec(text))) {
     let end = command.lastIndex;
     let config = false;
     let expectValue = false;
@@ -216,7 +220,26 @@ function hasComposerAuth(
       const next = arg.exec(text);
       if (!next) break;
       end = arg.lastIndex;
-      const raw = next[0];
+      let raw = next[0];
+      // In JSON the shell reader can pair the command's closing quote with
+      // the next field's opening quote. Walk strings forward once to confirm
+      // the boundary before shortening a potentially composed user name.
+      if (key === 'http-basic' && position === 0 && raw.includes('"')) {
+        while (jsonString.lastIndex <= start) {
+          const quoted = jsonString.exec(text);
+          if (!quoted) break;
+          const close = jsonString.lastIndex - 1;
+          if (
+            quoted.index < match.index &&
+            close >= start &&
+            close < end &&
+            /^"[ \t\r]*[,}\]]/.test(text.slice(close))
+          ) {
+            end = close;
+            raw = text.slice(start, end);
+          }
+        }
+      }
       const word = unquoteShellWord(raw);
       // A closing quote on a Composer mention can look like the start of
       // a quoted fragment. Resume before a command swallowed by that word.
@@ -302,7 +325,8 @@ function hasComposerAuth(
         continue;
       }
       // A token can occupy the HTTP basic username slot when the password is
-      // missing or a placeholder. A real password decides the two-word case.
+      // missing or supplied by the report's command-prefix probe. A password
+      // supplied by the user decides the two-word case, even if it is a variable.
       // Bitbucket takes a key and secret, and GitLab accepts either a token alone
       // or a user and token.
       position++;
@@ -310,8 +334,9 @@ function hasComposerAuth(
         basicUserToken = !hidden && !shellPlaceholder(raw, word) && secretLooking(word);
         continue;
       }
-      if (!word || shellPlaceholder(raw, word)) continue;
+      if (raw === '$x' && end === text.length) continue;
       basicUserToken = false;
+      if (!word || shellPlaceholder(raw, word)) continue;
       if (hidden) continue;
       // Short passwords count at a command boundary. Prose continues with more words.
       // Anchored, disjoint runs of blanks and optional redirect descriptor digits.

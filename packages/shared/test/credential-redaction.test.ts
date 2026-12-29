@@ -979,13 +979,29 @@ describe('T994w preview coverage', () => {
   it('T994w-fix checks a token-like HTTP basic user only without a real password', () => {
     const prefix = 'composer config http-basic.host ';
     const user = prefix + randomBytes(16).toString('hex');
-    for (const suffix of ['', ' $x', ' --global "$PASSWORD"']) {
+    for (const suffix of ['', ' $x', ' --global $x']) {
       expect.soft(hits(user + suffix)).toEqual(new Set([1]));
     }
+    expect.soft(hits(prefix + 'ci-user01 "$PASSWORD"')).toEqual(new Set());
+    expect.soft(hits(user + ' --global "$PASSWORD"')).toEqual(new Set());
     expect(hits(prefix + 'user $x')).toEqual(new Set());
     expect(hits(prefix + value)).toEqual(new Set());
     expect(hits(user + ' ' + value)).toEqual(new Set());
     expect(hits(user + ' ' + value, 1)).toEqual(new Set([1]));
+  });
+
+  it('T994w-2 stops the HTTP basic user at its JSON boundary', () => {
+    const prefix = 'composer config http-basic.host ';
+    const token = randomBytes(16).toString('hex');
+    for (const wrap of [
+      (user: string) => JSON.stringify({ command: prefix + user, version: '1.0.0' }),
+      (user: string) => JSON.stringify([prefix + user, 'version1']),
+    ]) {
+      expect.soft(hits(wrap('admin'))).toEqual(new Set());
+      expect(hits(wrap(token))).toEqual(new Set([1]));
+      expect.soft(hits(wrap(value))).toEqual(new Set());
+    }
+    expect(hits(prefix + 'admin"' + token + '"')).toEqual(new Set([1]));
   });
 
   it.each(['Authorization: Bearer ', 'X-Api-Key:', 'X-Token: '])(
