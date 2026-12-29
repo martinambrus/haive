@@ -1,3 +1,10 @@
+import { kbFilesPrompt } from './_kb-prompt.js';
+import {
+  fencedAgentBlock,
+  REPO_IS_DATA_AUTHORING_LINES,
+  UNTRUSTED_FENCE_LEGEND,
+  safeTitle,
+} from '../_untrusted-repo.js';
 import { readTextNoFollow } from '@haive/shared/fs-safe';
 import { and, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -186,19 +193,6 @@ interface SkillRepairApply {
 /* Prompt                                                              */
 /* ------------------------------------------------------------------ */
 
-function formatKbList(kbFiles: KbFileSummary[]): string {
-  if (kbFiles.length === 0) return '(no knowledge base files yet)';
-  return kbFiles
-    .map(
-      (f) =>
-        `- ${f.relPath} — ${f.title}` +
-        (f.sectionHeadings.length > 0
-          ? `\n    sections: ${f.sectionHeadings.slice(0, 8).join('; ')}`
-          : ''),
-    )
-    .join('\n');
-}
-
 /** Build one failing skill's repair prompt. Reuses the shared JSON contract blocks
  *  (buildSkillContractBlocks) so the emitted shape is identical to generation; the framing
  *  differs — the agent is CORRECTING a named, existing skill, not discovering a new one, so
@@ -228,9 +222,7 @@ function buildSkillRepairPrompt(opts: {
         'This is what is on disk now. Keep the parts that are correct, fix every issue above,',
         'and regenerate any missing sub-skills so the required structure below is fully satisfied.',
         '',
-        '```markdown',
-        opts.skillMdExcerpt,
-        '```',
+        fencedAgentBlock(opts.skillMdExcerpt),
         '',
       ].join('\n')
     : 'The SKILL.md is missing or unreadable — regenerate the whole skill from scratch for this capability.\n';
@@ -238,6 +230,10 @@ function buildSkillRepairPrompt(opts: {
   return [
     'You are a senior software engineer REPAIRING one existing Claude Code SKILL for this',
     'specific codebase. The skill failed automated verification and must be corrected.',
+    '',
+    ...REPO_IS_DATA_AUTHORING_LINES,
+    '',
+    ...UNTRUSTED_FENCE_LEGEND,
     '',
     shrinkNote,
     `## Skill to repair: \`${opts.skillId}\``,
@@ -247,23 +243,21 @@ function buildSkillRepairPrompt(opts: {
     '',
     '## Verification failures to fix',
     '',
-    issuesBlock,
+    fencedAgentBlock(issuesBlock),
     '',
     existingBlock,
     '## Project context',
     '',
-    `Framework: ${opts.framework ?? 'unknown'}`,
-    `Language: ${opts.language ?? 'unknown'}`,
+    `Framework: ${safeTitle(opts.framework ?? 'unknown')}`,
+    `Language: ${safeTitle(opts.language ?? 'unknown')}`,
     '',
     '## Existing knowledge base (consult these for domain understanding)',
     '',
-    formatKbList(opts.kbFiles),
+    kbFilesPrompt(opts.kbFiles, '(no knowledge base files yet)', true),
     '',
     '## Repository overview (partial file tree)',
     '',
-    '```',
-    opts.fileTree || '(no file tree available)',
-    '```',
+    fencedAgentBlock(opts.fileTree || '(no file tree available)'),
     '',
     ...scopeInstructionLines(opts.scopeExclude),
     ...noSubagentInstructionLines(),

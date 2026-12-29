@@ -1,3 +1,9 @@
+import {
+  fencedAgentBlock,
+  REPO_IS_DATA_ANSWER_LINES,
+  UNTRUSTED_FENCE_LEGEND,
+  safeTitle,
+} from '../_untrusted-repo.js';
 import type { LlmBuildArgs, StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from './_helpers.js';
 import { parseJsonLoose } from '../_fenced-json.js';
@@ -61,13 +67,17 @@ function buildPrompt(args: LlmBuildArgs): string {
     'For each question below, propose 0 to 4 short candidate answers — phrasings the user could click instead of typing.',
     'The user always has a free-text fallback, so suggestions need not cover every case. Quality over quantity.',
     '',
+    ...UNTRUSTED_FENCE_LEGEND,
+    '',
     ...noSubagentInstructionLines(),
     '## Project context',
-    `Framework: ${detected.framework ?? 'unknown'}`,
-    `Language: ${detected.language ?? 'unknown'}`,
+    `Framework: ${safeTitle(detected.framework ?? 'unknown')}`,
+    `Language: ${safeTitle(detected.language ?? 'unknown')}`,
     '',
     '## Questions',
-    questionsBlock,
+    fencedAgentBlock(questionsBlock),
+    '',
+    ...REPO_IS_DATA_ANSWER_LINES,
     '',
     '## Output format',
     '',

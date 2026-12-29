@@ -1,3 +1,12 @@
+import { collapseToLine } from '@haive/shared';
+import { isListableName } from '../workflow/_impl-changes.js';
+import { kbFilesPrompt } from './_kb-prompt.js';
+import {
+  fencedAgentBlock,
+  REPO_IS_DATA_ACTING_LINES,
+  UNTRUSTED_FENCE_LEGEND,
+  safeTitle,
+} from '../_untrusted-repo.js';
 import { restoreKbReroutes } from './_kb-reroute-recovery.js';
 import { rethrowIfGlobalKbTimeout } from '@haive/shared/global-kb';
 import {
@@ -306,6 +315,18 @@ function buildKnowledgePrompt(args: LlmBuildArgs): string {
   const readme =
     (detected as unknown as Record<string, string>).__readmeExcerpt ?? '(no README found)';
   const existingKb = detected.__existingKb ?? [];
+  const listNames = (names: string[], label: string, empty: string): string => {
+    const listed = names.filter(isListableName);
+    const omitted = names.length - listed.length;
+    return [
+      listed.length ? listed.join(', ') : omitted === 0 ? empty : '',
+      omitted > 0
+        ? `(${omitted} ${label} have names that cannot be listed safely and are left out.)`
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+  };
   const existingKbLines =
     existingKb.length > 0
       ? [
@@ -334,7 +355,11 @@ function buildKnowledgePrompt(args: LlmBuildArgs): string {
           'a legacy page you leave out simply stays, which is untidy but loses nothing, whereas',
           'naming one you did NOT actually fold in discards knowledge that is then in no page.',
           '',
-          ...existingKb.map((f) => `- ${f.relPath} — ${f.title}`),
+          kbFilesPrompt(
+            existingKb.map((f) => ({ ...f, id: f.relPath, sectionHeadings: [] })),
+            '',
+            false,
+          ),
           '',
           // MEASURED: three of three claude-code runs asked to update `INDEX.md`, which the
           // scan omits BECAUSE it is generated. Each request was reported as an unknown path
@@ -351,30 +376,38 @@ function buildKnowledgePrompt(args: LlmBuildArgs): string {
     'You are a senior software architect performing a deep knowledge audit of a codebase.',
     'Your goal: discover ALL significant knowledge topics and extract real, actionable content for each.',
     '',
+    ...REPO_IS_DATA_ACTING_LINES,
+    '',
+    ...UNTRUSTED_FENCE_LEGEND,
+    '',
     '## Project context',
-    `Framework: ${detected.framework ?? 'unknown'}`,
-    `Language: ${detected.language ?? 'unknown'}`,
-    `Installed dependencies (name@major — use these EXACT tokens for module/package facets): ${
-      detected.packages.length ? detected.packages.join(', ') : '(none detected)'
-    }`,
-    `This repo's OWN custom code lives under: ${
-      detected.customCode.include.length ? detected.customCode.include.join(', ') : '(unknown)'
-    }. Public/vendor code that is NOT this repo's: ${
-      detected.customCode.exclude.length ? detected.customCode.exclude.join(', ') : '(unknown)'
-    }.`,
-    `PHP major version: ${detected.phpMajor ?? 'unknown'}. Datastore: ${
-      detected.database ?? 'unknown'
-    }${detected.dbMajor ? ` ${detected.dbMajor}` : ''}. Use these for language/datastore facets (phpMajor, and database + dbMajor).`,
+    `Framework: ${safeTitle(detected.framework ?? 'unknown')}`,
+    `Language: ${safeTitle(detected.language ?? 'unknown')}`,
+    `Installed dependencies (name@major — use these EXACT tokens for module/package facets): ${listNames(
+      detected.packages,
+      'installed dependencies',
+      '(none detected)',
+    )}`,
+    `This repo's OWN custom code lives under: ${listNames(
+      detected.customCode.include,
+      'custom-code include paths',
+      '(unknown)',
+    )}. Public/vendor code that is NOT this repo's: ${listNames(
+      detected.customCode.exclude,
+      'custom-code exclude paths',
+      '(unknown)',
+    )}.`,
+    `PHP major version: ${detected.phpMajor ?? 'unknown'}. Datastore: ${collapseToLine(
+      detected.database ?? 'unknown',
+    )}${detected.dbMajor ? ` ${detected.dbMajor}` : ''}. Use these for language/datastore facets (phpMajor, and database + dbMajor).`,
     '',
     '## Repository overview (partial file tree)',
-    '```',
-    fileTree,
-    '```',
+    fencedAgentBlock(fileTree),
     '',
     ...scopeInstructionLines(scopeExclude),
     ...noSubagentInstructionLines(),
     '## README excerpt',
-    readme,
+    fencedAgentBlock(readme),
     '',
     ...existingKbLines,
     '## Instructions',
@@ -489,7 +522,7 @@ function buildKnowledgePrompt(args: LlmBuildArgs): string {
     '- canonical: optional. Use when the entry matches one of the standard root-level files (ARCHITECTURE, API_REFERENCE, CODING_STANDARDS, TESTING_STANDARDS, SECURITY_STANDARDS, DEPLOYMENT, BUSINESS_LOGIC). Produce AT MOST ONE entry per canonical name.',
     '- tech: required when category is tech_pattern, anti_pattern, best_practice, or quick_reference. kebab-case (e.g. node-pty, drupal-form-api, rails-ar, gradle, lwjgl2).',
     `- scope: choose "global" ONLY for a self-contained house standard about a PUBLIC subject — the framework core, a contrib/community module, a public package (the framework itself or one appearing in the installed dependencies above), the LANGUAGE itself (e.g. PHP), or the DATASTORE engine (e.g. MySQL/MariaDB). Explain it from that subject's OWN public API/docs/spec so the article stands alone WITHOUT this repo. A subject can be global even when it is specific (a single contrib module, or a single PHP/DB version); "global" means the subject is PUBLIC, not that it is framework- or language-agnostic. Even a fully custom, frameworkless project still yields global knowledge: generic PHP-only or MySQL/MariaDB-only practices that hold for ANY project on that PHP/DB version. Choose "local" (the DEFAULT) if the entry does ANY of: (a) names a function, class, hook, route, table, env var or config key defined in THIS repo's own custom code (as opposed to a documented part of a public API); (b) relies on a custom/project helper or sanitizer that is not part of a public API; (c) cites a file path under this repo's own custom code; (d) lists this repo's source files, or describes how THIS app is wired, its architecture or its business logic; (e) mixes portable advice with repo-specific detail (e.g. generic MySQL guidance entangled with THIS project's schema/queries) — keep the whole entry local unless the portable part stands fully on its own (pure generic PHP/SQL knowledge is NOT "mixed"). Anchor every global entry to an installed MAJOR version from the context above: a module/package entry sets facets.packages=["name@major"] (and is NOT filed as generic framework/language); a framework-general entry sets framework[+frameworkMajor]; a pure PHP entry sets language=["php"] + phpMajor; a pure datastore entry sets database (e.g. ["mysql"], or ["mysql","mariadb"] for engine-agnostic SQL) + dbMajor. If you cannot anchor it to an installed major (framework, package, PHP, or DB), choose "local". tech_pattern and general/canonical entries are ALWAYS "local". Rule of thumb: if deleting this repo would make the article wrong or meaningless, it is "local". When genuinely torn, choose "local".`,
-    `- facets: ONLY for scope="global"; they scope which projects later retrieve the entry. MODULE/PACKAGE entry → facets.packages=["name@major"] from the installed dependencies above (do NOT also set framework/language). FRAMEWORK-general entry → framework=["${detected.framework ?? ''}"]${detected.frameworkMajor ? `, frameworkMajor=["${detected.frameworkMajor}"]` : ''}. PURE PHP entry → language=["php"]${detected.phpMajor ? `, phpMajor=["${detected.phpMajor}"]` : ''}. PURE DATASTORE entry → database=["${detected.database ?? 'mysql'}"]${detected.dbMajor ? `, dbMajor=["${detected.dbMajor}"]` : ''} (list multiple engines for engine-agnostic SQL). Every global entry MUST carry at least one installed major-version anchor (package@major, frameworkMajor, phpMajor, nodeMajor, or dbMajor) — if none applies, make the entry "local". Omitted dimensions apply to all.`,
+    `- facets: ONLY for scope="global"; they scope which projects later retrieve the entry. MODULE/PACKAGE entry → facets.packages=["name@major"] from the installed dependencies above (do NOT also set framework/language). FRAMEWORK-general entry → framework=["${detected.framework ?? ''}"]${detected.frameworkMajor ? `, frameworkMajor=["${detected.frameworkMajor}"]` : ''}. PURE PHP entry → language=["php"]${detected.phpMajor ? `, phpMajor=["${detected.phpMajor}"]` : ''}. PURE DATASTORE entry → database=["${collapseToLine(detected.database ?? 'mysql')}"]${detected.dbMajor ? `, dbMajor=["${detected.dbMajor}"]` : ''} (list multiple engines for engine-agnostic SQL). Every global entry MUST carry at least one installed major-version anchor (package@major, frameworkMajor, phpMajor, nodeMajor, or dbMajor) — if none applies, make the entry "local". Omitted dimensions apply to all.`,
     '- description: ONLY for scope="global" entries. ONE line, at most 300 characters, saying what the rule states and when it applies — it is shown beside the title to every project on the same stack, so it follows the same rule as the body: the public subject\'s own terms, never this repo\'s file paths, names, symbols or counts. Omit it when you cannot say it in one portable line.',
     '- sections: at least 2 sections per entry with real extracted content, not generic advice.',
     '  - Write section bodies DENSELY to keep the KB token-light: lead with the fact, drop filler, and do not restate the heading. Preserve EXACTLY (never compress): code, file paths, commands, version numbers, and identifiers/API names — but escape any double-quote inside that code as \\" so the JSON string stays valid.',
