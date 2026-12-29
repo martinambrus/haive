@@ -1,3 +1,24 @@
+import type { Stats } from 'node:fs';
+
+// The worker checks receipts while the runner may be down. The runner scripts
+// embed this same test before publishing, so it must have no free variables.
+export function snapshotReadable(
+  stat: Pick<Stats, 'uid' | 'gid' | 'mode'>,
+  directory: boolean,
+  uid: number,
+  gid: number,
+): boolean {
+  // POSIX selects exactly one class. A directory needs both read and search.
+  const shift = stat.uid === uid ? 6 : stat.gid === gid ? 3 : 0;
+  const required = directory ? 0o5 : 0o4;
+  return ((stat.mode >> shift) & required) === required;
+}
+
+export const snapshotAccessScript = `
+const readable = (stat, directory) =>
+  (${snapshotReadable.toString()})(stat, directory, process.getuid(), process.getgid());
+`;
+
 /** Runs as ddev inside the task runner, under its lifecycle flock. Selection, cleanup,
  * snapshot creation and promotion must stay in this process when the host worker dies.
  * Filesystem paths here belong to that container; host repository IO remains fs-safe. */
@@ -6,6 +27,7 @@ export function accessSnapshotProgram(taskId: string): string {
 const taskId = ${JSON.stringify(taskId)};
 const fs = require('node:fs/promises');
 const { spawn } = require('node:child_process');
+${snapshotAccessScript}
 const directory = '.ddev/db_snapshots';
 const prefix = 'haive-access-' + taskId + '-';
 const pending = 'haive-access-pending-' + taskId;
@@ -14,7 +36,10 @@ function isPending(entry) {
 }
 async function entries() {
   for (const name of ['.ddev', directory]) {
-    try { if (!(await fs.lstat(name)).isDirectory()) throw new Error('Snapshot path is not a plain directory'); }
+    try {
+      const stat = await fs.lstat(name);
+      if (!stat.isDirectory() || !readable(stat, true)) throw new Error('Cannot read snapshot directory');
+    }
     catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   }
   const result = [];
@@ -22,7 +47,10 @@ async function entries() {
   for await (const entry of listing) {
     if (result.length === 1024) throw new Error('Snapshot directory exceeds the 1024-entry limit');
     const stat = await fs.lstat(directory + '/' + entry.name);
-    result.push({ name: entry.name, modified: stat.mtimeMs, plain: stat.isFile() || stat.isDirectory(), nonempty: stat.isDirectory() || stat.size > 0 });
+    result.push({
+      name: entry.name, modified: stat.mtimeMs, plain: stat.isFile() || stat.isDirectory(),
+      nonempty: stat.isDirectory() || stat.size > 0, readable: readable(stat, stat.isDirectory()),
+    });
   }
   return result;
 }
@@ -41,21 +69,33 @@ async function main() {
     const stamp = entry.plain && entry.name.startsWith(prefix) && /^(\d+)-/.exec(entry.name.slice(prefix.length));
     if (stamp) {
       const name = prefix + stamp[1];
-      // A newer empty slot must be cleaned without displacing the last usable backup.
-      const prior = names.get(name) ?? -Infinity;
-      names.set(name, entry.nonempty ? Math.max(prior, entry.modified) : prior);
+      // A newer empty slot must be cleaned without displacing the last usable backup, and a
+      // backup ddev can read outranks a newer one it cannot, which a restore could not use.
+      const rank = entry.nonempty ? (entry.readable ? 2 : 1) : 0;
+      const prior = names.get(name) ?? { rank: 0, modified: -Infinity };
+      const better = rank > prior.rank || (rank > 0 && rank === prior.rank && entry.modified > prior.modified);
+      names.set(name, better ? { rank, modified: entry.modified } : prior);
     }
   }
-  const ordered = [...names.keys()].sort((a, b) => names.get(b) - names.get(a));
-  const previous = ordered.find(name => names.get(name) !== -Infinity) ?? null;
+  const ordered = [...names.keys()].sort(
+    (a, b) => names.get(b).rank - names.get(a).rank || names.get(b).modified - names.get(a).modified || 0,
+  );
+  const previous = ordered.find(name => names.get(name).rank > 0) ?? null;
   const next = previous === prefix + '0' ? prefix + '1' : prefix + '0';
   for (const stale of ordered) if (stale !== previous) await cleanup(stale);
+  // DDEV refuses the base name even when only a provisional Keep matches
+  // its prefix. The lifecycle lock excludes the writer of that partial copy.
+  for (const entry of before) {
+    if (entry.plain && entry.name.startsWith(pending + '-live-'))
+      await fs.rm(directory + '/' + entry.name, { recursive: true });
+  }
   if (before.some(isPending)) await cleanup(pending);
   // Provisional names never qualify as completed access snapshots. A failed or
   // interrupted command cannot displace the previous valid recovery point.
   await ddev(['snapshot', '--name=' + pending]);
   const created = (await entries()).filter(entry => entry.plain && isPending(entry));
   if (created.length !== 1 || !created[0].nonempty) throw new Error('DDEV did not create exactly one plain snapshot');
+  if (!created[0].readable) throw new Error('Cannot read new access snapshot');
   const source = created[0].name;
   await fs.rename(directory + '/' + source, directory + '/' + next + source.slice(pending.length));
   process.stdout.write('HAIVE_ACCESS_SNAPSHOT=' + JSON.stringify({ next, previous }) + '\n');
@@ -73,18 +113,19 @@ export function accessSnapshotName(taskId: string, fileName: string): string | n
   return stamp ? `${prefix}${stamp}` : null;
 }
 
-/** A completed or provisional access snapshot of this task. */
+/** A completed, superseded or provisional access snapshot of this task. */
 export function isTaskAccessSnapshot(taskId: string, fileName: string): boolean {
   // This matches every Keep, including an unpublished snapshot left behind if the
   // task changed while the runner was saving it; the terminal pruner spares only
   // the newest slot of the latest committed Keep.
+  // Only pruning recognises superseded copies. They must never win slot selection.
+  const slot = fileName.replace(/^superseded-/, '');
+  if (slot !== fileName && !/-[a-zA-Z0-9]+_\d+(?:\.\d+)*\.[a-zA-Z0-9]+$/.test(slot)) return false;
   const livePrefix = `haive-access-${taskId}-live-`;
   return (
-    (fileName.startsWith(livePrefix) &&
-      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-\d+-/.test(
-        fileName.slice(livePrefix.length),
-      )) ||
-    accessSnapshotName(taskId, fileName) !== null ||
+    (slot.startsWith(livePrefix) &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-\d+-/.test(slot.slice(livePrefix.length))) ||
+    accessSnapshotName(taskId, slot) !== null ||
     fileName.startsWith(`haive-access-pending-${taskId}-`)
   );
 }

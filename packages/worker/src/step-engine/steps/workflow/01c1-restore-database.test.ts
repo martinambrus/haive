@@ -17,10 +17,33 @@ vi.mock('../../step-ownership.js', async (original) => ({
   ...(await original<typeof import('../../step-ownership.js')>()),
   appendStepWarning: warning,
 }));
-const cleanup = vi.hoisted(() => ({ remove: vi.fn(), snapshot: vi.fn() }));
+const recovery = vi.hoisted(() => ({
+  list: vi.fn(),
+  stat: vi.fn(),
+  key: vi.fn(async (_db: unknown, taskId: string) => taskId),
+}));
+vi.mock('../../../repo/database-restore.js', async (original) => ({
+  ...(await original<typeof import('../../../repo/database-restore.js')>()),
+  durabilityKey: recovery.key,
+}));
+function recoveryStat(_anchor: string, rel: string) {
+  const file = rel.includes('db_snapshots/');
+  return {
+    kind: file ? 'file' : 'directory',
+    stats: { uid: 1000, gid: 1000, mode: file ? 0o600 : 0o700, size: 1, mtimeMs: 1 },
+  };
+}
+const cleanup = vi.hoisted(() => ({
+  tables: vi.fn(async (): Promise<number | null> => 1),
+  remove: vi.fn(),
+  snapshot: vi.fn(),
+}));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
   removeNoFollow: cleanup.remove,
+  readdirNoFollow: recovery.list,
+  lstatNoFollow: recovery.stat,
+  readTextNoFollow: async () => null,
 }));
 vi.mock('./_app-runtime.js', () => ({
   ensureDdevWithProgress: async () => ({ container: 'test', projectDir: '/repos/test' }),
@@ -30,7 +53,7 @@ vi.mock('./_app-runtime.js', () => ({
 vi.mock('../../../sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../../../sandbox/ddev-runner.js')>()),
   ddevImportDb: async () => ({ exitCode: 0, output: 'imported' }),
-  ddevCountTables: async () => 1,
+  ddevCountTables: cleanup.tables,
   ddevSnapshot: cleanup.snapshot,
   sniffDumpFormat: async () => ({ pgRestore: false, gzipped: false }),
 }));
@@ -98,6 +121,7 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
   ): StepContext {
     const fake = createFakeDb({
       tasks: schema.tasks,
+      taskEvents: schema.taskEvents,
       dbUploads: schema.dbUploads,
       taskDatabaseStates: schema.taskDatabaseStates,
       taskSteps: schema.taskSteps,
@@ -204,6 +228,107 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
     );
   });
 
+  it.each(['missing', 'migration', 'cached'])(
+    'checks recovery after consumption (%s)',
+    async (scenario) => {
+      const ctx = failedTask({ status: 'consumed' }, true);
+      const task = (await ctx.db.query.tasks.findFirst())!;
+      const repositoryId = randomUUID();
+      const subpath = `${task.userId}/${repositoryId}/.haive/worktrees/new`;
+      const root = process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos';
+      Object.assign(ctx, {
+        repoPath: `${root}/${task.userId}/${repositoryId}`,
+        taskStepId: randomUUID(),
+        logger: { warn: vi.fn() },
+      });
+      await ctx.db
+        .update(schema.tasks)
+        .set({ repositoryId, worktreeBranch: 'new' })
+        .where(eq(schema.tasks.id, ctx.taskId));
+      warning.mockClear();
+      cleanup.snapshot.mockClear();
+      recovery.key.mockImplementation(async (_db, id) => id);
+      recovery.list.mockResolvedValue(
+        scenario === 'migration'
+          ? [{ name: `haive-migrated-${ctx.taskId}-postgres_17.zst` }]
+          : [{ name: `superseded-haive-import-${ctx.taskId}-postgres_17.zst` }],
+      );
+      recovery.stat.mockImplementation(recoveryStat);
+      if (scenario !== 'cached') {
+        expect(await restoreDatabaseStep.shouldRun!(ctx)).toBe(scenario === 'missing');
+        expect(warning).not.toHaveBeenCalled();
+        if (scenario === 'migration') return;
+      }
+      const input =
+        scenario === 'cached'
+          ? {
+              ...detected,
+              dbUploadId: task.dbUploadId,
+              databaseSnapshotId: null,
+              repoSubpath: subpath,
+              dumpRunnerPath: '/repos/dump.sql',
+            }
+          : await restoreDatabaseStep.detect!(ctx);
+      await expect(
+        restoreDatabaseStep.apply(ctx, {
+          detected: input,
+          formValues: {},
+          iteration: 0,
+          llmOutput: null,
+          previousIterations: [],
+        }),
+      ).resolves.toEqual({ imported: false });
+      expect(cleanup.snapshot).not.toHaveBeenCalled();
+      expect(warning).toHaveBeenCalledExactlyOnceWith(
+        ctx.db,
+        ctx.taskStepId,
+        expect.stringMatching(/database starts empty.*earlier worktree/i),
+      );
+      const note = warning.mock.calls.flat().join(' ');
+      expect(note).toContain(`.ddev/db_snapshots/haive-import-${ctx.taskId}`);
+      // A later migration or access switch leaves a newer recovery point than the import.
+      expect(note).toContain(`.ddev/db_snapshots/haive-migrated-${ctx.taskId}`);
+      expect(note).toContain(`.ddev/db_snapshots/haive-access-${ctx.taskId}`);
+      expect(note).toMatch(/newest/);
+      expect(note).not.toContain(root);
+      expect(note).not.toContain(subpath);
+    },
+  );
+
+  it('says a consumed upload could not be checked when its snapshot listing fails', async () => {
+    const ctx = failedTask({ status: 'consumed' }, true);
+    const task = (await ctx.db.query.tasks.findFirst())!;
+    const repositoryId = randomUUID();
+    const root = process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos';
+    Object.assign(ctx, {
+      repoPath: `${root}/${task.userId}/${repositoryId}`,
+      taskStepId: randomUUID(),
+      logger: { warn: vi.fn() },
+    });
+    await ctx.db
+      .update(schema.tasks)
+      .set({ repositoryId, worktreeBranch: 'new' })
+      .where(eq(schema.tasks.id, ctx.taskId));
+    warning.mockClear();
+    recovery.key.mockImplementation(async (_db, id) => id);
+    recovery.stat.mockImplementation(recoveryStat);
+    recovery.list.mockRejectedValue(Object.assign(new Error('read failed'), { code: 'EIO' }));
+    expect(await restoreDatabaseStep.shouldRun!(ctx)).toBe(true);
+    const detected = await restoreDatabaseStep.detect!(ctx);
+    await expect(
+      restoreDatabaseStep.apply(ctx, {
+        detected,
+        formValues: {},
+        iteration: 0,
+        llmOutput: null,
+        previousIterations: [],
+      }),
+    ).resolves.toEqual({ imported: false });
+    const note = warning.mock.calls.flat().join(' ');
+    expect(note).toMatch(/could not be checked/);
+    expect(note).not.toMatch(/No recovery snapshot was found|starts empty/);
+  });
+
   it('refuses a cached detection if another task consumed the upload before apply', async () => {
     const ctx = failedTask({ status: 'consumed' }, false, 'state');
     const task = await ctx.db.query.tasks.findFirst();
@@ -263,7 +388,18 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
 });
 
 describe('uploaded dump cleanup after import', () => {
-  const failures = ['none', 'cleanup', 'sibling', 'owed', 'snapshot', 'missing', 'throw', 'stop'];
+  const failures = [
+    'none',
+    'cleanup',
+    'sibling',
+    'owed',
+    'snapshot',
+    'missing',
+    'throw',
+    'stop',
+    'unknown count',
+    'shared unknown count',
+  ];
   it.each(failures)('T986-76 handles the post-import snapshot (failure: %s)', async (failure) => {
     warning.mockClear();
     cleanup.snapshot.mockReset().mockResolvedValue({
@@ -350,7 +486,8 @@ describe('uploaded dump cleanup after import', () => {
         previousIterations: [],
       });
 
-    if (failure === 'sibling')
+    if (failure.endsWith('unknown count')) cleanup.tables.mockResolvedValueOnce(null);
+    if (failure === 'sibling' || failure === 'shared unknown count')
       cleanup.snapshot.mockImplementationOnce(async () => {
         const sibling = randomUUID();
         fake.insert(schema.tasks, { id: sibling, userId, dbUploadId: dumpId, status: 'failed' });
@@ -369,6 +506,18 @@ describe('uploaded dump cleanup after import', () => {
     }
     expect(await result).toEqual({ imported: true });
     expect(cleanup.snapshot.mock.lastCall?.[2].signal).toBe(ctx.signal);
+    if (failure.endsWith('unknown count')) {
+      expect(cleanup.snapshot).toHaveBeenCalledOnce();
+      expect(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
+      expect(cleanup.remove).not.toHaveBeenCalled();
+      expect(
+        fake
+          .rows(schema.taskEvents)
+          .some((row) => row.eventType === 'ddev.database.upload_snapshot'),
+      ).toBe(false);
+      expect(warning.mock.calls.flat().join(' ')).toMatch(/table count.*dump was kept/i);
+      return;
+    }
     if (failure === 'sibling') {
       expect(fake.rows(schema.taskDatabaseStates)[0]?.importedAt).toBeInstanceOf(Date);
       expect(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
@@ -423,6 +572,205 @@ describe('uploaded dump cleanup after import', () => {
 
 describe('Shared dump before expiry', () => {
   afterEach(() => vi.restoreAllMocks());
+  const scenarios = [
+    'retry',
+    'consume',
+    'first import',
+    'missing',
+    'empty',
+    'directory',
+    'unreadable',
+    'write-only file',
+    'unreadable directory',
+    'moved',
+    'legacy',
+    'old key',
+    'unverified retry',
+  ];
+  it.each(scenarios)(
+    'shares a dump until each unfinished task has a verified snapshot (%s)',
+    async (scenario) => {
+      vi.spyOn(ddevEnvStep, 'shouldRun').mockResolvedValue(true);
+      const fake = createFakeDb({
+        tasks: schema.tasks,
+        repositories: schema.repositories,
+        taskSteps: schema.taskSteps,
+        taskEvents: schema.taskEvents,
+        taskDatabaseStates: schema.taskDatabaseStates,
+        dbUploads: schema.dbUploads,
+      });
+      const userId = randomUUID();
+      const dbUploadId = randomUUID();
+      const root = process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos';
+      const rel = `_uploads/${userId}/db-${dbUploadId}.sql`;
+      const dumpWorkerPath = `${root}/${rel}`;
+      fake.insert(schema.dbUploads, {
+        id: dbUploadId,
+        userId,
+        status: 'complete',
+        dumpPath: dumpWorkerPath,
+      });
+      function importer() {
+        const taskId = randomUUID();
+        const repositoryId = randomUUID();
+        fake.insert(schema.repositories, {
+          id: repositoryId,
+          storagePath: `${root}/${userId}/${repositoryId}`,
+        });
+        const taskStepId = randomUUID();
+        fake.insert(schema.tasks, {
+          id: taskId,
+          userId,
+          repositoryId,
+          dbUploadId,
+          worktreeBranch: 'original',
+          status: 'running',
+          orchestrationEpoch: 0,
+        });
+        fake.insert(schema.taskSteps, { id: taskStepId, taskId, status: 'running' });
+        fake.insert(schema.taskDatabaseStates, {
+          taskId,
+          repositoryId,
+          baseRevision: 0,
+          importedAt: scenario === 'first import' ? null : new Date(),
+        });
+        return {
+          db: fake.db,
+          repoPath: `${root}/${userId}/${repositoryId}`,
+          workspacePath: `${root}/${userId}/${repositoryId}/.haive/worktrees/original`,
+          taskId,
+          taskStepId,
+          throwIfCancelled() {},
+          emitProgress: async () => {},
+          logger: { warn: vi.fn() },
+        } as unknown as StepContext;
+      }
+      const first = importer();
+      const second = importer();
+      // A receipt for another upload cannot release this recovery copy.
+      fake.insert(schema.taskEvents, {
+        taskId: second.taskId,
+        eventType: 'ddev.database.upload_snapshot',
+        payload: { uploadId: randomUUID(), snapshotFile: 'previous.zst' },
+      });
+      let stamp = 0;
+      const apply = async (ctx: StepContext) => {
+        const result = await restoreDatabaseStep.apply(ctx, {
+          detected: {
+            ...detected,
+            workspace: ctx.workspacePath,
+            repoSubpath: ctx.workspacePath.slice(root.length + 1),
+            dbUploadId,
+            dumpWorkerPath,
+            dumpRunnerPath: `/repos/${rel}`,
+            databaseSnapshotId: null,
+            snapshotEngine: null,
+          },
+          formValues: {},
+          iteration: 0,
+          llmOutput: null,
+          previousIterations: [],
+        });
+        // The fake database cannot evaluate the restore event's greatest() timestamp.
+        for (const row of fake.rows(schema.taskEvents)) {
+          if (row.eventType === 'ddev.database.restore' && !(row.createdAt instanceof Date)) {
+            await fake.db
+              .update(schema.taskEvents)
+              .set({ createdAt: new Date(++stamp) })
+              .where(eq(schema.taskEvents.id, row.id as string));
+          }
+        }
+        return result;
+      };
+      cleanup.remove.mockReset().mockResolvedValue(true);
+      const file = (id: string) => `haive-import-${id}-postgres_17.zst`;
+      const live = `${first.taskId}-live-${randomUUID()}`;
+      recovery.key.mockImplementation(async (_db, id) =>
+        scenario === 'old key' && id === first.taskId ? live : id,
+      );
+      recovery.list.mockImplementation(async (anchor: string, dir: string) => {
+        if (anchor === second.repoPath) return [{ name: file(second.taskId) }];
+        if (anchor !== first.repoPath || !dir.endsWith('/.ddev/db_snapshots')) return null;
+        if (scenario === 'unreadable') throw Object.assign(new Error(), { code: 'EACCES' });
+        if (scenario === 'missing') return null;
+        return [{ name: file(first.taskId) }];
+      });
+      recovery.stat.mockImplementation((anchor: string, rel: string) => {
+        const entry = recoveryStat(anchor, rel);
+        if (anchor !== first.repoPath) return entry;
+        if (entry.kind === 'file') {
+          if (scenario === 'directory') entry.kind = 'directory';
+          if (scenario === 'empty') entry.stats.size = 0;
+          if (scenario === 'write-only file') entry.stats.mode = 0o200;
+        } else if (scenario === 'unreadable directory') entry.stats.mode = 0o300;
+        return entry;
+      });
+      cleanup.snapshot.mockReset().mockImplementation(async (_handle, name: string) => ({
+        exitCode: 0,
+        output: '',
+        snapshotFile: name + '-postgres_17.zst',
+      }));
+      await expect(apply(first)).resolves.toEqual({ imported: true });
+      expect(cleanup.remove).not.toHaveBeenCalled();
+      expect(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
+      if (scenario === 'unverified retry') {
+        // A new snapshot at the deterministic name cannot revive the old verification.
+        recovery.list.mockResolvedValueOnce(null);
+        cleanup.tables.mockResolvedValueOnce(null);
+        await expect(apply(first)).resolves.toEqual({ imported: true });
+        expect(await restoreDatabaseStep.shouldRun!(first)).toBe(true);
+        await expect(apply(second)).resolves.toEqual({ imported: true });
+        expect(cleanup.remove).not.toHaveBeenCalled();
+        return;
+      }
+      if (scenario === 'moved') {
+        await fake.db
+          .update(schema.tasks)
+          .set({ worktreeBranch: 'new' })
+          .where(eq(schema.tasks.id, first.taskId));
+        first.workspacePath = first.repoPath + '/.haive/worktrees/new';
+      }
+      if (scenario === 'legacy') {
+        await fake.db
+          .update(schema.taskEvents)
+          .set({ payload: { uploadId: dbUploadId, snapshotFile: file(first.taskId) } })
+          .where(eq(schema.taskEvents.taskId, first.taskId));
+      }
+      if (!['retry', 'consume', 'first import'].includes(scenario)) {
+        await expect(apply(second)).resolves.toEqual({ imported: true });
+        expect.soft(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
+        expect.soft(cleanup.remove).not.toHaveBeenCalled();
+        expect.soft(await restoreDatabaseStep.shouldRun!(first)).toBe(true);
+        await expect(apply(first)).resolves.toEqual({ imported: true });
+        return;
+      }
+      expect(fake.rows(schema.taskEvents)).toContainEqual(
+        expect.objectContaining({
+          taskId: first.taskId,
+          eventType: 'ddev.database.upload_snapshot',
+          payload: expect.objectContaining({
+            workspace: first.workspacePath.slice(root.length + 1),
+          }),
+        }),
+      );
+      if (scenario === 'retry') {
+        expect(await restoreDatabaseStep.shouldRun!(first)).toBe(false);
+        await expect(apply(first)).resolves.toEqual({ imported: false });
+        expect(cleanup.snapshot).toHaveBeenCalledOnce();
+        cleanup.snapshot.mockResolvedValueOnce({ exitCode: 0, output: '' });
+        await expect(apply(second)).resolves.toEqual({ imported: true });
+        expect(cleanup.remove).not.toHaveBeenCalled();
+        expect(await restoreDatabaseStep.shouldRun!(first)).toBe(false);
+      }
+      expect(await restoreDatabaseStep.shouldRun!(second)).toBe(true);
+      await expect(apply(second)).resolves.toEqual({ imported: true });
+      expect(fake.rows(schema.dbUploads)[0]?.status).toBe('consumed');
+      expect(cleanup.remove).toHaveBeenCalledExactlyOnceWith(root, rel);
+      for (const ctx of [first, second])
+        expect(await restoreDatabaseStep.shouldRun!(ctx)).toBe(false);
+    },
+  );
+
   it('does not silently skip an upload consumed by a different task', async () => {
     const fake = createFakeDb({
       tasks: schema.tasks,

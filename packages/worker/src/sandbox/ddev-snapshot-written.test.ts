@@ -64,6 +64,47 @@ describe('ddevSnapshotWrittenScript', () => {
     expect(await readFile(path.join(snapshots(), file), 'utf8')).toBe('new');
   });
 
+  it('does not replace a recovery file with a write-only snapshot', async () => {
+    const target = 'haive-import-task';
+    const suffix = '-postgres_17.zst';
+    const previous = path.join(snapshots(), target + suffix);
+    await writeFile(previous, 'previous');
+    await writeFile(path.join(snapshots(), name + suffix), 'new', { mode: 0o200 });
+    const output = execFileSync('sh', [
+      '-c',
+      ddevSnapshotWrittenScript(project, name, undefined, target),
+    ]);
+    expect(output.toString()).toBe('');
+    expect(await readFile(previous, 'utf8')).toBe('previous');
+  });
+
+  it.each(['zst', 'gz'])(
+    'keeps the superseded compression extension .%s until this series returns',
+    async (ext) => {
+      const target = 'haive-import-task';
+      const old = `${target}-mariadb_10.11.${ext}`;
+      const backup = path.join(snapshots(), 'superseded-' + old);
+      const publish = () =>
+        execFileSync('sh', ['-c', ddevSnapshotWrittenScript(project, name, undefined, target)]);
+      const legacy = path.join(snapshots(), 'superseded-' + target + '-mariadb_10.11.bak');
+      await writeFile(legacy, 'legacy');
+      await writeFile(path.join(snapshots(), old), 'old');
+      await writeFile(path.join(snapshots(), name + '-mariadb_11.4.zst'), 'current');
+      publish();
+      expect(await readFile(backup, 'utf8')).toBe('old');
+      await expect(readFile(legacy)).rejects.toMatchObject({ code: 'ENOENT' });
+      await writeFile(path.join(snapshots(), name + '-mariadb_10.11.zst'), 'returned');
+      publish();
+      await expect(readFile(backup)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(
+        await readFile(
+          path.join(snapshots(), 'superseded-' + target + '-mariadb_11.4.zst'),
+          'utf8',
+        ),
+      ).toBe('current');
+    },
+  );
+
   it('finds the directory older DDEV wrote', async () => {
     await mkdir(path.join(snapshots(), name));
     expect(run()).toContain('HAIVE_SNAPSHOT_WRITTEN');

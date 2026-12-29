@@ -43,6 +43,7 @@ type Receipt = {
   probe?: 'started' | 'miss';
   outcome?: 'discard_rename' | 'keep_live';
   durabilityKey?: string;
+  uploadId?: string;
   observed?: Observation;
 };
 
@@ -128,7 +129,7 @@ async function checkedChoice(tx: DbTx, choice: RestoreChoice) {
 // Each Keep starts a fresh set of task-local snapshot names. Only the decision
 // publishes that set, so a failed or superseded Keep cannot change cold recovery.
 // Subsequent restore attempts do not supersede the latest committed Keep.
-export async function durabilityKey(db: Database, taskId: string): Promise<string> {
+export async function durabilityKey(db: Pick<Database, 'query'>, taskId: string): Promise<string> {
   const kept = await db.query.taskEvents.findFirst({
     where: and(
       eq(schema.taskEvents.taskId, taskId),
@@ -236,6 +237,7 @@ async function record(
     return append(tx, taskId, payload, cursor);
   });
   if (cursor) cursor.eventId = payload.probe === 'miss' || payload.restored ? null : id;
+  return id;
 }
 
 // Record the volume before removing the container. If Docker fails or the worker
@@ -372,6 +374,13 @@ export function settleDatabaseRestore(
   taskId: string,
   cursor: RestoreCursor,
   mode: 'authorize' | 'report' = 'authorize',
+  uploadId?: string | null,
 ) {
-  return record(db, taskId, { snapshot: null, restored: true }, cursor, mode);
+  return record(
+    db,
+    taskId,
+    { snapshot: null, restored: true, ...(uploadId ? { uploadId } : {}) },
+    cursor,
+    mode,
+  );
 }

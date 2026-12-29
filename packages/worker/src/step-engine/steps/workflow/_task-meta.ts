@@ -2,7 +2,11 @@ import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { verifyCommandsSchema, type VerifyCommands, type logger } from '@haive/shared';
-import { decidedWorktreePath, loadTaskWorktreeDecision } from '../../../repo/task-worktree.js';
+import {
+  decidedWorktreePath,
+  loadRepositoryRoot,
+  loadTaskWorktreeDecision,
+} from '../../../repo/task-worktree.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
 
 export interface TaskMeta {
@@ -43,9 +47,9 @@ export interface DdevWorkspace {
  * everything mounting it stay, and answering the root then re-targets the runner.
  */
 export async function resolveDdevWorkspace(
-  db: Database,
+  db: Pick<Database, 'query'>,
   taskId: string,
-  repoPath: string,
+  repoPath?: string,
 ): Promise<DdevWorkspace | null> {
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
@@ -53,19 +57,22 @@ export async function resolveDdevWorkspace(
   });
   if (!task?.repositoryId) return null;
 
+  // A sibling sharing an upload may belong to a different repository.
+  const root = repoPath ?? (await loadRepositoryRoot(db, task.repositoryId));
+  if (!root) return null;
   const decision = await loadTaskWorktreeDecision(db, {
     taskId,
     columnBranch: task.worktreeBranch,
     columnPath: task.worktreePath,
   });
-  const recorded = decidedWorktreePath(decision, repoPath) ?? repoPath;
+  const recorded = decidedWorktreePath(decision, root) ?? root;
 
   // Worktree path relative to the repo root (e.g. ".haive/worktrees/<branch>", or
   // "" when there's no worktree). Appended to the known `<userId>/<repoId>` volume
   // subpath so the runner's /repos mount resolves the worktree.
-  const rel = path.relative(repoPath, recorded);
+  const rel = path.relative(root, recorded);
   const inside = rel !== '' && !rel.startsWith('..');
-  const workspace = inside ? recorded : repoPath;
+  const workspace = inside ? recorded : root;
   const repoSubpath = inside
     ? `${task.userId}/${task.repositoryId}/${rel}`
     : `${task.userId}/${task.repositoryId}`;

@@ -44,7 +44,12 @@ import {
   settleDatabaseRestore,
 } from '../src/repo/database-restore.js';
 
-const runtime = vi.hoisted(() => ({ import: vi.fn(), config: vi.fn(), tables: 1 }));
+const runtime = vi.hoisted(() => ({
+  import: vi.fn(),
+  config: vi.fn(),
+  tables: 1,
+  recoveryFile: true,
+}));
 vi.mock('../src/step-engine/steps/workflow/_app-runtime.js', () => ({
   ensureDdevWithProgress: async () => ({ container: 'test', projectDir: '/repos/test' }),
   withDdevProgress: async (_ctx: unknown, _label: string, fn: (onLine: () => void) => unknown) =>
@@ -59,6 +64,7 @@ vi.mock('../src/sandbox/ddev-runner.js', async (original) => ({
   ddevImportDb: runtime.import,
   ddevCountTables: async () => runtime.tables,
   ddevRunnerRunning: async () => true,
+  ddevRecoveryFilePresent: async () => runtime.recoveryFile,
   ddevSnapshot: async () => ({ exitCode: 0, output: '', snapshotFile: 'saved.zst' }),
 }));
 
@@ -79,6 +85,7 @@ describe.skipIf(!url)('database snapshot lifecycle on Postgres', () => {
   });
   beforeEach(async () => {
     runtime.tables = 1;
+    runtime.recoveryFile = true;
     runtime.import.mockReset().mockResolvedValue({ exitCode: 0, output: 'imported' });
     runtime.config.mockReset().mockResolvedValue({
       exitCode: 0,
@@ -356,6 +363,15 @@ describe.skipIf(!url)('database snapshot lifecycle on Postgres', () => {
     expect((await restoreDatabaseStep.apply(a, args)).imported).toBe(true);
     expect(await restoreDatabaseStep.shouldRun!(a)).toBe(false);
     expect((await restoreDatabaseStep.apply(a, args)).imported).toBe(false);
+    expect(runtime.import).toHaveBeenCalledTimes(1);
+
+    runtime.recoveryFile = false;
+    expect(await restoreDatabaseStep.shouldRun!(a)).toBe(true);
+    expect(await restoreDatabaseStep.apply(a, args)).toEqual({ imported: false });
+    const step = await db.query.taskSteps.findFirst({
+      where: eq(schema.taskSteps.id, a.taskStepId),
+    });
+    expect(step?.warningMessage).toMatch(/uploaded dump was already used.*database starts empty/i);
     expect(runtime.import).toHaveBeenCalledTimes(1);
   });
 

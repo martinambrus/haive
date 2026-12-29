@@ -88,7 +88,15 @@ attempt the cold restore again instead of reusing an empty or partly restored da
 A later import or migration snapshot takes precedence by modification time, retaining the
 winning name even when both ordinary snapshots exist. Empty files are ignored.
 DDEV restores the first file by name. After publishing a verified file, Haive moves
-older series outside the restore prefix, retaining one superseded copy per series.
+older series outside the restore prefix, retaining one `superseded-<name>-<series>.<ext>`
+copy per series with its compression extension. To recover one by hand, use a separate
+DDEV project with the matching database engine and series and a disposable database.
+For an older `.bak` copy, use `file` to identify the compression first and use `.gz`
+for gzip or `.zst` for Zstandard in the destination filename.
+Copy the file into that project's `.ddev/db_snapshots/` as `manual-<series>.<ext>`,
+making sure no other file starts with `manual-`. For example, copy a MariaDB 10.11
+backup as `manual-mariadb_10.11.zst` and run `ddev snapshot restore manual` there.
+This replaces the disposable database. Leave the original backup in place.
 Before restore the boot turn repairs interrupted moves by keeping the newest nonempty file.
 An owed restore blocks 06a migrations and publication of import and migration snapshots. A known snapshot that fails to restore
 does not fall back to an older database. Subsequent cold recovery cannot undo database work

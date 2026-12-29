@@ -133,6 +133,8 @@ import {
   accessSnapshotName,
   accessSnapshotProgram,
   parseAccessSnapshotResult,
+  snapshotAccessScript,
+  snapshotReadable,
 } from './ddev-access-snapshot.js';
 import { shellQuote } from './shell-quote.js';
 import {
@@ -2483,12 +2485,14 @@ export async function ddevRestart(
 
 // These commands run as the runner's unprivileged user. Only a plain
 // directory may contain the snapshots we inspect, move or remove.
-const openSnapshotDirectory = String.raw`
+const openSnapshotDirectory = (verify: boolean) => String.raw`
+${verify ? snapshotAccessScript : ''}
 const fs = require('node:fs');
 for (const path of ['.ddev', '.ddev/db_snapshots']) {
   const stat = fs.lstatSync(path, { throwIfNoEntry: false });
   if (!stat) missing();
   if (!stat.isDirectory()) process.exit(1);
+  ${verify ? 'if (!readable(stat, true)) process.exit(1);' : ''}
 }
 process.chdir('.ddev/db_snapshots');
 const dir = fs.opendirSync('.');
@@ -2504,7 +2508,7 @@ async function clearPendingSnapshots(handle: DdevRunnerHandle, keepKey?: string)
       );
   const script = String.raw`
 function missing() { process.exit(0); }
-${openSnapshotDirectory}
+${openSnapshotDirectory(false)}
 const prefixes = ${JSON.stringify(prefixes)};
 for (let entry; (entry = dir.readSync());) {
   if (!prefixes.some(prefix => entry.name.startsWith(prefix))) continue;
@@ -2646,23 +2650,33 @@ function missing() {
   if (check !== undefined) fs.writeSync(1, 'HAIVE_SNAPSHOT_MISSING');
   process.exit(0);
 }
-${openSnapshotDirectory}
+${openSnapshotDirectory(!('restore' in action))}
 const files = [];
 const pending = [];
+const backups = new Map();
 let count = 0;
 for (let entry; (entry = dir.readSync());) {
   if (++count > limit) process.exit(1);
   const file = entry.name;
   const fresh = publish && file.startsWith(publish.pending + '-');
-  if (!fresh && !file.startsWith(name + '-')) continue;
-  const suffix = file.slice((fresh ? publish.pending : name).length + 1);
+  const backup = file.startsWith('superseded-' + name + '-');
+  if (!fresh && !backup && !file.startsWith(name + '-')) continue;
+  const prefix = fresh ? publish.pending : backup ? 'superseded-' + name : name;
+  const suffix = file.slice(prefix.length + 1);
   const series = /^([a-zA-Z0-9]+_\d+(?:\.\d+)*)\.[a-zA-Z0-9]+$/.exec(suffix)?.[1];
   if (!series) continue;
+  if (backup) {
+    if (entry.isFile()) backups.set(file, series);
+    continue;
+  }
   const stat = fs.lstatSync(file);
   if (!stat.isFile()) process.exit(1);
   if (fresh) {
+    if (!readable(stat, false)) process.exit(0);
     if (!publish.label || publish.label === series) pending.push({file, suffix, series, size: stat.size});
   } else {
+    // An inaccessible receipt must remain available for a later permission repair.
+    if (check !== undefined && (check === null || file === check) && !readable(stat, false)) process.exit(1);
     files.push({file, series, size: stat.size, modified: stat.mtimeMs});
   }
 }
@@ -2682,14 +2696,24 @@ if (publish) {
   keep = files.findLast(entry => entry.size)?.file;
   if (!keep) process.exit(0);
 }
+// Keep one copy per retired series, even if the compression changed.
+// Replace a legacy .bak only after its successor is in place.
+const replacements = new Map();
 for (const {file, series, size} of files) {
   if (file === keep) continue;
-  if (size) fs.renameSync(file, 'superseded-' + name + '-' + series + '.bak');
-  else fs.unlinkSync(file);
+  if (size) {
+    const backup = 'superseded-' + file;
+    fs.renameSync(file, backup);
+    backups.set(backup, series);
+    replacements.set(series, backup);
+  } else fs.unlinkSync(file);
+}
+// Returning to a series replaces its superseded copy only after publication.
+if (publish) replacements.set(pending[0].series, null);
+for (const [file, series] of backups) {
+  if (replacements.has(series) && replacements.get(series) !== file) fs.unlinkSync(file);
 }
 if (publish) {
-  // Returning to a series replaces its superseded copy only after publication.
-  fs.rmSync('superseded-' + name + '-' + pending[0].series + '.bak', {force: true});
   process.stdout.write('HAIVE_SNAPSHOT_WRITTEN=' + keep + '\n');
 }
 `;
@@ -3566,7 +3590,7 @@ export function resolveDdevRestore(
             const { next, previous } = parseAccessSnapshotResult(key, result.output);
             // Verify the exact promoted file through the same mounted workspace
             // and bounded listing that cold recovery will read.
-            const entries = await durabilitySnapshotEntries(key, repoSubpath, true);
+            const entries = await durabilitySnapshotEntries(key, repoSubpath, 'fresh');
             if (
               previous ||
               entries.length !== 1 ||
@@ -4529,10 +4553,24 @@ async function removeUnpublishedSnapshot(
 async function durabilitySnapshotEntries(
   taskId: string,
   repoSubpath: string,
-  verifyFresh = false,
+  mode: 'restore' | 'fresh' | 'files' = 'restore',
 ): Promise<{ name: string; modified: number }[]> {
   const { anchor, rel } = splitRepoSubpath(XDEBUG_REPO_STORAGE_ROOT, repoSubpath);
-  const entries = await readdirNoFollow(anchor, joinRel(rel, '.ddev/db_snapshots'), {
+  const dir = joinRel(rel, '.ddev/db_snapshots');
+  // The runner's ddev account shares the sandbox identity. Root can list files
+  // ddev cannot read. Restore must still discover an inaccessible backup and fail
+  // with the restore owed instead of silently falling back to an older database.
+  if (mode !== 'restore') {
+    for (const path of [joinRel(rel, '.ddev'), dir]) {
+      const entry = await lstatNoFollow(anchor, path, { strict: true });
+      if (
+        entry?.kind !== 'directory' ||
+        !snapshotReadable(entry.stats, true, SANDBOX_UID, SANDBOX_GID)
+      )
+        return [];
+    }
+  }
+  const entries = await readdirNoFollow(anchor, dir, {
     maxEntries: DDEV_SNAPSHOT_ENTRY_LIMIT,
     strict: true,
   });
@@ -4547,17 +4585,45 @@ async function durabilitySnapshotEntries(
       continue;
     // Strict: an empty list now settles an unnamed restore, so a stat that failed (EIO, EMFILE)
     // must throw and keep the restore owed rather than read as "no snapshot".
-    const stat = await lstatNoFollow(anchor, joinRel(rel, `.ddev/db_snapshots/${entry.name}`), {
-      strict: true,
-    });
+    const stat = await lstatNoFollow(anchor, joinRel(dir, entry.name), { strict: true });
     if (!stat || (stat.kind !== 'file' && stat.kind !== 'directory')) continue;
+    if (mode === 'files' && stat.kind !== 'file') continue;
+    if (
+      mode !== 'restore' &&
+      !snapshotReadable(stat.stats, stat.kind === 'directory', SANDBOX_UID, SANDBOX_GID)
+    ) {
+      if (mode === 'fresh') throw new Error('Unreadable DDEV snapshot');
+      continue;
+    }
     if (stat.kind === 'file' && stat.stats.size === 0) {
-      if (verifyFresh) throw new Error('Empty DDEV snapshot');
+      if (mode === 'fresh') throw new Error('Empty DDEV snapshot');
       continue;
     }
     candidates.push({ name: entry.name, modified: stat.stats.mtimeMs });
   }
   return candidates;
+}
+
+// A sibling's runner may be down. Check its mounted files on the host without
+// starting a runner or taking a boot turn while the upload row is locked.
+export async function ddevRecoveryFilePresent(key: string, repoSubpath: string): Promise<boolean> {
+  // Judge the file cold recovery would restore, not any readable one: a newer snapshot the
+  // runner cannot read is still the one it selects, and that restore would fail.
+  const chosen = selectDurabilityFile(key, await durabilitySnapshotEntries(key, repoSubpath));
+  if (!chosen) return false;
+  const verified = await durabilitySnapshotEntries(key, repoSubpath, 'files');
+  // Something is there that cannot be shown readable: unknown, never "no snapshot".
+  if (!verified.some(({ name }) => name === chosen.file))
+    throw new Error('The DDEV recovery snapshot could not be verified as readable by the runner');
+  // Match the whole series suffix so a provisional Keep cannot match the base key.
+  const name = chosen.file;
+  const base = name.replace(/-[a-zA-Z0-9]+_\d+(?:\.\d+)*\.[a-zA-Z0-9]+$/, '');
+  return (
+    base !== name &&
+    (base === ddevImportSnapshotName(key) ||
+      base === ddevMigratedSnapshotName(key) ||
+      base === accessSnapshotName(key, name))
+  );
 }
 
 async function latestDurabilitySnapshot(taskId: string, repoSubpath: string) {

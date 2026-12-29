@@ -30,6 +30,7 @@ const h = vi.hoisted(() => ({
   running: true,
   files: [] as string[],
   snapshotSize: 100,
+  snapshotMode: 0o600,
   snapshotBusy: false,
   leavePending: false,
   kept: undefined as Restore | undefined,
@@ -54,10 +55,19 @@ vi.mock('@haive/shared/fs-safe', async (original) => ({
   readTextNoFollow: async () => 'RUN apt-get install foo=1.2\n',
   writeFileNoFollow: vi.fn(),
   readdirNoFollow: async () => h.files.map((name) => ({ name })),
-  lstatNoFollow: async (_anchor: string, rel: string) => ({
-    kind: 'file',
-    stats: { size: h.snapshotSize, mtimeMs: rel.includes('-live-') ? 1 : 100 },
-  }),
+  lstatNoFollow: async (_anchor: string, rel: string) => {
+    const file = rel.includes('db_snapshots/');
+    return {
+      kind: file ? 'file' : 'directory',
+      stats: {
+        uid: 1000,
+        gid: 1000,
+        mode: file ? h.snapshotMode : 0o700,
+        size: h.snapshotSize,
+        mtimeMs: rel.includes('-live-') ? 1 : 100,
+      },
+    };
+  },
 }));
 vi.mock('dockerode', () => ({
   default: class {
@@ -147,6 +157,7 @@ beforeEach(() => {
   h.running = true;
   h.files = [];
   h.snapshotSize = 100;
+  h.snapshotMode = 0o600;
   h.snapshotBusy = false;
   h.leavePending = false;
   h.last = { ...started };
@@ -950,21 +961,25 @@ it.each([
   expect(h.atDispatch).toBeUndefined();
 });
 
-it('refuses a zero-byte Keep snapshot on the host after the command succeeds', async () => {
-  runner();
-  h.last = { snapshot: 'saved', restored: false };
-  const previous = 'haive-access-task-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a-0-mysql_8.gz';
-  h.files = [previous];
-  h.snapshotSize = 0;
-  await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'snapshot_failed' });
-  expect(warn).toHaveBeenCalledWith(
-    { taskId: 'task', exitCode: 0, cause: { name: 'Error' } },
-    'Live database snapshot failed',
-  );
-  expect(h.atSnapshot).toHaveBeenCalledOnce();
-  expect(h.eventId).toBe('event');
-  expect(h.files).toEqual([previous]);
-});
+it.each(['zero-byte', 'write-only'])(
+  'refuses a %s Keep snapshot on the host after the command succeeds',
+  async (fault) => {
+    runner();
+    h.last = { snapshot: 'saved', restored: false };
+    const previous = 'haive-access-task-live-1cd6f159-cf02-4881-8c56-b5baf39e7a1a-0-mysql_8.gz';
+    h.files = [previous];
+    if (fault === 'zero-byte') h.snapshotSize = 0;
+    else h.snapshotMode = 0o200;
+    await expect(choose('keep_live')).rejects.toMatchObject({ reason: 'snapshot_failed' });
+    expect(warn).toHaveBeenCalledWith(
+      { taskId: 'task', exitCode: 0, cause: { name: 'Error' } },
+      'Live database snapshot failed',
+    );
+    expect(h.atSnapshot).toHaveBeenCalledOnce();
+    expect(h.eventId).toBe('event');
+    expect(h.files).toEqual([previous]);
+  },
+);
 
 it('removes the unpublished Keep slot when the runner disappears after saving', async () => {
   runner();

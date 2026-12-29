@@ -1667,6 +1667,10 @@ describe('cold restore series', () => {
       await mkdir(dir, { recursive: true });
       await writeFile(join(dir, file.replace('11.4', '10.11')), 'older');
       expect(await present()).toBe(false);
+      await writeFile(join(dir, file), 'write-only', { mode: 0o200 });
+      // A permissions failure cannot invalidate the receipt and authorize a second migration.
+      expect(await present()).toBeNull();
+      await rm(join(dir, file));
       await writeFile(join(dir, file), '');
       expect(await present()).toBe(false);
       await writeFile(join(dir, file), 'new');

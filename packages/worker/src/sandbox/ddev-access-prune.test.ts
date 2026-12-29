@@ -56,7 +56,13 @@ it.each([true, false])(
       kept ? { payload: { outcome: 'keep_live', durabilityKey: key } } : undefined,
     );
     const newest = 'haive-access-' + key + '-0-mysql.gz';
-    const unrelated = ['haive-access-other-0-mysql.gz', 'haive-import-task-mysql.gz'];
+    const unrelated = [
+      'haive-access-other-0-mysql.gz',
+      'haive-import-task-mysql.gz',
+      'superseded-haive-access-task-0-notes.txt',
+      'superseded-haive-import-task-mysql_8.gz',
+      'superseded-haive-access-other-0-mysql_8.gz',
+    ];
     const files = [
       'haive-access-' + key + '-1-mysql.gz',
       newest,
@@ -64,6 +70,9 @@ it.each([true, false])(
       'haive-access-pending-' + key + '-mysql.gz',
       'haive-access-task-live-2cd6f159-cf02-4881-8c56-b5baf39e7a1a-0-mysql.gz',
       'haive-access-task-0-mysql.gz',
+      'superseded-haive-access-task-0-mysql_8.bak',
+      'superseded-haive-access-task-0-mysql_8.gz',
+      'superseded-haive-access-' + key + '-0-mariadb_11.4.zst',
       ...unrelated,
     ];
     for (const [index, name] of files.entries()) {
@@ -71,7 +80,7 @@ it.each([true, false])(
       await writeFile(file, name.endsWith('-2-mysql.gz') ? '' : 'data');
       await utimes(file, index + 1, index + 1);
     }
-    expect(await pruneTaskAccessSnapshots(db, 'task')).toBe(kept ? 5 : 6);
+    expect(await pruneTaskAccessSnapshots(db, 'task')).toBe(kept ? 8 : 9);
     expect((await readdir(dir)).sort()).toEqual((kept ? [...unrelated, newest] : unrelated).sort());
   },
 );
