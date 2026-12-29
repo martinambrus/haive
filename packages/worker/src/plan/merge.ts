@@ -18,6 +18,7 @@ import { isWorktreeRegistered } from '../repo/git-workspace.js';
 import {
   abortMerge as abortGitMerge,
   handBackAfterMove,
+  isHaiveProjection,
   mergeBlockerPaths,
   openMerge,
   utf8Name,
@@ -413,16 +414,19 @@ export async function mergeOriginInto(
   worktreePath: string,
   branch: string,
   unrelated: boolean,
-  // A merge with nothing to resolve COMMITS, so it needs an identity just as much
+  // An ordinary merge with nothing to resolve COMMITS, so it needs an identity just as much
   // as `commitMerge` does. Passing it only to the latter made every clean merge die
   // on "Committer identity unknown" — the container runs as root with no git config.
   gitEnv: Record<string, string>,
+  // A revision must compare even a clean index with the earlier answer before committing.
+  revising = false,
 ): Promise<PlanMergeAttempt> {
   // A checkout can become shallow between the comparison and opening the scratch merge.
   if (unrelated) await requireCompleteHistory(worktreePath, branch);
   // Merged by full name (a same-named tag would win), with the message the short name gives.
   const flags = [
     '--no-edit',
+    ...(revising ? ['--no-commit'] : []),
     '-m',
     // The scratch worktree is detached, so git's own message names HEAD as the destination.
     `Merge remote-tracking branch 'origin/${branch}' into HEAD`,
@@ -634,6 +638,77 @@ export async function planConfirmationTip(
   return tip;
 }
 
+// A new checkout can agree with origin on a path the person resolved differently.
+// Compare the staged result, excluding paths still unmerged. Replaying only the scratch
+// merges distinguishes earlier resolutions from unrelated edits on the new checkout.
+export async function replacedResolutions(
+  dir: string,
+  prior: { head: string; sha: string },
+): Promise<string[]> {
+  if ((await headCommit(dir)) !== prior.head || !(await commitOf(dir, prior.sha))) return [];
+  const bytes = { encoding: 'latin1', maxBuffer: 64 * 1024 * 1024 } as const;
+  const changed = await gitRun(
+    dir,
+    ['diff', '--cached', '--no-renames', '--name-only', '--diff-filter=u', '-z', prior.sha, '--'],
+    undefined,
+    bytes,
+  );
+  if (changed.code !== 0)
+    throw new Error(`git diff (plan revision) failed (exit ${changed.code}).`);
+  if (!changed.stdout) return [];
+  const candidates = new Set(changed.stdout.split('\0').filter(Boolean));
+  const history = await gitRun(dir, [
+    'rev-list',
+    '--first-parent',
+    '--parents',
+    `${prior.head}..${prior.sha}`,
+  ]);
+  if (history.code !== 0)
+    throw new Error(`git rev-list (plan revision) failed (exit ${history.code}).`);
+  const replaced = new Set<string>();
+  for (const line of history.stdout.trim().split('\n')) {
+    const [sha, first, second] = line.split(' ');
+    if (!sha || !first || !second) break;
+    const replay = await gitRun(
+      dir,
+      [
+        'merge-tree',
+        '--write-tree',
+        '--allow-unrelated-histories',
+        '--name-only',
+        '--no-messages',
+        '-z',
+        first,
+        second,
+      ],
+      undefined,
+      bytes,
+    );
+    const [tree, ...conflicts] = replay.stdout.split('\0');
+    if ((replay.code !== 0 && replay.code !== 1) || !tree || !objectId.test(tree))
+      throw new Error(`git merge-tree (plan revision) failed (exit ${replay.code}).`);
+    // An earlier guided revision can itself have edited a clean merge.
+    const edited = await gitRun(
+      dir,
+      ['diff', '--no-renames', '--name-only', '-z', tree, sha, '--'],
+      undefined,
+      bytes,
+    );
+    if (edited.code !== 0)
+      throw new Error(`git diff (plan revision) failed (exit ${edited.code}).`);
+    for (const raw of [...conflicts, ...edited.stdout.split('\0')]) {
+      if (!candidates.has(raw)) continue;
+      const name = utf8Name(raw);
+      if (name === null)
+        throw new Error(
+          'An earlier resolution changed on a path Git cannot show as UTF-8. Review it in the repository terminal before retrying.',
+        );
+      if (!isHaiveProjection(name)) replaced.add(name);
+    }
+  }
+  return [...replaced];
+}
+
 /** Reopen the unlanded resolved merge `prior` at its conflicts, as git opens them, for the agent to
  *  resolve again under the new guidance. Only the scratch worktree is written. Nothing of the previous
  *  answer is copied back: its paths, modes and directory/file choices are git's to restore, not a
@@ -648,7 +723,7 @@ export async function reopenResolvedMerge(args: {
 }): Promise<PlanMergeAttempt> {
   const { worktreePath, branch, prior, head } = args;
   await moveScratch(worktreePath, prior, head, ['reset', '--hard', head]);
-  return mergeOriginInto(worktreePath, branch, args.unrelated, args.gitEnv);
+  return mergeOriginInto(worktreePath, branch, args.unrelated, args.gitEnv, true);
 }
 
 /** Commit a merge whose conflicts are all resolved. Separate from

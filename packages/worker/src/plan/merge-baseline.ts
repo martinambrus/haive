@@ -68,6 +68,7 @@ export async function planMergeFixBaseline(
   db: Database | DbTx,
   at: { repositoryId: string; taskId: string; taskStepId: string; worktreePath: string },
   opened: boolean,
+  reviewPaths: string[] = [],
 ): Promise<{
   baseline: FixBaseline | FixBaselineUnavailable | null;
   reused: boolean;
@@ -81,6 +82,8 @@ export async function planMergeFixBaseline(
   const baseline = await captureFixBaseline(at.worktreePath, () =>
     taskSecretMaskPolicy(db, at.taskId),
   );
+  // A formerly conflicted file under review has no unmerged index entries this time.
+  if (baseline && 'resolving' in baseline) baseline.resolving.push(...reviewPaths);
   const open = await openMergeIds(at.worktreePath);
   // One git could not record is kept too: a later capture would absorb what a fixer changed.
   if (baseline && open) {

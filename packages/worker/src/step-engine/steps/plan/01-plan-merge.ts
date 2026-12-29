@@ -55,6 +55,7 @@ import {
   planRevisionBase,
   removePlanMergeWorktree,
   reopenResolvedMerge,
+  replacedResolutions,
   requireCompleteHistory,
   resolvedWithOrigin,
   unlandedResolvedMerge,
@@ -135,9 +136,11 @@ interface PlanMergeDetect {
   worktreeRelPath: string;
   /** Agent passes already spent on this conflict set. */
   attempts: number;
-  /** Unmerged paths still awaiting a decision. Empty once the agent has resolved
-   *  them, which is what turns the next pass into a collect pass. */
+  /** Unmerged paths still awaiting a decision. A clean path may still need review. */
   conflicts: string[];
+  /** A previous resolution that Git replaced cleanly still needs the person's guidance. */
+  reviewPaths?: string[];
+  revisionNotice?: string;
   /** Further unmerged paths whose names are not UTF-8. Absent in a detect saved before it existed. */
   undecodable?: number;
   unrelated: boolean;
@@ -173,19 +176,24 @@ async function recordMessage(
   taskStepId: string,
   role: 'user' | 'assistant',
   body: string,
+  revisionNotice?: string,
 ): Promise<void> {
   await db.insert(schema.taskEvents).values({
     taskId,
     taskStepId,
     eventType: PLAN_MERGE_MESSAGE_EVENT,
-    payload: { role, body },
+    payload: { role, body, ...(revisionNotice ? { revisionNotice } : {}) },
   });
 }
 
 async function loadConversation(
   db: Database,
   taskId: string,
-): Promise<{ transcript: { role: string; body: string }[]; prior: PriorRef | null }> {
+): Promise<{
+  transcript: { role: string; body: string }[];
+  prior: PriorRef | null;
+  revisionNotice?: string;
+}> {
   const rows = await db
     .select({ eventType: schema.taskEvents.eventType, payload: schema.taskEvents.payload })
     .from(schema.taskEvents)
@@ -198,6 +206,7 @@ async function loadConversation(
     .orderBy(asc(schema.taskEvents.createdAt));
   const transcript: { role: string; body: string }[] = [];
   let prior: PriorRef | null = null;
+  let revisionNotice: string | undefined;
   for (const r of rows) {
     if (r.eventType === PLAN_MERGE_PRIOR_EVENT) {
       const p = (r.payload ?? {}) as { sha?: unknown; head?: unknown };
@@ -207,10 +216,11 @@ async function loadConversation(
           : null;
       continue;
     }
-    const p = (r.payload ?? {}) as { role?: string; body?: string };
+    const p = (r.payload ?? {}) as { role?: string; body?: string; revisionNotice?: string };
+    if (p.role === 'user' || p.revisionNotice) revisionNotice = p.revisionNotice;
     transcript.push({ role: p.role ?? 'assistant', body: p.body ?? '' });
   }
-  return { transcript, prior };
+  return { transcript, prior, ...(revisionNotice ? { revisionNotice } : {}) };
 }
 
 async function currentBranch(repoPath: string): Promise<string> {
@@ -237,7 +247,7 @@ const conflictTotal = (d: Pick<PlanMergeDetect, 'conflicts' | 'undecodable'>): n
 /** Whether THIS pass runs the agent. The single source both `llm.skipIf` and `form`
  *  read, so they cannot disagree about which of the two passes this is. */
 function needsAgentPass(d: PlanMergeDetect): boolean {
-  return conflictTotal(d) > 0 && d.attempts < MAX_AGENT_PASSES;
+  return (conflictTotal(d) > 0 || !!d.reviewPaths?.length) && d.attempts < MAX_AGENT_PASSES;
 }
 
 /** The names a message can show: those that fit a line, then how many more there are. */
@@ -257,9 +267,12 @@ function fitsPromptLine(path: string): boolean {
 /** The resolution prompt. The agent's working directory is the merge worktree itself. */
 function buildPrompt(d: PlanMergeDetect): string {
   const listed = d.conflicts.filter(fitsPromptLine);
+  const review = d.reviewPaths?.filter(fitsPromptLine) ?? [];
   const unlisted = conflictTotal(d) - listed.length;
   return [
-    'A git merge conflict is live in this repository and you are resolving it.',
+    d.reviewPaths?.length
+      ? 'Review the revised merge in this repository and apply the user’s guidance.'
+      : 'A git merge conflict is live in this repository and you are resolving it.',
     '',
     'Your working directory IS the merge. Every path below is relative to it and can be',
     'opened and edited directly.',
@@ -284,10 +297,22 @@ function buildPrompt(d: PlanMergeDetect): string {
         ]
       : []),
     '',
+    ...(d.reviewPaths?.length
+      ? [
+          'Git merged these files cleanly but replaced your previous resolution. Review them too, preserving new checkout edits and applying the user’s guidance:',
+          ...review.map((p) => `- ${p}`),
+          ...(review.length < d.reviewPaths.length
+            ? [`- ${d.reviewPaths.length - review.length} more names cannot be shown on a line.`]
+            : []),
+          '',
+        ]
+      : []),
     ...(d.priorResolution ? [...priorResolutionLines(d.transcript, d.priorResolution), ''] : []),
     'Resolve EVERY conflict by EDITING those files: remove the <<<<<<< / ======= / >>>>>>>',
-    'markers and leave the content you want to keep. Change no other file: only the conflicted',
-    'files are committed.',
+    'markers and leave the content you want to keep.',
+    d.reviewPaths?.length
+      ? 'Change only the conflicted files and the files listed for review.'
+      : 'Change no other file: only the conflicted files are committed.',
     HAIVE_OWN_FILES_LINE,
     'Do NOT run git — it is unavailable here; the orchestrator stages and commits the merge',
     'after you finish. Do NOT run tests or any other commands.',
@@ -322,7 +347,11 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     const branch = await currentBranch(ctx.repoPath);
     const worktreePath = planMergeWorktreePath(ctx.repoPath);
     const worktreeRelPath = `${WORKTREE_SUBDIR}/${PLAN_MERGE_DIR_NAME}`;
-    const { transcript, prior: recordedPrior } = await loadConversation(ctx.db, ctx.taskId);
+    const {
+      transcript,
+      prior: recordedPrior,
+      revisionNotice,
+    } = await loadConversation(ctx.db, ctx.taskId);
     const last = transcript.at(-1);
     // Passes since the last thing the USER said. A new instruction is a new problem.
     const sinceUser = [...transcript].reverse().findIndex((m) => m.role === 'user');
@@ -418,8 +447,15 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
               })
             : null;
           const attempt =
-            reopened ?? (await mergeOriginInto(worktreePath, branch, gap.unrelated, identity));
-          open = !attempt.clean;
+            reopened ??
+            (await mergeOriginInto(
+              worktreePath,
+              branch,
+              gap.unrelated,
+              identity,
+              last?.role === 'user' && !!priorRef,
+            ));
+          open = !attempt.clean || (!!priorRef && (await mergeIsOpen(worktreePath)));
           opened = open;
         }
       } catch (err) {
@@ -446,7 +482,10 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     if (open && unrelated && conflictCount(unmerged) === 0) {
       await requireCompleteHistory(worktreePath, branch);
     }
+    const reviewPaths = open && priorRef ? await replacedResolutions(worktreePath, priorRef) : [];
     const found: PlanMergeDetect = {
+      ...(reviewPaths.length ? { reviewPaths } : {}),
+      ...(revisionNotice ? { revisionNotice } : {}),
       repositoryId,
       branch,
       worktreePath,
@@ -459,7 +498,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       pendingGuidance: last?.role === 'user' ? last.body : null,
       mergeOpen: open,
     };
-    if (!open || conflictTotal(found) === 0) return found;
+    if (!open || (conflictTotal(found) === 0 && !reviewPaths.length)) return found;
     const {
       baseline: fixBaseline,
       reused,
@@ -468,10 +507,11 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       ctx.db,
       { repositoryId, taskId: ctx.taskId, taskStepId: ctx.taskStepId, worktreePath },
       opened,
+      reviewPaths,
     );
     if (!needsAgentPass(found)) return found;
     const priorResolution = priorRef
-      ? await readPriorResolution(worktreePath, priorRef, found.conflicts)
+      ? await readPriorResolution(worktreePath, priorRef, [...found.conflicts, ...reviewPaths])
       : null;
     return {
       ...found,
@@ -486,10 +526,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     requiredCapabilities: ['tool_use', 'file_write'],
     timeoutMs: 20 * 60 * 1000,
     worktreeRel: ({ detected }) => (detected as PlanMergeDetect).worktreeRelPath,
-    // Nothing unresolved means nothing to ask an agent: the pass that follows a
-    // confirm, or one re-entered with the conflicts already gone, finalizes without
-    // spending an invocation. Mirrors 01-plan-chat's skipIf/form complement.
-    // Nothing unresolved, or the budget for this conflict set is spent — either way
+    // Nothing left to resolve or review, or the budget for this set is spent — either way
     // there is nothing to ask an agent, and form() offers the complementary form.
     skipIf: ({ detected }) => !needsAgentPass(detected as PlanMergeDetect),
     // Each fixer starts from the tree the merge left, whatever an earlier one that failed, was
@@ -523,15 +560,16 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     // Exactly the complement of llm.skipIf, which is the invariant that keeps a turn
     // to two passes: a pass that will run the agent must not also park.
     if (needsAgentPass(detected)) return null;
-    const stuck = conflictTotal(detected) > 0;
+    const stuck = conflictTotal(detected) > 0 || !!detected.reviewPaths?.length;
     return {
       title: stuck ? 'The agent could not finish this merge' : 'Merge the remote into this plan',
       description: stuck
-        ? `Still conflicted after ${detected.attempts} attempt(s): ${conflictList({ paths: detected.conflicts, undecodable: detected.undecodable ?? 0 })}. ` +
+        ? `Still conflicted after ${detected.attempts} attempt(s): ${conflictList({ paths: [...detected.conflicts, ...(detected.reviewPaths ?? [])], undecodable: detected.undecodable ?? 0 })}. ` +
           'Say what to do differently and it will try again, or discard the merge — your ' +
           'checkout has not moved either way. Confirming now would commit the conflict ' +
           'markers, so it is not offered.'
-        : 'The conflicts are resolved in a scratch worktree — your checkout has not moved. ' +
+        : (detected.revisionNotice ? detected.revisionNotice + ' ' : '') +
+          'The conflicts are resolved in a scratch worktree — your checkout has not moved. ' +
           'Confirm to bring the result in and push it, or say what to change and the agent ' +
           'goes again.',
       fields: [
@@ -592,7 +630,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       conflicts: conflictTotal(d),
       summary: '',
       continueRequested: false,
-      pass: conflictTotal(d) > 0 ? 'answer' : 'collect',
+      pass: needsAgentPass(d) ? 'answer' : 'collect',
     };
     if (!d.repositoryId) {
       result.summary = 'This task has no repository, so there is nothing to merge.';
@@ -600,7 +638,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     }
 
     // --- Answer pass: the agent has just edited the conflicted files. ---
-    if (conflictTotal(d) > 0) {
+    if (needsAgentPass(d)) {
       const identity = await resolveGitEnv(ctx.db, {
         userId: ctx.userId,
         repositoryId: d.repositoryId,
@@ -631,18 +669,23 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
         d.worktreePath,
         identity,
         `refs/remotes/origin/${d.branch}`,
+        d.reviewPaths,
       );
       const left = await conflictedPaths(d.worktreePath);
       result.resolved = committed && conflictCount(left) === 0;
+      const notice = d.reviewPaths?.length
+        ? `Git replaced the previous resolution in ${d.reviewPaths.map(code).join(', ')} during the new merge. The agent was asked to review those files.`
+        : undefined;
       result.summary = [
+        notice,
         result.resolved
-          ? said || `Resolved ${conflictTotal(d)} file(s).`
+          ? said || `Resolved ${conflictTotal(d) + (d.reviewPaths?.length ?? 0)} file(s).`
           : `Still unresolved: ${conflictList(left) || 'the merge did not commit'}.`,
         leftovers ? fixerLeftoversWarning(ctx.taskId, leftovers) : '',
       ]
         .filter(Boolean)
         .join(' ');
-      await recordMessage(ctx.db, ctx.taskId, ctx.taskStepId, 'assistant', result.summary);
+      await recordMessage(ctx.db, ctx.taskId, ctx.taskStepId, 'assistant', result.summary, notice);
       // Re-enter either way — but `needsAgentPass` decides what the next pass IS.
       // Resolved, it becomes a collect pass and parks for confirmation; unresolved,
       // it runs the agent again until the budget is spent and then parks with the
@@ -685,13 +728,13 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     // Confirm on a still-conflicted merge would commit the markers. The form does not
     // offer it, but a stale tab or a direct submit reaches here regardless.
     const left = await conflictedPaths(d.worktreePath);
-    if (conflictCount(left) > 0) {
+    if (conflictCount(left) > 0 || d.reviewPaths?.length) {
       await recordMessage(
         ctx.db,
         ctx.taskId,
         ctx.taskStepId,
         'assistant',
-        `Cannot merge that in — still unresolved: ${conflictList(left)}.`,
+        `Cannot merge that in — still unresolved: ${conflictList(left) || 'review of the previous resolution'}.`,
       );
       result.summary = 'Refused: the merge still has unresolved conflicts.';
       result.continueRequested = true;

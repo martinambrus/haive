@@ -453,6 +453,72 @@ it('refuses revision with a next step when the checkout already merged origin', 
   expect(await git(local, ['show', 'HEAD:README.md'])).toBe('manual\n');
 });
 
+it('shows paths replaced cleanly even while another conflict remains', async () => {
+  const { dir } = await parked.copy();
+  const remote = path.join(dir, 'remote');
+  const local = path.join(dir, 'local');
+  await git(local, ['remote', 'set-url', 'origin', remote]);
+  for (const [where, text] of [
+    [local, 'ours'],
+    [remote, 'theirs'],
+  ] as const) {
+    await write(where, 'second', text);
+    await git(where, ['add', 'second']);
+    await git(where, ['commit', '-m', 'another conflict']);
+  }
+  const ctx = contextFor(local, fakeDb().db);
+  const detected = await planMergeStep.detect!(ctx);
+  await write(detected.worktreePath, 'README.md', 'b c\n');
+  await write(detected.worktreePath, 'second', 'combined\n');
+  await planMergeStep.apply(ctx, {
+    detected,
+    formValues: {},
+    llmOutput: 'Combined.',
+    iteration: 0,
+    previousIterations: [],
+  });
+  await write(local, 'README.md', 'c\n');
+  await git(local, ['commit', '-am', 'copied origin']);
+  await revise(ctx, await planMergeStep.detect!(ctx));
+  const next = await planMergeStep.detect!(ctx);
+  expect(next.conflicts).toEqual(['second']);
+  expect(promptOf(next)).toContain('combined');
+  expect(promptOf(next)).toContain('b c');
+});
+
+it('reviews a clean replacement with the guidance and reports it before confirmation', async () => {
+  const { local, ctx, wt } = await parkedAnswer();
+  const collect = await planMergeStep.detect!(ctx);
+  await write(local, 'README.md', 'c\n');
+  await write(local, 'other', 'independent\n');
+  await git(local, ['add', '.']);
+  await git(local, ['commit', '-m', 'copied origin']);
+  await revise(ctx, collect);
+  const next = await planMergeStep.detect!(ctx);
+  expect(planMergeStep.llm!.skipIf!({ detected: next, formValues: {}, iteration: 0 })).toBe(false);
+  expect(promptOf(next)).toContain('also keep the forge heading');
+  expect(promptOf(next)).toContain('b c');
+  expect(promptOf(next)).not.toContain('independent');
+  const retry = await planMergeStep.detect!(ctx);
+  expect(promptOf(retry)).toBe(promptOf(next));
+  await write(wt, 'README.md', 'guided\n');
+  await write(wt, 'other', 'stray\n');
+  const result = await planMergeStep.apply(ctx, {
+    detected: retry,
+    formValues: {},
+    llmOutput: 'Applied guidance.',
+    iteration: 0,
+    previousIterations: [],
+  });
+  expect(result.resolved).toBe(true);
+  expect(await git(wt, ['show', 'HEAD:README.md'])).toBe('guided\n');
+  expect(await git(wt, ['show', 'HEAD:other'])).toBe('independent\n');
+  const final = await planMergeStep.detect!(ctx);
+  const form = await planMergeStep.form!(ctx, final, undefined);
+  expect(form?.description).toMatch(/previous resolution.*README\.md/i);
+  expect(await git(local, ['show', 'HEAD:README.md'])).toBe('c\n');
+});
+
 describe('plan merge: asking for a change after the merge was resolved', () => {
   it('keeps the answer for Revise when a checkout commit conflicts on Confirm', async () => {
     const local = await unrelatedPair();
