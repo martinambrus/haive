@@ -866,7 +866,14 @@ describe.skipIf(process.getuid?.() !== 0)(
   },
 );
 
-it('T994w-fix marks category-based global candidates even without a global scope', () => {
+async function preparedTopicForm(output: unknown) {
+  const ctx = makeCtx(tmpRoot);
+  const detected = { ...detectedStack('drupal', 'php'), frameworkMajor: '11' };
+  await knowledgeAcquisitionStep.prepareForm!(ctx, detected, output);
+  return knowledgeAcquisitionStep.form!(ctx, detected, output)!;
+}
+
+it('T994w-fix marks category-based global candidates even without a global scope', async () => {
   const entries = [
     'anti_pattern',
     'best_practice',
@@ -876,14 +883,13 @@ it('T994w-fix marks category-based global candidates even without a global scope
   ].map((category) => ({
     id: category,
     title: category,
+    tech: 'drupal',
     category,
     scope: 'local',
     confidence: category === 'best_practice' ? 'low' : 'high',
     sections: [{ heading: 'Rule', body: 'Use relative paths.' }],
   }));
-  const form = knowledgeAcquisitionStep.form!(makeCtx(tmpRoot), detectedStack(null, null), {
-    entries,
-  })!;
+  const form = await preparedTopicForm({ entries });
   expect.soft(form.description).toMatch(/\[global\].*house standards/is);
   expect(form.fields[0]).toMatchObject({
     options: entries.map(({ id }, index) => ({
@@ -894,7 +900,7 @@ it('T994w-fix marks category-based global candidates even without a global scope
   });
 });
 
-it('T994w explains global candidates and confidence defaults without changing topic selection', () => {
+it('T994w explains global candidates and confidence defaults without changing topic selection', async () => {
   const topic = {
     scope: 'global',
     title: 'Portability',
@@ -902,7 +908,7 @@ it('T994w explains global candidates and confidence defaults without changing to
     sections: [{ heading: 'Rule', body: 'Use relative paths.' }],
   };
   for (const confidence of ['high', 'low']) {
-    const form = knowledgeAcquisitionStep.form!(makeCtx(tmpRoot), detectedStack(null, null), {
+    const form = await preparedTopicForm({
       entries: [
         { ...topic, confidence },
         { ...topic, id: 'local', scope: 'local', confidence: 'low' },
@@ -921,15 +927,15 @@ it('T994w explains global candidates and confidence defaults without changing to
   }
 });
 
-it('T994w-fix renders paths and topic titles literally while preserving submitted values', () => {
+it('T994w-fix renders paths and topic titles literally while preserving submitted values', async () => {
   const path = 'docs/a`[link](url).md';
   const title = 'Read `this` **first**';
-  const form = knowledgeAcquisitionStep.form!(makeCtx(tmpRoot), detectedStack(null, null), {
+  const form = await preparedTopicForm({
     entries: [
       { id: 'read', title, scope: 'global', sections: [{ heading: 'Rule', body: 'Read it.' }] },
     ],
     placements: [{ path, scope: 'global' }],
-  })!;
+  });
   expect(form.fields).toMatchObject([
     {
       id: 'selectedTopics',

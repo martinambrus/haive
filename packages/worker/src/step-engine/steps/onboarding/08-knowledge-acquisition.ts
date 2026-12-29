@@ -38,7 +38,6 @@ import { techAnchorFacets } from '../_repo-stack.js';
 import {
   KB_DRAFT_DIR,
   prepareAgentWritableDir,
-  readKbBodyFile,
   discardKbDrafts,
   resolveBodies,
 } from './_kb-body-file.js';
@@ -91,6 +90,8 @@ interface KnowledgeDetect {
   /** Section count per entry id for bodies staged in files. Just the number: `detected`
    *  is persisted to `detect_output`, so the sections themselves must not live here. */
   __sectionCounts?: Record<string, number>;
+  /** Form-time decisions follow option order, since the agent can repeat an id. */
+  __globalTopics?: boolean[];
 }
 
 interface ExistingKbFile {
@@ -1445,6 +1446,49 @@ function isGlobalCandidate(topic: Pick<KbEntry, 'category' | 'scope'>): boolean 
   return topic.scope === 'global' || isGlobalTechCategory(topic.category);
 }
 
+// A parked form can outlive the staged bodies and repository it read. Use the same
+// decision once per topic in each snapshot, and log demotions only during apply.
+function topicRouting(ctx: StepContext, detected: KnowledgeDetect, logger?: StepContext['logger']) {
+  // Repo-defined-symbol index for the promotion backstop — an article that calls a
+  // repo-private function/class stays local. Scanned at most once, lazily.
+  let repoSymbolsCache: Set<string> | null = null;
+  const getRepoSymbols = async (): Promise<Set<string>> => {
+    if (!repoSymbolsCache)
+      repoSymbolsCache = await collectRepoSymbols(ctx.repoPath, detected.language);
+    return repoSymbolsCache;
+  };
+
+  async function promotionFacets(e: KbEntry): Promise<GlobalKbFacets | null> {
+    if (!isGlobalCandidate(e)) return null;
+    const facets = isGlobalTechCategory(e.category)
+      ? techAnchorFacets(e.tech, e.facets ?? {}, detected)
+      : defaultGlobalFacets(e, detected);
+    const description = typeof e.description === 'string' ? e.description : undefined;
+    const sectionsText = [
+      ...(description ? [description] : []),
+      ...e.sections.map((s) => s.body),
+    ].join('\n');
+    const ownRef = await repoOwnRef(sectionsText, e.sourceFiles, detected, ctx.repoPath);
+    const symRef = ownRef ? null : bodyUsesRepoSymbol(sectionsText, await getRepoSymbols());
+    if (ownRef || symRef) {
+      logger?.info(
+        { entryId: e.id, repoRef: ownRef ?? null, repoSymbol: symRef ?? null },
+        "kb: kept local (depends on this repo's custom code/symbol)",
+      );
+      return null;
+    }
+    if (!hasInstalledVersionAnchor(facets, detected)) {
+      logger?.info(
+        { entryId: e.id, tech: e.tech ?? null },
+        'kb: kept local (no installed version to anchor a global entry)',
+      );
+      return null;
+    }
+    return facets;
+  }
+  return { getRepoSymbols, promotionFacets };
+}
+
 /** Whether an existing-file placement routes to the Global KB. anti_pattern /
  *  best_practice / quick_reference files are house standards ABOUT a third-party
  *  technology, so they default to global regardless of the per-file LLM scope tag,
@@ -1893,25 +1937,33 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     },
   },
 
-  /** Read the staged bodies once, before the sync `form()` needs their size. The runner
-   *  awaits this exactly where a step may produce an artifact the form refers to, which
-   *  is precisely this case. Only counts are kept — see `__sectionCounts`. */
+  /** Read the staged bodies once, before the sync form needs their size and routing.
+   *  The runner awaits this exactly where a step may produce an artifact the form
+   *  refers to, which is precisely this case. Keep only counts and eligibility. */
   async prepareForm(ctx, detected, llmOutput): Promise<void> {
-    const staged = [
-      ...extractEntries(llmOutput ?? null).map((e) => ({ id: e.id, bodyPath: e.bodyPath })),
-      ...parseKbUpdates(llmOutput ?? null).map((u) => ({ id: u.path, bodyPath: u.bodyPath })),
-    ].filter((x): x is { id: string; bodyPath: string } => typeof x.bodyPath === 'string');
-    if (staged.length === 0) return;
-    const notBefore = await loadRunStartedAt(ctx.db, ctx.taskStepId);
+    const entries = extractEntries(llmOutput ?? null);
+    const notBefore = entries.some((e) => e.bodyPath)
+      ? await loadRunStartedAt(ctx.db, ctx.taskStepId)
+      : undefined;
+    const { promotionFacets } = topicRouting(ctx, detected);
     const counts: Record<string, number> = {};
-    for (const x of staged) {
+    const globalTopics: boolean[] = [];
+    for (const entry of entries) {
+      const {
+        resolved: [topic],
+      } = await resolveBodies(ctx.repoPath, [entry], notBefore);
+      if (entry.bodyPath) counts[entry.id] = topic?.sections.length ?? 0;
+      // A malformed suggestion or a failed path probe must not prevent
+      // review of its siblings. Apply checks selected topics again.
       try {
-        counts[x.id] = (await readKbBodyFile(ctx.repoPath, x.bodyPath, notBefore)).length;
+        globalTopics.push(!!topic && !!(await promotionFacets(topic)));
       } catch {
-        counts[x.id] = 0; // apply reports the real failure; the form just shows a number
+        ctx.signal?.throwIfAborted();
+        globalTopics.push(false);
       }
     }
     detected.__sectionCounts = counts;
+    detected.__globalTopics = globalTopics;
   },
 
   form(ctx, detected, llmOutput): FormSchema {
@@ -1974,10 +2026,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
 
     if (entries.length > 0) {
       const totalSources = new Set(entries.flatMap((e) => e.sourceFiles ?? [])).size;
-      const options = entries.map((e) => {
+      const options = entries.map((e, index) => {
         const srcCount = e.sourceFiles?.length ?? 0;
         // A staged body has no inline sections here — `form()` is SYNC and the file is
-        // read in prepareForm, which leaves only its COUNT behind. Falling back to 0
+        // read in prepareForm, which records its count. Falling back to 0
         // rather than throwing: this expression failing is what took the whole step down
         // once already, and a label is not worth a failed run.
         const sectionCount = e.sections?.length ?? detected.__sectionCounts?.[e.id] ?? 0;
@@ -1987,15 +2039,15 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             : `${sectionCount} sections`;
         return {
           value: e.id,
-          label: `${isGlobalCandidate(e) ? '[global] ' : ''}${codeLine(e.title)} — ${detail}`,
+          label: `${detected.__globalTopics?.[index] ? '[global] ' : ''}${codeLine(e.title)} — ${detail}`,
           badge: confidenceLabel(e.confidence),
           badgeColor: confidenceColor(e.confidence),
         };
       });
       const defaults = entries.filter((e) => e.confidence !== 'low').map((e) => e.id);
 
-      const globalNote = entries.some(isGlobalCandidate)
-        ? ' `[global]` marks proposed house standards for the global knowledge base, shared across projects. Topics are selected by default unless marked low confidence. If all topics have low confidence, all are selected for review.'
+      const globalNote = detected.__globalTopics?.some(Boolean)
+        ? ' `[global]` marks proposed house standards that may be promoted to drafts in the global knowledge base, shared across projects. Topics are selected by default unless marked low confidence. If all topics have low confidence, all are selected for review.'
         : '';
 
       return {
@@ -2067,14 +2119,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
 
   async apply(ctx, args): Promise<KnowledgeApply> {
     const detected = args.detected as KnowledgeDetect;
-    // Repo-defined-symbol index for the promotion backstop — an article that calls a
-    // repo-private function/class stays local. Scanned at most once, lazily.
-    let repoSymbolsCache: Set<string> | null = null;
-    const getRepoSymbols = async (): Promise<Set<string>> => {
-      if (!repoSymbolsCache)
-        repoSymbolsCache = await collectRepoSymbols(ctx.repoPath, detected.language);
-      return repoSymbolsCache;
-    };
+    const { getRepoSymbols, promotionFacets } = topicRouting(ctx, detected, ctx.logger);
     const values = args.formValues as {
       selectedTopics?: string[];
       rerouteGlobal?: string[];
@@ -2398,33 +2443,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       const globalChosen: { entry: KbEntry; facets: GlobalKbFacets }[] = [];
       const localChosen: KbEntry[] = [];
       for (const e of chosen) {
-        if (!isGlobalCandidate(e)) {
-          localChosen.push(e);
-          continue;
-        }
-        const facets = isGlobalTechCategory(e.category)
-          ? techAnchorFacets(e.tech, e.facets ?? {}, detected)
-          : defaultGlobalFacets(e, detected);
-        const description = typeof e.description === 'string' ? e.description : undefined;
-        const sectionsText = [
-          ...(description ? [description] : []),
-          ...e.sections.map((s) => s.body),
-        ].join('\n');
-        const ownRef = await repoOwnRef(sectionsText, e.sourceFiles, detected, ctx.repoPath);
-        const symRef = ownRef ? null : bodyUsesRepoSymbol(sectionsText, await getRepoSymbols());
-        if (ownRef || symRef) {
-          ctx.logger.info(
-            { entryId: e.id, repoRef: ownRef ?? null, repoSymbol: symRef ?? null },
-            "kb: kept local (depends on this repo's custom code/symbol)",
-          );
-          localChosen.push(e);
-          continue;
-        }
-        if (!hasInstalledVersionAnchor(facets, detected)) {
-          ctx.logger.info(
-            { entryId: e.id, tech: e.tech ?? null },
-            'kb: kept local (no installed version to anchor a global entry)',
-          );
+        const facets = await promotionFacets(e);
+        if (!facets) {
           localChosen.push(e);
           continue;
         }
