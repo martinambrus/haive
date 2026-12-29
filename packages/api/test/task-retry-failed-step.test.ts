@@ -51,8 +51,8 @@ beforeEach(() => {
 });
 
 /** A task that failed on `step-b`, the second of three steps, with that row in `target`. */
-function setup(target: Record<string, unknown>) {
-  const fake = createFakeDb({
+function setup(target: Record<string, unknown>, rowLocks = false) {
+  const tables = {
     modules: schema.modules,
     stepCatalog: schema.stepCatalog,
     repositories: schema.repositories,
@@ -66,7 +66,8 @@ function setup(target: Record<string, unknown>) {
     taskDagIssues: schema.taskDagIssues,
     taskStepCliChoices: schema.taskStepCliChoices,
     taskDatabaseStates: schema.taskDatabaseStates,
-  });
+  };
+  const fake = createFakeDb(tables, { rowLocks });
   fake.insert(schema.repositories, {
     id: USER,
     userId: USER,
@@ -438,6 +439,59 @@ describe('a task Retry re-runs the step the task stopped on', () => {
       expect(t.step(TARGET_ROW).aiFixContext).toMatchObject({ priorError: 'same display text' });
       expect(queued()).toHaveLength(1);
     }
+  });
+
+  it('rolls back AI retry if the conflict disappears before the locked recheck', async () => {
+    const stepId = '06c-dag-execute';
+    const t = setup({ stepId, status: 'failed' }, true);
+    t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+    seedStepCatalog(t.fake);
+    const planId = randomUUID();
+    const issueId = randomUUID();
+    t.fake.insert(schema.taskDagPlans, {
+      id: planId,
+      taskId: TASK,
+      mode: 'dag',
+      reviewEnabled: false,
+    });
+    t.fake.insert(schema.taskDagLevels, { dagPlanId: planId, level: 1, checkpointedAt: null });
+    t.fake.insert(schema.taskDagIssues, {
+      id: issueId,
+      dagPlanId: planId,
+      level: 1,
+      branchName: 'feature',
+      outcome: 'completed',
+      mergeStatus: 'conflict',
+    });
+    t.fake.insert(schema.cliInvocations, {
+      id: RUN,
+      taskStepId: TARGET_ROW,
+      supersededAt: null,
+      consumedAt: null,
+    });
+    // The first check has passed when Retry starts superseding runs, before it takes the step lock.
+    const lockStates: boolean[] = [];
+    t.fake.hooks.beforeRead = (table) => {
+      if (table === schema.taskDagIssues)
+        lockStates.push(t.fake.rowLocked(schema.taskSteps, TARGET_ROW));
+    };
+    t.fake.hooks.beforeUpdate = (table) => {
+      if (table !== schema.cliInvocations) return;
+      t.fake.patch(schema.taskDagIssues, issueId, { mergeStatus: 'resolved' });
+    };
+    const res = await app.request(`/${TASK}/steps/${stepId}/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'retry_ai', round: 0 }),
+    });
+    expect(lockStates).toEqual([false, true]);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: 'This step does not support Retry with AI.' });
+    expect(t.fake.rows(schema.cliInvocations)[0]!.supersededAt).toBeNull();
+    expect(t.step(TARGET_ROW).status).toBe('failed');
+    expect(t.task().orchestrationEpoch).toBe(3);
+    expect(t.fake.rows(schema.taskEvents)).toEqual([]);
+    expect(queued()).toEqual([]);
   });
 
   it.each(['12-worktree-cleanup', '00a-sync-base', '13-onboarding-push', 'module.fx.merge'])(

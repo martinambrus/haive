@@ -87,6 +87,15 @@ describe('stopping a task', () => {
     expect(kill).toHaveBeenCalledTimes(1);
   });
 
+  it('clears the requested repair when Stop fails a parked step', async () => {
+    const { fake, step } = setup();
+    fake.patch(schema.taskSteps, String(step.id), {
+      aiFixContext: { priorError: 'boot failed', priorOutput: '' },
+    });
+    await stopActiveCliInvocations(fake.db as never, TASK, { failTask: true });
+    expect(fake.rows(schema.taskSteps)[0]).toMatchObject({ status: 'failed', aiFixContext: null });
+  });
+
   it('names the instant it failed the task, the very stamp the task carries', async () => {
     const { fake } = setup();
     const result = await stopActiveCliInvocations(fake.db as never, TASK, { failTask: true });
