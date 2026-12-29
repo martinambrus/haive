@@ -11,6 +11,12 @@ const h = vi.hoisted(() => ({
   recovery: vi.fn(),
   repoReads: vi.fn(),
   mounts: vi.fn(),
+  debug: vi.fn(),
+  warn: vi.fn(),
+}));
+vi.mock('@haive/shared', async (original) => ({
+  ...(await original<typeof import('@haive/shared')>()),
+  logger: { child: () => ({ debug: h.debug, warn: h.warn, info: vi.fn(), error: vi.fn() }) },
 }));
 vi.mock('../sandbox/runner-mounts.js', () => ({
   RUNNER_MOUNTS_VERSION: '2',
@@ -96,6 +102,30 @@ it.each(['repoReads', 'workspace'] as const)('returns a failure when %s rejects'
   await expect(restart()).resolves.toEqual({ ok: false, output: '', error: 'lookup failed' });
   expect(h.exec).not.toHaveBeenCalled();
 });
+
+it.each(['replacement', 'recovery'])(
+  'T986-33 keeps %s progress and stderr out of logs',
+  async (mode) => {
+    const line = 'private runner output ' + randomBytes(16).toString('hex');
+    if (mode === 'replacement') h.mounts.mockResolvedValueOnce('1');
+    else
+      h.exec.mockImplementationOnce(async (_handle, _command, opts) => {
+        opts.onLine(line);
+        return { exitCode: 1, output: line };
+      });
+    h.ensure.mockImplementationOnce(async (_id, _path, opts) => {
+      opts.onProgress(line);
+      throw Object.assign(new Error(line), { code: 'EIO' });
+    });
+    await expect(restart()).resolves.toMatchObject({ ok: false });
+    expect(h.ensure).toHaveBeenCalledOnce();
+    expect(JSON.stringify([h.debug.mock.calls, h.warn.mock.calls])).not.toContain(line);
+    expect(h.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId, cause: { name: 'Error', code: 'EIO' } }),
+      expect.any(String),
+    );
+  },
+);
 
 it('leaves capacity for status and logs while two restarts run and releases it afterwards', async () => {
   const hold = Promise.withResolvers<void>();

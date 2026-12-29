@@ -1,6 +1,6 @@
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import { redactCredentialText } from '@haive/shared/credential-scan';
-import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { safeProcessor } from './safe-processor.js';
 import { Worker, type Job } from 'bullmq';
 import { eq } from 'drizzle-orm';
@@ -31,6 +31,10 @@ import { runnerFenced } from '../sandbox/runner-activity.js';
 // (docker access is worker-only), mirroring the runtime-ensure handshake.
 
 const log = logger.child({ module: 'ddev-control' });
+
+// A line sink selects streaming execution and its bounded tail. The control job
+// has no progress subscriber, and the lines can contain private runner output.
+const discardProgress = () => {};
 
 function runnerBusy(restart?: { exitCode: number; output: string }): DdevControlResult {
   const message = 'A runtime replacement or removal check is in progress. Retry in a few minutes.';
@@ -140,7 +144,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
         if (runnerFenced(handle.container)) return runnerBusy();
         if (mounts !== null && mounts !== RUNNER_MOUNTS_VERSION) {
           await ensureDdevStarted(payload.taskId, ws.repoSubpath, {
-            onProgress: (line) => log.debug({ taskId: payload.taskId }, line),
+            onProgress: discardProgress,
           });
           return {
             ok: true,
@@ -149,7 +153,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
         }
         const r = await ddevExec(handle, 'restart', {
           timeoutMs: 900_000,
-          onLine: (line) => log.debug({ taskId: payload.taskId }, line),
+          onLine: discardProgress,
         });
         if (r.exitCode === 0) return { ok: true, output: r.output };
         // The failure may be the rebuild having removed the runner: do not boot a new one onto it.
@@ -178,7 +182,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
           'ddev restart failed; recovering',
         );
         await ensureDdevStarted(payload.taskId, ws.repoSubpath, {
-          onProgress: (line) => log.debug({ taskId: payload.taskId }, line),
+          onProgress: discardProgress,
         });
         // The note names what the first probe saw and the outcome, never the action: ensureDdevStarted
         // probes again and may rebuild the runner for a changed browser choice (reconcileDdevAccess).
@@ -198,7 +202,10 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
       return { ok: false, output: err.message, error: err.message };
     }
     const message = scrubErrorPaths(redactCredentialText(safeErrorMessage(err)));
-    log.warn({ taskId: payload.taskId, action: payload.action, message }, 'ddev-control failed');
+    log.warn(
+      { taskId: payload.taskId, action: payload.action, cause: safeErrorDetails(err) },
+      'ddev-control failed',
+    );
     return { ok: false, output: '', error: message };
   } finally {
     if (restart) activeRestarts.delete(payload.taskId);
@@ -218,7 +225,12 @@ export function startDdevControlWorker(): Worker<DdevControlPayload, DdevControl
   );
   worker.on('failed', (job, err) => {
     log.warn(
-      { jobId: job?.id, taskId: job?.data?.taskId, action: job?.data?.action, err },
+      {
+        jobId: job?.id,
+        taskId: job?.data?.taskId,
+        action: job?.data?.action,
+        cause: safeErrorDetails(err),
+      },
       'ddev-control job failed',
     );
   });

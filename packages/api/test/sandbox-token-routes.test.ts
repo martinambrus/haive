@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHmac, randomBytes } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-const SECRET = 'sandbox-token-routes-test-secret';
+const SECRET = randomBytes(32).toString('hex');
 
 const h = vi.hoisted(() => ({
   wait: vi.fn(async () => ({ ok: true, output: 'ran' })),
@@ -59,7 +60,6 @@ vi.mock('@haive/shared/global-kb', async (importOriginal) => ({
 
 import { EventEmitter } from 'node:events';
 import { Job, type JobsOptions } from 'bullmq';
-import { createHmac, randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
@@ -309,7 +309,7 @@ describe('/ddev', () => {
     'logs a failed restart %s without credentials or repository paths',
     async (mode) => {
       const secret = randomBytes(16).toString('hex');
-      const message = 'restart failed in /private/repo\npassword=' + secret;
+      const message = 'private restart stderr in /private/repo\npassword=' + secret;
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
       try {
         if (mode === 'job') h.wait.mockRejectedValueOnce(new Error(message));
@@ -322,11 +322,31 @@ describe('/ddev', () => {
         const logged = JSON.stringify(warn.mock.calls);
         expect(logged).not.toContain(secret);
         expect(logged).not.toContain('/private/');
+        expect(logged).not.toContain('private restart stderr');
       } finally {
         warn.mockRestore();
       }
     },
   );
+
+  it.each(DDEV_ACTIONS)('T986-33 scrubs both fields of a finished %s failure', async (action) => {
+    const secret = randomBytes(16).toString('hex');
+    const failure = {
+      ok: false,
+      error: 'failed in /srv/private/repo\npassword=' + secret,
+      output: 'open /home/worker/file\npassword=' + secret,
+    };
+    h.wait.mockResolvedValueOnce(failure);
+    const res = await post(`/ddev/${action}`, taskToken('ddev'), '{}');
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('failed in [path]'),
+      output: expect.stringContaining('open [path]'),
+    });
+    expect(JSON.stringify(body)).not.toContain(secret);
+  });
 
   it('scrubs paths and credentials from a failed restart reason', async () => {
     const secret = randomBytes(12).toString('hex');
@@ -341,6 +361,21 @@ describe('/ddev', () => {
     const body = JSON.stringify(await res.json());
     expect(body).not.toContain('/srv/haive/repos');
     expect(body).not.toContain(secret);
+  });
+
+  it.each(['status', 'logs'])('T986-33 keeps rejected %s job text out of logs', async (action) => {
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    const detail = 'private stderr ' + randomBytes(12).toString('hex');
+    h.wait.mockRejectedValueOnce(Object.assign(new Error(detail), { code: 'EIO' }));
+    const res = await post(`/ddev/${action}`, taskToken('ddev'), '{}');
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ error: 'Internal server error' });
+    expect(JSON.stringify(log.mock.calls)).not.toContain(detail);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({ action, cause: { name: 'Error', code: 'EIO' } }),
+      expect.any(String),
+    );
   });
 
   it('does not apply the restart fallback to an expired status wait', async () => {

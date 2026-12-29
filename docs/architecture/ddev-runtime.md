@@ -289,7 +289,7 @@ The worker keeps its full lock and execution budgets.
 The dependency-free shim sets its restart deadline to 300 seconds, the headers budget of
 built-in fetch. Each control worker admits at most two restarts across all tasks. It refuses
 an excess restart immediately so status and logs can use the third slot.
-The api logs a scrubbed reason for a failed restart job or a finished restart reporting failure.
+The api logs task and job IDs for restart failures, with the error class and available code when the job throws.
 The api relay answers HTTP 200 `{ok, output, error?}` for a finished command, so the MCP shim (`sandbox/ddev-mcp-server.ts`) reads `ok`: an explicit
 `ok: false` is an error result whose text is `error` (else the fixed line `ddev_<action> failed`)
 followed by any output, never an empty success; `ok: true` and a body without `ok` are unchanged.
