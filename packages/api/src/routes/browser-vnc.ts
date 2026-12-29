@@ -13,6 +13,7 @@ import {
   ddevRunnerName,
   appRunnerName,
   logger,
+  safeErrorDetails,
   RUNTIME_ENSURE_JOB_NAMES,
   type RuntimeEnsurePayload,
   type RuntimeEnsureResult,
@@ -299,7 +300,10 @@ async function ensureRuntimeUp(
       VNC_ENSURE_TIMEOUT_MS,
     )) as RuntimeEnsureResult;
   } catch (err) {
-    log.warn({ taskId, err }, 'runtime ensure for VNC did not complete in time');
+    log.warn(
+      { taskId, cause: safeErrorDetails(err) },
+      'runtime ensure for VNC did not complete in time',
+    );
     return null;
   }
 }

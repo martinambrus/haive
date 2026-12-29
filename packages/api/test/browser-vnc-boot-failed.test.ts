@@ -9,11 +9,16 @@ const TASK = '11111111-2222-3333-4444-555555555555';
 const REPO = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const mocks = vi.hoisted(() => ({
   wait: vi.fn(),
+  warn: vi.fn(),
   tasks: vi.fn(),
   probe: vi.fn(),
   epoch: null as string | null,
 }));
 
+vi.mock('@haive/shared', async (original) => ({
+  ...(await original<typeof import('@haive/shared')>()),
+  logger: { child: () => ({ info: vi.fn(), error: vi.fn(), warn: mocks.warn }) },
+}));
 vi.mock('../src/db.js', () => ({
   getDb: () => ({
     query: {
@@ -91,6 +96,18 @@ it('cuts a long multibyte reason to what a close frame holds', async () => {
   const result = await connect();
   expect(result).toEqual({ code: 4430, reason: `${'é'.repeat(60)}…` });
   expect(Buffer.byteLength((result as { reason: string }).reason)).toBeLessThanOrEqual(123);
+});
+
+it('T986U round 2 logs only the task ID, error class and code for a failed VNC wait', async () => {
+  mocks.warn.mockClear();
+  mocks.wait.mockRejectedValue(
+    Object.assign(new Error('private command'), { code: 'EIO', stderr: 'secret' }),
+  );
+  expect(await connect()).toEqual({ status: 503 });
+  expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
+    { taskId: TASK, cause: { name: 'Error', code: 'EIO' } },
+    'runtime ensure for VNC did not complete in time',
+  );
 });
 
 it('answers 503 when the wait does not finish', async () => {
