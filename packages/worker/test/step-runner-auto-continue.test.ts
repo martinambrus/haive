@@ -42,6 +42,7 @@ vi.mock('../src/step-engine/task-ledger.js', async (importOriginal) => {
 });
 
 interface MockState {
+  cleanupDefaults?: { payload: { defaults: Record<string, unknown>; rerunGeneration: number } };
   previousSetup?: Record<string, unknown>;
   taskStepRow: Record<string, unknown>;
   taskRow: Record<string, unknown> | null;
@@ -415,6 +416,12 @@ function makeMockDb(state: MockState): Database {
         findMany: async () => state.gate?.continuations ?? [],
         findFirst: async ({ where }: { where: unknown }) => {
           const values = conditionValues(where);
+          if (
+            values.includes('step.cleanup_defaults') &&
+            values.includes('ts-1') &&
+            values.includes('task-1')
+          )
+            return state.cleanupDefaults;
           if (values.includes('step.app_session_reopen')) return state.appSessionEvent;
           if (values.includes('step.pre_form_workspace_resume_deferred'))
             return state.workspaceResumeEvent;
@@ -1182,6 +1189,90 @@ describe('advanceStep auto-continue', () => {
     expect(result.status).toBe('waiting_form');
     expect(state.taskStepRow.pauseFormOnRetry).toBe(false);
   });
+
+  it.each([
+    [2, 'remove_only', false, 'merge_remove'],
+    [3, 'remove_only', false, 'remove_only'],
+    [3, 'create_pr', false, 'keep'],
+    [3, 'merge_remove', true, 'keep'],
+  ] as const)(
+    'uses only this cleanup Retry’s submitted defaults over presets (generation %i, %s, dirty %s)',
+    async (generation, action, dirty, expected) => {
+      const state = freshState();
+      const id = '12-worktree-cleanup';
+      Object.assign(state.taskStepRow, { stepId: id, pauseFormOnRetry: true, rerunGeneration: 3 });
+      state.taskRow = {
+        id: 'task-1',
+        autoContinue: true,
+        preAnswers: { [id]: { deleteBranch: true } },
+      };
+      state.cleanupDefaults = {
+        payload: {
+          rerunGeneration: generation,
+          defaults: {
+            action,
+            squashMerge: false,
+            deleteBranch: false,
+            pushBase: true,
+            setUpstream: false,
+            credentialId: 'gone',
+          },
+        },
+      };
+      const def = makeStep({
+        form: () => ({
+          title: 'Cleanup',
+          fields: [
+            {
+              type: 'radio',
+              id: 'action',
+              label: 'Action',
+              options: [
+                { value: 'merge_remove', label: 'Merge' },
+                { value: 'remove_only', label: 'Remove' },
+                { value: 'keep', label: 'Keep' },
+              ],
+              default: 'merge_remove',
+            },
+            ...(dirty
+              ? [
+                  {
+                    type: 'checkbox' as const,
+                    id: 'discardUncommitted',
+                    label: 'Discard',
+                    default: false,
+                  },
+                ]
+              : []),
+            { type: 'checkbox', id: 'deleteBranch', label: 'Delete', default: true },
+            { type: 'checkbox', id: 'squashMerge', label: 'Squash', default: true },
+            { type: 'checkbox', id: 'pushBase', label: 'Push', default: false },
+            { type: 'checkbox', id: 'setUpstream', label: 'Track', default: true },
+            {
+              type: 'select',
+              id: 'credentialId',
+              label: 'Credential',
+              options: [{ value: 'current', label: 'Current' }],
+              default: 'current',
+            },
+          ],
+        }),
+      });
+      def.metadata.id = id;
+      expect((await run(state, def)).status).toBe('waiting_form');
+      expect(state.taskStepRow.formValues).toBeNull();
+      const fresh = generation === 3;
+      expect(extractFormDefaults(state.taskStepRow.formSchema as FormSchema)).toMatchObject({
+        action: expected,
+        ...(dirty ? { discardUncommitted: false } : {}),
+        deleteBranch: !fresh,
+        squashMerge: !fresh,
+        pushBase: fresh,
+        setUpstream: !fresh,
+        credentialId: 'current',
+      });
+    },
+  );
 
   it('pauseFormOnRetry stops a gate pre-answer from auto-submitting on retry', async () => {
     const state = freshState();

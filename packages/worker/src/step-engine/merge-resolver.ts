@@ -1401,7 +1401,7 @@ function haltRefused(
   const reason =
     detail === null
       ? UNVERIFIED_MERGE
-      : `git refused to merge ${state.featureBranch} into ${state.baseBranch}: ${detail}. Nothing was merged; clear what git names, then retry.`;
+      : `git refused to merge ${state.featureBranch} into ${state.baseBranch}: ${detail.replace(/\.$/, '')}. Nothing was merged; clear what git names, then retry.`;
   return haltFailed(
     db,
     current,

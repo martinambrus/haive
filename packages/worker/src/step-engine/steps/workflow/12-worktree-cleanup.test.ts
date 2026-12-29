@@ -567,7 +567,12 @@ function mkCtx(parent: string, db: unknown): StepContext {
   } as unknown as StepContext;
 }
 /** A ctx whose db answers detect's reads: 01-worktree-setup put a task with no repository in `wt`. */
-function detectCtx(parent: string, wt: string, baseBranch = 'main'): StepContext {
+function detectCtx(
+  parent: string,
+  wt: string,
+  baseBranch = 'main',
+  mergeResolveState: MergeResolveState | null = null,
+): StepContext {
   const setup = {
     detectOutput: null,
     output: { mode: 'worktree', worktreePath: wt, branchName: 'feature/x', baseBranch },
@@ -583,6 +588,7 @@ function detectCtx(parent: string, wt: string, baseBranch = 'main'): StepContext
         from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [setup] }) }) }),
       }),
       query: {
+        taskSteps: { findFirst: async () => ({ mergeResolveState }) },
         taskClaims: { findFirst: async () => undefined },
         tasks: { findFirst: async () => ({ repositoryId: null, title: 'Task', description: '' }) },
         repoCredentials: { findMany: async () => [] },
@@ -830,6 +836,54 @@ describe('review conflict and old halted Retry controls', () => {
 });
 
 describe('12 merge choices on Retry', () => {
+  it('describes a landed merge and a removed worktree after a checkout switch', async () => {
+    const { parent, wt } = await setupWorktree();
+    const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    try {
+      const { state, applyOut } = await mergeThenApply(parent, det(wt), {
+        action: 'merge_remove',
+        squashMerge: false,
+        deleteBranch: false,
+      });
+      expect(applyOut).toMatchObject({ removed: true, merged: true, branchDeleted: false });
+      await git(parent, ['switch', '-c', 'develop']);
+      const ctx = detectCtx(parent, wt, 'main', state);
+      const form = formOf(ctx, await worktreeCleanupStep.detect!(ctx));
+      expect(form.description).toMatch(/worktree .*removed/i);
+      expect(form.description).toMatch(/feature\/x.*(?:merged|landed).*main/i);
+      expect(form.description).toContain('develop');
+      expect(JSON.stringify(form)).not.toMatch(
+        /Worktree at|What should happen to the worktree|will merge|temporary worktree|remove the worktree|keep the worktree|after merging|squash .* into/i,
+      );
+      expect(form.fields.map((field) => field.id)).toContain('deleteBranch');
+    } finally {
+      config.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('distinguishes a landed merge with its worktree still present from new work on an upstream rerun', async () => {
+    const { parent, wt } = await setupWorktree();
+    const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    try {
+      const { run, h } = passes(parent);
+      await run(det(wt), { action: 'merge_remove' });
+      const state = h.getState()!;
+      const ctx = detectCtx(parent, wt, 'main', state);
+      const form = formOf(ctx, await worktreeCleanupStep.detect!(ctx));
+      expect(form.description).toMatch(/feature\/x.*(?:merged|landed).*main/i);
+      expect(form.description).toContain(wt);
+      expect(JSON.stringify(form)).not.toContain('Merge feature/x into main');
+      await git(wt, ['commit', '--allow-empty', '-m', 'new work']);
+      const rerun = detectCtx(parent, wt, 'main', { ...state, recheckFeature: true });
+      const fresh = formOf(rerun, await worktreeCleanupStep.detect!(rerun));
+      expect(JSON.stringify(fresh)).toContain('Merge feature/x into main');
+    } finally {
+      config.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   function passes(parent: string) {
     const opts: NonNullable<Parameters<typeof makeDb>[0]> = {};
     const h = makeDb(opts);
@@ -1551,6 +1605,8 @@ describe('12 merge choices on Retry', () => {
       expect(claimFake.claims.has(parent)).toBe(false);
       const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
       expect(out.message).toMatch(/push.*skipped.*project state.*commit/i);
+      expect(h.getWarning()?.match(/project state/gi)).toHaveLength(1);
+      expect(h.getWarning()).toContain('not synced with origin');
     } finally {
       commit.mockRestore();
       await rm(parent, { recursive: true, force: true });
@@ -1958,6 +2014,7 @@ describe('12 merge choices on Retry', () => {
         expect(out.message).toContain(commit);
         expect(out.message).not.toMatch(/base branch|into HEAD/i);
         if (push) expect(out.message).toMatch(/push.*skipped/i);
+        if (push) expect(h.getWarning()?.match(/Save the detached/g)).toHaveLength(1);
       } finally {
         await rm(parent, { recursive: true, force: true });
       }
@@ -3457,6 +3514,7 @@ describe('12 merge fix-agent dispatch', () => {
         expect((merge.result as { error?: string }).error).toContain(
           'git refused to merge feature/x into main',
         );
+        expect((merge.result as { error?: string }).error).not.toContain('.. Nothing was merged');
       }
       expect(h.getState()?.fixInvocationId).toBeNull();
       expect(await readFile(path.join(parent, 'feature.txt'), 'utf8')).toBe('mine\n');

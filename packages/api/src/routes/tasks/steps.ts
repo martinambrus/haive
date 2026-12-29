@@ -289,6 +289,49 @@ function migrationToRecheck(row: typeof schema.taskSteps.$inferSelect) {
     : null;
 }
 
+// Capture the submission under the reset lock before clearing the row. A Retry
+// that fails in detect has no new answer, so carry the same defaults forward.
+async function rememberCleanupDefaults(tx: DbHandle, row: typeof schema.taskSteps.$inferSelect) {
+  let choices = row.formValues;
+  if (!choices && row.rerunGeneration > 0) {
+    const event = await tx.query.taskEvents.findFirst({
+      where: and(
+        eq(schema.taskEvents.taskId, row.taskId),
+        eq(schema.taskEvents.taskStepId, row.id),
+        eq(schema.taskEvents.eventType, 'step.cleanup_defaults'),
+      ),
+      orderBy: desc(schema.taskEvents.createdAt),
+      columns: { payload: true },
+    });
+    if (event?.payload?.rerunGeneration === row.rerunGeneration)
+      choices = event.payload.defaults as Record<string, unknown>;
+  }
+  if (!choices) return false;
+  // Discarding uncommitted work needs fresh consent on every attempt.
+  const defaults: Record<string, unknown> = {};
+  for (const key of [
+    'action',
+    'squashMerge',
+    'deleteBranch',
+    'pushBase',
+    'credentialId',
+    'setUpstream',
+    'prTitle',
+    'prBody',
+    'prBaseBranch',
+    'prCredentialId',
+    'finalizeMode',
+  ]) {
+    const value = choices[key];
+    if (typeof value === 'string' || typeof value === 'boolean') defaults[key] = value;
+  }
+  await appendTaskEvent(tx, row.taskId, row.id, 'step.cleanup_defaults', {
+    rerunGeneration: row.rerunGeneration + 1,
+    defaults,
+  });
+  return true;
+}
+
 /** Blank a set of step rows so the worker re-runs them from detect: supersede their live
  *  invocations, drop their agent minings, clear the wedged DAG level, and zero each row's
  *  live state after folding its finishing run into carried_*.
@@ -450,6 +493,10 @@ export async function resetRowsForRerun(
   await keepLegacyUploadImport(tx, taskId, held);
   for (const r of held) {
     const recheck = r.id === opts.retryId ? migrationToRecheck(r) : null;
+    const cleanupRetry =
+      r.id === opts.retryId &&
+      r.stepId === '12-worktree-cleanup' &&
+      (await rememberCleanupDefaults(tx, r));
     const contrib = computeFoldContribution(r, now.getTime());
     await tx
       .update(schema.taskSteps)
@@ -458,6 +505,7 @@ export async function resetRowsForRerun(
         detectOutput: recheck ? r.detectOutput : null,
         formSchema: recheck ? r.formSchema : null,
         formValues: recheck ? r.formValues : null,
+        ...(cleanupRetry ? { pauseFormOnRetry: true } : {}),
         output: null,
         applyReceipt: recheck,
         ...(guarded && !opts.preserveGuards ? { guardState: null } : {}),

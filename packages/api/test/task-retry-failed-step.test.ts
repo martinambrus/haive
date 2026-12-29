@@ -154,6 +154,62 @@ it('T986U-86 keeps the 07c row when Retry follows Skip in the same round', async
 });
 
 describe('a task Retry re-runs the step the task stopped on', () => {
+  it.each(['task', 'step'])(
+    'preserves editable cleanup defaults across %s Retry without answering the form',
+    async (kind) => {
+      const stepId = '12-worktree-cleanup';
+      const choices = {
+        action: 'merge_remove',
+        squashMerge: false,
+        deleteBranch: false,
+        pushBase: true,
+        setUpstream: false,
+        credentialId: 'c',
+      };
+      const t = setup({
+        stepId,
+        status: 'failed',
+        rerunGeneration: 2,
+        formValues: { ...choices, discardUncommitted: true, unrelated: 'omit' },
+      });
+      t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+      const res =
+        kind === 'task'
+          ? await t.retry()
+          : await app.request(`/${TASK}/steps/${stepId}/action`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ action: 'retry' }),
+            });
+      expect(res.status).toBe(200);
+      expect(t.step(TARGET_ROW)).toMatchObject({
+        formValues: null,
+        formSchema: null,
+        rerunGeneration: 3,
+      });
+      expect(t.fake.rows(schema.taskEvents)).toContainEqual(
+        expect.objectContaining({
+          taskStepId: TARGET_ROW,
+          eventType: 'step.cleanup_defaults',
+          payload: { defaults: choices, rerunGeneration: 3 },
+        }),
+      );
+      expect(t.step(TARGET_ROW).pauseFormOnRetry).toBe(true);
+
+      // Detection can fail before the new form is answered.
+      t.fake.patch(schema.tasks, TASK, { status: 'failed', currentStepId: stepId });
+      t.fake.patch(schema.taskSteps, TARGET_ROW, { status: 'failed' });
+      expect((await t.retry()).status).toBe(200);
+      expect(t.fake.rows(schema.taskEvents)).toContainEqual(
+        expect.objectContaining({
+          taskStepId: TARGET_ROW,
+          eventType: 'step.cleanup_defaults',
+          payload: { defaults: choices, rerunGeneration: 4 },
+        }),
+      );
+    },
+  );
+
   it.each(['failed', 'waiting_form', 'pending'] as const)(
     'a CLI switch clears prior attempt warnings on a %s step',
     async (status) => {

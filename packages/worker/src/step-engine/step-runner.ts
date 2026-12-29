@@ -2530,6 +2530,21 @@ async function heldAppSessionNotice(db: Database, row: TaskStepRow): Promise<str
   return held && held.rerunGeneration === row.rerunGeneration ? held.notice : undefined;
 }
 
+async function cleanupRetryDefaults(db: Database, row: TaskStepRow) {
+  const event = await db.query.taskEvents.findFirst({
+    where: and(
+      eq(schema.taskEvents.taskId, row.taskId),
+      eq(schema.taskEvents.taskStepId, row.id),
+      eq(schema.taskEvents.eventType, 'step.cleanup_defaults'),
+    ),
+    orderBy: desc(schema.taskEvents.createdAt),
+    columns: { payload: true },
+  });
+  const held = event?.payload as
+    { defaults: Record<string, unknown>; rerunGeneration: number } | undefined;
+  return held && held.rerunGeneration === row.rerunGeneration ? held.defaults : undefined;
+}
+
 const PRE_FORM_CONTINUATION_EVENT = 'step.pre_form_continuation';
 const PRE_FORM_WORKSPACE_RESUME_EVENT = 'step.pre_form_workspace_resume_deferred';
 const PRE_FORM_WORKSPACE_RESUME_DELAY_MS = 1_000;
@@ -4483,6 +4498,22 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         // (manual mode, or auto mode falling back after a validation miss).
         if (persistedSchema && stepPreAnswer) {
           persistedSchema = overlayPreAnswerDefaults(persistedSchema, stepPreAnswer);
+        }
+        if (persistedSchema && meta.id === '12-worktree-cleanup' && current.pauseFormOnRetry) {
+          // A Retry must park with the latest choices even when a task preset disagrees.
+          const prior = await cleanupRetryDefaults(db, current);
+          if (prior) {
+            const defaults = { ...prior };
+            // Losing the PR option must never turn a PR into a merge and removal.
+            const action = persistedSchema.fields.find((field) => field.id === 'action');
+            if (action?.type === 'radio' && !action.options.some((o) => o.value === prior.action))
+              defaults.action = 'keep';
+            if (persistedSchema.fields.some((field) => field.id === 'discardUncommitted')) {
+              if (defaults.action !== 'create_pr') defaults.action = 'keep';
+              defaults.discardUncommitted = false;
+            }
+            persistedSchema = overlayPreAnswerDefaults(persistedSchema, defaults);
+          }
         }
         persistedSchema = normalizeStepSchemaDefaults(meta.id, persistedSchema);
         if (persistedSchema && reopenNotice) {
