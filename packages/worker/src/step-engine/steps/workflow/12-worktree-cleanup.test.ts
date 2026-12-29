@@ -6332,6 +6332,26 @@ describe('12 worktree cleanup form (push gating)', () => {
     expect(note.body).toContain('cannot be pushed');
   });
 
+  it.each([false, true])(
+    'offers a PR after local landing only with a worktree (removed=%s)',
+    (worktreeRemoved) => {
+      const { fields } = formOf(
+        fctx,
+        det('/ws/wt', {
+          worktreeRemoved,
+          landing: { base: 'main', squashed: true, pushed: false },
+          hasOrigin: true,
+          prWorkflowAvailable: true,
+        }),
+      );
+      const action = fields.find((f) => f.id === 'action');
+      expect(action?.type === 'radio' && action.options.some((o) => o.value === 'create_pr')).toBe(
+        !worktreeRemoved,
+      );
+      expect(fields.some((f) => f.id === 'prTitle')).toBe(!worktreeRemoved);
+    },
+  );
+
   it('cross-branch + origin shows the cross-branch info note', () => {
     const schema = formOf(fctx, det('/ws/wt', { parentBranch: 'develop', hasOrigin: true }));
     const note = schema.fields.find((f) => f.id === 'branchMismatchNote') as { variant?: string };

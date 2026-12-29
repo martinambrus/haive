@@ -541,7 +541,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     detected = cleanupBranches(detected);
     const { worktreeRemoved, landing } = detected;
     const base = landing?.base ?? detected.baseBranch ?? detected.parentBranch ?? 'the base branch';
-    const offerPr = detected.prWorkflowAvailable && !worktreeRemoved && !landing;
+    const offerPr = detected.prWorkflowAvailable && !worktreeRemoved;
     const branch = detected.branchName ?? 'this branch';
     const fields: FormField[] = [];
     if (detected.originError)
