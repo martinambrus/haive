@@ -174,6 +174,21 @@ function unquoteShellWord(word: string): string {
   return out;
 }
 
+// The string item that follows a JSON string closed at `close`: the next item of the same
+// array, or the first item of an `args` array. A string followed by a colon is a key.
+function followingJsonArgument(
+  text: string,
+  close: number,
+): { value: string; start: number; end: number } | undefined {
+  const next =
+    /[ \t\r]*,[ \t\r]*(?:"args"[ \t\r]*:[ \t\r]*\[[ \t\r]*)?"((?:[^"\\]|\\.)*)"(?![ \t\r]*:)/y;
+  next.lastIndex = close + 1;
+  const found = next.exec(text);
+  if (!found) return undefined;
+  const end = next.lastIndex - 1;
+  return { value: found[1]!, start: end - found[1]!.length, end };
+}
+
 // Only fixed parser state crosses a progress line, never an argument value.
 interface ComposerContinuation {
   prefix: string;
@@ -201,6 +216,7 @@ function hasComposerAuth(
     let limit = Infinity;
     let position = 0;
     let basicUserToken = false;
+    let jsonClose: number | undefined;
     while (position < limit) {
       // Resume the command search past consumed arguments. In particular a run
       // of "-d composer" must not restart the scan at every directory name.
@@ -237,6 +253,7 @@ function hasComposerAuth(
           ) {
             end = close;
             raw = text.slice(start, end);
+            jsonClose = close;
           }
         }
       }
@@ -313,9 +330,12 @@ function hasComposerAuth(
         const nameStart = offset + word.indexOf(name);
         const trimmed = word.trimEnd();
         if (
-          // A single opaque word can itself be a token. Only exempt a
-          // recognizable hyphenated field name, never its value.
-          (!/^[a-z0-9]+(?:-[a-z0-9]+)+$/i.test(name) &&
+          // A single opaque word can itself be a token, hyphenated ones (a UUID) included.
+          // Only exempt a recognizable field name, never its value: every part starts with
+          // a letter, and a digit sits only in a short part (B3) or at a word's end (Auth0).
+          (!/^[a-z](?:[a-z]*\d{0,2}|[a-z\d]{0,3})(?:-[a-z](?:[a-z]*\d{0,2}|[a-z\d]{0,3}))+$/i.test(
+            name,
+          ) &&
             composerNameCredential(name, nameStart, nameStart + name.length, columns)) ||
           hasComposerHeaderCredential(
             name,
@@ -335,11 +355,24 @@ function hasComposerAuth(
       position++;
       if (key === 'http-basic' && position === 1) {
         basicUserToken = !hidden && !shellPlaceholder(raw, word) && secretLooking(word);
+        // The command string ended at the user name. Its password can still follow
+        // as the next argv item, in the same JSON array or in an `args` array.
+        const password =
+          jsonClose === undefined ? undefined : followingJsonArgument(text, jsonClose);
+        if (password?.value) {
+          basicUserToken = false;
+          if (
+            !shellPlaceholder(password.value, password.value) &&
+            !covered?.(password.start, password.end)
+          )
+            return true;
+        }
         continue;
       }
-      if (raw === '$x' && end === text.length) continue;
+      // An empty password is an absent one: the user name still decides.
+      if (!word || (raw === '$x' && end === text.length)) continue;
       basicUserToken = false;
-      if (!word || shellPlaceholder(raw, word)) continue;
+      if (shellPlaceholder(raw, word)) continue;
       if (hidden) continue;
       // Short passwords count at a command boundary. Prose continues with more words.
       // Anchored, disjoint runs of blanks and optional redirect descriptor digits.
@@ -433,10 +466,13 @@ function composerAuthHost(name: string): boolean {
       labels.every((label) => /^\d{1,3}$/.test(label) && Number(label) <= 255)
     );
   }
+  // A top-level label is alphabetic (or an IDNA `xn--` label), so dot-joined random
+  // tokens do not read as a host.
   return (
     domain.length <= 253 &&
     labels.length > 1 &&
-    labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
+    labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)) &&
+    /^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/i.test(labels.at(-1)!)
   );
 }
 

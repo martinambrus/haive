@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   COMPOSER_AUTH_LINES,
@@ -993,15 +993,53 @@ describe('T994w preview coverage', () => {
   it('T994w-2 stops the HTTP basic user at its JSON boundary', () => {
     const prefix = 'composer config http-basic.host ';
     const token = randomBytes(16).toString('hex');
-    for (const wrap of [
-      (user: string) => JSON.stringify({ command: prefix + user, version: '1.0.0' }),
-      (user: string) => JSON.stringify([prefix + user, 'version1']),
-    ]) {
-      expect.soft(hits(wrap('admin'))).toEqual(new Set());
-      expect(hits(wrap(token))).toEqual(new Set([1]));
-      expect.soft(hits(wrap(value))).toEqual(new Set());
+    const wrap = (user: string) => JSON.stringify({ command: prefix + user, version: '1.0.0' });
+    expect.soft(hits(wrap('admin'))).toEqual(new Set());
+    expect(hits(wrap(token))).toEqual(new Set([1]));
+    expect.soft(hits(wrap(value))).toEqual(new Set());
+    // The next item of an argv array is the password, whatever the user name.
+    for (const user of ['admin', token, value]) {
+      expect.soft(hits(JSON.stringify([prefix + user, 'version1']))).toEqual(new Set([1]));
     }
     expect(hits(prefix + 'admin"' + token + '"')).toEqual(new Set([1]));
+  });
+
+  it('T994w-3 reads an empty HTTP basic password as absent', () => {
+    const prefix = 'composer config http-basic.host ';
+    for (const empty of ['""', "''"]) {
+      expect
+        .soft(hits(prefix + randomBytes(16).toString('hex') + ' ' + empty))
+        .toEqual(new Set([1]));
+    }
+    expect(hits(prefix + 'user ""')).toEqual(new Set());
+  });
+
+  it('T994w-3 reads the password that follows a JSON command string', () => {
+    const prefix = 'composer config http-basic.host ';
+    const password = 'pw' + randomBytes(3).toString('hex').replace(/\d/g, 'q');
+    expect
+      .soft(hits(JSON.stringify({ command: prefix + 'deploy', args: [password] })))
+      .toEqual(new Set([1]));
+    expect.soft(hits(JSON.stringify([prefix + 'deploy', password]))).toEqual(new Set([1]));
+    expect.soft(hits(JSON.stringify([prefix + 'deploy', '$PASSWORD']))).toEqual(new Set());
+    expect
+      .soft(hits(JSON.stringify({ command: prefix + 'deploy', args: [value] })))
+      .toEqual(new Set());
+    expect(hits(JSON.stringify({ command: prefix + 'admin', version: '1.0.0' }))).toEqual(
+      new Set(),
+    );
+  });
+
+  it('T994w-3 judges a UUID header name and a token-shaped auth host', () => {
+    expect
+      .soft(hits(`composer config custom-headers.host "${randomUUID()}: x"`))
+      .toEqual(new Set([1]));
+    const host = randomBytes(8).toString('hex') + '.' + randomBytes(8).toString('hex');
+    const auth =
+      "COMPOSER_AUTH='" +
+      JSON.stringify({ 'http-basic': { [host]: { username: '$U', password: '$P' } } }) +
+      "'";
+    expect(scanTextForCredentials('f', auth)).toHaveLength(1);
   });
 
   it.each(['Authorization: Bearer ', 'X-Api-Key:', 'X-Token: '])(
