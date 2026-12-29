@@ -322,6 +322,32 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     },
   );
 
+  it.each(['resume', 'retry_ai'])(
+    'checks the smoke loop step before and after cancellation (%s)',
+    async (action) => {
+      const stepId = '07b-phase-4-validate';
+      const t = setup({ stepId, status: 'failed', iterationCount: 1 });
+      await t.fake.db.delete(schema.stepCatalog).where(eq(schema.stepCatalog.stepId, 'step-b'));
+      t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+      const send = () =>
+        app.request(`/${TASK}/steps/${stepId}/action`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action, round: 0 }),
+        });
+      expect((await send()).status).toBe(200);
+      t.fake.patch(schema.taskSteps, TARGET_ROW, { status: 'failed' });
+      t.fake.patch(schema.tasks, TASK, { status: 'cancelled' });
+      const res = await send();
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        error: 'The task has ended and cannot be moved back to a step',
+      });
+      expect(t.step(TARGET_ROW).status).toBe('failed');
+      expect(queued()).toHaveLength(1);
+    },
+  );
+
   it.each(['12-worktree-cleanup', '00a-sync-base', '13-onboarding-push', 'module.fx.merge'])(
     'refuses Retry with AI on %s before reopening the task or superseding a run',
     async (stepId) => {
