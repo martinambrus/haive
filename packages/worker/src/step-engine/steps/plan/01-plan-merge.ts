@@ -30,8 +30,17 @@ import {
   type FixBaseline,
   type FixBaselineUnavailable,
 } from '../../git-merge.js';
-import { HAIVE_OWN_FILES_LINE, handBackAfterMove } from '../../git-merge.js';
-import { isSingleLine, REPO_IS_DATA_MERGE_LINES, survivesFence } from '../_untrusted-repo.js';
+import {
+  HAIVE_OWN_FILES_LINE,
+  HAIVE_OWN_FILES_REVIEW_LINE,
+  handBackAfterMove,
+} from '../../git-merge.js';
+import {
+  isSingleLine,
+  mergeReviewGuard,
+  REPO_IS_DATA_MERGE_LINES,
+  survivesFence,
+} from '../_untrusted-repo.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import {
   MOVE_ATTEMPTS,
@@ -306,7 +315,7 @@ function buildPrompt(d: PlanMergeDetect): string {
     'Your working directory IS the merge. Every path below is relative to it and can be',
     'opened and edited directly.',
     '',
-    ...REPO_IS_DATA_MERGE_LINES,
+    ...(d.reviewPaths?.length ? mergeReviewGuard(conflictTotal(d) > 0) : REPO_IS_DATA_MERGE_LINES),
     '',
     ...(d.pendingGuidance ? ['', `What the user asked for: ${d.pendingGuidance}`, ''] : []),
     ...conflictPromptLines(d),
@@ -330,7 +339,7 @@ function buildPrompt(d: PlanMergeDetect): string {
             : 'Change no other file: only the conflicted files are committed.',
         ]
       : ['Change only the files listed for review.']),
-    HAIVE_OWN_FILES_LINE,
+    conflictTotal(d) ? HAIVE_OWN_FILES_LINE : HAIVE_OWN_FILES_REVIEW_LINE,
     'Do NOT run git — it is unavailable here; the orchestrator stages and commits the merge',
     'after you finish. Do NOT run tests or any other commands.',
     '',

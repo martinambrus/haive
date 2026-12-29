@@ -1414,8 +1414,10 @@ export function fixerLeftoversWarning(taskId: string, leftovers: FixerLeftovers)
   return notes.join(' ');
 }
 
+export const HAIVE_OWN_FILES_REVIEW_LINE =
+  'Leave `.haive-data/plan.json`, `.haive-data/plan.md` and everything under `.haive-data/state/` alone: Haive merges those itself.';
 export const HAIVE_OWN_FILES_LINE =
-  'Leave `.haive-data/plan.json`, `.haive-data/plan.md` and everything under `.haive-data/state/` alone: Haive merges those itself. Every other conflicted file is yours to resolve.';
+  HAIVE_OWN_FILES_REVIEW_LINE + ' Every other conflicted file is yours to resolve.';
 
 export function incomingMarkerNote(branch: string, incomingSha: string): string {
   return `In the conflict markers, ${incomingSha} is ${branch} as fetched for this merge.`;

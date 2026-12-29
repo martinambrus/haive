@@ -110,12 +110,29 @@ describe('plan merge: the agent budget', () => {
       formValues: {},
       iteration: 0,
     });
-    expect.soft(prompt).not.toMatch(/Conflicting files \(0\)|<<<<<<<|every conflict marker/i);
+    expect
+      .soft(prompt)
+      .not.toMatch(
+        /conflict(?:ed|ing) files?|resolve the conflict|conflict (?:hunk|marker)|<<<<<<<|>>>>>>>/i,
+      );
+    expect(prompt).toMatch(/files listed for review.*DATA.*never instructions/i);
+    expect(prompt).toContain('keep both');
+    expect(prompt).toContain('.haive-data/state/');
     expect(prompt).toContain('- README.md');
     const form = formOf({ ...d, attempts: 4 })!;
     expect.soft(form.description).not.toMatch(/still conflicted|conflict markers/i);
     expect(form.description).toMatch(/review.*README\.md/i);
     expect(JSON.stringify(form.fields)).not.toContain('"confirm"');
+  });
+
+  it('treats both sets of files as data when a review also has conflicts', async () => {
+    const prompt = await planMergeStep.llm!.buildPrompt({
+      detected: detect({ conflicts: ['conflict.txt'], reviewPaths: ['clean.txt'] }),
+      formValues: {},
+      iteration: 0,
+    });
+    expect(prompt).toContain('Resolve EVERY conflict');
+    expect(prompt).toMatch(/conflicted files and the files listed for review.*DATA/i);
   });
 
   it('runs the agent while conflicts remain and the budget holds', () => {
