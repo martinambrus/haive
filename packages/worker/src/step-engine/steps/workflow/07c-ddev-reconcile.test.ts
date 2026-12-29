@@ -650,7 +650,14 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
       repoPath: '/tmp/r',
       db: {
         insert: () => ({ values: vi.fn() }),
-        query: { taskEvents: { findFirst: async () => ({ taskStepId: 'step-07c' }) } },
+        query: {
+          taskEvents: {
+            findFirst: vi
+              .fn()
+              .mockResolvedValueOnce(undefined)
+              .mockResolvedValue({ taskStepId: 'step-07c' }),
+          },
+        },
         select: () => ({
           from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }),
         }),
@@ -818,7 +825,15 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   const seedMigration = (
     payload: Record<string, unknown>,
     taskStepId: string | null = 'step-07c',
-  ) => record({ taskId: 'task-1', taskStepId, eventType: 'ddev.database.migration', payload });
+    createdAt?: Date,
+  ) =>
+    record({
+      taskId: 'task-1',
+      taskStepId,
+      eventType: 'ddev.database.migration',
+      payload,
+      createdAt,
+    });
   const target = { exitCode: 0, output: '10.11.9-MariaDB\tMariaDB Server\n' };
   const warn = vi.fn();
   const ctx = {
@@ -1884,8 +1899,9 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     },
   );
 
-  const skipReconcile = () =>
+  const skipReconcile = (createdAt?: Date) =>
     record({
+      createdAt,
       id: 'skip-07c',
       taskId: 'task-1',
       taskStepId: 'step-07c',
@@ -1911,6 +1927,45 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     const failure = migrate();
     await expect(failure).rejects.toThrow(/import was not verified/);
     await expect(failure).rejects.not.toThrow(backup);
+  });
+
+  it.each([-1, 0, 1])(
+    'T986U-3 compares a legacy receipt dated Skip %i ms for advice and reuse',
+    async (delta) => {
+      await writeConfig('10.11');
+      skipReconcile(new Date(100));
+      seedMigration(
+        { snapshot: backup, target: 'mariadb:10.11', attempt: 'failed', verified: false },
+        'step-07c',
+        new Date(100 + delta),
+      );
+      m.runnerExec.mockResolvedValueOnce(target);
+      const unverified = migrate();
+      await expect(unverified).rejects.toThrow(/import was not verified/);
+      if (delta > 0) await expect(unverified).rejects.toThrow(`ddev snapshot restore ${backup}`);
+      else await expect(unverified).rejects.not.toThrow(backup);
+      m.runnerExec
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ ...absent, output: backup });
+      m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: 'interrupted' });
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(AdvisedStepError);
+      expect(m.ddevSnapshot).toHaveBeenCalledTimes(delta > 0 ? 0 : 1);
+      if (delta > 0) await expect(failure).rejects.toThrow(`ddev snapshot restore ${backup}`);
+      else await expect(failure).rejects.not.toThrow(backup);
+    },
+  );
+
+  it('T986U-3 carries a post-Skip legacy original across runner loss', async () => {
+    await writeConfig('10.11');
+    skipReconcile(new Date(100));
+    seedMigration(
+      { snapshot: backup, target: 'mariadb:10.11', source: 'mariadb:10.4', verified: false },
+      null,
+      new Date(101),
+    );
+    m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: 'interrupted' });
+    await expect(migrate()).rejects.toThrow(`ddev snapshot restore ${backup}`);
   });
 
   it('T986U-86 refuses an unverified target without recommending a pre-Skip restore', async () => {

@@ -730,18 +730,27 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           sql`${taskEvents.payload}->>'stepId' = ${ddevReconcileStep.metadata.id}`,
         ),
         orderBy: [desc(taskEvents.createdAt), desc(taskEvents.id)],
-        columns: { id: true },
+        columns: { id: true, createdAt: true },
       });
+      type BackupReceipt = Pick<typeof taskEvents.$inferSelect, 'payload' | 'createdAt'>;
+      const isCurrent = (event: BackupReceipt | undefined) => {
+        const skipId = event?.payload?.skipId;
+        // A legacy receipt has no binding. Only a strictly later event can
+        // establish that it belongs to the new rollback history.
+        if (lastBoundary && skipId === undefined)
+          return !!event && event.createdAt > lastBoundary.createdAt;
+        return skipId === lastBoundary?.id;
+      };
       const unverified = (
+        event: BackupReceipt | undefined,
         snapshot: unknown,
-        source?: unknown,
         latestSnapshot?: unknown,
-        skipId?: unknown,
       ) => {
-        if (lastBoundary && lastBoundary.id !== skipId)
+        if (!isCurrent(event))
           return migrationRefusal(
             'The database matches the target, but the import was not verified. No backup from the current attempt could be confirmed. Check the live database before continuing.',
           );
+        const source = event?.payload?.source;
         // Older backups can carry the target label even when the baseline was different.
         const original =
           typeof source === 'string' && /^(mysql|mariadb):\d+\.\d+$/.test(source) ? source : null;
@@ -770,18 +779,13 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             match,
           ),
           orderBy: [desc(taskEvents.createdAt)],
-          columns: { taskStepId: true, payload: true },
+          columns: { taskStepId: true, payload: true, createdAt: true },
         });
       const forTarget = sql`${taskEvents.payload}->>'target' = ${drift.migrateTarget}`;
       const latest = migrated ? await latestMigration(forTarget) : undefined;
       const receipt = latest?.payload;
       if (latest && receipt?.verified !== true)
-        throw unverified(
-          receipt?.originalSnapshot ?? receipt?.snapshot,
-          receipt?.source,
-          receipt?.snapshot,
-          receipt?.skipId,
-        );
+        throw unverified(latest, receipt?.originalSnapshot ?? receipt?.snapshot, receipt?.snapshot);
       // A retry can find a partially migrated database. Keep the original backup even
       // then, and accept only a name we could have written for this task as restore advice.
       const saved = await runnerExec(
@@ -809,7 +813,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         const marked = lastBoundary
           ? await latestMigration(forSnapshot(snapshotName), true)
           : undefined;
-        throw unverified(snapshotName, marked?.payload?.source, undefined, marked?.payload?.skipId);
+        throw unverified(marked, snapshotName);
       }
       // A verified replay has only the receipt to identify the original backup.
       let originalSnapshot =
@@ -846,13 +850,17 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         }
         // A skipped round can leave a marker if cleanup failed or the worker stopped
         // before recording the attempt. Later writes need a new backup in either case.
-        const prior = label?.written ? await latestMigration(forSnapshot(snapshotName)) : undefined;
+        const prior =
+          snapshotName && label?.written
+            ? await latestMigration(forSnapshot(snapshotName))
+            : undefined;
         // Once the target is running, a retry can no longer probe the original series.
         const source = `${live.type}:${live.version.replace(/\.\d+$/, '')}`;
         // A failed or interrupted migration may have changed the data. The marker
         // can disappear or point to a newer backup before its attempt is recorded.
         // A fresh backup protects later writes, but rollback still needs the first file.
-        const previous = (prior ?? (await latestMigration(forTarget)))?.payload;
+        const previousEvent = prior ?? (await latestMigration(forTarget));
+        const previous = previousEvent?.payload;
         const attempt = prior?.payload?.attempt;
         const canReuse = attempt === 'failed' || attempt === undefined;
         const original =
@@ -861,7 +869,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             ? previous.snapshot
             : null);
         originalSnapshot =
-          previous?.skipId === lastBoundary?.id &&
+          isCurrent(previousEvent) &&
           previous?.verified === false &&
           typeof original === 'string' &&
           validBackup(original) &&
@@ -874,8 +882,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         // A missing event still means the worker may have stopped before dispatch.
         const legacy = prior && prior.taskStepId == null && attempt === undefined;
         const reusable =
-          prior?.payload?.skipId === lastBoundary?.id &&
-          (legacy || (prior?.taskStepId === ctx.taskStepId && canReuse));
+          isCurrent(prior) && (legacy || (prior?.taskStepId === ctx.taskStepId && canReuse));
         if (!snapshotName || !reusable) {
           const stale = snapshotName;
           let now = Date.now();
