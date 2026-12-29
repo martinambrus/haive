@@ -400,12 +400,13 @@ Git credentials use the stored remote as their binding. Repository and bundle cr
 check credential ownership and `credentialFitsGitRemote` before persisting or queueing; the
 one-shot helper answers only `get` with the bound protocol and authority. A local-folder import
 without a stored remote uses the sanitized origin persisted in the user's approved push form,
-never a fresh origin read. `getOriginUrl` returns binding identity: userinfo is removed from
-HTTP URLs, SSH keeps its non-secret login, and explicit default ports remain spelled out because
-Git's credential challenge keeps `:443` and `:80`. `gitRemoteIdentity` omits query and fragment
+never a fresh origin read. `getOriginUrl` returns a withheld marker for an ambiguous address
+and otherwise returns the binding identity. HTTP URLs lose userinfo, SSH keeps its non-secret
+login, and explicit default ports remain spelled out because Git's credential challenge keeps
+`:443` and `:80`. `gitRemoteIdentity` omits query and fragment
 values from saved approvals while keeping that authority spelling; display labels separately use
-`redactGitUrl`'s display policy. PR origin stamps and legacy poll fallbacks preserve the same
-sanitized identity.
+`redactGitUrl`'s display policy. Approvals, PR origin stamps and legacy poll fallbacks keep
+withheld bindings under envelope encryption so a later push or poll uses the approved destination.
 
 Repository list/detail `remoteUrl` values and the plan snapshot's `originUrl` seed the origin
 editor, and the `POST /repos` and `PATCH /repos/:id/exclusions` responses answer with the same row,
@@ -428,13 +429,18 @@ reliable cut. Scheme recognition uses a forward character scan because retrying 
 unanchored greedy scheme regex at each letter made scheme-free words
 quadratic. Each `@` lookup stays inside its current authority interval, so successive malformed
 authorities without an `@` cannot repeatedly scan the preceding text. A path ends the authority.
-Before a path, the scanner looks for a later `@` only if the authority is not a plain host.
-It looks across at most one space or tab and stops at a line break, with two exceptions. An
+Before a path, the scanner looks for a later `@` only if the authority is not a plain host (a
+dotted name, `localhost` or an IP literal, with at most a port and a login without a password).
+One more case: across a quote (`"`, `'` or a backtick) followed by one space or tab, it also looks
+after a plain host that has a port or a login, unless the same quote opens the URL. A plain host
+with neither keeps its boundary there.
+It also checks past angle brackets and backticks even after a host.
+It normally looks across at most one space or tab and stops at a line break. An
 authority of the form `label:text` whose text is not a port cannot be a host, so it can only open
 userinfo: its `@` is looked for up to the next path or URL, across whitespace and line breaks. A
 single-quoted malformed `label:text` authority may also wrap onto one more line, up to its
-closing quote. A plain host
-without userinfo keeps its normal text boundary, so following prose and email addresses survive.
+closing quote. A dotted name or `localhost` without userinfo or a port keeps its boundary
+at a closing quote before whitespace, so following prose and email addresses survive.
 This is URL diagnostic redaction, not arbitrary-text secret recognition: it cannot infer a
 credential whose prefix is indistinguishable from a complete ordinary URL followed by prose,
 and it does not recognize schemeless secrets. `scrubSecret` therefore replaces a known intact

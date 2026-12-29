@@ -1,8 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { configService } from '@haive/shared';
+import { configService, secretsService } from '@haive/shared';
 import {
   buildCredentialHelper,
   getOriginUrl,
@@ -96,6 +97,50 @@ vi.mock('../src/repo/credentials.js', () => ({
     host: 'example.test',
   }),
 }));
+it.each(['saved', 'local'])(
+  'keeps the withheld %s address out of the push snapshot',
+  async (source) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'haive-approval-'));
+    vi.spyOn(secretsService, 'getMasterKek').mockResolvedValue(randomBytes(32).toString('hex'));
+    try {
+      await gitRun(root, ['init', '-b', 'main']);
+      const prefix = 'x' + randomBytes(8).toString('hex');
+      const binding = `https://${prefix}`;
+      const raw = `${binding}?${randomBytes(8).toString('hex')}@example.test/repo`;
+      await gitRun(root, ['remote', 'add', 'origin', source === 'local' ? raw : binding]);
+      const db = {
+        select: () => ({
+          from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }),
+        }),
+        query: {
+          tasks: { findFirst: async () => ({ repositoryId: 'repo' }) },
+          repositories: { findFirst: async () => ({ remoteUrl: source === 'saved' ? raw : null }) },
+          repoCredentials: { findMany: async () => [] },
+          taskSteps: {
+            findMany: async () => [
+              { stepId: '11a-gate-4-push', formValues: { push: true }, detectOutput: detected },
+            ],
+          },
+        },
+      };
+      const ctx = {
+        repoPath: root,
+        workspacePath: root,
+        taskId: 'task',
+        userId: 'user',
+        db,
+      } as never;
+      const detected = await gate4PushStep.detect!(ctx);
+      expect(detected.originWithheld).toBe(true);
+      expect(JSON.stringify(detected).includes(prefix)).toBe(false);
+      expect((await taskRemoteUrl(ctx)) === binding).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
 it.each(['https://example.test:443/owner/repo.git', 'http://example.test:80/owner/repo.git'])(
   'binds the detected and approved local-path URL to Git default-port scope: %s',
   async (raw) => {

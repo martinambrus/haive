@@ -70,7 +70,12 @@ function mkCtx(repoPath: string): StepContext {
     userId: 'u1',
     taskId: 't1',
     taskStepId: 'step1',
-    db: adminGitOwner.db,
+    db: {
+      query: {
+        ...adminGitOwner.db.query,
+        tasks: { findFirst: async () => ({ repositoryId: null }) },
+      },
+    },
     logger: { info: noop, warn: noop, error: noop, debug: noop },
   } as unknown as StepContext;
 }

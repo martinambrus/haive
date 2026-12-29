@@ -1,5 +1,6 @@
+import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { configService } from '@haive/shared';
+import { configService, secretsService } from '@haive/shared';
 import { runPrPollTick } from '../src/queues/pr-poll-queue.js';
 const h = vi.hoisted(() => ({ resolve: vi.fn(), state: vi.fn(), info: vi.fn() }));
 vi.mock('@haive/shared', async (original) => {
@@ -219,3 +220,40 @@ it('a PR without its URL records no merged event or advance', async () => {
   expect(h.info.mock.calls.some((args) => args[1] === 'pull request merged')).toBe(false);
   expect(db.query.taskSteps.findFirst).not.toHaveBeenCalled();
 });
+
+it.each([
+  { source: 'stamp', port: '', separator: '?' },
+  { source: 'repository', port: '', separator: '?' },
+  { source: 'approval', port: '', separator: '?' },
+  { source: 'stamp', port: ':' + randomBytes(2).readUInt16BE(), separator: '?' },
+  { source: 'repository', port: ':', separator: '#' },
+])(
+  'keeps a withheld $source private across polls, case %#',
+  async ({ source, port, separator }) => {
+    vi.spyOn(secretsService, 'getMasterKek').mockResolvedValue(randomBytes(32).toString('hex'));
+    const prefix = 'x' + randomBytes(8).toString('hex');
+    const binding = `https://${prefix}${port ? '.test' + port : ''}/acme/app`;
+    const raw = `${binding}${separator}${randomBytes(8).toString('hex')}@example.test`;
+    const { db, writes } = fixture({
+      prRemoteUrl: source === 'stamp' ? raw : null,
+      repoRemote: source === 'repository' ? raw : null,
+      resetStep: source !== 'approval',
+    });
+    if (source === 'approval') {
+      const step = await db.query.taskSteps.findFirst();
+      Object.assign(step!.detectOutput, { originUrl: binding, originWithheld: true });
+      db.query.taskSteps.findFirst.mockResolvedValue(step);
+    }
+    await runPrPollTick(db as never);
+    const stored = writes[0]?.prRemoteUrl;
+    expect(typeof stored).toBe('string');
+    expect(JSON.stringify(writes).includes(prefix)).toBe(false);
+    const next = fixture({
+      prRemoteUrl: stored as string,
+      repoRemote: 'https://other.test/new/repo',
+    });
+    await runPrPollTick(next.db as never);
+    expect(h.resolve.mock.calls.map(([args]) => args.remoteUrl === binding)).toEqual([true, true]);
+    expect(JSON.stringify(next.writes).includes(prefix)).toBe(false);
+  },
+);

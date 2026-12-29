@@ -108,6 +108,8 @@ function ambiguousAuthority(text: string, at: number): boolean {
 }
 
 // Local paths and source maps can include package names such as @scope/pkg.
+const SOURCE_MAP_SCHEMES = new Set(['vite:', 'rollup:', 'esbuild:', 'turbopack:']);
+
 function mayCarryUserinfo(protocol: string, authority: string): boolean {
   if (protocol === 'file:' || protocol === 'webpack:') return false;
   return !!authority || protocol === 'git:' || ALLOWED_GIT_URL_SCHEMES.has(protocol);
@@ -153,10 +155,30 @@ export function hasAmbiguousGitUserinfo(value: string): boolean {
   const authority = rest.slice(0, end);
   const protocol = value.slice(0, scheme + 1).toLowerCase();
   if (!mayCarryUserinfo(protocol, authority)) return false;
+  // A named source map can contain scoped packages. Keep checking explicit
+  // userinfo and port syntax even when the scheme belongs to a bundler.
+  if (
+    SOURCE_MAP_SCHEMES.has(protocol) &&
+    /^[\w.-]+$/.test(authority) &&
+    rest[end] === '/' &&
+    /\/(?:node_modules\/|@[\w.-]+\/|[\w.-]+@\d)/.test(rest.slice(end).split(/[?#]/, 1)[0]!)
+  )
+    return false;
   // Without a path boundary, even a dotted username and numeric password
   // prefix look exactly like a host and port followed by a query or fragment.
   if (rest[end] !== '/') return true;
-  return !plainHost(authority);
+  if (!plainHost(authority)) return true;
+  // Check before dropping a query or fragment so a withheld identity stays
+  // protected when it is saved. Numeric version labels alone are ordinary refs.
+  if (!/:\d*$/.test(authority)) return false;
+  for (const match of rest.slice(end).matchAll(/@(\[[\da-f:.]+\]|[\w.-]+)/gi)) {
+    const word = match[1]!;
+    if (!plainHost(word)) continue;
+    if (word.startsWith('[') || /^[\d.]+$/.test(word)) return true;
+    const name = word.replace(/\.$/, '');
+    if (/[a-z]/i.test(name.slice(name.lastIndexOf('.') + 1))) return true;
+  }
+  return false;
 }
 
 export function isAllowedGitRemoteUrl(value: string): boolean {
@@ -349,12 +371,19 @@ export function redactGitText(text: string): string {
     const rest = text.slice(authorityStart, end);
     const authority = rest.split(/[?#]/, 1)[0]!;
     const protocol = text.slice(start, authorityStart - 2).toLowerCase();
+    const boundary = text[end] ?? '';
+    const isHost = plainHost(authority);
+    const splitQuote =
+      /['"`]/.test(boundary) &&
+      text[start - 1] !== boundary &&
+      /[ \t]/.test(text[end + 1] ?? '') &&
+      (!isHost || /[:@]/.test(authority));
     // `<`, `>` and a backtick cannot end an ordinary URL in text, so after one
     // even a host-shaped prefix (`user.name:123>...@host`) may be userinfo.
     if (
       !rest.includes('/') &&
       mayCarryUserinfo(protocol, authority) &&
-      (!plainHost(authority) || /[<>`]/.test(text[end] ?? ''))
+      (!isHost || splitQuote || /[<>`]/.test(boundary))
     ) {
       let ordinaryAuthority = false;
       try {
@@ -366,8 +395,7 @@ export function redactGitText(text: string): string {
       // Git can replace a password with URL-invalid text. Even a parseable
       // prefix may be the first word of a credential. A closing quote or
       // bracket around an ordinary URL still separates it from prose.
-      const boundary = text[end] ?? '';
-      if (!ordinaryAuthority || /[ \t<>`]/.test(boundary)) {
+      if (!ordinaryAuthority || splitQuote || /[ \t<>`]/.test(boundary)) {
         const tail = text.slice(end);
         // Keep a quoted, malformed password private even when it wraps onto
         // a second line. Its closing quote bounds it without looking for an @.
@@ -390,7 +418,8 @@ export function redactGitText(text: string): string {
             end = suffixEnd < 0 ? text.length : at + 1 + suffixEnd;
           }
         } else {
-          const continuation = ordinaryAuthority ? /^[ \t]?[^\s/'"]*/ : /^['"<>`]?[ \t]?[^\s/]*/;
+          const continuation =
+            ordinaryAuthority && !splitQuote ? /^[ \t]?[^\s/'"]*/ : /^['"<>`]?[ \t]?[^\s/]*/;
           const relativeAt = continuation.exec(tail)![0].lastIndexOf('@');
           if (relativeAt >= 0) {
             const at = end + relativeAt;
@@ -410,7 +439,7 @@ export function redactGitText(text: string): string {
 }
 
 export const GIT_CREDENTIAL_ENCODING_MESSAGE =
-  'Percent-encode the credential in the Git address. Use %3F for ?, %23 for # and %2F for /. For an @ in the path, use %40.';
+  'Percent-encode the credential in the Git address. Use %3F for ?, %23 for # and %2F for /.';
 
 const gitAddress = z.string().trim().min(1).max(2048);
 
@@ -442,12 +471,27 @@ export function needsGitCredentialEncoding(value: string): boolean {
   return !authority || splitPassword || isAllowedGitTransportUrl(value);
 }
 
+export function gitCredentialEncodingMessage(value: string): string | null {
+  if (!needsGitCredentialEncoding(value)) return null;
+  // Offer path advice only if that edit alone makes the remote acceptable.
+  const start = value.indexOf('://') + 3;
+  const beforeSuffix = value.slice(start).split(/[?#]/, 1)[0]!;
+  const slash = beforeSuffix.indexOf('/');
+  if (slash >= 0 && beforeSuffix.includes('@', slash)) {
+    const encoded =
+      value.slice(0, start + slash) +
+      beforeSuffix.slice(slash).replaceAll('@', '%40') +
+      value.slice(start + beforeSuffix.length);
+    if (isAllowedGitRemoteUrl(encoded))
+      return GIT_CREDENTIAL_ENCODING_MESSAGE + ' For an @ in the path, use %40.';
+  }
+  return GIT_CREDENTIAL_ENCODING_MESSAGE;
+}
+
 export const gitRemoteUrlSchema = gitAddress
   .refine(isAllowedGitRemoteUrl, {
     error: ({ input }) =>
-      typeof input === 'string' && needsGitCredentialEncoding(input)
-        ? GIT_CREDENTIAL_ENCODING_MESSAGE
-        : INVALID_GIT_REMOTE,
+      (typeof input === 'string' && gitCredentialEncodingMessage(input)) || INVALID_GIT_REMOTE,
   })
   .transform((value) => redactGitUrl(value, true));
 

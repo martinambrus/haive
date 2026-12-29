@@ -399,3 +399,59 @@ it.each([
   }
   expect(redactGitUrl(url, true) === url).toBe(true);
 });
+
+it.each(['" ', "' ", '` ', '"\t', "'\t", '`\t'])(
+  'withholds quoted split diagnostic tokens, case %#',
+  (gap) => {
+    const left = 'x' + randomBytes(8).toString('hex');
+    const right = randomBytes(8).toString('hex');
+    const output = redactGitText(`failed https://${left}${gap}${right}@host/repo then retry`);
+    expect.soft(output.includes(left)).toBe(false);
+    expect.soft(output.includes(right)).toBe(false);
+    expect(output.endsWith(' then retry')).toBe(true);
+  },
+);
+
+it.each(['"', "'"])('keeps the closing %s around a standalone URL', (quote) => {
+  const input = `see ${quote}https://host${quote} support@example.test`;
+  expect(redactGitText(input)).toBe(input.replace('://host', '://host/'));
+});
+
+it.each(['"', "'", '`'])('keeps a plain host before a closing %s and a contact', (quote) => {
+  for (const host of ['example.test', 'localhost']) {
+    const input = `see ${quote}x https://${host}${quote} support@example.test`;
+    expect(redactGitText(input)).toBe(input.replace(host, host + '/'));
+  }
+});
+
+it.each(['"', "'", '`'])('withholds a split authority with a port or login before %s', (quote) => {
+  const name = 'x' + randomBytes(8).toString('hex') + '.test';
+  const right = randomBytes(8).toString('hex');
+  for (const left of [`${name}:${randomBytes(2).readUInt16BE()}`, `${name}:`, `git@${name}`]) {
+    const output = redactGitText(`failed https://${left}${quote} ${right}@host/repo then retry`);
+    expect.soft(output === 'failed https: [withheld] then retry').toBe(true);
+  }
+});
+
+it.each(['vite', 'rollup', 'esbuild', 'turbopack'])(
+  'keeps %s package paths visible in diagnostics',
+  (scheme) => {
+    const url = `${scheme}://app/./node_modules/@scope/pkg/index.js`;
+    expect(isAllowedGitRemoteUrl(url)).toBe(false);
+    for (const redact of [redactGitUrl, redactEditableGitUrl, redactGitText]) {
+      expect.soft(redact(url)).toBe(new URL(url).href);
+    }
+    const secret = randomBytes(8).toString('hex');
+    expect(redactGitText(`${scheme}://user:${secret}@app/src/index.js`).includes(secret)).toBe(
+      false,
+    );
+    expect(redactGitText(`${scheme}://user:${secret}/part@app/src/index.js`).includes(secret)).toBe(
+      false,
+    );
+  },
+);
+
+it('keeps a versioned package path in a Vite source map', () => {
+  const url = 'vite://app/src/pkg@1.2.3/index.js';
+  expect(redactGitText(url)).toBe(url);
+});

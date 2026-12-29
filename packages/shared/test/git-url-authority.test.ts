@@ -121,7 +121,7 @@ it.each([
   'https://my_git.corp.local/a@b',
   'https://example.test/org/repo@v2',
   'https://example.test/@scope/repo',
-  'http://127.0.0.1:3000/hooks/a@example.test',
+  'http://127.0.0.1:3000/hooks/a@ref',
   'http://localhost:3000/@scope',
   'https://[::1]:8443/hooks/a@b',
   'https://example.test:/org@team',
@@ -201,5 +201,87 @@ it.each(['ssh://git@host/a@b', 'http://gitea:3000/org/repo@v2'])(
     expect(!gate.success && gate.issues[0]).toContain('%40');
     const encoded = remoteUrl.replace(/@([^@]+)$/, '%40$1');
     expect(gitRemoteUrlSchema.parse(encoded)).toBe(encoded);
+  },
+);
+
+it.each(['numeric', 'empty'])(
+  'withholds a dotted name with port type %s and a host in the path',
+  (kind) => {
+    const name = 'x' + randomBytes(8).toString('hex') + '.test';
+    const port = kind === 'numeric' ? randomBytes(2).readUInt16BE() : '';
+    const part = randomBytes(8).toString('hex');
+    for (const host of [
+      'example.test',
+      'LOCALHOST',
+      'sub.example.test:443',
+      '10.0.0.1',
+      '[2001:db8::1]',
+      '2x.png',
+      'example.a2.',
+    ]) {
+      const url = `https://${name}:${port}/org/${part}@${host}/repo`;
+      expect(isAllowedGitTransportUrl(url)).toBe(true);
+      expect(redactGitUrl(url, true) === url).toBe(true);
+      expect.soft(isAllowedGitRemoteUrl(url)).toBe(false);
+      for (const redact of [redactGitUrl, redactEditableGitUrl, redactGitText]) {
+        expect.soft(redact(url) === 'https: [withheld]').toBe(true);
+      }
+    }
+  },
+);
+
+it.each([
+  'https://receiver.test/hooks/a@example.test',
+  'https://example.test:8443/org/repo@ref',
+  'https://example.test:8443/org/repo@localhost-dev',
+  'https://example.test/org/repo?contact=a@example.test',
+  'https://example.test:8443/org/repo@v1.2.3',
+  'https://example.test:8443/org/react@18.2.0/index.js',
+  'https://example.test:8443/org/repo@300.1.2.3',
+  'https://example.test:8443/org/repo@[bad]',
+])('keeps an ordinary path or suffix visible, case %#', (url) => {
+  expect(isAllowedGitRemoteUrl(url)).toBe(true);
+  for (const redact of [redactGitUrl, redactEditableGitUrl, redactGitText]) {
+    expect(redact(url)).toBe(url.split('?')[0]);
+  }
+});
+
+it.each(['?', '#'])('withholds a second host after a port, path and %s', (separator) => {
+  const name = 'x' + randomBytes(8).toString('hex') + '.test';
+  const part = randomBytes(8).toString('hex');
+  for (const port of [randomBytes(2).readUInt16BE(), '']) {
+    for (const host of ['host.test', 'localhost', '10.0.0.1', '[2001:db8::1]']) {
+      const url = `https://${name}:${port}/${part}${separator}contact=a@${host}/repo`;
+      expect(redactGitUrl(url, true) === url).toBe(true);
+      expect.soft(isAllowedGitRemoteUrl(url)).toBe(false);
+      for (const redact of [redactGitUrl, redactEditableGitUrl, redactGitText]) {
+        expect.soft(redact(url) === 'https: [withheld]').toBe(true);
+      }
+    }
+  }
+});
+
+it('withholds a hook with an explicit port and a dotted name in its path', () => {
+  const url = 'http://127.0.0.1:3000/hooks/a@example.test';
+  expect(isAllowedGitTransportUrl(url)).toBe(true);
+  expect(redactGitUrl(url)).toBe('http: [withheld]');
+});
+
+it.each(['?', '#', '/repo?', '/repo#', ':part/'])(
+  'omits path advice for other encoding refusals, case %#',
+  (separator) => {
+    const prefix = 'x' + randomBytes(8).toString('hex');
+    const suffix = randomBytes(8).toString('hex');
+    const gap = separator.replace('part', 'x' + randomBytes(8).toString('hex'));
+    const remoteUrl = `https://${prefix}${gap}${suffix}@example.test/repo`;
+    const parsed = gitRemoteUrlSchema.safeParse(remoteUrl);
+    const gate = normalizeStepFormValues('11a-gate-4-push', { remoteUrl });
+    for (const reason of [
+      !parsed.success && parsed.error.issues[0]?.message,
+      !gate.success && gate.issues[0],
+    ]) {
+      expect(reason).toMatch(/percent-encode/i);
+      expect.soft(reason).not.toContain('%40');
+    }
   },
 );

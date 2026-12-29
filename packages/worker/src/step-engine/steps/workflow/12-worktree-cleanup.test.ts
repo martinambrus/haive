@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { gitTemplate } from '../../../../test/support/git-template.js';
 import { fixtureBase, networkGitArgs, httpOrigin } from '../../../../test/support/git-http.js';
 import { execFile } from 'node:child_process';
@@ -24,6 +25,7 @@ import {
   MERGE_CLARIFICATION_ANSWERED_EVENT,
   MERGE_CLARIFICATION_ASKED_EVENT,
   configService,
+  secretsService,
   logger as sharedLogger,
   extractFormDefaults,
   validateFormValues,
@@ -40,6 +42,8 @@ import {
 import { branchOutcomeParts, worktreeCleanupStep } from './12-worktree-cleanup.js';
 import * as projectStatePush from '../../../project-state/push.js';
 import * as gitPush from '../../../repo/git-push.js';
+import { readGitBinding } from '../../../repo/git-binding.js';
+import { resolveForgeContext } from '../../../forge/index.js';
 import * as gitExec from '../../../repo/git-exec.js';
 import * as gitOperation from '../../../repo/git-operation.js';
 import {
@@ -268,8 +272,8 @@ async function divergeBase(parent: string, wt: string): Promise<void> {
 }
 
 /** Give `parent` an `origin` (a fresh bare) and push its current `main`. */
-async function pushParentMainToOrigin(parent: string): Promise<string> {
-  const bare = await mkdtemp(path.join(fixtureBase, 'wt-origin-'));
+async function pushParentMainToOrigin(parent: string, prefix = 'wt-origin-'): Promise<string> {
+  const bare = await mkdtemp(path.join(fixtureBase, prefix));
   await git(bare, ['init', '--bare', '-b', 'main']);
   await git(parent, ['remote', 'add', 'origin', httpOrigin(bare)]);
   await git(parent, ['push', '-u', 'origin', 'main']);
@@ -4755,6 +4759,58 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
           expect.objectContaining({ base: expected }),
         );
       } finally {
+        await rm(parent, { recursive: true, force: true });
+        await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+      }
+    },
+  );
+
+  it.each(['legacy', 'sealed'])(
+    'create_pr uses the approved destination from a %s snapshot',
+    async (format) => {
+      const key = vi
+        .spyOn(secretsService, 'getMasterKek')
+        .mockResolvedValue(randomBytes(32).toString('hex'));
+      const { parent, wt } = await setupWorktree();
+      const prefix = randomBytes(8).toString('hex');
+      const bare = await pushParentMainToOrigin(parent, prefix);
+      try {
+        const approved = httpOrigin(bare);
+        const saved = `${approved}?${randomBytes(8).toString('hex')}@host.test/repo`;
+        const snapshot: gitPush.OriginSnapshot =
+          format === 'legacy'
+            ? { originUrl: approved, originWithheld: true }
+            : await gitPush.originSnapshot(parent, saved);
+        if (format === 'sealed') {
+          expect(snapshot.originUrl === 'http: [withheld]').toBe(true);
+          expect(typeof snapshot.originBinding).toBe('string');
+          expect(JSON.stringify(snapshot).includes(prefix)).toBe(false);
+        }
+        const h = makeDb();
+        const detected = det(wt, {
+          hasOrigin: true,
+          ...snapshot,
+          prWorkflowAvailable: true,
+        });
+        await worktreeCleanupStep.apply(
+          mkCtx(parent, h.db),
+          applyArgs(detected, {
+            action: 'create_pr',
+            prCredentialId: 'cred-1',
+            prBaseBranch: 'main',
+          }),
+        );
+        expect(resolveForgeContext).toHaveBeenLastCalledWith(
+          expect.objectContaining({ remoteUrl: approved }),
+        );
+        expect(fetchProbe.pushes).toContainEqual(expect.objectContaining({ remoteUrl: approved }));
+        expect(await revOf(bare, 'feature/x')).toBe(await revOf(parent, 'feature/x'));
+        const stamp = h.taskWrites.find((row) => row.prRemoteUrl)?.prRemoteUrl;
+        expect(typeof stamp).toBe('string');
+        expect((await readGitBinding(stamp as string)) === approved).toBe(true);
+        expect(JSON.stringify(h.taskWrites).includes(prefix)).toBe(false);
+      } finally {
+        key.mockRestore();
         await rm(parent, { recursive: true, force: true });
         await rm(bare, { recursive: true, force: true, maxRetries: 5 });
       }

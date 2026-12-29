@@ -133,7 +133,8 @@ describe('detectOrigin / getOriginUrl read a failed git as an error', () => {
     });
     const saved = `https://${same ? prefix : 'other'}?tail@example.test/repo`;
     let withheld = false;
-    await getOriginUrl(dir, { saved, onWithheld: () => (withheld = true) });
+    const shown = await getOriginUrl(dir, { saved, onWithheld: () => (withheld = true) });
+    expect(shown?.includes(prefix)).toBe(!same);
     expect(withheld).toBe(same);
   });
 

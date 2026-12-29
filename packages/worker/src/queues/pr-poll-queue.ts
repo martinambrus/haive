@@ -13,7 +13,8 @@ import {
   type TaskJobPayload,
 } from '@haive/shared';
 import { OPEN_WAIT_INTO_IDLE_MS, schema, type Database } from '@haive/database';
-import { gitRemoteIdentity, isAllowedGitTransportUrl } from '@haive/shared/schemas';
+import { prOriginBinding, readGitBinding } from '../repo/git-binding.js';
+import { isAllowedGitTransportUrl } from '@haive/shared/schemas';
 import { getDb } from '../db.js';
 import { getBullRedis } from '../redis.js';
 import { ForgeRateLimitError, resolveForgeContext, resolveForgeProvider } from '../forge/index.js';
@@ -174,10 +175,10 @@ async function pollTask(db: Database, task: PrWaitTask): Promise<void> {
       );
       return;
     }
-    const remoteUrl = task.prRemoteUrl
-      ? gitRemoteIdentity(task.prRemoteUrl)
+    const prRemoteUrl = task.prRemoteUrl
+      ? await prOriginBinding(task.prRemoteUrl)
       : await legacyPrOrigin(db, task);
-    if (!remoteUrl) {
+    if (!prRemoteUrl) {
       await recordPollError(db, task.id, 'repository has no remote URL to poll the pull request');
       return;
     }
@@ -185,7 +186,7 @@ async function pollTask(db: Database, task: PrWaitTask): Promise<void> {
       db,
       userId: task.userId,
       credentialId: task.prCredentialId,
-      remoteUrl,
+      remoteUrl: await readGitBinding(prRemoteUrl),
     });
     host = forgeCtx.host;
     if (isBackingOff(host)) return;
@@ -198,7 +199,7 @@ async function pollTask(db: Database, task: PrWaitTask): Promise<void> {
     if (state.state === 'open') {
       await db
         .update(schema.tasks)
-        .set({ prRemoteUrl: remoteUrl, prPollError: null, updatedAt: new Date() })
+        .set({ prRemoteUrl, prPollError: null, updatedAt: new Date() })
         .where(eq(schema.tasks.id, task.id));
       return;
     }
@@ -214,7 +215,7 @@ async function pollTask(db: Database, task: PrWaitTask): Promise<void> {
             prState: 'merged',
             prMergedAt: state.mergedAt ?? new Date(),
             prPollError: null,
-            prRemoteUrl: remoteUrl,
+            prRemoteUrl,
             updatedAt: new Date(),
           })
           .where(
@@ -252,7 +253,7 @@ async function pollTask(db: Database, task: PrWaitTask): Promise<void> {
     // closed without merging
     await db
       .update(schema.tasks)
-      .set({ prState: 'closed', prRemoteUrl: remoteUrl, prPollError: null, updatedAt: new Date() })
+      .set({ prState: 'closed', prRemoteUrl, prPollError: null, updatedAt: new Date() })
       .where(eq(schema.tasks.id, task.id));
     log.info({ taskId: task.id, prUrl: task.prUrl }, 'pull request closed without merging');
   } catch (err) {
@@ -274,20 +275,25 @@ async function legacyPrOrigin(db: Database, task: PrWaitTask): Promise<string | 
     columns: { detectOutput: true, output: true },
   });
   const output = step?.output as { action?: unknown; prUrl?: unknown } | null;
-  const detected = step?.detectOutput as { originUrl?: unknown } | null;
+  const detected = step?.detectOutput as {
+    originUrl?: unknown;
+    originWithheld?: boolean;
+    originBinding?: string;
+  } | null;
   if (
     output?.action === 'create_pr' &&
     output.prUrl === task.prUrl &&
-    typeof detected?.originUrl === 'string' &&
-    isAllowedGitTransportUrl(detected.originUrl)
+    typeof detected?.originUrl === 'string'
   ) {
-    return gitRemoteIdentity(detected.originUrl);
+    if (detected.originBinding) return detected.originBinding;
+    if (isAllowedGitTransportUrl(detected.originUrl))
+      return prOriginBinding(detected.originUrl, detected.originWithheld);
   }
   const repo = await db.query.repositories.findFirst({
     where: eq(schema.repositories.id, task.repositoryId!),
     columns: { remoteUrl: true },
   });
-  return repo?.remoteUrl ? gitRemoteIdentity(repo.remoteUrl) : null;
+  return repo?.remoteUrl ? prOriginBinding(repo.remoteUrl) : null;
 }
 
 async function recordPollError(db: Database, taskId: string, message: string): Promise<void> {

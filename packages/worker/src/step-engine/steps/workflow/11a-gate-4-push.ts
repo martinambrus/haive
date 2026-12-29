@@ -12,6 +12,7 @@ import {
   gitTransportUrlSchema,
   hasAmbiguousGitUserinfo,
   parseScpLikeGitUrl,
+  redactEditableGitUrl,
   redactGitUrl,
 } from '@haive/shared/schemas';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
@@ -22,9 +23,12 @@ import {
   taskRemoteUrl,
   ensureOrigin,
   getOriginUrl,
+  originSnapshot,
+  type OriginSnapshot,
   gitRun,
   pushBranch,
 } from '../../../repo/git-push.js';
+import { readGitBinding, sealGitBinding } from '../../../repo/git-binding.js';
 import { readCheckoutBranch, recordedBranch } from '../../../repo/checkout-head.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { putBackProjections, warnStep } from '../../../project-state/branch-revert.js';
@@ -39,7 +43,7 @@ async function persistPushOrigin(
   remoteUrl: string,
   credentialId: string | undefined,
   addOrigin: boolean,
-  detectedOriginUrl: string | null,
+  snapshot: OriginSnapshot,
   snapshotFallbacks: { remoteUrl: boolean; credentialId: boolean },
 ): Promise<boolean> {
   // The common, already-bound push needs no repository write or row lock.
@@ -117,21 +121,23 @@ async function persistPushOrigin(
         )
           return false;
         let approvedUrl = remoteUrl;
-        let withholdHost = hasAmbiguousGitUserinfo(remoteUrl);
+        let withholdHost = snapshot.originWithheld || hasAmbiguousGitUserinfo(remoteUrl);
         if (!addOrigin) {
+          let binding: string | undefined;
           const current = await boundedRemoteGit((signal) =>
             getOriginUrl(workspace, {
               signal,
-              onWithheld: () => {
+              onWithheld: (identity) => {
+                binding = identity;
                 withholdHost = true;
               },
             }),
           );
           if (current === null)
             throw new Error('Origin disappeared while this push was waiting; retry');
-          const parsed = gitTransportUrlSchema.safeParse(current);
+          const parsed = gitTransportUrlSchema.safeParse(binding ?? current);
           if (!parsed.success) throw new Error('Origin is not a valid Git remote');
-          const detected = gitTransportUrlSchema.safeParse(detectedOriginUrl);
+          const detected = gitTransportUrlSchema.safeParse(snapshot.originUrl);
           if (!detected.success || parsed.data !== detected.data)
             throw new Error('Origin changed since the form was shown; retry this step');
           approvedUrl = detected.data;
@@ -234,19 +240,18 @@ interface CredentialOption {
   host: string;
 }
 
-interface PushGateDetect {
+interface PushGateDetect extends OriginSnapshot {
   hasGit: boolean;
   workspacePath: string;
   branch: string | null;
   hasOrigin: boolean;
-  originUrl: string | null;
-  originWithheld?: boolean;
   originError?: string | null;
   recentCommits: string;
   repositoryId: string | null;
   boundCredentialId: string | null;
   /** Optional for detection snapshots persisted before saved remotes were shown. */
   savedRemoteUrl?: string | null;
+  savedRemoteBinding?: string;
   credentials: CredentialOption[];
   /** The branch 01 forked the worktree from; absent where 01 did not run or the output predates it. */
   baseBranch?: string | null;
@@ -292,6 +297,14 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
         })
       : null;
 
+    const savedRemoteUrl = repo?.remoteUrl ? redactEditableGitUrl(repo.remoteUrl) : null;
+    const saved = {
+      savedRemoteUrl,
+      ...(repo?.remoteUrl && savedRemoteUrl !== repo.remoteUrl
+        ? { savedRemoteBinding: await sealGitBinding(redactGitUrl(repo.remoteUrl, true)) }
+        : {}),
+    };
+
     const credentialRows = await ctx.db.query.repoCredentials.findMany({
       where: eq(schema.repoCredentials.userId, ctx.userId),
       columns: { id: true, label: true, host: true },
@@ -315,7 +328,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
         recentCommits: '(no git)',
         repositoryId,
         boundCredentialId: repo?.credentialsSecretId ?? null,
-        savedRemoteUrl: repo?.remoteUrl ?? null,
+        ...saved,
         credentials,
         baseBranch,
       };
@@ -324,21 +337,15 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     const { branch, error } = await readCheckoutBranch(workspacePath);
     if (error) throw new Error(`could not read the checkout's current branch: ${error}`);
 
-    let originUrl: string | null = null;
-    let originWithheld = false;
+    let origin: OriginSnapshot = { originUrl: null };
     let originError: string | null = null;
     try {
-      originUrl = await getOriginUrl(workspacePath, {
-        saved: repo?.remoteUrl ?? null,
-        onWithheld: () => {
-          originWithheld = true;
-        },
-      });
+      origin = await originSnapshot(workspacePath, repo?.remoteUrl);
     } catch (err) {
       if (!(err instanceof OriginUrlError)) throw err;
       originError = err.message;
     }
-    const hasOrigin = originUrl !== null;
+    const hasOrigin = origin.originUrl !== null;
 
     const logRes =
       branch === null ? null : await gitRun(workspacePath, ['log', '--oneline', '-10']);
@@ -355,13 +362,12 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
       workspacePath,
       branch,
       hasOrigin,
-      originUrl,
-      ...(originWithheld ? { originWithheld } : {}),
+      ...origin,
       originError,
       recentCommits,
       repositoryId,
       boundCredentialId: repo?.credentialsSecretId ?? null,
-      savedRemoteUrl: repo?.remoteUrl ?? null,
+      ...saved,
       credentials,
       baseBranch,
     };
@@ -561,7 +567,13 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     const hasOrigin = originUrl !== null;
     let remoteUrl = originUrl;
     if (!hasOrigin) {
-      const suppliedUrl = (values.remoteUrl ?? detected.savedRemoteUrl ?? '').trim();
+      const suppliedUrl = (
+        values.remoteUrl ??
+        (detected.savedRemoteBinding
+          ? await readGitBinding(detected.savedRemoteBinding)
+          : detected.savedRemoteUrl) ??
+        ''
+      ).trim();
       if (!suppliedUrl) {
         throw new Error('origin remote URL is required to push');
       }
@@ -586,7 +598,12 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
         remoteUrl!,
         credentialId,
         !hasOrigin,
-        detected.originUrl,
+        {
+          ...detected,
+          originUrl: detected.originBinding
+            ? await readGitBinding(detected.originBinding)
+            : detected.originUrl,
+        },
         {
           remoteUrl: !hasOrigin && values.remoteUrl == null,
           credentialId: values.credentialId == null && credentialId !== undefined,
