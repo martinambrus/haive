@@ -210,6 +210,41 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     },
   );
 
+  it('merges earlier cleanup choices for fields missing from the latest submission', async () => {
+    const stepId = '12-worktree-cleanup';
+    const t = setup({
+      stepId,
+      status: 'failed',
+      rerunGeneration: 2,
+      formValues: { action: 'keep', deleteBranch: false },
+    });
+    t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+    t.fake.insert(schema.taskEvents, {
+      taskId: TASK,
+      taskStepId: TARGET_ROW,
+      eventType: 'step.cleanup_defaults',
+      payload: {
+        rerunGeneration: 2,
+        defaults: {
+          action: 'merge_remove',
+          deleteBranch: true,
+          setUpstream: false,
+          prTitle: 'mine',
+        },
+      },
+    });
+    expect((await t.retry()).status).toBe(200);
+    expect(t.fake.rows(schema.taskEvents)).toContainEqual(
+      expect.objectContaining({
+        eventType: 'step.cleanup_defaults',
+        payload: {
+          rerunGeneration: 3,
+          defaults: { action: 'keep', deleteBranch: false, setUpstream: false, prTitle: 'mine' },
+        },
+      }),
+    );
+  });
+
   it.each(['failed', 'waiting_form', 'pending'] as const)(
     'a CLI switch clears prior attempt warnings on a %s step',
     async (status) => {

@@ -293,7 +293,8 @@ function migrationToRecheck(row: typeof schema.taskSteps.$inferSelect) {
 // that fails in detect has no new answer, so carry the same defaults forward.
 async function rememberCleanupDefaults(tx: DbHandle, row: typeof schema.taskSteps.$inferSelect) {
   let choices = row.formValues;
-  if (!choices && row.rerunGeneration > 0) {
+  // A later form can omit push, squash or PR fields that were offered before.
+  if (row.rerunGeneration > 0) {
     const event = await tx.query.taskEvents.findFirst({
       where: and(
         eq(schema.taskEvents.taskId, row.taskId),
@@ -304,7 +305,7 @@ async function rememberCleanupDefaults(tx: DbHandle, row: typeof schema.taskStep
       columns: { payload: true },
     });
     if (event?.payload?.rerunGeneration === row.rerunGeneration)
-      choices = event.payload.defaults as Record<string, unknown>;
+      choices = { ...(event.payload.defaults as Record<string, unknown>), ...choices };
   }
   if (!choices) return false;
   // Discarding uncommitted work needs fresh consent on every attempt.
