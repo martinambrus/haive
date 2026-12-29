@@ -19,6 +19,8 @@ const PRIOR_READ_MAX_BYTES = 1024 * 1024;
 export interface PriorRef {
   sha: string;
   head: string;
+  /** The checkout commit below the old answers, before Revise moved the scratch. */
+  base?: string;
 }
 
 type Shape = 'file' | 'symlink' | 'directory' | 'submodule';

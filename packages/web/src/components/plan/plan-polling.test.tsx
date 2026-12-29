@@ -739,7 +739,7 @@ describe('PlanMergePanel with a merge task', () => {
     ],
     [
       'failed',
-      'The merge failed. Retry on its task resumes it while its scratch worktree is still there. A Save or Pull may discard it.',
+      'The merge failed. Save and Pull keep any unconfirmed answer. Open the task and choose Retry to resume or Cancel to discard it.',
     ],
   ])('keeps the polled %s outcome after the page removes the merge', async (status, text) => {
     const rerender = await open(taskResponse(PLAN_MERGE_STEP_ID));

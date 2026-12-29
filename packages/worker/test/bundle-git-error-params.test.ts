@@ -204,7 +204,13 @@ for (const mode of ['helper', 'resync', 'tick', 'detect', 'apply'] as const) {
       }
       expect(writes).toBe(mode === 'resync' || mode === 'apply' ? 2 : 1);
       expect(await git(s.extracted, ['remote', 'get-url', 'origin'])).toBe(s.clean);
-      if (bound) {
+      if (bound && mode === 'tick') {
+        expect
+          .soft(lines.map((line) => JSON.parse(line)))
+          .toContainEqual(
+            expect.objectContaining({ bundleId: BUNDLE, name: 'DrizzleQueryError', code: '25006' }),
+          );
+      } else if (bound) {
         expect.soft(lines.map((line) => JSON.parse(line))).toContainEqual(
           expect.objectContaining({
             err: expect.objectContaining({ type: 'DrizzleQueryError', code: '25006', query }),

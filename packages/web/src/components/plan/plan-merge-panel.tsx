@@ -36,7 +36,7 @@ function mergeOutcome(taskId: string, task: Pick<Task, 'status'>): MergeNotice |
         ? 'The remote was merged into your checkout and pushed.'
         : task.status === 'cancelled'
           ? 'This merge was cancelled elsewhere. Its scratch worktree may be discarded unless another merge holds it. This does not undo changes already merged into your checkout.'
-          : 'The merge failed. Retry on its task resumes it while its scratch worktree is still there. A Save or Pull may discard it.',
+          : 'The merge failed. Save and Pull keep any unconfirmed answer. Open the task and choose Retry to resume or Cancel to discard it.',
     retry: task.status === 'failed',
   };
 }

@@ -82,7 +82,10 @@ it.each(['hand-back', 'resync', 'incomplete resync'])(
     const f = await fixture();
     const handBack = vi.spyOn(merge, 'handBackAfterMove');
     const sync = vi.spyOn(projections, 'resyncWithKeptMetadata');
-    if (failure === 'hand-back') handBack.mockRejectedValueOnce(new Error('ownership failed'));
+    if (failure === 'hand-back')
+      handBack.mockRejectedValueOnce(
+        Object.assign(new TypeError('ownership failed'), { code: 'EPERM' }),
+      );
     else if (failure === 'resync') sync.mockRejectedValueOnce(new Error('render failed'));
     else sync.mockResolvedValueOnce(false);
     expect(await f.poll()).toMatchObject({
@@ -90,6 +93,11 @@ it.each(['hand-back', 'resync', 'incomplete resync'])(
       reason: expect.stringMatching(/ownership|project files/i),
     });
     expect(f.warn).toHaveBeenCalled();
+    if (failure === 'hand-back')
+      expect(f.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'TypeError', code: 'EPERM' }),
+        expect.any(String),
+      );
     expect(await f.main()).toBe(f.tip);
     f.tick();
     expect((await f.poll()).status).toBe('merging');
@@ -101,7 +109,7 @@ it.each(['hand-back', 'resync', 'incomplete resync'])(
 );
 
 it.each(['fetch', 'exception', 'merge', 'update-ref', 'seed'])(
-  'logs a scrubbed %s diagnosis only in the worker',
+  'logs a structured %s diagnosis only in the worker',
   async (failure) => {
     const f = await fixture();
     const cause = 'fixture diagnosis https://alice:private@example.invalid/repo?token=hidden';
@@ -112,7 +120,16 @@ it.each(['fetch', 'exception', 'merge', 'update-ref', 'seed'])(
       const run = gitExec.gitRun;
       vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) =>
         args[1].includes(failure === 'merge' ? '--ff-only' : 'update-ref')
-          ? { code: 1, stdout: '', stderr: cause }
+          ? {
+              code: 1,
+              stdout: '',
+              stderr:
+                (failure === 'merge'
+                  ? 'fatal: Not possible to fast-forward, aborting.'
+                  : "fatal: cannot lock ref 'refs/heads/main'") +
+                ' /srv/private/repo https://alice:private@example.invalid/repo?token=hidden\n' +
+                cause,
+            }
           : run(...args),
       );
     } else {
@@ -126,14 +143,38 @@ it.each(['fetch', 'exception', 'merge', 'update-ref', 'seed'])(
       });
       if (failure === 'fetch')
         f.fetch.mockResolvedValueOnce({ code: 128, stdout: '', stderr: cause + ' bound-secret' });
-      else f.fetch.mockRejectedValueOnce(new Error(cause + ' bound-secret'));
+      else
+        f.fetch.mockRejectedValueOnce(
+          Object.assign(new TypeError(cause + ' bound-secret'), { code: 'EIO' }),
+        );
     }
     const result = await f.poll();
     expect(result.status).toBe('held');
     expect(result.reason).not.toContain('fixture diagnosis');
     expect(f.warn).toHaveBeenCalledTimes(1);
     const logs = JSON.stringify(f.warn.mock.calls);
-    expect(logs).toContain('fixture diagnosis');
+    if (failure === 'merge' || failure === 'update-ref')
+      expect(f.warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reason: expect.stringMatching(failure === 'merge' ? /fast-forward/i : /lock ref/i),
+        }),
+        expect.any(String),
+      );
+    if (failure === 'fetch' || failure === 'exception') {
+      expect(logs).not.toContain('fixture diagnosis');
+      expect(f.warn).toHaveBeenCalledWith(
+        expect.objectContaining(
+          failure === 'fetch' ? { code: 128 } : { name: 'TypeError', code: 'EIO' },
+        ),
+        expect.any(String),
+      );
+    } else {
+      expect(logs).not.toContain('fixture diagnosis');
+      expect(f.warn).toHaveBeenCalledWith(
+        expect.objectContaining(failure === 'seed' ? { name: 'Error' } : { code: 1 }),
+        expect.any(String),
+      );
+    }
     expect(logs).not.toMatch(/alice|private|hidden|bound-secret/);
   },
 );

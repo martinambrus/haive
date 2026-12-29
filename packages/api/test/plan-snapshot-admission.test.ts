@@ -1,7 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const USER = vi.hoisted(() => '00000000-0000-4000-8000-0000000000a1');
 const h = vi.hoisted(() => ({ db: undefined as unknown, lock: vi.fn() }));
+vi.mock('../src/lib/cancel-task.js', () => ({
+  enqueueCancelJob: vi.fn(),
+  cancelTaskIfOpen: vi.fn(),
+}));
+import { enqueueCancelJob } from '../src/lib/cancel-task.js';
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('../src/queues.js', () => ({ getTaskQueue: vi.fn() }));
 vi.mock('../src/lib/plan-mirror.js', () => ({
@@ -24,6 +29,11 @@ vi.mock('@haive/shared', async (original) => ({
   lockNewWorkFenceShared: h.lock,
 }));
 
+import { execFileSync } from 'node:child_process';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { spawnPlanTask } from '../src/lib/spawn-plan-task.js';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { schema } from '@haive/database';
@@ -53,7 +63,13 @@ const post = (kind: 'save' | 'pull') =>
 
 beforeEach(() => {
   vi.clearAllMocks();
-  fake = createFakeDb({ repositories: schema.repositories, tasks: schema.tasks });
+  vi.mocked(spawnPlanTask).mockResolvedValue(randomUUID());
+  fake = createFakeDb({
+    repositories: schema.repositories,
+    tasks: schema.tasks,
+    taskEvents: schema.taskEvents,
+    cliProviders: schema.cliProviders,
+  });
   fake.insert(schema.repositories, { id: REPO, userId: USER, name: 'repo', status: 'ready' });
   h.db = fake.db;
   events = [];
@@ -75,6 +91,217 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('plan merge admission after a failed conversation', () => {
+  let template: string;
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync(
+      'git',
+      ['-c', 'user.name=T', '-c', 'user.email=t@example.org', '-c', 'gc.auto=0', ...args],
+      { cwd, stdio: 'pipe' },
+    );
+  beforeAll(async () => {
+    template = await mkdtemp(path.join(tmpdir(), 'plan-merge-template-'));
+    git(template, 'init', '-q', '-b', 'main');
+    git(template, 'commit', '--allow-empty', '-qm', 'checkout');
+  });
+  afterAll(async () => {
+    await rm(template, { recursive: true, force: true });
+  });
+
+  it.each(['pending', 'finished', 'rewritten'])(
+    'checks a %s discard or idle scratch',
+    async (state) => {
+      const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-cancel-'));
+      const scratch = path.join(root, '.haive/worktrees/plan-merge');
+      try {
+        await cp(template, root, { recursive: true });
+        git(root, 'commit', '--allow-empty', '-qm', 'old tip');
+        git(root, 'worktree', 'add', '-q', '--detach', scratch);
+        git(scratch, 'update-ref', 'refs/worktree/haive-plan-base', 'HEAD');
+        fake.patch(schema.repositories, REPO, { storagePath: root });
+        const task = { repositoryId: REPO, userId: USER, type: 'plan_merge', title: 'Merge' };
+        fake.insert(schema.tasks, {
+          ...task,
+          id: randomUUID(),
+          status: 'failed',
+          createdAt: new Date(1),
+          completedAt: new Date(2),
+        });
+        const id = randomUUID();
+        if (state === 'rewritten') git(root, 'reset', '--hard', 'HEAD^');
+        else {
+          git(scratch, 'commit', '--allow-empty', '-qm', 'answer');
+          fake.insert(schema.tasks, {
+            ...task,
+            id,
+            status: 'cancelled',
+            createdAt: new Date(3),
+            completedAt: new Date(4),
+          });
+          if (state === 'finished')
+            fake.insert(schema.taskEvents, {
+              taskId: id,
+              eventType: 'task.cancel_finished',
+              payload: {},
+            });
+        }
+        const res = await app.request('/' + REPO + '/plan/merge', { method: 'POST', body: '{}' });
+        if (state === 'rewritten') expect(res.status).toBe(201);
+        else {
+          expect.soft(enqueueCancelJob).toHaveBeenCalledExactlyOnceWith(id, USER);
+          expect(res.status).toBe(409);
+          expect(await res.json()).toMatchObject({
+            code: 'plan_merge_cancelled',
+            retryable: true,
+            taskId: id,
+            error: expect.stringContaining(id),
+          });
+          expect(spawnPlanTask).not.toHaveBeenCalled();
+        }
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  // An unmarked scratch: only task history can name its holder.
+  it.each([
+    [
+      'a failure after a newer cancel',
+      [
+        ['failed', 1, 4],
+        ['cancelled', 2, 3],
+      ],
+      'plan_merge_failed',
+      0,
+    ],
+    [
+      'a cancel of an older task',
+      [
+        ['cancelled', 1, 4],
+        ['failed', 2, 3],
+      ],
+      'plan_merge_unowned',
+      null,
+    ],
+    ['no conversation at all', [], null, null],
+  ] as const)(
+    'names the holder of an unmarked answer after %s',
+    async (_name, history, code, named) => {
+      const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-legacy-'));
+      const scratch = path.join(root, '.haive/worktrees/plan-merge');
+      try {
+        await cp(template, root, { recursive: true });
+        git(root, 'worktree', 'add', '-q', '--detach', scratch);
+        git(scratch, 'commit', '--allow-empty', '-qm', 'answer');
+        fake.patch(schema.repositories, REPO, { storagePath: root });
+        const ids = history.map(() => randomUUID());
+        history.forEach(([status, created, completed], i) =>
+          fake.insert(schema.tasks, {
+            id: ids[i],
+            userId: USER,
+            repositoryId: REPO,
+            type: 'plan_merge',
+            title: 'Merge',
+            status,
+            createdAt: new Date(created),
+            completedAt: new Date(completed),
+          }),
+        );
+        const res = await app.request('/' + REPO + '/plan/merge', { method: 'POST', body: '{}' });
+        expect(enqueueCancelJob).not.toHaveBeenCalled();
+        if (!code) {
+          expect(res.status).toBe(201);
+          return;
+        }
+        expect(res.status).toBe(409);
+        const body = (await res.json()) as Record<string, unknown>;
+        expect(body).toMatchObject({ code });
+        expect(body.taskId).toBe(named === null ? undefined : ids[named]);
+        if (code === 'plan_merge_unowned')
+          expect(body.error).toContain('git worktree remove --force .haive/worktrees/plan-merge');
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('refuses a scratch it cannot verify instead of failing the request', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-unverified-'));
+    try {
+      await cp(template, root, { recursive: true });
+      await mkdir(path.join(root, '.haive/worktrees/plan-merge'), { recursive: true });
+      await writeFile(path.join(root, '.haive/worktrees/plan-merge/.git'), 'gitdir: missing\n');
+      fake.patch(schema.repositories, REPO, { storagePath: root });
+      const res = await app.request('/' + REPO + '/plan/merge', { method: 'POST', body: '{}' });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        code: 'plan_merge_unverified',
+        error: expect.stringContaining('git worktree list'),
+      });
+      expect(spawnPlanTask).not.toHaveBeenCalled();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['committed', 'staged', 'open', 'idle', 'gone', 'landed', 'completed'])(
+    'checks the %s scratch before starting',
+    async (state) => {
+      const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-admission-'));
+      const scratch = path.join(root, '.haive/worktrees/plan-merge');
+      try {
+        await cp(template, root, { recursive: true });
+        if (state !== 'gone') git(root, 'worktree', 'add', '-q', '--detach', scratch);
+        if (['committed', 'completed', 'landed'].includes(state))
+          git(scratch, 'commit', '--allow-empty', '-qm', 'answer');
+        if (state === 'landed') git(root, 'merge', '--ff-only', 'worktrees/plan-merge/HEAD');
+        if (state === 'staged') {
+          await writeFile(path.join(scratch, 'answer'), 'choice');
+          git(scratch, 'add', 'answer');
+        }
+        if (state === 'open') {
+          git(root, 'commit', '--allow-empty', '-qm', 'incoming');
+          git(scratch, 'merge', '--no-ff', '--no-commit', 'main');
+        }
+        const id = randomUUID();
+        fake.patch(schema.repositories, REPO, { storagePath: root });
+        fake.insert(schema.tasks, {
+          id,
+          userId: USER,
+          repositoryId: REPO,
+          type: 'plan_merge',
+          title: 'Merge',
+          status: state === 'completed' ? 'completed' : 'failed',
+          createdAt: new Date(),
+          completedAt: new Date(),
+        });
+        const response = await app.request('/' + REPO + '/plan/merge', {
+          method: 'POST',
+          body: '{}',
+        });
+        if (state === 'completed') {
+          expect(response.status).toBe(409);
+          expect(await response.json()).toMatchObject({ code: 'plan_merge_unowned' });
+        } else if (['idle', 'gone', 'landed'].includes(state)) {
+          expect(response.status).toBe(201);
+          expect(spawnPlanTask).toHaveBeenCalledOnce();
+        } else {
+          expect(response.status).toBe(409);
+          expect(await response.json()).toMatchObject({
+            code: 'plan_merge_failed',
+            taskId: id,
+            error: expect.stringMatching(new RegExp(id + '.*Retry or Cancel')),
+          });
+          expect(spawnPlanTask).not.toHaveBeenCalled();
+        }
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe.each(['save', 'pull'] as const)('snapshot %s admission', (kind) => {

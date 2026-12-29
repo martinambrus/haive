@@ -9,7 +9,7 @@ import type {
   HaiveDataStatus,
 } from '@haive/shared/haive-data';
 import { haiveDataSaveRequestSchema } from '@haive/shared/haive-data';
-import { api, startPlanMerge } from '@/lib/api-client';
+import { api, startPlanMerge, type ApiError } from '@/lib/api-client';
 import { Button, Card, Input, Label } from '@/components/ui';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
 import { MarkdownView } from '@/components/markdown/markdown-view';
@@ -90,6 +90,8 @@ function FileList({ paths }: { paths: string[] }) {
   );
 }
 
+type MergeError = { message: string; taskId?: string };
+
 function SaveResult({
   result,
   resolveDisabled,
@@ -102,7 +104,7 @@ function SaveResult({
   resolveDisabled: boolean;
   startingMerge: boolean;
   mergeTaskId: string | null;
-  mergeError: string | null;
+  mergeError: MergeError | null;
   onResolve: () => void;
 }) {
   const title = {
@@ -168,7 +170,8 @@ function SaveResult({
           )}
           {mergeError && (
             <div role="alert">
-              <MarkdownView body={mergeError} />
+              <MarkdownView body={mergeError.message} />
+              {mergeError.taskId && <TaskLink id={mergeError.taskId} />}
             </div>
           )}
           {mergeTaskId ? (
@@ -209,7 +212,7 @@ export function HaiveDataPanel({ repositoryId }: { repositoryId: string }) {
     : (messageCheck.error.issues[0]?.message ?? 'Invalid commit message');
   const [startingMerge, setStartingMerge] = useState(false);
   const [mergeTaskId, setMergeTaskId] = useState<string | null>(null);
-  const [mergeError, setMergeError] = useState<string | null>(null);
+  const [mergeError, setMergeError] = useState<MergeError | null>(null);
   const [refresh, setRefresh] = useState(0);
   const busy = useRef(false);
   const refreshing = useRef(true);
@@ -324,7 +327,16 @@ export function HaiveDataPanel({ repositoryId }: { repositoryId: string }) {
       setMergeTaskId(taskId);
       if (mounted.current) router.push(`/tasks/${encodeURIComponent(taskId)}`);
     } catch (err) {
-      setMergeError(err instanceof Error ? err.message : 'Could not start the merge conversation');
+      const error = err as ApiError | null;
+      // Every refusal that names a merge task links it, a cancelled one included.
+      const taskId =
+        typeof error?.code === 'string' && error.code.startsWith('plan_merge_')
+          ? (error.body as { taskId?: unknown } | undefined)?.taskId
+          : null;
+      setMergeError({
+        message: err instanceof Error ? err.message : 'Could not start the merge conversation',
+        ...(typeof taskId === 'string' ? { taskId } : {}),
+      });
     } finally {
       busy.current = false;
       reload();

@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import * as locks from '../src/step-engine/merge-dir-claim.js';
+import { logger } from '@haive/shared/logger';
 import { configService } from '@haive/shared';
 import { writeFileNoFollow } from '@haive/shared/fs-safe';
 import { schema } from '@haive/database';
@@ -32,8 +33,13 @@ it.each(['failed', 'cancelled'] as const)(
     const f = await superseded(status);
     vi.mocked(configService.getBoolean).mockResolvedValue(false);
     const sweep = () => recoverSupersededLandings(f.db, { landingRecoveryCooldownMs: 0 });
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     f.sync.mockResolvedValueOnce(false);
     expect(await sweep()).toMatch(/ownership/);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Error', parkId: expect.any(String) }),
+      'claim landing recovery deferred',
+    );
     const park = () => f.db.query.taskClaimParks.findFirst();
     expect(await park()).toMatchObject({
       state: 'superseded',

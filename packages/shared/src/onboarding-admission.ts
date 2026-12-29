@@ -12,6 +12,7 @@ import {
 } from '@haive/database';
 import { CLI_PROVIDER_LIST } from './cli-providers/index.js';
 import { lstatNoFollow } from './fs-safe.js';
+import { planScratchRefusal, type PlanScratchRefusal } from './plan/merge-admission.js';
 import { lockPlanMerge } from './plan/merge-lock.js';
 import { KB_DIR } from './knowledge-paths.js';
 import {
@@ -648,7 +649,7 @@ export async function reviveRefusal(
   tx: DbTx,
   taskId: string,
 ): Promise<
-  | { task: ReviveTask; refusal: ReviveRefusal }
+  | { task: ReviveTask; refusal: ReviveRefusal | PlanScratchRefusal }
   | { task: ReviveTask; admission: Exclude<UpgradeAdmission, { admitted: true }> }
   | null
 > {
@@ -657,6 +658,7 @@ export async function reviveRefusal(
   const [revived] = await tx
     .select({
       type: schema.tasks.type,
+      userId: schema.tasks.userId,
       repositoryId: schema.tasks.repositoryId,
       metadata: schema.tasks.metadata,
     })
@@ -667,6 +669,15 @@ export async function reviveRefusal(
     await lockPlanMerge(tx, revived.repositoryId);
   }
   const check = await checkRevive(tx, taskId, !!revived && taskMayRunWithoutRepository(revived));
+  if (!check && revived?.type === 'plan_merge' && revived.repositoryId) {
+    const repo = await tx.query.repositories.findFirst({
+      where: eq(schema.repositories.id, revived.repositoryId),
+      columns: { storagePath: true, localPath: true },
+    });
+    const root = repo?.storagePath ?? repo?.localPath;
+    const refusal = root && (await planScratchRefusal(tx, revived.repositoryId, root, taskId));
+    if (refusal) return { task: revived, refusal };
+  }
   if (!check) return null;
   if (check.refusal) return { task: check.task, refusal: check.refusal };
   if (check.task.type !== 'onboarding_upgrade') return null;

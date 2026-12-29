@@ -1,5 +1,5 @@
 import { gitTemplate } from '../../../../test/support/git-template.js';
-import { planConfirmationTip } from '../../../plan/merge.js';
+import { ensurePlanMergeWorktree, planConfirmationTip } from '../../../plan/merge.js';
 import { fixtureBase, networkGitArgs } from '../../../../test/support/git-http.js';
 import { execFile } from 'node:child_process';
 import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -309,7 +309,7 @@ describe('plan merge: a fixer that did not finish', () => {
     ]);
   });
 
-  it('reports what the conversation whose merge it resumes never reported', async () => {
+  it('only lets the owner resume the open merge and report interrupted moves', async () => {
     const local = await unrelatedPair();
     const { db, events } = fakeDb();
     const first = await planMergeStep.detect!(contextFor(local, db));
@@ -324,11 +324,13 @@ describe('plan merge: a fixer that did not finish', () => {
     );
 
     const next = { ...contextFor(local, db), taskId: 't2', taskStepId: 's2' } as StepContext;
-    const resumed = await planMergeStep.detect!(next);
+    await expect(planMergeStep.detect!(next)).rejects.toThrow(/t1/);
+    const owner = contextFor(local, db);
+    const resumed = await planMergeStep.detect!(owner);
     expect(resumed.fixBaselineOwner).toBe('t1');
-    await planMergeStep.llm!.prepareWorkspace!({ ctx: next, detected: resumed, formValues: {} });
+    await planMergeStep.llm!.prepareWorkspace!({ ctx: owner, detected: resumed, formValues: {} });
     expect(events.find((e) => e.eventType === 'merge.fixer_leftovers')).toMatchObject({
-      taskId: 't2',
+      taskId: 't1',
       payload: { interrupted: ['.haive/merge-leftovers/t1/inv1'] },
     });
   });
@@ -412,6 +414,75 @@ async function parkedAnswer() {
   const { db } = fakeDb();
   return { local, remote, ...(await resolved(local, db, 'b c\n')) };
 }
+
+it('opens a new conversation on the rewritten checkout when the scratch still holds only its recorded base', async () => {
+  const { dir } = await parked.copy();
+  const local = path.join(dir, 'local');
+  await git(local, ['remote', 'set-url', 'origin', path.join(dir, 'remote')]);
+  const wt = await ensurePlanMergeWorktree(local);
+  await git(local, ['commit', '--amend', '-m', 'rewritten']);
+  await planMergeStep.detect!(contextFor(local, fakeDb().db));
+  expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(await git(local, ['rev-parse', 'HEAD']));
+});
+
+it.each(['checkout', 'reset'])('does not cross a legacy %s onto a dropped merge', async (move) => {
+  const { local, wt } = await parkedAnswer();
+  const base = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  await git(wt, ['reset', '--hard', base]);
+  await git(local, ['switch', '-c', 'side']);
+  await git(local, ['commit', '--allow-empty', '-m', 'side']);
+  await git(local, ['switch', 'main']);
+  await git(local, ['merge', '--no-ff', 'side', '-m', 'checkout merge']);
+  await git(
+    wt,
+    move === 'checkout' ? ['checkout', '--detach', 'main'] : ['reset', '--hard', 'main'],
+  );
+  await git(wt, ['update-ref', '-d', 'refs/worktree/haive-plan-base']);
+  await git(wt, ['merge', '-s', 'ours', '--no-ff', 'origin/main', '-m', 'answer']);
+  const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  await git(local, ['reset', '--hard', base]);
+  await expect(planConfirmationTip(local, base, answer, {})).rejects.toThrow(
+    /checkout moved back/i,
+  );
+});
+
+it('confirms legacy stacked answers on an unmoved checkout', async () => {
+  const { local, remote, ctx, wt } = await parkedAnswer();
+  await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);
+  await planMergeStep.detect!(ctx);
+  const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  expect((await git(wt, ['rev-parse', 'HEAD~2'])).trim()).toBe(head);
+  await git(wt, ['update-ref', '-d', 'refs/worktree/haive-plan-base']);
+  await expect(planConfirmationTip(local, head, answer, {})).resolves.toBe(answer);
+});
+
+it.each([true, false])(
+  'excludes a dropped checkout merge from replaced resolutions, including on Retry (legacy: %s)',
+  async (legacy) => {
+    const { dir } = await parked.copy();
+    const local = path.join(dir, 'local');
+    await git(local, ['remote', 'set-url', 'origin', path.join(dir, 'remote')]);
+    await git(local, ['switch', '-c', 'side']);
+    await git(local, ['commit', '--allow-empty', '-m', 'side']);
+    await git(local, ['switch', 'main']);
+    await git(local, ['merge', '--no-ff', '--no-commit', 'side']);
+    await write(local, 'dropped', 'checkout decision\n');
+    await git(local, ['add', 'dropped']);
+    await git(local, ['commit', '-m', 'checkout merge']);
+    const { ctx, wt } = await resolved(local, fakeDb().db, 'both\n');
+    if (legacy) await git(wt, ['update-ref', '-d', 'refs/worktree/haive-plan-base']);
+    const collect = await planMergeStep.detect!(ctx);
+    await git(local, ['reset', '--hard', 'HEAD^1']);
+    await revise(ctx, collect);
+    for (let pass = 0; pass < 2; pass++) {
+      const next = await planMergeStep.detect!(ctx);
+      expect(next.conflicts).toEqual(['README.md']);
+      expect(next.reviewPaths ?? []).not.toContain('dropped');
+      expect(promptOf(next)).not.toContain('checkout decision');
+    }
+  },
+);
 
 it.each(['checkout first', 'origin first'])('recovers a stacked answer with %s', async (order) => {
   const { local, remote, ctx, wt } = await parkedAnswer();
@@ -694,18 +765,18 @@ describe('plan merge: asking for a change after the merge was resolved', () => {
     expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(sha);
   });
 
-  it('offers a resolution another conversation left, without reopening it', async () => {
+  it('refuses a resolution another conversation left, even on a direct worker pass', async () => {
     const local = await unrelatedPair();
     const { db, flags } = fakeDb();
     const { wt } = await resolved(local, db);
     const sha = (await git(wt, ['rev-parse', 'HEAD'])).trim();
     flags.readTaskId = 't2';
-    const next = await planMergeStep.detect!({
-      ...contextFor(local, db),
-      taskId: 't2',
-    } as StepContext);
-    expect(next.conflicts).toEqual([]);
-    expect(next.mergeOpen).toBe(false);
+    await expect(
+      planMergeStep.detect!({
+        ...contextFor(local, db),
+        taskId: 't2',
+      } as StepContext),
+    ).rejects.toThrow(/t1/);
     expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(sha);
   });
 });
@@ -974,6 +1045,8 @@ describe("plan merge: discarding a cancelled conversation's merge", () => {
     expect(await registered(local, stale)).toBe(true);
     flags.others = [];
     await discardPlanMerge(db as never, 't2');
+    expect(await registered(local, wt)).toBe(true);
+    await discardPlanMerge(db as never, 't1');
     expect(await registered(local, other)).toBe(true);
     expect.soft(await registered(local, stale)).toBe(false);
     await expect(lstat(stale)).rejects.toMatchObject({ code: 'ENOENT' });

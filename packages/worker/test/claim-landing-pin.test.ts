@@ -69,7 +69,7 @@ it('claims the root and warns only once per recovery cooldown', async () => {
   const f = await fixture();
   const handBack = vi
     .spyOn(merge, 'handBackAfterMove')
-    .mockRejectedValue(new Error('ownership failed'));
+    .mockRejectedValue(Object.assign(new TypeError('ownership failed'), { code: 'EPERM' }));
   const claim = vi.spyOn(checkout, 'withCheckoutMutation');
   expect((await f.poll()).status).toBe('held');
   expect((await f.poll()).status).toBe('held');
@@ -80,6 +80,10 @@ it('claims the root and warns only once per recovery cooldown', async () => {
   expect((await f.poll()).status).toBe('held');
   expect(claim).toHaveBeenCalledTimes(2);
   expect(f.warn).toHaveBeenCalledTimes(2);
+  expect(f.warn).toHaveBeenLastCalledWith(
+    expect.objectContaining({ name: 'TypeError', code: 'EPERM' }),
+    expect.any(String),
+  );
   handBack.mockRestore();
   f.tick();
   expect((await f.poll()).status).toBe('merging');

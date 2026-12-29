@@ -1,3 +1,4 @@
+import type { PriorRef } from './merge-prior.js';
 import { randomUUID } from 'node:crypto';
 import { headBoundaryWants, originTrackingArgs } from '../repo/git-fetch.js';
 import { HAIVE_DATA_FILES, logger } from '@haive/shared';
@@ -42,7 +43,7 @@ import type { Database } from '@haive/database';
  * the conflict-resolution step both drive it, and only one of them has a task.
  */
 
-/** The scratch worktree every plan merge happens in.
+/** The scratch worktree a plan merge conversation owns.
  *
  *  NOT the main checkout. A conflicted merge can sit unresolved for as long as a
  *  person takes to answer, and the main checkout is mounted into agent sandboxes and
@@ -79,7 +80,10 @@ export async function ensurePlanMergeWorktree(repoPath: string): Promise<string>
 
 /** Only a checkout this pass created can be discarded on refusal. Pin its starting commit
  * so that a commit made while the fetch is in flight survives too. */
-export async function preparePlanMergeWorktree(repoPath: string): Promise<string | null> {
+export async function preparePlanMergeWorktree(
+  repoPath: string,
+  options: { conversation?: boolean } = {},
+): Promise<string | null> {
   const worktreePath = planMergeWorktreePath(repoPath);
   await gitRun(repoPath, ['worktree', 'prune']);
   const head = await headCommit(repoPath);
@@ -101,7 +105,12 @@ export async function preparePlanMergeWorktree(repoPath: string): Promise<string
     const scratch = await headCommit(worktreePath);
     if (scratch !== head && (await idleScratch(repoPath, worktreePath))) {
       // A detached commit outside the checkout's history may be the agent's answer.
-      if (await isAncestor(repoPath, scratch, head)) {
+      if (
+        // Only a conversation needs to reuse a rewritten base. Save and Pull
+        // can use a temporary worktree without losing the detached reference.
+        (options.conversation && scratch === (await commitOf(worktreePath, PLAN_BASE_REF))) ||
+        (await isAncestor(repoPath, scratch, head))
+      ) {
         await moveScratch(worktreePath, scratch, head, [
           'checkout',
           '--detach',
@@ -164,8 +173,19 @@ async function clearScratchMove(dir: string): Promise<void> {
     throw new Error(`git update-ref (plan merge) failed (exit ${cleared.code}).`);
 }
 
-async function idleScratch(repoPath: string, worktreePath: string): Promise<boolean> {
+export async function idleScratch(
+  repoPath: string,
+  worktreePath: string,
+  createdHere = false,
+): Promise<boolean> {
   if (await gitOperationInProgress(worktreePath, repoPath)) return false;
+  if (createdHere) {
+    // Checkout filters can leave a fresh worktree dirty. Still protect an
+    // answer staged between the two transactions that take the merge lock.
+    const staged = await gitRun(worktreePath, ['diff', '--cached', '--quiet', 'HEAD', '--']);
+    if (staged.code === 0 || staged.code === 1) return staged.code === 0;
+    throw new Error(`git diff (plan merge) failed (exit ${staged.code}).`);
+  }
   const status = await gitRun(worktreePath, [
     '--no-optional-locks',
     'status',
@@ -303,7 +323,13 @@ export async function fetchOrigin(
     env,
   );
   if (probe.code === 2 && probe.stdout === '') return 'absent';
-  throw new Error(`git fetch failed: ${scrubSecret(res.stderr || res.stdout, secret)}`);
+  throw Object.assign(
+    new Error(`git fetch failed: ${scrubSecret(res.stderr || res.stdout, secret)}`),
+    {
+      code: res.code,
+      [LOG_DETAILS_ONLY]: true,
+    },
+  );
 }
 
 async function isShallow(repoPath: string): Promise<boolean> {
@@ -522,11 +548,12 @@ export async function unlandedResolvedMerge(args: {
   repoPath: string;
   worktreePath: string;
   branch: string;
-}): Promise<{ sha: string; head: string } | null> {
+}): Promise<PriorRef | null> {
   const { repoPath, worktreePath, branch } = args;
   const sha = await commitOf(worktreePath, 'HEAD');
   if (sha === null || (await commitOf(worktreePath, `${sha}^2`)) === null) return null;
-  if (sha === (await commitOf(worktreePath, PLAN_BASE_REF))) return null;
+  const base = await commitOf(worktreePath, PLAN_BASE_REF);
+  if (sha === base) return null;
   const head = await commitOf(worktreePath, `${sha}^1`);
   if (head === null) return null;
   const landed = await gitRun(repoPath, [
@@ -536,7 +563,7 @@ export async function unlandedResolvedMerge(args: {
     `refs/heads/${branch}`,
   ]);
   if (landed.code === 0) return null;
-  if (landed.code === 1) return { sha, head };
+  if (landed.code === 1) return { sha, head, ...(base ? { base } : {}) };
   throw new Error(`git merge-base failed: ${(landed.stderr || landed.stdout).trim()}`);
 }
 
@@ -607,16 +634,46 @@ async function isAncestor(dir: string, older: string, newer: string): Promise<bo
   throw new Error(`git merge-base (plan merge) failed (exit ${result.code}).`);
 }
 
+// A legacy scratch has no base ref. Its first parent can be another answer,
+// but also a checkout merge dropped by a reset, even one from the same origin.
+// Cross an earlier merge only if the scratch itself moved from its first parent
+// to that merge. If the reflog expired, leave the ambiguous answer for Revise.
+async function legacyAnswerBase(dir: string, head: string, answer: string): Promise<string> {
+  const log = await gitRun(dir, ['reflog', 'show', '--format=%H%x09%gs', 'HEAD']);
+  if (log.code !== 0) throw new Error(`git reflog (plan merge) failed (exit ${log.code}).`);
+  const entries = log.stdout.split('\n');
+  const tips = entries.map((line) => line.split('\t', 1)[0]);
+  let index = tips.indexOf(answer);
+  let current = answer;
+  while (!(await isAncestor(dir, current, head))) {
+    if (!(await commitOf(dir, `${current}^2`))) break;
+    const parent = await commitOf(dir, `${current}^1`);
+    if (!parent) break;
+    // A forward checkout or reset records the same pair as a merge made here.
+    if (index >= 0 && /\t(?:checkout|reset):/.test(entries[index]!)) break;
+    if (current !== answer && (index < 0 || tips[index] !== current || tips[index + 1] !== parent))
+      break;
+    current = parent;
+    if (index >= 0) index++;
+  }
+  return current;
+}
+
 // Detect can stack another origin merge on an answer while confirmation is parked.
 // Only a chain of scratch merges back to the recorded checkout can be carried forward.
-// Older worktrees have no proof of that boundary and keep the fast-forward check alone.
+// Older worktrees have no proof of that boundary, so they cannot add a merge.
 async function checkoutAdvancedFromAnswer(
   dir: string,
   head: string,
   answer: string,
 ): Promise<boolean> {
   const base = await commitOf(planMergeWorktreePath(dir), PLAN_BASE_REF);
-  if (!base || !(await isAncestor(dir, base, head))) return false;
+  if (!base) {
+    const prior = await legacyAnswerBase(planMergeWorktreePath(dir), head, answer);
+    if (!(await isAncestor(dir, prior, head))) throw new PlanCheckoutMovedBackError();
+    return false;
+  }
+  if (!(await isAncestor(dir, base, head))) throw new PlanCheckoutMovedBackError();
   let merge = answer;
   while (merge !== base) {
     if (!(await commitOf(dir, `${merge}^2`))) return false;
@@ -627,17 +684,45 @@ async function checkoutAdvancedFromAnswer(
   return true;
 }
 
-export async function planRevisionBase(
-  repoPath: string,
-  branch: string,
-  answer: { sha: string; head: string },
-): Promise<string> {
+// Revise builds a fresh merge even when a reset and new commits have left the
+// checkout and answer on different lines of history. Never reuse a dropped tip.
+export async function planRevisionBase(repoPath: string, branch: string): Promise<string> {
   const head = await commitOf(repoPath, `refs/heads/${branch}`);
   if (!head) throw new Error('The checkout branch is unavailable. Restore it and retry this step.');
-  return (await checkoutAdvancedFromAnswer(repoPath, head, answer.sha)) ? head : answer.head;
+  return head;
 }
 
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
+// A temporary merge gets its own index and HEAD. A crash leaves it to the same
+// reaper whether it belonged to Confirm or to an automatic Save or Pull.
+export async function withTemporaryPlanWorktree<T>(
+  dir: string,
+  head: string,
+  run: (worktree: string) => Promise<T>,
+): Promise<T> {
+  const worktree = `${dir}/${WORKTREE_SUBDIR}/plan-confirm-${randomUUID()}`;
+  let created = false;
+  // A stop inside an earlier temporary merge leaves its worktree. Removing the scratch is not
+  // the only time to reap it: Save and Pull keep a scratch that holds an answer.
+  await removeAbandonedConfirmations(dir).catch((err: unknown) => {
+    logger.warn(safeErrorDetails(err), 'Could not clean up abandoned plan confirmations');
+  });
+  activeConfirmations.add(worktree);
+  try {
+    const added = await gitRun(dir, ['worktree', 'add', '--detach', worktree, head]);
+    if (added.code !== 0)
+      throw new Error(`git worktree add (temporary plan merge) failed (exit ${added.code}).`);
+    created = true;
+    return await run(worktree);
+  } finally {
+    try {
+      if (created) await removeConfirmation(dir, worktree);
+    } finally {
+      activeConfirmations.delete(worktree);
+    }
+  }
+}
 
 // The projection resolver needs a real index and MERGE_HEAD. Only a projection-only
 // conflict pays for a temporary worktree, so both the checkout and the saved answer
@@ -648,17 +733,10 @@ async function confirmationProjectionTree(
   answer: string,
   gitEnv: Record<string, string>,
 ): Promise<string | null> {
-  const worktree = `${dir}/${WORKTREE_SUBDIR}/plan-confirm-${randomUUID()}`;
-  let created = false;
-  activeConfirmations.add(worktree);
-  try {
+  return withTemporaryPlanWorktree(dir, head, async (worktree) => {
     // The answer is merged into the checkout, so a contested projection field keeps the
     // answer's value, as an ordinary merge keeps origin's, and the reconcile after landing
     // asks when the database holds another one. The final commit has the checkout first.
-    const added = await gitRun(dir, ['worktree', 'add', '--detach', worktree, head]);
-    if (added.code !== 0)
-      throw new Error(`git worktree add (plan confirmation) failed (exit ${added.code}).`);
-    created = true;
     const opened = await openMerge(worktree, answer, ['--no-commit'], gitEnv);
     if (opened.kind === 'refused')
       throw new Error('Git could not open the plan confirmation merge.');
@@ -674,30 +752,34 @@ async function confirmationProjectionTree(
     if (result.code !== 0 || !objectId.test(tree))
       throw new Error(`git write-tree (plan confirmation) failed (exit ${result.code}).`);
     return tree;
-  } finally {
-    try {
-      if (created) await removeConfirmation(dir, worktree);
-    } finally {
-      activeConfirmations.delete(worktree);
-    }
+  });
+}
+
+export class PlanCheckoutMovedBackError extends Error {
+  constructor() {
+    super(
+      'The checkout moved back. Nothing was pushed. Revise with “Change something” to merge on the current checkout, or choose “Discard” here or Cancel on the task page.',
+    );
   }
 }
 
-/** Add a merge when the checkout advanced beyond the scratch base. If the
- * checkout is already an ancestor (including after a reset), the existing
- * fast-forward can land the answer as it stands. */
+/** Add a merge when the checkout advanced beyond the scratch base. A fast-forward
+ * alone cannot tell an unchanged checkout from one that dropped local commits. */
 export async function planConfirmationTip(
   dir: string,
   head: string,
   answer: string,
   gitEnv: Record<string, string>,
 ): Promise<string | null> {
-  if (
-    head === answer ||
-    (await isAncestor(dir, head, answer)) ||
-    (await isAncestor(dir, answer, head))
-  )
+  if (head === answer || (await isAncestor(dir, answer, head))) return answer;
+  if (await isAncestor(dir, head, answer)) {
+    const base =
+      (await commitOf(planMergeWorktreePath(dir), PLAN_BASE_REF)) ??
+      (await legacyAnswerBase(planMergeWorktreePath(dir), head, answer));
+    if (base !== head && !(await isAncestor(dir, base, head)))
+      throw new PlanCheckoutMovedBackError();
     return answer;
+  }
   if (!(await checkoutAdvancedFromAnswer(dir, head, answer))) {
     return answer;
   }
@@ -744,10 +826,7 @@ export async function planConfirmationTip(
 // A new checkout can agree with origin on a path the person resolved differently.
 // Compare the staged result, excluding paths still unmerged. Replaying only the scratch
 // merges distinguishes earlier resolutions from unrelated edits on the new checkout.
-export async function replacedResolutions(
-  dir: string,
-  prior: { head: string; sha: string },
-): Promise<string[]> {
+export async function replacedResolutions(dir: string, prior: PriorRef): Promise<string[]> {
   if ((await headCommit(dir)) !== prior.head || !(await commitOf(dir, prior.sha))) return [];
   const bytes = { encoding: 'latin1', maxBuffer: 64 * 1024 * 1024 } as const;
   const changed = await gitRun(
@@ -760,11 +839,14 @@ export async function replacedResolutions(
     throw new Error(`git diff (plan revision) failed (exit ${changed.code}).`);
   if (!changed.stdout) return [];
   const candidates = new Set(changed.stdout.split('\0').filter(Boolean));
+  const base = prior.base ?? (await legacyAnswerBase(dir, prior.head, prior.sha));
   const history = await gitRun(dir, [
     'rev-list',
     '--first-parent',
     '--parents',
-    `${prior.head}..${prior.sha}`,
+    // A reset can put the new head behind a checkout merge. Replay only
+    // answers above the original base, even after the scratch ref has moved.
+    `${base}..${prior.sha}`,
   ]);
   if (history.code !== 0)
     throw new Error(`git rev-list (plan revision) failed (exit ${history.code}).`);
@@ -891,8 +973,17 @@ export async function landPlanMerge(
   repoPath: string,
   sha: string,
   branch?: string,
+  requiredAncestor?: string,
 ): Promise<string> {
   const before = await headCommit(repoPath);
+  // A reset during the projection checks can turn even an additional merge
+  // into a fast-forward that would restore the discarded checkout tip.
+  if (
+    requiredAncestor &&
+    before !== requiredAncestor &&
+    !(await isAncestor(repoPath, requiredAncestor, before))
+  )
+    throw new PlanCheckoutMovedBackError();
   // A parked confirmation can outlive the history that was visible at detection.
   await checkPlanMergeHistory(repoPath, before, sha, branch);
   let res;

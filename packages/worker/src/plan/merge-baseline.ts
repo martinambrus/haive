@@ -14,7 +14,7 @@ import {
 import { taskSecretMaskPolicy } from '../queues/cli-exec/secret-mask.js';
 
 /** Kept beside the transcript, and for its reason: a Retry and the revise loop reset the step row,
- *  and a merge a cancelled conversation left open is resumed by the next one. */
+ *  and the same conversation can resume its open merge after a failure. */
 export const PLAN_MERGE_BASELINE_EVENT = 'plan_merge.fix_baseline';
 
 export interface RecordedFixBaseline {

@@ -1,5 +1,6 @@
 import { originTrackingArgs } from '../repo/git-fetch.js';
-import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
+import { redactGitText } from '@haive/shared/schemas';
+import { safeErrorDetails, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { fullCommitSha } from '@haive/shared/forge';
 import { eq } from 'drizzle-orm';
 import { boundedLockWait, lockRepositoryTasksKey, schema } from '@haive/database';
@@ -13,12 +14,7 @@ import {
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { planCheckoutDatabase } from '../repo/checkout-access-scope.js';
 import { mergeBlockers } from '../repo/merge-blockers.js';
-import {
-  fastForwardCheckout,
-  fastForwardDiagnostic,
-  interruptionNotice,
-  type CheckoutStatus,
-} from './fast-forward.js';
+import { fastForwardCheckout, interruptionNotice, type CheckoutStatus } from './fast-forward.js';
 import { handBackAfterMove, mergeBlockerPaths, revParse } from './git-merge.js';
 import { seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { headCommit } from '../plan/merge.js';
@@ -45,6 +41,14 @@ import {
 import type { StepContext } from './step-definition.js';
 
 export const LANDING_FETCH_TIMEOUT_MS = 30_000;
+
+// Only local commands may use this. Later lines can include lists of user files.
+export function localGitReason(stderr: string) {
+  return (
+    scrubErrorPaths(redactGitText(stderr.trim().split(/[\r\n]/, 1)[0] ?? '')).slice(0, 200) ||
+    'Git gave no reason.'
+  );
+}
 
 export async function baseCheckoutHolders(conn: DbHandle, ctx: StepContext, repositoryId: string) {
   return (
@@ -120,6 +124,7 @@ async function runBaseFetch(
       code: 128,
       stdout: '',
       stderr: `credential load failed: ${safeErrorMessage(credential.error)}`,
+      diagnostics: safeErrorDetails(credential.error),
     };
   }
   const secret = credential?.secret ?? null;
@@ -157,8 +162,12 @@ async function runBaseFetch(
   } catch (err) {
     // Only this scope knows the bound secret. Preserve typed control-flow
     // errors when the transport did not echo it.
-    if (!(err instanceof OriginUrlError) && secret && safeErrorMessage(err).includes(secret))
+    if (!(err instanceof OriginUrlError) && secret && safeErrorMessage(err).includes(secret)) {
+      // Capture the class and code before scrubbing drops both. Claim landing
+      // only needs those details, so the secret never leaves this scope.
+      if (landing) return { code: 128, stdout: '', stderr: '', diagnostics: safeErrorDetails(err) };
       throw new Error(scrubSecret(safeErrorMessage(err), secret));
+    }
     throw err;
   }
   if (mode === 'ref' || (mode === 'track' && res.code === 0))
@@ -183,16 +192,29 @@ export async function fetchOrigin(
   base: string,
   repositoryId: string | null,
   landing?: { timeoutMs?: number },
-): Promise<{ ok: boolean; error: string | null; tip?: string }> {
+): Promise<{
+  ok: boolean;
+  error: string | null;
+  tip?: string;
+  diagnostics?: { name?: string; code?: number | string };
+}> {
   let res;
   try {
     res = await runBaseFetch(ctx, base, repositoryId, landing ?? 'track');
   } catch (err) {
     if (!(err instanceof OriginUrlError)) throw err;
-    if (!landing) ctx.logger.warn({ err: err.message }, 'base sync skipped: origin refused');
+    if (landing) return { ok: false, error: null, diagnostics: safeErrorDetails(err) };
+    ctx.logger.warn({ err: err.message }, 'base sync skipped: origin refused');
     return { ok: false, error: err.message };
   }
-  if (res.code !== 0) return { ok: false, error: res.stderr.trim().slice(0, 500) };
+  if (res.code !== 0)
+    return landing
+      ? {
+          ok: false,
+          error: null,
+          diagnostics: 'diagnostics' in res ? res.diagnostics : { code: res.code },
+        }
+      : { ok: false, error: res.stderr.trim().slice(0, 500) };
   if (landing) {
     // --verbose includes an already current tracking ref. Bind the proof to
     // this fetch's result even if another writer replaces that ref afterwards.
@@ -296,7 +318,7 @@ export async function fastForwardBase(
     } catch (err) {
       if (landing)
         ctx.logger.warn(
-          { repositoryId, err: scrubSecret(safeErrorMessage(err), null).slice(0, 500) },
+          { repositoryId, ...safeErrorDetails(err) },
           'claim landing plan seed failed, retaining hold',
         );
       return {
@@ -464,9 +486,12 @@ export async function fastForwardBase(
         throw new Error(
           `git fast-forward failed after moving the checkout: ${res.stderr || res.stdout}`,
         );
+      // A ref fetch can return remote output through the same result.
+      const diagnosis =
+        !res.unmoved && (tip || landing) ? { reason: localGitReason(res.stderr) } : {};
       if (typeof res.recovery === 'object') {
         ctx.logger.warn(
-          { base, stderr: fastForwardDiagnostic(res.stderr || res.stdout) },
+          { base, code: res.code, taskId: ctx.taskId, ...diagnosis },
           'base fast-forward recovery is on hold',
         );
         const blockers = tip
@@ -481,19 +506,14 @@ export async function fastForwardBase(
       }
       if (landing && !res.unmoved)
         ctx.logger.warn(
-          {
-            repositoryId,
-            stderr: scrubSecret(res.stderr || res.stdout, null)
-              .trim()
-              .slice(0, 500),
-          },
+          { repositoryId, code: res.code, ...diagnosis },
           'claim landing fast-forward refused, retaining hold',
         );
       if (!landing)
         ctx.logger.warn(
           // `unmoved` tells a hold, a refused projection and a moved branch from a git refusal;
           // git's own text is in the step's reason.
-          { base, unmoved: res.unmoved ?? 'git', code: res.code, taskId: ctx.taskId },
+          { base, unmoved: res.unmoved ?? 'git', code: res.code, taskId: ctx.taskId, ...diagnosis },
           'sync base: fast-forward failed; continuing with local base',
         );
       return {
@@ -562,7 +582,7 @@ export async function finishBaseMove(
         } catch (err) {
           if (!handBackFailed) throw err;
           ctx.logger.warn(
-            { err: landing ? scrubSecret(safeErrorMessage(err), null) : err },
+            landing ? safeErrorDetails(err) : { err },
             'projection resync failed after hand-back failure',
           );
         }
@@ -570,6 +590,6 @@ export async function finishBaseMove(
     }
   } catch (err) {
     if (!landing) throw err;
-    throw new LandingRecoveryError(scrubSecret(safeErrorMessage(err), null));
+    throw new LandingRecoveryError('Claim landing recovery failed.', { cause: err });
   }
 }

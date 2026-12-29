@@ -1,3 +1,5 @@
+import { schema } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
 import { writeFileNoFollow } from '@haive/shared/fs-safe';
 import * as gitPush from '../src/repo/git-push.js';
 import { fixtureBase, httpOrigin } from './support/git-http.js';
@@ -21,6 +23,7 @@ const h = vi.hoisted(() => ({
   }[],
   removes: 0,
   switchUnderLock: false,
+  resetUnderLock: false,
   setAside: vi.fn(),
   restore: 'clean' as 'clean' | 'retry' | 'refused' | 'throw',
   holding: 0,
@@ -31,8 +34,10 @@ const h = vi.hoisted(() => ({
   indexHeld: false,
   leftoverFailure: null as { afterReport: boolean; error: unknown } | null,
   commits: 0,
+  finish: false,
 }));
 
+vi.mock('../src/project-state/push.js', () => ({ runProjectStatePush: async () => {} }));
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('@haive/database', async (original) => ({
   ...(await original<typeof import('@haive/database')>()),
@@ -81,7 +86,7 @@ vi.mock('../src/plan/mirror.js', () => ({
   advancePlanBaseFromCommit: async () => {},
   recordPlanMirrorError: async () => {},
   reconcilePlanFromCheckout: async () => {
-    throw new Error('stop after the move');
+    if (!h.finish) throw new Error('stop after the move');
   },
   seedPlanBaseFromCheckout: async () => {},
   writePlanMirror: async () => {},
@@ -93,6 +98,7 @@ vi.mock('../src/project-state/set-aside.js', () => ({
   MOVE_ATTEMPTS: 3,
   setAsideHaiveProjections: h.setAside,
   restoreProjectionsInTx: async () => {
+    if (h.resetUnderLock) git(h.repo, 'reset', '--hard', 'HEAD~1');
     if (h.switchUnderLock) git(h.repo, 'switch', '-qc', 'dev');
     if (h.restore === 'throw') throw new Error('restore blew up');
     return h.restore === 'refused'
@@ -101,6 +107,7 @@ vi.mock('../src/project-state/set-aside.js', () => ({
   },
   putBackProjections: async () => {},
   restoreKeptMetadata: async () => {},
+  resyncWithKeptMetadata: async () => true,
   resyncHaiveProjections: async () => {},
   recoverAfterMoveFailure: async (...args: unknown[]) => {
     throw args[5];
@@ -182,9 +189,10 @@ function fixture(conflict: boolean): void {
 const worktrees = () => git(h.repo, 'worktree', 'list', '--porcelain');
 const hasScratch = (listing: string) => listing.includes(planMergeWorktreePath(h.repo));
 
+const repositoryId = '00000000-0000-4000-8000-000000000001';
 const run = () =>
   integrateOrigin({
-    repositoryId: 'r1',
+    repositoryId,
     repoPath: h.repo,
     branch: 'main',
     userId: 'u1',
@@ -193,11 +201,13 @@ const run = () =>
   });
 
 beforeEach(() => {
+  h.finish = false;
   h.locked = false;
   h.lockRequests = [];
   h.handBacks = [];
   h.removes = 0;
   h.switchUnderLock = false;
+  h.resetUnderLock = false;
   h.setAside.mockReset().mockResolvedValue({ outcome: 'set-aside', kept: new Map() });
   h.restore = 'clean';
   h.holding = 0;
@@ -222,16 +232,89 @@ beforeEach(() => {
         h.transactionActive = false;
       }
     },
+    insert: () => ({ values: async () => {} }),
     select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
   };
   h.db = db;
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   rmSync(root, { recursive: true, force: true });
 });
 
 describe('a Save/Pull landing', () => {
+  it('removes a newly created scratch even when checkout normalization makes it dirty', async () => {
+    fixture(false);
+    writeFileSync(path.join(h.repo, 'crlf'), 'one\r\n');
+    git(h.repo, 'add', 'crlf');
+    writeFileSync(path.join(h.repo, '.gitattributes'), 'crlf text eol=lf\n');
+    git(h.repo, 'add', '.gitattributes');
+    git(h.repo, 'commit', '-qm', 'normalize on checkout');
+    await expect(run()).resolves.toMatchObject({ landed: true });
+    expect(hasScratch(worktrees())).toBe(false);
+  });
+
+  it.each(['refused', 'blocked'] as const)(
+    'keeps an idle scratch commit when landing is %s',
+    async (mode) => {
+      fixture(false);
+      const before = git(h.repo, 'rev-parse', 'HEAD');
+      const wt = await ensurePlanMergeWorktree(h.repo);
+      git(wt, 'commit', '--allow-empty', '-qm', 'unlanded');
+      const saved = git(wt, 'rev-parse', 'HEAD');
+      if (mode === 'refused') {
+        h.restore = 'refused';
+        await expect(run()).resolves.toMatchObject({ landed: false, refused: 'files in the way' });
+      } else {
+        writeFileSync(path.join(h.repo, 'theirs.txt'), 'blocking file');
+        await expect(run()).rejects.toThrow(/theirs.txt/);
+      }
+      expect(git(h.repo, 'rev-parse', 'HEAD')).toBe(before);
+      expect(worktrees()).toContain('HEAD ' + saved);
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(saved);
+      expect(worktrees()).not.toContain('plan-confirm-');
+      if (mode === 'refused') {
+        h.restore = 'clean';
+        await expect(run()).resolves.toMatchObject({ landed: true });
+        expect(git(h.repo, 'show', '-s', '--format=%P', 'HEAD')).toBe(
+          before + ' ' + git(h.repo, 'rev-parse', 'origin/main'),
+        );
+        expect(git(wt, 'rev-parse', 'HEAD')).toBe(saved);
+      }
+    },
+  );
+
+  it.each(['committed', 'staged'])(
+    'never lands a failed conversation’s %s answer',
+    async (state) => {
+      fixture(true);
+      const fake = createFakeDb({ tasks: schema.tasks });
+      fake.insert(schema.tasks, {
+        id: '00000000-0000-4000-8000-000000000002',
+        type: 'plan_merge',
+        userId: '00000000-0000-4000-8000-000000000003',
+        title: 'Merge',
+        repositoryId,
+        status: 'failed',
+      });
+      h.db = fake.db;
+      const before = git(h.repo, 'rev-parse', 'HEAD');
+      const wt = await ensurePlanMergeWorktree(h.repo);
+      expect((await mergeOriginInto(wt, 'main', false, COMMIT_ENV)).conflicts).toEqual(['a.txt']);
+      writeFileSync(path.join(wt, 'a.txt'), 'unconfirmed');
+      git(wt, 'add', 'a.txt');
+      if (state === 'committed') await commitMerge(wt, 'answer', COMMIT_ENV);
+      const saved = git(wt, 'rev-parse', 'HEAD');
+      const out = await run();
+      expect.soft(out).toMatchObject({ landed: false, conflict: { paths: ['a.txt'] } });
+      expect.soft(git(h.repo, 'rev-parse', 'HEAD')).toBe(before);
+      expect(hasScratch(worktrees())).toBe(true);
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(saved);
+      expect(git(wt, 'show', ':a.txt')).toBe('unconfirmed');
+    },
+  );
+
   it('lets go of the creation lock before the hand-back and the scratch worktree is gone before it is asked for', async () => {
     fixture(false);
     const before = git(h.repo, 'rev-parse', 'HEAD');
@@ -349,6 +432,106 @@ async function confirm(switchBeforeApply = false) {
 }
 
 describe('a confirm landing', () => {
+  it('can revise then confirm after a reset and new commit without restoring the dropped tip', async () => {
+    fixture(false);
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskEvents: schema.taskEvents,
+      repositories: schema.repositories,
+    });
+    const taskId = crypto.randomUUID();
+    const userId = crypto.randomUUID();
+    fake.insert(schema.tasks, {
+      id: taskId,
+      userId,
+      repositoryId,
+      type: 'plan_merge',
+      status: 'running',
+      title: 'Merge',
+    });
+    fake.insert(schema.repositories, {
+      id: repositoryId,
+      userId,
+      name: 'repo',
+      storagePath: h.repo,
+    });
+    const ctx = {
+      db: fake.db,
+      repoPath: h.repo,
+      userId,
+      taskId,
+      taskStepId: crypto.randomUUID(),
+    } as unknown as StepContext;
+    const turn = async (decision: 'confirm' | 'revise') =>
+      planMergeStep.apply(ctx, {
+        detected: await planMergeStep.detect!(ctx),
+        formValues: { decision },
+        iteration: 0,
+        previousIterations: [],
+        llmOutput: undefined,
+      });
+    const push = vi
+      .spyOn(gitPush, 'pushBranch')
+      .mockResolvedValue({ pushed: true, remote: 'origin', branch: 'main' });
+    h.finish = true;
+    const dropped = git(h.repo, 'rev-parse', 'HEAD');
+    const parked = await planMergeStep.detect!(ctx);
+    expect(git(parked.worktreePath, 'rev-parse', 'HEAD^1')).toBe(dropped);
+    git(h.repo, 'reset', '--hard', 'HEAD~1');
+    git(h.repo, 'commit', '--allow-empty', '-qm', 'replacement');
+    const current = git(h.repo, 'rev-parse', 'HEAD');
+    await expect(turn('confirm')).resolves.toMatchObject({
+      pushed: false,
+      continueRequested: true,
+      summary: expect.stringMatching(/checkout moved back/i),
+    });
+    expect(push).not.toHaveBeenCalled();
+    await expect(turn('revise')).resolves.toMatchObject({ continueRequested: true });
+    await expect(turn('confirm')).resolves.toMatchObject({ landed: true, pushed: true });
+    expect(push).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sha: git(h.repo, 'rev-parse', 'HEAD') }),
+    );
+    expect(git(h.repo, 'rev-parse', 'HEAD^1')).toBe(current);
+    expect(git(h.repo, 'rev-list', 'HEAD').split('\n')).not.toContain(dropped);
+  });
+
+  it.each(['parked', 'locked', 'legacy', 'legacy checkout merge', 'legacy origin merge'])(
+    'refuses Confirm after a checkout reset (%s)',
+    async (when) => {
+      fixture(false);
+      if (when === 'legacy checkout merge') {
+        git(h.repo, 'switch', '-qc', 'side');
+        git(h.repo, 'commit', '--allow-empty', '-qm', 'side');
+        git(h.repo, 'switch', '-q', 'main');
+        git(h.repo, 'merge', '--no-ff', '-qm', 'checkout merge', 'side');
+      } else if (when === 'legacy origin merge') {
+        git(h.repo, 'merge', '--no-ff', '-qm', 'checkout merge', 'origin/main');
+        git(origin, 'commit', '--allow-empty', '-qm', 'another incoming change');
+        git(h.repo, 'fetch', '-q', 'origin');
+      }
+      const wt = await ensurePlanMergeWorktree(h.repo);
+      await mergeOriginInto(wt, 'main', false, COMMIT_ENV);
+      const answer = git(wt, 'rev-parse', 'HEAD');
+      const reset = git(h.repo, 'rev-parse', 'HEAD~1');
+      if (when.startsWith('legacy')) git(wt, 'update-ref', '-d', 'refs/worktree/haive-plan-base');
+      if (when === 'locked') h.resetUnderLock = true;
+      else git(h.repo, 'reset', '--hard', reset);
+
+      const out = await confirm().catch((err: unknown) => err);
+      expect.soft(git(h.repo, 'rev-parse', 'HEAD')).toBe(reset);
+      expect.soft(out).toMatchObject({
+        landed: false,
+        pushed: false,
+        continueRequested: true,
+        summary: expect.stringMatching(
+          /checkout moved back.*revise.*“Change something”.*Discard.*cancel/i,
+        ),
+      });
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(answer);
+      expect(await planRevisionBase(h.repo, 'main')).toBe(reset);
+    },
+  );
+
   it.each(['form wait', 'locked recheck'])(
     'refuses a switch during the %s before landing the plan',
     async (when) => {
@@ -364,26 +547,37 @@ describe('a confirm landing', () => {
     },
   );
 
-  it.each(['drop', 'amend', 'legacy'])('refuses a divergent checkout after %s', async (change) => {
-    fixture(false);
-    git(h.repo, 'switch', '-qc', 'side');
-    git(h.repo, 'commit', '--allow-empty', '-qm', 'side');
-    git(h.repo, 'switch', '-q', 'main');
-    git(h.repo, 'merge', '--no-ff', '-qm', 'checkout merge', 'side');
-    const base = git(h.repo, 'rev-parse', 'HEAD');
-    const wt = await ensurePlanMergeWorktree(h.repo);
-    await mergeOriginInto(wt, 'main', false, COMMIT_ENV);
-    const sha = git(wt, 'rev-parse', 'HEAD');
-    if (change === 'legacy') git(wt, 'update-ref', '-d', 'refs/worktree/haive-plan-base');
-    if (change === 'drop') git(h.repo, 'reset', '--hard', 'HEAD~1');
-    git(h.repo, 'commit', change === 'amend' ? '--amend' : '--allow-empty', '-qm', 'new tip');
-    const current = git(h.repo, 'rev-parse', 'HEAD');
+  it.each(['drop', 'amend', 'legacy', 'legacy drop'])(
+    'refuses a divergent checkout after %s',
+    async (change) => {
+      fixture(false);
+      git(h.repo, 'switch', '-qc', 'side');
+      git(h.repo, 'commit', '--allow-empty', '-qm', 'side');
+      git(h.repo, 'switch', '-q', 'main');
+      git(h.repo, 'merge', '--no-ff', '-qm', 'checkout merge', 'side');
+      const wt = await ensurePlanMergeWorktree(h.repo);
+      await mergeOriginInto(wt, 'main', false, COMMIT_ENV);
+      const sha = git(wt, 'rev-parse', 'HEAD');
+      if (change.startsWith('legacy')) git(wt, 'update-ref', '-d', 'refs/worktree/haive-plan-base');
+      if (change.endsWith('drop')) git(h.repo, 'reset', '--hard', 'HEAD~1');
+      git(h.repo, 'commit', change === 'amend' ? '--amend' : '--allow-empty', '-qm', 'new tip');
+      const current = git(h.repo, 'rev-parse', 'HEAD');
 
-    await expect.soft(planRevisionBase(h.repo, 'main', { sha, head: base })).resolves.toBe(base);
-    await expect.soft(confirm()).rejects.toThrow(/could not be fast-forwarded/);
-    expect.soft(git(h.repo, 'rev-parse', 'HEAD')).toBe(current);
-    expect(git(wt, 'rev-parse', 'HEAD')).toBe(sha);
-  });
+      if (change === 'legacy') {
+        await expect(confirm()).rejects.toThrow(/could not be fast-forwarded/);
+      } else {
+        await expect.soft(planRevisionBase(h.repo, 'main')).resolves.toBe(current);
+        await expect.soft(confirm()).resolves.toMatchObject({
+          landed: false,
+          pushed: false,
+          continueRequested: true,
+          summary: expect.stringMatching(/checkout moved back/i),
+        });
+      }
+      expect.soft(git(h.repo, 'rev-parse', 'HEAD')).toBe(current);
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(sha);
+    },
+  );
 
   it('confirms a resolved merge on top of a later checkout commit', async () => {
     fixture(true);

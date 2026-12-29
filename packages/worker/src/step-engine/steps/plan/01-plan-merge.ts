@@ -11,6 +11,11 @@ import {
   configService,
   type FormSchema,
 } from '@haive/shared';
+import {
+  claimPlanScratch,
+  checkPlanScratchOwner,
+  planScratchOwner,
+} from '@haive/shared/plan-merge-admission';
 import { lockPlanMerge } from '@haive/shared/plan';
 import type { Database, DbTx } from '@haive/database';
 import { logger, safeErrorDetails } from '@haive/shared/logger';
@@ -50,6 +55,7 @@ import {
   fetchOrigin,
   headCommit,
   mergeOriginInto,
+  PlanCheckoutMovedBackError,
   planConfirmationTip,
   planMergeWorktreePath,
   planRevisionBase,
@@ -209,10 +215,10 @@ async function loadConversation(
   let revisionNotice: string | undefined;
   for (const r of rows) {
     if (r.eventType === PLAN_MERGE_PRIOR_EVENT) {
-      const p = (r.payload ?? {}) as { sha?: unknown; head?: unknown };
+      const p = (r.payload ?? {}) as { sha?: unknown; head?: unknown; base?: unknown };
       prior =
         typeof p.sha === 'string' && typeof p.head === 'string'
-          ? { sha: p.sha, head: p.head }
+          ? { sha: p.sha, head: p.head, ...(typeof p.base === 'string' ? { base: p.base } : {}) }
           : null;
       continue;
     }
@@ -387,7 +393,8 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     // The merge is (re)established here rather than in apply, so a step reset — which
     // the revise loop does on every cycle — cannot leave the conversation talking
     // about a worktree that no longer has a merge in it.
-    const createdAt = await preparePlanMergeWorktree(ctx.repoPath);
+    const createdAt = await preparePlanMergeWorktree(ctx.repoPath, { conversation: true });
+    await claimPlanScratch(ctx.repoPath, ctx.taskId);
     let open = await mergeIsOpen(worktreePath);
     let opened = false;
     let unrelated = false;
@@ -438,14 +445,14 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           );
         }
         if (gap && gap.behind > 0) {
-          if (unlanded) unlanded.head = await planRevisionBase(ctx.repoPath, branch, unlanded);
+          if (unlanded) unlanded.head = await planRevisionBase(ctx.repoPath, branch);
           // Before the reset takes the answer back, and not twice for one that a crash left half taken.
           if (unlanded && (unlanded.sha !== priorRef?.sha || unlanded.head !== priorRef.head)) {
             await ctx.db.insert(schema.taskEvents).values({
               taskId: ctx.taskId,
               taskStepId: ctx.taskStepId,
               eventType: PLAN_MERGE_PRIOR_EVENT,
-              payload: unlanded,
+              payload: { ...unlanded },
             });
             priorRef = unlanded;
           }
@@ -565,6 +572,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     // stopped or was re-dispatched left behind.
     prepareWorkspace: async ({ ctx, detected }) => {
       const d = detected as PlanMergeDetect;
+      await checkPlanScratchOwner(ctx.repoPath, ctx.taskId);
       if (!d.fixBaseline) return;
       // One git could not record has nothing to report before a first fixer, but one an earlier pass
       // recorded may already hold what its fixer changed.
@@ -674,6 +682,8 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       result.summary = 'This task has no repository, so there is nothing to merge.';
       return result;
     }
+
+    await checkPlanScratchOwner(ctx.repoPath, ctx.taskId);
 
     // --- Answer pass: the agent has just edited the conflicted files. ---
     if (needsAgentPass(d)) {
@@ -787,7 +797,19 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     const answer = await commitMerge(d.worktreePath, `Merge origin/${d.branch}`, identity);
     await seedPlanBaseFromCheckout(ctx.db, d.repositoryId, ctx.repoPath);
     const before = await headCommit(ctx.repoPath);
-    const sha = await planConfirmationTip(ctx.repoPath, before, answer, identity);
+    const refuseReset = async (err: unknown) => {
+      if (!(err instanceof PlanCheckoutMovedBackError)) throw err;
+      result.summary = err.message;
+      await recordMessage(ctx.db, ctx.taskId, ctx.taskStepId, 'assistant', result.summary);
+      result.continueRequested = true;
+      return result;
+    };
+    let sha: string | null;
+    try {
+      sha = await planConfirmationTip(ctx.repoPath, before, answer, identity);
+    } catch (err) {
+      return refuseReset(err);
+    }
     if (sha === null) {
       result.summary =
         'The checkout advanced and the new commits conflict with the resolution. ' +
@@ -828,7 +850,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           const holding = await fence(tx);
           if (holding > 0) return { found, holding, from: null };
           await requireDetectedBranch();
-          const from = await landPlanMergeWithRecovery(ctx.repoPath, d.branch, sha);
+          const from = await landPlanMergeWithRecovery(ctx.repoPath, d.branch, sha, before);
           return { found, holding, from };
         });
         if (moved.from !== null) movedFrom = moved.from;
@@ -863,7 +885,9 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
         await resyncWithKeptMetadata(ctx.db, repositoryId, ctx.repoPath, kept);
       }
     } catch (err) {
-      return recoverAfterMoveFailure(ctx.db, repositoryId, ctx.repoPath, kept, before, err);
+      return recoverAfterMoveFailure(ctx.db, repositoryId, ctx.repoPath, kept, before, err).catch(
+        refuseReset,
+      );
     }
     if (refusal !== null) {
       await putBackProjections(ctx.db, repositoryId, ctx.repoPath, kept);
@@ -937,8 +961,8 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
 });
 
 /** Discard a cancelled conversation's scratch worktree unless another conversation of the repository
- *  may hold it: a live one, or a failed one opened after this one, whose Retry resumes it. Never
- *  throws: a cancel must finish. */
+ *  owns it or is live. A newer failure protects an unmarked legacy worktree too.
+ *  Never throws: a cancel must finish. */
 export async function discardPlanMerge(db: Database, taskId: string): Promise<void> {
   const note = (conn: Database | DbTx, eventType: string, payload: Record<string, unknown>) =>
     conn.insert(schema.taskEvents).values({ taskId, taskStepId: null, eventType, payload });
@@ -956,6 +980,11 @@ export async function discardPlanMerge(db: Database, taskId: string): Promise<vo
     if (!repoPath) return;
     const repositoryId = task.repositoryId;
     const skipIfHeld = async (tx: DbTx): Promise<boolean> => {
+      const owner = await planScratchOwner(repoPath);
+      if (owner && owner !== taskId) {
+        await note(tx, 'plan_merge.discard_skipped', { otherTaskId: owner });
+        return true;
+      }
       const [other] = await tx.query.tasks.findMany({
         where: and(
           eq(schema.tasks.repositoryId, repositoryId),
@@ -963,7 +992,9 @@ export async function discardPlanMerge(db: Database, taskId: string): Promise<vo
           ne(schema.tasks.id, taskId),
           or(
             inArray(schema.tasks.status, [...PLAN_MERGE_LIVE_STATUSES]),
-            and(eq(schema.tasks.status, 'failed'), gt(schema.tasks.createdAt, task.createdAt)),
+            owner
+              ? undefined
+              : and(eq(schema.tasks.status, 'failed'), gt(schema.tasks.createdAt, task.createdAt)),
           ),
         ),
         columns: { id: true },
@@ -1027,7 +1058,7 @@ export async function discardPlanMerge(db: Database, taskId: string): Promise<vo
       }
     });
   } catch (err) {
-    logger.warn({ err, taskId }, 'discarding the cancelled plan merge failed');
+    logger.warn({ ...safeErrorDetails(err), taskId }, 'discarding the cancelled plan merge failed');
     await note(db, 'plan_merge.discard_failed', {
       error: err instanceof Error ? err.message : String(err),
     }).catch(() => undefined);

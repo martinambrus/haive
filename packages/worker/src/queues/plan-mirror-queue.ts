@@ -22,7 +22,7 @@ import {
   type PlanMirrorJobResult,
 } from '@haive/shared';
 import { lockPlanMerge } from '@haive/shared/plan';
-import { safeErrorForTransport } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorForTransport } from '@haive/shared/logger';
 import type {
   HaiveDataFailure,
   HaiveDataRefusal,
@@ -72,15 +72,17 @@ import {
 import { commitPlanSnapshotFiles } from '../plan/snapshot-git.js';
 import {
   abortMerge,
-  checkPlanMergeHistory,
   commitMerge,
   divergence,
-  ensurePlanMergeWorktree,
+  planMergeWorktreePath,
+  preparePlanMergeWorktree,
   PLAN_MERGE_LIVE_STATUSES,
   fetchOrigin,
   headCommit,
+  idleScratch,
   mergeOriginInto,
   removePlanMergeWorktree,
+  withTemporaryPlanWorktree,
 } from '../plan/merge.js';
 import { moveAsideRecordedLeftovers } from '../plan/merge-baseline.js';
 import { pruneJobSchedulers } from './job-scheduler-prune.js';
@@ -319,11 +321,13 @@ async function integrateOriginInMove(args: {
     // worktree kept.
     const reports: (() => Promise<void>)[] = [];
     // A failure after the report was written (an index git would not give up) still commits it.
+    let createdAt: string | null = null;
     const failedAfterReport = await withSettledTransaction(db, async (tx) => {
       let phase: 'relocating' | 'reported' = 'relocating';
       await lockPlanMerge(tx, args.repositoryId);
       await refuseOpenPlanMerge(tx, args.repositoryId);
-      const worktree = await ensurePlanMergeWorktree(args.repoPath);
+      createdAt = await preparePlanMergeWorktree(args.repoPath);
+      const worktree = planMergeWorktreePath(args.repoPath);
       try {
         await moveAsideRecordedLeftovers(
           tx,
@@ -348,7 +352,7 @@ async function integrateOriginInMove(args: {
       await lockPlanMerge(tx, args.repositoryId);
       // The api refuses a save while a conversation is open, but one can open after that check.
       await refuseOpenPlanMerge(tx, args.repositoryId);
-      return mergeInScratch(tx, args, gap, previousCommit, fence);
+      return mergeInScratch(tx, args, gap, previousCommit, fence, createdAt);
     });
     if (moved.retry && attempt < MOVE_ATTEMPTS) continue;
     const { retry, movedFrom, ...outcome } = moved;
@@ -393,55 +397,53 @@ async function mergeInScratch(
   gap: Awaited<ReturnType<typeof divergence>>,
   previousCommit: string | null,
   fence: CheckoutFence,
+  createdAt: string | null,
 ): Promise<IntegrateOutcome & { retry?: true; movedFrom?: string }> {
   // What an abandoned conversation's fixers left was moved aside and reported before this.
-  const worktree = await ensurePlanMergeWorktree(args.repoPath);
-  // Refuse an unsafe scratch before the cleanup below can discard its unlanded commits.
-  // Landing checks the final range again against the checkout at the time of the move.
-  await checkPlanMergeHistory(
-    args.repoPath,
-    await headCommit(args.repoPath),
-    await headCommit(worktree),
-    args.branch,
-  );
-  let removed = false;
-  try {
-    const attempt = await mergeOriginInto(worktree, args.branch, gap.unrelated, args.identity);
-    if (!attempt.clean) {
-      await abortMerge(worktree);
-      return {
-        landed: false,
-        previousCommit,
-        conflict: {
-          paths: [...attempt.conflicts, ...attempt.undecodableShown],
-          unrelated: attempt.unrelated,
-          autoResolved: attempt.autoResolved,
-        },
-      };
-    }
-    const sha = await commitMerge(worktree, `Merge origin/${args.branch}`, args.identity);
-    // The fast-forward needs the commit, not the worktree: remove it before taking the creation lock.
-    removed = true;
+  const created = (await preparePlanMergeWorktree(args.repoPath)) ?? createdAt;
+  const scratch = planMergeWorktreePath(args.repoPath);
+  const head = await headCommit(args.repoPath);
+  const saved = await headCommit(scratch);
+
+  // A failed conversation is no longer live, but its detached commit or staged answer
+  // still needs confirmation. Leave both the answer and its reference intact for Retry.
+  // Save and Pull never merge in the conversation scratch: a stop during that merge would
+  // leave an answer no conversation owns, and Resolve would refuse it. A temporary
+  // worktree left by a stop is reaped.
+  // Only a new or idle scratch at the checkout tip is disposable. Release it before
+  // taking the creation lock so worktree removal cannot delay task starts.
+  if (saved === head && (await idleScratch(args.repoPath, scratch, created === saved)))
     await removePlanMergeWorktree(args.repoPath);
-    // Every task's start and every revival take this lock, so none lands between the fence and the move.
-    await lockRepositoryTasksKey(tx, args.repositoryId);
-    const check = await restoreProjectionsInTx(tx, args.repositoryId, args.repoPath);
-    if (check.outcome === 'retry') return { landed: false, previousCommit, retry: true };
-    if (check.outcome === 'refused') {
-      return {
-        landed: false,
-        previousCommit,
-        refused: check.reason,
-        refusal: { code: check.code, file: check.file },
-      };
-    }
-    const holding = await fence(tx);
-    if (holding > 0) return { landed: false, previousCommit, held: holding };
-    const movedFrom = await landPlanMergeWithRecovery(args.repoPath, args.branch, sha);
-    args.onLanded?.(sha);
-    return { landed: true, previousCommit, movedFrom };
-  } finally {
-    if (!removed) await removePlanMergeWorktree(args.repoPath);
+  const merged = await withTemporaryPlanWorktree(args.repoPath, head, merge);
+  if (typeof merged !== 'string') return { landed: false, previousCommit, conflict: merged };
+  const sha = merged;
+  // Every task's start and every revival take this lock, so none lands between the fence and the move.
+  await lockRepositoryTasksKey(tx, args.repositoryId);
+  const check = await restoreProjectionsInTx(tx, args.repositoryId, args.repoPath);
+  if (check.outcome === 'retry') return { landed: false, previousCommit, retry: true };
+  if (check.outcome === 'refused') {
+    return {
+      landed: false,
+      previousCommit,
+      refused: check.reason,
+      refusal: { code: check.code, file: check.file },
+    };
+  }
+  const holding = await fence(tx);
+  if (holding > 0) return { landed: false, previousCommit, held: holding };
+  const movedFrom = await landPlanMergeWithRecovery(args.repoPath, args.branch, sha);
+  args.onLanded?.(sha);
+  return { landed: true, previousCommit, movedFrom };
+
+  async function merge(worktree: string): Promise<string | PlanMergeConflict> {
+    const attempt = await mergeOriginInto(worktree, args.branch, gap.unrelated, args.identity);
+    if (attempt.clean) return commitMerge(worktree, `Merge origin/${args.branch}`, args.identity);
+    await abortMerge(worktree);
+    return {
+      paths: [...attempt.conflicts, ...attempt.undecodableShown],
+      unrelated: attempt.unrelated,
+      autoResolved: attempt.autoResolved,
+    };
   }
 }
 
@@ -983,7 +985,10 @@ export function startPlanMirrorWorker(): Worker<
     { connection: getBullRedis(), concurrency: 2 },
   );
   worker.on('failed', (job, err) => {
-    logger.warn({ jobId: job?.id, name: job?.name, err }, 'plan mirror job failed');
+    logger.warn(
+      { jobId: job?.id, jobName: job?.name, ...safeErrorDetails(err) },
+      'plan mirror job failed',
+    );
   });
   return worker;
 }
