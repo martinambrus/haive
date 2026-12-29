@@ -762,8 +762,13 @@ the started event ID and snapshot name outside the checkout before releasing the
 Recovery requires that exact result and a positive count on the same runner to settle
 the event. With zero tables, warm start, reuse and CLI pickup replay the snapshot even
 when the result matches. The replay gets a new event ID. If replay fails on a serving runner,
-the restore stays owed. Once the lifecycle lock is free, only a dump import can reuse that
-runner. Other callers get a retryable restore refusal, even when they share the import's boot.
+the restore stays owed. After access reconciliation, an app caller gets a `restore_failed`
+refusal while the runner still owes a restore, including after a warm start or a positive
+or unreadable table count. This check exempts an explicitly omitted database.
+Once the lifecycle lock is free, a dump import can repair the database, 06a and 07c run
+their own restore checks, and the access job can defer replacement. Sharing their boot
+does not exempt an app caller. The access panels, Open Mailpit and VNC receive the refusal
+as a finished boot failure.
 A positive count cannot distinguish a completed restore
 from partial data, startup hooks or later writes. Without a recorded result, ordinary
 and rename restores stay owed. The access check protects the runner and backup.
