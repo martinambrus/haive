@@ -1659,6 +1659,43 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(3);
   });
 
+  it.each(['non-zero exit', 'verification failure', 'unverified import'])(
+    'T986S-8 explains both backups after a later round (%s)',
+    async (outcome) => {
+      await writeConfig('10.11');
+      m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'interrupted' });
+      await expect(migrate()).rejects.toThrow(AdvisedStepError);
+      const first = m.ddevSnapshot.mock.calls[0]![1];
+      m.runnerExec
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ ...absent, output: first });
+      if (outcome === 'non-zero exit') {
+        m.ddevFailureMessage.mockImplementationOnce(async (_handle, lead) => lead);
+        m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'interrupted' });
+      } else m.count.mockResolvedValueOnce(4).mockResolvedValueOnce(2);
+      const next = Object.assign({}, ctx, { taskStepId: 'next-round' });
+      const run = () =>
+        ddevReconcileStep.apply(next, { formValues: { confirmDbMigration: true } } as never);
+      let failure = run();
+      if (outcome === 'unverified import') {
+        await expect(failure).rejects.toThrow(/verify the import/);
+        failure = run();
+        await expect(failure).rejects.toThrow(/import was not verified/);
+      } else {
+        await expect(failure).rejects.toThrow(
+          outcome === 'non-zero exit' ? AdvisedStepError : /verify the import/,
+        );
+      }
+      const fresh = m.ddevSnapshot.mock.calls[1]![1];
+      expect(fresh).not.toBe(first);
+      await expect(failure).rejects.toThrow(
+        `${first} holds the database before any migration for this task`,
+      );
+      await expect(failure).rejects.toThrow(`${fresh} includes writes since then`);
+      await expect(failure).rejects.toThrow(`ddev snapshot restore ${first}`);
+    },
+  );
+
   it('T986S-3 documents which migration backups Retry can reuse', async () => {
     const doc = await readFile(
       new URL('../../../../../../docs/architecture/ddev-runtime.md', import.meta.url),

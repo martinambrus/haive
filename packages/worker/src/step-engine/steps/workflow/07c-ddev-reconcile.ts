@@ -304,13 +304,19 @@ const MIGRATION_EVENT = 'ddev.database.migration';
 const BACKUP_CHECK_FAILED = 'Could not check the DDEV database backup. Retry the step.';
 const MIGRATION_SKIP = 'After checking the database, choose Skip to accept the database as it is.';
 
-function restoreAdvice(source: string | null, snapshot: string): string {
+function restoreAdvice(source: string | null, snapshot: string, latest?: string): string {
+  const backups =
+    latest && latest !== snapshot
+      ? `Snapshot ${snapshot} holds the database before any migration for this task. ` +
+        `Snapshot ${latest} includes writes since then. Restoring the original backup discards those writes. ` +
+        'To restore the original backup, use its original database version. '
+      : 'To restore the backup, use its original database version. ';
   const database = source ?? '<type>:<series>';
   const label = source
     ? ''
     : 'Read the original type and series from the snapshot filename (`<name>-<type>_<series>.<ext>`). ';
   return (
-    'To restore the backup, use its original database version. ' +
+    backups +
     label +
     // Measured on DDEV 1.25.3: `ddev config --database` refuses a type the volume does not hold,
     // so a converted server must be migrated back first.
@@ -711,7 +717,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           `Live database ${live.type}:${live.version}, ${expected}. Check the database before retrying.`,
         );
       }
-      const unverified = (snapshot: unknown, source?: unknown) => {
+      const unverified = (snapshot: unknown, source?: unknown, latestSnapshot?: unknown) => {
         // Older backups can carry the target label even when the baseline was different.
         const original =
           typeof source === 'string' && /^(mysql|mariadb):\d+\.\d+$/.test(source) ? source : null;
@@ -720,7 +726,13 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         return migrationRefusal(
           `Live database ${live.type}:${live.version} matches the target ${drift.migrateTarget}, but the import was not verified. ` +
             `Check the database against backup ${name} before continuing. ` +
-            restoreAdvice(original, name),
+            restoreAdvice(
+              original,
+              name,
+              typeof latestSnapshot === 'string' && validBackup(latestSnapshot)
+                ? latestSnapshot
+                : undefined,
+            ),
         );
       };
       // A replacement runner loses /tmp even when it restores a partial import.
@@ -739,7 +751,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       const latest = migrated ? await latestMigration(forTarget) : undefined;
       const receipt = latest?.payload;
       if (latest && receipt?.verified !== true)
-        throw unverified(receipt?.originalSnapshot ?? receipt?.snapshot, receipt?.source);
+        throw unverified(
+          receipt?.originalSnapshot ?? receipt?.snapshot,
+          receipt?.source,
+          receipt?.snapshot,
+        );
       // A retry can find a partially migrated database. Keep the original backup even
       // then, and accept only a name we could have written for this task as restore advice.
       const saved = await runnerExec(
@@ -898,7 +914,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             `Cannot count tables on ${live.type}:${live.version} before migrating to ${drift.migrateTarget}. Backup ${snapshotName} was kept.`,
           );
         const rollback = originalSnapshot ?? snapshotName;
-        const restore = restoreAdvice(source, rollback);
+        const restore = restoreAdvice(source, rollback, snapshotName);
         // Invalidate an earlier success if another attempt reuses this runner's backup.
         // A worker can die before it learns that the lock refused dispatch. Only a
         // known migration failure permits reuse of a new unverified receipt.
