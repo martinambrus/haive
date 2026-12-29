@@ -39,6 +39,13 @@ describe('ddevSnapshotWrittenScript', () => {
     },
   );
 
+  it('refuses a backup with both readable and unreadable matches', async () => {
+    const prefix = path.join(snapshots(), name + '-mariadb_10.11.');
+    await writeFile(prefix + 'gz', 'first');
+    await writeFile(prefix + 'zst', 'second', { mode: 0o200 });
+    expect(run().trim()).toBe('HAIVE_SNAPSHOT_UNREADABLE');
+  });
+
   it('requires search permission on a legacy backup directory', async () => {
     await mkdir(path.join(snapshots(), name), { mode: 0o400 });
     expect(run().trim()).toBe('HAIVE_SNAPSHOT_UNREADABLE');

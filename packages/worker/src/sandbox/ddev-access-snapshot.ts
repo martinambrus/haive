@@ -2,6 +2,8 @@ import type { Stats } from 'node:fs';
 
 // The worker checks receipts while the runner may be down. The runner scripts
 // embed this same test before publishing, so it must have no free variables.
+// Avoid inner functions too. tsx can wrap them in a __name helper that
+// Function.toString() leaves behind when the script runs in plain Node.
 export function snapshotReadable(
   stat: Pick<Stats, 'uid' | 'gid' | 'mode'>,
   directory: boolean,
