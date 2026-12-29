@@ -1,12 +1,18 @@
 import { extractReport, type BrowserReport } from './_browser-report.js';
 import { createHash } from 'node:crypto';
-import { claimReplay, finishReplay, type ReplayClaim } from './_browser-base-claim.js';
+import {
+  claimReplay,
+  finishReplay,
+  inspectReplay,
+  recordReplayExit,
+  type ReplayClaim,
+} from './_browser-base-claim.js';
 import {
   COMPARISON_VERSION,
+  DDEV_REPLAY_SKIP,
   errorIdentifier,
   observedPage,
   replayFailure,
-  taskNamesFailure,
   testerFrame,
   namesException,
   type ReplayOutcome,
@@ -111,15 +117,20 @@ function roleForIteration(iteration: number): string {
   return iteration % 2 === 0 ? ROLE_TESTER : ROLE_FIXER;
 }
 
-async function recordReplay(ctx: StepContext, claim: ReplayClaim, result: ReplayOutcome) {
-  if (result.kind === 'inconclusive') {
+async function recordReplay(ctx: StepContext, claim: ReplayClaim | null, result: ReplayOutcome) {
+  if (result.kind === 'skipped') {
+    if (await recordReplayExit(ctx, result))
+      ctx.logger.warn({ taskId: ctx.taskId, reason: result.reason }, '08a base replay skipped');
+  } else if (result.kind === 'inconclusive') {
     const { reason, errorClass = null, receiverStderr } = result;
     ctx.logger.warn(
-      { taskId: ctx.taskId, attempt: claim.attempt, reason, errorClass, receiverStderr },
+      { taskId: ctx.taskId, attempt: claim?.attempt, reason, errorClass, receiverStderr },
       '08a base replay inconclusive',
     );
-    if (!claim.previous) await finishReplay(ctx, claim, { kind: 'inconclusive', reason });
-  } else if (!claim.previous) await finishReplay(ctx, claim, result);
+    const outcome = { kind: 'inconclusive', reason } as const;
+    if (claim && !claim.previous) await finishReplay(ctx, claim, outcome);
+    else await recordReplayExit(ctx, outcome);
+  } else if (claim && !claim.previous) await finishReplay(ctx, claim, result);
 }
 
 interface BrowserVerifyDetect {
@@ -561,13 +572,13 @@ function observeNavigation(
     return;
   return {
     httpStatus: Number.isInteger(probe.httpStatus) ? probe.httpStatus! : null,
-    ...(runtime.mode === 'app-runner'
-      ? probe.directGet
-        ? {
-            identifier: errorIdentifier(probe, runtime.handle.projectDir),
-            page: observedPage(probe, runtime.handle.projectDir),
-          }
-        : { identifier: null }
+    // DDEV needs the same identifier to distinguish an eligible skip from
+    // an unrelated failure. Only an app runner can compare a second page.
+    ...(runtime.mode === 'app-runner' || runtime.mode === 'ddev'
+      ? { identifier: probe.directGet ? errorIdentifier(probe, runtime.handle.projectDir) : null }
+      : {}),
+    ...(runtime.mode === 'app-runner' && probe.directGet
+      ? { page: observedPage(probe, runtime.handle.projectDir) }
       : {}),
     referencesProse: [
       url,
@@ -1241,10 +1252,8 @@ function replayCandidate(
   verdict: NonNullable<ReturnType<typeof parseBrowserTestOutput>>,
   health: AppHealth,
 ) {
-  // Only a task with an app runtime can ever replay: claim nothing for the others.
-  if (detected.ddevMode) return { ddevMode: true } as const;
   if (
-    !detected.appRunnerMode ||
+    (!detected.appRunnerMode && !detected.ddevMode) ||
     (!verdict.failures.length && !health.failures.length) ||
     verdict.visualVerdict === 'UNSTYLED' ||
     verdict.visualVerdict === 'NEEDS_POLISH' ||
@@ -1293,8 +1302,10 @@ function replayCandidate(
     !identifier
   )
     return null;
+  // Only the app runner can boot a disposable base.
+  if (detected.ddevMode) return DDEV_REPLAY_SKIP;
   return {
-    ddevMode: false,
+    kind: 'candidate',
     url,
     status,
     identifier,
@@ -1467,7 +1478,9 @@ async function applyMcp(
       : null;
   failures.push(...health.failures);
   const replay = !passed && !environmentFailure ? replayCandidate(detected, verdict, health) : null;
-  if (replay) {
+  if (replay?.kind === 'skipped') {
+    await recordReplay(ctx, null, replay);
+  } else if (replay) {
     const evidence = createHash('sha256')
       .update(
         JSON.stringify([
@@ -1482,44 +1495,51 @@ async function applyMcp(
         ]),
       )
       .digest('hex');
-    const claim = await claimReplay(ctx, args.iteration, evidence);
-    if (claim) {
-      let result: ReplayOutcome;
-      if (replay.ddevMode) {
-        result = await replayFailure(ctx, replay, claim.attempt);
-      } else {
-        const { url, status, identifier, citation, citations, page } = replay;
-        // The tester may have seen only a section index. Check the complete
-        // acceptance criteria as well as the original brief before any boot.
-        const [meta, spec] = await Promise.all([
-          loadTaskMeta(ctx.db, ctx.taskId),
-          resolveApprovedSpec(ctx),
-        ]);
-        const taskText = [meta.title, meta.description, detected.spec, spec].join('\n');
-        result = taskNamesFailure(taskText, url, identifier, citation)
-          ? { kind: 'inconclusive', reason: 'the task may be meant to fix this failure' }
-          : await replayFailure(
-              ctx,
-              {
-                url,
-                status,
-                ddevMode: false,
-                identifier,
-                taskText,
-                ...(citations && citation
-                  ? {
-                      testerCitations: citations,
-                      citesException: namesException(citation),
-                    }
-                  : { page }),
-                isErrorPage: (probe) =>
-                  errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !== null,
-              },
-              claim.attempt,
-              claim.previous,
-            );
-      }
-      await recordReplay(ctx, claim, result);
+    const prior = await inspectReplay(ctx, args.iteration, evidence);
+    if (prior) {
+      // A competing delivery can win while the live runtime and the first task
+      // sample are checked. Only a fresh claim can start a base runner.
+      let pending: Promise<ReplayClaim | null> | undefined;
+      const acquire = (attempt: string, signal: AbortSignal) => {
+        pending = claimReplay(ctx, args.iteration, evidence, { attempt, signal }).catch((error) => {
+          // A deadline that rolled back the claim already has a replay outcome.
+          if (signal.aborted && error === signal.reason) return null;
+          throw error;
+        });
+        return pending;
+      };
+      const { url, status, identifier, citation, citations, page } = replay;
+      // The tester may have seen only a section index. Check the complete
+      // acceptance criteria as well as the original brief before any boot.
+      const [meta, spec] = await Promise.all([
+        loadTaskMeta(ctx.db, ctx.taskId),
+        resolveApprovedSpec(ctx),
+      ]);
+      const taskText = [meta.title, meta.description, detected.spec, spec].join('\n');
+      const result = await replayFailure(
+        ctx,
+        {
+          url,
+          status,
+          identifier,
+          taskText,
+          citation,
+          ...(citations && citation
+            ? {
+                testerCitations: citations,
+                citesException: namesException(citation),
+              }
+            : { page }),
+          isErrorPage: (probe) =>
+            errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !== null,
+        },
+        acquire,
+        prior === 'available' ? undefined : prior.previous,
+      );
+      // The replay deadline handles probe errors. A failed claim write must
+      // still propagate, even if the deadline elapsed during the transaction.
+      const claim = prior !== 'available' ? prior : await pending;
+      await recordReplay(ctx, claim ?? null, result);
       if (result.kind === 'reproduced')
         environmentFailure = {
           reason: 'base_reproduced',

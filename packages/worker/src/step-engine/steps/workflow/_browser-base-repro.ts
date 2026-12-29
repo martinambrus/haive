@@ -1,7 +1,7 @@
 import type { BrowserObservation } from './_browser-env-guard.js';
 import { browserFrameKind } from './_dependency-policy.js';
 import { extractReport } from './_browser-report.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { openDirNoFollow } from '@haive/shared/fs-safe';
@@ -28,7 +28,7 @@ import {
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { classifyRuntime, launchRecordedApp } from './_app-runtime.js';
 import { readValidationSnapshot, validationSnapshotDigest } from './_validation-snapshot.js';
-import type { ReplayResult, Reproduction } from './_browser-base-claim.js';
+import type { ReplayClaim, ReplayResult, Reproduction } from './_browser-base-claim.js';
 
 export const REPLAY_MS = 10 * 60_000;
 const inconclusive = (reason: string) => ({ kind: 'inconclusive' as const, reason });
@@ -451,6 +451,7 @@ type Request = {
   identifier: string;
   page?: BrowserObservation['page'];
   testerCitations?: string[];
+  citation?: string;
   /** The tester's report names an exception, so its identifier must agree as well as a frame. */
   citesException?: boolean;
 };
@@ -508,11 +509,18 @@ export async function comparePairs(
 }
 
 // Diagnostic fields live only until the 08a log boundary.
-export type ReplayOutcome = ReplayResult & { errorClass?: string; receiverStderr?: string };
+export type ReplayOutcome =
+  | { kind: 'skipped'; reason: string }
+  | (ReplayResult & { errorClass?: string; receiverStderr?: string });
+
+export const DDEV_REPLAY_SKIP = {
+  kind: 'skipped',
+  reason: 'base replay is not available for DDEV projects yet',
+} as const;
 
 export async function withReplayDeadline(
   signal: AbortSignal,
-  run: (signal: AbortSignal) => Promise<ReplayResult>,
+  run: (signal: AbortSignal) => Promise<ReplayOutcome>,
   ms = REPLAY_MS,
 ): Promise<ReplayOutcome> {
   const deadline = new AbortController();
@@ -545,8 +553,7 @@ export async function withReplayDeadline(
   }
 }
 
-export type ReplayInput =
-  { ddevMode: true } | (Request & { ddevMode: false; isErrorPage: (probe: Probe) => boolean });
+type ReplayInput = Request & { isErrorPage: (probe: Probe) => boolean };
 
 export async function resolveBase(ctx: StepContext, workspace: string, signal: AbortSignal) {
   const base = await loadTaskForkBase(ctx.db, ctx.taskId);
@@ -582,15 +589,10 @@ export async function resolveBase(ctx: StepContext, workspace: string, signal: A
 export async function replayFailure(
   ctx: StepContext,
   input: ReplayInput,
-  attempt: string,
+  claim: (attempt: string, signal: AbortSignal) => Promise<ReplayClaim | null>,
   previous?: Reproduction,
   timeoutMs = REPLAY_MS,
 ): Promise<ReplayOutcome> {
-  const ddev = inconclusive('base replay is not available for DDEV projects yet');
-  if (input.ddevMode) return ddev;
-  // Redelivery can reuse a finished match without taking another sample.
-  if (!input.page && !input.testerCitations?.length)
-    return inconclusive('original failure not confirmed');
   const expires = Date.now() + timeoutMs;
   let runner: Promise<Decision> | undefined;
   try {
@@ -598,22 +600,28 @@ export async function replayFailure(
       ctx.signal,
       async (signal) => {
         const spec = await classifyRuntime({ ...ctx, strictConfigRead: true });
-        if (spec.mode === 'ddev') return ddev;
+        if (spec.mode === 'ddev') return DDEV_REPLAY_SKIP;
+        if (taskNamesFailure(input.taskText, input.url, input.identifier, input.citation))
+          return inconclusive('the task may be meant to fix this failure');
+        // Redelivery can reuse a finished match without taking another sample.
+        if (!input.page && !input.testerCitations?.length)
+          return inconclusive('original failure not confirmed');
         const { repoSubpath, workspace, port } = spec;
         if (spec.mode !== 'app-runner' || !repoSubpath || !workspace || !port || !spec.bootCommand)
           return inconclusive('recorded app launch unavailable');
         const origin = 'http://localhost:' + port;
         const url = replayUrl(input.url, origin, origin, 'GET');
         if (!url) return inconclusive('request is not a safe same-origin GET');
-        if (previous) {
+        const reuse = async (match: Reproduction) => {
           const current = await resolveBase(ctx, workspace, signal);
           return current.treeDigest &&
-            current.treeDigest === previous.treeDigest &&
-            previous.baseSha === current.baseSha &&
-            previous.httpStatus === input.status
-            ? previous
+            current.treeDigest === match.treeDigest &&
+            match.baseSha === current.baseSha &&
+            match.httpStatus === input.status
+            ? match
             : inconclusive('previous attempt no longer matches');
-        }
+        };
+        if (previous) return reuse(previous);
         const { primary, image } = await pinPrimary(
           appRunnerHandleForTask(ctx.taskId, repoSubpath),
           signal,
@@ -650,10 +658,31 @@ export async function replayFailure(
           };
         const matched: Partial<Reproduction> = {};
         const result = await comparePairs({ ...input, url }, probe(primary), async (use) => {
+          // The fresh page can name a task target absent from the tester's report.
+          // Wait for both checks before committing the one claim for this START.
+          signal.throwIfAborted();
           const base = await resolveBase(ctx, workspace, signal);
-          Object.assign(matched, base);
-          runner = withBaseRunner(
-            { taskId: ctx.taskId, attempt, expires, image, signal },
+          // Admission needs a unique name, but a refusal must leave the START available.
+          const attempt = randomBytes(4).toString('hex');
+          runner = withBaseRunner<Decision>(
+            {
+              taskId: ctx.taskId,
+              attempt,
+              expires,
+              image,
+              signal,
+              beforeCreate: async (live) => {
+                const acquired = await claim(attempt, live);
+                if (!acquired) return inconclusive('base replay already claimed');
+                // Admission may have waited while the task tree changed.
+                if (acquired.previous) {
+                  Object.assign(matched, acquired.previous);
+                  return reuse(acquired.previous);
+                }
+                Object.assign(matched, base);
+                return undefined;
+              },
+            },
             async (handle) => {
               await populateReplay(handle, base.baseSha, {
                 repositoryRoot: ctx.repoPath,

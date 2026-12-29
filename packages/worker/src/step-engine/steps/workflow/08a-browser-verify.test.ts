@@ -11,12 +11,15 @@ import path from 'node:path';
 import { gitTemplate } from '../../../../test/support/git-template.js';
 import { git as fixtureGit } from '../../../../test/support/nested-repo.js';
 import * as gitExec from '../../../repo/git-exec.js';
-import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, it, expect, onTestFinished, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
+  inspect: vi.fn(async (): Promise<string | null> => 'available'),
   claim: vi.fn(async () => null),
   finish: vi.fn(),
+  exit: vi.fn(async () => true),
   replay: vi.fn(),
+  runReplay: vi.fn(),
   resolveBrowserRuntime: vi.fn(),
   loadPreviousStepOutput: vi.fn(),
   resolveTaskBrowserView: vi.fn(),
@@ -37,10 +40,15 @@ const m = vi.hoisted(() => ({
   failureLogs: vi.fn(async () => ({ tail: '', complete: false })),
 }));
 
-vi.mock('./_browser-base-claim.js', () => ({ claimReplay: m.claim, finishReplay: m.finish }));
+vi.mock('./_browser-base-claim.js', () => ({
+  inspectReplay: m.inspect,
+  claimReplay: m.claim,
+  finishReplay: m.finish,
+  recordReplayExit: m.exit,
+}));
 vi.mock('./_browser-base-repro.js', async (original) => ({
   ...(await original<object>()),
-  replayFailure: m.replay,
+  replayFailure: m.runReplay,
 }));
 vi.mock('./_browser-runtime.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_browser-runtime.js')>()),
@@ -1178,6 +1186,7 @@ describe('08a automatic repair for a measured environment failure', () => {
   const ctx = {
     db: {},
     taskId: 'task',
+    signal: new AbortController().signal,
     logger: { warn: vi.fn(), info: vi.fn() },
     emitProgress: vi.fn(),
   } as never;
@@ -1242,6 +1251,12 @@ describe('08a automatic repair for a measured environment failure', () => {
     m.ensureAppServing
       .mockReset()
       .mockResolvedValue({ mode: 'ddev', handle: {}, url: 'https://app.ddev.site' });
+    m.exit.mockClear();
+    m.runReplay.mockImplementation(async (ctx, input, acquire) =>
+      (await acquire('deadbeef', ctx.signal))
+        ? m.replay(ctx, input)
+        : { kind: 'inconclusive', reason: 'already claimed' },
+    );
     m.runnerExec.mockReset().mockResolvedValue(response(503));
     m.failureLogs
       .mockReset()
@@ -1272,12 +1287,15 @@ describe('08a automatic repair for a measured environment failure', () => {
     expect(await local(result)).toBe(false);
     expect(repair(result)).toBeNull();
     expect(m.finish).toHaveBeenCalledOnce();
+    m.runReplay.mockClear();
     for (const previous of [[{}, {}], []]) {
+      m.inspect.mockResolvedValueOnce(null);
       const later = await apply(d, report, previous);
       expect(later.environmentFailure).toBeUndefined();
       expect(repair(later)).not.toBeNull();
     }
     expect(m.replay).toHaveBeenCalledOnce();
+    expect(m.runReplay).not.toHaveBeenCalled();
   });
   it.each(['short', 'cut', 'split root', 'legacy probe'])(
     'keeps only digests of the original page in preparation (%s)',
@@ -1381,6 +1399,335 @@ describe('08a automatic repair for a measured environment failure', () => {
     appRunnerMode: true,
     preparation: { httpStatus: 503, identifier: 'a'.repeat(64), referencesProse: false },
   });
+  it.each([
+    'original failure not confirmed',
+    'task probe unavailable or original failure not confirmed',
+    'recorded app launch unavailable',
+    'request is not a safe same-origin GET',
+    'base unavailable, boot failed or probe incompatible',
+    'base replay deadline exceeded',
+  ])('records a pre-boot exit without a claim or diagnostic fields (%s)', async (reason) => {
+    m.claim.mockClear();
+    m.runReplay.mockResolvedValueOnce({ kind: 'inconclusive', reason, errorClass: 'Error' });
+    await apply(eligible(), { ...failed, failures: [request] });
+    expect(m.claim).not.toHaveBeenCalled();
+    expect(m.exit).toHaveBeenCalledExactlyOnceWith(ctx, { kind: 'inconclusive', reason });
+  });
+  it.each(['prepare', 'health'])(
+    'recognizes eligible DDEV evidence from the %s probe',
+    async (phase) => {
+      const d = { ...detect(scan('bootstrap.php')), ddevMode: true };
+      const bodyText = 'DatabaseException at db.php:5';
+      m.runnerExec.mockResolvedValue({
+        exitCode: 0,
+        output: JSON.stringify({
+          passed: false,
+          httpStatus: 503,
+          bodyText,
+          directGet: true,
+          bodyTextLimit: 80,
+        }),
+      });
+      if (phase === 'prepare') await prepare(d);
+      m.claim.mockClear();
+      await apply(d, phase === 'prepare' ? { ...failed, failures: [request] } : { passed: true });
+      expect(m.exit).toHaveBeenCalledExactlyOnceWith(ctx, {
+        kind: 'skipped',
+        reason: expect.stringContaining('DDEV'),
+      });
+      expect(m.claim).not.toHaveBeenCalled();
+      expect(JSON.stringify(d)).not.toContain(bodyText);
+    },
+  );
+
+  it('records a DDEV skip once across eligible fix rounds only', async () => {
+    const d = { ...eligible(), ddevMode: true, appRunnerMode: false };
+    const warn = (ctx as { logger: { warn: ReturnType<typeof vi.fn> } }).logger.warn;
+    warn.mockClear();
+    for (const changes of [
+      { failures: [] },
+      { failures: [request, request] },
+      { visual_verdict: 'UNSTYLED' },
+      { visual_verdict: 'NEEDS_POLISH' },
+      { failures: [{ ...request, method: 'POST' }] },
+    ]) {
+      await apply(d, { ...failed, failures: [request], ...changes });
+    }
+    expect.soft(warn).not.toHaveBeenCalledWith(expect.anything(), '08a base replay skipped');
+    expect(m.exit).not.toHaveBeenCalled();
+    m.exit.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await apply(d, { ...failed, failures: [request] });
+    await apply(d, { ...failed, failures: [request] }, [{}, {}]);
+    expect(m.exit).toHaveBeenCalledWith(ctx, {
+      kind: 'skipped',
+      reason: expect.stringContaining('DDEV'),
+    });
+    expect(warn.mock.calls.filter(([, text]) => text === '08a base replay skipped')).toHaveLength(
+      1,
+    );
+    m.exit.mockReset();
+  });
+  async function replayPass() {
+    const runtime = await import('./_app-runtime.js');
+    const runner = await import('../../../sandbox/browser-base-runner.js');
+    const fork = await import('../../../orchestrator/fork-point-personas.js');
+    const tree = await import('./_validation-snapshot.js');
+    const actual = await vi.importActual<typeof import('./_browser-base-repro.js')>(
+      './_browser-base-repro.js',
+    );
+    const appUrl = 'http://localhost:3000/later';
+    const bodyText = 'DatabaseException at db.php:5';
+    const preparation = {
+      httpStatus: 503,
+      identifier: errorIdentifier({ bodyText }),
+      page: actual.observedPage({ bodyText, bodyTextLimit: 200 }),
+    };
+    const baseSha = 'a'.repeat(40);
+    const taskId = '00000000-0000-4000-8000-000000000001';
+    const setup = vi.fn(async () => ({
+      status: 'done',
+      output: { baseBranch: 'main', baseCommit: baseSha },
+    }));
+    const pass = {
+      ...(ctx as object),
+      taskId,
+      repoPath: path.dirname(workspace),
+      throwIfCancelled: () => {},
+      db: { query: { taskSteps: { findFirst: setup } } },
+    };
+    const spec = {
+      mode: 'app-runner',
+      workspace,
+      port: 3000,
+      repoSubpath: 'user/repo/tree',
+      bootCommand: 'run',
+    };
+    const classify = vi.spyOn(runtime, 'classifyRuntime').mockResolvedValue(spec as never);
+    const point = vi.spyOn(fork, 'resolveForkPoint').mockResolvedValue(baseSha);
+    const snapshot = vi.spyOn(tree, 'readValidationSnapshot').mockResolvedValue({});
+    const pin = vi.spyOn(runner, 'pinPrimary').mockImplementation(async (handle, signal) => ({
+      primary: { ...handle, pinnedId: 'primary', signal },
+      image: 'image',
+    }));
+    const page = {
+      exitCode: 0,
+      output: JSON.stringify({
+        directGet: true,
+        passed: false,
+        finalUrl: appUrl,
+        comparison: 1,
+        httpStatus: 503,
+        bodyText,
+      }),
+    };
+    const probe = vi.spyOn(appRunner, 'appRunnerExec').mockResolvedValue(page);
+    const release = vi.fn();
+    const reservation = {
+      caps: { memoryMb: 3000, cpus: 1, pidsLimit: 200 },
+      weightMb: 2560,
+      release,
+    };
+    const reserve = vi.fn(async (): Promise<typeof reservation | null> => reservation);
+    const create = vi.fn(async () => 'base');
+    const withRunner = runner.withBaseRunner;
+    const run = vi.spyOn(runner, 'withBaseRunner').mockImplementation((input, use) =>
+      withRunner(input, use, {
+        reserve,
+        create,
+        start: vi.fn(),
+        remove: vi.fn(),
+        close: vi.fn(),
+      }),
+    );
+    const populate = vi.spyOn(runner, 'populateReplay').mockResolvedValue(undefined);
+    const launch = vi.spyOn(runtime, 'launchRecordedApp').mockResolvedValue({ answered: true });
+    m.runReplay.mockImplementation(actual.replayFailure);
+    m.claim.mockClear().mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.finish.mockClear();
+    onTestFinished(() => {
+      for (const spy of [classify, point, snapshot, pin, probe, run, populate, launch])
+        spy.mockRestore();
+      m.claim.mockReset();
+      m.runReplay.mockReset();
+    });
+    const check = (round = 0) =>
+      browserVerifyStep.apply(
+        { ...pass, round } as never,
+        {
+          detected: { ...eligible(), appUrl, preparation },
+          formValues: {},
+          iteration: 0,
+          previousIterations: [],
+          llmOutput: { ...failed, screenshots, failures: [{ ...request, requested_page: appUrl }] },
+        } as never,
+      );
+    const previous = {
+      kind: 'reproduced',
+      baseSha,
+      httpStatus: 503,
+      treeDigest: tree.validationSnapshotDigest({}).sha256,
+    };
+    return { check, point, setup, reserve, create, release, probe, page, previous, pin, snapshot };
+  }
+
+  it('records an unconfirmed sample and boots once in a later round of the same START', async () => {
+    const { check, probe, create } = await replayPass();
+    probe.mockResolvedValueOnce({ exitCode: 1, output: '' });
+    expect((await check()).environmentFailure).toBeUndefined();
+    expect.soft(m.exit).toHaveBeenCalledWith(expect.anything(), {
+      kind: 'inconclusive',
+      reason: 'original failure not confirmed',
+    });
+    expect(m.claim).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect((await check(1)).environmentFailure?.reason).toBe('base_reproduced');
+    m.inspect.mockResolvedValueOnce(null);
+    await check(2);
+    expect(m.claim).toHaveBeenCalledOnce();
+    expect(create).toHaveBeenCalledOnce();
+  });
+  it.each(['same', 'changed'])(
+    'rechecks a finished match found under the claim lock (%s tree)',
+    async (state) => {
+      const { check, previous, create } = await replayPass();
+      if (state === 'changed') previous.treeDigest = 'stale';
+      m.claim.mockReset().mockResolvedValueOnce({ attempt: '12345678', previous } as never);
+      const out = await check();
+      if (state === 'same') {
+        expect(out.environmentFailure?.reason).toBe('base_reproduced');
+        expect(repair(out)).toBeNull();
+        expect(m.exit).not.toHaveBeenCalled();
+      } else {
+        expect(out.environmentFailure).toBeUndefined();
+        expect(m.exit).toHaveBeenCalledWith(expect.anything(), {
+          kind: 'inconclusive',
+          reason: 'previous attempt no longer matches',
+        });
+      }
+      expect(create).not.toHaveBeenCalled();
+      expect(m.finish).not.toHaveBeenCalled();
+    },
+  );
+  it.each(['named', 'unconfirmed'])(
+    'prefers a newly classified DDEV skip over the %s failure',
+    async (kind) => {
+      const runtime = await import('./_app-runtime.js');
+      const actual = await vi.importActual<typeof import('./_browser-base-repro.js')>(
+        './_browser-base-repro.js',
+      );
+      const classify = vi
+        .spyOn(runtime, 'classifyRuntime')
+        .mockResolvedValue({ mode: 'ddev' } as never);
+      onTestFinished(() => {
+        classify.mockRestore();
+        m.runReplay.mockReset();
+      });
+      m.runReplay.mockImplementation(actual.replayFailure);
+      m.claim.mockClear();
+      if (kind === 'named') m.resolveApprovedSpec.mockResolvedValueOnce('Fix /install');
+      await apply(eligible(), { ...failed, failures: [request] });
+      expect(classify).toHaveBeenCalledOnce();
+      expect(m.exit).toHaveBeenCalledExactlyOnceWith(ctx, actual.DDEV_REPLAY_SKIP);
+      expect(m.claim).not.toHaveBeenCalled();
+    },
+  );
+  it('passes only the request to replay after excluding detected DDEV', async () => {
+    m.runReplay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });
+    await apply(eligible(), { ...failed, failures: [request] });
+    expect(m.runReplay.mock.calls[0]?.[1]).not.toHaveProperty('ddevMode');
+  });
+  it('cannot claim after the deadline expires during the first sample', async () => {
+    const { check, probe, page, create } = await replayPass();
+    const { REPLAY_MS } = await import('./_browser-base-repro.js');
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<typeof page>();
+    probe.mockImplementationOnce(async () => {
+      started.resolve();
+      return pending.promise;
+    });
+    vi.useFakeTimers();
+    try {
+      const result = check();
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(REPLAY_MS);
+      await result;
+      pending.resolve(page);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(m.claim).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      expect(m.exit).toHaveBeenCalledWith(expect.anything(), {
+        kind: 'inconclusive',
+        reason: 'base replay deadline exceeded',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['same', 'changed'])(
+    'reuses an inspected match only for the same tree (%s)',
+    async (state) => {
+      const { check, previous, pin, create } = await replayPass();
+      if (state === 'changed') previous.baseSha = 'b'.repeat(40);
+      m.inspect.mockResolvedValueOnce({ attempt: 'abcdef12', previous } as never);
+      const out = await check();
+      if (state === 'same') {
+        expect(out.environmentFailure?.reason).toBe('base_reproduced');
+        expect(repair(out)).toBeNull();
+      } else {
+        expect(out.environmentFailure).toBeUndefined();
+        expect(m.exit).toHaveBeenCalledWith(expect.anything(), {
+          kind: 'inconclusive',
+          reason: 'previous attempt no longer matches',
+        });
+      }
+      expect(pin).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      expect(m.claim).not.toHaveBeenCalled();
+      expect(m.finish).not.toHaveBeenCalled();
+    },
+  );
+  it.each(['base', 'point', 'capacity'])(
+    'does not spend a claim on unavailable %s',
+    async (failure) => {
+      const { check, setup, point, reserve, create, release } = await replayPass();
+      if (failure === 'base') setup.mockResolvedValueOnce(null as never);
+      if (failure === 'point') point.mockResolvedValueOnce(null);
+      if (failure === 'capacity') reserve.mockResolvedValueOnce(null);
+      await check();
+      expect(m.claim).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      const reason =
+        failure === 'capacity'
+          ? 'insufficient runtime capacity'
+          : 'task fork ' + failure + ' unavailable';
+      expect(m.exit).toHaveBeenCalledWith(expect.anything(), { kind: 'inconclusive', reason });
+      expect((await check(1)).environmentFailure?.reason).toBe('base_reproduced');
+      expect(m.claim).toHaveBeenCalledOnce();
+      expect(m.claim).toHaveBeenCalledBefore(create);
+      expect(create).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
+  it('releases reserved capacity when the locked claim write fails', async () => {
+    const { check, create, release } = await replayPass();
+    // Once eligible, a refused claim write must escape the probe's error handling.
+    m.claim.mockReset().mockRejectedValueOnce(new Error('claim failed'));
+    await expect(check()).rejects.toThrow('claim failed');
+    expect(create).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+    expect(m.finish).not.toHaveBeenCalled();
+  });
+  it('rechecks the tree if a competing delivery finished during admission', async () => {
+    const { check, previous, create, release, snapshot } = await replayPass();
+    m.claim.mockReset().mockImplementationOnce(async () => {
+      snapshot.mockResolvedValue({ 'db.php': 'edited' });
+      return { attempt: 'abcdef12', previous } as never;
+    });
+    expect((await check()).environmentFailure).toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+  });
   it('does not turn a failed completion write into a routing result', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.replay.mockResolvedValueOnce({ kind: 'healthy' });
@@ -1394,6 +1741,71 @@ describe('08a automatic repair for a measured environment failure', () => {
     await apply(detect(), failed);
     await apply(detect(), { passed: true });
     expect(m.claim).not.toHaveBeenCalled();
+  });
+  it('warns without claiming a DDEV failure and leaves the next app failure eligible', async () => {
+    const warn = (ctx as { logger: { warn: ReturnType<typeof vi.fn> } }).logger.warn;
+    warn.mockClear();
+    const claim = { attempt: 'deadbeef' };
+    m.claim.mockClear().mockResolvedValueOnce(claim as never);
+    m.finish.mockClear();
+    const reason = 'base replay is not available for DDEV projects yet';
+    m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });
+    const report = { ...failed, failures: [request] };
+    const out = await apply({ ...eligible(), ddevMode: true, appRunnerMode: false }, report);
+    expect(repair(out)).not.toBeNull();
+    expect.soft(m.claim).not.toHaveBeenCalled();
+    expect.soft(m.replay).not.toHaveBeenCalled();
+    expect.soft(m.finish).not.toHaveBeenCalled();
+    expect.soft(warn).not.toHaveBeenCalledWith(expect.anything(), '08a base replay inconclusive');
+    expect
+      .soft(warn)
+      .toHaveBeenCalledWith(
+        expect.objectContaining({ taskId: 'task', reason }),
+        '08a base replay skipped',
+      );
+
+    await apply(eligible(), report, [{}, {}]);
+    expect(m.claim).toHaveBeenCalledExactlyOnceWith(
+      ctx,
+      2,
+      expect.any(String),
+      expect.objectContaining({ attempt: 'deadbeef' }),
+    );
+    expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, { kind: 'healthy' });
+  });
+  it('leaves the claim available when the runtime changed to DDEV after detection', async () => {
+    const runtime = await import('./_app-runtime.js');
+    const actual = await vi.importActual<typeof import('./_browser-base-repro.js')>(
+      './_browser-base-repro.js',
+    );
+    const classify = vi
+      .spyOn(runtime, 'classifyRuntime')
+      .mockResolvedValue({ mode: 'ddev' } as never);
+    const warn = (ctx as { logger: { warn: ReturnType<typeof vi.fn> } }).logger.warn;
+    warn.mockClear();
+    m.claim.mockClear().mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.finish.mockClear();
+    m.runReplay.mockImplementationOnce(actual.replayFailure);
+    try {
+      const d = eligible();
+      const page = actual.observedPage({ bodyText: 'DatabaseException', bodyTextLimit: 80 });
+      await apply(
+        { ...d, preparation: { ...d.preparation, page } },
+        { ...failed, failures: [request] },
+      );
+      expect(classify).toHaveBeenCalledOnce();
+      expect.soft(m.claim).not.toHaveBeenCalled();
+      expect.soft(m.finish).not.toHaveBeenCalled();
+      expect.soft(warn).not.toHaveBeenCalledWith(expect.anything(), '08a base replay inconclusive');
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: expect.stringContaining('DDEV') }),
+        '08a base replay skipped',
+      );
+    } finally {
+      classify.mockRestore();
+      m.claim.mockReset();
+      m.replay.mockReset();
+    }
   });
   it.each(['app', 'ddev'])(
     'leaves the replay claim unspent after a prose-only verdict on %s',
@@ -1417,23 +1829,89 @@ describe('08a automatic repair for a measured environment failure', () => {
       expect.soft(m.replay).not.toHaveBeenCalled();
       expect.soft(warn).not.toHaveBeenCalledWith(expect.anything(), '08a base replay inconclusive');
 
-      await apply(d, report);
+      await apply(eligible(), report);
       expect(m.claim).toHaveBeenCalledOnce();
       expect(m.replay).toHaveBeenCalledOnce();
-      expect(m.replay.mock.calls[0]?.[1]).toMatchObject({ ddevMode: mode === 'ddev' });
       expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, { kind: 'healthy' });
     },
   );
+  it('leaves the claim available for a task target identified only in the fresh sample', async () => {
+    const runtime = await import('./_app-runtime.js');
+    const runner = await import('../../../sandbox/browser-base-runner.js');
+    const actual = await vi.importActual<typeof import('./_browser-base-repro.js')>(
+      './_browser-base-repro.js',
+    );
+    const appUrl = 'http://localhost:3000/later';
+    const bodyText = 'DatabaseException at db.php:5\nQueryException at app/Db.php:12';
+    const classify = vi.spyOn(runtime, 'classifyRuntime').mockResolvedValue({
+      mode: 'app-runner',
+      workspace,
+      port: 3000,
+      repoSubpath: 'user/repo/tree',
+      bootCommand: 'run',
+    } as never);
+    const pin = vi.spyOn(runner, 'pinPrimary').mockImplementation(async (handle, signal) => ({
+      primary: { ...handle, pinnedId: 'primary', signal },
+      image: 'image',
+    }));
+    const probe = vi.spyOn(appRunner, 'appRunnerExec').mockResolvedValue({
+      exitCode: 0,
+      output: JSON.stringify({
+        directGet: true,
+        passed: false,
+        finalUrl: appUrl,
+        comparison: 1,
+        httpStatus: 503,
+        bodyText,
+      }),
+    });
+    const warn = (ctx as { logger: { warn: ReturnType<typeof vi.fn> } }).logger.warn;
+    warn.mockClear();
+    m.claim.mockClear().mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.finish.mockClear();
+    m.resolveApprovedSpec.mockResolvedValueOnce('Fix QueryException');
+    m.runReplay.mockImplementationOnce(actual.replayFailure);
+    try {
+      const preparation = {
+        httpStatus: 503,
+        identifier: errorIdentifier({ bodyText }),
+        page: actual.observedPage({ bodyText, bodyTextLimit: 200 }),
+      };
+      const d = { ...eligible(), appUrl, preparation };
+      const report = { ...failed, failures: [{ ...request, requested_page: appUrl }] };
+      const out = await apply(d, report);
+      expect(probe).toHaveBeenCalledOnce();
+      expect(repair(out)).not.toBeNull();
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'the task may be meant to fix this failure' }),
+        '08a base replay inconclusive',
+      );
+      expect.soft(m.claim).not.toHaveBeenCalled();
+      expect(m.finish).not.toHaveBeenCalled();
+    } finally {
+      classify.mockRestore();
+      pin.mockRestore();
+      probe.mockRestore();
+      m.claim.mockReset();
+      m.replay.mockReset();
+    }
+  });
   it.each([
     ['Fix /install', '', ''],
     ['', 'Handle the DatabaseException', ''],
     ['', '', 'GET /install?step=1 must succeed'],
     ['', '', 'Do not throw DatabaseException'],
   ])('keeps task targets on the repair path (%s %s %s)', async (title, description, spec) => {
+    const warn = (ctx as { logger: { warn: ReturnType<typeof vi.fn> } }).logger.warn;
+    warn.mockClear();
     const claim = { attempt: 'deadbeef' };
-    m.claim.mockResolvedValueOnce(claim as never);
+    m.claim.mockClear().mockResolvedValueOnce(claim as never);
     m.replay.mockClear().mockResolvedValue({ kind: 'healthy' });
     m.finish.mockClear();
+    const actual = await vi.importActual<typeof import('./_browser-base-repro.js')>(
+      './_browser-base-repro.js',
+    );
+    m.runReplay.mockImplementationOnce(actual.replayFailure);
     m.loadTaskMeta.mockResolvedValueOnce({ title, description });
     m.resolveApprovedSpec.mockResolvedValueOnce(spec);
     const out = await apply(
@@ -1447,12 +1925,38 @@ describe('08a automatic repair for a measured environment failure', () => {
       },
       { ...failed, failures: [request] },
     );
-    expect(m.replay).not.toHaveBeenCalled();
-    expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, {
+    expect(m.exit).toHaveBeenCalledExactlyOnceWith(ctx, {
       kind: 'inconclusive',
       reason: 'the task may be meant to fix this failure',
     });
+    expect(m.replay).not.toHaveBeenCalled();
+    expect.soft(m.claim).not.toHaveBeenCalled();
+    expect.soft(m.finish).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: 'task',
+        reason: 'the task may be meant to fix this failure',
+      }),
+      '08a base replay inconclusive',
+    );
     expect(repair(out)).not.toBeNull();
+
+    m.loadTaskMeta.mockResolvedValueOnce({ title, description });
+    m.resolveApprovedSpec.mockResolvedValueOnce(spec);
+    const other = {
+      ...request,
+      requested_page: 'http://localhost:3000/later',
+      evidence: 'db.php:5',
+    };
+    await apply(eligible(), { ...failed, failures: [other] }, [{}, {}]);
+    expect(m.claim).toHaveBeenCalledExactlyOnceWith(
+      ctx,
+      2,
+      expect.any(String),
+      expect.objectContaining({ attempt: 'deadbeef' }),
+    );
+    expect(m.replay).toHaveBeenCalledOnce();
+    expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, { kind: 'healthy' });
   });
   it('logs the reason, class and scrubbed receiver diagnostic only outside the task event', async () => {
     const claim = { attempt: 'deadbeef' };
@@ -1478,13 +1982,18 @@ describe('08a automatic repair for a measured environment failure', () => {
     expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, result);
   });
   it('checks every tester citation even with a preparation identifier', async () => {
-    m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.claim.mockClear();
     m.replay.mockClear().mockResolvedValue({ kind: 'healthy' });
+    const actual = await vi.importActual<typeof import('./_browser-base-repro.js')>(
+      './_browser-base-repro.js',
+    );
+    m.runReplay.mockImplementationOnce(actual.replayFailure);
     m.loadTaskMeta.mockResolvedValueOnce({ title: 'Repair app/Db.php:12', description: '' });
     const result = await apply(eligible(), {
       ...failed,
       failures: [{ ...request, evidence: 'QueryException at app/Db.php(12)' }],
     });
+    expect(m.claim).not.toHaveBeenCalled();
     expect(m.replay).not.toHaveBeenCalled();
     expect(repair(result)).not.toBeNull();
   });
@@ -1546,7 +2055,7 @@ describe('08a automatic repair for a measured environment failure', () => {
         ]),
       )
       .digest('hex');
-    expect(m.claim).toHaveBeenCalledWith(ctx, 0, hash);
+    expect(m.claim).toHaveBeenCalledWith(ctx, 0, hash, expect.anything());
   });
   it('passes a later tester navigation citation for confirmation against task frames', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);

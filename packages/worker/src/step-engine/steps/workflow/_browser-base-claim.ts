@@ -35,7 +35,41 @@ export function claimReplay(
   ctx: Pass,
   iteration: number,
   evidence?: string,
+  reservation?: { attempt: string; signal: AbortSignal },
 ): Promise<ReplayClaim | null> {
+  return checkReplay(ctx, iteration, evidence, async (tx, startEventId) => {
+    // A deadline can expire while the transaction waits for the step lock.
+    reservation?.signal.throwIfAborted();
+    const claim = { startEventId, attempt: reservation?.attempt ?? randomBytes(4).toString('hex') };
+    await tx.insert(events).values({
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      eventType: claimed,
+      payload: {
+        ...claim,
+        evidence,
+        iteration,
+        round: ctx.round,
+        generation: ctx.rerunGeneration,
+      },
+    });
+    reservation?.signal.throwIfAborted();
+    return claim;
+  });
+}
+
+// Check ownership and prior attempts before sampling the live task. Only the
+// locked recheck in claimReplay can authorize a new base runner.
+export function inspectReplay(ctx: Pass, iteration: number, evidence: string) {
+  return checkReplay(ctx, iteration, evidence, () => 'available' as const);
+}
+
+function checkReplay<T>(
+  ctx: Pass,
+  iteration: number,
+  evidence: string | undefined,
+  available: (tx: Tx, startEventId: string) => T | Promise<T>,
+): Promise<ReplayClaim | null | T> {
   return ctx.db.transaction(async (tx) => {
     await assertPassOwnsStep(tx, ctx);
     const startEventId = await latestStart(tx, ctx.taskId);
@@ -92,20 +126,7 @@ export function claimReplay(
         },
       };
     }
-    const claim = { startEventId, attempt: randomBytes(4).toString('hex') };
-    await tx.insert(events).values({
-      taskId: ctx.taskId,
-      taskStepId: ctx.taskStepId,
-      eventType: claimed,
-      payload: {
-        ...claim,
-        evidence,
-        iteration,
-        round: ctx.round,
-        generation: ctx.rerunGeneration,
-      },
-    });
-    return claim;
+    return available(tx, startEventId);
   });
 }
 
@@ -120,5 +141,38 @@ export function finishReplay(ctx: Pass, claim: ReplayClaim, result: ReplayResult
       eventType: finished,
       payload: { ...claim, ...result },
     });
+  });
+}
+
+// Only a boot has an attempt ID. An exit without one cannot replace a finished
+// match when another delivery looks up that attempt.
+export function recordReplayExit(
+  ctx: Pass,
+  result: { kind: 'inconclusive' | 'skipped'; reason: string },
+) {
+  return ctx.db.transaction(async (tx) => {
+    await assertPassOwnsStep(tx, ctx);
+    const startEventId = await latestStart(tx, ctx.taskId);
+    if (!startEventId) return false;
+    // The same unsupported runtime can persist across several fix rounds.
+    if (result.kind === 'skipped') {
+      const prior = await tx.query.taskEvents.findFirst({
+        columns: { id: true },
+        where: and(
+          eq(events.taskId, ctx.taskId),
+          eq(events.eventType, finished),
+          sql`${events.payload}->>'startEventId' = ${startEventId}`,
+          sql`${events.payload}->>'kind' = ${result.kind}`,
+        ),
+      });
+      if (prior) return false;
+    }
+    await tx.insert(events).values({
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      eventType: finished,
+      payload: { startEventId, kind: result.kind, reason: result.reason },
+    });
+    return true;
   });
 }

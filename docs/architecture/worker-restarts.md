@@ -79,10 +79,13 @@ made it. A move never counts toward
   complete, and fail with inspect/Retry/Skip guidance when their outcome or durability
   is unknown, rather than executing again.
 
-08a claims its first eligible tester failure for base replay, skipping failures
-already explained by the prose-only check. `browser.base_replay_claimed` and `browser.base_replay_finished`
+08a skips base replay for failures explained by the prose-only check, DDEV and
+failures named by the task. `browser.base_replay_claimed` and `browser.base_replay_finished`
 are task events keyed by the latest `task.running` ID. Each write holds
-`assertPassOwnsStep` in a short transaction. The claim commits before replay work.
+`assertPassOwnsStep` in a short transaction. The claim commits at the start of boot,
+after runtime classification, the first task sample, fork resolution and admission.
+Pre-boot exits leave the claim available to later rounds in the same START.
+Their finish events carry a reason without an attempt ID.
 An interrupted claim is inconclusive. Retry, redelivery, a fixer re-test and later
 rounds cannot start a second runner. A completed match requires the same step, round,
 generation, iteration, request and failure evidence, fork point and complete change

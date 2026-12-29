@@ -144,7 +144,7 @@ A mixed report keeps every failure at the gate. The fixer prompt and diagnosis g
 status as context and list only unresolved failures for repair. A fixer pass keeps all failures
 without exclusions until a re-test establishes a new verdict.
 
-The first eligible failed 08a tester pass in a START can also establish `base_reproduced` on an
+A failed 08a tester pass can also establish `base_reproduced` on an
 app-runner project. This covers a single blocked read-only GET or the failures from one
 health probe. Before booting the base, the worker checks the first fresh task sample
 against the digest of the original probe's normalized title and body. At the character limit the
@@ -175,9 +175,15 @@ or any difference between normalized bodies makes the replay inconclusive.
 The failed check and screenshots stay at Gate 2,
 which defaults to Reject and names the short base SHA when automatic repair stops.
 A healthy base keeps the repair path. Inconsistent or generic responses, unavailable
-capacity, DDEV projects and a ten-minute deadline also leave routing unchanged.
-The worker also skips replay when the task text names the request path, an exception name or source
-location on the failing page, or one the tester's report cites.
+capacity and a ten-minute deadline also leave routing unchanged. On DDEV, for a failure
+that would otherwise be eligible, the worker records one skipped `browser.base_replay_finished`
+event per START saying replay is unavailable, and leaves the START's claim unspent.
+When the task text names the request path, an exception name or source location on the
+failing page or in the tester's report, the worker records the reason as inconclusive
+(skipped on DDEV, which is classified first) and leaves the claim available. The first fresh task sample can reveal such a match.
+Every pre-boot exit leaves the claim unspent, including an unavailable fork point or
+a capacity refusal. A later eligible round can retry even the same failure.
+The worker commits the claim at the start of boot, at most once per START.
 
 `08-phase-5-verify`'s lint follows the same rule. A missing `vendor/bin/phpcs` (exit 127, as on a
 site with no composer.json) and a phpcs run that used its whole 600 s cap read as NOT RUN with a
