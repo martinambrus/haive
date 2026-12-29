@@ -396,7 +396,9 @@ describe('short shell names', () => {
     'refuses Codex shell reuse under a claim (conflict=%s)',
     async (conflict) => {
       const h = shell(labels, true, conflict, true);
+      vi.mocked(resolveSandboxImageTag).mockClear();
       await expect(h.open()).rejects.toThrow('A Codex terminal owns this login.');
+      expect(resolveSandboxImageTag).not.toHaveBeenCalled();
       expect(h.exec).not.toHaveBeenCalled();
       expect(h.remove).not.toHaveBeenCalled();
       expect(h.createContainer).not.toHaveBeenCalled();
