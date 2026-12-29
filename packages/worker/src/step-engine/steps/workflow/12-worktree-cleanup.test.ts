@@ -6272,6 +6272,30 @@ describe('12 worktree cleanup form (push gating)', () => {
     expect(schema.fields.find((f) => f.id === 'prBaseBranch')).toMatchObject({ default: 'main' });
   });
 
+  it('keeps both merge notes after removal without a landing', () => {
+    const { fields } = formOf(
+      fctx,
+      det('/ws/wt', {
+        worktreeRemoved: true,
+        parentBranch: 'develop',
+        projectionEdits: ['.haive-data/plan.json'],
+      }),
+    );
+    expect(fields).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'branchMismatchNote',
+          label: 'Merge will stay local',
+          body: expect.stringMatching(/new temporary worktree/),
+        }),
+        expect.objectContaining({
+          id: 'projectionEditsNote',
+          body: expect.stringContaining('.haive-data/plan.json'),
+        }),
+      ]),
+    );
+  });
+
   it('cross-branch + no origin warns that the merge stays local', () => {
     const schema = formOf(fctx, det('/ws/wt', { parentBranch: 'develop', hasOrigin: false }));
     const note = schema.fields.find((f) => f.id === 'branchMismatchNote') as {

@@ -555,18 +555,18 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     // skipped — but without an origin it can only persist locally.
     if (
       !landing &&
-      !worktreeRemoved &&
       detected.parentBranch &&
       detected.baseBranch &&
       detected.parentBranch !== detected.baseBranch
     ) {
+      const via = worktreeRemoved ? 'a new temporary worktree' : 'a temporary worktree';
       fields.push(
         detected.hasOrigin
           ? {
               type: 'note',
               id: 'branchMismatchNote',
               label: 'Cross-branch merge',
-              body: `The parent checkout is on **${detected.parentBranch}**, not the base **${detected.baseBranch}**. Haive will merge **${branch}** into **${detected.baseBranch}** via a temporary worktree (your current checkout stays untouched), then optionally push **${detected.baseBranch}** to origin.`,
+              body: `The parent checkout is on **${detected.parentBranch}**, not the base **${detected.baseBranch}**. Haive will merge **${branch}** into **${detected.baseBranch}** via ${via} (your current checkout stays untouched), then optionally push **${detected.baseBranch}** to origin.`,
               variant: 'info',
             }
           : {
@@ -574,8 +574,8 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
               id: 'branchMismatchNote',
               label: 'Merge will stay local',
               body: detected.originError
-                ? `The parent checkout is on **${detected.parentBranch}**, not the base **${detected.baseBranch}**. Haive will merge **${branch}** into **${detected.baseBranch}** via a temporary worktree and commit it locally. The origin exists but its URL is refused: ${detected.originError.replace(/\.$/, '')}. Fix the checkout's remote configuration and Retry this step to enable pushing.`
-                : `The parent checkout is on **${detected.parentBranch}**, not the base **${detected.baseBranch}**. Haive will merge **${branch}** into **${detected.baseBranch}** via a temporary worktree and commit it — so the merge IS saved in this repository. But there is **no origin remote**, so it cannot be pushed anywhere. Add an origin (the Push gate or the repo terminal) and push **${detected.baseBranch}** yourself to put it on a remote.`,
+                ? `The parent checkout is on **${detected.parentBranch}**, not the base **${detected.baseBranch}**. Haive will merge **${branch}** into **${detected.baseBranch}** via ${via} and commit it locally. The origin exists but its URL is refused: ${detected.originError.replace(/\.$/, '')}. Fix the checkout's remote configuration and Retry this step to enable pushing.`
+                : `The parent checkout is on **${detected.parentBranch}**, not the base **${detected.baseBranch}**. Haive will merge **${branch}** into **${detected.baseBranch}** via ${via} and commit it — so the merge IS saved in this repository. But there is **no origin remote**, so it cannot be pushed anywhere. Add an origin (the Push gate or the repo terminal) and push **${detected.baseBranch}** yourself to put it on a remote.`,
               variant: 'warning',
             },
       );
@@ -596,7 +596,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     }
 
     const edited = detected.projectionEdits ?? [];
-    if (!landing && !worktreeRemoved && edited.length > 0) {
+    if (!landing && edited.length > 0) {
       fields.push({
         type: 'note',
         id: 'projectionEditsNote',
