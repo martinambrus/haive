@@ -179,6 +179,19 @@ function skipBlanks(text: string, i: number): number {
   return i;
 }
 
+// Across blanks a quote can open a password even if its first character
+// is JSON punctuation. Check past adjacent delimiters before ending the command.
+function endsJsonCommand(text: string, end: number, close: number): boolean {
+  if (close > skipBlanks(text, end)) return false;
+  let i = skipBlanks(text, close + 1);
+  if (!/[,}\]]/.test(text[i] ?? '')) return false;
+  if (close <= end) return true;
+  do {
+    i = skipBlanks(text, i + 1);
+  } while (i < text.length && ',{}[]'.includes(text[i]!));
+  return i === text.length || text[i] === '"';
+}
+
 // The string item that follows a JSON string closed at `close`: the next item of the same
 // array, or the first item of an `args` array. A string followed by a colon is a key.
 function followingJsonArgument(
@@ -269,8 +282,7 @@ function hasComposerAuth(
           jsonBody &&
           jsonBody.start <= match.index &&
           jsonBody.end >= start &&
-          jsonBody.end <= skipBlanks(text, end) &&
-          /[,}\]]/.test(text[skipBlanks(text, jsonBody.end + 1)] ?? '')
+          endsJsonCommand(text, end, jsonBody.end)
         ) {
           jsonClose = jsonBody.end;
           end = Math.min(end, jsonClose);

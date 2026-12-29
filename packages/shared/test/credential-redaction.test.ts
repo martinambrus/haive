@@ -1007,6 +1007,16 @@ describe('T994w preview coverage', () => {
     expect(hits(prefix + 'admin"' + token + '"')).toEqual(new Set([1]));
   });
 
+  it.each([',', '}', ']'])('checks a quoted HTTP basic password starting with %s', (mark) => {
+    const prefix = 'x="run composer config http-basic.host admin \t"';
+    for (const gap of ['', ' \t', '],']) {
+      const line = prefix + mark + gap + randomUUID() + '"';
+      expect.soft(hits(line)).toEqual(new Set([1]));
+      expect.soft(scanTextForCredentials('f', line)).toHaveLength(1);
+      expect.soft(createCredentialLineRedactor()(line) === CREDENTIAL_WITHHELD).toBe(true);
+    }
+  });
+
   it.each(['trailing blanks', 'earlier quoted user'])(
     'ends an HTTP basic command at its JSON boundary with %s',
     (shape) => {
