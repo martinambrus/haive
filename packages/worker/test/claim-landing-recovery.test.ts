@@ -133,7 +133,13 @@ it.each(['fetch', 'exception', 'merge', 'update-ref', 'seed'])(
     expect(result.reason).not.toContain('fixture diagnosis');
     expect(f.warn).toHaveBeenCalledTimes(1);
     const logs = JSON.stringify(f.warn.mock.calls);
-    expect(logs).toContain('fixture diagnosis');
+    if (failure === 'fetch' || failure === 'exception') {
+      expect(logs).not.toContain('fixture diagnosis');
+      expect(f.warn).toHaveBeenCalledWith(
+        expect.objectContaining(failure === 'fetch' ? { code: 128 } : { name: 'Error' }),
+        expect.any(String),
+      );
+    } else expect(logs).toContain('fixture diagnosis');
     expect(logs).not.toMatch(/alice|private|hidden|bound-secret/);
   },
 );

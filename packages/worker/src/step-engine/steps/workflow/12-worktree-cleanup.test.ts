@@ -7409,13 +7409,16 @@ describe('#280 fix1 claims and push', () => {
     },
   );
 
-  it.each(['missing fetched tip', 'origin ref locked'])(
+  it.each(['missing fetched tip', 'origin ref locked', 'fetch stderr', 'fetch stdout'])(
     '%s warns and pushes the pinned local base',
     async (kind) => {
       const { parent, wt } = await setupWorktree();
       const bare = await pushParentMainToOrigin(parent);
       try {
         fetchProbe.intercept = (argv) => {
+          if (kind.startsWith('fetch ') && argv.includes('fetch')) {
+            return { code: 128, stdout: '', stderr: '', [kind.slice(6)]: 'remote-only canary' };
+          }
           if (
             (kind === 'missing fetched tip' &&
               argv[0] === 'rev-parse' &&
@@ -7440,9 +7443,16 @@ describe('#280 fix1 claims and push', () => {
         );
         expect(out.resolved).toBe(true);
         expect(h.getState()?.pushed).toBe(true);
+        expect(JSON.stringify(warnings.mock.calls)).not.toMatch(
+          /remote-only canary|ref unavailable/,
+        );
         expect(warnings).toHaveBeenCalledWith(
-          expect.anything(),
-          expect.stringContaining('could not record origin/main:'),
+          expect.objectContaining({
+            stepId: 'step1',
+            code: 128,
+            reason: kind.startsWith('fetch ') ? 'fetch' : 'record',
+          }),
+          expect.stringContaining('pushing the local base as-is'),
         );
         expect(fetchProbe.pushes).toEqual([
           expect.objectContaining({ sha: expect.stringMatching(/^[0-9a-f]{40}$/) }),
@@ -8079,7 +8089,7 @@ describe('#280 fix6 pre-push ref lifetime', () => {
             : await haltFailed(h.db as never, current, mkParams(h.db), state, 'blocked', 'blocked');
         expect(result.resolved).toBe(ending === 'done');
         expect(warn).toHaveBeenCalledWith(
-          expect.objectContaining({ ref: locked }),
+          expect.objectContaining({ stepId: 'step1', code: 128 }),
           expect.any(String),
         );
         expect(await gitCode(parent, ['rev-parse', '--verify', locked])).toBe(0);
@@ -8149,7 +8159,7 @@ it('a refused pre-push origin warns, then the refused push halts with the merge 
       mkParams(h.db),
     );
     expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({ err: expect.stringContaining('origin URL is not allowed') }),
+      expect.objectContaining({ name: 'OriginUrlError', reason: 'fetch' }),
       expect.stringContaining('pushing the local base as-is'),
     );
     expect(outcome).toMatchObject({
@@ -8168,7 +8178,10 @@ it('a refused pre-push origin warns, then the refused push halts with the merge 
   }
 });
 
-it.each([new Error('origin read unavailable'), 'origin read unavailable'])(
+it.each([
+  Object.assign(new Error('origin read unavailable'), { code: 'ECONNRESET' }),
+  'origin read unavailable',
+])(
   'a thrown pre-push fetch warns and still pushes the pinned local merge (%s)',
   async (failure) => {
     const { parent, wt } = await setupWorktree();
@@ -8189,9 +8202,14 @@ it.each([new Error('origin read unavailable'), 'origin read unavailable'])(
         ctx,
         mkParams(h.db),
       );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('origin read unavailable');
       expect(warn).toHaveBeenCalledWith(
-        expect.objectContaining({ err: expect.stringContaining('origin read unavailable') }),
-        expect.any(String),
+        expect.objectContaining(
+          failure instanceof Error
+            ? { name: 'Error', code: 'ECONNRESET' }
+            : { name: 'UnknownError' },
+        ),
+        expect.stringContaining('pushing the local base as-is'),
       );
       expect(outcome.resolved).toBe(true);
       expect(h.getState()).toMatchObject({ phase: 'done', merged: true, pushed: true });

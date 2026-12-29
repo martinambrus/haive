@@ -13,7 +13,7 @@ import {
   requireCheckoutAccess,
   withCheckoutMutation,
 } from '@haive/shared/checkout-access';
-import { logger, safeErrorMessage } from '@haive/shared/logger';
+import { logger, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { claimParkEnvelopeSchema, type ClaimReleaseEvidence } from '@haive/shared/task-claims';
 import { planCheckoutDatabase, withPlanCheckoutAccess } from '../repo/checkout-access-scope.js';
 import { checkoutMatches, type NamedCheckout } from '../repo/checkout-head.js';
@@ -134,7 +134,7 @@ export async function syncClaimLanding(
     ctx.throwIfCancelled();
     if (!fetched.ok) {
       ctx.logger.warn(
-        { repositoryId, err: scrubSecret(fetched.error ?? '', null).slice(0, 500) },
+        { repositoryId, ...fetched.diagnostics },
         'claim landing fetch failed, retaining hold',
       );
       return 'Fetching the base from origin failed.';
@@ -233,7 +233,7 @@ export async function syncClaimLanding(
       attempt.reason = 'The checkout is busy or unavailable.';
     else {
       ctx.logger.warn(
-        { repositoryId, err: scrubSecret(safeErrorMessage(err), null).slice(0, 500) },
+        { repositoryId, ...safeErrorDetails(err) },
         'claim landing sync failed, retaining hold',
       );
       attempt.reason = 'The base could not be synchronized with origin.';

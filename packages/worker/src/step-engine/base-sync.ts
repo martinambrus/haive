@@ -183,16 +183,25 @@ export async function fetchOrigin(
   base: string,
   repositoryId: string | null,
   landing?: { timeoutMs?: number },
-): Promise<{ ok: boolean; error: string | null; tip?: string }> {
+): Promise<{
+  ok: boolean;
+  error: string | null;
+  tip?: string;
+  diagnostics?: { name?: string; code?: number | string };
+}> {
   let res;
   try {
     res = await runBaseFetch(ctx, base, repositoryId, landing ?? 'track');
   } catch (err) {
     if (!(err instanceof OriginUrlError)) throw err;
-    if (!landing) ctx.logger.warn({ err: err.message }, 'base sync skipped: origin refused');
+    if (landing) return { ok: false, error: null, diagnostics: safeErrorDetails(err) };
+    ctx.logger.warn({ err: err.message }, 'base sync skipped: origin refused');
     return { ok: false, error: err.message };
   }
-  if (res.code !== 0) return { ok: false, error: res.stderr.trim().slice(0, 500) };
+  if (res.code !== 0)
+    return landing
+      ? { ok: false, error: null, diagnostics: { code: res.code } }
+      : { ok: false, error: res.stderr.trim().slice(0, 500) };
   if (landing) {
     // --verbose includes an already current tracking ref. Bind the proof to
     // this fetch's result even if another writer replaces that ref afterwards.

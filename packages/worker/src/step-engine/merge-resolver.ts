@@ -553,18 +553,22 @@ async function sweepPrePushRefs(cwd: string, stepId: string): Promise<void> {
       '--format=%(refname)',
       `refs/haive/pre-push/${stepId}/`,
     ]);
-    if (listed.code !== 0) throw new Error(listed.stderr || listed.stdout);
+    if (listed.code !== 0) {
+      logger.warn({ stepId, code: listed.code }, 'could not list pre-push refs for cleanup');
+      return;
+    }
     refs = listed.stdout.trim().split('\n').filter(Boolean);
   } catch (err) {
-    logger.warn({ err, stepId, cwd }, 'could not list pre-push refs for cleanup');
+    logger.warn({ ...safeErrorDetails(err), stepId }, 'could not list pre-push refs for cleanup');
     return;
   }
   for (const ref of refs) {
     try {
       const deleted = await gitRun(cwd, ['update-ref', '-d', ref]);
-      if (deleted.code !== 0) throw new Error(deleted.stderr || deleted.stdout);
+      if (deleted.code !== 0)
+        logger.warn({ stepId, code: deleted.code }, 'could not delete pre-push ref');
     } catch (err) {
-      logger.warn({ err, stepId, cwd, ref }, 'could not delete pre-push ref');
+      logger.warn({ ...safeErrorDetails(err), stepId }, 'could not delete pre-push ref');
     }
   }
 }
@@ -766,10 +770,7 @@ async function reachDone(
     state = { ...pushing, pushed: true };
     await saveMergeState(db, current.id, state);
     if (upstreamError) {
-      ctx.logger.warn(
-        { branch: state.baseBranch, upstreamError },
-        'base branch pushed, but its upstream was not set',
-      );
+      ctx.logger.warn({ stepId: current.id }, 'base branch pushed, but its upstream was not set');
       current = await appendStepWarning(
         db,
         current.id,
@@ -963,6 +964,13 @@ async function squashFeatureMerge(
   return { state: next, current: updated };
 }
 
+// The remote can echo arbitrary text, even after the bound password is scrubbed.
+type SyncFailure = {
+  reason: 'credential' | 'fetch' | 'record';
+  name?: string;
+  code?: string | number;
+};
+
 /** Best-effort authenticated `git fetch origin <base>` (same credential the push uses).
  *  Network failures and refused origins warn-and-continue. */
 async function fetchForSync(
@@ -972,10 +980,9 @@ async function fetchForSync(
   base: string,
   credentialId: string | undefined,
   fetchRef: string,
-): Promise<{ ok: boolean; error: string | null }> {
+): Promise<SyncFailure | null> {
   const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' };
   const argv: string[] = [];
-  let secret: string | null = null;
   if (credentialId) {
     try {
       const helper = await buildCredentialHelper(
@@ -984,11 +991,10 @@ async function fetchForSync(
         ctx.userId,
         await taskRemoteUrl(ctx),
       );
-      secret = helper.secret;
       Object.assign(env, helper.env);
       argv.push(...helper.argv);
     } catch (err) {
-      return { ok: false, error: `credential load failed: ${safeErrorMessage(err)}` };
+      return { reason: 'credential', ...safeErrorDetails(err) };
     }
   }
   argv.push(
@@ -1000,26 +1006,12 @@ async function fetchForSync(
     'origin',
     `refs/heads/${base}:${fetchRef}`,
   );
-  let res;
   try {
-    res = await originGitRun(cwd, argv, { db, userId: ctx.userId }, env);
+    const res = await originGitRun(cwd, argv, { db, userId: ctx.userId }, env);
+    return res.code === 0 ? null : { reason: 'fetch', code: res.code };
   } catch (err) {
-    return {
-      ok: false,
-      error: scrubSecret(err instanceof Error ? err.message : String(err), secret)
-        .trim()
-        .slice(0, 300),
-    };
+    return { reason: 'fetch', ...safeErrorDetails(err) };
   }
-  if (res.code !== 0) {
-    return {
-      ok: false,
-      error: scrubSecret(res.stderr || res.stdout, secret)
-        .trim()
-        .slice(0, 300),
-    };
-  }
-  return { ok: true, error: null };
 }
 
 async function countAhead(cwd: string, range: string): Promise<number> {
@@ -1049,10 +1041,10 @@ async function prePushSync(
   const base = state.baseBranch;
   const fv = (current.formValues ?? {}) as { credentialId?: string };
   const fetchRef = `refs/haive/pre-push/${current.id}/${randomUUID()}`;
-  let fetched: Awaited<ReturnType<typeof fetchForSync>>;
-  let decision: { behind: number; next: MergeResolveState | null } | undefined;
+  type Decision = SyncFailure | { behind: number; next: MergeResolveState | null };
+  let decision: Decision;
   try {
-    fetched = await fetchForSync(
+    const failure = await fetchForSync(
       db,
       ctx,
       state.mergeDir,
@@ -1060,26 +1052,21 @@ async function prePushSync(
       fv.credentialId || undefined,
       fetchRef,
     );
-    const checked = await inMergeDir<
-      { error: string } | { behind: number; next: MergeResolveState | null }
-    >(db, current, params, state.mergeDir, async (tx) => {
-      if (!fetched.ok) return { error: `fetch failed: ${fetched.error}` };
+    decision = await inMergeDir<Decision>(db, current, params, state.mergeDir, async (tx) => {
+      if (failure) return failure;
       let tip: string | null;
       try {
         tip = await revParse(state.mergeDir, fetchRef);
       } catch (err) {
-        return { error: `could not record origin/${base}: ${(err as Error).message}` };
+        return { reason: 'record', ...safeErrorDetails(err) };
       }
-      if (!tip) return { error: `could not record origin/${base}: fetched commit unavailable` };
+      if (!tip) return { reason: 'record' };
       const promoted = await gitRun(state.mergeDir, [
         'update-ref',
         `refs/remotes/origin/${base}`,
         tip,
       ]);
-      if (promoted.code !== 0)
-        return {
-          error: `could not record origin/${base}: ${promoted.stderr || promoted.stdout}`.trim(),
-        };
+      if (promoted.code !== 0) return { reason: 'record', code: promoted.code };
       const behind = await countAhead(
         state.mergeDir,
         `refs/heads/${base}..refs/remotes/origin/${base}`,
@@ -1102,19 +1089,17 @@ async function prePushSync(
       await saveMergeState(tx, current.id, next);
       return { behind, next };
     });
-    if ('error' in checked) fetched = { ok: false, error: checked.error };
-    else decision = checked;
   } finally {
     await gitRun(state.mergeDir, ['update-ref', '-d', fetchRef]);
   }
-  if (!fetched.ok) {
+  if ('reason' in decision) {
     ctx.logger.warn(
-      { base, err: fetched.error },
-      `pre-push base sync: ${fetched.error}; pushing the local base as-is`,
+      { stepId: current.id, ...decision },
+      'pre-push base sync failed, pushing the local base as-is',
     );
     return reachDone(db, current, ctx, params, state);
   }
-  const { behind, next } = decision!;
+  const { behind, next } = decision;
   if (behind === 0) return reachDone(db, current, ctx, params, state);
   if (!next) {
     await settleGivenUp(db, current, params, state);
