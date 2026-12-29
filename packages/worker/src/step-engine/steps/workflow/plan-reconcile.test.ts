@@ -24,7 +24,7 @@ describe('describePlanOp', () => {
         {
           op: 'upsert',
           nodeRef: KNOWN,
-          codeLinks: [{ repoPath: 'src/a.ts' }, { repoPath: 'src/b.ts' }],
+          codeLinks: [null, { repoPath: 'src/a.ts' }, { repoPath: 'src/b.ts' }],
         },
         titles,
       ),
@@ -130,8 +130,8 @@ describe('proposedOps', () => {
   });
 
   it('returns nothing for a reply that is not a patch', () => {
-    expect(proposedOps('I had a look and everything seems fine')).toEqual([]);
-    expect(proposedOps(null)).toEqual([]);
+    expect(proposedOps('I had a look and everything seems fine')).toBeNull();
+    expect(proposedOps(null)).toBeNull();
   });
 
   it('treats an empty proposal as the normal outcome, not an error', () => {

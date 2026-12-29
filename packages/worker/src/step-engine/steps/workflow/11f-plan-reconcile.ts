@@ -307,7 +307,7 @@ export const planReconcileStep: StepDefinition<PlanReconcileDetect, PlanReconcil
     // An empty proposal is the NORMAL outcome for a task that implemented an
     // existing node. Parking a form on it would ask the developer to confirm
     // that nothing happened.
-    if (ops.length === 0) return null;
+    if (!ops?.length) return null;
     const titleById = new Map(Object.entries(detected.nodeTitles ?? {}));
     return {
       title: 'Plan updates from this task',
@@ -360,6 +360,10 @@ export const planReconcileStep: StepDefinition<PlanReconcileDetect, PlanReconcil
     }
 
     const ops = proposedOps(args.llmOutput);
+    if (!ops) {
+      result.summary = 'The agent’s reply could not be read. No plan changes were applied.';
+      return result;
+    }
     result.proposed = ops.length;
     if (ops.length === 0) {
       result.summary = 'The plan already describes what this task changed.';

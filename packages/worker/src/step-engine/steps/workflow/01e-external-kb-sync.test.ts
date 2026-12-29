@@ -118,15 +118,19 @@ describe('parseKbChanges', () => {
     expect(parseKbChanges('```json\n' + JSON.stringify(CHANGES) + '\n```')).toHaveLength(1);
   });
 
-  it('drops an entry with no file rather than inventing a path', () => {
-    // A guessed KB path is a write to the wrong document, so a nameless op is not
-    // repaired into one — it is dropped.
-    expect(parseKbChanges({ changes: [{ op: 'update', summary: 'x' }, { file: '' }] })).toEqual([]);
-  });
-
-  it('is empty for anything that is not the contract', () => {
-    for (const bad of [null, undefined, 'not json', {}, { changes: 'nope' }]) {
-      expect(parseKbChanges(bad)).toEqual([]);
+  it('distinguishes an empty review from a missing or malformed change list', () => {
+    expect(parseKbChanges({ changes: [] })).toEqual([]);
+    // A guessed KB path is a write to the wrong document, so a nameless op
+    // makes the review unreadable.
+    for (const bad of [
+      null,
+      undefined,
+      'not json',
+      {},
+      { changes: 'nope' },
+      { changes: [{ file: '' }] },
+    ]) {
+      expect(parseKbChanges(bad)).toBeNull();
     }
   });
 });
@@ -214,6 +218,26 @@ describe('apply', () => {
     });
     expect(out.summary).toMatch(/no knowledge base/i);
     expect(out.summary).toMatch(/nothing was reviewed/i);
+  });
+
+  it.each([
+    'not JSON',
+    { changes: 'invalid' },
+    { changes: [null] },
+    { changes: [{ op: 'update' }] },
+  ])('holds the KB watermark on an unreadable reply (%j)', async (llmOutput) => {
+    const { db, stamps } = fakeDb();
+    const d = detect();
+    expect(externalKbSyncStep.form!(ctx(db), d, llmOutput)).toBeNull();
+    const out = await apply(d, { llmOutput }, db);
+    expect(stamps).toHaveLength(0);
+    expect(out).toMatchObject({
+      decision: 'not_reviewed',
+      commitsReviewed: 0,
+      reviewedThrough: null,
+      committed: false,
+    });
+    expect(out.summary).toMatch(/reply could not be read/i);
   });
 
   it('reverts and still stamps when the developer declines', async () => {

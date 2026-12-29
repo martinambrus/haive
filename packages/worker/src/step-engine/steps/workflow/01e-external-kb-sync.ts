@@ -5,7 +5,7 @@ import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { agentDefinitionGuidance } from '../_retrieval-guidance.js';
 import { isListableName } from './_impl-changes.js';
-import { parseJsonLoose } from '../_fenced-json.js';
+import { parseAgentJson } from './_agent-json.js';
 import { commitKnowledgeTrees, gitRun, revertKnowledgeBase } from './_kb-commit.js';
 import { EXTERNAL_KB_DIFF_ARTIFACT_NAME, buildKnowledgeDiffArtifact } from './_knowledge-diff.js';
 import {
@@ -83,21 +83,23 @@ export interface ExternalKbSyncApply {
   summary: string;
 }
 
-export function parseKbChanges(llmOutput: unknown): KbChange[] {
-  const raw = typeof llmOutput === 'string' ? parseJsonLoose(llmOutput) : llmOutput;
-  const obj = raw as { changes?: unknown } | null;
-  if (!obj || !Array.isArray(obj.changes)) return [];
-  const out: KbChange[] = [];
-  for (const c of obj.changes) {
-    const entry = c as { file?: unknown; op?: unknown; summary?: unknown };
-    if (typeof entry.file !== 'string' || entry.file.length === 0) continue;
-    out.push({
-      file: entry.file,
-      op: typeof entry.op === 'string' ? entry.op : 'update',
-      summary: typeof entry.summary === 'string' ? entry.summary : '',
-    });
-  }
-  return out;
+export function parseKbChanges(llmOutput: unknown): KbChange[] | null {
+  return parseAgentJson(llmOutput, (candidate) => {
+    const obj = candidate as { changes?: unknown } | null;
+    if (!Array.isArray(obj?.changes)) return null;
+    const changes: KbChange[] = [];
+    for (const c of obj.changes) {
+      const entry = c as { file?: unknown; op?: unknown; summary?: unknown } | null;
+      // Dropping a nameless change could turn a malformed review into an empty one.
+      if (typeof entry?.file !== 'string' || !entry.file.trim()) return null;
+      changes.push({
+        file: entry.file,
+        op: typeof entry.op === 'string' ? entry.op : 'update',
+        summary: typeof entry.summary === 'string' ? entry.summary : '',
+      });
+    }
+    return changes;
+  });
 }
 
 function buildPrompt(d: ExternalKbSyncDetect): string {
@@ -249,7 +251,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // Parking a form on any of them asks the developer to confirm that nothing happened.
     if (!detected.repositoryId || detected.commits.length === 0) return null;
     const changes = parseKbChanges(llmOutput);
-    if (changes.length === 0) return null;
+    if (!changes?.length) return null;
 
     const n = detected.commits.length;
     return {
@@ -347,18 +349,19 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       };
     }
 
-    // Parsing would turn a missing reply into the same empty list as a completed review.
-    if (!args.llmOutput) {
+    const changes = parseKbChanges(args.llmOutput);
+    if (!changes) {
+      const reason = args.llmOutput
+        ? 'The knowledge-base review is incomplete because the agent’s reply could not be read.'
+        : 'The knowledge-base review did not run because the agent returned no result.';
       return {
         ...base,
         decision: 'not_reviewed',
         summary:
-          'The knowledge-base review did not run because the agent returned no result. ' +
-          'The watermark is unchanged so the next run can review the same commits.',
+          reason + ' The watermark is unchanged so the next run can review the same commits.',
       };
     }
 
-    const changes = parseKbChanges(args.llmOutput);
     const values = (args.formValues ?? {}) as FormValues;
     // No form is parked when the agent proposed nothing, so an absent value there means
     // "there was nothing to accept", not "the user said no".

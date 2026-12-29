@@ -143,6 +143,17 @@ describe('11f plan reconcile apply', () => {
     expect(applyPlanPatch).not.toHaveBeenCalled();
   });
 
+  it.each(['not JSON', { ops: 'invalid' }, { ops: [null] }])(
+    'reports an unreadable reply without claiming the plan is current (%j)',
+    async (llmOutput) => {
+      expect(planReconcileStep.form!(ctx, detected, llmOutput)).toBeNull();
+      const out = await apply({ llmOutput });
+      expect(out.summary).toMatch(/reply could not be read/i);
+      expect(out.summary).not.toContain('already describes');
+      expect(applyPlanPatch).not.toHaveBeenCalled();
+    },
+  );
+
   it('summarises an empty proposal as nothing to do', async () => {
     const out = await apply({ llmOutput: { ops: [] } });
     expect(out.decision).toBe('nothing_to_do');
