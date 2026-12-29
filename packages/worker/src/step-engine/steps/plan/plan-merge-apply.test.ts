@@ -591,7 +591,7 @@ it('confirms a projection-only conflict and discloses the extra merge', async ()
     GIT_COMMITTER_EMAIL: 't@haive.local',
   });
   expect(tip).not.toBeNull();
-  expect(await git(local, ['show', tip + ':' + file])).toBe('from checkout\n');
+  expect(await git(local, ['show', tip + ':' + file])).toBe('from answer\n');
   expect(await git(local, ['show', tip + ':README.md'])).toBe('b c\n');
   expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(answer + '\n');
   expect(await git(local, ['rev-parse', 'HEAD'])).toBe(head + '\n');
@@ -976,6 +976,21 @@ describe("plan merge: discarding a cancelled conversation's merge", () => {
     await discardPlanMerge(db as never, 't2');
     expect(await registered(local, other)).toBe(true);
     expect.soft(await registered(local, stale)).toBe(false);
+    await expect(lstat(stale)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('reaps a confirmation worktree left locked by a worker killed while adding it', async () => {
+    const local = await unrelatedPair();
+    const { db, flags } = fakeDb();
+    flags.repoPath = local;
+    const { wt } = await open(local, db);
+    const stale = path.join(path.dirname(wt), 'plan-confirm-11111111-2222-4333-8444-555555555556');
+    await git(local, ['worktree', 'add', '--detach', stale, 'HEAD']);
+    // git holds an "initializing" lock until the checkout of `worktree add` finishes.
+    await git(local, ['worktree', 'lock', '--reason', 'initializing', stale]);
+    flags.others = [];
+    await discardPlanMerge(db as never, 't1');
+    expect(await registered(local, stale)).toBe(false);
     await expect(lstat(stale)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 

@@ -608,7 +608,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           ' Give the agent new instructions to try again, or discard the merge. Your checkout has not moved.'
         : (detected.revisionNotice ? detected.revisionNotice + ' ' : '') +
           'The conflicts are resolved in a scratch worktree — your checkout has not moved. ' +
-          'Confirm to bring the result in and push it, or ask for another merge with the latest commits.',
+          'Confirm to bring the result in and push it, or describe a change for the agent.',
       fields: [
         {
           type: 'select',

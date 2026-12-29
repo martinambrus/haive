@@ -1026,36 +1026,28 @@ async function committedRecord(wt: string): Promise<ProjectStateRecord> {
 const unmergedUnderState = async (wt: string): Promise<string> =>
   (await git(wt, ['ls-files', '-u', '--', PROJECT_STATE_DIR])).trim();
 
-it('keeps newer checkout fields in plan and state during confirmation', async () => {
-  const files = (name: string, ordinal: number): Files => {
+it('lands the parked answer for a plan field a newer checkout commit also changed', async () => {
+  const files = (name: string): Files => {
     const plan = planOf([[NODE_X, name]]);
-    plan.nodes[1]!.ordinal = ordinal;
     return {
       [PLAN_JSON]: serializePlanMirror(plan),
       [PLAN_MD]: renderPlanMarkdownFromMirror(plan),
-      ...stateFiles(recordOf({ render: baseRender({ framework: name }) })),
     };
   };
-  const { local, wt } = await relatedFilesPair(
-    files('base', 0),
-    files('ours', 0),
-    files('remote', 2),
-  );
+  const { local, wt } = await relatedFilesPair(files('base'), files('ours'), files('remote'));
   await mergeAndCommit(local, wt);
   const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
-  for (const [file, text] of Object.entries(files('checkout', 3))) {
+  for (const [file, text] of Object.entries(files('checkout'))) {
     if (text !== null) await write(local, file, text);
   }
   await git(local, ['commit', '-am', 'new checkout projection']);
   const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
   const tip = await planConfirmationTip(local, head, answer, COMMIT_ENV);
   expect(tip).not.toBeNull();
-  const show = (file: string) => git(local, ['show', tip + ':' + file]);
-  expect
-    .soft(nodeOf(parsePlan(await show(PLAN_JSON)), NODE_X))
-    .toMatchObject({ title: 'checkout', ordinal: 3 });
-  expect.soft(await show(PLAN_MD)).toContain('checkout');
-  expect(JSON.parse(await show(RENDER_FILE))).toMatchObject({ framework: 'checkout' });
+  // The checkout's plan.json is written from the database, so the reconcile after landing can
+  // only ask about the remote's value if the landed file carries it.
+  const landed = parsePlan(await git(local, ['show', tip + ':' + PLAN_JSON]));
+  expect(nodeOf(landed, NODE_X)).toMatchObject({ title: 'remote' });
   expect(await git(local, ['rev-parse', tip + '^1'])).toBe(head + '\n');
 });
 

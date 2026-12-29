@@ -194,8 +194,11 @@ const activeConfirmations = new Set<string>();
 const confirmationName =
   /^plan-confirm-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-async function removeConfirmation(repoPath: string, dir: string): Promise<void> {
-  const removed = await gitRun(repoPath, ['worktree', 'remove', '--force', dir]);
+async function removeConfirmation(repoPath: string, dir: string, abandoned = false): Promise<void> {
+  // A worker killed inside `git worktree add` leaves its "initializing" lock, which only a
+  // second --force overrides. No live confirmation owns an abandoned one.
+  const force = abandoned ? ['--force', '--force'] : ['--force'];
+  const removed = await gitRun(repoPath, ['worktree', 'remove', ...force, dir]);
   if (removed.code !== 0)
     logger.warn({ code: removed.code }, 'Could not remove plan confirmation worktree');
 }
@@ -205,7 +208,7 @@ async function removeAbandonedConfirmations(repoPath: string): Promise<void> {
   for (const dir of await detachedWorktrees(repoPath)) {
     if (!dir.startsWith(parent) || !confirmationName.test(dir.slice(parent.length))) continue;
     if (activeConfirmations.has(dir)) continue;
-    await removeConfirmation(repoPath, dir);
+    await removeConfirmation(repoPath, dir, true);
   }
 }
 
@@ -646,19 +649,20 @@ async function confirmationProjectionTree(
   gitEnv: Record<string, string>,
 ): Promise<string | null> {
   const worktree = `${dir}/${WORKTREE_SUBDIR}/plan-confirm-${randomUUID()}`;
-  // The resolver takes the incoming side on conflicts. Here the checkout changed
-  // after the answer was parked. The final commit still has the checkout as first parent.
   let created = false;
   activeConfirmations.add(worktree);
   try {
-    const added = await gitRun(dir, ['worktree', 'add', '--detach', worktree, answer]);
+    // The answer is merged into the checkout, so a contested projection field keeps the
+    // answer's value, as an ordinary merge keeps origin's, and the reconcile after landing
+    // asks when the database holds another one. The final commit has the checkout first.
+    const added = await gitRun(dir, ['worktree', 'add', '--detach', worktree, head]);
     if (added.code !== 0)
       throw new Error(`git worktree add (plan confirmation) failed (exit ${added.code}).`);
     created = true;
-    const opened = await openMerge(worktree, head, ['--no-commit'], gitEnv);
+    const opened = await openMerge(worktree, answer, ['--no-commit'], gitEnv);
     if (opened.kind === 'refused')
       throw new Error('Git could not open the plan confirmation merge.');
-    const { warnings } = await resolveHaiveProjectionConflicts(worktree, 'checkout');
+    const { warnings } = await resolveHaiveProjectionConflicts(worktree);
     if (warnings.length)
       logger.warn(
         { head, answer, count: warnings.length },
