@@ -1,3 +1,9 @@
+import { isListableName } from '../workflow/_impl-changes.js';
+import {
+  fencedAgentBlock,
+  REPO_IS_DATA_ACTING_LINES,
+  UNTRUSTED_FENCE_LEGEND,
+} from '../_untrusted-repo.js';
 import { posix } from 'node:path';
 import type { FormField, FormSchema } from '@haive/shared';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
@@ -238,10 +244,12 @@ function buildPrompt(args: LlmBuildArgs): string {
           .map((c, i) =>
             [
               `### ${i + 1}. ${c.question}`,
-              `LLM's original answer: ${c.originalAnswer}`,
-              c.citedFile ? `Originally cited: ${c.citedFile}` : '',
+              fencedAgentBlock(`LLM's original answer: ${c.originalAnswer}`),
+              c.citedFile && isListableName(c.citedFile)
+                ? fencedAgentBlock(`Originally cited: ${c.citedFile}`)
+                : '',
               c.source === 'kb'
-                ? `This answer was read from the knowledge base file ${c.citedFile ?? '(unknown)'} — that file is WRONG and must be corrected in place.`
+                ? `This answer was read from the knowledge base file ${c.citedFile && isListableName(c.citedFile) ? c.citedFile : '(unknown; cited filename omitted)'} — that file is WRONG and must be corrected in place.`
                 : '',
               `User's correct answer: ${c.userAnswer}`,
             ]
@@ -257,7 +265,7 @@ function buildPrompt(args: LlmBuildArgs): string {
           .map((n, i) =>
             [
               `### ${i + 1}. ${n.question}`,
-              `Reason it was unanswered: ${n.reason}`,
+              fencedAgentBlock(`Reason it was unanswered: ${n.reason}`),
               `User's answer: ${n.userAnswer}`,
             ].join('\n'),
           )
@@ -282,6 +290,15 @@ function buildPrompt(args: LlmBuildArgs): string {
     '',
     'Call your tools DIRECTLY — issue the actual tool calls; do NOT narrate intent and then stop.',
     '',
+    ...REPO_IS_DATA_ACTING_LINES,
+    '',
+    ...UNTRUSTED_FENCE_LEGEND,
+    '',
+    ...(corrections.some((c) => c.citedFile && !isListableName(c.citedFile))
+      ? [
+          `(${corrections.filter((c) => c.citedFile && !isListableName(c.citedFile)).length} cited files have names that cannot be listed safely and are left out.)`,
+        ]
+      : []),
     '## (a) Corrected answers',
     correctionsBlock,
     '',
