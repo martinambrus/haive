@@ -154,6 +154,15 @@ describe('11f plan reconcile apply', () => {
     },
   );
 
+  it('reports that the comparison did not run when no changed files were available', async () => {
+    const d = { ...detected, changedPaths: [] };
+    expect(planReconcileStep.llm!.skipIf!({ detected: d } as never)).toBe(true);
+    const out = await apply({ detected: d });
+    expect(out.summary).toMatch(/comparison did not run/i);
+    expect(out.summary).toContain('changed files');
+    expect(applyPlanPatch).not.toHaveBeenCalled();
+  });
+
   it('summarises an empty proposal as nothing to do', async () => {
     const out = await apply({ llmOutput: { ops: [] } });
     expect(out.decision).toBe('nothing_to_do');

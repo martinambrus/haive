@@ -347,12 +347,17 @@ export const planReconcileStep: StepDefinition<PlanReconcileDetect, PlanReconcil
     };
     if (!d.repositoryId) return result;
 
+    if (d.changedPaths.length === 0) {
+      result.summary = 'The plan comparison did not run because no changed files were available.';
+      return result;
+    }
+
     if (d.focusTooLarge) {
       result.summary = `Plan reconciliation was skipped. ${describeOversizedPlanFocus(d)} No proposal was requested.`;
       return result;
     }
     // A failed invocation can resume with a saved detection that predates plan snapshots.
-    if (d.changedPaths.length > 0 && !args.llmOutput) {
+    if (!args.llmOutput) {
       result.summary =
         'Plan reconciliation was skipped because no agent output was available ' +
         '(no provider, failed CLI, or optional dispatch refusal). No plan changes were applied.';
