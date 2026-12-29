@@ -1559,6 +1559,36 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
   });
 
+  it.each(['failed cleanup', 'lost result'])(
+    'T986S-1 replaces a refused backup on same-step Retry after %s',
+    async (fault) => {
+      await writeConfig('10.11');
+      if (fault === 'lost result') {
+        // Only the event written before dispatch survives a worker death at the lock.
+        m.ddevMigrateDatabase.mockRejectedValueOnce(new Error('worker stopped'));
+        await expect(migrate()).rejects.toThrow('worker stopped');
+      } else {
+        m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 75, output: '' });
+        m.runnerExec
+          .mockResolvedValueOnce(source)
+          .mockResolvedValueOnce(absent)
+          .mockResolvedValueOnce(absent)
+          .mockResolvedValueOnce({ exitCode: 1, output: '' });
+        await expect(migrate()).rejects.toThrow(/marker could not be cleared/);
+      }
+      const stale = m.ddevSnapshot.mock.calls[0]![1];
+      m.runnerExec
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ exitCode: 0, output: stale });
+      const result = await migrate();
+      expect(result.snapshotName).not.toBe(stale);
+      expect(m.ddevSnapshot.mock.calls[1]![1]).toBe(result.snapshotName);
+      expect(m.ddevSnapshot.mock.invocationCallOrder[1]).toBeLessThan(
+        m.ddevMigrateDatabase.mock.invocationCallOrder[1]!,
+      );
+    },
+  );
+
   it('reports contention without suggesting a restore over an active migration', async () => {
     await writeConfig('10.11');
     latest.mockResolvedValueOnce({ taskStepId: 'step-07c' });

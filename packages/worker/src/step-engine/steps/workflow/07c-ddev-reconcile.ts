@@ -794,7 +794,10 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           : undefined;
         // Older workers could label a backup with the target series. DDEV refuses
         // that file after rollback, so keep it and take a separately named backup.
-        if (!snapshotName || prior?.taskStepId !== ctx.taskStepId) {
+        const attempt = prior?.payload?.attempt;
+        const reusable =
+          prior?.taskStepId === ctx.taskStepId && (attempt === undefined || attempt === 'failed');
+        if (!snapshotName || !reusable) {
           const stale = snapshotName;
           const now = Date.now();
           const name = `${prefix}${now}` === stale ? `${prefix}${now + 1}` : `${prefix}${now}`;
@@ -877,14 +880,22 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         const source = `${live.type}:${live.version.replace(/\.\d+$/, '')}`;
         const restore = restoreAdvice(source, snapshotName);
         // Invalidate an earlier success if another attempt reuses this runner's backup.
-        const record = (verified: boolean) =>
+        // A worker can die before it learns that the lock refused dispatch. Only a
+        // known migration failure permits reuse of a new unverified receipt.
+        const record = (attempt: 'pending' | 'refused' | 'failed' | 'verified') =>
           ctx.db.insert(schema.taskEvents).values({
             taskId: ctx.taskId,
             taskStepId: ctx.taskStepId,
             eventType: MIGRATION_EVENT,
-            payload: { snapshot: snapshotName, source, target: drift.migrateTarget, verified },
+            payload: {
+              snapshot: snapshotName,
+              source,
+              target: drift.migrateTarget,
+              verified: attempt === 'verified',
+              ...(attempt === 'verified' ? {} : { attempt }),
+            },
           });
-        await record(false);
+        await record('pending');
         ctx.throwIfCancelled();
         const mig = await withDdevProgress(
           ctx,
@@ -893,12 +904,14 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         );
         if (mig.exitCode === 75) {
           // The lock refused dispatch. The source remains writable before the next attempt.
+          await record('refused');
           await clearMarker(snapshotName, 'The migration could not start');
           throw migrationRefusal(
             'An earlier DDEV operation is still running. Retry after it finishes.',
           );
         }
         if (mig.exitCode !== 0) {
+          await record('failed');
           const lead =
             `ddev migrate-database ${drift.migrateTarget} failed ` +
             `(DB backed up as snapshot "${snapshotName}")`;
@@ -936,12 +949,13 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           tables === null ||
           tables < before
         ) {
+          await record('failed');
           throw migrationRefusal(
             `Could not verify the import. Live database ${after ? after.type + ':' + after.version : 'unknown'} has ${tables ?? 'unknown'} tables, ` +
               `expected ${drift.migrateTarget} with at least ${before} tables. Check backup ${snapshotName} before continuing. ${restore}`,
           );
         }
-        await record(true);
+        await record('verified');
         await snapshotVerifiedMigration(ctx, handle, after);
       } else {
         ctx.logger.info({ live }, 'DDEV database already runs the requested version');
