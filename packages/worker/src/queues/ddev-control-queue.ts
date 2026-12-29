@@ -1,6 +1,5 @@
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
-import { redactCredentialText } from '@haive/shared/credential-scan';
-import { safeErrorDetails, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
+import { safeErrorDetails, scrubControlOutput } from '@haive/shared/logger';
 import { safeProcessor } from './safe-processor.js';
 import { Worker, type Job } from 'bullmq';
 import { eq } from 'drizzle-orm';
@@ -14,7 +13,7 @@ import {
 } from '@haive/shared';
 import { getDb } from '../db.js';
 import { getBullRedis } from '../redis.js';
-import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
+import { HOST_REPO_ROOT, WORKER_REPO_STORAGE_ROOT } from '../repo/worktree-git-boundary.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { resolveDdevWorkspace } from '../step-engine/steps/workflow/_task-meta.js';
 import {
@@ -43,7 +42,9 @@ function runnerBusy(restart?: { exitCode: number; output: string }): DdevControl
     return {
       ok: false,
       error: `ddev restart failed (exit ${restart.exitCode}). ${message}`,
-      output: scrubWorkerErrorPaths(redactCredentialText(restart.output)).slice(-8000),
+      output: scrubControlOutput(restart.output, [WORKER_REPO_STORAGE_ROOT, HOST_REPO_ROOT]).slice(
+        -8000,
+      ),
     };
   }
   return { ok: false, output: message, error: message };
@@ -198,7 +199,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
     return { ok: false, output: '', error: `unknown action: ${String(payload.action)}` };
   } catch (err) {
     // Recovery can throw daemon and worker paths even after the runner handle exists.
-    const message = scrubErrorPaths(redactCredentialText(safeErrorMessage(err)));
+    const message = scrubControlOutput(err);
     if (err instanceof CheckoutUnavailableError) {
       // A shim already mounted in a running sandbox shows the agent only `output`, so the
       // refusal text goes there too (the current shim dedupes it against `error`).

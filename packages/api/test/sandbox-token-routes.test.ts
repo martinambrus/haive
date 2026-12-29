@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 const SECRET = randomBytes(32).toString('hex');
 
 const h = vi.hoisted(() => ({
-  wait: vi.fn(async () => ({ ok: true, output: 'ran' })),
+  wait: vi.fn(async (): Promise<DdevControlResult> => ({ ok: true, output: 'ran' })),
   state: vi.fn(),
   expireWait: false,
   existingRestart: false,
@@ -63,7 +63,7 @@ import { Job, type JobsOptions } from 'bullmq';
 import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
-import { configService, logger } from '@haive/shared';
+import { configService, logger, type DdevControlResult } from '@haive/shared';
 import { signTaskToken, type TaskTokenAudience } from '@haive/shared/task-token';
 import { QUEUE_ADD_WAIT_MS } from '../src/lib/queue-bounded.js';
 import { ragRoutes } from '../src/routes/rag.js';
@@ -328,6 +328,18 @@ describe('/ddev', () => {
       }
     },
   );
+
+  it.each([
+    ['file:///host-fs/project', '[path]'],
+    ['open:/host-fs/project', 'open: [path]'],
+    ['x/host-fs/project', 'x[path]'],
+    ['\x1b[31m/host-fs/project\x1b[0m', '[path]'],
+  ])('T986S-7 scrubs %s in both failure fields', async (raw, expected) => {
+    vi.stubEnv('HOST_REPO_ROOT', '/host-fs');
+    h.wait.mockResolvedValueOnce({ ok: false, error: raw, output: raw });
+    const res = await post('/ddev/status', taskToken('ddev'), '{}');
+    expect(await res.json()).toEqual({ ok: false, error: expected, output: expected });
+  });
 
   it.each([...DDEV_ACTIONS, 'rejected restart'])(
     'T986S-4 retains container and URL paths while hiding server roots in a %s failure',

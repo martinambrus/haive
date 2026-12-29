@@ -7,6 +7,7 @@ import {
   safeErrorMessage,
 } from './errors.js';
 
+export { redactToolOutput, scrubControlOutput } from './tool-output.js';
 export {
   LOG_DETAILS_ONLY,
   SERIALIZE_CAUSE,

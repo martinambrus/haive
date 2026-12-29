@@ -5,26 +5,19 @@ import { redactCredentialText } from '@haive/shared/credential-scan';
 import {
   boundQueryError,
   safeErrorMessage,
+  redactToolOutput,
   scrubErrorPaths,
   serializeError,
 } from '@haive/shared/logger';
 import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 
-/** Scrub before extracting a line so multiline credentials are withheld as a unit. */
-function redactOutput(text: string): string {
-  // Colour codes go first: one touching a path or a credential would hide it from both filters.
-  const redacted = redactCredentialText(stripAnsi(text));
-  // A `file://` URL and a `:` in front of a path hide it from the scrubber.
-  return redacted.replace(/file:\/\//gi, '').replace(/:(?=\/(?!\/))/g, ': ');
-}
-
 /** Container logs include request routes and module paths the user needs to diagnose the app. */
 export function scrubAppOutput(text: string): string {
-  return scrubWorkerErrorPaths(redactOutput(text));
+  return scrubWorkerErrorPaths(redactToolOutput(text));
 }
 
 export function scrubBootOutput(text: string, projectDir?: string): string {
-  return scrubErrorPaths(redactOutput(text), undefined, projectDir);
+  return scrubErrorPaths(redactToolOutput(text), undefined, projectDir);
 }
 
 // A completed job has no failed-job log, so this line is the only record of the error.

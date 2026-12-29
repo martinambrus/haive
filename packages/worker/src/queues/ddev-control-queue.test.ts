@@ -203,6 +203,29 @@ describe('ddev-control during runtime replacement', () => {
     });
   });
 
+  it.each([
+    ['file:///host-fs/project', '[path]'],
+    ['open:/host-fs/project', 'open: [path]'],
+    ['x/host-fs/project', 'x[path]'],
+    ['\x1b[31m/host-fs/project\x1b[0m', '[path]'],
+  ])('T986S-7 scrubs %s in recovery errors and fenced output', async (raw, expected) => {
+    h.exec.mockResolvedValueOnce({ exitCode: 1, output: '' });
+    h.ensure.mockRejectedValueOnce(new Error(raw));
+    const failure = await restart();
+
+    handle.container = ddevRunnerName(taskId);
+    let release!: () => Promise<void>;
+    h.exec.mockResolvedValueOnce({ exitCode: 1, output: raw });
+    h.recovery.mockImplementationOnce(async () => {
+      release = holdReplacement();
+      return 'warm-start';
+    });
+    const fenced = await restart();
+    await release();
+    expect(failure).toMatchObject({ ok: false, error: expected });
+    expect(fenced).toMatchObject({ ok: false, output: expected });
+  });
+
   it.each(['checkout', 'recovery'])(
     'T986S-4 reports a failed restart when fenced during the %s recheck',
     async (phase) => {

@@ -10,8 +10,7 @@ import {
   type DdevControlPayload,
   type DdevControlResult,
 } from '@haive/shared';
-import { redactCredentialText } from '@haive/shared/credential-scan';
-import { safeErrorDetails, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
+import { safeErrorDetails, scrubControlOutput } from '@haive/shared/logger';
 import { verifyTaskToken } from '@haive/shared/task-token';
 import { HttpError, type AppEnv } from '../context.js';
 import { uploadsStorageRoot } from '../lib/uploads.js';
@@ -128,7 +127,7 @@ async function runAction(
 
 function failureText(error: unknown): string {
   // Match the worker's repository mounts so the agent can still locate files inside DDEV.
-  return scrubErrorPaths(redactCredentialText(safeErrorMessage(error)), [
+  return scrubControlOutput(error, [
     uploadsStorageRoot(),
     process.env.HOST_REPO_ROOT ?? '/host-fs',
   ]);
