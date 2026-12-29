@@ -20,6 +20,9 @@ function replayPass() {
         params.includes('browser.base_replay_finished') &&
         params.includes('start') &&
         params.includes('skipped') &&
+        // A query scoped to one step row would miss a skip written by another.
+        !params.includes('step') &&
+        !params.includes('later') &&
         writes.length
       )
         return { rows: [['existing']] };
