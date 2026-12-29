@@ -453,6 +453,55 @@ it('refuses revision with a next step when the checkout already merged origin', 
   expect(await git(local, ['show', 'HEAD:README.md'])).toBe('manual\n');
 });
 
+it('fetches again after a clean revision and reports unused guidance', async () => {
+  const { dir } = await parked.copy();
+  const remote = path.join(dir, 'remote');
+  const local = path.join(dir, 'local');
+  await git(local, ['remote', 'set-url', 'origin', remote]);
+  const { db, events } = fakeDb();
+  const { ctx, wt } = await resolved(local, db, 'c\n');
+  const collect = await planMergeStep.detect!(ctx);
+  await write(local, 'README.md', 'c\n');
+  await git(local, ['commit', '-am', 'copied the resolution']);
+  await revise(ctx, collect);
+  const clean = await planMergeStep.detect!(ctx);
+  const form = await planMergeStep.form!(ctx, clean, undefined);
+  expect.soft(form?.description).toMatch(/guidance was not applied/i);
+  expect.soft(events.at(-1)?.payload).toMatchObject({
+    role: 'assistant',
+    body: expect.stringMatching(/guidance was not applied/i),
+  });
+  expect.soft(await gitCode(wt, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).toBe(1);
+  await write(remote, 'README.md', 'newer\n');
+  await git(remote, ['commit', '-am', 'newer origin']);
+  await revise(ctx, clean);
+  const next = await planMergeStep.detect!(ctx);
+  expect.soft(next.conflicts).toEqual(['README.md']);
+  expect(await git(wt, ['rev-parse', 'MERGE_HEAD'])).toBe(await git(remote, ['rev-parse', 'HEAD']));
+});
+
+it('closes a mirror-only first merge so Revise reads the new origin', async () => {
+  const { dir } = await parked.copy();
+  const remote = path.join(dir, 'remote');
+  const local = path.join(dir, 'local');
+  await git(local, ['remote', 'set-url', 'origin', remote]);
+  for (const where of [local, remote]) {
+    await write(where, 'README.md', 'agreed\n');
+    await write(where, '.haive-data/plan.md', path.basename(where));
+    await git(where, ['add', '-A']);
+    await git(where, ['commit', '-m', 'only the mirror differs']);
+  }
+  const ctx = contextFor(local, fakeDb().db);
+  const first = await planMergeStep.detect!(ctx);
+  expect
+    .soft(await gitCode(first.worktreePath, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']))
+    .toBe(1);
+  await write(remote, 'README.md', 'newer\n');
+  await git(remote, ['commit', '-am', 'newer origin']);
+  await revise(ctx, first);
+  expect((await planMergeStep.detect!(ctx)).conflicts).toEqual(['README.md']);
+});
+
 it('shows paths replaced cleanly even while another conflict remains', async () => {
   const { dir } = await parked.copy();
   const remote = path.join(dir, 'remote');

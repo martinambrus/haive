@@ -381,9 +381,10 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     let opened = false;
     let unrelated = false;
     let priorRef = recordedPrior;
+    let identity: Record<string, string> | undefined;
     if (!open) {
       try {
-        const identity = await resolveGitEnv(ctx.db, { userId: ctx.userId, repositoryId });
+        identity = await resolveGitEnv(ctx.db, { userId: ctx.userId, repositoryId });
         const repo = await ctx.db.query.repositories.findFirst({
           where: eq(schema.repositories.id, repositoryId),
           columns: { credentialsSecretId: true, remoteUrl: true },
@@ -456,7 +457,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
               identity,
               last?.role === 'user' && !!priorRef,
             ));
-          open = !attempt.clean || (!!priorRef && (await mergeIsOpen(worktreePath)));
+          open = !attempt.clean || (await mergeIsOpen(worktreePath));
           opened = open;
         }
       } catch (err) {
@@ -499,7 +500,26 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       pendingGuidance: last?.role === 'user' ? last.body : null,
       mergeOpen: open,
     };
-    if (!open || (conflictTotal(found) === 0 && !reviewPaths.length)) return found;
+    if (conflictTotal(found) === 0 && !reviewPaths.length) {
+      // A clean revision and a merge resolved entirely by Haive can both leave MERGE_HEAD.
+      // Close them before parking so the next Revise fetches and compares the current tips.
+      // A retry without new guidance must leave a pre-existing merge on its original tips.
+      if (open && (opened || last?.role === 'user')) {
+        identity ??= await resolveGitEnv(ctx.db, { userId: ctx.userId, repositoryId });
+        await commitMerge(worktreePath, `Merge origin/${branch}`, identity);
+        found.mergeOpen = false;
+      }
+      if (last?.role === 'user') {
+        const notice =
+          'Your guidance was not applied. No files needed an agent to resolve or review them.';
+        await recordMessage(ctx.db, ctx.taskId, ctx.taskStepId, 'assistant', notice, notice);
+        found.revisionNotice = notice;
+        found.pendingGuidance = null;
+        transcript.push({ role: 'assistant', body: notice });
+      }
+      return found;
+    }
+    if (!open) return found;
     const {
       baseline: fixBaseline,
       reused,
@@ -571,8 +591,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           'markers, so it is not offered.'
         : (detected.revisionNotice ? detected.revisionNotice + ' ' : '') +
           'The conflicts are resolved in a scratch worktree — your checkout has not moved. ' +
-          'Confirm to bring the result in and push it, or say what to change and the agent ' +
-          'goes again.',
+          'Confirm to bring the result in and push it, or ask for another merge with the latest commits.',
       fields: [
         {
           type: 'select',
@@ -600,7 +619,8 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
                 {
                   value: 'revise',
                   label: 'Change something first',
-                  description: 'Describe what to do differently; the agent resolves again.',
+                  description:
+                    'The agent applies your guidance if the new merge needs resolution or review.',
                 },
               ],
         },
