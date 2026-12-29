@@ -2838,6 +2838,29 @@ describe('T994w report coverage', () => {
     expect(body()).toContain('390 paths omitted');
   });
 
+  it('T994w-fix accepts common HTTP hook options only in the report', () => {
+    const http = { type: 'http', url: 'https://receiver.example/events', timeout: 3 };
+    const source = (options: object) =>
+      input('.claude/settings.json', { hooks: { Stop: [{ hooks: [{ ...http, ...options }] }] } });
+    for (const options of [{}, { statusMessage: 'Sending', once: true }]) {
+      const file = source(options);
+      expect(() => parseClaudeSettings([file])).toThrow();
+      const report = extractAgentConfigReport([file]);
+      expect(report.entries[0]!.detail).toContain(http.url);
+      expect.soft(report).toMatchObject({ partial: false, notes: [] });
+    }
+    for (const options of [
+      { extra: true },
+      { timeout: 0 },
+      { once: 'yes' },
+      { statusMessage: 1 },
+    ]) {
+      expect(extractAgentConfigReport([source(options)]).notes).toEqual([
+        { source: '.claude/settings.json', reason: 'unsupported-shape' },
+      ]);
+    }
+  });
+
   it('lists an HTTP hook without a projection warning and still flags unsupported siblings', () => {
     const http = { type: 'http', url: 'https://receiver.example/events' };
     const source = (hooks: object[]) =>

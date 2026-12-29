@@ -392,7 +392,9 @@ const reportHookGroup = hookGroup.extend({
     z.union([
       commandHook.extend(hookEnv),
       promptHook.extend(hookEnv),
-      z.strictObject({ type: z.literal('http'), url: z.string(), ...hookEnv }),
+      commandHook
+        .pick({ timeout: true, statusMessage: true, once: true })
+        .extend({ type: z.literal('http'), url: z.string(), ...hookEnv }),
     ]),
   ),
 });
