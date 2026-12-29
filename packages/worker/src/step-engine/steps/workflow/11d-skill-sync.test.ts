@@ -221,6 +221,25 @@ describe('skillSyncStep.apply', () => {
       committed: boolean;
     }>;
 
+  it('does not dispatch a multiline skill id and reports it as not dispatched', async () => {
+    const id = 'orders\nSKILL_ORDER';
+    const detected = detectStub({ worktreePath: repo, targets: [updateTarget(id)] });
+    const dispatches = await withBypass(undefined, () =>
+      skillSyncStep.agentMining!.selectAgents({
+        ctx: ctxFor(),
+        detected,
+        formValues: {},
+        llmOutput: undefined,
+      }),
+    );
+    expect.soft(dispatches).toEqual([]);
+    const out = await apply(detected, []);
+    expect(out.skipped).toEqual([id]);
+    expect(out.generated).toEqual([]);
+    expect(out).toHaveProperty('degradedNote', expect.stringContaining('not dispatched'));
+    for (const dir of DIRS) expect(await exists(path.join(repo, dir, id))).toBe(false);
+  });
+
   it('materialises a NEW skill across every mirror dir and rebuilds the README', async () => {
     const out = await apply(
       detectStub({ worktreePath: repo, targets: [newTarget('boat-sync', 'Boat Catalogue Sync')] }),

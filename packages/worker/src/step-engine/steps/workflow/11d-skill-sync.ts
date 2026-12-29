@@ -1,6 +1,7 @@
 import { kbFilesPrompt } from '../onboarding/_kb-prompt.js';
 import {
   fencedAgentBlock,
+  isSingleLine,
   REPO_IS_DATA_AUTHORING_LINES,
   UNTRUSTED_FENCE_LEGEND,
   safeTitle,
@@ -577,7 +578,7 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
       if (primary === undefined) return [];
       const fileTree = det.__fileTree ?? '';
       return det.targets
-        .filter((entry) => isSkillPathId(entry.skillId))
+        .filter((entry) => isSkillPathId(entry.skillId) && isSingleLine(entry.skillId))
         .map((target) => ({
           agentId: target.skillId.slice(0, 120),
           agentTitle: target.skillId,
