@@ -2418,6 +2418,25 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     },
   );
 
+  it('stops when a directory link blocks the separate original probe', async () => {
+    await writeConfig('10.11');
+    const refusal = 'The db_snapshots directory is a symbolic link. Use a regular directory.';
+    const failure = retryWithSeparateOriginal({
+      written: null,
+      refusal,
+      exitCode: 0,
+      output: 'private',
+    });
+    await expect(failure).rejects.toThrow(refusal);
+    await expect(failure).rejects.not.toThrow(/Retry|private|snapshot restore/);
+    expect(m.ddevSnapshotWritten).toHaveBeenLastCalledWith(expect.anything(), originalBackup, {
+      type: 'mariadb',
+      version: '10.4.34',
+    });
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(record).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])(
     'withholds unverified import restore advice for an inaccessible backup (separate original %s)',
     async (separate) => {
