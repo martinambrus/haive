@@ -417,14 +417,16 @@ describe('a terminal whose login is replaced while it is made', () => {
   });
 });
 
-it('holds Codex scope ownership through terminal creation', async () => {
-  const { open } = harness('codex', 0, { onCreate: () => expect(authLock.held).toBe(true) });
+it('does not hold the Codex scope lock through terminal creation', async () => {
+  const { open } = harness('codex', 0, { onCreate: () => expect(authLock.held).toBe(false) });
   await open('repo');
   expect(authLock.held).toBe(false);
 });
 
 it('opens no Codex terminal while a durable claim owns the login', async () => {
-  const { open, created } = harness('codex', 0, { terminalClaim: true });
-  await expect(open('repo')).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
-  expect(created).toEqual([]);
+  const { open, created, start, remove } = harness('codex', 0, { terminalClaim: true });
+  await expect(open('repo')).rejects.toThrow('A Codex terminal owns this login.');
+  expect(created).toHaveLength(1);
+  expect(start).not.toHaveBeenCalled();
+  expect(remove).toHaveBeenCalledWith({ force: true });
 });

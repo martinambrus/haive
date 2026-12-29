@@ -1,5 +1,4 @@
 import { withCodexAuthEffect } from './codex-auth-effect.js';
-import { cliAuthScope, codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import type { Database } from '@haive/database';
 import {
   getCliProviderMetadata,
@@ -121,22 +120,6 @@ export async function watchLogin(
   };
 }
 
-/** Why a row may not use the login stored in its volumes, or null when it may. */
-export async function loginRefusal(
-  db: Database,
-  row: LoginRow,
-  runner: DockerRunner = defaultDockerRunner,
-): Promise<string | null> {
-  if (!usesVolumeLogin(row)) return null;
-  if (
-    row.name === 'codex' &&
-    row.authMode === 'subscription' &&
-    !(await codexTerminalScopeAllows(db, cliAuthScope(row)))
-  )
-    return 'A Codex terminal owns this login.';
-  return storedLoginRefusal(db, row, runner);
-}
-
 /** Destination compatibility only; ownership is handled separately by admission callers. */
 export async function storedLoginRefusal(
   db: Database,
@@ -234,12 +217,6 @@ export async function prepareLoginVolumes(
     row,
     async () => {
       if (!usesVolumeLogin(row)) return null;
-      if (
-        row.name === 'codex' &&
-        row.authMode === 'subscription' &&
-        !(await codexTerminalScopeAllows(db, cliAuthScope(row)))
-      )
-        return 'A Codex terminal owns this login.';
       const madeFor = loginDestinations(row.name, await rowLoginDestinations(db, row));
       for (const volume of loginVolumes(row)) {
         if (await runner.volumeExists(volume, { throwOnFailure: true })) {

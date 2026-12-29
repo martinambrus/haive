@@ -67,7 +67,7 @@ const docker = vi.hoisted(() => {
   };
   return { volumes, inUse, removed, created, holders, runs, commands, answer, barrier, runner };
 });
-const scopeLock = vi.hoisted(() => ({ held: false }));
+const scopeLock = vi.hoisted(() => ({ held: false, unavailable: false }));
 const login = vi.hoisted(() => ({ create: vi.fn() }));
 
 vi.mock('../src/sandbox/docker-runner.js', async (original) => ({
@@ -88,6 +88,7 @@ vi.mock('../src/sandbox/image-cache.js', async (original) => ({
 vi.mock('@haive/database', async (original) => ({
   ...(await original<typeof import('@haive/database')>()),
   tryCliAuthLock: async () => {
+    if (scopeLock.unavailable) return null;
     scopeLock.held = true;
     return Object.assign(
       async () => {
@@ -151,6 +152,7 @@ function database(provider: CliProviderRecord): Database {
 }
 
 beforeEach(() => {
+  scopeLock.unavailable = false;
   docker.volumes.clear();
   docker.inUse.clear();
   docker.removed.length = 0;
@@ -401,8 +403,9 @@ it('holds the scope through a standalone login volume replacement', async () => 
   expect(scopeLock.held).toBe(false);
 });
 
-it('holds the scope while the Test runs against the permanent login', async () => {
-  docker.barrier.beforeCreate = () => expect(scopeLock.held).toBe(true);
+it('runs the Test with no claim while another holder owns the scope lock', async () => {
+  scopeLock.unavailable = true;
+  docker.barrier.beforeCreate = () => expect(scopeLock.held).toBe(false);
   const provider = row();
   expect(
     (await probeCliPath(database(provider), cliAdapterRegistry.get('codex'), provider)).ok,
