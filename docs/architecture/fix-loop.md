@@ -177,8 +177,11 @@ which defaults to Reject and names the short base SHA when automatic repair stop
 A healthy base keeps the repair path. Inconsistent or generic responses, unavailable
 capacity and a ten-minute deadline also leave routing unchanged. On DDEV the worker
 warns that replay is unavailable and leaves the START's claim unspent.
-The worker also skips replay when the task text names the request path, an exception name or source
-location on the failing page, or one the tester's report cites.
+When the task text names the request path, an exception name or source location on the
+failing page or in the tester's report, the worker reports the reason as inconclusive
+and leaves the claim available for a different failure. The first fresh task sample
+can reveal such a match, so the worker claims once per START after that check and
+before booting the base.
 
 `08-phase-5-verify`'s lint follows the same rule. A missing `vendor/bin/phpcs` (exit 127, as on a
 site with no composer.json) and a phpcs run that used its whole 600 s cap read as NOT RUN with a

@@ -1503,14 +1503,83 @@ describe('08a automatic repair for a measured environment failure', () => {
       expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, { kind: 'healthy' });
     },
   );
+  it('leaves the claim available for a task target identified only in the fresh sample', async () => {
+    const runtime = await import('./_app-runtime.js');
+    const runner = await import('../../../sandbox/browser-base-runner.js');
+    const actual = await vi.importActual<typeof import('./_browser-base-repro.js')>(
+      './_browser-base-repro.js',
+    );
+    const appUrl = 'http://localhost:3000/later';
+    const bodyText = 'DatabaseException at db.php:5\nQueryException at app/Db.php:12';
+    const classify = vi.spyOn(runtime, 'classifyRuntime').mockResolvedValue({
+      mode: 'app-runner',
+      workspace,
+      port: 3000,
+      repoSubpath: 'user/repo/tree',
+      bootCommand: 'run',
+    } as never);
+    const pin = vi.spyOn(runner, 'pinPrimary').mockImplementation(async (handle, signal) => ({
+      primary: { ...handle, pinnedId: 'primary', signal },
+      image: 'image',
+    }));
+    const probe = vi.spyOn(appRunner, 'appRunnerExec').mockResolvedValue({
+      exitCode: 0,
+      output: JSON.stringify({
+        directGet: true,
+        passed: false,
+        finalUrl: appUrl,
+        comparison: 1,
+        httpStatus: 503,
+        bodyText,
+      }),
+    });
+    const warn = (ctx as { logger: { warn: ReturnType<typeof vi.fn> } }).logger.warn;
+    warn.mockClear();
+    m.claim.mockClear().mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.finish.mockClear();
+    m.resolveApprovedSpec.mockResolvedValueOnce('Fix QueryException');
+    m.runReplay.mockImplementationOnce(actual.replayFailure);
+    try {
+      const preparation = {
+        httpStatus: 503,
+        identifier: errorIdentifier({ bodyText }),
+        page: actual.observedPage({ bodyText, bodyTextLimit: 200 }),
+      };
+      const d = { ...eligible(), appUrl, preparation };
+      const report = { ...failed, failures: [{ ...request, requested_page: appUrl }] };
+      const out = await apply(d, report);
+      expect(probe).toHaveBeenCalledOnce();
+      expect(repair(out)).not.toBeNull();
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'the task may be meant to fix this failure' }),
+        '08a base replay inconclusive',
+      );
+      expect.soft(m.claim).not.toHaveBeenCalled();
+      expect(m.finish).not.toHaveBeenCalled();
+
+      // Once eligible, a refused claim write must escape the probe's error handling.
+      m.claim.mockReset().mockRejectedValueOnce(new Error('claim failed'));
+      m.runReplay.mockImplementationOnce(actual.replayFailure);
+      await expect(apply(d, report, [{}, {}])).rejects.toThrow('claim failed');
+      expect(m.finish).not.toHaveBeenCalled();
+    } finally {
+      classify.mockRestore();
+      pin.mockRestore();
+      probe.mockRestore();
+      m.claim.mockReset();
+      m.replay.mockReset();
+    }
+  });
   it.each([
     ['Fix /install', '', ''],
     ['', 'Handle the DatabaseException', ''],
     ['', '', 'GET /install?step=1 must succeed'],
     ['', '', 'Do not throw DatabaseException'],
   ])('keeps task targets on the repair path (%s %s %s)', async (title, description, spec) => {
+    const warn = (ctx as { logger: { warn: ReturnType<typeof vi.fn> } }).logger.warn;
+    warn.mockClear();
     const claim = { attempt: 'deadbeef' };
-    m.claim.mockResolvedValueOnce(claim as never);
+    m.claim.mockClear().mockResolvedValueOnce(claim as never);
     m.replay.mockClear().mockResolvedValue({ kind: 'healthy' });
     m.finish.mockClear();
     m.loadTaskMeta.mockResolvedValueOnce({ title, description });
@@ -1527,11 +1596,28 @@ describe('08a automatic repair for a measured environment failure', () => {
       { ...failed, failures: [request] },
     );
     expect(m.replay).not.toHaveBeenCalled();
-    expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, {
-      kind: 'inconclusive',
-      reason: 'the task may be meant to fix this failure',
-    });
+    expect.soft(m.claim).not.toHaveBeenCalled();
+    expect.soft(m.finish).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: 'task',
+        reason: 'the task may be meant to fix this failure',
+      }),
+      '08a base replay inconclusive',
+    );
     expect(repair(out)).not.toBeNull();
+
+    m.loadTaskMeta.mockResolvedValueOnce({ title, description });
+    m.resolveApprovedSpec.mockResolvedValueOnce(spec);
+    const other = {
+      ...request,
+      requested_page: 'http://localhost:3000/later',
+      evidence: 'db.php:5',
+    };
+    await apply(eligible(), { ...failed, failures: [other] }, [{}, {}]);
+    expect(m.claim).toHaveBeenCalledExactlyOnceWith(ctx, 2, expect.any(String));
+    expect(m.replay).toHaveBeenCalledOnce();
+    expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, { kind: 'healthy' });
   });
   it('logs the reason, class and scrubbed receiver diagnostic only outside the task event', async () => {
     const claim = { attempt: 'deadbeef' };
@@ -1557,13 +1643,14 @@ describe('08a automatic repair for a measured environment failure', () => {
     expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, result);
   });
   it('checks every tester citation even with a preparation identifier', async () => {
-    m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.claim.mockClear();
     m.replay.mockClear().mockResolvedValue({ kind: 'healthy' });
     m.loadTaskMeta.mockResolvedValueOnce({ title: 'Repair app/Db.php:12', description: '' });
     const result = await apply(eligible(), {
       ...failed,
       failures: [{ ...request, evidence: 'QueryException at app/Db.php(12)' }],
     });
+    expect(m.claim).not.toHaveBeenCalled();
     expect(m.replay).not.toHaveBeenCalled();
     expect(repair(result)).not.toBeNull();
   });

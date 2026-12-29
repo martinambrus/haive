@@ -1494,8 +1494,8 @@ async function applyMcp(
       .digest('hex');
     const prior = await inspectReplay(ctx, args.iteration, evidence);
     if (prior) {
-      // Recheck the live runtime before spending the START's claim. A competing
-      // delivery can win between the inspection and the locked claim.
+      // A competing delivery can win while the live runtime and the first task
+      // sample are checked. Only a fresh claim can start a base runner.
       let pending: Promise<ReplayClaim | null> | undefined;
       const acquire = async () => {
         pending = claimReplay(ctx, args.iteration, evidence);
@@ -1511,7 +1511,6 @@ async function applyMcp(
       ]);
       const taskText = [meta.title, meta.description, detected.spec, spec].join('\n');
       const named = taskNamesFailure(taskText, url, identifier, citation);
-      if (named && prior === 'available') await acquire();
       const result: ReplayOutcome = named
         ? { kind: 'inconclusive', reason: 'the task may be meant to fix this failure' }
         : await replayFailure(

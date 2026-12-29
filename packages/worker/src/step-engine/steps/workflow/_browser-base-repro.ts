@@ -620,10 +620,6 @@ export async function replayFailure(
             ? previous
             : inconclusive('previous attempt no longer matches');
         }
-        signal.throwIfAborted();
-        const attempt = await claim();
-        signal.throwIfAborted();
-        if (!attempt) return inconclusive('base replay already claimed');
         const { primary, image } = await pinPrimary(
           appRunnerHandleForTask(ctx.taskId, repoSubpath),
           signal,
@@ -660,6 +656,12 @@ export async function replayFailure(
           };
         const matched: Partial<Reproduction> = {};
         const result = await comparePairs({ ...input, url }, probe(primary), async (use) => {
+          // The fresh page can name a task target absent from the tester's report.
+          // Wait for both checks before committing the one claim for this START.
+          signal.throwIfAborted();
+          const attempt = await claim();
+          signal.throwIfAborted();
+          if (!attempt) return inconclusive('base replay already claimed');
           const base = await resolveBase(ctx, workspace, signal);
           Object.assign(matched, base);
           runner = withBaseRunner(
