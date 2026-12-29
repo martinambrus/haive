@@ -1413,6 +1413,60 @@ describe('08a automatic repair for a measured environment failure', () => {
     expect(m.claim).not.toHaveBeenCalled();
     expect(m.exit).toHaveBeenCalledExactlyOnceWith(ctx, { kind: 'inconclusive', reason });
   });
+  it.each(['prepare', 'health'])(
+    'recognizes eligible DDEV evidence from the %s probe',
+    async (phase) => {
+      const d = { ...detect(scan('bootstrap.php')), ddevMode: true };
+      const bodyText = 'DatabaseException at db.php:5';
+      m.runnerExec.mockResolvedValue({
+        exitCode: 0,
+        output: JSON.stringify({
+          passed: false,
+          httpStatus: 503,
+          bodyText,
+          directGet: true,
+          bodyTextLimit: 80,
+        }),
+      });
+      if (phase === 'prepare') await prepare(d);
+      m.claim.mockClear();
+      await apply(d, phase === 'prepare' ? { ...failed, failures: [request] } : { passed: true });
+      expect(m.exit).toHaveBeenCalledExactlyOnceWith(ctx, {
+        kind: 'skipped',
+        reason: expect.stringContaining('DDEV'),
+      });
+      expect(m.claim).not.toHaveBeenCalled();
+      expect(JSON.stringify(d)).not.toContain(bodyText);
+    },
+  );
+
+  it('records a DDEV skip once across eligible fix rounds only', async () => {
+    const d = { ...eligible(), ddevMode: true, appRunnerMode: false };
+    const warn = (ctx as { logger: { warn: ReturnType<typeof vi.fn> } }).logger.warn;
+    warn.mockClear();
+    for (const changes of [
+      { failures: [] },
+      { failures: [request, request] },
+      { visual_verdict: 'UNSTYLED' },
+      { visual_verdict: 'NEEDS_POLISH' },
+      { failures: [{ ...request, method: 'POST' }] },
+    ]) {
+      await apply(d, { ...failed, failures: [request], ...changes });
+    }
+    expect.soft(warn).not.toHaveBeenCalledWith(expect.anything(), '08a base replay skipped');
+    expect(m.exit).not.toHaveBeenCalled();
+    m.exit.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await apply(d, { ...failed, failures: [request] });
+    await apply(d, { ...failed, failures: [request] }, [{}, {}]);
+    expect(m.exit).toHaveBeenCalledWith(ctx, {
+      kind: 'skipped',
+      reason: expect.stringContaining('DDEV'),
+    });
+    expect(warn.mock.calls.filter(([, text]) => text === '08a base replay skipped')).toHaveLength(
+      1,
+    );
+    m.exit.mockReset();
+  });
   it('does not turn a failed completion write into a routing result', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.replay.mockResolvedValueOnce({ kind: 'healthy' });

@@ -142,11 +142,27 @@ export function finishReplay(ctx: Pass, claim: ReplayClaim, result: ReplayResult
 
 // Only a boot has an attempt ID. An exit without one cannot replace a finished
 // match when another delivery looks up that attempt.
-export function recordReplayExit(ctx: Pass, result: { kind: 'inconclusive'; reason: string }) {
+export function recordReplayExit(
+  ctx: Pass,
+  result: { kind: 'inconclusive' | 'skipped'; reason: string },
+) {
   return ctx.db.transaction(async (tx) => {
     await assertPassOwnsStep(tx, ctx);
     const startEventId = await latestStart(tx, ctx.taskId);
     if (!startEventId) return false;
+    // The same unsupported runtime can persist across several fix rounds.
+    if (result.kind === 'skipped') {
+      const prior = await tx.query.taskEvents.findFirst({
+        columns: { id: true },
+        where: and(
+          eq(events.taskId, ctx.taskId),
+          eq(events.eventType, finished),
+          sql`${events.payload}->>'startEventId' = ${startEventId}`,
+          sql`${events.payload}->>'kind' = ${result.kind}`,
+        ),
+      });
+      if (prior) return false;
+    }
     await tx.insert(events).values({
       taskId: ctx.taskId,
       taskStepId: ctx.taskStepId,

@@ -16,6 +16,13 @@ function replayPass() {
       if (!sql.includes('from "task_events"')) return { rows: [['owned']] };
       reads.push(params);
       if (params.includes('task.running')) return { rows: [['start']] };
+      if (
+        params.includes('browser.base_replay_finished') &&
+        params.includes('start') &&
+        params.includes('skipped') &&
+        writes.length
+      )
+        return { rows: [['existing']] };
       return { rows: [] };
     },
     { schema },
@@ -41,4 +48,14 @@ it('writes an inconclusive Activity event without an attempt or a claim', async 
   expect(writes).toHaveLength(1);
   expect(writes[0]).toContain('browser.base_replay_finished');
   expect(JSON.parse(String(writes[0]?.at(-1)))).toEqual({ startEventId: 'start', ...result });
+});
+
+it('deduplicates DDEV skips by START even across step rows', async () => {
+  const { ctx, writes } = replayPass();
+  const skip = { kind: 'skipped', reason: 'DDEV' } as const;
+  expect(await recordReplayExit(ctx, skip)).toBe(true);
+  expect(await recordReplayExit({ ...ctx, round: 2, taskStepId: 'later' }, skip)).toBe(false);
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toContain('browser.base_replay_finished');
+  expect(JSON.parse(String(writes[0]?.at(-1)))).toEqual({ startEventId: 'start', ...skip });
 });

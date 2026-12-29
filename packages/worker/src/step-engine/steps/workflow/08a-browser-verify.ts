@@ -120,7 +120,8 @@ function roleForIteration(iteration: number): string {
 
 async function recordReplay(ctx: StepContext, claim: ReplayClaim | null, result: ReplayOutcome) {
   if (result.kind === 'skipped') {
-    ctx.logger.warn({ taskId: ctx.taskId, reason: result.reason }, '08a base replay skipped');
+    if (await recordReplayExit(ctx, result))
+      ctx.logger.warn({ taskId: ctx.taskId, reason: result.reason }, '08a base replay skipped');
   } else if (result.kind === 'inconclusive') {
     const { reason, errorClass = null, receiverStderr } = result;
     ctx.logger.warn(
@@ -572,13 +573,13 @@ function observeNavigation(
     return;
   return {
     httpStatus: Number.isInteger(probe.httpStatus) ? probe.httpStatus! : null,
-    ...(runtime.mode === 'app-runner'
-      ? probe.directGet
-        ? {
-            identifier: errorIdentifier(probe, runtime.handle.projectDir),
-            page: observedPage(probe, runtime.handle.projectDir),
-          }
-        : { identifier: null }
+    // DDEV needs the same identifier to distinguish an eligible skip from
+    // an unrelated failure. Only an app runner can compare a second page.
+    ...(runtime.mode === 'app-runner' || runtime.mode === 'ddev'
+      ? { identifier: probe.directGet ? errorIdentifier(probe, runtime.handle.projectDir) : null }
+      : {}),
+    ...(runtime.mode === 'app-runner' && probe.directGet
+      ? { page: observedPage(probe, runtime.handle.projectDir) }
       : {}),
     referencesProse: [
       url,
@@ -1252,10 +1253,8 @@ function replayCandidate(
   verdict: NonNullable<ReturnType<typeof parseBrowserTestOutput>>,
   health: AppHealth,
 ) {
-  // Only the app runner can boot a disposable base.
-  if (detected.ddevMode) return DDEV_REPLAY_SKIP;
   if (
-    !detected.appRunnerMode ||
+    (!detected.appRunnerMode && !detected.ddevMode) ||
     (!verdict.failures.length && !health.failures.length) ||
     verdict.visualVerdict === 'UNSTYLED' ||
     verdict.visualVerdict === 'NEEDS_POLISH' ||
@@ -1304,6 +1303,8 @@ function replayCandidate(
     !identifier
   )
     return null;
+  // Only the app runner can boot a disposable base.
+  if (detected.ddevMode) return DDEV_REPLAY_SKIP;
   return {
     kind: 'candidate',
     url,
