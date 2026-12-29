@@ -29,6 +29,7 @@ import {
   ddevImportDb,
   ddevSnapshot,
   ddevImportSnapshotName,
+  ddevMigratedSnapshotName,
   ddevRecoveryFilePresent,
   sniffDumpFormat,
   type DumpImportFormat,
@@ -147,11 +148,24 @@ async function consumedUploadWarning(ctx: StepContext) {
   const ws = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
   if (!ws) return null;
   const key = await durabilityKey(ctx.db, ctx.taskId);
-  if (await ddevRecoveryFilePresent(key, ws.repoSubpath).catch(() => false)) return null;
-  return (
-    'The uploaded dump was already used. No recovery snapshot was found in this workspace, so the database starts empty. ' +
-    `To recover the database, restore the earlier worktree’s snapshot from \`.ddev/db_snapshots/${ddevImportSnapshotName(key)}-*\` if it is still available.`
-  );
+  // A failed listing proves nothing either way, so the note must not claim the database is empty.
+  const present = await ddevRecoveryFilePresent(key, ws.repoSubpath).catch((err: unknown) => {
+    ctx.logger.warn(
+      { taskId: ctx.taskId, cause: safeErrorDetails(err) },
+      'Could not list DDEV recovery snapshots',
+    );
+    return undefined;
+  });
+  if (present) return null;
+  // A migration or access switch leaves a newer recovery point than the import, and cold
+  // recovery restores the newest of the three series.
+  const series = [ddevImportSnapshotName(key), ddevMigratedSnapshotName(key), `haive-access-${key}`]
+    .map((name) => `\`.ddev/db_snapshots/${name}-*\``)
+    .join(', ');
+  const recover = `To recover the database, restore the newest of the earlier worktree’s snapshots (${series}) if one is still available.`;
+  return present === undefined
+    ? `The uploaded dump was already used, and the recovery snapshots in this workspace could not be checked, so the database may start empty. ${recover}`
+    : `The uploaded dump was already used. No recovery snapshot was found in this workspace, so the database starts empty. ${recover}`;
 }
 
 // An unfinished task can still need its first import. The last publisher

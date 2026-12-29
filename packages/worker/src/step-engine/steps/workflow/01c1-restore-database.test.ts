@@ -279,10 +279,47 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
       );
       const note = warning.mock.calls.flat().join(' ');
       expect(note).toContain(`.ddev/db_snapshots/haive-import-${ctx.taskId}`);
+      // A later migration or access switch leaves a newer recovery point than the import.
+      expect(note).toContain(`.ddev/db_snapshots/haive-migrated-${ctx.taskId}`);
+      expect(note).toContain(`.ddev/db_snapshots/haive-access-${ctx.taskId}`);
+      expect(note).toMatch(/newest/);
       expect(note).not.toContain(root);
       expect(note).not.toContain(subpath);
     },
   );
+
+  it('says a consumed upload could not be checked when its snapshot listing fails', async () => {
+    const ctx = failedTask({ status: 'consumed' }, true);
+    const task = (await ctx.db.query.tasks.findFirst())!;
+    const repositoryId = randomUUID();
+    const root = process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos';
+    Object.assign(ctx, {
+      repoPath: `${root}/${task.userId}/${repositoryId}`,
+      taskStepId: randomUUID(),
+      logger: { warn: vi.fn() },
+    });
+    await ctx.db
+      .update(schema.tasks)
+      .set({ repositoryId, worktreeBranch: 'new' })
+      .where(eq(schema.tasks.id, ctx.taskId));
+    warning.mockClear();
+    recovery.key.mockImplementation(async (_db, id) => id);
+    recovery.list.mockRejectedValue(Object.assign(new Error('read failed'), { code: 'EIO' }));
+    expect(await restoreDatabaseStep.shouldRun!(ctx)).toBe(true);
+    const detected = await restoreDatabaseStep.detect!(ctx);
+    await expect(
+      restoreDatabaseStep.apply(ctx, {
+        detected,
+        formValues: {},
+        iteration: 0,
+        llmOutput: null,
+        previousIterations: [],
+      }),
+    ).resolves.toEqual({ imported: false });
+    const note = warning.mock.calls.flat().join(' ');
+    expect(note).toMatch(/could not be checked/);
+    expect(note).not.toMatch(/No recovery snapshot was found|starts empty/);
+  });
 
   it('refuses a cached detection if another task consumed the upload before apply', async () => {
     const ctx = failedTask({ status: 'consumed' }, false, 'state');
