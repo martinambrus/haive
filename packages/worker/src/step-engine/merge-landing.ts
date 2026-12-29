@@ -136,8 +136,8 @@ export async function featureLanded(
   }
 }
 
-/** A squash breaks feature ancestry. Its original second parent counts only
- * while the replacement commit is still reachable on the recorded base. */
+/** A completed squash breaks feature ancestry. Its original second parent counts
+ * only while the replacement commit is still reachable on the recorded base. */
 export async function featureCoverage(
   repo: string,
   branch: string | null | undefined,
@@ -157,8 +157,11 @@ export async function featureCoverage(
     const name = await recordedBranch(repo, state.baseBranch);
     const base = name === 'HEAD' ? 'HEAD' : `refs/heads/${name}`;
     if (await isCommitAncestor(repo, tip, base)) return 'contained';
-    if (!state.squashCommitSha) return 'unmerged';
-    if (!(await isCommitAncestor(repo, state.squashCommitSha, base))) return 'unmerged';
+    if (state.squashCommitSha) {
+      if (!(await isCommitAncestor(repo, state.squashCommitSha, base))) return 'unmerged';
+    } else if (state.phase !== 'squashing' || !state.squashAfterMerge) return 'unmerged';
+    // During the soft reset the base contains neither the merge nor its replacement.
+    // The recorded second parent still identifies exactly which commits are staged.
     const parent =
       state.squashMergeSha && (await revParse(repo, `${state.squashMergeSha}^2^{commit}`));
     if (!parent) return 'unknown';

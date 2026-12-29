@@ -77,6 +77,7 @@ interface WorktreeCleanupDetect extends OriginSnapshot {
   mode: 'no-git' | 'inplace' | 'worktree' | 'unknown';
   worktreePath: string | null;
   worktreeRemoved?: boolean;
+  resumeSquashOn?: string;
   landing?: {
     base: string;
     squashed: boolean;
@@ -410,6 +411,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     let projectionEdits: string[] = [];
     let worktreeRemoved = false;
     let landing: WorktreeCleanupDetect['landing'];
+    let resumeSquashOn: string | undefined;
     let hasOrigin = false;
     let origin: OriginSnapshot = { originUrl: null };
     let originError: string | null = null;
@@ -443,10 +445,15 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         // finishes that operation before it checks for newer feature commits.
         const squashing =
           state.phase === 'squashing' && state.squashAfterMerge && !state.squashCommitSha;
-        const coverage = squashing
-          ? null
-          : await featureCoverage(ctx.repoPath, output.branchName, state, ctx.taskStepId);
-        if (!(state.recheckFeature && coverage === 'unmerged')) {
+        const coverage = await featureCoverage(
+          ctx.repoPath,
+          output.branchName,
+          state,
+          ctx.taskStepId,
+        );
+        if (state.recheckFeature && coverage === 'unmerged') {
+          if (squashing) resumeSquashOn = state.baseBranch;
+        } else {
           landing = {
             base: state.baseBranch,
             squashed: !!state.squashCommitSha,
@@ -515,6 +522,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       worktreePath: output.worktreePath ?? null,
       ...(worktreeRemoved ? { worktreeRemoved } : {}),
       ...(landing ? { landing } : {}),
+      ...(resumeSquashOn ? { resumeSquashOn } : {}),
       branchName: output.branchName ?? null,
       baseBranch,
       parentBranch,
@@ -554,7 +562,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     // Fall back to the parent's current branch for the label when no base was
     // recorded — that is where the merge will actually land.
     detected = cleanupBranches(detected);
-    const { worktreeRemoved, landing } = detected;
+    const { worktreeRemoved, landing, resumeSquashOn } = detected;
     const base = landing?.base ?? detected.baseBranch ?? detected.parentBranch ?? 'the base branch';
     const offerPr = detected.prWorkflowAvailable && !worktreeRemoved;
     const branch = detected.branchName ?? 'this branch';
@@ -679,7 +687,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       fields.push({
         type: 'checkbox',
         id: 'squashMerge',
-        label: `Squash ${branch} into a single commit on ${base}`,
+        label: resumeSquashOn
+          ? `Squash the new commits on ${branch} into a single commit on ${base}`
+          : `Squash ${branch} into a single commit on ${base}`,
         description: `${base} gets ONE commit for this task instead of every commit the task made along the way (one per DAG issue, plus a merge commit each, plus a commit per fix round). The changes are identical either way; only the history differs. Untick to keep the full history on ${base}.`,
         default: true,
         visibleWhen: { field: 'action', equals: 'merge_remove' },
@@ -814,6 +824,10 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     }
 
     const outcome = () => {
+      if (resumeSquashOn)
+        return [
+          `Finish will resume the interrupted squash on ${resumeSquashOn}, then merge the new commits from ${branch} into ${base}. The squash choice below applies only to those new commits.`,
+        ];
       if (!landing) return [];
       if (landing.cleanup === 'staged' || landing.cleanup === 'squashing') {
         const status =

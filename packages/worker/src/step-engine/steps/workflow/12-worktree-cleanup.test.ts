@@ -2420,10 +2420,15 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
-  it.each([false, true])(
-    'finishes an interrupted squash before rechecking an earlier-step rerun (new commits: %s)',
-    async (addCommits) => {
+  it.each([
+    { addCommits: false, squash: false },
+    { addCommits: true, squash: false },
+    { addCommits: true, squash: true },
+  ])(
+    'finishes an interrupted squash before rechecking an earlier-step rerun (%o)',
+    async ({ addCommits, squash }) => {
       const { parent, wt } = await setupWorktree();
+      const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
       try {
         const { h, run } = passes(parent);
         const values = { action: 'merge_remove' };
@@ -2440,7 +2445,14 @@ describe('12 merge choices on Retry', () => {
           .update()
           .set({ mergeResolveState: { ...squashing, recheckFeature: true } })
           .where(null);
-        expect((await run(det(wt), values)).resolved).toBe(true);
+        const retry = detectCtx(parent, wt, 'main', h.getState());
+        const detected = await worktreeCleanupStep.detect!(retry);
+        const form = formOf(retry, detected);
+        expect(form.description).not.toContain('already landed');
+        expect(form.fields.some((f) => f.id === 'squashMerge')).toBe(addCommits);
+        if (addCommits) expect(form.description).toMatch(/resume.*squash.*merge.*new commits/i);
+        const answer = addCommits ? { ...values, squashMerge: squash } : values;
+        expect((await run(detected, answer)).resolved).toBe(true);
         const state = h.getState()!;
         expect(state.phase).toBe('done');
         expect(state.recheckFeature).toBeUndefined();
@@ -2452,11 +2464,16 @@ describe('12 merge choices on Retry', () => {
           expect(await git(parent, ['show', 'main:later.txt'])).toBe('later\n');
           expect(state.priorSquash?.commit).toBe(await revOf(parent, 'main^'));
           expect(await revOf(parent, 'main^^')).toBe(squashing.baseShaBefore);
+          expect(await revOf(parent, squash ? `${state.squashMergeSha}^2` : 'main^2')).toBe(
+            await revOf(wt),
+          );
+          expect(!!state.squashCommitSha).toBe(squash);
         } else {
           expect(state.squashMergeSha).toBe(squashing.squashMergeSha);
           expect(await revOf(parent, 'main^')).toBe(squashing.baseShaBefore);
         }
       } finally {
+        config.mockRestore();
         await rm(parent, { recursive: true, force: true });
       }
     },
