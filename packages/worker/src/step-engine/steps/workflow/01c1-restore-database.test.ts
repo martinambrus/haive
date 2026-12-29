@@ -98,6 +98,7 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
   ): StepContext {
     const fake = createFakeDb({
       tasks: schema.tasks,
+      taskEvents: schema.taskEvents,
       dbUploads: schema.dbUploads,
       taskDatabaseStates: schema.taskDatabaseStates,
       taskSteps: schema.taskSteps,
@@ -423,6 +424,109 @@ describe('uploaded dump cleanup after import', () => {
 
 describe('Shared dump before expiry', () => {
   afterEach(() => vi.restoreAllMocks());
+  it.each(['retry', 'consume', 'first import'])(
+    'shares a dump until each unfinished task has a verified snapshot (%s)',
+    async (scenario) => {
+      vi.spyOn(ddevEnvStep, 'shouldRun').mockResolvedValue(true);
+      const fake = createFakeDb({
+        tasks: schema.tasks,
+        taskSteps: schema.taskSteps,
+        taskEvents: schema.taskEvents,
+        taskDatabaseStates: schema.taskDatabaseStates,
+        dbUploads: schema.dbUploads,
+      });
+      const userId = randomUUID();
+      const dbUploadId = randomUUID();
+      const root = process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos';
+      const rel = `_uploads/${userId}/db-${dbUploadId}.sql`;
+      const dumpWorkerPath = `${root}/${rel}`;
+      fake.insert(schema.dbUploads, {
+        id: dbUploadId,
+        userId,
+        status: 'complete',
+        dumpPath: dumpWorkerPath,
+      });
+      function importer() {
+        const taskId = randomUUID();
+        const repositoryId = randomUUID();
+        const taskStepId = randomUUID();
+        fake.insert(schema.tasks, {
+          id: taskId,
+          userId,
+          repositoryId,
+          dbUploadId,
+          status: 'running',
+          orchestrationEpoch: 0,
+        });
+        fake.insert(schema.taskSteps, { id: taskStepId, taskId, status: 'running' });
+        fake.insert(schema.taskDatabaseStates, {
+          taskId,
+          repositoryId,
+          baseRevision: 0,
+          importedAt: scenario === 'first import' ? null : new Date(),
+        });
+        return {
+          db: fake.db,
+          taskId,
+          taskStepId,
+          throwIfCancelled() {},
+          emitProgress: async () => {},
+          logger: { warn: vi.fn() },
+        } as unknown as StepContext;
+      }
+      const first = importer();
+      const second = importer();
+      // A receipt for another upload cannot release this recovery copy.
+      fake.insert(schema.taskEvents, {
+        taskId: second.taskId,
+        eventType: 'ddev.database.upload_snapshot',
+        payload: { uploadId: randomUUID(), snapshotFile: 'previous.zst' },
+      });
+      const apply = (ctx: StepContext) =>
+        restoreDatabaseStep.apply(ctx, {
+          detected: {
+            ...detected,
+            dbUploadId,
+            dumpWorkerPath,
+            dumpRunnerPath: `/repos/${rel}`,
+            databaseSnapshotId: null,
+            snapshotEngine: null,
+          },
+          formValues: {},
+          iteration: 0,
+          llmOutput: null,
+          previousIterations: [],
+        });
+      cleanup.remove.mockReset().mockResolvedValue(true);
+      cleanup.snapshot
+        .mockReset()
+        .mockResolvedValue({ exitCode: 0, output: '', snapshotFile: 'saved.zst' });
+      await expect(apply(first)).resolves.toEqual({ imported: true });
+      expect(cleanup.remove).not.toHaveBeenCalled();
+      expect(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
+      if (scenario === 'retry') {
+        expect(await restoreDatabaseStep.shouldRun!(first)).toBe(false);
+        await expect(apply(first)).resolves.toEqual({ imported: false });
+        expect(cleanup.snapshot).toHaveBeenCalledOnce();
+        cleanup.snapshot.mockResolvedValueOnce({ exitCode: 0, output: '' });
+        await expect(apply(second)).resolves.toEqual({ imported: true });
+        expect(cleanup.remove).not.toHaveBeenCalled();
+        expect(await restoreDatabaseStep.shouldRun!(first)).toBe(false);
+        // The fake database cannot evaluate the restore event's greatest() timestamp.
+        await fake.db
+          .update(schema.taskEvents)
+          .set({ createdAt: new Date() })
+          .where(eq(schema.taskEvents.taskId, second.taskId));
+      }
+      expect(await restoreDatabaseStep.shouldRun!(second)).toBe(true);
+      await expect(apply(second)).resolves.toEqual({ imported: true });
+      expect(fake.rows(schema.dbUploads)[0]?.status).toBe('consumed');
+      expect(cleanup.remove).toHaveBeenCalledExactlyOnceWith(root, rel);
+      for (const ctx of [first, second])
+        expect(await restoreDatabaseStep.shouldRun!(ctx)).toBe(false);
+    },
+  );
+
   it('does not silently skip an upload consumed by a different task', async () => {
     const fake = createFakeDb({
       tasks: schema.tasks,

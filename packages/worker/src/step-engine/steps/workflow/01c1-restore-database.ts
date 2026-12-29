@@ -52,6 +52,31 @@ function ddevConfigRef(workspace: string) {
 
 const restoreDatabaseStepId = '01c1-restore-database';
 
+// A shared dump can outlive a successful import. Unlike step output, this
+// receipt survives an upstream Retry and identifies the verified upload.
+const uploadSnapshotEvent = 'ddev.database.upload_snapshot';
+
+async function verifiedUploadTasks(db: StepContext['db'] | DbTx, uploadId: string, ids: string[]) {
+  if (!ids.length) return new Set<string>();
+  const receipts = await db.query.taskEvents.findMany({
+    where: and(
+      inArray(schema.taskEvents.taskId, ids),
+      eq(schema.taskEvents.eventType, uploadSnapshotEvent),
+    ),
+    columns: { taskId: true, payload: true },
+  });
+  return new Set(
+    receipts
+      .filter(
+        (row) =>
+          row.payload?.uploadId === uploadId &&
+          typeof row.payload.snapshotFile === 'string' &&
+          row.payload.snapshotFile.length > 0,
+      )
+      .map((row) => row.taskId),
+  );
+}
+
 // Another task can consume the upload between shouldRun, detect and a cached apply.
 async function readUpload(ctx: StepContext, id: string, importedAt?: Date | null) {
   const upload = await ctx.db.query.dbUploads.findFirst({
@@ -69,6 +94,8 @@ async function readUpload(ctx: StepContext, id: string, importedAt?: Date | null
     // Two imports can finish together. Each holder can still retry its own
     // snapshot while the shared upload remains reserved against new imports.
     if (upload.status === 'complete') {
+      const verified = await verifiedUploadTasks(ctx.db, id, [ctx.taskId]);
+      if (verified.has(ctx.taskId)) return undefined;
       if (!importedAt && (await siblingImported(ctx, id, true)))
         throw new Error(
           'This uploaded dump is reserved for recovery by another task. Upload a separate copy for this task.',
@@ -87,20 +114,31 @@ async function readUpload(ctx: StepContext, id: string, importedAt?: Date | null
   return upload;
 }
 
-async function siblingImported(
+// An unfinished task can still need its first import. The last publisher
+// checks all links under the upload row lock before removing the file.
+async function uploadSiblings(
   ctx: StepContext,
   uploadId: string,
-  recoveryOnly = false,
-  tx?: DbTx,
-): Promise<boolean> {
-  const db = tx ?? ctx.db;
+  recoveryOnly: boolean,
+  db: StepContext['db'] | DbTx,
+) {
   const siblings = await db.query.tasks.findMany({
     where: and(eq(schema.tasks.dbUploadId, uploadId), ne(schema.tasks.id, ctx.taskId)),
     columns: { id: true, status: true },
   });
-  const ids = siblings
-    .filter((task) => !recoveryOnly || !discardOnly(task.status))
-    .map((task) => task.id);
+  if (!recoveryOnly) return siblings.map((task) => task.id);
+  const unfinished = siblings.filter((task) => !discardOnly(task.status)).map((task) => task.id);
+  const verified = await verifiedUploadTasks(db, uploadId, unfinished);
+  return unfinished.filter((id) => !verified.has(id));
+}
+
+async function siblingImported(
+  ctx: StepContext,
+  uploadId: string,
+  recoveryOnly = false,
+): Promise<boolean> {
+  const db = ctx.db;
+  const ids = await uploadSiblings(ctx, uploadId, recoveryOnly, db);
   if (!ids.length) return false;
   const imported = await db.query.taskDatabaseStates.findFirst({
     where: and(
@@ -493,7 +531,16 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
             .where(eq(schema.dbUploads.id, d.dbUploadId))
             .for('update');
           available = current?.status === 'complete';
-          if (available && durable) reserved = await siblingImported(ctx, d.dbUploadId, true, tx);
+          if (available && durable) {
+            reserved = (await uploadSiblings(ctx, d.dbUploadId, true, tx)).length > 0;
+            if (reserved)
+              await tx.insert(schema.taskEvents).values({
+                taskId: ctx.taskId,
+                taskStepId: ctx.taskStepId,
+                eventType: uploadSnapshotEvent,
+                payload: { uploadId: d.dbUploadId, snapshotFile: snap.snapshotFile },
+              });
+          }
         }
         await tx
           .update(schema.taskDatabaseStates)
@@ -502,8 +549,7 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
             ...(d.snapshotRevision !== undefined ? { baseRevision: d.snapshotRevision } : {}),
           })
           .where(eq(schema.taskDatabaseStates.taskId, ctx.taskId));
-        // A complete upload with importedAt is still the task's recovery copy.
-        // Leave it available to 01c1 on Retry until publication succeeds.
+        // Leave the dump available to each importer until its own publication succeeds.
         if (!d.dbUploadId || !available || reserved) return 'unavailable';
         if (!durable) return 'kept';
         const [claimed] = await tx
