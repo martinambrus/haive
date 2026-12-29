@@ -1589,6 +1589,33 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     },
   );
 
+  it('T986S-2 keeps the original restore advice across a failure, refusal and fresh backup', async () => {
+    await writeConfig('10.11');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1798300560000);
+    onTestFinished(() => clock.mockRestore());
+    const failed = { exitCode: 1, output: 'migration interrupted' };
+    m.ddevMigrateDatabase
+      .mockResolvedValueOnce(failed)
+      .mockResolvedValueOnce({ exitCode: 75, output: '' })
+      .mockResolvedValueOnce(failed);
+    const restore = `ddev snapshot restore ${backup}`;
+    await expect(migrate()).rejects.toThrow(restore);
+    m.runnerExec
+      .mockResolvedValueOnce(source)
+      .mockResolvedValueOnce({ exitCode: 0, output: backup });
+    await expect(migrate()).rejects.toThrow(/still running.*Retry/);
+    expect(m.ddevSnapshot).toHaveBeenCalledOnce();
+
+    clock.mockReturnValue(1798300561000);
+    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce(absent);
+    await expect(migrate()).rejects.toThrow(restore);
+    expect(m.ddevSnapshot).toHaveBeenCalledTimes(2);
+    expect(m.ddevSnapshot.mock.calls[1]![1]).not.toBe(backup);
+    // A replacement runner has only the unverified migration event for restore advice.
+    await expect(migrate()).rejects.toThrow(restore);
+    expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(3);
+  });
+
   it('reports contention without suggesting a restore over an active migration', async () => {
     await writeConfig('10.11');
     latest.mockResolvedValueOnce({ taskStepId: 'step-07c' });

@@ -735,12 +735,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           orderBy: [desc(taskEvents.createdAt)],
           columns: { taskStepId: true, payload: true },
         });
-      const latest = migrated
-        ? await latestMigration(sql`${taskEvents.payload}->>'target' = ${drift.migrateTarget}`)
-        : undefined;
+      const forTarget = sql`${taskEvents.payload}->>'target' = ${drift.migrateTarget}`;
+      const latest = migrated ? await latestMigration(forTarget) : undefined;
       const receipt = latest?.payload;
       if (latest && receipt?.verified !== true)
-        throw unverified(receipt?.snapshot, receipt?.source);
+        throw unverified(receipt?.originalSnapshot ?? receipt?.snapshot, receipt?.source);
       // A retry can find a partially migrated database. Keep the original backup even
       // then, and accept only a name we could have written for this task as restore advice.
       const saved = await runnerExec(
@@ -792,15 +791,30 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         const prior = label?.written
           ? await latestMigration(sql`${taskEvents.payload}->>'snapshot' = ${snapshotName}`)
           : undefined;
+        // Once the target is running, a retry can no longer probe the original series.
+        const source = `${live.type}:${live.version.replace(/\.\d+$/, '')}`;
+        // A refusal can clear the marker after a failed migration already changed
+        // the data. A fresh backup protects later writes, but rollback still needs
+        // the file from before that first failure.
+        const previous = (prior ?? (await latestMigration(forTarget)))?.payload;
+        const attempt = prior?.payload?.attempt;
+        const canReuse = attempt === 'failed' || attempt === undefined;
+        const original = previous?.originalSnapshot ?? (prior && canReuse ? snapshotName : null);
+        const originalSnapshot =
+          previous?.verified === false &&
+          typeof original === 'string' &&
+          validBackup(original) &&
+          (original === snapshotName ? label?.written : previous.source === source)
+            ? original
+            : null;
         // Older workers could label a backup with the target series. DDEV refuses
         // that file after rollback, so keep it and take a separately named backup.
-        const attempt = prior?.payload?.attempt;
-        const reusable =
-          prior?.taskStepId === ctx.taskStepId && (attempt === undefined || attempt === 'failed');
+        const reusable = prior?.taskStepId === ctx.taskStepId && canReuse;
         if (!snapshotName || !reusable) {
           const stale = snapshotName;
-          const now = Date.now();
-          const name = `${prefix}${now}` === stale ? `${prefix}${now + 1}` : `${prefix}${now}`;
+          let now = Date.now();
+          while ([stale, originalSnapshot, previous?.snapshot].includes(`${prefix}${now}`)) now++;
+          const name = `${prefix}${now}`;
           const refusal = await withDdevBackupOverride(
             handle,
             live,
@@ -876,9 +890,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           throw migrationRefusal(
             `Cannot count tables on ${live.type}:${live.version} before migrating to ${drift.migrateTarget}. Backup ${snapshotName} was kept.`,
           );
-        // Once the target is running, a retry can no longer probe the original series.
-        const source = `${live.type}:${live.version.replace(/\.\d+$/, '')}`;
-        const restore = restoreAdvice(source, snapshotName);
+        const rollback = originalSnapshot ?? snapshotName;
+        const restore = restoreAdvice(source, rollback);
         // Invalidate an earlier success if another attempt reuses this runner's backup.
         // A worker can die before it learns that the lock refused dispatch. Only a
         // known migration failure permits reuse of a new unverified receipt.
@@ -889,6 +902,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             eventType: MIGRATION_EVENT,
             payload: {
               snapshot: snapshotName,
+              ...(originalSnapshot ? { originalSnapshot } : {}),
               source,
               target: drift.migrateTarget,
               verified: attempt === 'verified',
@@ -952,7 +966,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           await record('failed');
           throw migrationRefusal(
             `Could not verify the import. Live database ${after ? after.type + ':' + after.version : 'unknown'} has ${tables ?? 'unknown'} tables, ` +
-              `expected ${drift.migrateTarget} with at least ${before} tables. Check backup ${snapshotName} before continuing. ${restore}`,
+              `expected ${drift.migrateTarget} with at least ${before} tables. Check backup ${rollback} before continuing. ${restore}`,
           );
         }
         await record('verified');
