@@ -203,6 +203,7 @@ import {
   retireDdevRunner,
   restoreExistingDdevDatabase,
   restoreEmptyDdevDatabase,
+  restoreRefusalText,
 } from './ddev-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 
@@ -1019,6 +1020,37 @@ describe('serving replay', () => {
     });
     expect(result).not.toHaveProperty('retryable', true);
     expect(String(result)).not.toContain('private output');
+  });
+
+  it.each([
+    ['saved', 'running', /Restore if empty or Keep the live database if tables exist\.$/],
+    [null, 'running', /Restore if empty or Rebuild DDEV if tables exist\.$/],
+    ['saved', 'completed', /This ended task has no recovery action\.$/],
+  ] as const)(
+    'names only the choices the task offers (snapshot %s, task %s)',
+    async (owed, status, text) => {
+      h.task = { status };
+      try {
+        const message = await restoreRefusalText('task-1', owed);
+        expect(message).toMatch(/^The DDEV database could not be restored\. /);
+        expect(message).toMatch(text);
+        expect(Buffer.byteLength(message)).toBeLessThanOrEqual(123);
+      } finally {
+        h.task = null;
+      }
+    },
+  );
+
+  it.each(['running', 'completed'])('words a rename backup for a %s task', async (status) => {
+    h.task = { status };
+    try {
+      const message = await restoreRefusalText('task-1', 'haive-pre-rename-task-1-20261229');
+      expect(message).toContain('Discard rename restore');
+      expect(message).not.toContain('Keep the live database');
+      expect(Buffer.byteLength(message)).toBeLessThanOrEqual(123);
+    } finally {
+      h.task = null;
+    }
   });
 
   it.each([true, false])(

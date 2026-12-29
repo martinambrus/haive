@@ -3403,7 +3403,8 @@ export async function probeDdevRecovery(
 
 /** Ensure the task's DDEV env is up and `ddev start`-ed, booting it if not.
  *  Idempotent: reuses a serving runner to preserve a prior `import-db`.
- *  If an owed replay fails, only a dump import can use that runner.
+ *  While the final runner still owes a restore, only a caller that handles the
+ *  obligation itself (`handlesPendingRestore`) gets it; every other caller is refused.
  *  Recovery has three paths (decideDdevRecovery):
  *  `reuse` (already serving), `warm-start` (runner container + nested dockerd
  *  alive but the project is not serving — restart in place: no image re-pull, and NO
@@ -3806,13 +3807,7 @@ export async function ensureDdevStarted(
     );
     // Each caller sharing the boot must handle an owed restore or refuse the runner.
     if (owed !== undefined && !opts.handlesPendingRestore)
-      throw new DdevRestoreRefused(
-        'restore_failed',
-        'The DDEV database could not be restored. On the task, choose Restore if empty or ' +
-          (isRenameBackup(taskId, owed)
-            ? 'Discard rename restore to accept it as is.'
-            : 'Keep the live database if tables exist.'),
-      );
+      throw new DdevRestoreRefused('restore_failed', await restoreRefusalText(taskId, owed));
     // A successful coalesced caller still performs its own optional wiring.
     if (!configured) await opts.onReady?.(handle);
     if (opts.signal?.aborted) throw new DdevBootAbortedError();
@@ -4241,6 +4236,28 @@ function ddevLifecycleBusyError(): Error {
   );
 }
 
+/** Names only the choices the task offers for this obligation. A boot failure shown by VNC
+ *  carries at most 123 bytes, so each text stays under that. */
+export async function restoreRefusalText(taskId: string, owed: string | null): Promise<string> {
+  const head = 'The DDEV database could not be restored. ';
+  const rename = isRenameBackup(taskId, owed);
+  if (await taskHasEnded(taskId))
+    return (
+      head +
+      (rename
+        ? 'Only Discard rename restore is available for this ended task.'
+        : 'This ended task has no recovery action.')
+    );
+  if (rename)
+    return (
+      head + 'On the task, choose Restore if empty or Discard rename restore to accept it as is.'
+    );
+  // A probe obligation names no snapshot, so Keep is not offered for it.
+  if (owed === null)
+    return head + 'On the task, choose Restore if empty or Rebuild DDEV if tables exist.';
+  return head + 'On the task, choose Restore if empty or Keep the live database if tables exist.';
+}
+
 /** A failed task can retry. Completion, cancellation and repository deletion discard its runtime. */
 async function taskHasEnded(taskId: string, db = getDb()): Promise<boolean> {
   const row = await db.query.tasks.findFirst({
@@ -4345,11 +4362,11 @@ export async function retireDdevRunner(
             return existing;
           }
           // Starts a stopped project, which is the only kind DDEV can save a database from.
-          const initial = await ensureDdevStartedInner(taskId, repoSubpath, {}, scope);
+          const handle = await ensureDdevStartedInner(taskId, repoSubpath, {}, scope);
           return reconcileDdevAccess(
             taskId,
             repoSubpath,
-            initial,
+            handle,
             { removalGuard, removeOnly: true },
             scope,
           );
