@@ -844,16 +844,20 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           );
         const problem = await rollbackProblem(snapshot);
         if (problem) return migrationRefusal(lead + problem.message);
+        const latest =
+          typeof latestSnapshot === 'string' &&
+          latestSnapshot !== snapshot &&
+          validBackup(latestSnapshot)
+            ? latestSnapshot
+            : undefined;
+        const latestProblem = latest && (await rollbackProblem(latest));
         return migrationRefusal(
           lead +
             `Check the database against backup ${snapshot} before continuing. ` +
-            restoreAdvice(
-              original,
-              snapshot,
-              typeof latestSnapshot === 'string' && validBackup(latestSnapshot)
-                ? latestSnapshot
-                : undefined,
-            ),
+            (latestProblem
+              ? `${latestProblem.message} Restoring the original backup discards any later writes. `
+              : '') +
+            restoreAdvice(original, snapshot, latestProblem ? undefined : latest),
         );
       };
       // A replacement runner loses /tmp even when it restores a partial import.

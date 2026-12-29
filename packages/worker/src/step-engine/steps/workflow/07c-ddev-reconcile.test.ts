@@ -2441,6 +2441,36 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     },
   );
 
+  it.each([
+    ['unreadable', unreadable, /ddev user cannot read/i],
+    ['missing', { ...absent, written: false }, /missing/i],
+  ] as const)(
+    'warns about a %s latest backup beside a readable original after an unverified import',
+    async (_label, check, reason) => {
+      await writeConfig('10.11');
+      seedMigration({
+        snapshot: backup,
+        originalSnapshot: originalBackup,
+        source: 'mariadb:10.4',
+        target: 'mariadb:10.11',
+        verified: false,
+      });
+      m.runnerExec.mockResolvedValueOnce(target);
+      m.ddevSnapshotWritten
+        .mockResolvedValueOnce({ ...absent, written: true })
+        .mockResolvedValueOnce(check);
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(reason);
+      await expect(failure).rejects.toThrow(backup);
+      await expect(failure).rejects.toThrow(`ddev snapshot restore ${originalBackup}`);
+      await expect(failure).rejects.toThrow(/discards.*writes/i);
+      await expect(failure).rejects.not.toThrow(/includes writes|HAIVE_SNAPSHOT/);
+      expect(m.ddevSnapshotWritten).toHaveBeenNthCalledWith(1, expect.anything(), originalBackup);
+      expect(m.ddevSnapshotWritten).toHaveBeenNthCalledWith(2, expect.anything(), backup);
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps the marker and stops when the backup label check cannot run', async () => {
     await writeConfig('10.11');
     m.runnerExec
