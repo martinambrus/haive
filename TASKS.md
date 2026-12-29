@@ -1236,6 +1236,8 @@ owner 2026-12-28 (decisions 162-163): run Sonnet 5.5 low vs max on Astra c2 impl
 
 Owner approved the contestant matrix on the P0 estimate (about 143M tokens, an incomplete historical figure); price trial runs, judges, failures and per-unit scaling as it goes and report them. The 2026-11-28 rule holds: runs only on an idle machine, after the owner confirms nothing else is going on.
 
+Codex model change 2026-12-29 (owner decision 170, TASKS_03): Haive's Codex login refuses gpt-5.6-sol, so the ten "OpenAI Codex 5.6" provider rows now pass `--model gpt-6.2-sol`, and the catalog default followed (PR #1894). The judge family map `s5c-family-v1` (`modules/benchmarks/src/judge/policy.ts`) is exact-match and has no `gpt-6.2-sol`. A Codex contestant or judge on those rows therefore needs a map revision with recalibration before its family is admitted (the map's own rule). The Astra rows still list `--model gpt-5.6-sol` in their arguments, but their Model field `gpt-6-astra` wins (`codex.ts` ~:288). Their acceptance by the login has not been tested since the change.
+
 ### T859 · FNF[credential-redactor]: assignment-rule quirks the T843 build found (+2)
 
 status: open [parked: diminishing returns 2026-12-17] · kind: fix · found: T843 build (2026-12-17) · priority: P4
