@@ -4652,8 +4652,14 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           // task's reused values; else a zero-field info form auto-passes with {};
           // else a step that opts in via metadata.autoSubmitDefaults (or the form's
           // own autoSubmit) auto-submits its declared field defaults.
+          // After Retry parks, the one-shot pause is gone. The displayed cleanup
+          // defaults already include the remembered choices and any valid preset.
+          const preset =
+            stepPreAnswer && meta.id === '12-worktree-cleanup' && row.status === 'waiting_form'
+              ? { ...extractFormDefaults(persistedSchema), discardUncommitted: false }
+              : stepPreAnswer;
           const candidate =
-            stepPreAnswer ??
+            preset ??
             reuseCandidate ??
             (persistedSchema.fields.length === 0
               ? {}

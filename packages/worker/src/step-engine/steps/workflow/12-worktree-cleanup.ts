@@ -304,6 +304,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     requiresCli: false,
   },
 
+  // A preset cannot authorize deleting uncommitted changes.
+  humanOnlyFormFields: ['discardUncommitted'],
+
   mergeResolve: {
     requiredCapabilities: ['tool_use', 'file_write'],
     // Only the merge_remove action performs a merge; keep / remove_only skip the phase.
