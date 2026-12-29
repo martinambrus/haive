@@ -865,3 +865,109 @@ describe.skipIf(process.getuid?.() !== 0)(
     });
   },
 );
+
+it('T994w-2 pluralizes section and source counts independently', () => {
+  const section = { heading: 'Use', body: 'Read it.' };
+  const form = knowledgeAcquisitionStep.form!(makeCtx(tmpRoot), detectedStack(null, null), {
+    entries: [
+      { id: 'one', title: 'One', sections: [section] },
+      { id: 'both', title: 'Both', sections: [section], sourceFiles: ['a'] },
+      { id: 'many', title: 'Many', sections: [section, section], sourceFiles: ['a'] },
+      { id: 'files', title: 'Files', sections: [section], sourceFiles: ['a', 'b'] },
+    ],
+  })!;
+  expect(form.fields[0]).toMatchObject({
+    options: [
+      '1 section',
+      '1 section from 1 source file',
+      '2 sections from 1 source file',
+      '1 section from 2 source files',
+    ].map((detail) => ({ label: expect.stringMatching(new RegExp(' — ' + detail + '$')) })),
+  });
+});
+
+async function preparedTopicForm(output: unknown) {
+  const ctx = makeCtx(tmpRoot);
+  const detected = { ...detectedStack('drupal', 'php'), frameworkMajor: '11' };
+  await knowledgeAcquisitionStep.prepareForm!(ctx, detected, output);
+  return knowledgeAcquisitionStep.form!(ctx, detected, output)!;
+}
+
+it('T994w-fix marks category-based global candidates even without a global scope', async () => {
+  const entries = [
+    'anti_pattern',
+    'best_practice',
+    'quick_reference',
+    'tech_pattern',
+    'general',
+  ].map((category) => ({
+    id: category,
+    title: category,
+    tech: 'drupal',
+    category,
+    scope: 'local',
+    confidence: category === 'best_practice' ? 'low' : 'high',
+    sections: [{ heading: 'Rule', body: 'Use relative paths.' }],
+  }));
+  const form = await preparedTopicForm({ entries });
+  expect.soft(form.description).toMatch(/\[global\].*house standards/is);
+  expect(form.fields[0]).toMatchObject({
+    options: entries.map(({ id }, index) => ({
+      value: id,
+      label: expect.stringMatching(index < 3 ? /^\[global\] / : /^(?!\[global\])/),
+    })),
+    defaults: ['anti_pattern', 'quick_reference', 'tech_pattern', 'general'],
+  });
+});
+
+it('T994w explains global candidates and confidence defaults without changing topic selection', async () => {
+  const topic = {
+    scope: 'global',
+    title: 'Portability',
+    id: 'portable',
+    sections: [{ heading: 'Rule', body: 'Use relative paths.' }],
+  };
+  for (const confidence of ['high', 'low']) {
+    const form = await preparedTopicForm({
+      entries: [
+        { ...topic, confidence },
+        { ...topic, id: 'local', scope: 'local', confidence: 'low' },
+      ],
+    });
+    expect(form!.fields[0]).toMatchObject({
+      id: 'selectedTopics',
+      options: [
+        { value: 'portable', label: expect.stringContaining('[global]') },
+        { value: 'local' },
+      ],
+      defaults: confidence === 'high' ? ['portable'] : ['portable', 'local'],
+    });
+    expect(form!.description).toMatch(/\[global\].*house standards.*global knowledge base/is);
+    expect(form!.description).toMatch(/selected by default.*low confidence/is);
+  }
+});
+
+it('T994w-fix renders paths and topic titles literally while preserving submitted values', async () => {
+  const path = 'docs/a`[link](url).md';
+  const title = 'Read `this` **first**';
+  const form = await preparedTopicForm({
+    entries: [
+      { id: 'read', title, scope: 'global', sections: [{ heading: 'Rule', body: 'Read it.' }] },
+    ],
+    placements: [{ path, scope: 'global' }],
+  });
+  expect(form.fields).toMatchObject([
+    {
+      id: 'selectedTopics',
+      options: [
+        { value: 'read', label: expect.stringContaining('[global] ``Read `this` **first**`` — ') },
+      ],
+      defaults: ['read'],
+    },
+    {
+      id: 'rerouteGlobal',
+      options: [{ value: path, label: '``docs/a`[link](url).md``' }],
+      defaults: [path],
+    },
+  ]);
+});

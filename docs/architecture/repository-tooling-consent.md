@@ -304,7 +304,7 @@ state `not-a-repository`: nothing is committed, so the report is empty and retur
 Repository inventories have state `repository`, with complete or partial coverage. A failed
 structural check, missing repository root or any other Git failure remains partial and waits for Continue; Git error
 text never decides the state. Canonical Claude settings reuse PR3's `captureProjectTooling`. Other JSON
-sources use fs-safe. Claude, Gemini and Grok each reuse their exported pure parser, with only the
+sources use fs-safe. Claude uses the shared parser with report-only validation for HTTP hooks and hook-local env names. Gemini and Grok reuse their exported pure parsers, with only the
 settings buffer passed to Gemini so no dotenv is read. Additive report extraction preserves exact
 RTK hooks and recognizable commands that launch projection omits. Unsupported shapes are explicit
 partial coverage while healthy siblings remain visible. This report does not broaden replay.
@@ -349,14 +349,14 @@ rules, note and source paths are replaced with every CLI's values. Before env re
 truncation, both env matching and credential scanning read the text as written and with backslashes
 read as slashes. Overlapping or adjacent copies of env values
 of at least eight characters merge into one interval. A credential wholly covered by that interval
-shows as `[env value]`. Composer `custom-headers` can still withhold a covered value because the
-same word includes the Authorization, token or key header name. A visible credential prefix or tail
+shows as `[env value]`. For a plain or singly enclosed Composer `custom-headers` word, coverage
+is checked separately on a credential-like header name and on the value after any recognized authorization scheme. A visible credential prefix or tail
 withholds its line, or just the path of an HTTP hook URL. Extraction and replay also scan each run
 of continued lines with backslash-newline pairs removed and each multiline quoted string with
 newlines removed. Quotes are paired once across all kinds and once per kind with `#` comments
 skipped, so an apostrophe in a comment or a lone `"` cannot keep a later quoted value from being
 joined. A hit in any joined reading withholds every physical line of that run. A pretty-printed
-`COMPOSER_AUTH` map written with escaped quotes is withheld even when its values are env copies.
+`COMPOSER_AUTH` map with escaped quotes can show markers when every value and credential-like key is covered and only the quotes are escaped.
 Stored previews recheck both sides of each marker in credential contexts.
 Each `indexOf` hit charges `found - from + value.length`; each final miss charges
 `text.length - from`. Checks around every search bound work to the report budget plus one

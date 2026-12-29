@@ -114,10 +114,25 @@ function hasLiteralAssignment(
   return false;
 }
 
-function hasComposerHeaderCredential(name: string, value: string): boolean {
+// A covered value says nothing about a token written in the name slot beside it.
+function composerNameCredential(
+  name: string,
+  start: number,
+  end: number,
+  covered?: Covered,
+): boolean {
+  return secretLooking(name) && !placeholder(name) && !covered?.(start, end);
+}
+
+function hasComposerHeaderCredential(
+  name: string,
+  value: string,
+  end: number,
+  covered?: Covered,
+): boolean {
   const authorization = /^authorization$/i.test(name);
   if (authorization) value = value.replace(/^(?:bearer|basic|token)[ \t\r]+/i, '');
-  if (!value || placeholder(value)) return false;
+  if (!value || placeholder(value) || covered?.(end - value.length, end)) return false;
   if (authorization || /-(?:token|key)$/i.test(name)) return true;
   // A media type or product/version can pass the length and digit heuristic.
   if (/^(?:accept|user-agent)$/i.test(name) && /^[\w.+*-]+\/[\w.+*-]+$/.test(value)) return false;
@@ -159,6 +174,40 @@ function unquoteShellWord(word: string): string {
   return out;
 }
 
+// The string item that follows a JSON string closed at `close`: the next item of the same
+// array, or the first item of an `args` array. A string followed by a colon is a key.
+function followingJsonArgument(
+  text: string,
+  close: number,
+): { value: string; start: number; end: number } | undefined {
+  // By hand: a pattern tried at every position reads as polynomial to CodeQL.
+  const blanks = (i: number) => {
+    while (text[i] === ' ' || text[i] === '\t' || text[i] === '\r') i++;
+    return i;
+  };
+  let i = blanks(close + 1);
+  if (text[i] !== ',') return undefined;
+  i = blanks(i + 1);
+  if (text.startsWith('"args"', i)) {
+    const colon = blanks(i + 6);
+    const bracket = text[colon] === ':' ? blanks(colon + 1) : -1;
+    if (bracket >= 0 && text[bracket] === '[') i = blanks(bracket + 1);
+  }
+  const string = jsonStringAt(text, i);
+  if (!string || string.end >= text.length || text[blanks(string.end + 1)] === ':')
+    return undefined;
+  return { value: text.slice(string.start, string.end), start: string.start, end: string.end };
+}
+
+// The JSON string whose opening quote is at `open`: the columns of its body. An unterminated
+// string runs to the end of the text, so a run of escaped quotes is read only once.
+function jsonStringAt(text: string, open: number): { start: number; end: number } | undefined {
+  if (text[open] !== '"') return undefined;
+  let i = open + 1;
+  while (i < text.length && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+  return { start: open + 1, end: Math.min(i, text.length) };
+}
+
 // Only fixed parser state crosses a progress line, never an argument value.
 interface ComposerContinuation {
   prefix: string;
@@ -173,7 +222,11 @@ function hasComposerAuth(
   let ambiguous = false;
   const command = new RegExp(COMPOSER);
   const arg = new RegExp(SHELL_WORD);
-  while (command.exec(text)) {
+  // Walk JSON strings forward once: an unterminated string is consumed to the end, so a run
+  // of escaped quotes cannot restart the search at each quote.
+  let jsonCursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = command.exec(text))) {
     let end = command.lastIndex;
     let config = false;
     let expectValue = false;
@@ -181,6 +234,8 @@ function hasComposerAuth(
     let key: string | undefined;
     let limit = Infinity;
     let position = 0;
+    let basicUserToken = false;
+    let jsonClose: number | undefined;
     while (position < limit) {
       // Resume the command search past consumed arguments. In particular a run
       // of "-d composer" must not restart the scan at every directory name.
@@ -194,11 +249,35 @@ function hasComposerAuth(
         break;
       }
       if (start === end) break;
+      // An unquoted comment starts a new shell word and leaves the user without a password.
+      if (basicUserToken && text[start] === '#') return true;
       arg.lastIndex = start;
       const next = arg.exec(text);
       if (!next) break;
       end = arg.lastIndex;
-      const raw = next[0];
+      let raw = next[0];
+      // In JSON the shell reader can pair the command's closing quote with
+      // the next field's opening quote. Walk strings forward once to confirm
+      // the boundary before shortening a potentially composed user name.
+      if (key === 'http-basic' && position === 0 && raw.includes('"')) {
+        while (jsonCursor <= start) {
+          const open = text.indexOf('"', jsonCursor);
+          const quoted = open < 0 ? undefined : jsonStringAt(text, open);
+          if (!quoted) break;
+          jsonCursor = Math.min(quoted.end + 1, text.length);
+          const close = jsonCursor - 1;
+          if (
+            open < match.index &&
+            close >= start &&
+            close < end &&
+            /^"[ \t\r]*[,}\]]/.test(text.slice(close))
+          ) {
+            end = close;
+            raw = text.slice(start, end);
+            jsonClose = close;
+          }
+        }
+      }
       const word = unquoteShellWord(raw);
       // A closing quote on a Composer mention can look like the start of
       // a quoted fragment. Resume before a command swallowed by that word.
@@ -262,18 +341,60 @@ function hasComposerAuth(
       if (key === 'custom-headers') {
         const colon = word.indexOf(':');
         if (colon < 0) break;
+        // Only a plain word or a single enclosing quote pair preserves the
+        // value's columns. A composed shell word still needs whole-word coverage.
+        if (hidden) continue;
+        const literal = quotedWord ? raw.slice(1, -1) : raw;
+        const columns = literal === word ? covered : undefined;
+        const offset = start + Number(quotedWord);
+        const name = word.slice(0, colon).trim();
+        const nameStart = offset + word.indexOf(name);
+        const trimmed = word.trimEnd();
         if (
-          !hidden &&
-          hasComposerHeaderCredential(word.slice(0, colon).trim(), word.slice(colon + 1).trim())
+          // A single opaque word can itself be a token, hyphenated ones (a UUID) included.
+          // Only exempt a recognizable field name, never its value: every part starts with
+          // a letter, and a digit sits only in a short part (B3) or at a word's end (Auth0).
+          (!/^[a-z](?:[a-z]*\d{0,2}|[a-z\d]{0,3})(?:-[a-z](?:[a-z]*\d{0,2}|[a-z\d]{0,3}))+$/i.test(
+            name,
+          ) &&
+            composerNameCredential(name, nameStart, nameStart + name.length, columns)) ||
+          hasComposerHeaderCredential(
+            name,
+            trimmed.slice(colon + 1).trimStart(),
+            offset + trimmed.length,
+            columns,
+          )
         )
           return true;
         continue;
       }
-      // HTTP basic's first argument is just a username. Bitbucket takes a key and
-      // secret, and GitLab accepts either a token alone or a user and token.
+      // A token can occupy the HTTP basic username slot when the password is
+      // missing or supplied by the report's command-prefix probe. A password
+      // supplied by the user decides the two-word case, even if it is a variable.
+      // Bitbucket takes a key and secret, and GitLab accepts either a token alone
+      // or a user and token.
       position++;
-      if (key === 'http-basic' && position === 1) continue;
-      if (hidden || !word || shellPlaceholder(raw, word)) continue;
+      if (key === 'http-basic' && position === 1) {
+        basicUserToken = !hidden && !shellPlaceholder(raw, word) && secretLooking(word);
+        // The command string ended at the user name. Its password can still follow
+        // as the next argv item, in the same JSON array or in an `args` array.
+        const password =
+          jsonClose === undefined ? undefined : followingJsonArgument(text, jsonClose);
+        if (password?.value) {
+          basicUserToken = false;
+          if (
+            !shellPlaceholder(password.value, password.value) &&
+            !covered?.(password.start, password.end)
+          )
+            return true;
+        }
+        continue;
+      }
+      // An empty password is an absent one: the user name still decides.
+      if (!word || (raw === '$x' && end === text.length)) continue;
+      basicUserToken = false;
+      if (shellPlaceholder(raw, word)) continue;
+      if (hidden) continue;
       // Short passwords count at a command boundary. Prose continues with more words.
       // Anchored, disjoint runs of blanks and optional redirect descriptor digits.
       if (
@@ -290,6 +411,7 @@ function hasComposerAuth(
       )
         return true;
     }
+    if (basicUserToken) return true;
   }
   // The mention may instead be a legitimate argument like -d "composer dir".
   // Try that reading once for the whole line, never once per ambiguous word.
@@ -346,6 +468,35 @@ function continues(line: string): boolean {
   return (line.length - i) % 2 === 1;
 }
 
+// Composer indexes auth entries by host. Restrict the spelling before URL
+// parsing so a credential, path or userinfo cannot be normalized into a host.
+function composerAuthHost(name: string): boolean {
+  if (name.length > 260) return false;
+  if (name.startsWith('[') || name.indexOf(':') !== name.lastIndexOf(':')) {
+    const literal = name.startsWith('[') ? name : '[' + name + ']';
+    return /^\[[\da-f:.]+\](?::\d{1,5})?$/i.test(literal) && URL.canParse('http://' + literal);
+  }
+  const [host, port] = name.split(':');
+  if (port !== undefined && (!/^\d{1,5}$/.test(port) || Number(port) > 65535)) return false;
+  const domain = host!.replace(/\.$/, '');
+  if (/^localhost$/i.test(domain)) return true;
+  const labels = domain.split('.');
+  if (/^[\d.]+$/.test(domain)) {
+    return (
+      labels.length === 4 &&
+      labels.every((label) => /^\d{1,3}$/.test(label) && Number(label) <= 255)
+    );
+  }
+  // A top-level label is alphabetic (or an IDNA `xn--` label), so dot-joined random
+  // tokens do not read as a host.
+  return (
+    domain.length <= 253 &&
+    labels.length > 1 &&
+    labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)) &&
+    /^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/i.test(labels.at(-1)!)
+  );
+}
+
 // Only exempt complete maps. Walk the text itself rather than a parsed value:
 // JSON.parse keeps only the last of two duplicate keys, so a literal before a placeholder of
 // the same name would never be seen. A string followed by a colon is a key; every other string
@@ -356,7 +507,11 @@ function placeholderAuthMap(json: string, escaped: boolean, covered?: Covered): 
   const multiline = json.includes('\n');
   let hasCoverage = false;
   try {
-    if (escaped) {
+    if (escaped && covered && !/\\(?!")|(?<!\\)"/.test(json)) {
+      // Move only the quote delimiters, leaving the value at its original
+      // columns. More complex escapes cannot use this coverage shortcut.
+      json = json.replace(/\\"([^"\\]*)\\"/g, ' "$1" ');
+    } else if (escaped) {
       json = JSON.parse('"' + json + '"') as string;
       // Decoding an outer string can change the original coverage offsets.
       covered = undefined;
@@ -373,7 +528,10 @@ function placeholderAuthMap(json: string, escaped: boolean, covered?: Covered): 
       const value = JSON.parse(json.slice(i, end + 1)) as string;
       let next = end + 1;
       while (' \t\r\n'.includes(json[next] ?? '.')) next++;
-      if (json[next] !== ':') {
+      if (json[next] === ':') {
+        if (!composerAuthHost(value) && composerNameCredential(value, i + 1, end, covered))
+          return false;
+      } else {
         if (covered?.(i + 1, end)) hasCoverage = true;
         else if (multiline || !mapPlaceholder(value)) return false;
       }
@@ -537,6 +695,7 @@ function scanCredentials(
   visit: (line: number, kind: CredentialCandidate['kind']) => void,
   limits: CredentialLineLimits,
   covered?: LineCoverage,
+  original?: string[],
 ): void {
   const map = createAuthMap(limits.composerAuthLines);
   let mapStart = 0;
@@ -559,7 +718,16 @@ function scanCredentials(
           const { start, end, escaped } = map.closed;
           const parts = lines.slice(mapStart, i + 1);
           parts[parts.length - 1] = text.slice(0, end);
-          const json = parts.join('\n').slice(start);
+          let json = parts.join('\n').slice(start);
+          // The slash reading turns escaped quotes into /". Restore them
+          // only when the original map differs by those delimiters alone.
+          if (escaped && original) {
+            const written = original
+              .slice(mapStart, i + 1)
+              .join('\n')
+              .slice(start, start + json.length);
+            if (written.replaceAll('\\"', '/"') === json) json = written;
+          }
           const coverage = joinedCoverage(parts, mapStart, covered, 1);
           auth =
             !coverage(start, start + json.length) &&
@@ -895,6 +1063,7 @@ function scanPreviewRuns(lines: string[], hits: Set<number>, covered: LineCovera
 export function credentialRedactionLines(
   content: string,
   covered: LineCoverage = () => false,
+  beforeSlashNormalization?: string,
 ): Set<number> {
   const lines = new Set<number>();
   if (content.includes('\0')) {
@@ -903,7 +1072,13 @@ export function credentialRedactionLines(
     return lines;
   }
   const physical = content.split(LINE_END);
-  scanCredentials(physical, (line) => lines.add(line), {}, covered);
+  scanCredentials(
+    physical,
+    (line) => lines.add(line),
+    {},
+    covered,
+    beforeSlashNormalization?.split(LINE_END),
+  );
   if (physical.length > 1) scanPreviewRuns(physical, lines, covered);
   return lines;
 }

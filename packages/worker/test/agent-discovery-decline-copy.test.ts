@@ -69,3 +69,20 @@ describe('06_5 decline copy', () => {
     expect(opt.description).toBeUndefined();
   });
 });
+
+it.each(['llm', 'bundle'] as const)(
+  'T994w-fix renders %s agent names and hints literally',
+  (source) => {
+    const { opt, ticked } = optionFor('custom', [
+      {
+        ...candidate('custom'),
+        source,
+        label: 'Review `code`',
+        hint: '[see](url)',
+        recommended: true,
+      },
+    ]);
+    expect(opt).toMatchObject({ value: 'custom', label: '`` Review `code` `` — `[see](url)`' });
+    expect(ticked).toBe(true);
+  },
+);

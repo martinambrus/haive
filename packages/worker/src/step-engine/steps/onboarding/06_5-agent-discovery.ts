@@ -9,6 +9,7 @@ import {
   type FormSchema,
 } from '@haive/shared';
 import type { LlmBuildArgs, StepContext, StepDefinition } from '../../step-definition.js';
+import { codeLine } from '../../markdown-literal.js';
 import { RetryableParseError } from '../../step-definition.js';
 import type { AgentColor, AgentSpec } from './_agent-templates.js';
 import { resolveParallelCap } from '../../_parallel-cap.js';
@@ -1426,9 +1427,14 @@ export const agentDiscoveryStep: StepDefinition<AgentDiscoveryDetect, AgentDisco
       'knowledge-miner',
       'learning-recorder',
     ]);
+    function agentLabel(c: AgentCandidate): string {
+      const literal = (text: string) => (c.source === 'scan' ? text : codeLine(String(text)));
+      const count = c.count > 0 ? ` (${c.count} ${c.count === 1 ? 'file' : 'files'})` : '';
+      return `${literal(c.label)}${count} — ${literal(c.hint)}`;
+    }
     const options = enriched.map((c) => ({
       value: c.id,
-      label: `${c.label}${c.count > 0 ? ` (${c.count} ${c.count === 1 ? 'file' : 'files'})` : ''} — ${c.hint}`,
+      label: agentLabel(c),
       ...(c.declineReason
         ? {
             description: ALWAYS_SELECTED.has(c.id)

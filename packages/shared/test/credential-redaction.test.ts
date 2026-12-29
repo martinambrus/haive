@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   COMPOSER_AUTH_LINES,
   CREDENTIAL_WITHHELD,
   KEY_PROGRESS_LINES,
   createCredentialLineRedactor,
+  credentialRedactionLines,
   createCredentialRecordScanner,
   createCredentialStreamScanner,
   redactCredentialText,
@@ -677,6 +678,9 @@ describe('common secret shapes beyond key=value', () => {
         'composer config bearer.host ' + long + '"} "two words"',
         'composer config bearer.repo.test ' + short + '"' + long,
         'composer config bearer.repo.test ' + short + '", "' + ' '.repeat(50000),
+        '["composer config http-basic.host deploy"' + '\\t'.repeat(50000) + ',' + '\\t'.repeat(50000),
+        '["composer config http-basic.host deploy", "' + (String.fromCharCode(92) + '"').repeat(50000),
+        '{"a":"' + (String.fromCharCode(92) + '"').repeat(50000) + '","c":"composer config http-basic.host deploy"}',
       ]) redactCredentialText(text);
       const stream = createCredentialLineRedactor();
       const slash = String.fromCharCode(92);
@@ -951,5 +955,166 @@ describe('common secret shapes beyond key=value', () => {
     ['metadata key', 'a_'.repeat(100_000), ''],
   ])('completes on pathological input: %s', (_name, body, prefix) => {
     expect(scanTextForCredentials('f', prefix + body)).toEqual([]);
+  });
+});
+
+describe('T994w preview coverage', () => {
+  const value = randomBytes(16).toString('hex');
+  const hits = (command: string, trimStart = 0, trimEnd = 0) => {
+    const lines = command.split('\n');
+    return credentialRedactionLines(command, (line, start, end) => {
+      const offset = lines[line - 1]!.indexOf(value);
+      return offset >= 0 && start >= offset + trimStart && end <= offset + value.length - trimEnd;
+    });
+  };
+
+  it('T994w-2 treats a shell comment after a lone HTTP basic user as the command end', () => {
+    const prefix = 'composer config http-basic.host ';
+    for (const suffix of [' # CI auth token', ' #auth token $x']) {
+      const command = prefix + randomBytes(16).toString('hex') + suffix;
+      expect.soft(hits(command)).toEqual(new Set([1]));
+      expect.soft(scanTextForCredentials('f', command)).toHaveLength(1);
+      expect(hits(prefix + value + suffix)).toEqual(new Set());
+    }
+    expect(hits(prefix + 'user "#' + randomBytes(16).toString('hex') + '"')).toEqual(new Set([1]));
+  });
+
+  it('T994w-fix checks a token-like HTTP basic user only without a real password', () => {
+    const prefix = 'composer config http-basic.host ';
+    const user = prefix + randomBytes(16).toString('hex');
+    for (const suffix of ['', ' $x', ' --global $x']) {
+      expect.soft(hits(user + suffix)).toEqual(new Set([1]));
+    }
+    expect.soft(hits(prefix + 'ci-user01 "$PASSWORD"')).toEqual(new Set());
+    expect.soft(hits(user + ' --global "$PASSWORD"')).toEqual(new Set());
+    expect(hits(prefix + 'user $x')).toEqual(new Set());
+    expect(hits(prefix + value)).toEqual(new Set());
+    expect(hits(user + ' ' + value)).toEqual(new Set());
+    expect(hits(user + ' ' + value, 1)).toEqual(new Set([1]));
+  });
+
+  it('T994w-2 stops the HTTP basic user at its JSON boundary', () => {
+    const prefix = 'composer config http-basic.host ';
+    const token = randomBytes(16).toString('hex');
+    const wrap = (user: string) => JSON.stringify({ command: prefix + user, version: '1.0.0' });
+    expect.soft(hits(wrap('admin'))).toEqual(new Set());
+    expect(hits(wrap(token))).toEqual(new Set([1]));
+    expect.soft(hits(wrap(value))).toEqual(new Set());
+    // The next item of an argv array is the password, whatever the user name.
+    for (const user of ['admin', token, value]) {
+      expect.soft(hits(JSON.stringify([prefix + user, 'version1']))).toEqual(new Set([1]));
+    }
+    expect(hits(prefix + 'admin"' + token + '"')).toEqual(new Set([1]));
+  });
+
+  it('T994w-3 reads an empty HTTP basic password as absent', () => {
+    const prefix = 'composer config http-basic.host ';
+    for (const empty of ['""', "''"]) {
+      expect
+        .soft(hits(prefix + randomBytes(16).toString('hex') + ' ' + empty))
+        .toEqual(new Set([1]));
+    }
+    expect(hits(prefix + 'user ""')).toEqual(new Set());
+  });
+
+  it('T994w-3 reads the password that follows a JSON command string', () => {
+    const prefix = 'composer config http-basic.host ';
+    const password = 'pw' + randomBytes(3).toString('hex').replace(/\d/g, 'q');
+    expect
+      .soft(hits(JSON.stringify({ command: prefix + 'deploy', args: [password] })))
+      .toEqual(new Set([1]));
+    expect.soft(hits(JSON.stringify([prefix + 'deploy', password]))).toEqual(new Set([1]));
+    expect.soft(hits(JSON.stringify([prefix + 'deploy', '$PASSWORD']))).toEqual(new Set());
+    expect
+      .soft(hits(JSON.stringify({ command: prefix + 'deploy', args: [value] })))
+      .toEqual(new Set());
+    expect(hits(JSON.stringify({ command: prefix + 'admin', version: '1.0.0' }))).toEqual(
+      new Set(),
+    );
+  });
+
+  it('T994w-3 judges a UUID header name and a token-shaped auth host', () => {
+    expect
+      .soft(hits(`composer config custom-headers.host "${randomUUID()}: x"`))
+      .toEqual(new Set([1]));
+    const host = randomBytes(8).toString('hex') + '.' + randomBytes(8).toString('hex');
+    const auth =
+      "COMPOSER_AUTH='" +
+      JSON.stringify({ 'http-basic': { [host]: { username: '$U', password: '$P' } } }) +
+      "'";
+    expect(scanTextForCredentials('f', auth)).toHaveLength(1);
+  });
+
+  it.each(['Authorization: Bearer ', 'X-Api-Key:', 'X-Token: '])(
+    'checks only the value of a quoted Composer header %s',
+    (header) => {
+      const command = `composer config custom-headers.host "${header}${value}"`;
+      expect(hits(command, 1)).toEqual(new Set([1]));
+      expect(hits(command, 0, 1)).toEqual(new Set([1]));
+      expect(hits(command + ` "X-Token: ${randomBytes(8).toString('hex')}"`)).toEqual(new Set([1]));
+      expect(hits(command)).toEqual(new Set());
+    },
+  );
+
+  it.each(['X-B3-TraceId', 'Strict-Transport-Security', 'X-Auth0-Client'])(
+    'T994w-2 recognizes a Composer header name %s without exempting its value',
+    (name) => {
+      const header = (text: string) =>
+        'composer config custom-headers.host "' + name + ': ' + text + '"';
+      expect.soft(hits(header('$TRACE'))).toEqual(new Set());
+      expect.soft(hits(header('app'))).toEqual(new Set());
+      expect.soft(hits(header(value))).toEqual(new Set());
+      expect(hits(header(value), 1)).toEqual(new Set([1]));
+    },
+  );
+
+  it('T994w-fix checks the name of a Composer header independently of its covered value', () => {
+    const header = (name: string) => `composer config custom-headers.host " ${name} : ${value}"`;
+    expect(hits(header('X-Client'))).toEqual(new Set());
+    expect(hits(header(value).replace(': ' + value, ': app'))).toEqual(new Set());
+    expect(hits(header(randomBytes(16).toString('hex')))).toEqual(new Set([1]));
+  });
+
+  it.each([
+    'repo.v2.acme.io',
+    'composer.internal.company.io',
+    'localhost:8080',
+    '192.0.2.1:443',
+    '2001:db8::1',
+    '[2001:db8::1]:443',
+  ])(
+    'T994w-2 recognizes a Composer auth host %s beside placeholders and covered values',
+    (host) => {
+      const auth = (password: string) =>
+        "COMPOSER_AUTH='" +
+        JSON.stringify({ 'http-basic': { [host]: { username: '$U', password } } }) +
+        "'";
+      expect.soft(scanTextForCredentials('f', auth('$P'))).toEqual([]);
+      expect.soft(hits(auth(value))).toEqual(new Set());
+      expect(hits(auth(value), 1)).toEqual(new Set([1]));
+    },
+  );
+
+  it.each([true, false])(
+    'T994w-fix checks map keys independently of their covered values (escaped %s)',
+    (escaped) => {
+      const auth = (name: string) => {
+        const json = JSON.stringify({ [name]: { host: value } }, null, 2);
+        return 'COMPOSER_AUTH=' + (escaped ? '"' + json.replaceAll('"', '\\"') + '"' : json);
+      };
+      expect(hits(auth('bearer'))).toEqual(new Set());
+      expect(hits(auth(value))).toEqual(new Set());
+      expect(hits(auth(randomBytes(16).toString('hex')))).toEqual(new Set([1, 2, 3, 4, 5]));
+    },
+  );
+
+  it('maps escaped JSON string boundaries back to physical columns on every line', () => {
+    const map = JSON.stringify({ bearer: { host: value } }, null, 2).replaceAll('"', '\\"');
+    const command = 'COMPOSER_AUTH="' + map + '"';
+    const all = new Set([1, 2, 3, 4, 5]);
+    expect(hits(command, 1)).toEqual(all);
+    expect(hits(command, 0, 1)).toEqual(all);
+    expect(hits(command.replace('  }', ',  }'))).toEqual(all);
+    expect(hits(command)).toEqual(new Set());
   });
 });

@@ -167,6 +167,38 @@ describe('08 and a description that names this repository', () => {
     );
   });
 
+  it('T994w-2 marks only topics eligible for promotion after checking versions, paths and symbols', async () => {
+    const bodyPath = '.haive/kb-draft/rule.md';
+    await mkdir(path.join(repo, '.haive/kb-draft'), { recursive: true });
+    await writeFile(path.join(repo, bodyPath), '## Rule\n\nCall acme_cart_total().\n');
+    const entries = [
+      entry({ id: 'version', scope: 'local', tech: 'missing' }),
+      entry({ id: 'source', sourceFiles: ['src/Cart.php'] }),
+      entry({ id: 'symbol', description: 'Call acme_cart_total().' }),
+      entry({ id: 'staged', bodyPath, sections: undefined }),
+      entry({ id: 'portable', scope: 'local' }),
+    ];
+    const preview = async (topics: typeof entries) => {
+      const snapshot = { ...detected };
+      await knowledgeAcquisitionStep.prepareForm!(ctx(), snapshot, { entries: topics });
+      return knowledgeAcquisitionStep.form!(ctx(), snapshot, { entries: topics })!;
+    };
+    const form = await preview(entries);
+    expect.soft(form.fields[0]).toMatchObject({
+      options: entries.map(({ id }) => ({
+        value: id,
+        label: expect.stringMatching(id === 'portable' ? /^\[global\] / : /^(?!\[global\])/),
+      })),
+      defaults: entries.map((e) => e.id),
+    });
+    expect.soft(form.description).toMatch(/may be promoted/i);
+    expect.soft((await preview(entries.slice(0, -1))).description).not.toContain('[global]');
+    const out = await apply({ entries }, { selectedTopics: entries.map((e) => e.id) });
+    expect(out.written.filter((row) => row.source === 'global').map((row) => row.id)).toEqual([
+      'portable',
+    ]);
+  });
+
   it('keeps the entry local when its description calls a symbol this repository defines', async () => {
     const out = await apply({
       entries: [entry({ description: 'Never call acme_cart_total() before the cart is built.' })],

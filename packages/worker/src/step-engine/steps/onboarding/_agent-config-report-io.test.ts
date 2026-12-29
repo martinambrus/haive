@@ -184,7 +184,7 @@ it('keeps rules ahead of plugins even when tracked plugin files exceed the file 
   expect(JSON.stringify(agentConfigReportForm(capped))).toContain(
     'Plugin directories omitted from root or nested .grok/plugins/ directories: 2.',
   );
-  expect(capped).toMatchObject({ omittedFiles: 2, partial: true });
+  expect(capped).toMatchObject({ omittedFiles: 0, omittedDirectories: 2, partial: true });
 });
 
 it('reads only tracked Grok hook buffers and lists other Grok and compatibility sources by path', async () => {

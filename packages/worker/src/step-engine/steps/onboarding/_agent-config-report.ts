@@ -8,12 +8,12 @@ import { decodeUtf8Strict, lstatNoFollow, readFileNoFollow } from '@haive/shared
 import {
   captureProjectTooling,
   escapeToolingDisplayText,
-  parseClaudeSettings,
   parseGrokHooks,
   projectGeminiSettings,
   toolingCode,
   TOOLING_LIMITS,
   ToolingCaptureError,
+  validateClaudeSettingsForReport,
   type ToolingInput,
 } from '@haive/shared/project-tooling';
 import { trackedPaths } from './_credential-scan.js';
@@ -55,6 +55,8 @@ export interface AgentConfigReport {
   files: number;
   held: number;
   omittedFiles: number;
+  /** Absent on older reports whose combined source count cannot be split. */
+  omittedDirectories?: number;
   omittedPaths: { named: number; cursor: number; plugins: number };
   omittedEntries: number;
   truncatedPreviews: number;
@@ -68,6 +70,7 @@ function emptyReport(): AgentConfigReport {
     files: 0,
     held: 0,
     omittedFiles: 0,
+    omittedDirectories: 0,
     omittedPaths: { named: 0, cursor: 0, plugins: 0 },
     omittedEntries: 0,
     truncatedPreviews: 0,
@@ -153,7 +156,10 @@ function pathInventory(maxFiles: number) {
           report.entries.push({ kind, source: safe(path), detail: '' });
         room -= files;
         report.files += files;
-        report.omittedFiles += counts[key] - files;
+        // The entry cap can hide a directory already counted under the file cap.
+        // Only paths outside the file cap belong in the source omission totals.
+        if (key === 'plugins') report.omittedDirectories = counts[key] - files;
+        else report.omittedFiles += counts[key] - files;
         report.omittedEntries += files - shown;
         report.omittedPaths[key] = counts[key] - shown;
         if (counts[key] > shown) report.partial = true;
@@ -443,8 +449,8 @@ function scanCopies(text: string, matches: Range[]): Set<number> {
     const start = starts[line - 1]!;
     return ends[start + from]! >= start + to;
   };
-  const scan = (reading: string) =>
-    credentialRedactionLines(reading, matches.length ? covered : undefined);
+  const scan = (reading: string, original?: string) =>
+    credentialRedactionLines(reading, matches.length ? covered : undefined, original);
   const hits = scan(text);
   for (const spelling of new Set([text, reading])) {
     if (spelling !== text) for (const line of scan(spelling)) hits.add(line);
@@ -456,7 +462,7 @@ function scanCopies(text: string, matches: Range[]): Set<number> {
         const newline = spelling[at + 1] === '\n' || spelling.startsWith('\r\n', at + 1);
         return standalone && newline ? slash : '/';
       });
-      if (normalized !== spelling) for (const line of scan(normalized)) hits.add(line);
+      if (normalized !== spelling) for (const line of scan(normalized, spelling)) hits.add(line);
     }
   }
   return hits;
@@ -467,9 +473,10 @@ function hasCredential(text: string, matches: Range[]): boolean {
 }
 
 // An env prefix needs a following word. Supply one without borrowing a
-// credential from args, so an args-only hit leaves the program visible.
+// credential from args. A variable reference is also a placeholder when
+// Composer reads this word as its password argument.
 function commandPrefixHit(command: string, matches: Range[]): boolean {
-  return hasCredential(command + ' x', matches);
+  return hasCredential(command + ' $x', matches);
 }
 
 // A quoted credential can open in `command` and close in `args`. The joined
@@ -1167,7 +1174,7 @@ function buildReport(
       // Reuse PR3 validation, but not its deliberately narrowed launch projection as inventory.
       // Only this settings buffer is passed to Gemini: dotenv is outside this report's scope.
       try {
-        if (kind === 'claude') parseClaudeSettings([input], { depth: limits.depth });
+        if (kind === 'claude') validateClaudeSettingsForReport([input], { depth: limits.depth });
         else if (kind === 'gemini') projectGeminiSettings([input], {}, { depth: limits.depth });
         else
           parseGrokHooks([input], {
@@ -1502,6 +1509,18 @@ export function sanitizeAgentConfigReport(
     const count = report.omittedPaths?.[key];
     if (Number.isSafeInteger(count) && count > 0) out.omittedPaths[key] = count;
   }
+  // Older reports combined both counts. With no entry omissions, every
+  // missing plugin directory necessarily fell outside the file cap.
+  const dirs = report.omittedDirectories;
+  if (dirs !== undefined) {
+    if (Number.isSafeInteger(dirs) && dirs >= 0) out.omittedDirectories = dirs;
+  } else if (out.omittedPaths.plugins && out.omittedFiles) {
+    if (out.omittedEntries) delete out.omittedDirectories;
+    else {
+      out.omittedDirectories = Math.min(out.omittedPaths.plugins, out.omittedFiles);
+      out.omittedFiles -= out.omittedDirectories;
+    }
+  }
   for (const entry of report.entries.slice(0, limits.maxEntries)) {
     if (!KINDS.includes(entry.kind)) {
       note(out, 'unsupported-shape');
@@ -1623,10 +1642,29 @@ const NOTE_TEXT: Record<Reason, string> = {
   depth: 'JSON depth limit exceeded; source was not parsed.',
   'hold-unavailable': 'Imported-MCP hold comparison was unavailable; all declarations are shown.',
   'inventory-unavailable': 'Tracked-file inventory was unavailable; coverage is partial.',
-  'inventory-limited': 'Tracked-file inventory was limited; further omitted file count is unknown.',
+  'inventory-limited': 'Tracked-file inventory was limited; further omissions are unknown.',
   'env-replacement-budget':
     'Environment-value replacement work limit reached; unfinished previews from sources of a CLI with captured env values, and unfinished paths, are withheld.',
 };
+function omissionSummary(report: AgentConfigReport): string {
+  const {
+    omittedFiles: files,
+    omittedDirectories: dirs,
+    omittedEntries: entries,
+    truncatedPreviews: previews,
+  } = report;
+  const sources =
+    dirs === undefined
+      ? `${files} ${files === 1 ? 'path' : 'paths'}`
+      : [
+          files || !dirs ? `${files} ${files === 1 ? 'file' : 'files'}` : '',
+          dirs ? `${dirs} ${dirs === 1 ? 'directory' : 'directories'}` : '',
+        ]
+          .filter(Boolean)
+          .join(' and ');
+  return `${sources} omitted. ${entries} ${entries === 1 ? 'entry' : 'entries'} omitted. ${previews} ${previews === 1 ? 'preview' : 'previews'} truncated.`;
+}
+
 export function agentConfigReportForm(detected: AgentConfigReport): FormSchema | null {
   const report = sanitizeAgentConfigReport(detected);
   if (!report.entries.length && !report.partial) return null;
@@ -1650,8 +1688,10 @@ export function agentConfigReportForm(detected: AgentConfigReport): FormSchema |
           ? [
               {
                 title: titles[kind],
-                preview: `${entries.length} entries`,
-                body: entries.map((e) => toolingCode(`${e.source}\n${e.detail}`)).join('\n\n'),
+                preview: `${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}`,
+                body: pathOnly(kind)
+                  ? toolingCode(entries.map((e) => e.source).join('\n'))
+                  : entries.map((e) => toolingCode(`${e.source}\n${e.detail}`)).join('\n\n'),
               },
             ]
           : [];
@@ -1661,7 +1701,7 @@ export function agentConfigReportForm(detected: AgentConfigReport): FormSchema |
             {
               title: 'Partial coverage',
               body: [
-                `Partial report: ${report.omittedFiles} omitted files; ${report.omittedEntries} omitted entries; ${report.truncatedPreviews} truncated previews.`,
+                omissionSummary(report),
                 ...(report.omittedPaths.cursor
                   ? [
                       `Files omitted from root or nested .cursor/rules/ directories: ${report.omittedPaths.cursor}.`,
@@ -1673,7 +1713,9 @@ export function agentConfigReportForm(detected: AgentConfigReport): FormSchema |
                     ]
                   : []),
                 ...(report.omittedPaths.named
-                  ? [`${report.omittedPaths.named} other rules or configuration paths omitted.`]
+                  ? [
+                      `${report.omittedPaths.named} other rules or configuration ${report.omittedPaths.named === 1 ? 'path' : 'paths'} omitted.`,
+                    ]
                   : []),
                 ...report.notes.map(
                   (n) => `${NOTE_TEXT[n.reason]}${n.source ? '\n' + toolingCode(n.source) : ''}`,
