@@ -614,7 +614,7 @@ export function BrowserVncPanelSession({
         </div>
         {/* ONE element for both captions, deliberately: a second sibling here would shift
             the noVNC container's slot (and split mode's grid is exactly three tracks). */}
-        {(appUrl || mailpitUrl || mailpitAvailable) && (
+        {(appUrl || mailpitUrl || (mailpitPending && progress) || mailpitFailure) && (
           <div className="px-0.5 text-[11px] text-neutral-500" style={rowSpan(2)}>
             {appUrl && (
               <p>

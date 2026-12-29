@@ -123,6 +123,31 @@ it('the VNC panel shows runtime progress while connecting and not once connected
   expect(h.active.at(-1)).toBe(false);
 });
 
+it('T986U-5 renders a URL-less caption only while it has a message', async () => {
+  const panel = () =>
+    BrowserVncPanel({ taskId: 'task', autoCollapse: false, mailpitAvailable: true });
+  draw(panel);
+  run();
+  await vi.advanceTimersByTimeAsync(0);
+  h.rfbs[0]!.dispatchEvent(new Event('connect'));
+  const idle = elements(draw(panel));
+  expect(
+    idle.filter(
+      (el) =>
+        el.type === 'div' && Array.isArray(el.props.children) && !el.props.children.some(Boolean),
+    ),
+  ).toEqual([]);
+  h.post.mockResolvedValueOnce({ unavailable: 'boot-failed', reason: 'start refused' });
+  const button = idle.find((el) => el.props.children === 'Open Mailpit')!;
+  (button.props.onClick as () => void)();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(
+    elements(draw(panel)).some(
+      (el) => el.props.children === 'The app failed to start: start refused',
+    ),
+  ).toBe(true);
+});
+
 it.each(['reply', 'error', 'reconnect'])(
   'T986U-87b polls and shows progress for Open Mailpit until %s',
   async (end) => {
