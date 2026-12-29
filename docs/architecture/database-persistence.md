@@ -103,7 +103,7 @@ because they cannot identify whether recovery or an upstream reset moved the epo
 migrations. It shares startup’s DDEV eligibility check: an upload alone cannot start DDEV in a
 non-DDEV workflow. An explicitly selected saved database reports missing DDEV eligibility rather
 than continuing without the requested restore. Already imported saved snapshots and consumed
-uploads are skipped on retry. An upload stays available to its importer for Retry
+uploads are skipped on retry unless a consumed upload lacks a recovery file in the current workspace, in which case the step warns that the database starts empty. An upload stays available to its importer for Retry
 if no recovery snapshot was verified. See [Worker restarts](worker-restarts.md) for
 shared uploads and expiry.
 

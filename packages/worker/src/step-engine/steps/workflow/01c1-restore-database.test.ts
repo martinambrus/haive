@@ -221,6 +221,69 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
     );
   });
 
+  it.each(['missing', 'migration', 'cached'])(
+    'checks recovery after consumption (%s)',
+    async (scenario) => {
+      const ctx = failedTask({ status: 'consumed' }, true);
+      const task = (await ctx.db.query.tasks.findFirst())!;
+      const repositoryId = randomUUID();
+      const subpath = `${task.userId}/${repositoryId}/.haive/worktrees/new`;
+      const root = process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos';
+      Object.assign(ctx, {
+        repoPath: `${root}/${task.userId}/${repositoryId}`,
+        taskStepId: randomUUID(),
+        logger: { warn: vi.fn() },
+      });
+      await ctx.db
+        .update(schema.tasks)
+        .set({ repositoryId, worktreeBranch: 'new' })
+        .where(eq(schema.tasks.id, ctx.taskId));
+      warning.mockClear();
+      cleanup.snapshot.mockClear();
+      recovery.key.mockImplementation(async (_db, id) => id);
+      recovery.list.mockResolvedValue(
+        scenario === 'migration'
+          ? [{ name: `haive-migrated-${ctx.taskId}-postgres_17.zst` }]
+          : [{ name: `superseded-haive-import-${ctx.taskId}-postgres_17.zst` }],
+      );
+      recovery.stat.mockResolvedValue({ kind: 'file', stats: { size: 1, mtimeMs: 1 } });
+      if (scenario !== 'cached') {
+        expect(await restoreDatabaseStep.shouldRun!(ctx)).toBe(scenario === 'missing');
+        expect(warning).not.toHaveBeenCalled();
+        if (scenario === 'migration') return;
+      }
+      const input =
+        scenario === 'cached'
+          ? {
+              ...detected,
+              dbUploadId: task.dbUploadId,
+              databaseSnapshotId: null,
+              repoSubpath: subpath,
+              dumpRunnerPath: '/repos/dump.sql',
+            }
+          : await restoreDatabaseStep.detect!(ctx);
+      await expect(
+        restoreDatabaseStep.apply(ctx, {
+          detected: input,
+          formValues: {},
+          iteration: 0,
+          llmOutput: null,
+          previousIterations: [],
+        }),
+      ).resolves.toEqual({ imported: false });
+      expect(cleanup.snapshot).not.toHaveBeenCalled();
+      expect(warning).toHaveBeenCalledExactlyOnceWith(
+        ctx.db,
+        ctx.taskStepId,
+        expect.stringMatching(/database starts empty.*earlier worktree/i),
+      );
+      const note = warning.mock.calls.flat().join(' ');
+      expect(note).toContain(`.ddev/db_snapshots/haive-import-${ctx.taskId}`);
+      expect(note).not.toContain(root);
+      expect(note).not.toContain(subpath);
+    },
+  );
+
   it('refuses a cached detection if another task consumed the upload before apply', async () => {
     const ctx = failedTask({ status: 'consumed' }, false, 'state');
     const task = await ctx.db.query.tasks.findFirst();

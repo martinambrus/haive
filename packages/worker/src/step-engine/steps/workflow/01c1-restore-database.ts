@@ -141,6 +141,19 @@ async function readUpload(ctx: StepContext, id: string, importedAt?: Date | null
   return upload;
 }
 
+// A consumed upload cannot be imported again. A new worktree can lack even
+// the recovery file that made consumption safe in the earlier worktree.
+async function consumedUploadWarning(ctx: StepContext) {
+  const ws = await resolveDdevWorkspace(ctx.db, ctx.taskId, ctx.repoPath);
+  if (!ws) return null;
+  const key = await durabilityKey(ctx.db, ctx.taskId);
+  if (await ddevRecoveryFilePresent(key, ws.repoSubpath).catch(() => false)) return null;
+  return (
+    'The uploaded dump was already used. No recovery snapshot was found in this workspace, so the database starts empty. ' +
+    `To recover the database, restore the earlier worktree’s snapshot from \`.ddev/db_snapshots/${ddevImportSnapshotName(key)}-*\` if it is still available.`
+  );
+}
+
 // An unfinished task can still need its first import. The last publisher
 // checks all links under the upload row lock before removing the file.
 async function uploadSiblings(
@@ -284,6 +297,8 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
         throw new Error(
           'The uploaded database dump was removed after the task ended. Upload it again and start a new task with it.',
         );
+      // Only an owned step can append a warning. Admission can ask this twice.
+      if (upload?.status === 'consumed') return (await consumedUploadWarning(ctx)) !== null;
       return upload?.status === 'complete';
     }
     if (pendingSource) return true;
@@ -316,6 +331,7 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
     let snapshotEngine: string | null = null;
     if (task?.dbUploadId) {
       const dump = await readUpload(ctx, task.dbUploadId);
+      if (dump?.status === 'consumed') dbUploadId = dump.id;
       if (dump?.dumpPath && dump.status === 'complete') {
         dbUploadId = dump.id;
         dumpWorkerPath = dump.dumpPath;
@@ -394,10 +410,15 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
       }
     }
     if (!d.repoSubpath) throw new Error('No DDEV workspace is available for the selected database');
+    const upload = d.dbUploadId ? await readUpload(ctx, d.dbUploadId) : null;
+    if (upload?.status === 'consumed') {
+      const warning = await consumedUploadWarning(ctx);
+      if (warning) await appendStepWarning(ctx.db, ctx.taskStepId, warning);
+      return { imported: false };
+    }
     const handle = await ensureDdevWithProgress(ctx, d.repoSubpath);
     let imported = false;
     const dumpRunnerPath = d.dumpRunnerPath;
-    const upload = d.dbUploadId ? await readUpload(ctx, d.dbUploadId) : null;
     const pendingUpload = upload?.status === 'complete';
     const savedState = d.databaseSnapshotId
       ? await ctx.db.query.taskDatabaseStates.findFirst({
