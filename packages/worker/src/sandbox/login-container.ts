@@ -108,7 +108,17 @@ export async function createSandboxLoginContainer(
           },
         })
         .catch((cause: unknown) => {
-          if (provider.name !== 'codex' || provider.authMode !== 'subscription') throw cause;
+          const statusCode = (cause as { statusCode?: number } | null)?.statusCode;
+          // A daemon rejection is definitive; a transport failure may have lost the reply.
+          if (
+            provider.name !== 'codex' ||
+            provider.authMode !== 'subscription' ||
+            (typeof statusCode === 'number' &&
+              statusCode >= 400 &&
+              statusCode < 500 &&
+              statusCode !== 408)
+          )
+            throw cause;
           throw new CodexAuthEffectUnconfirmedError(safeErrorMessage(cause), {
             cause,
           });

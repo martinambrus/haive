@@ -1780,7 +1780,11 @@ export async function handleLoginCreateJob(
                     'haive.auth.effect': 'login-chown',
                   },
                 }),
-              (result) => !result.timedOut && result.exitCode !== null,
+              (result) =>
+                result.containerRemoval === 'gone' ||
+                (result.containerRemoval !== 'unknown' &&
+                  !result.timedOut &&
+                  result.exitCode !== null),
             ),
           payload.authLockPid,
         );

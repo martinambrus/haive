@@ -70,3 +70,12 @@ it('shows and logs the insert cause plus the cleanup failure while retaining dis
   );
   expect(pendingCodexAuthEffects(cliAuthScope(provider))).toHaveLength(1);
 });
+it.each([400, 404, 409])(
+  'a definite daemon refusal %s retires creation tracking',
+  async (statusCode) => {
+    const cause = Object.assign(new Error('daemon refused creation'), { statusCode });
+    const { error, provider } = await attempt(cause);
+    expect(safeErrorMessage(error)).toBe(cause.message);
+    expect(pendingCodexAuthEffects(cliAuthScope(provider))).toHaveLength(0);
+  },
+);

@@ -224,6 +224,8 @@ export interface DockerRunOpts extends ExecutionControl {
 }
 
 export interface DockerRunResult {
+  /** Confirmed outcome of forced cleanup after a failed or interrupted client. */
+  containerRemoval?: 'gone' | 'unknown';
   cleanup?: OwnedCleanupEvidence;
   clientClosed?: boolean;
   exitCode: number | null;
@@ -696,8 +698,14 @@ export const defaultDockerRunner: DockerRunner = {
     // dockerd-side container; --rm only fires when the container itself exits.
     // Force-remove by name when our wrapper killed the client (timedOut) or the
     // run returned no exit code (signal abort), or a setup step failed.
-    const forceRemove = () =>
-      spawnAndCollect('docker', ['rm', '-f', name], { timeoutMs: 15_000 }).catch(() => undefined);
+    const forceRemove = async (): Promise<'gone' | 'unknown'> => {
+      try {
+        const removed = await spawnAndCollect('docker', ['rm', '-f', name], { timeoutMs: 15_000 });
+        return removed.exitCode === 0 && !removed.timedOut ? 'gone' : 'unknown';
+      } catch {
+        return 'unknown';
+      }
+    };
 
     // Attaching the container's stdin is needed by BOTH stdin users, not just
     // steering: `stdinPrompt` writes the prompt once and closes. Gating this on
@@ -727,7 +735,8 @@ export const defaultDockerRunner: DockerRunner = {
         stdinPrompt: opts.stdinPrompt,
         onStdinWritable: opts.onStdinWritable,
       });
-      if (result.timedOut || result.exitCode === null) await forceRemove();
+      if (result.timedOut || result.exitCode === null)
+        return { ...result, containerRemoval: await forceRemove() };
       return result;
     }
 
@@ -751,20 +760,25 @@ export const defaultDockerRunner: DockerRunner = {
       throw err;
     }
     if (!created) {
-      await forceRemove();
-      return { exitCode: null, stdout: '', stderr: '', durationMs: 0, timedOut: false };
+      const containerRemoval = await forceRemove();
+      return {
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        durationMs: 0,
+        timedOut: false,
+        containerRemoval,
+      };
     }
     if (created.exitCode !== 0) {
-      await forceRemove();
-      return created;
+      return { ...created, containerRemoval: await forceRemove() };
     }
     for (const net of opts.connectNetworks ?? []) {
       const connected = await spawnAndCollect('docker', ['network', 'connect', net, name], {
         timeoutMs: 15_000,
       });
       if (connected.exitCode !== 0) {
-        await forceRemove();
-        return connected;
+        return { ...connected, containerRemoval: await forceRemove() };
       }
     }
     const startArgs = ['start', '--attach'];
@@ -784,7 +798,8 @@ export const defaultDockerRunner: DockerRunner = {
       onStdinWritable: opts.onStdinWritable,
     });
     // An aborted `start --attach` client exits 0 while the container keeps running.
-    if (result.timedOut || result.exitCode === null || opts.signal?.aborted) await forceRemove();
+    if (result.timedOut || result.exitCode === null || opts.signal?.aborted)
+      return { ...result, containerRemoval: await forceRemove() };
     return result;
   },
 
