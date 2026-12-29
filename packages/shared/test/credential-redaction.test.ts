@@ -988,6 +988,26 @@ describe('T994w preview coverage', () => {
     },
   );
 
+  it('T994w-fix checks the name of a Composer header independently of its covered value', () => {
+    const header = (name: string) => `composer config custom-headers.host " ${name} : ${value}"`;
+    expect(hits(header('X-Client'))).toEqual(new Set());
+    expect(hits(header(value).replace(': ' + value, ': app'))).toEqual(new Set());
+    expect(hits(header(randomBytes(16).toString('hex')))).toEqual(new Set([1]));
+  });
+
+  it.each([true, false])(
+    'T994w-fix checks map keys independently of their covered values (escaped %s)',
+    (escaped) => {
+      const auth = (name: string) => {
+        const json = JSON.stringify({ [name]: { host: value } }, null, 2);
+        return 'COMPOSER_AUTH=' + (escaped ? '"' + json.replaceAll('"', '\\"') + '"' : json);
+      };
+      expect(hits(auth('bearer'))).toEqual(new Set());
+      expect(hits(auth(value))).toEqual(new Set());
+      expect(hits(auth(randomBytes(16).toString('hex')))).toEqual(new Set([1, 2, 3, 4, 5]));
+    },
+  );
+
   it('maps escaped JSON string boundaries back to physical columns on every line', () => {
     const map = JSON.stringify({ bearer: { host: value } }, null, 2).replaceAll('"', '\\"');
     const command = 'COMPOSER_AUTH="' + map + '"';

@@ -350,13 +350,13 @@ truncation, both env matching and credential scanning read the text as written a
 read as slashes. Overlapping or adjacent copies of env values
 of at least eight characters merge into one interval. A credential wholly covered by that interval
 shows as `[env value]`. For a plain or singly enclosed Composer `custom-headers` word, coverage
-is checked on the value after the header name and any recognized authorization scheme. A visible credential prefix or tail
+is checked separately on a credential-like header name and on the value after any recognized authorization scheme. A visible credential prefix or tail
 withholds its line, or just the path of an HTTP hook URL. Extraction and replay also scan each run
 of continued lines with backslash-newline pairs removed and each multiline quoted string with
 newlines removed. Quotes are paired once across all kinds and once per kind with `#` comments
 skipped, so an apostrophe in a comment or a lone `"` cannot keep a later quoted value from being
 joined. A hit in any joined reading withholds every physical line of that run. A pretty-printed
-`COMPOSER_AUTH` map with escaped quotes can show markers when every value is covered and only the quotes are escaped.
+`COMPOSER_AUTH` map with escaped quotes can show markers when every value and credential-like key is covered and only the quotes are escaped.
 Stored previews recheck both sides of each marker in credential contexts.
 Each `indexOf` hit charges `found - from + value.length`; each final miss charges
 `text.length - from`. Checks around every search bound work to the report budget plus one

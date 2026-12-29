@@ -2691,6 +2691,31 @@ describe('T994u credential previews', () => {
     }
   });
 
+  it.each([
+    'composer config custom-headers.host "NAME: VALUE"',
+    'COMPOSER_AUTH="{\n  \\"bearer\\": {\n    \\"NAME\\": \\"VALUE\\"\n  }\n}"',
+  ])(
+    'T994w-fix withholds a literal credential beside a covered value on extraction and replay %#',
+    (template) => {
+      const name = secret();
+      const value = secret();
+      const command = template.replace('NAME', name).replace('VALUE', value);
+      const covered = settings({ env: { NAME: name, KEY: value }, hooks: hook(command) });
+      const expected = template
+        .replace('NAME', marker)
+        .replace('VALUE', marker)
+        .replaceAll('\n', '\\u000a');
+      expect(detail(covered, 'hooks').command).toBe(expected);
+      expect(detail(sanitizeAgentConfigReport(covered), 'hooks').command).toBe(expected);
+      const report = settings({ env: { KEY: value }, hooks: hook(command) });
+      expect.soft(JSON.stringify(report).includes(name)).toBe(false);
+      entries(report, 'hooks')[0]!.detail = JSON.stringify({
+        command: command.replace(value, marker).replaceAll('\n', '\\u000a'),
+      });
+      expect(JSON.stringify(sanitizeAgentConfigReport(report)).includes(name)).toBe(false);
+    },
+  );
+
   it('F3 checks an MCP command as an env prefix before its arguments', () => {
     const command = 'API_TOKEN=abc(123)def';
     const report = settings({ mcpServers: { server: { command, args: ['run'] } } });

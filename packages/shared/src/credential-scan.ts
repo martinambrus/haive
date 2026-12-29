@@ -114,6 +114,16 @@ function hasLiteralAssignment(
   return false;
 }
 
+// A covered value says nothing about a token written in the name slot beside it.
+function composerNameCredential(
+  name: string,
+  start: number,
+  end: number,
+  covered?: Covered,
+): boolean {
+  return secretLooking(name) && !placeholder(name) && !covered?.(start, end);
+}
+
 function hasComposerHeaderCredential(
   name: string,
   value: string,
@@ -270,16 +280,20 @@ function hasComposerAuth(
         if (colon < 0) break;
         // Only a plain word or a single enclosing quote pair preserves the
         // value's columns. A composed shell word still needs whole-word coverage.
+        if (hidden) continue;
         const literal = quotedWord ? raw.slice(1, -1) : raw;
+        const columns = literal === word ? covered : undefined;
+        const offset = start + Number(quotedWord);
+        const name = word.slice(0, colon).trim();
+        const nameStart = offset + word.indexOf(name);
         const trimmed = word.trimEnd();
-        const valueEnd = start + Number(quotedWord) + trimmed.length;
         if (
-          !hidden &&
+          composerNameCredential(name, nameStart, nameStart + name.length, columns) ||
           hasComposerHeaderCredential(
-            word.slice(0, colon).trim(),
+            name,
             trimmed.slice(colon + 1).trimStart(),
-            valueEnd,
-            literal === word ? covered : undefined,
+            offset + trimmed.length,
+            columns,
           )
         )
           return true;
@@ -401,7 +415,9 @@ function placeholderAuthMap(json: string, escaped: boolean, covered?: Covered): 
       const value = JSON.parse(json.slice(i, end + 1)) as string;
       let next = end + 1;
       while (' \t\r\n'.includes(json[next] ?? '.')) next++;
-      if (json[next] !== ':') {
+      if (json[next] === ':') {
+        if (composerNameCredential(value, i + 1, end, covered)) return false;
+      } else {
         if (covered?.(i + 1, end)) hasCoverage = true;
         else if (multiline || !mapPlaceholder(value)) return false;
       }
