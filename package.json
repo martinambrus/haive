@@ -40,16 +40,16 @@
   },
   "packageManager": "pnpm@10.34.5",
   "devDependencies": {
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",
     "husky": "^9.1.7",
-    "lint-staged": "^17.7.0",
+    "lint-staged": "^17.7.1",
     "postgres": "^4.3.0",
     "prettier": "^3.10.3",
     "tsx": "^4.23.16",
     "turbo": "^2.11.17",
     "typescript": "^5.7.3",
-    "vite": "^8.4.4",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   },
   "lint-staged": {
