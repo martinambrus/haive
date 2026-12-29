@@ -2634,6 +2634,19 @@ describe('T994u credential previews', () => {
     expect(JSON.stringify(agentConfigReportForm(report))).not.toMatch(/abc123|def456/);
   });
 
+  it.each([{ args: undefined }, { args: ['x-oauth-basic'] }])(
+    'T994w-fix withholds an MCP HTTP basic token on extraction and replay %#',
+    ({ args }) => {
+      const token = secret();
+      const command = 'composer config http-basic.host ' + token;
+      const report = settings({ mcpServers: { server: { command, args } } });
+      expect.soft(JSON.stringify(report).includes(token)).toBe(false);
+      entries(report, 'mcp')[0]!.detail = JSON.stringify({ command, args: args?.join(' ') });
+      expect.soft(JSON.stringify(sanitizeAgentConfigReport(report)).includes(token)).toBe(false);
+      expect(JSON.stringify(agentConfigReportForm(report)).includes(token)).toBe(false);
+    },
+  );
+
   it('T994w preserves a Composer command with a covered argument and checks both fields', () => {
     const command = 'composer config github-oauth.github.com';
     const value = secret();

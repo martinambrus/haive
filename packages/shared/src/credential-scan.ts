@@ -186,6 +186,7 @@ function hasComposerAuth(
     let key: string | undefined;
     let limit = Infinity;
     let position = 0;
+    let basicUserToken = false;
     while (position < limit) {
       // Resume the command search past consumed arguments. In particular a run
       // of "-d composer" must not restart the scan at every directory name.
@@ -284,11 +285,18 @@ function hasComposerAuth(
           return true;
         continue;
       }
-      // HTTP basic's first argument is just a username. Bitbucket takes a key and
-      // secret, and GitLab accepts either a token alone or a user and token.
+      // A token can occupy the HTTP basic username slot when the password is
+      // missing or a placeholder. A real password decides the two-word case.
+      // Bitbucket takes a key and secret, and GitLab accepts either a token alone
+      // or a user and token.
       position++;
-      if (key === 'http-basic' && position === 1) continue;
-      if (hidden || !word || shellPlaceholder(raw, word)) continue;
+      if (key === 'http-basic' && position === 1) {
+        basicUserToken = !hidden && !shellPlaceholder(raw, word) && secretLooking(word);
+        continue;
+      }
+      if (!word || shellPlaceholder(raw, word)) continue;
+      basicUserToken = false;
+      if (hidden) continue;
       // Short passwords count at a command boundary. Prose continues with more words.
       // Anchored, disjoint runs of blanks and optional redirect descriptor digits.
       if (
@@ -305,6 +313,7 @@ function hasComposerAuth(
       )
         return true;
     }
+    if (basicUserToken) return true;
   }
   // The mention may instead be a legitimate argument like -d "composer dir".
   // Try that reading once for the whole line, never once per ambiguous word.

@@ -965,6 +965,18 @@ describe('T994w preview coverage', () => {
     });
   };
 
+  it('T994w-fix checks a token-like HTTP basic user only without a real password', () => {
+    const prefix = 'composer config http-basic.host ';
+    const user = prefix + randomBytes(16).toString('hex');
+    for (const suffix of ['', ' $x', ' --global "$PASSWORD"']) {
+      expect.soft(hits(user + suffix)).toEqual(new Set([1]));
+    }
+    expect(hits(prefix + 'user $x')).toEqual(new Set());
+    expect(hits(prefix + value)).toEqual(new Set());
+    expect(hits(user + ' ' + value)).toEqual(new Set());
+    expect(hits(user + ' ' + value, 1)).toEqual(new Set([1]));
+  });
+
   it.each(['Authorization: Bearer ', 'X-Api-Key:', 'X-Token: '])(
     'checks only the value of a quoted Composer header %s',
     (header) => {
