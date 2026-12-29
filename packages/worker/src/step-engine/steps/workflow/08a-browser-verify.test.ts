@@ -1636,6 +1636,57 @@ describe('08a automatic repair for a measured environment failure', () => {
     await apply(eligible(), { ...failed, failures: [request] });
     expect(m.runReplay.mock.calls[0]?.[1]).not.toHaveProperty('ddevMode');
   });
+  it('cannot claim after the deadline expires during the first sample', async () => {
+    const { check, probe, page, create } = await replayPass();
+    const { REPLAY_MS } = await import('./_browser-base-repro.js');
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<typeof page>();
+    probe.mockImplementationOnce(async () => {
+      started.resolve();
+      return pending.promise;
+    });
+    vi.useFakeTimers();
+    try {
+      const result = check();
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(REPLAY_MS);
+      await result;
+      pending.resolve(page);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(m.claim).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      expect(m.exit).toHaveBeenCalledWith(expect.anything(), {
+        kind: 'inconclusive',
+        reason: 'base replay deadline exceeded',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['same', 'changed'])(
+    'reuses an inspected match only for the same tree (%s)',
+    async (state) => {
+      const { check, previous, pin, create } = await replayPass();
+      if (state === 'changed') previous.baseSha = 'b'.repeat(40);
+      m.inspect.mockResolvedValueOnce({ attempt: 'abcdef12', previous } as never);
+      const out = await check();
+      if (state === 'same') {
+        expect(out.environmentFailure?.reason).toBe('base_reproduced');
+        expect(repair(out)).toBeNull();
+      } else {
+        expect(out.environmentFailure).toBeUndefined();
+        expect(m.exit).toHaveBeenCalledWith(expect.anything(), {
+          kind: 'inconclusive',
+          reason: 'previous attempt no longer matches',
+        });
+      }
+      expect(pin).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      expect(m.claim).not.toHaveBeenCalled();
+      expect(m.finish).not.toHaveBeenCalled();
+    },
+  );
   it('does not turn a failed completion write into a routing result', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.replay.mockResolvedValueOnce({ kind: 'healthy' });

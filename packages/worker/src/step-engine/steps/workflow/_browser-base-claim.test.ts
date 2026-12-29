@@ -1,7 +1,7 @@
 import { schema, type Database } from '@haive/database';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { expect, it } from 'vitest';
-import { recordReplayExit } from './_browser-base-claim.js';
+import { inspectReplay, recordReplayExit } from './_browser-base-claim.js';
 
 // Compile the ownership checks and event queries without a PostgreSQL connection.
 function replayPass() {
@@ -58,4 +58,14 @@ it('deduplicates DDEV skips by START even across step rows', async () => {
   expect(writes).toHaveLength(1);
   expect(writes[0]).toContain('browser.base_replay_finished');
   expect(JSON.parse(String(writes[0]?.at(-1)))).toEqual({ startEventId: 'start', ...skip });
+});
+
+it('inspects the latest START for a claim without writing one', async () => {
+  const { ctx, reads, writes } = replayPass();
+  expect(await inspectReplay(ctx, 0, 'evidence')).toBe('available');
+  expect(reads).toEqual([
+    expect.arrayContaining(['task', 'task.running']),
+    expect.arrayContaining(['task', 'browser.base_replay_claimed', 'start']),
+  ]);
+  expect(writes).toEqual([]);
 });
