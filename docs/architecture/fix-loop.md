@@ -144,7 +144,7 @@ A mixed report keeps every failure at the gate. The fixer prompt and diagnosis g
 status as context and list only unresolved failures for repair. A fixer pass keeps all failures
 without exclusions until a re-test establishes a new verdict.
 
-The first eligible failed 08a tester pass in a START can also establish `base_reproduced` on an
+A failed 08a tester pass can also establish `base_reproduced` on an
 app-runner project. This covers a single blocked read-only GET or the failures from one
 health probe. Before booting the base, the worker checks the first fresh task sample
 against the digest of the original probe's normalized title and body. At the character limit the
@@ -179,9 +179,10 @@ capacity and a ten-minute deadline also leave routing unchanged. On DDEV the wor
 warns that replay is unavailable and leaves the START's claim unspent.
 When the task text names the request path, an exception name or source location on the
 failing page or in the tester's report, the worker reports the reason as inconclusive
-and leaves the claim available for a different failure. The first fresh task sample
-can reveal such a match, so the worker claims once per START after that check and
-before booting the base.
+and leaves the claim available. The first fresh task sample can reveal such a match.
+Every pre-boot exit leaves the claim unspent, including an unavailable fork point or
+a capacity refusal. A later eligible round can retry even the same failure.
+The worker commits the claim at the start of boot, at most once per START.
 
 `08-phase-5-verify`'s lint follows the same rule. A missing `vendor/bin/phpcs` (exit 127, as on a
 site with no composer.json) and a phpcs run that used its whole 600 s cap read as NOT RUN with a

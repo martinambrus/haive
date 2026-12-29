@@ -11,7 +11,7 @@ import path from 'node:path';
 import { gitTemplate } from '../../../../test/support/git-template.js';
 import { git as fixtureGit } from '../../../../test/support/nested-repo.js';
 import * as gitExec from '../../../repo/git-exec.js';
-import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, it, expect, onTestFinished, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
   inspect: vi.fn(async (): Promise<string | null> => 'available'),
@@ -1466,6 +1466,125 @@ describe('08a automatic repair for a measured environment failure', () => {
       1,
     );
     m.exit.mockReset();
+  });
+  async function replayPass() {
+    const runtime = await import('./_app-runtime.js');
+    const runner = await import('../../../sandbox/browser-base-runner.js');
+    const fork = await import('../../../orchestrator/fork-point-personas.js');
+    const tree = await import('./_validation-snapshot.js');
+    const actual = await vi.importActual<typeof import('./_browser-base-repro.js')>(
+      './_browser-base-repro.js',
+    );
+    const appUrl = 'http://localhost:3000/later';
+    const bodyText = 'DatabaseException at db.php:5';
+    const preparation = {
+      httpStatus: 503,
+      identifier: errorIdentifier({ bodyText }),
+      page: actual.observedPage({ bodyText, bodyTextLimit: 200 }),
+    };
+    const baseSha = 'a'.repeat(40);
+    const taskId = '00000000-0000-4000-8000-000000000001';
+    const setup = vi.fn(async () => ({
+      status: 'done',
+      output: { baseBranch: 'main', baseCommit: baseSha },
+    }));
+    const pass = {
+      ...(ctx as object),
+      taskId,
+      repoPath: path.dirname(workspace),
+      throwIfCancelled: () => {},
+      db: { query: { taskSteps: { findFirst: setup } } },
+    };
+    const spec = {
+      mode: 'app-runner',
+      workspace,
+      port: 3000,
+      repoSubpath: 'user/repo/tree',
+      bootCommand: 'run',
+    };
+    const classify = vi.spyOn(runtime, 'classifyRuntime').mockResolvedValue(spec as never);
+    const point = vi.spyOn(fork, 'resolveForkPoint').mockResolvedValue(baseSha);
+    const snapshot = vi.spyOn(tree, 'readValidationSnapshot').mockResolvedValue({});
+    const pin = vi.spyOn(runner, 'pinPrimary').mockImplementation(async (handle, signal) => ({
+      primary: { ...handle, pinnedId: 'primary', signal },
+      image: 'image',
+    }));
+    const page = {
+      exitCode: 0,
+      output: JSON.stringify({
+        directGet: true,
+        passed: false,
+        finalUrl: appUrl,
+        comparison: 1,
+        httpStatus: 503,
+        bodyText,
+      }),
+    };
+    const probe = vi.spyOn(appRunner, 'appRunnerExec').mockResolvedValue(page);
+    const release = vi.fn();
+    const reservation = {
+      caps: { memoryMb: 3000, cpus: 1, pidsLimit: 200 },
+      weightMb: 2560,
+      release,
+    };
+    const reserve = vi.fn(async (): Promise<typeof reservation | null> => reservation);
+    const create = vi.fn(async () => 'base');
+    const withRunner = runner.withBaseRunner;
+    const run = vi.spyOn(runner, 'withBaseRunner').mockImplementation((input, use) =>
+      withRunner(input, use, {
+        reserve,
+        create,
+        start: vi.fn(),
+        remove: vi.fn(),
+        close: vi.fn(),
+      }),
+    );
+    const populate = vi.spyOn(runner, 'populateReplay').mockResolvedValue(undefined);
+    const launch = vi.spyOn(runtime, 'launchRecordedApp').mockResolvedValue({ answered: true });
+    m.runReplay.mockImplementation(actual.replayFailure);
+    m.claim.mockClear().mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.finish.mockClear();
+    onTestFinished(() => {
+      for (const spy of [classify, point, snapshot, pin, probe, run, populate, launch])
+        spy.mockRestore();
+      m.claim.mockReset();
+      m.runReplay.mockReset();
+    });
+    const check = (round = 0) =>
+      browserVerifyStep.apply(
+        { ...pass, round } as never,
+        {
+          detected: { ...eligible(), appUrl, preparation },
+          formValues: {},
+          iteration: 0,
+          previousIterations: [],
+          llmOutput: { ...failed, screenshots, failures: [{ ...request, requested_page: appUrl }] },
+        } as never,
+      );
+    const previous = {
+      kind: 'reproduced',
+      baseSha,
+      httpStatus: 503,
+      treeDigest: tree.validationSnapshotDigest({}).sha256,
+    };
+    return { check, point, setup, reserve, create, release, probe, page, previous, pin };
+  }
+
+  it('records an unconfirmed sample and boots once in a later round of the same START', async () => {
+    const { check, probe, create } = await replayPass();
+    probe.mockResolvedValueOnce({ exitCode: 1, output: '' });
+    expect((await check()).environmentFailure).toBeUndefined();
+    expect.soft(m.exit).toHaveBeenCalledWith(expect.anything(), {
+      kind: 'inconclusive',
+      reason: 'original failure not confirmed',
+    });
+    expect(m.claim).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect((await check(1)).environmentFailure?.reason).toBe('base_reproduced');
+    m.inspect.mockResolvedValueOnce(null);
+    await check(2);
+    expect(m.claim).toHaveBeenCalledOnce();
+    expect(create).toHaveBeenCalledOnce();
   });
   it('does not turn a failed completion write into a routing result', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
