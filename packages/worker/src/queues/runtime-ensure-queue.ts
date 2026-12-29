@@ -1,6 +1,5 @@
 import { RestoreChanged } from '../repo/database-restore.js';
 import { discardOnly, RESTORE_RESOLUTION_EVENT } from '@haive/shared/database-restore';
-import { safeErrorDetails } from '@haive/shared/logger';
 import { CheckoutUnavailableError, requireCheckoutAccess } from '@haive/shared/checkout-access';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { randomUUID } from 'node:crypto';
@@ -20,6 +19,7 @@ import {
   QUEUE_NAMES,
   RUNTIME_ENSURE_JOB_NAMES,
   logger,
+  safeErrorDetails,
   type DdevRebuildRefusal,
   type RuntimeEnsurePayload,
   type RuntimeEnsureResult,
@@ -99,7 +99,10 @@ async function navigateDesktopTo(
     if (r.exitCode !== 0)
       log.warn({ taskId, url }, 'runtime-ensure browser navigate returned non-zero');
   } catch (err) {
-    log.warn({ taskId, err }, 'runtime-ensure browser navigate failed (panel unaffected)');
+    log.warn(
+      { taskId, cause: safeErrorDetails(err) },
+      'runtime-ensure browser navigate failed (panel unaffected)',
+    );
   }
 }
 
@@ -114,7 +117,10 @@ async function bringUpDesktop(runtime: ServingRuntime, taskId: string): Promise<
     if (runtime.mode === 'ddev') await startDdevBrowserDesktop(runtime.handle);
     else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);
   } catch (err) {
-    log.warn({ taskId, err }, 'runtime-ensure browser desktop failed to start');
+    log.warn(
+      { taskId, cause: safeErrorDetails(err) },
+      'runtime-ensure browser desktop failed to start',
+    );
     return false;
   }
   await navigateDesktopToApp(runtime, taskId);
@@ -326,8 +332,8 @@ export async function rebuildDdevForTask(
         retryable: true,
       });
     // Complete with a typed outcome so the API cannot mistake a finished failure
-    // for BullMQ's bounded-wait rejection. Keep private diagnostics in the log.
-    log.error({ taskId: payload.taskId, err: error }, 'DDEV rebuild failed');
+    // for BullMQ's bounded-wait rejection. The log needs only the error class and code.
+    log.error({ taskId: payload.taskId, cause: safeErrorDetails(error) }, 'DDEV rebuild failed');
     return {
       ok: false,
       url: null,
@@ -533,7 +539,10 @@ export function startRuntimeEnsureWorker(
     { connection: getBullRedis(), concurrency },
   );
   worker.on('failed', (job, err) => {
-    log.warn({ jobId: job?.id, taskId: job?.data?.taskId, err }, 'runtime-ensure job failed');
+    log.warn(
+      { jobId: job?.id, taskId: job?.data?.taskId, cause: safeErrorDetails(err) },
+      'runtime-ensure job failed',
+    );
   });
   return worker;
 }

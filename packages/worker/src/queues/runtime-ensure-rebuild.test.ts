@@ -187,7 +187,10 @@ it.each(['rm', 'audit-insert', 'enqueue', 'context'] as const)(
       ok: false,
       rebuildFailure: { message: 'DDEV rebuild failed. Try again; recovery may still be needed.' },
     });
-    expect(h.error).toHaveBeenCalledWith({ taskId: 'task', err: error }, 'DDEV rebuild failed');
+    expect(h.error).toHaveBeenCalledWith(
+      { taskId: 'task', cause: { name: 'Error' } },
+      'DDEV rebuild failed',
+    );
     expect(h.info).not.toHaveBeenCalled();
     if (source === 'enqueue') expect(h.close).toHaveBeenCalledOnce();
   },

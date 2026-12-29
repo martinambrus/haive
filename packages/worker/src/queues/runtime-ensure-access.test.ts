@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
   appExec: vi.fn(),
   dbAccess: vi.fn(),
   worker: vi.fn(),
+  on: vi.fn(),
 }));
 vi.mock('bullmq', () => ({
   Queue: class {},
@@ -28,7 +29,7 @@ vi.mock('bullmq', () => ({
     constructor(_queue: string, run: unknown) {
       h.worker(run);
     }
-    on() {}
+    on = h.on;
   },
 }));
 vi.mock('../redis.js', () => ({ getBullRedis: () => ({}) }));
@@ -170,6 +171,20 @@ describe('desktop demand', () => {
 });
 
 describe('a browser desktop that does not come up', () => {
+  it('T986U-87a limits failed job diagnostics to IDs, class and code', () => {
+    startRuntimeEnsureWorker();
+    const [, failed] = h.on.mock.calls.find(([event]) => event === 'failed')!;
+    const err = Object.assign(new Error('private command'), {
+      code: 127,
+      stderr: 'private stderr',
+    });
+    failed({ id: 'job', data: { taskId: 'task' } }, err);
+    expect(h.warn).toHaveBeenCalledWith(
+      { jobId: 'job', taskId: 'task', cause: { name: 'Error', code: 127 } },
+      'runtime-ensure job failed',
+    );
+  });
+
   it('still answers the ddev URLs, and says the desktop is not there', async () => {
     ddev();
     h.ddevDesktop.mockRejectedValue(new Error('browser desktop failed to start: no display'));
@@ -182,7 +197,7 @@ describe('a browser desktop that does not come up', () => {
     });
     expect(h.ddevExec).not.toHaveBeenCalled();
     expect(h.warn).toHaveBeenCalledWith(
-      { taskId: 'task', err: expect.any(Error) },
+      { taskId: 'task', cause: { name: 'Error' } },
       'runtime-ensure browser desktop failed to start',
     );
   });
@@ -202,12 +217,18 @@ describe('a browser desktop that does not come up', () => {
 
   it('says ok when the desktop comes up, even if the navigate fails', async () => {
     appRunner();
-    h.appExec.mockRejectedValue(new Error('navigate failed'));
+    h.appExec.mockRejectedValue(
+      Object.assign(new Error('navigate failed'), { code: 'EIO', stderr: 'private stderr' }),
+    );
 
     await expect(ensureRuntimeForTask('task')).resolves.toMatchObject({
       ok: true,
       accessUrls: [URL_APP],
     });
+    expect(h.warn).toHaveBeenCalledWith(
+      { taskId: 'task', cause: { name: 'Error', code: 'EIO' } },
+      'runtime-ensure browser navigate failed (panel unaffected)',
+    );
   });
 });
 
