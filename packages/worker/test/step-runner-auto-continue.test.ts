@@ -1204,7 +1204,7 @@ describe('advanceStep auto-continue', () => {
       state.taskRow = {
         id: 'task-1',
         autoContinue: true,
-        preAnswers: { [id]: { deleteBranch: true } },
+        preAnswers: { [id]: { deleteBranch: true, discardUncommitted: true } },
       };
       state.cleanupDefaults = {
         payload: {
