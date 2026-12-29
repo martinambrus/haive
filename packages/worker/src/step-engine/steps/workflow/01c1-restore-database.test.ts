@@ -34,6 +34,7 @@ function recoveryStat(_anchor: string, rel: string) {
   };
 }
 const cleanup = vi.hoisted(() => ({
+  ensure: vi.fn(async () => ({ container: 'test', projectDir: '/repos/test' })),
   tables: vi.fn(async (): Promise<number | null> => 1),
   remove: vi.fn(),
   snapshot: vi.fn(),
@@ -46,7 +47,7 @@ vi.mock('@haive/shared/fs-safe', async (original) => ({
   readTextNoFollow: async () => null,
 }));
 vi.mock('./_app-runtime.js', () => ({
-  ensureDdevWithProgress: async () => ({ container: 'test', projectDir: '/repos/test' }),
+  ensureDdevWithProgress: cleanup.ensure,
   withDdevProgress: async (_ctx: unknown, _label: string, fn: (onLine: () => void) => unknown) =>
     fn(() => {}),
 }));
@@ -505,6 +506,9 @@ describe('uploaded dump cleanup after import', () => {
       return;
     }
     expect(await result).toEqual({ imported: true });
+    expect(cleanup.ensure).toHaveBeenLastCalledWith(ctx, detected.repoSubpath, {
+      forDumpImport: true,
+    });
     expect(cleanup.snapshot.mock.lastCall?.[2].signal).toBe(ctx.signal);
     if (failure.endsWith('unknown count')) {
       expect(cleanup.snapshot).toHaveBeenCalledOnce();

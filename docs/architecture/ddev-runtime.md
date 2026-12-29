@@ -761,7 +761,10 @@ or unknown count leaves the attempt pending. After exit 0 the runner atomically 
 the started event ID and snapshot name outside the checkout before releasing the lock.
 Recovery requires that exact result and a positive count on the same runner to settle
 the event. With zero tables, warm start, reuse and CLI pickup replay the snapshot even
-when the result matches. The replay gets a new event ID. A positive count cannot distinguish a completed restore
+when the result matches. The replay gets a new event ID. If replay fails on a serving runner,
+the restore stays owed. Once the lifecycle lock is free, only a dump import can reuse that
+runner. Other callers get a retryable restore refusal, even when they share the import's boot.
+A positive count cannot distinguish a completed restore
 from partial data, startup hooks or later writes. Without a recorded result, ordinary
 and rename restores stay owed. The access check protects the runner and backup.
 Before resuming an exited runner with `docker start`, Haive

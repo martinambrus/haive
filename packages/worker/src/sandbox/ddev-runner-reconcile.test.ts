@@ -1,4 +1,5 @@
 import { schema } from '@haive/database';
+import { getDb } from '../db.js';
 import { createFakeDb } from '@haive/database/testing';
 import { serializeError } from '@haive/shared/logger';
 import { ACCESS_FAILURE_REASON_MAX, bootFailureReason } from './boot-failure.js';
@@ -135,13 +136,21 @@ vi.mock('../db.js', () => ({
   getDb: () => ({
     select: steps.db.select,
     query: {
-      tasks: { findFirst: async () => ({ repositoryId: 'repo', status: 'running', ...h.task }) },
+      tasks: {
+        findFirst: async () => ({
+          userId: 'user',
+          repositoryId: 'repo',
+          status: 'running',
+          ...h.task,
+        }),
+      },
       taskSteps: { findFirst: async () => undefined },
       taskDatabaseStates: { findFirst: async () => null },
     },
   }),
 }));
-vi.mock('./runtime-admission.js', () => ({
+vi.mock('./runtime-admission.js', async (original) => ({
+  ...(await original<typeof import('./runtime-admission.js')>()),
   acquireRuntimeSlot: h.acquire,
   markBrowserDesktopDown: h.down,
 }));
@@ -166,7 +175,11 @@ import {
 import { runnerCheckoutMatches } from './checkout-identity.js';
 import { RunnerProbeError } from './runner-probe.js';
 import { DdevBootAbortedError, DdevBoots } from './ddev-boot-cancellation.js';
-import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
+import {
+  ensureAppServing,
+  ensureDdevWithProgress,
+  withDdevProgress,
+} from '../step-engine/steps/workflow/_app-runtime.js';
 import {
   DdevRestoreRefused,
   DdevRunnerStartError,
@@ -960,6 +973,98 @@ it.each([
     expect(h.settle).not.toHaveBeenCalled();
   },
 );
+
+describe('serving replay', () => {
+  function servingContext() {
+    return {
+      db: getDb(),
+      taskId: task,
+      repoPath: '/repos/' + subpath,
+      logger: { info, warn, error: vi.fn(), debug: vi.fn() },
+    };
+  }
+
+  beforeEach(() => {
+    h.direct = false;
+    h.owed = 'saved';
+    counting('0');
+  });
+
+  function failReplay() {
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('ddev snapshot restore saved'))
+        throw Object.assign(new Error('restore failed'), { code: 1, stderr: 'private output' });
+      return docker(bin, args);
+    });
+  }
+
+  it('refuses the running app and keeps the failed restore owed', async () => {
+    failReplay();
+    const result = await ensureAppServing(servingContext()).catch((error: unknown) => error);
+    expect(ran('ddev snapshot restore saved')).toBe(true);
+    expect(h.owed).toBe('saved');
+    expect(h.settle).not.toHaveBeenCalled();
+    expect(result).toBeInstanceOf(DdevRestoreRefused);
+    expect(result).toMatchObject({
+      reason: 'restore_failed',
+      retryable: true,
+      message: expect.stringMatching(/database could not be restored.*Retry/i),
+    });
+    expect(String(result)).not.toContain('private output');
+  });
+
+  it('still admits a dump import to repair the failed restore', async () => {
+    failReplay();
+    await expect(
+      ensureDdevWithProgress(servingContext(), subpath, { forDumpImport: true }),
+    ).resolves.toMatchObject({ taskId: task });
+    expect(ran('ddev snapshot restore saved')).toBe(true);
+    expect(h.owed).toBe('saved');
+    expect(h.settle).not.toHaveBeenCalled();
+  });
+
+  it('refuses even a dump import while the restore lock is busy', async () => {
+    h.locked.mockReturnValueOnce('busy');
+    await expect(ensureDdevStarted(task, subpath, { forDumpImport: true })).rejects.toMatchObject({
+      reason: 'busy',
+      retryable: true,
+    });
+    expect(h.owed).toBe('saved');
+  });
+
+  it('returns the running app after successful replay', async () => {
+    await expect(ensureAppServing(servingContext())).resolves.toMatchObject({
+      mode: 'ddev',
+      handle: { taskId: task },
+    });
+    expect(ran('ddev snapshot restore saved')).toBe(true);
+    expect(h.owed).toBeUndefined();
+    expect(h.settle).toHaveBeenCalledOnce();
+  });
+
+  it.each(['app', 'import'])(
+    'keeps the import exception local when %s calls first',
+    async (first) => {
+      failReplay();
+      const onReady = vi.fn();
+      const app = () => ensureDdevStarted(task, subpath, { onReady });
+      const repair = () => ensureDdevStarted(task, subpath, { forDumpImport: true });
+      const results = await Promise.allSettled(
+        first === 'app' ? [app(), repair()] : [repair(), app()],
+      );
+      if (first === 'import') results.reverse();
+      expect(results[0]).toMatchObject({
+        status: 'rejected',
+        reason: { reason: 'restore_failed' },
+      });
+      expect(results[1]).toMatchObject({ status: 'fulfilled', value: { taskId: task } });
+      expect(onReady).not.toHaveBeenCalled();
+      expect(h.locked).toHaveBeenCalledOnce();
+      expect(h.owed).toBe('saved');
+    },
+  );
+});
 
 it.each([
   ['restores', '0', true],
