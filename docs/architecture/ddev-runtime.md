@@ -226,8 +226,9 @@ even after runner replacement. A marker also requires a matching verified record
 With neither a record nor a marker, restart alone suffices. An unreadable or
 ambiguous answer or a version outside both the known baseline and target stops the step.
 The runner marker names the current backup. While a migration remains unverified, each new
-attempt on the same source series carries forward the original backup name for rollback advice,
-even if the marker is lost or replaced. A lock refusal preserves an earlier rollback name
+attempt to migrate the same source series to the same target carries forward the original backup
+name for rollback advice, even if the marker is lost or replaced; a changed target starts a new
+original, because the unverified record is looked up by target when the marker is gone. A lock refusal preserves an earlier rollback name
 but does not make the refused attempt's own backup the original.
 A warm recovery whose lock wait expires fails without rebuilding or deleting the existing
 runner: the earlier operation may still be restoring its live database. Snapshot locking

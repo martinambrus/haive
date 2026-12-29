@@ -307,7 +307,7 @@ const MIGRATION_SKIP = 'After checking the database, choose Skip to accept the d
 function restoreAdvice(source: string | null, snapshot: string, latest?: string): string {
   const backups =
     latest && latest !== snapshot
-      ? `Snapshot ${snapshot} holds the database before any migration for this task. ` +
+      ? `Snapshot ${snapshot} holds the database from before the first attempt at this migration. ` +
         `Snapshot ${latest} includes writes since then. Restoring the original backup discards those writes. ` +
         'To restore the original backup, use its original database version. '
       : 'To restore the backup, use its original database version. ';
@@ -911,7 +911,10 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         const before = await ddevCountTables(handle, live.type);
         if (before === null)
           throw migrationRefusal(
-            `Cannot count tables on ${live.type}:${live.version} before migrating to ${drift.migrateTarget}. Backup ${snapshotName} was kept.`,
+            `Cannot count tables on ${live.type}:${live.version} before migrating to ${drift.migrateTarget}. Backup ${snapshotName} was kept.` +
+              (originalSnapshot && originalSnapshot !== snapshotName
+                ? ` Snapshot ${originalSnapshot} holds the database from before the first attempt at this migration.`
+                : ''),
           );
         const rollback = originalSnapshot ?? snapshotName;
         const restore = restoreAdvice(source, rollback, snapshotName);

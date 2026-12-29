@@ -1704,7 +1704,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       const fresh = m.ddevSnapshot.mock.calls[1]![1];
       expect(fresh).not.toBe(first);
       await expect(failure).rejects.toThrow(
-        `${first} holds the database before any migration for this task`,
+        `${first} holds the database from before the first attempt at this migration`,
       );
       await expect(failure).rejects.toThrow(`${fresh} includes writes since then`);
       await expect(failure).rejects.toThrow(`ddev snapshot restore ${first}`);
