@@ -2637,10 +2637,14 @@ it('refuses an invalid registered name before writing or unlisting', async () =>
   expect(h.exec).not.toHaveBeenCalled();
 });
 
-function renameProject(check = 'HAIVE_SNAPSHOT_WRITTEN') {
+function renameProject(check = 'HAIVE_SNAPSHOT_WRITTEN', checkExitCode = 0) {
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {
-    if (args.at(-1)?.includes('HAIVE_SNAPSHOT_WRITTEN')) return { stdout: check, stderr: '' };
+    if (args.at(-1)?.includes('HAIVE_SNAPSHOT_WRITTEN')) {
+      if (checkExitCode)
+        throw Object.assign(new Error('private'), { code: checkExitCode, stderr: check });
+      return { stdout: check, stderr: '' };
+    }
     return docker(bin, args);
   });
   return ddevSafeRename(
@@ -3108,6 +3112,30 @@ it.each([
   expect(h.owed).toBeUndefined();
 });
 
+it.each([
+  ['HAIVE_SNAPSHOT_UNREADABLE', 0, true],
+  ['private probe output', 125, false],
+] as const)(
+  'logs only the rename backup check status (%s, exit %i, unreadable %s)',
+  async (output, checkExitCode, unreadable) => {
+    warn.mockClear();
+    counting('2');
+    await renameProject(output, checkExitCode);
+    expect(warn).toHaveBeenCalledWith(
+      {
+        taskId: task,
+        oldName: 'before',
+        snapshotName: renameDump,
+        exitCode: 0,
+        checkExitCode,
+        unreadable,
+      },
+      'DDEV snapshot failed before rename',
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(output);
+  },
+);
+
 it('keeps the old project when the ddev user cannot read the rename backup', async () => {
   counting('2');
   const result = await renameProject('HAIVE_SNAPSHOT_UNREADABLE');
@@ -3129,7 +3157,14 @@ it('keeps the original registration if snapshot exited zero without writing a ba
   );
   expect(result.exitCode).not.toBe(0);
   expect(warn).toHaveBeenCalledWith(
-    { taskId: task, oldName: 'before', snapshotName: 'missing', exitCode: 0 },
+    {
+      taskId: task,
+      oldName: 'before',
+      snapshotName: 'missing',
+      exitCode: 0,
+      checkExitCode: 0,
+      unreadable: false,
+    },
     'DDEV snapshot failed before rename',
   );
   expect(ran('stop --unlist')).toBe(false);

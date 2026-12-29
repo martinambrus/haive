@@ -3208,7 +3208,14 @@ export async function ddevSafeRename(
       hadSnapshot = check?.written === true;
       if (!hadSnapshot) {
         log.warn(
-          { taskId: opts.taskId, oldName, snapshotName, exitCode: snap.exitCode },
+          {
+            taskId: opts.taskId,
+            oldName,
+            snapshotName,
+            exitCode: snap.exitCode,
+            checkExitCode: check?.exitCode,
+            unreadable: check?.unreadable === true,
+          },
           'DDEV snapshot failed before rename',
         );
         return {
