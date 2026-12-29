@@ -6,7 +6,7 @@ import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { fetchBundleTarget } from '../scripts/advance-bundle-items.js';
 import {
-  MAX_PLAN_DEEPENS,
+  MAX_PLAN_DEEPEN_COMMITS,
   divergence,
   ensurePlanMergeWorktree,
   fetchOrigin,
@@ -152,19 +152,40 @@ it('plan merge reads and merges origin/develop by full name when a tag shares th
   );
 });
 
+function forkAt(distance: number) {
+  return gitTemplate(async (root) => {
+    const { dir, data } = await template.copy();
+    const origin = path.join(dir, 'origin.git');
+    // Build the whole first-parent chain in one process so the real depth limit stays cheap to test.
+    const commit = 'commit refs/heads/main\ncommitter T <t@haive.local> now\ndata 4\nmain\n';
+    const input = Buffer.from(
+      `${commit}from ${data.before}\n\n${(commit + '\n').repeat(distance - 1)}`,
+    );
+    expect(
+      (await gitRun(origin, ['fast-import', '--quiet', '--date-format=now'], identity, { input }))
+        .code,
+    ).toBe(0);
+    const main = await git(origin, 'rev-parse', 'main');
+    await git(
+      root,
+      'clone',
+      '--depth',
+      '1',
+      '--branch',
+      'main',
+      pathToFileURL(origin).href,
+      'local',
+    );
+    await git(root, '-C', 'local', 'switch', '-c', 'develop');
+    return { origin, main, base: data.before, tip: data.tip };
+  });
+}
+
 // The first 50 commits still leave the fork just beyond the shallow boundary.
-const fork = gitTemplate(async (root) => {
-  const { dir, data } = await template.copy();
-  const origin = path.join(dir, 'origin.git');
-  let main = data.before;
-  for (let i = 0; i < 51; i++) {
-    main = await git(origin, 'commit-tree', 'main^{tree}', '-p', main, '-m', 'main');
-  }
-  await git(origin, 'update-ref', 'refs/heads/main', main);
-  await git(root, 'clone', '--depth', '1', '--branch', 'main', pathToFileURL(origin).href, 'local');
-  await git(root, '-C', 'local', 'switch', '-c', 'develop');
-  return { origin, main, base: data.before, tip: data.tip };
-});
+const fork = forkAt(51);
+const distantFork = forkAt(151);
+const atLimit = forkAt(500);
+const pastLimit = forkAt(501);
 
 it('plan merge deepens to the hidden fork before merging develop normally', async () => {
   const { dir, data } = await fork.copy();
@@ -184,7 +205,7 @@ it('plan merge deepens to the hidden fork before merging develop normally', asyn
   expect(gap).toEqual({ ahead: 51, behind: 1, unrelated: false });
   expect(await git(local, 'merge-base', 'HEAD', tracking)).toBe(data.base);
   expect(helper).toHaveBeenCalledWith(db, access.credentialId, userId, access.remoteUrl);
-  expect(MAX_PLAN_DEEPENS).toBe(2);
+  expect(MAX_PLAN_DEEPEN_COMMITS).toBe(500);
   expect(fetch).toHaveBeenCalledTimes(3);
   // Each deepen also asks for HEAD's boundary, so the checkout's own side deepens too.
   const boundaries = [data.main, expect.stringMatching(/^[0-9a-f]{40}$/)];
@@ -194,7 +215,7 @@ it('plan merge deepens to the hidden fork before merging develop normally', asyn
       [
         ...argv,
         'fetch',
-        '--deepen=50',
+        i === 0 ? '--deepen=50' : '--deepen=100',
         '--refmap=',
         '--no-tags',
         '--end-of-options',
@@ -237,9 +258,11 @@ it('plan merge deepens the branch alone when the remote refuses a checkout bound
   const { db, userId } = gateContext(local);
   using fetch = vi.spyOn(transport, 'originGitRun');
   const result = await fetchOrigin({ db, userId, repoPath: local, branch: 'develop' });
-  const outcome = await divergence(local, 'develop', result, { db, userId, maxDeepens: 1 }).catch(
-    (error: unknown) => error,
-  );
+  const outcome = await divergence(local, 'develop', result, {
+    db,
+    userId,
+    maxDeepenCommits: 50,
+  }).catch((error: unknown) => error);
   expect(String(outcome)).not.toMatch(/could not deepen/i);
   const deepens = fetch.mock.calls.map(([, args]) => args).filter((a) => a.includes('--deepen=50'));
   expect(deepens).toHaveLength(2);
@@ -266,8 +289,10 @@ it('plan merge refuses when the deepen limit leaves the fork hidden', async () =
   const local = path.join(dir, 'local');
   const { db, userId } = gateContext(local);
   const result = await fetchOrigin({ db, userId, repoPath: local, branch: 'develop' });
-  await expect(divergence(local, 'develop', result, { db, userId, maxDeepens: 1 })).rejects.toThrow(
-    /after one deeper fetch, Git found no common history with "origin\/develop".*nothing was merged/i,
+  await expect(
+    divergence(local, 'develop', result, { db, userId, maxDeepenCommits: 50 }),
+  ).rejects.toThrow(
+    /50 commits\. Git found no common history with "origin\/develop".*nothing was merged/i,
   );
   expect(await git(local, 'rev-list', '--count', 'HEAD')).toBe('51');
   expect(await git(local, 'rev-parse', 'HEAD')).toBe(data.main);
@@ -416,18 +441,18 @@ function planSite(local: string) {
     fetch,
     lastError: () => fake.rows(schema.planMirrorState)[0]?.lastError,
     /** `attempts` 2: each deepen was refused with the checkout's boundaries, then retried without. */
-    checkFetches(deepens: number, attempts: 1 | 2 = 1) {
+    checkFetches(deepens: number[], attempts: 1 | 2 = 1) {
       const calls = fetch.mock.calls.map(([, args]) => args);
-      expect(calls.map((args) => args.includes('--deepen=50'))).toEqual([
-        false,
-        ...Array(deepens * attempts).fill(true),
+      expect(calls.map((args) => args.find((arg) => arg.startsWith('--deepen=')))).toEqual([
+        undefined,
+        ...deepens.flatMap((depth) => Array(attempts).fill(`--deepen=${depth}`)),
       ]);
       if (attempts === 2) {
         for (const [i, args] of calls.slice(1).entries()) {
           expect(args.at(-1) === `+refs/heads/develop:${tracking}`).toBe(i % 2 === 1);
         }
       }
-      expect(helper).toHaveBeenCalledTimes(deepens + 1);
+      expect(helper).toHaveBeenCalledTimes(deepens.length + 1);
       for (const [, id, user, url] of helper.mock.calls) {
         expect([id, user, url]).toEqual([credentialId, userId, remoteUrl]);
       }
@@ -445,7 +470,7 @@ describe('plan integration at the queue and conversation entry points', () => {
       const local = path.join(dir, 'local');
       const site = planSite(local);
       await site[entry]();
-      site.checkFetches(2);
+      site.checkFetches([50, 100]);
       expect(site.open).toHaveBeenCalledTimes(1);
       expect(site.open.mock.calls[0]![2]).not.toContain('--allow-unrelated-histories');
       const landed = entry === 'detect' ? planMergeWorktreePath(local) : local;
@@ -454,6 +479,38 @@ describe('plan integration at the queue and conversation entry points', () => {
       );
     },
   );
+
+  it.each([
+    { distance: 151, fixture: distantFork, depths: [50, 100, 200] },
+    { distance: 500, fixture: atLimit, depths: [50, 100, 200, 150] },
+  ])(
+    'merges a fork $distance commits back and stops fetching as soon as the base appears',
+    async ({ fixture, depths }) => {
+      const { dir, data } = await fixture.copy();
+      const local = path.join(dir, 'local');
+      const site = planSite(local);
+      await expect(site.integrate()).resolves.toMatchObject({ landed: true });
+      site.checkFetches(depths);
+      expect(await git(local, 'show', '-s', '--format=%P', 'HEAD')).toBe(
+        `${data.main} ${data.tip}`,
+      );
+    },
+  );
+
+  it('refuses a fork 501 commits back after deepening exactly 500 commits', async () => {
+    const { dir, data } = await pastLimit.copy();
+    const local = path.join(dir, 'local');
+    const site = planSite(local);
+    await expect(site.detect()).rejects.toThrow(/shallow/);
+    site.checkFetches([50, 100, 200, 150]);
+    const boundaries = await git(local, 'rev-parse', 'HEAD', 'HEAD~50', 'HEAD~150', 'HEAD~350');
+    expect(site.fetch.mock.calls.slice(1).map(([, args]) => args.at(-1))).toEqual(
+      boundaries.split('\n'),
+    );
+    expect(site.open).not.toHaveBeenCalled();
+    expect(await git(local, 'rev-list', '--count', 'HEAD')).toBe('501');
+    expect(await git(local, 'rev-parse', 'HEAD')).toBe(data.main);
+  });
 
   it('keeps the shallow refusal and local commit through Haive data Save & push', async () => {
     const { dir, data } = await fork.copy();
@@ -481,7 +538,7 @@ describe('plan integration at the queue and conversation entry points', () => {
       branch: 'develop',
     });
     // The new remote never had the old boundary, so each deepen retries the branch alone.
-    site.checkFetches(2, 2);
+    site.checkFetches([50, 100, 200, 150], 2);
     expect(site.open).not.toHaveBeenCalled();
     expect(site.lastError()).toBeNull();
   });
@@ -559,10 +616,10 @@ describe('plan integration at the queue and conversation entry points', () => {
       const site = planSite(local);
       site.open.mockRejectedValue(new Error('Attempted to merge shallow histories'));
       const message =
-        'This checkout is shallow. After two deeper fetches, Git found no common history with "origin/develop". Nothing was merged. In the repository terminal, run "git fetch --unshallow <previous address>" if you used Change remote. Replace "<previous address>" with the old remote address. Otherwise, run "git fetch --unshallow". Then retry. To re-import instead, clone the current remote in full on your own machine and add it with Upload archive (zip/tar) or Local directory. Re-importing does not carry over this repository’s plan or its local commits.';
+        'This checkout is shallow. Haive asked Git to deepen the history by 500 commits. Git found no common history with "origin/develop". Nothing was merged. In the repository terminal, run "git fetch --unshallow <previous address>" if you used Change remote. Replace "<previous address>" with the old remote address. Otherwise, run "git fetch --unshallow". Then retry. To re-import instead, clone the current remote in full on your own machine and add it with Upload archive (zip/tar) or Local directory. Re-importing does not carry over this repository’s plan or its local commits.';
       await expect(site[entry]()).rejects.toMatchObject({ message });
       // The new remote never had the old boundary, so each deepen retries the branch alone.
-      site.checkFetches(2, 2);
+      site.checkFetches([50, 100, 200, 150], 2);
       expect(site.open).not.toHaveBeenCalled();
       expect(await git(local, 'rev-parse', tracking)).toBe(other);
       expect(await git(local, 'rev-parse', 'HEAD')).toBe(data.main);
@@ -581,7 +638,7 @@ describe('plan integration at the queue and conversation entry points', () => {
       const other = await repoint(local);
       const site = planSite(local);
       await site[entry]();
-      site.checkFetches(0);
+      site.checkFetches([]);
       expect(site.open.mock.calls[0]![2]).toContain('--allow-unrelated-histories');
       const landed = entry === 'detect' ? planMergeWorktreePath(local) : local;
       expect(await git(landed, 'show', '-s', '--format=%P', 'HEAD')).toBe(
@@ -613,7 +670,7 @@ describe('plan integration at the queue and conversation entry points', () => {
       await expect(site[entry]()).rejects.toMatchObject({
         message: expect.stringMatching(/Could not deepen.*exit 128.*develop/),
       });
-      site.checkFetches(1, 2);
+      site.checkFetches([50], 2);
       expect(site.open).not.toHaveBeenCalled();
     },
   );
@@ -657,7 +714,7 @@ describe('plan integration at the queue and conversation entry points', () => {
     const site = planSite(local);
     await expect(site.detect()).rejects.toThrow(/git fetch --unshallow/);
     // The new remote never had the old boundary, so each deepen retries the branch alone.
-    site.checkFetches(2, 2);
+    site.checkFetches([50, 100, 200, 150], 2);
     expect(site.open).not.toHaveBeenCalled();
     expect(await git(scratch, 'rev-parse', 'HEAD')).toBe(resolved);
     expect(await git(local, 'rev-parse', 'HEAD')).toBe(data.main);
@@ -701,7 +758,7 @@ describe('plan integration at the queue and conversation entry points', () => {
     );
     expect(await git(scratch, 'rev-parse', 'HEAD')).toBe(resolved);
     expect(site.open).not.toHaveBeenCalled();
-    site.checkFetches(0);
+    site.checkFetches([]);
   });
 
   it.each([true, false])(
