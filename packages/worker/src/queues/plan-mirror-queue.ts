@@ -159,7 +159,7 @@ async function resultFor(
   files: string[],
   extra: Pick<
     PlanMirrorJobResult,
-    'committed' | 'commitSha' | 'pushed' | 'branch' | 'pulled' | 'conflict'
+    'committed' | 'commitSha' | 'pushed' | 'upstreamError' | 'branch' | 'pulled' | 'conflict'
   >,
 ): Promise<PlanMirrorJobResult> {
   const state = await getDb().query.planMirrorState.findFirst({
@@ -459,7 +459,7 @@ export interface SaveSeams {
   /** Optional data-scope reporting; the plan Save retains its existing error contract. */
   onFailure?(err: unknown, code: HaiveDataFailure['code']): void;
   onLanded?(sha: string): void;
-  onPushed?(sha: string): void;
+  onPushed?(sha: string, upstreamError?: string): void;
   prepare(
     repo: SaveRepository,
     payload: PlanMirrorJobPayload,
@@ -559,6 +559,7 @@ export async function saveCore(
       ? await currentBranch(repoPath)
       : await currentBranch(repoPath).catch(() => null);
     let pushed = false;
+    let upstreamError: string | undefined;
     if (prepared.expectedBranch !== undefined && branch !== prepared.expectedBranch)
       throw new PlanMirrorRefusal('the checkout branch changed while saving', {
         code: 'checkout_changed',
@@ -656,7 +657,7 @@ export async function saveCore(
           code: 'checkout_changed',
         });
       failureCode = 'push_failed';
-      await pushBranch({
+      ({ upstreamError } = await pushBranch({
         sha: pushedHead,
         cwd: repoPath,
         branch,
@@ -665,14 +666,20 @@ export async function saveCore(
         db: getDb(),
         remoteUrl: repo.remoteUrl,
         userId: payload.userId,
-      });
+      }));
       pushed = true;
-      seams.onPushed?.(pushedHead);
+      seams.onPushed?.(pushedHead, upstreamError);
       failureCode = 'save_failed';
       await advancePlanBaseFromCommit(getDb(), repo.id, repoPath, pushedHead, branch);
     }
 
-    return resultFor(repo.id, files, { committed, commitSha, pushed, branch });
+    return resultFor(repo.id, files, {
+      committed,
+      commitSha,
+      pushed,
+      branch,
+      ...(upstreamError ? { upstreamError } : {}),
+    });
   } catch (err) {
     if (seams.onFailure) seams.onFailure(err, failureCode);
     else if (!(err instanceof PlanMirrorRefusal)) {

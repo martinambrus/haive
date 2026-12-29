@@ -1980,6 +1980,7 @@ export interface PlanSnapshotSaveResult {
   committed: boolean;
   commitSha: string | null;
   pushed: boolean;
+  upstreamError?: string;
   branch: string | null;
   /** Pull only. */
   pulled?: PlanPullOutcome;

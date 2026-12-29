@@ -730,6 +730,22 @@ describe('PlanMergePanel with a merge task', () => {
     expect(onSettled).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    'shows the upstream warning after completion (recovered: %s)',
+    async (recovered) => {
+      const rerender = await open(taskResponse(PLAN_MERGE_STEP_ID, { parked: recovered }));
+      const response = taskResponse(PLAN_MERGE_STEP_ID, { status: 'completed' });
+      const warningMessage = 'Git could not set the upstream.';
+      Object.assign(response.steps[0]!, { status: 'done', warningMessage });
+      respondWith(response);
+      if (recovered) {
+        rerender(null);
+        await settle();
+      } else await vi.advanceTimersByTimeAsync(2000);
+      expect(shown().some((el) => String(el.props.body).includes(warningMessage))).toBe(true);
+    },
+  );
+
   const CONFIRM = 'Confirm — merge in and push';
   const NOTICE =
     'The merge is no longer open: it completed, was cancelled or failed. Nothing was discarded.';

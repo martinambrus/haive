@@ -161,6 +161,7 @@ export interface PlanMirrorJobResult {
   committed: boolean;
   commitSha: string | null;
   pushed: boolean;
+  upstreamError?: string;
   branch: string | null;
   /** PULL only. What the incoming snapshot did to the local plan. */
   pulled?: PlanPullOutcome;

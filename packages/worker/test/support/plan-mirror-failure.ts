@@ -57,7 +57,7 @@ vi.mock('../../src/repo/git-operation.js', async (original) => ({
 vi.mock('../../src/repo/git-push.js', async (original) => ({
   ...(await original<typeof import('../../src/repo/git-push.js')>()),
   detectOrigin: async () => true,
-  pushBranch: vi.fn(),
+  pushBranch: vi.fn(async () => ({ pushed: true, remote: 'origin', branch: 'main' })),
 }));
 vi.mock('../../src/repo/git-exec.js', async (original) => ({
   ...(await original<typeof import('../../src/repo/git-exec.js')>()),

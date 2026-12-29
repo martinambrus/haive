@@ -222,7 +222,14 @@ describe('data Save failure and race controls', () => {
       expect(fake.rows(schema.planMirrorState)[0]!.lastError).toBeNull();
     },
   );
-  it('reports the pushed tip after a landed merge with no second commit', async () => {
+  it('reports the pushed tip and upstream warning after a landed merge with no second commit', async () => {
+    const upstreamError = 'Git could not set the upstream.';
+    vi.mocked(push.pushBranch).mockResolvedValueOnce({
+      pushed: true,
+      remote: 'origin',
+      branch: 'main',
+      upstreamError,
+    });
     calls.commit.mockResolvedValueOnce({ ...preserved }).mockResolvedValueOnce({
       committed: false,
       commitSha: null,
@@ -241,6 +248,7 @@ describe('data Save failure and race controls', () => {
       outcome: 'saved',
       commitSha: 'merged',
       pushed: true,
+      upstreamError,
     });
   });
   it('retains the pushed tip distinct from the merge when post-push bookkeeping fails', async () => {

@@ -193,6 +193,17 @@ it.each(['pull', 'save & push'])(
   },
 );
 
+it('shows the upstream warning beside a successful plan push', async () => {
+  const upstreamError = 'Git could not set the upstream.';
+  net.snapshotAction.mockResolvedValue({ pushed: true, branch: 'main', upstreamError });
+  const view = createRenderer(() => <PlanPage />);
+  await flush(view);
+  fire.click(buttons(view.tree(), /^save & push$/i)[0]!);
+  await flush(view);
+  expect(textOf(view.tree())).toContain('pushed to main');
+  expect(textOf(view.tree())).toContain(upstreamError);
+});
+
 describe('plan page failed merge recovery', () => {
   it('keeps Resolve disabled until the started merge loads', async () => {
     net.merge.mockResolvedValue({ merge: null, failedMerge: null });

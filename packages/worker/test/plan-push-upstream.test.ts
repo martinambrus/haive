@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 
 const h = vi.hoisted(() => ({
+  warning: vi.fn(),
   db: null as unknown,
   sha: 'a'.repeat(40),
   headReads: 0,
@@ -39,6 +40,10 @@ const h = vi.hoisted(() => ({
 vi.mock('../src/project-state/push.js', () => ({
   runProjectStatePush: async (_db: unknown, _args: unknown, commit: () => unknown) => commit(),
   commitProjectStatePush: async () => null,
+}));
+vi.mock('../src/step-engine/step-ownership.js', async (original) => ({
+  ...(await original<object>()),
+  appendStepWarning: h.warning,
 }));
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('../src/secrets/user-git-identity.js', () => ({ resolveGitEnv: async () => ({}) }));
@@ -196,6 +201,26 @@ const probes = [
 ] as const;
 
 describe.each(runs)('%s upstream probe', (_name, run) => {
+  it('surfaces an upstream warning without undoing a successful push', async () => {
+    const upstreamError = 'Git could not set the upstream.';
+    h.upstream = { code: 128, stdout: '', stderr: 'private diagnostic' };
+    h.push.mockResolvedValueOnce({ pushed: true, upstreamError });
+    const result = await run();
+    expect(result).toMatchObject({ pushed: true });
+    expect(h.advance).toHaveBeenCalledOnce();
+    expect(JSON.stringify(result)).not.toContain('private diagnostic');
+    if (_name === 'save') {
+      expect(result).toMatchObject({ upstreamError });
+    } else {
+      expect(h.warning).toHaveBeenCalledWith(
+        h.db,
+        PLAN_STEP_ID,
+        expect.stringContaining(upstreamError),
+      );
+      expect(h.remove).toHaveBeenCalledOnce();
+    }
+  });
+
   it.each(probes)('%s', async (_label, probe, expected) => {
     h.upstream = { ...probe };
     await run();

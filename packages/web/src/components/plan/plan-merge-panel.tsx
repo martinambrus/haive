@@ -28,13 +28,20 @@ const ENDED_MERGE_STATUSES = new Set<Task['status']>(['completed', 'cancelled', 
 
 type MergeNotice = { taskId: string; text: string; retry?: boolean };
 
-function mergeOutcome(taskId: string, task: Pick<Task, 'status'>): MergeNotice | null {
+function mergeOutcome(
+  taskId: string,
+  task: Pick<Task, 'status'>,
+  steps: TaskStep[] = [],
+): MergeNotice | null {
   if (!ENDED_MERGE_STATUSES.has(task.status)) return null;
+  const warning = steps.find(
+    (step) => step.stepId === PLAN_MERGE_STEP_ID && step.status === 'done',
+  )?.warningMessage;
   return {
     taskId,
     text:
       task.status === 'completed'
-        ? 'The remote was merged into your checkout and pushed.'
+        ? 'The remote was merged into your checkout and pushed.' + (warning ? ' ' + warning : '')
         : task.status === 'cancelled'
           ? 'This merge was cancelled elsewhere. Its scratch worktree may be discarded unless another merge holds it. This does not undo changes already merged into your checkout.'
           : 'The merge failed. Save and Pull keep any unconfirmed answer. Open the task and choose Retry to resume or Cancel to discard it.',
@@ -144,9 +151,9 @@ export function PlanMergePanel({
       const recover = async (): Promise<void> => {
         attempts++;
         try {
-          const res = await api.get<{ task: Task }>(`/tasks/${previousTaskId}`);
+          const res = await api.get<{ task: Task; steps: TaskStep[] }>(`/tasks/${previousTaskId}`);
           if (cancelled || isTaskDead(res.task)) return;
-          const outcome = mergeOutcome(previousTaskId, res.task);
+          const outcome = mergeOutcome(previousTaskId, res.task, res.steps);
           if (outcome) {
             setNotice(outcome);
             onSettledRef.current();
@@ -178,7 +185,7 @@ export function PlanMergePanel({
         if (settled) {
           if (ended) {
             if (discardRequestedRef.current !== taskId) {
-              setNotice(mergeOutcome(taskId, res.task));
+              setNotice(mergeOutcome(taskId, res.task, res.steps));
             }
             onSettledRef.current();
           }

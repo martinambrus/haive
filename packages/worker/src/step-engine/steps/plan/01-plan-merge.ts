@@ -20,6 +20,7 @@ import { lockPlanMerge } from '@haive/shared/plan';
 import type { Database, DbTx } from '@haive/database';
 import { logger, safeErrorDetails } from '@haive/shared/logger';
 import type { StepDefinition } from '../../step-definition.js';
+import { appendStepWarning } from '../../step-ownership.js';
 import {
   abortMerge as abortGitMerge,
   completeMergeHostSide,
@@ -946,7 +947,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     if (!pushedHead) {
       throw new Error('could not read branch tip; the merge is saved locally, retry the push');
     }
-    await pushBranch({
+    const { upstreamError } = await pushBranch({
       sha: pushedHead,
       cwd: ctx.repoPath,
       branch: d.branch,
@@ -957,6 +958,13 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       userId: ctx.userId,
     });
     result.pushed = true;
+    if (upstreamError) {
+      await appendStepWarning(
+        ctx.db,
+        ctx.taskStepId,
+        `${code(d.branch)} was pushed. ${upstreamError}`,
+      );
+    }
     await advancePlanBaseFromCommit(ctx.db, d.repositoryId, ctx.repoPath, pushedHead, d.branch);
 
     // Only now is the scratch worktree disposable. Removed on the success path only —

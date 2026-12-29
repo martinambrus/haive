@@ -483,12 +483,15 @@ export default function PlanPage() {
       // when the staged files are unchanged, so a second Save is a no-op — but
       // silence looked identical to a second commit, which is exactly the doubt
       // this line removes.
+      const report = result.committed
+        ? `Committed ${result.commitSha?.slice(0, 12) ?? ''}${result.pushed ? ` and pushed to ${result.branch ?? 'origin'}` : ''}.`
+        : result.pushed
+          ? `Already committed — pushed to ${result.branch ?? 'origin'}.`
+          : 'Already up to date — the committed snapshot already matches this plan.';
       setSaveReport(
-        result.committed
-          ? `Committed ${result.commitSha?.slice(0, 12) ?? ''}${result.pushed ? ` and pushed to ${result.branch ?? 'origin'}` : ''}.`
-          : result.pushed
-            ? `Already committed — pushed to ${result.branch ?? 'origin'}.`
-            : 'Already up to date — the committed snapshot already matches this plan.',
+        result.pushed && result.upstreamError
+          ? `${report} Warning: ${result.upstreamError}`
+          : report,
       );
       setSnapshot(await getPlanSnapshot(repositoryId));
     } catch (e) {
