@@ -5,6 +5,7 @@ import {
   UNTRUSTED_FENCE_LEGEND,
   safeTitle,
 } from '../_untrusted-repo.js';
+import { isListableName } from '@haive/shared/step/review';
 import { readTextNoFollow } from '@haive/shared/fs-safe';
 import { and, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -439,7 +440,9 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
       if (primary === undefined) return [];
       const fileTree = det.__fileTree ?? '';
       return det.failingSkills
-        .filter((entry) => isSkillPathId(entry.skillId) && !entry.bundle)
+        .filter(
+          (entry) => isSkillPathId(entry.skillId) && isListableName(entry.skillId) && !entry.bundle,
+        )
         .map((f) => ({
           agentId: f.skillId.slice(0, 120),
           agentTitle: f.skillId,
@@ -520,13 +523,15 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
     for (const dir of targetDirs) diskIndexes.set(dir, await diskIndexHash(ctx.repoPath, dir));
     for (const failing of detected.failingSkills) {
       // The id is a directory name below, removed and rewritten: a stored one may name git data.
-      if (!isSkillPathId(failing.skillId)) {
+      if (!isSkillPathId(failing.skillId) || !isListableName(failing.skillId)) {
         stillFailing.push(failing.skillId);
         outcomes.push({
           agentId: failing.skillId,
           agentTitle: null,
           status: 'failed',
-          errorMessage: 'its ID is not a single non-git-data path segment',
+          errorMessage: !isListableName(failing.skillId)
+            ? 'its ID cannot be safely listed in a prompt'
+            : 'its ID is not a single non-git-data path segment',
         });
         continue;
       }

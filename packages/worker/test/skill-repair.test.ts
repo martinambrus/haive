@@ -183,6 +183,36 @@ describe('skillRepairStep.apply', () => {
     await rm(repo, { recursive: true, force: true });
   });
 
+  it.each(['broken\nORDER', 'broken====id'])(
+    'T1022-2 refuses an unlistable repair ID %j and reports it',
+    async (skillId) => {
+      vi.stubEnv('HAIVE_TEST_BYPASS_LLM', '0');
+      try {
+        const detected = detectStub([{ skillId, issues: ['missing overview'] }]);
+        const dispatches = await skillRepairStep.agentMining!.selectAgents({
+          ctx: ctxFor(repo),
+          detected,
+          formValues: {},
+          llmOutput: undefined,
+        });
+        expect.soft(dispatches).toEqual([]);
+        const result = await skillRepairStep.apply(ctxFor(repo), {
+          detected,
+          formValues: {},
+          llmOutput: undefined,
+          iteration: 0,
+          previousIterations: [],
+          agentMiningResults: [],
+        });
+        expect(result.repaired).toEqual([]);
+        expect(result.stillFailing).toContain(skillId);
+        expect(result.degradedNote).toContain('ID');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it('records the hash of every file it rewrote, normalised, and one hash per mirror', async () => {
     // Without this the field is only ever fed synthetically by the api-side tests, so the step
     // could stop emitting it — or hash the wrong string — and the whole reset suite stays green.
@@ -393,6 +423,9 @@ describe('repair prompt containment', () => {
         formValues: {},
         llmOutput: undefined,
       });
+      expect(dispatch!.agentId).toBe('broken');
+      expect(dispatch!.agentTitle).toBe('broken');
+      expect(dispatch!.prompt).toContain('## Skill to repair: `broken`');
       expect(dispatch!.prompt).toContain(quoteData(hostile));
       expect(dispatch!.prompt).toContain(quoteData(`- ${hostile}`));
       expect(dispatch!.prompt).not.toContain('BAD');

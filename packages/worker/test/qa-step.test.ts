@@ -592,6 +592,19 @@ describe('knowledgeQaResolveStep.apply', () => {
 });
 
 describe('resolve prompt containment', () => {
+  it('T1022-1 gives one consistent order to stage proposed KB bodies', () => {
+    const prompt = knowledgeQaResolveStep.llm!.buildPrompt({
+      detected: { agentQuestions: [], explicitNoQuestions: true, kbFiles: [] },
+      formValues: { userQuestions: 'Where is auth?' },
+    });
+    expect(prompt).toContain('WRITE EACH PROPOSED SECTION TO A FILE');
+    expect(prompt).toContain('.haive/kb-draft/');
+    expect(prompt).not.toContain('Do NOT write any files');
+    expect(prompt).not.toContain('emit the proposed write inline');
+    expect(prompt).toContain('Do NOT write knowledge-base files directly');
+    expect(prompt).toContain('AFTER the user reviews and confirms');
+  });
+
   it('omits hostile scope names and keeps the Haive count outside fences', () => {
     const prompt = knowledgeQaResolveStep.llm!.buildPrompt({
       detected: {
