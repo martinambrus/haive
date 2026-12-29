@@ -806,12 +806,13 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   const dialect = new PgDialect();
   const latest = async ({ where }: { where: SQL }) => {
     const { sql, params } = dialect.sqlToQuery(where);
-    const [taskId, eventType, value] = params;
+    const [taskId, ...types] = params;
+    const value = types.pop();
     const field = /->>'(snapshot|target|stepId)'/.exec(sql)?.[1];
     if (!field) throw new Error('Expected a migration or Skip lookup');
     return record.mock.calls.findLast(
       ([row]) =>
-        row.taskId === taskId && row.eventType === eventType && row.payload[field] === value,
+        row.taskId === taskId && types.includes(row.eventType) && row.payload[field] === value,
     )?.[0];
   };
   const seedMigration = (
@@ -1845,6 +1846,41 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       expect(result.snapshotName).not.toBe(backup);
       expect(m.ddevSnapshot.mock.calls[0]![1]).toBe(result.snapshotName);
       expect(m.runnerExec.mock.calls[2]![1]).toContain(backup);
+    },
+  );
+
+  it.each(['step.done', 'step.skipped'])(
+    'T986U-1 ends backup reuse after %s without a migration',
+    async (eventType) => {
+      await writeConfig('10.11');
+      m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: 'interrupted' });
+      await expect(migrate()).rejects.toThrow(AdvisedStepError);
+      const stale = m.ddevSnapshot.mock.calls[0]![1];
+      if (eventType === 'step.done') {
+        await expect(
+          ddevReconcileStep.apply(ctx, {
+            formValues: { confirmDbMigration: false },
+          } as never),
+        ).resolves.toMatchObject({ action: 'none' });
+      } else {
+        await writeConfig('10.4');
+        m.hashDdevInputs.mockResolvedValue('h0');
+        await expect(ddevReconcileStep.shouldRun!(ctx)).resolves.toBe(false);
+        await writeConfig('10.11');
+        m.hashDdevInputs.mockResolvedValue('h1');
+      }
+      // The queue records the terminal step status before handing off to the next step.
+      record({ id: 'end', taskId: 'task-1', eventType, payload: { stepId: '07c-ddev-reconcile' } });
+      m.runnerExec
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ ...absent, output: stale });
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(AdvisedStepError);
+      expect(m.ddevSnapshot).toHaveBeenCalledTimes(2);
+      const fresh = m.ddevSnapshot.mock.calls[1]![1];
+      await expect(failure).rejects.not.toThrow(stale);
+      await expect(failure).rejects.toThrow(`ddev snapshot restore ${fresh}`);
+      expect(record.mock.calls.at(-1)![0].payload.skipId).toBe('end');
     },
   );
 

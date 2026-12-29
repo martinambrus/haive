@@ -1,5 +1,5 @@
 import { isRenameBackup } from '@haive/shared/database-restore';
-import { and, desc, eq, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { createHash, randomUUID } from 'node:crypto';
@@ -718,13 +718,14 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           `Live database ${live.type}:${live.version}, ${expected}. Check the database before retrying.`,
         );
       }
-      // Retry resets the same row. Skip accepts the live database, so even the
-      // rollback name recovered without a marker must belong to the time since then.
+      // Retry resets the same row. An explicit Skip, an automatic skip or a
+      // completed step (including a declined migration) lets work continue on
+      // the live database. None of its earlier backups covers those writes.
       const { taskEvents } = schema;
-      const lastSkip = await ctx.db.query.taskEvents.findFirst({
+      const lastBoundary = await ctx.db.query.taskEvents.findFirst({
         where: and(
           eq(taskEvents.taskId, ctx.taskId),
-          eq(taskEvents.eventType, 'step.skip'),
+          inArray(taskEvents.eventType, ['step.skip', 'step.skipped', 'step.done']),
           sql`${taskEvents.payload}->>'stepId' = ${ddevReconcileStep.metadata.id}`,
         ),
         orderBy: [desc(taskEvents.createdAt), desc(taskEvents.id)],
@@ -736,9 +737,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         latestSnapshot?: unknown,
         skipId?: unknown,
       ) => {
-        if (lastSkip && lastSkip.id !== skipId)
+        if (lastBoundary && lastBoundary.id !== skipId)
           return migrationRefusal(
-            'The database matches the target, but the import was not verified. No backup from after Skip could be confirmed. Check the live database before continuing.',
+            'The database matches the target, but the import was not verified. No backup from the current attempt could be confirmed. Check the live database before continuing.',
           );
         // Older backups can carry the target label even when the baseline was different.
         const original =
@@ -852,7 +853,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             ? previous.snapshot
             : null);
         originalSnapshot =
-          previous?.skipId === lastSkip?.id &&
+          previous?.skipId === lastBoundary?.id &&
           previous?.verified === false &&
           typeof original === 'string' &&
           validBackup(original) &&
@@ -865,7 +866,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         // A missing event still means the worker may have stopped before dispatch.
         const legacy = prior && prior.taskStepId == null && attempt === undefined;
         const reusable =
-          prior?.payload?.skipId === lastSkip?.id &&
+          prior?.payload?.skipId === lastBoundary?.id &&
           (legacy || (prior?.taskStepId === ctx.taskStepId && canReuse));
         if (!snapshotName || !reusable) {
           const stale = snapshotName;
@@ -962,7 +963,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             eventType: MIGRATION_EVENT,
             payload: {
               snapshot: snapshotName,
-              ...(lastSkip && { skipId: lastSkip.id }),
+              ...(lastBoundary && { skipId: lastBoundary.id }),
               ...(originalSnapshot ? { originalSnapshot } : {}),
               source,
               target: drift.migrateTarget,
