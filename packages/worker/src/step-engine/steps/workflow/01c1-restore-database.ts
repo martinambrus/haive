@@ -430,7 +430,9 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
       if (warning) await appendStepWarning(ctx.db, ctx.taskStepId, warning);
       return { imported: false };
     }
-    const handle = await ensureDdevWithProgress(ctx, d.repoSubpath, { forDumpImport: true });
+    const handle = await ensureDdevWithProgress(ctx, d.repoSubpath, {
+      handlesPendingRestore: true,
+    });
     let imported = false;
     const dumpRunnerPath = d.dumpRunnerPath;
     const pendingUpload = upload?.status === 'complete';

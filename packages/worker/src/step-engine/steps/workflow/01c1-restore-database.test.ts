@@ -507,7 +507,7 @@ describe('uploaded dump cleanup after import', () => {
     }
     expect(await result).toEqual({ imported: true });
     expect(cleanup.ensure).toHaveBeenLastCalledWith(ctx, detected.repoSubpath, {
-      forDumpImport: true,
+      handlesPendingRestore: true,
     });
     expect(cleanup.snapshot.mock.lastCall?.[2].signal).toBe(ctx.signal);
     if (failure.endsWith('unknown count')) {

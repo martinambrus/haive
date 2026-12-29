@@ -3754,8 +3754,8 @@ export async function ensureDdevStarted(
     onPhase?: (line: string) => void;
     signal?: AbortSignal;
     onReady?: (handle: DdevRunnerHandle) => Promise<void>;
-    /** Only a dump import can repair a serving database after its snapshot replay failed. */
-    forDumpImport?: boolean;
+    /** The caller imports a dump or checks the pending restore itself before using the database. */
+    handlesPendingRestore?: boolean;
     /** A true result means 07c already started and restored the renamed project. */
     beforeProjectStart?: (handle: DdevRunnerHandle) => Promise<boolean>;
     removalGuard?: RemovalGuard;
@@ -3793,7 +3793,7 @@ export async function ensureDdevStarted(
                 : undefined;
             scope.throwIfAborted();
             // Keep cancellation armed through debugging/database wiring, including its restart.
-            if (owed === undefined || opts.forDumpImport) {
+            if (owed === undefined || opts.handlesPendingRestore) {
               await opts.onReady?.(handle);
               configured = true;
               scope.throwIfAborted();
@@ -3804,8 +3804,8 @@ export async function ensureDdevStarted(
       // A caller with its own registry check cannot join a boot that would skip it.
       opts.beforeProjectStart ? Symbol(repoSubpath) : repoSubpath,
     );
-    // The boot is shared, but permission to repair the database belongs to each caller.
-    if (owed !== undefined && !opts.forDumpImport)
+    // Each caller sharing the boot must handle an owed restore or refuse the runner.
+    if (owed !== undefined && !opts.handlesPendingRestore)
       throw new DdevRestoreRefused(
         'restore_failed',
         'The DDEV database could not be restored. Retry the step or choose Restore on the task if the database is empty.',

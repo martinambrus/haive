@@ -574,6 +574,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // that conflict inside ensure, before access changes or wiring can restart it.
     let rename: ReconcileApply | undefined;
     const handle = await ensureDdevWithProgress(ctx, repoSubpath, {
+      handlesPendingRestore: true,
       beforeProjectStart: async (existing, onLine, onPhase) => {
         ctx.throwIfCancelled();
         let registeredName;

@@ -466,7 +466,7 @@ export async function ensureDdevWithProgress(
   repoSubpath: string,
   opts: {
     removalGuard?: RemovalGuard;
-    forDumpImport?: boolean;
+    handlesPendingRestore?: boolean;
     beforeProjectStart?: (
       handle: DdevRunnerHandle,
       onLine: DdevLineSink,
@@ -531,7 +531,7 @@ export async function ensureDdevWithProgress(
           onPhase,
           signal: ctx.signal,
           removalGuard: opts.removalGuard,
-          forDumpImport: opts.forDumpImport,
+          handlesPendingRestore: opts.handlesPendingRestore,
           beforeProjectStart: beforeProjectStart
             ? (handle) => beforeProjectStart(handle, onLine, onPhase)
             : undefined,

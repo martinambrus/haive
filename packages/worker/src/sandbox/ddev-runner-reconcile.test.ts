@@ -1071,7 +1071,7 @@ describe('serving replay', () => {
   it('still admits a dump import to repair the failed restore', async () => {
     failReplay();
     await expect(
-      ensureDdevWithProgress(servingContext(), subpath, { forDumpImport: true }),
+      ensureDdevWithProgress(servingContext(), subpath, { handlesPendingRestore: true }),
     ).resolves.toMatchObject({ taskId: task });
     expect(ran('ddev snapshot restore saved')).toBe(true);
     expect(h.owed).toBe('saved');
@@ -1080,7 +1080,9 @@ describe('serving replay', () => {
 
   it('refuses even a dump import while the restore lock is busy', async () => {
     h.locked.mockReturnValueOnce('busy');
-    await expect(ensureDdevStarted(task, subpath, { forDumpImport: true })).rejects.toMatchObject({
+    await expect(
+      ensureDdevStarted(task, subpath, { handlesPendingRestore: true }),
+    ).rejects.toMatchObject({
       reason: 'busy',
       retryable: true,
     });
@@ -1103,7 +1105,7 @@ describe('serving replay', () => {
       failReplay();
       const onReady = vi.fn();
       const app = () => ensureDdevStarted(task, subpath, { onReady });
-      const repair = () => ensureDdevStarted(task, subpath, { forDumpImport: true });
+      const repair = () => ensureDdevStarted(task, subpath, { handlesPendingRestore: true });
       const results = await Promise.allSettled(
         first === 'app' ? [app(), repair()] : [repair(), app()],
       );
