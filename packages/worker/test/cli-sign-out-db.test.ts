@@ -70,6 +70,41 @@ describe.skipIf(!url)('sign-out generation and critical section on PostgreSQL', 
     vi.restoreAllMocks();
     await db.delete(schema.users).where(eq(schema.users.id, userId));
   });
+  it('an expired same-generation job leaves the running job marker intact', async () => {
+    const [provider] = await db
+      .insert(schema.cliProviders)
+      .values({ userId, name: 'codex', label: 'two-jobs', authMode: 'subscription' })
+      .returning();
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const payload = { providerId: provider!.id, userId, authGeneration: provider!.authGeneration };
+    const first = handleSignOutJob(db, payload, {
+      volumeExists: async () => {
+        entered.resolve();
+        await finish.promise;
+        return false;
+      },
+    } as never);
+    await entered.promise;
+    try {
+      const { CLI_SIGN_OUT_AUTH_WAIT_MS } = await import('@haive/shared/constants');
+      await expect(
+        handleSignOutJob(
+          db,
+          payload,
+          {} as never,
+          { timestamp: Date.now() - CLI_SIGN_OUT_AUTH_WAIT_MS - 1, data: {} } as never,
+        ),
+      ).rejects.toThrow();
+      const row = await db.query.cliProviders.findFirst({
+        where: eq(schema.cliProviders.id, provider!.id),
+      });
+      expect(row!.authSignOutScope).toBe(cliAuthScope(provider!));
+    } finally {
+      finish.resolve();
+      await first;
+    }
+  });
   it('stops sign-out before destructive writes after the lock backend is terminated', async () => {
     const [provider] = await db
       .insert(schema.cliProviders)

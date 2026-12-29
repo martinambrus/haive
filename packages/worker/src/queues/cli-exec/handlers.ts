@@ -1823,44 +1823,13 @@ export async function handleLoginCreateJob(
 const CLI_SIGN_OUT_SCOPE_CHANGED_MESSAGE =
   "Sign-out stopped: this CLI's sign-in settings changed while it was interrupted. Some credentials may already be removed. Sign out again.";
 
-async function clearSignOutScope(db: Database, payload: CliSignOutJobPayload): Promise<void> {
-  const provider = await db.query.cliProviders.findFirst({
-    where: eq(schema.cliProviders.id, payload.providerId),
-  });
-  if (!provider?.authSignOutScope || provider.userId !== payload.userId) return;
-  await db
-    .update(schema.cliProviders)
-    .set({ authSignOutScope: null })
-    .where(
-      and(
-        eq(schema.cliProviders.id, payload.providerId),
-        eq(schema.cliProviders.userId, payload.userId),
-        ...(payload.authGeneration !== undefined
-          ? [eq(schema.cliProviders.authGeneration, payload.authGeneration)]
-          : []),
-      ),
-    );
-}
-
 export async function handleSignOutJob(
   db: Database,
   payload: CliSignOutJobPayload,
   runner: DockerRunner = defaultDockerRunner,
   job?: Job,
 ): Promise<CliSignOutJobResult> {
-  try {
-    const result = await runSignOutJob(db, payload, runner, job);
-    if (!result.ok) await clearSignOutScope(db, payload);
-    return result;
-  } catch (err) {
-    if (
-      err instanceof UnrecoverableError ||
-      (job && !(err instanceof DelayedError) && job.attemptsMade + 1 >= (job.opts?.attempts ?? 1))
-    ) {
-      await clearSignOutScope(db, payload);
-    }
-    throw err;
-  }
+  return runSignOutJob(db, payload, runner, job);
 }
 
 async function runSignOutJob(
@@ -1915,6 +1884,8 @@ async function runSignOutJob(
     );
     throw new DelayedError();
   }
+  let ownsMarker = false;
+  let retireMarker = false;
   try {
     // The read before the lock is only for its namespace. A login may have completed
     // while it was being acquired, so judge the generation only from this fresh row.
@@ -1954,13 +1925,6 @@ async function runSignOutJob(
       payload.authGeneration !== undefined &&
       payload.authGeneration !== provider.authGeneration
     ) {
-      if (provider.authSignOutScope) {
-        await release.assertHeld();
-        await db
-          .update(schema.cliProviders)
-          .set({ authSignOutScope: null })
-          .where(eq(schema.cliProviders.id, provider.id));
-      }
       log.info({ providerId: provider.id }, 'cli sign-out superseded by a newer login');
       return { ok: true, superseded: true, removed: [], failed: [] };
     }
@@ -2012,6 +1976,7 @@ async function runSignOutJob(
         await release.assertHeld();
       });
     }
+    ownsMarker = provider.name === 'codex' && provider.authMode === 'subscription';
     const meta = getCliProviderMetadata(provider.name);
     const removed: string[] = [];
     const failed: { name: string; stderr: string }[] = [];
@@ -2120,6 +2085,7 @@ async function runSignOutJob(
       });
     }
 
+    retireMarker = true;
     log.info(
       { providerId: provider.id, removedCount: removed.length, failedCount: failed.length },
       'cli sign-out completed',
@@ -2130,8 +2096,39 @@ async function runSignOutJob(
       failed,
       ...(tokensDeleted ? { tokensDeleted } : {}),
     };
+  } catch (err) {
+    retireMarker =
+      err instanceof UnrecoverableError ||
+      !!(
+        job &&
+        !(err instanceof DelayedError) &&
+        job.attemptsMade + 1 >= (job.opts?.attempts ?? 1)
+      );
+    throw err;
   } finally {
-    await release();
+    try {
+      // Only a call that wrote the marker under this still-held scope can retire it.
+      // An expired, superseded or merely contending delivery owns no marker.
+      if (ownsMarker && retireMarker) {
+        await db.transaction(async (tx) => {
+          await release.assertHeld();
+          await tx
+            .update(schema.cliProviders)
+            .set({ authSignOutScope: null })
+            .where(
+              and(
+                eq(schema.cliProviders.id, payload.providerId),
+                eq(schema.cliProviders.userId, payload.userId),
+                eq(schema.cliProviders.authSignOutScope, lockedScope),
+                eq(schema.cliProviders.authGeneration, provider!.authGeneration),
+              ),
+            );
+          await release.assertHeld();
+        });
+      }
+    } finally {
+      await release();
+    }
   }
 }
 

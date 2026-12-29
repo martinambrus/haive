@@ -75,6 +75,7 @@ interface DbCalls {
 function makeDb(row: ReturnType<typeof makeProviderRow> | null, calls: DbCalls): Database {
   const db = {
     query: {
+      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: {
         async findFirst() {
           return row;
@@ -878,7 +879,11 @@ it('defers a resumed Codex sign-out owned by a terminal before any removal', asy
 
 it('clears sign-out exclusion on a settled partial removal failure', async () => {
   vi.useFakeTimers();
-  const row = { ...makeProviderRow(), authGeneration: 'login', authSignOutScope: 'scope' };
+  const row = {
+    ...makeProviderRow({ name: 'codex' }),
+    authGeneration: 'login',
+    authSignOutScope: 'scope',
+  };
   const calls: DbCalls = { updateSet: null };
   const runner = {
     volumeExists: async () => true,
@@ -896,4 +901,46 @@ it('clears sign-out exclusion on a settled partial removal failure', async () =>
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('a superseded job cannot retire the current sign-out marker', async () => {
+  const row = {
+    ...makeProviderRow({ name: 'codex' }),
+    authGeneration: 'new',
+    authSignOutScope: 'owned-by-new-job',
+  };
+  const calls: DbCalls = { updateSet: null };
+  await expect(
+    handleSignOutJob(
+      makeDb(row, calls),
+      {
+        providerId: row.id,
+        userId: row.userId,
+        authGeneration: 'old',
+      },
+      makeRunner(),
+    ),
+  ).resolves.toMatchObject({ superseded: true });
+  expect(calls.updateSet).toBeNull();
+});
+it('an expired queued job cannot retire another same-generation job marker', async () => {
+  const row = {
+    ...makeProviderRow({ name: 'codex' }),
+    authGeneration: 'same',
+    authSignOutScope: 'other-job',
+  };
+  const calls: DbCalls = { updateSet: null };
+  await expect(
+    handleSignOutJob(
+      makeDb(row, calls),
+      {
+        providerId: row.id,
+        userId: row.userId,
+        authGeneration: 'same',
+      },
+      makeRunner(),
+      { timestamp: Date.now() - CLI_SIGN_OUT_AUTH_WAIT_MS - 1, data: {} } as never,
+    ),
+  ).rejects.toThrow();
+  expect(calls.updateSet).toBeNull();
 });

@@ -251,7 +251,7 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
     });
     expect(await createCodexTerminalClaim(db, provider, input())).not.toBeNull();
   });
-  it('retires interrupted sign-out exclusion when a newer login supersedes the job', async () => {
+  it('keeps another sign-out marker when a newer login supersedes this job', async () => {
     const { handleSignOutJob } = await import('../src/queues/cli-exec/handlers.js');
     await db
       .update(schema.cliProviders)
@@ -264,7 +264,7 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
         {} as never,
       ),
     ).toMatchObject({ ok: true, superseded: true });
-    expect(await createCodexTerminalClaim(db, provider, input())).not.toBeNull();
+    expect(await createCodexTerminalClaim(db, provider, input())).toBeNull();
   });
   it('clears interrupted sign-out exclusion when a new login advances generation', async () => {
     await db
@@ -282,7 +282,7 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
     expect(await createCodexTerminalClaim(db, fresh, input(fresh))).not.toBeNull();
   });
   it.each(['failed', 'expired'] as const)(
-    'clears the sign-out exclusion when the job settles %s',
+    'retires only its own marker when the job settles %s',
     async (mode) => {
       const { handleSignOutJob } = await import('../src/queues/cli-exec/handlers.js');
       await db
@@ -312,8 +312,10 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
       expect(
         (await db.query.cliProviders.findFirst({ where: eq(schema.cliProviders.id, provider.id) }))
           ?.authSignOutScope,
-      ).toBeNull();
-      expect(await createCodexTerminalClaim(db, provider, input())).not.toBeNull();
+      ).toBe(mode === 'expired' ? cliAuthScope(provider) : null);
+      const claim = await createCodexTerminalClaim(db, provider, input());
+      if (mode === 'expired') expect(claim).toBeNull();
+      else expect(claim).not.toBeNull();
     },
   );
   it('survives coordinator replacement, lock loss and owner deletion, fencing stale generations', async () => {
