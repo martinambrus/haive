@@ -105,6 +105,104 @@ describe.skipIf(!url)('sign-out generation and critical section on PostgreSQL', 
       await first;
     }
   });
+  it.each(['changed', 'raced', 'failure', 'lost'] as const)(
+    'retires a resumed marker on terminal %s with real row and lock predicates',
+    async (mode) => {
+      const [provider] = await db
+        .insert(schema.cliProviders)
+        .values({
+          userId,
+          name: 'codex',
+          label: 'resumed cleanup',
+          authMode: 'subscription',
+        })
+        .returning();
+      const scope = cliAuthScope(provider!);
+      await db
+        .update(schema.cliProviders)
+        .set({ authSignOutScope: scope, ...(mode === 'changed' ? { isolateAuth: true } : {}) })
+        .where(eq(schema.cliProviders.id, provider!.id));
+      if (mode === 'raced') {
+        const read = db.query.cliProviders.findFirst.bind(db.query.cliProviders);
+        vi.spyOn(db.query.cliProviders, 'findFirst').mockImplementationOnce((async (
+          ...args: any[]
+        ) => {
+          const row = await (read as any)(...args);
+          await db
+            .update(schema.cliProviders)
+            .set({ isolateAuth: true })
+            .where(eq(schema.cliProviders.id, provider!.id));
+          return row;
+        }) as any);
+      }
+      if (mode === 'failure')
+        vi.spyOn(db.query.codexTerminalAuth, 'findFirst').mockRejectedValueOnce(
+          new Error('synthetic claim read failure'),
+        );
+      const remove = vi.fn();
+      const runner = {
+        volumeExists: async () => {
+          const [holder] = await db.$client`
+            select pid from pg_locks where locktype = 'advisory'
+            and classid = ((hashtextextended(${`cli-auth:${scope}`}, 0) >> 32) & 4294967295)::oid
+            and objid = (hashtextextended(${`cli-auth:${scope}`}, 0) & 4294967295)::oid`;
+          await db.$client`select pg_terminate_backend(${holder!.pid})`;
+          return true;
+        },
+        volumeRemove: remove,
+      } as unknown as DockerRunner;
+      await expect(
+        handleSignOutJob(
+          db,
+          { providerId: provider!.id, userId, authGeneration: provider!.authGeneration },
+          runner,
+          {
+            data: { signOutStarted: true, signOutScope: scope, authScopeChangeAttempts: 5 },
+            attemptsMade: 0,
+            opts: { attempts: 1 },
+          } as never,
+        ),
+      ).rejects.toThrow();
+      expect(remove).not.toHaveBeenCalled();
+      expect(
+        (await db.query.cliProviders.findFirst({
+          where: eq(schema.cliProviders.id, provider!.id),
+        }))!.authSignOutScope,
+      ).toBeNull();
+    },
+  );
+  it('retires the fresh generation marker for a legacy payload after a login wins before lock acquisition', async () => {
+    const [provider] = await db
+      .insert(schema.cliProviders)
+      .values({ userId, name: 'codex', label: 'legacy sign-out', authMode: 'subscription' })
+      .returning();
+    const read = db.query.cliProviders.findFirst.bind(db.query.cliProviders);
+    vi.spyOn(db.query.cliProviders, 'findFirst').mockImplementationOnce((async (...args: any[]) => {
+      const row = await (read as any)(...args);
+      await db
+        .update(schema.cliProviders)
+        .set({ authGeneration: randomUUID() })
+        .where(eq(schema.cliProviders.id, provider!.id));
+      return row;
+    }) as any);
+    const original = new Error('synthetic volume inspection failure');
+    await expect(
+      handleSignOutJob(
+        db,
+        { providerId: provider!.id, userId },
+        {
+          volumeExists: async () => {
+            throw original;
+          },
+        } as never,
+        { data: {}, updateData: async () => {}, attemptsMade: 0, opts: { attempts: 1 } } as never,
+      ),
+    ).rejects.toBe(original);
+    expect(
+      (await db.query.cliProviders.findFirst({ where: eq(schema.cliProviders.id, provider!.id) }))!
+        .authSignOutScope,
+    ).toBeNull();
+  });
   it('stops sign-out before destructive writes after the lock backend is terminated', async () => {
     const [provider] = await db
       .insert(schema.cliProviders)

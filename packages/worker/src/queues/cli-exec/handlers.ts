@@ -1,3 +1,4 @@
+import { CliAuthLockLostError, type CliAuthLock } from '@haive/database';
 import { trackCodexAuthEffect, withCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
 import { codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import { calculateInvocationCompletion } from './invocation-completion.js';
@@ -1884,7 +1885,14 @@ async function runSignOutJob(
     );
     throw new DelayedError();
   }
-  let ownsMarker = false;
+  const markerScope = resuming ? job?.data?.signOutScope : lockedScope;
+  let markerGeneration = provider.authGeneration;
+  let ownsMarker =
+    resuming &&
+    typeof markerScope === 'string' &&
+    provider.authSignOutScope === markerScope &&
+    (payload.authGeneration === undefined || payload.authGeneration === markerGeneration);
+  let markerRetired = false;
   let retireMarker = false;
   try {
     // The read before the lock is only for its namespace. A login may have completed
@@ -1977,6 +1985,7 @@ async function runSignOutJob(
       });
     }
     ownsMarker = provider.name === 'codex' && provider.authMode === 'subscription';
+    if (ownsMarker) markerGeneration = provider.authGeneration;
     const meta = getCliProviderMetadata(provider.name);
     const removed: string[] = [];
     const failed: { name: string; stderr: string }[] = [];
@@ -2083,6 +2092,7 @@ async function runSignOutJob(
           .where(inArray(schema.cliProviders.id, ids));
         await release.assertHeld();
       });
+      markerRetired = true;
     }
 
     retireMarker = true;
@@ -2106,28 +2116,87 @@ async function runSignOutJob(
       );
     throw err;
   } finally {
+    let released = false;
     try {
-      // Only a call that wrote the marker under this still-held scope can retire it.
-      // An expired, superseded or merely contending delivery owns no marker.
-      if (ownsMarker && retireMarker) {
-        await db.transaction(async (tx) => {
-          await release.assertHeld();
-          await tx
-            .update(schema.cliProviders)
-            .set({ authSignOutScope: null })
-            .where(
-              and(
-                eq(schema.cliProviders.id, payload.providerId),
-                eq(schema.cliProviders.userId, payload.userId),
-                eq(schema.cliProviders.authSignOutScope, lockedScope),
-                eq(schema.cliProviders.authGeneration, provider!.authGeneration),
-              ),
-            );
-          await release.assertHeld();
-        });
+      if (ownsMarker && retireMarker && !markerRetired) {
+        // A resumed delivery owns the persisted row/scope/generation too, even when
+        // it fails before rewriting the marker. Never retire under a different scope.
+        let cleanupLock: CliAuthLock | undefined =
+          markerScope === lockedScope ? release : undefined;
+        try {
+          while (!markerRetired) {
+            if (!cleanupLock) {
+              if (!released) {
+                released = true;
+                await release();
+              }
+              cleanupLock = (await tryCliAuthLock(db, markerScope!)) ?? undefined;
+              if (!cleanupLock) {
+                // Started sign-outs have no admission deadline. Keep settlement pending
+                // until this marker is retired or a fresh read proves it no longer ours.
+                const current = await db.query.cliProviders.findFirst({
+                  where: and(
+                    eq(schema.cliProviders.id, payload.providerId),
+                    eq(schema.cliProviders.userId, payload.userId),
+                  ),
+                });
+                if (
+                  !current ||
+                  current.authGeneration !== markerGeneration ||
+                  current.authSignOutScope !== markerScope
+                ) {
+                  markerRetired = true;
+                  break;
+                }
+                await new Promise<void>((resolve) => setTimeout(resolve, 1_000));
+                continue;
+              }
+            }
+            const heldLock = cleanupLock;
+            try {
+              await db.transaction(async (tx) => {
+                await heldLock.assertHeld();
+                await tx
+                  .update(schema.cliProviders)
+                  .set({ authSignOutScope: null })
+                  .where(
+                    and(
+                      eq(schema.cliProviders.id, payload.providerId),
+                      eq(schema.cliProviders.userId, payload.userId),
+                      eq(schema.cliProviders.authSignOutScope, markerScope!),
+                      eq(schema.cliProviders.authGeneration, markerGeneration),
+                    ),
+                  );
+                await heldLock.assertHeld();
+              });
+              markerRetired = true;
+            } catch (err) {
+              if (!(err instanceof CliAuthLockLostError)) throw err;
+              // A loss at either transaction assertion rolls back retirement. Retry
+              // under a new scope lock before letting this final delivery end.
+              if (heldLock === release) released = true;
+              await heldLock();
+              cleanupLock = undefined;
+            }
+          }
+        } finally {
+          if (cleanupLock && cleanupLock !== release) await cleanupLock();
+        }
       }
+    } catch (err) {
+      // Cleanup must never turn a committed success into failure or replace its diagnosis.
+      log.error(
+        { err, providerId: payload.providerId, scope: markerScope },
+        'sign-out marker retirement failed',
+      );
     } finally {
-      await release();
+      if (!released) {
+        try {
+          await release();
+        } catch (err) {
+          log.warn({ err, providerId: payload.providerId }, 'sign-out lock release failed');
+        }
+      }
     }
   }
 }

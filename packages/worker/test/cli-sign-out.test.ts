@@ -944,3 +944,175 @@ it('an expired queued job cannot retire another same-generation job marker', asy
   ).rejects.toThrow();
   expect(calls.updateSet).toBeNull();
 });
+
+it.each(['changed', 'raced', 'failure', 'lost'] as const)(
+  'retires the persisted resumed marker on terminal %s',
+  async (mode) => {
+    const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
+    const row = {
+      ...makeProviderRow({ name: 'codex' }),
+      authGeneration: 'same',
+      authSignOutScope: '',
+    };
+    const scope = cliAuthScope({ ...row, name: 'codex' });
+    row.authSignOutScope = scope;
+    const calls: DbCalls = { updateSet: null };
+    const job = {
+      data: { signOutStarted: true, signOutScope: scope, authScopeChangeAttempts: 5 },
+      attemptsMade: 0,
+      opts: { attempts: 1 },
+    };
+    if (mode === 'changed') row.isolateAuth = true;
+    if (mode === 'raced')
+      lock.acquire.mockImplementationOnce(async () => {
+        row.isolateAuth = true;
+        return lock.release;
+      });
+    const original = new Error('original operation failure');
+    const db = makeDb(row, calls);
+    if (mode === 'failure')
+      (db.query.codexTerminalAuth as any).findFirst = async () => {
+        throw original;
+      };
+    if (mode === 'lost') lock.release.assertHeld.mockRejectedValueOnce(original);
+    try {
+      await expect(
+        handleSignOutJob(
+          db,
+          { providerId: row.id, userId: row.userId, authGeneration: 'same' },
+          makeRunner(),
+          job as never,
+        ),
+      ).rejects.toThrow(
+        mode === 'failure' || mode === 'lost'
+          ? original
+          : /settings changed while it was interrupted/,
+      );
+      expect(calls.updateSet).toMatchObject({ authSignOutScope: null });
+    } finally {
+      lock.release.assertHeld.mockReset().mockResolvedValue(undefined);
+    }
+  },
+);
+it('does not reassert a lost lock after sign-out has committed marker retirement', async () => {
+  const row = {
+    ...makeProviderRow({ name: 'codex' }),
+    authGeneration: 'same',
+    authSignOutScope: null,
+  };
+  const db = makeDb(row, { updateSet: null });
+  const originalTransaction = db.transaction.bind(db);
+  let transactions = 0;
+  db.transaction = (async (fn: any) => {
+    if (++transactions > 2) throw new Error('redundant retirement after successful commit');
+    return originalTransaction(fn);
+  }) as typeof db.transaction;
+  await expect(
+    handleSignOutJob(db, { providerId: row.id, userId: row.userId }, makeRunner()),
+  ).resolves.toMatchObject({ ok: true });
+});
+it('a cleanup failure preserves the original operation error', async () => {
+  const row = { ...makeProviderRow({ name: 'codex' }), authGeneration: 'same' };
+  const db = makeDb(row, { updateSet: null });
+  const runner = makeRunner();
+  const original = new Error('volume inspection failed');
+  runner.volumeExists = async () => {
+    lock.release.assertHeld.mockRejectedValue(new Error('lock lost in cleanup'));
+    throw original;
+  };
+  try {
+    await expect(
+      handleSignOutJob(db, { providerId: row.id, userId: row.userId }, runner, {
+        data: {},
+        updateData: async () => {},
+        attemptsMade: 0,
+        opts: { attempts: 1 },
+      } as never),
+    ).rejects.toBe(original);
+  } finally {
+    lock.release.assertHeld.mockReset().mockResolvedValue(undefined);
+  }
+});
+
+it('keeps final settlement pending until a contended cleanup scope can retire its resumed marker', async () => {
+  vi.useFakeTimers();
+  const row = {
+    ...makeProviderRow({ name: 'codex' }),
+    authGeneration: 'same',
+    authSignOutScope: '',
+  };
+  const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
+  const scope = cliAuthScope({ ...row, name: 'codex' });
+  row.authSignOutScope = scope;
+  const calls: DbCalls = { updateSet: null };
+  const runner = makeRunner();
+  const original = new Error('original volume failure');
+  runner.volumeExists = async () => {
+    lock.release.assertHeld.mockRejectedValueOnce(
+      new (await import('@haive/database')).CliAuthLockLostError(),
+    );
+    throw original;
+  };
+  lock.acquire
+    .mockResolvedValueOnce(lock.release)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValue(lock.release);
+  let settled = false;
+  const result = handleSignOutJob(
+    makeDb(row, calls),
+    { providerId: row.id, userId: row.userId, authGeneration: row.authGeneration },
+    runner,
+    {
+      data: { signOutStarted: true, signOutScope: scope },
+      attemptsMade: 0,
+      opts: { attempts: 1 },
+    } as never,
+  )
+    .catch((err: unknown) => err)
+    .finally(() => {
+      settled = true;
+    });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await result).toBe(original);
+    expect(calls.updateSet).toMatchObject({ authSignOutScope: null });
+  } finally {
+    await vi.runAllTimersAsync();
+    await result;
+    lock.release.assertHeld.mockReset().mockResolvedValue(undefined);
+    vi.useRealTimers();
+  }
+});
+
+it.each([0, 1])(
+  'reacquires after backend loss at cleanup transaction assertion %s',
+  async (position) => {
+    const { CliAuthLockLostError } = await import('@haive/database');
+    const row = { ...makeProviderRow({ name: 'codex' }), authGeneration: 'same' };
+    const calls: DbCalls = { updateSet: null };
+    const runner = makeRunner();
+    const original = new Error('original volume failure');
+    runner.volumeExists = async () => {
+      if (position === 1) lock.release.assertHeld.mockResolvedValueOnce(undefined);
+      lock.release.assertHeld.mockRejectedValueOnce(new CliAuthLockLostError());
+      throw original;
+    };
+    try {
+      await expect(
+        handleSignOutJob(makeDb(row, calls), { providerId: row.id, userId: row.userId }, runner, {
+          data: {},
+          updateData: async () => {},
+          attemptsMade: 0,
+          opts: { attempts: 1 },
+        } as never),
+      ).rejects.toBe(original);
+      expect(lock.acquire).toHaveBeenCalledTimes(2);
+      expect(calls.updateSet).toMatchObject({ authSignOutScope: null });
+    } finally {
+      lock.release.assertHeld.mockReset().mockResolvedValue(undefined);
+    }
+  },
+);
