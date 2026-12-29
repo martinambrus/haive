@@ -313,7 +313,10 @@ function hasComposerAuth(
         const nameStart = offset + word.indexOf(name);
         const trimmed = word.trimEnd();
         if (
-          composerNameCredential(name, nameStart, nameStart + name.length, columns) ||
+          // A single opaque word can itself be a token. Only exempt a
+          // recognizable hyphenated field name, never its value.
+          (!/^[a-z0-9]+(?:-[a-z0-9]+)+$/i.test(name) &&
+            composerNameCredential(name, nameStart, nameStart + name.length, columns)) ||
           hasComposerHeaderCredential(
             name,
             trimmed.slice(colon + 1).trimStart(),

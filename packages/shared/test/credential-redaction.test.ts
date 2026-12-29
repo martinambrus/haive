@@ -1015,6 +1015,18 @@ describe('T994w preview coverage', () => {
     },
   );
 
+  it.each(['X-B3-TraceId', 'Strict-Transport-Security', 'X-Auth0-Client'])(
+    'T994w-2 recognizes a Composer header name %s without exempting its value',
+    (name) => {
+      const header = (text: string) =>
+        'composer config custom-headers.host "' + name + ': ' + text + '"';
+      expect.soft(hits(header('$TRACE'))).toEqual(new Set());
+      expect.soft(hits(header('app'))).toEqual(new Set());
+      expect.soft(hits(header(value))).toEqual(new Set());
+      expect(hits(header(value), 1)).toEqual(new Set([1]));
+    },
+  );
+
   it('T994w-fix checks the name of a Composer header independently of its covered value', () => {
     const header = (name: string) => `composer config custom-headers.host " ${name} : ${value}"`;
     expect(hits(header('X-Client'))).toEqual(new Set());
