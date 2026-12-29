@@ -88,14 +88,7 @@ export async function isWorktreeRegistered(
   return list.stdout.split('\n').some((l) => l === `worktree ${worktreePath}`);
 }
 
-/** The worktrees git lists for `repoPath` with `branchRef` (`refs/heads/<name>`) checked out.
- *  `-z` keeps paths literal. A list git could not give throws, never reads as "nobody holds it".
- *  Cleanup also checks detached rebase/bisect holders through their administrative state. */
-export async function worktreesHoldingBranch(
-  repoPath: string,
-  branchRef: string,
-  includeDetachedOperations = false,
-): Promise<string[]> {
+async function listedWorktrees(repoPath: string, branchRef?: string) {
   const list = await gitRun(repoPath, ['worktree', 'list', '--porcelain', '-z']);
   if (list.code !== 0) {
     throw new Error(
@@ -107,9 +100,25 @@ export async function worktreesHoldingBranch(
   const detached: string[] = [];
   for (const field of list.stdout.split('\0')) {
     if (field.startsWith('worktree ')) worktree = field.slice(9);
-    if (field === `branch ${branchRef}`) holders.push(worktree);
+    if (branchRef && field === `branch ${branchRef}`) holders.push(worktree);
     if (field === 'detached') detached.push(worktree);
   }
+  return { holders, detached };
+}
+
+export async function detachedWorktrees(repoPath: string): Promise<string[]> {
+  return (await listedWorktrees(repoPath)).detached;
+}
+
+/** The worktrees git lists for `repoPath` with `branchRef` (`refs/heads/<name>`) checked out.
+ *  `-z` keeps paths literal. A list git could not give throws, never reads as "nobody holds it".
+ *  Cleanup also checks detached rebase/bisect holders through their administrative state. */
+export async function worktreesHoldingBranch(
+  repoPath: string,
+  branchRef: string,
+  includeDetachedOperations = false,
+): Promise<string[]> {
+  const { holders, detached } = await listedWorktrees(repoPath, branchRef);
   if (includeDetachedOperations) {
     for (const dir of detached) {
       const located = await gitRun(dir, ['rev-parse', '--absolute-git-dir']);

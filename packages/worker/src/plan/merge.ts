@@ -15,7 +15,7 @@ import { gitOperationInProgress, mergeStateHeld } from '../repo/git-operation.js
 import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { WORKTREE_SUBDIR } from '../repo/worktree-paths.js';
-import { isWorktreeRegistered } from '../repo/git-workspace.js';
+import { detachedWorktrees, isWorktreeRegistered } from '../repo/git-workspace.js';
 import {
   abortMerge as abortGitMerge,
   handBackAfterMove,
@@ -188,9 +188,33 @@ export async function removeUnusedPlanMergeWorktree(
     logger.warn({ code: removed.code }, 'Could not remove unused plan merge worktree');
 }
 
+// Like projection moves, confirmations run in the install's single worker. A cancel
+// can reach cleanup before a running pass exits. A stopped worker leaves no live owner.
+const activeConfirmations = new Set<string>();
+const confirmationName =
+  /^plan-confirm-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+async function removeConfirmation(repoPath: string, dir: string): Promise<void> {
+  const removed = await gitRun(repoPath, ['worktree', 'remove', '--force', dir]);
+  if (removed.code !== 0)
+    logger.warn({ code: removed.code }, 'Could not remove plan confirmation worktree');
+}
+
+async function removeAbandonedConfirmations(repoPath: string): Promise<void> {
+  const parent = `${repoPath}/${WORKTREE_SUBDIR}/`;
+  for (const dir of await detachedWorktrees(repoPath)) {
+    if (!dir.startsWith(parent) || !confirmationName.test(dir.slice(parent.length))) continue;
+    if (activeConfirmations.has(dir)) continue;
+    await removeConfirmation(repoPath, dir);
+  }
+}
+
 export async function removePlanMergeWorktree(repoPath: string): Promise<void> {
   const worktreePath = planMergeWorktreePath(repoPath);
   await gitRun(repoPath, ['worktree', 'remove', '--force', worktreePath]).catch(() => undefined);
+  await removeAbandonedConfirmations(repoPath).catch((err: unknown) => {
+    logger.warn(safeErrorDetails(err), 'Could not clean up abandoned plan confirmations');
+  });
   await gitRun(repoPath, ['worktree', 'prune']).catch(() => undefined);
 }
 
@@ -624,10 +648,13 @@ async function confirmationProjectionTree(
   const worktree = `${dir}/${WORKTREE_SUBDIR}/plan-confirm-${randomUUID()}`;
   // The resolver takes the incoming side on conflicts. Here the checkout changed
   // after the answer was parked. The final commit still has the checkout as first parent.
-  const added = await gitRun(dir, ['worktree', 'add', '--detach', worktree, answer]);
-  if (added.code !== 0)
-    throw new Error(`git worktree add (plan confirmation) failed (exit ${added.code}).`);
+  let created = false;
+  activeConfirmations.add(worktree);
   try {
+    const added = await gitRun(dir, ['worktree', 'add', '--detach', worktree, answer]);
+    if (added.code !== 0)
+      throw new Error(`git worktree add (plan confirmation) failed (exit ${added.code}).`);
+    created = true;
     const opened = await openMerge(worktree, head, ['--no-commit'], gitEnv);
     if (opened.kind === 'refused')
       throw new Error('Git could not open the plan confirmation merge.');
@@ -644,12 +671,11 @@ async function confirmationProjectionTree(
       throw new Error(`git write-tree (plan confirmation) failed (exit ${result.code}).`);
     return tree;
   } finally {
-    const removed = await gitRun(dir, ['worktree', 'remove', '--force', worktree]);
-    if (removed.code !== 0)
-      logger.warn(
-        { head, answer, code: removed.code },
-        'Could not remove plan confirmation worktree',
-      );
+    try {
+      if (created) await removeConfirmation(dir, worktree);
+    } finally {
+      activeConfirmations.delete(worktree);
+    }
   }
 }
 

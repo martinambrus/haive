@@ -959,6 +959,26 @@ describe("plan merge: discarding a cancelled conversation's merge", () => {
   const registered = async (local: string, wt: string): Promise<boolean> =>
     (await git(local, ['worktree', 'list', '--porcelain'])).includes(`worktree ${wt}`);
 
+  it('reaps abandoned confirmation worktrees only after the last holder leaves', async () => {
+    const local = await unrelatedPair();
+    const { db, flags } = fakeDb();
+    flags.repoPath = local;
+    const { wt } = await open(local, db);
+    const stale = path.join(path.dirname(wt), 'plan-confirm-11111111-2222-4333-8444-555555555555');
+    const other = path.join(path.dirname(wt), 'plan-confirm-notes');
+    await git(local, ['worktree', 'add', '--detach', stale, 'HEAD']);
+    await git(local, ['worktree', 'add', '--detach', other, 'HEAD']);
+    expect(await gitCode(stale, ['merge', '--allow-unrelated-histories', 'origin/main'])).toBe(1);
+    flags.others = [{ id: 't2' }];
+    await discardPlanMerge(db as never, 't1');
+    expect(await registered(local, stale)).toBe(true);
+    flags.others = [];
+    await discardPlanMerge(db as never, 't2');
+    expect(await registered(local, other)).toBe(true);
+    expect.soft(await registered(local, stale)).toBe(false);
+    await expect(lstat(stale)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('removes the scratch worktree, so the next conversation starts the merge afresh', async () => {
     const local = await unrelatedPair();
     const { db, flags } = fakeDb();
