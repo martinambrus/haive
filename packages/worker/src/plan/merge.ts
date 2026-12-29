@@ -560,17 +560,31 @@ async function isAncestor(dir: string, older: string, newer: string): Promise<bo
   throw new Error(`git merge-base (plan merge) failed (exit ${result.code}).`);
 }
 
-// A first parent with commits outside the checkout may itself hold unlanded work.
+// Detect can stack another origin merge on an answer while confirmation is parked.
+// Walk back through those merges, stopping before any independent scratch commit.
+async function checkoutAdvancedFromAnswer(
+  dir: string,
+  head: string,
+  answer: string,
+): Promise<boolean> {
+  let merge = answer;
+  while (await commitOf(dir, `${merge}^2`)) {
+    const parent = await commitOf(dir, `${merge}^1`);
+    if (!parent) return false;
+    if (await isAncestor(dir, parent, head)) return true;
+    merge = parent;
+  }
+  return false;
+}
+
 export async function planRevisionBase(
   repoPath: string,
   branch: string,
-  firstParent: string,
+  answer: { sha: string; head: string },
 ): Promise<string> {
   const head = await commitOf(repoPath, `refs/heads/${branch}`);
   if (!head) throw new Error('The checkout branch is unavailable. Restore it and retry this step.');
-  return head !== firstParent && (await isAncestor(repoPath, firstParent, head))
-    ? head
-    : firstParent;
+  return (await checkoutAdvancedFromAnswer(repoPath, head, answer.sha)) ? head : answer.head;
 }
 
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -589,7 +603,7 @@ export async function planConfirmationTip(
     (await isAncestor(dir, answer, head))
   )
     return answer;
-  if (!(await commitOf(dir, `${answer}^2`)) || !(await isAncestor(dir, `${answer}^1`, head))) {
+  if (!(await checkoutAdvancedFromAnswer(dir, head, answer))) {
     return answer;
   }
 

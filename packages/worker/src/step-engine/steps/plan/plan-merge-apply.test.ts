@@ -1,3 +1,5 @@
+import { gitTemplate } from '../../../../test/support/git-template.js';
+import { planConfirmationTip } from '../../../plan/merge.js';
 import { fixtureBase, networkGitArgs } from '../../../../test/support/git-http.js';
 import { execFile } from 'node:child_process';
 import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -385,6 +387,58 @@ const revise = (
     iteration: 0,
     previousIterations: [],
   });
+
+const parked = gitTemplate(async (root) => {
+  const remote = path.join(root, 'remote');
+  const local = path.join(root, 'local');
+  await git(root, ['init', '-b', 'main', remote]);
+  await git(remote, ['config', 'gc.auto', '0']);
+  await write(remote, 'README.md', 'a\n');
+  await git(remote, ['add', '.']);
+  await git(remote, ['commit', '-m', 'base']);
+  await git(root, ['clone', '--depth', '1', remote, local]);
+  await git(local, ['config', 'gc.auto', '0']);
+  await write(local, 'README.md', 'b\n');
+  await git(local, ['commit', '-am', 'ours']);
+  await write(remote, 'README.md', 'c\n');
+  await git(remote, ['commit', '-am', 'theirs']);
+}, fixtureBase);
+
+async function parkedAnswer() {
+  const { dir } = await parked.copy();
+  const remote = path.join(dir, 'remote');
+  const local = path.join(dir, 'local');
+  await git(local, ['remote', 'set-url', 'origin', remote]);
+  const { db } = fakeDb();
+  return { local, remote, ...(await resolved(local, db, 'b c\n')) };
+}
+
+it.each(['checkout first', 'origin first'])('recovers a stacked answer with %s', async (order) => {
+  const { local, remote, ctx, wt } = await parkedAnswer();
+  const advance = () => git(local, ['commit', '--allow-empty', '-m', 'checkout advanced']);
+  if (order === 'checkout first') await advance();
+  await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);
+  const collect = await planMergeStep.detect!(ctx);
+  if (order === 'origin first') await advance();
+  const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  expect(await git(wt, ['rev-list', '--first-parent', '--merges', '--count', 'main..HEAD'])).toBe(
+    '2\n',
+  );
+  const tip = await planConfirmationTip(local, head, answer, {
+    GIT_AUTHOR_NAME: 'T',
+    GIT_AUTHOR_EMAIL: 't@haive.local',
+    GIT_COMMITTER_NAME: 'T',
+    GIT_COMMITTER_EMAIL: 't@haive.local',
+  });
+  expect.soft((await git(local, ['rev-parse', tip + '^1'])).trim()).toBe(head);
+  expect(await git(local, ['show', tip + ':README.md'])).toBe('b c\n');
+  await revise(ctx, collect);
+  const next = await planMergeStep.detect!(ctx);
+  expect.soft(next.conflicts).toEqual(['README.md']);
+  expect.soft(next.priorResolution?.sha).toBe(answer);
+  expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(head);
+});
 
 describe('plan merge: asking for a change after the merge was resolved', () => {
   it('keeps the answer for Revise when a checkout commit conflicts on Confirm', async () => {

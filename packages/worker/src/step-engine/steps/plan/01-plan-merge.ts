@@ -390,7 +390,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
             last?.role === 'user'
               ? await unlandedResolvedMerge({ repoPath: ctx.repoPath, worktreePath, branch })
               : null;
-          if (unlanded) unlanded.head = await planRevisionBase(ctx.repoPath, branch, unlanded.head);
+          if (unlanded) unlanded.head = await planRevisionBase(ctx.repoPath, branch, unlanded);
           // Before the reset takes the answer back, and not twice for one that a crash left half taken.
           if (unlanded && (unlanded.sha !== priorRef?.sha || unlanded.head !== priorRef.head)) {
             await ctx.db.insert(schema.taskEvents).values({
