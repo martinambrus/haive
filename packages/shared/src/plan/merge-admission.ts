@@ -3,7 +3,12 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { schema, type DbTx } from '@haive/database';
-import { lstatNoFollow, readTextNoFollow, writeFileNoFollow } from '../fs-safe.js';
+import {
+  isResourceLimitError,
+  lstatNoFollow,
+  readTextNoFollow,
+  writeFileNoFollow,
+} from '../fs-safe.js';
 import { hardenGitArgs } from '../git-args.js';
 import { PLAN_MERGE_LIVE_STATUSES } from '../schemas/tasks.js';
 import { WORKTREE_SUBDIR } from '../task-worktree.js';
@@ -130,7 +135,10 @@ export async function planScratchRefusal(
   let scratch: Awaited<ReturnType<typeof scratchState>>;
   try {
     scratch = await scratchState(root);
-  } catch {
+  } catch (err) {
+    // Running out of descriptors is the process's condition, not a fact about the worktree:
+    // it reaches the api's 500 and its error log (error-diagnostics.md).
+    if (isResourceLimitError(err)) throw err;
     // A refusal, not a server error, so the person learns what to check.
     return { reason: 'plan_merge_unverified' };
   }
