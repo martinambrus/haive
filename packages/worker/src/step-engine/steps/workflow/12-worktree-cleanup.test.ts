@@ -4786,6 +4786,10 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
           expect(typeof snapshot.originBinding).toBe('string');
           expect(JSON.stringify(snapshot).includes(prefix)).toBe(false);
         }
+        // Git serves the same fixture with a trailing slash, but the live binding now differs.
+        const live = approved + '/';
+        await git(parent, ['remote', 'set-url', 'origin', live]);
+        expect((await gitPush.getOriginUrl(parent)) === live).toBe(true);
         const h = makeDb();
         const detected = det(wt, {
           hasOrigin: true,

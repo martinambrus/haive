@@ -1007,6 +1007,65 @@ describe('T994w preview coverage', () => {
     expect(hits(prefix + 'admin"' + token + '"')).toEqual(new Set([1]));
   });
 
+  it.each([',', '}', ']'])('checks a quoted HTTP basic password starting with %s', (mark) => {
+    const prefix = 'x="run composer config http-basic.host admin \t"';
+    for (const gap of ['', ' \t', '],']) {
+      const line = prefix + mark + gap + randomUUID() + '"';
+      expect.soft(hits(line)).toEqual(new Set([1]));
+      expect.soft(scanTextForCredentials('f', line)).toHaveLength(1);
+      expect.soft(createCredentialLineRedactor()(line) === CREDENTIAL_WITHHELD).toBe(true);
+    }
+  });
+
+  it.each(['trailing blanks', 'earlier quoted user'])(
+    'ends an HTTP basic command at its JSON boundary with %s',
+    (shape) => {
+      const prefix = 'composer config http-basic.host ';
+      const command = (user: string) =>
+        shape === 'trailing blanks'
+          ? prefix + user + ' '
+          : prefix + '"build" $PASSWORD && ' + prefix + user;
+      const wrap = (user: string) => JSON.stringify({ command: command(user), version: '1.0.0' });
+      expect.soft(hits(wrap('admin'))).toEqual(new Set());
+      expect.soft(scanTextForCredentials('f', wrap('admin'))).toHaveLength(0);
+      expect.soft(hits(wrap(value))).toEqual(new Set());
+      expect.soft(hits(wrap(randomUUID()))).toEqual(new Set([1]));
+      const password = randomBytes(2).toString('hex');
+      for (const argv of [
+        [command('admin'), password],
+        { command: command('admin'), args: [password] },
+      ]) {
+        expect.soft(hits(JSON.stringify(argv))).toEqual(new Set([1]));
+      }
+    },
+  );
+
+  it('withholds a secret-looking HTTP basic password starting with a hash', () => {
+    const prefix = 'composer config http-basic.host admin #';
+    for (const password of [randomBytes(4).toString('hex') + '1', randomUUID()]) {
+      const line = prefix + password;
+      expect.soft(hits(line)).toEqual(new Set([1]));
+      expect.soft(scanTextForCredentials('f', line)).toHaveLength(1);
+      expect.soft(createCredentialLineRedactor()(line) === CREDENTIAL_WITHHELD).toBe(true);
+    }
+  });
+
+  it('ends HTTP basic at an unquoted one-word comment', () => {
+    const prefix = 'composer config http-basic.host ';
+    expect.soft(hits(prefix + 'admin #ci')).toEqual(new Set());
+    expect.soft(scanTextForCredentials('f', prefix + 'admin #ci')).toHaveLength(0);
+    expect.soft(hits(prefix + value + ' #ci')).toEqual(new Set());
+    expect.soft(hits(prefix + randomUUID() + ' #ci')).toEqual(new Set([1]));
+    // A longer word without a digit is a password a shell may pass literally.
+    const letters =
+      '#' + Array.from(randomBytes(12), (b) => String.fromCharCode(97 + (b % 26))).join('');
+    expect.soft(hits(prefix + 'admin ' + letters)).toEqual(new Set([1]));
+    expect.soft(hits(JSON.stringify([prefix + 'admin ' + letters]))).toEqual(new Set([1]));
+    const password = '#' + randomBytes(2).toString('hex');
+    expect.soft(hits(prefix + "admin '" + password + "'")).toEqual(new Set([1]));
+    expect.soft(hits(prefix + 'admin \\' + password)).toEqual(new Set([1]));
+  });
+
   it('T994w-3 reads an empty HTTP basic password as absent', () => {
     const prefix = 'composer config http-basic.host ';
     for (const empty of ['""', "''"]) {

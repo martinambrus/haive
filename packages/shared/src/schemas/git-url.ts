@@ -143,6 +143,17 @@ function plainHost(authority: string): boolean {
   return host.toLowerCase() === 'localhost' || DOTTED_HOST.test(host);
 }
 
+// A numeric version is a common ref. Only treat decimal labels as an IP when
+// all four octets are present, including when a root dot follows the last one.
+function secondHost(word: string): boolean {
+  const name = word.replace(/\.$/, '');
+  if (/^[\d.]+$/.test(name)) return plainHost(name);
+  if (!plainHost(word)) return false;
+  if (word.startsWith('[')) return true;
+  if (/(?:^|\.)0x/i.test(name) && URL.canParse('http://' + name)) return true;
+  return /[a-z]/i.test(name.slice(name.lastIndexOf('.') + 1));
+}
+
 /** Inspect the original spelling before a parser or binding helper drops the suffix.
  * Git ends the authority at the first slash, question mark or hash. A later @
  * can terminate a split credential even if the authority already contains one. */
@@ -171,12 +182,33 @@ export function hasAmbiguousGitUserinfo(value: string): boolean {
   // Check before dropping a query or fragment so a withheld identity stays
   // protected when it is saved. Numeric version labels alone are ordinary refs.
   if (!/:\d*$/.test(authority)) return false;
-  for (const match of rest.slice(end).matchAll(/@(\[[\da-f:.]+\]|[\w.-]+)/gi)) {
+  const suffix = rest.slice(end);
+  const query = suffix.search(/[?#]/);
+  const pathEnd = query < 0 ? suffix.length : query;
+  for (const match of suffix.matchAll(/@(\[[\da-f:.]+\]|[\w.-]+)/gi)) {
     const word = match[1]!;
-    if (!plainHost(word)) continue;
-    if (word.startsWith('[') || /^[\d.]+$/.test(word)) return true;
-    const name = word.replace(/\.$/, '');
-    if (/[a-z]/i.test(name.slice(name.lastIndexOf('.') + 1))) return true;
+    const after = match.index + match[0].length;
+    if (after <= pathEnd) {
+      // Only a final file can have an image scale suffix. The same spelling
+      // before a slash can be the host of a split credential.
+      if (
+        after === pathEnd &&
+        /[\w.-]/.test(suffix[match.index - 1]!) &&
+        /^\d+x\.(?:png|jpe?g|gif|webp|avif|svg)$/i.test(word)
+      )
+        continue;
+      // A prerelease or a pnpm peer suffix belongs to the package version.
+      // Keep checking each later @ independently, including in the query.
+      if ((after === pathEnd || suffix[after] === '/') && /^v?\d+\.\d+\.\d+-[\w-]+$/i.test(word))
+        continue;
+      if (
+        suffix[after] === '@' &&
+        /\d/.test(suffix[after + 1] ?? '') &&
+        /^\d+\.\d+\.\d+_[\w-]+$/.test(word)
+      )
+        continue;
+    }
+    if (secondHost(word)) return true;
   }
   return false;
 }
@@ -357,12 +389,59 @@ function findUrlScheme(
   return null;
 }
 
+// An open span alone cannot distinguish a token from a host or a dotted
+// login and numeric password from a host and port. Keep the mention exception
+// to short names without digits and local or reserved example targets.
+function commandHost(authority: string): boolean {
+  return (
+    /^[a-z][a-z-]{0,22}$/i.test(authority) ||
+    /^(?:localhost|[a-z][a-z-]{0,22}\.(?:test|example)):\d{1,5}$/i.test(authority)
+  );
+}
+
+// A quote inside a credential can match the one Git put around the address.
+// In that case require another closing quote on the next word, so a contact
+// following a complete quoted URL stays separate.
+function afterQuote(
+  text: string,
+  start: number,
+  end: number,
+  inCommand: boolean,
+): number | undefined {
+  const quote = text[end];
+  if (!quote || !/['"`]/.test(quote)) return undefined;
+  let next = end + 1;
+  while (text[next] === ' ' || text[next] === '\t') next++;
+  if (next === end + 1) return undefined;
+  if (text[start - 1] === quote) {
+    let close = next;
+    while (close < text.length && !/[\s'"`]/.test(text[close]!)) close++;
+    if (close === next || text[close] !== quote) return undefined;
+  } else if (quote === '`' && text[next] === '@' && inCommand) {
+    // A bare mention after a backtick-quoted command belongs to the prose.
+    // Keep checking a possible host followed by a path.
+    let stop = next + 1;
+    while (stop < text.length && /[\w-]/.test(text[stop]!)) stop++;
+    if (stop > next + 1 && (stop === text.length || /\s/.test(text[stop]!))) return undefined;
+  }
+  return next;
+}
+
 /** Diagnostic output can contain several URLs; use the same userinfo policy for each one. */
 export function redactGitText(text: string): string {
   let output = '';
   let cursor = 0;
+  let scanned = 0;
+  let openBacktick = -1;
   for (let match = findUrlScheme(text, cursor); match; match = findUrlScheme(text, cursor)) {
     const { start, authorityStart } = match;
+    // A previous URL may have opened or closed a span. Count each backtick
+    // once, including delimiters consumed while withholding a split address.
+    for (; scanned < start; scanned++) {
+      const c = text[scanned];
+      if (c === '\r' || c === '\n') openBacktick = -1;
+      else if (c === '`') openBacktick = openBacktick < 0 ? scanned : -1;
+    }
     const delimiter = text.slice(authorityStart).search(/[\s'"<>`]/);
     let end = delimiter < 0 ? text.length : authorityStart + delimiter;
     const first = text.slice(start, end);
@@ -373,13 +452,13 @@ export function redactGitText(text: string): string {
     const protocol = text.slice(start, authorityStart - 2).toLowerCase();
     const boundary = text[end] ?? '';
     const isHost = plainHost(authority);
-    const splitQuote =
-      /['"`]/.test(boundary) &&
-      text[start - 1] !== boundary &&
-      /[ \t]/.test(text[end + 1] ?? '') &&
-      (!isHost || /[:@]/.test(authority));
-    // `<`, `>` and a backtick cannot end an ordinary URL in text, so after one
-    // even a host-shaped prefix (`user.name:123>...@host`) may be userinfo.
+    const nextWord =
+      !isHost || /[:@]/.test(authority)
+        ? afterQuote(text, start, end, openBacktick >= cursor && commandHost(authority))
+        : undefined;
+    const splitQuote = nextWord !== undefined;
+    // With no space after a delimiter even a host-shaped prefix
+    // (`user.name:123>...@host`) may be userinfo.
     if (
       !rest.includes('/') &&
       mayCarryUserinfo(protocol, authority) &&
@@ -418,11 +497,15 @@ export function redactGitText(text: string): string {
             end = suffixEnd < 0 ? text.length : at + 1 + suffixEnd;
           }
         } else {
-          const continuation =
-            ordinaryAuthority && !splitQuote ? /^[ \t]?[^\s/'"]*/ : /^['"<>`]?[ \t]?[^\s/]*/;
-          const relativeAt = continuation.exec(tail)![0].lastIndexOf('@');
+          const from = splitQuote ? nextWord : end;
+          const continuation = splitQuote
+            ? /^[^\s/]*/
+            : ordinaryAuthority
+              ? /^[ \t]?[^\s/'"]*/
+              : /^['"<>`]?[ \t]?[^\s/]*/;
+          const relativeAt = continuation.exec(text.slice(from))![0].lastIndexOf('@');
           if (relativeAt >= 0) {
-            const at = end + relativeAt;
+            const at = from + relativeAt;
             const suffixEnd = text.slice(at + 1).search(/[\s'"<>`]/);
             end = suffixEnd < 0 ? text.length : at + 1 + suffixEnd;
           }

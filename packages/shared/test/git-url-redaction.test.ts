@@ -412,6 +412,67 @@ it.each(['" ', "' ", '` ', '"\t', "'\t", '`\t'])(
   },
 );
 
+it.each(["'", '"', '`'])('withholds a split address inside matching %s quotes', (quote) => {
+  const left = 'x' + randomBytes(8).toString('hex');
+  const right = randomBytes(8).toString('hex');
+  const input = `unable to access ${quote}https://${left}${quote} ${right}@host/repo/${quote} then retry`;
+  const output = redactGitText(input);
+  expect(output.includes(left) || output.includes(right)).toBe(false);
+  expect(output.endsWith(' then retry')).toBe(true);
+});
+
+it.each(['"  ', "' \t", '`  '])('withholds split tokens across multiple blanks, case %#', (gap) => {
+  const left = 'x' + randomBytes(8).toString('hex');
+  const right = randomBytes(8).toString('hex');
+  const output = redactGitText(`failed https://${left}${gap}${right}@host then retry`);
+  expect(output === 'failed https: [withheld] then retry').toBe(true);
+});
+
+it.each(['`x` ', '`x\n', '`x\r', '`x` `y` ', '`curl http://a.test/` '])(
+  'withholds a split credential outside a backtick span, case %#',
+  (prefix) => {
+    const token = 'x' + randomBytes(16).toString('hex');
+    const digits = randomBytes(2).readUInt16BE();
+    for (const authority of [token, 'user.name:' + digits, 'localhost:' + digits]) {
+      const output = redactGitText(prefix + 'https://' + authority + '` @gitserver');
+      expect.soft(output === prefix + 'https: [withheld]').toBe(true);
+    }
+  },
+);
+
+it.each([
+  "curl 'http://localhost:3000' 'alice@example.test'",
+  'curl "http://localhost:3000" "alice@example.test"',
+  '`http://localhost:3000` `@nestjs/core`',
+])('keeps a separately quoted argument after a quoted URL, case %#', (input) => {
+  expect(redactGitText(input)).toBe(input.replace('3000', '3000/'));
+});
+
+it.each([
+  ['run `curl ', ''],
+  ['run `curl ', '.'],
+  ['run `curl ', ','],
+  ['`curl http://a.test:1 ', ''],
+])('protects split credentials even inside a backtick command, case %#', (prefix, suffix) => {
+  const token = 'x' + randomBytes(16).toString('hex');
+  const digits = randomBytes(2).readUInt16BE();
+  const authorities = [token, 'user.name:' + digits];
+  if (suffix || prefix.includes('http://')) authorities.push('localhost:' + digits);
+  for (const authority of authorities) {
+    const input = prefix + 'https://' + authority + '` @gitserver' + suffix;
+    expect.soft(redactGitText(input).endsWith('https: [withheld]')).toBe(true);
+  }
+});
+
+it.each(['gitserver', 'localhost:3000', 'example.test:8080'])(
+  'keeps a backtick-quoted command before a mention, case %#',
+  (host) => {
+    const input = 'run `curl http://' + host + '` @alice';
+    expect.soft(redactGitText(input)).toBe(input.replace(host, host + '/'));
+    expect(redactGitText(input + '/repo')).toBe('run `curl http: [withheld]');
+  },
+);
+
 it.each(['"', "'"])('keeps the closing %s around a standalone URL', (quote) => {
   const input = `see ${quote}https://host${quote} support@example.test`;
   expect(redactGitText(input)).toBe(input.replace('://host', '://host/'));
