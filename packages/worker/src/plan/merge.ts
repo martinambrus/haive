@@ -631,15 +631,18 @@ async function isAncestor(dir: string, older: string, newer: string): Promise<bo
 // Cross an earlier merge only if the scratch itself moved from its first parent
 // to that merge. If the reflog expired, leave the ambiguous answer for Revise.
 async function legacyAnswerBase(dir: string, head: string, answer: string): Promise<string> {
-  const log = await gitRun(dir, ['reflog', 'show', '--format=%H', 'HEAD']);
+  const log = await gitRun(dir, ['reflog', 'show', '--format=%H%x09%gs', 'HEAD']);
   if (log.code !== 0) throw new Error(`git reflog (plan merge) failed (exit ${log.code}).`);
-  const tips = log.stdout.trim().split('\n');
+  const entries = log.stdout.split('\n');
+  const tips = entries.map((line) => line.split('\t', 1)[0]);
   let index = tips.indexOf(answer);
   let current = answer;
   while (!(await isAncestor(dir, current, head))) {
     if (!(await commitOf(dir, `${current}^2`))) break;
     const parent = await commitOf(dir, `${current}^1`);
     if (!parent) break;
+    // A forward checkout or reset records the same pair as a merge made here.
+    if (index >= 0 && /\t(?:checkout|reset):/.test(entries[index]!)) break;
     if (current !== answer && (index < 0 || tips[index] !== current || tips[index + 1] !== parent))
       break;
     current = parent;

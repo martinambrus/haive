@@ -415,6 +415,27 @@ async function parkedAnswer() {
   return { local, remote, ...(await resolved(local, db, 'b c\n')) };
 }
 
+it.each(['checkout', 'reset'])('does not cross a legacy %s onto a dropped merge', async (move) => {
+  const { local, wt } = await parkedAnswer();
+  const base = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  await git(wt, ['reset', '--hard', base]);
+  await git(local, ['switch', '-c', 'side']);
+  await git(local, ['commit', '--allow-empty', '-m', 'side']);
+  await git(local, ['switch', 'main']);
+  await git(local, ['merge', '--no-ff', 'side', '-m', 'checkout merge']);
+  await git(
+    wt,
+    move === 'checkout' ? ['checkout', '--detach', 'main'] : ['reset', '--hard', 'main'],
+  );
+  await git(wt, ['update-ref', '-d', 'refs/worktree/haive-plan-base']);
+  await git(wt, ['merge', '-s', 'ours', '--no-ff', 'origin/main', '-m', 'answer']);
+  const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  await git(local, ['reset', '--hard', base]);
+  await expect(planConfirmationTip(local, base, answer, {})).rejects.toThrow(
+    /checkout moved back/i,
+  );
+});
+
 it('confirms legacy stacked answers on an unmoved checkout', async () => {
   const { local, remote, ctx, wt } = await parkedAnswer();
   await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);
