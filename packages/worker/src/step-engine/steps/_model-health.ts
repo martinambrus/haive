@@ -187,8 +187,8 @@ export function makeModelHealthStep(
       index: 0,
       title: 'Model health check',
       description:
-        'Continue sends a short request to the selected model to check that it follows instructions ' +
-        'and returns valid JSON. If the check fails, the task stops and shows the error. ' +
+        'Checks that the selected model follows instructions and returns valid JSON before the workflow relies on it. ' +
+        'Continue sends a short request. If the check fails, the task stops and shows the error. ' +
         'The check also records which model answered when the provider reports it.',
       requiresCli: true,
       requiredCapabilities: [],

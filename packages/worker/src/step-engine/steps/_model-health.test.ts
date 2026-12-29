@@ -55,6 +55,11 @@ describe('makeModelHealthStep', () => {
     expect(step.metadata.requiresCli).toBe(true);
   });
 
+  it('explains why the workflow checks the model before describing Continue', () => {
+    const { description } = makeModelHealthStep('workflow').metadata;
+    expect(description).toMatch(/before the workflow relies on .*Continue sends/i);
+  });
+
   it('has a bypass stub that passes its own validation', () => {
     const step = makeModelHealthStep('onboarding');
     const stub = step.llm!.bypassStub!({ detected: null, formValues: {} });
