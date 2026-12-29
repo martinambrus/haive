@@ -378,8 +378,9 @@ export function PlanMergePanel({
 
         <FormError message={error} />
         <p className="text-[11px] text-neutral-500">
-          The merge is prepared in a scratch worktree. Confirm merges it into your checkout and
-          pushes it. The conversation runs as a task,{' '}
+          Confirm merges the prepared result into your checkout and pushes it. If your branch
+          advanced, Confirm adds a merge with the new checkout commits and pushes them too. The
+          conversation runs as a task,{' '}
           <Link
             href={`/tasks/${merge.taskId}`}
             onClick={() => rememberTaskOrigin(`/tasks/${merge.taskId}`, planOrigin(repositoryId))}

@@ -94,6 +94,7 @@ const BYTES_LOCALE = { LC_ALL: 'C' };
 const PER_NAME_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'commit',
   'merge',
+  'merge-tree',
   'pull',
   'cherry-pick',
   'revert',
@@ -105,6 +106,7 @@ const PER_NAME_SUBCOMMANDS: ReadonlySet<string> = new Set([
 /** Subcommands that can fetch a missing object inside a nested repository. */
 const FETCHING_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'merge',
+  'merge-tree',
   'pull',
   'cherry-pick',
   'revert',

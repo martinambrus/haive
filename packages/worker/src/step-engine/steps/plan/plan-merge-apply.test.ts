@@ -519,6 +519,34 @@ it('reviews a clean replacement with the guidance and reports it before confirma
   expect(await git(local, ['show', 'HEAD:README.md'])).toBe('c\n');
 });
 
+it('confirms a projection-only conflict and discloses the extra merge', async () => {
+  const { local, ctx, wt } = await parkedAnswer();
+  const file = '.haive-data/plan.md';
+  await write(wt, file, 'from answer\n');
+  await git(wt, ['add', '-f', file]);
+  await git(wt, ['commit', '--amend', '--no-edit']);
+  const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  await write(local, file, 'from checkout\n');
+  await git(local, ['add', '-f', file]);
+  await git(local, ['commit', '-m', 'new projection']);
+  const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  const collect = await planMergeStep.detect!(ctx);
+  const form = await planMergeStep.form!(ctx, collect, undefined);
+  expect.soft(JSON.stringify(form)).toMatch(/merge.*new checkout commits.*push/i);
+  const tip = await planConfirmationTip(local, head, answer, {
+    GIT_AUTHOR_NAME: 'T',
+    GIT_AUTHOR_EMAIL: 't@haive.local',
+    GIT_COMMITTER_NAME: 'T',
+    GIT_COMMITTER_EMAIL: 't@haive.local',
+  });
+  expect(tip).not.toBeNull();
+  expect(await git(local, ['show', tip + ':' + file])).toBe('from answer\n');
+  expect(await git(local, ['show', tip + ':README.md'])).toBe('b c\n');
+  expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(answer + '\n');
+  expect(await git(local, ['rev-parse', 'HEAD'])).toBe(head + '\n');
+  expect(await git(local, ['worktree', 'list', '--porcelain'])).not.toContain('plan-confirm-');
+});
+
 describe('plan merge: asking for a change after the merge was resolved', () => {
   it('keeps the answer for Revise when a checkout commit conflicts on Confirm', async () => {
     const local = await unrelatedPair();

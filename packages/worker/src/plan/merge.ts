@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { headBoundaryWants, originTrackingArgs } from '../repo/git-fetch.js';
 import { HAIVE_DATA_FILES, logger } from '@haive/shared';
 import {
@@ -59,9 +60,9 @@ export function planMergeWorktreePath(repoPath: string): string {
  *
  * Detached rather than on a branch for two reasons that both matter: the main
  * checkout already holds the branch and git refuses to check the same one out twice,
- * and — the load-bearing half — a merge made here has the main checkout's HEAD as
- * its FIRST PARENT, which is exactly the condition that lets `landPlanMerge`
- * fast-forward the real branch onto the result. The main branch therefore only ever
+ * and a merge started here descends from the main checkout's HEAD, which lets
+ * `landPlanMerge` fast-forward the real branch onto the result while that HEAD
+ * stays put. The main branch therefore only ever
  * moves forward; it is never reset, rebased or force-updated.
  *
  * Mirrors `ensureBaseWorktree` in merge-resolver.ts — prune, ask git whether the path
@@ -475,7 +476,7 @@ async function commitOf(worktreePath: string, spec: string): Promise<string | nu
 }
 
 /** The merge commit HEAD is, while it has not landed on the branch; null when HEAD is no such merge.
- *  `head` is its first parent, the checkout tip when the merge started. */
+ *  `head` is its immediate first parent, which can itself be an earlier answer. */
 export async function unlandedResolvedMerge(args: {
   repoPath: string;
   worktreePath: string;
@@ -593,8 +594,48 @@ export async function planRevisionBase(
 
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-/** Carry a resolved answer forward only when its original base advanced. A reset or
- * branch switch must not silently bring discarded history back into the checkout. */
+// The projection resolver needs a real index and MERGE_HEAD. Only a projection-only
+// conflict pays for a temporary worktree, so both the checkout and the saved answer
+// stay intact if the resolver fails or the landing is held.
+async function confirmationProjectionTree(
+  dir: string,
+  head: string,
+  answer: string,
+  gitEnv: Record<string, string>,
+): Promise<string | null> {
+  const worktree = `${dir}/${WORKTREE_SUBDIR}/plan-confirm-${randomUUID()}`;
+  const added = await gitRun(dir, ['worktree', 'add', '--detach', worktree, head]);
+  if (added.code !== 0)
+    throw new Error(`git worktree add (plan confirmation) failed (exit ${added.code}).`);
+  try {
+    const opened = await openMerge(worktree, answer, ['--no-commit'], gitEnv);
+    if (opened.kind === 'refused')
+      throw new Error('Git could not open the plan confirmation merge.');
+    const { warnings } = await resolveHaiveProjectionConflicts(worktree);
+    if (warnings.length)
+      logger.warn(
+        { head, answer, count: warnings.length },
+        'Plan confirmation used a projection fallback',
+      );
+    if (conflictCount(await conflictedPaths(worktree))) return null;
+    const result = await gitRun(worktree, ['write-tree']);
+    const tree = result.stdout.trim();
+    if (result.code !== 0 || !objectId.test(tree))
+      throw new Error(`git write-tree (plan confirmation) failed (exit ${result.code}).`);
+    return tree;
+  } finally {
+    const removed = await gitRun(dir, ['worktree', 'remove', '--force', worktree]);
+    if (removed.code !== 0)
+      logger.warn(
+        { head, answer, code: removed.code },
+        'Could not remove plan confirmation worktree',
+      );
+  }
+}
+
+/** Add a merge when the checkout advanced beyond the scratch base. If the
+ * checkout is already an ancestor (including after a reset), the existing
+ * fast-forward can land the answer as it stands. */
 export async function planConfirmationTip(
   dir: string,
   head: string,
@@ -613,11 +654,23 @@ export async function planConfirmationTip(
 
   // Keep the scratch answer intact for Revise, even if the landing is held or fails.
   // Git merges the trees including deletions, renames and modes without touching either index.
-  const merged = await gitRun(dir, ['merge-tree', '--write-tree', '--no-messages', head, answer]);
-  if (merged.code === 1) return null;
-  const tree = merged.stdout.trim();
-  if (merged.code !== 0 || !objectId.test(tree))
+  const merged = await gitRun(
+    dir,
+    ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, answer],
+    undefined,
+    { encoding: 'latin1' },
+  );
+  const [auto, ...names] = merged.stdout.split('\0');
+  if ((merged.code !== 0 && merged.code !== 1) || !auto || !objectId.test(auto))
     throw new Error(`git merge-tree (plan merge) failed (exit ${merged.code}).`);
+  let tree = auto;
+  if (merged.code === 1) {
+    const conflicts = names.filter(Boolean);
+    if (!conflicts.length || !conflicts.every(isHaiveProjection)) return null;
+    const resolved = await confirmationProjectionTree(dir, head, answer, gitEnv);
+    if (!resolved) return null;
+    tree = resolved;
+  }
   const commit = await gitRun(
     dir,
     [

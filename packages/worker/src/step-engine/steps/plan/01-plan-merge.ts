@@ -405,6 +405,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           ? null
           : await divergence(ctx.repoPath, branch, originBranch, access);
         unrelated = gap?.unrelated ?? false;
+        // A moved or missing remote can leave a different merge in the scratch worktree.
         // Even an answer that already includes the fetched tip can hide an older merge.
         if (!createdAt) {
           await checkPlanMergeHistory(
@@ -593,7 +594,8 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
                 {
                   value: 'confirm',
                   label: 'Confirm — merge it in and push',
-                  description: 'Fast-forwards your branch onto the resolved merge, then pushes.',
+                  description:
+                    'If your branch advanced, Confirm adds a merge with the new checkout commits. It then pushes the result, including those commits.',
                 },
                 {
                   value: 'revise',
@@ -887,7 +889,10 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       ctx.logger.warn({ err }, 'plan mirror write failed (non-fatal)');
     });
 
-    result.summary = `Merged origin/${d.branch} and pushed.`;
+    result.summary =
+      sha === answer
+        ? `Merged origin/${d.branch} and pushed.`
+        : `Merged the resolution of origin/${d.branch} with the new checkout commits in an additional merge and pushed the result.`;
     await recordMessage(ctx.db, ctx.taskId, ctx.taskStepId, 'assistant', result.summary);
     return result;
   },
