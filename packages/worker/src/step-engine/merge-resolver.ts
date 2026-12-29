@@ -1761,8 +1761,25 @@ async function resolveMergePhaseInMove(
     branchName?: string | null;
     baseBranch?: string | null;
     parentBranch?: string | null;
-    landing?: unknown;
+    landing?: { squash?: 'confirm' | 'resume' };
   };
+  // A conflict may have been committed by hand. A kept resolving state must
+  // not reuse the squash choice from before that commit, even on an older
+  // cleanup form that did not offer the checkbox.
+  if (
+    spec.squashable &&
+    landed &&
+    !newLanding &&
+    det.landing &&
+    (state?.phase === 'resolving' || state?.phase === 'awaiting-guidance') &&
+    (state.mergeStage ?? 'feature') === 'feature'
+  ) {
+    state = {
+      ...state,
+      squashAfterMerge: det.landing.squash === 'confirm' && formValues.squashMerge === true,
+    };
+    retryUpdate = state;
+  }
   const integration = params.claimIntegrationSync;
   const parentBranch = await recordedBranch(ctx.repoPath, det.parentBranch ?? null);
   const base =

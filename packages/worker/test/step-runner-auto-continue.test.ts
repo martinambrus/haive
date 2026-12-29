@@ -1308,6 +1308,34 @@ describe('advanceStep auto-continue', () => {
     });
   });
 
+  it('leaves squash unchecked on a hand-finished merge despite prior consent', async () => {
+    const state = freshState();
+    const id = '12-worktree-cleanup';
+    Object.assign(state.taskStepRow, {
+      stepId: id,
+      pauseFormOnRetry: true,
+      rerunGeneration: 1,
+      detectOutput: { landing: { squash: 'confirm' } },
+    });
+    state.taskRow = {
+      id: 'task-1',
+      autoContinue: true,
+      preAnswers: { [id]: { action: 'merge_remove', squashMerge: true } },
+    };
+    state.cleanupDefaults = {
+      payload: { rerunGeneration: 1, defaults: { action: 'merge_remove', squashMerge: true } },
+    };
+    const def = makeStep({
+      form: () => ({
+        title: 'Cleanup',
+        fields: [{ type: 'checkbox', id: 'squashMerge', label: 'Squash', default: false }],
+      }),
+    });
+    def.metadata.id = id;
+    expect((await run(state, def)).status).toBe('waiting_form');
+    expect(extractFormDefaults(state.taskStepRow.formSchema as FormSchema).squashMerge).toBe(false);
+  });
+
   it.each([{ deleteBranch: false }, { action: 'create_pr' }])(
     'keeps a rejected cleanup preset parked on wakeup (%o)',
     async (preset) => {

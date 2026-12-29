@@ -82,6 +82,7 @@ interface WorktreeCleanupDetect extends OriginSnapshot {
     base: string;
     squashed: boolean;
     pushed: boolean;
+    squash?: 'confirm' | 'resume';
     cleanup?: 'staged' | 'squashing' | 'skipped' | 'unmerged' | 'unverified';
   };
   branchName: string | null;
@@ -459,6 +460,20 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
             squashed: !!state.squashCommitSha,
             pushed: state.pushed,
           };
+          // A resolving row can be a conflict someone committed while the step
+          // was halted. Its retry budget has already been reset by the API.
+          if (
+            (state.mergeStage ?? 'feature') === 'feature' &&
+            !state.squashCommitSha &&
+            !state.squashSkipReason
+          ) {
+            if (
+              (state.phase === 'resolving' || state.phase === 'awaiting-guidance') &&
+              state.baseShaBefore
+            )
+              landing.squash = 'confirm';
+            else if (state.phase === 'pending' && state.squashAfterMerge) landing.squash = 'resume';
+          }
           if (squashing) {
             const staged = await gitRun(state.mergeDir, ['diff', '--cached', '--quiet']);
             landing.cleanup = staged.code === 1 ? 'staged' : 'squashing';
@@ -683,14 +698,25 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         visibleWhen: { field: 'action', in: ['merge_remove', 'remove_only'] },
       });
     }
-    if (!landing)
+    if (landing?.squash === 'confirm')
+      fields.push({
+        type: 'checkbox',
+        id: 'squashMerge',
+        label: `Replace the merge commit on ${base} with a single squashed commit`,
+        description: 'Leave this unchecked to keep the merge commit and its history.',
+        default: false,
+        visibleWhen: { field: 'action', equals: 'merge_remove' },
+      });
+    else if (!landing)
       fields.push({
         type: 'checkbox',
         id: 'squashMerge',
         label: resumeSquashOn
           ? `Squash the new commits on ${branch} into a single commit on ${base}`
           : `Squash ${branch} into a single commit on ${base}`,
-        description: `${base} gets ONE commit for this task instead of every commit the task made along the way (one per DAG issue, plus a merge commit each, plus a commit per fix round). The changes are identical either way; only the history differs. Untick to keep the full history on ${base}.`,
+        description: resumeSquashOn
+          ? 'Untick to keep the history of the new commits. The interrupted squash will still finish.'
+          : `${base} gets ONE commit for this task instead of every commit the task made along the way (one per DAG issue, plus a merge commit each, plus a commit per fix round). The changes are identical either way; only the history differs. Untick to keep the full history on ${base}.`,
         default: true,
         visibleWhen: { field: 'action', equals: 'merge_remove' },
       });
@@ -841,7 +867,11 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       const kept = worktreeRemoved ? '' : ' Choosing Finish cleanup will keep the worktree.';
       if (landing.cleanup === 'skipped')
         return [`${target} contains ${branch}, but Haive skipped the merge.${kept}`];
-      const landed = `The merge of ${branch} already landed on ${target}${landing.squashed ? ' as a single squashed commit' : ''}.${push}`;
+      const squash =
+        landing.squash === 'resume'
+          ? ` Finish will squash the merge as previously requested if it is still at the tip of ${target}.`
+          : '';
+      const landed = `The merge of ${branch} already landed on ${target}${landing.squashed ? ' as a single squashed commit' : ''}.${push}${squash}`;
       if (landing.cleanup === 'unmerged')
         return [`${landed} ${branch} has unmerged commits.${kept}`];
       if (landing.cleanup === 'unverified')

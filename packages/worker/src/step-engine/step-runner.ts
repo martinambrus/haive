@@ -4477,12 +4477,19 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       if (insightApprovalRequired && !insightHumanSubmission && current.formValues) {
         current = await updateRow(db, current.id, { formValues: null });
       }
+      // A merge finished outside the resolver needs a new, explicit squash
+      // choice. Neither the old answer nor a task preset can tick that box.
+      const confirmSquash =
+        meta.id === '12-worktree-cleanup' &&
+        (detected as { landing?: { squash?: string } } | null)?.landing?.squash === 'confirm';
       const rawPreAnswer =
         insightApprovalRequired || heldSessionNotice
           ? undefined
           : withoutHumanOnlyFields(
               (taskFlags?.preAnswers ?? {})[meta.id],
-              stepDef.humanOnlyFormFields,
+              confirmSquash
+                ? [...(stepDef.humanOnlyFormFields ?? []), 'squashMerge']
+                : stepDef.humanOnlyFormFields,
             );
       const normalizedPreAnswer = rawPreAnswer && normalizeStepFormValues(meta.id, rawPreAnswer);
       if (normalizedPreAnswer && !normalizedPreAnswer.success)
@@ -4531,6 +4538,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           const prior = await cleanupRetryDefaults(db, current);
           if (prior) {
             const defaults = { ...prior };
+            if (confirmSquash) delete defaults.squashMerge;
             // Losing the PR option must never turn a PR into a merge and removal.
             const action = persistedSchema.fields.find((field) => field.id === 'action');
             if (action?.type === 'radio' && !action.options.some((o) => o.value === prior.action))

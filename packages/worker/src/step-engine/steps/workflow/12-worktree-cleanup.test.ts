@@ -2731,6 +2731,26 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
+  it('announces the retained squash when replaying an unsaved merge', async () => {
+    const { parent, wt } = await setupWorktree();
+    const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    try {
+      const { h, run } = passes(parent);
+      await run(det(wt), { action: 'merge_remove', squashMerge: true });
+      const pending = h.stateWrites.find((s) => s.phase === 'pending' && s.preMergeBaseSha)!;
+      await git(parent, ['reset', '--hard', h.getState()!.squashMergeSha!]);
+      await h.db.update().set({ mergeResolveState: pending }).where(null);
+      const ctx = detectCtx(parent, wt, 'main', pending);
+      const detected = await worktreeCleanupStep.detect!(ctx);
+      expect(formOf(ctx, detected).description).toMatch(/finish.*will squash/i);
+      expect((await run(detected, { action: 'merge_remove' })).resolved).toBe(true);
+      expect(h.getState()?.squashCommitSha).toBe(await revOf(parent));
+    } finally {
+      config.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('preserves squash but accepts a new push when Git landed the merge before the worker saved it', async () => {
     const { parent, wt } = await setupWorktree();
     try {
@@ -3628,6 +3648,47 @@ describe('12 merge fix-agent dispatch', () => {
       await rm(parent, { recursive: true, force: true });
     }
   });
+
+  it.each([false, true])(
+    'requires a fresh squash choice for a hand-finished conflict (%s)',
+    async (squashMerge) => {
+      const { parent, wt } = await setupWorktree();
+      const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+      try {
+        await divergeBase(parent, wt);
+        const baseShaBefore = await revOf(parent);
+        expect(await gitCode(parent, ['merge', '--no-ff', 'feature/x'])).toBe(1);
+        await writeFile(path.join(parent, 'base.txt'), 'by hand\n', 'utf8');
+        await git(parent, ['commit', '-am', 'merged by hand']);
+        const hand = await revOf(parent);
+        const state = resolving(parent, {
+          baseShaBefore,
+          fixInvocationId: null,
+          conflictRetries: 0,
+          squashAfterMerge: true,
+        });
+        const ctx = detectCtx(parent, wt, 'main', state);
+        const detected = await worktreeCleanupStep.detect!(ctx);
+        const form = formOf(ctx, detected);
+        expect
+          .soft(form.fields.find((f) => f.id === 'squashMerge'))
+          .toMatchObject({ default: false });
+        const h = makeDb();
+        const merge = await resolveMergePhase(
+          h.db as never,
+          step,
+          mkCurrent(detected, { action: 'merge_remove', squashMerge }, state),
+          mkCtx(parent, h.db),
+          mkParams(h.db),
+        );
+        expect(merge.resolved).toBe(true);
+        expect(await revOf(parent)).toBe(squashMerge ? h.getState()?.squashCommitSha : hand);
+      } finally {
+        config.mockRestore();
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('a merge finished by hand after the fix budget ran out finishes the step', async () => {
     const { parent, wt } = await setupWorktree();
