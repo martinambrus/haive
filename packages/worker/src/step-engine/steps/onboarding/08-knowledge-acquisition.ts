@@ -1434,6 +1434,16 @@ export function inferCategoryFromPath(relPath: string): GlobalKbCategory {
   return 'general';
 }
 
+function isGlobalTechCategory(category?: KbCategory): boolean {
+  return (
+    category === 'anti_pattern' || category === 'best_practice' || category === 'quick_reference'
+  );
+}
+
+function isGlobalCandidate(topic: Pick<KbEntry, 'category' | 'scope'>): boolean {
+  return topic.scope === 'global' || isGlobalTechCategory(topic.category);
+}
+
 /** Whether an existing-file placement routes to the Global KB. anti_pattern /
  *  best_practice / quick_reference files are house standards ABOUT a third-party
  *  technology, so they default to global regardless of the per-file LLM scope tag,
@@ -1443,12 +1453,7 @@ export function inferCategoryFromPath(relPath: string): GlobalKbCategory {
  *  also promotes a general/canonical file; tech_pattern (how THIS repo uses a tech)
  *  and general/canonical files otherwise stay local. */
 export function isGlobalRoutedPlacement(p: KbPlacement): boolean {
-  if (p.scope === 'global') return true;
-  return (
-    p.category === 'anti_pattern' ||
-    p.category === 'best_practice' ||
-    p.category === 'quick_reference'
-  );
+  return isGlobalCandidate(p);
 }
 
 /** Best-effort tech slug from an existing KB file path, used for the cross-repo
@@ -1978,14 +1983,14 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             : `${sectionCount} sections`;
         return {
           value: e.id,
-          label: `${e.scope === 'global' ? '[global] ' : ''}${e.title} — ${detail}`,
+          label: `${isGlobalCandidate(e) ? '[global] ' : ''}${e.title} — ${detail}`,
           badge: confidenceLabel(e.confidence),
           badgeColor: confidenceColor(e.confidence),
         };
       });
       const defaults = entries.filter((e) => e.confidence !== 'low').map((e) => e.id);
 
-      const globalNote = entries.some((e) => e.scope === 'global')
+      const globalNote = entries.some(isGlobalCandidate)
         ? ' `[global]` marks proposed house standards for the global knowledge base, shared across projects. Topics are selected by default unless marked low confidence. If all topics have low confidence, all are selected for review.'
         : '';
 
@@ -2259,12 +2264,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         const category = p.category
           ? (p.category as GlobalKbCategory)
           : inferCategoryFromPath(src.relPath);
-        const techBucket =
-          category === 'anti_pattern' ||
-          category === 'best_practice' ||
-          category === 'quick_reference';
         const tech = p.tech ?? placementTech(src.relPath) ?? undefined;
-        const facets = techBucket
+        const facets = isGlobalTechCategory(category)
           ? techAnchorFacets(tech, {}, detected)
           : detectedDefaultFacets(detected);
         const ownRef = await repoOwnRef(content, undefined, detected, ctx.repoPath);
@@ -2393,16 +2394,11 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       const globalChosen: { entry: KbEntry; facets: GlobalKbFacets }[] = [];
       const localChosen: KbEntry[] = [];
       for (const e of chosen) {
-        const category = e.category ?? 'general';
-        const techBucket =
-          category === 'anti_pattern' ||
-          category === 'best_practice' ||
-          category === 'quick_reference';
-        if (!techBucket && e.scope !== 'global') {
+        if (!isGlobalCandidate(e)) {
           localChosen.push(e);
           continue;
         }
-        const facets = techBucket
+        const facets = isGlobalTechCategory(e.category)
           ? techAnchorFacets(e.tech, e.facets ?? {}, detected)
           : defaultGlobalFacets(e, detected);
         const description = typeof e.description === 'string' ? e.description : undefined;

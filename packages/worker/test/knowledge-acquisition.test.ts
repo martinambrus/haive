@@ -866,6 +866,34 @@ describe.skipIf(process.getuid?.() !== 0)(
   },
 );
 
+it('T994w-fix marks category-based global candidates even without a global scope', () => {
+  const entries = [
+    'anti_pattern',
+    'best_practice',
+    'quick_reference',
+    'tech_pattern',
+    'general',
+  ].map((category) => ({
+    id: category,
+    title: category,
+    category,
+    scope: 'local',
+    confidence: category === 'best_practice' ? 'low' : 'high',
+    sections: [{ heading: 'Rule', body: 'Use relative paths.' }],
+  }));
+  const form = knowledgeAcquisitionStep.form!(makeCtx(tmpRoot), detectedStack(null, null), {
+    entries,
+  })!;
+  expect.soft(form.description).toMatch(/\[global\].*house standards/is);
+  expect(form.fields[0]).toMatchObject({
+    options: entries.map(({ id }, index) => ({
+      value: id,
+      label: expect.stringMatching(index < 3 ? /^\[global\] / : /^(?!\[global\])/),
+    })),
+    defaults: ['anti_pattern', 'quick_reference', 'tech_pattern', 'general'],
+  });
+});
+
 it('T994w explains global candidates and confidence defaults without changing topic selection', () => {
   const topic = {
     scope: 'global',
