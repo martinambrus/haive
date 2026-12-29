@@ -412,6 +412,31 @@ it.each(['" ', "' ", '` ', '"\t', "'\t", '`\t'])(
   },
 );
 
+it.each(["'", '"', '`'])('withholds a split address inside matching %s quotes', (quote) => {
+  const left = 'x' + randomBytes(8).toString('hex');
+  const right = randomBytes(8).toString('hex');
+  const input = `unable to access ${quote}https://${left}${quote} ${right}@host/repo/${quote} then retry`;
+  const output = redactGitText(input);
+  expect(output.includes(left) || output.includes(right)).toBe(false);
+  expect(output.endsWith(' then retry')).toBe(true);
+});
+
+it.each(['"  ', "' \t", '`  '])('withholds split tokens across multiple blanks, case %#', (gap) => {
+  const left = 'x' + randomBytes(8).toString('hex');
+  const right = randomBytes(8).toString('hex');
+  const output = redactGitText(`failed https://${left}${gap}${right}@host then retry`);
+  expect(output === 'failed https: [withheld] then retry').toBe(true);
+});
+
+it.each(['gitserver', 'localhost:3000', 'example.test:8080'])(
+  'keeps a backtick-quoted command before a mention, case %#',
+  (host) => {
+    const input = 'run `curl http://' + host + '` @alice';
+    expect.soft(redactGitText(input)).toBe(input.replace(host, host + '/'));
+    expect(redactGitText(input + '/repo')).toBe('run `curl http: [withheld]');
+  },
+);
+
 it.each(['"', "'"])('keeps the closing %s around a standalone URL', (quote) => {
   const input = `see ${quote}https://host${quote} support@example.test`;
   expect(redactGitText(input)).toBe(input.replace('://host', '://host/'));

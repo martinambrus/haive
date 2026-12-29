@@ -233,6 +233,7 @@ it.each(['numeric', 'empty'])(
 it.each([
   'https://receiver.test/hooks/a@example.test',
   'https://example.test:8443/org/repo@ref',
+  'https://example.test:8443/org/repo@gitserver',
   'https://example.test:8443/org/repo@localhost-dev',
   'https://example.test/org/repo?contact=a@example.test',
   'https://example.test:8443/org/repo@v1.2.3',
@@ -245,6 +246,31 @@ it.each([
     expect(redact(url)).toBe(url.split('?')[0]);
   }
 });
+
+it.each(['10.0.0.1.', '0x7f.0.0.1'])('withholds an IPv4 spelling after a port, case %#', (host) => {
+  const part = randomBytes(8).toString('hex');
+  for (const separator of ['/', '/repo?', '/repo#']) {
+    const url = `https://example.test:8443${separator}${part}@${host}/repo`;
+    expect(isAllowedGitTransportUrl(url)).toBe(true);
+    expect.soft(isAllowedGitRemoteUrl(url)).toBe(false);
+    for (const redact of [redactGitUrl, redactEditableGitUrl, redactGitText]) {
+      expect.soft(redact(url) === 'https: [withheld]').toBe(true);
+    }
+  }
+});
+
+it.each(['logo@2x.png', 'repo@1.0.0-rc', '@1.0.0-rc', 'next@15.1.0_react@19.0.0/index.js'])(
+  'keeps an ordinary file or version after a port, case %#',
+  (path) => {
+    const url = 'https://example.test:8443/org/' + path;
+    expect.soft(isAllowedGitRemoteUrl(url)).toBe(true);
+    for (const redact of [redactGitUrl, redactEditableGitUrl, redactGitText]) {
+      expect.soft(redact(url)).toBe(url);
+    }
+    expect(isAllowedGitRemoteUrl(url + '/part@host.test/repo')).toBe(false);
+    expect(isAllowedGitRemoteUrl(url + '?contact=a@host.test')).toBe(false);
+  },
+);
 
 it.each(['?', '#'])('withholds a second host after a port, path and %s', (separator) => {
   const name = 'x' + randomBytes(8).toString('hex') + '.test';

@@ -24,7 +24,6 @@ vi.mock('../src/repo/git-push.js', async (original) => ({
     return h.origin;
   }),
   buildCredentialHelper: h.credential,
-  taskRemoteUrl: vi.fn(async () => h.origin),
   ensureOrigin: h.ensure,
   gitRun: h.git,
   pushBranch: h.push,
@@ -32,6 +31,7 @@ vi.mock('../src/repo/git-push.js', async (original) => ({
 vi.mock('../src/project-state/branch-revert.js', () => ({ warnStep: h.warn }));
 const OWNER = '00000000-0000-4000-8000-000000000001';
 const REPO = '00000000-0000-4000-8000-000000000003';
+const TASK = '00000000-0000-4000-8000-000000000004';
 const CREDENTIAL = '00000000-0000-4000-8000-000000000005';
 const URL = 'https://example.com/repo.git';
 beforeEach(() => {
@@ -65,7 +65,13 @@ function setup(
         rejectTransaction = reject;
       })
     : null;
-  const fake = createFakeDb({ repositories: schema.repositories, auditEvents: schema.auditEvents });
+  const fake = createFakeDb({
+    repositories: schema.repositories,
+    auditEvents: schema.auditEvents,
+    tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+  });
+  fake.insert(schema.tasks, { id: TASK, userId: OWNER, repositoryId: REPO });
   fake.insert(schema.repositories, {
     id: REPO,
     userId: OWNER,
@@ -136,6 +142,7 @@ function setup(
       {
         db,
         userId: OWNER,
+        taskId: TASK,
         logger,
       } as unknown as StepContext,
       {
@@ -538,6 +545,12 @@ describe('gate 4 saved-value submissions', () => {
       detected: { originUrl: approved, originWithheld: true, savedRemoteUrl: null },
       formValues: { push: true, credentialId: CREDENTIAL },
     };
+    s.fake.insert(schema.taskSteps, {
+      taskId: TASK,
+      stepId: '11a-gate-4-push',
+      detectOutput: snapshot.detected,
+      formValues: snapshot.formValues,
+    });
     h.origin = URL;
     await expect(s.apply(true, URL, CREDENTIAL, approved, snapshot)).rejects.toThrow(
       'Origin changed',
@@ -545,8 +558,13 @@ describe('gate 4 saved-value submissions', () => {
     expect(h.push).not.toHaveBeenCalled();
 
     h.origin = approved;
+    // Change the checkout after the locked comparison but before the push reads its binding.
+    s.fake.hooks.beforeCommit = () => {
+      h.origin = URL;
+    };
     const result = await s.apply(true, URL, CREDENTIAL, approved, snapshot);
     expect(result.pushed).toBe(true);
+    expect(h.origin).toBe(URL);
     expect(h.push).toHaveBeenCalledWith(expect.objectContaining({ remoteUrl: approved }));
     expect(s.repo().remoteUrl).toBeNull();
     expect(s.audits()).toEqual([]);

@@ -431,11 +431,12 @@ quadratic. Each `@` lookup stays inside its current authority interval, so succe
 authorities without an `@` cannot repeatedly scan the preceding text. A path ends the authority.
 Before a path, the scanner looks for a later `@` only if the authority is not a plain host (a
 dotted name, `localhost` or an IP literal, with at most a port and a login without a password).
-One more case: across a quote (`"`, `'` or a backtick) followed by one space or tab, it also looks
-after a plain host that has a port or a login, unless the same quote opens the URL. A plain host
+Across a quote (`"`, `'` or a backtick) followed by spaces or tabs, it also looks after a plain host
+that has a port or a login. If the same quote opens the URL, the next word must close it. A plain host
 with neither keeps its boundary there.
-It also checks past angle brackets and backticks even after a host.
-It normally looks across at most one space or tab and stops at a line break. An
+It also checks past angle brackets and backticks even after a host, preserving a mention after
+a backtick-quoted command.
+Without a quote it normally looks across at most one space or tab and stops at a line break. An
 authority of the form `label:text` whose text is not a port cannot be a host, so it can only open
 userinfo: its `@` is looked for up to the next path or URL, across whitespace and line breaks. A
 single-quoted malformed `label:text` authority may also wrap onto one more line, up to its
