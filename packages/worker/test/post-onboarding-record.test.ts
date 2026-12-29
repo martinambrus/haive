@@ -34,6 +34,24 @@ const TASK = '00000000-0000-4000-8000-0000000000c1';
 const RECORD_FORMAT = '.haive-data/state/format.json';
 const RECORD_RENDER = '.haive-data/state/project/render.json';
 
+// The fixtures' own git calls inherit process.env, so a developer's global config shaped them:
+// `core.autocrlf=input` turned the seeded CRLF file into LF on add. The code under test runs git
+// with no global or system config (`repo/git-tool.ts`); the fixtures now do the same.
+const savedGitEnv = {
+  GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+  GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM,
+};
+beforeAll(() => {
+  process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+});
+afterAll(() => {
+  for (const [key, value] of Object.entries(savedGitEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+
 const dirs: string[] = [];
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
