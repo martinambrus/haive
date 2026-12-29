@@ -2494,6 +2494,32 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
+  it('does not squash new work when the submitted cleanup form omitted squash', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, run } = passes(parent);
+      await run(det(wt), { action: 'merge_remove', squashMerge: false });
+      const state = { ...h.getState()!, recheckFeature: true };
+      await h.db.update().set({ mergeResolveState: state }).where(null);
+      const detected = det(wt, { landing: { base: 'main', squashed: false, pushed: false } });
+      const formSchema = formOf(ctx, detected);
+      expect(formSchema.fields.some((f) => f.id === 'squashMerge')).toBe(false);
+      await commitIn(wt, { 'late.txt': 'later' }, 'after detect');
+      const current = {
+        ...(mkCurrent(detected, { action: 'merge_remove' }, state) as object),
+        formSchema,
+      };
+      expect(
+        (await resolveMergePhase(h.db as never, step, current as never, ctx, mkParams(h.db)))
+          .resolved,
+      ).toBe(true);
+      expect(h.getState()?.squashAfterMerge).toBe(false);
+      expect(await revOf(parent, 'main^2')).toBe(await revOf(wt));
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('merges reworked lines from a rerun against the feature parent of the previous squash', async () => {
     const { parent, wt } = await setupWorktree();
     try {

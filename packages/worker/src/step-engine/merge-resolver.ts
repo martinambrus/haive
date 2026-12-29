@@ -1761,6 +1761,7 @@ async function resolveMergePhaseInMove(
     branchName?: string | null;
     baseBranch?: string | null;
     parentBranch?: string | null;
+    landing?: unknown;
   };
   const integration = params.claimIntegrationSync;
   const parentBranch = await recordedBranch(ctx.repoPath, det.parentBranch ?? null);
@@ -1806,12 +1807,10 @@ async function resolveMergePhaseInMove(
       pendingQuestion: null,
       pushAfterMerge,
       ...(spec.squashable && pushAfterMerge ? { pushRequested: true } : {}),
-      // Squash is ticked by default, so an ABSENT value opts in (the `setUpstream !==
-      // false` reading, not `pushBase === true`): a task whose form_schema was persisted
-      // before the checkbox existed carries no key, and the collapsed tree is identical
-      // either way. `spec.squashable` is what keeps this off the steps that merge
-      // origin's own commits.
-      squashAfterMerge: spec.squashable === true && formValues.squashMerge !== false,
+      // A landing hides the squash box. If the feature moved since detect,
+      // preserve its commits. Older forms without a landing still default to squash.
+      squashAfterMerge:
+        spec.squashable === true && !det.landing && formValues.squashMerge !== false,
       merged: false,
       skipReason: null,
       pushed: false,
