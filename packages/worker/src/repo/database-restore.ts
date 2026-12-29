@@ -43,6 +43,7 @@ type Receipt = {
   probe?: 'started' | 'miss';
   outcome?: 'discard_rename' | 'keep_live';
   durabilityKey?: string;
+  uploadId?: string;
   observed?: Observation;
 };
 
@@ -236,6 +237,7 @@ async function record(
     return append(tx, taskId, payload, cursor);
   });
   if (cursor) cursor.eventId = payload.probe === 'miss' || payload.restored ? null : id;
+  return id;
 }
 
 // Record the volume before removing the container. If Docker fails or the worker
@@ -372,6 +374,13 @@ export function settleDatabaseRestore(
   taskId: string,
   cursor: RestoreCursor,
   mode: 'authorize' | 'report' = 'authorize',
+  uploadId?: string | null,
 ) {
-  return record(db, taskId, { snapshot: null, restored: true }, cursor, mode);
+  return record(
+    db,
+    taskId,
+    { snapshot: null, restored: true, ...(uploadId ? { uploadId } : {}) },
+    cursor,
+    mode,
+  );
 }

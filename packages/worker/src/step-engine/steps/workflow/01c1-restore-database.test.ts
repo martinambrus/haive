@@ -26,7 +26,11 @@ vi.mock('../../../repo/database-restore.js', async (original) => ({
   ...(await original<typeof import('../../../repo/database-restore.js')>()),
   durabilityKey: recovery.key,
 }));
-const cleanup = vi.hoisted(() => ({ remove: vi.fn(), snapshot: vi.fn() }));
+const cleanup = vi.hoisted(() => ({
+  tables: vi.fn(async (): Promise<number | null> => 1),
+  remove: vi.fn(),
+  snapshot: vi.fn(),
+}));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
   removeNoFollow: cleanup.remove,
@@ -42,7 +46,7 @@ vi.mock('./_app-runtime.js', () => ({
 vi.mock('../../../sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../../../sandbox/ddev-runner.js')>()),
   ddevImportDb: async () => ({ exitCode: 0, output: 'imported' }),
-  ddevCountTables: async () => 1,
+  ddevCountTables: cleanup.tables,
   ddevSnapshot: cleanup.snapshot,
   sniffDumpFormat: async () => ({ pgRestore: false, gzipped: false }),
 }));
@@ -276,7 +280,18 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
 });
 
 describe('uploaded dump cleanup after import', () => {
-  const failures = ['none', 'cleanup', 'sibling', 'owed', 'snapshot', 'missing', 'throw', 'stop'];
+  const failures = [
+    'none',
+    'cleanup',
+    'sibling',
+    'owed',
+    'snapshot',
+    'missing',
+    'throw',
+    'stop',
+    'unknown count',
+    'shared unknown count',
+  ];
   it.each(failures)('T986-76 handles the post-import snapshot (failure: %s)', async (failure) => {
     warning.mockClear();
     cleanup.snapshot.mockReset().mockResolvedValue({
@@ -363,7 +378,8 @@ describe('uploaded dump cleanup after import', () => {
         previousIterations: [],
       });
 
-    if (failure === 'sibling')
+    if (failure.endsWith('unknown count')) cleanup.tables.mockResolvedValueOnce(null);
+    if (failure === 'sibling' || failure === 'shared unknown count')
       cleanup.snapshot.mockImplementationOnce(async () => {
         const sibling = randomUUID();
         fake.insert(schema.tasks, { id: sibling, userId, dbUploadId: dumpId, status: 'failed' });
@@ -382,6 +398,18 @@ describe('uploaded dump cleanup after import', () => {
     }
     expect(await result).toEqual({ imported: true });
     expect(cleanup.snapshot.mock.lastCall?.[2].signal).toBe(ctx.signal);
+    if (failure.endsWith('unknown count')) {
+      expect(cleanup.snapshot).toHaveBeenCalledOnce();
+      expect(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
+      expect(cleanup.remove).not.toHaveBeenCalled();
+      expect(
+        fake
+          .rows(schema.taskEvents)
+          .some((row) => row.eventType === 'ddev.database.upload_snapshot'),
+      ).toBe(false);
+      expect(warning.mock.calls.flat().join(' ')).toMatch(/table count.*dump was kept/i);
+      return;
+    }
     if (failure === 'sibling') {
       expect(fake.rows(schema.taskDatabaseStates)[0]?.importedAt).toBeInstanceOf(Date);
       expect(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
@@ -447,6 +475,7 @@ describe('Shared dump before expiry', () => {
     'moved',
     'legacy',
     'old key',
+    'unverified retry',
   ];
   it.each(scenarios)(
     'shares a dump until each unfinished task has a verified snapshot (%s)',
@@ -514,8 +543,9 @@ describe('Shared dump before expiry', () => {
         eventType: 'ddev.database.upload_snapshot',
         payload: { uploadId: randomUUID(), snapshotFile: 'previous.zst' },
       });
-      const apply = (ctx: StepContext) =>
-        restoreDatabaseStep.apply(ctx, {
+      let stamp = 0;
+      const apply = async (ctx: StepContext) => {
+        const result = await restoreDatabaseStep.apply(ctx, {
           detected: {
             ...detected,
             workspace: ctx.workspacePath,
@@ -531,6 +561,17 @@ describe('Shared dump before expiry', () => {
           llmOutput: null,
           previousIterations: [],
         });
+        // The fake database cannot evaluate the restore event's greatest() timestamp.
+        for (const row of fake.rows(schema.taskEvents)) {
+          if (row.eventType === 'ddev.database.restore' && !(row.createdAt instanceof Date)) {
+            await fake.db
+              .update(schema.taskEvents)
+              .set({ createdAt: new Date(++stamp) })
+              .where(eq(schema.taskEvents.id, row.id as string));
+          }
+        }
+        return result;
+      };
       cleanup.remove.mockReset().mockResolvedValue(true);
       const file = (id: string) => `haive-import-${id}-postgres_17.zst`;
       const live = `${first.taskId}-live-${randomUUID()}`;
@@ -556,6 +597,16 @@ describe('Shared dump before expiry', () => {
       await expect(apply(first)).resolves.toEqual({ imported: true });
       expect(cleanup.remove).not.toHaveBeenCalled();
       expect(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
+      if (scenario === 'unverified retry') {
+        // A new snapshot at the deterministic name cannot revive the old verification.
+        recovery.list.mockResolvedValueOnce(null);
+        cleanup.tables.mockResolvedValueOnce(null);
+        await expect(apply(first)).resolves.toEqual({ imported: true });
+        expect(await restoreDatabaseStep.shouldRun!(first)).toBe(true);
+        await expect(apply(second)).resolves.toEqual({ imported: true });
+        expect(cleanup.remove).not.toHaveBeenCalled();
+        return;
+      }
       if (scenario === 'moved') {
         await fake.db
           .update(schema.tasks)
@@ -574,11 +625,6 @@ describe('Shared dump before expiry', () => {
         expect.soft(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
         expect.soft(cleanup.remove).not.toHaveBeenCalled();
         expect.soft(await restoreDatabaseStep.shouldRun!(first)).toBe(true);
-        // The fake database cannot evaluate the restore event's greatest() timestamp.
-        await fake.db
-          .update(schema.taskEvents)
-          .set({ createdAt: new Date() })
-          .where(eq(schema.taskEvents.taskId, first.taskId));
         await expect(apply(first)).resolves.toEqual({ imported: true });
         return;
       }
@@ -599,11 +645,6 @@ describe('Shared dump before expiry', () => {
         await expect(apply(second)).resolves.toEqual({ imported: true });
         expect(cleanup.remove).not.toHaveBeenCalled();
         expect(await restoreDatabaseStep.shouldRun!(first)).toBe(false);
-        // The fake database cannot evaluate the restore event's greatest() timestamp.
-        await fake.db
-          .update(schema.taskEvents)
-          .set({ createdAt: new Date() })
-          .where(eq(schema.taskEvents.taskId, second.taskId));
       }
       expect(await restoreDatabaseStep.shouldRun!(second)).toBe(true);
       await expect(apply(second)).resolves.toEqual({ imported: true });
