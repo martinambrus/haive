@@ -38,6 +38,10 @@ const PINNED: Record<string, number> = {
   // The import and the login candidate's decrypt in the probe. The candidate is a transported
   // login token, not a provider secret row, and reaches only the probe's own env.
   'queues/cli-exec/handlers.ts': 2,
+  // The import and the open of a withheld Git remote binding: an approved remote identity
+  // sealed under the master key, never a provider secret row. The worker only compares it
+  // with the remote it pushes to or polls; it never enters a container env.
+  'repo/git-binding.ts': 2,
 };
 
 function countNamed(fileName: string, text: string): number {
