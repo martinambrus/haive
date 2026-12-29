@@ -13,13 +13,13 @@ import {
   requireCheckoutAccess,
   withCheckoutMutation,
 } from '@haive/shared/checkout-access';
-import { logger, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
+import { logger, safeErrorDetails } from '@haive/shared/logger';
 import { claimParkEnvelopeSchema, type ClaimReleaseEvidence } from '@haive/shared/task-claims';
 import { planCheckoutDatabase, withPlanCheckoutAccess } from '../repo/checkout-access-scope.js';
 import { checkoutMatches, type NamedCheckout } from '../repo/checkout-head.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
 import { gitRun } from '../repo/git-exec.js';
-import { OriginFetchBusyError, scrubSecret } from '../repo/git-push.js';
+import { OriginFetchBusyError } from '../repo/git-push.js';
 import { fastForwardOperationHold, fastForwardStatus } from './fast-forward.js';
 import { worktreesHoldingBranch } from '../repo/git-workspace.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
@@ -224,7 +224,7 @@ export async function syncClaimLanding(
     if (err instanceof LandingRecoveryError) {
       recent.set(repositoryId, { until: now() + landingRecoveryCooldownMs, reason: RECOVERY_HELD });
       ctx.logger.warn(
-        { repositoryId, err: err.message },
+        { repositoryId, ...safeErrorDetails(err) },
         'claim landing recovery failed, retaining hold',
       );
       return RECOVERY_HELD;
@@ -288,7 +288,7 @@ async function advanceFreeBranch(
     });
     if (move.code === 0) return null;
     ctx.logger.warn(
-      { repositoryId, stderr: scrubSecret(move.stderr, null).trim().slice(0, 500) },
+      { repositoryId, code: move.code },
       'claim landing update-ref refused, retaining hold',
     );
     return 'Git refused the fast-forward.';
@@ -340,7 +340,7 @@ export async function recoverClaimLanding(
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
     ctx.logger.warn(
-      { repositoryId, err: scrubSecret(safeErrorMessage(err), null) },
+      { repositoryId, ...safeErrorDetails(err) },
       'claim landing recovery failed, retaining hold',
     );
     return RECOVERY_HELD;
@@ -541,10 +541,7 @@ export async function recoverSupersededLandings(
       if (reason) hold = rememberHold(repositoryId, reason);
     } catch (err) {
       hold ??= RECOVERY_HELD;
-      logger.warn(
-        { parkId: park.id, err: scrubSecret(safeErrorMessage(err), null) },
-        'claim landing recovery deferred',
-      );
+      logger.warn({ parkId: park.id, ...safeErrorDetails(err) }, 'claim landing recovery deferred');
     }
   }
   return hold;

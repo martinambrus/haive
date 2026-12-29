@@ -8089,7 +8089,7 @@ describe('#280 fix6 pre-push ref lifetime', () => {
             : await haltFailed(h.db as never, current, mkParams(h.db), state, 'blocked', 'blocked');
         expect(result.resolved).toBe(ending === 'done');
         expect(warn).toHaveBeenCalledWith(
-          expect.objectContaining({ stepId: 'step1', code: 128 }),
+          expect.objectContaining({ stepId: 'step1', ref: locked, code: 128 }),
           expect.any(String),
         );
         expect(await gitCode(parent, ['rev-parse', '--verify', locked])).toBe(0);

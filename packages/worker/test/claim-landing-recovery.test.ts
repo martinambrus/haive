@@ -101,7 +101,7 @@ it.each(['hand-back', 'resync', 'incomplete resync'])(
 );
 
 it.each(['fetch', 'exception', 'merge', 'update-ref', 'seed'])(
-  'logs a scrubbed %s diagnosis only in the worker',
+  'logs a structured %s diagnosis only in the worker',
   async (failure) => {
     const f = await fixture();
     const cause = 'fixture diagnosis https://alice:private@example.invalid/repo?token=hidden';
@@ -126,7 +126,10 @@ it.each(['fetch', 'exception', 'merge', 'update-ref', 'seed'])(
       });
       if (failure === 'fetch')
         f.fetch.mockResolvedValueOnce({ code: 128, stdout: '', stderr: cause + ' bound-secret' });
-      else f.fetch.mockRejectedValueOnce(new Error(cause + ' bound-secret'));
+      else
+        f.fetch.mockRejectedValueOnce(
+          Object.assign(new TypeError(cause + ' bound-secret'), { code: 'EIO' }),
+        );
     }
     const result = await f.poll();
     expect(result.status).toBe('held');
@@ -136,10 +139,18 @@ it.each(['fetch', 'exception', 'merge', 'update-ref', 'seed'])(
     if (failure === 'fetch' || failure === 'exception') {
       expect(logs).not.toContain('fixture diagnosis');
       expect(f.warn).toHaveBeenCalledWith(
-        expect.objectContaining(failure === 'fetch' ? { code: 128 } : { name: 'Error' }),
+        expect.objectContaining(
+          failure === 'fetch' ? { code: 128 } : { name: 'TypeError', code: 'EIO' },
+        ),
         expect.any(String),
       );
-    } else expect(logs).toContain('fixture diagnosis');
+    } else {
+      expect(logs).not.toContain('fixture diagnosis');
+      expect(f.warn).toHaveBeenCalledWith(
+        expect.objectContaining(failure === 'seed' ? { name: 'Error' } : { code: 1 }),
+        expect.any(String),
+      );
+    }
     expect(logs).not.toMatch(/alice|private|hidden|bound-secret/);
   },
 );

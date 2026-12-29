@@ -566,9 +566,9 @@ async function sweepPrePushRefs(cwd: string, stepId: string): Promise<void> {
     try {
       const deleted = await gitRun(cwd, ['update-ref', '-d', ref]);
       if (deleted.code !== 0)
-        logger.warn({ stepId, code: deleted.code }, 'could not delete pre-push ref');
+        logger.warn({ stepId, ref, code: deleted.code }, 'could not delete pre-push ref');
     } catch (err) {
-      logger.warn({ ...safeErrorDetails(err), stepId }, 'could not delete pre-push ref');
+      logger.warn({ ...safeErrorDetails(err), stepId, ref }, 'could not delete pre-push ref');
     }
   }
 }

@@ -13,12 +13,7 @@ import {
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { planCheckoutDatabase } from '../repo/checkout-access-scope.js';
 import { mergeBlockers } from '../repo/merge-blockers.js';
-import {
-  fastForwardCheckout,
-  fastForwardDiagnostic,
-  interruptionNotice,
-  type CheckoutStatus,
-} from './fast-forward.js';
+import { fastForwardCheckout, interruptionNotice, type CheckoutStatus } from './fast-forward.js';
 import { handBackAfterMove, mergeBlockerPaths, revParse } from './git-merge.js';
 import { seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { headCommit } from '../plan/merge.js';
@@ -120,6 +115,7 @@ async function runBaseFetch(
       code: 128,
       stdout: '',
       stderr: `credential load failed: ${safeErrorMessage(credential.error)}`,
+      diagnostics: safeErrorDetails(credential.error),
     };
   }
   const secret = credential?.secret ?? null;
@@ -157,8 +153,12 @@ async function runBaseFetch(
   } catch (err) {
     // Only this scope knows the bound secret. Preserve typed control-flow
     // errors when the transport did not echo it.
-    if (!(err instanceof OriginUrlError) && secret && safeErrorMessage(err).includes(secret))
+    if (!(err instanceof OriginUrlError) && secret && safeErrorMessage(err).includes(secret)) {
+      // Capture the class and code before scrubbing drops both. Claim landing
+      // only needs those details, so the secret never leaves this scope.
+      if (landing) return { code: 128, stdout: '', stderr: '', diagnostics: safeErrorDetails(err) };
       throw new Error(scrubSecret(safeErrorMessage(err), secret));
+    }
     throw err;
   }
   if (mode === 'ref' || (mode === 'track' && res.code === 0))
@@ -200,7 +200,11 @@ export async function fetchOrigin(
   }
   if (res.code !== 0)
     return landing
-      ? { ok: false, error: null, diagnostics: { code: res.code } }
+      ? {
+          ok: false,
+          error: null,
+          diagnostics: 'diagnostics' in res ? res.diagnostics : { code: res.code },
+        }
       : { ok: false, error: res.stderr.trim().slice(0, 500) };
   if (landing) {
     // --verbose includes an already current tracking ref. Bind the proof to
@@ -305,7 +309,7 @@ export async function fastForwardBase(
     } catch (err) {
       if (landing)
         ctx.logger.warn(
-          { repositoryId, err: scrubSecret(safeErrorMessage(err), null).slice(0, 500) },
+          { repositoryId, ...safeErrorDetails(err) },
           'claim landing plan seed failed, retaining hold',
         );
       return {
@@ -475,7 +479,7 @@ export async function fastForwardBase(
         );
       if (typeof res.recovery === 'object') {
         ctx.logger.warn(
-          { base, stderr: fastForwardDiagnostic(res.stderr || res.stdout) },
+          { base, code: res.code, taskId: ctx.taskId },
           'base fast-forward recovery is on hold',
         );
         const blockers = tip
@@ -490,12 +494,7 @@ export async function fastForwardBase(
       }
       if (landing && !res.unmoved)
         ctx.logger.warn(
-          {
-            repositoryId,
-            stderr: scrubSecret(res.stderr || res.stdout, null)
-              .trim()
-              .slice(0, 500),
-          },
+          { repositoryId, code: res.code },
           'claim landing fast-forward refused, retaining hold',
         );
       if (!landing)
@@ -571,7 +570,7 @@ export async function finishBaseMove(
         } catch (err) {
           if (!handBackFailed) throw err;
           ctx.logger.warn(
-            { err: landing ? scrubSecret(safeErrorMessage(err), null) : err },
+            landing ? safeErrorDetails(err) : { err },
             'projection resync failed after hand-back failure',
           );
         }
@@ -579,6 +578,6 @@ export async function finishBaseMove(
     }
   } catch (err) {
     if (!landing) throw err;
-    throw new LandingRecoveryError(scrubSecret(safeErrorMessage(err), null));
+    throw new LandingRecoveryError('Claim landing recovery failed.', { cause: err });
   }
 }
