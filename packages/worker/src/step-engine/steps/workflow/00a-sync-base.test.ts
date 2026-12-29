@@ -1267,7 +1267,7 @@ async function expectUntouched(local: string, head: string) {
   expect(await git(local, ['status', '--porcelain'])).toBe('');
 }
 
-it('halts a sync Retry on develop and finishes back on main', async () => {
+it('halts the sync resolver on re-entry with the original detection on develop and finishes back on main', async () => {
   const { local, cleanup } = await conflictingCheckout();
   try {
     const ctx = mkCtx(local);

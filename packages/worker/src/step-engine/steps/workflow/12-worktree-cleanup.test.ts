@@ -3491,7 +3491,7 @@ describe('12 merge fix-agent dispatch', () => {
     }
   });
 
-  it('halts a feature Retry on develop and finishes back on main', async () => {
+  it('halts the feature resolver on re-entry with the original detection on develop and finishes back on main', async () => {
     const { parent, wt } = await setupWorktree();
     try {
       await divergeBase(parent, wt);
@@ -3517,7 +3517,7 @@ describe('12 merge fix-agent dispatch', () => {
         result: { status: 'failed', error: expect.stringContaining('exhausted') },
       });
 
-      // The author fixed the conflict on the feature. The resolver sees the original detection on this retry.
+      // The author fixed the conflict on the feature. Re-enter with the saved detection and answers to check the branch guard.
       await git(wt, ['revert', '--no-edit', 'HEAD']);
       await git(parent, ['switch', '-c', 'develop']);
       const before = await revOf(parent);
@@ -6922,8 +6922,8 @@ describe('12 squash merge (real git)', () => {
     }
   });
 
-  it.each(['by hand', 'Retry'])(
-    "keeps a person's base commit after a halt finished %s",
+  it.each(['by hand', 'by resolver re-entry with the original detection'])(
+    "keeps a person's base commit when a halted merge is reopened %s",
     async (how) => {
       const { parent, wt } = await setupWorktree();
       try {
@@ -6963,7 +6963,7 @@ describe('12 squash merge (real git)', () => {
         await git(parent, ['add', 'person.txt']);
         await git(parent, ['commit', '-m', 'person']);
         const person = (await git(parent, ['rev-parse', 'HEAD'])).trim();
-        if (how === 'Retry') {
+        if (how !== 'by hand') {
           await run(
             { ...seeded, conflictRetries: 0 },
             {
