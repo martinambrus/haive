@@ -5,7 +5,7 @@ import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { randomUUID } from 'node:crypto';
 import { safeProcessor } from './safe-processor.js';
 import { Queue, Worker, type Job } from 'bullmq';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import {
   ACCESS_FAILURE_REASON_MAX,
@@ -489,6 +489,38 @@ async function resolveAndRecord(payload: RuntimeEnsurePayload) {
   return result;
 }
 
+async function recordRuntimeFailure(taskId: string, jobId: string | undefined, message: string) {
+  // The panels can finish concurrent jobs for one task. Serialize the check
+  // and insert across workers so a burst leaves one readable Activity entry.
+  const { tasks, taskEvents } = schema;
+  const eventType = 'runtime.ensure.failed';
+  try {
+    await getDb().transaction(async (tx) => {
+      await tx
+        .select({ id: tasks.id })
+        .from(tasks)
+        .where(eq(tasks.id, taskId))
+        .for('no key update');
+      const recent = await tx.query.taskEvents.findFirst({
+        where: and(
+          eq(taskEvents.taskId, taskId),
+          eq(taskEvents.eventType, eventType),
+          sql`${taskEvents.payload}->>'message' = ${message}`,
+          gt(taskEvents.createdAt, sql`now() - interval '1 minute'`),
+        ),
+        columns: { id: true },
+      });
+      if (!recent)
+        await tx.insert(taskEvents).values({ taskId, eventType, payload: { jobId, message } });
+    });
+  } catch (error) {
+    log.warn(
+      { jobId, taskId, cause: safeErrorDetails(error) },
+      'Could not record runtime-ensure failure',
+    );
+  }
+}
+
 export function startRuntimeEnsureWorker(
   concurrency = RUNTIME_ENSURE_CONCURRENCY,
 ): Worker<RuntimeEnsurePayload, RuntimeEnsureResult> {
@@ -497,7 +529,7 @@ export function startRuntimeEnsureWorker(
     safeProcessor(async (job: Job<RuntimeEnsurePayload>) => {
       if (job.name === RUNTIME_ENSURE_JOB_NAMES.RESOLVE_RESTORE) return resolveAndRecord(job.data);
       const repositoryId = await runtimeRepositoryId(job.data.taskId);
-      return withInteractiveCheckout(getDb(), repositoryId, async (check) => {
+      const result = await withInteractiveCheckout(getDb(), repositoryId, async (check) => {
         await check();
         const emitProgress: AppRuntimeCtx['emitProgress'] = async (message, kind) => {
           // Callers discard the promise, so a refused write must not surface as a rejection.
@@ -537,35 +569,18 @@ export function startRuntimeEnsureWorker(
           return refuseUnavailableCheckout(job.data.taskId, error);
         throw error;
       });
+      // Only a finished boot returns a diagnosis. A rejected wait can mean
+      // the checkout or runner is temporarily busy and the panel will retry.
+      if (result.bootFailure)
+        await recordRuntimeFailure(job.data.taskId, job.id, result.bootFailure.message);
+      return result;
     }),
     { connection: getBullRedis(), concurrency },
   );
-  worker.on('failed', async (job, err) => {
+  worker.on('failed', (job, err) => {
     const jobId = job?.id;
     const taskId = job?.data?.taskId;
     log.warn({ jobId, taskId, cause: safeErrorDetails(err) }, 'runtime-ensure job failed');
-    if (
-      !taskId ||
-      (job?.name !== RUNTIME_ENSURE_JOB_NAMES.ENSURE &&
-        job.name !== RUNTIME_ENSURE_JOB_NAMES.NAVIGATE_MAILPIT)
-    )
-      return;
-    // The panels retry a rejected wait and BullMQ removes the failed job.
-    // Keep the same scrubbed summary the panels use in the task's Activity.
-    try {
-      await getDb()
-        .insert(schema.taskEvents)
-        .values({
-          taskId,
-          eventType: 'runtime.ensure.failed',
-          payload: { jobId, message: bootFailureReason(err, ACCESS_FAILURE_REASON_MAX) },
-        });
-    } catch (error) {
-      log.warn(
-        { jobId, taskId, cause: safeErrorDetails(error) },
-        'Could not record runtime-ensure failure',
-      );
-    }
   });
   return worker;
 }
