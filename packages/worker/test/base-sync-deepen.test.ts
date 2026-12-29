@@ -154,6 +154,26 @@ it('retains the original refusal when a resumed deepen cannot load its credentia
   expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
 });
 
+it('names the cause when a resumed branch fetch cannot load its credential', async () => {
+  const { ctx, decrypt, fetch, apply } = await shallowSync(true);
+  decrypt.mockRejectedValueOnce(new Error('Credentials not found'));
+  const result = await apply('other', { ...ctx });
+  expect(result).toMatchObject({ synced: false });
+  expect(JSON.stringify(result)).toContain('credential load failed: Credentials not found');
+  // Only detect's fetch ran: without its credential the branch fetch does not start.
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('logs which base failed to fast-forward and why it stayed, without git output', async () => {
+  const { fetch, warn, apply } = await shallowSync(true);
+  fetch.mockResolvedValueOnce({ ...ok, code: 128, stderr: 'private stderr ' + secret });
+  await apply('other');
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ base: 'other', unmoved: 'git' }),
+    expect.stringMatching(/fast-forward failed/),
+  );
+});
+
 it('scrubs an echoed credential from the direct branch failure', async () => {
   const { fetch, warn, apply } = await shallowSync(true);
   fetch.mockResolvedValueOnce({ ...ok, code: 128, stderr: 'private stderr ' + secret });

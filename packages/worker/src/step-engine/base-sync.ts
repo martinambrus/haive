@@ -108,15 +108,14 @@ async function runBaseFetch(
       ? cached.credential
       : await baseCredential(ctx, repositoryId);
   if (credential && 'error' in credential) {
-    if (applying) {
+    if (applying)
       ctx.logger.warn(
         { ...safeErrorDetails(credential.error), taskId: ctx.taskId },
         mode === 'deepen'
           ? 'base sync deepen credential load failed'
           : 'base sync credential load failed',
       );
-      return { code: 128, stdout: '', stderr: 'Could not load the Git credential.' };
-    }
+    // The cause (a credential that does not fit the remote, or a missing one) is what to fix.
     return {
       code: 128,
       stdout: '',
@@ -166,7 +165,12 @@ async function runBaseFetch(
     baseCredentials.set(ctx, { repositoryId, credential });
   if (res.code === 0) return res;
   if (mode === 'deepen') {
-    ctx.logger.warn({ ...safeErrorDetails(res), taskId: ctx.taskId }, 'base sync deepen failed');
+    ctx.logger.warn(
+      // The output stays out of the log: it is the remote's text, and the caller keeps the
+      // original fast-forward failure as the step's reason.
+      { base, code: res.code, taskId: ctx.taskId },
+      'base sync deepen failed',
+    );
     return res;
   }
   return { ...res, stderr: scrubSecret(res.stderr || res.stdout, secret), stdout: '' };
@@ -297,7 +301,7 @@ export async function fastForwardBase(
         );
       return {
         kind: 'seed',
-        reason: `the plan's base could not be read from the checkout (${(err as Error).message}); the base was not moved. Retry this step.`,
+        reason: `the plan's base could not be read from the checkout (${safeErrorMessage(err)}); the base was not moved. Retry this step.`,
       };
     }
   }
@@ -487,7 +491,9 @@ export async function fastForwardBase(
         );
       if (!landing)
         ctx.logger.warn(
-          { ...safeErrorDetails(res), taskId: ctx.taskId },
+          // `unmoved` tells a hold, a refused projection and a moved branch from a git refusal;
+          // git's own text is in the step's reason.
+          { base, unmoved: res.unmoved ?? 'git', code: res.code, taskId: ctx.taskId },
           'sync base: fast-forward failed; continuing with local base',
         );
       return {
