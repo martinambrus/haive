@@ -451,6 +451,7 @@ type Request = {
   identifier: string;
   page?: BrowserObservation['page'];
   testerCitations?: string[];
+  citation?: string;
   /** The tester's report names an exception, so its identifier must agree as well as a frame. */
   citesException?: boolean;
 };
@@ -594,9 +595,6 @@ export async function replayFailure(
   timeoutMs = REPLAY_MS,
 ): Promise<ReplayOutcome> {
   if (input.ddevMode) return DDEV_REPLAY_SKIP;
-  // Redelivery can reuse a finished match without taking another sample.
-  if (!input.page && !input.testerCitations?.length)
-    return inconclusive('original failure not confirmed');
   const expires = Date.now() + timeoutMs;
   let runner: Promise<Decision> | undefined;
   try {
@@ -605,6 +603,11 @@ export async function replayFailure(
       async (signal) => {
         const spec = await classifyRuntime({ ...ctx, strictConfigRead: true });
         if (spec.mode === 'ddev') return DDEV_REPLAY_SKIP;
+        if (taskNamesFailure(input.taskText, input.url, input.identifier, input.citation))
+          return inconclusive('the task may be meant to fix this failure');
+        // Redelivery can reuse a finished match without taking another sample.
+        if (!input.page && !input.testerCitations?.length)
+          return inconclusive('original failure not confirmed');
         const { repoSubpath, workspace, port } = spec;
         if (spec.mode !== 'app-runner' || !repoSubpath || !workspace || !port || !spec.bootCommand)
           return inconclusive('recorded app launch unavailable');

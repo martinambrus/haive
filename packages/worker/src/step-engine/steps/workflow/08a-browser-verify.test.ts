@@ -1608,6 +1608,29 @@ describe('08a automatic repair for a measured environment failure', () => {
       expect(m.finish).not.toHaveBeenCalled();
     },
   );
+  it.each(['named', 'unconfirmed'])(
+    'prefers a newly classified DDEV skip over the %s failure',
+    async (kind) => {
+      const runtime = await import('./_app-runtime.js');
+      const actual = await vi.importActual<typeof import('./_browser-base-repro.js')>(
+        './_browser-base-repro.js',
+      );
+      const classify = vi
+        .spyOn(runtime, 'classifyRuntime')
+        .mockResolvedValue({ mode: 'ddev' } as never);
+      onTestFinished(() => {
+        classify.mockRestore();
+        m.runReplay.mockReset();
+      });
+      m.runReplay.mockImplementation(actual.replayFailure);
+      m.claim.mockClear();
+      if (kind === 'named') m.resolveApprovedSpec.mockResolvedValueOnce('Fix /install');
+      await apply(eligible(), { ...failed, failures: [request] });
+      expect(classify).toHaveBeenCalledOnce();
+      expect(m.exit).toHaveBeenCalledExactlyOnceWith(ctx, actual.DDEV_REPLAY_SKIP);
+      expect(m.claim).not.toHaveBeenCalled();
+    },
+  );
   it('does not turn a failed completion write into a routing result', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.replay.mockResolvedValueOnce({ kind: 'healthy' });
@@ -1794,6 +1817,10 @@ describe('08a automatic repair for a measured environment failure', () => {
     m.claim.mockClear().mockResolvedValueOnce(claim as never);
     m.replay.mockClear().mockResolvedValue({ kind: 'healthy' });
     m.finish.mockClear();
+    const actual = await vi.importActual<typeof import('./_browser-base-repro.js')>(
+      './_browser-base-repro.js',
+    );
+    m.runReplay.mockImplementationOnce(actual.replayFailure);
     m.loadTaskMeta.mockResolvedValueOnce({ title, description });
     m.resolveApprovedSpec.mockResolvedValueOnce(spec);
     const out = await apply(
@@ -1861,6 +1888,10 @@ describe('08a automatic repair for a measured environment failure', () => {
   it('checks every tester citation even with a preparation identifier', async () => {
     m.claim.mockClear();
     m.replay.mockClear().mockResolvedValue({ kind: 'healthy' });
+    const actual = await vi.importActual<typeof import('./_browser-base-repro.js')>(
+      './_browser-base-repro.js',
+    );
+    m.runReplay.mockImplementationOnce(actual.replayFailure);
     m.loadTaskMeta.mockResolvedValueOnce({ title: 'Repair app/Db.php:12', description: '' });
     const result = await apply(eligible(), {
       ...failed,

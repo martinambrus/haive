@@ -13,7 +13,6 @@ import {
   errorIdentifier,
   observedPage,
   replayFailure,
-  taskNamesFailure,
   testerFrame,
   namesException,
   type ReplayOutcome,
@@ -1514,29 +1513,27 @@ async function applyMcp(
         resolveApprovedSpec(ctx),
       ]);
       const taskText = [meta.title, meta.description, detected.spec, spec].join('\n');
-      const named = taskNamesFailure(taskText, url, identifier, citation);
-      const result: ReplayOutcome = named
-        ? { kind: 'inconclusive', reason: 'the task may be meant to fix this failure' }
-        : await replayFailure(
-            ctx,
-            {
-              url,
-              status,
-              ddevMode: false,
-              identifier,
-              taskText,
-              ...(citations && citation
-                ? {
-                    testerCitations: citations,
-                    citesException: namesException(citation),
-                  }
-                : { page }),
-              isErrorPage: (probe) =>
-                errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !== null,
-            },
-            acquire,
-            prior === 'available' ? undefined : prior.previous,
-          );
+      const result = await replayFailure(
+        ctx,
+        {
+          url,
+          status,
+          ddevMode: false,
+          identifier,
+          taskText,
+          citation,
+          ...(citations && citation
+            ? {
+                testerCitations: citations,
+                citesException: namesException(citation),
+              }
+            : { page }),
+          isErrorPage: (probe) =>
+            errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !== null,
+        },
+        acquire,
+        prior === 'available' ? undefined : prior.previous,
+      );
       // The replay deadline handles probe errors. A failed claim write must
       // still propagate, even if the deadline elapsed during the transaction.
       const claim = prior !== 'available' ? prior : await pending;
