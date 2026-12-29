@@ -187,10 +187,9 @@ export function makeModelHealthStep(
       index: 0,
       title: 'Model health check',
       description:
-        'Verifies the selected AI model can return valid JSON and follow instructions before the ' +
-        'workflow relies on it. Fails fast with the model output when the model is unusable. Also ' +
-        'records which model actually answered, so a provider serving a different model than the ' +
-        'one configured is visible instead of silent.',
+        'Continue sends a short request to the selected model to check that it follows instructions ' +
+        'and returns valid JSON. If the check fails, the task stops and shows the error. ' +
+        'The check also records which model answered when the provider reports it.',
       requiresCli: true,
       requiredCapabilities: [],
     },

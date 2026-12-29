@@ -4610,11 +4610,20 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
             ? withoutHumanOnlyFields(params.formValues, stepDef.humanOnlyFormFields)
             : params.formValues;
 
-      // Manual mode: EVERY step pauses before apply. Formless steps get a
-      // synthesized confirm-only schema so the existing waiting_form plumbing
-      // (submit endpoint, events, idle bookkeeping, web renderer) works
-      // unchanged; submitting it posts {} which validates against zero fields.
-      if (!persistedSchema && !autoContinue && !current.formValues && !submitted) {
+      // A post-form call dispatched under auto-continue has already passed this
+      // confirmation. Switching to manual while it runs must not hide its result
+      // behind a new Continue button. Pre-form calls still owe their first pause.
+      const resumingPostFormCall =
+        current.status === 'waiting_cli' && stepDef.llm && !stepDef.llm.preForm;
+      // Formless steps use the normal waiting_form plumbing. Continue posts {}
+      // which validates against zero fields.
+      if (
+        !persistedSchema &&
+        !autoContinue &&
+        !current.formValues &&
+        !submitted &&
+        !resumingPostFormCall
+      ) {
         persistedSchema = synthesizeConfirmSchema(meta.title, meta.description);
         current = await updateRow(db, current.id, { formSchema: persistedSchema });
       }

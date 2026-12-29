@@ -14,6 +14,7 @@ import {
   FIX_LOOP_ACTION_FIELD,
   type FormSchema,
 } from '@haive/shared';
+import { makeModelHealthStep } from '../src/step-engine/steps/_model-health.js';
 import { restoreDatabaseStep } from '../src/step-engine/steps/workflow/01c1-restore-database.js';
 import { insightsTriageStep } from '../src/step-engine/steps/workflow/08e-insights-triage.js';
 import { browserSetupStep } from '../src/step-engine/steps/workflow/08a-browser-setup.js';
@@ -1020,6 +1021,66 @@ describe('advanceStep auto-continue', () => {
     const checkbox = schema.fields.find((f) => f.id === 'flag');
     expect(radio && 'default' in radio ? radio.default : undefined).toBe('skip');
     expect(checkbox && 'default' in checkbox ? checkbox.default : undefined).toBe(false);
+  });
+
+  it.each(['workflow', 'onboarding'])(
+    'reports a failed %s health call without a second confirmation when auto-continue is switched off',
+    async (pipeline) => {
+      const step = makeModelHealthStep(pipeline) as StepDefinition;
+      const state = freshState();
+      state.taskRow = { id: 'task-1', autoContinue: false };
+      Object.assign(state.taskStepRow, { stepId: step.metadata.id, status: 'waiting_cli' });
+      state.invocation = {
+        id: 'inv-1',
+        endedAt: new Date(),
+        exitCode: 1,
+        errorMessage: 'Provider unavailable',
+      };
+
+      expect(await run(state, step)).toMatchObject({
+        status: 'failed',
+        row: { errorMessage: 'cli invocation failed: Provider unavailable', formSchema: null },
+      });
+    },
+  );
+
+  it.each([false, true])(
+    'validates the completed canary reply immediately with auto-continue %s',
+    async (autoContinue) => {
+      const step = makeModelHealthStep('workflow') as StepDefinition;
+      const state = freshState();
+      state.taskRow = { id: 'task-1', autoContinue };
+      Object.assign(state.taskStepRow, { stepId: step.metadata.id, status: 'waiting_cli' });
+      state.invocation = { id: 'inv-1', endedAt: new Date(), exitCode: 0, rawOutput: '' };
+
+      expect(await run(state, step)).toMatchObject({
+        status: 'failed',
+        row: { errorMessage: expect.stringContaining('empty response'), formSchema: null },
+      });
+    },
+  );
+
+  it('explains what Continue starts before a fresh manual model health check', async () => {
+    const step = makeModelHealthStep('workflow') as StepDefinition;
+    const state = freshState();
+    state.taskRow = { id: 'task-1', autoContinue: false };
+    state.taskStepRow.stepId = step.metadata.id;
+    step.shouldRun = async () => true;
+    expect(await run(state, step)).toMatchObject({
+      status: 'waiting_form',
+      row: { waitingStartedAt: expect.any(Date) },
+      formSchema: { submitLabel: 'Continue', description: expect.stringContaining('Continue') },
+    });
+  });
+
+  it('still offers manual confirmation after a pre-form call', async () => {
+    const state = freshState();
+    state.taskRow = { id: 'task-1', autoContinue: false };
+    state.taskStepRow.status = 'waiting_cli';
+    state.invocation = { id: 'inv-1', endedAt: new Date(), exitCode: 0, rawOutput: 'ok' };
+    const step = makeStep({});
+    step.llm = { preForm: true, requiredCapabilities: [], buildPrompt: () => '' };
+    expect((await run(state, step)).status).toBe('waiting_form');
   });
 
   it('manual mode pauses formless steps on a synthesized Continue schema', async () => {
