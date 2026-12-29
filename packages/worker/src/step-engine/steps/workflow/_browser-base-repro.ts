@@ -553,8 +553,7 @@ export async function withReplayDeadline(
   }
 }
 
-export type ReplayInput =
-  { ddevMode: true } | (Request & { ddevMode: false; isErrorPage: (probe: Probe) => boolean });
+type ReplayInput = Request & { isErrorPage: (probe: Probe) => boolean };
 
 export async function resolveBase(ctx: StepContext, workspace: string, signal: AbortSignal) {
   const base = await loadTaskForkBase(ctx.db, ctx.taskId);
@@ -594,7 +593,6 @@ export async function replayFailure(
   previous?: Reproduction,
   timeoutMs = REPLAY_MS,
 ): Promise<ReplayOutcome> {
-  if (input.ddevMode) return DDEV_REPLAY_SKIP;
   const expires = Date.now() + timeoutMs;
   let runner: Promise<Decision> | undefined;
   try {

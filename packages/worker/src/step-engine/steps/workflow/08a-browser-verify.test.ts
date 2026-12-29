@@ -1631,6 +1631,11 @@ describe('08a automatic repair for a measured environment failure', () => {
       expect(m.claim).not.toHaveBeenCalled();
     },
   );
+  it('passes only the request to replay after excluding detected DDEV', async () => {
+    m.runReplay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });
+    await apply(eligible(), { ...failed, failures: [request] });
+    expect(m.runReplay.mock.calls[0]?.[1]).not.toHaveProperty('ddevMode');
+  });
   it('does not turn a failed completion write into a routing result', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.replay.mockResolvedValueOnce({ kind: 'healthy' });
@@ -1652,11 +1657,7 @@ describe('08a automatic repair for a measured environment failure', () => {
     m.claim.mockClear().mockResolvedValueOnce(claim as never);
     m.finish.mockClear();
     const reason = 'base replay is not available for DDEV projects yet';
-    m.replay
-      .mockClear()
-      .mockImplementation(async (_ctx, input) =>
-        input.ddevMode ? { kind: 'inconclusive', reason } : { kind: 'healthy' },
-      );
+    m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });
     const report = { ...failed, failures: [request] };
     const out = await apply({ ...eligible(), ddevMode: true, appRunnerMode: false }, report);
     expect(repair(out)).not.toBeNull();
@@ -1734,7 +1735,6 @@ describe('08a automatic repair for a measured environment failure', () => {
       await apply(eligible(), report);
       expect(m.claim).toHaveBeenCalledOnce();
       expect(m.replay).toHaveBeenCalledOnce();
-      expect(m.replay.mock.calls[0]?.[1]).toMatchObject({ ddevMode: false });
       expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, { kind: 'healthy' });
     },
   );

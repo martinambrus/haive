@@ -1518,7 +1518,6 @@ async function applyMcp(
         {
           url,
           status,
-          ddevMode: false,
           identifier,
           taskText,
           citation,

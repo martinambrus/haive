@@ -709,14 +709,6 @@ describe('browser base reproduction', () => {
       ).kind,
     ).toBe('inconclusive');
   });
-  it('declines DDEV without touching the runtime', async () => {
-    const claim = vi.fn(async () => 'ab123456');
-    expect(await replayFailure({} as never, { ddevMode: true }, claim)).toEqual({
-      kind: 'skipped',
-      reason: 'base replay is not available for DDEV projects yet',
-    });
-    expect(claim).not.toHaveBeenCalled();
-  });
   it('keeps only the error class and a bounded, redacted receiver diagnostic', async () => {
     const { randomBytes } = await import('node:crypto');
     const { ReplayTransferError } = await import('../../../sandbox/browser-base-runner.js');
@@ -828,7 +820,6 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     status: 503,
     identifier: errorIdentifier({ bodyText: 'DatabaseException' })!,
     taskText: 'Improve installation',
-    ddevMode: false as const,
     isErrorPage: () => false,
   };
   try {
