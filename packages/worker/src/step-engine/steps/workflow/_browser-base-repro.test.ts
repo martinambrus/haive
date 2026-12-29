@@ -710,10 +710,12 @@ describe('browser base reproduction', () => {
     ).toBe('inconclusive');
   });
   it('declines DDEV without touching the runtime', async () => {
-    expect(await replayFailure({} as never, { ddevMode: true }, 'ab123456')).toEqual({
-      kind: 'inconclusive',
+    const claim = vi.fn(async () => 'ab123456');
+    expect(await replayFailure({} as never, { ddevMode: true }, claim)).toEqual({
+      kind: 'skipped',
       reason: 'base replay is not available for DDEV projects yet',
     });
+    expect(claim).not.toHaveBeenCalled();
   });
   it('keeps only the error class and a bounded, redacted receiver diagnostic', async () => {
     const { randomBytes } = await import('node:crypto');
@@ -866,8 +868,15 @@ it('drives the exact installer request on two pinned runners and refuses stale e
           }),
       };
     });
-    const result = await replayFailure(ctx, input, '01234567');
+    // A competing delivery can claim while this one checks eligibility.
+    await replayFailure(ctx, input, async () => null);
+    expect(boot).not.toHaveBeenCalled();
+    samples.length = 0;
+    const claim = vi.fn(async () => '01234567');
+    const result = await replayFailure(ctx, input, claim);
     expect(result).toMatchObject({ kind: 'reproduced', baseSha: sha });
+    expect(claim).toHaveBeenCalledOnce();
+    expect(claim).toHaveBeenCalledBefore(boot);
     expect(samples).toEqual(
       ['primary', 'base', 'primary', 'base'].map(
         (id) =>
@@ -895,7 +904,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
           page: undefined,
           testerCitations: testerFrame(file),
         },
-        'fedcba98',
+        claim,
       );
     expect((await cite('other/db.php:5')).kind).toBe('inconclusive');
     expect((await cite('Service.php:4')).kind).toBe('inconclusive');
@@ -907,7 +916,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
       expect(decision.kind, target).toBe('inconclusive');
     }
     expect(
-      (await replayFailure(ctx, { ...input, taskText: 'Fix QueryException' }, 'fedcba98')).kind,
+      (await replayFailure(ctx, { ...input, taskText: 'Fix QueryException' }, claim)).kind,
     ).toBe('inconclusive');
     expect(boot).not.toHaveBeenCalled();
     // Foreign Drupal and Python frames in each sample must leave the project frames intact.
@@ -935,7 +944,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
           testerCitations: testerFrame(file),
           citesException: namesException(file),
         },
-        'fedcba98',
+        claim,
       );
     expect((await named('LogicException at app/Db.php:12')).kind).toBe('inconclusive');
     expect((await named('DatabaseException at other/db.php:5')).kind).toBe('inconclusive');
@@ -955,15 +964,17 @@ it('drives the exact installer request on two pinned runners and refuses stale e
     sampleBody = undefined;
     boot.mockClear();
     if (result.kind !== 'reproduced') throw new Error('expected a match');
-    expect(await replayFailure(ctx, input, '01234567', result)).toEqual(result);
-    expect(await replayFailure(ctx, { ...input, page: undefined }, '01234567', result)).toEqual({
+    claim.mockClear();
+    expect(await replayFailure(ctx, input, claim, result)).toEqual(result);
+    expect(claim).not.toHaveBeenCalled();
+    expect(await replayFailure(ctx, { ...input, page: undefined }, claim, result)).toEqual({
       kind: 'inconclusive',
       reason: 'original failure not confirmed',
     });
     snapshot.mockResolvedValue({ 'bootstrap.php': 'two' });
-    expect((await replayFailure(ctx, input, '01234567', result)).kind).toBe('inconclusive');
+    expect((await replayFailure(ctx, input, claim, result)).kind).toBe('inconclusive');
     vi.mocked(fork.resolveForkPoint).mockResolvedValue(null);
-    expect((await replayFailure(ctx, input, '01234567')).kind).toBe('inconclusive');
+    expect((await replayFailure(ctx, input, claim)).kind).toBe('inconclusive');
     expect(boot).not.toHaveBeenCalled();
   } finally {
     vi.restoreAllMocks();

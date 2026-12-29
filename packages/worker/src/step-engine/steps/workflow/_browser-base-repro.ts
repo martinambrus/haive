@@ -508,11 +508,18 @@ export async function comparePairs(
 }
 
 // Diagnostic fields live only until the 08a log boundary.
-export type ReplayOutcome = ReplayResult & { errorClass?: string; receiverStderr?: string };
+export type ReplayOutcome =
+  | { kind: 'skipped'; reason: string }
+  | (ReplayResult & { errorClass?: string; receiverStderr?: string });
+
+export const DDEV_REPLAY_SKIP = {
+  kind: 'skipped',
+  reason: 'base replay is not available for DDEV projects yet',
+} as const;
 
 export async function withReplayDeadline(
   signal: AbortSignal,
-  run: (signal: AbortSignal) => Promise<ReplayResult>,
+  run: (signal: AbortSignal) => Promise<ReplayOutcome>,
   ms = REPLAY_MS,
 ): Promise<ReplayOutcome> {
   const deadline = new AbortController();
@@ -582,12 +589,11 @@ export async function resolveBase(ctx: StepContext, workspace: string, signal: A
 export async function replayFailure(
   ctx: StepContext,
   input: ReplayInput,
-  attempt: string,
+  claim: () => Promise<string | null>,
   previous?: Reproduction,
   timeoutMs = REPLAY_MS,
 ): Promise<ReplayOutcome> {
-  const ddev = inconclusive('base replay is not available for DDEV projects yet');
-  if (input.ddevMode) return ddev;
+  if (input.ddevMode) return DDEV_REPLAY_SKIP;
   // Redelivery can reuse a finished match without taking another sample.
   if (!input.page && !input.testerCitations?.length)
     return inconclusive('original failure not confirmed');
@@ -598,7 +604,7 @@ export async function replayFailure(
       ctx.signal,
       async (signal) => {
         const spec = await classifyRuntime({ ...ctx, strictConfigRead: true });
-        if (spec.mode === 'ddev') return ddev;
+        if (spec.mode === 'ddev') return DDEV_REPLAY_SKIP;
         const { repoSubpath, workspace, port } = spec;
         if (spec.mode !== 'app-runner' || !repoSubpath || !workspace || !port || !spec.bootCommand)
           return inconclusive('recorded app launch unavailable');
@@ -614,6 +620,10 @@ export async function replayFailure(
             ? previous
             : inconclusive('previous attempt no longer matches');
         }
+        signal.throwIfAborted();
+        const attempt = await claim();
+        signal.throwIfAborted();
+        if (!attempt) return inconclusive('base replay already claimed');
         const { primary, image } = await pinPrimary(
           appRunnerHandleForTask(ctx.taskId, repoSubpath),
           signal,

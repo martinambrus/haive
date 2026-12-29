@@ -14,9 +14,11 @@ import * as gitExec from '../../../repo/git-exec.js';
 import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
+  inspect: vi.fn(async (): Promise<string | null> => 'available'),
   claim: vi.fn(async () => null),
   finish: vi.fn(),
   replay: vi.fn(),
+  runReplay: vi.fn(),
   resolveBrowserRuntime: vi.fn(),
   loadPreviousStepOutput: vi.fn(),
   resolveTaskBrowserView: vi.fn(),
@@ -37,10 +39,14 @@ const m = vi.hoisted(() => ({
   failureLogs: vi.fn(async () => ({ tail: '', complete: false })),
 }));
 
-vi.mock('./_browser-base-claim.js', () => ({ claimReplay: m.claim, finishReplay: m.finish }));
+vi.mock('./_browser-base-claim.js', () => ({
+  inspectReplay: m.inspect,
+  claimReplay: m.claim,
+  finishReplay: m.finish,
+}));
 vi.mock('./_browser-base-repro.js', async (original) => ({
   ...(await original<object>()),
-  replayFailure: m.replay,
+  replayFailure: m.runReplay,
 }));
 vi.mock('./_browser-runtime.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_browser-runtime.js')>()),
@@ -1178,6 +1184,7 @@ describe('08a automatic repair for a measured environment failure', () => {
   const ctx = {
     db: {},
     taskId: 'task',
+    signal: new AbortController().signal,
     logger: { warn: vi.fn(), info: vi.fn() },
     emitProgress: vi.fn(),
   } as never;
@@ -1242,6 +1249,11 @@ describe('08a automatic repair for a measured environment failure', () => {
     m.ensureAppServing
       .mockReset()
       .mockResolvedValue({ mode: 'ddev', handle: {}, url: 'https://app.ddev.site' });
+    m.runReplay.mockImplementation(async (ctx, input, acquire) =>
+      (await acquire())
+        ? m.replay(ctx, input)
+        : { kind: 'inconclusive', reason: 'already claimed' },
+    );
     m.runnerExec.mockReset().mockResolvedValue(response(503));
     m.failureLogs
       .mockReset()
@@ -1272,12 +1284,15 @@ describe('08a automatic repair for a measured environment failure', () => {
     expect(await local(result)).toBe(false);
     expect(repair(result)).toBeNull();
     expect(m.finish).toHaveBeenCalledOnce();
+    m.runReplay.mockClear();
     for (const previous of [[{}, {}], []]) {
+      m.inspect.mockResolvedValueOnce(null);
       const later = await apply(d, report, previous);
       expect(later.environmentFailure).toBeUndefined();
       expect(repair(later)).not.toBeNull();
     }
     expect(m.replay).toHaveBeenCalledOnce();
+    expect(m.runReplay).not.toHaveBeenCalled();
   });
   it.each(['short', 'cut', 'split root', 'legacy probe'])(
     'keeps only digests of the original page in preparation (%s)',
@@ -1395,6 +1410,70 @@ describe('08a automatic repair for a measured environment failure', () => {
     await apply(detect(), { passed: true });
     expect(m.claim).not.toHaveBeenCalled();
   });
+  it('warns without claiming a DDEV failure and leaves the next app failure eligible', async () => {
+    const warn = (ctx as { logger: { warn: ReturnType<typeof vi.fn> } }).logger.warn;
+    warn.mockClear();
+    const claim = { attempt: 'deadbeef' };
+    m.claim.mockClear().mockResolvedValueOnce(claim as never);
+    m.finish.mockClear();
+    const reason = 'base replay is not available for DDEV projects yet';
+    m.replay
+      .mockClear()
+      .mockImplementation(async (_ctx, input) =>
+        input.ddevMode ? { kind: 'inconclusive', reason } : { kind: 'healthy' },
+      );
+    const report = { ...failed, failures: [request] };
+    const out = await apply({ ...eligible(), ddevMode: true, appRunnerMode: false }, report);
+    expect(repair(out)).not.toBeNull();
+    expect.soft(m.claim).not.toHaveBeenCalled();
+    expect.soft(m.replay).not.toHaveBeenCalled();
+    expect.soft(m.finish).not.toHaveBeenCalled();
+    expect.soft(warn).not.toHaveBeenCalledWith(expect.anything(), '08a base replay inconclusive');
+    expect
+      .soft(warn)
+      .toHaveBeenCalledWith(
+        expect.objectContaining({ taskId: 'task', reason }),
+        '08a base replay skipped',
+      );
+
+    await apply(eligible(), report, [{}, {}]);
+    expect(m.claim).toHaveBeenCalledExactlyOnceWith(ctx, 2, expect.any(String));
+    expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, { kind: 'healthy' });
+  });
+  it('leaves the claim available when the runtime changed to DDEV after detection', async () => {
+    const runtime = await import('./_app-runtime.js');
+    const actual = await vi.importActual<typeof import('./_browser-base-repro.js')>(
+      './_browser-base-repro.js',
+    );
+    const classify = vi
+      .spyOn(runtime, 'classifyRuntime')
+      .mockResolvedValue({ mode: 'ddev' } as never);
+    const warn = (ctx as { logger: { warn: ReturnType<typeof vi.fn> } }).logger.warn;
+    warn.mockClear();
+    m.claim.mockClear().mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.finish.mockClear();
+    m.runReplay.mockImplementationOnce(actual.replayFailure);
+    try {
+      const d = eligible();
+      const page = actual.observedPage({ bodyText: 'DatabaseException', bodyTextLimit: 80 });
+      await apply(
+        { ...d, preparation: { ...d.preparation, page } },
+        { ...failed, failures: [request] },
+      );
+      expect(classify).toHaveBeenCalledOnce();
+      expect.soft(m.claim).not.toHaveBeenCalled();
+      expect.soft(m.finish).not.toHaveBeenCalled();
+      expect.soft(warn).not.toHaveBeenCalledWith(expect.anything(), '08a base replay inconclusive');
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: expect.stringContaining('DDEV') }),
+        '08a base replay skipped',
+      );
+    } finally {
+      classify.mockRestore();
+      m.claim.mockReset();
+      m.replay.mockReset();
+    }
+  });
   it.each(['app', 'ddev'])(
     'leaves the replay claim unspent after a prose-only verdict on %s',
     async (mode) => {
@@ -1417,10 +1496,10 @@ describe('08a automatic repair for a measured environment failure', () => {
       expect.soft(m.replay).not.toHaveBeenCalled();
       expect.soft(warn).not.toHaveBeenCalledWith(expect.anything(), '08a base replay inconclusive');
 
-      await apply(d, report);
+      await apply(eligible(), report);
       expect(m.claim).toHaveBeenCalledOnce();
       expect(m.replay).toHaveBeenCalledOnce();
-      expect(m.replay.mock.calls[0]?.[1]).toMatchObject({ ddevMode: mode === 'ddev' });
+      expect(m.replay.mock.calls[0]?.[1]).toMatchObject({ ddevMode: false });
       expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, { kind: 'healthy' });
     },
   );

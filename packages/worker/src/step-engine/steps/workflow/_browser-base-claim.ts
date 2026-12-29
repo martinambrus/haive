@@ -36,6 +36,36 @@ export function claimReplay(
   iteration: number,
   evidence?: string,
 ): Promise<ReplayClaim | null> {
+  return checkReplay(ctx, iteration, evidence, async (tx, startEventId) => {
+    const claim = { startEventId, attempt: randomBytes(4).toString('hex') };
+    await tx.insert(events).values({
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      eventType: claimed,
+      payload: {
+        ...claim,
+        evidence,
+        iteration,
+        round: ctx.round,
+        generation: ctx.rerunGeneration,
+      },
+    });
+    return claim;
+  });
+}
+
+// Check ownership and prior attempts before sampling the live task. Only the
+// locked recheck in claimReplay can authorize a new base runner.
+export function inspectReplay(ctx: Pass, iteration: number, evidence: string) {
+  return checkReplay(ctx, iteration, evidence, () => 'available' as const);
+}
+
+function checkReplay<T>(
+  ctx: Pass,
+  iteration: number,
+  evidence: string | undefined,
+  available: (tx: Tx, startEventId: string) => T | Promise<T>,
+): Promise<ReplayClaim | null | T> {
   return ctx.db.transaction(async (tx) => {
     await assertPassOwnsStep(tx, ctx);
     const startEventId = await latestStart(tx, ctx.taskId);
@@ -92,20 +122,7 @@ export function claimReplay(
         },
       };
     }
-    const claim = { startEventId, attempt: randomBytes(4).toString('hex') };
-    await tx.insert(events).values({
-      taskId: ctx.taskId,
-      taskStepId: ctx.taskStepId,
-      eventType: claimed,
-      payload: {
-        ...claim,
-        evidence,
-        iteration,
-        round: ctx.round,
-        generation: ctx.rerunGeneration,
-      },
-    });
-    return claim;
+    return available(tx, startEventId);
   });
 }
 
