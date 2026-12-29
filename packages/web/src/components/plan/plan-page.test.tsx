@@ -234,6 +234,29 @@ describe('plan page failed merge recovery', () => {
     expect(findAll(view.tree(), (h) => h.props.href === '/tasks/failed-merge')).toHaveLength(1);
   });
 
+  it('links the cancelled holder a refused merge start names', async () => {
+    net.merge.mockResolvedValue({ merge: null, failedMerge: null });
+    net.snapshotAction.mockResolvedValue({
+      conflict: { paths: ['a'], autoResolved: [], unrelated: false },
+    });
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    fire.click(buttons(view.tree(), /^pull$/i)[0]!);
+    await flush(view);
+    net.merge.mockResolvedValue({ merge: null, failedMerge: failure });
+    const message = 'Cancelled merge task holder has not finished discarding its answer.';
+    net.startMerge.mockRejectedValue(
+      Object.assign(new Error(message), {
+        code: 'plan_merge_cancelled',
+        body: { taskId: 'holder' },
+      }),
+    );
+    fire.click(buttons(view.tree(), /resolve with an agent/i)[0]!);
+    await flush(view);
+    expect(textOf(view.tree())).toContain(message);
+    expect(findAll(view.tree(), (h) => h.props.href === '/tasks/holder')).toHaveLength(1);
+  });
+
   it('shows the unresolved failure and task Retry link on a fresh page load', async () => {
     const view = createRenderer(() => <PlanPage />);
     await flush(view);

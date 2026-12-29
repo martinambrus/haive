@@ -2,6 +2,7 @@
 import { LinkButton } from '@/components/ui';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import {
   CloudDownload,
@@ -48,6 +49,7 @@ import {
   getPlanBuildClis,
   getPlanMerge,
   startPlanMerge,
+  type ApiError,
   type PlanSnapshotHealth,
   type UiPrefs,
 } from '@/lib/api-client';
@@ -173,6 +175,10 @@ export default function PlanPage() {
   const [failedMerge, setFailedMerge] = useState<PlanMergeFailure | null>(null);
   const [conflict, setConflict] = useState<PlanMergeConflict | null>(null);
   const [startingMerge, setStartingMerge] = useState(false);
+  // The task a merge refusal names. Shown only beside that refusal's own message.
+  const [mergeRefusal, setMergeRefusal] = useState<{ message: string; taskId: string } | null>(
+    null,
+  );
   usePlanPending(activity.report, startingMerge);
   const [mergeProviders, setMergeProviders] = useState<CliProvider[]>([]);
   const [mergeProviderId, setMergeProviderId] = useState('');
@@ -993,6 +999,14 @@ export default function PlanPage() {
       </div>
 
       <FormError message={error} />
+      {mergeRefusal && error === mergeRefusal.message && (
+        <Link
+          className="text-sm text-indigo-300 hover:underline"
+          href={`/tasks/${encodeURIComponent(mergeRefusal.taskId)}`}
+        >
+          Open task {mergeRefusal.taskId}
+        </Link>
+      )}
       <FormError message={snapshot?.lastError ? `Plan snapshot: ${snapshot.lastError}` : null} />
 
       <PlanMergePanel
@@ -1065,7 +1079,18 @@ export default function PlanPage() {
                   repositoryId,
                   mergeProviderId ? { cliProviderId: mergeProviderId } : {},
                 )
-                  .catch((e) => setError(e instanceof Error ? e.message : 'Could not start'))
+                  .catch((e) => {
+                    const message = e instanceof Error ? e.message : 'Could not start';
+                    setError(message);
+                    // The refusal names the conversation that holds the answer, a cancelled one
+                    // included, which the failed-merge refresh below does not list.
+                    const refusal = e as ApiError | null;
+                    const taskId =
+                      typeof refusal?.code === 'string' && refusal.code.startsWith('plan_merge_')
+                        ? (refusal.body as { taskId?: unknown } | undefined)?.taskId
+                        : null;
+                    setMergeRefusal(typeof taskId === 'string' ? { message, taskId } : null);
+                  })
                   // A merge may have failed since the last poll. Show its task with the refusal.
                   .finally(() => refreshMerge().finally(() => setStartingMerge(false)));
               }}
