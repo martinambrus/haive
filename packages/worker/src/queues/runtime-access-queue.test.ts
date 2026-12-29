@@ -6,7 +6,7 @@ import {
   ddevRunnerName,
 } from '@haive/shared';
 import { appRunnerExec } from '../sandbox/app-runner.js';
-import { runnerExec } from '../sandbox/ddev-runner.js';
+import { DdevRestoreRefused, runnerExec } from '../sandbox/ddev-runner.js';
 import {
   RUNNER_FENCE_WAIT_MS,
   runnerSessionOpen,
@@ -266,21 +266,30 @@ vi.mock('../step-engine/steps/workflow/_app-runtime.js', () => ({
   ensureDdevWithProgress: async (
     ctx: { taskId: string },
     subpath: string,
-    opts: { removalGuard?: Guard } = {},
+    opts: { removalGuard?: Guard; handlesPendingRestore?: boolean } = {},
   ) => {
     h.state.calls.push(['ensureDdevWithProgress', ctx.taskId, subpath]);
     if (h.state.ensureFails) throw h.state.ensureFails;
     const name = ddevRunnerName(ctx.taskId);
     const handle = { container: name, projectDir: `/repos/${subpath}` };
     const old = h.state.runners.get(name);
-    if (old && !old.labels['haive.ddev.httpsport'] && !h.state.stopped.has(name)) return handle;
+    const reuse = () => {
+      if (
+        h.state.restoreOwed !== undefined &&
+        !h.state.detachedVolume &&
+        !opts.handlesPendingRestore
+      )
+        throw new DdevRestoreRefused('restore_failed', 'The database could not be restored.');
+      return handle;
+    };
+    if (old && !old.labels['haive.ddev.httpsport'] && !h.state.stopped.has(name)) return reuse();
     if (old) {
       await h.state.meanwhile?.();
       const removed = await opts.removalGuard!(async () => {
         h.state.runners.delete(name);
         h.state.stopped.delete(name);
       });
-      if (!removed) return handle;
+      if (!removed) return reuse();
     }
     if (h.state.dies) throw h.state.dies;
     h.state.runners.set(name, {
@@ -956,8 +965,7 @@ describe('a replacement that did not run', () => {
   it.each(['haive-access-task-0', null])(
     'retries a serving replacement still owed a restore (%s)',
     async (snapshot) => {
-      // The runner already has the right ports and zero tables. Ensure returns a handle
-      // for a possible import even when the restore failed.
+      // The runner already has the right ports and zero tables. The queue checks the restore itself.
       ddevRunner(false);
       h.state.owed.set(TASK, JSON.stringify(DDEV_PLAN));
       h.state.restoreOwed = snapshot;
@@ -1211,6 +1219,21 @@ describe('the worker side of the queue', () => {
 
     expect(h.state.runners.get(APP)).toBe(original);
     expect(h.state.owed.has(TASK)).toBe(false);
+  });
+
+  it('defers a failed restore when the removal guard keeps the runner', async () => {
+    ddevRunner();
+    const original = h.state.runners.get(DDEV);
+    const previous = JSON.stringify(DDEV_PLAN);
+    h.state.owed.set(TASK, previous);
+    h.state.restoreOwed = 'haive-access-task-0';
+    h.state.duringRecord.mockImplementationOnce(() => {
+      h.state.busyStep = { id: 's1' };
+    });
+
+    await expect(runRunnerAccessJob(TASK)).resolves.toBe('deferred');
+    expect(h.state.runners.get(DDEV)).toBe(original);
+    expect(h.state.owed.get(TASK)).toBe(previous);
   });
 
   it('preserves the prior plan when a step starts during the Redis write', async () => {

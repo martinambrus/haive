@@ -429,6 +429,7 @@ export async function reconcileRunnerAccess(
         const ready = await withRunnerReplacement(taskId, async () => {
           const handle = await ensureDdevWithProgress({ taskId, db }, repoSubpath, {
             removalGuard: guard(mark),
+            handlesPendingRestore: true,
           });
           // Reuse leaves a restore owed when existing tables could hold later work.
           // Keep the replacement recorded until its database has actually recovered.
