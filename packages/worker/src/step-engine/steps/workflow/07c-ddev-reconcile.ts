@@ -809,7 +809,10 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             : null;
         // Older workers could label a backup with the target series. DDEV refuses
         // that file after rollback, so keep it and take a separately named backup.
-        const reusable = prior?.taskStepId === ctx.taskStepId && canReuse;
+        // Before events named their step, a matching marker alone sufficed.
+        // A missing event still means the worker may have stopped before dispatch.
+        const legacy = prior && prior.taskStepId == null && attempt === undefined;
+        const reusable = legacy || (prior?.taskStepId === ctx.taskStepId && canReuse);
         if (!snapshotName || !reusable) {
           const stale = snapshotName;
           let now = Date.now();

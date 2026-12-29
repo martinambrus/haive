@@ -1630,6 +1630,28 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(rule).toContain('taskStepId');
   });
 
+  it('T986S-5 reuses a matching pre-upgrade backup and records the step on Retry', async () => {
+    await writeConfig('10.11');
+    latest.mockResolvedValueOnce({
+      taskStepId: null,
+      payload: {
+        snapshot: backup,
+        source: 'mariadb:10.4',
+        target: 'mariadb:10.11',
+        verified: false,
+      },
+    });
+    m.runnerExec
+      .mockResolvedValueOnce(source)
+      .mockResolvedValueOnce({ exitCode: 0, output: backup });
+    await expect(migrate()).resolves.toMatchObject({ snapshotName: backup });
+    expect(m.withDdevBackupOverride).not.toHaveBeenCalled();
+    expect(record.mock.calls[0]![0]).toMatchObject({
+      taskStepId: 'step-07c',
+      payload: { snapshot: backup },
+    });
+  });
+
   it('reports contention without suggesting a restore over an active migration', async () => {
     await writeConfig('10.11');
     latest.mockResolvedValueOnce({ taskStepId: 'step-07c' });
