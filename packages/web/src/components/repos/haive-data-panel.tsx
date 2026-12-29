@@ -328,8 +328,9 @@ export function HaiveDataPanel({ repositoryId }: { repositoryId: string }) {
       if (mounted.current) router.push(`/tasks/${encodeURIComponent(taskId)}`);
     } catch (err) {
       const error = err as ApiError | null;
+      // Every refusal that names a merge task links it, a cancelled one included.
       const taskId =
-        error?.code === 'plan_merge_failed'
+        typeof error?.code === 'string' && error.code.startsWith('plan_merge_')
           ? (error.body as { taskId?: unknown } | undefined)?.taskId
           : null;
       setMergeError({

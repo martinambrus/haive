@@ -283,29 +283,32 @@ describe('Haive data actions and status', () => {
     expect(h.push).toHaveBeenCalledExactlyOnceWith('/tasks/merge-task');
   });
 
-  it('links the failed merge holder and leaves Resolve available after Cancel', async () => {
-    h.post
-      .mockResolvedValueOnce(
-        saved({
-          outcome: 'conflict',
-          conflict: { paths: ['app.ts'], autoResolved: [], unrelated: false },
-        }),
-      )
-      .mockRejectedValueOnce(
-        Object.assign(new Error('Retry or Cancel the failed merge.'), {
-          code: 'plan_merge_failed',
-          body: { taskId: 'holder' },
-        }),
-      );
-    const view = createRenderer(() => <HaiveDataPanel repositoryId="repo" />);
-    await settle(view);
-    await pushAndConfirm(view);
-    await fire.click(button(view, 'resolve with an agent'));
-    await settle(view);
-    expect(findAll(view.tree(), (h) => h.props.href === '/tasks/holder')).toHaveLength(1);
-    expect(isDisabled(button(view, 'resolve with an agent'))).toBe(false);
-    expect(h.push).not.toHaveBeenCalled();
-  });
+  it.each(['plan_merge_failed', 'plan_merge_cancelled'])(
+    'links the merge holder of a %s refusal and leaves Resolve available',
+    async (code) => {
+      h.post
+        .mockResolvedValueOnce(
+          saved({
+            outcome: 'conflict',
+            conflict: { paths: ['app.ts'], autoResolved: [], unrelated: false },
+          }),
+        )
+        .mockRejectedValueOnce(
+          Object.assign(new Error('The merge task holds an answer.'), {
+            code,
+            body: { taskId: 'holder' },
+          }),
+        );
+      const view = createRenderer(() => <HaiveDataPanel repositoryId="repo" />);
+      await settle(view);
+      await pushAndConfirm(view);
+      await fire.click(button(view, 'resolve with an agent'));
+      await settle(view);
+      expect(findAll(view.tree(), (h) => h.props.href === '/tasks/holder')).toHaveLength(1);
+      expect(isDisabled(button(view, 'resolve with an agent'))).toBe(false);
+      expect(h.push).not.toHaveBeenCalled();
+    },
+  );
 
   it('shows a rejected merge start and permits an explicit retry', async () => {
     h.post
