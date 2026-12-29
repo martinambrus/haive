@@ -231,14 +231,16 @@ version and at least the original table count, then records success in task_even
 `ddev mysql -N -B` for `SELECT VERSION(), @@version_comment`. At the target, 07c checks the latest
 record for this task and target first. An unverified import stops the step. Even after runner
 replacement, 07c names a backup only if it belongs to the current migration history.
-A marker also requires a matching verified record. After a skip or completion, 07c records
+A marker also requires a matching verified record. After a migration history ends, 07c records
 `ddev.database.backup` before publishing a new marker. If the table count then fails before
 dispatch, that record lets 07c name the backup without treating it as a migration receipt.
+For an older marker with neither a backup nor a migration record, the millisecond timestamp
+in its name must be later than the last boundary, if any. This dates advice only and never permits reuse.
 With neither a record nor a marker, restart alone suffices. An unreadable or
 ambiguous answer or a version outside both the known baseline and target stops the step.
 The runner marker names the current backup. While a migration remains unverified, each new
 attempt to migrate the same source series to the same target carries forward the original backup
-name for rollback advice until 07c is skipped or completes, even if the marker is lost or replaced. A changed target starts a new
+name for rollback advice until that history ends, even if the marker is lost or replaced. A changed target starts a new
 original, because the unverified record is looked up by target when the marker is gone. A lock refusal preserves an earlier rollback name
 but does not make the refused attempt's own backup the original.
 A warm recovery whose lock wait expires fails without rebuilding or deleting the existing
@@ -595,10 +597,13 @@ type change (MariaDB 10.11 to MySQL 8.0) could not: DDEV's own `utility migrate-
 with exit 1 and the data untouched. 07c records the backup's name in a runner marker once the
 snapshot is written. Retry reuses the backup only if its filename matches the live database
 type and series and the latest migration event for that backup belongs to the same step row
-and belongs to the current migration history. An explicit Skip (`step.skip`), an automatic
-skip (`step.skipped`) or completion (`step.done`, including a declined migration) ends that
-history. Retry can keep the row ID but takes a fresh backup and leaves earlier files intact.
-The receipt's `skipId` identifies the latest such event for this task and 07c. A legacy receipt
+and belongs to the current migration history. Any `step.*` event for another row on the task
+ends that history, whether identified by `taskStepId` or the payload's `stepId`. So does closing
+this row by skip, completion, abort, revision, starting a fix round or resolving its fix-loop gate.
+Gate decisions such as `fix_loop.accepted` identify the row by `taskStepId` alone. A plain Retry
+after a failed migration on this row can reuse the backup. After a boundary, Retry takes a
+fresh backup and leaves earlier files intact even when the row ID survives.
+The receipt's `skipId` identifies the latest such boundary on this task. A legacy receipt
 without `skipId` qualifies only if it is newer than that event or there is no such event.
 A legacy receipt without a `taskStepId` or attempt follows the same time rule.
 A lock refusal (exit 75) disqualifies
