@@ -46,7 +46,7 @@ function fakeDb(rows: () => unknown[]) {
 beforeEach(() => resetStepFlagsCache());
 
 describe('loadStepFlags', () => {
-  it('projects AI retry separately from normal CLI use on both step payloads', async () => {
+  it('enriches step rows with AI retry support separately from normal CLI use', async () => {
     const flags = await loadStepFlags(
       fakeDb(() => [
         row('module.fx.merge', { dispatchesCli: true }),
