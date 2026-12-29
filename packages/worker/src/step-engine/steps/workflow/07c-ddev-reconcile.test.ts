@@ -2030,9 +2030,58 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       await expect(failure).rejects.toThrow(AdvisedStepError);
       expect(m.ddevSnapshot).toHaveBeenCalledTimes(2);
       const fresh = m.ddevSnapshot.mock.calls[1]![1];
-      await expect(failure).rejects.toThrow(`ddev snapshot restore ${fresh}`);
-      await expect(failure).rejects.not.toThrow(stale);
+      // Only accepting the database drops the first backup from the advice.
+      if (eventType === 'fix_loop.accepted') {
+        await expect(failure).rejects.toThrow(`ddev snapshot restore ${fresh}`);
+        await expect(failure).rejects.not.toThrow(stale);
+      } else {
+        await expect(failure).rejects.toThrow(
+          `${stale} holds the database from before the first attempt at this migration`,
+        );
+        await expect(failure).rejects.toThrow(`${fresh} includes writes since then`);
+      }
       expect(record.mock.calls.at(-1)![0].payload.skipId).toBe('end');
+    },
+  );
+
+  it('T986U-R3 takes a new backup after Retry with AI on the same row', async () => {
+    await writeConfig('10.11');
+    m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: 'interrupted' });
+    await expect(migrate()).rejects.toThrow(AdvisedStepError);
+    const stale = m.ddevSnapshot.mock.calls[0]![1];
+    record({
+      id: 'ai',
+      taskId: 'task-1',
+      taskStepId: 'step-07c',
+      eventType: 'step.retry_ai',
+      payload: { stepId: '07c-ddev-reconcile' },
+    });
+    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce({ ...absent, output: stale });
+    const failure = migrate();
+    await expect(failure).rejects.toThrow(AdvisedStepError);
+    expect(m.ddevSnapshot).toHaveBeenCalledTimes(2);
+    await expect(failure).rejects.toThrow(
+      `${stale} holds the database from before the first attempt at this migration`,
+    );
+  });
+
+  it.each(['step.cli_provider_preference_changed', 'step.cli_role_provider_changed'])(
+    'T986U-R3 keeps reusing the failed backup after %s',
+    async (eventType) => {
+      await writeConfig('10.11');
+      m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: 'interrupted' });
+      await expect(migrate()).rejects.toThrow(AdvisedStepError);
+      const name = m.ddevSnapshot.mock.calls[0]![1];
+      record({
+        id: 'choice',
+        taskId: 'task-1',
+        taskStepId: 'other-row',
+        eventType,
+        payload: { stepId: '08-verify' },
+      });
+      m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce({ ...absent, output: name });
+      await expect(migrate()).rejects.toThrow(`ddev snapshot restore ${name}`);
+      expect(m.ddevSnapshot).toHaveBeenCalledOnce();
     },
   );
 
@@ -2090,7 +2139,8 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'interrupted' });
     const failure = migrate();
     await expect(failure).rejects.toThrow(AdvisedStepError);
-    await expect(failure).rejects.not.toThrow(backup);
+    // The receipt is bound to the older Skip, so a new backup is taken.
+    expect(m.ddevSnapshot).toHaveBeenCalledOnce();
     expect(record.mock.calls.at(-1)![0].payload.skipId).toBe('b');
   });
 

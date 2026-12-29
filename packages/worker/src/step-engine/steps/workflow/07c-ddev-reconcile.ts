@@ -1,5 +1,5 @@
 import { isRenameBackup } from '@haive/shared/database-restore';
-import { and, desc, eq, inArray, like, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, like, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { createHash, randomUUID } from 'node:crypto';
@@ -301,6 +301,11 @@ function versionMatches(live: string, configured: string): boolean {
 }
 
 const MIGRATION_EVENT = 'ddev.database.migration';
+// Recorded when a person picks a CLI for a step; nothing runs.
+const CLI_CHOICE_EVENTS = [
+  'step.cli_provider_preference_changed',
+  'step.cli_role_provider_changed',
+];
 const BACKUP_EVENT = 'ddev.database.backup';
 const BACKUP_CHECK_FAILED = 'Could not check the DDEV database backup. Retry the step.';
 const MIGRATION_SKIP = 'After checking the database, choose Skip to accept the database as it is.';
@@ -729,6 +734,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           or(
             and(
               like(taskEvents.eventType, 'step.%'),
+              // A CLI choice runs nothing and writes no database.
+              notInArray(taskEvents.eventType, CLI_CHOICE_EVENTS),
               or(
                 ne(taskEvents.taskStepId, ctx.taskStepId),
                 sql`${taskEvents.payload}->>'stepId' <> ${ddevReconcileStep.metadata.id}`,
@@ -738,6 +745,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                   'step.done',
                   'step.abort',
                   'step.revise',
+                  // An agent runs between Retry with AI and the next apply, and can reach the app.
+                  'step.retry_ai',
                 ]),
               ),
             ),
@@ -756,7 +765,31 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         orderBy: [desc(taskEvents.createdAt), desc(taskEvents.id)],
         columns: { id: true, createdAt: true },
       });
+      // Advice keeps naming the backup from before the first attempt until the person
+      // accepts the database as it is. restoreAdvice says that backup lacks later writes.
+      const lastAcceptance = await ctx.db.query.taskEvents.findFirst({
+        where: and(
+          eq(taskEvents.taskId, ctx.taskId),
+          or(
+            and(
+              inArray(taskEvents.eventType, ['step.skip', 'step.skipped', 'step.done']),
+              or(
+                eq(taskEvents.taskStepId, ctx.taskStepId),
+                sql`${taskEvents.payload}->>'stepId' = ${ddevReconcileStep.metadata.id}`,
+              ),
+            ),
+            and(
+              eq(taskEvents.taskStepId, ctx.taskStepId),
+              eq(taskEvents.eventType, 'fix_loop.accepted'),
+            ),
+          ),
+        ),
+        orderBy: [desc(taskEvents.createdAt), desc(taskEvents.id)],
+        columns: { id: true, createdAt: true },
+      });
       type BackupReceipt = Pick<typeof taskEvents.$inferSelect, 'payload' | 'createdAt'>;
+      const adviceCurrent = (event: BackupReceipt | undefined) =>
+        !!event && (!lastAcceptance || event.createdAt > lastAcceptance.createdAt);
       const isCurrent = (event: BackupReceipt | undefined) => {
         const skipId = event?.payload?.skipId;
         // A legacy receipt has no binding. Only a strictly later event can
@@ -770,7 +803,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         snapshot: unknown,
         latestSnapshot?: unknown,
       ) => {
-        if (!isCurrent(event))
+        if (!adviceCurrent(event))
           return migrationRefusal(
             'The database matches the target, but the import was not verified. No backup from the current attempt could be confirmed. Check the live database before continuing.',
           );
@@ -834,7 +867,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       if (migrated && snapshotName && receipt?.snapshot !== snapshotName) {
         // The marker can precede the first migration receipt. A verified receipt
         // for a different file cannot establish when this backup was taken.
-        const marked = lastBoundary
+        const marked = lastAcceptance
           ? await latestMigration(forSnapshot(snapshotName), true)
           : undefined;
         // Older workers published the marker before counting tables. If the
@@ -899,7 +932,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             ? previous.snapshot
             : null);
         originalSnapshot =
-          isCurrent(previousEvent) &&
+          adviceCurrent(previousEvent) &&
           previous?.verified === false &&
           typeof original === 'string' &&
           validBackup(original) &&
