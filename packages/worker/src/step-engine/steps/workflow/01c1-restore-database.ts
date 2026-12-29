@@ -28,6 +28,7 @@ import {
   ddevImportDb,
   ddevSnapshot,
   ddevImportSnapshotName,
+  ddevRecoveryFilePresent,
   sniffDumpFormat,
   type DumpImportFormat,
 } from '../../../sandbox/ddev-runner.js';
@@ -40,7 +41,7 @@ import {
   offerDatabaseRestore,
   sweepDatabaseSnapshots,
 } from '../../../repo/database-snapshots.js';
-import { settleDatabaseRestore } from '../../../repo/database-restore.js';
+import { durabilityKey, settleDatabaseRestore } from '../../../repo/database-restore.js';
 
 import { importDdevDatabaseSnapshot } from '../../../sandbox/ddev-database-import.js';
 
@@ -65,16 +66,23 @@ async function verifiedUploadTasks(db: StepContext['db'] | DbTx, uploadId: strin
     ),
     columns: { taskId: true, payload: true },
   });
-  return new Set(
-    receipts
-      .filter(
-        (row) =>
-          row.payload?.uploadId === uploadId &&
-          typeof row.payload.snapshotFile === 'string' &&
-          row.payload.snapshotFile.length > 0,
-      )
-      .map((row) => row.taskId),
-  );
+  const verified = new Set<string>();
+  for (const { taskId, payload } of receipts) {
+    if (
+      verified.has(taskId) ||
+      payload?.uploadId !== uploadId ||
+      typeof payload.workspace !== 'string' ||
+      typeof payload.snapshotFile !== 'string' ||
+      !payload.snapshotFile
+    )
+      continue;
+    const ws = await resolveDdevWorkspace(db, taskId);
+    if (!ws || ws.repoSubpath !== payload.workspace) continue;
+    // A migration or Keep can supersede the original import in the same workspace.
+    const key = await durabilityKey(db, taskId);
+    if (await ddevRecoveryFilePresent(key, ws.repoSubpath).catch(() => false)) verified.add(taskId);
+  }
+  return verified;
 }
 
 // Another task can consume the upload between shouldRun, detect and a cached apply.
@@ -538,7 +546,11 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
                 taskId: ctx.taskId,
                 taskStepId: ctx.taskStepId,
                 eventType: uploadSnapshotEvent,
-                payload: { uploadId: d.dbUploadId, snapshotFile: snap.snapshotFile },
+                payload: {
+                  uploadId: d.dbUploadId,
+                  workspace: d.repoSubpath,
+                  snapshotFile: snap.snapshotFile,
+                },
               });
           }
         }

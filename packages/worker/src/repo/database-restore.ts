@@ -128,7 +128,7 @@ async function checkedChoice(tx: DbTx, choice: RestoreChoice) {
 // Each Keep starts a fresh set of task-local snapshot names. Only the decision
 // publishes that set, so a failed or superseded Keep cannot change cold recovery.
 // Subsequent restore attempts do not supersede the latest committed Keep.
-export async function durabilityKey(db: Database, taskId: string): Promise<string> {
+export async function durabilityKey(db: Pick<Database, 'query'>, taskId: string): Promise<string> {
   const kept = await db.query.taskEvents.findFirst({
     where: and(
       eq(schema.taskEvents.taskId, taskId),

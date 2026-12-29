@@ -30,7 +30,7 @@ export interface TaskWorktreePointer {
 
 /** The pure decision, fed with 01's LATEST round. No directory check. */
 export async function loadTaskWorktreeDecision(
-  db: Database,
+  db: Pick<Database, 'query'>,
   pointer: TaskWorktreePointer,
 ): Promise<TaskWorktreeDecision> {
   const latest = await db.query.taskSteps.findFirst({
@@ -96,7 +96,7 @@ export async function loadTaskBaseBranch(db: Database, taskId: string): Promise<
 /** The worker path of a repository's root: where 01-worktree-setup puts its worktrees. Null when
  *  the row is gone or names no path. */
 export async function loadRepositoryRoot(
-  db: Database,
+  db: Pick<Database, 'query'>,
   repositoryId: string,
 ): Promise<string | null> {
   const repo = await db.query.repositories.findFirst({

@@ -17,10 +17,22 @@ vi.mock('../../step-ownership.js', async (original) => ({
   ...(await original<typeof import('../../step-ownership.js')>()),
   appendStepWarning: warning,
 }));
+const recovery = vi.hoisted(() => ({
+  list: vi.fn(),
+  stat: vi.fn(),
+  key: vi.fn(async (_db: unknown, taskId: string) => taskId),
+}));
+vi.mock('../../../repo/database-restore.js', async (original) => ({
+  ...(await original<typeof import('../../../repo/database-restore.js')>()),
+  durabilityKey: recovery.key,
+}));
 const cleanup = vi.hoisted(() => ({ remove: vi.fn(), snapshot: vi.fn() }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
   removeNoFollow: cleanup.remove,
+  readdirNoFollow: recovery.list,
+  lstatNoFollow: recovery.stat,
+  readTextNoFollow: async () => null,
 }));
 vi.mock('./_app-runtime.js', () => ({
   ensureDdevWithProgress: async () => ({ container: 'test', projectDir: '/repos/test' }),
@@ -424,12 +436,25 @@ describe('uploaded dump cleanup after import', () => {
 
 describe('Shared dump before expiry', () => {
   afterEach(() => vi.restoreAllMocks());
-  it.each(['retry', 'consume', 'first import'])(
+  const scenarios = [
+    'retry',
+    'consume',
+    'first import',
+    'missing',
+    'empty',
+    'directory',
+    'unreadable',
+    'moved',
+    'legacy',
+    'old key',
+  ];
+  it.each(scenarios)(
     'shares a dump until each unfinished task has a verified snapshot (%s)',
     async (scenario) => {
       vi.spyOn(ddevEnvStep, 'shouldRun').mockResolvedValue(true);
       const fake = createFakeDb({
         tasks: schema.tasks,
+        repositories: schema.repositories,
         taskSteps: schema.taskSteps,
         taskEvents: schema.taskEvents,
         taskDatabaseStates: schema.taskDatabaseStates,
@@ -449,12 +474,17 @@ describe('Shared dump before expiry', () => {
       function importer() {
         const taskId = randomUUID();
         const repositoryId = randomUUID();
+        fake.insert(schema.repositories, {
+          id: repositoryId,
+          storagePath: `${root}/${userId}/${repositoryId}`,
+        });
         const taskStepId = randomUUID();
         fake.insert(schema.tasks, {
           id: taskId,
           userId,
           repositoryId,
           dbUploadId,
+          worktreeBranch: 'original',
           status: 'running',
           orchestrationEpoch: 0,
         });
@@ -467,6 +497,8 @@ describe('Shared dump before expiry', () => {
         });
         return {
           db: fake.db,
+          repoPath: `${root}/${userId}/${repositoryId}`,
+          workspacePath: `${root}/${userId}/${repositoryId}/.haive/worktrees/original`,
           taskId,
           taskStepId,
           throwIfCancelled() {},
@@ -486,6 +518,8 @@ describe('Shared dump before expiry', () => {
         restoreDatabaseStep.apply(ctx, {
           detected: {
             ...detected,
+            workspace: ctx.workspacePath,
+            repoSubpath: ctx.workspacePath.slice(root.length + 1),
             dbUploadId,
             dumpWorkerPath,
             dumpRunnerPath: `/repos/${rel}`,
@@ -498,12 +532,65 @@ describe('Shared dump before expiry', () => {
           previousIterations: [],
         });
       cleanup.remove.mockReset().mockResolvedValue(true);
-      cleanup.snapshot
-        .mockReset()
-        .mockResolvedValue({ exitCode: 0, output: '', snapshotFile: 'saved.zst' });
+      const file = (id: string) => `haive-import-${id}-postgres_17.zst`;
+      const live = `${first.taskId}-live-${randomUUID()}`;
+      recovery.key.mockImplementation(async (_db, id) =>
+        scenario === 'old key' && id === first.taskId ? live : id,
+      );
+      recovery.list.mockImplementation(async (anchor: string, dir: string) => {
+        if (anchor === second.repoPath) return [{ name: file(second.taskId) }];
+        if (anchor !== first.repoPath || !dir.endsWith('/.ddev/db_snapshots')) return null;
+        if (scenario === 'unreadable') throw Object.assign(new Error(), { code: 'EACCES' });
+        if (scenario === 'missing') return null;
+        return [{ name: file(first.taskId) }];
+      });
+      recovery.stat.mockImplementation(async (anchor: string) => ({
+        kind: anchor === first.repoPath && scenario === 'directory' ? 'directory' : 'file',
+        stats: { size: anchor === first.repoPath && scenario === 'empty' ? 0 : 1, mtimeMs: 1 },
+      }));
+      cleanup.snapshot.mockReset().mockImplementation(async (_handle, name: string) => ({
+        exitCode: 0,
+        output: '',
+        snapshotFile: name + '-postgres_17.zst',
+      }));
       await expect(apply(first)).resolves.toEqual({ imported: true });
       expect(cleanup.remove).not.toHaveBeenCalled();
       expect(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
+      if (scenario === 'moved') {
+        await fake.db
+          .update(schema.tasks)
+          .set({ worktreeBranch: 'new' })
+          .where(eq(schema.tasks.id, first.taskId));
+        first.workspacePath = first.repoPath + '/.haive/worktrees/new';
+      }
+      if (scenario === 'legacy') {
+        await fake.db
+          .update(schema.taskEvents)
+          .set({ payload: { uploadId: dbUploadId, snapshotFile: file(first.taskId) } })
+          .where(eq(schema.taskEvents.taskId, first.taskId));
+      }
+      if (!['retry', 'consume', 'first import'].includes(scenario)) {
+        await expect(apply(second)).resolves.toEqual({ imported: true });
+        expect.soft(fake.rows(schema.dbUploads)[0]?.status).toBe('complete');
+        expect.soft(cleanup.remove).not.toHaveBeenCalled();
+        expect.soft(await restoreDatabaseStep.shouldRun!(first)).toBe(true);
+        // The fake database cannot evaluate the restore event's greatest() timestamp.
+        await fake.db
+          .update(schema.taskEvents)
+          .set({ createdAt: new Date() })
+          .where(eq(schema.taskEvents.taskId, first.taskId));
+        await expect(apply(first)).resolves.toEqual({ imported: true });
+        return;
+      }
+      expect(fake.rows(schema.taskEvents)).toContainEqual(
+        expect.objectContaining({
+          taskId: first.taskId,
+          eventType: 'ddev.database.upload_snapshot',
+          payload: expect.objectContaining({
+            workspace: first.workspacePath.slice(root.length + 1),
+          }),
+        }),
+      );
       if (scenario === 'retry') {
         expect(await restoreDatabaseStep.shouldRun!(first)).toBe(false);
         await expect(apply(first)).resolves.toEqual({ imported: false });

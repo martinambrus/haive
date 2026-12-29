@@ -3583,7 +3583,7 @@ export function resolveDdevRestore(
             const { next, previous } = parseAccessSnapshotResult(key, result.output);
             // Verify the exact promoted file through the same mounted workspace
             // and bounded listing that cold recovery will read.
-            const entries = await durabilitySnapshotEntries(key, repoSubpath, true);
+            const entries = await durabilitySnapshotEntries(key, repoSubpath, 'fresh');
             if (
               previous ||
               entries.length !== 1 ||
@@ -4546,7 +4546,7 @@ async function removeUnpublishedSnapshot(
 async function durabilitySnapshotEntries(
   taskId: string,
   repoSubpath: string,
-  verifyFresh = false,
+  mode: 'restore' | 'fresh' | 'files' = 'restore',
 ): Promise<{ name: string; modified: number }[]> {
   const { anchor, rel } = splitRepoSubpath(XDEBUG_REPO_STORAGE_ROOT, repoSubpath);
   const entries = await readdirNoFollow(anchor, joinRel(rel, '.ddev/db_snapshots'), {
@@ -4568,13 +4568,30 @@ async function durabilitySnapshotEntries(
       strict: true,
     });
     if (!stat || (stat.kind !== 'file' && stat.kind !== 'directory')) continue;
+    if (mode === 'files' && stat.kind !== 'file') continue;
     if (stat.kind === 'file' && stat.stats.size === 0) {
-      if (verifyFresh) throw new Error('Empty DDEV snapshot');
+      if (mode === 'fresh') throw new Error('Empty DDEV snapshot');
       continue;
     }
     candidates.push({ name: entry.name, modified: stat.stats.mtimeMs });
   }
   return candidates;
+}
+
+// A sibling's runner may be down. Check its mounted files on the host without
+// starting a runner or taking a boot turn while the upload row is locked.
+export async function ddevRecoveryFilePresent(key: string, repoSubpath: string): Promise<boolean> {
+  const entries = await durabilitySnapshotEntries(key, repoSubpath, 'files');
+  return entries.some(({ name }) => {
+    // Match the whole series suffix so a provisional Keep cannot match the base key.
+    const base = name.replace(/-[a-zA-Z0-9]+_\d+(?:\.\d+)*\.[a-zA-Z0-9]+$/, '');
+    return (
+      base !== name &&
+      (base === ddevImportSnapshotName(key) ||
+        base === ddevMigratedSnapshotName(key) ||
+        base === accessSnapshotName(key, name))
+    );
+  });
 }
 
 async function latestDurabilitySnapshot(taskId: string, repoSubpath: string) {
