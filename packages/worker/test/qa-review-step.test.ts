@@ -218,6 +218,79 @@ describe('knowledgeQaReviewStep.apply', () => {
     },
   );
 
+  describe.each(['new answers', 'corrections', 'mixed'] as const)('colliding %s', (group) => {
+    it.each(['write', 'unchanged'] as const)(
+      'requires a separate %s echo for every review item',
+      async (kind) => {
+        await writeFile(path.join(kbDir, 'AUTH.md'), '# Already correct\n');
+        const questions = ['What does "a  b" match?', 'What does "a b" match?'];
+        const correctionCount = group === 'corrections' ? 2 : group === 'mixed' ? 1 : 0;
+        const detected = detect({
+          reviewable: questions.slice(0, correctionCount).map((question, i) => ({
+            key: String(i),
+            question,
+            answer: 'Old',
+            source: 'code',
+          })),
+          unanswered: questions.slice(correctionCount).map((question, i) => ({
+            key: String(i),
+            question,
+            reason: 'Unknown',
+          })),
+          passthrough: [],
+          kbBefore: await snapshotKnowledgeBase(tmpRoot),
+        });
+        if (kind === 'write') await writeFile(path.join(kbDir, 'AUTH.md'), '# Updated\n');
+        const formValues = Object.fromEntries([
+          ...detected.reviewable.map((r) => [`review__${r.key}`, 'Correct.']),
+          ...detected.unanswered.map((r) => [`unanswered__${r.key}`, 'Correct.']),
+        ]);
+        const args = { iteration: 0, previousIterations: [], detected, formValues };
+        const item = (question: string) => ({
+          question,
+          relPath: 'AUTH.md',
+          section: 'Auth',
+          reason: 'Already correct',
+        });
+        const output = (questions: string[]) =>
+          fence(
+            kind === 'write'
+              ? { kbWrites: questions.map(item) }
+              : { kbUnchanged: questions.map(item) },
+          );
+        await expect(
+          knowledgeQaReviewStep.apply(makeCtx(), {
+            ...args,
+            llmOutput: output([questions[1]!]),
+          }),
+        ).rejects.toThrow(/not applied/i);
+
+        const prompt = knowledgeQaReviewStep.llm!.buildPrompt({ detected, formValues });
+        const headings = prompt
+          .split('\n')
+          .filter((line) => line.startsWith('### '))
+          .map((line) => line.replace(/^### \d+\. /, ''));
+        expect(new Set(headings).size).toBe(2);
+        // Either heading alone must leave the other item unverified.
+        for (const heading of headings) {
+          await expect(
+            knowledgeQaReviewStep.apply(makeCtx(), {
+              ...args,
+              llmOutput: output([heading]),
+            }),
+          ).rejects.toThrow(/not applied/i);
+        }
+        const out = await knowledgeQaReviewStep.apply(makeCtx(), {
+          ...args,
+          llmOutput: output(headings),
+        });
+        expect(out.correctedCount).toBe(kind === 'write' ? correctionCount : 0);
+        expect(out.newlyAnsweredCount).toBe(kind === 'write' ? 2 - correctionCount : 0);
+        expect(out.kbSkipped).toHaveLength(kind === 'unchanged' ? 2 : 0);
+      },
+    );
+  });
+
   it('writes confirmed code proposals + passthrough deterministically (LLM skipped)', async () => {
     await rm(kbDir, { recursive: true });
     const out = await knowledgeQaReviewStep.apply(makeCtx(), {
@@ -686,4 +759,28 @@ it('keeps a listable cited filename in the quoted citation', () => {
     formValues: { review__0: 'Correct' },
   });
   expect(prompt).toContain(quoteData('Originally cited: src/order.ts'));
+});
+
+it('keeps generated review keys distinct from literal suffixes and repeated questions', () => {
+  const questions = ['Q?', 'Q?', 'Q? (question 2)', 'Q?'];
+  const prompt = knowledgeQaReviewStep.llm!.buildPrompt({
+    detected: detect({
+      reviewable: [],
+      unanswered: questions.map((question, i) => ({
+        key: String(i),
+        question,
+        reason: 'Unknown',
+      })),
+    }),
+    formValues: Object.fromEntries(questions.map((_, i) => [`unanswered__${i}`, 'Answer'])),
+  });
+  const headings = prompt
+    .split('\n')
+    .filter((line) => line.startsWith('### '))
+    .map((line) => line.replace(/^### \d+\. /, ''));
+  expect(headings).toHaveLength(4);
+  expect(new Set(headings).size).toBe(4);
+  expect(headings[0]).toBe('Q?');
+  expect(headings[2]).toBe('Q? (question 2)');
+  expect(prompt).toContain('heading text after the number');
 });

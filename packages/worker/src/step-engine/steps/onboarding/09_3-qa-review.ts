@@ -234,17 +234,40 @@ export function buildReviewForm(detected: QaReviewDetect): FormSchema {
 /* LLM prompt                                                          */
 /* ------------------------------------------------------------------ */
 
+function keyedReviewItems(review: ReviewResult) {
+  const items = [...review.corrections, ...review.newAnswers];
+  const reserved = new Set(items.map((item) => collapseToLine(item.question)));
+  const used = new Set<string>();
+  const withKey = <T extends Correction | NewAnswer>(item: T) => {
+    const base = collapseToLine(item.question);
+    let questionKey = base;
+    let suffix = 2;
+    // Reserve literal question text so a suffix cannot take a later item's key.
+    while (used.has(questionKey)) {
+      do {
+        questionKey = `${base} (question ${suffix++})`;
+      } while (reserved.has(questionKey));
+    }
+    used.add(questionKey);
+    return { ...item, questionKey };
+  };
+  return {
+    corrections: review.corrections.map(withKey),
+    newAnswers: review.newAnswers.map(withKey),
+  };
+}
+
 function buildPrompt(args: LlmBuildArgs): string {
   const detected = args.detected as QaReviewDetect;
   const values = args.formValues as Record<string, unknown>;
-  const { corrections, newAnswers } = collectReview(detected, values);
+  const { corrections, newAnswers } = keyedReviewItems(collectReview(detected, values));
 
   const correctionsBlock =
     corrections.length > 0
       ? corrections
           .map((c, i) =>
             [
-              `### ${i + 1}. ${collapseToLine(c.question)}`,
+              `### ${i + 1}. ${c.questionKey}`,
               fencedAgentBlock(`LLM's original answer: ${c.originalAnswer}`),
               c.citedFile && isListableName(c.citedFile)
                 ? fencedAgentBlock(`Originally cited: ${c.citedFile}`)
@@ -265,7 +288,7 @@ function buildPrompt(args: LlmBuildArgs): string {
       ? newAnswers
           .map((n, i) =>
             [
-              `### ${i + 1}. ${collapseToLine(n.question)}`,
+              `### ${i + 1}. ${n.questionKey}`,
               fencedAgentBlock(`Reason it was unanswered: ${n.reason}`),
               `User's answer: ${n.userAnswer}`,
             ].join('\n'),
@@ -316,6 +339,7 @@ function buildPrompt(args: LlmBuildArgs): string {
     '- relPath: the knowledge base file you wrote.',
     '- section: the H2 heading you added or edited.',
     '- Include "question": "the exact question" on each kbWrites item to identify which answer it saved.',
+    '- The exact question is the heading text after the number, including any Haive question suffix.',
     '- Use an empty kbWrites array only if you genuinely wrote nothing.',
     '- If an item is already correct and needs no edit, explicitly add',
     '  "kbUnchanged": [{ "question": "the exact question", "relPath": "the existing KB file", "reason": "why no edit was needed" }].',
@@ -388,7 +412,8 @@ async function verifiedAgentWrites(
   review: ReviewResult,
   raw: unknown,
 ) {
-  const needed = [...review.corrections, ...review.newAnswers];
+  const { corrections, newAnswers } = keyedReviewItems(review);
+  const needed = [...corrections, ...newAnswers];
   if (needed.length === 0)
     return { written: [], skipped: [], correctedCount: 0, newlyAnsweredCount: 0 };
   const fail = (): never => {
@@ -433,40 +458,34 @@ async function verifiedAgentWrites(
   }
   const unchanged = new Map<string, ReviewWriteSummary['kbUnchanged'][number]>();
   for (const item of summary.kbUnchanged) {
-    if (!needed.some((n) => collapseToLine(n.question) === collapseToLine(item.question))) continue;
+    if (!needed.some((n) => n.questionKey === collapseToLine(item.question))) continue;
     const rel = normalize(item.relPath);
     // The answer can already be correct while another question edits the same page.
     // It must still be a real page this dispatch read, rather than a new or missing one.
     if (!before[rel] || !after[rel]) fail();
     unchanged.set(collapseToLine(item.question), { ...item, relPath: rel });
   }
-  for (const correction of review.corrections) {
-    const noop = unchanged.get(collapseToLine(correction.question));
+  for (const correction of corrections) {
+    const noop = unchanged.get(correction.questionKey);
     const target = correction.source === 'kb' ? correction.citedFile : correction.targetRelPath;
     if (correction.source === 'kb' && target) {
       const rel = normalize(target);
       if (noop ? noop.relPath !== rel : !changed.includes(rel)) fail();
     } else if (
       !noop &&
-      !savedQuestions.has(collapseToLine(correction.question)) &&
+      !savedQuestions.has(correction.questionKey) &&
       (!target || !changed.includes(normalize(target)))
     )
       fail();
   }
-  for (const answer of review.newAnswers) {
-    if (
-      !unchanged.has(collapseToLine(answer.question)) &&
-      !savedQuestions.has(collapseToLine(answer.question))
-    )
-      fail();
+  for (const answer of newAnswers) {
+    if (!unchanged.has(answer.questionKey) && !savedQuestions.has(answer.questionKey)) fail();
   }
   return {
     written,
     skipped: [...unchanged.values()].map(({ relPath, reason }) => ({ relPath, reason })),
-    correctedCount: review.corrections.filter((c) => !unchanged.has(collapseToLine(c.question)))
-      .length,
-    newlyAnsweredCount: review.newAnswers.filter((a) => !unchanged.has(collapseToLine(a.question)))
-      .length,
+    correctedCount: corrections.filter((c) => !unchanged.has(c.questionKey)).length,
+    newlyAnsweredCount: newAnswers.filter((a) => !unchanged.has(a.questionKey)).length,
   };
 }
 
