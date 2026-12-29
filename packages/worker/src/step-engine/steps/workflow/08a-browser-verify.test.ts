@@ -1586,6 +1586,28 @@ describe('08a automatic repair for a measured environment failure', () => {
     expect(m.claim).toHaveBeenCalledOnce();
     expect(create).toHaveBeenCalledOnce();
   });
+  it.each(['same', 'changed'])(
+    'rechecks a finished match found under the claim lock (%s tree)',
+    async (state) => {
+      const { check, previous, create } = await replayPass();
+      if (state === 'changed') previous.treeDigest = 'stale';
+      m.claim.mockReset().mockResolvedValueOnce({ attempt: '12345678', previous } as never);
+      const out = await check();
+      if (state === 'same') {
+        expect(out.environmentFailure?.reason).toBe('base_reproduced');
+        expect(repair(out)).toBeNull();
+        expect(m.exit).not.toHaveBeenCalled();
+      } else {
+        expect(out.environmentFailure).toBeUndefined();
+        expect(m.exit).toHaveBeenCalledWith(expect.anything(), {
+          kind: 'inconclusive',
+          reason: 'previous attempt no longer matches',
+        });
+      }
+      expect(create).not.toHaveBeenCalled();
+      expect(m.finish).not.toHaveBeenCalled();
+    },
+  );
   it('does not turn a failed completion write into a routing result', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.replay.mockResolvedValueOnce({ kind: 'healthy' });

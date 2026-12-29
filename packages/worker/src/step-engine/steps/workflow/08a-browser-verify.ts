@@ -1504,7 +1504,7 @@ async function applyMcp(
       const acquire = async () => {
         pending = claimReplay(ctx, args.iteration, evidence);
         const claim = await pending;
-        return claim && !claim.previous ? claim.attempt : null;
+        return claim?.previous ?? claim?.attempt ?? null;
       };
       const { url, status, identifier, citation, citations, page } = replay;
       // The tester may have seen only a section index. Check the complete

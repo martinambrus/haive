@@ -589,7 +589,7 @@ export async function resolveBase(ctx: StepContext, workspace: string, signal: A
 export async function replayFailure(
   ctx: StepContext,
   input: ReplayInput,
-  claim: () => Promise<string | null>,
+  claim: () => Promise<string | Reproduction | null>,
   previous?: Reproduction,
   timeoutMs = REPLAY_MS,
 ): Promise<ReplayOutcome> {
@@ -611,15 +611,14 @@ export async function replayFailure(
         const origin = 'http://localhost:' + port;
         const url = replayUrl(input.url, origin, origin, 'GET');
         if (!url) return inconclusive('request is not a safe same-origin GET');
-        if (previous) {
-          const current = await resolveBase(ctx, workspace, signal);
-          return current.treeDigest &&
-            current.treeDigest === previous.treeDigest &&
-            previous.baseSha === current.baseSha &&
-            previous.httpStatus === input.status
-            ? previous
+        const reuse = (match: Reproduction, current: Awaited<ReturnType<typeof resolveBase>>) =>
+          current.treeDigest &&
+          current.treeDigest === match.treeDigest &&
+          match.baseSha === current.baseSha &&
+          match.httpStatus === input.status
+            ? match
             : inconclusive('previous attempt no longer matches');
-        }
+        if (previous) return reuse(previous, await resolveBase(ctx, workspace, signal));
         const { primary, image } = await pinPrimary(
           appRunnerHandleForTask(ctx.taskId, repoSubpath),
           signal,
@@ -664,6 +663,7 @@ export async function replayFailure(
           if (!attempt) return inconclusive('base replay already claimed');
           const base = await resolveBase(ctx, workspace, signal);
           Object.assign(matched, base);
+          if (typeof attempt !== 'string') return reuse(attempt, base);
           runner = withBaseRunner(
             { taskId: ctx.taskId, attempt, expires, image, signal },
             async (handle) => {
