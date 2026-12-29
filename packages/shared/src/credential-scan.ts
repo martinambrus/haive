@@ -174,6 +174,11 @@ function unquoteShellWord(word: string): string {
   return out;
 }
 
+function skipBlanks(text: string, i: number): number {
+  while (text[i] === ' ' || text[i] === '\t' || text[i] === '\r') i++;
+  return i;
+}
+
 // The string item that follows a JSON string closed at `close`: the next item of the same
 // array, or the first item of an `args` array. A string followed by a colon is a key.
 function followingJsonArgument(
@@ -181,10 +186,7 @@ function followingJsonArgument(
   close: number,
 ): { value: string; start: number; end: number } | undefined {
   // By hand: a pattern tried at every position reads as polynomial to CodeQL.
-  const blanks = (i: number) => {
-    while (text[i] === ' ' || text[i] === '\t' || text[i] === '\r') i++;
-    return i;
-  };
+  const blanks = (i: number) => skipBlanks(text, i);
   let i = blanks(close + 1);
   if (text[i] !== ',') return undefined;
   i = blanks(i + 1);
@@ -225,6 +227,7 @@ function hasComposerAuth(
   // Walk JSON strings forward once: an unterminated string is consumed to the end, so a run
   // of escaped quotes cannot restart the search at each quote.
   let jsonCursor = 0;
+  let jsonBody: ReturnType<typeof jsonStringAt>;
   let match: RegExpExecArray | null;
   while ((match = command.exec(text))) {
     let end = command.lastIndex;
@@ -235,13 +238,11 @@ function hasComposerAuth(
     let limit = Infinity;
     let position = 0;
     let basicUserToken = false;
-    let jsonClose: number | undefined;
     while (position < limit) {
       // Resume the command search past consumed arguments. In particular a run
       // of "-d composer" must not restart the scan at every directory name.
       command.lastIndex = end;
-      let start = end;
-      while (text[start] === ' ' || text[start] === '\t' || text[start] === '\r') start++;
+      const start = skipBlanks(text, end);
       if (continuation && start === text.length - 1) {
         // At the trailing backslash, the subcommand or key is still to come.
         continuation.prefix =
@@ -250,32 +251,32 @@ function hasComposerAuth(
       }
       if (start === end) break;
       // An unquoted comment starts a new shell word and leaves the user without a password.
-      if (basicUserToken && text[start] === '#') return true;
+      if (key === 'http-basic' && position === 1 && text[start] === '#') break;
       arg.lastIndex = start;
       const next = arg.exec(text);
       if (!next) break;
       end = arg.lastIndex;
       let raw = next[0];
       // In JSON the shell reader can pair the command's closing quote with
-      // the next field's opening quote. Walk strings forward once to confirm
-      // the boundary before shortening a potentially composed user name.
-      if (key === 'http-basic' && position === 0 && raw.includes('"')) {
-        while (jsonCursor <= start) {
+      // the next field's opening quote. Several commands can share one JSON
+      // string, so keep its bounds until the next command is past the close.
+      let jsonClose: number | undefined;
+      if (key === 'http-basic' && position === 0) {
+        while (jsonCursor <= match.index) {
           const open = text.indexOf('"', jsonCursor);
-          const quoted = open < 0 ? undefined : jsonStringAt(text, open);
-          if (!quoted) break;
-          jsonCursor = Math.min(quoted.end + 1, text.length);
-          const close = jsonCursor - 1;
-          if (
-            open < match.index &&
-            close >= start &&
-            close < end &&
-            /^"[ \t\r]*[,}\]]/.test(text.slice(close))
-          ) {
-            end = close;
-            raw = text.slice(start, end);
-            jsonClose = close;
-          }
+          jsonBody = open < 0 ? undefined : jsonStringAt(text, open);
+          jsonCursor = jsonBody ? jsonBody.end + 1 : text.length;
+        }
+        if (
+          jsonBody &&
+          jsonBody.start <= match.index &&
+          jsonBody.end >= start &&
+          jsonBody.end <= skipBlanks(text, end) &&
+          /[,}\]]/.test(text[skipBlanks(text, jsonBody.end + 1)] ?? '')
+        ) {
+          jsonClose = jsonBody.end;
+          end = Math.min(end, jsonClose);
+          raw = text.slice(start, end);
         }
       }
       const word = unquoteShellWord(raw);
@@ -378,8 +379,8 @@ function hasComposerAuth(
         basicUserToken = !hidden && !shellPlaceholder(raw, word) && secretLooking(word);
         // The command string ended at the user name. Its password can still follow
         // as the next argv item, in the same JSON array or in an `args` array.
-        const password =
-          jsonClose === undefined ? undefined : followingJsonArgument(text, jsonClose);
+        if (jsonClose === undefined) continue;
+        const password = followingJsonArgument(text, jsonClose);
         if (password?.value) {
           basicUserToken = false;
           if (
@@ -388,7 +389,8 @@ function hasComposerAuth(
           )
             return true;
         }
-        continue;
+        command.lastIndex = jsonClose + 1;
+        break;
       }
       // An empty password is an absent one: the user name still decides.
       if (!word || (raw === '$x' && end === text.length)) continue;
