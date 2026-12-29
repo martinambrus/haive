@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   add: vi.fn(),
   close: vi.fn(),
   worker: vi.fn(),
+  on: vi.fn(),
   desktop: vi.fn(),
   error: vi.fn(),
   warn: vi.fn(),
@@ -30,7 +31,7 @@ vi.mock('bullmq', () => ({
     constructor(_queue: string, run: unknown, options: unknown) {
       h.worker(run, options);
     }
-    on() {}
+    on = h.on;
   },
 }));
 vi.mock('../redis.js', () => ({ getBullRedis: () => ({}) }));
@@ -174,6 +175,59 @@ it.each(['missing workspace', 'non-DDEV runtime'])(
     expect(h.error).not.toHaveBeenCalled();
   },
 );
+it.each([
+  [new Error('runner removal refused'), 'runner removal refused'],
+  [
+    Object.assign(new Error('Command failed: private invocation'), {
+      cmd: 'private invocation',
+      stderr: 'failed at /srv/private/file',
+    }),
+    'failed at [path]',
+  ],
+  [Object.assign(new Error('private query'), { params: ['secret'] }), 'Database operation failed'],
+] as const)('T986U-6 reports a safe rebuild reason for %s', async (err, reason) => {
+  h.rebuild.mockRejectedValueOnce(err);
+  const result = await rebuildDdevForTask(payload);
+  expect(result.rebuildFailure?.message).toContain(reason);
+  expect(result.rebuildFailure?.message).not.toMatch(/private|secret/);
+  expect(h.error).toHaveBeenCalledWith(
+    { taskId: 'task', cause: { name: 'Error' } },
+    'DDEV rebuild failed',
+  );
+});
+
+it.each([
+  [new Error('runner still busy'), 'runner still busy'],
+  [Object.assign(new Error('private query'), { params: ['secret'] }), 'Database operation failed'],
+] as const)('T986U-6 keeps the failed ensure reason in Activity for %s', async (err, message) => {
+  startRuntimeEnsureWorker();
+  const [, failed] = h.on.mock.calls.find(([event]) => event === 'failed')!;
+  await failed({ id: 'job', name: 'ensure-runtime', data: payload }, err);
+  expect(h.writeEvent).toHaveBeenCalledWith({
+    taskId: 'task',
+    eventType: 'runtime.ensure.failed',
+    payload: { jobId: 'job', message },
+  });
+  expect(h.warn).toHaveBeenCalledWith(
+    { taskId: 'task', jobId: 'job', cause: { name: 'Error' } },
+    'runtime-ensure job failed',
+  );
+});
+
+it('T986U-6 handles a failed Activity write without leaking either error', async () => {
+  startRuntimeEnsureWorker();
+  const [, failed] = h.on.mock.calls.find(([event]) => event === 'failed')!;
+  h.writeEvent.mockRejectedValueOnce(Object.assign(new Error('private query'), { code: '08006' }));
+  await failed(
+    { id: 'job', name: 'ensure-runtime', data: payload },
+    new Error('runner still busy'),
+  );
+  expect(h.warn).toHaveBeenLastCalledWith(
+    { taskId: 'task', jobId: 'job', cause: { name: 'Error', code: '08006' } },
+    'Could not record runtime-ensure failure',
+  );
+});
+
 it.each(['rm', 'audit-insert', 'enqueue', 'context'] as const)(
   'returns a typed failure and logs an error when %s fails',
   async (source) => {
@@ -185,7 +239,7 @@ it.each(['rm', 'audit-insert', 'enqueue', 'context'] as const)(
     else h.rebuild.mockRejectedValueOnce(error);
     await expect(rebuildDdevForTask(payload)).resolves.toMatchObject({
       ok: false,
-      rebuildFailure: { message: 'DDEV rebuild failed. Try again; recovery may still be needed.' },
+      rebuildFailure: { message: expect.stringContaining('Database operation failed') },
     });
     expect(h.error).toHaveBeenCalledWith(
       { taskId: 'task', cause: { name: 'Error' } },
@@ -304,12 +358,12 @@ it('rebuildDdevForTask refuses the same when classifying the runtime finds it un
   expect(h.add).not.toHaveBeenCalled();
   expect(h.error).not.toHaveBeenCalled();
 });
-it('rebuildDdevForTask keeps the generic failure once the rebuild has started', async () => {
+it('rebuildDdevForTask reports a finished failure once the rebuild has started', async () => {
   h.rebuild.mockRejectedValueOnce(new CheckoutUnavailableError());
   await expect(rebuildDdevForTask(payload)).resolves.toMatchObject({
     ok: false,
     mode: 'ddev',
-    rebuildFailure: { message: 'DDEV rebuild failed. Try again; recovery may still be needed.' },
+    rebuildFailure: { message: expect.stringContaining(new CheckoutUnavailableError().message) },
   });
   expect(h.rebuild).toHaveBeenCalledOnce();
   expect(h.error).toHaveBeenCalledOnce();

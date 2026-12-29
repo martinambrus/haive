@@ -338,7 +338,9 @@ export async function rebuildDdevForTask(
       ok: false,
       url: null,
       mode: 'ddev',
-      rebuildFailure: { message: 'DDEV rebuild failed. Try again; recovery may still be needed.' },
+      rebuildFailure: {
+        message: `DDEV rebuild failed. ${bootFailureReason(error, ACCESS_FAILURE_REASON_MAX)}\nTry again. Recovery may still be needed.`,
+      },
     };
   }
 }
@@ -538,11 +540,32 @@ export function startRuntimeEnsureWorker(
     }),
     { connection: getBullRedis(), concurrency },
   );
-  worker.on('failed', (job, err) => {
-    log.warn(
-      { jobId: job?.id, taskId: job?.data?.taskId, cause: safeErrorDetails(err) },
-      'runtime-ensure job failed',
-    );
+  worker.on('failed', async (job, err) => {
+    const jobId = job?.id;
+    const taskId = job?.data?.taskId;
+    log.warn({ jobId, taskId, cause: safeErrorDetails(err) }, 'runtime-ensure job failed');
+    if (
+      !taskId ||
+      (job?.name !== RUNTIME_ENSURE_JOB_NAMES.ENSURE &&
+        job.name !== RUNTIME_ENSURE_JOB_NAMES.NAVIGATE_MAILPIT)
+    )
+      return;
+    // The panels retry a rejected wait and BullMQ removes the failed job.
+    // Keep the same scrubbed summary the panels use in the task's Activity.
+    try {
+      await getDb()
+        .insert(schema.taskEvents)
+        .values({
+          taskId,
+          eventType: 'runtime.ensure.failed',
+          payload: { jobId, message: bootFailureReason(err, ACCESS_FAILURE_REASON_MAX) },
+        });
+    } catch (error) {
+      log.warn(
+        { jobId, taskId, cause: safeErrorDetails(error) },
+        'Could not record runtime-ensure failure',
+      );
+    }
   });
   return worker;
 }
