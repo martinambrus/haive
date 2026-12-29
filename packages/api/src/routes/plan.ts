@@ -41,6 +41,7 @@ import {
   planSnapshotSaveRequestSchema,
   logger,
   PLAN_MERGE_LIVE_STATUSES,
+  WORKTREE_SUBDIR,
   resolveDefaultCliProvider,
   updatePlanNodeRequestSchema,
   resolvePlanNodeRequestSchema,
@@ -517,6 +518,45 @@ async function findOpenPlanMerge(
     ),
     columns: { id: true, userId: true, status: true, cliProviderId: true, createdAt: true },
   });
+}
+
+function latestPlanMergeOutcome(
+  repositoryId: string,
+  db: Pick<ReturnType<typeof getDb>, 'query'> = getDb(),
+) {
+  return db.query.tasks.findFirst({
+    where: and(
+      eq(schema.tasks.repositoryId, repositoryId),
+      eq(schema.tasks.type, 'plan_merge'),
+      inArray(schema.tasks.status, ['failed', 'completed']),
+    ),
+    orderBy: [
+      desc(sql`coalesce(${schema.tasks.completedAt}, ${schema.tasks.createdAt})`),
+      desc(schema.tasks.createdAt),
+      desc(schema.tasks.id),
+    ],
+    columns: { id: true, status: true, createdAt: true, completedAt: true },
+  });
+}
+
+// A failed task can leave a detached commit, a staged decision or an open merge
+// with an unchanged index. Only a proven idle scratch is free for another task.
+async function holdsPlanAnswer(root: string): Promise<boolean> {
+  const rel = WORKTREE_SUBDIR + '/plan-merge';
+  const entry = await lstatNoFollow(root, rel + '/.git', { strict: true });
+  if (!entry) return false;
+  if (entry.kind === 'symlink') return true;
+  const scratch = path.join(root, rel);
+  const marker = await gitRead(scratch, ['rev-parse', '--git-path', 'MERGE_HEAD']);
+  if (!marker.ok || !marker.stdout) return true;
+  const state = path.relative(root, path.resolve(scratch, marker.stdout));
+  if (!state.startsWith('.git/worktrees/') || (await lstatNoFollow(root, state, { strict: true })))
+    return true;
+  const staged = await gitRead(scratch, ['diff', '--cached', '--quiet', 'HEAD', '--']);
+  if (!staged.ok) return true;
+  const saved = await gitRead(scratch, ['rev-parse', '--verify', 'HEAD^{commit}']);
+  if (!saved.ok || !saved.stdout) return true;
+  return !(await gitRead(root, ['merge-base', '--is-ancestor', saved.stdout, 'HEAD'])).ok;
 }
 
 async function refuseWhileMergeOpen(repositoryId: string): Promise<void> {
@@ -1406,6 +1446,15 @@ planRoutes.post('/:id/plan/merge', requireNewWorkAllowed, async (c) => {
         'plan_merge_open',
       );
     }
+    const root = repo.storagePath ?? repo.localPath;
+    const latest = root ? await latestPlanMergeOutcome(repositoryId, tx) : null;
+    if (latest?.status === 'failed' && root && (await holdsPlanAnswer(root))) {
+      throw new HttpError(
+        409,
+        `Failed merge task ${latest.id} may still hold an answer. Retry or Cancel it before starting another merge.`,
+        'plan_merge_failed',
+      );
+    }
     return spawnPlanTask({
       db: tx,
       userId,
@@ -1428,19 +1477,7 @@ planRoutes.get('/:id/plan/merge', async (c) => {
   const { repositoryId } = await requireOwnedRepo(c);
   const [task, latestOutcome] = await Promise.all([
     findOpenPlanMerge(repositoryId),
-    getDb().query.tasks.findFirst({
-      where: and(
-        eq(schema.tasks.repositoryId, repositoryId),
-        eq(schema.tasks.type, 'plan_merge'),
-        inArray(schema.tasks.status, ['failed', 'completed']),
-      ),
-      orderBy: [
-        desc(sql`coalesce(${schema.tasks.completedAt}, ${schema.tasks.createdAt})`),
-        desc(schema.tasks.createdAt),
-        desc(schema.tasks.id),
-      ],
-      columns: { id: true, status: true, createdAt: true, completedAt: true },
-    }),
+    latestPlanMergeOutcome(repositoryId),
   ]);
   const failedMerge =
     latestOutcome?.status === 'failed'

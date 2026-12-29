@@ -66,6 +66,7 @@ const net = vi.hoisted(() => ({
   lastError: null as string | null,
   sequence: vi.fn(),
   merge: vi.fn(),
+  startMerge: vi.fn(),
   nodeCount: 1,
   originUrl: 'https://example.com/repo.git',
   ordering: null as { activeTaskId: string } | null,
@@ -100,6 +101,7 @@ vi.mock('@/lib/api-client', async (original) => ({
   getPlanNode: async () => ({ node: { id: 'node-1' }, children: [], ancestry: [] }),
   getPlanUnread: async () => ({ counts: {} }),
   getPlanMerge: net.merge,
+  startPlanMerge: net.startMerge,
   getRepoOnboardingStatus: async () => ({ onboarded: true }),
   savePlanSnapshot: net.snapshotAction,
   pullPlanSnapshot: net.snapshotAction,
@@ -192,6 +194,26 @@ it.each(['pull', 'save & push'])(
 );
 
 describe('plan page failed merge recovery', () => {
+  it('shows a refused merge start with the newly failed task link', async () => {
+    net.merge.mockResolvedValue({ merge: null, failedMerge: null });
+    net.snapshotAction.mockResolvedValue({
+      conflict: { paths: ['a'], autoResolved: [], unrelated: false },
+    });
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    fire.click(buttons(view.tree(), /^pull$/i)[0]!);
+    await flush(view);
+    net.merge.mockResolvedValue({ merge: null, failedMerge: failure });
+    const message = 'Task failed-merge has a saved answer. Retry or Cancel it first.';
+    net.startMerge.mockRejectedValue(
+      Object.assign(new Error(message), { code: 'plan_merge_failed' }),
+    );
+    fire.click(buttons(view.tree(), /resolve with an agent/i)[0]!);
+    await flush(view);
+    expect(textOf(view.tree())).toContain(message);
+    expect(findAll(view.tree(), (h) => h.props.href === '/tasks/failed-merge')).toHaveLength(1);
+  });
+
   it('shows the unresolved failure and task Retry link on a fresh page load', async () => {
     const view = createRenderer(() => <PlanPage />);
     await flush(view);
