@@ -2391,7 +2391,8 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(record).toHaveBeenCalledTimes(3);
     for (const [row] of record.mock.calls.slice(1)) {
       expect(row.payload.snapshot).toBe(backup);
-      expect(row.payload.originalSnapshot).toBeUndefined();
+      // Kept on record: a later Retry probes it again instead of promoting the later backup.
+      expect(row.payload.originalSnapshot).toBe(originalBackup);
     }
   });
 
@@ -2457,6 +2458,37 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       await expect(failure).rejects.toThrow(original);
       await expect(failure).rejects.not.toThrow(/snapshot restore/);
       expect(m.ddevSnapshotWritten).toHaveBeenCalledWith(expect.anything(), original);
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['unreadable', unreadable, /ddev user cannot read/i],
+    ['missing', { ...absent, written: false }, /missing/i],
+  ] as const)(
+    'names the readable later backup when the original is %s after an unverified import',
+    async (_label, check, reason) => {
+      await writeConfig('10.11');
+      seedMigration({
+        snapshot: backup,
+        originalSnapshot: originalBackup,
+        source: 'mariadb:10.4',
+        target: 'mariadb:10.11',
+        verified: false,
+      });
+      m.runnerExec.mockResolvedValueOnce(target);
+      m.ddevSnapshotWritten
+        .mockResolvedValueOnce(check)
+        .mockResolvedValueOnce({ ...absent, written: true });
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(reason);
+      await expect(failure).rejects.toThrow(originalBackup);
+      await expect(failure).rejects.toThrow(
+        new RegExp(`Backup ${backup} is still available.*partly imported`),
+      );
+      await expect(failure).rejects.not.toThrow(/snapshot restore|includes writes/);
+      expect(m.ddevSnapshotWritten).toHaveBeenNthCalledWith(1, expect.anything(), originalBackup);
+      expect(m.ddevSnapshotWritten).toHaveBeenNthCalledWith(2, expect.anything(), backup);
       expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
     },
   );

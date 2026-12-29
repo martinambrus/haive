@@ -236,7 +236,9 @@ looser than the one for reuse below, so a later fix round can still name the bac
 first attempt. If 07c cannot confirm the rollback backup is readable, it reports the problem in
 place of restore instructions. If a separate latest backup is on record, 07c checks it too before
 saying it holds later writes. If that check fails, the advice reports the problem and warns that
-restoring the readable original discards later writes.
+restoring the readable original discards later writes. If the original fails its check and a
+later backup is readable, the refusal names the later one and says it can hold a partly imported
+database.
 A marker also requires a matching verified record. After a migration history ends, 07c records
 `ddev.database.backup` before publishing a new marker. If the table count then fails before
 dispatch, that record lets 07c name the backup without treating it as a migration receipt.
@@ -611,7 +613,9 @@ next apply), starting a fix round or resolving its fix-loop gate.
 Gate decisions such as `fix_loop.accepted` identify the row by `taskStepId` alone. A plain Retry
 after a failed migration on this row can reuse the backup. After a boundary, Retry takes a
 fresh backup and leaves earlier files intact even when the row ID survives. If a separate
-original is missing, 07c warns, drops it from rollback advice and continues. An unreadable
+original is missing, 07c warns, drops it from this pass's rollback advice and continues. The
+receipt keeps naming it, so a later Retry probes it again and never promotes a later backup to
+"before the first attempt". An unreadable
 backup needed for reuse or rollback, a blocked listing or a failed check stops the migration.
 The receipt's `skipId` identifies the latest such boundary on this task. A legacy receipt
 without `skipId` qualifies only if it is newer than that event or there is no such event.

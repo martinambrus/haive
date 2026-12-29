@@ -842,14 +842,24 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             lead +
               'No rollback backup could be identified. Check the live database before continuing.',
           );
-        const problem = await rollbackProblem(snapshot);
-        if (problem) return migrationRefusal(lead + problem.message);
         const latest =
           typeof latestSnapshot === 'string' &&
           latestSnapshot !== snapshot &&
           validBackup(latestSnapshot)
             ? latestSnapshot
             : undefined;
+        const problem = await rollbackProblem(snapshot);
+        if (problem) {
+          // Name the backup that is still on disk, and say what it can hold.
+          const later = latest && !(await rollbackProblem(latest));
+          return migrationRefusal(
+            lead +
+              problem.message +
+              (later
+                ? ` Backup ${latest} is still available. It was taken after the first attempt, so it can hold a partly imported database.`
+                : ''),
+          );
+        }
         const latestProblem = latest && (await rollbackProblem(latest));
         return migrationRefusal(
           lead +
@@ -922,6 +932,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         typeof receipt?.originalSnapshot === 'string' && validBackup(receipt.originalSnapshot)
           ? receipt.originalSnapshot
           : null;
+      // A missing original stays on record, so a later Retry probes it again and never
+      // promotes a backup taken after the first attempt in its place.
+      let missingOriginal: string | null = null;
       // Keep the snapshot itself and never clear another attempt's marker.
       const clearMarker = async (name: string, outcome: string) => {
         const cleared = await runnerExec(
@@ -1001,6 +1014,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
               ctx.taskStepId,
               `${problem.message} It is no longer available for rollback.`,
             );
+            missingOriginal = originalSnapshot;
             originalSnapshot = null;
           }
         }
@@ -1115,7 +1129,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             payload: {
               snapshot: snapshotName,
               ...(lastBoundary && { skipId: lastBoundary.id }),
-              ...(originalSnapshot ? { originalSnapshot } : {}),
+              ...((originalSnapshot ?? missingOriginal)
+                ? { originalSnapshot: originalSnapshot ?? missingOriginal }
+                : {}),
               source,
               target: drift.migrateTarget,
               verified: attempt === 'verified',
