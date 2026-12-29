@@ -15,7 +15,7 @@ export const describeChanges = (n: number): string =>
   `${n} uncommitted change${n === 1 ? '' : 's'}`;
 
 /** Whether nothing stands at the worktree's path. Only a read that proves absence says yes. */
-async function worktreeGone(worktreePath: string): Promise<boolean> {
+export async function worktreeGone(worktreePath: string): Promise<boolean> {
   const split = splitWorktreePath(worktreePath);
   if (!split) return false;
   try {

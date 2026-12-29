@@ -79,6 +79,7 @@ import { refuseBesideLiveUpgrade, refuseReviveBesideLive } from '../upgrades.js'
 import {
   cancelLiveRuns,
   reofferParkedSteps,
+  rememberCleanupDefaults,
   startIfNeverStarted,
   stopActiveCliInvocations,
   withoutGateAnswer,
@@ -289,6 +290,19 @@ function migrationToRecheck(row: typeof schema.taskSteps.$inferSelect) {
     : null;
 }
 
+// Switching providers or asking for AI repair does not authorize replaying
+// cleanup. Re-detect the worktree and keep the choices only as editable defaults.
+// Null when the row is not a cleanup step; otherwise whether the form must pause.
+// The caller spells the patch out, so the usage-stamp ratchet can read its status.
+async function reopenCleanup(
+  tx: DbHandle,
+  held: typeof schema.taskSteps.$inferSelect,
+  generation: number,
+): Promise<boolean | null> {
+  if (held.stepId !== '12-worktree-cleanup') return null;
+  return Boolean(await rememberCleanupDefaults(tx, held, generation, true));
+}
+
 /** Blank a set of step rows so the worker re-runs them from detect: supersede their live
  *  invocations, drop their agent minings, clear the wedged DAG level, and zero each row's
  *  live state after folding its finishing run into carried_*.
@@ -450,6 +464,14 @@ export async function resetRowsForRerun(
   await keepLegacyUploadImport(tx, taskId, held);
   for (const r of held) {
     const recheck = r.id === opts.retryId ? migrationToRecheck(r) : null;
+    const preserveGeneration = opts.preserveGuards && r.guardState != null;
+    const cleanupRetry =
+      r.stepId === '12-worktree-cleanup' &&
+      (await rememberCleanupDefaults(
+        tx,
+        r,
+        preserveGeneration ? r.rerunGeneration : r.rerunGeneration + 1,
+      ));
     const contrib = computeFoldContribution(r, now.getTime());
     await tx
       .update(schema.taskSteps)
@@ -458,10 +480,11 @@ export async function resetRowsForRerun(
         detectOutput: recheck ? r.detectOutput : null,
         formSchema: recheck ? r.formSchema : null,
         formValues: recheck ? r.formValues : null,
+        ...(cleanupRetry ? { pauseFormOnRetry: true } : {}),
         output: null,
         applyReceipt: recheck,
         ...(guarded && !opts.preserveGuards ? { guardState: null } : {}),
-        ...(opts.preserveGuards && r.guardState != null
+        ...(preserveGeneration
           ? {}
           : {
               rerunGeneration: sql`${schema.taskSteps.rerunGeneration} + 1`,
@@ -2104,9 +2127,8 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
   }
 
   if (body.action === 'retry_ai') {
-    // AI-assisted retry: keep the step's detect/form/values (like resume), but
-    // record the failure context + a marker so the worker dispatches a
-    // diagnose-and-fix agent before re-running apply.
+    // AI-assisted retry keeps the step's detect/form/values except for cleanup.
+    // Record the failure context and a marker for the worker's repair phase.
     if (step.status !== 'failed') {
       throw new HttpError(409, 'retry_ai is only available on a failed step');
     }
@@ -2133,8 +2155,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
-      // Supersede the failed pass's invocation, then preserve detect/form/values
-      // and set the fix marker so advanceStep runs the fix agent next.
+      // Supersede the failed pass's invocation before setting the fix marker.
       await tx
         .update(schema.cliInvocations)
         .set({ supersededAt: now })
@@ -2156,12 +2177,16 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       if (held.status !== 'failed') {
         throw new HttpError(409, 'retry_ai is only available on a failed step');
       }
+      const cleanupPause = await reopenCleanup(tx, held, held.rerunGeneration);
       await tx
         .update(schema.taskSteps)
         .set({
           status: 'running',
-          // Explicit approval to execute apply again after the AI repairs the repository.
-          // Keep the save-decision generation: this reopens the same approved form.
+          ...(cleanupPause === null
+            ? {}
+            : { detectOutput: null, formSchema: null, formValues: null }),
+          ...(cleanupPause ? { pauseFormOnRetry: true } : {}),
+          // A migration keeps the save-decision generation and its approved form.
           applyReceipt: migrationToRecheck(held),
           errorMessage: null,
           errorHint: null,
@@ -2789,6 +2814,7 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
       refuseSwitchOnChangedRow(held, movesTask);
       await supersedeClaimParks(tx, id, [held]);
       const contrib = computeFoldContribution(held, now.getTime());
+      const cleanupPause = await reopenCleanup(tx, held, held.rerunGeneration + 1);
       await tx
         .update(schema.taskSteps)
         .set({
@@ -2802,6 +2828,10 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
           rerunGeneration: sql`${schema.taskSteps.rerunGeneration} + 1`,
           formSchema: null,
           formValues: withoutGateAnswer,
+          ...(cleanupPause === null
+            ? {}
+            : { detectOutput: null, formSchema: null, formValues: null }),
+          ...(cleanupPause ? { pauseFormOnRetry: true } : {}),
           statusMessage: null,
           startedAt: null,
           endedAt: null,

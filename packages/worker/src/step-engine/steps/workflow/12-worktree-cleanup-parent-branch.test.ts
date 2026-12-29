@@ -59,6 +59,7 @@ function detectCtx(parent: string, wt: string, baseBranch = 'main'): StepContext
         from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [setup] }) }) }),
       }),
       query: {
+        taskSteps: { findFirst: async () => ({ mergeResolveState: null }) },
         tasks: { findFirst: async () => ({ repositoryId: null, title: 'Task', description: '' }) },
         repoCredentials: { findMany: async () => [] },
       },

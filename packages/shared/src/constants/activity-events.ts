@@ -35,6 +35,7 @@ export const UPGRADE_APPLY_RETIRED_EVENT = 'upgrade.apply_retired';
  * Host records of what a pass changed or a check observed are hidden here
  * (the gate rows show them to people). */
 export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
+  'step.cleanup_defaults',
   'learning.reconciled',
   'guidance.injected',
   'guidance.recurred',

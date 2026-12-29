@@ -2530,6 +2530,58 @@ async function heldAppSessionNotice(db: Database, row: TaskStepRow): Promise<str
   return held && held.rerunGeneration === row.rerunGeneration ? held.notice : undefined;
 }
 
+async function cleanupRetryEvent(db: Database, row: TaskStepRow) {
+  const event = await db.query.taskEvents.findFirst({
+    where: and(
+      eq(schema.taskEvents.taskId, row.taskId),
+      eq(schema.taskEvents.taskStepId, row.id),
+      eq(schema.taskEvents.eventType, 'step.cleanup_defaults'),
+    ),
+    orderBy: desc(schema.taskEvents.createdAt),
+    columns: { payload: true },
+  });
+  const held = event?.payload as
+    | { defaults: Record<string, unknown>; rerunGeneration: number; requireFinish?: boolean }
+    | undefined;
+  return held && held.rerunGeneration === row.rerunGeneration ? held : undefined;
+}
+
+// A preset must authorize cleanup on its own. A Retry can narrow that choice,
+// but it cannot turn Keep into removal or opt in to an unrequested squash or deletion.
+async function cleanupAutoAnswer(
+  db: Database,
+  row: TaskStepRow,
+  form: FormSchema,
+  preset: Record<string, unknown>,
+) {
+  if (!validateFormValues(form, preset).success) return preset;
+  const authorized = {
+    ...preset,
+    deleteBranch: preset.deleteBranch === true,
+    squashMerge: preset.squashMerge === true,
+    discardUncommitted: false,
+  };
+  // A task Retry can put the same parked form back into pending.
+  const retry = row.formSchema ? await cleanupRetryEvent(db, row) : undefined;
+  if (!retry) return authorized;
+  if (retry.requireFinish) return undefined;
+
+  const shown = extractFormDefaults(form);
+  // The two boxes are shown, and acted on, only for a merge. Hidden defaults say nothing.
+  const merging = shown.action === undefined || shown.action === 'merge_remove';
+  if (
+    (shown.action !== preset.action && shown.action !== 'keep') ||
+    (merging && shown.deleteBranch && !authorized.deleteBranch) ||
+    (merging && shown.squashMerge && !authorized.squashMerge)
+  )
+    return undefined;
+  return {
+    ...shown,
+    ...(merging ? {} : { deleteBranch: false, squashMerge: false }),
+    discardUncommitted: false,
+  };
+}
+
 const PRE_FORM_CONTINUATION_EVENT = 'step.pre_form_continuation';
 const PRE_FORM_WORKSPACE_RESUME_EVENT = 'step.pre_form_workspace_resume_deferred';
 const PRE_FORM_WORKSPACE_RESUME_DELAY_MS = 1_000;
@@ -4435,12 +4487,19 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       if (insightApprovalRequired && !insightHumanSubmission && current.formValues) {
         current = await updateRow(db, current.id, { formValues: null });
       }
+      // A merge finished outside the resolver needs a new, explicit squash
+      // choice. Neither the old answer nor a task preset can tick that box.
+      const confirmSquash =
+        meta.id === '12-worktree-cleanup' &&
+        (detected as { landing?: { squash?: string } } | null)?.landing?.squash === 'confirm';
       const rawPreAnswer =
         insightApprovalRequired || heldSessionNotice
           ? undefined
           : withoutHumanOnlyFields(
               (taskFlags?.preAnswers ?? {})[meta.id],
-              stepDef.humanOnlyFormFields,
+              confirmSquash
+                ? [...(stepDef.humanOnlyFormFields ?? []), 'squashMerge']
+                : stepDef.humanOnlyFormFields,
             );
       const normalizedPreAnswer = rawPreAnswer && normalizeStepFormValues(meta.id, rawPreAnswer);
       if (normalizedPreAnswer && !normalizedPreAnswer.success)
@@ -4483,6 +4542,23 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         // (manual mode, or auto mode falling back after a validation miss).
         if (persistedSchema && stepPreAnswer) {
           persistedSchema = overlayPreAnswerDefaults(persistedSchema, stepPreAnswer);
+        }
+        if (persistedSchema && meta.id === '12-worktree-cleanup' && current.pauseFormOnRetry) {
+          // A Retry must park with the latest choices even when a task preset disagrees.
+          const prior = (await cleanupRetryEvent(db, current))?.defaults;
+          if (prior) {
+            const defaults = { ...prior };
+            if (confirmSquash) delete defaults.squashMerge;
+            // Losing the PR option must never turn a PR into a merge and removal.
+            const action = persistedSchema.fields.find((field) => field.id === 'action');
+            if (action?.type === 'radio' && !action.options.some((o) => o.value === prior.action))
+              defaults.action = 'keep';
+            if (persistedSchema.fields.some((field) => field.id === 'discardUncommitted')) {
+              if (defaults.action !== 'create_pr') defaults.action = 'keep';
+              defaults.discardUncommitted = false;
+            }
+            persistedSchema = overlayPreAnswerDefaults(persistedSchema, defaults);
+          }
         }
         persistedSchema = normalizeStepSchemaDefaults(meta.id, persistedSchema);
         if (persistedSchema && reopenNotice) {
@@ -4622,13 +4698,15 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           // else a step that opts in via metadata.autoSubmitDefaults (or the form's
           // own autoSubmit) auto-submits its declared field defaults.
           const candidate =
-            stepPreAnswer ??
-            reuseCandidate ??
-            (persistedSchema.fields.length === 0
-              ? {}
-              : meta.autoSubmitDefaults || persistedSchema.autoSubmit
-                ? extractFormDefaults(persistedSchema)
-                : undefined);
+            stepPreAnswer && meta.id === '12-worktree-cleanup'
+              ? await cleanupAutoAnswer(db, row, persistedSchema, stepPreAnswer)
+              : (stepPreAnswer ??
+                reuseCandidate ??
+                (persistedSchema.fields.length === 0
+                  ? {}
+                  : meta.autoSubmitDefaults || persistedSchema.autoSubmit
+                    ? extractFormDefaults(persistedSchema)
+                    : undefined));
           if (candidate !== undefined) {
             const expanded = validateFormValues(persistedSchema, candidate);
             const validation = expanded.success

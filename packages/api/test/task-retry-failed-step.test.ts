@@ -154,6 +154,213 @@ it('T986U-86 keeps the 07c row when Retry follows Skip in the same round', async
 });
 
 describe('a task Retry re-runs the step the task stopped on', () => {
+  it.each(['task', 'step'])(
+    'preserves editable cleanup defaults across %s Retry without answering the form',
+    async (kind) => {
+      const stepId = '12-worktree-cleanup';
+      const choices = {
+        action: 'merge_remove',
+        squashMerge: false,
+        deleteBranch: false,
+        pushBase: true,
+        setUpstream: false,
+        credentialId: 'c',
+      };
+      const t = setup({
+        stepId,
+        status: 'failed',
+        rerunGeneration: 2,
+        formValues: { ...choices, discardUncommitted: true, unrelated: 'omit' },
+      });
+      t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+      const res =
+        kind === 'task'
+          ? await t.retry()
+          : await app.request(`/${TASK}/steps/${stepId}/action`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ action: 'retry' }),
+            });
+      expect(res.status).toBe(200);
+      expect(t.step(TARGET_ROW)).toMatchObject({
+        formValues: null,
+        formSchema: null,
+        rerunGeneration: 3,
+      });
+      expect(t.fake.rows(schema.taskEvents)).toContainEqual(
+        expect.objectContaining({
+          taskStepId: TARGET_ROW,
+          eventType: 'step.cleanup_defaults',
+          payload: { defaults: choices, rerunGeneration: 3 },
+        }),
+      );
+      expect(t.step(TARGET_ROW).pauseFormOnRetry).toBe(true);
+
+      // Detection can fail before the new form is answered.
+      t.fake.patch(schema.tasks, TASK, { status: 'failed', currentStepId: stepId });
+      t.fake.patch(schema.taskSteps, TARGET_ROW, { status: 'failed' });
+      expect((await t.retry()).status).toBe(200);
+      expect(t.fake.rows(schema.taskEvents)).toContainEqual(
+        expect.objectContaining({
+          taskStepId: TARGET_ROW,
+          eventType: 'step.cleanup_defaults',
+          payload: { defaults: choices, rerunGeneration: 4 },
+        }),
+      );
+    },
+  );
+
+  it('merges earlier cleanup choices for fields missing from the latest submission', async () => {
+    const stepId = '12-worktree-cleanup';
+    const t = setup({
+      stepId,
+      status: 'failed',
+      rerunGeneration: 2,
+      formValues: { action: 'keep', deleteBranch: false },
+    });
+    t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+    t.fake.insert(schema.taskEvents, {
+      taskId: TASK,
+      taskStepId: TARGET_ROW,
+      eventType: 'step.cleanup_defaults',
+      payload: {
+        rerunGeneration: 2,
+        defaults: {
+          action: 'merge_remove',
+          deleteBranch: true,
+          setUpstream: false,
+          prTitle: 'mine',
+        },
+      },
+    });
+    expect((await t.retry()).status).toBe(200);
+    expect(t.fake.rows(schema.taskEvents)).toContainEqual(
+      expect.objectContaining({
+        eventType: 'step.cleanup_defaults',
+        payload: {
+          rerunGeneration: 3,
+          defaults: { action: 'keep', deleteBranch: false, setUpstream: false, prTitle: 'mine' },
+        },
+      }),
+    );
+  });
+
+  it.each(['retry', 'resume'])(
+    'keeps downstream cleanup choices on an earlier step %s',
+    async (action) => {
+      // Resuming a degraded fan-out invalidates the downstream work that used its result.
+      const t = setup({ status: 'done' });
+      if (action === 'resume')
+        t.fake.insert(schema.taskStepAgentMinings, {
+          taskStepId: TARGET_ROW,
+          agentId: 'reviewer',
+          agentTitle: 'Reviewer',
+          status: 'failed',
+        });
+      const defaults = { action: 'merge_remove', deleteBranch: false, squashMerge: false };
+      t.fake.patch(schema.taskSteps, LATER_ROW, {
+        stepId: '12-worktree-cleanup',
+        status: 'done',
+        rerunGeneration: 1,
+        formValues: defaults,
+      });
+      const res = await app.request('/' + TASK + '/steps/step-b/action', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      expect(res.status).toBe(200);
+      expect(t.step(LATER_ROW)).toMatchObject({
+        status: 'pending',
+        rerunGeneration: 2,
+        pauseFormOnRetry: true,
+      });
+      expect(t.fake.rows(schema.taskEvents)).toContainEqual(
+        expect.objectContaining({
+          taskStepId: LATER_ROW,
+          eventType: 'step.cleanup_defaults',
+          payload: { defaults, rerunGeneration: 2 },
+        }),
+      );
+    },
+  );
+
+  it.each([false, true])(
+    'does not park an empty cleanup Finish form on task Retry (history=%s)',
+    async (history) => {
+      const stepId = '12-worktree-cleanup';
+      const t = setup({
+        stepId,
+        status: 'failed',
+        rerunGeneration: 1,
+        formValues: {},
+        pauseFormOnRetry: false,
+      });
+      if (history)
+        t.fake.insert(schema.taskEvents, {
+          taskId: TASK,
+          taskStepId: TARGET_ROW,
+          eventType: 'step.cleanup_defaults',
+          payload: { rerunGeneration: 1, defaults: { deleteBranch: false } },
+        });
+      t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+      expect((await t.retry()).status).toBe(200);
+      expect(t.step(TARGET_ROW).pauseFormOnRetry).toBe(false);
+      expect(
+        t.fake
+          .rows(schema.taskEvents)
+          .filter((event) => event.eventType === 'step.cleanup_defaults'),
+      ).toHaveLength(history ? 2 : 0);
+    },
+  );
+
+  it.each(['retry_ai', 'switch'])(
+    'requires a new Finish for failed cleanup on %s',
+    async (action) => {
+      const stepId = '12-worktree-cleanup';
+      const choices = {
+        action: 'merge_remove',
+        deleteBranch: true,
+        squashMerge: true,
+        pushBase: true,
+      };
+      const t = setup({
+        stepId,
+        status: 'failed',
+        rerunGeneration: 2,
+        iterationCount: 0,
+        formValues: { ...choices, discardUncommitted: true },
+        detectOutput: { mode: 'worktree' },
+        formSchema: { title: 'Cleanup', fields: [] },
+      });
+      t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+      const switching = action === 'switch';
+      const res = await app.request(
+        `/${TASK}/steps/${stepId}/${switching ? 'cli-provider' : 'action'}`,
+        {
+          method: switching ? 'PATCH' : 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(switching ? { cliProviderId: null } : { action }),
+        },
+      );
+      expect(res.status).toBe(200);
+      expect(t.step(TARGET_ROW)).toMatchObject({
+        formValues: null,
+        formSchema: null,
+        detectOutput: null,
+        pauseFormOnRetry: true,
+      });
+      expect(t.fake.rows(schema.taskEvents)).toContainEqual(
+        expect.objectContaining({
+          taskStepId: TARGET_ROW,
+          eventType: 'step.cleanup_defaults',
+          payload: { rerunGeneration: switching ? 3 : 2, defaults: choices, requireFinish: true },
+        }),
+      );
+      if (!switching) expect(t.step(TARGET_ROW).aiFixContext).toBeTruthy();
+    },
+  );
+
   it.each(['failed', 'waiting_form', 'pending'] as const)(
     'a CLI switch clears prior attempt warnings on a %s step',
     async (status) => {
@@ -536,6 +743,46 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     expect(queued()).toEqual([
       { name: TASK_JOB_NAMES.ADVANCE_STEP, data: expect.objectContaining({ stepId: 'step-b' }) },
     ]);
+  });
+
+  it('carries cleanup choices through a re-offer and the next step Retry', async () => {
+    const stepId = '12-worktree-cleanup';
+    const defaults = { action: 'merge_remove', deleteBranch: false, squashMerge: false };
+    const t = setup({
+      stepId,
+      status: 'waiting_form',
+      waitingStartedAt: new Date(),
+      rerunGeneration: 2,
+      formSchema: { title: 'Cleanup', fields: [] },
+      formValues: null,
+    });
+    t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+    t.fake.insert(schema.taskEvents, {
+      taskId: TASK,
+      taskStepId: TARGET_ROW,
+      eventType: 'step.cleanup_defaults',
+      payload: { rerunGeneration: 2, defaults },
+      createdAt: new Date(0),
+    });
+    expect((await t.retry()).status).toBe(200);
+    expect(t.step(TARGET_ROW)).toMatchObject({ status: 'pending', rerunGeneration: 3 });
+    t.fake.patch(schema.tasks, TASK, { status: 'failed', currentStepId: stepId });
+    t.fake.patch(schema.taskSteps, TARGET_ROW, { status: 'failed' });
+    const res = await app.request(`/${TASK}/steps/${stepId}/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'retry' }),
+    });
+    expect(res.status).toBe(200);
+    for (const rerunGeneration of [3, 4]) {
+      expect(t.fake.rows(schema.taskEvents)).toContainEqual(
+        expect.objectContaining({
+          taskStepId: TARGET_ROW,
+          eventType: 'step.cleanup_defaults',
+          payload: { rerunGeneration, defaults },
+        }),
+      );
+    }
   });
 
   it('re-offers a form the task stopped on with its form', async () => {

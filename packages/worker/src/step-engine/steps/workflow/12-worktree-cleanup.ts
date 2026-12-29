@@ -54,6 +54,7 @@ import {
 import {
   describeChanges,
   readUncommittedChanges,
+  worktreeGone,
   type UncommittedChanges,
 } from '../../../repo/worktree-changes.js';
 import { findWorktreePathClaimant } from '../../../repo/worktree-claims.js';
@@ -75,6 +76,15 @@ const MAX_LISTED_UNCOMMITTED = 20;
 interface WorktreeCleanupDetect extends OriginSnapshot {
   mode: 'no-git' | 'inplace' | 'worktree' | 'unknown';
   worktreePath: string | null;
+  worktreeRemoved?: boolean;
+  resumeSquashOn?: string;
+  landing?: {
+    base: string;
+    squashed: boolean;
+    pushed: boolean;
+    squash?: 'confirm' | 'resume';
+    cleanup?: 'staged' | 'squashing' | 'skipped' | 'unmerged' | 'unverified';
+  };
   branchName: string | null;
   /** Branch the worktree was created FROM (01-worktree-setup output). */
   baseBranch: string | null;
@@ -301,6 +311,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     requiresCli: false,
   },
 
+  // A preset cannot authorize deleting uncommitted changes.
+  humanOnlyFormFields: ['discardUncommitted'],
+
   mergeResolve: {
     requiredCapabilities: ['tool_use', 'file_write'],
     // Only the merge_remove action performs a merge; keep / remove_only skip the phase.
@@ -397,6 +410,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     let parentBranch: string | null = null;
     let uncommitted: UncommittedChanges | null = null;
     let projectionEdits: string[] = [];
+    let worktreeRemoved = false;
+    let landing: WorktreeCleanupDetect['landing'];
+    let resumeSquashOn: string | undefined;
     let hasOrigin = false;
     let origin: OriginSnapshot = { originUrl: null };
     let originError: string | null = null;
@@ -410,8 +426,62 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         throw new Error(`could not read the parent checkout's branch: ${error ?? 'unborn HEAD'}`);
       parentBranch = branch;
       baseBranch = await recordedBranch(ctx.repoPath, baseBranch);
-      if (output.worktreePath)
-        uncommitted = await readUncommittedChanges(output.worktreePath, MAX_LISTED_UNCOMMITTED);
+      if (output.worktreePath) {
+        worktreeRemoved = await worktreeGone(output.worktreePath);
+        uncommitted = worktreeRemoved
+          ? { count: 0, paths: [] }
+          : await readUncommittedChanges(output.worktreePath, MAX_LISTED_UNCOMMITTED);
+      }
+      const row = await ctx.db.query.taskSteps.findFirst({
+        where: eq(schema.taskSteps.id, ctx.taskStepId),
+        columns: { mergeResolveState: true },
+      });
+      const state = row?.mergeResolveState;
+      // Only a rerun of an earlier step can authorize a new feature merge.
+      if (
+        state &&
+        (await featureLanded(ctx.repoPath, state, '12-worktree-cleanup', ctx.taskStepId))
+      ) {
+        // A squash can stop between its soft reset and commit. The resolver
+        // finishes that operation before it checks for newer feature commits.
+        const squashing =
+          state.phase === 'squashing' && state.squashAfterMerge && !state.squashCommitSha;
+        const coverage = await featureCoverage(
+          ctx.repoPath,
+          output.branchName,
+          state,
+          ctx.taskStepId,
+        );
+        if (state.recheckFeature && coverage === 'unmerged') {
+          if (squashing) resumeSquashOn = state.baseBranch;
+        } else {
+          landing = {
+            base: state.baseBranch,
+            squashed: !!state.squashCommitSha,
+            pushed: state.pushed,
+          };
+          // A resolving row can be a conflict someone committed while the step
+          // was halted. Its retry budget has already been reset by the API.
+          if (
+            (state.mergeStage ?? 'feature') === 'feature' &&
+            !state.squashCommitSha &&
+            !state.squashSkipReason
+          ) {
+            if (
+              (state.phase === 'resolving' || state.phase === 'awaiting-guidance') &&
+              state.baseShaBefore
+            )
+              landing.squash = 'confirm';
+            else if (state.phase === 'pending' && state.squashAfterMerge) landing.squash = 'resume';
+          }
+          if (squashing) {
+            const staged = await gitRun(state.mergeDir, ['diff', '--cached', '--quiet']);
+            landing.cleanup = staged.code === 1 ? 'staged' : 'squashing';
+          } else if (state.phase === 'done' && !state.merged) landing.cleanup = 'skipped';
+          else if (coverage === 'unmerged' || coverage === 'unknown')
+            landing.cleanup = coverage === 'unmerged' ? 'unmerged' : 'unverified';
+        }
+      }
       if (output.branchName) {
         projectionEdits = await listBranchProjectionEdits({
           repoPath: ctx.repoPath,
@@ -465,6 +535,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     return {
       mode,
       worktreePath: output.worktreePath ?? null,
+      ...(worktreeRemoved ? { worktreeRemoved } : {}),
+      ...(landing ? { landing } : {}),
+      ...(resumeSquashOn ? { resumeSquashOn } : {}),
       branchName: output.branchName ?? null,
       baseBranch,
       parentBranch,
@@ -504,7 +577,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     // Fall back to the parent's current branch for the label when no base was
     // recorded — that is where the merge will actually land.
     detected = cleanupBranches(detected);
-    const base = detected.baseBranch ?? detected.parentBranch ?? 'the base branch';
+    const { worktreeRemoved, landing, resumeSquashOn } = detected;
+    const base = landing?.base ?? detected.baseBranch ?? detected.parentBranch ?? 'the base branch';
+    const offerPr = detected.prWorkflowAvailable && !worktreeRemoved;
     const branch = detected.branchName ?? 'this branch';
     const fields: FormField[] = [];
     if (detected.originError)
@@ -520,17 +595,19 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     // The merge now runs via a transient worktree on the base branch, so it is never
     // skipped — but without an origin it can only persist locally.
     if (
+      !landing &&
       detected.parentBranch &&
       detected.baseBranch &&
       detected.parentBranch !== detected.baseBranch
     ) {
+      const via = worktreeRemoved ? 'a new temporary worktree' : 'a temporary worktree';
       fields.push(
         detected.hasOrigin
           ? {
               type: 'note',
               id: 'branchMismatchNote',
               label: 'Cross-branch merge',
-              body: `The parent checkout is on **${detected.parentBranch}**, not the base **${detected.baseBranch}**. Haive will merge **${branch}** into **${detected.baseBranch}** via a temporary worktree (your current checkout stays untouched), then optionally push **${detected.baseBranch}** to origin.`,
+              body: `The parent checkout is on **${detected.parentBranch}**, not the base **${detected.baseBranch}**. Haive will merge **${branch}** into **${detected.baseBranch}** via ${via} (your current checkout stays untouched), then optionally push **${detected.baseBranch}** to origin.`,
               variant: 'info',
             }
           : {
@@ -538,8 +615,8 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
               id: 'branchMismatchNote',
               label: 'Merge will stay local',
               body: detected.originError
-                ? `The parent checkout is on **${detected.parentBranch}**, not the base **${detected.baseBranch}**. Haive will merge **${branch}** into **${detected.baseBranch}** via a temporary worktree and commit it locally. The origin exists but its URL is refused: ${detected.originError}. Fix the checkout's remote configuration and Retry this step to enable pushing.`
-                : `The parent checkout is on **${detected.parentBranch}**, not the base **${detected.baseBranch}**. Haive will merge **${branch}** into **${detected.baseBranch}** via a temporary worktree and commit it — so the merge IS saved in this repository. But there is **no origin remote**, so it cannot be pushed anywhere. Add an origin (the Push gate or the repo terminal) and push **${detected.baseBranch}** yourself to put it on a remote.`,
+                ? `The parent checkout is on **${detected.parentBranch}**, not the base **${detected.baseBranch}**. Haive will merge **${branch}** into **${detected.baseBranch}** via ${via} and commit it locally. The origin exists but its URL is refused: ${detected.originError.replace(/\.$/, '')}. Fix the checkout's remote configuration and Retry this step to enable pushing.`
+                : `The parent checkout is on **${detected.parentBranch}**, not the base **${detected.baseBranch}**. Haive will merge **${branch}** into **${detected.baseBranch}** via ${via} and commit it — so the merge IS saved in this repository. But there is **no origin remote**, so it cannot be pushed anywhere. Add an origin (the Push gate or the repo terminal) and push **${detected.baseBranch}** yourself to put it on a remote.`,
               variant: 'warning',
             },
       );
@@ -560,7 +637,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     }
 
     const edited = detected.projectionEdits ?? [];
-    if (edited.length > 0) {
+    if (!landing && edited.length > 0) {
       fields.push({
         type: 'note',
         id: 'projectionEditsNote',
@@ -570,26 +647,41 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       });
     }
 
-    const actionOptions = [
-      {
-        value: 'merge_remove',
-        label: `Merge ${branch} into ${base}, then remove the worktree`,
-      },
-    ];
-    if (detected.prWorkflowAvailable) {
+    const finishLabel = () => {
+      if (!landing)
+        return worktreeRemoved
+          ? `Merge ${branch} into ${base}`
+          : `Merge ${branch} into ${base}, then remove the worktree`;
+      if (landing.cleanup === 'staged' || landing.cleanup === 'squashing')
+        return 'Resume the squash and finish cleanup';
+      if (worktreeRemoved) return `Finish cleanup on ${base}`;
+      return landing.cleanup
+        ? 'Finish cleanup and keep the worktree'
+        : 'Remove the worktree and finish cleanup';
+    };
+    const actionOptions = [{ value: 'merge_remove', label: finishLabel() }];
+    if (offerPr) {
       actionOptions.push({
         value: 'create_pr',
         label: `Open a pull request from ${branch} into ${base} (keep the worktree until it merges)`,
       });
     }
     actionOptions.push(
-      { value: 'remove_only', label: 'Remove the worktree, keep the branch' },
-      { value: 'keep', label: 'Keep the worktree' },
+      {
+        value: 'remove_only',
+        label: worktreeRemoved
+          ? 'Finish without deleting the branch'
+          : 'Remove the worktree, keep the branch',
+      },
+      {
+        value: 'keep',
+        label: worktreeRemoved ? 'Leave the repository as it is' : 'Keep the worktree',
+      },
     );
     fields.push({
       type: 'radio',
       id: 'action',
-      label: 'What should happen to the worktree?',
+      label: worktreeRemoved ? 'How should cleanup finish?' : 'What should happen to the worktree?',
       options: actionOptions,
       default: holdsWork ? 'keep' : 'merge_remove',
       required: true,
@@ -606,23 +698,45 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         visibleWhen: { field: 'action', in: ['merge_remove', 'remove_only'] },
       });
     }
-    fields.push(
-      {
+    if (landing?.squash === 'confirm')
+      fields.push({
         type: 'checkbox',
         id: 'squashMerge',
-        label: `Squash ${branch} into a single commit on ${base}`,
-        description: `${base} gets ONE commit for this task instead of every commit the task made along the way (one per DAG issue, plus a merge commit each, plus a commit per fix round). The changes are identical either way; only the history differs. Untick to keep the full history on ${base}.`,
+        label: `Replace the merge commit on ${base} with a single squashed commit`,
+        description: 'Leave this unchecked to keep the merge commit and its history.',
+        default: false,
+        visibleWhen: { field: 'action', equals: 'merge_remove' },
+      });
+    else if (!landing)
+      fields.push({
+        type: 'checkbox',
+        id: 'squashMerge',
+        label: resumeSquashOn
+          ? `Squash the new commits on ${branch} into a single commit on ${base}`
+          : `Squash ${branch} into a single commit on ${base}`,
+        description: resumeSquashOn
+          ? 'Untick to keep the history of the new commits. The interrupted squash will still finish.'
+          : `${base} gets ONE commit for this task instead of every commit the task made along the way (one per DAG issue, plus a merge commit each, plus a commit per fix round). The changes are identical either way; only the history differs. Untick to keep the full history on ${base}.`,
         default: true,
         visibleWhen: { field: 'action', equals: 'merge_remove' },
-      },
-      {
+      });
+    // Finish keeps the branch, and returns before deleting it, when the merge was skipped or
+    // the feature may hold unmerged commits and nothing was squashed.
+    const keepsBranch =
+      landing?.cleanup === 'skipped' ||
+      ((landing?.cleanup === 'unmerged' || landing?.cleanup === 'unverified') && !landing.squashed);
+    if (!keepsBranch)
+      fields.push({
         type: 'checkbox',
         id: 'deleteBranch',
-        label: `Delete the ${branch} branch after merging (safe — only if fully merged)`,
+        label: landing
+          ? `Delete the ${branch} branch only if fully merged`
+          : `Delete the ${branch} branch after merging (safe — only if fully merged)`,
         default: true,
         visibleWhen: { field: 'action', equals: 'merge_remove' },
-      },
-      {
+      });
+    if (!worktreeRemoved)
+      fields.push({
         type: 'note',
         id: 'removeOnlyNote',
         label: 'Deleting the branch manually',
@@ -631,11 +745,10 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         body: `The **${branch}** branch is kept. To delete it manually (it may have unmerged commits), open the [repository terminal](/repos/${detected.repositoryId ?? ''}/terminal) and run \`git branch -D ${branch}\`.`,
         variant: 'info',
         visibleWhen: { field: 'action', equals: 'remove_only' },
-      },
-    );
+      });
 
     // Create-PR fields — shown only when the PR workflow is available for this repo.
-    if (detected.prWorkflowAvailable) {
+    if (offerPr) {
       const prCredentialOptions = detected.credentials
         .filter(
           (c) =>
@@ -704,7 +817,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
 
     // Base-branch push — offered only when the repo has a pushable origin. Hidden
     // entirely for local-only repos (push is impossible there).
-    if (detected.hasOrigin) {
+    if (detected.hasOrigin && !landing?.pushed && landing?.cleanup !== 'skipped') {
       const credentialOptions = [
         ...detected.credentials.map((c) => ({ value: c.id, label: `${c.label} (${c.host})` })),
         { value: '', label: 'Authenticate manually (no stored credential)' },
@@ -718,7 +831,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         {
           type: 'checkbox',
           id: 'pushBase',
-          label: `Push ${base} to origin (${detected.originWithheld ? 'address withheld' : detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'}) after merging`,
+          label: `Push ${base} to origin (${detected.originWithheld ? 'address withheld' : detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'})${landing ? '' : ' after merging'}`,
           default: false,
           visibleWhen: { field: 'action', equals: 'merge_remove' },
         },
@@ -742,10 +855,42 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       );
     }
 
+    const outcome = () => {
+      if (resumeSquashOn)
+        return [
+          `If you choose “${finishLabel()}”, Finish will resume the interrupted squash on ${resumeSquashOn}, then merge the new commits from ${branch} into ${base}. The squash choice below applies only to those new commits.`,
+        ];
+      if (!landing) return [];
+      if (landing.cleanup === 'staged' || landing.cleanup === 'squashing') {
+        const status =
+          landing.cleanup === 'staged'
+            ? 'Changes are staged but not committed.'
+            : 'The squash was interrupted.';
+        return [`${status} Choose “Resume the squash and finish cleanup” to continue on ${base}.`];
+      }
+      const target = base === 'HEAD' ? 'a detached checkout' : base;
+      const push = landing.pushed ? ' It was pushed to origin.' : '';
+      const kept = worktreeRemoved ? '' : ' Choosing Finish cleanup will keep the worktree.';
+      if (landing.cleanup === 'skipped')
+        return [`${target} contains ${branch}, but Haive skipped the merge.${kept}`];
+      const squash =
+        landing.squash === 'resume'
+          ? ` If you choose “${finishLabel()}”, Finish will squash the merge as previously requested if it is still at the tip of ${target}.`
+          : '';
+      const landed = `The merge of ${branch} already landed on ${target}${landing.squashed ? ' as a single squashed commit' : ''}.${push}${squash}`;
+      if (landing.cleanup === 'unmerged')
+        return [`${landed} ${branch} has unmerged commits.${kept}`];
+      if (landing.cleanup === 'unverified')
+        return [`${landed} Haive could not verify the current feature tip.${kept}`];
+      return [landed];
+    };
     return {
       title: 'Worktree cleanup',
       description: [
-        `Worktree at ${detected.worktreePath} on branch ${branch}.`,
+        worktreeRemoved
+          ? 'The worktree has already been removed.'
+          : `Worktree at ${detected.worktreePath} on branch ${branch}.`,
+        ...outcome(),
         `Base branch: ${base}. Parent repo is on: ${detected.parentBranch ?? 'unknown'}.`,
       ].join('\n'),
       fields,
@@ -849,7 +994,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
           : landed
             ? 'Requested push to origin was skipped. The merge already landed. Check the base branch and push it manually if needed.'
             : 'Requested push to origin was skipped because the merge did not run.';
-      if (!pushed) await appendStepWarning(ctx.db, ctx.taskStepId, note);
+      // Only merge_remove runs the resolver on this pass. Retry clears the old warning.
+      if (!pushed && !(values.action === 'merge_remove' && st?.pushSkippedOffBase))
+        await appendStepWarning(ctx.db, ctx.taskStepId, note);
       return { ...out, pushed, message: `${out.message}; ${note}` };
     };
 
@@ -907,7 +1054,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         merged: false,
         branchDeleted: false,
         mode: 'worktree',
-        message: `worktree kept at ${d.worktreePath}${held > 0 ? ` with ${describeChanges(held)}` : ''}`,
+        message: d.worktreeRemoved
+          ? 'worktree already removed'
+          : `worktree kept at ${d.worktreePath}${held > 0 ? ` with ${describeChanges(held)}` : ''}`,
       });
     }
 

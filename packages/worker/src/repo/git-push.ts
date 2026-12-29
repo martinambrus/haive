@@ -7,6 +7,7 @@ import {
   redactGitUrl,
   redactGitText,
 } from '@haive/shared/schemas';
+import { logger, safeErrorDetails } from '@haive/shared/logger';
 import { schema, type Database } from '@haive/database';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { readGitBinding, sealGitBinding } from './git-binding.js';
@@ -410,6 +411,85 @@ export async function taskRemoteUrl(ctx: {
   return null;
 }
 
+class GitUpstreamError extends Error {
+  constructor(readonly code: number) {
+    super('Git could not set the upstream');
+  }
+}
+
+// A tracking ref from the pre-push sync may have no fetch mapping, or
+// origin/main may even track a different source branch. Only ask Git to
+// infer the upstream when this mapping identifies the branch we pushed.
+async function setPinnedUpstream(cwd: string, branch: string): Promise<string | undefined> {
+  const ref = `refs/heads/${branch}`;
+  const tracking = `refs/remotes/origin/${branch}`;
+  const failed = (
+    code: number,
+    message = 'Git could not set the upstream. Check the local branch and repository configuration.',
+  ) => {
+    logger.warn(safeErrorDetails(new GitUpstreamError(code)), 'upstream setup failed after push');
+    return message;
+  };
+  const fetch = await gitRun(cwd, ['config', '--null', '--get-all', 'remote.origin.fetch']);
+  if (fetch.code !== 0 && fetch.code !== 1) return failed(fetch.code);
+  const specs = fetch.stdout.split('\0').filter(Boolean);
+  // The wildcard in a fetch destination must expand to the same part of
+  // the ref as the wildcard in its source. A negative source vetoes the pair.
+  // Git allows at most one wildcard in a refspec side; a pattern with more maps nothing.
+  const matchSource = (pattern: string) => {
+    const parts = pattern.split('*');
+    if (parts.length > 2) return null;
+    const [prefix = '', suffix] = parts;
+    if (suffix === undefined) return pattern === ref ? '' : null;
+    if (
+      ref.length < prefix.length + suffix.length ||
+      !ref.startsWith(prefix) ||
+      !ref.endsWith(suffix)
+    )
+      return null;
+    return ref.slice(prefix.length, ref.length - suffix.length);
+  };
+  const excluded = specs.some(
+    (spec) => spec.startsWith('^') && matchSource(spec.slice(1)) !== null,
+  );
+  const mapped = specs.some((spec) => {
+    const [source, destination] = spec.replace(/^\+/, '').split(':');
+    if (!source || !destination) return false;
+    const match = matchSource(source);
+    const parts = destination.split('*');
+    if (match === null || parts.length > 2) return false;
+    return parts.join(match) === tracking;
+  });
+  if (mapped && !excluded) {
+    const result = await gitRun(cwd, ['branch', `--set-upstream-to=${tracking}`, '--', branch]);
+    return result.code === 0 ? undefined : failed(result.code);
+  }
+
+  // A branch deleted during the push must not leave orphan configuration.
+  const local = await gitRun(cwd, ['show-ref', '--verify', '--quiet', ref]);
+  if (local.code !== 0) return failed(local.code);
+  // Match push -u without changing which branches a future fetch will update.
+  for (const [key, value] of [
+    ['remote', 'origin'],
+    ['merge', ref],
+  ] as const) {
+    const write = await gitRun(cwd, [
+      'config',
+      '--local',
+      '--replace-all',
+      `branch.${branch}.${key}`,
+      value,
+    ]);
+    if (write.code !== 0)
+      return failed(
+        write.code,
+        key === 'merge'
+          ? 'Git saved the upstream remote as origin but could not save the merge ref. Check the branch tracking settings.'
+          : 'No tracking was set because the fetch mapping excludes this branch and Git could not save the upstream settings.',
+      );
+  }
+}
+
 /** Push `branch` to origin, optionally with a stored credential and upstream.
  *  Throws with a scrubbed message on non-zero exit. An empty/undefined
  *  credentialId means no helper (SSH / public / manual). With `sha` it pushes that commit to the
@@ -451,19 +531,8 @@ export async function pushBranch(args: {
   }
   // `-u` sets nothing for a commit that is not a branch name.
   if (setUpstream && sha) {
-    const tracking = await gitRun(cwd, [
-      'branch',
-      `--set-upstream-to=refs/remotes/origin/${branch}`,
-      branch,
-    ]);
-    if (tracking.code !== 0) {
-      return {
-        pushed: true,
-        remote: 'origin',
-        branch,
-        upstreamError: scrubSecret(tracking.stderr || tracking.stdout, secret).trim(),
-      };
-    }
+    const upstreamError = await setPinnedUpstream(cwd, branch);
+    if (upstreamError) return { pushed: true, remote: 'origin', branch, upstreamError };
   }
   return { pushed: true, remote: 'origin', branch };
 }

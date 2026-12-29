@@ -789,7 +789,7 @@ async function noteStaleMergeAborted(m: MergeArgs, open: OpenMerge): Promise<voi
 function haltRefused(m: MergeArgs, branch: string, detail: string) {
   return haltMerge(
     m,
-    `Merge halted — git refused to merge ${branch} into ${m.integration.branch}: ${detail}. Nothing was merged; clear what git names, then retry.`,
+    `Merge halted — git refused to merge ${branch} into ${m.integration.branch}: ${detail.replace(/\.$/, '')}. Nothing was merged; clear what git names, then retry.`,
   );
 }
 

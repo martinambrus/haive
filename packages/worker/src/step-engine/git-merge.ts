@@ -500,7 +500,7 @@ export function abortFailureNote(abort: { blocking: string[]; detail: string }):
     abort.blocking.length > shown.length ? ` and ${abort.blocking.length - shown.length} more` : '';
   const paths =
     shown.length > 0 ? ` (changed after the merge staged them: ${shown.join(', ')}${more})` : '';
-  return `The merge could not be aborted${paths}: ${abort.detail || 'git gave no reason'}. It is still open; abort or finish it by hand, then retry.`;
+  return `The merge could not be aborted${paths}: ${abort.detail.replace(/\.$/, '') || 'git gave no reason'}. It is still open; abort or finish it by hand, then retry.`;
 }
 
 /** What a merge dir held when a fixer was sent in: the worktree as one git tree (tracked files and

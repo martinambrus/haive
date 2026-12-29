@@ -76,6 +76,8 @@ it.each([gate4PushStep, worktreeCleanupStep])(
           query: {
             tasks: { findFirst: async () => ({ repositoryId: null }) },
             repoCredentials: { findMany: async () => [] },
+            // No recorded merge state: detect reads the row for an earlier landing.
+            taskSteps: { findFirst: async () => undefined },
           },
         },
       } as never;

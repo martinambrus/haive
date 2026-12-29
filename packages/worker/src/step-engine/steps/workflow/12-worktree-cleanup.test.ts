@@ -567,7 +567,12 @@ function mkCtx(parent: string, db: unknown): StepContext {
   } as unknown as StepContext;
 }
 /** A ctx whose db answers detect's reads: 01-worktree-setup put a task with no repository in `wt`. */
-function detectCtx(parent: string, wt: string, baseBranch = 'main'): StepContext {
+function detectCtx(
+  parent: string,
+  wt: string,
+  baseBranch = 'main',
+  mergeResolveState: MergeResolveState | null = null,
+): StepContext {
   const setup = {
     detectOutput: null,
     output: { mode: 'worktree', worktreePath: wt, branchName: 'feature/x', baseBranch },
@@ -583,6 +588,7 @@ function detectCtx(parent: string, wt: string, baseBranch = 'main'): StepContext
         from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [setup] }) }) }),
       }),
       query: {
+        taskSteps: { findFirst: async () => ({ mergeResolveState }) },
         taskClaims: { findFirst: async () => undefined },
         tasks: { findFirst: async () => ({ repositoryId: null, title: 'Task', description: '' }) },
         repoCredentials: { findMany: async () => [] },
@@ -830,6 +836,91 @@ describe('review conflict and old halted Retry controls', () => {
 });
 
 describe('12 merge choices on Retry', () => {
+  it('describes a landed merge and a removed worktree after a checkout switch', async () => {
+    const { parent, wt } = await setupWorktree();
+    const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    try {
+      const { state, applyOut } = await mergeThenApply(parent, det(wt), {
+        action: 'merge_remove',
+        squashMerge: false,
+        deleteBranch: false,
+      });
+      expect(applyOut).toMatchObject({ removed: true, merged: true, branchDeleted: false });
+      await git(parent, ['switch', '-c', 'develop']);
+      const ctx = detectCtx(parent, wt, 'main', state);
+      const form = formOf(ctx, await worktreeCleanupStep.detect!(ctx));
+      expect(form.description).toMatch(/worktree .*removed/i);
+      expect(form.description).toMatch(/feature\/x.*(?:merged|landed).*main/i);
+      expect(form.description).toContain('develop');
+      expect(JSON.stringify(form)).not.toMatch(
+        /Worktree at|What should happen to the worktree|will merge|temporary worktree|remove the worktree|keep the worktree|after merging|squash .* into/i,
+      );
+      expect(form.fields.map((field) => field.id)).toContain('deleteBranch');
+    } finally {
+      config.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('distinguishes a landed merge with its worktree still present from new work on an upstream rerun', async () => {
+    const { parent, wt } = await setupWorktree();
+    const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    try {
+      const { run, h } = passes(parent);
+      await run(det(wt), { action: 'merge_remove' });
+      const state = h.getState()!;
+      const ctx = detectCtx(parent, wt, 'main', state);
+      const form = formOf(ctx, await worktreeCleanupStep.detect!(ctx));
+      expect(form.description).toMatch(/feature\/x.*(?:merged|landed).*main/i);
+      expect(form.description).toContain(wt);
+      expect(JSON.stringify(form)).not.toContain('Merge feature/x into main');
+      await git(wt, ['commit', '--allow-empty', '-m', 'new work']);
+      const retry = formOf(ctx, await worktreeCleanupStep.detect!(ctx));
+      expect(retry.description).toMatch(/unmerged commits.*keep the worktree/i);
+      expect(JSON.stringify(retry)).not.toContain('Remove the worktree and finish cleanup');
+      const rerun = detectCtx(parent, wt, 'main', { ...state, recheckFeature: true });
+      const fresh = formOf(rerun, await worktreeCleanupStep.detect!(rerun));
+      expect(JSON.stringify(fresh)).toContain('Merge feature/x into main');
+    } finally {
+      config.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('explains why Finish keeps a worktree after a skipped merge was completed by hand', async () => {
+    const { parent, wt } = await setupWorktree();
+    const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    try {
+      const { run, h, ctx } = passes(parent);
+      const values = { action: 'merge_remove', squashMerge: false };
+      const before = await revOf(parent);
+      await run(det(wt), values);
+      const state = {
+        ...h.getState()!,
+        merged: false,
+        baseShaBefore: before,
+        skipReason: 'skipped',
+      };
+      await h.db.update().set({ mergeResolveState: state }).where(null);
+      const retry = detectCtx(parent, wt, 'main', state);
+      const detected = await worktreeCleanupStep.detect!(retry);
+      const form = formOf(retry, { ...detected, hasOrigin: true });
+      const ids = form.fields.map((field) => field.id);
+      for (const id of ['deleteBranch', 'pushBase', 'credentialId', 'setUpstream'])
+        expect(ids).not.toContain(id);
+      expect(form.description).toMatch(/skipped.*keep the worktree/i);
+      expect(JSON.stringify(form)).not.toContain('Remove the worktree and finish cleanup');
+      await run(detected, values);
+      expect(await worktreeCleanupStep.apply(ctx, applyArgs(detected, values))).toMatchObject({
+        removed: false,
+        merged: false,
+      });
+    } finally {
+      config.mockRestore();
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   function passes(parent: string) {
     const opts: NonNullable<Parameters<typeof makeDb>[0]> = {};
     const h = makeDb(opts);
@@ -1551,6 +1642,8 @@ describe('12 merge choices on Retry', () => {
       expect(claimFake.claims.has(parent)).toBe(false);
       const out = await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
       expect(out.message).toMatch(/push.*skipped.*project state.*commit/i);
+      expect(h.getWarning()?.match(/project state/gi)).toHaveLength(1);
+      expect(h.getWarning()).toContain('not synced with origin');
     } finally {
       commit.mockRestore();
       await rm(parent, { recursive: true, force: true });
@@ -1730,6 +1823,25 @@ describe('12 merge choices on Retry', () => {
       }
     },
   );
+
+  it('warns again on a remove_only Retry after an off-base push skip', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, run } = passes(parent);
+      const detected = det(wt, { hasOrigin: true });
+      await run(detected, { action: 'merge_remove' });
+      await git(parent, ['switch', '-c', 'develop']);
+      await run(detected, { action: 'merge_remove', pushBase: true });
+      expect(h.getState()?.pushSkippedOffBase).toBe(true);
+      h.clearWarning();
+      const values = { action: 'remove_only' };
+      await run(detected, values);
+      await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
+      expect(h.getWarning()).toMatch(/push.*skipped.*checkout changed/i);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
 
   it('remove_only removes the worktree and keeps newer feature commits after landing', async () => {
     const { parent, wt } = await setupWorktree();
@@ -1958,6 +2070,7 @@ describe('12 merge choices on Retry', () => {
         expect(out.message).toContain(commit);
         expect(out.message).not.toMatch(/base branch|into HEAD/i);
         if (push) expect(out.message).toMatch(/push.*skipped/i);
+        if (push) expect(h.getWarning()?.match(/Save the detached/g)).toHaveLength(1);
       } finally {
         await rm(parent, { recursive: true, force: true });
       }
@@ -2310,10 +2423,15 @@ describe('12 merge choices on Retry', () => {
     }
   });
 
-  it.each([false, true])(
-    'finishes an interrupted squash before rechecking an earlier-step rerun (new commits: %s)',
-    async (addCommits) => {
+  it.each([
+    { addCommits: false, squash: false },
+    { addCommits: true, squash: false },
+    { addCommits: true, squash: true },
+  ])(
+    'finishes an interrupted squash before rechecking an earlier-step rerun (%o)',
+    async ({ addCommits, squash }) => {
       const { parent, wt } = await setupWorktree();
+      const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
       try {
         const { h, run } = passes(parent);
         const values = { action: 'merge_remove' };
@@ -2330,7 +2448,14 @@ describe('12 merge choices on Retry', () => {
           .update()
           .set({ mergeResolveState: { ...squashing, recheckFeature: true } })
           .where(null);
-        expect((await run(det(wt), values)).resolved).toBe(true);
+        const retry = detectCtx(parent, wt, 'main', h.getState());
+        const detected = await worktreeCleanupStep.detect!(retry);
+        const form = formOf(retry, detected);
+        expect(form.description).not.toContain('already landed');
+        expect(form.fields.some((f) => f.id === 'squashMerge')).toBe(addCommits);
+        if (addCommits) expect(form.description).toMatch(/resume.*squash.*merge.*new commits/i);
+        const answer = addCommits ? { ...values, squashMerge: squash } : values;
+        expect((await run(detected, answer)).resolved).toBe(true);
         const state = h.getState()!;
         expect(state.phase).toBe('done');
         expect(state.recheckFeature).toBeUndefined();
@@ -2342,11 +2467,16 @@ describe('12 merge choices on Retry', () => {
           expect(await git(parent, ['show', 'main:later.txt'])).toBe('later\n');
           expect(state.priorSquash?.commit).toBe(await revOf(parent, 'main^'));
           expect(await revOf(parent, 'main^^')).toBe(squashing.baseShaBefore);
+          expect(await revOf(parent, squash ? `${state.squashMergeSha}^2` : 'main^2')).toBe(
+            await revOf(wt),
+          );
+          expect(!!state.squashCommitSha).toBe(squash);
         } else {
           expect(state.squashMergeSha).toBe(squashing.squashMergeSha);
           expect(await revOf(parent, 'main^')).toBe(squashing.baseShaBefore);
         }
       } finally {
+        config.mockRestore();
         await rm(parent, { recursive: true, force: true });
       }
     },
@@ -2403,6 +2533,15 @@ describe('12 merge choices on Retry', () => {
       await run(det(wt), { action: 'merge_remove' });
       const squashing = h.stateWrites.find((s) => s.phase === 'squashing' && !s.squashCommitSha)!;
       await git(parent, ['reset', '--soft', squashing.baseShaBefore!]);
+      const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+      try {
+        const retry = detectCtx(parent, wt, 'main', squashing);
+        const form = formOf(retry, await worktreeCleanupStep.detect!(retry));
+        expect(form.description).toMatch(/staged.*not committed.*resume.*squash/i);
+        expect(form.description).not.toContain('already landed');
+      } finally {
+        config.mockRestore();
+      }
       await h.db.update().set({ mergeResolveState: squashing }).where(null);
       const values = { action: 'keep' };
       await run(det(wt), values);
@@ -2413,6 +2552,32 @@ describe('12 merge choices on Retry', () => {
         expect(note).not.toContain('holds the merge commit');
       }
       expect(h.getState()).toEqual(squashing);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('does not squash new work when the submitted cleanup form omitted squash', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, run } = passes(parent);
+      await run(det(wt), { action: 'merge_remove', squashMerge: false });
+      const state = { ...h.getState()!, recheckFeature: true };
+      await h.db.update().set({ mergeResolveState: state }).where(null);
+      const detected = det(wt, { landing: { base: 'main', squashed: false, pushed: false } });
+      const formSchema = formOf(ctx, detected);
+      expect(formSchema.fields.some((f) => f.id === 'squashMerge')).toBe(false);
+      await commitIn(wt, { 'late.txt': 'later' }, 'after detect');
+      const current = {
+        ...(mkCurrent(detected, { action: 'merge_remove' }, state) as object),
+        formSchema,
+      };
+      expect(
+        (await resolveMergePhase(h.db as never, step, current as never, ctx, mkParams(h.db)))
+          .resolved,
+      ).toBe(true);
+      expect(h.getState()?.squashAfterMerge).toBe(false);
+      expect(await revOf(parent, 'main^2')).toBe(await revOf(wt));
     } finally {
       await rm(parent, { recursive: true, force: true });
     }
@@ -2565,6 +2730,26 @@ describe('12 merge choices on Retry', () => {
       expect(fetchProbe.pushes).toHaveLength(0);
       expect(claimFake.claims.has(parent)).toBe(false);
     } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('announces the retained squash when replaying an unsaved merge', async () => {
+    const { parent, wt } = await setupWorktree();
+    const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    try {
+      const { h, run } = passes(parent);
+      await run(det(wt), { action: 'merge_remove', squashMerge: true });
+      const pending = h.stateWrites.find((s) => s.phase === 'pending' && s.preMergeBaseSha)!;
+      await git(parent, ['reset', '--hard', h.getState()!.squashMergeSha!]);
+      await h.db.update().set({ mergeResolveState: pending }).where(null);
+      const ctx = detectCtx(parent, wt, 'main', pending);
+      const detected = await worktreeCleanupStep.detect!(ctx);
+      expect(formOf(ctx, detected).description).toMatch(/finish.*will squash/i);
+      expect((await run(detected, { action: 'merge_remove' })).resolved).toBe(true);
+      expect(h.getState()?.squashCommitSha).toBe(await revOf(parent));
+    } finally {
+      config.mockRestore();
       await rm(parent, { recursive: true, force: true });
     }
   });
@@ -3457,6 +3642,7 @@ describe('12 merge fix-agent dispatch', () => {
         expect((merge.result as { error?: string }).error).toContain(
           'git refused to merge feature/x into main',
         );
+        expect((merge.result as { error?: string }).error).not.toContain('.. Nothing was merged');
       }
       expect(h.getState()?.fixInvocationId).toBeNull();
       expect(await readFile(path.join(parent, 'feature.txt'), 'utf8')).toBe('mine\n');
@@ -3465,6 +3651,85 @@ describe('12 merge fix-agent dispatch', () => {
       await rm(parent, { recursive: true, force: true });
     }
   });
+
+  it.each([false, true])(
+    'requires a fresh squash choice for a hand-finished conflict (%s)',
+    async (squashMerge) => {
+      const { parent, wt } = await setupWorktree();
+      const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+      try {
+        await divergeBase(parent, wt);
+        const baseShaBefore = await revOf(parent);
+        expect(await gitCode(parent, ['merge', '--no-ff', 'feature/x'])).toBe(1);
+        await writeFile(path.join(parent, 'base.txt'), 'by hand\n', 'utf8');
+        await git(parent, ['commit', '-am', 'merged by hand']);
+        const hand = await revOf(parent);
+        const state = resolving(parent, {
+          baseShaBefore,
+          fixInvocationId: null,
+          conflictRetries: 0,
+          squashAfterMerge: true,
+        });
+        const ctx = detectCtx(parent, wt, 'main', state);
+        const detected = await worktreeCleanupStep.detect!(ctx);
+        const form = formOf(ctx, detected);
+        expect
+          .soft(form.fields.find((f) => f.id === 'squashMerge'))
+          .toMatchObject({ default: false });
+        const h = makeDb();
+        const merge = await resolveMergePhase(
+          h.db as never,
+          step,
+          mkCurrent(detected, { action: 'merge_remove', squashMerge }, state),
+          mkCtx(parent, h.db),
+          mkParams(h.db),
+        );
+        expect(merge.resolved).toBe(true);
+        expect(await revOf(parent)).toBe(squashMerge ? h.getState()?.squashCommitSha : hand);
+      } finally {
+        config.mockRestore();
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'honours the squash box for a conflict finished by hand after the form was built (%s)',
+    async (squashMerge) => {
+      const { parent, wt } = await setupWorktree();
+      const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+      try {
+        await divergeBase(parent, wt);
+        const baseShaBefore = await revOf(parent);
+        expect(await gitCode(parent, ['merge', '--no-ff', 'feature/x'])).toBe(1);
+        const state = resolving(parent, {
+          baseShaBefore,
+          fixInvocationId: null,
+          conflictRetries: 0,
+          squashAfterMerge: true,
+        });
+        // The form is built while the merge is still open, so it shows the plain box.
+        const ctx = detectCtx(parent, wt, 'main', state);
+        const detected = await worktreeCleanupStep.detect!(ctx);
+        await writeFile(path.join(parent, 'base.txt'), 'by hand\n', 'utf8');
+        await git(parent, ['commit', '-am', 'merged by hand']);
+        const hand = await revOf(parent);
+        const h = makeDb();
+        const merge = await resolveMergePhase(
+          h.db as never,
+          step,
+          mkCurrent(detected, { action: 'merge_remove', squashMerge }, state),
+          mkCtx(parent, h.db),
+          mkParams(h.db),
+        );
+        expect(merge.resolved).toBe(true);
+        expect(await revOf(parent)).toBe(squashMerge ? h.getState()?.squashCommitSha : hand);
+      } finally {
+        config.mockRestore();
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('a merge finished by hand after the fix budget ran out finishes the step', async () => {
     const { parent, wt } = await setupWorktree();
@@ -6195,6 +6460,30 @@ describe('12 worktree cleanup form (push gating)', () => {
     expect(schema.fields.find((f) => f.id === 'prBaseBranch')).toMatchObject({ default: 'main' });
   });
 
+  it('keeps both merge notes after removal without a landing', () => {
+    const { fields } = formOf(
+      fctx,
+      det('/ws/wt', {
+        worktreeRemoved: true,
+        parentBranch: 'develop',
+        projectionEdits: ['.haive-data/plan.json'],
+      }),
+    );
+    expect(fields).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'branchMismatchNote',
+          label: 'Merge will stay local',
+          body: expect.stringMatching(/new temporary worktree/),
+        }),
+        expect.objectContaining({
+          id: 'projectionEditsNote',
+          body: expect.stringContaining('.haive-data/plan.json'),
+        }),
+      ]),
+    );
+  });
+
   it('cross-branch + no origin warns that the merge stays local', () => {
     const schema = formOf(fctx, det('/ws/wt', { parentBranch: 'develop', hasOrigin: false }));
     const note = schema.fields.find((f) => f.id === 'branchMismatchNote') as {
@@ -6204,6 +6493,26 @@ describe('12 worktree cleanup form (push gating)', () => {
     expect(note.variant).toBe('warning');
     expect(note.body).toContain('cannot be pushed');
   });
+
+  it.each([false, true])(
+    'offers a PR after local landing only with a worktree (removed=%s)',
+    (worktreeRemoved) => {
+      const { fields } = formOf(
+        fctx,
+        det('/ws/wt', {
+          worktreeRemoved,
+          landing: { base: 'main', squashed: true, pushed: false },
+          hasOrigin: true,
+          prWorkflowAvailable: true,
+        }),
+      );
+      const action = fields.find((f) => f.id === 'action');
+      expect(action?.type === 'radio' && action.options.some((o) => o.value === 'create_pr')).toBe(
+        !worktreeRemoved,
+      );
+      expect(fields.some((f) => f.id === 'prTitle')).toBe(!worktreeRemoved);
+    },
+  );
 
   it('cross-branch + origin shows the cross-branch info note', () => {
     const schema = formOf(fctx, det('/ws/wt', { parentBranch: 'develop', hasOrigin: true }));
@@ -6643,7 +6952,8 @@ describe('12 squash merge (real git)', () => {
           resolveMergePhase(
             h.db as never,
             step,
-            mkCurrent(det(wt), { action: 'merge_remove' }, state),
+            // The person ticks squash, so the guard that keeps their commit is what decides.
+            mkCurrent(det(wt), { action: 'merge_remove', squashMerge: true }, state),
             mkCtx(parent, h.db),
             mkParams(h.db, over),
           );
@@ -7225,7 +7535,7 @@ describe('#280 fix1 squash warnings and halt', () => {
         ).resolved,
       ).toBe(true);
       expect(h.getWarning()).toContain('merge first parent differs');
-      expect(h.getWarning()).toContain('tracking unavailable');
+      expect(h.getWarning()).toContain('was pushed. tracking unavailable');
     } finally {
       await rm(parent, { recursive: true, force: true });
       await rm(bare, { recursive: true, force: true, maxRetries: 5 });

@@ -2133,6 +2133,7 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
         expect((result.result as { error?: string }).error).toContain(
           'git refused to merge main--ISSUE-1 into main',
         );
+        expect((result.result as { error?: string }).error).not.toContain('.. Nothing was merged');
       }
       expect(h.issueUpdates.some((u) => u.mergeStatus === 'conflict')).toBe(false);
       expect((h.getLevelMergeState() as { fixInvocationId: string | null }).fixInvocationId).toBe(

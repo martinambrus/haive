@@ -19,6 +19,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
+  abortFailureNote,
   abortMerge,
   abortOtherMerge,
   buildMergeFixPrompt,
@@ -1337,6 +1338,11 @@ describe('merge helpers (real git)', () => {
     } finally {
       await rm(dir, REMOVE);
     }
+  });
+
+  it('ends a Git abort reason with a single period', () => {
+    for (const detail of ['git refused.', 'git refused'])
+      expect(abortFailureNote({ blocking: [], detail })).toContain('git refused. It is still open');
   });
 
   it('tells a conflict from a merge git refused', async () => {

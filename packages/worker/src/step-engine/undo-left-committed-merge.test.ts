@@ -890,6 +890,32 @@ describe('explicit undo of a cancel-left committed merge', () => {
     expect(leftCommittedMerges(f.events)[0]?.refused?.reason).not.toContain(f.dir);
   });
 
+  it.each([
+    ['cleared answers', null, 'remembered'],
+    ['manual authentication', { credentialId: '' }, null],
+  ] as const)('checks the remote after %s with the chosen login', async (_name, values, used) => {
+    const f = await fixture();
+    await git(f.dir, 'remote', 'add', 'origin', 'https://example.test/repo.git');
+    vi.spyOn(f.db.query.taskSteps, 'findFirst').mockResolvedValue({
+      id: 'row',
+      formValues: values,
+    } as never);
+    const remembered = vi.fn(async () => ({
+      payload: { rerunGeneration: 1, defaults: { credentialId: 'remembered' } },
+    }));
+    Object.assign(f.db.query, { taskEvents: { findFirst: remembered } });
+    const helper = vi
+      .spyOn(gitPush, 'buildCredentialHelper')
+      .mockResolvedValue({ argv: [], env: {}, secret: 'unused' });
+    vi.spyOn(gitPush, 'originGitRun').mockResolvedValue({ code: 128, stdout: '', stderr: '' });
+    await f.run();
+    if (used) expect(helper).toHaveBeenCalledWith(f.db, used, 'u', expect.any(String));
+    else {
+      expect(remembered).not.toHaveBeenCalled();
+      expect(helper).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['list', 'fetch', 'throw'])(
     'scrubs a standalone credential echoed by the remote during %s',
     async (failure) => {

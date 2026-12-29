@@ -42,6 +42,13 @@ vi.mock('../src/step-engine/task-ledger.js', async (importOriginal) => {
 });
 
 interface MockState {
+  cleanupDefaults?: {
+    payload: {
+      requireFinish?: boolean;
+      defaults: Record<string, unknown>;
+      rerunGeneration: number;
+    };
+  };
   previousSetup?: Record<string, unknown>;
   taskStepRow: Record<string, unknown>;
   taskRow: Record<string, unknown> | null;
@@ -415,6 +422,12 @@ function makeMockDb(state: MockState): Database {
         findMany: async () => state.gate?.continuations ?? [],
         findFirst: async ({ where }: { where: unknown }) => {
           const values = conditionValues(where);
+          if (
+            values.includes('step.cleanup_defaults') &&
+            values.includes('ts-1') &&
+            values.includes('task-1')
+          )
+            return state.cleanupDefaults;
           if (values.includes('step.app_session_reopen')) return state.appSessionEvent;
           if (values.includes('step.pre_form_workspace_resume_deferred'))
             return state.workspaceResumeEvent;
@@ -1181,6 +1194,297 @@ describe('advanceStep auto-continue', () => {
     const result = await run(state, makeStep({ form: () => ZERO_FIELD_FORM }));
     expect(result.status).toBe('waiting_form');
     expect(state.taskStepRow.pauseFormOnRetry).toBe(false);
+  });
+
+  it.each([
+    [2, 'remove_only', false, 'merge_remove'],
+    [3, 'remove_only', false, 'remove_only'],
+    [3, 'create_pr', false, 'keep'],
+    [3, 'merge_remove', true, 'keep'],
+  ] as const)(
+    'uses only this cleanup Retry’s submitted defaults over presets (generation %i, %s, dirty %s)',
+    async (generation, action, dirty, expected) => {
+      const state = freshState();
+      const id = '12-worktree-cleanup';
+      Object.assign(state.taskStepRow, { stepId: id, pauseFormOnRetry: true, rerunGeneration: 3 });
+      state.taskRow = {
+        id: 'task-1',
+        autoContinue: true,
+        preAnswers: { [id]: { deleteBranch: true, discardUncommitted: true } },
+      };
+      state.cleanupDefaults = {
+        payload: {
+          rerunGeneration: generation,
+          defaults: {
+            action,
+            squashMerge: false,
+            deleteBranch: false,
+            pushBase: true,
+            setUpstream: false,
+            credentialId: 'gone',
+          },
+        },
+      };
+      const def = makeStep({
+        form: () => ({
+          title: 'Cleanup',
+          fields: [
+            {
+              type: 'radio',
+              id: 'action',
+              label: 'Action',
+              options: [
+                { value: 'merge_remove', label: 'Merge' },
+                { value: 'remove_only', label: 'Remove' },
+                { value: 'keep', label: 'Keep' },
+              ],
+              default: 'merge_remove',
+            },
+            ...(dirty
+              ? [
+                  {
+                    type: 'checkbox' as const,
+                    id: 'discardUncommitted',
+                    label: 'Discard',
+                    default: false,
+                  },
+                ]
+              : []),
+            { type: 'checkbox', id: 'deleteBranch', label: 'Delete', default: true },
+            { type: 'checkbox', id: 'squashMerge', label: 'Squash', default: true },
+            { type: 'checkbox', id: 'pushBase', label: 'Push', default: false },
+            { type: 'checkbox', id: 'setUpstream', label: 'Track', default: true },
+            {
+              type: 'select',
+              id: 'credentialId',
+              label: 'Credential',
+              options: [{ value: 'current', label: 'Current' }],
+              default: 'current',
+            },
+          ],
+        }),
+      });
+      def.metadata.id = id;
+      expect((await run(state, def)).status).toBe('waiting_form');
+      expect(state.taskStepRow.formValues).toBeNull();
+      const fresh = generation === 3;
+      expect(extractFormDefaults(state.taskStepRow.formSchema as FormSchema)).toMatchObject({
+        action: expected,
+        ...(dirty ? { discardUncommitted: false } : {}),
+        deleteBranch: !fresh,
+        squashMerge: !fresh,
+        pushBase: fresh,
+        setUpstream: !fresh,
+        credentialId: 'current',
+      });
+    },
+  );
+
+  it('does not add destructive checkboxes to a sparse cleanup preset', async () => {
+    const state = freshState();
+    const id = '12-worktree-cleanup';
+    Object.assign(state.taskStepRow, { stepId: id });
+    state.taskRow = {
+      id: 'task-1',
+      autoContinue: true,
+      preAnswers: { [id]: { action: 'merge_remove' } },
+    };
+    const def = makeStep({
+      form: () => ({
+        title: 'Cleanup',
+        fields: [
+          {
+            type: 'radio',
+            id: 'action',
+            label: 'Action',
+            required: true,
+            options: [{ value: 'merge_remove', label: 'Merge and remove' }],
+          },
+          { type: 'checkbox', id: 'deleteBranch', label: 'Delete', default: true },
+          { type: 'checkbox', id: 'squashMerge', label: 'Squash', default: true },
+        ],
+      }),
+    });
+    def.metadata.id = id;
+    expect((await run(state, def)).status).toBe('done');
+    expect(state.taskStepRow.formValues).toMatchObject({
+      action: 'merge_remove',
+      deleteBranch: false,
+      squashMerge: false,
+    });
+  });
+
+  it('leaves squash unchecked on a hand-finished merge despite prior consent', async () => {
+    const state = freshState();
+    const id = '12-worktree-cleanup';
+    Object.assign(state.taskStepRow, {
+      stepId: id,
+      pauseFormOnRetry: true,
+      rerunGeneration: 1,
+      detectOutput: { landing: { squash: 'confirm' } },
+    });
+    state.taskRow = {
+      id: 'task-1',
+      autoContinue: true,
+      preAnswers: { [id]: { action: 'merge_remove', squashMerge: true } },
+    };
+    state.cleanupDefaults = {
+      payload: { rerunGeneration: 1, defaults: { action: 'merge_remove', squashMerge: true } },
+    };
+    const def = makeStep({
+      form: () => ({
+        title: 'Cleanup',
+        fields: [{ type: 'checkbox', id: 'squashMerge', label: 'Squash', default: false }],
+      }),
+    });
+    def.metadata.id = id;
+    expect((await run(state, def)).status).toBe('waiting_form');
+    expect(extractFormDefaults(state.taskStepRow.formSchema as FormSchema).squashMerge).toBe(false);
+  });
+
+  it.each([{ deleteBranch: false }, { action: 'create_pr' }])(
+    'keeps a rejected cleanup preset parked on wakeup (%o)',
+    async (preset) => {
+      const state = freshState();
+      const id = '12-worktree-cleanup';
+      Object.assign(state.taskStepRow, { stepId: id, rerunGeneration: 2 });
+      state.taskRow = { id: 'task-1', autoContinue: true, preAnswers: { [id]: preset } };
+      state.cleanupDefaults = {
+        payload: { rerunGeneration: 1, defaults: { action: 'merge_remove' } },
+      };
+      const def = makeStep({
+        form: () => ({
+          title: 'Cleanup',
+          fields: [
+            {
+              type: 'radio',
+              id: 'action',
+              label: 'Action',
+              options: [{ value: 'merge_remove', label: 'Merge and remove' }],
+              default: 'merge_remove',
+              required: true,
+            },
+            { type: 'checkbox', id: 'deleteBranch', label: 'Delete', default: true },
+          ],
+        }),
+      });
+      def.metadata.id = id;
+      expect((await run(state, def)).status).toBe('waiting_form');
+      expect((await run(state, def)).status).toBe('waiting_form');
+      expect(state.taskStepRow.formValues).toBeNull();
+      // Even a Retry with remembered choices cannot make the preset valid.
+      state.cleanupDefaults.payload.rerunGeneration = 2;
+      expect((await run(state, def)).status).toBe('waiting_form');
+    },
+  );
+
+  it.each(['waiting_form', 'pending'] as const)(
+    'auto-continue submits the displayed cleanup Retry choices over a conflicting preset (%s)',
+    async (status) => {
+      const state = freshState();
+      const id = '12-worktree-cleanup';
+      Object.assign(state.taskStepRow, { stepId: id, pauseFormOnRetry: true, rerunGeneration: 1 });
+      state.taskRow = {
+        id: 'task-1',
+        autoContinue: false,
+        preAnswers: { [id]: { deleteBranch: true, prTitle: 'preset', discardUncommitted: true } },
+      };
+      state.cleanupDefaults = {
+        payload: { rerunGeneration: 1, defaults: { deleteBranch: false, prTitle: 'mine' } },
+      };
+      const def = makeStep({
+        form: () => ({
+          title: 'Cleanup',
+          fields: [
+            { type: 'checkbox', id: 'deleteBranch', label: 'Delete', default: true },
+            { type: 'text', id: 'prTitle', label: 'Title' },
+            { type: 'checkbox', id: 'discardUncommitted', label: 'Discard', default: false },
+          ],
+        }),
+      });
+      def.metadata.id = id;
+      expect((await run(state, def)).status).toBe('waiting_form');
+      const shown = extractFormDefaults(state.taskStepRow.formSchema as FormSchema);
+      expect(shown).toEqual({ deleteBranch: false, prTitle: 'mine', discardUncommitted: false });
+      state.taskRow.autoContinue = true;
+      state.taskStepRow.status = status;
+      expect((await run(state, def)).status).toBe('done');
+      expect(state.taskStepRow.formValues).toEqual(shown);
+    },
+  );
+
+  it.each(['keep', 'remove_only'])(
+    'runs a valid %s preset after a Retry whose hidden merge boxes are ticked',
+    async (action) => {
+      const state = freshState();
+      const id = '12-worktree-cleanup';
+      Object.assign(state.taskStepRow, { stepId: id, rerunGeneration: 1 });
+      state.taskRow = { id: 'task-1', autoContinue: true, preAnswers: { [id]: { action } } };
+      state.cleanupDefaults = {
+        payload: {
+          rerunGeneration: 1,
+          defaults: { action, deleteBranch: true, squashMerge: true },
+        },
+      };
+      const def = makeStep({
+        form: () => ({
+          title: 'Cleanup',
+          fields: [
+            {
+              type: 'radio',
+              id: 'action',
+              label: 'Action',
+              required: true,
+              default: action,
+              options: [
+                { value: 'merge_remove', label: 'Merge and remove' },
+                { value: action, label: 'Other' },
+              ],
+            },
+            { type: 'checkbox', id: 'deleteBranch', label: 'Delete', default: true },
+            { type: 'checkbox', id: 'squashMerge', label: 'Squash', default: true },
+          ],
+        }),
+      });
+      def.metadata.id = id;
+      state.taskStepRow.formSchema = def.form!({} as never, {} as never);
+      expect((await run(state, def)).status).toBe('done');
+      expect(state.taskStepRow.formValues).toMatchObject({
+        action,
+        deleteBranch: false,
+        squashMerge: false,
+      });
+    },
+  );
+
+  it('keeps failed cleanup parked across wakeups until a new Finish', async () => {
+    const state = freshState();
+    const id = '12-worktree-cleanup';
+    Object.assign(state.taskStepRow, { stepId: id, pauseFormOnRetry: true, rerunGeneration: 2 });
+    const answer = { action: 'merge_remove' };
+    state.taskRow = { id: 'task-1', autoContinue: true, preAnswers: { [id]: answer } };
+    state.cleanupDefaults = {
+      payload: { rerunGeneration: 2, defaults: answer, requireFinish: true },
+    };
+    const def = makeStep({
+      form: () => ({
+        title: 'Cleanup',
+        fields: [
+          {
+            type: 'radio',
+            id: 'action',
+            label: 'Action',
+            required: true,
+            options: [{ value: 'merge_remove', label: 'Merge and remove' }],
+          },
+        ],
+      }),
+    });
+    def.metadata.id = id;
+    expect((await run(state, def)).status).toBe('waiting_form');
+    expect((await run(state, def)).status).toBe('waiting_form');
+    expect(state.taskStepRow.formValues).toBeNull();
+    expect((await run(state, def, answer)).status).toBe('done');
   });
 
   it('pauseFormOnRetry stops a gate pre-answer from auto-submitting on retry', async () => {

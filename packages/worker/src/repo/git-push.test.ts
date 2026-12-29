@@ -5,7 +5,8 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { logger } from '@haive/shared/logger';
 import { gitTimeoutLimits } from './git-exec.js';
 import { failGit, noGit, type FakeGit } from '../../test/support/fake-git.js';
 import { detectOrigin, ensureOrigin, getOriginUrl, pushBranch, scrubSecret } from './git-push.js';
@@ -380,28 +381,117 @@ describe('git-push helpers', () => {
     }
   });
 
-  it('pushBranch with a sha reports a failed upstream setup, and still resolves as pushed', async () => {
-    const { work, bare } = await setupRepoWithBareOrigin();
-    try {
-      await git(work, ['remote', 'add', 'origin', httpOrigin(bare)]);
-      await git(work, ['config', '--unset-all', 'remote.origin.fetch']);
-      const sha = (await git(work, ['rev-parse', 'main'])).trim();
-      const res = await pushBranch({
-        cwd: work,
-        branch: 'main',
-        sha,
-        setUpstream: true,
-        db: stubDb,
-        userId: 'u1',
-      });
-      expect(res).toMatchObject({ pushed: true, remote: 'origin', branch: 'main' });
-      expect(res.upstreamError).toMatch(/origin\/main/);
-      expect((await git(bare, ['rev-parse', 'main'])).trim()).toBe(sha);
-    } finally {
-      await rm(work, { recursive: true, force: true });
-      await rm(bare, { recursive: true, force: true, maxRetries: 5 });
-    }
-  });
+  it.each(['seed', 'main'])(
+    'configures a pinned push outside the fetch mapping when seed maps to origin/%s',
+    async (destination) => {
+      const { work, bare } = await setupRepoWithBareOrigin();
+      try {
+        const mapping = `+refs/heads/seed:refs/remotes/origin/${destination}`;
+        await git(work, ['remote', 'add', 'origin', httpOrigin(bare)]);
+        await git(work, ['config', 'remote.origin.fetch', mapping]);
+        const sha = (await git(work, ['rev-parse', 'main'])).trim();
+        // The resolver can have recorded this ref during the pre-push sync.
+        await git(work, ['update-ref', 'refs/remotes/origin/main', sha]);
+        const res = await pushBranch({
+          cwd: work,
+          branch: 'main',
+          sha,
+          setUpstream: true,
+          db: stubDb,
+          userId: 'u1',
+        });
+        expect((await git(bare, ['rev-parse', 'refs/heads/main'])).trim()).toBe(sha);
+        expect((await git(work, ['config', '--get-all', 'remote.origin.fetch'])).trim()).toBe(
+          mapping,
+        );
+        expect(res.upstreamError).toBeUndefined();
+        expect((await git(work, ['config', 'branch.main.remote'])).trim()).toBe('origin');
+        expect((await git(work, ['config', 'branch.main.merge'])).trim()).toBe('refs/heads/main');
+      } finally {
+        await rm(work, { recursive: true, force: true });
+        await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+      }
+    },
+  );
+
+  it.each(['mapped', 'partial'])(
+    'reports a %s tracking failure without exposing stderr',
+    async (kind) => {
+      const { work, bare } = await setupRepoWithBareOrigin();
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      let shim: FakeGit | undefined;
+      try {
+        await git(work, ['remote', 'add', 'origin', httpOrigin(bare)]);
+        const sha = (await git(work, ['rev-parse', 'main'])).trim();
+        if (kind === 'partial')
+          await git(work, [
+            'config',
+            'remote.origin.fetch',
+            '+refs/heads/seed:refs/remotes/origin/seed',
+          ]);
+        shim = await failGit(
+          kind === 'mapped'
+            ? ['branch', '--set-upstream-to=refs/remotes/origin/main']
+            : ['config', '--local', '--replace-all', 'branch.main.merge'],
+          { exit: 91, stderr: 'secret diagnostics' },
+        );
+        const result = await pushBranch({
+          cwd: work,
+          branch: 'main',
+          sha,
+          setUpstream: true,
+          db: stubDb,
+          userId: 'u1',
+        });
+        expect(result.pushed).toBe(true);
+        if (kind === 'partial') {
+          expect((await git(work, ['config', 'branch.main.remote'])).trim()).toBe('origin');
+          expect(result.upstreamError).toMatch(/saved.*remote.*origin.*could not save.*merge/i);
+        } else {
+          expect(warn).toHaveBeenCalledWith(
+            expect.objectContaining({ name: 'GitUpstreamError', code: 91 }),
+            expect.any(String),
+          );
+        }
+        expect(JSON.stringify([warn.mock.calls, result])).not.toContain('secret diagnostics');
+      } finally {
+        await shim?.restore();
+        warn.mockRestore();
+        await rm(work, { recursive: true, force: true });
+        await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+      }
+    },
+  );
+
+  it.each(['missing', 'negative'])(
+    'pushBranch with a sha reports a failed upstream setup for a %s mapping, and still resolves as pushed',
+    async (mapping) => {
+      const { work, bare } = await setupRepoWithBareOrigin();
+      try {
+        await git(work, ['remote', 'add', 'origin', httpOrigin(bare)]);
+        if (mapping === 'missing')
+          await git(work, ['config', '--unset-all', 'remote.origin.fetch']);
+        else await git(work, ['config', '--add', 'remote.origin.fetch', '^refs/heads/main']);
+        await writeFile(path.join(work, '.git/config.lock'), '');
+        const sha = (await git(work, ['rev-parse', 'main'])).trim();
+        const res = await pushBranch({
+          cwd: work,
+          branch: 'main',
+          sha,
+          setUpstream: true,
+          db: stubDb,
+          userId: 'u1',
+        });
+        expect(res).toMatchObject({ pushed: true, remote: 'origin', branch: 'main' });
+        expect(res.upstreamError).toMatch(/no tracking was set.*fetch mapping.*excludes/i);
+        expect(res.upstreamError).not.toMatch(/fatal:|error:|config.lock/);
+        expect((await git(bare, ['rev-parse', 'main'])).trim()).toBe(sha);
+      } finally {
+        await rm(work, { recursive: true, force: true });
+        await rm(bare, { recursive: true, force: true, maxRetries: 5 });
+      }
+    },
+  );
 
   it('pushBranch throws on a rejected (non-fast-forward) push', async () => {
     const { work, bare } = await setupRepoWithBareOrigin();

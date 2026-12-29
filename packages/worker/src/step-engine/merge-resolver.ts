@@ -773,7 +773,7 @@ async function reachDone(
       current = await appendStepWarning(
         db,
         current.id,
-        `${code(state.baseBranch)} was pushed, but git could not set its upstream: ${literal(upstreamError)}`,
+        `${code(state.baseBranch)} was pushed. ${upstreamError}`,
       );
     }
   }
@@ -1401,7 +1401,7 @@ function haltRefused(
   const reason =
     detail === null
       ? UNVERIFIED_MERGE
-      : `git refused to merge ${state.featureBranch} into ${state.baseBranch}: ${detail}. Nothing was merged; clear what git names, then retry.`;
+      : `git refused to merge ${state.featureBranch} into ${state.baseBranch}: ${detail.replace(/\.$/, '')}. Nothing was merged; clear what git names, then retry.`;
   return haltFailed(
     db,
     current,
@@ -1761,7 +1761,27 @@ async function resolveMergePhaseInMove(
     branchName?: string | null;
     baseBranch?: string | null;
     parentBranch?: string | null;
+    landing?: { squash?: 'confirm' | 'resume' };
   };
+  // A conflict may have been committed by hand. A kept resolving state must
+  // not reuse the squash choice from before that commit, even on an older
+  // cleanup form that did not offer the checkbox. Only a tick on this form squashes:
+  // when detect saw the landing it asked to confirm, and when the merge landed after
+  // the form was built the plain box was shown.
+  if (
+    spec.squashable &&
+    landed &&
+    !newLanding &&
+    (state?.phase === 'resolving' || state?.phase === 'awaiting-guidance') &&
+    (state.mergeStage ?? 'feature') === 'feature'
+  ) {
+    state = {
+      ...state,
+      squashAfterMerge:
+        (!det.landing || det.landing.squash === 'confirm') && formValues.squashMerge === true,
+    };
+    retryUpdate = state;
+  }
   const integration = params.claimIntegrationSync;
   const parentBranch = await recordedBranch(ctx.repoPath, det.parentBranch ?? null);
   const base =
@@ -1806,12 +1826,10 @@ async function resolveMergePhaseInMove(
       pendingQuestion: null,
       pushAfterMerge,
       ...(spec.squashable && pushAfterMerge ? { pushRequested: true } : {}),
-      // Squash is ticked by default, so an ABSENT value opts in (the `setUpstream !==
-      // false` reading, not `pushBase === true`): a task whose form_schema was persisted
-      // before the checkbox existed carries no key, and the collapsed tree is identical
-      // either way. `spec.squashable` is what keeps this off the steps that merge
-      // origin's own commits.
-      squashAfterMerge: spec.squashable === true && formValues.squashMerge !== false,
+      // A landing hides the squash box. If the feature moved since detect,
+      // preserve its commits. Older forms without a landing still default to squash.
+      squashAfterMerge:
+        spec.squashable === true && !det.landing && formValues.squashMerge !== false,
       merged: false,
       skipReason: null,
       pushed: false,
@@ -1998,7 +2016,7 @@ async function resolveMergePhaseInMove(
     }
   }
 
-  // Retry with AI keeps the original detection even if the root checkout has switched.
+  // An interrupted merge can outlive a switch of the root checkout, even after fresh detection.
   // A detached checkout recorded as HEAD has no branch name to compare.
   const checkBase = state.baseBranch !== 'HEAD' && state.mode !== 'integration';
   // A conflict opened below has just passed the locked check. Only a resumed
