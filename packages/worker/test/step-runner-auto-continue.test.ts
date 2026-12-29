@@ -1061,6 +1061,40 @@ describe('advanceStep auto-continue', () => {
     },
   );
 
+  it.each([
+    ['another step', 'other-llm-step', 2],
+    ['a canary pass without an epoch', null, undefined],
+  ] as const)('keeps the task model for %s', async (_label, stepId, epoch) => {
+    const health = makeModelHealthStep('workflow') as StepDefinition;
+    const step = stepId ? { ...health, metadata: { ...health.metadata, id: stepId } } : health;
+    const state = freshState();
+    state.taskRow = {
+      id: 'task-1',
+      userId: 'user-1',
+      status: 'running',
+      currentStepId: step.metadata.id,
+      currentRound: 0,
+      orchestrationEpoch: 2,
+      autoContinue: false,
+      modelIdentity: { served: 'previous-model' },
+    };
+    Object.assign(state.taskStepRow, { stepId: step.metadata.id, status: 'waiting_cli' });
+    state.invocation = {
+      id: 'inv-2',
+      cliProviderId: 'new-provider',
+      endedAt: new Date(),
+      exitCode: 1,
+      errorMessage: 'Provider unavailable',
+      rawOutput: '',
+    };
+
+    await run(state, step, undefined, epoch === undefined ? {} : { epoch });
+    expect(state.taskRow.modelIdentity).toEqual({ served: 'previous-model' });
+    expect(
+      state.updates.some((u) => u.table === 'tasks' && 'modelIdentity' in (u.patch as object)),
+    ).toBe(false);
+  });
+
   it.each(['workflow', 'onboarding'])(
     'reports a failed %s health call without a second confirmation when auto-continue is switched off',
     async (pipeline) => {
