@@ -15,7 +15,7 @@ export function kbFilesPrompt(files: KbFileSummary[], empty: string, sections = 
     )
     .join('\n');
   return [
-    body ? fencedAgentBlock(body) : empty,
+    ...(body ? [fencedAgentBlock(body)] : omitted === 0 ? [empty] : []),
     ...(omitted > 0
       ? [
           `(${omitted} knowledge base files have names that cannot be listed safely and are left out.)`,
