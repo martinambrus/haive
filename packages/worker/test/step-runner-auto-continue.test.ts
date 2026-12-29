@@ -14,6 +14,7 @@ import {
   FIX_LOOP_ACTION_FIELD,
   type FormSchema,
 } from '@haive/shared';
+import { planReconcileStep } from '../src/step-engine/steps/workflow/11f-plan-reconcile.js';
 import { makeModelHealthStep } from '../src/step-engine/steps/_model-health.js';
 import { restoreDatabaseStep } from '../src/step-engine/steps/workflow/01c1-restore-database.js';
 import { insightsTriageStep } from '../src/step-engine/steps/workflow/08e-insights-triage.js';
@@ -1137,6 +1138,59 @@ describe('advanceStep auto-continue', () => {
       phase.mockRestore();
     }
   });
+
+  it.each([
+    { exitCode: 1, errorMessage: null, failed: true },
+    { exitCode: 0, errorMessage: 'private diagnostic', failed: true },
+    { exitCode: 0, errorMessage: null, failed: false },
+  ])(
+    'explains only a failed optional plan call on Continue ($exitCode, $errorMessage)',
+    async ({ exitCode, errorMessage, failed }) => {
+      const state = freshState();
+      const step = planReconcileStep as StepDefinition;
+      state.taskRow = { id: 'task-1', autoContinue: false };
+      Object.assign(state.taskStepRow, {
+        stepId: step.metadata.id,
+        status: 'waiting_cli',
+        detectOutput: {
+          repositoryId: 'repo',
+          planRead: { nodes: [], edges: [], codeLinks: [] },
+          nodeCount: 1,
+          changedPaths: ['src/example.ts'],
+        },
+      });
+      state.invocation = {
+        id: 'inv-1',
+        endedAt: new Date(),
+        exitCode,
+        errorMessage,
+        parsedOutput: { ops: [] },
+        rawOutput: 'private output',
+      };
+
+      expect(await run(state, step)).toMatchObject({
+        status: 'waiting_form',
+        row: { waitingStartedAt: expect.any(Date), errorMessage: null },
+        formSchema: { fields: [], submitLabel: 'Continue' },
+      });
+      const { description } = state.taskStepRow.formSchema as FormSchema;
+      if (failed) {
+        expect(description).toMatch(/optional .*failed.*continue.*without/i);
+        expect(description).not.toContain('private');
+      } else {
+        expect(description).toBe(step.metadata.description);
+      }
+      expect(await run(state, step, {})).toMatchObject({
+        status: 'done',
+        output: {
+          applied: 0,
+          summary: failed
+            ? expect.stringContaining('skipped')
+            : expect.stringContaining('already describes'),
+        },
+      });
+    },
+  );
 
   it('still offers manual confirmation after a pre-form call', async () => {
     const state = freshState();

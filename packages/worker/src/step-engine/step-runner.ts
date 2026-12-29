@@ -510,6 +510,7 @@ type LlmResolved =
       llmInvocationId: string | null;
       current: TaskStepRow;
       decisionForm?: true;
+      optionalInvocationFailed?: true;
       /** Explicit prepare:false, distinct from optional degradation and test bypass. */
       prepareRefused?: true;
     }
@@ -915,7 +916,13 @@ async function resolveLlmPhase(
       // on re-entry (no re-dispatch) so downstream phases fall back to defaults.
       if (llmSpec.optional) {
         ctx.logger.warn({ phase: 'llm' }, 'optional llm invocation failed; degrading to null');
-        return { resolved: true, llmOutput: null, llmInvocationId: invocation.id, current };
+        return {
+          resolved: true,
+          llmOutput: null,
+          llmInvocationId: invocation.id,
+          optionalInvocationFailed: true,
+          current,
+        };
       }
       const rawTail = invocation.rawOutput?.trim().slice(-1000) ?? '';
       const message =
@@ -4326,6 +4333,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
 
       // --- Pre-form LLM phase ---
       let decisionFormRequired = heldAtStart?.decisionForm === true;
+      let optionalInvocationFailed = false;
       let llmOutput: unknown = decisionFormRequired ? null : undefined;
       // The invocation llmOutput came from, so a step that records review findings can
       // attribute them durably (review_findings.cli_invocation_id). Tracks llmOutput at every
@@ -4370,6 +4378,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           llmOutput = llmResult.llmOutput;
           llmInvocationId = llmResult.llmInvocationId;
           current = llmResult.current;
+          optionalInvocationFailed = llmResult.optionalInvocationFailed === true;
           if (llmResult.decisionForm) {
             decisionFormRequired = true;
             const deferred = await refreshDecisionDetection();
@@ -4420,6 +4429,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
               llmOutput = reroll.llmOutput;
               llmInvocationId = reroll.llmInvocationId;
               current = reroll.current;
+              optionalInvocationFailed = reroll.optionalInvocationFailed === true;
               if (reroll.decisionForm) {
                 decisionFormRequired = true;
                 const deferred = await refreshDecisionDetection();
@@ -4646,7 +4656,14 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         !submitted &&
         !resumingPostFormWork
       ) {
-        persistedSchema = synthesizeConfirmSchema(meta.title, meta.description);
+        // A failed optional call and a successful empty proposal can both leave
+        // nothing to review. Only the failed call needs an explanation.
+        persistedSchema = synthesizeConfirmSchema(
+          meta.title,
+          optionalInvocationFailed
+            ? 'The optional CLI call failed. Select Continue to proceed without its result.'
+            : meta.description,
+        );
         current = await updateRow(db, current.id, { formSchema: persistedSchema });
       }
 
