@@ -1,3 +1,4 @@
+import { safeErrorDetails } from '@haive/shared/logger';
 import { safeProcessor } from './safe-processor.js';
 import { Queue, Worker, type Job } from 'bullmq';
 import { BUNDLE_JOB_NAMES, QUEUE_NAMES, logger, type BundleJobPayload } from '@haive/shared';
@@ -79,7 +80,10 @@ export function startBundleWorker(bundleStorageRoot: string): Worker {
     logger.info({ jobId: job.id, name: job.name }, 'Bundle job completed');
   });
   worker.on('failed', (job, err) => {
-    logger.warn({ jobId: job?.id, name: job?.name, err }, 'Bundle job failed');
+    logger.warn(
+      { jobId: job?.id, jobName: job?.name, ...safeErrorDetails(err) },
+      'Bundle job failed',
+    );
   });
 
   return worker;

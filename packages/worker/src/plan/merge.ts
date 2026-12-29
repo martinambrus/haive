@@ -315,7 +315,13 @@ export async function fetchOrigin(
     env,
   );
   if (probe.code === 2 && probe.stdout === '') return 'absent';
-  throw new Error(`git fetch failed: ${scrubSecret(res.stderr || res.stdout, secret)}`);
+  throw Object.assign(
+    new Error(`git fetch failed: ${scrubSecret(res.stderr || res.stdout, secret)}`),
+    {
+      code: res.code,
+      [LOG_DETAILS_ONLY]: true,
+    },
+  );
 }
 
 async function isShallow(repoPath: string): Promise<boolean> {

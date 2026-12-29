@@ -1,5 +1,6 @@
 import { originTrackingArgs } from './git-fetch.js';
-import { originGitRun, scrubSecret } from './git-push.js';
+import { safeErrorDetails } from '@haive/shared/logger';
+import { originGitRun } from './git-push.js';
 import { bundleGitAuth, type BundleGitBinding } from './bundle-git.js';
 import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
@@ -25,17 +26,14 @@ async function gitFetch(
     auth.env,
   );
   if (res.code !== 0) {
-    const msg = scrubSecret(res.stderr, auth.secret).trim();
-    throw new Error(`git fetch failed (exit ${res.noExit ?? res.code}): ${msg}`);
+    throw Object.assign(new Error('Bundle fetch failed'), { code: res.noExit ?? res.code });
   }
 }
 
 async function gitRevParse(cwd: string, ref: string): Promise<string> {
   const res = await gitRun(cwd, ['rev-parse', ref]);
   if (res.code !== 0) {
-    throw new Error(
-      `git rev-parse ${ref} failed (exit ${res.noExit ?? res.code}): ${res.stderr.trim()}`,
-    );
+    throw Object.assign(new Error('Bundle ref read failed'), { code: res.noExit ?? res.code });
   }
   return res.stdout.trim();
 }
@@ -101,7 +99,10 @@ export async function runBundleGitSyncTick(db: Database): Promise<BundleGitSyncT
       );
     } catch (err) {
       errors += 1;
-      log.warn({ err, bundleId: b.id }, 'bundle-git-sync: fetch failed for bundle');
+      log.warn(
+        { ...safeErrorDetails(err), bundleId: b.id },
+        'bundle-git-sync: fetch failed for bundle',
+      );
     }
   }
   log.info({ scanned, updated, errors }, 'bundle-git-sync tick complete');

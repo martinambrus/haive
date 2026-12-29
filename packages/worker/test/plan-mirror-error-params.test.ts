@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   processor: undefined as unknown as (job: { name: string; data: unknown }) => Promise<unknown>,
   read: vi.fn(),
+  on: vi.fn(),
 }));
 vi.mock('bullmq', async (original) => ({
   ...(await original<typeof import('bullmq')>()),
@@ -13,7 +14,7 @@ vi.mock('bullmq', async (original) => ({
     constructor(_name: string, processor: typeof h.processor) {
       h.processor = processor;
     }
-    on() {}
+    on = h.on;
   },
 }));
 vi.mock('../src/redis.js', () => ({ getBullRedis: () => ({}) }));
@@ -24,9 +25,30 @@ vi.mock('../src/db.js', () => ({
   }),
 }));
 
-import { PLAN_MIRROR_JOB_NAMES } from '@haive/shared';
+import { startBundleWorker } from '../src/queues/bundle-queue.js';
+import { BUNDLE_JOB_NAMES, logger, PLAN_MIRROR_JOB_NAMES } from '@haive/shared';
 import { startPlanMirrorWorker } from '../src/queues/plan-mirror-queue.js';
 import { processModuleControlJob } from '../src/queues/module-control-queue.js';
+
+it.each([
+  [PLAN_MIRROR_JOB_NAMES.PULL, startPlanMirrorWorker, 'plan mirror job failed'],
+  [BUNDLE_JOB_NAMES.RESYNC_GIT, () => startBundleWorker('/unused'), 'Bundle job failed'],
+] as const)('keeps remote output out of the %s job failure log', (name, start, message) => {
+  h.on.mockClear();
+  start();
+  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+  try {
+    const failed = h.on.mock.calls.find(([event]) => event === 'failed')![1];
+    const job = { id: '42', name };
+    failed(job, Object.assign(new TypeError('remote stderr'), { code: 128 }));
+    expect(warn).toHaveBeenCalledWith(
+      { jobId: job.id, jobName: job.name, name: 'TypeError', code: 128 },
+      message,
+    );
+  } finally {
+    warn.mockRestore();
+  }
+});
 
 it.each([
   PLAN_MIRROR_JOB_NAMES.SAVE,

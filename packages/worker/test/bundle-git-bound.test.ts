@@ -164,7 +164,7 @@ describe('bundle git credentials and environment', () => {
     expect((await readFile(seen, 'utf8')).trim()).toBe('echo 0');
   }, 10_000);
 
-  it('scrubs a url from a failed tick fetch', async () => {
+  it('keeps remote output out of a failed tick fetch log', async () => {
     const { origin, extracted } = await makeOriginAndClone();
     const warned: unknown[] = [];
     const child = vi.spyOn(logger, 'child').mockReturnValue({
@@ -183,9 +183,6 @@ describe('bundle git credentials and environment', () => {
     } finally {
       child.mockRestore();
     }
-    const msg = String((warned[0] as { err: Error }).err.message);
-    expect(msg).toMatch(/git fetch failed \(exit 128\)/);
-    expect(msg).toContain('https://example.com/');
-    expect(msg).not.toContain('s3cret');
+    expect(warned).toEqual([{ bundleId: BUNDLE, name: 'Error', code: 128 }]);
   }, 10_000);
 });

@@ -22,7 +22,7 @@ import {
   type PlanMirrorJobResult,
 } from '@haive/shared';
 import { lockPlanMerge } from '@haive/shared/plan';
-import { safeErrorForTransport } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorForTransport } from '@haive/shared/logger';
 import type {
   HaiveDataFailure,
   HaiveDataRefusal,
@@ -991,7 +991,10 @@ export function startPlanMirrorWorker(): Worker<
     { connection: getBullRedis(), concurrency: 2 },
   );
   worker.on('failed', (job, err) => {
-    logger.warn({ jobId: job?.id, name: job?.name, err }, 'plan mirror job failed');
+    logger.warn(
+      { jobId: job?.id, jobName: job?.name, ...safeErrorDetails(err) },
+      'plan mirror job failed',
+    );
   });
   return worker;
 }
