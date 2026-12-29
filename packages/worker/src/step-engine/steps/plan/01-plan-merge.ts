@@ -382,7 +382,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
             ctx.repoPath,
             await headCommit(ctx.repoPath),
             await headCommit(worktreePath),
-            branch,
+            originBranch === 'present' ? branch : undefined,
           );
         }
         if (gap && gap.behind > 0) {

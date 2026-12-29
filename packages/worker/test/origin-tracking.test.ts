@@ -556,6 +556,44 @@ describe('plan integration at the queue and conversation entry points', () => {
     expect(await git(local, 'show', '-s', '--format=%P', 'HEAD')).toBe(`${data.main} ${other}`);
   });
 
+  it('accepts upstream merges whose fork is hidden by the shallow checkout', async () => {
+    const { dir, data } = await template.copy();
+    const origin = path.join(dir, 'origin.git');
+    // Clone at B after the other side forked from B's parent.
+    await git(
+      dir,
+      'clone',
+      '--depth',
+      '1',
+      '--branch',
+      'develop',
+      pathToFileURL(origin).href,
+      'at-b',
+    );
+    const local = path.join(dir, 'at-b');
+    const side = await git(origin, 'commit-tree', 'main^{tree}', '-p', data.before, '-m', 'side');
+    const merged = await git(
+      origin,
+      'commit-tree',
+      'main^{tree}',
+      '-p',
+      data.tip,
+      '-p',
+      side,
+      '-m',
+      'upstream',
+    );
+    const next = await git(origin, 'commit-tree', 'main^{tree}', '-p', merged, '-m', 'next');
+    await git(origin, 'update-ref', 'refs/heads/develop', next);
+    await git(local, 'commit', '--allow-empty', '-m', 'local');
+    const site = planSite(local);
+    await site.detect();
+    expect((await gitRun(local, ['merge-base', data.tip, side])).code).toBe(1);
+    await expect(site.detect()).resolves.toMatchObject({ conflicts: [] });
+    await expect(site.integrate()).resolves.toMatchObject({ landed: true });
+    expect(await git(local, 'merge-base', 'HEAD', next)).toBe(next);
+  });
+
   it("does not refuse the checkout's own merge commit beyond the shallow boundary", async () => {
     const { dir } = await template.copy();
     const origin = path.join(dir, 'origin.git');
