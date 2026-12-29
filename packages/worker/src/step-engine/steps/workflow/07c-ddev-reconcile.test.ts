@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, it, expect, onTestFinished, vi } from 'vitest';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -801,7 +803,21 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   });
 
   const record = vi.fn();
-  const latest = vi.fn();
+  const dialect = new PgDialect();
+  const latest = async ({ where }: { where: SQL }) => {
+    const { sql, params } = dialect.sqlToQuery(where);
+    const [taskId, eventType, value] = params;
+    const field = /->>'(snapshot|target)'/.exec(sql)?.[1];
+    if (!field) throw new Error('Expected a migration lookup by snapshot or target');
+    return record.mock.calls.findLast(
+      ([row]) =>
+        row.taskId === taskId && row.eventType === eventType && row.payload[field] === value,
+    )?.[0];
+  };
+  const seedMigration = (
+    payload: Record<string, unknown>,
+    taskStepId: string | null = 'step-07c',
+  ) => record({ taskId: 'task-1', taskStepId, eventType: 'ddev.database.migration', payload });
   const target = { exitCode: 0, output: '10.11.9-MariaDB\tMariaDB Server\n' };
   const warn = vi.fn();
   const ctx = {
@@ -831,7 +847,6 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   beforeEach(() => {
     warn.mockClear();
     record.mockReset();
-    latest.mockReset().mockImplementation(async () => record.mock.calls.at(-1)?.[0]);
     m.count.mockReset().mockResolvedValue(4);
     m.pendingDatabaseRestore.mockReset();
     m.ddevExec.mockReset().mockResolvedValue(described('app'));
@@ -1696,37 +1711,39 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     },
   );
 
-  it('T986S-3 documents which migration backups Retry can reuse', async () => {
-    const doc = await readFile(
-      new URL('../../../../../../docs/architecture/ddev-runtime.md', import.meta.url),
-      'utf8',
+  it('T986S-3 checks the marked snapshot even when a newer failure has the same target', async () => {
+    await writeConfig('10.11');
+    const payload = { target: 'mariadb:10.11', source: 'mariadb:10.4', verified: false };
+    seedMigration({ ...payload, snapshot: backup, attempt: 'refused' });
+    const newer = 'haive-pre-migrate-task-1-1798300561000';
+    seedMigration({ ...payload, snapshot: newer, attempt: 'failed' });
+    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce({ ...absent, output: backup });
+
+    const result = await migrate();
+    expect(result.snapshotName).not.toBe(backup);
+    expect(m.ddevSnapshot.mock.calls[0]![1]).toBe(result.snapshotName);
+    expect(m.ddevSnapshot.mock.invocationCallOrder[0]).toBeLessThan(
+      m.ddevMigrateDatabase.mock.invocationCallOrder[0]!,
     );
-    const rule = doc
-      .slice(doc.indexOf('Before 07c migrates'), doc.indexOf('07c therefore refuses'))
-      .replace(/\s+/g, ' ');
-    expect(rule).toMatch(/filename matches the live database type and series/);
-    expect(rule).toMatch(/migration event.*same step row/);
-    expect(rule).toMatch(/lock refusal.*75.*(disqualifies|prevents reuse)/);
-    expect(rule).toContain('taskStepId');
   });
 
   it('T986S-5 reuses a matching pre-upgrade backup and records the step on Retry', async () => {
     await writeConfig('10.11');
-    latest.mockResolvedValueOnce({
-      taskStepId: null,
-      payload: {
+    seedMigration(
+      {
         snapshot: backup,
         source: 'mariadb:10.4',
         target: 'mariadb:10.11',
         verified: false,
       },
-    });
+      null,
+    );
     m.runnerExec
       .mockResolvedValueOnce(source)
       .mockResolvedValueOnce({ exitCode: 0, output: backup });
     await expect(migrate()).resolves.toMatchObject({ snapshotName: backup });
     expect(m.withDdevBackupOverride).not.toHaveBeenCalled();
-    expect(record.mock.calls[0]![0]).toMatchObject({
+    expect(record.mock.calls[1]![0]).toMatchObject({
       taskStepId: 'step-07c',
       payload: { snapshot: backup },
     });
@@ -1734,7 +1751,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
 
   it('reports contention without suggesting a restore over an active migration', async () => {
     await writeConfig('10.11');
-    latest.mockResolvedValueOnce({ taskStepId: 'step-07c' });
+    seedMigration({ snapshot: backup, target: 'mariadb:10.11', verified: false });
     m.runnerExec
       .mockResolvedValueOnce(source)
       .mockResolvedValueOnce({ exitCode: 0, output: backup });
@@ -1784,7 +1801,11 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     'T986-34 replaces a marker without a matching step receipt (%j)',
     async (prior) => {
       await writeConfig('10.11');
-      latest.mockResolvedValueOnce(prior);
+      if (prior)
+        seedMigration(
+          { snapshot: backup, target: 'mariadb:10.11', verified: false },
+          prior.taskStepId,
+        );
       m.runnerExec
         .mockResolvedValueOnce(source)
         .mockResolvedValueOnce({ exitCode: 0, output: backup });
@@ -1927,9 +1948,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
 
   it('uses the backup filename for an unverified migration event without a source or marker', async () => {
     await writeConfig('10.11');
-    latest.mockResolvedValueOnce({
-      payload: { snapshot: backup, target: 'mariadb:10.11', verified: false },
-    });
+    seedMigration({ snapshot: backup, target: 'mariadb:10.11', verified: false });
     m.runnerExec.mockResolvedValueOnce(target).mockResolvedValueOnce(absent);
     await expect(migrate()).rejects.toThrow(restoreFromLabel);
     expect(m.runnerExec).toHaveBeenCalledOnce();
@@ -1954,9 +1973,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
 
   it('rejects a receipt for a different backup', async () => {
     await writeConfig('10.11');
-    latest.mockResolvedValueOnce({
-      payload: { snapshot: backup + '0', target: 'mariadb:10.11', verified: true },
-    });
+    seedMigration({ snapshot: backup + '0', target: 'mariadb:10.11', verified: true });
     m.runnerExec
       .mockResolvedValueOnce(target)
       .mockResolvedValueOnce({ exitCode: 0, output: backup });
