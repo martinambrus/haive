@@ -440,6 +440,19 @@ it.each(['checkout first', 'origin first'])('recovers a stacked answer with %s',
   expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(head);
 });
 
+it('refuses revision with a next step when the checkout already merged origin', async () => {
+  const { local, ctx, wt } = await parkedAnswer();
+  const collect = await planMergeStep.detect!(ctx);
+  const answer = await git(wt, ['rev-parse', 'HEAD']);
+  expect(await gitCode(local, ['merge', '--no-edit', 'origin/main'])).toBe(1);
+  await write(local, 'README.md', 'manual\n');
+  await git(local, ['commit', '-am', 'hand merge']);
+  await revise(ctx, collect);
+  await expect(planMergeStep.detect!(ctx)).rejects.toThrow(/already contains.*origin.*discard/i);
+  expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(answer);
+  expect(await git(local, ['show', 'HEAD:README.md'])).toBe('manual\n');
+});
+
 describe('plan merge: asking for a change after the merge was resolved', () => {
   it('keeps the answer for Revise when a checkout commit conflicts on Confirm', async () => {
     const local = await unrelatedPair();

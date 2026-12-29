@@ -385,11 +385,17 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
             originBranch === 'present' ? branch : undefined,
           );
         }
+        const unlanded =
+          last?.role === 'user'
+            ? await unlandedResolvedMerge({ repoPath: ctx.repoPath, worktreePath, branch })
+            : null;
+        if (unlanded && gap?.behind === 0 && !gap.unrelated) {
+          throw new Error(
+            `The checkout already contains origin/${branch}. There is nothing left to merge. ` +
+              `Review the saved resolution at ${unlanded.sha} in the repository terminal, keep any changes you want, then discard this merge conversation.`,
+          );
+        }
         if (gap && gap.behind > 0) {
-          const unlanded =
-            last?.role === 'user'
-              ? await unlandedResolvedMerge({ repoPath: ctx.repoPath, worktreePath, branch })
-              : null;
           if (unlanded) unlanded.head = await planRevisionBase(ctx.repoPath, branch, unlanded);
           // Before the reset takes the answer back, and not twice for one that a crash left half taken.
           if (unlanded && (unlanded.sha !== priorRef?.sha || unlanded.head !== priorRef.head)) {
