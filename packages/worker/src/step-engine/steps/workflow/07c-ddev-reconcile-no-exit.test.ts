@@ -74,6 +74,20 @@ describe('07c-ddev-reconcile when the .ddev/ listing gave no answer', () => {
     expect(await ddevReconcileStep.shouldRun!(ctx)).toBe(false);
     expect((await ddevReconcileStep.detect!(ctx)).driftKind).toBe('none');
     expect(warn).toHaveBeenCalled();
+    // Logs carry the error's class and code, never the raw error or the host repository path.
+    const fields = warn.mock.calls.map(([first]) => first as Record<string, unknown>);
+    for (const logged of fields) {
+      expect(logged).not.toHaveProperty('err');
+      expect(JSON.stringify(logged)).not.toContain(repo);
+    }
+    expect(fields.some((logged) => 'cause' in logged)).toBe(true);
+    // A raw error would also serialize without the path, so check the cause's own shape.
+    for (const logged of fields.filter((entry) => 'cause' in entry)) {
+      const cause = logged.cause as Record<string, unknown>;
+      expect(cause).not.toBeInstanceOf(Error);
+      expect(Object.keys(cause).every((key) => key === 'name' || key === 'code')).toBe(true);
+      expect(cause.name).toEqual(expect.any(String));
+    }
   });
 
   it('apply says the inputs could not be hashed, not that they are unchanged', async () => {

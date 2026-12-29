@@ -340,7 +340,10 @@ export async function ddevRunnerRunning(handle: DdevRunnerHandle): Promise<boole
     return (await findTaskRunner(handle.container, handle.taskId))?.running ?? false;
   } catch (err) {
     // Opportunistic reads (detect preflight and save availability) boot and delete nothing.
-    log.warn({ err, container: handle.container }, 'DDEV runner availability could not be read');
+    log.warn(
+      { cause: safeErrorDetails(err), container: handle.container },
+      'DDEV runner availability could not be read',
+    );
     return false;
   }
 }
@@ -776,7 +779,10 @@ async function repairVersionConstraint(
     );
     return true;
   } catch (err) {
-    log.warn({ taskId, configPath, err }, 'could not relax the ddev_version_constraint');
+    log.warn(
+      { taskId, configPath, cause: safeErrorDetails(err) },
+      'could not relax the ddev_version_constraint',
+    );
     return false;
   }
 }
@@ -834,7 +840,10 @@ async function repairAptVersionPins(
             `which the package repo no longer offers — removed the pin and retrying`,
         );
       } catch (err) {
-        log.warn({ runner, file, err }, 'could not drop the apt version pin');
+        log.warn(
+          { runner, file, cause: safeErrorDetails(err) },
+          'could not drop the apt version pin',
+        );
       }
     }
   }

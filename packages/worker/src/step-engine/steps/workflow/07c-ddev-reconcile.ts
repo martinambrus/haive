@@ -385,7 +385,8 @@ async function loadReconcileState(
           (await hashDdevInputs(workspace)) ?? createHash('sha256').update(text).digest('hex');
       } catch (err) {
         ctx.logger.warn(
-          { err, workspace },
+          // The workspace is a host repository path, which logs do not carry.
+          { cause: safeErrorDetails(err), taskId: ctx.taskId },
           '07c-ddev-reconcile: the .ddev/ inputs could not be hashed; DDEV is left as booted',
         );
       }
