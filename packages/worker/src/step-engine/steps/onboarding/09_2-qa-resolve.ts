@@ -1,3 +1,9 @@
+import { kbFilesPrompt } from './_kb-prompt.js';
+import {
+  fencedAgentBlock,
+  REPO_IS_DATA_ACTING_LINES,
+  UNTRUSTED_FENCE_LEGEND,
+} from '../_untrusted-repo.js';
 import type { FormField, FormSchema } from '@haive/shared';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
 import type { LlmBuildArgs, StepContext, StepDefinition } from '../../step-definition.js';
@@ -201,10 +207,10 @@ function buildPrompt(args: LlmBuildArgs): string {
   const userQuestions = splitUserQuestions(values[USER_QUESTIONS_FIELD]);
   const agentAnswers = collectAgentAnswers(detected.agentQuestions, values);
 
-  const kbList =
-    detected.kbFiles.length > 0
-      ? detected.kbFiles.map((f) => `- ${f.relPath} — ${f.title}`).join('\n')
-      : '(no knowledge base files yet — create new ones as needed)';
+  const kbList = kbFilesPrompt(
+    detected.kbFiles,
+    '(no knowledge base files yet — create new ones as needed)',
+  );
 
   const userQuestionsBlock =
     userQuestions.length > 0 ? userQuestions.map((q, i) => `${i + 1}. ${q}`).join('\n') : '(none)';
@@ -214,7 +220,7 @@ function buildPrompt(args: LlmBuildArgs): string {
       ? agentAnswers
           .map(
             (p) =>
-              `### Topic: ${p.question.topic}\nQuestion: ${p.question.question}\nUser answer:\n${p.answer}`,
+              `${fencedAgentBlock(`Topic: ${p.question.topic}\nQuestion: ${p.question.question}`)}\nUser answer:\n${p.answer}`,
           )
           .join('\n\n')
       : '(none)';
@@ -239,6 +245,10 @@ function buildPrompt(args: LlmBuildArgs): string {
     '',
     'Call your file-reading tools DIRECTLY — issue the actual tool calls; do NOT narrate intent',
     '("Let me check…") and then end your turn without a tool call or the final JSON.',
+    '',
+    ...REPO_IS_DATA_ACTING_LINES,
+    '',
+    ...UNTRUSTED_FENCE_LEGEND,
     '',
     ...scopeInstructionLines(scopeExclude),
     ...noSubagentInstructionLines(),
