@@ -44,6 +44,7 @@ import { safeErrorMessage } from '@haive/shared/logger';
 import { schema, isUniqueViolation, type Database } from '@haive/database';
 import {
   dagIssueResultSchema,
+  MAX_AUTO_CONFLICT_RETRIES,
   logger,
   reviewerOutputSchema,
   advisorOutputSchema,
@@ -746,10 +747,6 @@ interface MergeArgs {
    *  completed_with_debt); otherwise the coder outcome gates the merge. */
   reviewEnabled: boolean;
 }
-
-/** Max auto-resolve attempts per conflicting branch before falling back to a
- *  manual halt (so an unresolvable conflict can't loop forever / burn tokens). */
-const MAX_AUTO_CONFLICT_RETRIES = 4;
 
 async function haltConflicts(
   m: MergeArgs,

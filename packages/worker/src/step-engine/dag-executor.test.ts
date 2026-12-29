@@ -1921,14 +1921,14 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
     },
   );
 
-  it('a fix run that started and was superseded: aborts, dispatches again under auto-resolve, conflict counter unchanged net', async () => {
+  it('AI retry refunds a superseded fourth fixer before auto-resolving again', async () => {
     const integrationDir = await setupConflictedIntegration();
     try {
       const h = makeDagMergeWaitDb({
         invocation: { id: 'inv1', endedAt: null, supersededAt: new Date() },
         integrationDir,
         autoResolveConflicts: true,
-        conflictRetries: { 'ISSUE-1': 1 },
+        conflictRetries: { 'ISSUE-1': 4 },
       });
       vi.mocked(resolveTaskDispatch).mockImplementationOnce(
         async () =>
@@ -1967,7 +1967,12 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
       const result = await resolveDagPhase(
         h.db as never,
         dagExecuteStep as never,
-        { id: 'step1', status: 'running', round: 0 } as never,
+        {
+          id: 'step1',
+          status: 'running',
+          round: 0,
+          aiFixContext: { priorError: 'outage', priorOutput: '' },
+        } as never,
         ctx,
         params as never,
       );
@@ -1988,8 +1993,8 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
       };
       // A fresh fixer was dispatched...
       expect(state.fixInvocationId).toBe('fix-inv-1');
-      // ...and the refund plus the recharge net to exactly one real attempt.
-      expect(state.conflictRetries['ISSUE-1']).toBe(1);
+      // ...and the refund plus the recharge net to four attempts, still within the cap.
+      expect(state.conflictRetries['ISSUE-1']).toBe(4);
     } finally {
       await rm(integrationDir, { recursive: true, force: true });
     }

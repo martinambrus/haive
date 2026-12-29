@@ -4,6 +4,7 @@ import { schema, type DbTx } from '@haive/database';
 import { IMPLEMENTATION_SUMMARY_DAG_STEP_ID } from '@haive/shared/step-outputs';
 import {
   CLI_DISPATCH_STEPS,
+  MAX_AUTO_CONFLICT_RETRIES,
   PROVIDER_SENSITIVE_STEP_IDS,
   SKIPPABLE_STEP_IDS,
   STEP_CLI_ROLES,
@@ -60,7 +61,13 @@ export async function canRetryWithAi(
 
   const plan = await db.query.taskDagPlans.findFirst({
     where: eq(schema.taskDagPlans.taskId, taskId),
-    columns: { id: true, mode: true, reviewEnabled: true, executionBatch: true },
+    columns: {
+      id: true,
+      mode: true,
+      reviewEnabled: true,
+      autoResolveConflicts: true,
+      executionBatch: true,
+    },
   });
   if (plan?.mode !== 'dag') return false;
   const batch = plan.executionBatch;
@@ -78,13 +85,24 @@ export async function canRetryWithAi(
     )
     .orderBy(levels.level)
     .limit(1);
+  if (!level) return false;
+  const state = level.mergeState as {
+    fixInvocationId?: string | null;
+    activeConflict?: string | null;
+    conflictRetries?: Record<string, number>;
+  } | null;
   // A saved fixer takes the ingestion path before the manual request can be read.
-  if (!level || (level.mergeState as { fixInvocationId?: string } | null)?.fixInvocationId)
-    return false;
+  // Only automatic resolution can dispatch again after that ingestion.
+  if (state?.fixInvocationId && !plan.autoResolveConflicts) return false;
 
   const issues = schema.taskDagIssues;
   const conflicts = await db
-    .select({ id: issues.id, resolution: issues.resolution, outcome: issues.outcome })
+    .select({
+      id: issues.id,
+      issueKey: issues.issueKey,
+      resolution: issues.resolution,
+      outcome: issues.outcome,
+    })
     .from(issues)
     .where(
       and(
@@ -94,11 +112,30 @@ export async function canRetryWithAi(
         isNotNull(issues.branchName),
       ),
     );
-  return conflicts.some((issue) => {
+  const eligible = conflicts.filter((issue) => {
     if (batch && !(batch.issueIds as string[]).includes(issue.id)) return false;
     return plan.reviewEnabled
       ? issue.resolution === 'approved' || issue.resolution === 'completed_with_debt'
       : issue.outcome === 'completed' || issue.outcome === 'completed_with_debt';
+  });
+  if (!state?.fixInvocationId) return eligible.length > 0;
+  if (eligible.length === 0) return false;
+
+  const run = await db.query.cliInvocations.findFirst({
+    where: and(
+      eq(schema.cliInvocations.id, state.fixInvocationId),
+      eq(schema.cliInvocations.taskStepId, step.id),
+    ),
+    columns: { startedAt: true, consumedAt: true, supersededAt: true },
+  });
+  if (!run) return false;
+  // Retry supersedes unconsumed runs. The executor refunds that attempt on the
+  // active issue, as it does for a run that never started, before checking each budget.
+  const refund = run.supersededAt != null || run.consumedAt == null || run.startedAt == null;
+  return eligible.some(({ issueKey }) => {
+    const attempts = state.conflictRetries?.[issueKey] ?? 0;
+    const refunded = refund && issueKey === state.activeConflict ? 1 : 0;
+    return attempts - refunded < MAX_AUTO_CONFLICT_RETRIES;
   });
 }
 

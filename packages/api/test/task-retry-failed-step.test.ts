@@ -355,7 +355,10 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     ['coder failure', null, 409],
     ['checkpointed conflict', 'old', 409],
     ['held conflict', 'current', 200],
-    ['fixer awaiting ingestion', 'in-flight', 409],
+    ['saved fixer with auto-resolve off', 'manual', 409],
+    ['saved fixer with attempts left', 'auto', 200],
+    ['superseded fourth fixer gets its attempt back', 'refund', 200],
+    ['saved fixer beyond the automatic budget', 'exhausted', 409],
     ['another batch', 'other', 409],
     ['active later batch', 'active', 200],
   ] as const)('gates DAG AI retry on the current merge (%s)', async (_, conflict, status) => {
@@ -367,11 +370,25 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     const levelId = randomUUID();
     const issueId = randomUUID();
     const batch = conflict === 'other' || conflict === 'active';
+    const savedAttempts: Record<string, number> = { manual: 1, auto: 1, refund: 4, exhausted: 5 };
+    const attempts = savedAttempts[conflict ?? ''];
+    if (attempts !== undefined) {
+      t.fake.insert(schema.cliInvocations, {
+        id: RUN,
+        taskId: TASK,
+        taskStepId: TARGET_ROW,
+        startedAt: new Date(),
+        endedAt: new Date(),
+        supersededAt: null,
+        consumedAt: null,
+      });
+    }
     t.fake.insert(schema.taskDagPlans, {
       id: planId,
       taskId: TASK,
       mode: 'dag',
       reviewEnabled: false,
+      autoResolveConflicts: attempts !== undefined && conflict !== 'manual',
       executionBatch: batch
         ? {
             levelId,
@@ -386,13 +403,21 @@ describe('a task Retry re-runs the step the task stopped on', () => {
         dagPlanId: planId,
         level,
         checkpointedAt: level === 0 ? new Date() : null,
-        mergeState: conflict === 'in-flight' ? { fixInvocationId: RUN } : null,
+        mergeState:
+          attempts !== undefined && level === 1
+            ? {
+                fixInvocationId: RUN,
+                activeConflict: 'A',
+                conflictRetries: { A: attempts },
+              }
+            : null,
       });
     }
     t.fake.insert(schema.taskDagIssues, {
       id: issueId,
       taskId: TASK,
       dagPlanId: planId,
+      issueKey: 'A',
       level: batch ? 2 : conflict === 'old' ? 0 : 1,
       branchName: 'feature',
       outcome: conflict ? 'completed' : 'failed_unrecoverable',

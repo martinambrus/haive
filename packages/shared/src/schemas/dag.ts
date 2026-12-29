@@ -9,6 +9,10 @@ export { replannerRevisitOutputSchema } from '../task-claim-continuation.js';
  * the parsed fields onto the camelCase task_dag_* columns.
  */
 
+/** Max auto-resolve attempts per conflicting branch before falling back to a
+ *  manual halt (so an unresolvable conflict can't loop forever / burn tokens). */
+export const MAX_AUTO_CONFLICT_RETRIES = 4;
+
 /** Per-issue guidance the sprint-planner attaches (legacy shape; all optional). */
 export const dagIssueGuidanceSchema = z.object({
   needs_deeper_qa: z.boolean().optional(),
