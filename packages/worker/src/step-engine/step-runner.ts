@@ -2560,7 +2560,8 @@ async function cleanupAutoAnswer(
     squashMerge: preset.squashMerge === true,
     discardUncommitted: false,
   };
-  if (row.status !== 'waiting_form' || !(await cleanupRetryDefaults(db, row))) return authorized;
+  // A task Retry can put the same parked form back into pending.
+  if (!row.formSchema || !(await cleanupRetryDefaults(db, row))) return authorized;
 
   const shown = extractFormDefaults(form);
   if (

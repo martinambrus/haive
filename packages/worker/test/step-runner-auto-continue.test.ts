@@ -1372,36 +1372,40 @@ describe('advanceStep auto-continue', () => {
     },
   );
 
-  it('auto-continue submits the displayed cleanup Retry choices over a conflicting preset', async () => {
-    const state = freshState();
-    const id = '12-worktree-cleanup';
-    Object.assign(state.taskStepRow, { stepId: id, pauseFormOnRetry: true, rerunGeneration: 1 });
-    state.taskRow = {
-      id: 'task-1',
-      autoContinue: false,
-      preAnswers: { [id]: { deleteBranch: true, prTitle: 'preset', discardUncommitted: true } },
-    };
-    state.cleanupDefaults = {
-      payload: { rerunGeneration: 1, defaults: { deleteBranch: false, prTitle: 'mine' } },
-    };
-    const def = makeStep({
-      form: () => ({
-        title: 'Cleanup',
-        fields: [
-          { type: 'checkbox', id: 'deleteBranch', label: 'Delete', default: true },
-          { type: 'text', id: 'prTitle', label: 'Title' },
-          { type: 'checkbox', id: 'discardUncommitted', label: 'Discard', default: false },
-        ],
-      }),
-    });
-    def.metadata.id = id;
-    expect((await run(state, def)).status).toBe('waiting_form');
-    const shown = extractFormDefaults(state.taskStepRow.formSchema as FormSchema);
-    expect(shown).toEqual({ deleteBranch: false, prTitle: 'mine', discardUncommitted: false });
-    state.taskRow.autoContinue = true;
-    expect((await run(state, def)).status).toBe('done');
-    expect(state.taskStepRow.formValues).toEqual(shown);
-  });
+  it.each(['waiting_form', 'pending'] as const)(
+    'auto-continue submits the displayed cleanup Retry choices over a conflicting preset (%s)',
+    async (status) => {
+      const state = freshState();
+      const id = '12-worktree-cleanup';
+      Object.assign(state.taskStepRow, { stepId: id, pauseFormOnRetry: true, rerunGeneration: 1 });
+      state.taskRow = {
+        id: 'task-1',
+        autoContinue: false,
+        preAnswers: { [id]: { deleteBranch: true, prTitle: 'preset', discardUncommitted: true } },
+      };
+      state.cleanupDefaults = {
+        payload: { rerunGeneration: 1, defaults: { deleteBranch: false, prTitle: 'mine' } },
+      };
+      const def = makeStep({
+        form: () => ({
+          title: 'Cleanup',
+          fields: [
+            { type: 'checkbox', id: 'deleteBranch', label: 'Delete', default: true },
+            { type: 'text', id: 'prTitle', label: 'Title' },
+            { type: 'checkbox', id: 'discardUncommitted', label: 'Discard', default: false },
+          ],
+        }),
+      });
+      def.metadata.id = id;
+      expect((await run(state, def)).status).toBe('waiting_form');
+      const shown = extractFormDefaults(state.taskStepRow.formSchema as FormSchema);
+      expect(shown).toEqual({ deleteBranch: false, prTitle: 'mine', discardUncommitted: false });
+      state.taskRow.autoContinue = true;
+      state.taskStepRow.status = status;
+      expect((await run(state, def)).status).toBe('done');
+      expect(state.taskStepRow.formValues).toEqual(shown);
+    },
+  );
 
   it('pauseFormOnRetry stops a gate pre-answer from auto-submitting on retry', async () => {
     const state = freshState();

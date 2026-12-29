@@ -2,6 +2,7 @@ import { requestTaskClaimRelease, supersedeClaimParks } from '@haive/shared/task
 import { parseExecutionContract } from '@haive/shared/modularity';
 import {
   and,
+  desc,
   eq,
   inArray,
   isNotNull,
@@ -15,6 +16,7 @@ import { CLEAR_STEP_USAGE_STAMP, lockStepRows, schema } from '@haive/database';
 import { FIX_LOOP_ACTION_FIELD, STOP_SETTLE_EVENTS } from '@haive/shared';
 import { computeStepContribution } from '@haive/shared/timing';
 import { getDb } from '../db.js';
+import { appendTaskEvent } from './task-events.js';
 import { killTaskSandboxes, type SandboxKillResult } from './sandbox-kill.js';
 
 type DbHandle = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0];
@@ -184,6 +186,57 @@ const reofferGate = {
   pauseFormOnRetry: sql`${schema.taskSteps.pauseFormOnRetry} OR coalesce(${holdsGateAnswer}, false)`,
 };
 
+// Capture the submission under the reset lock before clearing the row. A Retry
+// that fails in detect has no new answer, so carry the same defaults forward.
+export async function rememberCleanupDefaults(
+  tx: DbHandle,
+  row: typeof schema.taskSteps.$inferSelect,
+  rerunGeneration: number,
+) {
+  let choices = row.formValues;
+  // A later form can omit push, squash or PR fields that were offered before.
+  if (row.rerunGeneration > 0 || row.guardState != null) {
+    const event = await tx.query.taskEvents.findFirst({
+      where: and(
+        eq(schema.taskEvents.taskId, row.taskId),
+        eq(schema.taskEvents.taskStepId, row.id),
+        eq(schema.taskEvents.eventType, 'step.cleanup_defaults'),
+      ),
+      orderBy: desc(schema.taskEvents.createdAt),
+      columns: { payload: true },
+    });
+    if (event?.payload?.rerunGeneration === row.rerunGeneration)
+      choices = { ...(event.payload.defaults as Record<string, unknown>), ...choices };
+  }
+  if (!choices) return false;
+  // Discarding uncommitted work needs fresh consent on every attempt.
+  const defaults: Record<string, unknown> = {};
+  for (const key of [
+    'action',
+    'squashMerge',
+    'deleteBranch',
+    'pushBase',
+    'credentialId',
+    'setUpstream',
+    'prTitle',
+    'prBody',
+    'prBaseBranch',
+    'prCredentialId',
+    'finalizeMode',
+  ]) {
+    const value = choices[key];
+    if (typeof value === 'string' || typeof value === 'boolean') defaults[key] = value;
+  }
+  if (!Object.keys(defaults).length) return false;
+  await appendTaskEvent(tx, row.taskId, row.id, 'step.cleanup_defaults', {
+    rerunGeneration,
+    defaults,
+  });
+  // An empty in-place or no-git answer has nothing to confirm, even if an
+  // earlier worktree submission still has choices worth carrying forward.
+  return row.formValues == null || Object.keys(row.formValues).length > 0;
+}
+
 /** Close the run of rows just re-offered under the caller's ordered locks. The park update
  *  has already booked and cleared the wait. Snapshot at that statement's database clock so its
  *  Work and idle use the same boundary. This keeps prior Work: computeFoldContribution instead
@@ -195,6 +248,14 @@ async function carryReofferedRuns(
 ): Promise<void> {
   const carry = (prior: number, added: number) => Math.min(2147483647, prior + added);
   for (const row of rows) {
+    // Both re-offer paths keep the form but increment its generation. Read the
+    // old defaults under the same lock so the next Retry can still find them.
+    if (row.stepId === '12-worktree-cleanup')
+      await rememberCleanupDefaults(
+        tx,
+        { ...row, rerunGeneration: row.rerunGeneration - 1 },
+        row.rerunGeneration,
+      );
     const contribution = computeStepContribution(row, row.foldedAt);
     await tx
       .update(schema.taskSteps)
