@@ -591,7 +591,7 @@ it('confirms a projection-only conflict and discloses the extra merge', async ()
     GIT_COMMITTER_EMAIL: 't@haive.local',
   });
   expect(tip).not.toBeNull();
-  expect(await git(local, ['show', tip + ':' + file])).toBe('from answer\n');
+  expect(await git(local, ['show', tip + ':' + file])).toBe('from checkout\n');
   expect(await git(local, ['show', tip + ':README.md'])).toBe('b c\n');
   expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(answer + '\n');
   expect(await git(local, ['rev-parse', 'HEAD'])).toBe(head + '\n');

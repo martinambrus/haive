@@ -113,7 +113,10 @@ function wellFormed(p: PlanMirror): boolean {
 }
 
 /** plan.json's three-way merge, or the reason there is none. A contested field keeps THEIRS. */
-function mergeStages(stages: Map<Stage, Buffer>): PlanMirror | string {
+function mergeStages(
+  stages: Map<Stage, Buffer>,
+  incoming: 'remote' | 'checkout',
+): PlanMirror | string {
   const ours = parsePayload(stages.get(2)!);
   const theirs = parsePayload(stages.get(3)!);
   const baseBytes = stages.get(1);
@@ -128,9 +131,22 @@ function mergeStages(stages: Map<Stage, Buffer>): PlanMirror | string {
     return 'the two plan.json files have different roots';
   }
   try {
-    const merged = planMirrorV2Schema.parse(
-      mergePlanMirror({ base, local: ours, incoming: theirs }).merged,
+    // With a base, structural ties (parent, order, edges and links) keep local.
+    // Give the newer checkout that role and keep its contested node fields too.
+    // Without a base the mirror merger already takes incoming for every tie.
+    const preferCheckout = incoming === 'checkout' && base !== null;
+    const result = mergePlanMirror(
+      preferCheckout
+        ? { base, local: theirs, incoming: ours }
+        : { base, local: ours, incoming: theirs },
     );
+    if (preferCheckout && result.conflicts.length) {
+      const nodes = new Map(result.merged.nodes.map((node) => [node.id, node]));
+      for (const { nodeId, field, local } of result.conflicts) {
+        Object.assign(nodes.get(nodeId)!, { [field]: local });
+      }
+    }
+    const merged = planMirrorV2Schema.parse(result.merged);
     return wellFormed(merged) ? merged : 'the merged plan is not a single tree';
   } catch (err) {
     return `the plans could not be merged (${err instanceof Error ? err.message : String(err)})`;
@@ -395,6 +411,7 @@ async function mergeStateRecord(worktreePath: string): Promise<void> {
  */
 export async function resolveHaiveProjectionConflicts(
   worktreePath: string,
+  incoming: 'remote' | 'checkout' = 'remote',
 ): Promise<ProjectionResolution> {
   const out: ProjectionResolution = { resolved: [], warnings: [] };
   const conflicted = new Set(await unmergedPaths(worktreePath, true));
@@ -436,7 +453,7 @@ export async function resolveHaiveProjectionConflicts(
     const stages = await readStages(worktreePath, jsonPath);
     const kept = stages.get(2) ?? stages.get(3);
     if (stages.has(2) && stages.has(3)) {
-      const merged = mergeStages(stages);
+      const merged = mergeStages(stages, incoming);
       if (typeof merged === 'string') {
         await fallBack(jsonPath, merged);
         if (out.resolved.includes(jsonPath)) plan = parsePayload(stages.get(3)!);

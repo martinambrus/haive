@@ -622,14 +622,16 @@ async function confirmationProjectionTree(
   gitEnv: Record<string, string>,
 ): Promise<string | null> {
   const worktree = `${dir}/${WORKTREE_SUBDIR}/plan-confirm-${randomUUID()}`;
-  const added = await gitRun(dir, ['worktree', 'add', '--detach', worktree, head]);
+  // The resolver takes the incoming side on conflicts. Here the checkout changed
+  // after the answer was parked. The final commit still has the checkout as first parent.
+  const added = await gitRun(dir, ['worktree', 'add', '--detach', worktree, answer]);
   if (added.code !== 0)
     throw new Error(`git worktree add (plan confirmation) failed (exit ${added.code}).`);
   try {
-    const opened = await openMerge(worktree, answer, ['--no-commit'], gitEnv);
+    const opened = await openMerge(worktree, head, ['--no-commit'], gitEnv);
     if (opened.kind === 'refused')
       throw new Error('Git could not open the plan confirmation merge.');
-    const { warnings } = await resolveHaiveProjectionConflicts(worktree);
+    const { warnings } = await resolveHaiveProjectionConflicts(worktree, 'checkout');
     if (warnings.length)
       logger.warn(
         { head, answer, count: warnings.length },
