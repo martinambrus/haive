@@ -407,10 +407,14 @@ async function mergeInScratch(
 
   // A failed conversation is no longer live, but its detached commit or staged answer
   // still needs confirmation. Leave both the answer and its reference intact for Retry.
-  const merged =
-    saved !== head || !(await idleScratch(args.repoPath, scratch, created === saved))
-      ? await withTemporaryPlanWorktree(args.repoPath, head, merge)
-      : await mergeDisposable();
+  // Save and Pull never merge in the conversation scratch: a stop during that merge would
+  // leave an answer no conversation owns, and Resolve would refuse it. A temporary
+  // worktree left by a stop is reaped.
+  // Only a new or idle scratch at the checkout tip is disposable. Release it before
+  // taking the creation lock so worktree removal cannot delay task starts.
+  if (saved === head && (await idleScratch(args.repoPath, scratch, created === saved)))
+    await removePlanMergeWorktree(args.repoPath);
+  const merged = await withTemporaryPlanWorktree(args.repoPath, head, merge);
   if (typeof merged !== 'string') return { landed: false, previousCommit, conflict: merged };
   const sha = merged;
   // Every task's start and every revival take this lock, so none lands between the fence and the move.
@@ -430,16 +434,6 @@ async function mergeInScratch(
   const movedFrom = await landPlanMergeWithRecovery(args.repoPath, args.branch, sha);
   args.onLanded?.(sha);
   return { landed: true, previousCommit, movedFrom };
-
-  // Only a new or idle scratch at the checkout tip is disposable. Release it before
-  // taking the creation lock so worktree removal cannot delay task starts.
-  async function mergeDisposable() {
-    try {
-      return await merge(scratch);
-    } finally {
-      await removePlanMergeWorktree(args.repoPath);
-    }
-  }
 
   async function merge(worktree: string): Promise<string | PlanMergeConflict> {
     const attempt = await mergeOriginInto(worktree, args.branch, gap.unrelated, args.identity);
