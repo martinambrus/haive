@@ -965,6 +965,17 @@ describe('T994w preview coverage', () => {
     });
   };
 
+  it('T994w-2 treats a shell comment after a lone HTTP basic user as the command end', () => {
+    const prefix = 'composer config http-basic.host ';
+    for (const suffix of [' # CI auth token', ' #auth token $x']) {
+      const command = prefix + randomBytes(16).toString('hex') + suffix;
+      expect.soft(hits(command)).toEqual(new Set([1]));
+      expect.soft(scanTextForCredentials('f', command)).toHaveLength(1);
+      expect(hits(prefix + value + suffix)).toEqual(new Set());
+    }
+    expect(hits(prefix + 'user "#' + randomBytes(16).toString('hex') + '"')).toEqual(new Set([1]));
+  });
+
   it('T994w-fix checks a token-like HTTP basic user only without a real password', () => {
     const prefix = 'composer config http-basic.host ';
     const user = prefix + randomBytes(16).toString('hex');

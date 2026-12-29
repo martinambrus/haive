@@ -210,6 +210,8 @@ function hasComposerAuth(
         break;
       }
       if (start === end) break;
+      // An unquoted comment starts a new shell word and leaves the user without a password.
+      if (basicUserToken && text[start] === '#') return true;
       arg.lastIndex = start;
       const next = arg.exec(text);
       if (!next) break;

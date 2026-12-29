@@ -2647,6 +2647,26 @@ describe('T994u credential previews', () => {
     },
   );
 
+  it.each([{ args: undefined }, { args: ['x-oauth-basic'] }])(
+    'T994w-2 withholds a token before a comment in hook and MCP extraction and replay %#',
+    ({ args }) => {
+      const token = secret();
+      const command = 'composer config http-basic.host ' + token + ' # CI auth token';
+      const report = settings({ hooks: hook(command), mcpServers: { server: { command, args } } });
+      for (const kind of ['hooks', 'mcp']) {
+        expect.soft(detail(report, kind).command.includes(token)).toBe(false);
+        entries(report, kind)[0]!.detail = JSON.stringify({
+          command,
+          args: kind === 'mcp' ? args?.join(' ') : undefined,
+        });
+        expect
+          .soft(detail(sanitizeAgentConfigReport(report), kind).command.includes(token))
+          .toBe(false);
+      }
+      expect(JSON.stringify(agentConfigReportForm(report)).includes(token)).toBe(false);
+    },
+  );
+
   it('T994w preserves a Composer command with a covered argument and checks both fields', () => {
     const command = 'composer config github-oauth.github.com';
     const value = secret();
