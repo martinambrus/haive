@@ -232,9 +232,11 @@ version and at least the original table count, then records success in task_even
 record for this task and target first. An unverified import stops the step. Even after runner
 replacement, 07c names a backup only if it was recorded after the person last accepted the
 database: a Skip, a skipped or completed 07c, or an Accept at its fix-loop gate. That boundary is
-looser than the one for reuse below, so a later fix round still names the backup from before the
-first attempt. If 07c can confirm the backup is readable, the advice says it lacks the writes made
-since. Otherwise 07c reports the failed check in place of restore instructions.
+looser than the one for reuse below, so a later fix round can still name the backup from before the
+first attempt. If 07c cannot confirm the rollback backup is readable, it reports the problem in
+place of restore instructions. If a separate latest backup is on record, 07c checks it too before
+saying it holds later writes. If that check fails, the advice reports the problem and warns that
+restoring the readable original discards later writes.
 A marker also requires a matching verified record. After a migration history ends, 07c records
 `ddev.database.backup` before publishing a new marker. If the table count then fails before
 dispatch, that record lets 07c name the backup without treating it as a migration receipt.
@@ -243,7 +245,7 @@ in its name must be later than the last acceptance, if any. This dates advice on
 With neither a record nor a marker, restart alone suffices. An unreadable or
 ambiguous answer or a version outside both the known baseline and target stops the step.
 The runner marker names the current backup. While a migration remains unverified, each new
-attempt to migrate the same source series to the same target carries forward the original backup
+attempt to migrate the same source series to the same target carries forward a readable original backup
 name for rollback advice until the database is accepted, even if the marker is lost or replaced. A changed target starts a new
 original, because the unverified record is looked up by target when the marker is gone. A lock refusal preserves an earlier rollback name
 but does not make the refused attempt's own backup the original.
@@ -608,8 +610,9 @@ So does closing this row by skip, completion, abort, revision, Retry with AI (an
 next apply), starting a fix round or resolving its fix-loop gate.
 Gate decisions such as `fix_loop.accepted` identify the row by `taskStepId` alone. A plain Retry
 after a failed migration on this row can reuse the backup. After a boundary, Retry takes a
-fresh backup and leaves earlier files intact even when the row ID survives, unless it still
-needs an unreadable original for rollback.
+fresh backup and leaves earlier files intact even when the row ID survives. If a separate
+original is missing, 07c warns, drops it from rollback advice and continues. An unreadable
+backup needed for reuse or rollback, a blocked listing or a failed check stops the migration.
 The receipt's `skipId` identifies the latest such boundary on this task. A legacy receipt
 without `skipId` qualifies only if it is newer than that event or there is no such event.
 A legacy receipt without a `taskStepId` or attempt follows the same time rule.
