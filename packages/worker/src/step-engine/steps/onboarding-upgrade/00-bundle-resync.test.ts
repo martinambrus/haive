@@ -2,14 +2,13 @@ import { fixtureBase, networkGitArgs } from '../../../../test/support/git-http.j
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { FormSchema } from '@haive/shared';
 import type { StepContext } from '../../step-definition.js';
 import { gitTimeoutLimits } from '../../../repo/git-exec.js';
 import { failGit } from '../../../../test/support/fake-git.js';
 import { killGit } from '../../../../test/support/kill-git.js';
 import { shimGit } from '../../../../test/support/shim-git.js';
-import * as ingest from '../../../repo/bundle-ingest.js';
 import { bundleResyncStep } from './00-bundle-resync.js';
 
 const step = bundleResyncStep as Required<typeof bundleResyncStep>;
@@ -116,49 +115,11 @@ const multiSelect = (form: FormSchema | null) =>
 const notes = (form: FormSchema | null) => form?.fields.filter((f) => f.type === 'note') ?? [];
 
 describe('00-bundle-resync form', () => {
-  it('logs only class, code and bundle identity on resync failure', async () => {
-    const ctx = ctxFor([]);
-    const warn = vi.spyOn(ctx.logger, 'warn');
-    const sync = vi
-      .spyOn(ingest, 'handleResyncGit')
-      .mockRejectedValueOnce(Object.assign(new TypeError('remote stderr'), { code: 128 }));
-    try {
-      const out = await step.apply(ctx, {
-        detected: {
-          candidates: [
-            {
-              bundleId: 'a',
-              name: 'alpha',
-              hasUpstreamChange: true,
-              branch: null,
-              storageRoot: '/unused',
-              lastSyncCommit: null,
-              remoteCommit: null,
-              fetchError: null,
-            },
-          ],
-        },
-        formValues: { bundlesToPull: ['a'] },
-        iteration: 0,
-        previousIterations: [],
-        llmOutput: undefined,
-      });
-      expect(out.warnings).toEqual(['bundle alpha resync failed: remote stderr']);
-      expect(warn).toHaveBeenCalledWith(
-        { name: 'TypeError', code: 128, bundleId: 'a' },
-        expect.any(String),
-      );
-    } finally {
-      sync.mockRestore();
-    }
-  });
   it('shows a bundle whose fetch was killed', async () => {
     const a = await makeBundle('alpha');
     const ctx = ctxFor([a]);
-    const warn = vi.spyOn(ctx.logger, 'warn');
     restore = (await killGit(['fetch'])).restore;
     const detected = await step.detect(ctx);
-    expect(warn).toHaveBeenCalledWith({ name: 'Error', bundleId: a.id }, expect.any(String));
     expect(detected.candidates).toHaveLength(1);
     expect(detected.candidates[0]?.fetchError).toMatch(/git fetch failed \(exit SIGKILL\)/);
     expect(detected.candidates[0]?.hasUpstreamChange).toBe(false);

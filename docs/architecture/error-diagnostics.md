@@ -56,7 +56,7 @@ the error with its sanitized message.
 Bundle origin cleanup follows the same bound-error rule when its legacy URL update fails.
 It continues rebuilding ordinary errors without a raw cause, which could restore a credential to logs.
 The upgrade bundle detector and apply warning sanitize their own failure text before storing
-it in step output; both phases log the bundle id and `safeErrorDetails` without remote output.
+it in step output; detection also logs the original error while its structure remains available.
 
 The onboarding and upgrade commit wrappers choose `safeErrorMessage` before adding their
 existing staging/commit prefix, and keep the original error as `cause`. Identity resolution

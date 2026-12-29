@@ -71,6 +71,9 @@ const NOT_A_RESOURCE = [
   /haive-new-work-fence\b/,
   // Versioned context-backup format tag, never a Docker/Postgres resource name.
   /^haive-context-backfill-v1$/,
+  // The plan merge owner file inside the scratch worktree's own Git directory: a file the
+  // repository's Git holds, never a Docker/Postgres resource.
+  /^haive-plan-task$/,
 ];
 
 function sourceFiles(dir: string): string[] {

@@ -7,7 +7,7 @@ import type { BundleJobPayload, FormSchema, FormValues } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { gitRevParseHead, handleResyncGit } from '../../../repo/bundle-ingest.js';
 import { gitRun } from '../../../repo/git-exec.js';
-import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorMessage } from '@haive/shared/logger';
 
 interface BundleResyncCandidate {
   bundleId: string;
@@ -96,10 +96,7 @@ async function loadGitBundles(ctx: StepContext): Promise<BundleResyncCandidate[]
       remoteCommit = await fetchRemoteHead(ctx.db, row, row.gitBranch ?? null);
     } catch (err) {
       fetchError = safeErrorMessage(err);
-      ctx.logger.warn(
-        { ...safeErrorDetails(err), bundleId: row.id },
-        'bundle upstream check failed',
-      );
+      ctx.logger.warn({ err, bundleId: row.id }, 'bundle upstream check failed');
     }
     let localHead: string | null = null;
     try {
@@ -220,10 +217,7 @@ export const bundleResyncStep: StepDefinition<BundleResyncDetect, BundleResyncAp
       } catch (err) {
         const msg = safeErrorMessage(err);
         warnings.push(`bundle ${target.name} resync failed: ${msg}`);
-        ctx.logger.warn(
-          { ...safeErrorDetails(err), bundleId: target.bundleId },
-          'bundle resync failed',
-        );
+        ctx.logger.warn({ err, bundleId: target.bundleId }, 'bundle resync failed');
       }
     }
     ctx.logger.info(
