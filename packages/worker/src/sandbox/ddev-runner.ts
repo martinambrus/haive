@@ -2486,14 +2486,15 @@ export async function ddevRestart(
 
 // These commands run as the runner's unprivileged user. Only a plain
 // directory may contain the snapshots we inspect, move or remove.
-const openSnapshotDirectory = (verify: boolean, deny = 'process.exit(1)') => String.raw`
+const openSnapshotDirectory = (verify: boolean, report = false) => String.raw`
 ${verify ? snapshotAccessScript : ''}
 const fs = require('node:fs');
 for (const path of ['.ddev', '.ddev/db_snapshots']) {
   const stat = fs.lstatSync(path, { throwIfNoEntry: false });
   if (!stat) missing();
+  ${report ? "if (stat.isSymbolicLink()) refuse(path === '.ddev' ? 'DDEV_LINK' : 'DIRECTORY_LINK');" : ''}
   if (!stat.isDirectory()) process.exit(1);
-  ${verify ? `if (!readable(stat, true)) ${deny};` : ''}
+  ${verify ? `if (!readable(stat, true)) ${report ? "refuse('DIRECTORY_UNREADABLE')" : 'process.exit(1)'};` : ''}
 }
 process.chdir('.ddev/db_snapshots');
 const dir = fs.opendirSync('.');
@@ -2730,6 +2731,7 @@ export function ddevSnapshotWrittenScript(
   name: string,
   live?: LiveDatabase,
   publishAs?: string,
+  limit = DDEV_SNAPSHOT_ENTRY_LIMIT,
 ): string {
   if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('Invalid DDEV snapshot name');
   if (publishAs) {
@@ -2743,22 +2745,22 @@ export function ddevSnapshotWrittenScript(
   // Never let another readable match mask a backup that DDEV might select first.
   const label = live ? live.type + '_' + backupPin(live).series + '.' : null;
   const script = String.raw`
-const {name, label, limit} = ${JSON.stringify({ name, label, limit: DDEV_SNAPSHOT_ENTRY_LIMIT })};
+const {name, label, limit} = ${JSON.stringify({ name, label, limit })};
 function missing() { process.exit(0); }
-function unreadable() {
-  fs.writeSync(1, 'HAIVE_SNAPSHOT_UNREADABLE');
+function refuse(reason) {
+  fs.writeSync(1, 'HAIVE_SNAPSHOT_' + reason);
   process.exit(0);
 }
-${openSnapshotDirectory(true, 'unreadable()')}
+${openSnapshotDirectory(true, true)}
 let found = false;
 let count = 0;
 for (let entry; (entry = dir.readSync());) {
-  if (++count > limit) process.exit(1);
+  if (++count > limit) refuse('LIMIT');
   const legacy = !label && entry.name === name;
   if (!legacy && !entry.name.startsWith(name + '-' + (label ?? ''))) continue;
   const stat = fs.lstatSync(entry.name);
   if (legacy ? !stat.isDirectory() : !stat.isFile() || !stat.size) continue;
-  if (!readable(stat, legacy)) unreadable();
+  if (!readable(stat, legacy)) refuse('UNREADABLE');
   found = true;
 }
 dir.closeSync();
@@ -2784,7 +2786,13 @@ export async function ddevSnapshotWritten(
   name: string,
   live?: LiveDatabase,
   publishAs?: string,
-): Promise<{ written: boolean | null; unreadable?: true; exitCode: number; output: string }> {
+): Promise<{
+  written: boolean | null;
+  unreadable?: true;
+  refusal?: string;
+  exitCode: number;
+  output: string;
+}> {
   const script = ddevSnapshotWrittenScript(handle.projectDir, name, live, publishAs);
   // Publication renames and retires snapshot files, so it holds the runner lock as the
   // snapshot did. A busy lock (exit 75) leaves the pending file unpublished.
@@ -2793,6 +2801,33 @@ export async function ddevSnapshotWritten(
     : { shell: script, hostTimeoutMs: 15_000 };
   const result = await runnerExec(handle, command.shell, { timeoutMs: command.hostTimeoutMs });
   if (result.exitCode !== 0) return { written: null, ...result };
+  // A blocked listing tells us nothing about the marked file, even if it is obsolete.
+  if (result.output.includes('HAIVE_SNAPSHOT_DIRECTORY_UNREADABLE'))
+    return {
+      written: null,
+      unreadable: true,
+      refusal:
+        'Fix the directory permissions so the ddev user can read and search both .ddev and db_snapshots.',
+      ...result,
+    };
+  if (result.output.includes('HAIVE_SNAPSHOT_DDEV_LINK'))
+    return {
+      written: null,
+      refusal: 'The .ddev directory is a symbolic link. Use a regular directory.',
+      ...result,
+    };
+  if (result.output.includes('HAIVE_SNAPSHOT_DIRECTORY_LINK'))
+    return {
+      written: null,
+      refusal: 'The db_snapshots directory is a symbolic link. Use a regular directory.',
+      ...result,
+    };
+  if (result.output.includes('HAIVE_SNAPSHOT_LIMIT'))
+    return {
+      written: null,
+      refusal: `The db_snapshots directory contains more than ${DDEV_SNAPSHOT_ENTRY_LIMIT.toLocaleString('en-US')} entries. Move older backups aside.`,
+      ...result,
+    };
   if (result.output.includes('HAIVE_SNAPSHOT_UNREADABLE'))
     return { written: null, unreadable: true, ...result };
   return { written: result.output.includes('HAIVE_SNAPSHOT_WRITTEN'), ...result };
@@ -3178,9 +3213,11 @@ export async function ddevSafeRename(
         );
         return {
           exitCode: snap.exitCode || 1,
-          output: check?.unreadable
-            ? `${unreadableBackupMessage(snapshotName)} The old project was kept. Retry takes a fresh backup.`
-            : 'Could not confirm a database snapshot. The old project was kept. Retry the step.',
+          output: check?.refusal
+            ? `${check.refusal} The old project was kept.`
+            : check?.unreadable
+              ? `${unreadableBackupMessage(snapshotName)} The old project was kept. Retry takes a fresh backup.`
+              : 'Could not confirm a database snapshot. The old project was kept. Retry the step.',
         };
       }
     }

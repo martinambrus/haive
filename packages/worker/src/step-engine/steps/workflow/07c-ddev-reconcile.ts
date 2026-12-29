@@ -909,12 +909,12 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         const label = snapshotName
           ? await ddevSnapshotWritten(handle, snapshotName, live)
           : undefined;
-        if (label?.written === null && !label.unreadable) {
+        if (label?.written === null && (label.refusal || !label.unreadable)) {
           ctx.logger.warn(
             { taskId: ctx.taskId, checkExitCode: label.exitCode },
             'Could not check the DDEV database backup label',
           );
-          throw migrationRefusal(BACKUP_CHECK_FAILED);
+          throw migrationRefusal(label.refusal ?? BACKUP_CHECK_FAILED);
         }
         // A skipped round can leave a marker if cleanup failed or the worker stopped
         // before recording the attempt. Later writes need a new backup in either case.
@@ -997,6 +997,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                   },
                   'Could not verify the DDEV backup before migration',
                 );
+                if (stored.refusal) throw migrationRefusal(stored.refusal);
                 if (stored.written === null)
                   throw migrationRefusal(
                     stored.unreadable

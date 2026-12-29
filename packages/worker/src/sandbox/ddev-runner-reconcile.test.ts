@@ -3094,6 +3094,20 @@ it('reports rename restore lock contention separately and keeps the snapshot owe
   expect(output).not.toMatch(/restore failed/i);
 });
 
+it.each([
+  ['HAIVE_SNAPSHOT_DDEV_LINK', /\.ddev.*symbolic link/i],
+  ['HAIVE_SNAPSHOT_DIRECTORY_LINK', /db_snapshots.*symbolic link/i],
+  ['HAIVE_SNAPSHOT_LIMIT', /more than 1,024 entries/i],
+] as const)('explains why rename cannot check a backup (%s)', async (marker, reason) => {
+  counting('2');
+  const result = await renameProject(marker);
+  expect(result.exitCode).not.toBe(0);
+  expect(result.output).toMatch(reason);
+  expect(result.output).not.toMatch(/Retry|HAIVE_SNAPSHOT|\//i);
+  expect(ran('stop --unlist')).toBe(false);
+  expect(h.owed).toBeUndefined();
+});
+
 it('keeps the old project when the ddev user cannot read the rename backup', async () => {
   counting('2');
   const result = await renameProject('HAIVE_SNAPSHOT_UNREADABLE');

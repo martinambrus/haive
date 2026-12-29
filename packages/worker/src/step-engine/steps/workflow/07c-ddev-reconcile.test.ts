@@ -2335,6 +2335,29 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     },
   );
 
+  it.each([false, true])(
+    'reports a blocked backup listing without promising Retry (marker %s)',
+    async (marked) => {
+      await writeConfig('10.11');
+      if (marked)
+        m.runnerExec
+          .mockResolvedValueOnce(source)
+          .mockResolvedValueOnce({ ...absent, output: backup });
+      const refusal = 'The db_snapshots directory contains more than 1,024 entries.';
+      m.ddevSnapshotWritten.mockResolvedValueOnce({
+        written: null,
+        refusal,
+        exitCode: 0,
+        output: 'private',
+      });
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(refusal);
+      await expect(failure).rejects.not.toThrow(/Retry|private/);
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+      expect(m.ddevSnapshot).toHaveBeenCalledTimes(marked ? 0 : 1);
+    },
+  );
+
   it('keeps the marker and stops when the backup label check cannot run', async () => {
     await writeConfig('10.11');
     m.runnerExec

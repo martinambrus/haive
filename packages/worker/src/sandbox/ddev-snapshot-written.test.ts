@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DDEV_REGISTRY_READ_SCRIPT, ddevSnapshotWrittenScript } from './ddev-runner.js';
@@ -44,6 +44,35 @@ describe('ddevSnapshotWrittenScript', () => {
     await writeFile(prefix + 'gz', 'first');
     await writeFile(prefix + 'zst', 'second', { mode: 0o200 });
     expect(run().trim()).toBe('HAIVE_SNAPSHOT_UNREADABLE');
+  });
+
+  it.each([
+    ['.ddev', 'HAIVE_SNAPSHOT_DDEV_LINK'],
+    ['.ddev/db_snapshots', 'HAIVE_SNAPSHOT_DIRECTORY_LINK'],
+  ])('identifies a symbolic link at %s', async (relative, marker) => {
+    const directory = path.join(project, relative);
+    await rm(directory, { recursive: true });
+    await symlink(project, directory);
+    expect(run().trim()).toBe(marker);
+  });
+
+  it('reports an incomplete listing even after finding a backup', async () => {
+    expect(ddevSnapshotWrittenScript(project, name)).toContain('"limit":1024');
+    const command = ddevSnapshotWrittenScript(project, name, undefined, undefined, 1);
+    await writeFile(path.join(snapshots(), name + '-mariadb_10.11.zst'), 'data');
+    await writeFile(path.join(snapshots(), name + '-mariadb_10.11.gz'), 'data');
+    expect(execFileSync('sh', ['-c', command], { encoding: 'utf8' }).trim()).toBe(
+      'HAIVE_SNAPSHOT_LIMIT',
+    );
+  });
+
+  it('distinguishes an unreadable directory from an unreadable old file', async () => {
+    await chmod(snapshots(), 0o300);
+    try {
+      expect(run().trim()).toBe('HAIVE_SNAPSHOT_DIRECTORY_UNREADABLE');
+    } finally {
+      await chmod(snapshots(), 0o700);
+    }
   });
 
   it('requires search permission on a legacy backup directory', async () => {
