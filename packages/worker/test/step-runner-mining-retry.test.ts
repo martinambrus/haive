@@ -1396,7 +1396,7 @@ describe('the barrier a fan-out ends at', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('applies a settled manual fan-out once with its saved Continue answer', async () => {
+  it('pins the existing behavior of applying a settled fan-out once with a saved Continue answer', async () => {
     const state = freshState([
       miningRow('peer-reviewer', 1),
       miningRow('security-code-reviewer', 1),
