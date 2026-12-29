@@ -1,5 +1,5 @@
 import { isRenameBackup } from '@haive/shared/database-restore';
-import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, like, ne, or, sql, type SQL } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { createHash, randomUUID } from 'node:crypto';
@@ -719,15 +719,39 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           `Live database ${live.type}:${live.version}, ${expected}. Check the database before retrying.`,
         );
       }
-      // Retry resets the same row. An explicit Skip, an automatic skip or a
-      // completed step (including a declined migration) lets work continue on
-      // the live database. None of its earlier backups covers those writes.
+      // Retry resets a row in place. Only a retry of this same failure can
+      // reuse its snapshot. Another step may have written to the live database,
+      // and closing this row lets work continue even without a step.done event.
       const { taskEvents } = schema;
       const lastBoundary = await ctx.db.query.taskEvents.findFirst({
         where: and(
           eq(taskEvents.taskId, ctx.taskId),
-          inArray(taskEvents.eventType, ['step.skip', 'step.skipped', 'step.done']),
-          sql`${taskEvents.payload}->>'stepId' = ${ddevReconcileStep.metadata.id}`,
+          or(
+            and(
+              like(taskEvents.eventType, 'step.%'),
+              or(
+                ne(taskEvents.taskStepId, ctx.taskStepId),
+                sql`${taskEvents.payload}->>'stepId' <> ${ddevReconcileStep.metadata.id}`,
+                inArray(taskEvents.eventType, [
+                  'step.skip',
+                  'step.skipped',
+                  'step.done',
+                  'step.abort',
+                  'step.revise',
+                ]),
+              ),
+            ),
+            // Fix-loop decisions identify the source row only by taskStepId.
+            and(
+              eq(taskEvents.taskStepId, ctx.taskStepId),
+              inArray(taskEvents.eventType, [
+                'fix_loop.accepted',
+                'fix_loop.aborted',
+                'fix_loop.continued',
+                'fix_loop.started',
+              ]),
+            ),
+          ),
         ),
         orderBy: [desc(taskEvents.createdAt), desc(taskEvents.id)],
         columns: { id: true, createdAt: true },

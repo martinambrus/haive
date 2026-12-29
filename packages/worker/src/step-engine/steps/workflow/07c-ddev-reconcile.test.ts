@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, it, expect, onTestFinished, vi } from 'vitest';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -813,29 +814,35 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   const dialect = new PgDialect();
   const latest = async ({ where, orderBy }: { where: SQL; orderBy: SQL[] }) => {
     const { sql, params } = dialect.sqlToQuery(where);
-    const [taskId, ...types] = params;
-    const value = types.pop();
-    const field = /->>'(snapshot|target|stepId)'/.exec(sql)?.[1];
-    if (!field) throw new Error('Expected a migration or Skip lookup');
-    const order = orderBy.map((expr) => dialect.sqlToQuery(expr).sql);
-    return record.mock.calls
-      .map(([row], i) => ({ ...row, createdAt: row.createdAt ?? new Date(i) }))
-      .filter(
-        (row) =>
-          row.taskId === taskId && types.includes(row.eventType) && row.payload[field] === value,
+    // Exercise the real predicate and ordering, including null row IDs on legacy events.
+    using db = new DatabaseSync(':memory:');
+    db.exec(
+      'create table task_events (id, task_id, task_step_id, event_type, payload, created_at)',
+    );
+    const insert = db.prepare('insert into task_events values (?, ?, ?, ?, ?, ?)');
+    const events = record.mock.calls.map(([row], i) => {
+      const createdAt = row.createdAt ?? new Date(i);
+      insert.run(
+        row.id ?? null,
+        row.taskId,
+        row.taskStepId ?? null,
+        row.eventType,
+        JSON.stringify(row.payload),
+        createdAt.getTime(),
+      );
+      return { ...row, createdAt };
+    });
+    const order = orderBy.map((expr) => dialect.sqlToQuery(expr).sql).join(', ');
+    const match = db
+      .prepare(
+        'select rowid from task_events where ' +
+          sql.replace(/\$\d+/g, '?') +
+          ' order by ' +
+          order +
+          ' limit 1',
       )
-      .sort((a, b) => {
-        for (const expression of order) {
-          const field = /"(created_at|id)" (asc|desc)$/.exec(expression);
-          if (!field) throw new Error('Unexpected event ordering');
-          const diff =
-            field[1] === 'created_at'
-              ? a.createdAt.getTime() - b.createdAt.getTime()
-              : a.id.localeCompare(b.id);
-          if (diff) return field[2] === 'desc' ? -diff : diff;
-        }
-        return 0;
-      })[0];
+      .get(...params.map(String));
+    return match && events[Number(match.rowid) - 1];
   };
   const seedMigration = (
     payload: Record<string, unknown>,
@@ -1914,14 +1921,14 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     },
   );
 
-  const skipReconcile = (createdAt?: Date, id = 'skip-07c', stepId = '07c-ddev-reconcile') =>
+  const skipReconcile = (createdAt?: Date, id = 'skip-07c') =>
     record({
       createdAt,
       id,
       taskId: 'task-1',
       taskStepId: 'step-07c',
       eventType: 'step.skip',
-      payload: { stepId },
+      payload: { stepId: '07c-ddev-reconcile' },
     });
 
   it('T986U-2 names a post-Skip marker even if the table count stopped dispatch', async () => {
@@ -1983,20 +1990,69 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     await expect(migrate()).rejects.toThrow(`ddev snapshot restore ${backup}`);
   });
 
-  it('T986U-4 ignores a Skip of another step on this task', async () => {
+  it.each([
+    ['fix_loop.accepted', 'step-07c', undefined],
+    ['fix_loop.aborted', 'step-07c', undefined],
+    ['fix_loop.continued', 'step-07c', undefined],
+    ['fix_loop.started', 'step-07c', undefined],
+    ['step.abort', 'step-07c', undefined],
+    ['step.retry', 'step-06a', '06a-db-migrate'],
+    ['step.waiting_cli', null, '08-verify'],
+    ['step.skip', null, '06a-db-migrate'],
+    ['step.failed', 'other-round', '07c-ddev-reconcile'],
+    ['step.form_submitted', 'other-row', undefined],
+  ])(
+    'T986U round 2 retires the failed backup after %s on %s (%s)',
+    async (eventType, taskStepId, stepId) => {
+      await writeConfig('10.11');
+      m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: 'interrupted' });
+      await expect(migrate()).rejects.toThrow(AdvisedStepError);
+      const stale = m.ddevSnapshot.mock.calls[0]![1];
+      record({ id: 'end', taskId: 'task-1', taskStepId, eventType, payload: { stepId, round: 1 } });
+      m.runnerExec
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ ...absent, output: stale });
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(AdvisedStepError);
+      expect(m.ddevSnapshot).toHaveBeenCalledTimes(2);
+      const fresh = m.ddevSnapshot.mock.calls[1]![1];
+      await expect(failure).rejects.toThrow(`ddev snapshot restore ${fresh}`);
+      await expect(failure).rejects.not.toThrow(stale);
+      expect(record.mock.calls.at(-1)![0].payload.skipId).toBe('end');
+    },
+  );
+
+  it('T986U round 2 reuses a failed backup through a plain Retry on the same row', async () => {
     await writeConfig('10.11');
-    seedMigration({
-      snapshot: backup,
-      target: 'mariadb:10.11',
-      attempt: 'failed',
-      verified: false,
+    const row = {
+      taskId: 'task-1',
+      taskStepId: 'step-07c',
+      payload: { stepId: '07c-ddev-reconcile' },
+    };
+    record({
+      ...row,
+      id: 'prior',
+      taskStepId: 'step-06a',
+      eventType: 'step.done',
+      payload: { stepId: '06a-db-migrate' },
     });
-    skipReconcile(new Date(10), 'other', '06a-db-migrate');
-    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce({ ...absent, output: backup });
-    m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'interrupted' });
-    await expect(migrate()).rejects.toThrow(`ddev snapshot restore ${backup}`);
-    expect(m.ddevSnapshot).not.toHaveBeenCalled();
-    expect(record.mock.calls.at(-1)![0].payload.skipId).toBeUndefined();
+    m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: 'interrupted' });
+    await expect(migrate()).rejects.toThrow(AdvisedStepError);
+    const name = m.ddevSnapshot.mock.calls[0]![1];
+    record({ ...row, id: 'elsewhere', taskId: 'task-2', eventType: 'step.done' });
+    record({ ...row, id: 'other-gate', taskStepId: 'other', eventType: 'fix_loop.accepted' });
+    for (const eventType of [
+      'step.failed',
+      'step.retry',
+      'step.waiting_form',
+      'step.form_submitted',
+    ]) {
+      record({ ...row, id: eventType, eventType });
+    }
+    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce({ ...absent, output: name });
+    await expect(migrate()).rejects.toThrow(`ddev snapshot restore ${name}`);
+    expect(m.ddevSnapshot).toHaveBeenCalledOnce();
+    expect(record.mock.calls.at(-1)![0].payload.skipId).toBe('prior');
   });
 
   it.each([10, 20])('T986U-4 orders two Skips by time and ID (older time %i)', async (time) => {
