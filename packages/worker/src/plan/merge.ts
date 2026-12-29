@@ -736,7 +736,7 @@ async function confirmationProjectionTree(
 export class PlanCheckoutMovedBackError extends Error {
   constructor() {
     super(
-      'The checkout moved back. Nothing was pushed. Revise with “Change something first” to merge on the current checkout, or choose Cancel to discard the saved answer.',
+      'The checkout moved back. Nothing was pushed. Revise with “Change something” to merge on the current checkout, or choose “Discard” here or Cancel on the task page.',
     );
   }
 }

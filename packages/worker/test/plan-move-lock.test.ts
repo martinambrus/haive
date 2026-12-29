@@ -523,7 +523,9 @@ describe('a confirm landing', () => {
         landed: false,
         pushed: false,
         continueRequested: true,
-        summary: expect.stringMatching(/checkout moved back.*revise.*cancel/i),
+        summary: expect.stringMatching(
+          /checkout moved back.*revise.*“Change something”.*Discard.*cancel/i,
+        ),
       });
       expect(git(wt, 'rev-parse', 'HEAD')).toBe(answer);
       expect(await planRevisionBase(h.repo, 'main')).toBe(reset);
