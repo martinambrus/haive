@@ -410,6 +410,62 @@ export async function taskRemoteUrl(ctx: {
   return null;
 }
 
+// A tracking ref from the pre-push sync may have no fetch mapping, or
+// origin/main may even track a different source branch. Only ask Git to
+// infer the upstream when this mapping identifies the branch we pushed.
+async function setPinnedUpstream(cwd: string, branch: string): Promise<string | undefined> {
+  const ref = `refs/heads/${branch}`;
+  const tracking = `refs/remotes/origin/${branch}`;
+  const failed = 'Check the local branch and repository configuration.';
+  const fetch = await gitRun(cwd, ['config', '--null', '--get-all', 'remote.origin.fetch']);
+  if (fetch.code !== 0 && fetch.code !== 1) return failed;
+  const specs = fetch.stdout.split('\0').filter(Boolean);
+  // The wildcard in a fetch destination must expand to the same part of
+  // the ref as the wildcard in its source. A negative source vetoes the pair.
+  const matchSource = (pattern: string) => {
+    const [prefix = '', suffix] = pattern.split('*');
+    if (suffix === undefined) return pattern === ref ? '' : null;
+    if (
+      ref.length < prefix.length + suffix.length ||
+      !ref.startsWith(prefix) ||
+      !ref.endsWith(suffix)
+    )
+      return null;
+    return ref.slice(prefix.length, ref.length - suffix.length);
+  };
+  const excluded = specs.some(
+    (spec) => spec.startsWith('^') && matchSource(spec.slice(1)) !== null,
+  );
+  const mapped = specs.some((spec) => {
+    const [source, destination] = spec.replace(/^\+/, '').split(':');
+    if (!source || !destination) return false;
+    const match = matchSource(source);
+    return match !== null && destination.replace('*', () => match) === tracking;
+  });
+  if (mapped && !excluded) {
+    const result = await gitRun(cwd, ['branch', `--set-upstream-to=${tracking}`, '--', branch]);
+    return result.code === 0 ? undefined : failed;
+  }
+
+  // A branch deleted during the push must not leave orphan configuration.
+  if ((await gitRun(cwd, ['show-ref', '--verify', '--quiet', ref])).code !== 0) return failed;
+  // Match push -u without changing which branches a future fetch will update.
+  for (const [key, value] of [
+    ['remote', 'origin'],
+    ['merge', ref],
+  ] as const) {
+    const write = await gitRun(cwd, [
+      'config',
+      '--local',
+      '--replace-all',
+      `branch.${branch}.${key}`,
+      value,
+    ]);
+    if (write.code !== 0)
+      return 'No tracking was set because the fetch mapping excludes this branch and Git could not save the upstream settings.';
+  }
+}
+
 /** Push `branch` to origin, optionally with a stored credential and upstream.
  *  Throws with a scrubbed message on non-zero exit. An empty/undefined
  *  credentialId means no helper (SSH / public / manual). With `sha` it pushes that commit to the
@@ -451,19 +507,8 @@ export async function pushBranch(args: {
   }
   // `-u` sets nothing for a commit that is not a branch name.
   if (setUpstream && sha) {
-    const tracking = await gitRun(cwd, [
-      'branch',
-      `--set-upstream-to=refs/remotes/origin/${branch}`,
-      branch,
-    ]);
-    if (tracking.code !== 0) {
-      return {
-        pushed: true,
-        remote: 'origin',
-        branch,
-        upstreamError: scrubSecret(tracking.stderr || tracking.stdout, secret).trim(),
-      };
-    }
+    const upstreamError = await setPinnedUpstream(cwd, branch);
+    if (upstreamError) return { pushed: true, remote: 'origin', branch, upstreamError };
   }
   return { pushed: true, remote: 'origin', branch };
 }
