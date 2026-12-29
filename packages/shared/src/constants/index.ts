@@ -722,8 +722,6 @@ export interface CliExecJobPayload {
 export type CliProbeTargetMode = 'cli';
 
 export interface CliProbeJobPayload {
-  /** Backend of the API-held login lock; never supplied by a browser. */
-  authLockPid?: number;
   providerId: string;
   userId: string;
   targetMode: CliProbeTargetMode;

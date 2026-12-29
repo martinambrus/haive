@@ -1185,7 +1185,6 @@ async function probeProvider(
 
   const probed = await probeCliPath(db, adapter, provider, secrets, {
     candidateOnly,
-    authLockPid: payload.authLockPid,
   });
   // CLI diagnostics can echo its environment. A candidate's raw output never enters the
   // persisted queue result, provider health, or logs, including version/unknown failures.

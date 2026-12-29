@@ -1551,8 +1551,6 @@ async function runProbeAndSave(session: BannerSession): Promise<void> {
       session.abort,
       session.ws,
       session.pending,
-      undefined,
-      session.releaseAuth.ownerPid,
     );
     log.info(
       {
@@ -1704,7 +1702,6 @@ async function enqueueProbe(
   ws: WebSocket,
   pending: { job: Job | null },
   oauthCandidate?: EnvelopeEncrypted,
-  authLockPid?: number,
 ): Promise<CliProbeResult> {
   if (abort.aborted) throw new LoginCancelled();
   const queue = getCliExecQueue();
@@ -1712,7 +1709,6 @@ async function enqueueProbe(
     providerId,
     userId,
     targetMode: 'cli',
-    authLockPid,
     ...(oauthCandidate ? { oauthCandidate } : {}),
   };
   const job = await boundedAdd(() =>

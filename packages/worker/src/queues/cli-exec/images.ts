@@ -304,7 +304,7 @@ export async function probeCliPath(
   adapter: BaseCliAdapter,
   provider: CliProviderRecord,
   secrets: Record<string, string> = {},
-  { candidateOnly = false }: { candidateOnly?: boolean; authLockPid?: number } = {},
+  { candidateOnly = false }: { candidateOnly?: boolean } = {},
 ): Promise<CliProbePathResult> {
   if (candidateOnly) {
     if (provider.name !== 'claude-code') return { ok: false };
