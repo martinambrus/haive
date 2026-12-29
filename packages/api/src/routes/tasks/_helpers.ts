@@ -62,7 +62,11 @@ import { clearTaskPause } from '../../lib/task-control.js';
 import { appendTaskEvent } from '../../lib/task-events.js';
 import { insertAuditEvent, logAuditEvent, type AuditEvent } from '../../lib/audit.js';
 import { HttpError } from '../../context.js';
-import { compositionSurvivesWithout, type StepFlagMap } from '../../lib/step-flags.js';
+import {
+  compositionSurvivesWithout,
+  supportsAiFix,
+  type StepFlagMap,
+} from '../../lib/step-flags.js';
 import { uploadsStorageRoot } from '../../lib/uploads.js';
 import { resolveMiningSeats, type MiningSeatMap } from '../../modules/mining-seats.js';
 import { INSIGHT_AUTO_ACTION_AVAILABLE } from '@haive/shared/schemas';
@@ -1441,6 +1445,7 @@ export async function enrichStepsWithSkipFlag<
   (T & {
     manuallySkipped: boolean;
     canSkip: boolean;
+    supportsAiFix: boolean;
     guardEntryRetryable: boolean;
     isPinnedFixTarget?: true;
   })[]
@@ -1470,6 +1475,7 @@ export async function enrichStepsWithSkipFlag<
       ? { isPinnedFixTarget: true as const }
       : {}),
     manuallySkipped,
+    supportsAiFix: supportsAiFix(flags, s.stepId),
     canSkip:
       !(renameOwed && s.stepId === '07c-ddev-reconcile') &&
       isStepSkippable(flags, s.stepId, task ?? {}),

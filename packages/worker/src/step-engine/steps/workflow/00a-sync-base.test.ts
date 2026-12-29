@@ -1267,7 +1267,7 @@ async function expectUntouched(local: string, head: string) {
   expect(await git(local, ['status', '--porcelain'])).toBe('');
 }
 
-it('halts a sync Retry with AI on develop and finishes back on main', async () => {
+it('halts a sync Retry on develop and finishes back on main', async () => {
   const { local, cleanup } = await conflictingCheckout();
   try {
     const ctx = mkCtx(local);
@@ -1288,6 +1288,9 @@ it('halts a sync Retry with AI on develop and finishes back on main', async () =
     const aborted = await run(exhausted);
     expect(aborted).toMatchObject({
       result: { status: 'failed', error: expect.stringContaining('exhausted') },
+    });
+    expect(aborted).toMatchObject({
+      result: { error: expect.stringContaining('use "Retry"') },
     });
     expect(aborted).toMatchObject({
       result: { error: expect.not.stringContaining(exhausted.incomingSha) },

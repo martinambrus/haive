@@ -6,11 +6,12 @@ import {
   loadStepFlags,
   loadTaskStepFlags,
   resetStepFlagsCache,
+  supportsAiFix,
   withTaskCustomSteps,
 } from '../src/lib/step-flags.js';
 import { buildUpcomingCliSteps, enrichStepsWithCliUsage } from '../src/routes/tasks/_helpers.js';
 import { currentStepLabel } from '../src/routes/tasks/_step-label.js';
-import { isStepSkippable } from '../src/routes/tasks/_helpers.js';
+import { enrichStepsWithSkipFlag, isStepSkippable } from '../src/routes/tasks/_helpers.js';
 
 const row = (stepId: string, over: Record<string, unknown> = {}) => ({
   stepId,
@@ -44,6 +45,27 @@ function fakeDb(rows: () => unknown[]) {
 beforeEach(() => resetStepFlagsCache());
 
 describe('loadStepFlags', () => {
+  it('projects AI retry separately from normal CLI use on both step payloads', async () => {
+    const flags = await loadStepFlags(
+      fakeDb(() => [
+        row('module.fx.merge', { dispatchesCli: true }),
+        row('deterministic'),
+        row('06c-dag-execute', { dispatchesCli: true, dispatchesStepCli: true }),
+      ]).db,
+    );
+    const fake = createFakeDb({ tasks: schema.tasks });
+    const steps = ['module.fx.merge', 'deterministic', '06c-dag-execute', 'unknown'].map(
+      (stepId) => ({ id: stepId, stepId, status: 'failed' }),
+    );
+    const result = await enrichStepsWithSkipFlag(
+      fake.db as never,
+      flags,
+      '00000000-0000-4000-8000-000000000001',
+      steps,
+    );
+    expect(result.map((s) => s.supportsAiFix)).toEqual([false, true, true, false]);
+  });
+
   it('keys the catalog rows by step id', async () => {
     const { db } = fakeDb(() => [
       row('a', { allowSkip: true, stepIndex: 3 }),
@@ -160,6 +182,7 @@ describe('withTaskCustomSteps', () => {
   it('answers custom ids from the task copy, at their snapshot position', async () => {
     const base = await loadStepFlags(fakeDb(() => [row('a'), row('b')]).db);
     const flags = withTaskCustomSteps(base, { ...owner, runListSnapshot: snapshot, customSteps });
+    expect(supportsAiFix(flags, 'custom.t.second')).toBe(true);
     expect(flags.get('custom.t.second')).toMatchObject({
       stepId: 'custom.t.second',
       title: 'Second step',

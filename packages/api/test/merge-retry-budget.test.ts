@@ -46,10 +46,6 @@ const json = (path: string, method: string, body: unknown) =>
 
 const actions: [string, () => Response | Promise<Response>][] = [
   ['a step Retry', () => json(`/${TASK}/steps/${STEP}/action`, 'POST', { action: 'retry' })],
-  [
-    'a step Retry with AI',
-    () => json(`/${TASK}/steps/${STEP}/action`, 'POST', { action: 'retry_ai' }),
-  ],
   ['a task Retry', () => json(`/${TASK}/action`, 'POST', { action: 'retry' })],
   [
     'a CLI switch on the step',
@@ -60,6 +56,7 @@ const actions: [string, () => Response | Promise<Response>][] = [
 function setup() {
   const fake = createFakeDb({
     modules: schema.modules,
+    stepCatalog: schema.stepCatalog,
     tasks: schema.tasks,
     taskSteps: schema.taskSteps,
     taskEvents: schema.taskEvents,
@@ -126,6 +123,16 @@ it.each(['failed', 'pending'])(
     expect(new PgDialect().sqlToQuery(state as unknown as SQL).sql).toContain('recheckFeature');
   },
 );
+
+it('leaves exhausted cleanup retries alone when the catalog has not synced', async () => {
+  const fake = setup();
+  const response = await json(`/${TASK}/steps/${STEP}/action`, 'POST', { action: 'retry_ai' });
+  expect(response.status).toBe(409);
+  expect(fake.rows(schema.taskSteps)[0]!.mergeResolveState).toEqual({
+    conflictRetries: 4,
+    merged: true,
+  });
+});
 
 describe.each(actions)('%s on a step whose merge retries ran out', (_name, request) => {
   it('hands only the retry counter back', async () => {

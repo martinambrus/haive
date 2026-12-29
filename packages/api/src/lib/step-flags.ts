@@ -25,6 +25,8 @@ export interface StepFlags {
   allowSkip: boolean;
   /** The step itself dispatches a CLI; a merge fixer, which runs one only on a conflict, does not. */
   dispatchesStepCli: boolean;
+  /** Includes conflict fixers, which do not use the normal step CLI picker. */
+  dispatchesCli: boolean;
   providerSensitive: boolean;
   cliRoles: readonly CliRoleDescriptor[] | null;
   stepIndex: number | null;
@@ -34,6 +36,14 @@ export interface StepFlags {
 /** Keyed by step id. A step the catalog does not hold has no entry, and every reader treats that as no flags.
  *  A catalog the worker has not fully synced yet is answered from the static lists and not cached. */
 export type StepFlagMap = ReadonlyMap<string, StepFlags>;
+
+/** Only mergeResolve adds a CLI outside normal step dispatch. The DAG executor
+ *  handles its own repair request for a held conflict. Deterministic steps use
+ *  the generic repair phase, even though they never normally dispatch a CLI. */
+export function supportsAiFix(flags: StepFlagMap, stepId: string): boolean {
+  const step = flags.get(stepId);
+  return step?.dispatchesCli === false || step?.dispatchesStepCli === true;
+}
 
 const CACHE_TTL_MS = 30_000;
 
@@ -55,6 +65,7 @@ function staticStepFlags(): StepFlagMap {
         workflowType: 'workflow',
         allowSkip: false,
         dispatchesStepCli: false,
+        dispatchesCli: false,
         providerSensitive: false,
         cliRoles: null,
         stepIndex: null,
@@ -69,6 +80,7 @@ function staticStepFlags(): StepFlagMap {
       title: s.title,
       workflowType: s.workflowType,
       dispatchesStepCli: true,
+      dispatchesCli: true,
       stepIndex: i,
     });
   });
@@ -94,6 +106,7 @@ export async function loadStepFlags(
       workflowType: row.workflowType,
       allowSkip: row.allowSkip,
       dispatchesStepCli: row.dispatchesStepCli,
+      dispatchesCli: row.dispatchesCli,
       providerSensitive: row.providerSensitive,
       cliRoles: Array.isArray(row.cliRoles) ? (row.cliRoles as CliRoleDescriptor[]) : null,
       stepIndex: row.stepIndex,
@@ -130,6 +143,7 @@ export function withTaskCustomSteps(
       stepId,
       title: entry.title,
       workflowType: 'custom',
+      dispatchesCli: true,
       allowSkip: false,
       dispatchesStepCli: true,
       providerSensitive: false,

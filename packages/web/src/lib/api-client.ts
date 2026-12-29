@@ -1170,6 +1170,8 @@ export interface TaskStep {
   /** True when the step opts into the user-facing Skip action (server-enforced
    *  from step_catalog). Drives whether the Skip button is shown. */
   canSkip: boolean;
+  /** The worker can handle an AI repair request for this step. */
+  supportsAiFix: boolean;
   /** True for a skipped step that is the entry of a guarded span the guard skipped. It reads as
    *  auto-skipped, but Retry on it re-runs the span, so the card keeps Retry for it. */
   guardEntryRetryable: boolean;

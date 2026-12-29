@@ -3491,7 +3491,7 @@ describe('12 merge fix-agent dispatch', () => {
     }
   });
 
-  it('halts a feature Retry with AI on develop and finishes back on main', async () => {
+  it('halts a feature Retry on develop and finishes back on main', async () => {
     const { parent, wt } = await setupWorktree();
     try {
       await divergeBase(parent, wt);
@@ -3517,7 +3517,7 @@ describe('12 merge fix-agent dispatch', () => {
         result: { status: 'failed', error: expect.stringContaining('exhausted') },
       });
 
-      // The author fixed the conflict on the feature. Retry with AI reuses the original detection.
+      // The author fixed the conflict on the feature. The resolver sees the original detection on this retry.
       await git(wt, ['revert', '--no-edit', 'HEAD']);
       await git(parent, ['switch', '-c', 'develop']);
       const before = await revOf(parent);
@@ -6922,7 +6922,7 @@ describe('12 squash merge (real git)', () => {
     }
   });
 
-  it.each(['by hand', 'Retry with AI'])(
+  it.each(['by hand', 'Retry'])(
     "keeps a person's base commit after a halt finished %s",
     async (how) => {
       const { parent, wt } = await setupWorktree();
@@ -6963,7 +6963,7 @@ describe('12 squash merge (real git)', () => {
         await git(parent, ['add', 'person.txt']);
         await git(parent, ['commit', '-m', 'person']);
         const person = (await git(parent, ['rev-parse', 'HEAD'])).trim();
-        if (how === 'Retry with AI') {
+        if (how === 'Retry') {
           await run(
             { ...seeded, conflictRetries: 0 },
             {

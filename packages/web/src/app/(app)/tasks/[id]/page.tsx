@@ -4092,7 +4092,7 @@ function StepCardImpl({
   // No per-step action is possible once the task is terminally cancelled or
   // completed — there is nothing left to do on it, so every action button is
   // hidden. A FAILED task is deliberately excluded (canActOnStep stays true) so
-  // its failed step keeps Retry / Retry with AI / Abort for recovery. Gates the
+  // its failed step keeps the available recovery actions. Gates the
   // whole action-button group below (the stepId label stays visible).
   const canActOnStep =
     !repositoryDeleted &&
@@ -4399,7 +4399,7 @@ function StepCardImpl({
                     </Button>
                   );
                 })()}
-              {step.status === 'failed' && (
+              {step.status === 'failed' && step.supportsAiFix && (
                 <Button
                   size="sm"
                   variant="secondary"

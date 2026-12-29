@@ -1025,6 +1025,16 @@ describe('task page: round labels', () => {
   });
 });
 
+it.each([false, true, undefined])(
+  'keeps plain Retry and gates Retry with AI on supportsAiFix=%s',
+  async (supportsAiFix) => {
+    const step = { ...stepRow(), status: 'failed', usesCli: false, supportsAiFix };
+    const view = await mount({ status: 'failed', currentStepId: step.stepId }, [step]);
+    expect(buttons(view.tree(), /^Retry$/i)).toHaveLength(1);
+    expect(buttons(view.tree(), 'retry with ai')).toHaveLength(supportsAiFix ? 1 : 0);
+  },
+);
+
 describe('saved mining reply recovery', () => {
   it.each([null, [{ id: 'generator', label: 'Generator' }]])(
     'keeps loop recovery copy with roles %j when a fan-out loop has saved replies',

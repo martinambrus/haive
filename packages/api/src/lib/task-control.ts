@@ -196,7 +196,7 @@ export async function rememberCleanupDefaults(
 ) {
   let choices = row.formValues;
   // A later form can omit push, squash or PR fields that were offered before.
-  // Retry with AI keeps the current generation, including generation zero.
+  // Older Retry with AI events can carry the original generation, including zero.
   const event = await tx.query.taskEvents.findFirst({
     where: and(
       eq(schema.taskEvents.taskId, row.taskId),
