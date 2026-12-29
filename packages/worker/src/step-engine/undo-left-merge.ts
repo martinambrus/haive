@@ -1,6 +1,6 @@
 import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { randomUUID } from 'node:crypto';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import {
   acquireRootClaim,
   lockRepositoryTasksKey,
@@ -459,7 +459,22 @@ async function undoLeftMergeInMove(db: Database, payload: UndoLeftMergePayload):
         eq(schema.taskSteps.stepId, '12-worktree-cleanup'),
       ),
     });
-    const credentialId = (step?.formValues as { credentialId?: string } | null)?.credentialId;
+    let credentialId = (step?.formValues as { credentialId?: string } | null)?.credentialId;
+    if (!credentialId && step) {
+      // A CLI switch or Retry with AI clears the answers; the remembered defaults keep the login.
+      const remembered = await db.query.taskEvents.findFirst({
+        where: and(
+          eq(schema.taskEvents.taskId, taskId),
+          eq(schema.taskEvents.taskStepId, step.id),
+          eq(schema.taskEvents.eventType, 'step.cleanup_defaults'),
+        ),
+        orderBy: desc(schema.taskEvents.createdAt),
+        columns: { payload: true },
+      });
+      const value = (remembered?.payload as { defaults?: { credentialId?: unknown } } | null)
+        ?.defaults?.credentialId;
+      if (typeof value === 'string' && value) credentialId = value;
+    }
     remote = await remoteRefusal(db, userId, initial, credentialId);
   }
   let root: RootClaimHandle | null = null;

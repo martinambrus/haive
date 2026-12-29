@@ -2567,13 +2567,19 @@ async function cleanupAutoAnswer(
   if (retry.requireFinish) return undefined;
 
   const shown = extractFormDefaults(form);
+  // The two boxes are shown, and acted on, only for a merge. Hidden defaults say nothing.
+  const merging = shown.action === undefined || shown.action === 'merge_remove';
   if (
     (shown.action !== preset.action && shown.action !== 'keep') ||
-    (shown.deleteBranch && !authorized.deleteBranch) ||
-    (shown.squashMerge && !authorized.squashMerge)
+    (merging && shown.deleteBranch && !authorized.deleteBranch) ||
+    (merging && shown.squashMerge && !authorized.squashMerge)
   )
     return undefined;
-  return { ...shown, discardUncommitted: false };
+  return {
+    ...shown,
+    ...(merging ? {} : { deleteBranch: false, squashMerge: false }),
+    discardUncommitted: false,
+  };
 }
 
 const PRE_FORM_CONTINUATION_EVENT = 'step.pre_form_continuation';

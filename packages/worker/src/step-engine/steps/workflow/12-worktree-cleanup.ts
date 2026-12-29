@@ -720,7 +720,12 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         default: true,
         visibleWhen: { field: 'action', equals: 'merge_remove' },
       });
-    if (landing?.cleanup !== 'skipped')
+    // Finish keeps the branch, and returns before deleting it, when the merge was skipped or
+    // the feature may hold unmerged commits and nothing was squashed.
+    const keepsBranch =
+      landing?.cleanup === 'skipped' ||
+      ((landing?.cleanup === 'unmerged' || landing?.cleanup === 'unverified') && !landing.squashed);
+    if (!keepsBranch)
       fields.push({
         type: 'checkbox',
         id: 'deleteBranch',
@@ -853,7 +858,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     const outcome = () => {
       if (resumeSquashOn)
         return [
-          `Finish will resume the interrupted squash on ${resumeSquashOn}, then merge the new commits from ${branch} into ${base}. The squash choice below applies only to those new commits.`,
+          `If you choose “${finishLabel()}”, Finish will resume the interrupted squash on ${resumeSquashOn}, then merge the new commits from ${branch} into ${base}. The squash choice below applies only to those new commits.`,
         ];
       if (!landing) return [];
       if (landing.cleanup === 'staged' || landing.cleanup === 'squashing') {
@@ -870,7 +875,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         return [`${target} contains ${branch}, but Haive skipped the merge.${kept}`];
       const squash =
         landing.squash === 'resume'
-          ? ` Finish will squash the merge as previously requested if it is still at the tip of ${target}.`
+          ? ` If you choose “${finishLabel()}”, Finish will squash the merge as previously requested if it is still at the tip of ${target}.`
           : '';
       const landed = `The merge of ${branch} already landed on ${target}${landing.squashed ? ' as a single squashed commit' : ''}.${push}${squash}`;
       if (landing.cleanup === 'unmerged')

@@ -1413,6 +1413,50 @@ describe('advanceStep auto-continue', () => {
     },
   );
 
+  it.each(['keep', 'remove_only'])(
+    'runs a valid %s preset after a Retry whose hidden merge boxes are ticked',
+    async (action) => {
+      const state = freshState();
+      const id = '12-worktree-cleanup';
+      Object.assign(state.taskStepRow, { stepId: id, rerunGeneration: 1 });
+      state.taskRow = { id: 'task-1', autoContinue: true, preAnswers: { [id]: { action } } };
+      state.cleanupDefaults = {
+        payload: {
+          rerunGeneration: 1,
+          defaults: { action, deleteBranch: true, squashMerge: true },
+        },
+      };
+      const def = makeStep({
+        form: () => ({
+          title: 'Cleanup',
+          fields: [
+            {
+              type: 'radio',
+              id: 'action',
+              label: 'Action',
+              required: true,
+              default: action,
+              options: [
+                { value: 'merge_remove', label: 'Merge and remove' },
+                { value: action, label: 'Other' },
+              ],
+            },
+            { type: 'checkbox', id: 'deleteBranch', label: 'Delete', default: true },
+            { type: 'checkbox', id: 'squashMerge', label: 'Squash', default: true },
+          ],
+        }),
+      });
+      def.metadata.id = id;
+      state.taskStepRow.formSchema = def.form!({} as never, {} as never);
+      expect((await run(state, def)).status).toBe('done');
+      expect(state.taskStepRow.formValues).toMatchObject({
+        action,
+        deleteBranch: false,
+        squashMerge: false,
+      });
+    },
+  );
+
   it('keeps failed cleanup parked across wakeups until a new Finish', async () => {
     const state = freshState();
     const id = '12-worktree-cleanup';
