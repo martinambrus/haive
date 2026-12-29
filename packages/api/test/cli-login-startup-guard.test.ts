@@ -1,6 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startStartupGuard } from '../src/routes/cli-login-banner.js';
 
+const diagnostics = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('@haive/shared', async (original) => {
+  const real = await original<typeof import('@haive/shared')>();
+  return {
+    ...real,
+    logger: {
+      ...real.logger,
+      child: (...args: Parameters<typeof real.logger.child>) =>
+        Object.assign(real.logger.child(...args), { warn: diagnostics.warn }),
+    },
+  };
+});
+
 const PRE = 2_000;
 const CAP = 10_000;
 const POLL = 500;
@@ -142,3 +155,34 @@ it('late removal after timeout retires the row only on confirmed completion', as
     vi.useRealTimers();
   }
 });
+
+it.each(['remove', 'retire'] as const)(
+  'logs late %s failures after the teardown bound',
+  async (phase) => {
+    vi.useFakeTimers();
+    diagnostics.warn.mockClear();
+    try {
+      const { removeLoginContainer } = await import('../src/routes/cli-login-banner.js');
+      const finish = Promise.withResolvers<void>();
+      const error = new Error('synthetic late daemon or row failure');
+      const removing = removeLoginContainer(
+        () => finish.promise,
+        async () => {
+          throw error;
+        },
+        10,
+      );
+      await vi.advanceTimersByTimeAsync(11);
+      expect(await removing).toBe('unknown');
+      if (phase === 'remove') finish.reject(error);
+      else finish.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(diagnostics.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ err: error }),
+        phase === 'remove' ? 'docker remove failed' : 'container row update failed',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

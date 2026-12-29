@@ -1795,17 +1795,26 @@ export async function removeLoginContainer(
   remove: () => Promise<unknown>,
   retire: () => Promise<unknown>,
   timeoutMs: number = CONTAINER_TEARDOWN_TIMEOUT_MS,
+  context: { containerRowId?: string; dockerContainerId?: string } = {},
 ): Promise<'removed' | 'unknown'> {
   let timer: NodeJS.Timeout | undefined;
   const removing = (async (): Promise<'removed' | 'unknown'> => {
     try {
       await remove();
     } catch (err) {
-      if ((err as { statusCode?: number }).statusCode !== 404) return 'unknown';
+      if ((err as { statusCode?: number }).statusCode !== 404) {
+        log.warn({ ...context, err }, 'docker remove failed');
+        return 'unknown';
+      }
     }
-    await retire();
-    return 'removed';
-  })().catch(() => 'unknown' as const);
+    try {
+      await retire();
+      return 'removed';
+    } catch (err) {
+      log.warn({ ...context, err }, 'container row update failed');
+      return 'unknown';
+    }
+  })();
   try {
     return await Promise.race([
       removing,
@@ -1830,6 +1839,8 @@ async function teardownContainer(
         .update(schema.containers)
         .set({ status: 'destroyed', destroyedAt: new Date() })
         .where(eq(schema.containers.id, containerRowId)),
+    CONTAINER_TEARDOWN_TIMEOUT_MS,
+    { containerRowId, dockerContainerId },
   );
   if (outcome === 'unknown')
     log.warn(
