@@ -580,8 +580,40 @@ async function runCliExecJob(
   // This common entry also covers token-less direct callers and every execution kind.
   await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, row.task, budgetJob);
 
+  async function deferStartedCodex(
+    expectedStart: Date,
+    reason: 'checking' | 'renewal',
+    retryAfterMs?: number,
+  ) {
+    const queued = await db.transaction(async (tx) => {
+      const [reset] = await tx
+        .update(schema.cliInvocations)
+        .set({ startedAt: null, timeoutMs: null })
+        .where(
+          and(
+            eq(schema.cliInvocations.id, row.id),
+            eq(schema.cliInvocations.startedAt, expectedStart),
+            isNull(schema.cliInvocations.endedAt),
+            isNull(schema.cliInvocations.supersededAt),
+          ),
+        )
+        .returning({ id: schema.cliInvocations.id });
+      if (!reset) return false;
+      if (payload.agentMiningId) {
+        await tx
+          .update(schema.taskStepAgentMinings)
+          .set({ status: 'pending', startedAt: null, updatedAt: new Date() })
+          .where(ownMiningRow(payload.agentMiningId, row.id));
+      }
+      if (payload.taskStepId) await markCliParkBegin(tx, payload.taskStepId);
+      return true;
+    });
+    if (queued) return deferCodexLogin(db, payload, budgetJob, waitedMs, reason, retryAfterMs);
+    return;
+  }
   const timeout = () => new Error('Timed out waiting for the Codex login.');
   const wait =
+    !row.startedAt &&
     row.cliProvider?.name === 'codex' &&
     (await codexLoginWait(
       cliAuthTaskVolumeName(payload.taskId, 'codex', 0),
@@ -593,6 +625,15 @@ async function runCliExecJob(
   // this total without charging the time spent preparing the run.
   const waitedMs = codexLoginWaitedMs(payload);
   const expired = waitedMs >= (budgetJob?.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS);
+  if (
+    row.startedAt &&
+    row.cliProvider?.name === 'codex' &&
+    row.cliProvider.authMode === 'subscription' &&
+    !(await codexTerminalScopeAllows(db, cliAuthScope(row.cliProvider)))
+  ) {
+    if (expired) throw timeout();
+    return deferStartedCodex(row.startedAt, 'checking');
+  }
   if (wait && !expired) return deferCodexLogin(db, payload, budgetJob, waitedMs, wait);
   if (
     !wait &&
@@ -861,32 +902,7 @@ async function runCliExecJob(
     if (err instanceof CodexLoginBusyError) {
       // A sibling won during preparation, or the token aged into range. Undo
       // only this pickup, never a later delivery, a Stop or a Retry.
-      const queued = await db.transaction(async (tx) => {
-        const [reset] = await tx
-          .update(schema.cliInvocations)
-          .set({ startedAt: null, timeoutMs: null })
-          .where(
-            and(
-              eq(schema.cliInvocations.id, row.id),
-              eq(schema.cliInvocations.startedAt, preparationStartedAt),
-              isNull(schema.cliInvocations.endedAt),
-              isNull(schema.cliInvocations.supersededAt),
-            ),
-          )
-          .returning({ id: schema.cliInvocations.id });
-        if (!reset) return false;
-        if (payload.agentMiningId) {
-          await tx
-            .update(schema.taskStepAgentMinings)
-            .set({ status: 'pending', startedAt: null, updatedAt: new Date() })
-            .where(ownMiningRow(payload.agentMiningId, row.id));
-        }
-        if (payload.taskStepId) await markCliParkBegin(tx, payload.taskStepId);
-        return true;
-      });
-      if (queued)
-        return deferCodexLogin(db, payload, budgetJob, waitedMs, err.reason, err.retryAfterMs);
-      return;
+      return deferStartedCodex(preparationStartedAt, err.reason, err.retryAfterMs);
     }
     // A failed load is recorded only on the job's known last attempt; else it goes back unrecorded.
     const job = budgetJob?.job as Partial<Pick<Job, 'attemptsMade' | 'opts'>> | undefined;
