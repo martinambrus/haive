@@ -4607,17 +4607,23 @@ async function durabilitySnapshotEntries(
 // A sibling's runner may be down. Check its mounted files on the host without
 // starting a runner or taking a boot turn while the upload row is locked.
 export async function ddevRecoveryFilePresent(key: string, repoSubpath: string): Promise<boolean> {
-  const entries = await durabilitySnapshotEntries(key, repoSubpath, 'files');
-  return entries.some(({ name }) => {
-    // Match the whole series suffix so a provisional Keep cannot match the base key.
-    const base = name.replace(/-[a-zA-Z0-9]+_\d+(?:\.\d+)*\.[a-zA-Z0-9]+$/, '');
-    return (
-      base !== name &&
-      (base === ddevImportSnapshotName(key) ||
-        base === ddevMigratedSnapshotName(key) ||
-        base === accessSnapshotName(key, name))
-    );
-  });
+  // Judge the file cold recovery would restore, not any readable one: a newer snapshot the
+  // runner cannot read is still the one it selects, and that restore would fail.
+  const chosen = selectDurabilityFile(key, await durabilitySnapshotEntries(key, repoSubpath));
+  if (!chosen) return false;
+  const verified = await durabilitySnapshotEntries(key, repoSubpath, 'files');
+  // Something is there that cannot be shown readable: unknown, never "no snapshot".
+  if (!verified.some(({ name }) => name === chosen.file))
+    throw new Error('The DDEV recovery snapshot could not be verified as readable by the runner');
+  // Match the whole series suffix so a provisional Keep cannot match the base key.
+  const name = chosen.file;
+  const base = name.replace(/-[a-zA-Z0-9]+_\d+(?:\.\d+)*\.[a-zA-Z0-9]+$/, '');
+  return (
+    base !== name &&
+    (base === ddevImportSnapshotName(key) ||
+      base === ddevMigratedSnapshotName(key) ||
+      base === accessSnapshotName(key, name))
+  );
 }
 
 async function latestDurabilitySnapshot(taskId: string, repoSubpath: string) {

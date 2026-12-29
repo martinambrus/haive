@@ -151,6 +151,20 @@ it('leaves a write-only snapshot provisional despite a successful command', asyn
   expect(await readdir(snapshots)).toEqual(['haive-access-pending-task-postgres_17.zst']);
 });
 
+it('keeps a readable slot as the previous backup over a newer one ddev cannot read', async () => {
+  const readable = path.join(snapshots, 'haive-access-task-0-postgres_17.zst');
+  await writeFile(readable, 'data');
+  await utimes(readable, 1, 1);
+  await writeFile(path.join(snapshots, 'haive-access-task-1-postgres_17.zst'), 'data', {
+    mode: 0o200,
+  });
+  expect(await snapshot()).toMatchObject({
+    previous: 'haive-access-task-0',
+    next: 'haive-access-task-1',
+  });
+  await expect(access(readable)).resolves.toBeUndefined();
+});
+
 it('rejects a zero-byte snapshot despite a successful command', async () => {
   await expect(snapshot({ EMPTY: '1' })).rejects.toThrow();
 });

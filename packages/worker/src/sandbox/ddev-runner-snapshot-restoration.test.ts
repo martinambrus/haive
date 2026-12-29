@@ -95,7 +95,33 @@ describe('recovery files available to the DDEV user', () => {
       if (rel === path) Object.assign(entry.stats, { uid, gid, mode });
       return entry;
     });
-    expect(await ddevRecoveryFilePresent('task', 'user/project')).toBe(present);
+    // A snapshot the runner cannot be shown to read is unknown, never "no snapshot".
+    if (present) expect(await ddevRecoveryFilePresent('task', 'user/project')).toBe(true);
+    else
+      await expect(ddevRecoveryFilePresent('task', 'user/project')).rejects.toThrow(
+        'could not be verified as readable',
+      );
+  });
+
+  it('finds no recovery file when the task has no snapshot', async () => {
+    listing.mockResolvedValue([{ name: 'other-postgres_17.zst' }]);
+    expect(await ddevRecoveryFilePresent('task', 'user/project')).toBe(false);
+  });
+
+  it('judges the snapshot cold recovery would restore, not an older readable one', async () => {
+    listing.mockResolvedValue([
+      { name: 'haive-import-task-postgres_17.zst' },
+      { name: 'haive-migrated-task-postgres_17.zst' },
+    ]);
+    stat.mockImplementation((anchor: string, rel: string) => {
+      const entry = snapshotStat(anchor, rel);
+      if (rel.endsWith('haive-migrated-task-postgres_17.zst'))
+        Object.assign(entry.stats, { mode: 0o200, mtimeMs: 2 });
+      return entry;
+    });
+    await expect(ddevRecoveryFilePresent('task', 'user/project')).rejects.toThrow(
+      'could not be verified as readable',
+    );
   });
 });
 

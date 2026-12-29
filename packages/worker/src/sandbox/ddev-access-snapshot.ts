@@ -69,13 +69,18 @@ async function main() {
     const stamp = entry.plain && entry.name.startsWith(prefix) && /^(\d+)-/.exec(entry.name.slice(prefix.length));
     if (stamp) {
       const name = prefix + stamp[1];
-      // A newer empty slot must be cleaned without displacing the last usable backup.
-      const prior = names.get(name) ?? -Infinity;
-      names.set(name, entry.nonempty ? Math.max(prior, entry.modified) : prior);
+      // A newer empty slot must be cleaned without displacing the last usable backup, and a
+      // backup ddev can read outranks a newer one it cannot, which a restore could not use.
+      const rank = entry.nonempty ? (entry.readable ? 2 : 1) : 0;
+      const prior = names.get(name) ?? { rank: 0, modified: -Infinity };
+      const better = rank > prior.rank || (rank > 0 && rank === prior.rank && entry.modified > prior.modified);
+      names.set(name, better ? { rank, modified: entry.modified } : prior);
     }
   }
-  const ordered = [...names.keys()].sort((a, b) => names.get(b) - names.get(a));
-  const previous = ordered.find(name => names.get(name) !== -Infinity) ?? null;
+  const ordered = [...names.keys()].sort(
+    (a, b) => names.get(b).rank - names.get(a).rank || names.get(b).modified - names.get(a).modified || 0,
+  );
+  const previous = ordered.find(name => names.get(name).rank > 0) ?? null;
   const next = previous === prefix + '0' ? prefix + '1' : prefix + '0';
   for (const stale of ordered) if (stale !== previous) await cleanup(stale);
   // DDEV refuses the base name even when only a provisional Keep matches
