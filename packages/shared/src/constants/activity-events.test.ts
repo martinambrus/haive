@@ -1,0 +1,6 @@
+import { expect, it } from 'vitest';
+import { HIDDEN_ACTIVITY_EVENT_TYPES } from './activity-events.js';
+
+it('keeps cleanup Retry defaults out of Activity', () => {
+  expect(HIDDEN_ACTIVITY_EVENT_TYPES).toContain('step.cleanup_defaults');
+});
