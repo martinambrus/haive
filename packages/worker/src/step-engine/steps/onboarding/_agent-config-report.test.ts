@@ -2689,6 +2689,7 @@ describe('T994u credential previews', () => {
   it.each([
     'composer config custom-headers.host "Authorization: Bearer VALUE"',
     'composer config custom-headers.host "X-Token: VALUE"',
+    'COMPOSER_AUTH="{\n  \\"bearer\\": {\n    \\"repo.v2.acme.io\\": \\"VALUE\\"\n  }\n}"',
     'COMPOSER_AUTH="{\n  \\"bearer\\": {\n    \\"host\\": \\"VALUE\\"\n  }\n}"',
   ])('T994w shows covered Composer values on extraction and replay %#', (template) => {
     const value = secret();

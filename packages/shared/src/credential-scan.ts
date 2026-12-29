@@ -411,6 +411,32 @@ function continues(line: string): boolean {
   return (line.length - i) % 2 === 1;
 }
 
+// Composer indexes auth entries by host. Restrict the spelling before URL
+// parsing so a credential, path or userinfo cannot be normalized into a host.
+function composerAuthHost(name: string): boolean {
+  if (name.length > 260) return false;
+  if (name.startsWith('[') || name.indexOf(':') !== name.lastIndexOf(':')) {
+    const literal = name.startsWith('[') ? name : '[' + name + ']';
+    return /^\[[\da-f:.]+\](?::\d{1,5})?$/i.test(literal) && URL.canParse('http://' + literal);
+  }
+  const [host, port] = name.split(':');
+  if (port !== undefined && (!/^\d{1,5}$/.test(port) || Number(port) > 65535)) return false;
+  const domain = host!.replace(/\.$/, '');
+  if (/^localhost$/i.test(domain)) return true;
+  const labels = domain.split('.');
+  if (/^[\d.]+$/.test(domain)) {
+    return (
+      labels.length === 4 &&
+      labels.every((label) => /^\d{1,3}$/.test(label) && Number(label) <= 255)
+    );
+  }
+  return (
+    domain.length <= 253 &&
+    labels.length > 1 &&
+    labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
+  );
+}
+
 // Only exempt complete maps. Walk the text itself rather than a parsed value:
 // JSON.parse keeps only the last of two duplicate keys, so a literal before a placeholder of
 // the same name would never be seen. A string followed by a colon is a key; every other string
@@ -443,7 +469,8 @@ function placeholderAuthMap(json: string, escaped: boolean, covered?: Covered): 
       let next = end + 1;
       while (' \t\r\n'.includes(json[next] ?? '.')) next++;
       if (json[next] === ':') {
-        if (composerNameCredential(value, i + 1, end, covered)) return false;
+        if (!composerAuthHost(value) && composerNameCredential(value, i + 1, end, covered))
+          return false;
       } else {
         if (covered?.(i + 1, end)) hasCoverage = true;
         else if (multiline || !mapPlaceholder(value)) return false;

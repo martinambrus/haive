@@ -1022,6 +1022,26 @@ describe('T994w preview coverage', () => {
     expect(hits(header(randomBytes(16).toString('hex')))).toEqual(new Set([1]));
   });
 
+  it.each([
+    'repo.v2.acme.io',
+    'composer.internal.company.io',
+    'localhost:8080',
+    '192.0.2.1:443',
+    '2001:db8::1',
+    '[2001:db8::1]:443',
+  ])(
+    'T994w-2 recognizes a Composer auth host %s beside placeholders and covered values',
+    (host) => {
+      const auth = (password: string) =>
+        "COMPOSER_AUTH='" +
+        JSON.stringify({ 'http-basic': { [host]: { username: '$U', password } } }) +
+        "'";
+      expect.soft(scanTextForCredentials('f', auth('$P'))).toEqual([]);
+      expect.soft(hits(auth(value))).toEqual(new Set());
+      expect(hits(auth(value), 1)).toEqual(new Set([1]));
+    },
+  );
+
   it.each([true, false])(
     'T994w-fix checks map keys independently of their covered values (escaped %s)',
     (escaped) => {
