@@ -5,6 +5,7 @@ import type { CliCommandSpec } from '../cli-adapters/types.js';
 import type { TransportPolicyRecord } from '../cli-adapters/transport-policy.js';
 
 export interface CliExecutionResult {
+  containerRemoval?: 'gone' | 'unknown';
   exitCode: number | null;
   stdout: string;
   stderr: string;

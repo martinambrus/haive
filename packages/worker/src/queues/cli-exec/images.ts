@@ -1,3 +1,4 @@
+import type { CliSpawner } from '../../cli-executor/index.js';
 import { randomUUID } from 'node:crypto';
 import { trackCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
 import { cliAuthScope, codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
@@ -371,7 +372,7 @@ export async function probeCliPath(
   }
   return trackCodexAuthEffect(provider, async () => {
     try {
-      const spawner = createSandboxSpawner(
+      const spawn = createSandboxSpawner(
         provider.wrapperContent,
         sandboxImage,
         null,
@@ -393,6 +394,14 @@ export async function probeCliPath(
         undefined,
         { id: randomUUID(), scope: cliAuthScope(provider) },
       );
+      const spawner: CliSpawner = (spec, opts) =>
+        trackCodexAuthEffect(
+          provider,
+          () => spawn(spec, opts),
+          (result) =>
+            result.containerRemoval === 'gone' ||
+            (result.containerRemoval !== 'unknown' && !result.timedOut && result.exitCode !== null),
+        );
       // Asked as each sandbox is made: the image wait above gave a login time to replace a volume.
       let loginReplaced: string | null = null;
       const startRefusal =

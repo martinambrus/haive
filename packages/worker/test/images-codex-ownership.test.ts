@@ -101,3 +101,32 @@ it('carries probe and scope labels to Docker without task or invocation labels',
   expect(labels['haive.task.id']).toBeUndefined();
   expect(labels['haive.invocation.id']).toBeUndefined();
 });
+
+it.each([
+  ['version', 'gone'],
+  ['version', 'unknown'],
+  ['auth', 'gone'],
+  ['auth', 'unknown'],
+] as const)(
+  'settles a timed-out %s probe only on confirmed removal: %s',
+  async (phase, containerRemoval) => {
+    const { pendingCodexAuthEffects } = await import('../src/sandbox/codex-auth-effect.js');
+    const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
+    const row = { ...provider('subscription'), userId: crypto.randomUUID() };
+    if (phase === 'auth')
+      seam.spawn.mockResolvedValueOnce({ exitCode: 0, stdout: 'codex fixture', stderr: '' });
+    seam.spawn.mockResolvedValueOnce({
+      exitCode: null,
+      stdout: '',
+      stderr: 'timeout',
+      timedOut: true,
+      containerRemoval,
+    } as never);
+    expect(await probeCliPath(db, cliAdapterRegistry.get('codex'), row)).toMatchObject({
+      ok: false,
+    });
+    expect(pendingCodexAuthEffects(cliAuthScope(row))).toHaveLength(
+      containerRemoval === 'gone' ? 0 : 1,
+    );
+  },
+);

@@ -1273,6 +1273,7 @@ export function createSandboxSpawner(
       stderr: result.stderr,
       durationMs: result.durationMs,
       timedOut: result.timedOut,
+      ...(result.containerRemoval ? { containerRemoval: result.containerRemoval } : {}),
       // A budget SIGKILL leaves exitCode null / 137 and NO spawn error, which reads
       // downstream exactly like a cancel or a worker-restart orphan — yet only this case
       // must come back with a bigger budget. Stamp the headline here, the one place where
