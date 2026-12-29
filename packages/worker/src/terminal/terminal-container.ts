@@ -330,6 +330,12 @@ export async function ensureShellContainer(
   const identity = repoMount?.subpath ? await checkoutIdentity(repoMount.subpath) : null;
   const hasTheseMounts = (info: Docker.ContainerInspectInfo) =>
     !opts.mountsIdentity || info.Config.Labels?.[SHELL_MOUNTS_LABEL] === opts.mountsIdentity;
+  if (
+    provider.name === 'codex' &&
+    provider.authMode === 'subscription' &&
+    !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+  )
+    throw new Error('A Codex terminal owns this login.');
   try {
     const inspect = await inspectOwnedShell(docker, containerName, opts);
     const containerId = inspect.Id;

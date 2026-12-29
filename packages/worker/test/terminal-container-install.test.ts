@@ -325,7 +325,7 @@ describe('short shell names', () => {
     owner: Record<string, string>,
     running = true,
     conflict = false,
-    terminalClaim = false,
+    terminalClaim: boolean | (() => boolean) = false,
   ) {
     const exec = vi.fn(async () => {
       throw new Error('no bash');
@@ -354,7 +354,10 @@ describe('short shell names', () => {
         db: {
           query: {
             codexTerminalAuth: {
-              findFirst: async () => (terminalClaim ? { state: 'active' } : undefined),
+              findFirst: async () =>
+                (typeof terminalClaim === 'function' ? terminalClaim() : terminalClaim)
+                  ? { state: 'active' }
+                  : undefined,
             },
             cliProviders: { findFirst: async () => provider },
             cliProviderSecrets: { findMany: async () => [] },
@@ -393,6 +396,22 @@ describe('short shell names', () => {
     'refuses Codex shell reuse under a claim (conflict=%s)',
     async (conflict) => {
       const h = shell(labels, true, conflict, true);
+      await expect(h.open()).rejects.toThrow('A Codex terminal owns this login.');
+      expect(h.exec).not.toHaveBeenCalled();
+      expect(h.remove).not.toHaveBeenCalled();
+      expect(h.createContainer).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    'refuses Codex shell reuse when a claim arrives during image resolution (conflict=%s)',
+    async (conflict) => {
+      let terminalClaim = false;
+      const h = shell(labels, true, conflict, () => terminalClaim);
+      vi.mocked(resolveSandboxImageTag).mockImplementationOnce(async () => {
+        terminalClaim = true;
+        return 'tib-sandbox:test';
+      });
       await expect(h.open()).rejects.toThrow('A Codex terminal owns this login.');
       expect(h.exec).not.toHaveBeenCalled();
       expect(h.remove).not.toHaveBeenCalled();
