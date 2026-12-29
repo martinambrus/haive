@@ -337,7 +337,7 @@ export async function rebuildDdevForTask(
     log.error({ taskId: payload.taskId, cause: safeErrorDetails(error) }, 'DDEV rebuild failed');
     // The API can stop waiting before removal ends, and BullMQ discards the result.
     const reason = bootFailureReason(error, ACCESS_FAILURE_REASON_MAX);
-    await recordRuntimeFailure(payload.taskId, jobId, reason);
+    await recordRuntimeFailure(payload.taskId, jobId, `DDEV rebuild failed. ${reason}`);
     return {
       ok: false,
       url: null,
@@ -585,9 +585,14 @@ export function startRuntimeEnsureWorker(
     const jobId = job?.id;
     const taskId = job?.data?.taskId;
     log.warn({ jobId, taskId, cause: safeErrorDetails(err) }, 'runtime-ensure job failed');
+    if (!taskId) return;
+    const reason = bootFailureReason(err, ACCESS_FAILURE_REASON_MAX);
     // Repository lookup and checkout admission can fail before the rebuild handler runs.
-    if (taskId && job?.name === RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV)
-      await recordRuntimeFailure(taskId, jobId, bootFailureReason(err, ACCESS_FAILURE_REASON_MAX));
+    if (job?.name === RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV)
+      await recordRuntimeFailure(taskId, jobId, `DDEV rebuild failed. ${reason}`);
+    // An error after the boot (the desktop start for Open Mailpit) is no diagnosis the
+    // panels receive. A "not now" error is retried by the panel and records nothing.
+    else if (!isNotABootFailure(err)) await recordRuntimeFailure(taskId, jobId, reason);
   });
   return worker;
 }

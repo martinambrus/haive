@@ -233,6 +233,28 @@ it.each(['ensure-runtime', 'navigate-mailpit'])(
   },
 );
 
+it('T986U-R3 records an Open Mailpit failure thrown after the boot', async () => {
+  runner();
+  const [, failed] = h.on.mock.calls.find(([event]) => event === 'failed')!;
+  const job = { id: 'job', name: 'navigate-mailpit', data: payload };
+  await failed(job, new Error('desktop did not start in /srv/private/file'));
+  expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+    taskId: 'task',
+    eventType: 'runtime.ensure.failed',
+    payload: { jobId: 'job', message: 'desktop did not start in [path]' },
+  });
+});
+
+it('T986U-R3 names a rebuild failure apart from a boot failure with the same reason', async () => {
+  h.rebuild.mockRejectedValueOnce(new Error('boot exited'));
+  await runner()({ id: 'job', name: 'rebuild-ddev', data: payload });
+  expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+    taskId: 'task',
+    eventType: 'runtime.ensure.failed',
+    payload: { jobId: 'job', message: 'DDEV rebuild failed. boot exited' },
+  });
+});
+
 it('T986U round 2 suppresses the same boot failure for one minute per task and message', async () => {
   const run = runner();
   h.ensure.mockRejectedValue(new Error('boot exited'));
