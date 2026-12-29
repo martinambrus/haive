@@ -82,6 +82,19 @@ describe('buildReviewForm', () => {
     expect(form.autoSubmit).toBeUndefined();
   });
 
+  it('T1022-3 gives blank questions non-empty accordion titles', () => {
+    const form = buildReviewForm(
+      detect({
+        reviewable: [{ ...detect().reviewable[0]!, question: '' }],
+        unanswered: [{ key: '0', question: ' \n\t\u0085 ', reason: 'Unknown' }],
+      }),
+    );
+    for (const field of form.fields) {
+      if (field.type !== 'accordion') throw new Error('expected accordion');
+      expect(field.items[0]!.title).toBe('(blank question)');
+    }
+  });
+
   it('auto-submits when nothing needs review (passthrough-only)', () => {
     const form = buildReviewForm(detect({ reviewable: [], unanswered: [] }));
     expect(form.fields).toHaveLength(0);
@@ -189,54 +202,95 @@ describe('knowledgeQaReviewStep.apply', () => {
     };
   }
 
-  it.each(['corrections', 'new answers'] as const)(
-    'T1022-3 ignores two blank %s through apply',
-    async (group) => {
-      await writeFile(path.join(kbDir, 'AUTH.md'), '# Already correct\n');
-      const questions = ['', ' \n\t\u0085 '];
-      const detected = detect({
-        reviewable:
-          group === 'corrections'
-            ? questions.map((question, i) => ({
-                key: String(i),
-                question,
-                answer: 'Old',
-                source: 'code',
-              }))
-            : [],
-        unanswered:
-          group === 'new answers'
-            ? questions.map((question, i) => ({
-                key: String(i),
-                question,
-                reason: 'Unknown',
-              }))
-            : [],
-        passthrough: [],
-        kbBefore: await snapshotKnowledgeBase(tmpRoot),
-      });
-      const prefix = group === 'corrections' ? 'review' : 'unanswered';
-      const formValues = { [`${prefix}__0`]: 'Answer', [`${prefix}__1`]: 'Answer' };
-      const review = collectReview(detected, formValues);
-      expect.soft(review.corrections).toEqual([]);
-      expect.soft(review.newAnswers).toEqual([]);
-      const out = await knowledgeQaReviewStep.apply(makeCtx(), {
-        iteration: 0,
-        previousIterations: [],
-        detected,
-        formValues,
-        llmOutput: fence({
-          kbUnchanged: ['', '(question 2)'].map((question) => ({
+  it('T1022-3 saves a default-confirmed blank code question proposal', async () => {
+    const detected = detect({
+      reviewable: [{ ...detect().reviewable[0]!, question: '' }],
+      unanswered: [],
+      passthrough: [],
+    });
+    const out = await knowledgeQaReviewStep.apply(makeCtx(), {
+      iteration: 0,
+      previousIterations: [],
+      detected,
+      formValues: {},
+      llmOutput: undefined,
+    });
+    expect.soft(out.confirmedCount).toBe(1);
+    expect.soft(out.kbWritten).toHaveLength(1);
+    expect(await readFile(path.join(kbDir, 'BUSINESS_LOGIC.md'), 'utf8')).toContain('code body');
+  });
+
+  describe.each(['corrections', 'new answers'] as const)('T1022-3 blank %s', (group) => {
+    it.each(['write', 'unchanged'] as const)(
+      'keeps both typed answers and requires both %s echoes',
+      async (kind) => {
+        await writeFile(path.join(kbDir, 'AUTH.md'), '# Already correct\n');
+        const questions = ['', ' \n\t\u0085 '];
+        const detected = detect({
+          reviewable:
+            group === 'corrections'
+              ? questions.map((question, i) => ({
+                  key: String(i),
+                  question,
+                  answer: 'Old',
+                  source: 'code',
+                }))
+              : [],
+          unanswered:
+            group === 'new answers'
+              ? questions.map((question, i) => ({
+                  key: String(i),
+                  question,
+                  reason: 'Unknown',
+                }))
+              : [],
+          passthrough: [],
+          kbBefore: await snapshotKnowledgeBase(tmpRoot),
+        });
+        if (kind === 'write') await writeFile(path.join(kbDir, 'AUTH.md'), '# Updated\n');
+        const prefix = group === 'corrections' ? 'review' : 'unanswered';
+        const formValues = { [`${prefix}__0`]: 'First answer', [`${prefix}__1`]: 'Second answer' };
+        const review = collectReview(detected, formValues);
+        expect
+          .soft(group === 'corrections' ? review.corrections : review.newAnswers)
+          .toMatchObject([
+            { question: questions[0], userAnswer: 'First answer' },
+            { question: questions[1], userAnswer: 'Second answer' },
+          ]);
+        expect.soft(knowledgeQaReviewStep.llm!.skipIf!({ detected, formValues })).toBe(false);
+        const prompt = knowledgeQaReviewStep.llm!.buildPrompt({ detected, formValues });
+        const keys = ['(blank question)', '(blank question) (question 2)'];
+        const headings = prompt
+          .split('\n')
+          .filter((line) => line.startsWith('### '))
+          .map((line) => line.replace(/^### \d+\. /, ''));
+        expect.soft(headings).toEqual(keys);
+        const output = (echoes: string[]) => {
+          const items = echoes.map((question) => ({
             question,
             relPath: 'AUTH.md',
+            section: 'Auth',
             reason: 'Already correct',
-          })),
-        }),
-      });
-      expect(out.correctedCount).toBe(0);
-      expect(out.newlyAnsweredCount).toBe(0);
-    },
-  );
+          }));
+          return fence(kind === 'write' ? { kbWrites: items } : { kbUnchanged: items });
+        };
+        const args = { iteration: 0, previousIterations: [], detected, formValues };
+        for (const key of keys) {
+          await expect
+            .soft(knowledgeQaReviewStep.apply(makeCtx(), { ...args, llmOutput: output([key]) }))
+            .rejects.toThrow(/not applied/i);
+        }
+        const out = await knowledgeQaReviewStep.apply(makeCtx(), {
+          ...args,
+          llmOutput: output(keys),
+        });
+        expect(out.correctedCount).toBe(kind === 'write' && group === 'corrections' ? 2 : 0);
+        expect(out.newlyAnsweredCount).toBe(kind === 'write' && group === 'new answers' ? 2 : 0);
+        expect(out.stillUnansweredCount).toBe(0);
+        expect(out.kbSkipped).toHaveLength(kind === 'unchanged' ? 2 : 0);
+      },
+    );
+  });
 
   it.each(['write', 'unchanged'])(
     'accepts collapsed question echoes in %s summaries',

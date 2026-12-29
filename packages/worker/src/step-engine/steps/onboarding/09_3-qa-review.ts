@@ -125,7 +125,6 @@ export function collectReview(
   let confirmedCount = 0;
 
   for (const r of detected.reviewable) {
-    if (!collapseToLine(r.question)) continue;
     const raw = values[`${REVIEW_PREFIX}${r.key}`];
     const val = typeof raw === 'string' ? raw.trim() : '';
     if (val.length === 0 || val === CONFIRM_VALUE) {
@@ -145,7 +144,6 @@ export function collectReview(
 
   const newAnswers: NewAnswer[] = [];
   for (const u of detected.unanswered) {
-    if (!collapseToLine(u.question)) continue;
     const raw = values[`${UNANSWERED_PREFIX}${u.key}`];
     const val = typeof raw === 'string' ? raw.trim() : '';
     if (val.length === 0 || val === SKIP_VALUE) continue;
@@ -170,7 +168,7 @@ export function buildReviewForm(detected: QaReviewDetect): FormSchema {
       description:
         'Expand each question. If the answer is right, leave it. If it is wrong, choose "No" and type the correct answer — the LLM will re-check it against the code and save it.',
       items: detected.reviewable.map((r) => ({
-        title: r.question,
+        title: collapseToLine(r.question) ? r.question : '(blank question)',
         defaultOpen: true,
         description: [
           `Answer: ${r.answer}`,
@@ -200,7 +198,7 @@ export function buildReviewForm(detected: QaReviewDetect): FormSchema {
       description:
         'The LLM could not answer these from the knowledge base or the code. Provide an answer to save it (the LLM will verify it and cite code), or leave it unanswered.',
       items: detected.unanswered.map((u) => ({
-        title: u.question,
+        title: collapseToLine(u.question) ? u.question : '(blank question)',
         defaultOpen: true,
         description: `No answer found: ${u.reason}`,
         fields: [
@@ -238,10 +236,12 @@ export function buildReviewForm(detected: QaReviewDetect): FormSchema {
 
 function keyedReviewItems(review: ReviewResult) {
   const items = [...review.corrections, ...review.newAnswers];
-  const reserved = new Set(items.map((item) => collapseToLine(item.question)));
+  const reserved = new Set(
+    items.map((item) => collapseToLine(item.question) || '(blank question)'),
+  );
   const used = new Set<string>();
   const withKey = <T extends Correction | NewAnswer>(item: T) => {
-    const base = collapseToLine(item.question);
+    const base = collapseToLine(item.question) || '(blank question)';
     let questionKey = base;
     let suffix = 2;
     // Reserve literal question text so a suffix cannot take a later item's key.
