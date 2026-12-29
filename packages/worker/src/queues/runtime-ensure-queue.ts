@@ -276,6 +276,7 @@ function refuseUnavailableCheckout(
  * already resolved its handle before this removal. */
 export async function rebuildDdevForTask(
   payload: RuntimeEnsurePayload,
+  jobId?: string,
 ): Promise<RuntimeEnsureResult> {
   // Set right before the removal path starts: a checkout refusal raised by the first reads is a
   // refusal, but once the rebuild has started a removal may have happened, so a failure stays one.
@@ -334,12 +335,15 @@ export async function rebuildDdevForTask(
     // Complete with a typed outcome so the API cannot mistake a finished failure
     // for BullMQ's bounded-wait rejection. The log needs only the error class and code.
     log.error({ taskId: payload.taskId, cause: safeErrorDetails(error) }, 'DDEV rebuild failed');
+    // The API can stop waiting before removal ends, and BullMQ discards the result.
+    const reason = bootFailureReason(error, ACCESS_FAILURE_REASON_MAX);
+    await recordRuntimeFailure(payload.taskId, jobId, reason);
     return {
       ok: false,
       url: null,
       mode: 'ddev',
       rebuildFailure: {
-        message: `DDEV rebuild failed. ${bootFailureReason(error, ACCESS_FAILURE_REASON_MAX)}\nTry again. Recovery may still be needed.`,
+        message: `DDEV rebuild failed. ${reason}\nTry again. Recovery may still be needed.`,
       },
     };
   }
@@ -544,7 +548,7 @@ export function startRuntimeEnsureWorker(
         };
         if (job.name === RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV) {
           void emitProgress('Rebuilding the DDEV environment…');
-          return rebuildDdevForTask(job.data);
+          return rebuildDdevForTask(job.data, job.id);
         }
         if (job.name === RUNTIME_ENSURE_JOB_NAMES.NAVIGATE_MAILPIT) {
           return navigateDesktopToMailpit(job.data.taskId, emitProgress);
@@ -577,10 +581,13 @@ export function startRuntimeEnsureWorker(
     }),
     { connection: getBullRedis(), concurrency },
   );
-  worker.on('failed', (job, err) => {
+  worker.on('failed', async (job, err) => {
     const jobId = job?.id;
     const taskId = job?.data?.taskId;
     log.warn({ jobId, taskId, cause: safeErrorDetails(err) }, 'runtime-ensure job failed');
+    // Repository lookup and checkout admission can fail before the rebuild handler runs.
+    if (taskId && job?.name === RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV)
+      await recordRuntimeFailure(taskId, jobId, bootFailureReason(err, ACCESS_FAILURE_REASON_MAX));
   });
   return worker;
 }

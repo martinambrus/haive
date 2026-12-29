@@ -263,6 +263,43 @@ it('T986U-6 handles a failed Activity write without losing the boot result', asy
   );
 });
 
+it('T986U round 2 keeps the scrubbed rebuild failure after the API stops waiting', async () => {
+  h.rebuild.mockRejectedValueOnce(new Error('cannot remove /srv/private/file'));
+  const result = await runner()({ id: 'job', name: 'rebuild-ddev', data: payload });
+  expect(result).toMatchObject({
+    rebuildFailure: { message: expect.stringContaining('cannot remove [path]') },
+  });
+  expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+    taskId: 'task',
+    eventType: 'runtime.ensure.failed',
+    payload: { jobId: 'job', message: expect.stringContaining('cannot remove [path]') },
+  });
+  expect(JSON.stringify(h.writeEvent.mock.calls)).not.toContain('private');
+});
+
+it('T986U round 2 records a rebuild job failure outside the rebuild itself', async () => {
+  const err = Object.assign(new Error('private query'), { params: ['secret'] });
+  h.task.mockRejectedValueOnce(err);
+  const job = { id: 'job', name: 'rebuild-ddev', data: payload };
+  await expect(runner()(job)).rejects.toBe(err);
+  const [, failed] = h.on.mock.calls.find(([event]) => event === 'failed')!;
+  await failed(job, err);
+  expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+    taskId: 'task',
+    eventType: 'runtime.ensure.failed',
+    payload: { jobId: 'job', message: expect.stringContaining('Database operation failed') },
+  });
+  expect(JSON.stringify(h.writeEvent.mock.calls)).not.toMatch(/secret|private/);
+});
+
+it('T986U round 2 leaves a refused rebuild out of failures', async () => {
+  h.repoStatus.value = 'cloning';
+  await expect(runner()({ id: 'job', name: 'rebuild-ddev', data: payload })).resolves.toEqual(
+    refusedRebuild,
+  );
+  expect(h.writeEvent).not.toHaveBeenCalled();
+});
+
 it.each(['rm', 'audit-insert', 'enqueue', 'context'] as const)(
   'returns a typed failure and logs an error when %s fails',
   async (source) => {
