@@ -1024,6 +1024,42 @@ describe('advanceStep auto-continue', () => {
     expect(checkbox && 'default' in checkbox ? checkbox.default : undefined).toBe(false);
   });
 
+  it.each([
+    ['workflow', 1, 'Provider unavailable'],
+    ['onboarding', 0, 'empty response'],
+  ] as const)(
+    'clears the previous model when the new %s canary fails',
+    async (pipeline, exitCode, reason) => {
+      const step = makeModelHealthStep(pipeline) as StepDefinition;
+      const state = freshState();
+      state.taskRow = {
+        id: 'task-1',
+        userId: 'user-1',
+        status: 'running',
+        currentStepId: step.metadata.id,
+        currentRound: 0,
+        orchestrationEpoch: 2,
+        autoContinue: false,
+        modelIdentity: { served: 'previous-model' },
+      };
+      Object.assign(state.taskStepRow, { stepId: step.metadata.id, status: 'waiting_cli' });
+      state.invocation = {
+        id: 'inv-2',
+        cliProviderId: 'new-provider',
+        endedAt: new Date(),
+        exitCode,
+        errorMessage: exitCode === 0 ? null : reason,
+        rawOutput: '',
+      };
+
+      expect(await run(state, step, undefined, { epoch: 2 })).toMatchObject({
+        status: 'failed',
+        row: { errorMessage: expect.stringContaining(reason) },
+      });
+      expect(state.taskRow.modelIdentity).toBeNull();
+    },
+  );
+
   it.each(['workflow', 'onboarding'])(
     'reports a failed %s health call without a second confirmation when auto-continue is switched off',
     async (pipeline) => {

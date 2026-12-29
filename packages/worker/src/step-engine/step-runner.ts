@@ -59,7 +59,7 @@ import { fixTestReviewNotice } from './steps/workflow/_fix-test-edits.js';
 import { resolveInvocationWorkerTree } from '../repo/worktree-git-boundary.js';
 import { upgradeRunConfigSchema, normalizeStepFormValues } from '@haive/shared/schemas';
 import { pollTaskCancellation } from './task-cancellation.js';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 import {
   and,
@@ -86,6 +86,7 @@ import {
   FIX_LOOP_ACTION_FIELD,
   IN_STACK_OLLAMA_HOSTS,
   IN_STACK_OLLAMA_URL,
+  MODEL_HEALTH_STEP_IDS,
   STEP_CAPABILITIES,
   configService,
   rethrowIfConfigUnavailable,
@@ -844,6 +845,28 @@ async function resolveLlmPhase(
   }
 
   const llmSpec = stepDef.llm!;
+
+  // A failed CLI never reaches apply, and a bad reply fails validation before
+  // apply can record the new identity. Invalidate the previous answer on both
+  // dispatch and recovery, while this pass still owns the task.
+  if (ctx.epoch != null && MODEL_HEALTH_STEP_IDS.includes(stepDef.metadata.id)) {
+    try {
+      await db
+        .update(schema.tasks)
+        .set({ modelIdentity: null, updatedAt: new Date() })
+        .where(
+          and(
+            continuationTaskTarget(ctx, stepDef.metadata.id),
+            isNotNull(schema.tasks.modelIdentity),
+          ),
+        );
+    } catch (err) {
+      ctx.logger.warn(
+        { ...safeErrorDetails(err), taskId: ctx.taskId },
+        'could not clear the previous canary identity',
+      );
+    }
+  }
 
   // Filter out CONSUMED invocations as well as superseded ones. A
   // consumed row is one whose output the runner has already incorporated
