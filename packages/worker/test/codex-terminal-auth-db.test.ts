@@ -102,6 +102,17 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
     );
     await entered.promise;
     await db.$client`select pg_terminate_backend(${holder.ownerPid!})`;
+    await expect
+      .poll(async () => {
+        const [row] =
+          await db.$client`select count(*)::int as count from pg_locks where pid = ${holder.ownerPid!} and locktype = 'advisory'`;
+        return row!.count;
+      })
+      .toBe(0);
+    // Prove the old lock cannot be the reason intent is refused below.
+    const next = await tryCliAuthLock(db, scope);
+    expect(next).not.toBeNull();
+    await next!();
     try {
       expect(pendingCodexAuthEffects(scope)).toHaveLength(1);
       expect(await createCodexTerminalClaim(db, provider, input())).toBeNull();

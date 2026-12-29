@@ -47,6 +47,7 @@ it('performs no effect when the delegated lock was lost', async () => {
     'synthetic lock loss',
   );
   expect(effect).not.toHaveBeenCalled();
+  expect(h.events).toEqual(['read', 'assert']);
 });
 
 it('tracks a delegated effect after its backend ends until the operation really finishes', async () => {
@@ -68,7 +69,14 @@ it('tracks a delegated effect after its backend ends until the operation really 
   try {
     expect(pendingCodexAuthEffects(cliAuthScope(provider))).toHaveLength(1);
     // The caller can stop waiting without retiring the underlying operation.
-    await Promise.race([work, Promise.resolve('caller timeout')]);
+    await expect(Promise.race([work, Promise.resolve('caller timeout')])).resolves.toBe(
+      'caller timeout',
+    );
+    const laterEffect = vi.fn();
+    await expect(withCodexAuthEffect(db, provider, laterEffect, 123)).rejects.toThrow(
+      'synthetic lock loss',
+    );
+    expect(laterEffect).not.toHaveBeenCalled();
     expect(pendingCodexAuthEffects(cliAuthScope(provider))).toHaveLength(1);
   } finally {
     finish.resolve();
