@@ -84,6 +84,7 @@ export const LSP_PROVIDER_IDENTITY_IGNORED_FIELDS = [
   'sandboxImageBuildError',
   'sandboxImageBuiltAt',
   'disableThinking',
+  'authSignOutScope',
   'authStatus',
   'authLastCheckedAt',
   'authMessage',

@@ -3,7 +3,8 @@ import type { HouseRulesStamp } from '@haive/shared/global-kb';
 import type { CodexAppServerVerdicts } from './codex-app-server-verdict.js';
 import type { TransportPolicy, TransportPolicyStamp } from './transport-policy.js';
 
-export type CliProviderRecord = typeof schema.cliProviders.$inferSelect;
+// Sign-out coordination is worker state, not an adapter setting or a synthetic provider input.
+export type CliProviderRecord = Omit<typeof schema.cliProviders.$inferSelect, 'authSignOutScope'>;
 export type CliProviderName = CliProviderRecord['name'];
 export type CliAuthMode = CliProviderRecord['authMode'];
 

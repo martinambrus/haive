@@ -1,3 +1,4 @@
+import { withCodexAuthEffect } from './codex-auth-effect.js';
 import type { Database } from '@haive/database';
 import {
   getCliProviderMetadata,
@@ -119,8 +120,8 @@ export async function watchLogin(
   };
 }
 
-/** Why a row may not use the login stored in its volumes, or null when it may. */
-export async function loginRefusal(
+/** Destination compatibility only; ownership is handled separately by admission callers. */
+export async function storedLoginRefusal(
   db: Database,
   row: LoginRow,
   runner: DockerRunner = defaultDockerRunner,
@@ -209,30 +210,38 @@ export async function prepareLoginVolumes(
   db: Database,
   row: LoginRow,
   runner: DockerRunner = defaultDockerRunner,
+  ownerPid?: number,
 ): Promise<string | null> {
-  if (!usesVolumeLogin(row)) return null;
-  const madeFor = loginDestinations(row.name, await rowLoginDestinations(db, row));
-  for (const volume of loginVolumes(row)) {
-    if (await runner.volumeExists(volume, { throwOnFailure: true })) {
-      const label = await runner.volumeLabel?.(volume, LOGIN_DESTINATIONS_LABEL);
-      const held = labelledDestinations(row.name, label);
-      if (coversDestinations(held, madeFor) && coversDestinations(madeFor, held)) continue;
-      await runner.removeStoppedContainersUsingVolume?.(volume);
-      const removed = await runner.volumeRemove(volume);
-      if (!removed.ok) {
-        return `${row.name}: the login stored for another address is still in use. Close the terminals using it, then log in again.`;
+  return withCodexAuthEffect(
+    db,
+    row,
+    async () => {
+      if (!usesVolumeLogin(row)) return null;
+      const madeFor = loginDestinations(row.name, await rowLoginDestinations(db, row));
+      for (const volume of loginVolumes(row)) {
+        if (await runner.volumeExists(volume, { throwOnFailure: true })) {
+          const label = await runner.volumeLabel?.(volume, LOGIN_DESTINATIONS_LABEL);
+          const held = labelledDestinations(row.name, label);
+          if (coversDestinations(held, madeFor) && coversDestinations(madeFor, held)) continue;
+          await runner.removeStoppedContainersUsingVolume?.(volume);
+          const removed = await runner.volumeRemove(volume);
+          if (!removed.ok) {
+            return `${row.name}: the login stored for another address is still in use. Close the terminals using it, then log in again.`;
+          }
+        }
+        const wanted = JSON.stringify(madeFor);
+        const created = await runner.volumeCreate(volume, { [LOGIN_DESTINATIONS_LABEL]: wanted });
+        if (!created.ok) return `${row.name}: the login volume could not be created.`;
+        // A helper mounting the volume meanwhile makes it first, and an existing one keeps its labels.
+        if (
+          runner.volumeLabel &&
+          (await runner.volumeLabel(volume, LOGIN_DESTINATIONS_LABEL)) !== wanted
+        ) {
+          return `${row.name}: the login volume was made again meanwhile. Log in again.`;
+        }
       }
-    }
-    const wanted = JSON.stringify(madeFor);
-    const created = await runner.volumeCreate(volume, { [LOGIN_DESTINATIONS_LABEL]: wanted });
-    if (!created.ok) return `${row.name}: the login volume could not be created.`;
-    // A helper mounting the volume meanwhile makes it first, and an existing one keeps its labels.
-    if (
-      runner.volumeLabel &&
-      (await runner.volumeLabel(volume, LOGIN_DESTINATIONS_LABEL)) !== wanted
-    ) {
-      return `${row.name}: the login volume was made again meanwhile. Log in again.`;
-    }
-  }
-  return null;
+      return null;
+    },
+    ownerPid,
+  );
 }

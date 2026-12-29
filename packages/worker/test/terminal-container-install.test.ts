@@ -6,6 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GIT_MCP_IMAGE_LABEL, GIT_MCP_SERVER_VERSION } from '../src/sandbox/git-mcp-pin.js';
 import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
 
+vi.mock('@haive/database', async (original) => ({
+  ...(await original<object>()),
+  tryCliAuthLock: async () => null,
+}));
+
 vi.mock('../src/queues/cli-exec-queue.js', () => ({
   resolveSandboxImageTag: vi.fn(async () => 'tib-sandbox:test'),
 }));
@@ -48,6 +53,7 @@ it.each(['task', 'repo'] as const)('stamps the install on a new %s shell', async
   } as unknown as Docker;
   const db = {
     query: {
+      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: {
         findFirst: async () => ({
           id: PROVIDER,
@@ -87,6 +93,7 @@ it.each(['task', 'repo'] as const)(
     const getContainer = vi.fn();
     const db = {
       query: {
+        codexTerminalAuth: { findFirst: async () => undefined },
         cliProviders: {
           findFirst: async () => ({ id: PROVIDER, userId: USER, enabled: false }),
         },
@@ -112,6 +119,7 @@ it.each(['task', 'repo'] as const)(
 it('checks provider ownership before disclosing that it is disabled', async () => {
   const db = {
     query: {
+      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: {
         findFirst: async () => ({ id: PROVIDER, userId: 'another-user', enabled: false }),
       },
@@ -164,6 +172,7 @@ it.each([
   } as unknown as Docker;
   const db = {
     query: {
+      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: {
         findFirst: async () => ({
           id: PROVIDER,
@@ -253,6 +262,7 @@ it.each([
     } as unknown as Docker;
     const db = {
       query: {
+        codexTerminalAuth: { findFirst: async () => undefined },
         cliProviders: {
           findFirst: async () => ({
             id: PROVIDER,
@@ -311,7 +321,12 @@ describe('short shell names', () => {
     'haive.scope': 'task',
     'haive.role': 'terminal-shell',
   };
-  function shell(owner: Record<string, string>, running = true, conflict = false) {
+  function shell(
+    owner: Record<string, string>,
+    running = true,
+    conflict = false,
+    terminalClaim: boolean | (() => boolean) = false,
+  ) {
     const exec = vi.fn(async () => {
       throw new Error('no bash');
     });
@@ -338,6 +353,12 @@ describe('short shell names', () => {
       ensureShellContainer({
         db: {
           query: {
+            codexTerminalAuth: {
+              findFirst: async () =>
+                (typeof terminalClaim === 'function' ? terminalClaim() : terminalClaim)
+                  ? { state: 'active' }
+                  : undefined,
+            },
             cliProviders: { findFirst: async () => provider },
             cliProviderSecrets: { findMany: async () => [] },
           },
@@ -371,6 +392,41 @@ describe('short shell names', () => {
     },
   );
 
+  it.each([false, true])(
+    'refuses Codex shell reuse under a claim (conflict=%s)',
+    async (conflict) => {
+      const h = shell(labels, true, conflict, true);
+      vi.mocked(resolveSandboxImageTag).mockClear();
+      await expect(h.open()).rejects.toThrow('A Codex terminal owns this login.');
+      expect(resolveSandboxImageTag).not.toHaveBeenCalled();
+      expect(h.exec).not.toHaveBeenCalled();
+      expect(h.remove).not.toHaveBeenCalled();
+      expect(h.createContainer).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    'refuses Codex shell reuse when a claim arrives during image resolution (conflict=%s)',
+    async (conflict) => {
+      let terminalClaim = false;
+      const h = shell(labels, true, conflict, () => terminalClaim);
+      vi.mocked(resolveSandboxImageTag).mockImplementationOnce(async () => {
+        terminalClaim = true;
+        return 'tib-sandbox:test';
+      });
+      await expect(h.open()).rejects.toThrow('A Codex terminal owns this login.');
+      expect(h.exec).not.toHaveBeenCalled();
+      expect(h.remove).not.toHaveBeenCalled();
+      expect(h.createContainer).not.toHaveBeenCalled();
+    },
+  );
+
+  it('terminal open succeeds while another holder has the scope lock', async () => {
+    const h = shell(labels);
+    await expect(h.open()).resolves.toMatchObject({ created: false, containerId: 'shell-id' });
+    expect(h.createContainer).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('pins a verified shell by ID (conflict=%s)', async (conflict) => {
     const h = shell(labels, true, conflict);
     const result = await h.open();
@@ -380,3 +436,62 @@ describe('short shell names', () => {
     ).toBe(true);
   });
 });
+
+it.each(['active', 'read failure'])(
+  'removes a new shell when its create guard sees %s',
+  async (state) => {
+    vi.stubEnv('CONFIG_ENCRYPTION_KEY', '');
+    const remove = vi.fn(async () => {});
+    const start = vi.fn(async () => {});
+    const claim = vi.fn(async () => undefined as unknown);
+    const container = {
+      id: 'shell-id',
+      remove,
+      start,
+      inspect: async () => {
+        throw Object.assign(new Error('absent'), { statusCode: 404 });
+      },
+      exec: vi.fn(async () => {
+        throw new Error('must not exec');
+      }),
+    };
+    const createContainer = vi.fn(async () => {
+      if (state === 'active') claim.mockResolvedValue({ state: 'active' });
+      else claim.mockRejectedValue(new Error('synthetic claim read failure'));
+      return container;
+    });
+    const db = {
+      query: {
+        codexTerminalAuth: { findFirst: claim },
+        cliProviders: {
+          findFirst: async () => ({
+            id: PROVIDER,
+            userId: USER,
+            name: 'codex',
+            enabled: true,
+            authMode: 'subscription',
+            isolateAuth: false,
+          }),
+        },
+        cliProviderSecrets: { findMany: async () => [] },
+      },
+    } as unknown as Database;
+    await expect(
+      ensureShellContainer({
+        db,
+        docker: { getContainer: () => container, createContainer } as unknown as Docker,
+        userId: USER,
+        scope: 'repo',
+        scopeId: SCOPE,
+        providerId: PROVIDER,
+        repoMount: null,
+        mcpServers: [],
+      }),
+    ).rejects.toThrow(
+      state === 'active' ? 'A Codex terminal owns this login.' : 'synthetic claim read failure',
+    );
+    expect(createContainer).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledWith({ force: true });
+    expect(start).not.toHaveBeenCalled();
+  },
+);

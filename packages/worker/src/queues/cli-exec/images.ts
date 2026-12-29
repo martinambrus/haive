@@ -1,3 +1,4 @@
+import { cliAuthScope, codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import { ComposedImageNotVerifiedError } from '../../lsp/composed-image-refs.js';
 import { asc, eq, inArray, ne, or } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
@@ -38,7 +39,11 @@ import { log } from './_shared.js';
 import { createSandboxSpawner } from './exec-core.js';
 import { handleBuildSandboxImageJob } from './handlers.js';
 import { providerPlainEnv } from '../../secrets/provider-secrets.js';
-import { loginRefusal, usableLoginMounts, watchLogin } from '../../sandbox/login-destinations.js';
+import {
+  storedLoginRefusal,
+  usableLoginMounts,
+  watchLogin,
+} from '../../sandbox/login-destinations.js';
 
 /** How long a background caller waits for ANOTHER builder to finish the image it needs,
  *  and how often it re-checks. Giving up instantly instead turns a routine rebuild into a
@@ -326,7 +331,17 @@ export async function probeCliPath(
     );
     // Read before the check: a login can replace a volume until a container holds it.
     replaced = await watchLogin(db, provider, mounts);
-    const refusal = await loginRefusal(db, provider);
+    if (
+      provider.name === 'codex' &&
+      provider.authMode === 'subscription' &&
+      !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+    )
+      return {
+        ok: false,
+        error: 'A Codex terminal owns this login.',
+        durationMs: Date.now() - startedAt,
+      };
+    const refusal = await storedLoginRefusal(db, provider);
     if (refusal) {
       return {
         ok: false,
@@ -352,21 +367,36 @@ export async function probeCliPath(
       durationMs: Date.now() - startedAt,
     };
   }
-  const spawner = createSandboxSpawner(
-    provider.wrapperContent,
-    sandboxImage,
-    null,
-    SANDBOX_WORKDIR,
-    null,
-    // egressDomains: a --version probe needs no model egress.
-    [],
-    [],
-    authMounts,
-  );
-  // Asked as each sandbox is made: the image wait above gave a login time to replace a volume.
-  let loginReplaced: string | null = null;
-  const startRefusal = replaced && (async () => (loginReplaced = await replaced(authMounts)));
   try {
+    const spawner = createSandboxSpawner(
+      provider.wrapperContent,
+      sandboxImage,
+      null,
+      SANDBOX_WORKDIR,
+      null,
+      // egressDomains: a --version probe needs no model egress.
+      [],
+      [],
+      authMounts,
+    );
+    // Asked as each sandbox is made: the image wait above gave a login time to replace a volume.
+    let loginReplaced: string | null = null;
+    const startRefusal =
+      replaced || (provider.name === 'codex' && provider.authMode === 'subscription')
+        ? async () => {
+            try {
+              if (
+                provider.name === 'codex' &&
+                provider.authMode === 'subscription' &&
+                !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+              )
+                return (loginReplaced = 'A Codex terminal owns this login.');
+              return (loginReplaced = replaced ? await replaced(authMounts) : null);
+            } catch {
+              return (loginReplaced = 'The Codex login ownership could not be read. Try again.');
+            }
+          }
+        : undefined;
     const versionResult = await spawner(
       {
         command: resolvedCommand,
@@ -494,11 +524,7 @@ export async function probeCliPath(
       authMessage: classification.message,
     };
   } catch (err) {
-    return {
-      ok: false,
-      error: safeErrorMessage(err),
-      durationMs: Date.now() - startedAt,
-    };
+    return { ok: false, error: safeErrorMessage(err), durationMs: Date.now() - startedAt };
   }
 }
 

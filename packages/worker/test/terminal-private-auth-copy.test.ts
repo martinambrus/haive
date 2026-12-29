@@ -5,6 +5,19 @@ import type { AuthMode, CliProviderName } from '@haive/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveCliAuthMounts } from '../src/sandbox/cli-auth-volume.js';
 
+const authLock = vi.hoisted(() => ({ held: false }));
+vi.mock('@haive/database', async (original) => ({
+  ...(await original<object>()),
+  tryCliAuthLock: async () => {
+    authLock.held = true;
+    return Object.assign(
+      async () => {
+        authLock.held = false;
+      },
+      { assertHeld: async () => {} },
+    );
+  },
+}));
 vi.mock('../src/queues/cli-exec-queue.js', () => ({
   resolveSandboxImageTag: vi.fn(async () => 'tib-sandbox:test'),
 }));
@@ -57,6 +70,7 @@ function harness(
     mountType?: string;
     scope?: 'task' | 'repo';
     onCreate?: () => void;
+    terminalClaim?: boolean;
   } = {},
 ) {
   vi.stubEnv('CONFIG_ENCRYPTION_KEY', '');
@@ -143,6 +157,9 @@ function harness(
   } as unknown as Docker;
   const db = {
     query: {
+      codexTerminalAuth: {
+        findFirst: async () => (opts.terminalClaim ? { state: 'active' } : undefined),
+      },
       cliProviders: { findFirst: async () => provider },
       cliProviderSecrets: { findMany: async () => [] },
     },
@@ -398,4 +415,18 @@ describe('a terminal whose login is replaced while it is made', () => {
     expect(start).toHaveBeenCalledTimes(starts ? 1 : 0);
     expect(remove).toHaveBeenCalledTimes(starts ? 0 : 1);
   });
+});
+
+it('does not hold the Codex scope lock through terminal creation', async () => {
+  const { open } = harness('codex', 0, { onCreate: () => expect(authLock.held).toBe(false) });
+  await open('repo');
+  expect(authLock.held).toBe(false);
+});
+
+it('opens no Codex terminal while a durable claim owns the login', async () => {
+  const { open, created, start, remove } = harness('codex', 0, { terminalClaim: true });
+  await expect(open('repo')).rejects.toThrow('A Codex terminal owns this login.');
+  expect(created).toHaveLength(0);
+  expect(start).not.toHaveBeenCalled();
+  expect(remove).not.toHaveBeenCalled();
 });

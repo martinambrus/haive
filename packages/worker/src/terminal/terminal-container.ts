@@ -1,3 +1,4 @@
+import { cliAuthScope, codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import { RunnerCollisionError } from '../sandbox/runner-probe.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -40,7 +41,11 @@ import {
 } from '../sandbox/sandbox-runner.js';
 import { SANDBOX_GID, SANDBOX_UID } from '../sandbox/sandbox-identity.js';
 import { usesPrivateAuthCopy } from '../sandbox/task-auth-volume.js';
-import { loginRefusal, usableLoginMounts, watchLogin } from '../sandbox/login-destinations.js';
+import {
+  storedLoginRefusal,
+  usableLoginMounts,
+  watchLogin,
+} from '../sandbox/login-destinations.js';
 import {
   CONTAINER_FAMILY,
   INSTALL_LABEL,
@@ -271,8 +276,14 @@ export async function ensureShellContainer(
   // Read before the check: a login can replace a volume until a container holds it.
   const replaced = await watchLogin(db, provider, storedMounts);
   // Keep the destination refusal before any container is reused or made.
-  const refusal = await loginRefusal(db, provider);
+  const refusal = await storedLoginRefusal(db, provider);
   if (refusal) throw new Error(refusal);
+  if (
+    provider.name === 'codex' &&
+    provider.authMode === 'subscription' &&
+    !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+  )
+    throw new Error('A Codex terminal owns this login.');
 
   // Resolve the same composed sandbox image cli-exec-queue uses so the
   // terminal sees the same toolchain (CLI binary + ripgrep + uv + env-template
@@ -319,6 +330,12 @@ export async function ensureShellContainer(
   const identity = repoMount?.subpath ? await checkoutIdentity(repoMount.subpath) : null;
   const hasTheseMounts = (info: Docker.ContainerInspectInfo) =>
     !opts.mountsIdentity || info.Config.Labels?.[SHELL_MOUNTS_LABEL] === opts.mountsIdentity;
+  if (
+    provider.name === 'codex' &&
+    provider.authMode === 'subscription' &&
+    !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+  )
+    throw new Error('A Codex terminal owns this login.');
   try {
     const inspect = await inspectOwnedShell(docker, containerName, opts);
     const containerId = inspect.Id;
@@ -538,10 +555,18 @@ export async function ensureShellContainer(
   }
   const containerId = shellContainer.id;
   // The container holds its volumes now; the image build above gave a login time to replace one.
-  const late = await replaced?.(authMounts);
-  if (late) {
+  try {
+    if (
+      provider.name === 'codex' &&
+      provider.authMode === 'subscription' &&
+      !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+    )
+      throw new Error('A Codex terminal owns this login.');
+    const late = await replaced?.(authMounts);
+    if (late) throw new Error(late);
+  } catch (err) {
     await shellContainer.remove({ force: true }).catch(() => undefined);
-    throw new Error(late);
+    throw err;
   }
   await shellContainer.start().catch((err) => {
     if (!isAlreadyRunningError(err)) throw err;

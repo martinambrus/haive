@@ -39,7 +39,10 @@ const provider = {
 function syncDb() {
   return {
     selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: provider.id }] }) }),
-    query: { cliProviders: { findFirst: async () => provider } },
+    query: {
+      codexTerminalAuth: { findFirst: async () => undefined, findMany: async () => [] },
+      cliProviders: { findFirst: async () => provider },
+    },
   } as unknown as Database;
 }
 function sourceLabel(userVolume: string, authMode = 'subscription', isolateAuth = false) {
@@ -78,7 +81,7 @@ describe('task auth sync shares the sign-out critical section', () => {
     const pending = syncProviderAuthBack(
       'task',
       provider,
-      {} as Database,
+      syncDb(),
       runner as unknown as DockerRunner,
     );
     await vi.advanceTimersByTimeAsync(500);
@@ -220,6 +223,23 @@ describe('a task copy replaced for a row that connects elsewhere', () => {
     return { runner: runner as unknown as DockerRunner, events, taskVol };
   }
 
+  it('creates no subscription task copy while a terminal owns the scope', async () => {
+    const db = syncDb();
+    vi.spyOn(db.query.codexTerminalAuth, 'findFirst').mockResolvedValue({
+      state: 'active',
+    } as never);
+    const { runner, events } = copyOf('owned-task');
+    runner.volumeExists = async (name) => name === defaultUserVolume;
+    await expect(
+      ensureTaskAuthVolumes(
+        { ...gatewayRow, authMode: 'subscription', destinations: [] },
+        'owned-task',
+        runner,
+        db,
+      ),
+    ).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    expect(events).toEqual([]);
+  });
   it('puts its login back in the volume it came from before replacing it', async () => {
     const { runner, events, taskVol } = copyOf('task-moved');
     await ensureTaskAuthVolumes(gatewayRow, 'task-moved', runner, syncDb());
@@ -332,6 +352,7 @@ it.each([
   async (authMode, isolateAuth, expectedUserVolume) => {
     const fake = createFakeDb({
       cliInvocations: schema.cliInvocations,
+      codexTerminalAuth: schema.codexTerminalAuth,
       cliProviders: schema.cliProviders,
     });
     const providerId = '00000000-0000-4000-8000-000000000010';
@@ -466,7 +487,10 @@ describe('an API-key copy of a login made through a gateway', () => {
     } as unknown as DockerRunner;
     const db = {
       selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: row.id }] }) }),
-      query: { cliProviders: { findFirst: async () => row } },
+      query: {
+        codexTerminalAuth: { findFirst: async () => undefined, findMany: async () => [] },
+        cliProviders: { findFirst: async () => row },
+      },
     } as unknown as Database;
     await ensureTaskAuthVolumes(ctx, 'task-key', runner, db);
     expect(JSON.parse(volumes.get(taskVol)![LABEL]!)).toEqual(both);

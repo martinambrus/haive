@@ -165,6 +165,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
   } as unknown as Docker;
   const db = {
     query: {
+      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: {
         findFirst: async () => ({
           id: PROVIDER,
@@ -560,3 +561,8 @@ it('T994.19 leaves an unterminated TOML string alone and warns', async () => {
     'failed to write mcp config into shell container',
   );
 });
+
+vi.mock('@haive/database', async (original) => ({
+  ...(await original<object>()),
+  tryCliAuthLock: async () => Object.assign(async () => {}, { assertHeld: async () => {} }),
+}));

@@ -138,6 +138,8 @@ export const cliProviders = pgTable(
     modelProvisionEnqueueId: uuid('model_provision_enqueue_id'),
     autoCompactWindow: integer('auto_compact_window'),
     autoCompactPercent: integer('auto_compact_percent'),
+    /** Durable exclusion until an interrupted Codex sign-out completes or is superseded. */
+    authSignOutScope: text('auth_sign_out_scope'),
   },
   (table) => [index('cli_providers_user_id_idx').on(table.userId)],
 );

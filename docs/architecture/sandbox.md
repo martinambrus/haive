@@ -1680,6 +1680,48 @@ wait minutes, so a login completed in between must survive it. Two pieces do tha
 Undo: revert the change; the column is ignored by the older release
 (`ALTER TABLE cli_providers DROP COLUMN IF EXISTS auth_generation` removes it).
 
+## Codex terminal login ownership (dormant)
+
+Decisions 164-165 (2026-12-28): a Codex task or repository terminal will own its login for the shell's life, so
+agents on that login wait, and its copy is published back when the shell closes or after a crash. PR 1 of three adds
+only the durable record and the guards that honour it. No production code creates a claim yet (PR 2 adds the
+producer, PR 3 turns it on), so with no claim row every path reaches the outcome it reached before.
+
+- **Record.** `codex_terminal_auth` (migration 0268) holds at most one unreleased row per `cliAuthScope` (partial
+  unique index on `scope` where `state <> 'released'`). It names the terminal, its owner, the source and credential
+  volumes, the container and the login generation it copied, never credential bytes, and has no foreign keys, so it
+  outlives the deletion of the task, terminal or provider row it describes.
+- **States.** `draining`, `preparing`, `active`, `stopping`, `publishing`, `released` and `blocked`
+  (`terminalTransitionAllowed`, `worker/src/sandbox/codex-terminal-auth.ts`). Any live state may go to `blocked`, which
+  records a `reason_code`; `blocked` goes back to `stopping` with a new `generation`. `released` needs a proof:
+  `published` from `publishing`, `never_exposed` from `draining`, `discarded_after_writer_removal` from `blocked` (the
+  admin "Discard terminal copy and log in again" action, PR 2). `transitionCodexTerminalClaim` compares id, generation
+  and state in one update, so a late callback of an earlier pass changes nothing and is told apart as `busy`, `stale`
+  or `invalid`.
+- **Readers.** `codexTerminalScopeAllows` (`@haive/shared/cli-auth-state`) allows when there is no claim or it is
+  released, and lets an agent's task copy publish only while the claim is `draining` and only for a recorded agent
+  obligation. Any other or unknown state refuses, and a failed read refuses too. Readers: agent admission and pickup
+  (`queues/cli-exec/handlers.ts`, `resolvers.ts`), which defer with `CodexLoginBusyError` and never write
+  `auth_status`; a redelivered started row takes only this ownership check, deferring through the catch path's park
+  timing; task copy prepare, publication and teardown (`task-auth-volume.ts`): an owed publication drains before an
+  ownership refusal, and teardown keeps a copy only while its publication is owed; the auth volume reaper, which reads
+  owners first, then claims; the api's login dialog and credential writes (`cli-login-banner.ts`, `cli-auth-write.ts`).
+- **Locks.** Short credential effects run inside `withCodexAuthEffect` (`worker/src/sandbox/codex-auth-effect.ts`):
+  the scope advisory lock, then the claim read, then the effect (login volume preparation, the chown helper, the login
+  container create). A login job may instead verify by backend pid that the api still holds that lock
+  (`assertCliAuthLockOwner`). No lock spans an image build, a CLI run or a network call: a terminal open and a provider
+  Test read the claim without the lock, before reusing a running shell and again at container create or start
+  (`startRefusal`, `guardCreate`), and a refused or failed guard removes the container it created
+  (`docker-runner.ts`). So a Codex subscription Test always creates, then starts, its probe container.
+- **Sign-out marker.** `cli_providers.auth_sign_out_scope` (migration 0269) is set while a sign-out job runs, so a
+  worker crash cannot let a terminal claim overtake an unfinished sign-out: `createCodexTerminalClaim` refuses while
+  it is set. A successful or superseded sign-out, a failed or expired one, and a new login
+  (`advanceVolumeLoginGeneration`) clear it.
+- **Undo.** Revert the commit. Both migrations are additive: an empty table and a null column change nothing, and
+  rollback is roll-forward (see [Database migrations](migrations.md)).
+- **Open for PR 2** (board T994 item 32): the api releases a delegated lock while the worker effect may still run;
+  Test probe containers carry no task or invocation labels; one sign-out job can clear another's marker.
+
 ## Version and package tokens in generated Dockerfiles
 
 `isVersionToken` / `assertVersionToken` (`@haive/shared`, `tooling/version-token.ts`) own the

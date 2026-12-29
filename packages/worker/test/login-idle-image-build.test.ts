@@ -21,6 +21,10 @@ const docker = vi.hoisted(() => {
   };
 });
 const engine = vi.hoisted(() => ({ createContainer: vi.fn() }));
+vi.mock('@haive/database', async (original) => ({
+  ...(await original<object>()),
+  tryCliAuthLock: async () => Object.assign(async () => {}, { assertHeld: async () => {} }),
+}));
 vi.mock('../src/sandbox/docker-runner.js', async (original) => {
   const actual = await original<typeof import('../src/sandbox/docker-runner.js')>();
   return { ...actual, defaultDockerRunner: { ...actual.defaultDockerRunner, ...docker } };
@@ -77,6 +81,7 @@ const tagFor = (name = 'codex', cliVersion = '1.2.3', id = A) =>
 
 function setup(...rows: Record<string, unknown>[]) {
   const fake = createFakeDb({
+    codexTerminalAuth: schema.codexTerminalAuth,
     cliProviders: schema.cliProviders,
     cliProviderSecrets: schema.cliProviderSecrets,
     containers: schema.containers,

@@ -116,3 +116,30 @@ describe('a private name the docker client itself reads is refused', () => {
     expect(dockerCalls('run')[0]!.args).toContain('DOCKER_HOST=tcp://fixture:1');
   });
 });
+
+describe('create guards release unstarted resources', () => {
+  it('removes a container when the guard throws after creation', async () => {
+    const fault = new Error('synthetic claim read failure');
+    await expect(
+      run({
+        guardCreate: async (create: () => Promise<unknown>) => {
+          await create();
+          throw fault;
+        },
+      }),
+    ).rejects.toBe(fault);
+    expect(dockerCalls('create')).toHaveLength(1);
+    expect(dockerCalls('rm')).toHaveLength(1);
+    expect(dockerCalls('start')).toHaveLength(0);
+  });
+  it('removes a container when the guard returns null after creation', async () => {
+    await run({
+      guardCreate: async (create: () => Promise<unknown>) => {
+        await create();
+        return null;
+      },
+    });
+    expect(dockerCalls('rm')).toHaveLength(1);
+    expect(dockerCalls('start')).toHaveLength(0);
+  });
+});

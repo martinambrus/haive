@@ -299,6 +299,7 @@ const dockerode = {
 let fake: ReturnType<typeof makeDb>;
 function makeDb() {
   const db = createFakeDb({
+    codexTerminalAuth: schema.codexTerminalAuth,
     repositories: schema.repositories,
     tasks: schema.tasks,
     taskSteps: schema.taskSteps,
@@ -724,3 +725,8 @@ describe('containers created before this change', () => {
     expect(Binds?.filter((bind) => bind.startsWith(`${REPOS_VOLUME}:`))).toEqual([]);
   });
 });
+
+vi.mock('@haive/database', async (original) => ({
+  ...(await original<object>()),
+  tryCliAuthLock: async () => Object.assign(async () => {}, { assertHeld: async () => {} }),
+}));

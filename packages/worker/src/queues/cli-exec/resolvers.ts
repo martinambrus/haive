@@ -1,3 +1,5 @@
+import { cliAuthScope, codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
+import { CodexLoginBusyError } from '../../sandbox/codex-credentials.js';
 import { appendInvocationStepWarning } from '../../step-engine/step-ownership.js';
 import { codexMcpInventory } from '../../sandbox/codex-mcp.js';
 import { enqueueClaimParkPoll } from '@haive/shared/task-claims';
@@ -90,7 +92,7 @@ import {
 } from '../../sandbox/task-auth-volume.js';
 import {
   keepsVolumeLogin,
-  loginRefusal,
+  storedLoginRefusal,
   rowLoginDestinations,
 } from '../../sandbox/login-destinations.js';
 import { getDb } from '../../db.js';
@@ -1220,6 +1222,8 @@ export async function resolveAuthMounts(
  */
 async function assertUserAuthReady(db: Database, provider: CliProviderRecord): Promise<void> {
   if (provider.authMode !== 'subscription') return;
+  if (provider.name === 'codex' && !(await codexTerminalScopeAllows(db, cliAuthScope(provider))))
+    throw new CodexLoginBusyError();
   const providerName = provider.name as CliProviderName;
   const hasVolume = await userAuthVolumeExists({
     userId: provider.userId,
@@ -1228,7 +1232,7 @@ async function assertUserAuthReady(db: Database, provider: CliProviderRecord): P
     authMode: provider.authMode,
     isolateAuth: provider.isolateAuth,
   });
-  const refusal = hasVolume ? await loginRefusal(db, provider) : null;
+  const refusal = hasVolume ? await storedLoginRefusal(db, provider) : null;
   if (hasVolume && !refusal) return;
 
   if (provider.authStatus === 'ok') {

@@ -855,3 +855,45 @@ it('Grok sign-out removes retired copies even after its login volume is gone', a
   expect(runner.removed).toEqual([`${base}_retired_copy`, `${base}_retired_legacy`]);
   expect(runner.existing.size).toBe(1);
 });
+
+it('defers a resumed Codex sign-out owned by a terminal before any removal', async () => {
+  const row = makeProviderRow({ name: 'codex' });
+  const db = makeDb(row, { updateSet: null });
+  (db.query as unknown as Record<string, unknown>).codexTerminalAuth = {
+    findFirst: async () => ({ state: 'active' }),
+  };
+  const runner = makeRunner({ existing: [] });
+  const job = {
+    timestamp: Date.now(),
+    token: 'tok',
+    data: { signOutStarted: true },
+    moveToDelayed: vi.fn(),
+    updateData: vi.fn(),
+  };
+  await expect(
+    handleSignOutJob(db, { providerId: row.id, userId: row.userId }, runner, job as never),
+  ).rejects.toMatchObject({ name: 'DelayedError' });
+  expect(runner.removed).toEqual([]);
+});
+
+it('clears sign-out exclusion on a settled partial removal failure', async () => {
+  vi.useFakeTimers();
+  const row = { ...makeProviderRow(), authGeneration: 'login', authSignOutScope: 'scope' };
+  const calls: DbCalls = { updateSet: null };
+  const runner = {
+    volumeExists: async () => true,
+    volumeRemove: async () => ({ ok: false, stderr: 'synthetic refusal' }),
+  } as unknown as DockerRunner;
+  try {
+    const pending = handleSignOutJob(
+      makeDb(row, calls),
+      { providerId: row.id, userId: row.userId, authGeneration: row.authGeneration },
+      runner,
+    );
+    await vi.runAllTimersAsync();
+    expect(await pending).toMatchObject({ ok: false });
+    expect(calls.updateSet).toMatchObject({ authSignOutScope: null });
+  } finally {
+    vi.useRealTimers();
+  }
+});

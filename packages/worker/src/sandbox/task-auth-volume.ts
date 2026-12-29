@@ -1,3 +1,4 @@
+import { codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import {
   drainCodexPublications,
   CODEX_ACCOUNT_CHANGED,
@@ -1194,7 +1195,19 @@ async function ensureTaskAuthVolumesUnlocked(
           )
         : undefined;
     try {
-      if (release) ({ userHasData } = await readSource());
+      if (release) {
+        if (
+          ctx.providerName === 'codex' &&
+          ctx.authMode === 'subscription' &&
+          db &&
+          !(await codexTerminalScopeAllows(
+            db,
+            cliAuthScope({ ...ctx, name: ctx.providerName, id: ctx.providerId }),
+          ))
+        )
+          throw new CodexLoginBusyError();
+        ({ userHasData } = await readSource());
+      }
       await makeTaskCopy(ctx, taskId, runner, idx, userHasData, invocationId);
     } finally {
       await release?.();
@@ -2600,11 +2613,21 @@ export function codexLoginForRun(
       const underLock = async <T>(
         work: (release: CliAuthLock) => Promise<T>,
         cancel?: AbortSignal,
+        publication = false,
       ) => {
         const release = await waitForCliAuthLock(db, volume, waitMs, ...(cancel ? [cancel] : []));
         if (!release) throw new CodexLoginBusyError();
         try {
           cancel?.throwIfAborted();
+          if (
+            !(await codexTerminalScopeAllows(
+              db,
+              volume,
+              mode === 'mirror' || publication ? 'publication' : 'admission',
+              mode === 'mirror' || publication,
+            ))
+          )
+            throw new CodexLoginBusyError();
           return await work(release);
         } finally {
           await release();
@@ -2624,13 +2647,17 @@ export function codexLoginForRun(
           throw new CliAuthRetryableError('cli_auth_probe_unknown');
         return verifyCodexCopy(db, provider, copy, runner, copy !== taskId);
       };
-      const guard: CodexScope['guard'] = (copy, cancel) => (create) =>
-        underLock(async (release) => {
-          if (!(await verify(copy))) return null;
-          await release.assertHeld();
-          cancel?.throwIfAborted();
-          return create();
-        }, cancel);
+      const guard: CodexScope['guard'] = (copy, cancel, publication) => (create) =>
+        underLock(
+          async (release) => {
+            if (!(await verify(copy))) return null;
+            await release.assertHeld();
+            cancel?.throwIfAborted();
+            return create();
+          },
+          cancel,
+          publication,
+        );
       // Pickup precedes the sandbox watcher. A sequence can also
       // release after its last sandbox watcher has stopped.
       const watch = !signal && mode !== 'refresh' ? watchSupersededRun(invocationId) : undefined;
@@ -2642,11 +2669,15 @@ export function codexLoginForRun(
           { signal: signal ? AbortSignal.any([signal, timeout]) : timeout },
           async () => {
             entered = true;
-            const allowed = await underLock(async (release) => {
-              const verified = await verify(mode === 'check' ? undefined : taskId);
-              await release.assertHeld();
-              return verified;
-            }, signal);
+            const allowed = await underLock(
+              async (release) => {
+                const verified = await verify(mode === 'check' ? undefined : taskId);
+                await release.assertHeld();
+                return verified;
+              },
+              signal,
+              true,
+            );
             if (!allowed) return run();
             const scope = await codexScope(
               db,
@@ -2658,6 +2689,8 @@ export function codexLoginForRun(
               signal,
               mode === 'check',
             );
+            // Owed publications may drain first; neither that role nor its scope admits a new run.
+            await underLock(async () => {}, signal);
             return run(scope);
           },
         );
@@ -2951,7 +2984,11 @@ export async function syncProviderAuthBack(
       }
     }
     if (provider.name === 'codex') {
-      if (lockWaitMs === 0 && provider.authMode === 'subscription')
+      if (
+        lockWaitMs === 0 &&
+        provider.authMode === 'subscription' &&
+        (await codexTerminalScopeAllows(db, userVol, 'publication', true))
+      )
         await codexScope(db, provider, runner);
       const mirrored = await mirrorCodexCredentials(taskVol, runner);
       if (mirrored === false) {
@@ -2983,6 +3020,12 @@ export async function syncProviderAuthBack(
     if (!shouldSyncAuthBack(taskToken, userToken, taskMtime, userMtime)) return false;
 
     await release.assertHeld();
+    if (
+      provider.name === 'codex' &&
+      provider.authMode === 'subscription' &&
+      !(await codexTerminalScopeAllows(db, userVol, 'publication', true))
+    )
+      throw new CodexLoginBusyError();
     const copied = await copyAuthFileBack(
       taskVol,
       userVol,

@@ -809,6 +809,8 @@ export interface CliProbeResult {
 }
 
 export interface CliLoginCreateJobPayload {
+  /** Backend of the API-held login lock; never supplied by a browser. */
+  authLockPid?: number;
   /** Unique API-owned lease, written before this job is enqueued. Absent on older jobs. */
   leaseId?: string;
   providerId: string;

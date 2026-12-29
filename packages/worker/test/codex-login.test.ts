@@ -259,6 +259,7 @@ it('S verifies the current provider and both labels under the same advisory lock
     select: () => ({ from: () => ({ where: () => [] }) }),
     selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: provider.id }] }) }),
     query: {
+      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: { findFirst: async () => provider },
       cliInvocations: { findMany: async () => [] },
     },
@@ -275,7 +276,7 @@ it('S verifies the current provider and both labels under the same advisory lock
   const run = vi.fn(async (scope?: credentials.CodexScope) => {
     expect(lock).toHaveBeenCalledWith(db, volume, 15_000);
     expect(release.assertHeld).toHaveBeenCalledOnce();
-    expect(release).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledTimes(2);
     expect(scope?.volume).toBe(volume);
   });
   try {
@@ -283,7 +284,7 @@ it('S verifies the current provider and both labels under the same advisory lock
     source = 'elsewhere';
     await expect(login.withLock(run, 'refresh')).rejects.toThrow('cli_auth_probe_unknown');
     expect(run).toHaveBeenCalledOnce();
-    expect(release).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledTimes(3);
   } finally {
     lock.mockRestore();
   }
@@ -462,6 +463,7 @@ function guarded(mode: 'api_key' | 'subscription' = 'subscription', legacy = fal
     select: () => ({ from: () => ({ where: () => [] }) }),
     selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: provider.id }] }) }),
     query: {
+      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: { findFirst: async () => provider },
       cliInvocations: { findMany: async () => [] },
       tasks: { findFirst: async () => undefined },
@@ -1378,3 +1380,66 @@ it.each(['unparsable', 'oversized'])(
     );
   },
 );
+
+it('terminal ownership overrides safe-budget overlap and is rechecked at launch', async () => {
+  const f = guarded('subscription', false, 7200),
+    a = f.task();
+  const read = vi.spyOn(f.db.query.codexTerminalAuth, 'findFirst');
+  expect(
+    await credentials.codexLoginWait(a.mounts[0]!.source, 1000, a.docker, a.mounts[0]!.codexLogin),
+  ).toBe(false);
+  read.mockResolvedValue({ state: 'draining' } as any);
+  expect(
+    await credentials.codexLoginWait(a.mounts[0]!.source, 1000, a.docker, a.mounts[0]!.codexLogin),
+  ).not.toBe(false);
+  await expect(a.dispatch(undefined, 1000)).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+  expect(a.starts).toEqual([]);
+});
+
+it('an agent admitted before terminal intent can publish its recorded rotation while draining', async () => {
+  const f = guarded(),
+    a = f.task();
+  await a.dispatch(async () => {
+    expect(f.markers()).toHaveLength(1);
+    vi.spyOn(f.db.query.codexTerminalAuth, 'findFirst').mockResolvedValue({
+      state: 'draining',
+    } as any);
+    a.rotate();
+    return true;
+  });
+  expect(f.markers()).toEqual([]);
+  expect(f.rotated()).toBe(true);
+});
+
+it('the helper create guard rechecks a terminal intent arriving after scope verification', async () => {
+  const f = guarded(),
+    a = f.task();
+  const created = { exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false };
+  const create = vi.fn(async () => created);
+  await a.mounts[0]!.codexLogin!.withLock(async (scope) => {
+    vi.spyOn(f.db.query.codexTerminalAuth, 'findFirst').mockResolvedValue({
+      state: 'draining',
+    } as any);
+    await expect(scope!.guard!()!(create)).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    expect(create).not.toHaveBeenCalled();
+    // The publication role belongs to the already-recorded agent obligation.
+    expect(await scope!.guard!(undefined, undefined, true)!(create)).toBe(created);
+  }, 'refresh');
+});
+
+it('drains an already owed publication at pickup before refusing terminal ownership', async () => {
+  const f = guarded(),
+    a = f.task();
+  a.rotate();
+  const marker = `.haive-codex-run-${a.invocationId}-owed-${a.taskId}-1`;
+  writeFileSync(join(f.login, marker), '');
+  vi.spyOn(f.db.query.codexTerminalAuth, 'findFirst').mockResolvedValue({
+    state: 'draining',
+  } as never);
+  expect(
+    await credentials.codexLoginWait(a.mounts[0]!.source, 1000, a.docker, a.mounts[0]!.codexLogin),
+  ).not.toBe(false);
+  expect(f.markers()).toEqual([]);
+  expect(f.rotated()).toBe(true);
+  expect(a.starts).toEqual([]);
+});

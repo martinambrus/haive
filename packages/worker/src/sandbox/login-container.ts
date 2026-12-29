@@ -1,3 +1,4 @@
+import { withCodexAuthEffect } from './codex-auth-effect.js';
 import { CLI_LOGIN_LABEL, CLI_LOGIN_LEASE_LABEL } from '@haive/shared/cli-login-lease';
 import { INSTALL_LABEL, installId } from '@haive/shared';
 import Docker from 'dockerode';
@@ -27,6 +28,7 @@ const HEADLESS_AUTH_ENV: Record<string, string> = {
 };
 
 export interface CreateLoginContainerOpts {
+  authLockPid?: number;
   leaseId?: string;
   provider: CliProviderRecord;
   commandSpec: CliCommandSpec;
@@ -75,28 +77,34 @@ export async function createSandboxLoginContainer(
   const mergedEnv: Record<string, string> = { ...HEADLESS_AUTH_ENV, ...commandSpec.env };
   const envArr = Object.entries(mergedEnv).map(([k, v]) => `${k}=${v}`);
 
-  const dockerContainer = await docker.createContainer({
-    Labels: {
-      [CLI_LOGIN_LABEL]: '1',
-      [INSTALL_LABEL]: installId(),
-      ...(opts.leaseId ? { [CLI_LOGIN_LEASE_LABEL]: opts.leaseId } : {}),
-    },
-    Image: opts.imageTag,
-    Cmd: [commandSpec.command, ...commandSpec.args],
-    Env: envArr,
-    Tty: true,
-    OpenStdin: true,
-    StdinOnce: false,
-    AttachStdin: true,
-    AttachStdout: true,
-    AttachStderr: true,
-    WorkingDir: SANDBOX_WORKDIR,
-    User: SANDBOX_USER,
-    HostConfig: {
-      AutoRemove: false,
-      Binds: binds,
-    },
-  });
+  const dockerContainer = await withCodexAuthEffect(
+    db,
+    provider,
+    () =>
+      docker.createContainer({
+        Labels: {
+          [CLI_LOGIN_LABEL]: '1',
+          [INSTALL_LABEL]: installId(),
+          ...(opts.leaseId ? { [CLI_LOGIN_LEASE_LABEL]: opts.leaseId } : {}),
+        },
+        Image: opts.imageTag,
+        Cmd: [commandSpec.command, ...commandSpec.args],
+        Env: envArr,
+        Tty: true,
+        OpenStdin: true,
+        StdinOnce: false,
+        AttachStdin: true,
+        AttachStdout: true,
+        AttachStderr: true,
+        WorkingDir: SANDBOX_WORKDIR,
+        User: SANDBOX_USER,
+        HostConfig: {
+          AutoRemove: false,
+          Binds: binds,
+        },
+      }),
+    opts.authLockPid,
+  );
 
   try {
     const inserted = await db

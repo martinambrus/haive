@@ -1,3 +1,5 @@
+import { withCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
+import { codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import { calculateInvocationCompletion } from './invocation-completion.js';
 import {
   taskWriteTarget,
@@ -578,10 +580,41 @@ async function runCliExecJob(
   // This common entry also covers token-less direct callers and every execution kind.
   await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, row.task, budgetJob);
 
+  async function deferStartedCodex(
+    expectedStart: Date,
+    reason: 'checking' | 'renewal',
+    retryAfterMs?: number,
+  ) {
+    const queued = await db.transaction(async (tx) => {
+      const [reset] = await tx
+        .update(schema.cliInvocations)
+        .set({ startedAt: null, timeoutMs: null })
+        .where(
+          and(
+            eq(schema.cliInvocations.id, row.id),
+            eq(schema.cliInvocations.startedAt, expectedStart),
+            isNull(schema.cliInvocations.endedAt),
+            isNull(schema.cliInvocations.supersededAt),
+          ),
+        )
+        .returning({ id: schema.cliInvocations.id });
+      if (!reset) return false;
+      if (payload.agentMiningId) {
+        await tx
+          .update(schema.taskStepAgentMinings)
+          .set({ status: 'pending', startedAt: null, updatedAt: new Date() })
+          .where(ownMiningRow(payload.agentMiningId, row.id));
+      }
+      if (payload.taskStepId) await markCliParkBegin(tx, payload.taskStepId);
+      return true;
+    });
+    if (queued) return deferCodexLogin(db, payload, budgetJob, waitedMs, reason, retryAfterMs);
+    return;
+  }
   const timeout = () => new Error('Timed out waiting for the Codex login.');
   const wait =
-    row.cliProvider?.name === 'codex' &&
     !row.startedAt &&
+    row.cliProvider?.name === 'codex' &&
     (await codexLoginWait(
       cliAuthTaskVolumeName(payload.taskId, 'codex', 0),
       payload.timeoutMs,
@@ -592,6 +625,15 @@ async function runCliExecJob(
   // this total without charging the time spent preparing the run.
   const waitedMs = codexLoginWaitedMs(payload);
   const expired = waitedMs >= (budgetJob?.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS);
+  if (
+    row.startedAt &&
+    row.cliProvider?.name === 'codex' &&
+    row.cliProvider.authMode === 'subscription' &&
+    !(await codexTerminalScopeAllows(db, cliAuthScope(row.cliProvider)))
+  ) {
+    if (expired) throw timeout();
+    return deferStartedCodex(row.startedAt, 'checking');
+  }
   if (wait && !expired) return deferCodexLogin(db, payload, budgetJob, waitedMs, wait);
   if (
     !wait &&
@@ -860,32 +902,7 @@ async function runCliExecJob(
     if (err instanceof CodexLoginBusyError) {
       // A sibling won during preparation, or the token aged into range. Undo
       // only this pickup, never a later delivery, a Stop or a Retry.
-      const queued = await db.transaction(async (tx) => {
-        const [reset] = await tx
-          .update(schema.cliInvocations)
-          .set({ startedAt: null, timeoutMs: null })
-          .where(
-            and(
-              eq(schema.cliInvocations.id, row.id),
-              eq(schema.cliInvocations.startedAt, preparationStartedAt),
-              isNull(schema.cliInvocations.endedAt),
-              isNull(schema.cliInvocations.supersededAt),
-            ),
-          )
-          .returning({ id: schema.cliInvocations.id });
-        if (!reset) return false;
-        if (payload.agentMiningId) {
-          await tx
-            .update(schema.taskStepAgentMinings)
-            .set({ status: 'pending', startedAt: null, updatedAt: new Date() })
-            .where(ownMiningRow(payload.agentMiningId, row.id));
-        }
-        if (payload.taskStepId) await markCliParkBegin(tx, payload.taskStepId);
-        return true;
-      });
-      if (queued)
-        return deferCodexLogin(db, payload, budgetJob, waitedMs, err.reason, err.retryAfterMs);
-      return;
+      return deferStartedCodex(preparationStartedAt, err.reason, err.retryAfterMs);
     }
     // A failed load is recorded only on the job's known last attempt; else it goes back unrecorded.
     const job = budgetJob?.job as Partial<Pick<Job, 'attemptsMade' | 'opts'>> | undefined;
@@ -1166,7 +1183,9 @@ async function probeProvider(
     secrets = await resolveProviderSecrets(db, payload.providerId);
   }
 
-  const probed = await probeCliPath(db, adapter, provider, secrets, { candidateOnly });
+  const probed = await probeCliPath(db, adapter, provider, secrets, {
+    candidateOnly,
+  });
   // CLI diagnostics can echo its environment. A candidate's raw output never enters the
   // persisted queue result, provider health, or logs, including version/unknown failures.
   const cli = candidateOnly
@@ -1660,6 +1679,12 @@ export async function handleLoginCreateJob(
 
   // The API login session already owns this scope. A socket closed during creation
   // can release it before the helper ends; sign-out retries transient removal failures.
+  if (
+    provider.name === 'codex' &&
+    provider.authMode === 'subscription' &&
+    !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+  )
+    return { ok: false, error: 'A Codex terminal owns this login.' };
   const adapter = cliAdapterRegistry.get(provider.name);
   const executable =
     provider.wrapperPath?.trim() || provider.executablePath?.trim() || adapter.defaultExecutable;
@@ -1712,7 +1737,12 @@ export async function handleLoginCreateJob(
 
   // A login made for another address is removed before this one mounts the volume.
   try {
-    const refusal = await prepareLoginVolumes(db, provider);
+    const refusal = await prepareLoginVolumes(
+      db,
+      provider,
+      defaultDockerRunner,
+      payload.authLockPid,
+    );
     if (refusal) return { ok: false, error: refusal };
   } catch (err) {
     log.error({ err, providerId: provider.id }, 'login auth volume could not be prepared');
@@ -1730,14 +1760,20 @@ export async function handleLoginCreateJob(
   for (let idx = 0; idx < authMeta.authConfigPaths.length; idx += 1) {
     const vol = authVolumeFor(provider, idx);
     try {
-      const chownRes = await defaultDockerRunner.run({
-        image: authHelperImage,
-        cmd: ['sh', '-c', 'chown -R 1000:1000 /v'],
-        mounts: [{ source: vol, target: '/v', readOnly: false }],
-        entrypoint: '',
-        user: 'root',
-        timeoutMs: 30_000,
-      });
+      const chownRes = await withCodexAuthEffect(
+        db,
+        provider,
+        () =>
+          defaultDockerRunner.run({
+            image: authHelperImage,
+            cmd: ['sh', '-c', 'chown -R 1000:1000 /v'],
+            mounts: [{ source: vol, target: '/v', readOnly: false }],
+            entrypoint: '',
+            user: 'root',
+            timeoutMs: 30_000,
+          }),
+        payload.authLockPid,
+      );
       if (chownRes.exitCode !== 0) {
         log.warn(
           { vol, exitCode: chownRes.exitCode, reason: 'auth_volume_chown_failed' },
@@ -1757,6 +1793,7 @@ export async function handleLoginCreateJob(
     const docker = new Docker();
     const created = await createSandboxLoginContainer(db, {
       leaseId: payload.leaseId,
+      authLockPid: payload.authLockPid,
       provider,
       commandSpec,
       imageTag,
@@ -1776,7 +1813,47 @@ export async function handleLoginCreateJob(
 const CLI_SIGN_OUT_SCOPE_CHANGED_MESSAGE =
   "Sign-out stopped: this CLI's sign-in settings changed while it was interrupted. Some credentials may already be removed. Sign out again.";
 
+async function clearSignOutScope(db: Database, payload: CliSignOutJobPayload): Promise<void> {
+  const provider = await db.query.cliProviders.findFirst({
+    where: eq(schema.cliProviders.id, payload.providerId),
+  });
+  if (!provider?.authSignOutScope || provider.userId !== payload.userId) return;
+  await db
+    .update(schema.cliProviders)
+    .set({ authSignOutScope: null })
+    .where(
+      and(
+        eq(schema.cliProviders.id, payload.providerId),
+        eq(schema.cliProviders.userId, payload.userId),
+        ...(payload.authGeneration !== undefined
+          ? [eq(schema.cliProviders.authGeneration, payload.authGeneration)]
+          : []),
+      ),
+    );
+}
+
 export async function handleSignOutJob(
+  db: Database,
+  payload: CliSignOutJobPayload,
+  runner: DockerRunner = defaultDockerRunner,
+  job?: Job,
+): Promise<CliSignOutJobResult> {
+  try {
+    const result = await runSignOutJob(db, payload, runner, job);
+    if (!result.ok) await clearSignOutScope(db, payload);
+    return result;
+  } catch (err) {
+    if (
+      err instanceof UnrecoverableError ||
+      (job && !(err instanceof DelayedError) && job.attemptsMade + 1 >= (job.opts?.attempts ?? 1))
+    ) {
+      await clearSignOutScope(db, payload);
+    }
+    throw err;
+  }
+}
+
+async function runSignOutJob(
   db: Database,
   payload: CliSignOutJobPayload,
   runner: DockerRunner = defaultDockerRunner,
@@ -1867,10 +1944,36 @@ export async function handleSignOutJob(
       payload.authGeneration !== undefined &&
       payload.authGeneration !== provider.authGeneration
     ) {
+      if (provider.authSignOutScope) {
+        await release.assertHeld();
+        await db
+          .update(schema.cliProviders)
+          .set({ authSignOutScope: null })
+          .where(eq(schema.cliProviders.id, provider.id));
+      }
       log.info({ providerId: provider.id }, 'cli sign-out superseded by a newer login');
       return { ok: true, superseded: true, removed: [], failed: [] };
     }
     assertInWindow();
+    if (
+      provider.name === 'codex' &&
+      provider.authMode === 'subscription' &&
+      !(await codexTerminalScopeAllows(db, lockedScope))
+    ) {
+      if (!job) throw new CodexLoginBusyError();
+      await deferJob(
+        job,
+        30_000,
+        job.token!,
+        () =>
+          job.updateData({
+            ...job.data,
+            signOutWaitReason: 'auth_busy',
+          }),
+        deadline,
+      );
+      throw new DelayedError();
+    }
     if (
       resuming &&
       job?.data?.signOutScope !== undefined &&
@@ -1887,6 +1990,17 @@ export async function handleSignOutJob(
         job.updateData({ ...job.data, signOutStarted: true, signOutScope: lockedScope }),
       );
       assertInWindow();
+    }
+    if (provider.name === 'codex' && provider.authMode === 'subscription') {
+      await db.transaction(async (tx) => {
+        await release.assertHeld();
+        if (!(await codexTerminalScopeAllows(tx, lockedScope))) throw new CodexLoginBusyError();
+        await tx
+          .update(schema.cliProviders)
+          .set({ authSignOutScope: lockedScope })
+          .where(eq(schema.cliProviders.id, provider!.id));
+        await release.assertHeld();
+      });
     }
     const meta = getCliProviderMetadata(provider.name);
     const removed: string[] = [];
@@ -1985,6 +2099,7 @@ export async function handleSignOutJob(
           .update(schema.cliProviders)
           .set({
             authStatus: 'unknown',
+            authSignOutScope: null,
             authMessage: null,
             // Always advance the check stamp, even when two writes share a clock tick.
             authLastCheckedAt: sql`greatest(clock_timestamp()::timestamp, ${schema.cliProviders.authLastCheckedAt} + interval '1 microsecond')`,

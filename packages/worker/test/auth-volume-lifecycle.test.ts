@@ -60,6 +60,7 @@ function fixture() {
     {
       tasks: schema.tasks,
       users: schema.users,
+      codexTerminalAuth: schema.codexTerminalAuth,
       cliProviders: schema.cliProviders,
       cliInvocations: schema.cliInvocations,
       auditEvents: schema.auditEvents,
@@ -1409,5 +1410,38 @@ it('T994b keeps a newer permanent login written between the snapshot check and r
   writeFileSync(join(f.root, 'bin/chown'), `#!/bin/sh\ntouch "${login}"\n`, { mode: 0o755 });
   expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner)).toBe(false);
   expect(f.events).toEqual(['copy']);
+  f.unchanged();
+});
+
+it.each(['missing', 'already published'])(
+  'permits teardown under a terminal claim with %s task credentials',
+  async (kind) => {
+    const f = fixture();
+    f.fake.insert(schema.codexTerminalAuth, {
+      id: randomUUID(),
+      scope: f.userVol,
+      state: 'active',
+    });
+    const taskFile = join(f.dirs.get(f.taskVol)!, 'auth.json');
+    if (kind === 'missing') rmSync(taskFile);
+    else writeFileSync(taskFile, readFileSync(join(f.dirs.get(f.userVol)!, 'auth.json')));
+    const outcome = { retry: false };
+    expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner, 30_000, outcome)).toBe(
+      false,
+    );
+    expect(outcome.retry).toBe(false);
+    expect(f.events).toEqual([]);
+  },
+);
+
+it('retains an owed task rotation without publishing through an active terminal claim', async () => {
+  const f = fixture();
+  f.fake.insert(schema.codexTerminalAuth, { id: randomUUID(), scope: f.userVol, state: 'active' });
+  const outcome = { retry: false };
+  expect(await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner, 30_000, outcome)).toBe(
+    false,
+  );
+  expect(outcome.retry).toBe(true);
+  expect(f.events).toEqual([]);
   f.unchanged();
 });

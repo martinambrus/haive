@@ -182,6 +182,7 @@ beforeEach(() => {
       return chain;
     },
     query: {
+      codexTerminalAuth: { findFirst: async () => undefined },
       users: { findFirst: async () => ({ id: 'user', status: 'active', tokenVersion: 0 }) },
       cliProviders: {
         findFirst: vi.fn(async () => ({

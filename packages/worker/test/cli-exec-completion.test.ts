@@ -148,6 +148,7 @@ function fakeDb(opts: {
   finalized?: boolean;
   started?: boolean;
   codex?: boolean;
+  terminalOwned?: boolean;
   /** The task returned with each read of the run. */
   task?: {
     status: string;
@@ -168,10 +169,21 @@ function fakeDb(opts: {
   let budgetRefused = false;
   const handle = (tx: number | null): unknown => ({
     query: {
+      codexTerminalAuth: {
+        findFirst: async () => (opts.terminalOwned ? { state: 'active' } : undefined),
+      },
       cliInvocations: {
         findFirst: async ({ where }: { where: unknown }) => ({
           id: conditionValues(where)[0],
-          cliProvider: opts.codex ? { name: 'codex', authMode: 'subscription' } : null,
+          cliProvider: opts.codex
+            ? {
+                id: 'provider',
+                userId: 'user',
+                isolateAuth: false,
+                name: 'codex',
+                authMode: 'subscription',
+              }
+            : null,
           startedAt: opts.started ? new Date() : null,
           endedAt: opts.finalized ? new Date() : null,
           ...ok,
@@ -1761,5 +1773,45 @@ it.each([{ probeOnly: true }, { snapshot: 'haive-pre-rename-task-original' }])(
         'failed',
       ),
     ).not.toContain('Keep the live database');
+  },
+);
+
+it('rechecks Codex admission on a redelivered started invocation', async () => {
+  const credentials = await import('../src/sandbox/codex-credentials.js');
+  const check = vi.spyOn(credentials, 'codexLoginWait').mockResolvedValue('checking');
+  const { db, writes } = fakeDb({ codex: true, started: true, terminalOwned: true });
+  stubs.executeByKind.mockResolvedValue(ok);
+  const job = { id: 'redelivery', updateData: vi.fn(), moveToDelayed: vi.fn() };
+  try {
+    await expect(
+      handleCliExecJob(db, base, undefined, { job, token: 'tok' }),
+    ).rejects.toMatchObject({ name: 'DelayedError' });
+    expect(check).not.toHaveBeenCalled();
+    expect(stubs.markCliParkBegin).toHaveBeenCalled();
+    expect(
+      writes.some(
+        (w) =>
+          w.table === 'cli_invocations' && w.set.startedAt === null && w.set.timeoutMs === null,
+      ),
+    ).toBe(true);
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+  } finally {
+    check.mockRestore();
+  }
+});
+
+it.each(['checking', 'renewal'] as const)(
+  'started redelivery skips the %s wait with no terminal claim',
+  async (reason) => {
+    const credentials = await import('../src/sandbox/codex-credentials.js');
+    const check = vi.spyOn(credentials, 'codexLoginWait').mockResolvedValue(reason);
+    try {
+      const { db } = fakeDb({ codex: true, started: true });
+      stubs.executeByKind.mockResolvedValue(ok);
+      await handleCliExecJob(db, base);
+      expect(check).not.toHaveBeenCalled();
+    } finally {
+      check.mockRestore();
+    }
   },
 );

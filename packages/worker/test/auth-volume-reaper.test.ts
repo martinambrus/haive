@@ -84,6 +84,7 @@ describe('reapOrphanedAuthVolumes', () => {
   function fixture(status = 'completed') {
     const fake = createFakeDb(
       {
+        codexTerminalAuth: schema.codexTerminalAuth,
         tasks: schema.tasks,
         cliInvocations: schema.cliInvocations,
         cliProviders: schema.cliProviders,
@@ -98,6 +99,63 @@ describe('reapOrphanedAuthVolumes', () => {
     return fake;
   }
   const db = () => fixture().db as unknown as Database;
+
+  it('retains the original login and credential copy after every owner row is gone', async () => {
+    const fake = createFakeDb({
+      codexTerminalAuth: schema.codexTerminalAuth,
+      tasks: schema.tasks,
+      cliProviders: schema.cliProviders,
+      users: schema.users,
+    });
+    const original = cliAuthVolumeName(GONE_USER, 'codex', 0);
+    fake.insert(schema.codexTerminalAuth, {
+      id: '00000000-0000-4000-8000-000000000099',
+      state: 'blocked',
+      sourceVolume: original,
+      credentialVolume: 'terminal-copy',
+    });
+    const removeVolume = vi.fn(async () => {});
+    const removeContainersUsingVolume = vi.fn(async () => {});
+    expect(
+      await reapOrphanedAuthVolumes(fake.db as unknown as Database, {
+        listAuthVolumes: async () => [original],
+        removeVolume,
+        removeContainersUsingVolume,
+      }),
+    ).toBe(0);
+    expect(removeVolume).not.toHaveBeenCalled();
+    expect(removeContainersUsingVolume).not.toHaveBeenCalled();
+  });
+
+  it('retains a login whose claim commits during the owner snapshot', async () => {
+    const fake = fixture();
+    const database = fake.db as unknown as Database;
+    const original = cliAuthVolumeName(GONE_USER, 'codex', 0);
+    const select = database.select.bind(database);
+    vi.spyOn(database, 'select').mockImplementation(((...args: unknown[]) => {
+      const query = (select as Function)(...args);
+      const from = query.from.bind(query);
+      query.from = (table: unknown) => {
+        if (table === schema.users)
+          fake.insert(schema.codexTerminalAuth, {
+            id: '00000000-0000-4000-8000-000000000098',
+            state: 'draining',
+            sourceVolume: original,
+            credentialVolume: 'terminal-copy',
+          });
+        return from(table);
+      };
+      return query;
+    }) as never);
+    const removeVolume = vi.fn(async () => {});
+    expect(
+      await reapOrphanedAuthVolumes(database, {
+        listAuthVolumes: async () => [original],
+        removeVolume,
+      }),
+    ).toBe(0);
+    expect(removeVolume).not.toHaveBeenCalled();
+  });
 
   it.each(['completed', 'failed', 'cancelled'])(
     'syncs a %s task once before fenced removal of all its volumes',
