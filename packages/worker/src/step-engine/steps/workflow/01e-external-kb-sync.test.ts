@@ -6,7 +6,7 @@ import type { Database } from '@haive/database';
 import type { StepApplyArgs, StepContext } from '../../step-definition.js';
 import {
   externalKbSyncStep,
-  parseKbChanges,
+  parseKbReview,
   type ExternalKbSyncDetect,
 } from './01e-external-kb-sync.js';
 
@@ -110,16 +110,16 @@ async function apply(
   } as StepApplyArgs<ExternalKbSyncDetect>);
 }
 
-describe('parseKbChanges', () => {
+describe('parseKbReview', () => {
   it('reads the agent contract, from a string or an object', () => {
-    expect(parseKbChanges(CHANGES)).toEqual([
+    expect(parseKbReview(CHANGES)?.changes).toEqual([
       { file: 'billing.md', op: 'update', summary: 'export added' },
     ]);
-    expect(parseKbChanges('```json\n' + JSON.stringify(CHANGES) + '\n```')).toHaveLength(1);
+    expect(parseKbReview('```json\n' + JSON.stringify(CHANGES) + '\n```')?.changes).toHaveLength(1);
   });
 
   it('distinguishes an empty review from a missing or malformed change list', () => {
-    expect(parseKbChanges({ changes: [] })).toEqual([]);
+    expect(parseKbReview({ changes: [] })).toEqual({ changes: [], summary: '' });
     // A guessed KB path is a write to the wrong document, so a nameless op
     // makes the review unreadable.
     for (const bad of [
@@ -130,7 +130,7 @@ describe('parseKbChanges', () => {
       { changes: 'nope' },
       { changes: [{ file: '' }] },
     ]) {
-      expect(parseKbChanges(bad)).toBeNull();
+      expect(parseKbReview(bad)).toBeNull();
     }
   });
 });
@@ -238,6 +238,15 @@ describe('apply', () => {
       committed: false,
     });
     expect(out.summary).toMatch(/reply could not be read/i);
+  });
+
+  it('uses the summary from the fenced knowledge-base review', async () => {
+    const { db, stamps } = fakeDb();
+    const summary = 'The billing export is already documented.';
+    const llmOutput = '```json\n' + JSON.stringify({ changes: [], summary }) + '\n```';
+    const out = await apply(detect(), { llmOutput }, db);
+    expect(out.summary).toBe(summary);
+    expect(stamps).toHaveLength(1);
   });
 
   it('reverts and still stamps when the developer declines', async () => {

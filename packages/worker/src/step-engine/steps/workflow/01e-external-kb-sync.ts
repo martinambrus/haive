@@ -83,9 +83,9 @@ export interface ExternalKbSyncApply {
   summary: string;
 }
 
-export function parseKbChanges(llmOutput: unknown): KbChange[] | null {
+export function parseKbReview(llmOutput: unknown): { changes: KbChange[]; summary: string } | null {
   return parseAgentJson(llmOutput, (candidate) => {
-    const obj = candidate as { changes?: unknown } | null;
+    const obj = candidate as { changes?: unknown; summary?: unknown } | null;
     if (!Array.isArray(obj?.changes)) return null;
     const changes: KbChange[] = [];
     for (const c of obj.changes) {
@@ -98,7 +98,7 @@ export function parseKbChanges(llmOutput: unknown): KbChange[] | null {
         summary: typeof entry.summary === 'string' ? entry.summary : '',
       });
     }
-    return changes;
+    return { changes, summary: typeof obj.summary === 'string' ? obj.summary.trim() : '' };
   });
 }
 
@@ -250,7 +250,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // Nothing landed, nothing measurable, or tracking starts here — all three are silent.
     // Parking a form on any of them asks the developer to confirm that nothing happened.
     if (!detected.repositoryId || detected.commits.length === 0) return null;
-    const changes = parseKbChanges(llmOutput);
+    const changes = parseKbReview(llmOutput)?.changes;
     if (!changes?.length) return null;
 
     const n = detected.commits.length;
@@ -349,8 +349,8 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       };
     }
 
-    const changes = parseKbChanges(args.llmOutput);
-    if (!changes) {
+    const review = parseKbReview(args.llmOutput);
+    if (!review) {
       const reason = args.llmOutput
         ? 'The knowledge-base review is incomplete because the agent’s reply could not be read.'
         : 'The knowledge-base review did not run because the agent returned no result.';
@@ -362,6 +362,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       };
     }
 
+    const { changes, summary } = review;
     const values = (args.formValues ?? {}) as FormValues;
     // No form is parked when the agent proposed nothing, so an absent value there means
     // "there was nothing to accept", not "the user said no".
@@ -397,10 +398,6 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         : { committed: false, commitSha: null, message: 'nothing to commit' };
 
     await stamp();
-    const agentSummary =
-      typeof (args.llmOutput as { summary?: unknown } | null)?.summary === 'string'
-        ? ((args.llmOutput as { summary: string }).summary ?? '')
-        : '';
     return {
       decision: 'applied',
       commitsReviewed: d.commits.length,
@@ -408,7 +405,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       committed: result.committed,
       commitSha: result.commitSha,
       summary:
-        agentSummary.trim() ||
+        summary ||
         `Reviewed ${d.commits.length} external commit(s) and updated ${changes.length} knowledge-base file(s).`,
     };
   },
