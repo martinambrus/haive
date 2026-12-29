@@ -183,7 +183,7 @@ export async function removePlanMergeWorktree(repoPath: string): Promise<void> {
 
 export type OriginBranch = 'present' | 'absent';
 
-export const MAX_PLAN_DEEPENS = 2;
+export const MAX_PLAN_DEEPEN_COMMITS = 500;
 
 interface OriginAccess {
   db: Database;
@@ -199,7 +199,7 @@ export async function fetchOrigin(
   args: OriginAccess & {
     repoPath: string;
     branch: string;
-    deepen?: boolean;
+    deepen?: number;
   },
 ): Promise<OriginBranch> {
   const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' };
@@ -222,7 +222,7 @@ export async function fetchOrigin(
       [
         ...argv,
         'fetch',
-        ...(args.deepen ? ['--deepen=50'] : []),
+        ...(args.deepen ? [`--deepen=${args.deepen}`] : []),
         ...originTrackingArgs(args.branch),
         ...wants,
       ],
@@ -279,9 +279,8 @@ export class ShallowHistoryError extends Error {
   override readonly name = 'ShallowHistoryError';
 }
 
-function shallowHistoryError(branch: string | undefined, deepens: number): Error {
-  const after =
-    deepens === 2 ? 'After two deeper fetches, ' : deepens === 1 ? 'After one deeper fetch, ' : '';
+function shallowHistoryError(branch: string | undefined, deepened: number): Error {
+  const after = deepened ? `Haive asked Git to deepen the history by ${deepened} commits. ` : '';
   const comparison = branch ? `with "origin/${branch}"` : 'between the merge parents';
   return new ShallowHistoryError(
     `This checkout is shallow. ${after}Git found no common history ${comparison}. Nothing was merged. ` +
@@ -305,7 +304,7 @@ export async function divergence(
   repoPath: string,
   branch: string,
   originBranch: OriginBranch = 'present',
-  access?: OriginAccess & { maxDeepens?: 0 | 1 | typeof MAX_PLAN_DEEPENS },
+  access?: OriginAccess & { maxDeepenCommits?: number },
 ): Promise<{ ahead: number; behind: number; unrelated: boolean }> {
   const failed = (cmd: string, res: { stdout: string; stderr: string }): Error =>
     new Error(`git ${cmd} failed in ${repoPath}: ${res.stderr.trim() || res.stdout.trim()}`);
@@ -324,7 +323,9 @@ export async function divergence(
   // Exit 1 only rules out a common ancestor in the history Git can see.
   // Recheck both the ancestry and the boundary after each fetch.
   let unrelated = false;
-  for (let round = 0; ; round++) {
+  const limit = Math.min(access?.maxDeepenCommits ?? Infinity, MAX_PLAN_DEEPEN_COMMITS);
+  let deepened = 0;
+  for (let step = 50; ; step *= 2) {
     const base = await gitRun(repoPath, ['merge-base', 'HEAD', remote]);
     if (base.code === 0) break;
     if (base.code !== 1) throw failed('merge-base', base);
@@ -332,10 +333,13 @@ export async function divergence(
       unrelated = true;
       break;
     }
-    if (!access || round >= (access.maxDeepens ?? MAX_PLAN_DEEPENS)) {
-      throw shallowHistoryError(branch, round);
+    if (!access || !Number.isSafeInteger(limit) || deepened >= limit) {
+      throw shallowHistoryError(branch, deepened);
     }
-    await fetchOrigin({ ...access, repoPath, branch, deepen: true });
+    // Git adds each deepen to the current boundary, so only spend the remaining depth.
+    const deepen = Math.min(step, limit - deepened);
+    await fetchOrigin({ ...access, repoPath, branch, deepen });
+    deepened += deepen;
   }
   // With no common ancestor the two-dot ranges are meaningless (git errors), so the
   // whole of each side counts as unmerged. `behind > 0` is what callers branch on.
