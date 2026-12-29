@@ -66,6 +66,15 @@ async function holdsAnswer(
   if (!staged.ok) return true;
   const saved = await gitRead(dir, ['rev-parse', '--verify', 'HEAD^{commit}']);
   if (!saved.ok || !saved.stdout) return true;
+  // A reset can drop the checkout tip where an idle worktree was created.
+  // Only the recorded base proves that the detached commit is that tip.
+  const base = await gitRead(dir, [
+    'rev-parse',
+    '--verify',
+    '--quiet',
+    'refs/worktree/haive-plan-base^{commit}',
+  ]);
+  if (base.ok && base.stdout === saved.stdout) return false;
   return !(await gitRead(root, ['merge-base', '--is-ancestor', saved.stdout, 'HEAD'])).ok;
 }
 

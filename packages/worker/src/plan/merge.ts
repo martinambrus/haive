@@ -80,7 +80,10 @@ export async function ensurePlanMergeWorktree(repoPath: string): Promise<string>
 
 /** Only a checkout this pass created can be discarded on refusal. Pin its starting commit
  * so that a commit made while the fetch is in flight survives too. */
-export async function preparePlanMergeWorktree(repoPath: string): Promise<string | null> {
+export async function preparePlanMergeWorktree(
+  repoPath: string,
+  options: { conversation?: boolean } = {},
+): Promise<string | null> {
   const worktreePath = planMergeWorktreePath(repoPath);
   await gitRun(repoPath, ['worktree', 'prune']);
   const head = await headCommit(repoPath);
@@ -102,7 +105,12 @@ export async function preparePlanMergeWorktree(repoPath: string): Promise<string
     const scratch = await headCommit(worktreePath);
     if (scratch !== head && (await idleScratch(repoPath, worktreePath))) {
       // A detached commit outside the checkout's history may be the agent's answer.
-      if (await isAncestor(repoPath, scratch, head)) {
+      if (
+        // Only a conversation needs to reuse a rewritten base. Save and Pull
+        // can use a temporary worktree without losing the detached reference.
+        (options.conversation && scratch === (await commitOf(worktreePath, PLAN_BASE_REF))) ||
+        (await isAncestor(repoPath, scratch, head))
+      ) {
         await moveScratch(worktreePath, scratch, head, [
           'checkout',
           '--detach',

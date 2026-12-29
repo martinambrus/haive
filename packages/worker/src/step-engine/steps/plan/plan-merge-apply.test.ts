@@ -1,5 +1,5 @@
 import { gitTemplate } from '../../../../test/support/git-template.js';
-import { planConfirmationTip } from '../../../plan/merge.js';
+import { ensurePlanMergeWorktree, planConfirmationTip } from '../../../plan/merge.js';
 import { fixtureBase, networkGitArgs } from '../../../../test/support/git-http.js';
 import { execFile } from 'node:child_process';
 import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -414,6 +414,16 @@ async function parkedAnswer() {
   const { db } = fakeDb();
   return { local, remote, ...(await resolved(local, db, 'b c\n')) };
 }
+
+it('opens a new conversation on the rewritten checkout when the scratch still holds only its recorded base', async () => {
+  const { dir } = await parked.copy();
+  const local = path.join(dir, 'local');
+  await git(local, ['remote', 'set-url', 'origin', path.join(dir, 'remote')]);
+  const wt = await ensurePlanMergeWorktree(local);
+  await git(local, ['commit', '--amend', '-m', 'rewritten']);
+  await planMergeStep.detect!(contextFor(local, fakeDb().db));
+  expect(await git(wt, ['rev-parse', 'HEAD'])).toBe(await git(local, ['rev-parse', 'HEAD']));
+});
 
 it.each(['checkout', 'reset'])('does not cross a legacy %s onto a dropped merge', async (move) => {
   const { local, wt } = await parkedAnswer();

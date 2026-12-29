@@ -110,52 +110,61 @@ describe('plan merge admission after a failed conversation', () => {
     await rm(template, { recursive: true, force: true });
   });
 
-  it.each(['pending', 'finished'])('checks a %s discard', async (state) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-cancel-'));
-    const scratch = path.join(root, '.haive/worktrees/plan-merge');
-    try {
-      await cp(template, root, { recursive: true });
-      git(root, 'commit', '--allow-empty', '-qm', 'old tip');
-      git(root, 'worktree', 'add', '-q', '--detach', scratch);
-      git(scratch, 'update-ref', 'refs/worktree/haive-plan-base', 'HEAD');
-      fake.patch(schema.repositories, REPO, { storagePath: root });
-      const task = { repositoryId: REPO, userId: USER, type: 'plan_merge', title: 'Merge' };
-      fake.insert(schema.tasks, {
-        ...task,
-        id: randomUUID(),
-        status: 'failed',
-        createdAt: new Date(1),
-        completedAt: new Date(2),
-      });
-      const id = randomUUID();
-      git(scratch, 'commit', '--allow-empty', '-qm', 'answer');
-      fake.insert(schema.tasks, {
-        ...task,
-        id,
-        status: 'cancelled',
-        createdAt: new Date(3),
-        completedAt: new Date(4),
-      });
-      if (state === 'finished')
-        fake.insert(schema.taskEvents, {
-          taskId: id,
-          eventType: 'task.cancel_finished',
-          payload: {},
+  it.each(['pending', 'finished', 'rewritten'])(
+    'checks a %s discard or idle scratch',
+    async (state) => {
+      const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-cancel-'));
+      const scratch = path.join(root, '.haive/worktrees/plan-merge');
+      try {
+        await cp(template, root, { recursive: true });
+        git(root, 'commit', '--allow-empty', '-qm', 'old tip');
+        git(root, 'worktree', 'add', '-q', '--detach', scratch);
+        git(scratch, 'update-ref', 'refs/worktree/haive-plan-base', 'HEAD');
+        fake.patch(schema.repositories, REPO, { storagePath: root });
+        const task = { repositoryId: REPO, userId: USER, type: 'plan_merge', title: 'Merge' };
+        fake.insert(schema.tasks, {
+          ...task,
+          id: randomUUID(),
+          status: 'failed',
+          createdAt: new Date(1),
+          completedAt: new Date(2),
         });
-      const res = await app.request('/' + REPO + '/plan/merge', { method: 'POST', body: '{}' });
-      expect.soft(enqueueCancelJob).toHaveBeenCalledExactlyOnceWith(id, USER);
-      expect(res.status).toBe(409);
-      expect(await res.json()).toMatchObject({
-        code: 'plan_merge_cancelled',
-        retryable: true,
-        taskId: id,
-        error: expect.stringContaining(id),
-      });
-      expect(spawnPlanTask).not.toHaveBeenCalled();
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+        const id = randomUUID();
+        if (state === 'rewritten') git(root, 'reset', '--hard', 'HEAD^');
+        else {
+          git(scratch, 'commit', '--allow-empty', '-qm', 'answer');
+          fake.insert(schema.tasks, {
+            ...task,
+            id,
+            status: 'cancelled',
+            createdAt: new Date(3),
+            completedAt: new Date(4),
+          });
+          if (state === 'finished')
+            fake.insert(schema.taskEvents, {
+              taskId: id,
+              eventType: 'task.cancel_finished',
+              payload: {},
+            });
+        }
+        const res = await app.request('/' + REPO + '/plan/merge', { method: 'POST', body: '{}' });
+        if (state === 'rewritten') expect(res.status).toBe(201);
+        else {
+          expect.soft(enqueueCancelJob).toHaveBeenCalledExactlyOnceWith(id, USER);
+          expect(res.status).toBe(409);
+          expect(await res.json()).toMatchObject({
+            code: 'plan_merge_cancelled',
+            retryable: true,
+            taskId: id,
+            error: expect.stringContaining(id),
+          });
+          expect(spawnPlanTask).not.toHaveBeenCalled();
+        }
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.each(['committed', 'staged', 'open', 'idle', 'gone', 'landed', 'completed'])(
     'checks the %s scratch before starting',

@@ -393,7 +393,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     // The merge is (re)established here rather than in apply, so a step reset — which
     // the revise loop does on every cycle — cannot leave the conversation talking
     // about a worktree that no longer has a merge in it.
-    const createdAt = await preparePlanMergeWorktree(ctx.repoPath);
+    const createdAt = await preparePlanMergeWorktree(ctx.repoPath, { conversation: true });
     await claimPlanScratch(ctx.repoPath, ctx.taskId);
     let open = await mergeIsOpen(worktreePath);
     let opened = false;
