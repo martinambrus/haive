@@ -203,6 +203,17 @@ describe('ddev-control during runtime replacement', () => {
     });
   });
 
+  it('T986S-8 keeps project-relative paths in a recovery exception', async () => {
+    h.exec.mockResolvedValueOnce({ exitCode: 1, output: '' });
+    h.ensure.mockRejectedValueOnce(
+      new Error('see .ddev/config.yaml and web/sites/x.php in /var/lib/docker/volumes/r'),
+    );
+    await expect(restart()).resolves.toMatchObject({
+      ok: false,
+      error: 'see .ddev/config.yaml and web/sites/x.php in [path]',
+    });
+  });
+
   it.each([
     ['file:///host-fs/project', '[path]'],
     ['open:/host-fs/project', 'open: [path]'],

@@ -36,6 +36,9 @@ const log = logger.child({ module: 'ddev-control' });
 // has no progress subscriber, and the lines can contain private runner output.
 const discardProgress = () => {};
 
+// Where the worker, the Docker daemon and the repository mounts keep server-side files.
+const SERVER_PATH_ROOTS = [WORKER_REPO_STORAGE_ROOT, HOST_REPO_ROOT, '/app', '/var/lib/docker'];
+
 function runnerBusy(restart?: { exitCode: number; output: string }): DdevControlResult {
   const message = 'A runtime replacement or removal check is in progress. Retry in a few minutes.';
   if (restart) {
@@ -198,8 +201,10 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
     }
     return { ok: false, output: '', error: `unknown action: ${String(payload.action)}` };
   } catch (err) {
-    // Recovery can throw daemon and worker paths even after the runner handle exists.
-    const message = scrubControlOutput(err);
+    // Recovery can throw daemon and worker paths even after the runner handle exists. Every
+    // standalone path is hidden; one touching a letter only under a server root, since DDEV's
+    // own text names project-relative paths (`.ddev/config.yaml`) that repair needs.
+    const message = scrubControlOutput(err, undefined, SERVER_PATH_ROOTS);
     if (err instanceof CheckoutUnavailableError) {
       // A shim already mounted in a running sandbox shows the agent only `output`, so the
       // refusal text goes there too (the current shim dedupes it against `error`).

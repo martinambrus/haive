@@ -11,7 +11,20 @@ describe('tool output for DDEV failures', () => {
     ['cannot reach http://p.ddev.site:8080/health', 'cannot reach http://p.ddev.site:8080/health'],
     ['x/app/config and y/var/lib/docker/data', 'x[path] and y[path]'],
   ])('scrubs %s', (raw, expected) => {
-    expect(scrubControlOutput(new Error(raw))).toBe(expected);
+    expect(scrubControlOutput(new Error(raw), undefined, ['/app', '/var/lib/docker'])).toBe(
+      expected,
+    );
+  });
+
+  it.each([
+    'see .ddev/config.yaml',
+    'COPY failed in .ddev/web-build/Dockerfile.x',
+    'web/sites/default/settings.php line 3',
+    'pull ddev/ddev-webserver:v1.25',
+    'I/O error',
+  ])('keeps the relative path in %s', (raw) => {
+    expect(scrubControlOutput(new Error(raw), undefined, ['/app', '/var/lib/docker'])).toBe(raw);
+    expect(scrubControlOutput(new Error(raw))).toBe(raw);
   });
 
   it('keeps web URLs and container paths while hiding a host path touching a letter', () => {

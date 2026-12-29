@@ -10,12 +10,23 @@ export function redactToolOutput(text: string): string {
   return redacted.replace(/file:\/\//gi, '').replace(/:(?=\/(?!\/))/g, ': ');
 }
 
-export function scrubControlOutput(error: unknown, roots?: readonly string[]): string {
+/**
+ * `roots` limits which standalone absolute paths are hidden (all of them when omitted).
+ * `suffixRoots` limits the pass over a `/` touching a letter, which is usually a relative
+ * path repair needs (`.ddev/config.yaml`, `I/O`): only a suffix under one of them is hidden,
+ * and with none the pass leaves every suffix alone.
+ */
+export function scrubControlOutput(
+  error: unknown,
+  roots?: readonly string[],
+  suffixRoots: readonly string[] | undefined = roots,
+): string {
   const clean = redactToolOutput(safeErrorMessage(error));
-  // Tool prefixes can touch a path. Keep web URLs intact and apply the same root
-  // policy to the suffix that ordinary diagnostics treat as a relative path.
-  return scrubErrorPaths(clean, roots).replace(
+  const scrubbed = scrubErrorPaths(clean, roots);
+  if (!suffixRoots) return scrubbed;
+  // Tool prefixes can touch a path. Keep web URLs intact.
+  return scrubbed.replace(
     /[a-zA-Z][a-zA-Z0-9+.-]{0,31}:\/\/[^\s"'`<>]+|(?<=[a-zA-Z])\/[^\s"'`<>:,;!?()[\]{}]*/g,
-    (token) => (token.startsWith('/') ? scrubErrorPaths(token, roots) : token),
+    (token) => (token.startsWith('/') ? scrubErrorPaths(token, suffixRoots) : token),
   );
 }
