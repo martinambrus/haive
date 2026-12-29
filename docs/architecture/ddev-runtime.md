@@ -225,8 +225,10 @@ record for this task and target first. An unverified import stops the step and n
 even after runner replacement. A marker also requires a matching verified record.
 With neither a record nor a marker, restart alone suffices. An unreadable or
 ambiguous answer or a version outside both the known baseline and target stops the step.
-The runner marker names the current backup. After a lock refusal following a failed migration,
-the migration event keeps the original snapshot name for rollback advice.
+The runner marker names the current backup. While a migration remains unverified, each new
+attempt on the same source series carries forward the original backup name for rollback advice,
+even if the marker is lost or replaced. A lock refusal preserves an earlier rollback name
+but does not make the refused attempt's own backup the original.
 A warm recovery whose lock wait expires fails without rebuilding or deleting the existing
 runner: the earlier operation may still be restoring its live database. Snapshot locking
 also prevents a re-driven access change from reusing a slot while an orphaned snapshot writes it.
