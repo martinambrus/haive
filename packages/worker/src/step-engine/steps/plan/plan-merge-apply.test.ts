@@ -413,6 +413,17 @@ async function parkedAnswer() {
   return { local, remote, ...(await resolved(local, db, 'b c\n')) };
 }
 
+it('confirms legacy stacked answers on an unmoved checkout', async () => {
+  const { local, remote, ctx, wt } = await parkedAnswer();
+  await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);
+  await planMergeStep.detect!(ctx);
+  const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  expect((await git(wt, ['rev-parse', 'HEAD~2'])).trim()).toBe(head);
+  await git(wt, ['update-ref', '-d', 'refs/worktree/haive-plan-base']);
+  await expect(planConfirmationTip(local, head, answer, {})).resolves.toBe(answer);
+});
+
 it.each(['checkout first', 'origin first'])('recovers a stacked answer with %s', async (order) => {
   const { local, remote, ctx, wt } = await parkedAnswer();
   const advance = () => git(local, ['commit', '--allow-empty', '-m', 'checkout advanced']);

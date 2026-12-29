@@ -607,6 +607,28 @@ async function isAncestor(dir: string, older: string, newer: string): Promise<bo
   throw new Error(`git merge-base (plan merge) failed (exit ${result.code}).`);
 }
 
+// A legacy scratch has no base ref. Its first parent can be another answer,
+// but also a checkout merge dropped by a reset, even one from the same origin.
+// Cross an earlier merge only if the scratch itself moved from its first parent
+// to that merge. If the reflog expired, leave the ambiguous answer for Revise.
+async function legacyAnswerBase(dir: string, head: string, answer: string): Promise<string> {
+  const log = await gitRun(dir, ['reflog', 'show', '--format=%H', 'HEAD']);
+  if (log.code !== 0) throw new Error(`git reflog (plan merge) failed (exit ${log.code}).`);
+  const tips = log.stdout.trim().split('\n');
+  let index = tips.indexOf(answer);
+  let current = answer;
+  while (!(await isAncestor(dir, current, head))) {
+    if (!(await commitOf(dir, `${current}^2`))) break;
+    const parent = await commitOf(dir, `${current}^1`);
+    if (!parent) break;
+    if (current !== answer && (index < 0 || tips[index] !== current || tips[index + 1] !== parent))
+      break;
+    current = parent;
+    if (index >= 0) index++;
+  }
+  return current;
+}
+
 // Detect can stack another origin merge on an answer while confirmation is parked.
 // Only a chain of scratch merges back to the recorded checkout can be carried forward.
 // Older worktrees have no proof of that boundary, so they cannot add a merge.
@@ -616,7 +638,11 @@ async function checkoutAdvancedFromAnswer(
   answer: string,
 ): Promise<boolean> {
   const base = await commitOf(planMergeWorktreePath(dir), PLAN_BASE_REF);
-  if (!base) return false;
+  if (!base) {
+    const prior = await legacyAnswerBase(planMergeWorktreePath(dir), head, answer);
+    if (!(await isAncestor(dir, prior, head))) throw new PlanCheckoutMovedBackError();
+    return false;
+  }
   if (!(await isAncestor(dir, base, head))) throw new PlanCheckoutMovedBackError();
   let merge = answer;
   while (merge !== base) {
@@ -712,12 +738,10 @@ export async function planConfirmationTip(
 ): Promise<string | null> {
   if (head === answer || (await isAncestor(dir, answer, head))) return answer;
   if (await isAncestor(dir, head, answer)) {
-    // Older worktrees lack the base ref. Their first parent is the furthest
-    // we can safely go back without treating a checkout merge as a scratch merge.
     const base =
       (await commitOf(planMergeWorktreePath(dir), PLAN_BASE_REF)) ??
-      (await commitOf(dir, `${answer}^1`));
-    if (!base || (base !== head && !(await isAncestor(dir, base, head))))
+      (await legacyAnswerBase(planMergeWorktreePath(dir), head, answer));
+    if (base !== head && !(await isAncestor(dir, base, head)))
       throw new PlanCheckoutMovedBackError();
     return answer;
   }

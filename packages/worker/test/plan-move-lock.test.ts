@@ -484,15 +484,25 @@ describe('a confirm landing', () => {
     expect(git(h.repo, 'rev-list', 'HEAD').split('\n')).not.toContain(dropped);
   });
 
-  it.each(['parked', 'locked', 'legacy'])(
+  it.each(['parked', 'locked', 'legacy', 'legacy checkout merge', 'legacy origin merge'])(
     'refuses Confirm after a checkout reset (%s)',
     async (when) => {
       fixture(false);
+      if (when === 'legacy checkout merge') {
+        git(h.repo, 'switch', '-qc', 'side');
+        git(h.repo, 'commit', '--allow-empty', '-qm', 'side');
+        git(h.repo, 'switch', '-q', 'main');
+        git(h.repo, 'merge', '--no-ff', '-qm', 'checkout merge', 'side');
+      } else if (when === 'legacy origin merge') {
+        git(h.repo, 'merge', '--no-ff', '-qm', 'checkout merge', 'origin/main');
+        git(origin, 'commit', '--allow-empty', '-qm', 'another incoming change');
+        git(h.repo, 'fetch', '-q', 'origin');
+      }
       const wt = await ensurePlanMergeWorktree(h.repo);
       await mergeOriginInto(wt, 'main', false, COMMIT_ENV);
       const answer = git(wt, 'rev-parse', 'HEAD');
       const reset = git(h.repo, 'rev-parse', 'HEAD~1');
-      if (when === 'legacy') git(wt, 'update-ref', '-d', 'refs/worktree/haive-plan-base');
+      if (when.startsWith('legacy')) git(wt, 'update-ref', '-d', 'refs/worktree/haive-plan-base');
       if (when === 'locked') h.resetUnderLock = true;
       else git(h.repo, 'reset', '--hard', reset);
 
@@ -524,34 +534,37 @@ describe('a confirm landing', () => {
     },
   );
 
-  it.each(['drop', 'amend', 'legacy'])('refuses a divergent checkout after %s', async (change) => {
-    fixture(false);
-    git(h.repo, 'switch', '-qc', 'side');
-    git(h.repo, 'commit', '--allow-empty', '-qm', 'side');
-    git(h.repo, 'switch', '-q', 'main');
-    git(h.repo, 'merge', '--no-ff', '-qm', 'checkout merge', 'side');
-    const wt = await ensurePlanMergeWorktree(h.repo);
-    await mergeOriginInto(wt, 'main', false, COMMIT_ENV);
-    const sha = git(wt, 'rev-parse', 'HEAD');
-    if (change === 'legacy') git(wt, 'update-ref', '-d', 'refs/worktree/haive-plan-base');
-    if (change === 'drop') git(h.repo, 'reset', '--hard', 'HEAD~1');
-    git(h.repo, 'commit', change === 'amend' ? '--amend' : '--allow-empty', '-qm', 'new tip');
-    const current = git(h.repo, 'rev-parse', 'HEAD');
+  it.each(['drop', 'amend', 'legacy', 'legacy drop'])(
+    'refuses a divergent checkout after %s',
+    async (change) => {
+      fixture(false);
+      git(h.repo, 'switch', '-qc', 'side');
+      git(h.repo, 'commit', '--allow-empty', '-qm', 'side');
+      git(h.repo, 'switch', '-q', 'main');
+      git(h.repo, 'merge', '--no-ff', '-qm', 'checkout merge', 'side');
+      const wt = await ensurePlanMergeWorktree(h.repo);
+      await mergeOriginInto(wt, 'main', false, COMMIT_ENV);
+      const sha = git(wt, 'rev-parse', 'HEAD');
+      if (change.startsWith('legacy')) git(wt, 'update-ref', '-d', 'refs/worktree/haive-plan-base');
+      if (change.endsWith('drop')) git(h.repo, 'reset', '--hard', 'HEAD~1');
+      git(h.repo, 'commit', change === 'amend' ? '--amend' : '--allow-empty', '-qm', 'new tip');
+      const current = git(h.repo, 'rev-parse', 'HEAD');
 
-    if (change === 'legacy') {
-      await expect(confirm()).rejects.toThrow(/could not be fast-forwarded/);
-    } else {
-      await expect.soft(planRevisionBase(h.repo, 'main')).resolves.toBe(current);
-      await expect.soft(confirm()).resolves.toMatchObject({
-        landed: false,
-        pushed: false,
-        continueRequested: true,
-        summary: expect.stringMatching(/checkout moved back/i),
-      });
-    }
-    expect.soft(git(h.repo, 'rev-parse', 'HEAD')).toBe(current);
-    expect(git(wt, 'rev-parse', 'HEAD')).toBe(sha);
-  });
+      if (change === 'legacy') {
+        await expect(confirm()).rejects.toThrow(/could not be fast-forwarded/);
+      } else {
+        await expect.soft(planRevisionBase(h.repo, 'main')).resolves.toBe(current);
+        await expect.soft(confirm()).resolves.toMatchObject({
+          landed: false,
+          pushed: false,
+          continueRequested: true,
+          summary: expect.stringMatching(/checkout moved back/i),
+        });
+      }
+      expect.soft(git(h.repo, 'rev-parse', 'HEAD')).toBe(current);
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(sha);
+    },
+  );
 
   it('confirms a resolved merge on top of a later checkout commit', async () => {
     fixture(true);
