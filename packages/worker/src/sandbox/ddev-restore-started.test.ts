@@ -434,6 +434,35 @@ it('checks the lock again when a restore takes the lock during the count', async
   expect(h.last).toEqual(started);
 });
 
+it.each(['settled', 'replaced'])(
+  'keeps the runner when the restore is %s during the access check',
+  async (change) => {
+    completedRestore('event saved\n', () => {
+      h.eventId = 'newer';
+      h.last = change === 'settled' ? { snapshot: null, restored: true } : { ...started };
+    });
+    await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(true);
+    expect(h.eventId).toBe('newer');
+    expect(h.atSettlement).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps the original rename volume while its started restore holds the lock', async () => {
+  h.last = { ...started, snapshot: 'haive-pre-rename-task-12345678-1234-4123-8123-123456789abc' };
+  h.locked = true;
+  await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(true);
+  expect(h.exec).not.toHaveBeenCalled();
+  expect(h.atSettlement).not.toHaveBeenCalled();
+});
+
+it('keeps the runner when the lifecycle lock becomes busy before access settlement', async () => {
+  completedRestore('event saved\n', () => {
+    h.locked = true;
+  });
+  await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(true);
+  expect(h.last).toEqual(started);
+});
+
 it('protects the runner across repeated access checks after a lost restore result', async () => {
   await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(true);
   await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(true);

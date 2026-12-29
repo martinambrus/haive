@@ -5082,15 +5082,22 @@ export async function ddevHoldsUnrestoredWork(
       projectDir: shellQuote(`/repos/${subpath}`),
     };
   } else handle = runner;
-  if (pending.started && typeof runner !== 'string') {
-    const result = await recoverAfterRestore(handle, db, pending);
-    if (!result || result.tables === null) return true;
-    if (result.settled) return false;
-    return (rename && !pending.detachedVolume) || result.tables !== 0;
-  }
   // Counts describe the new project only. The old project's volume still
   // lives inside the same runner, even when the new database has no tables.
   if (rename && !pending.detachedVolume) return true;
+  if (pending.started && typeof runner !== 'string') {
+    try {
+      const result = await recoverAfterRestore(handle, db, pending);
+      if (!result || result.tables === null) return true;
+      return !result.settled && result.tables !== 0;
+    } catch (error) {
+      // A fenced restore can finish while the probe waits. Leave removal
+      // to a fresh check if the event changed or another operation began.
+      if (error instanceof DdevRestoreRefused && error.reason === 'busy') return true;
+      if (error instanceof RestoreChanged) return true;
+      throw error;
+    }
+  }
   // Removal by ID alone cannot authorize settlement.
   if (!rename && pending.started) return (await recoverAfterRestore(handle, db))?.tables !== 0;
   // The runner can hold the lock before the started receipt is written.
