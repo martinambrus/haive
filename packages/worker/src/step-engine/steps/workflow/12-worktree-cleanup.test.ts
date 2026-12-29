@@ -1787,6 +1787,25 @@ describe('12 merge choices on Retry', () => {
     },
   );
 
+  it('warns again on a remove_only Retry after an off-base push skip', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      const { h, ctx, run } = passes(parent);
+      const detected = det(wt, { hasOrigin: true });
+      await run(detected, { action: 'merge_remove' });
+      await git(parent, ['switch', '-c', 'develop']);
+      await run(detected, { action: 'merge_remove', pushBase: true });
+      expect(h.getState()?.pushSkippedOffBase).toBe(true);
+      h.clearWarning();
+      const values = { action: 'remove_only' };
+      await run(detected, values);
+      await worktreeCleanupStep.apply(ctx, applyArgs(detected, values));
+      expect(h.getWarning()).toMatch(/push.*skipped.*checkout changed/i);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('remove_only removes the worktree and keeps newer feature commits after landing', async () => {
     const { parent, wt } = await setupWorktree();
     try {
