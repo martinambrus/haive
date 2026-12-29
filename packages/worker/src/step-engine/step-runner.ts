@@ -7194,9 +7194,10 @@ function overlayPreAnswerDefaults(schema: FormSchema, pre: Record<string, unknow
   };
 }
 
-/** A formless step in manual mode pauses at the form phase, after any pre-form
- *  call and before post-form agents or apply. A reopened pre-form continuation
- *  can also use this boundary. Continue submits {} against zero fields. */
+/** Manual mode offers Continue when a formless step reaches the form phase
+ *  without saved or submitted answers, unless it is resuming post-form work
+ *  from waiting_cli. A reopened pre-form continuation can also use this
+ *  boundary. Continue submits {} against zero fields. */
 function synthesizeConfirmSchema(title: string, description: string): FormSchema {
   return {
     title,
