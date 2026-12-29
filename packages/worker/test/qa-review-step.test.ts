@@ -189,6 +189,35 @@ describe('knowledgeQaReviewStep.apply', () => {
     };
   }
 
+  it.each(['write', 'unchanged'])(
+    'accepts collapsed question echoes in %s summaries',
+    async (kind) => {
+      await writeFile(path.join(kbDir, 'AUTH.md'), '# Auth\nCorrect.\n');
+      const detected = detect({
+        reviewable: [{ key: '0', question: 'Where\nis  auth?', answer: 'Old', source: 'code' }],
+        unanswered: [{ key: '0', question: 'Why\nnightly  cron?', reason: 'Unknown' }],
+        passthrough: [],
+        kbBefore: await snapshotKnowledgeBase(tmpRoot),
+      });
+      if (kind === 'write') await writeFile(path.join(kbDir, 'AUTH.md'), '# Auth\nUpdated.\n');
+      const items = ['Where is auth?', 'Why nightly cron?'].map((question) => ({
+        question,
+        relPath: 'AUTH.md',
+        section: 'Auth',
+        reason: 'Already correct',
+      }));
+      const out = await knowledgeQaReviewStep.apply(makeCtx(), {
+        iteration: 0,
+        previousIterations: [],
+        detected,
+        formValues: { review__0: 'Correct.', unanswered__0: 'Nightly.' },
+        llmOutput: fence(kind === 'write' ? { kbWrites: items } : { kbUnchanged: items }),
+      });
+      expect(out.correctedCount).toBe(kind === 'write' ? 1 : 0);
+      expect(out.newlyAnsweredCount).toBe(kind === 'write' ? 1 : 0);
+    },
+  );
+
   it('writes confirmed code proposals + passthrough deterministically (LLM skipped)', async () => {
     await rm(kbDir, { recursive: true });
     const out = await knowledgeQaReviewStep.apply(makeCtx(), {
@@ -619,4 +648,18 @@ describe('review prompt containment', () => {
     expect(prompt).toContain('### 1. My question?');
     expect(prompt.split(actingGuard.join('\n'))).toHaveLength(2);
   });
+});
+
+it('collapses both review question headings at prompt-build time', () => {
+  const prompt = knowledgeQaReviewStep.llm!.buildPrompt({
+    detected: detect({
+      reviewable: [{ key: '0', question: 'Where\nis  auth?', answer: 'Old', source: 'code' }],
+      unanswered: [{ key: '0', question: 'Why\nnightly  cron?', reason: 'Unknown' }],
+    }),
+    formValues: { review__0: 'Correct.', unanswered__0: 'Nightly.' },
+  });
+  expect(prompt).toContain('### 1. Where is auth?\n');
+  expect(prompt).toContain('### 1. Why nightly cron?\n');
+  expect(prompt).not.toContain('Where\nis');
+  expect(prompt).not.toContain('Why\nnightly');
 });

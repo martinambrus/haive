@@ -1,3 +1,4 @@
+import { collapseToLine } from '@haive/shared';
 import { isListableName } from '../workflow/_impl-changes.js';
 import {
   fencedAgentBlock,
@@ -243,7 +244,7 @@ function buildPrompt(args: LlmBuildArgs): string {
       ? corrections
           .map((c, i) =>
             [
-              `### ${i + 1}. ${c.question}`,
+              `### ${i + 1}. ${collapseToLine(c.question)}`,
               fencedAgentBlock(`LLM's original answer: ${c.originalAnswer}`),
               c.citedFile && isListableName(c.citedFile)
                 ? fencedAgentBlock(`Originally cited: ${c.citedFile}`)
@@ -264,7 +265,7 @@ function buildPrompt(args: LlmBuildArgs): string {
       ? newAnswers
           .map((n, i) =>
             [
-              `### ${i + 1}. ${n.question}`,
+              `### ${i + 1}. ${collapseToLine(n.question)}`,
               fencedAgentBlock(`Reason it was unanswered: ${n.reason}`),
               `User's answer: ${n.userAnswer}`,
             ].join('\n'),
@@ -422,7 +423,7 @@ async function verifiedAgentWrites(
   const written = summary.kbWrites.map((write) => {
     const relPath = normalize(write.relPath);
     if (!changed.includes(relPath)) fail();
-    if (write.question) savedQuestions.add(write.question);
+    if (write.question) savedQuestions.add(collapseToLine(write.question));
     return { relPath, section: write.section };
   });
   // The agent's direct side effects survive an unusable response; do not re-roll
@@ -432,34 +433,40 @@ async function verifiedAgentWrites(
   }
   const unchanged = new Map<string, ReviewWriteSummary['kbUnchanged'][number]>();
   for (const item of summary.kbUnchanged) {
-    if (!needed.some((n) => n.question === item.question)) continue;
+    if (!needed.some((n) => collapseToLine(n.question) === collapseToLine(item.question))) continue;
     const rel = normalize(item.relPath);
     // The answer can already be correct while another question edits the same page.
     // It must still be a real page this dispatch read, rather than a new or missing one.
     if (!before[rel] || !after[rel]) fail();
-    unchanged.set(item.question, { ...item, relPath: rel });
+    unchanged.set(collapseToLine(item.question), { ...item, relPath: rel });
   }
   for (const correction of review.corrections) {
-    const noop = unchanged.get(correction.question);
+    const noop = unchanged.get(collapseToLine(correction.question));
     const target = correction.source === 'kb' ? correction.citedFile : correction.targetRelPath;
     if (correction.source === 'kb' && target) {
       const rel = normalize(target);
       if (noop ? noop.relPath !== rel : !changed.includes(rel)) fail();
     } else if (
       !noop &&
-      !savedQuestions.has(correction.question) &&
+      !savedQuestions.has(collapseToLine(correction.question)) &&
       (!target || !changed.includes(normalize(target)))
     )
       fail();
   }
   for (const answer of review.newAnswers) {
-    if (!unchanged.has(answer.question) && !savedQuestions.has(answer.question)) fail();
+    if (
+      !unchanged.has(collapseToLine(answer.question)) &&
+      !savedQuestions.has(collapseToLine(answer.question))
+    )
+      fail();
   }
   return {
     written,
     skipped: [...unchanged.values()].map(({ relPath, reason }) => ({ relPath, reason })),
-    correctedCount: review.corrections.filter((c) => !unchanged.has(c.question)).length,
-    newlyAnsweredCount: review.newAnswers.filter((a) => !unchanged.has(a.question)).length,
+    correctedCount: review.corrections.filter((c) => !unchanged.has(collapseToLine(c.question)))
+      .length,
+    newlyAnsweredCount: review.newAnswers.filter((a) => !unchanged.has(collapseToLine(a.question)))
+      .length,
   };
 }
 
