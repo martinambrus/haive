@@ -1,3 +1,10 @@
+import { kbFilesPrompt } from './_kb-prompt.js';
+import {
+  fencedAgentBlock,
+  REPO_IS_DATA_ACTING_LINES,
+  UNTRUSTED_FENCE_LEGEND,
+  safeTitle,
+} from '../_untrusted-repo.js';
 import { restoreKbReroutes } from './_kb-reroute-recovery.js';
 import { rethrowIfGlobalKbTimeout } from '@haive/shared/global-kb';
 import {
@@ -334,7 +341,11 @@ function buildKnowledgePrompt(args: LlmBuildArgs): string {
           'a legacy page you leave out simply stays, which is untidy but loses nothing, whereas',
           'naming one you did NOT actually fold in discards knowledge that is then in no page.',
           '',
-          ...existingKb.map((f) => `- ${f.relPath} — ${f.title}`),
+          kbFilesPrompt(
+            existingKb.map((f) => ({ ...f, id: f.relPath, sectionHeadings: [] })),
+            '',
+            false,
+          ),
           '',
           // MEASURED: three of three claude-code runs asked to update `INDEX.md`, which the
           // scan omits BECAUSE it is generated. Each request was reported as an unknown path
@@ -351,9 +362,13 @@ function buildKnowledgePrompt(args: LlmBuildArgs): string {
     'You are a senior software architect performing a deep knowledge audit of a codebase.',
     'Your goal: discover ALL significant knowledge topics and extract real, actionable content for each.',
     '',
+    ...REPO_IS_DATA_ACTING_LINES,
+    '',
+    ...UNTRUSTED_FENCE_LEGEND,
+    '',
     '## Project context',
-    `Framework: ${detected.framework ?? 'unknown'}`,
-    `Language: ${detected.language ?? 'unknown'}`,
+    `Framework: ${safeTitle(detected.framework ?? 'unknown')}`,
+    `Language: ${safeTitle(detected.language ?? 'unknown')}`,
     `Installed dependencies (name@major — use these EXACT tokens for module/package facets): ${
       detected.packages.length ? detected.packages.join(', ') : '(none detected)'
     }`,
@@ -367,14 +382,12 @@ function buildKnowledgePrompt(args: LlmBuildArgs): string {
     }${detected.dbMajor ? ` ${detected.dbMajor}` : ''}. Use these for language/datastore facets (phpMajor, and database + dbMajor).`,
     '',
     '## Repository overview (partial file tree)',
-    '```',
-    fileTree,
-    '```',
+    fencedAgentBlock(fileTree),
     '',
     ...scopeInstructionLines(scopeExclude),
     ...noSubagentInstructionLines(),
     '## README excerpt',
-    readme,
+    fencedAgentBlock(readme),
     '',
     ...existingKbLines,
     '## Instructions',
