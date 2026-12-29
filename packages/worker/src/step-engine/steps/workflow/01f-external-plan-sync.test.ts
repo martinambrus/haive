@@ -163,6 +163,15 @@ describe('apply', () => {
     expect(stamps).toHaveLength(1);
   });
 
+  it('holds the watermark when a failed call resumes with a pre-snapshot detection', async () => {
+    const { db, stamps } = fakeDb();
+    const out = await apply(detect(), { llmOutput: null, llmInvocationId: 'failed' }, db);
+    expect(stamps).toHaveLength(0);
+    expect(out.commitsReviewed).toBe(0);
+    expect(out.reviewedThrough).toBeNull();
+    expect(out.summary).toContain('not reviewed');
+  });
+
   it('separates "the plan already said this" from "the developer said no"', async () => {
     const { db } = fakeDb();
     const agreed = await apply(detect(), { llmOutput: { ops: [] }, formValues: {} }, db);

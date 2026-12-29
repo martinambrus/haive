@@ -137,6 +137,12 @@ describe('11f plan reconcile apply', () => {
     expect(applyPlanPatch).not.toHaveBeenCalled();
   });
 
+  it('reports a skipped review when a failed call resumes with a pre-snapshot detection', async () => {
+    const out = await apply({ llmOutput: null, llmInvocationId: 'failed' });
+    expect(out.summary).toContain('no agent output');
+    expect(applyPlanPatch).not.toHaveBeenCalled();
+  });
+
   it('summarises an empty proposal as nothing to do', async () => {
     const out = await apply({ llmOutput: { ops: [] } });
     expect(out.decision).toBe('nothing_to_do');

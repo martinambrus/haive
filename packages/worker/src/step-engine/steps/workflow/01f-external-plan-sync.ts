@@ -358,7 +358,8 @@ export const externalPlanSyncStep: StepDefinition<ExternalPlanSyncDetect, Extern
         summary: `The external range was not reviewed. ${describeOversizedPlanFocus(d)} The watermark is held.`,
       };
     }
-    if (d.commits.length > 0 && d.nodeCount > 0 && d.planRead && !args.llmOutput) {
+    // A failed invocation can resume with a saved detection that predates plan snapshots.
+    if (d.commits.length > 0 && d.nodeCount > 0 && !args.llmOutput) {
       warnHold('no_agent_output');
       return {
         ...base,

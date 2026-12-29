@@ -182,6 +182,33 @@ describe('apply', () => {
     expect(stamps).toHaveLength(1);
   });
 
+  it.each(['failed-invocation', null])(
+    'holds the range when the optional review returns no output (invocation %s)',
+    async (llmInvocationId) => {
+      const { db, stamps } = fakeDb();
+      const out = await apply(detect(), { llmOutput: null, llmInvocationId }, db);
+      expect(stamps).toHaveLength(0);
+      expect(out).toMatchObject({
+        decision: 'not_reviewed',
+        commitsReviewed: 0,
+        reviewedThrough: null,
+        committed: false,
+        commitSha: null,
+      });
+      expect(out.summary).toContain('review did not run');
+      expect(out.summary).toContain('watermark');
+    },
+  );
+
+  it('keeps external commits pending when there is no knowledge base to review', async () => {
+    const { db, stamps } = fakeDb();
+    const out = await apply(detect({ hasKbDir: false }), {}, db);
+    expect(stamps).toHaveLength(0);
+    expect(out.commitsReviewed).toBe(0);
+    expect(out.reviewedThrough).toBeNull();
+    expect(out.summary).toContain('knowledge-base directory');
+  });
+
   it('reverts and still stamps when the developer declines', async () => {
     const { db, stamps } = fakeDb();
     const dir = await scratch();
@@ -203,7 +230,9 @@ describe('apply', () => {
     const out = await apply(detect(), { llmOutput: { changes: [] }, formValues: {} }, db);
     expect(out.decision).toBe('applied');
     expect(out.committed).toBe(false);
-    expect(stamps).toHaveLength(1);
+    expect(out.commitsReviewed).toBe(1);
+    expect(out.reviewedThrough).toBe(detect().branchPoint);
+    expect(stamps).toEqual([expect.objectContaining({ kbSyncedCommit: detect().branchPoint })]);
   });
 });
 

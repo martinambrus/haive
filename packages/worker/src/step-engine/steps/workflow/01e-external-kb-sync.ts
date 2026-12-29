@@ -65,7 +65,13 @@ export interface ExternalKbSyncDetect {
 }
 
 export interface ExternalKbSyncApply {
-  decision: 'applied' | 'declined' | 'nothing_to_review' | 'tracking_started' | 'not_measured';
+  decision:
+    | 'applied'
+    | 'declined'
+    | 'nothing_to_review'
+    | 'tracking_started'
+    | 'not_measured'
+    | 'not_reviewed';
   commitsReviewed: number;
   /** The commit the repository has now been reviewed through, or null when nothing was
    *  stamped. */
@@ -326,6 +332,20 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         decision: 'nothing_to_review',
         reviewedThrough: d.branchPoint,
         summary: d.reason ?? 'No commits reached this repository outside the workflow.',
+      };
+    }
+
+    // Parsing would turn a missing reply into the same empty list as a completed review.
+    if (!args.llmOutput) {
+      const reason = d.hasKbDir
+        ? 'the agent returned no result'
+        : 'the knowledge-base directory was unavailable';
+      return {
+        ...base,
+        decision: 'not_reviewed',
+        summary:
+          `The knowledge-base review did not run because ${reason}. ` +
+          'The watermark is unchanged so the next run can review the same commits.',
       };
     }
 

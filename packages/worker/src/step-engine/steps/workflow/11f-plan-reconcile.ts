@@ -351,7 +351,8 @@ export const planReconcileStep: StepDefinition<PlanReconcileDetect, PlanReconcil
       result.summary = `Plan reconciliation was skipped. ${describeOversizedPlanFocus(d)} No proposal was requested.`;
       return result;
     }
-    if (d.planRead && d.changedPaths.length > 0 && !args.llmOutput) {
+    // A failed invocation can resume with a saved detection that predates plan snapshots.
+    if (d.changedPaths.length > 0 && !args.llmOutput) {
       result.summary =
         'Plan reconciliation was skipped because no agent output was available ' +
         '(no provider, failed CLI, or optional dispatch refusal). No plan changes were applied.';
