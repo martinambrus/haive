@@ -210,10 +210,10 @@ async function loadConversation(
   let revisionNotice: string | undefined;
   for (const r of rows) {
     if (r.eventType === PLAN_MERGE_PRIOR_EVENT) {
-      const p = (r.payload ?? {}) as { sha?: unknown; head?: unknown };
+      const p = (r.payload ?? {}) as { sha?: unknown; head?: unknown; base?: unknown };
       prior =
         typeof p.sha === 'string' && typeof p.head === 'string'
-          ? { sha: p.sha, head: p.head }
+          ? { sha: p.sha, head: p.head, ...(typeof p.base === 'string' ? { base: p.base } : {}) }
           : null;
       continue;
     }
@@ -446,7 +446,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
               taskId: ctx.taskId,
               taskStepId: ctx.taskStepId,
               eventType: PLAN_MERGE_PRIOR_EVENT,
-              payload: unlanded,
+              payload: { ...unlanded },
             });
             priorRef = unlanded;
           }

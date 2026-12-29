@@ -1455,6 +1455,7 @@ describe('unlandedResolvedMerge', () => {
     ).toEqual({
       sha,
       head,
+      base: head,
     });
     await git(local, ['merge', '--ff-only', sha]);
     expect(

@@ -424,6 +424,33 @@ it('confirms legacy stacked answers on an unmoved checkout', async () => {
   await expect(planConfirmationTip(local, head, answer, {})).resolves.toBe(answer);
 });
 
+it.each([true, false])(
+  'excludes a dropped checkout merge from replaced resolutions, including on Retry (legacy: %s)',
+  async (legacy) => {
+    const { dir } = await parked.copy();
+    const local = path.join(dir, 'local');
+    await git(local, ['remote', 'set-url', 'origin', path.join(dir, 'remote')]);
+    await git(local, ['switch', '-c', 'side']);
+    await git(local, ['commit', '--allow-empty', '-m', 'side']);
+    await git(local, ['switch', 'main']);
+    await git(local, ['merge', '--no-ff', '--no-commit', 'side']);
+    await write(local, 'dropped', 'checkout decision\n');
+    await git(local, ['add', 'dropped']);
+    await git(local, ['commit', '-m', 'checkout merge']);
+    const { ctx, wt } = await resolved(local, fakeDb().db, 'both\n');
+    if (legacy) await git(wt, ['update-ref', '-d', 'refs/worktree/haive-plan-base']);
+    const collect = await planMergeStep.detect!(ctx);
+    await git(local, ['reset', '--hard', 'HEAD^1']);
+    await revise(ctx, collect);
+    for (let pass = 0; pass < 2; pass++) {
+      const next = await planMergeStep.detect!(ctx);
+      expect(next.conflicts).toEqual(['README.md']);
+      expect(next.reviewPaths ?? []).not.toContain('dropped');
+      expect(promptOf(next)).not.toContain('checkout decision');
+    }
+  },
+);
+
 it.each(['checkout first', 'origin first'])('recovers a stacked answer with %s', async (order) => {
   const { local, remote, ctx, wt } = await parkedAnswer();
   const advance = () => git(local, ['commit', '--allow-empty', '-m', 'checkout advanced']);

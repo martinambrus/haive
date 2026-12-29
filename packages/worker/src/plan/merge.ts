@@ -1,3 +1,4 @@
+import type { PriorRef } from './merge-prior.js';
 import { randomUUID } from 'node:crypto';
 import { headBoundaryWants, originTrackingArgs } from '../repo/git-fetch.js';
 import { HAIVE_DATA_FILES, logger } from '@haive/shared';
@@ -522,11 +523,12 @@ export async function unlandedResolvedMerge(args: {
   repoPath: string;
   worktreePath: string;
   branch: string;
-}): Promise<{ sha: string; head: string } | null> {
+}): Promise<PriorRef | null> {
   const { repoPath, worktreePath, branch } = args;
   const sha = await commitOf(worktreePath, 'HEAD');
   if (sha === null || (await commitOf(worktreePath, `${sha}^2`)) === null) return null;
-  if (sha === (await commitOf(worktreePath, PLAN_BASE_REF))) return null;
+  const base = await commitOf(worktreePath, PLAN_BASE_REF);
+  if (sha === base) return null;
   const head = await commitOf(worktreePath, `${sha}^1`);
   if (head === null) return null;
   const landed = await gitRun(repoPath, [
@@ -536,7 +538,7 @@ export async function unlandedResolvedMerge(args: {
     `refs/heads/${branch}`,
   ]);
   if (landed.code === 0) return null;
-  if (landed.code === 1) return { sha, head };
+  if (landed.code === 1) return { sha, head, ...(base ? { base } : {}) };
   throw new Error(`git merge-base failed: ${(landed.stderr || landed.stdout).trim()}`);
 }
 
@@ -791,10 +793,7 @@ export async function planConfirmationTip(
 // A new checkout can agree with origin on a path the person resolved differently.
 // Compare the staged result, excluding paths still unmerged. Replaying only the scratch
 // merges distinguishes earlier resolutions from unrelated edits on the new checkout.
-export async function replacedResolutions(
-  dir: string,
-  prior: { head: string; sha: string },
-): Promise<string[]> {
+export async function replacedResolutions(dir: string, prior: PriorRef): Promise<string[]> {
   if ((await headCommit(dir)) !== prior.head || !(await commitOf(dir, prior.sha))) return [];
   const bytes = { encoding: 'latin1', maxBuffer: 64 * 1024 * 1024 } as const;
   const changed = await gitRun(
@@ -807,11 +806,14 @@ export async function replacedResolutions(
     throw new Error(`git diff (plan revision) failed (exit ${changed.code}).`);
   if (!changed.stdout) return [];
   const candidates = new Set(changed.stdout.split('\0').filter(Boolean));
+  const base = prior.base ?? (await legacyAnswerBase(dir, prior.head, prior.sha));
   const history = await gitRun(dir, [
     'rev-list',
     '--first-parent',
     '--parents',
-    `${prior.head}..${prior.sha}`,
+    // A reset can put the new head behind a checkout merge. Replay only
+    // answers above the original base, even after the scratch ref has moved.
+    `${base}..${prior.sha}`,
   ]);
   if (history.code !== 0)
     throw new Error(`git rev-list (plan revision) failed (exit ${history.code}).`);
