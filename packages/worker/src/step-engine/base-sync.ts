@@ -1,5 +1,5 @@
 import { originTrackingArgs } from '../repo/git-fetch.js';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { fullCommitSha } from '@haive/shared/forge';
 import { eq } from 'drizzle-orm';
 import { boundedLockWait, lockRepositoryTasksKey, schema } from '@haive/database';
@@ -55,14 +55,12 @@ export async function baseCheckoutHolders(conn: DbHandle, ctx: StepContext, repo
   );
 }
 
-/** Best-effort `git fetch origin <base>` with the repo's bound credential. Network
- *  failures and refused origins warn-and-continue. */
-export async function fetchOrigin(
+type BaseCredential = Awaited<ReturnType<typeof buildCredentialHelper>> | null;
+
+async function baseCredential(
   ctx: StepContext,
-  base: string,
   repositoryId: string | null,
-  landing?: { timeoutMs?: number },
-): Promise<{ ok: boolean; error: string | null; tip?: string }> {
+): Promise<BaseCredential | { error: unknown }> {
   // Bound credential for a private origin (same lookup 12-worktree-cleanup uses).
   const repo = repositoryId
     ? await ctx.db.query.repositories.findFirst({
@@ -70,24 +68,64 @@ export async function fetchOrigin(
         columns: { credentialsSecretId: true, remoteUrl: true },
       })
     : null;
-  const credentialId = repo?.credentialsSecretId;
-  const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' };
-  const argv: string[] = [];
-  let secret: string | null = null;
-  if (credentialId) {
-    try {
-      const helper = await buildCredentialHelper(ctx.db, credentialId, ctx.userId, repo.remoteUrl);
-      secret = helper.secret;
-      Object.assign(env, helper.env);
-      argv.push(...helper.argv);
-    } catch (err) {
-      return {
-        ok: false,
-        error: `credential load failed: ${landing ? safeErrorMessage(err) : (err as Error).message}`,
-      };
-    }
+  if (!repo?.credentialsSecretId) return null;
+  try {
+    const helper = await buildCredentialHelper(
+      ctx.db,
+      repo.credentialsSecretId,
+      ctx.userId,
+      repo.remoteUrl,
+    );
+    return { ...helper, env: { GIT_TERMINAL_PROMPT: '0', ...helper.env } };
+  } catch (error) {
+    return { error };
   }
-  argv.push('fetch');
+}
+
+// Detect and auto-apply share a context. Never put credentials in the persisted
+// detection output. A resumed apply gets a new context and reads the binding again.
+const baseCredentials = new WeakMap<
+  StepContext,
+  {
+    repositoryId: string | null;
+    credential: BaseCredential;
+  }
+>();
+
+// A different branch moves by fetch, so its first attempt, deepen and retry
+// all need the binding. A local fast-forward only needs it for a deepen.
+async function runBaseFetch(
+  ctx: StepContext,
+  base: string,
+  repositoryId: string | null,
+  mode: 'track' | 'ref' | 'deepen' | { timeoutMs?: number },
+) {
+  const landing = typeof mode === 'object' ? mode : null;
+  const applying = mode === 'ref' || mode === 'deepen';
+  const cached = applying ? baseCredentials.get(ctx) : undefined;
+  const credential =
+    cached?.repositoryId === repositoryId
+      ? cached.credential
+      : await baseCredential(ctx, repositoryId);
+  if (credential && 'error' in credential) {
+    if (applying) {
+      ctx.logger.warn(
+        { ...safeErrorDetails(credential.error), taskId: ctx.taskId },
+        mode === 'deepen'
+          ? 'base sync deepen credential load failed'
+          : 'base sync credential load failed',
+      );
+      return { code: 128, stdout: '', stderr: 'Could not load the Git credential.' };
+    }
+    return {
+      code: 128,
+      stdout: '',
+      stderr: `credential load failed: ${safeErrorMessage(credential.error)}`,
+    };
+  }
+  const secret = credential?.secret ?? null;
+  const env = credential?.env ?? (applying ? undefined : { GIT_TERMINAL_PROMPT: '0' });
+  const argv = [...(credential?.argv ?? []), 'fetch'];
   // This fetch never follows a configured refmap into a local branch (`originTrackingArgs`), and
   // a polling fetch must not mistake a stale tracking ref for the branch it just fetched.
   if (landing)
@@ -98,7 +136,9 @@ export async function fetchOrigin(
       '--porcelain',
       '--verbose',
     );
+  if (mode === 'deepen') argv.push('--deepen=50');
   argv.push(...originTrackingArgs(base));
+  if (mode === 'ref') argv.push(`refs/heads/${base}:refs/heads/${base}`);
 
   let res;
   try {
@@ -116,24 +156,39 @@ export async function fetchOrigin(
         : undefined,
     );
   } catch (err) {
-    if (!(err instanceof OriginUrlError)) {
-      // Only this scope knows the bound secret. Preserve typed control-flow
-      // errors when the transport did not echo it.
-      if (landing && secret && safeErrorMessage(err).includes(secret))
-        throw new Error(scrubSecret(safeErrorMessage(err), secret));
-      throw err;
-    }
+    // Only this scope knows the bound secret. Preserve typed control-flow
+    // errors when the transport did not echo it.
+    if (!(err instanceof OriginUrlError) && secret && safeErrorMessage(err).includes(secret))
+      throw new Error(scrubSecret(safeErrorMessage(err), secret));
+    throw err;
+  }
+  if (mode === 'ref' || (mode === 'track' && res.code === 0))
+    baseCredentials.set(ctx, { repositoryId, credential });
+  if (res.code === 0) return res;
+  if (mode === 'deepen') {
+    ctx.logger.warn({ ...safeErrorDetails(res), taskId: ctx.taskId }, 'base sync deepen failed');
+    return res;
+  }
+  return { ...res, stderr: scrubSecret(res.stderr || res.stdout, secret), stdout: '' };
+}
+
+/** Best-effort `git fetch origin <base>` with the repo's bound credential. Network
+ *  failures and refused origins warn-and-continue. */
+export async function fetchOrigin(
+  ctx: StepContext,
+  base: string,
+  repositoryId: string | null,
+  landing?: { timeoutMs?: number },
+): Promise<{ ok: boolean; error: string | null; tip?: string }> {
+  let res;
+  try {
+    res = await runBaseFetch(ctx, base, repositoryId, landing ?? 'track');
+  } catch (err) {
+    if (!(err instanceof OriginUrlError)) throw err;
     if (!landing) ctx.logger.warn({ err: err.message }, 'base sync skipped: origin refused');
     return { ok: false, error: err.message };
   }
-  if (res.code !== 0) {
-    return {
-      ok: false,
-      error: scrubSecret(res.stderr || res.stdout, secret)
-        .trim()
-        .slice(0, 500),
-    };
-  }
+  if (res.code !== 0) return { ok: false, error: res.stderr.trim().slice(0, 500) };
   if (landing) {
     // --verbose includes an already current tracking ref. Bind the proof to
     // this fetch's result even if another writer replaces that ref afterwards.
@@ -147,8 +202,7 @@ export async function fetchOrigin(
 }
 
 type BaseMoveTarget =
-  | { kind: 'ref' }
-  | { kind: 'checkout'; repositoryId: string | null }
+  | { kind: 'ref' | 'checkout'; repositoryId: string | null }
   | {
       kind: 'landing';
       repositoryId: string;
@@ -283,11 +337,7 @@ export async function fastForwardBase(
             '--no-overwrite-ignore',
             landing.tip,
           ])
-        : await originGitRun(
-            ctx.repoPath,
-            ['fetch', ...originTrackingArgs(base), `refs/heads/${base}:refs/heads/${base}`],
-            { db, userId: ctx.userId },
-          );
+        : await runBaseFetch(ctx, base, target.repositoryId, 'ref');
       return { ...res, after: onCurrent ? await headCommit(ctx.repoPath) : before };
     };
 
@@ -372,11 +422,7 @@ export async function fastForwardBase(
           kept.clear();
           asided = false;
         }
-        const deepen = await originGitRun(
-          ctx.repoPath,
-          ['fetch', '--deepen=50', ...originTrackingArgs(base)],
-          { db, userId: ctx.userId },
-        );
+        const deepen = await runBaseFetch(ctx, base, target.repositoryId, 'deepen');
         if (deepen.code === 0) res = await ffLocked();
       }
     } catch (err) {
@@ -400,6 +446,8 @@ export async function fastForwardBase(
         return { kind: 'origin', reason: err.message };
       }
       throw err;
+    } finally {
+      baseCredentials.delete(ctx);
     }
     const headMoved = onCurrent && !res.unmoved && res.after !== before;
     if (headMoved) {
@@ -439,7 +487,7 @@ export async function fastForwardBase(
         );
       if (!landing)
         ctx.logger.warn(
-          { base, stderr: fastForwardDiagnostic(res.stderr || res.stdout) },
+          { ...safeErrorDetails(res), taskId: ctx.taskId },
           'sync base: fast-forward failed; continuing with local base',
         );
       return {
