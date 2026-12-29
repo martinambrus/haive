@@ -837,7 +837,13 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         const marked = lastBoundary
           ? await latestMigration(forSnapshot(snapshotName), true)
           : undefined;
-        throw unverified(marked, snapshotName);
+        // Older workers published the marker before counting tables. If the
+        // count failed, the validated filename is the only date for advice.
+        const markerTime = Number(snapshotName.slice(prefix.length));
+        throw unverified(
+          marked ?? { createdAt: new Date(markerTime), payload: null },
+          snapshotName,
+        );
       }
       // A verified replay has only the receipt to identify the original backup.
       let originalSnapshot =

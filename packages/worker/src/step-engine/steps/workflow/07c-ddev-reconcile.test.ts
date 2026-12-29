@@ -1942,13 +1942,27 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
   });
 
-  it('T986U-2 will not assign the current Skip to an unconfirmed older marker', async () => {
+  it.each([-1, 0, 1])(
+    'T986U round 2 dates a marker without a receipt at boundary %i ms',
+    async (delta) => {
+      await writeConfig('10.11');
+      skipReconcile(new Date(1798300560000 - delta));
+      m.runnerExec
+        .mockResolvedValueOnce(target)
+        .mockResolvedValueOnce({ ...absent, output: backup });
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(/import was not verified/);
+      if (delta > 0) await expect(failure).rejects.toThrow(`ddev snapshot restore ${backup}`);
+      else await expect(failure).rejects.not.toThrow(backup);
+    },
+  );
+
+  it('T986U round 2 never lets the marker time override a stale receipt', async () => {
     await writeConfig('10.11');
-    skipReconcile();
+    seedMigration({ snapshot: backup, target: 'mariadb:10.4', verified: false });
+    skipReconcile(new Date(100));
     m.runnerExec.mockResolvedValueOnce(target).mockResolvedValueOnce({ ...absent, output: backup });
-    const failure = migrate();
-    await expect(failure).rejects.toThrow(/import was not verified/);
-    await expect(failure).rejects.not.toThrow(backup);
+    await expect(migrate()).rejects.not.toThrow(backup);
   });
 
   it.each([-1, 0, 1])(
