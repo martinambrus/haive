@@ -34,8 +34,10 @@ const h = vi.hoisted(() => ({
   indexHeld: false,
   leftoverFailure: null as { afterReport: boolean; error: unknown } | null,
   commits: 0,
+  finish: false,
 }));
 
+vi.mock('../src/project-state/push.js', () => ({ runProjectStatePush: async () => {} }));
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('@haive/database', async (original) => ({
   ...(await original<typeof import('@haive/database')>()),
@@ -84,7 +86,7 @@ vi.mock('../src/plan/mirror.js', () => ({
   advancePlanBaseFromCommit: async () => {},
   recordPlanMirrorError: async () => {},
   reconcilePlanFromCheckout: async () => {
-    throw new Error('stop after the move');
+    if (!h.finish) throw new Error('stop after the move');
   },
   seedPlanBaseFromCheckout: async () => {},
   writePlanMirror: async () => {},
@@ -105,6 +107,7 @@ vi.mock('../src/project-state/set-aside.js', () => ({
   },
   putBackProjections: async () => {},
   restoreKeptMetadata: async () => {},
+  resyncWithKeptMetadata: async () => true,
   resyncHaiveProjections: async () => {},
   recoverAfterMoveFailure: async (...args: unknown[]) => {
     throw args[5];
@@ -198,6 +201,7 @@ const run = () =>
   });
 
 beforeEach(() => {
+  h.finish = false;
   h.locked = false;
   h.lockRequests = [];
   h.handBacks = [];
@@ -235,6 +239,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -416,6 +421,69 @@ async function confirm(switchBeforeApply = false) {
 }
 
 describe('a confirm landing', () => {
+  it('can revise then confirm after a reset and new commit without restoring the dropped tip', async () => {
+    fixture(false);
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskEvents: schema.taskEvents,
+      repositories: schema.repositories,
+    });
+    const taskId = crypto.randomUUID();
+    const userId = crypto.randomUUID();
+    fake.insert(schema.tasks, {
+      id: taskId,
+      userId,
+      repositoryId,
+      type: 'plan_merge',
+      status: 'running',
+      title: 'Merge',
+    });
+    fake.insert(schema.repositories, {
+      id: repositoryId,
+      userId,
+      name: 'repo',
+      storagePath: h.repo,
+    });
+    const ctx = {
+      db: fake.db,
+      repoPath: h.repo,
+      userId,
+      taskId,
+      taskStepId: crypto.randomUUID(),
+    } as unknown as StepContext;
+    const turn = async (decision: 'confirm' | 'revise') =>
+      planMergeStep.apply(ctx, {
+        detected: await planMergeStep.detect!(ctx),
+        formValues: { decision },
+        iteration: 0,
+        previousIterations: [],
+        llmOutput: undefined,
+      });
+    const push = vi
+      .spyOn(gitPush, 'pushBranch')
+      .mockResolvedValue({ pushed: true, remote: 'origin', branch: 'main' });
+    h.finish = true;
+    const dropped = git(h.repo, 'rev-parse', 'HEAD');
+    const parked = await planMergeStep.detect!(ctx);
+    expect(git(parked.worktreePath, 'rev-parse', 'HEAD^1')).toBe(dropped);
+    git(h.repo, 'reset', '--hard', 'HEAD~1');
+    git(h.repo, 'commit', '--allow-empty', '-qm', 'replacement');
+    const current = git(h.repo, 'rev-parse', 'HEAD');
+    await expect(turn('confirm')).resolves.toMatchObject({
+      pushed: false,
+      continueRequested: true,
+      summary: expect.stringMatching(/checkout moved back/i),
+    });
+    expect(push).not.toHaveBeenCalled();
+    await expect(turn('revise')).resolves.toMatchObject({ continueRequested: true });
+    await expect(turn('confirm')).resolves.toMatchObject({ landed: true, pushed: true });
+    expect(push).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sha: git(h.repo, 'rev-parse', 'HEAD') }),
+    );
+    expect(git(h.repo, 'rev-parse', 'HEAD^1')).toBe(current);
+    expect(git(h.repo, 'rev-list', 'HEAD').split('\n')).not.toContain(dropped);
+  });
+
   it.each(['parked', 'locked', 'legacy'])(
     'refuses Confirm after a checkout reset (%s)',
     async (when) => {
@@ -437,13 +505,7 @@ describe('a confirm landing', () => {
         summary: expect.stringMatching(/checkout moved back.*revise.*cancel/i),
       });
       expect(git(wt, 'rev-parse', 'HEAD')).toBe(answer);
-      if (when !== 'legacy')
-        expect(
-          await planRevisionBase(h.repo, 'main', {
-            sha: answer,
-            head: git(wt, 'rev-parse', 'HEAD^1'),
-          }),
-        ).toBe(reset);
+      expect(await planRevisionBase(h.repo, 'main')).toBe(reset);
     },
   );
 
@@ -468,7 +530,6 @@ describe('a confirm landing', () => {
     git(h.repo, 'commit', '--allow-empty', '-qm', 'side');
     git(h.repo, 'switch', '-q', 'main');
     git(h.repo, 'merge', '--no-ff', '-qm', 'checkout merge', 'side');
-    const base = git(h.repo, 'rev-parse', 'HEAD');
     const wt = await ensurePlanMergeWorktree(h.repo);
     await mergeOriginInto(wt, 'main', false, COMMIT_ENV);
     const sha = git(wt, 'rev-parse', 'HEAD');
@@ -477,8 +538,17 @@ describe('a confirm landing', () => {
     git(h.repo, 'commit', change === 'amend' ? '--amend' : '--allow-empty', '-qm', 'new tip');
     const current = git(h.repo, 'rev-parse', 'HEAD');
 
-    await expect.soft(planRevisionBase(h.repo, 'main', { sha, head: base })).resolves.toBe(base);
-    await expect.soft(confirm()).rejects.toThrow(/could not be fast-forwarded/);
+    if (change === 'legacy') {
+      await expect(confirm()).rejects.toThrow(/could not be fast-forwarded/);
+    } else {
+      await expect.soft(planRevisionBase(h.repo, 'main')).resolves.toBe(current);
+      await expect.soft(confirm()).resolves.toMatchObject({
+        landed: false,
+        pushed: false,
+        continueRequested: true,
+        summary: expect.stringMatching(/checkout moved back/i),
+      });
+    }
     expect.soft(git(h.repo, 'rev-parse', 'HEAD')).toBe(current);
     expect(git(wt, 'rev-parse', 'HEAD')).toBe(sha);
   });

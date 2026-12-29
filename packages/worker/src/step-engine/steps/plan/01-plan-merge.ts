@@ -439,7 +439,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           );
         }
         if (gap && gap.behind > 0) {
-          if (unlanded) unlanded.head = await planRevisionBase(ctx.repoPath, branch, unlanded);
+          if (unlanded) unlanded.head = await planRevisionBase(ctx.repoPath, branch);
           // Before the reset takes the answer back, and not twice for one that a crash left half taken.
           if (unlanded && (unlanded.sha !== priorRef?.sha || unlanded.head !== priorRef.head)) {
             await ctx.db.insert(schema.taskEvents).values({

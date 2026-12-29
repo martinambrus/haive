@@ -616,7 +616,8 @@ async function checkoutAdvancedFromAnswer(
   answer: string,
 ): Promise<boolean> {
   const base = await commitOf(planMergeWorktreePath(dir), PLAN_BASE_REF);
-  if (!base || !(await isAncestor(dir, base, head))) return false;
+  if (!base) return false;
+  if (!(await isAncestor(dir, base, head))) throw new PlanCheckoutMovedBackError();
   let merge = answer;
   while (merge !== base) {
     if (!(await commitOf(dir, `${merge}^2`))) return false;
@@ -627,17 +628,12 @@ async function checkoutAdvancedFromAnswer(
   return true;
 }
 
-export async function planRevisionBase(
-  repoPath: string,
-  branch: string,
-  answer: { sha: string; head: string },
-): Promise<string> {
+// Revise builds a fresh merge even when a reset and new commits have left the
+// checkout and answer on different lines of history. Never reuse a dropped tip.
+export async function planRevisionBase(repoPath: string, branch: string): Promise<string> {
   const head = await commitOf(repoPath, `refs/heads/${branch}`);
   if (!head) throw new Error('The checkout branch is unavailable. Restore it and retry this step.');
-  // A reset must also be respected on Revise. Reopening on the old first parent
-  // would put the dropped commits back into the next answer.
-  if (await isAncestor(repoPath, head, answer.sha)) return head;
-  return (await checkoutAdvancedFromAnswer(repoPath, head, answer.sha)) ? head : answer.head;
+  return head;
 }
 
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
