@@ -24,6 +24,7 @@ import {
 } from './_stage-record.js';
 import { cleanLegacyFiles, personEditedPaths } from './_stage-paths.js';
 import type { LlmBuildArgs, StepContext, StepDefinition } from '../../step-definition.js';
+import { code, codeLine } from '../../markdown-literal.js';
 import { RetryableParseError } from '../../step-definition.js';
 import { listFilesMatching, loadPreviousStepOutput, loadRunStartedAt } from './_helpers.js';
 import { detectThirdPartyTrees, insideAnyTree } from './_third-party-trees.js';
@@ -1954,7 +1955,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             id: 'rerouteGlobal',
             label:
               'Move these existing files to the shared Global KB (untick to keep in this repo)',
-            options: globalPlacements.map((p) => ({ value: p.path, label: p.path })),
+            options: globalPlacements.map((p) => ({
+              value: p.path,
+              label: code(p.path.replaceAll('\r', '\\r').replaceAll('\n', '\\n')),
+            })),
             defaults: globalPlacements.map((p) => p.path),
           }
         : null;
@@ -1983,7 +1987,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             : `${sectionCount} sections`;
         return {
           value: e.id,
-          label: `${isGlobalCandidate(e) ? '[global] ' : ''}${e.title} — ${detail}`,
+          label: `${isGlobalCandidate(e) ? '[global] ' : ''}${codeLine(e.title)} — ${detail}`,
           badge: confidenceLabel(e.confidence),
           badgeColor: confidenceColor(e.confidence),
         };

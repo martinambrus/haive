@@ -920,3 +920,28 @@ it('T994w explains global candidates and confidence defaults without changing to
     expect(form!.description).toMatch(/selected by default.*low confidence/is);
   }
 });
+
+it('T994w-fix renders paths and topic titles literally while preserving submitted values', () => {
+  const path = 'docs/a`[link](url).md';
+  const title = 'Read `this` **first**';
+  const form = knowledgeAcquisitionStep.form!(makeCtx(tmpRoot), detectedStack(null, null), {
+    entries: [
+      { id: 'read', title, scope: 'global', sections: [{ heading: 'Rule', body: 'Read it.' }] },
+    ],
+    placements: [{ path, scope: 'global' }],
+  })!;
+  expect(form.fields).toMatchObject([
+    {
+      id: 'selectedTopics',
+      options: [
+        { value: 'read', label: expect.stringContaining('[global] ``Read `this` **first**`` — ') },
+      ],
+      defaults: ['read'],
+    },
+    {
+      id: 'rerouteGlobal',
+      options: [{ value: path, label: '``docs/a`[link](url).md``' }],
+      defaults: [path],
+    },
+  ]);
+});
