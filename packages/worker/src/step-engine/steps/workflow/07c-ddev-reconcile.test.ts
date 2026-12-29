@@ -2247,25 +2247,86 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevRestart).toHaveBeenCalledOnce();
   });
 
+  const unreadable = {
+    written: null,
+    unreadable: true,
+    exitCode: 0,
+    output: 'HAIVE_SNAPSHOT_UNREADABLE',
+  };
+
+  it.each(['skipped', 'refused', 'verified', 'no receipt'])(
+    'takes a fresh backup when the unreadable marker is no longer needed (%s)',
+    async (outcome) => {
+      await writeConfig('10.11');
+      if (outcome !== 'no receipt')
+        seedMigration({
+          snapshot: backup,
+          target: 'mariadb:10.11',
+          verified: outcome === 'verified',
+          ...(outcome === 'verified'
+            ? {}
+            : { attempt: outcome === 'refused' ? 'refused' : 'failed' }),
+        });
+      if (outcome === 'skipped') skipReconcile();
+      m.runnerExec
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ ...absent, output: backup });
+      m.ddevSnapshotWritten.mockResolvedValueOnce(unreadable);
+      const result = await migrate();
+      expect(result.snapshotName).not.toBe(backup);
+      expect(m.ddevSnapshot.mock.calls[0]![1]).toBe(result.snapshotName);
+      expect(m.ddevSnapshotWritten).toHaveBeenLastCalledWith(
+        expect.anything(),
+        result.snapshotName,
+      );
+      expect(record.mock.calls.at(-1)![0].payload.originalSnapshot).toBeUndefined();
+      expect(m.ddevMigrateDatabase).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('still needs an unreadable original for rollback after a fix round', async () => {
+    await writeConfig('10.11');
+    seedMigration({
+      snapshot: backup,
+      target: 'mariadb:10.11',
+      verified: false,
+      attempt: 'failed',
+    });
+    record({
+      id: 'end',
+      taskId: 'task-1',
+      taskStepId: 'step-07c',
+      eventType: 'fix_loop.started',
+      payload: {},
+    });
+    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce({ ...absent, output: backup });
+    m.ddevSnapshotWritten.mockResolvedValueOnce(unreadable);
+    await expect(migrate()).rejects.toThrow(/ddev user cannot read/i);
+    expect(m.ddevSnapshot).not.toHaveBeenCalled();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     'stops when the ddev user cannot read the migration backup (retry %s)',
     async (retry) => {
       await writeConfig('10.11');
-      if (retry)
+      if (retry) {
+        seedMigration({
+          snapshot: backup,
+          target: 'mariadb:10.11',
+          verified: false,
+          attempt: 'failed',
+        });
         m.runnerExec
           .mockResolvedValueOnce(source)
-          .mockResolvedValueOnce({ exitCode: 0, output: backup });
-      m.ddevSnapshotWritten.mockResolvedValueOnce({
-        written: null,
-        unreadable: true,
-        exitCode: 0,
-        output: 'HAIVE_SNAPSHOT_UNREADABLE',
-      });
+          .mockResolvedValueOnce({ ...absent, output: backup });
+      }
+      m.ddevSnapshotWritten.mockResolvedValueOnce(unreadable);
       await expect(migrate()).rejects.toThrow(/ddev user cannot read.*backup.*Retry/i);
       expect(m.runnerExec).toHaveBeenCalledTimes(2);
       expect(m.ddevSnapshot).toHaveBeenCalledTimes(retry ? 0 : 1);
       expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
-      expect(record).not.toHaveBeenCalled();
+      expect(record).toHaveBeenCalledTimes(retry ? 1 : 0);
     },
   );
 

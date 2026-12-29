@@ -607,7 +607,8 @@ So does closing this row by skip, completion, abort, revision, Retry with AI (an
 next apply), starting a fix round or resolving its fix-loop gate.
 Gate decisions such as `fix_loop.accepted` identify the row by `taskStepId` alone. A plain Retry
 after a failed migration on this row can reuse the backup. After a boundary, Retry takes a
-fresh backup and leaves earlier files intact even when the row ID survives.
+fresh backup and leaves earlier files intact even when the row ID survives, unless it still
+needs an unreadable original for rollback.
 The receipt's `skipId` identifies the latest such boundary on this task. A legacy receipt
 without `skipId` qualifies only if it is newer than that event or there is no such event.
 A legacy receipt without a `taskStepId` or attempt follows the same time rule.

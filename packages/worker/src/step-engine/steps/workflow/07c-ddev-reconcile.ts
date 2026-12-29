@@ -910,19 +910,20 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         const label = snapshotName
           ? await ddevSnapshotWritten(handle, snapshotName, live)
           : undefined;
-        if (label?.written === null) {
+        if (label?.written === null && !label.unreadable) {
           ctx.logger.warn(
             { taskId: ctx.taskId, checkExitCode: label.exitCode },
             'Could not check the DDEV database backup label',
           );
-          throw migrationRefusal(label.unreadable ? BACKUP_UNREADABLE : BACKUP_CHECK_FAILED);
+          throw migrationRefusal(BACKUP_CHECK_FAILED);
         }
         // A skipped round can leave a marker if cleanup failed or the worker stopped
         // before recording the attempt. Later writes need a new backup in either case.
+        // An unreadable match still identifies the attempt. Its history decides
+        // whether we need this file for reuse or rollback.
+        const matched = label?.written || label?.unreadable;
         const prior =
-          snapshotName && label?.written
-            ? await latestMigration(forSnapshot(snapshotName))
-            : undefined;
+          snapshotName && matched ? await latestMigration(forSnapshot(snapshotName)) : undefined;
         // Once the target is running, a retry can no longer probe the original series.
         const source = `${live.type}:${live.version.replace(/\.\d+$/, '')}`;
         // A failed or interrupted migration may have changed the data. The marker
@@ -942,7 +943,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           previous?.verified === false &&
           typeof original === 'string' &&
           validBackup(original) &&
-          (original === snapshotName ? label?.written : previous.source === source)
+          (original === snapshotName ? matched : previous.source === source)
             ? original
             : null;
         // Older workers could label a backup with the target series. DDEV refuses
@@ -951,7 +952,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         // A missing event still means the worker may have stopped before dispatch.
         const legacy = prior && prior.taskStepId == null && attempt === undefined;
         const reusable =
-          isCurrent(prior) && (legacy || (prior?.taskStepId === ctx.taskStepId && canReuse));
+          prior?.payload?.verified !== true &&
+          isCurrent(prior) &&
+          (legacy || (prior?.taskStepId === ctx.taskStepId && canReuse));
+        if (snapshotName && label?.unreadable && (reusable || originalSnapshot === snapshotName))
+          throw migrationRefusal(BACKUP_UNREADABLE);
         if (!snapshotName || !reusable) {
           const stale = snapshotName;
           let now = Date.now();
