@@ -766,7 +766,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         orderBy: [desc(taskEvents.createdAt), desc(taskEvents.id)],
         columns: { id: true, createdAt: true },
       });
-      // Advice keeps naming the backup from before the first attempt until the person
+      // Advice keeps naming a readable backup from before the first attempt until the person
       // accepts the database as it is. restoreAdvice says that backup lacks later writes.
       const lastAcceptance = await ctx.db.query.taskEvents.findFirst({
         where: and(
@@ -810,15 +810,18 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           ? await ddevSnapshotWritten(handle, name)
           : await ddevSnapshotWritten(handle, name, live);
         if (check.written) return null;
-        if (check.refusal) return check.refusal;
-        if (check.unreadable) return unreadableBackupMessage(name);
+        if (check.refusal) return { message: check.refusal };
+        if (check.unreadable)
+          return { message: `${unreadableBackupMessage(name)} Retry after fixing access.` };
         if (check.written === false)
-          return `Could not find a matching rollback backup named ${name}. Check the backup before continuing.`;
+          return { missing: true, message: `The matching backup ${name} is missing.` };
         ctx.logger.warn(
           { taskId: ctx.taskId, checkExitCode: check.exitCode },
           'Could not check the DDEV rollback backup',
         );
-        return `Could not check rollback backup ${name}. Retry the step.`;
+        return {
+          message: `Could not check rollback backup ${name}. Retry when the DDEV runner can list the backups.`,
+        };
       };
       const unverified = async (
         event: BackupReceipt | undefined,
@@ -840,7 +843,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
               'No rollback backup could be identified. Check the live database before continuing.',
           );
         const problem = await rollbackProblem(snapshot);
-        if (problem) return migrationRefusal(lead + problem);
+        if (problem) return migrationRefusal(lead + problem.message);
         return migrationRefusal(
           lead +
             `Check the database against backup ${snapshot} before continuing. ` +
@@ -987,12 +990,20 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           );
         if (originalSnapshot && originalSnapshot !== snapshotName) {
           const problem = await rollbackProblem(originalSnapshot);
-          if (problem) throw migrationRefusal(problem);
+          if (problem) {
+            if (!problem.missing) throw migrationRefusal(problem.message);
+            await appendStepWarning(
+              ctx.db,
+              ctx.taskStepId,
+              `${problem.message} It is no longer available for rollback.`,
+            );
+            originalSnapshot = null;
+          }
         }
         if (!snapshotName || !reusable) {
           const stale = snapshotName;
           let now = Date.now();
-          while ([stale, originalSnapshot, previous?.snapshot].includes(`${prefix}${now}`)) now++;
+          while ([stale, original, previous?.snapshot].includes(`${prefix}${now}`)) now++;
           const name = `${prefix}${now}`;
           const refusal = await withDdevBackupOverride(
             handle,

@@ -2358,34 +2358,58 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     },
   );
 
+  const originalBackup = 'haive-pre-migrate-task-1-1798300550000';
+  function retryWithSeparateOriginal(check: object) {
+    seedMigration({
+      snapshot: backup,
+      originalSnapshot: originalBackup,
+      source: 'mariadb:10.4',
+      target: 'mariadb:10.11',
+      verified: false,
+      attempt: 'failed',
+    });
+    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce({ ...absent, output: backup });
+    m.ddevSnapshotWritten
+      .mockResolvedValueOnce({ ...absent, written: true })
+      .mockResolvedValueOnce(check);
+    return migrate();
+  }
+
+  it('warns and continues without a missing separate original on Retry', async () => {
+    await writeConfig('10.11');
+    m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'interrupted' });
+    const retry = retryWithSeparateOriginal({ ...absent, written: false });
+    await expect(retry).rejects.toThrow(`ddev snapshot restore ${backup}`);
+    await expect(retry).rejects.not.toThrow(originalBackup);
+    expect(m.appendStepWarning).toHaveBeenCalledWith(
+      expect.anything(),
+      'step-07c',
+      expect.stringMatching(new RegExp(`${originalBackup}.*missing`, 'i')),
+    );
+    expect(m.ddevMigrateDatabase).toHaveBeenCalledOnce();
+    expect(record).toHaveBeenCalledTimes(3);
+    for (const [row] of record.mock.calls.slice(1)) {
+      expect(row.payload.snapshot).toBe(backup);
+      expect(row.payload.originalSnapshot).toBeUndefined();
+    }
+  });
+
   it.each([
-    ['missing', { ...absent, written: false }, /could not find/i],
-    ['unreadable', unreadable, /ddev user cannot read/i],
-    ['failed probe', { written: null, exitCode: 125, output: 'private' }, /could not check/i],
+    ['unreadable', unreadable, /ddev user cannot read.*Retry after fixing access/i],
+    [
+      'failed probe',
+      { written: null, exitCode: 125, output: 'private' },
+      /could not check.*Retry.*runner/i,
+    ],
   ] as const)(
     'refuses a separate rollback backup that cannot be confirmed (%s)',
     async (_label, check, reason) => {
       await writeConfig('10.11');
-      const original = 'haive-pre-migrate-task-1-1798300550000';
-      seedMigration({
-        snapshot: backup,
-        originalSnapshot: original,
-        source: 'mariadb:10.4',
-        target: 'mariadb:10.11',
-        verified: false,
-        attempt: 'failed',
-      });
-      m.runnerExec
-        .mockResolvedValueOnce(source)
-        .mockResolvedValueOnce({ ...absent, output: backup });
-      m.ddevSnapshotWritten
-        .mockResolvedValueOnce({ ...absent, written: true })
-        .mockResolvedValueOnce(check);
-      const failure = migrate();
+      const failure = retryWithSeparateOriginal(check);
       await expect(failure).rejects.toThrow(reason);
-      await expect(failure).rejects.toThrow(original);
+      await expect(failure).rejects.toThrow(originalBackup);
       await expect(failure).rejects.not.toThrow(/snapshot restore|private/);
-      expect(m.ddevSnapshotWritten).toHaveBeenLastCalledWith(expect.anything(), original, {
+      expect(m.ddevSnapshotWritten).toHaveBeenLastCalledWith(expect.anything(), originalBackup, {
         type: 'mariadb',
         version: '10.4.34',
       });
