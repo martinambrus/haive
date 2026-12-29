@@ -1815,6 +1815,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       await expect(failure).rejects.toThrow(/marker could not be cleared/);
       await expect(failure).rejects.toThrow(backup);
       await expect(failure).rejects.toThrow(original);
+      if (verified) await expect(failure).rejects.not.toThrow(/was (also )?kept/);
       await expect(failure).rejects.not.toThrow(/snapshot restore|private stderr/);
     },
   );

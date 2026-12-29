@@ -931,9 +931,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         );
         if (cleared.exitCode !== 0)
           throw migrationRefusal(
-            `${outcome} but its backup marker could not be cleared. Backup ${name} was kept. ` +
+            `${outcome} but its backup marker could not be cleared. The marker named backup ${name}. ` +
               (originalSnapshot && originalSnapshot !== name
-                ? `The original backup ${originalSnapshot} was also kept. `
+                ? `The migration record names ${originalSnapshot} as the original backup. `
                 : '') +
               'Retry the step.',
           );
