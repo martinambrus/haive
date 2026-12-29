@@ -497,21 +497,34 @@ export async function requireCompleteHistory(dir: string, branch: string): Promi
   if (await isShallow(dir)) throw shallowHistoryError(branch, 0);
 }
 
-async function parentsShareHistory(dir: string, sha: string): Promise<boolean> {
-  const base = await gitRun(dir, ['merge-base', `${sha}^1`, `${sha}^2`]);
+async function parentsShareHistory(dir: string, first: string, other: string): Promise<boolean> {
+  const base = await gitRun(dir, ['merge-base', first, other]);
   if (base.code === 0) return true;
   if (base.code === 1) return false;
   throw new Error(`git merge-base (plan merge) failed (exit ${base.code}).`);
 }
 
 // A scratch result may predate the shallow-history guard or a change of remote.
+// Walk both sides of every incoming merge. A newer, related merge can hide an
+// unrelated one, while merges already in the checkout may have a hidden fork.
 export async function checkPlanMergeHistory(
   dir: string,
+  before: string,
   sha: string,
   branch?: string,
 ): Promise<void> {
-  if (!(await isShallow(dir)) || !(await commitOf(dir, `${sha}^2`))) return;
-  if (!(await parentsShareHistory(dir, sha))) throw shallowHistoryError(branch, 0);
+  if (sha === before || !(await isShallow(dir))) return;
+  const merges = await gitRun(dir, ['rev-list', '--merges', '--parents', `${before}..${sha}`]);
+  if (merges.code !== 0) throw new Error(`git rev-list (plan merge) failed (exit ${merges.code}).`);
+  for (const line of merges.stdout.trim().split('\n')) {
+    if (!line) continue;
+    const ids = line.split(' ');
+    if (ids.length < 3 || !ids.every((id) => objectId.test(id)))
+      throw new Error('git rev-list (plan merge) returned an invalid parent list.');
+    for (const parent of ids.slice(2)) {
+      if (!(await parentsShareHistory(dir, ids[1]!, parent))) throw shallowHistoryError(branch, 0);
+    }
+  }
 }
 
 /** The confirmation pass needs no new merge when the fetched tip is already a parent
@@ -528,7 +541,7 @@ export async function resolvedWithOrigin(args: {
   return (
     tip !== null &&
     (resolved.head === tip || (await commitOf(args.worktreePath, `${resolved.sha}^2`)) === tip) &&
-    (await parentsShareHistory(args.worktreePath, resolved.sha))
+    (await parentsShareHistory(args.worktreePath, `${resolved.sha}^1`, `${resolved.sha}^2`))
   );
 }
 
@@ -681,7 +694,7 @@ export async function landPlanMerge(
 ): Promise<string> {
   const before = await headCommit(repoPath);
   // A parked confirmation can outlive the history that was visible at detection.
-  if (sha !== before) await checkPlanMergeHistory(repoPath, sha, branch);
+  await checkPlanMergeHistory(repoPath, before, sha, branch);
   let res;
   try {
     res = await gitRun(

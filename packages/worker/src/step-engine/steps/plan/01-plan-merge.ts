@@ -376,16 +376,14 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           ? null
           : await divergence(ctx.repoPath, branch, originBranch, access);
         unrelated = gap?.unrelated ?? false;
-        // A moved or missing remote can leave a different merge in the scratch worktree.
-        // Only a merge still waiting to land: an idle scratch sits at the checkout's own HEAD,
-        // whose merge commits are the person's history, not this step's result.
-        if (!createdAt && !confirming) {
-          const waiting = await unlandedResolvedMerge({
-            repoPath: ctx.repoPath,
-            worktreePath,
+        // Even an answer that already includes the fetched tip can hide an older merge.
+        if (!createdAt) {
+          await checkPlanMergeHistory(
+            ctx.repoPath,
+            await headCommit(ctx.repoPath),
+            await headCommit(worktreePath),
             branch,
-          });
-          if (waiting) await checkPlanMergeHistory(worktreePath, waiting.sha, branch);
+          );
         }
         if (gap && gap.behind > 0) {
           const unlanded =

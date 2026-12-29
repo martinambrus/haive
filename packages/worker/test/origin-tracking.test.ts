@@ -720,6 +720,57 @@ describe('plan integration at the queue and conversation entry points', () => {
     expect(await git(local, 'rev-parse', 'HEAD')).toBe(data.main);
   });
 
+  it('refuses an unrelated merge below a newer idle scratch tip during Save or Pull', async () => {
+    const { local, before } = await checkout();
+    const scratch = await ensurePlanMergeWorktree(local);
+    const other = await git(local, 'commit-tree', 'HEAD^{tree}', '-m', 'independent');
+    await git(scratch, 'merge', '--allow-unrelated-histories', '--no-edit', other);
+    await git(scratch, 'commit', '--allow-empty', '-m', 'newer scratch commit');
+    const tip = await git(scratch, 'rev-parse', 'HEAD');
+    const site = planSite(local);
+    await expect(site.integrate()).rejects.toThrow(/git fetch --unshallow/);
+    await expect(site.detect()).rejects.toThrow(/git fetch --unshallow/);
+    expect(site.open).not.toHaveBeenCalled();
+    expect(await git(local, 'rev-parse', 'HEAD')).toBe(before);
+    expect(await git(scratch, 'rev-parse', 'HEAD')).toBe(tip);
+  });
+
+  it('checks both sides of a related landing and excludes the checkout’s own history', async () => {
+    const { local, before } = await checkout();
+    const other = await git(local, 'commit-tree', 'HEAD^{tree}', '-m', 'independent');
+    const hidden = await git(
+      local,
+      'commit-tree',
+      'HEAD^{tree}',
+      '-p',
+      before,
+      '-p',
+      other,
+      '-m',
+      'old',
+    );
+    await git(local, 'commit', '--allow-empty', '-m', 'advance');
+    const advanced = await git(local, 'rev-parse', 'HEAD');
+    const tip = await git(
+      local,
+      'commit-tree',
+      'HEAD^{tree}',
+      '-p',
+      advanced,
+      '-p',
+      hidden,
+      '-m',
+      'new',
+    );
+    await expect(landPlanMerge(local, tip)).rejects.toThrow(/git fetch --unshallow/);
+    expect(await git(local, 'rev-parse', 'HEAD')).toBe(advanced);
+
+    // Once the checkout already contains that merge, only the new commits are checked.
+    await git(local, 'reset', '--hard', hidden);
+    await expect(landPlanMerge(local, tip)).resolves.toBe(hidden);
+    expect(await git(local, 'rev-parse', 'HEAD')).toBe(tip);
+  });
+
   it('refuses to land an unrelated scratch merge from a stale confirmation while shallow', async () => {
     const { local, before } = await checkout();
     const other = await git(local, 'commit-tree', 'HEAD^{tree}', '-m', 'independent');
