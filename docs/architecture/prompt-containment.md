@@ -162,7 +162,9 @@ its own can open an instruction line. What must not be REWRITTEN is FILTERED —
 the agent then opens, where `isSingleLine` and `survivesFence` decide and a mangled name is worse
 than an absent one (`changedFilesBlock`, 11f's changed-file list and the 01e/01f commit path lists
 leave such a name out and say how many they left out; a filter for a name that reaches a fence is
-`isListableName`, both tests). What is prose is COLLAPSED (`collapseToLine`, `safeTitle`). The
+`isListableName`, both tests). The onboarding KB list (`kbFilesPrompt`) and the mining-scope exclusions
+(`scopeInstructionLines`) do the same; an excluded path is one the agent must NOT read, so that count line
+also forbids reading any path whose name holds what got it left out (enforcement is T1021). What is prose is COLLAPSED (`collapseToLine`, `safeTitle`). The
 character class is every Unicode control — C0, DEL and C1 — plus U+2028 and U+2029, with TAB the one
 carve-out. A RANGE, because enumerating cost three review rounds and was wrong every time: `\s`
 misses U+0085, a C0-only class misses the line separators, an ASCII class misses U+001C-U+001E.
