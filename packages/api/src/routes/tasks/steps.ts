@@ -292,19 +292,15 @@ function migrationToRecheck(row: typeof schema.taskSteps.$inferSelect) {
 
 // Switching providers or asking for AI repair does not authorize replaying
 // cleanup. Re-detect the worktree and keep the choices only as editable defaults.
+// Null when the row is not a cleanup step; otherwise whether the form must pause.
+// The caller spells the patch out, so the usage-stamp ratchet can read its status.
 async function reopenCleanup(
   tx: DbHandle,
   held: typeof schema.taskSteps.$inferSelect,
   generation: number,
-) {
-  if (held.stepId !== '12-worktree-cleanup') return {};
-  const pause = await rememberCleanupDefaults(tx, held, generation, true);
-  return {
-    detectOutput: null,
-    formSchema: null,
-    formValues: null,
-    ...(pause ? { pauseFormOnRetry: true } : {}),
-  };
+): Promise<boolean | null> {
+  if (held.stepId !== '12-worktree-cleanup') return null;
+  return Boolean(await rememberCleanupDefaults(tx, held, generation, true));
 }
 
 /** Blank a set of step rows so the worker re-runs them from detect: supersede their live
@@ -2181,11 +2177,15 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       if (held.status !== 'failed') {
         throw new HttpError(409, 'retry_ai is only available on a failed step');
       }
+      const cleanupPause = await reopenCleanup(tx, held, held.rerunGeneration);
       await tx
         .update(schema.taskSteps)
         .set({
           status: 'running',
-          ...(await reopenCleanup(tx, held, held.rerunGeneration)),
+          ...(cleanupPause === null
+            ? {}
+            : { detectOutput: null, formSchema: null, formValues: null }),
+          ...(cleanupPause ? { pauseFormOnRetry: true } : {}),
           // A migration keeps the save-decision generation and its approved form.
           applyReceipt: migrationToRecheck(held),
           errorMessage: null,
@@ -2814,6 +2814,7 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
       refuseSwitchOnChangedRow(held, movesTask);
       await supersedeClaimParks(tx, id, [held]);
       const contrib = computeFoldContribution(held, now.getTime());
+      const cleanupPause = await reopenCleanup(tx, held, held.rerunGeneration + 1);
       await tx
         .update(schema.taskSteps)
         .set({
@@ -2827,7 +2828,10 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
           rerunGeneration: sql`${schema.taskSteps.rerunGeneration} + 1`,
           formSchema: null,
           formValues: withoutGateAnswer,
-          ...(await reopenCleanup(tx, held, held.rerunGeneration + 1)),
+          ...(cleanupPause === null
+            ? {}
+            : { detectOutput: null, formSchema: null, formValues: null }),
+          ...(cleanupPause ? { pauseFormOnRetry: true } : {}),
           statusMessage: null,
           startedAt: null,
           endedAt: null,
