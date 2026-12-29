@@ -144,6 +144,20 @@ it.each(['reply', 'error', 'reconnect'])(
       h.rfbs[0]!.dispatchEvent(new Event('disconnect'));
       await vi.advanceTimersByTimeAsync(3000);
       h.rfbs[1]!.dispatchEvent(new Event('connect'));
+      expect(shown(draw(panel))).toBe(false);
+      const next = Promise.withResolvers<unknown>();
+      h.post.mockReturnValueOnce(next.promise);
+      const again = elements(draw(panel)).find((el) => el.props.children === 'Open Mailpit')!;
+      (again.props.onClick as () => void)();
+      request.resolve({ unavailable: 'boot-failed', reason: 'stale failure' });
+      await vi.advanceTimersByTimeAsync(0);
+      const pending = draw(panel);
+      expect(shown(pending)).toBe(true);
+      expect(h.active.at(-1)).toBe(true);
+      expect(
+        elements(pending).some((el) => String(el.props.children).includes('stale failure')),
+      ).toBe(false);
+      next.resolve({ ok: true });
     } else if (end === 'reply') request.resolve({ ok: true });
     else request.reject({ status: 409 });
     await vi.advanceTimersByTimeAsync(0);

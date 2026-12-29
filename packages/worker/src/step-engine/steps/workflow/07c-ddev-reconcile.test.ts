@@ -811,16 +811,31 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
 
   const record = vi.fn();
   const dialect = new PgDialect();
-  const latest = async ({ where }: { where: SQL }) => {
+  const latest = async ({ where, orderBy }: { where: SQL; orderBy: SQL[] }) => {
     const { sql, params } = dialect.sqlToQuery(where);
     const [taskId, ...types] = params;
     const value = types.pop();
     const field = /->>'(snapshot|target|stepId)'/.exec(sql)?.[1];
     if (!field) throw new Error('Expected a migration or Skip lookup');
-    return record.mock.calls.findLast(
-      ([row]) =>
-        row.taskId === taskId && types.includes(row.eventType) && row.payload[field] === value,
-    )?.[0];
+    const order = orderBy.map((expr) => dialect.sqlToQuery(expr).sql);
+    return record.mock.calls
+      .map(([row], i) => ({ ...row, createdAt: row.createdAt ?? new Date(i) }))
+      .filter(
+        (row) =>
+          row.taskId === taskId && types.includes(row.eventType) && row.payload[field] === value,
+      )
+      .sort((a, b) => {
+        for (const expression of order) {
+          const field = /"(created_at|id)" (asc|desc)$/.exec(expression);
+          if (!field) throw new Error('Unexpected event ordering');
+          const diff =
+            field[1] === 'created_at'
+              ? a.createdAt.getTime() - b.createdAt.getTime()
+              : a.id.localeCompare(b.id);
+          if (diff) return field[2] === 'desc' ? -diff : diff;
+        }
+        return 0;
+      })[0];
   };
   const seedMigration = (
     payload: Record<string, unknown>,
@@ -1899,14 +1914,14 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     },
   );
 
-  const skipReconcile = (createdAt?: Date) =>
+  const skipReconcile = (createdAt?: Date, id = 'skip-07c', stepId = '07c-ddev-reconcile') =>
     record({
       createdAt,
-      id: 'skip-07c',
+      id,
       taskId: 'task-1',
       taskStepId: 'step-07c',
       eventType: 'step.skip',
-      payload: { stepId: '07c-ddev-reconcile' },
+      payload: { stepId },
     });
 
   it('T986U-2 names a post-Skip marker even if the table count stopped dispatch', async () => {
@@ -1968,6 +1983,47 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     await expect(migrate()).rejects.toThrow(`ddev snapshot restore ${backup}`);
   });
 
+  it('T986U-4 ignores a Skip of another step on this task', async () => {
+    await writeConfig('10.11');
+    seedMigration({
+      snapshot: backup,
+      target: 'mariadb:10.11',
+      attempt: 'failed',
+      verified: false,
+    });
+    skipReconcile(new Date(10), 'other', '06a-db-migrate');
+    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce({ ...absent, output: backup });
+    m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'interrupted' });
+    await expect(migrate()).rejects.toThrow(`ddev snapshot restore ${backup}`);
+    expect(m.ddevSnapshot).not.toHaveBeenCalled();
+    expect(record.mock.calls.at(-1)![0].payload.skipId).toBeUndefined();
+  });
+
+  it.each([10, 20])('T986U-4 orders two Skips by time and ID (older time %i)', async (time) => {
+    await writeConfig('10.11');
+    // Reverse insertion order in one case to catch both first and last without sorting.
+    if (time === 20) skipReconcile(new Date(time), 'a');
+    skipReconcile(new Date(20), 'b');
+    if (time < 20) skipReconcile(new Date(time), 'c');
+    seedMigration(
+      {
+        snapshot: backup,
+        target: 'mariadb:10.11',
+        attempt: 'failed',
+        verified: false,
+        skipId: time === 20 ? 'a' : 'c',
+      },
+      'step-07c',
+      new Date(30),
+    );
+    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce({ ...absent, output: backup });
+    m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'interrupted' });
+    const failure = migrate();
+    await expect(failure).rejects.toThrow(AdvisedStepError);
+    await expect(failure).rejects.not.toThrow(backup);
+    expect(record.mock.calls.at(-1)![0].payload.skipId).toBe('b');
+  });
+
   it('T986U-86 refuses an unverified target without recommending a pre-Skip restore', async () => {
     await writeConfig('10.11');
     seedMigration({ snapshot: backup, target: 'mariadb:10.11', verified: false });
@@ -2005,6 +2061,13 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       );
       await expect(failure).rejects.toThrow(`ddev snapshot restore ${fresh}`);
       await expect(failure).rejects.not.toThrow(stale);
+      // Keep the source running so this retry must decide whether to reuse the new backup.
+      m.runnerExec
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ ...absent, output: fresh });
+      await expect(retry()).rejects.toThrow(`ddev snapshot restore ${fresh}`);
+      expect(m.ddevSnapshot).toHaveBeenCalledTimes(2);
+      expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(3);
       // A replacement runner sees only the receipt when the target is already up.
       await expect(retry()).rejects.toThrow(`ddev snapshot restore ${fresh}`);
     },
