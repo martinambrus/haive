@@ -1,3 +1,5 @@
+import { schema } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
 import { writeFileNoFollow } from '@haive/shared/fs-safe';
 import * as gitPush from '../src/repo/git-push.js';
 import { fixtureBase, httpOrigin } from './support/git-http.js';
@@ -21,6 +23,7 @@ const h = vi.hoisted(() => ({
   }[],
   removes: 0,
   switchUnderLock: false,
+  resetUnderLock: false,
   setAside: vi.fn(),
   restore: 'clean' as 'clean' | 'retry' | 'refused' | 'throw',
   holding: 0,
@@ -93,6 +96,7 @@ vi.mock('../src/project-state/set-aside.js', () => ({
   MOVE_ATTEMPTS: 3,
   setAsideHaiveProjections: h.setAside,
   restoreProjectionsInTx: async () => {
+    if (h.resetUnderLock) git(h.repo, 'reset', '--hard', 'HEAD~1');
     if (h.switchUnderLock) git(h.repo, 'switch', '-qc', 'dev');
     if (h.restore === 'throw') throw new Error('restore blew up');
     return h.restore === 'refused'
@@ -182,9 +186,10 @@ function fixture(conflict: boolean): void {
 const worktrees = () => git(h.repo, 'worktree', 'list', '--porcelain');
 const hasScratch = (listing: string) => listing.includes(planMergeWorktreePath(h.repo));
 
+const repositoryId = '00000000-0000-4000-8000-000000000001';
 const run = () =>
   integrateOrigin({
-    repositoryId: 'r1',
+    repositoryId,
     repoPath: h.repo,
     branch: 'main',
     userId: 'u1',
@@ -198,6 +203,7 @@ beforeEach(() => {
   h.handBacks = [];
   h.removes = 0;
   h.switchUnderLock = false;
+  h.resetUnderLock = false;
   h.setAside.mockReset().mockResolvedValue({ outcome: 'set-aside', kept: new Map() });
   h.restore = 'clean';
   h.holding = 0;
@@ -222,6 +228,7 @@ beforeEach(() => {
         h.transactionActive = false;
       }
     },
+    insert: () => ({ values: async () => {} }),
     select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
   };
   h.db = db;
@@ -232,6 +239,66 @@ afterEach(() => {
 });
 
 describe('a Save/Pull landing', () => {
+  it.each(['refused', 'blocked'] as const)(
+    'keeps an idle scratch commit when landing is %s',
+    async (mode) => {
+      fixture(false);
+      const before = git(h.repo, 'rev-parse', 'HEAD');
+      const wt = await ensurePlanMergeWorktree(h.repo);
+      git(wt, 'commit', '--allow-empty', '-qm', 'unlanded');
+      const saved = git(wt, 'rev-parse', 'HEAD');
+      if (mode === 'refused') {
+        h.restore = 'refused';
+        await expect(run()).resolves.toMatchObject({ landed: false, refused: 'files in the way' });
+      } else {
+        writeFileSync(path.join(h.repo, 'theirs.txt'), 'blocking file');
+        await expect(run()).rejects.toThrow(/theirs.txt/);
+      }
+      expect(git(h.repo, 'rev-parse', 'HEAD')).toBe(before);
+      expect(worktrees()).toContain('HEAD ' + saved);
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(saved);
+      expect(worktrees()).not.toContain('plan-confirm-');
+      if (mode === 'refused') {
+        h.restore = 'clean';
+        await expect(run()).resolves.toMatchObject({ landed: true });
+        expect(git(h.repo, 'show', '-s', '--format=%P', 'HEAD')).toBe(
+          before + ' ' + git(h.repo, 'rev-parse', 'origin/main'),
+        );
+        expect(git(wt, 'rev-parse', 'HEAD')).toBe(saved);
+      }
+    },
+  );
+
+  it.each(['committed', 'staged'])(
+    'never lands a failed conversation’s %s answer',
+    async (state) => {
+      fixture(true);
+      const fake = createFakeDb({ tasks: schema.tasks });
+      fake.insert(schema.tasks, {
+        id: '00000000-0000-4000-8000-000000000002',
+        type: 'plan_merge',
+        userId: '00000000-0000-4000-8000-000000000003',
+        title: 'Merge',
+        repositoryId,
+        status: 'failed',
+      });
+      h.db = fake.db;
+      const before = git(h.repo, 'rev-parse', 'HEAD');
+      const wt = await ensurePlanMergeWorktree(h.repo);
+      expect((await mergeOriginInto(wt, 'main', false, COMMIT_ENV)).conflicts).toEqual(['a.txt']);
+      writeFileSync(path.join(wt, 'a.txt'), 'unconfirmed');
+      git(wt, 'add', 'a.txt');
+      if (state === 'committed') await commitMerge(wt, 'answer', COMMIT_ENV);
+      const saved = git(wt, 'rev-parse', 'HEAD');
+      const out = await run();
+      expect.soft(out).toMatchObject({ landed: false, conflict: { paths: ['a.txt'] } });
+      expect.soft(git(h.repo, 'rev-parse', 'HEAD')).toBe(before);
+      expect(hasScratch(worktrees())).toBe(true);
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(saved);
+      expect(git(wt, 'show', ':a.txt')).toBe('unconfirmed');
+    },
+  );
+
   it('lets go of the creation lock before the hand-back and the scratch worktree is gone before it is asked for', async () => {
     fixture(false);
     const before = git(h.repo, 'rev-parse', 'HEAD');
@@ -349,6 +416,37 @@ async function confirm(switchBeforeApply = false) {
 }
 
 describe('a confirm landing', () => {
+  it.each(['parked', 'locked', 'legacy'])(
+    'refuses Confirm after a checkout reset (%s)',
+    async (when) => {
+      fixture(false);
+      const wt = await ensurePlanMergeWorktree(h.repo);
+      await mergeOriginInto(wt, 'main', false, COMMIT_ENV);
+      const answer = git(wt, 'rev-parse', 'HEAD');
+      const reset = git(h.repo, 'rev-parse', 'HEAD~1');
+      if (when === 'legacy') git(wt, 'update-ref', '-d', 'refs/worktree/haive-plan-base');
+      if (when === 'locked') h.resetUnderLock = true;
+      else git(h.repo, 'reset', '--hard', reset);
+
+      const out = await confirm().catch((err: unknown) => err);
+      expect.soft(git(h.repo, 'rev-parse', 'HEAD')).toBe(reset);
+      expect.soft(out).toMatchObject({
+        landed: false,
+        pushed: false,
+        continueRequested: true,
+        summary: expect.stringMatching(/checkout moved back.*revise.*cancel/i),
+      });
+      expect(git(wt, 'rev-parse', 'HEAD')).toBe(answer);
+      if (when !== 'legacy')
+        expect(
+          await planRevisionBase(h.repo, 'main', {
+            sha: answer,
+            head: git(wt, 'rev-parse', 'HEAD^1'),
+          }),
+        ).toBe(reset);
+    },
+  );
+
   it.each(['form wait', 'locked recheck'])(
     'refuses a switch during the %s before landing the plan',
     async (when) => {

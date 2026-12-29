@@ -50,6 +50,7 @@ import {
   fetchOrigin,
   headCommit,
   mergeOriginInto,
+  PlanCheckoutMovedBackError,
   planConfirmationTip,
   planMergeWorktreePath,
   planRevisionBase,
@@ -787,7 +788,19 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     const answer = await commitMerge(d.worktreePath, `Merge origin/${d.branch}`, identity);
     await seedPlanBaseFromCheckout(ctx.db, d.repositoryId, ctx.repoPath);
     const before = await headCommit(ctx.repoPath);
-    const sha = await planConfirmationTip(ctx.repoPath, before, answer, identity);
+    const refuseReset = async (err: unknown) => {
+      if (!(err instanceof PlanCheckoutMovedBackError)) throw err;
+      result.summary = err.message;
+      await recordMessage(ctx.db, ctx.taskId, ctx.taskStepId, 'assistant', result.summary);
+      result.continueRequested = true;
+      return result;
+    };
+    let sha: string | null;
+    try {
+      sha = await planConfirmationTip(ctx.repoPath, before, answer, identity);
+    } catch (err) {
+      return refuseReset(err);
+    }
     if (sha === null) {
       result.summary =
         'The checkout advanced and the new commits conflict with the resolution. ' +
@@ -828,7 +841,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           const holding = await fence(tx);
           if (holding > 0) return { found, holding, from: null };
           await requireDetectedBranch();
-          const from = await landPlanMergeWithRecovery(ctx.repoPath, d.branch, sha);
+          const from = await landPlanMergeWithRecovery(ctx.repoPath, d.branch, sha, before);
           return { found, holding, from };
         });
         if (moved.from !== null) movedFrom = moved.from;
@@ -863,7 +876,9 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
         await resyncWithKeptMetadata(ctx.db, repositoryId, ctx.repoPath, kept);
       }
     } catch (err) {
-      return recoverAfterMoveFailure(ctx.db, repositoryId, ctx.repoPath, kept, before, err);
+      return recoverAfterMoveFailure(ctx.db, repositoryId, ctx.repoPath, kept, before, err).catch(
+        refuseReset,
+      );
     }
     if (refusal !== null) {
       await putBackProjections(ctx.db, repositoryId, ctx.repoPath, kept);

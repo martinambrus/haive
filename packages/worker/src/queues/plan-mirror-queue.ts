@@ -79,8 +79,10 @@ import {
   PLAN_MERGE_LIVE_STATUSES,
   fetchOrigin,
   headCommit,
+  idleScratch,
   mergeOriginInto,
   removePlanMergeWorktree,
+  withTemporaryPlanWorktree,
 } from '../plan/merge.js';
 import { moveAsideRecordedLeftovers } from '../plan/merge-baseline.js';
 import { pruneJobSchedulers } from './job-scheduler-prune.js';
@@ -395,53 +397,57 @@ async function mergeInScratch(
   fence: CheckoutFence,
 ): Promise<IntegrateOutcome & { retry?: true; movedFrom?: string }> {
   // What an abandoned conversation's fixers left was moved aside and reported before this.
-  const worktree = await ensurePlanMergeWorktree(args.repoPath);
-  // Refuse an unsafe scratch before the cleanup below can discard its unlanded commits.
+  const scratch = await ensurePlanMergeWorktree(args.repoPath);
+  const head = await headCommit(args.repoPath);
+  const saved = await headCommit(scratch);
   // Landing checks the final range again against the checkout at the time of the move.
-  await checkPlanMergeHistory(
-    args.repoPath,
-    await headCommit(args.repoPath),
-    await headCommit(worktree),
-    args.branch,
-  );
-  let removed = false;
-  try {
+  await checkPlanMergeHistory(args.repoPath, head, saved, args.branch);
+
+  // A failed conversation is no longer live, but its detached commit or staged answer
+  // still needs confirmation. Leave both the answer and its reference intact for Retry.
+  const merged =
+    saved !== head || !(await idleScratch(args.repoPath, scratch))
+      ? await withTemporaryPlanWorktree(args.repoPath, head, merge)
+      : await mergeDisposable();
+  if (typeof merged !== 'string') return { landed: false, previousCommit, conflict: merged };
+  const sha = merged;
+  // Every task's start and every revival take this lock, so none lands between the fence and the move.
+  await lockRepositoryTasksKey(tx, args.repositoryId);
+  const check = await restoreProjectionsInTx(tx, args.repositoryId, args.repoPath);
+  if (check.outcome === 'retry') return { landed: false, previousCommit, retry: true };
+  if (check.outcome === 'refused') {
+    return {
+      landed: false,
+      previousCommit,
+      refused: check.reason,
+      refusal: { code: check.code, file: check.file },
+    };
+  }
+  const holding = await fence(tx);
+  if (holding > 0) return { landed: false, previousCommit, held: holding };
+  const movedFrom = await landPlanMergeWithRecovery(args.repoPath, args.branch, sha);
+  args.onLanded?.(sha);
+  return { landed: true, previousCommit, movedFrom };
+
+  // Only an empty scratch at the checkout tip is disposable. Release it before
+  // taking the creation lock so worktree removal cannot delay task starts.
+  async function mergeDisposable() {
+    try {
+      return await merge(scratch);
+    } finally {
+      await removePlanMergeWorktree(args.repoPath);
+    }
+  }
+
+  async function merge(worktree: string): Promise<string | PlanMergeConflict> {
     const attempt = await mergeOriginInto(worktree, args.branch, gap.unrelated, args.identity);
-    if (!attempt.clean) {
-      await abortMerge(worktree);
-      return {
-        landed: false,
-        previousCommit,
-        conflict: {
-          paths: [...attempt.conflicts, ...attempt.undecodableShown],
-          unrelated: attempt.unrelated,
-          autoResolved: attempt.autoResolved,
-        },
-      };
-    }
-    const sha = await commitMerge(worktree, `Merge origin/${args.branch}`, args.identity);
-    // The fast-forward needs the commit, not the worktree: remove it before taking the creation lock.
-    removed = true;
-    await removePlanMergeWorktree(args.repoPath);
-    // Every task's start and every revival take this lock, so none lands between the fence and the move.
-    await lockRepositoryTasksKey(tx, args.repositoryId);
-    const check = await restoreProjectionsInTx(tx, args.repositoryId, args.repoPath);
-    if (check.outcome === 'retry') return { landed: false, previousCommit, retry: true };
-    if (check.outcome === 'refused') {
-      return {
-        landed: false,
-        previousCommit,
-        refused: check.reason,
-        refusal: { code: check.code, file: check.file },
-      };
-    }
-    const holding = await fence(tx);
-    if (holding > 0) return { landed: false, previousCommit, held: holding };
-    const movedFrom = await landPlanMergeWithRecovery(args.repoPath, args.branch, sha);
-    args.onLanded?.(sha);
-    return { landed: true, previousCommit, movedFrom };
-  } finally {
-    if (!removed) await removePlanMergeWorktree(args.repoPath);
+    if (attempt.clean) return commitMerge(worktree, `Merge origin/${args.branch}`, args.identity);
+    await abortMerge(worktree);
+    return {
+      paths: [...attempt.conflicts, ...attempt.undecodableShown],
+      unrelated: attempt.unrelated,
+      autoResolved: attempt.autoResolved,
+    };
   }
 }
 
