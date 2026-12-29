@@ -1,0 +1,186 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import * as credentials from '../src/repo/credentials.js';
+import * as git from '../src/repo/git-push.js';
+import { originTrackingArgs } from '../src/repo/git-fetch.js';
+import * as fastForward from '../src/step-engine/fast-forward.js';
+import { syncBaseStep } from '../src/step-engine/steps/workflow/00a-sync-base.js';
+import type { StepContext } from '../src/step-engine/step-definition.js';
+
+vi.mock('../src/repo/git-workspace.js', () => ({ requireUsableGit: async () => true }));
+vi.mock('../src/repo/checkout-head.js', () => ({
+  readCheckoutBranch: async () => ({ branch: 'main', error: null }),
+}));
+vi.mock('../src/step-engine/merge-dir-claim.js', async () =>
+  (await import('./merge-dir-claim-fake.js')).mergeDirClaimOverrides(),
+);
+vi.mock('../src/plan/mirror.js', () => ({ seedPlanBaseFromCheckout: async () => {} }));
+vi.mock('../src/project-state/set-aside.js', () => ({
+  setAsideHaiveProjections: async () => ({ outcome: 'clean' }),
+  restoreProjectionsInTx: async () => ({ outcome: 'clean' }),
+}));
+vi.mock('@haive/database', async (original) => ({
+  ...(await original<typeof import('@haive/database')>()),
+  lockRepositoryTasksKey: async () => {},
+}));
+
+afterEach(() => vi.restoreAllMocks());
+
+const secret = 'fixture-password';
+const ok = { code: 0, stdout: '', stderr: '' };
+const before = 'a'.repeat(40);
+const refused = { code: 128, stdout: '', stderr: 'original refusal', after: before };
+
+async function shallowSync(bound: boolean) {
+  const warn = vi.fn();
+  const repo = {
+    credentialsSecretId: bound ? 'credential' : null,
+    remoteUrl: 'https://private.example/repo',
+  };
+  const ctx = {
+    repoPath: '/fixture',
+    userId: 'owner',
+    taskId: 'task',
+    taskStepId: 'step',
+    logger: { warn },
+    db: {
+      query: {
+        tasks: { findFirst: async () => ({ repositoryId: 'repo' }), findMany: async () => [] },
+        repositories: { findFirst: async () => repo },
+      },
+    },
+  } as unknown as StepContext;
+  const decrypt = vi.spyOn(credentials, 'getDecryptedCredentials').mockResolvedValue({
+    username: 'fixture',
+    secret,
+    host: 'private.example',
+  });
+  vi.spyOn(git, 'detectOrigin').mockResolvedValue(true);
+  vi.spyOn(git, 'gitRun').mockImplementation(async (_, args) => {
+    if (args[0] === 'rev-list')
+      return { ...ok, stdout: args[2]!.startsWith('refs/heads/') ? '1' : '0' };
+    if (args[0] === 'symbolic-ref') return { ...ok, stdout: 'refs/heads/main' };
+    if (args[0] === 'merge-base') return { ...ok, code: 1 };
+    if (args[1] === '--is-shallow-repository') return { ...ok, stdout: 'true' };
+    if (args[0] === 'rev-parse')
+      return { ...ok, stdout: args[1] === 'HEAD' ? before : 'b'.repeat(40) };
+    throw new Error('Unexpected Git command');
+  });
+  const merge = vi
+    .spyOn(fastForward, 'fastForwardCheckout')
+    .mockResolvedValueOnce(refused)
+    .mockResolvedValue({ ...ok, after: before });
+  const fetch = vi.spyOn(git, 'originGitRun').mockResolvedValue(ok);
+  const detected = await syncBaseStep.detect!(ctx);
+  expect(detected).toMatchObject({ fetchOk: true, behindBy: 1 });
+  expect(JSON.stringify(detected)).not.toContain(secret);
+  const apply = (base = 'main', context = ctx) =>
+    syncBaseStep.apply(context, { detected, formValues: { base } } as never);
+  return { ctx, decrypt, fetch, merge, warn, apply };
+}
+
+it.each([true, false])(
+  'uses the first fetch credentials for the deepen (bound: %s)',
+  async (bound) => {
+    const { ctx, decrypt, fetch, apply } = await shallowSync(bound);
+    expect(await apply()).toMatchObject({ synced: true });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const [, first, owner, env] = fetch.mock.calls[0]!;
+    const prefix = first.slice(0, first.indexOf('fetch'));
+    expect(decrypt).toHaveBeenCalledTimes(bound ? 1 : 0);
+    if (bound) {
+      expect(prefix).toContainEqual(expect.stringMatching(/^credential\.helper=!/));
+      expect(env).toMatchObject({
+        GIT_HAIVE_PASS: secret,
+        GIT_HAIVE_HOST: 'private.example',
+        GIT_HAIVE_PROTOCOL: 'https',
+      });
+    } else {
+      expect(prefix).toEqual([]);
+    }
+    const [dir, argv, guard, deepenEnv] = fetch.mock.calls[1]!;
+    expect(dir).toBe(ctx.repoPath);
+    expect(guard).toEqual(owner);
+    expect(argv).toEqual([...prefix, 'fetch', '--deepen=50', ...originTrackingArgs('main')]);
+    expect(deepenEnv).toEqual(bound ? env : undefined);
+  },
+);
+
+it('keeps the fast-forward refusal and logs only structured details when deepening fails', async () => {
+  const { fetch, merge, warn, apply } = await shallowSync(true);
+  fetch.mockResolvedValueOnce({
+    code: 124,
+    stderr: 'private stderr ' + secret,
+    stdout: 'private stdout',
+  });
+  expect(await apply()).toMatchObject({
+    synced: false,
+    reason: 'fast-forward failed: original refusal',
+  });
+  expect(merge).toHaveBeenCalledTimes(1);
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ code: 124 }),
+    expect.stringMatching(/deepen/i),
+  );
+  expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private|fixture-password/);
+});
+
+it('loads one helper after a form park for the other branch, its deepen and its retry', async () => {
+  const { ctx, fetch, decrypt, apply } = await shallowSync(true);
+  fetch.mockResolvedValueOnce({ ...ok, code: 1, stderr: 'non-fast-forward' });
+  expect(await apply('other', { ...ctx })).toMatchObject({ synced: true });
+  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(decrypt).toHaveBeenCalledTimes(2);
+  const [, first, owner, env] = fetch.mock.calls[0]!;
+  for (const [, args, guard, auth] of fetch.mock.calls.slice(1)) {
+    expect(args.slice(0, args.indexOf('fetch'))).toEqual(first.slice(0, first.indexOf('fetch')));
+    expect(args).not.toContain(secret);
+    expect(guard).toEqual(owner);
+    expect(auth).toEqual(env);
+  }
+});
+
+it('retains the original refusal when a resumed deepen cannot load its credential', async () => {
+  const { ctx, decrypt, fetch, warn, apply } = await shallowSync(true);
+  decrypt.mockRejectedValueOnce(Object.assign(new Error(secret), { code: 'UNAVAILABLE' }));
+  expect(await apply('main', { ...ctx })).toMatchObject({
+    synced: false,
+    reason: 'fast-forward failed: original refusal',
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ code: 'UNAVAILABLE' }),
+    expect.stringMatching(/deepen/i),
+  );
+  expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
+});
+
+it('names the cause when a resumed branch fetch cannot load its credential', async () => {
+  const { ctx, decrypt, fetch, apply } = await shallowSync(true);
+  decrypt.mockRejectedValueOnce(new Error('Credentials not found'));
+  const result = await apply('other', { ...ctx });
+  expect(result).toMatchObject({ synced: false });
+  expect(JSON.stringify(result)).toContain('credential load failed: Credentials not found');
+  // Only detect's fetch ran: without its credential the branch fetch does not start.
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('logs which base failed to fast-forward and why it stayed, without git output', async () => {
+  const { fetch, warn, apply } = await shallowSync(true);
+  fetch.mockResolvedValueOnce({ ...ok, code: 128, stderr: 'private stderr ' + secret });
+  await apply('other');
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ base: 'other', unmoved: 'git' }),
+    expect.stringMatching(/fast-forward failed/),
+  );
+});
+
+it('scrubs an echoed credential from the direct branch failure', async () => {
+  const { fetch, warn, apply } = await shallowSync(true);
+  fetch.mockResolvedValueOnce({ ...ok, code: 128, stderr: 'private stderr ' + secret });
+  const result = await apply('other');
+  expect(result).toMatchObject({
+    synced: false,
+    reason: 'fast-forward failed: private stderr ***',
+  });
+  expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private stderr|fixture-password/);
+});

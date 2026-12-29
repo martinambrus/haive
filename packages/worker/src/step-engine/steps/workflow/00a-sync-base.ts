@@ -314,7 +314,8 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
     }
 
     // A claim this step left when its release failed would hold every other task out of the checkout.
-    if (await taskRepositoryId(ctx)) {
+    const repositoryId = await taskRepositoryId(ctx);
+    if (repositoryId) {
       await releaseMergeDir(ctx.db, { mergeDir: ctx.repoPath, stepId: ctx.taskStepId });
     }
 
@@ -344,9 +345,8 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
     // Divergence was analyzed for the default base (d.baseBranch). When the user kept
     // it, the merge phase already merged origin in (syncAction=merge) or they skipped.
     if (base === d.baseBranch && d.diverged) {
-      if (values.syncAction === 'merge') {
-        const repositoryId = await taskRepositoryId(ctx);
-        if (repositoryId) await resyncHaiveProjections(ctx.db, repositoryId, ctx.repoPath);
+      if (values.syncAction === 'merge' && repositoryId) {
+        await resyncHaiveProjections(ctx.db, repositoryId, ctx.repoPath);
       }
       return values.syncAction === 'merge'
         ? { synced: true, base, strategy: 'merge', behindBy: d.behindBy, reason: null }
@@ -360,20 +360,16 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
     }
 
     if (base === d.baseBranch && d.behindBy === 0) {
-      if (base === d.currentBranch) {
-        const repositoryId = await taskRepositoryId(ctx);
-        if (repositoryId) await resyncHaiveProjections(ctx.db, repositoryId, ctx.repoPath);
+      if (base === d.currentBranch && repositoryId) {
+        await resyncHaiveProjections(ctx.db, repositoryId, ctx.repoPath);
       }
       return { synced: true, base, strategy: 'noop', behindBy: 0, reason: null };
     }
 
-    const result = await fastForwardBase(
-      ctx,
-      base,
-      base === d.currentBranch
-        ? { kind: 'checkout', repositoryId: await taskRepositoryId(ctx) }
-        : { kind: 'ref' },
-    );
+    const result = await fastForwardBase(ctx, base, {
+      kind: base === d.currentBranch ? 'checkout' : 'ref',
+      repositoryId,
+    });
     return {
       synced: result.kind === 'ff',
       base,

@@ -988,7 +988,7 @@ async function fetchForSync(
       Object.assign(env, helper.env);
       argv.push(...helper.argv);
     } catch (err) {
-      return { ok: false, error: `credential load failed: ${(err as Error).message}` };
+      return { ok: false, error: `credential load failed: ${safeErrorMessage(err)}` };
     }
   }
   argv.push(
