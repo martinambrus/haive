@@ -94,7 +94,7 @@ export function scopeInstructionLines(exclude: readonly string[]): string[] {
 
   if (omitted > 0) {
     lines.push(
-      `Haive: ${omitted} excluded paths are not listed because their names hold line breaks or control characters, or cannot be listed safely; do not read any path whose name holds line breaks or control characters.`,
+      `Haive: ${omitted} excluded paths are not listed because their names hold line breaks, control characters, a run of four or more equals signs or a Haive persona marker; do not read any path whose name holds any of these.`,
       '',
     );
   }
