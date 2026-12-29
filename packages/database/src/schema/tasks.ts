@@ -603,7 +603,12 @@ export const taskSteps = pgTable(
     /** Set by the retry_ai action: the prior failure context for the
      *  diagnose-and-fix agent. The step-runner dispatches a fix agent when this
      *  is present, then clears it and re-runs apply against the fixed workspace. */
-    aiFixContext: jsonb('ai_fix_context').$type<{ priorError: string; priorOutput: string }>(),
+    aiFixContext: jsonb('ai_fix_context').$type<{
+      priorError: string;
+      priorOutput: string;
+      /** The runner records the repair reservation before enqueue so a generator cannot answer it. */
+      invocationId?: string;
+    }>(),
     /** Persisted state machine for the merge-resolution phase (resolveMergePhase),
      *  the 12-worktree-cleanup analogue of task_dag_levels.merge_state. Null until
      *  the merge phase first runs; left 'done' (or cleared) once the merge commits.

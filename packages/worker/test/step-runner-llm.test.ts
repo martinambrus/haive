@@ -316,9 +316,6 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
           state.taskStepRow = { ...state.taskStepRow, ...v };
           return [state.taskStepRow];
         }
-        // A cli_invocations supersede drops the row from the live/unconsumed set, so a
-        // re-dispatch on re-entry sees no ended invocation and dispatches a fresh one.
-        if (tableName === 'cli_invocations' && v.supersededAt) state.cliInvocationRow = null;
         if (tableName === 'cli_invocations' && v.consumedAt && state.cliInvocationRow)
           Object.assign(state.cliInvocationRow, v);
         return [];
@@ -326,7 +323,21 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
       return {
         set: (v: Record<string, unknown>) => {
           const rows = opts.refuseUpdate?.(tableName, v, state, inTransaction) ? [] : apply(v);
-          return { where: (_: unknown) => ({ returning: async () => rows }) };
+          return {
+            where: (condition: SQL) => {
+              // A cli_invocations supersede drops the row from the live/unconsumed set, so a
+              // re-dispatch on re-entry sees no ended invocation and dispatches a fresh one.
+              // A repair reservation can supersede an older generator after inserting its own row.
+              if (
+                tableName === 'cli_invocations' &&
+                v.supersededAt &&
+                state.cliInvocationRow &&
+                new PgDialect().sqlToQuery(condition).params.includes(state.cliInvocationRow.id)
+              )
+                state.cliInvocationRow = null;
+              return { returning: async () => rows };
+            },
+          };
         },
       };
     },
@@ -2398,6 +2409,80 @@ describe('advanceStep LLM phase', () => {
     expect(enqueued).toHaveLength(1);
     expect(enqueued[0]!.toolProfile).toBe('rag_only');
   });
+
+  it.each([false, true])(
+    'repairs before generating pre-form output on AI retry (old generator present: %s)',
+    async (oldGenerator) => {
+      const state = freshState();
+      Object.assign(state.taskStepRow, {
+        status: oldGenerator ? 'waiting_cli' : 'running',
+        detectOutput: { foo: 'bar' },
+        formValues: { choice: 'keep' },
+        aiFixContext: { priorError: 'broken boot command', priorOutput: '' },
+      });
+      // An older worker could already have run the generator with the repair still pending.
+      if (oldGenerator) {
+        state.cliInvocationRow = {
+          id: 'old-generator',
+          taskStepId: 'ts-1',
+          mode: 'cli',
+          endedAt: new Date(),
+          exitCode: 0,
+          parsedOutput: { stale: true },
+        };
+      }
+      const stepDef = baseStep();
+      stepDef.llm!.preForm = true;
+      const apply = vi.fn(stepDef.apply);
+      const enqueueCliInvocation = vi.fn();
+      const params = {
+        db: makeMockDb(state),
+        taskId: 'task-1',
+        userId: 'user-1',
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        cliProviderId: 'prov-1',
+        stepDef: { ...stepDef, apply },
+        providers: [makeProvider()],
+        deps: { enqueueCliInvocation },
+      };
+      expect((await advanceStep(params)).status).toBe('waiting_cli');
+      const repair = state.cliInvocationRow!;
+      expect(repair.prompt).toContain('Diagnose the root cause');
+      expect(repair.prompt).toContain('broken boot command');
+      expect(enqueueCliInvocation.mock.calls[0]![0].invocationId).toBe(repair.id);
+      expect(state.taskStepRow.aiFixContext).toMatchObject({ invocationId: repair.id });
+      expect((await advanceStep(params)).status).toBe('waiting_cli');
+      expect(enqueueCliInvocation).toHaveBeenCalledTimes(1);
+
+      Object.assign(state.cliInvocationRow!, {
+        endedAt: new Date(),
+        exitCode: 0,
+        rawOutput: 'fixed',
+      });
+      expect((await advanceStep(params)).status).toBe('waiting_cli');
+      expect(state.updates).toContainEqual(
+        expect.objectContaining({ table: 'cli_invocations', consumedAt: expect.any(Date) }),
+      );
+      expect(state.taskStepRow.aiFixContext).toBeNull();
+      const generator = state.cliInvocationRow!;
+      expect(generator.id).not.toBe(repair.id);
+      expect(generator.mode).toBe(repair.mode);
+      expect(generator.prompt).toContain('prompt with detected=');
+      expect(enqueueCliInvocation.mock.calls[1]![0].invocationId).toBe(generator.id);
+      expect(apply).not.toHaveBeenCalled();
+
+      Object.assign(generator, { endedAt: new Date(), exitCode: 0, parsedOutput: { fresh: true } });
+      expect(await advanceStep(params)).toMatchObject({
+        status: 'done',
+        output: { llmOutput: { fresh: true } },
+      });
+      expect(apply.mock.calls[0]![1].formValues).toEqual({ choice: 'keep' });
+      expect(
+        enqueueCliInvocation.mock.calls.filter(([job]) => job.taskStepId === 'ts-1'),
+      ).toHaveLength(2);
+    },
+  );
 
   it('drops the repair request when detection fails before the fixer can run', async () => {
     const state = freshState();
