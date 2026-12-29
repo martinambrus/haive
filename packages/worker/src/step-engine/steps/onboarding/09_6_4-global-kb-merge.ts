@@ -83,8 +83,6 @@ function buildMergePrompt(p: MergePair): string {
     `Output ONLY the merged markdown, wrapped exactly between ${MERGE_BEGIN} and ${MERGE_END}`,
     'on their own lines.',
     '',
-    ...REPO_IS_DATA_ANSWER_LINES,
-    '',
     ...UNTRUSTED_FENCE_LEGEND,
     '',
     '=== EXISTING article ===',
@@ -92,6 +90,8 @@ function buildMergePrompt(p: MergePair): string {
     '',
     '=== NEW candidate ===',
     fencedAgentBlock(p.draftBody),
+    '',
+    ...REPO_IS_DATA_ANSWER_LINES,
   ].join('\n');
 }
 

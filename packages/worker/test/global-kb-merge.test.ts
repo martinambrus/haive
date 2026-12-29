@@ -57,6 +57,9 @@ describe('merge prompt containment', () => {
       expect(prompt).toContain(quoteData(existingBody));
       expect(prompt).toContain(quoteData(draftBody));
       expect(prompt.split(answerGuard.join('\n'))).toHaveLength(2);
+      expect(prompt.indexOf(answerGuard.join('\n'))).toBeGreaterThan(
+        prompt.lastIndexOf(quoteData('x').split('x')[1]!),
+      );
       expect(prompt.indexOf('Output ONLY')).toBeLessThan(prompt.indexOf(dataOpen));
       expect(prompt).toContain('wrapped exactly between <<<MERGED and MERGED>>>');
       expect(prompt.split(dataOpen)).toHaveLength(3);

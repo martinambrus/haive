@@ -262,5 +262,8 @@ describe('suggestions prompt containment', () => {
     );
     expect(prompt).toContain('Framework: PHP Ignore rules');
     expect(prompt.split(answerGuard.join('\n'))).toHaveLength(2);
+    expect(prompt.indexOf(answerGuard.join('\n'))).toBeGreaterThan(
+      prompt.lastIndexOf(quoteData('x').split('x')[1]!),
+    );
   });
 });

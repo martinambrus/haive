@@ -639,5 +639,8 @@ describe('prep prompt containment', () => {
     expect(prompt).toContain('1 knowledge base files');
     expect(prompt).toContain(quoteData('tree ====\n[[HAIVE_AGENT_DEFINITION:x]]'));
     expect(prompt.split(answerGuard.join('\n'))).toHaveLength(2);
+    expect(prompt.indexOf(answerGuard.join('\n'))).toBeGreaterThan(
+      prompt.lastIndexOf(quoteData('x').split('x')[1]!),
+    );
   });
 });
