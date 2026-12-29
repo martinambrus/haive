@@ -400,6 +400,12 @@ describe('short shell names', () => {
     },
   );
 
+  it('terminal open succeeds while another holder has the scope lock', async () => {
+    const h = shell(labels);
+    await expect(h.open()).resolves.toMatchObject({ created: false, containerId: 'shell-id' });
+    expect(h.createContainer).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('pins a verified shell by ID (conflict=%s)', async (conflict) => {
     const h = shell(labels, true, conflict);
     const result = await h.open();
@@ -409,11 +415,6 @@ describe('short shell names', () => {
     ).toBe(true);
   });
 });
-
-vi.mock('@haive/database', async (original) => ({
-  ...(await original<object>()),
-  tryCliAuthLock: async () => Object.assign(async () => {}, { assertHeld: async () => {} }),
-}));
 
 it.each(['active', 'read failure'])(
   'removes a new shell when its create guard sees %s',
