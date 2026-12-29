@@ -335,6 +335,21 @@ describe('ensurePlanMergeWorktree', () => {
     }
   });
 
+  it('records the checkout base on creation, an idle advance and recovery of a move', async () => {
+    const { local } = await unrelatedPair();
+    const wt = await ensurePlanMergeWorktree(local);
+    const base = () => git(wt, ['rev-parse', '--verify', 'refs/worktree/haive-plan-base']);
+    expect(await base()).toBe(await git(local, ['rev-parse', 'HEAD']));
+    await git(local, ['commit', '--allow-empty', '-m', 'advance']);
+    await ensurePlanMergeWorktree(local);
+    expect(await base()).toBe(await git(local, ['rev-parse', 'HEAD']));
+    await git(wt, ['update-ref', PLAN_MOVE_REF, 'HEAD']);
+    await git(local, ['commit', '--allow-empty', '-m', 'advance again']);
+    await git(wt, ['checkout', '--detach', 'main']);
+    await ensurePlanMergeWorktree(local);
+    expect(await base()).toBe(await git(local, ['rev-parse', 'HEAD']));
+  });
+
   it('removes cleanly', async () => {
     const { local } = await unrelatedPair();
     await ensurePlanMergeWorktree(local);

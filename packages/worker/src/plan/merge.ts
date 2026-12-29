@@ -95,6 +95,7 @@ export async function preparePlanMergeWorktree(repoPath: string): Promise<string
     if (add.code !== 0) {
       throw new Error(`git worktree add (plan merge) failed: ${add.stderr || add.stdout}`);
     }
+    await recordScratchBase(worktreePath, head);
   } else {
     await finishScratchMove(worktreePath);
     const scratch = await headCommit(worktreePath);
@@ -118,6 +119,15 @@ export async function preparePlanMergeWorktree(repoPath: string): Promise<string
  *  there. It holds the commit a scratch move started from until what the move wrote is handed back. */
 export const PLAN_MOVE_REF = 'refs/worktree/haive-plan-move-from';
 
+// The checkout tip can itself be a merge. Its parents never belong to the scratch history.
+const PLAN_BASE_REF = 'refs/worktree/haive-plan-base';
+
+async function recordScratchBase(dir: string, base: string): Promise<void> {
+  const result = await gitRun(dir, ['update-ref', PLAN_BASE_REF, base]);
+  if (result.code !== 0)
+    throw new Error(`git update-ref (plan base) failed (exit ${result.code}).`);
+}
+
 /** Run a git command that moves the scratch worktree from `from` to `to`, and hand back what it
  *  wrote. Git can write files and then fail, and the worker can stop before the hand-back. In both
  *  cases the recorded start lets a later pass finish it, since the scratch HEAD alone no longer
@@ -132,6 +142,7 @@ async function moveScratch(dir: string, from: string, to: string, args: string[]
     await clearScratchMove(dir);
     throw new Error(`git ${args[0]} (plan merge) failed (exit ${move.code}).`);
   }
+  await recordScratchBase(dir, to);
   await handBackAfterMove(dir, from);
   await clearScratchMove(dir);
 }
@@ -140,6 +151,9 @@ async function moveScratch(dir: string, from: string, to: string, args: string[]
 async function finishScratchMove(dir: string): Promise<void> {
   const from = await commitOf(dir, PLAN_MOVE_REF);
   if (from === null) return;
+  // A stop before the command ran leaves the old answer at HEAD and its base unchanged.
+  const current = await headCommit(dir);
+  if (current !== from) await recordScratchBase(dir, current);
   await handBackAfterMove(dir, from);
   await clearScratchMove(dir);
 }
@@ -485,6 +499,7 @@ export async function unlandedResolvedMerge(args: {
   const { repoPath, worktreePath, branch } = args;
   const sha = await commitOf(worktreePath, 'HEAD');
   if (sha === null || (await commitOf(worktreePath, `${sha}^2`)) === null) return null;
+  if (sha === (await commitOf(worktreePath, PLAN_BASE_REF))) return null;
   const head = await commitOf(worktreePath, `${sha}^1`);
   if (head === null) return null;
   const landed = await gitRun(repoPath, [
@@ -566,20 +581,23 @@ async function isAncestor(dir: string, older: string, newer: string): Promise<bo
 }
 
 // Detect can stack another origin merge on an answer while confirmation is parked.
-// Walk back through those merges, stopping before any independent scratch commit.
+// Only a chain of scratch merges back to the recorded checkout can be carried forward.
+// Older worktrees have no proof of that boundary and keep the fast-forward check alone.
 async function checkoutAdvancedFromAnswer(
   dir: string,
   head: string,
   answer: string,
 ): Promise<boolean> {
+  const base = await commitOf(planMergeWorktreePath(dir), PLAN_BASE_REF);
+  if (!base || !(await isAncestor(dir, base, head))) return false;
   let merge = answer;
-  while (await commitOf(dir, `${merge}^2`)) {
+  while (merge !== base) {
+    if (!(await commitOf(dir, `${merge}^2`))) return false;
     const parent = await commitOf(dir, `${merge}^1`);
     if (!parent) return false;
-    if (await isAncestor(dir, parent, head)) return true;
     merge = parent;
   }
-  return false;
+  return true;
 }
 
 export async function planRevisionBase(
