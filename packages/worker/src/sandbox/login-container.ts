@@ -1,3 +1,4 @@
+import { safeErrorMessage } from '@haive/shared/logger';
 import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import { CodexAuthEffectUnconfirmedError, withCodexAuthEffect } from './codex-auth-effect.js';
 import { CLI_LOGIN_LABEL, CLI_LOGIN_LEASE_LABEL } from '@haive/shared/cli-login-lease';
@@ -108,7 +109,7 @@ export async function createSandboxLoginContainer(
         })
         .catch((cause: unknown) => {
           if (provider.name !== 'codex' || provider.authMode !== 'subscription') throw cause;
-          throw new CodexAuthEffectUnconfirmedError('Login container creation is unconfirmed', {
+          throw new CodexAuthEffectUnconfirmedError(safeErrorMessage(cause), {
             cause,
           });
         });
@@ -137,19 +138,23 @@ export async function createSandboxLoginContainer(
           dockerContainerId: dockerContainer.id,
         };
       } catch (err) {
+        log.error({ err, providerId: provider.id }, 'failed to persist login container row');
         try {
           await dockerContainer.remove({ force: true });
         } catch (cleanupError) {
+          log.warn(
+            { err: cleanupError, dockerContainerId: dockerContainer.id },
+            'docker remove failed',
+          );
           if (
             provider.name === 'codex' &&
             provider.authMode === 'subscription' &&
             (cleanupError as { statusCode?: number }).statusCode !== 404
           )
-            throw new CodexAuthEffectUnconfirmedError('Login container cleanup is unconfirmed', {
+            throw new CodexAuthEffectUnconfirmedError(safeErrorMessage(err), {
               cause: err,
             });
         }
-        log.error({ err, providerId: provider.id }, 'failed to persist login container row');
         throw err;
       }
     },
