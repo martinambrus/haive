@@ -1814,7 +1814,47 @@ export async function handleLoginCreateJob(
 const CLI_SIGN_OUT_SCOPE_CHANGED_MESSAGE =
   "Sign-out stopped: this CLI's sign-in settings changed while it was interrupted. Some credentials may already be removed. Sign out again.";
 
+async function clearSignOutScope(db: Database, payload: CliSignOutJobPayload): Promise<void> {
+  const provider = await db.query.cliProviders.findFirst({
+    where: eq(schema.cliProviders.id, payload.providerId),
+  });
+  if (!provider?.authSignOutScope || provider.userId !== payload.userId) return;
+  await db
+    .update(schema.cliProviders)
+    .set({ authSignOutScope: null })
+    .where(
+      and(
+        eq(schema.cliProviders.id, payload.providerId),
+        eq(schema.cliProviders.userId, payload.userId),
+        ...(payload.authGeneration !== undefined
+          ? [eq(schema.cliProviders.authGeneration, payload.authGeneration)]
+          : []),
+      ),
+    );
+}
+
 export async function handleSignOutJob(
+  db: Database,
+  payload: CliSignOutJobPayload,
+  runner: DockerRunner = defaultDockerRunner,
+  job?: Job,
+): Promise<CliSignOutJobResult> {
+  try {
+    const result = await runSignOutJob(db, payload, runner, job);
+    if (!result.ok) await clearSignOutScope(db, payload);
+    return result;
+  } catch (err) {
+    if (
+      err instanceof UnrecoverableError ||
+      (job && !(err instanceof DelayedError) && job.attemptsMade + 1 >= (job.opts?.attempts ?? 1))
+    ) {
+      await clearSignOutScope(db, payload);
+    }
+    throw err;
+  }
+}
+
+async function runSignOutJob(
   db: Database,
   payload: CliSignOutJobPayload,
   runner: DockerRunner = defaultDockerRunner,

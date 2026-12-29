@@ -89,7 +89,7 @@ export async function advanceVolumeLoginGeneration(
     await lockLoginSet(tx, provider);
     await tx
       .update(schema.cliProviders)
-      .set({ authGeneration: randomUUID() })
+      .set({ authGeneration: randomUUID(), authSignOutScope: null })
       .where(cliAuthSetWhere(provider));
   });
 }

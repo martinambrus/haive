@@ -875,3 +875,25 @@ it('defers a resumed Codex sign-out owned by a terminal before any removal', asy
   ).rejects.toMatchObject({ name: 'DelayedError' });
   expect(runner.removed).toEqual([]);
 });
+
+it('clears sign-out exclusion on a settled partial removal failure', async () => {
+  vi.useFakeTimers();
+  const row = { ...makeProviderRow(), authGeneration: 'login', authSignOutScope: 'scope' };
+  const calls: DbCalls = { updateSet: null };
+  const runner = {
+    volumeExists: async () => true,
+    volumeRemove: async () => ({ ok: false, stderr: 'synthetic refusal' }),
+  } as unknown as DockerRunner;
+  try {
+    const pending = handleSignOutJob(
+      makeDb(row, calls),
+      { providerId: row.id, userId: row.userId, authGeneration: row.authGeneration },
+      runner,
+    );
+    await vi.runAllTimersAsync();
+    expect(await pending).toMatchObject({ ok: false });
+    expect(calls.updateSet).toMatchObject({ authSignOutScope: null });
+  } finally {
+    vi.useRealTimers();
+  }
+});

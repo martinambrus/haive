@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDatabase, schema, tryCliAuthLock, assertCliAuthLockOwner } from '@haive/database';
 import {
+  advanceVolumeLoginGeneration,
   cliAuthScope,
   codexTerminalScopeAllows,
   readCodexTerminalClaim,
@@ -237,6 +238,56 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
     ).toMatchObject({ ok: true, superseded: true });
     expect(await createCodexTerminalClaim(db, provider, input())).not.toBeNull();
   });
+  it('clears interrupted sign-out exclusion when a new login advances generation', async () => {
+    await db
+      .update(schema.cliProviders)
+      .set({ authSignOutScope: cliAuthScope(provider) })
+      .where(eq(schema.cliProviders.id, provider.id));
+    await advanceVolumeLoginGeneration(db, provider);
+    expect(
+      (await db.query.cliProviders.findFirst({ where: eq(schema.cliProviders.id, provider.id) }))
+        ?.authSignOutScope,
+    ).toBeNull();
+    const fresh = (await db.query.cliProviders.findFirst({
+      where: eq(schema.cliProviders.id, provider.id),
+    }))!;
+    expect(await createCodexTerminalClaim(db, fresh, input(fresh))).not.toBeNull();
+  });
+  it.each(['failed', 'expired'] as const)(
+    'clears the sign-out exclusion when the job settles %s',
+    async (mode) => {
+      const { handleSignOutJob } = await import('../src/queues/cli-exec/handlers.js');
+      await db
+        .update(schema.cliProviders)
+        .set({ authSignOutScope: cliAuthScope(provider) })
+        .where(eq(schema.cliProviders.id, provider.id));
+      const job = {
+        timestamp: mode === 'expired' ? 0 : Date.now(),
+        attemptsMade: 0,
+        opts: { attempts: 1 },
+        data: {},
+        updateData: async () => {},
+      } as unknown as import('bullmq').Job;
+      const runner = {
+        volumeExists: async () => {
+          throw new Error('synthetic final failure');
+        },
+      } as unknown as import('../src/sandbox/docker-runner.js').DockerRunner;
+      await expect(
+        handleSignOutJob(
+          db,
+          { providerId: provider.id, userId, authGeneration: provider.authGeneration },
+          runner,
+          job,
+        ),
+      ).rejects.toThrow();
+      expect(
+        (await db.query.cliProviders.findFirst({ where: eq(schema.cliProviders.id, provider.id) }))
+          ?.authSignOutScope,
+      ).toBeNull();
+      expect(await createCodexTerminalClaim(db, provider, input())).not.toBeNull();
+    },
+  );
   it('survives coordinator replacement, lock loss and owner deletion, fencing stale generations', async () => {
     const claim = (await createCodexTerminalClaim(db, provider, input()))!;
     expect(claim).not.toBeNull();
