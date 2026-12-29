@@ -27,7 +27,7 @@ import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 // Slice 4 integration smoke: two issues at one level both ADD the same file with
 // different content (an add/add merge conflict). The executor merges the first
 // clean, HOLDS the second (mergeStatus 'conflict') and HALTS the step. We then
-// simulate "Retry with LLM" (the retry_ai API handler: set aiFixContext) and a
+// simulate "Retry with AI" (the retry_ai API handler: set aiFixContext) and a
 // fake fix agent that resolves the conflict + commits inside the integration
 // worktree. The step then completes. Validates: git-first merge, held conflict,
 // halt, retry_ai-driven resolution, completion.
@@ -291,7 +291,7 @@ async function main(): Promise<void> {
       current = r.result.row;
     }
     if (!halted) throw new Error('step did not halt on the merge conflict');
-    if (!/Retry with LLM/.test(current.errorMessage ?? '')) {
+    if (!/Retry with AI/.test(current.errorMessage ?? '')) {
       throw new Error(`halt message unexpected: ${current.errorMessage}`);
     }
     const issuesAtHalt = await db

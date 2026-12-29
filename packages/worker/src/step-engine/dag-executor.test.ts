@@ -1577,6 +1577,7 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
     );
     try {
       expect(h.getIssueMergeStatus()).toBe('conflict');
+      expect(h.getStepError()).toContain('Retry with AI');
       const { stdout: onMain } = await exec('git', ['show', 'main:base.txt'], {
         cwd: integrationDir,
       });

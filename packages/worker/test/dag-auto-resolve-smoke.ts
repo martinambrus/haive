@@ -26,7 +26,7 @@ import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 // Slice 4 auto-resolve smoke: same add/add merge conflict as the manual smoke,
 // but the plan has autoResolveConflicts=true. The executor must auto-dispatch the
 // LLM merge-fix agent for the conflicting branch and loop until merged WITHOUT a
-// manual "Retry with LLM" — the step never halts. Validates the auto path.
+// manual "Retry with AI" — the step never halts. Validates the auto path.
 
 const log = logger.child({ module: 'dag-auto-resolve-smoke' });
 

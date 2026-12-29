@@ -740,7 +740,7 @@ interface MergeArgs {
   providers: CliProviderRecord[];
   deps: WorkerDeps;
   /** When true, conflicts auto-dispatch the fix agent + loop (bounded) instead
-   *  of halting for a manual "Retry with LLM". */
+   *  of halting for a manual "Retry with AI". */
   autoResolve: boolean;
   /** When true, an issue is mergeable only after review resolved it (approved /
    *  completed_with_debt); otherwise the coder outcome gates the merge. */
@@ -759,7 +759,7 @@ async function haltConflicts(
   const branches = conflicts.map((c) => c.branchName ?? c.issueKey).join(', ');
   const msg = reason
     ? `Merge halted — ${reason}: ${branches}`
-    : `Merge halted — ${conflicts.length} branch(es) conflict. Resolve with "Retry with LLM": ${branches}`;
+    : `Merge halted — ${conflicts.length} branch(es) conflict. Resolve with "Retry with AI": ${branches}`;
   const row = await setStepStatus(m.db, m.current.id, {
     status: 'failed',
     errorMessage: msg,
@@ -1027,7 +1027,7 @@ async function dispatchMergeFixAgent(
 
 /** Merge a level's issue branches into the integration branch, git-first. Clean
  *  branches merge and proceed; a conflicting branch is HELD (mergeStatus
- *  'conflict') and the step halts until "Retry with LLM" (retry_ai) drives ONE
+ *  'conflict') and the step halts until "Retry with AI" (retry_ai) drives ONE
  *  conflict's resolution per click via a fix agent in the integration worktree.
  *  Returns 'ok' (all merged), 'waiting' (a fix agent is in flight), or 'halt'
  *  (conflicts remain → step failed until the next retry). */
@@ -4116,7 +4116,7 @@ export async function resolveDagPhase(
     }
 
     // (E) Commit each issue's work, then merge — git-first, conflicts held for
-    // "Retry with LLM" (the step halts until every branch merges).
+    // "Retry with AI" (the step halts until every branch merges).
     await ctx.emitProgress(`Merging level ${curLevel.level}…`);
     const acceptedForMerge = issues.filter((issue) =>
       plan.reviewEnabled
