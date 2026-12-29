@@ -73,8 +73,8 @@ export interface ExternalKbSyncApply {
     | 'not_measured'
     | 'not_reviewed';
   commitsReviewed: number;
-  /** The commit the repository has now been reviewed through, or null when nothing was
-   *  stamped. */
+  /** The watermark stamped by this step, or null when it did not advance tracking.
+   *  A repository without a knowledge base advances with zero commits reviewed. */
   reviewedThrough: string | null;
   committed: boolean;
   commitSha: string | null;
@@ -335,16 +335,25 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       };
     }
 
+    // A missing knowledge base leaves nothing to update. Holding the range until one
+    // appears would push its oldest commits past the review cap.
+    if (!d.hasKbDir) {
+      await stamp();
+      return {
+        ...base,
+        decision: 'nothing_to_review',
+        reviewedThrough: d.branchPoint,
+        summary: 'This repository has no knowledge base. Nothing was reviewed.',
+      };
+    }
+
     // Parsing would turn a missing reply into the same empty list as a completed review.
     if (!args.llmOutput) {
-      const reason = d.hasKbDir
-        ? 'the agent returned no result'
-        : 'the knowledge-base directory was unavailable';
       return {
         ...base,
         decision: 'not_reviewed',
         summary:
-          `The knowledge-base review did not run because ${reason}. ` +
+          'The knowledge-base review did not run because the agent returned no result. ' +
           'The watermark is unchanged so the next run can review the same commits.',
       };
     }

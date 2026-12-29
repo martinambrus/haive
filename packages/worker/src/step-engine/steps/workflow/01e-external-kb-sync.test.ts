@@ -200,13 +200,20 @@ describe('apply', () => {
     },
   );
 
-  it('keeps external commits pending when there is no knowledge base to review', async () => {
+  it('advances without claiming a review when the repository has no knowledge base', async () => {
     const { db, stamps } = fakeDb();
-    const out = await apply(detect({ hasKbDir: false }), {}, db);
-    expect(stamps).toHaveLength(0);
-    expect(out.commitsReviewed).toBe(0);
-    expect(out.reviewedThrough).toBeNull();
-    expect(out.summary).toContain('knowledge-base directory');
+    const d = detect({ hasKbDir: false });
+    expect(externalKbSyncStep.llm!.skipIf!({ detected: d } as never)).toBe(true);
+    const out = await apply(d, {}, db);
+    expect(stamps).toEqual([expect.objectContaining({ kbSyncedCommit: d.branchPoint })]);
+    expect(out).toMatchObject({
+      decision: 'nothing_to_review',
+      commitsReviewed: 0,
+      reviewedThrough: d.branchPoint,
+      committed: false,
+    });
+    expect(out.summary).toMatch(/no knowledge base/i);
+    expect(out.summary).toMatch(/nothing was reviewed/i);
   });
 
   it('reverts and still stamps when the developer declines', async () => {
