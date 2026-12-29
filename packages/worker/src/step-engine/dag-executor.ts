@@ -87,6 +87,7 @@ import {
   buildMergeFixPrompt,
   captureFixBaseline,
   completeMergeHostSide,
+  mergeFixBlocker,
   fixerIndexHeldNote,
   fixerLeftoversWarning,
   mergeOpenFor,
@@ -880,6 +881,13 @@ async function startConflictFix(
       level: { ...m.level, mergeState: state },
       current: { ...m.current, aiFixContext: null },
     });
+  }
+  const blocker = await mergeFixBlocker(m.integration.path);
+  if (blocker) {
+    const aborted = await abortMerge(m.integration.path);
+    await clearAiFix(m.db, m.current.id);
+    if (!aborted.ok) return haltUnaborted(m, target.branchName!, aborted, blocker);
+    return haltMerge(m, `Merge halted on ${target.branchName!}. ${blocker}`);
   }
   const fixBaseline = await captureFixBaseline(m.integration.path, () =>
     taskSecretMaskPolicy(m.db, m.params.taskId),

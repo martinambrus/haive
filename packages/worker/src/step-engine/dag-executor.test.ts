@@ -2146,6 +2146,47 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
     }
   });
 
+  it('stops a gitlink conflict before dispatching a DAG fixer', async () => {
+    const integrationDir = await setupConflictedIntegration();
+    try {
+      await git(integrationDir, ['merge', '--abort']);
+      for (const [branch, digit] of [
+        ['main--ISSUE-1', 'a'],
+        ['main', 'b'],
+      ] as const) {
+        await git(integrationDir, ['checkout', branch]);
+        await git(integrationDir, [
+          'update-index',
+          '--add',
+          '--cacheinfo',
+          '160000',
+          digit.repeat(40),
+          'library',
+        ]);
+        await git(integrationDir, ['commit', '-m', 'pin library']);
+      }
+      const h = makeDagMergeWaitDb({
+        invocation: undefined,
+        integrationDir,
+        autoResolveConflicts: true,
+      });
+      const before = vi.mocked(resolveTaskDispatch).mock.calls.length;
+      const result = await resolveDagPhase(
+        h.db as never,
+        dagExecuteStep as never,
+        { id: 'step1', status: 'running', round: 0 } as never,
+        mergeCtx(integrationDir),
+        dispatchingParams as never,
+      );
+      expect(resolveTaskDispatch).toHaveBeenCalledTimes(before);
+      expect(result).toMatchObject({
+        result: { status: 'failed', error: expect.stringMatching(/resolve.*library.*terminal/i) },
+      });
+    } finally {
+      await rm(integrationDir, { recursive: true, force: true });
+    }
+  });
+
   it('a conflict in the merge pass records which files conflicted before the abort clears them', async () => {
     const integrationDir = await setupConflictedIntegration(true);
     const issueDir = await mkdtemp(path.join(tmpdir(), 'dag-issue-commit-'));

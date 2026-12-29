@@ -23,6 +23,7 @@ import type { StepDefinition } from '../../step-definition.js';
 import {
   abortMerge as abortGitMerge,
   completeMergeHostSide,
+  mergeFixBlocker,
   fixerIndexHeldNote,
   fixerLeftoversWarning,
   recordFixerLeftovers,
@@ -577,6 +578,11 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     // Nothing left to resolve or review, or the budget for this set is spent — either way
     // there is nothing to ask an agent, and form() offers the complementary form.
     skipIf: ({ detected }) => !needsAgentPass(detected as PlanMergeDetect),
+    // Check the live index even when a Retry reuses a saved detection.
+    prepare: async ({ detected }) => {
+      const blocker = await mergeFixBlocker((detected as PlanMergeDetect).worktreePath);
+      if (blocker) throw new Error(blocker);
+    },
     // Each fixer starts from the tree the merge left, whatever an earlier one that failed, was
     // stopped or was re-dispatched left behind.
     prepareWorkspace: async ({ ctx, detected }) => {

@@ -75,6 +75,25 @@ function nulPaths(out: string): string[] {
   return [...new Set(out.split('\0').filter(Boolean))];
 }
 
+/** A fixer can only edit regular files. Read the unmerged index stages because an
+ *  uninitialized submodule can have no directory at all. Stage 1 is only the old base. */
+export async function mergeFixBlocker(dir: string): Promise<string | null> {
+  const listed = await gitRun(dir, ['ls-files', '-u', '-z'], undefined, LISTING);
+  if (listed.code !== 0)
+    throw new Error(`Git could not check the conflicted paths (exit ${listed.code}).`);
+  for (const record of nulPaths(listed.stdout)) {
+    const tab = record.indexOf('\t');
+    const [mode, , stage] = record.slice(0, tab).split(' ');
+    if (tab < 0 || !mode || !stage) throw new Error('Git returned an unreadable conflict entry.');
+    if (stage === '1' || mode === '100644' || mode === '100755') continue;
+    const raw = record.slice(tab + 1);
+    const name = utf8Name(raw) ?? `path with bytes ${Buffer.from(raw, 'latin1').toString('hex')}`;
+    const kind = mode === '160000' ? 'submodule' : 'non-regular file';
+    return `The agent cannot edit this ${kind}. Resolve ${code(JSON.stringify(name))} in the repository terminal before retrying.`;
+  }
+  return null;
+}
+
 /** The paths still unmerged in `dir`. A failed listing throws with `required: true`, otherwise it
  *  returns null for telemetry callers. Read with `-z`: without
  *  it git quotes a name holding a quote or a non-ASCII byte, and the quoted form names no file. */

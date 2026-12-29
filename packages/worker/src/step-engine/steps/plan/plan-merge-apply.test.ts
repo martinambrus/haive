@@ -156,6 +156,24 @@ function contextFor(repoPath: string, db: unknown): StepContext {
 }
 
 describe('plan merge: the answer pass', () => {
+  it('stops a gitlink conflict before dispatch even alongside an ordinary file', async () => {
+    const { dir } = await parked.copy();
+    const local = path.join(dir, 'local');
+    const remote = path.join(dir, 'remote');
+    await git(local, ['remote', 'set-url', 'origin', remote]);
+    for (const repo of [local, remote]) {
+      const pin = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+      await git(repo, ['update-index', '--add', '--cacheinfo', '160000', pin, 'vendor/lib']);
+      await git(repo, ['commit', '-m', 'pin library']);
+    }
+    const ctx = contextFor(local, fakeDb().db);
+    const detected = await planMergeStep.detect!(ctx);
+    expect(detected.conflicts).toContain('vendor/lib');
+    await expect(planMergeStep.llm!.prepare!({ ctx, detected, formValues: {} })).rejects.toThrow(
+      /resolve.*vendor\/lib.*terminal/i,
+    );
+  });
+
   it("moves the agent's changes outside the conflict aside and commits only the merge", async () => {
     const local = await unrelatedPair();
     const { db, events } = fakeDb();

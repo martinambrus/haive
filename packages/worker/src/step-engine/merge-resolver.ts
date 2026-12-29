@@ -57,6 +57,7 @@ import {
   abortOtherMerge,
   captureFixBaseline,
   completeMergeHostSide,
+  mergeFixBlocker,
   fixerIndexHeldNote,
   fixerLeftoversWarning,
   incomingMarkerNote,
@@ -2625,6 +2626,20 @@ async function resolveMergePhaseInMove(
       await putBack(repositoryId, dir);
       await settleGivenUp(db, current, params, state);
       return haltRefused(db, ctx, current, params, state, reopened.detail);
+    }
+    const blocker = await mergeFixBlocker(dir);
+    if (blocker) {
+      const aborted = await mergeSection(repositoryId, dir, () => abortMerge(dir));
+      if (!aborted.ok) return haltUnaborted(db, current, params, state, aborted, blocker);
+      await settleGivenUp(db, current, params, state);
+      return haltFailed(
+        db,
+        current,
+        params,
+        state,
+        `Merge of ${state.featureBranch} into ${state.baseBranch} halted. ${blocker}`,
+        'manual merge required',
+      );
     }
     const fixBaseline = reopened.fixBaseline;
     const guidance = await loadOutstandingMergeGuidance(db, params.taskId);
