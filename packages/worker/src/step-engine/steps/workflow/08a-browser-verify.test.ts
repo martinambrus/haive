@@ -17,6 +17,7 @@ const m = vi.hoisted(() => ({
   inspect: vi.fn(async (): Promise<string | null> => 'available'),
   claim: vi.fn(async () => null),
   finish: vi.fn(),
+  exit: vi.fn(async () => true),
   replay: vi.fn(),
   runReplay: vi.fn(),
   resolveBrowserRuntime: vi.fn(),
@@ -43,6 +44,7 @@ vi.mock('./_browser-base-claim.js', () => ({
   inspectReplay: m.inspect,
   claimReplay: m.claim,
   finishReplay: m.finish,
+  recordReplayExit: m.exit,
 }));
 vi.mock('./_browser-base-repro.js', async (original) => ({
   ...(await original<object>()),
@@ -1249,6 +1251,7 @@ describe('08a automatic repair for a measured environment failure', () => {
     m.ensureAppServing
       .mockReset()
       .mockResolvedValue({ mode: 'ddev', handle: {}, url: 'https://app.ddev.site' });
+    m.exit.mockClear();
     m.runReplay.mockImplementation(async (ctx, input, acquire) =>
       (await acquire())
         ? m.replay(ctx, input)
@@ -1395,6 +1398,20 @@ describe('08a automatic repair for a measured environment failure', () => {
     ...detect(scan('bootstrap.php')),
     appRunnerMode: true,
     preparation: { httpStatus: 503, identifier: 'a'.repeat(64), referencesProse: false },
+  });
+  it.each([
+    'original failure not confirmed',
+    'task probe unavailable or original failure not confirmed',
+    'recorded app launch unavailable',
+    'request is not a safe same-origin GET',
+    'base unavailable, boot failed or probe incompatible',
+    'base replay deadline exceeded',
+  ])('records a pre-boot exit without a claim or diagnostic fields (%s)', async (reason) => {
+    m.claim.mockClear();
+    m.runReplay.mockResolvedValueOnce({ kind: 'inconclusive', reason, errorClass: 'Error' });
+    await apply(eligible(), { ...failed, failures: [request] });
+    expect(m.claim).not.toHaveBeenCalled();
+    expect(m.exit).toHaveBeenCalledExactlyOnceWith(ctx, { kind: 'inconclusive', reason });
   });
   it('does not turn a failed completion write into a routing result', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
@@ -1595,6 +1612,10 @@ describe('08a automatic repair for a measured environment failure', () => {
       },
       { ...failed, failures: [request] },
     );
+    expect(m.exit).toHaveBeenCalledExactlyOnceWith(ctx, {
+      kind: 'inconclusive',
+      reason: 'the task may be meant to fix this failure',
+    });
     expect(m.replay).not.toHaveBeenCalled();
     expect.soft(m.claim).not.toHaveBeenCalled();
     expect.soft(m.finish).not.toHaveBeenCalled();

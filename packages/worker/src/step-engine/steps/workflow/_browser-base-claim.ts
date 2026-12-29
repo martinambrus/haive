@@ -139,3 +139,20 @@ export function finishReplay(ctx: Pass, claim: ReplayClaim, result: ReplayResult
     });
   });
 }
+
+// Only a boot has an attempt ID. An exit without one cannot replace a finished
+// match when another delivery looks up that attempt.
+export function recordReplayExit(ctx: Pass, result: { kind: 'inconclusive'; reason: string }) {
+  return ctx.db.transaction(async (tx) => {
+    await assertPassOwnsStep(tx, ctx);
+    const startEventId = await latestStart(tx, ctx.taskId);
+    if (!startEventId) return false;
+    await tx.insert(events).values({
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      eventType: finished,
+      payload: { startEventId, kind: result.kind, reason: result.reason },
+    });
+    return true;
+  });
+}

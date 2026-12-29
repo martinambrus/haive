@@ -1,0 +1,44 @@
+import { schema, type Database } from '@haive/database';
+import { drizzle } from 'drizzle-orm/pg-proxy';
+import { expect, it } from 'vitest';
+import { recordReplayExit } from './_browser-base-claim.js';
+
+// Compile the ownership checks and event queries without a PostgreSQL connection.
+function replayPass() {
+  const writes: unknown[][] = [];
+  const reads: unknown[][] = [];
+  const db = drizzle(
+    async (sql, params) => {
+      if (sql.startsWith('insert into "task_events"')) {
+        writes.push(params);
+        return { rows: [] };
+      }
+      if (!sql.includes('from "task_events"')) return { rows: [['owned']] };
+      reads.push(params);
+      if (params.includes('task.running')) return { rows: [['start']] };
+      return { rows: [] };
+    },
+    { schema },
+  );
+  const ctx = {
+    taskId: 'task',
+    taskStepId: 'step',
+    userId: 'user',
+    round: 1,
+    rerunGeneration: 0,
+    epoch: 2,
+    db: Object.assign(db, {
+      transaction: async (run: (tx: unknown) => Promise<unknown>) => run(db),
+    }) as unknown as Database,
+  };
+  return { ctx, writes, reads };
+}
+
+it('writes an inconclusive Activity event without an attempt or a claim', async () => {
+  const { ctx, writes } = replayPass();
+  const result = { kind: 'inconclusive', reason: 'original failure not confirmed' } as const;
+  await recordReplayExit(ctx, result);
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toContain('browser.base_replay_finished');
+  expect(JSON.parse(String(writes[0]?.at(-1)))).toEqual({ startEventId: 'start', ...result });
+});

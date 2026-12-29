@@ -4,6 +4,7 @@ import {
   claimReplay,
   finishReplay,
   inspectReplay,
+  recordReplayExit,
   type ReplayClaim,
 } from './_browser-base-claim.js';
 import {
@@ -126,7 +127,9 @@ async function recordReplay(ctx: StepContext, claim: ReplayClaim | null, result:
       { taskId: ctx.taskId, attempt: claim?.attempt, reason, errorClass, receiverStderr },
       '08a base replay inconclusive',
     );
-    if (claim && !claim.previous) await finishReplay(ctx, claim, { kind: 'inconclusive', reason });
+    const outcome = { kind: 'inconclusive', reason } as const;
+    if (claim && !claim.previous) await finishReplay(ctx, claim, outcome);
+    else await recordReplayExit(ctx, outcome);
   } else if (claim && !claim.previous) await finishReplay(ctx, claim, result);
 }
 
