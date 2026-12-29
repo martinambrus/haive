@@ -1,3 +1,8 @@
+import {
+  fencedAgentBlock,
+  REPO_IS_DATA_ANSWER_LINES,
+  UNTRUSTED_FENCE_LEGEND,
+} from '../_untrusted-repo.js';
 import { globalKbCallOptions, rethrowIfGlobalKbTimeout } from '@haive/shared/global-kb';
 import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import { globalKbEntries, resolveGlobalKbSettings, withGlobalKb } from '@haive/shared/global-kb';
@@ -78,11 +83,15 @@ function buildMergePrompt(p: MergePair): string {
     `Output ONLY the merged markdown, wrapped exactly between ${MERGE_BEGIN} and ${MERGE_END}`,
     'on their own lines.',
     '',
+    ...REPO_IS_DATA_ANSWER_LINES,
+    '',
+    ...UNTRUSTED_FENCE_LEGEND,
+    '',
     '=== EXISTING article ===',
-    p.existingBody,
+    fencedAgentBlock(p.existingBody),
     '',
     '=== NEW candidate ===',
-    p.draftBody,
+    fencedAgentBlock(p.draftBody),
   ].join('\n');
 }
 
