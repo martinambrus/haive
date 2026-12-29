@@ -6,6 +6,11 @@ import {
   startLoginContainerReaper,
 } from '../src/sandbox/login-container-reaper.js';
 
+vi.mock('@haive/database', async (original) => ({
+  ...(await original<object>()),
+  tryCliAuthLock: async () => Object.assign(async () => {}, { assertHeld: async () => {} }),
+}));
+
 let token: string | null;
 let expires: number;
 const redis = {
