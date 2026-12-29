@@ -7194,9 +7194,9 @@ function overlayPreAnswerDefaults(schema: FormSchema, pre: Record<string, unknow
   };
 }
 
-/** Confirm-only schema for manual mode (task.autoContinue=false): formless
- *  steps pause on this so the user can review the run before apply. Submitting
- *  posts {} which validates against zero fields. */
+/** A formless step in manual mode pauses at the form phase, after any pre-form
+ *  call and before post-form agents or apply. A reopened pre-form continuation
+ *  can also use this boundary. Continue submits {} against zero fields. */
 function synthesizeConfirmSchema(title: string, description: string): FormSchema {
   return {
     title,
