@@ -192,6 +192,11 @@ const taskResponse = (
       status: opts.parked ? 'waiting_form' : 'running',
       waitingStartedAt: opts.parked ? '2026-10-14T08:30:00.000Z' : null,
       statusMessage: 'Working',
+      formSchema: {
+        fields: [
+          { type: 'select', id: 'decision', options: [{ value: 'confirm' }, { value: 'revise' }] },
+        ],
+      },
       preferredCliProviderId: null,
     },
   ],
@@ -1250,6 +1255,20 @@ describe('PlanMergePanel with a merge task', () => {
     expect(pulsing()).toBe(true);
     expect(host('textarea')).toBeUndefined();
     expect(labelled(CONFIRM)).toBeUndefined();
+  });
+
+  it('withholds Confirm when the parked decision offers only revision', async () => {
+    const response = taskResponse(PLAN_MERGE_STEP_ID, { parked: true });
+    const step = response.steps[0]!;
+    step.statusMessage = 'Ready to confirm';
+    step.formSchema.fields = [
+      { type: 'select', id: 'another', options: [{ value: 'confirm' }] },
+      { type: 'select', id: 'decision', options: [{ value: 'revise' }] },
+    ];
+    await open(response);
+    expect(labelled(CONFIRM)).toBeUndefined();
+    expect(labelled('Change something')).toBeDefined();
+    expect(labelled('Discard')).toBeDefined();
   });
 
   it('offers a merge parked on its form the answer buttons', async () => {
