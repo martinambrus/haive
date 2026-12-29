@@ -1765,18 +1765,20 @@ async function resolveMergePhaseInMove(
   };
   // A conflict may have been committed by hand. A kept resolving state must
   // not reuse the squash choice from before that commit, even on an older
-  // cleanup form that did not offer the checkbox.
+  // cleanup form that did not offer the checkbox. Only a tick on this form squashes:
+  // when detect saw the landing it asked to confirm, and when the merge landed after
+  // the form was built the plain box was shown.
   if (
     spec.squashable &&
     landed &&
     !newLanding &&
-    det.landing &&
     (state?.phase === 'resolving' || state?.phase === 'awaiting-guidance') &&
     (state.mergeStage ?? 'feature') === 'feature'
   ) {
     state = {
       ...state,
-      squashAfterMerge: det.landing.squash === 'confirm' && formValues.squashMerge === true,
+      squashAfterMerge:
+        (!det.landing || det.landing.squash === 'confirm') && formValues.squashMerge === true,
     };
     retryUpdate = state;
   }

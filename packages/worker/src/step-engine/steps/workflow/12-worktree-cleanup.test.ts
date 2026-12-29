@@ -3693,6 +3693,44 @@ describe('12 merge fix-agent dispatch', () => {
     },
   );
 
+  it.each([false, true])(
+    'honours the squash box for a conflict finished by hand after the form was built (%s)',
+    async (squashMerge) => {
+      const { parent, wt } = await setupWorktree();
+      const config = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+      try {
+        await divergeBase(parent, wt);
+        const baseShaBefore = await revOf(parent);
+        expect(await gitCode(parent, ['merge', '--no-ff', 'feature/x'])).toBe(1);
+        const state = resolving(parent, {
+          baseShaBefore,
+          fixInvocationId: null,
+          conflictRetries: 0,
+          squashAfterMerge: true,
+        });
+        // The form is built while the merge is still open, so it shows the plain box.
+        const ctx = detectCtx(parent, wt, 'main', state);
+        const detected = await worktreeCleanupStep.detect!(ctx);
+        await writeFile(path.join(parent, 'base.txt'), 'by hand\n', 'utf8');
+        await git(parent, ['commit', '-am', 'merged by hand']);
+        const hand = await revOf(parent);
+        const h = makeDb();
+        const merge = await resolveMergePhase(
+          h.db as never,
+          step,
+          mkCurrent(detected, { action: 'merge_remove', squashMerge }, state),
+          mkCtx(parent, h.db),
+          mkParams(h.db),
+        );
+        expect(merge.resolved).toBe(true);
+        expect(await revOf(parent)).toBe(squashMerge ? h.getState()?.squashCommitSha : hand);
+      } finally {
+        config.mockRestore();
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('a merge finished by hand after the fix budget ran out finishes the step', async () => {
     const { parent, wt } = await setupWorktree();
     try {
@@ -6914,7 +6952,8 @@ describe('12 squash merge (real git)', () => {
           resolveMergePhase(
             h.db as never,
             step,
-            mkCurrent(det(wt), { action: 'merge_remove' }, state),
+            // The person ticks squash, so the guard that keeps their commit is what decides.
+            mkCurrent(det(wt), { action: 'merge_remove', squashMerge: true }, state),
             mkCtx(parent, h.db),
             mkParams(h.db, over),
           );
