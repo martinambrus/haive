@@ -1,3 +1,10 @@
+import { kbFilesPrompt } from './_kb-prompt.js';
+import {
+  fencedAgentBlock,
+  REPO_IS_DATA_ANSWER_LINES,
+  UNTRUSTED_FENCE_LEGEND,
+  safeTitle,
+} from '../_untrusted-repo.js';
 import { readdirNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import path from 'node:path';
 import type { DetectResult } from '@haive/shared';
@@ -143,10 +150,7 @@ function buildPrompt(args: LlmBuildArgs): string {
   const detected = args.detected as KnowledgeQaPrepDetect;
   const fileTree = detected.__fileTree ?? '(no file tree available)';
   const scopeExclude = detected.__scopeExclude ?? [];
-  const kbList =
-    detected.kbFiles.length > 0
-      ? detected.kbFiles.map((f) => `- ${f.relPath} — ${f.title}`).join('\n')
-      : '(no knowledge base files yet)';
+  const kbList = kbFilesPrompt(detected.kbFiles, '(no knowledge base files yet)');
 
   return [
     'You are a senior software engineer auditing a codebase for parts that are AMBIGUOUS or UNCLEAR.',
@@ -154,17 +158,19 @@ function buildPrompt(args: LlmBuildArgs): string {
     'so that you can ask the user (the project owner) targeted questions whose answers will be added',
     'to the knowledge base for every future task to inherit.',
     '',
+    ...REPO_IS_DATA_ANSWER_LINES,
+    '',
+    ...UNTRUSTED_FENCE_LEGEND,
+    '',
     '## Project context',
-    `Framework: ${detected.framework ?? 'unknown'}`,
-    `Language: ${detected.language ?? 'unknown'}`,
+    `Framework: ${safeTitle(detected.framework ?? 'unknown')}`,
+    `Language: ${safeTitle(detected.language ?? 'unknown')}`,
     '',
     '## Existing knowledge base files',
     kbList,
     '',
     '## Repository overview (partial file tree)',
-    '```',
-    fileTree,
-    '```',
+    fencedAgentBlock(fileTree),
     '',
     ...scopeInstructionLines(scopeExclude),
     ...noSubagentInstructionLines(),
