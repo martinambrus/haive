@@ -321,7 +321,12 @@ describe('short shell names', () => {
     'haive.scope': 'task',
     'haive.role': 'terminal-shell',
   };
-  function shell(owner: Record<string, string>, running = true, conflict = false) {
+  function shell(
+    owner: Record<string, string>,
+    running = true,
+    conflict = false,
+    terminalClaim = false,
+  ) {
     const exec = vi.fn(async () => {
       throw new Error('no bash');
     });
@@ -348,7 +353,9 @@ describe('short shell names', () => {
       ensureShellContainer({
         db: {
           query: {
-            codexTerminalAuth: { findFirst: async () => undefined },
+            codexTerminalAuth: {
+              findFirst: async () => (terminalClaim ? { state: 'active' } : undefined),
+            },
             cliProviders: { findFirst: async () => provider },
             cliProviderSecrets: { findMany: async () => [] },
           },
@@ -379,6 +386,17 @@ describe('short shell names', () => {
       expect(h.exec).not.toHaveBeenCalled();
       expect(h.remove).not.toHaveBeenCalled();
       expect(h.createContainer).toHaveBeenCalledTimes(conflict ? 1 : 0);
+    },
+  );
+
+  it.each([false, true])(
+    'refuses Codex shell reuse under a claim (conflict=%s)',
+    async (conflict) => {
+      const h = shell(labels, true, conflict, true);
+      await expect(h.open()).rejects.toThrow('A Codex terminal owns this login.');
+      expect(h.exec).not.toHaveBeenCalled();
+      expect(h.remove).not.toHaveBeenCalled();
+      expect(h.createContainer).not.toHaveBeenCalled();
     },
   );
 

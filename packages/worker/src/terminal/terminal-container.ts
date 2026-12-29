@@ -278,6 +278,12 @@ export async function ensureShellContainer(
   // Keep the destination refusal before any container is reused or made.
   const refusal = await storedLoginRefusal(db, provider);
   if (refusal) throw new Error(refusal);
+  if (
+    provider.name === 'codex' &&
+    provider.authMode === 'subscription' &&
+    !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+  )
+    throw new Error('A Codex terminal owns this login.');
 
   // Resolve the same composed sandbox image cli-exec-queue uses so the
   // terminal sees the same toolchain (CLI binary + ripgrep + uv + env-template

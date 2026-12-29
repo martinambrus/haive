@@ -426,7 +426,7 @@ it('does not hold the Codex scope lock through terminal creation', async () => {
 it('opens no Codex terminal while a durable claim owns the login', async () => {
   const { open, created, start, remove } = harness('codex', 0, { terminalClaim: true });
   await expect(open('repo')).rejects.toThrow('A Codex terminal owns this login.');
-  expect(created).toHaveLength(1);
+  expect(created).toHaveLength(0);
   expect(start).not.toHaveBeenCalled();
-  expect(remove).toHaveBeenCalledWith({ force: true });
+  expect(remove).not.toHaveBeenCalled();
 });
