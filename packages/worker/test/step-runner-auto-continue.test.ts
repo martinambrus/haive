@@ -27,6 +27,7 @@ import { runAppReadyStep } from '../src/step-engine/steps/run-app/99-run-app-rea
 import { runConfigStep } from '../src/step-engine/steps/workflow/06-run-config.js';
 import { staleSubmitAction } from '../src/queues/_advance-guards.js';
 import * as activation from '../src/modules/activation.js';
+import * as dagExecutor from '../src/step-engine/dag-executor.js';
 import * as dispatcher from '../src/orchestrator/dispatcher.js';
 import { advanceStep, checkpointPreFormContinuation } from '../src/step-engine/step-runner.js';
 import { randomUUID } from 'node:crypto';
@@ -1071,6 +1072,34 @@ describe('advanceStep auto-continue', () => {
       row: { waitingStartedAt: expect.any(Date) },
       formSchema: { submitLabel: 'Continue', description: expect.stringContaining('Continue') },
     });
+  });
+
+  it('keeps driving the DAG after auto-continue is switched off and surfaces its failure', async () => {
+    const state = freshState();
+    state.taskRow = { id: 'task-1', autoContinue: false };
+    state.taskStepRow.status = 'waiting_cli';
+    const step = makeStep({});
+    step.dagExecute = { requiredCapabilities: [], buildCoderPrompt: () => 'code' };
+    const phase = vi
+      .spyOn(dagExecutor, 'resolveDagPhase')
+      .mockImplementationOnce(async (_db, _step, row) => ({
+        resolved: false,
+        result: { status: 'waiting_cli', row },
+      }))
+      .mockImplementationOnce(async (_db, _step, row) => ({
+        resolved: false,
+        result: { status: 'failed', row, error: 'coder failed' },
+      }));
+    try {
+      expect(await run(state, step)).toMatchObject({
+        status: 'waiting_cli',
+        row: { formSchema: null },
+      });
+      expect(await run(state, step)).toMatchObject({ status: 'failed', error: 'coder failed' });
+      expect(phase).toHaveBeenCalledTimes(2);
+    } finally {
+      phase.mockRestore();
+    }
   });
 
   it('still offers manual confirmation after a pre-form call', async () => {

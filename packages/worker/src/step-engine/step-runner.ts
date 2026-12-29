@@ -4610,11 +4610,10 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
             ? withoutHumanOnlyFields(params.formValues, stepDef.humanOnlyFormFields)
             : params.formValues;
 
-      // A post-form call dispatched under auto-continue has already passed this
-      // confirmation. Switching to manual while it runs must not hide its result
-      // behind a new Continue button. Pre-form calls still owe their first pause.
-      const resumingPostFormCall =
-        current.status === 'waiting_cli' && stepDef.llm && !stepDef.llm.preForm;
+      // Post-form work has already passed confirmation. Each agent completion must
+      // reach its barrier or failure handler even if auto-continue was switched off.
+      // A pre-form call still owes its first pause after the call succeeds.
+      const resumingPostFormWork = current.status === 'waiting_cli' && !stepDef.llm?.preForm;
       // Formless steps use the normal waiting_form plumbing. Continue posts {}
       // which validates against zero fields.
       if (
@@ -4622,7 +4621,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         !autoContinue &&
         !current.formValues &&
         !submitted &&
-        !resumingPostFormCall
+        !resumingPostFormWork
       ) {
         persistedSchema = synthesizeConfirmSchema(meta.title, meta.description);
         current = await updateRow(db, current.id, { formSchema: persistedSchema });

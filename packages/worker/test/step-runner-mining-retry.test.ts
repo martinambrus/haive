@@ -132,6 +132,7 @@ interface MiningRow {
 }
 
 interface MockState {
+  autoContinue?: boolean;
   persistMiningRows?: boolean;
   taskStepRow: Record<string, unknown>;
   miningRows: MiningRow[];
@@ -445,7 +446,10 @@ function makeMockDb(state: MockState): Database {
       taskStepCliChoices: { findFirst: async () => undefined },
       // Read only for a seat other than 'default'.
       userStepCliRolePreferences: { findFirst: async () => undefined },
-      tasks: { findFirst: async () => undefined },
+      tasks: {
+        findFirst: async () =>
+          state.autoContinue === undefined ? undefined : { autoContinue: state.autoContinue },
+      },
       // resolveTaskDispatch resolves the invocation's MCP surface so the prompt can
       // state it; that reads the step-04 tooling output and the env template.
       taskSteps: {
@@ -1367,6 +1371,40 @@ describe('the barrier a fan-out ends at', () => {
   beforeEach(() => {
     browserCdp.closeExtraBrowserTabs.mockClear();
     browserCdp.restoreBrowserWindow.mockClear();
+  });
+
+  it('waits for the last miner and reports the outage after auto-continue is switched off', async () => {
+    const sibling = miningRow('security-code-reviewer', 1, { status: 'running' });
+    const state = freshState([
+      miningRow('peer-reviewer', 1, { status: 'failed', errorMessage: RATE_LIMIT_ERR }),
+      sibling,
+    ]);
+    state.autoContinue = false;
+    state.taskStepRow.formValues = null;
+    state.invocationRows = [{ id: 'inv-security-code-reviewer', prompt: 'audit', endedAt: null }];
+    const db = makeMockDb(state);
+    const calls: StepApplyArgs[] = [];
+    const step = noRetryMiningStep(calls);
+    expect(await run(db, step, [])).toMatchObject({
+      status: 'waiting_cli',
+      row: { formSchema: null },
+    });
+
+    sibling.status = 'done';
+    state.invocationRows[0]!.endedAt = new Date();
+    expect(await run(db, step, [])).toMatchObject({ status: 'failed', error: RATE_LIMIT_ERR });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('applies a settled manual fan-out once with its saved Continue answer', async () => {
+    const state = freshState([
+      miningRow('peer-reviewer', 1),
+      miningRow('security-code-reviewer', 1),
+    ]);
+    state.autoContinue = false;
+    const calls: StepApplyArgs[] = [];
+    expect((await run(makeMockDb(state), noRetryMiningStep(calls), [])).status).toBe('done');
+    expect(calls).toHaveLength(1);
   });
 
   it('sweeps the browser tabs agents left once every agent has ended', async () => {
