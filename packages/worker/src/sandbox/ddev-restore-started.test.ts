@@ -258,16 +258,40 @@ it('checks the event again when the same snapshot is requested during recovery a
   expect(h.last).toEqual(started);
 });
 
-it.each(['0', null])(
-  'keeps a completed restore owed after worker death with %s tables',
-  async (tables) => {
-    h.tables = tables;
-    completedRestore('event saved\n');
-    await restoreEmptyDdevDatabase(handle, 'task');
-    expect(h.last).toEqual(started);
-    expect(h.atDispatch).toBeUndefined();
-  },
-);
+it('keeps a completed restore owed after worker death with an unreadable count', async () => {
+  h.tables = null;
+  completedRestore('event saved\n');
+  await restoreEmptyDdevDatabase(handle, 'task');
+  expect(h.last).toEqual(started);
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it('replays a completed restore with a fresh event when the database has no tables', async () => {
+  h.tables = '0';
+  completedRestore('event saved\n');
+  const docker = h.exec.getMockImplementation()!;
+  let dispatchId: string | undefined;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('ddev snapshot restore')) dispatchId = h.eventId;
+    return docker(bin, args);
+  });
+  await restoreEmptyDdevDatabase(handle, 'task');
+  expect(h.atDispatch).toMatchObject(started);
+  expect(dispatchId).toBeDefined();
+  expect(dispatchId).not.toBe('event');
+  expect(h.last?.restored).toBe(true);
+});
+
+it('replays a completed zero-table rename and keeps its backup', async () => {
+  const snapshot = 'haive-pre-rename-task-12345678-1234-4123-8123-123456789abc';
+  h.last = { ...started, snapshot, renameTables: 0 };
+  h.tables = '0';
+  completedRestore('event ' + snapshot + '\n');
+  await restoreEmptyDdevDatabase(handle, 'task');
+  expect(h.atDispatch).toMatchObject({ ...started, snapshot, renameTables: 0 });
+  expect(h.last.restored).toBe(true);
+  expect(h.exec.mock.calls.some(([, args]) => args.join(' ').includes('--cleanup'))).toBe(false);
+});
 
 it('settles the exact rename after worker death but keeps its larger backup', async () => {
   const snapshot = 'haive-pre-rename-task-12345678-1234-4123-8123-123456789abc';

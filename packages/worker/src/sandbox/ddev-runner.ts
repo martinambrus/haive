@@ -4053,11 +4053,6 @@ async function ensureDdevStartedInner(
         // keeps today's behaviour.
         const recovery = await recoveryTableCount(existing, taskId);
         if (recovery.tables === 0) {
-          if (recovery.completed)
-            throw new DdevSnapshotRestoreError(
-              'The database is empty after the restore. The backup was kept and the restore is still owed.',
-              'restore_unverified',
-            );
           log.warn(
             { taskId },
             'warm start came back to an EMPTY database — restoring the durability snapshot',
@@ -5162,7 +5157,7 @@ export function restoreExistingDdevDatabase(
     }
     const recovery = await recoveryTableCount(handle, taskId, signal);
     if (recovery.tables === null) throw new Error('Cannot count DDEV database tables');
-    if (!recovery.completed && recovery.tables === 0 && recovery.owed !== undefined)
+    if (recovery.tables === 0 && recovery.owed !== undefined)
       await restoreDatabaseSnapshot(handle, taskId, undefined, { signal, empty: recovery });
     return 'checked';
   });
@@ -5241,21 +5236,21 @@ async function recoverAfterRestore(
   const proof = await probeLifecycleLock(pinned, !!pending?.started, signal);
   if (proof === undefined) return undefined;
   signal?.throwIfAborted();
-  if (!pending || !matchesRestoreResult(pending, proof))
-    return { tables, completed: false, settled: false };
-  // Do not automatically replay a completed command that left no tables.
-  // An owner can still request a fresh restore into an empty database.
+  // The nested database can disappear after a successful restore. Zero tables
+  // allow a replay with a fresh event ID that the old result cannot match.
   if (
+    !pending ||
+    !matchesRestoreResult(pending, proof) ||
     tables === null ||
     !Number.isSafeInteger(tables) ||
     tables <= 0 ||
     (await explicitlyOmitsDatabase(pinned, signal))
   )
-    return { tables, completed: true, settled: false };
+    return { tables, settled: false };
   if (!(await lifecycleLockFree(pinned, signal))) return undefined;
   signal?.throwIfAborted();
   await settleCompletedRestore(pinned, pending, tables, db);
-  return { tables, completed: true, settled: true };
+  return { tables, settled: true };
 }
 
 function matchesRestoreResult(pending: PendingDatabaseRestore, proof: string) {
@@ -5369,11 +5364,10 @@ async function recoveryTableCount(handle: DdevRunnerHandle, taskId: string, sign
   // The runner can already hold the lock before the started receipt is written.
   const result = await recoverAfterRestore(handle, db, pending, signal);
   if (!result) throw unknownLifecycleLock();
-  const { tables, completed, settled } = result;
+  const { tables, settled } = result;
   if (settled) return { tables, owed: undefined, eventId: null };
   return {
     tables,
-    completed,
     owed: pending.probeOnly ? null : pending.snapshot,
     eventId: pending.eventId,
   };
@@ -5388,8 +5382,7 @@ export async function restoreEmptyDdevDatabase(
 ): Promise<void> {
   const recovery = await recoveryTableCount(handle, taskId);
   if (requireOwed && recovery.owed === undefined) return;
-  if (!recovery.completed && recovery.tables === 0)
-    await restoreLatestSnapshot(handle, taskId, undefined, recovery);
+  if (recovery.tables === 0) await restoreLatestSnapshot(handle, taskId, undefined, recovery);
 }
 
 /** Whether a warm start that came back EMPTY may carry on after attempting recovery.

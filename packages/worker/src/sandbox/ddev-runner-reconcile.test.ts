@@ -3186,6 +3186,38 @@ it('restores and verifies an empty database after repairing a warm version const
   expect(h.spawn).toHaveBeenCalledTimes(3);
 });
 
+function completedRestore() {
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.includes('flock') && args.join(' ').includes('haive-restore-completed')) {
+      expect(args).toContain('runner-id');
+      expect(args).toContain('-n');
+      return { stdout: 'receipt saved\n', stderr: '' };
+    }
+    return docker(bin, args);
+  });
+}
+
+it.each(['CLI', 'serving', 'warm'])(
+  'replays a completed restore over an empty database at %s pickup',
+  async (mode) => {
+    h.direct = false;
+    h.project = mode === 'warm' ? 'stopped' : 'running';
+    h.owed = 'saved';
+    h.started = true;
+    // Warm recovery must repopulate the lost database. The other paths accept an empty snapshot.
+    countAfterDispatch(mode === 'warm' ? '3' : '0');
+    completedRestore();
+    if (mode === 'CLI')
+      await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+    else await ensureDdevStarted(task, subpath);
+    expect(ran('ddev snapshot restore saved')).toBe(true);
+    expect(h.locked).toHaveBeenCalledOnce();
+    expect(h.settle).toHaveBeenCalledOnce();
+    expect(h.owed).toBeUndefined();
+  },
+);
+
 it.each(['CLI', 'serving', 'warm', 'access'])(
   'settles a completed restore after worker death at %s pickup without replay',
   async (mode) => {
@@ -3194,15 +3226,7 @@ it.each(['CLI', 'serving', 'warm', 'access'])(
     h.owed = 'saved';
     h.started = true;
     counting('3');
-    const docker = h.exec.getMockImplementation()!;
-    h.exec.mockImplementation(async (bin: string, args: string[]) => {
-      if (args.includes('flock') && args.join(' ').includes('haive-restore-completed')) {
-        expect(args).toContain('runner-id');
-        expect(args).toContain('-n');
-        return { stdout: 'receipt saved\n', stderr: '' };
-      }
-      return docker(bin, args);
-    });
+    completedRestore();
     if (mode === 'CLI')
       await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
     else if (mode === 'access')

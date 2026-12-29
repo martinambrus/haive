@@ -745,8 +745,8 @@ error or a failed fence makes the count unknown and protects the database. A bus
 or unknown count leaves the attempt pending. After exit 0 the runner atomically records
 the started event ID and snapshot name outside the checkout before releasing the lock.
 Recovery requires that exact result and a positive count on the same runner to settle
-the event. A matching result with zero tables stays owed for an explicit retry.
-Without a matching result, zero tables allow another restore. A positive count cannot distinguish a completed restore
+the event. With zero tables, warm start, reuse and CLI pickup replay the snapshot even
+when the result matches. The replay gets a new event ID. A positive count cannot distinguish a completed restore
 from partial data, startup hooks or later writes. Without a recorded result, ordinary
 and rename restores stay owed. The access check protects the runner and backup.
 Before resuming an exited runner with `docker start`, Haive
