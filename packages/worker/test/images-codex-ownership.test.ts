@@ -3,6 +3,7 @@ import type { Database } from '@haive/database';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 
 const seam = vi.hoisted(() => ({
+  factory: vi.fn(),
   claim: undefined as { state: string } | undefined,
   spawn: vi.fn(async (_spec: unknown, _opts: { startRefusal?: () => Promise<string | null> }) => ({
     exitCode: 1,
@@ -10,7 +11,17 @@ const seam = vi.hoisted(() => ({
     stderr: 'synthetic stop',
   })),
 }));
-vi.mock('../src/queues/cli-exec/exec-core.js', () => ({ createSandboxSpawner: () => seam.spawn }));
+vi.mock('../src/queues/cli-exec/exec-core.js', () => ({
+  createSandboxSpawner: (...args: unknown[]) => {
+    seam.factory(...args);
+    return seam.spawn;
+  },
+}));
+vi.mock('../src/sandbox/login-destinations.js', () => ({
+  watchLogin: async () => undefined,
+  storedLoginRefusal: async () => null,
+  usableLoginMounts: async (_db: unknown, _row: unknown, mounts: unknown) => mounts,
+}));
 vi.mock('../src/sandbox/image-cache.js', () => ({ resolveImageTag: () => ({ tag: 'fixture' }) }));
 vi.mock('../src/sandbox/docker-runner.js', () => ({
   defaultDockerRunner: { inspect: async () => ({ exists: true }) },
@@ -51,4 +62,42 @@ it('refuses terminal-owned Test without expiring provider authentication', async
   expect(result.ok).toBe(false);
   expect(result.authStatus).toBeUndefined();
   expect(seam.spawn).not.toHaveBeenCalled();
+});
+
+it('gives Test a genuine probe identity and scope without invented task or invocation ids', async () => {
+  const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
+  await probeCliPath(db, cliAdapterRegistry.get('codex'), provider('subscription'));
+  const args = seam.factory.mock.calls.at(-1)!;
+  expect(args[8] ?? null).toBeNull();
+  expect(args[9] ?? null).toBeNull();
+  expect(args.at(-1)).toMatchObject({
+    scope: cliAuthScope(provider('subscription')),
+    id: expect.any(String),
+  });
+});
+
+it('carries probe and scope labels to Docker without task or invocation labels', async () => {
+  const { runInSandbox } = await import('../src/sandbox/sandbox-runner.js');
+  const run = vi.fn(async (_opts: unknown) => ({
+    exitCode: 0,
+    stdout: '',
+    stderr: '',
+    durationMs: 0,
+    timedOut: false,
+  }));
+  await runInSandbox(
+    { command: 'codex', args: ['--version'] },
+    {
+      image: 'fixture',
+      docker: { run } as never,
+      probeIdentity: { id: 'real-probe', scope: 'real-scope' },
+    },
+  );
+  expect(run).toHaveBeenCalledOnce();
+  expect(run.mock.calls[0]?.[0]).toMatchObject({
+    labels: { 'haive.probe.id': 'real-probe', 'haive.auth.scope': 'real-scope' },
+  });
+  const labels = (run.mock.calls[0]?.[0] as unknown as { labels: Record<string, string> }).labels;
+  expect(labels['haive.task.id']).toBeUndefined();
+  expect(labels['haive.invocation.id']).toBeUndefined();
 });

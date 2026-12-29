@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { trackCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
 import { cliAuthScope, codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import { ComposedImageNotVerifiedError } from '../../lsp/composed-image-refs.js';
@@ -380,6 +381,17 @@ export async function probeCliPath(
         [],
         [],
         authMounts,
+        null,
+        null,
+        [],
+        null,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { id: randomUUID(), scope: cliAuthScope(provider) },
       );
       // Asked as each sandbox is made: the image wait above gave a login time to replace a volume.
       let loginReplaced: string | null = null;
