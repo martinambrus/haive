@@ -1,5 +1,6 @@
 import { originTrackingArgs } from '../repo/git-fetch.js';
-import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
+import { redactGitText } from '@haive/shared/schemas';
+import { safeErrorDetails, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { fullCommitSha } from '@haive/shared/forge';
 import { eq } from 'drizzle-orm';
 import { boundedLockWait, lockRepositoryTasksKey, schema } from '@haive/database';
@@ -40,6 +41,14 @@ import {
 import type { StepContext } from './step-definition.js';
 
 export const LANDING_FETCH_TIMEOUT_MS = 30_000;
+
+// Only local commands may use this. Later lines can include lists of user files.
+export function localGitReason(stderr: string) {
+  return (
+    scrubErrorPaths(redactGitText(stderr.trim().split(/[\r\n]/, 1)[0] ?? '')).slice(0, 200) ||
+    'Git gave no reason.'
+  );
+}
 
 export async function baseCheckoutHolders(conn: DbHandle, ctx: StepContext, repositoryId: string) {
   return (
@@ -477,9 +486,12 @@ export async function fastForwardBase(
         throw new Error(
           `git fast-forward failed after moving the checkout: ${res.stderr || res.stdout}`,
         );
+      // A ref fetch can return remote output through the same result.
+      const diagnosis =
+        !res.unmoved && (tip || landing) ? { reason: localGitReason(res.stderr) } : {};
       if (typeof res.recovery === 'object') {
         ctx.logger.warn(
-          { base, code: res.code, taskId: ctx.taskId },
+          { base, code: res.code, taskId: ctx.taskId, ...diagnosis },
           'base fast-forward recovery is on hold',
         );
         const blockers = tip
@@ -494,14 +506,14 @@ export async function fastForwardBase(
       }
       if (landing && !res.unmoved)
         ctx.logger.warn(
-          { repositoryId, code: res.code },
+          { repositoryId, code: res.code, ...diagnosis },
           'claim landing fast-forward refused, retaining hold',
         );
       if (!landing)
         ctx.logger.warn(
           // `unmoved` tells a hold, a refused projection and a moved branch from a git refusal;
           // git's own text is in the step's reason.
-          { base, unmoved: res.unmoved ?? 'git', code: res.code, taskId: ctx.taskId },
+          { base, unmoved: res.unmoved ?? 'git', code: res.code, taskId: ctx.taskId, ...diagnosis },
           'sync base: fast-forward failed; continuing with local base',
         );
       return {

@@ -31,6 +31,7 @@ import {
   fetchOrigin,
   finishBaseMove,
   LandingRecoveryError,
+  localGitReason,
 } from './base-sync.js';
 import { isCommitAncestor, isHostCheckout, revParse } from './git-merge.js';
 import { claimMergeDir, inMergeDirLock, releaseMergeDir } from './merge-dir-claim.js';
@@ -224,7 +225,7 @@ export async function syncClaimLanding(
     if (err instanceof LandingRecoveryError) {
       recent.set(repositoryId, { until: now() + landingRecoveryCooldownMs, reason: RECOVERY_HELD });
       ctx.logger.warn(
-        { repositoryId, ...safeErrorDetails(err) },
+        { repositoryId, ...recoveryDetails(err) },
         'claim landing recovery failed, retaining hold',
       );
       return RECOVERY_HELD;
@@ -242,6 +243,12 @@ export async function syncClaimLanding(
     fetching.delete(repositoryId);
   }
   return attempt.reason;
+}
+
+function recoveryDetails(err: unknown) {
+  return err instanceof LandingRecoveryError
+    ? safeErrorDetails(err.cause ?? err)
+    : safeErrorDetails(err);
 }
 
 const CHECKOUT_BLOCKED = 'Another worktree or Git operation holds the base.';
@@ -288,7 +295,7 @@ async function advanceFreeBranch(
     });
     if (move.code === 0) return null;
     ctx.logger.warn(
-      { repositoryId, code: move.code },
+      { repositoryId, code: move.code, reason: localGitReason(move.stderr) },
       'claim landing update-ref refused, retaining hold',
     );
     return 'Git refused the fast-forward.';
@@ -340,7 +347,7 @@ export async function recoverClaimLanding(
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
     ctx.logger.warn(
-      { repositoryId, ...safeErrorDetails(err) },
+      { repositoryId, ...recoveryDetails(err) },
       'claim landing recovery failed, retaining hold',
     );
     return RECOVERY_HELD;
@@ -541,7 +548,7 @@ export async function recoverSupersededLandings(
       if (reason) hold = rememberHold(repositoryId, reason);
     } catch (err) {
       hold ??= RECOVERY_HELD;
-      logger.warn({ parkId: park.id, ...safeErrorDetails(err) }, 'claim landing recovery deferred');
+      logger.warn({ parkId: park.id, ...recoveryDetails(err) }, 'claim landing recovery deferred');
     }
   }
   return hold;
