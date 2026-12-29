@@ -1975,7 +1975,7 @@ PRE-EXISTING. The directories a person unticks at 06_7 scope selection are honou
 
 ### T1022 · FNF[onboarding-kb-prompt-followups] · minor leftovers in the onboarding KB prompts after T1020 (+1)
 
-status: open · filed: 2026-12-29T19:46Z by TASKS_03@DESKTOP-IUBG9OP · found: T1020 reviews 1-2 (`.claude/tmp/codex-run/DAY-1228/t1020/review-1.md`, `review-2.md`) · priority: P4
+status: in progress 2026-12-29T20:56Z by TASKS_03@DESKTOP-IUBG9OP (/codex-sonnet, worktree t1022) · filed: 2026-12-29T19:46Z by TASKS_03@DESKTOP-IUBG9OP · found: T1020 reviews 1-2 (`.claude/tmp/codex-run/DAY-1228/t1020/review-1.md`, `review-2.md`) · priority: P4
 
 1. PRE-EXISTING, minor: `onboarding/09_2-qa-resolve.ts` `buildPrompt` says "Do NOT write any files yourself — emit the proposed write inline" (~:234) and then "WRITE EACH PROPOSED SECTION TO A FILE" (~:266, the staged `.haive/kb-draft/` body, see staged-agent-bodies.md). The agent gets two contradictory orders. Fix: reword ~:234 to forbid writing knowledge-base files directly and point at the staged draft file.
 2. PRE-EXISTING, minor, not reachable today: `onboarding/09_5b-skill-repair.ts` puts the skill id on a prompt line (~:239) without `isListableName`; ids come from Haive-written skill directories, so no current input carries a line break. Fix if the file is touched: refuse a non-listable id before dispatch, as 11d does since T1020.
@@ -1983,7 +1983,7 @@ status: open · filed: 2026-12-29T19:46Z by TASKS_03@DESKTOP-IUBG9OP · found: T
 
 ### T1023 · FNF[test-git-config-isolation] · `post-onboarding-record.test.ts` CRLF case fails on a host whose global git config sets core.autocrlf
 
-status: open · filed: 2026-12-29T19:46Z by TASKS_03@DESKTOP-IUBG9OP · found: T1020 fix 3 driver, baseline `.claude/tmp/codex-run/DAY-1228/t1020/fix3/caller-baseline.log` · priority: P4
+status: in review 2026-12-29T20:56Z by TASKS_03@DESKTOP-IUBG9OP: PR #1899 (bots clean, CI running) · filed: 2026-12-29T19:46Z by TASKS_03@DESKTOP-IUBG9OP · found: T1020 fix 3 driver, baseline `.claude/tmp/codex-run/DAY-1228/t1020/fix3/caller-baseline.log` · priority: P4
 
 1. PRE-EXISTING, minor, test only: `packages/worker/test/post-onboarding-record.test.ts` "12 commits a checked file whatever git does to it on add", case "keeps CRLF in" (~:537-567), runs `git` with the developer's environment. With `core.autocrlf=input` in `~/.gitconfig` (this PC), the seed `add` turns CRLF into LF, so the index never holds CRLF and the assertion (~:566) fails. CI has no global config and passes. Fix: give the test's `git` calls `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, as `fork-base.test.ts` (~:48) and `judge-instructions.test.ts` (~:79) already do; check the file's other git-running tests while there.
 
